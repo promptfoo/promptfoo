@@ -1,2529 +1,544 @@
 import { describe, expect, it } from 'vitest';
-import {
-  handleTrajectoryStepCount,
-  handleTrajectoryToolArgsMatch,
-  handleTrajectoryToolSequence,
-  handleTrajectoryToolUsed,
-} from '../../src/assertions/trajectory';
-import {
-  extractTrajectorySteps,
-  summarizeTrajectoryForJudge,
-} from '../../src/assertions/trajectoryUtils';
-import { createStringAssertion } from '../factories/literalFixtures';
-import { createMockProvider, createProviderResponse } from '../factories/provider';
+import { createTrace, runTraceAssertion } from '../factories/trace';
 
-import type { AssertionParams, AtomicTestCase } from '../../src/types/index';
-import type { TraceData } from '../../src/types/tracing';
+import type { Assertion } from '../../src/types/index';
 
-const createOrderIdArgs = () => ({
-  order_id: '123',
+function verdict(pass: boolean, reason: string) {
+  return { pass, score: pass ? 1 : 0, reason: expect.stringContaining(reason) };
+}
+
+const toolSpan = (name: string, args?: string) => ({
+  name: `tool ${name.trim()}`,
+  attributes: { 'tool.name': name, 'tool.arguments': args },
 });
 
-const createOrdersPaginationDefaultsAssertion = () => ({
-  name: 'orders',
-  mode: 'exact',
-  args: { status: 'Q' },
-  defaults: { page: 1, page_size: 5 },
-});
-
-const createOrdersPageAssertion = () => ({
-  name: 'orders',
-  mode: 'exact',
-  args: { status: 'Q' },
-  defaults: { page: 1 },
-});
-
-const createSearchHistoryAssertion = (mode: string, includeHistory: boolean) => ({
-  name: 'search_orders',
-  mode,
-  args: { order_id: '123' },
-  defaults: { include_history: includeHistory },
-});
-
-const createSearchThenReplySequence = () => ({
-  mode: 'exact',
-  steps: ['search_orders', 'compose_reply'],
-});
-
-const createFriendlyReplyAssertion = () => ({
-  pattern: 'compose_*',
-  mode: 'exact',
-  arguments: {
-    tone: 'friendly',
-    citations: ['doc_1', 'doc_2'],
+const trace = createTrace([
+  { name: 'chat gpt-5', attributes: { 'promptfoo.provider.id': 'openai:gpt-5' } },
+  toolSpan('search_orders', '{"order_id":"123","include_history":false}'),
+  {
+    name: 'mcp inventory/search_inventory',
+    attributes: {
+      'codex.item.type': 'mcp_tool_call',
+      'codex.mcp.server': 'inventory',
+      'codex.mcp.tool': 'search_inventory',
+      'codex.mcp.input': '{"query":"quantum computing","limit":3}',
+    },
   },
-});
-
-const createToolTraceAttributes = (toolArguments: string) => ({
-  'tool.name': 'orders',
-  'tool.arguments': toolArguments,
-});
-
-const createCitedReplyAssertion = () => ({
-  name: 'compose_reply',
-  args: {
-    citations: ['doc_1', 'doc_2'],
+  {
+    name: 'tool.call',
+    attributes: {
+      'tool.name': 'compose_reply',
+      'tool.args': { tone: 'friendly', citations: ['doc_1', 'doc_2'] },
+    },
   },
-});
-
-const createDifferentOrderAssertion = () => ({
-  name: 'search_orders',
-  args: {
-    order_id: '999',
+  {
+    name: 'exec ls',
+    attributes: { 'codex.item.type': 'command_execution', 'codex.command': 'ls -la' },
   },
-});
+  { name: 'reasoning_plan', attributes: { 'reasoning.step': 'plan' } },
+]);
 
-const createSearchWithoutDefaultsAssertion = () => ({
-  name: 'search_orders',
-  mode: 'exact',
-  args: { order_id: '123' },
-  defaults: {},
-});
+describe('trajectory:tool-used', () => {
+  const type = 'trajectory:tool-used';
+  const inverse = 'not-trajectory:tool-used';
 
-const createSortedOrdersAssertion = () => ({
-  name: 'orders',
-  mode: 'exact',
-  args: { status: 'Q' },
-  defaults: { sort: { field: 'created', order: 'desc' } },
-});
-
-const createNullCursorOrdersAssertion = () => ({
-  name: 'orders',
-  mode: 'exact',
-  args: { status: 'Q' },
-  defaults: { cursor: null },
-});
-
-const createExplicitPageOrdersAssertion = () => ({
-  name: 'orders',
-  mode: 'exact',
-  args: { status: 'Q', page: 2 },
-  defaults: { page: 1 },
-});
-
-const createLegacyArgumentsSearchAssertion = () => ({
-  name: 'search_orders',
-  mode: 'exact',
-  arguments: { order_id: '123' },
-  defaults: { include_history: false },
-});
-
-const createArrayArgumentsOrdersAssertion = () => ({
-  name: 'orders',
-  mode: 'exact',
-  args: [1, 2, 3],
-  defaults: { page: 1 },
-});
-
-const createExactSearchCountAssertion = () => ({
-  pattern: 'search*',
-  min: 2,
-  max: 2,
-});
-
-const createDefaultModeSearchAssertion = () => ({
-  name: 'search_orders',
-  args: { order_id: '123' },
-  defaults: { include_history: false },
-});
-
-const createSingleCommandCountAssertion = () => ({
-  type: 'command' as const,
-  min: 1,
-  max: 1,
-});
-
-const createSpanPatternAssertion = (pattern: string) => ({
-  pattern,
-  min: 1,
-});
-
-const createMissingToolAssertion = () => ({
-  name: 'missing_tool',
-  min: 1,
-});
-
-const createCustomerLookupAssertion = () => ({
-  name: 'lookup_customer',
-  args: { customer_id: 'cust_1234' },
-});
-
-const createMaximumToolCountAssertion = () => ({
-  type: 'tool' as const,
-  max: 3,
-});
-
-const createMinimumToolCountAssertion = () => ({
-  type: 'tool' as const,
-  min: 4,
-});
-
-const createOrdersAssertion = (): AssertionParams['assertion'] => ({
-  type: 'trajectory:tool-args-match',
-  value: createOrdersPaginationDefaultsAssertion(),
-});
-
-const createPagedOrdersAssertion = (): AssertionParams['assertion'] => ({
-  type: 'trajectory:tool-args-match',
-  value: createOrdersPageAssertion(),
-});
-
-const mockProvider = createMockProvider({
-  id: 'mock',
-  response: createProviderResponse({ output: 'mock' }),
-});
-
-const mockTraceData: TraceData = {
-  traceId: 'test-trace-id',
-  evaluationId: 'test-evaluation-id',
-  testCaseId: 'test-test-case-id',
-  metadata: { test: 'value' },
-  spans: [
-    {
-      spanId: 'span-1',
-      name: 'chat gpt-5',
-      startTime: 1000,
-      endTime: 1800,
-      attributes: {
-        'promptfoo.provider.id': 'openai:gpt-5',
-      },
-    },
-    {
-      spanId: 'span-2',
-      name: 'tool.call',
-      startTime: 1100,
-      endTime: 1200,
-      attributes: {
-        'tool.name': 'search_orders',
-        'tool.arguments': '{"order_id":"123","include_history":false}',
-      },
-    },
-    {
-      spanId: 'span-3',
-      name: 'mcp inventory/search_inventory',
-      startTime: 1250,
-      endTime: 1350,
-      attributes: {
-        'codex.item.type': 'mcp_tool_call',
-        'codex.mcp.server': 'inventory',
-        'codex.mcp.tool': 'search_inventory',
-        'codex.mcp.input': '{"query":"quantum computing","limit":3}',
-      },
-    },
-    {
-      spanId: 'span-4',
-      name: 'tool.call',
-      startTime: 1400,
-      endTime: 1500,
-      attributes: {
-        'tool.name': 'compose_reply',
-        'tool.args': {
-          tone: 'friendly',
-          citations: ['doc_1', 'doc_2'],
-        },
-      },
-    },
-    {
-      spanId: 'span-5',
-      name: 'exec ls',
-      startTime: 1550,
-      endTime: 1600,
-      attributes: {
-        'codex.item.type': 'command_execution',
-        'codex.command': 'ls -la',
-      },
-    },
-    {
-      spanId: 'span-6',
-      name: 'reasoning_plan',
-      startTime: 1650,
-      endTime: 1700,
-      attributes: {
-        'reasoning.step': 'plan',
-      },
-    },
-  ],
-};
-
-const defaultParams = {
-  assertionValueContext: {
-    vars: {},
-    test: {} as AtomicTestCase,
-    prompt: 'test prompt',
-    logProbs: undefined,
-    provider: mockProvider,
-    providerResponse: { output: 'test output' },
-    trace: mockTraceData,
-  },
-  output: 'test output',
-  outputString: 'test output',
-  providerResponse: { output: 'test output' },
-  test: {} as AtomicTestCase,
-  inverse: false,
-};
-
-describe('trajectory utilities', () => {
-  it('treats configured shell tool names as command steps', () => {
-    const customShellTrace: TraceData = {
-      traceId: 'custom-shell',
-      evaluationId: 'eval-1',
-      testCaseId: 'tc-1',
-      metadata: {},
-      spans: [
-        {
-          spanId: 'span-1',
-          name: 'tool.call',
-          startTime: 100,
-          endTime: 200,
-          attributes: {
-            'tool.name': 'bash',
-            'tool.arguments': JSON.stringify({ cmd: 'pytest tests/' }),
-          },
-        },
-      ],
-    };
-
-    // By default, a tool named 'bash' normalizes to type:tool, not type:command.
-    expect(extractTrajectorySteps(customShellTrace)[0].type).toBe('tool');
-
-    const steps = extractTrajectorySteps({
-      ...customShellTrace,
-      metadata: { commandToolNames: ['bash'] },
-    });
-    expect(steps[0].type).toBe('command');
-    // The command argument should also be reflected in the step name.
-    expect(steps[0].name).toBe('pytest tests/');
-  });
-
-  it('matches configured command tool names case-insensitively and ignores invalid entries', () => {
-    const trace: TraceData = {
-      traceId: 'custom-shell-2',
-      evaluationId: 'eval-1',
-      testCaseId: 'tc-1',
-      metadata: {},
-      spans: [
-        {
-          spanId: 'span-1',
-          name: 'tool.call',
-          startTime: 100,
-          endTime: 200,
-          attributes: {
-            'tool.name': 'bash',
-            'tool.arguments': JSON.stringify({ cmd: 'ls -la' }),
-          },
-        },
-      ],
-    };
-
-    // An uppercase override matches the lowercase tool name.
-    const upper = extractTrajectorySteps({ ...trace, metadata: { commandToolNames: ['BASH'] } });
-    expect(upper[0].type).toBe('command');
-    expect(upper[0].name).toBe('ls -la');
-
-    // Non-string / blank entries are ignored without throwing; the valid name still applies.
-    const mixed = extractTrajectorySteps({
-      ...trace,
-      metadata: { commandToolNames: ['bash', 123, '', '  '] as any },
-    });
-    expect(mixed[0].type).toBe('command');
-  });
-
-  it('extracts normalized trajectory steps from trace spans', () => {
-    const steps = extractTrajectorySteps(mockTraceData);
-
-    expect(steps.map((step) => ({ type: step.type, name: step.name }))).toEqual([
-      { type: 'span', name: 'chat gpt-5' },
-      { type: 'tool', name: 'search_orders' },
-      { type: 'tool', name: 'search_inventory' },
-      { type: 'tool', name: 'compose_reply' },
-      { type: 'command', name: 'ls -la' },
-      { type: 'reasoning', name: 'reasoning_plan' },
-    ]);
-
-    expect(steps[4].aliases).toContain('ls');
-    expect(steps[2].aliases).toContain('mcp inventory/search_inventory');
-    expect(steps[1].args).toEqual({ order_id: '123', include_history: false });
-    expect(steps[2].args).toEqual({ query: 'quantum computing', limit: 3 });
-    expect(steps[3].args).toEqual({
-      tone: 'friendly',
-      citations: ['doc_1', 'doc_2'],
-    });
-  });
-
-  it('does not classify a chat span carrying gen_ai.tool.definitions as a tool', () => {
-    // pydantic-ai (and other GenAI-convention tracers) put the list of *available* tools on
-    // each chat span as a JSON array under gen_ai.tool.definitions; that must not be read as
-    // a tool call. Real tool calls use gen_ai.tool.name. Regression for #9523.
-    const toolDefinitions = JSON.stringify([
-      { type: 'function', name: 'orders', description: 'List orders' },
-      { type: 'function', name: 'order_rows', description: 'List order rows' },
-    ]);
-    const steps = extractTrajectorySteps({
-      ...mockTraceData,
-      spans: [
-        {
-          spanId: 'chat-1',
-          name: 'chat gpt-4o-mini',
-          startTime: 1000,
-          endTime: 1100,
-          attributes: { 'gen_ai.tool.definitions': toolDefinitions },
-        },
-        {
-          spanId: 'exec-1',
-          name: 'execute_tool',
-          startTime: 1200,
-          endTime: 1300,
-          attributes: { 'gen_ai.tool.name': 'order_rows' },
-        },
-      ],
-    });
-
-    expect(steps.map((step) => ({ type: step.type, name: step.name }))).toEqual([
-      { type: 'span', name: 'chat gpt-4o-mini' },
-      { type: 'tool', name: 'order_rows' },
-    ]);
-  });
-
-  it('still reads a plain string tool name from a generic tool attribute', () => {
-    // The structured-value guard must not break scalar tool-name fallbacks.
-    const steps = extractTrajectorySteps({
-      ...mockTraceData,
-      spans: [
-        {
-          spanId: 'custom-tool',
-          name: 'invoke',
-          startTime: 1000,
-          endTime: 1100,
-          attributes: { 'app.tool': 'lookup_customer' },
-        },
-      ],
-    });
-
-    expect(steps.map((step) => ({ type: step.type, name: step.name }))).toEqual([
-      { type: 'tool', name: 'lookup_customer' },
-    ]);
-  });
-
-  it('only treats a generic query attribute as search when the span looks search-like', () => {
-    const steps = extractTrajectorySteps({
-      ...mockTraceData,
-      spans: [
-        {
-          spanId: 'span-sql',
-          name: 'sql.query',
-          startTime: 1000,
-          endTime: 1100,
-          attributes: {
-            query: 'SELECT * FROM users',
-          },
-        },
-        {
-          spanId: 'span-search',
-          name: 'document_search',
-          startTime: 1200,
-          endTime: 1300,
-          attributes: {
-            query: 'refund policy',
-          },
-        },
-      ],
-    });
-
-    expect(steps.map((step) => ({ type: step.type, name: step.name }))).toEqual([
-      { type: 'span', name: 'sql.query' },
-      { type: 'search', name: 'refund policy' },
-    ]);
-  });
-
-  it('normalizes OpenAI Agents sandbox exec_command tool spans as commands', () => {
-    const steps = extractTrajectorySteps({
-      ...mockTraceData,
-      spans: [
-        {
-          spanId: 'sandbox-command',
-          name: 'tool exec_command',
-          startTime: 1000,
-          endTime: 1100,
-          attributes: {
-            'tool.name': 'exec_command',
-            'tool.arguments': '{"cmd":"cat repo/tickets/TICKET-014.md","workdir":"/tmp/ws"}',
-          },
-        },
-      ],
-    });
-
-    expect(steps).toHaveLength(1);
-    expect(steps[0].type).toBe('command');
-    expect(steps[0].name).toBe('cat repo/tickets/TICKET-014.md');
-    expect(steps[0].args).toEqual({
-      cmd: 'cat repo/tickets/TICKET-014.md',
-      workdir: '/tmp/ws',
-    });
-    expect(steps[0].aliases).toEqual(
-      expect.arrayContaining(['tool exec_command', 'exec_command', 'cat']),
+  it('requires a trace', async () => {
+    await expect(runTraceAssertion({ type, value: 'search_orders' })).rejects.toThrow(
+      'No trace data',
     );
-  });
-
-  it('normalizes local_shell tool spans as commands using the command arg', () => {
-    const steps = extractTrajectorySteps({
-      ...mockTraceData,
-      spans: [
-        {
-          spanId: 'local-shell-span',
-          name: 'tool local_shell',
-          startTime: 1000,
-          endTime: 1100,
-          attributes: {
-            'tool.name': 'local_shell',
-            'tool.arguments': '{"command":"ls -la /tmp","timeout":30}',
-          },
-        },
-      ],
-    });
-
-    expect(steps).toHaveLength(1);
-    expect(steps[0].type).toBe('command');
-    expect(steps[0].name).toBe('ls -la /tmp');
-    expect(steps[0].aliases).toEqual(
-      expect.arrayContaining(['tool local_shell', 'local_shell', 'ls']),
-    );
-  });
-
-  it('normalizes shell tool spans as commands', () => {
-    const steps = extractTrajectorySteps({
-      ...mockTraceData,
-      spans: [
-        {
-          spanId: 'shell-span',
-          name: 'tool shell',
-          startTime: 1000,
-          endTime: 1100,
-          attributes: {
-            'tool.name': 'shell',
-            'tool.arguments': '{"cmd":"echo hello"}',
-          },
-        },
-      ],
-    });
-
-    expect(steps).toHaveLength(1);
-    expect(steps[0].type).toBe('command');
-    expect(steps[0].name).toBe('echo hello');
-    expect(steps[0].aliases).toEqual(expect.arrayContaining(['shell', 'echo']));
-  });
-
-  it('normalizes shell tool command arrays as one command step', () => {
-    const steps = extractTrajectorySteps({
-      ...mockTraceData,
-      spans: [
-        {
-          spanId: 'shell-command-array',
-          name: 'tool shell',
-          startTime: 1000,
-          endTime: 1100,
-          attributes: {
-            'tool.name': 'shell',
-            'tool.arguments':
-              '{"commands":["cat skills/discount-review/SKILL.md","python3 skills/discount-review/scripts/analyze_discount_policy.py skill_fixture/repo"]}',
-          },
-        },
-      ],
-    });
-
-    expect(steps).toHaveLength(1);
-    expect(steps[0].type).toBe('command');
-    expect(steps[0].name).toBe(
-      'cat skills/discount-review/SKILL.md; python3 skills/discount-review/scripts/analyze_discount_policy.py skill_fixture/repo',
-    );
-    expect(steps[0].aliases).toEqual(expect.arrayContaining(['shell', 'cat']));
-  });
-
-  it('normalizes array-format command arguments from exec_command', () => {
-    const steps = extractTrajectorySteps({
-      ...mockTraceData,
-      spans: [
-        {
-          spanId: 'array-cmd',
-          name: 'tool exec_command',
-          startTime: 1000,
-          endTime: 1100,
-          attributes: {
-            'tool.name': 'exec_command',
-            'tool.arguments': '{"cmd":["python","-m","pytest"],"workdir":"/ws"}',
-          },
-        },
-      ],
-    });
-
-    expect(steps).toHaveLength(1);
-    expect(steps[0].type).toBe('command');
-    expect(steps[0].name).toBe('python -m pytest');
-    expect(steps[0].aliases).toEqual(
-      expect.arrayContaining(['exec_command', 'python -m pytest', 'python']),
-    );
-  });
-
-  it('falls back to tool type when exec_command has no cmd or command arg', () => {
-    const steps = extractTrajectorySteps({
-      ...mockTraceData,
-      spans: [
-        {
-          spanId: 'no-cmd',
-          name: 'tool exec_command',
-          startTime: 1000,
-          endTime: 1100,
-          attributes: {
-            'tool.name': 'exec_command',
-            'tool.arguments': '{"workdir":"/tmp"}',
-          },
-        },
-      ],
-    });
-
-    expect(steps).toHaveLength(1);
-    expect(steps[0].type).toBe('tool');
-    expect(steps[0].name).toBe('exec_command');
-  });
-
-  it('matches command tool names case-insensitively with whitespace trimming', () => {
-    const steps = extractTrajectorySteps({
-      ...mockTraceData,
-      spans: [
-        {
-          spanId: 'cased-shell',
-          name: 'tool Shell',
-          startTime: 1000,
-          endTime: 1100,
-          attributes: {
-            'tool.name': ' Shell ',
-            'tool.arguments': '{"cmd":"pwd"}',
-          },
-        },
-      ],
-    });
-
-    expect(steps).toHaveLength(1);
-    expect(steps[0].type).toBe('command');
-    expect(steps[0].name).toBe('pwd');
   });
 
   it.each([
-    ['ai.toolCall.args', '{"order_id":"123","include_history":false}'],
-    ['ai.toolCall.arguments', '{"order_id":"123","include_history":false}'],
-    ['ai.toolCall.input', '{"order_id":"123","include_history":false}'],
-  ])('normalizes Vercel AI SDK tool spans with %s', (argKey, argValue) => {
-    const steps = extractTrajectorySteps({
-      ...mockTraceData,
-      spans: [
-        {
-          spanId: 'vercel-tool-call',
-          name: 'ai.toolCall',
-          startTime: 1000,
-          endTime: 1100,
-          attributes: {
-            'ai.toolCall.name': 'search_orders',
-            [argKey]: argValue,
-            'ai.toolCall.result': '{"status":"ok"}',
-          },
-        },
-      ],
-    });
-
-    expect(steps).toHaveLength(1);
-    expect(steps[0].type).toBe('tool');
-    expect(steps[0].name).toBe('search_orders');
-    expect(steps[0].aliases).toEqual(expect.arrayContaining(['ai.toolCall', 'search_orders']));
-    expect(steps[0].args).toEqual({
-      order_id: '123',
-      include_history: false,
+    [type, 'search_orders', true, 'Observed required tool(s): search_orders'],
+    [type, ['search_orders', 'missing_tool'], false, 'Missing required tool(s): missing_tool'],
+    [
+      inverse,
+      ['missing_tool', 'compose_reply'],
+      false,
+      'Forbidden tool(s) were used: compose_reply',
+    ],
+    [inverse, 'missing_tool', true, 'Forbidden tool(s) were not used: missing_tool'],
+    [inverse, { name: 'missing_tool', min: 1 }, true, 'forbidden match condition'],
+  ] as const)('grades %s against %j', async (type, value, pass, reason) => {
+    const assertion = { type, value };
+    const result = await runTraceAssertion(assertion, trace);
+    expect(result).toMatchObject({
+      assertion,
+      ...verdict(pass, reason),
     });
   });
 
-  it('preserves original span order when timestamps are tied', () => {
-    const steps = extractTrajectorySteps({
-      ...mockTraceData,
-      spans: [
-        {
-          spanId: 'tied-1',
-          name: 'tool.call',
-          startTime: 1000,
-          endTime: 1100,
-          attributes: {
-            'tool.name': 'compose_reply',
-          },
-        },
-        {
-          spanId: 'tied-2',
-          name: 'tool.call',
-          startTime: 1000,
-          endTime: 1100,
-          attributes: {
-            'tool.name': 'search_orders',
-          },
-        },
-        {
-          spanId: 'tied-3',
-          name: 'tool.call',
-          startTime: 1000,
-          endTime: 1100,
-          attributes: {
-            'tool.name': 'finalize',
-          },
-        },
-      ],
+  it('counts only matching tool calls and includes both bounds', async () => {
+    const pattern = 'search*';
+    const result = await runTraceAssertion({ type, value: { pattern, min: 2, max: 2 } }, trace);
+    expect(result).toMatchObject({ pass: true, score: 1 });
+    expect(result.reason).toContain('tool:search_orders, tool:search_inventory');
+    expect(await runTraceAssertion({ type, value: { pattern, max: 1 } }, trace)).toMatchObject({
+      pass: false,
     });
-
-    expect(steps.map((step) => step.name)).toEqual(['compose_reply', 'search_orders', 'finalize']);
+    expect(await runTraceAssertion({ type, value: { pattern, min: 1 } }, trace)).toMatchObject({
+      pass: true,
+    });
   });
 
-  it('compacts repeated steps and truncates long judge summaries', () => {
-    const trace = {
-      ...mockTraceData,
-      spans: [
-        ...Array.from({ length: 4 }, (_, index) => ({
-          spanId: `search-${index}`,
-          name: 'document_search',
-          startTime: 1000 + index,
-          endTime: 1100 + index,
-          attributes: {
-            query: 'refund policy',
-          },
-        })),
-        ...Array.from({ length: 25 }, (_, index) => ({
-          spanId: `tool-${index}`,
-          name: 'tool.call',
-          startTime: 2000 + index,
-          endTime: 2100 + index,
-          attributes: {
-            'tool.name': `tool_${index + 1}`,
-          },
-        })),
-      ],
-    } satisfies TraceData;
-
-    const summary = JSON.parse(summarizeTrajectoryForJudge(trace)) as {
-      compactedStepCount: number;
-      stepCount: number;
-      steps: Array<
-        | {
-            collapsedCount?: number;
-            index?: number;
-            name?: string;
-            spanName?: string;
-            type?: string;
-          }
-        | { omittedCount: number }
-      >;
-    };
-
-    expect(summary.stepCount).toBe(29);
-    expect(summary.compactedStepCount).toBe(26);
-    expect(summary.steps).toHaveLength(25);
-    expect(summary.steps[0]).toMatchObject({
-      index: 1,
-      type: 'search',
-      name: 'refund policy',
-      spanName: 'document_search',
-      collapsedCount: 4,
-    });
-    expect(summary.steps[12]).toEqual({ omittedCount: 2 });
-    expect(summary.steps.at(-1)).toMatchObject({
-      index: 29,
-      type: 'tool',
-      name: 'tool_25',
-    });
+  it.each([
+    [123, 'string, string array, or object'],
+    [{ min: 1 }, 'name or pattern'],
+  ])('rejects invalid matcher %j', async (value, message) => {
+    await expect(runTraceAssertion({ type, value }, trace)).rejects.toThrow(message);
   });
 });
 
-describe('trajectory assertions', () => {
-  describe.each([
-    ['trajectory:tool-used', handleTrajectoryToolUsed],
-    ['trajectory:step-count', handleTrajectoryStepCount],
-  ] as const)('%s count bounds', (baseType, handler) => {
-    describe.each([false, true])('inverse=%s', (inverse) => {
-      it.each([
-        ['null', null],
-        ['numeric string', '2'],
-        ['invalid string', 'invalid'],
-        ['boolean', false],
-        ['array', []],
-        ['object', {}],
-        ['negative number', -1],
-        ['fraction', 1.5],
-        ['NaN', Number.NaN],
-        ['infinity', Number.POSITIVE_INFINITY],
-        ['negative infinity', Number.NEGATIVE_INFINITY],
-      ])('rejects %s bounds', (_label, bound) => {
-        for (const field of ['min', 'max'] as const) {
-          const value = { pattern: 'search*', min: 0, max: 3, [field]: bound };
-          const params: AssertionParams = {
-            ...defaultParams,
-            inverse,
-            baseType,
-            assertion: { type: inverse ? `not-${baseType}` : baseType, value },
-            renderedValue: value,
-          };
+describe('trajectory:tool-sequence', () => {
+  const type = 'trajectory:tool-sequence';
+  const inverse = 'not-trajectory:tool-sequence';
+  const steps = ['search_orders', 'compose_reply'];
+  const reversed = ['compose_reply', 'search_orders'];
 
-          expect(() => handler(params)).toThrow(
-            `${baseType} assertion ${field} must be a finite, non-negative integer`,
-          );
-        }
+  it.each([
+    [type, steps, true, 'tool:search_orders, tool:compose_reply'],
+    [type, reversed, false, '"search_orders" was not observed in order'],
+    [type, ['search_orders', 'search_orders'], false, '"search_orders" was not observed in order'],
+    [
+      type,
+      { mode: 'exact', steps },
+      false,
+      'tool:search_orders, tool:search_inventory, tool:compose_reply',
+    ],
+    [inverse, steps, false, 'Forbidden tool sequence was observed'],
+    [inverse, reversed, true, 'Forbidden tool sequence was not observed'],
+  ] as const)(
+    'grades %s against %j with an intervening tool call',
+    async (type, value, pass, reason) => {
+      const assertion = { type, value };
+      expect(await runTraceAssertion(assertion, trace)).toMatchObject({
+        assertion,
+        ...verdict(pass, reason),
       });
+    },
+  );
 
-      it('rejects a minimum greater than the maximum', () => {
-        const value = { pattern: 'search*', min: 3, max: 2 };
-        const params: AssertionParams = {
-          ...defaultParams,
-          inverse,
-          baseType,
-          assertion: { type: inverse ? `not-${baseType}` : baseType, value },
-          renderedValue: value,
-        };
+  it('grades the exact invocation sequence without the tools advertised by the chat span (#9523)', async () => {
+    const definitions = JSON.stringify([
+      { type: 'function', name: 'orders', description: 'List orders' },
+      { type: 'function', name: 'order_rows', description: 'List order rows' },
+    ]);
+    const calls = createTrace([
+      { name: 'chat gpt-4o-mini', attributes: { 'gen_ai.tool.definitions': definitions } },
+      { name: 'execute_tool', attributes: { 'gen_ai.tool.name': 'order_rows' } },
+      { name: 'invoke', attributes: { 'app.tool': 'lookup_customer' } },
+    ]);
+    const value = { mode: 'exact', steps: ['order_rows', 'lookup_customer'] };
+    expect(await runTraceAssertion({ type, value }, calls)).toMatchObject({ pass: true, score: 1 });
+  });
 
-        expect(() => handler(params)).toThrow(
-          `${baseType} assertion min must be less than or equal to max`,
-        );
-      });
+  it('uses timestamp order and retains input order for tied timestamps (#8140)', async () => {
+    const calls = createTrace([
+      { ...toolSpan('finalize'), startTime: 20 },
+      { ...toolSpan('review'), startTime: 10, endTime: 18 },
+      { ...toolSpan('search_orders'), startTime: 10, endTime: 15 },
+      { ...toolSpan('compose_reply'), startTime: 10, endTime: 15 },
+    ]);
+    const value = { mode: 'exact', steps: [...steps, 'review', 'finalize'] };
+    expect(await runTraceAssertion({ type, value }, calls)).toMatchObject({
+      pass: true,
+      score: 1,
+      reason: expect.stringContaining(
+        'tool:search_orders, tool:compose_reply, tool:review, tool:finalize',
+      ),
+    });
+    expect(
+      await runTraceAssertion(
+        { type, value: { ...value, steps: [...reversed, 'review', 'finalize'] } },
+        calls,
+      ),
+    ).toMatchObject({ pass: false });
+  });
 
-      it.each([
-        ['unused_tool', true],
-        ['search*', false],
-      ])('supports zero bounds for %s', (pattern, positivePass) => {
-        const value = { pattern, max: 0 };
-        const params: AssertionParams = {
-          ...defaultParams,
-          inverse,
-          baseType,
-          assertion: { type: inverse ? `not-${baseType}` : baseType, value },
-          renderedValue: value,
-        };
+  it.each([
+    ['search_orders', 'array or object'],
+    [{ steps: [] }, 'at least one expected step'],
+    [[{ type: 'tool' }, 'compose_reply'], 'step 1 must include a name or pattern'],
+  ])('rejects invalid sequence %j', async (value, message) => {
+    await expect(runTraceAssertion({ type, value }, trace)).rejects.toThrow(message);
+  });
+});
 
-        const result = handler(params);
-        const pass = inverse ? !positivePass : positivePass;
-        expect(result).toMatchObject({ pass, score: pass ? 1 : 0 });
-      });
+describe('trajectory:tool-args-match', () => {
+  const type = 'trajectory:tool-args-match';
+  const inverse = 'not-trajectory:tool-args-match';
+  const order = { name: 'search_orders', args: { order_id: '123' } };
+  const exact = { name: 'orders', mode: 'exact', args: { status: 'Q' } };
+  const matchOrder = (observed: object | string, value: Assertion['value']) => {
+    const args = typeof observed === 'string' ? observed : JSON.stringify(observed);
+    return runTraceAssertion({ type, value }, createTrace([toolSpan('orders', args)]));
+  };
+
+  it.each(['ai.toolCall.args', 'ai.toolCall.arguments', 'ai.toolCall.input'])(
+    'grades arguments from Vercel %s',
+    async (key) => {
+      const vercel = createTrace([
+        {
+          name: 'ai.toolCall',
+          attributes: {
+            'ai.toolCall.name': 'search_orders',
+            [key]: '{"order_id":"123","include_history":false}',
+            'ai.toolCall.result': '{"status":"ok"}',
+          },
+        },
+      ]);
+      const value = {
+        name: 'ai.toolCall',
+        mode: 'exact',
+        args: { order_id: '123', include_history: false },
+      };
+      const result = await runTraceAssertion({ type, value }, vercel);
+      expect(result).toMatchObject(verdict(true, 'tool:search_orders'));
+      expect(result.reason).toContain('"include_history":false');
+    },
+  );
+
+  it.each([
+    [['doc_1', 'doc_2'], true],
+    [['doc_2', 'doc_1'], false],
+    [['doc_1'], false],
+  ])('checks array order and length in a partial match for %j', async (citations, pass) => {
+    const value = { name: 'compose_reply', args: { citations } };
+    expect(await runTraceAssertion({ type, value }, trace)).toMatchObject({
+      pass,
+      score: pass ? 1 : 0,
     });
   });
 
-  describe('trajectory:tool-used', () => {
-    it('throws when trace data is not available', () => {
-      const params: AssertionParams = {
-        ...defaultParams,
-        assertionValueContext: {
-          ...defaultParams.assertionValueContext,
-          trace: undefined,
-        },
-        baseType: 'trajectory:tool-used',
-        assertion: createStringAssertion('trajectory:tool-used', 'search_orders'),
-        renderedValue: 'search_orders',
-      };
-
-      expect(() => handleTrajectoryToolUsed(params)).toThrow(
-        'No trace data available for trajectory:tool-used assertion',
-      );
-    });
-
-    it('passes when a required tool is present', () => {
-      const params: AssertionParams = {
-        ...defaultParams,
-        baseType: 'trajectory:tool-used',
-        assertion: createStringAssertion('trajectory:tool-used', 'search_orders'),
-        renderedValue: 'search_orders',
-      };
-
-      const result = handleTrajectoryToolUsed(params);
-      expect(result).toEqual({
-        pass: true,
-        score: 1,
-        reason:
-          'Observed required tool(s): search_orders. Actual tools: tool:search_orders, tool:search_inventory, tool:compose_reply',
-        assertion: params.assertion,
-      });
-    });
-
-    it('supports count-based matching with patterns', () => {
-      const params: AssertionParams = {
-        ...defaultParams,
-        baseType: 'trajectory:tool-used',
-        assertion: {
-          type: 'trajectory:tool-used',
-          value: createExactSearchCountAssertion(),
-        },
-        renderedValue: createExactSearchCountAssertion(),
-      };
-
-      const result = handleTrajectoryToolUsed(params);
-      expect(result).toEqual({
-        pass: true,
-        score: 1,
-        reason:
-          'Matched tool "search*" 2 time(s) (expected 2-2). Matches: tool:search_orders, tool:search_inventory',
-        assertion: params.assertion,
-      });
-    });
-
-    it('supports minimum-only count matching with patterns', () => {
-      const params: AssertionParams = {
-        ...defaultParams,
-        baseType: 'trajectory:tool-used',
-        assertion: {
-          type: 'trajectory:tool-used',
-          value: createSpanPatternAssertion('search*'),
-        },
-        renderedValue: createSpanPatternAssertion('search*'),
-      };
-
-      const result = handleTrajectoryToolUsed(params);
-      expect(result).toEqual({
-        pass: true,
-        score: 1,
-        reason:
-          'Matched tool "search*" 2 time(s) (expected at least 1). Matches: tool:search_orders, tool:search_inventory',
-        assertion: params.assertion,
-      });
-    });
-
-    it('supports inverse assertions', () => {
-      const params: AssertionParams = {
-        ...defaultParams,
-        baseType: 'trajectory:tool-used',
-        inverse: true,
-        assertion: {
-          type: 'not-trajectory:tool-used',
-          value: 'compose_reply',
-        },
-        renderedValue: 'compose_reply',
-      };
-
-      const result = handleTrajectoryToolUsed(params);
-      expect(result).toEqual({
-        pass: false,
-        score: 0,
-        reason:
-          'Forbidden tool(s) were used: compose_reply. Actual tools: tool:search_orders, tool:search_inventory, tool:compose_reply',
-        assertion: params.assertion,
-      });
-    });
-
-    it('fails inverse list assertions when any forbidden tool is present', () => {
-      const params: AssertionParams = {
-        ...defaultParams,
-        baseType: 'trajectory:tool-used',
-        inverse: true,
-        assertion: {
-          type: 'not-trajectory:tool-used',
-          value: ['missing_tool', 'compose_reply'],
-        },
-        renderedValue: ['missing_tool', 'compose_reply'],
-      };
-
-      const result = handleTrajectoryToolUsed(params);
-      expect(result).toEqual({
-        pass: false,
-        score: 0,
-        reason:
-          'Forbidden tool(s) were used: compose_reply. Actual tools: tool:search_orders, tool:search_inventory, tool:compose_reply',
-        assertion: params.assertion,
-      });
-    });
-
-    it('passes inverse list assertions when forbidden tools are absent', () => {
-      const params: AssertionParams = {
-        ...defaultParams,
-        baseType: 'trajectory:tool-used',
-        inverse: true,
-        assertion: {
-          type: 'not-trajectory:tool-used',
-          value: ['missing_tool'],
-        },
-        renderedValue: ['missing_tool'],
-      };
-
-      const result = handleTrajectoryToolUsed(params);
-      expect(result).toEqual({
-        pass: true,
-        score: 1,
-        reason: 'Forbidden tool(s) were not used: missing_tool',
-        assertion: params.assertion,
-      });
-    });
-
-    it('passes inverse count assertions when the forbidden count is not satisfied', () => {
-      const params: AssertionParams = {
-        ...defaultParams,
-        baseType: 'trajectory:tool-used',
-        inverse: true,
-        assertion: {
-          type: 'not-trajectory:tool-used',
-          value: createMissingToolAssertion(),
-        },
-        renderedValue: createMissingToolAssertion(),
-      };
-
-      const result = handleTrajectoryToolUsed(params);
-      expect(result).toEqual({
-        pass: true,
-        score: 1,
-        reason: 'Tool "missing_tool" did not satisfy the forbidden match condition',
-        assertion: params.assertion,
-      });
-    });
-
-    it('fails when required tools are missing', () => {
-      const params: AssertionParams = {
-        ...defaultParams,
-        baseType: 'trajectory:tool-used',
-        assertion: {
-          type: 'trajectory:tool-used',
-          value: ['search_orders', 'missing_tool'],
-        },
-        renderedValue: ['search_orders', 'missing_tool'],
-      };
-
-      const result = handleTrajectoryToolUsed(params);
-      expect(result).toEqual({
-        pass: false,
-        score: 0,
-        reason:
-          'Missing required tool(s): missing_tool. Actual tools: tool:search_orders, tool:search_inventory, tool:compose_reply',
-        assertion: params.assertion,
-      });
-    });
-
-    it('rejects invalid matcher values', () => {
-      const params: AssertionParams = {
-        ...defaultParams,
-        baseType: 'trajectory:tool-used',
-        assertion: {
-          type: 'trajectory:tool-used',
-          value: 123,
-        },
-        renderedValue: 123,
-      };
-
-      expect(() => handleTrajectoryToolUsed(params)).toThrow(
-        'trajectory:tool-used assertion must have a string, string array, or object value',
-      );
-    });
-
-    it('rejects count objects without a name or pattern', () => {
-      const params: AssertionParams = {
-        ...defaultParams,
-        baseType: 'trajectory:tool-used',
-        assertion: {
-          type: 'trajectory:tool-used',
-          value: {
-            min: 1,
-          },
-        },
-        renderedValue: {
-          min: 1,
-        },
-      };
-
-      expect(() => handleTrajectoryToolUsed(params)).toThrow(
-        'trajectory:tool-used assertion object must include a name or pattern property',
-      );
-    });
+  it.each([
+    ['compose_*', { tone: 'friendly', citations: ['doc_1', 'doc_2'] }, 'compose_reply'],
+    ['mcp inventory/search_*', { query: 'quantum computing', limit: 3 }, 'search_inventory'],
+  ])('accepts the arguments alias and matches %s in exact mode', async (pattern, args, name) => {
+    const value = { pattern, mode: 'exact', arguments: args };
+    expect(await runTraceAssertion({ type, value }, trace)).toMatchObject(
+      verdict(true, `(exact) on tool:${name}`),
+    );
   });
 
-  describe('trajectory:tool-sequence', () => {
-    it('passes when tools are observed in order', () => {
-      const params: AssertionParams = {
-        ...defaultParams,
-        baseType: 'trajectory:tool-sequence',
-        assertion: {
-          type: 'trajectory:tool-sequence',
-          value: ['search_orders', 'compose_reply'],
-        },
-        renderedValue: ['search_orders', 'compose_reply'],
-      };
-
-      const result = handleTrajectoryToolSequence(params);
-      expect(result).toEqual({
-        pass: true,
-        score: 1,
-        reason:
-          'Observed tool sequence in order: tool:search_orders, tool:compose_reply. Actual tools: tool:search_orders, tool:search_inventory, tool:compose_reply',
-        assertion: params.assertion,
-      });
-    });
-
-    it('fails exact mode when there are additional tools', () => {
-      const params: AssertionParams = {
-        ...defaultParams,
-        baseType: 'trajectory:tool-sequence',
-        assertion: {
-          type: 'trajectory:tool-sequence',
-          value: createSearchThenReplySequence(),
-        },
-        renderedValue: createSearchThenReplySequence(),
-      };
-
-      const result = handleTrajectoryToolSequence(params);
-      expect(result).toEqual({
-        pass: false,
-        score: 0,
-        reason:
-          'Expected exact tool sequence of search_orders, compose_reply, but actual tools were tool:search_orders, tool:search_inventory, tool:compose_reply',
-        assertion: params.assertion,
-      });
-    });
-
-    it('passes exact mode when the sequence exactly matches', () => {
-      const params: AssertionParams = {
-        ...defaultParams,
-        assertionValueContext: {
-          ...defaultParams.assertionValueContext,
-          trace: {
-            ...mockTraceData,
-            spans: [
-              {
-                spanId: 'tool-1',
-                name: 'tool.call',
-                startTime: 1000,
-                endTime: 1100,
-                attributes: { 'tool.name': 'search_orders' },
-              },
-              {
-                spanId: 'tool-2',
-                name: 'tool.call',
-                startTime: 1200,
-                endTime: 1300,
-                attributes: { 'tool.name': 'compose_reply' },
-              },
-            ],
-          },
-        },
-        baseType: 'trajectory:tool-sequence',
-        assertion: {
-          type: 'trajectory:tool-sequence',
-          value: createSearchThenReplySequence(),
-        },
-        renderedValue: createSearchThenReplySequence(),
-      };
-
-      const result = handleTrajectoryToolSequence(params);
-      expect(result).toEqual({
-        pass: true,
-        score: 1,
-        reason: 'Observed exact tool sequence: tool:search_orders, tool:compose_reply',
-        assertion: params.assertion,
-      });
-    });
-
-    it('fails when an in-order sequence is not observed', () => {
-      const params: AssertionParams = {
-        ...defaultParams,
-        baseType: 'trajectory:tool-sequence',
-        assertion: {
-          type: 'trajectory:tool-sequence',
-          value: ['compose_reply', 'search_orders'],
-        },
-        renderedValue: ['compose_reply', 'search_orders'],
-      };
-
-      const result = handleTrajectoryToolSequence(params);
-      expect(result).toEqual({
-        pass: false,
-        score: 0,
-        reason:
-          'Expected tool "search_orders" was not observed in order. Actual tools: tool:search_orders, tool:search_inventory, tool:compose_reply',
-        assertion: params.assertion,
-      });
-    });
-
-    it('fails inverse sequence assertions when the forbidden sequence is present', () => {
-      const params: AssertionParams = {
-        ...defaultParams,
-        inverse: true,
-        baseType: 'trajectory:tool-sequence',
-        assertion: {
-          type: 'not-trajectory:tool-sequence',
-          value: ['search_orders', 'compose_reply'],
-        },
-        renderedValue: ['search_orders', 'compose_reply'],
-      };
-
-      const result = handleTrajectoryToolSequence(params);
-      expect(result).toEqual({
-        pass: false,
-        score: 0,
-        reason:
-          'Forbidden tool sequence was observed. Actual tools: tool:search_orders, tool:search_inventory, tool:compose_reply',
-        assertion: params.assertion,
-      });
-    });
-
-    it('passes inverse sequence assertions when the sequence is absent', () => {
-      const params: AssertionParams = {
-        ...defaultParams,
-        inverse: true,
-        baseType: 'trajectory:tool-sequence',
-        assertion: {
-          type: 'not-trajectory:tool-sequence',
-          value: ['compose_reply', 'search_orders'],
-        },
-        renderedValue: ['compose_reply', 'search_orders'],
-      };
-
-      const result = handleTrajectoryToolSequence(params);
-      expect(result).toEqual({
-        pass: true,
-        score: 1,
-        reason: 'Forbidden tool sequence was not observed',
-        assertion: params.assertion,
-      });
-    });
-
-    it('rejects object steps without a name or pattern', () => {
-      const params: AssertionParams = {
-        ...defaultParams,
-        baseType: 'trajectory:tool-sequence',
-        assertion: {
-          type: 'trajectory:tool-sequence',
-          value: [{ type: 'tool' }, 'compose_reply'],
-        },
-        renderedValue: [{ type: 'tool' }, 'compose_reply'],
-      };
-
-      expect(() => handleTrajectoryToolSequence(params)).toThrow(
-        'trajectory:tool-sequence assertion step 1 must include a name or pattern property',
-      );
-    });
-
-    it('rejects invalid sequence values', () => {
-      const params: AssertionParams = {
-        ...defaultParams,
-        baseType: 'trajectory:tool-sequence',
-        assertion: {
-          type: 'trajectory:tool-sequence',
-          value: 'search_orders',
-        },
-        renderedValue: 'search_orders',
-      };
-
-      expect(() => handleTrajectoryToolSequence(params)).toThrow(
-        'trajectory:tool-sequence assertion must have an array or object value',
-      );
-    });
-
-    it('rejects empty sequence objects', () => {
-      const params: AssertionParams = {
-        ...defaultParams,
-        baseType: 'trajectory:tool-sequence',
-        assertion: {
-          type: 'trajectory:tool-sequence',
-          value: {
-            steps: [],
-          },
-        },
-        renderedValue: {
-          steps: [],
-        },
-      };
-
-      expect(() => handleTrajectoryToolSequence(params)).toThrow(
-        'trajectory:tool-sequence assertion requires at least one expected step',
-      );
-    });
+  it('explains a payload mismatch with expected and observed arguments', async () => {
+    const value = { ...order, args: { order_id: '999' } };
+    const result = await runTraceAssertion({ type, value }, trace);
+    expect(result).toMatchObject({ pass: false, score: 0 });
+    expect(result.reason).toContain('"order_id":"999"');
+    expect(result.reason).toContain('"order_id":"123"');
   });
 
-  describe('trajectory:tool-args-match', () => {
-    it('passes when a tool call contains the expected argument subset', () => {
-      const params: AssertionParams = {
-        ...defaultParams,
-        baseType: 'trajectory:tool-args-match',
-        assertion: {
-          type: 'trajectory:tool-args-match',
-          value: {
-            name: 'search_orders',
-            args: createOrderIdArgs(),
-          },
-        },
-        renderedValue: {
-          name: 'search_orders',
-          args: createOrderIdArgs(),
-        },
-      };
+  it('distinguishes absent calls from absent arguments', async () => {
+    const assertion = { type, value: order } as const;
+    const other = createTrace([toolSpan('different')]);
+    const required = await runTraceAssertion(assertion, other);
+    expect(required).toMatchObject(verdict(false, 'No tool call matched "search_orders"'));
+    expect(required.reason).toContain('tool:different');
+    expect(await runTraceAssertion({ ...assertion, type: inverse }, other)).toMatchObject({
+      pass: true,
+      score: 1,
+    });
+    expect(
+      await runTraceAssertion(assertion, createTrace([toolSpan('search_orders')])),
+    ).toMatchObject(verdict(false, 'no arguments were captured'));
+  });
 
-      const result = handleTrajectoryToolArgsMatch(params);
-      expect(result).toEqual({
-        pass: true,
-        score: 1,
-        reason:
-          'Tool "search_orders" matched expected arguments (partial) on tool:search_orders. Args: {"order_id":"123","include_history":false}',
-        assertion: params.assertion,
-      });
+  const invalidDefaults = 'defaults must be an object';
+  const invalidIgnore = 'ignore must be a non-empty string';
+  it.each([
+    ['search_orders', 'object value'],
+    [{ args: {} }, 'name or pattern'],
+    [{ name: 'orders' }, 'args or arguments'],
+    [{ ...order, mode: 'excat' }, 'partial" or "exact'],
+    [{ ...order, defaults: null }, invalidDefaults],
+    [{ ...order, defaults: ['include_history'] }, invalidDefaults],
+    [{ ...order, defaults: 'include_history' }, invalidDefaults],
+    [{ ...order, defaults: 1 }, invalidDefaults],
+    [{ ...order, ignore: [5] }, invalidIgnore],
+    [{ ...order, ignore: [''] }, invalidIgnore],
+    [{ ...order, ignore: [null] }, invalidIgnore],
+    [{ ...order, ignore: [{ request_id: true }] }, invalidIgnore],
+  ])('rejects malformed matcher %j', async (value, message) => {
+    await expect(runTraceAssertion({ type, value }, trace)).rejects.toThrow(message);
+  });
+
+  describe('defaults', () => {
+    const pagination = { ...exact, defaults: { page: 1, page_size: 5 } };
+
+    it('selects the matching retry and reports its stripped default keys', async () => {
+      const attempts = createTrace([
+        toolSpan('orders', '{"status":"Q","page":2,"page_size":0}'),
+        toolSpan('orders', '{"status":"Q","page":1,"page_size":5}'),
+      ]);
+      const result = await runTraceAssertion({ type, value: pagination }, attempts);
+      expect(result).toMatchObject(verdict(true, 'Ignored default argument(s): page, page_size'));
+      expect(result.reason).toContain('"page_size":5');
     });
 
-    it('supports partial array matching for argument subsets', () => {
-      const params: AssertionParams = {
-        ...defaultParams,
-        baseType: 'trajectory:tool-args-match',
-        assertion: {
-          type: 'trajectory:tool-args-match',
-          value: createCitedReplyAssertion(),
-        },
-        renderedValue: createCitedReplyAssertion(),
-      };
-
-      const result = handleTrajectoryToolArgsMatch(params);
-      expect(result).toEqual({
-        pass: true,
-        score: 1,
-        reason:
-          'Tool "compose_reply" matched expected arguments (partial) on tool:compose_reply. Args: {"tone":"friendly","citations":["doc_1","doc_2"]}',
-        assertion: params.assertion,
-      });
+    it.each([
+      [{ status: 'Q' }, true],
+      [{ status: 'Q', page: 1 }, true],
+      [{ status: 'Q', page: 2 }, false],
+      [{ status: 'Q', pagination: { page: 1 } }, false],
+    ])('checks top-level defaults against %j', async (observed, pass) => {
+      expect(await matchOrder(observed, pagination)).toMatchObject({ pass });
     });
 
-    it('supports exact mode for argument matching', () => {
-      const params: AssertionParams = {
-        ...defaultParams,
-        baseType: 'trajectory:tool-args-match',
-        assertion: {
-          type: 'trajectory:tool-args-match',
-          value: createFriendlyReplyAssertion(),
-        },
-        renderedValue: createFriendlyReplyAssertion(),
-      };
-
-      const result = handleTrajectoryToolArgsMatch(params);
-      expect(result).toEqual({
-        pass: true,
-        score: 1,
-        reason:
-          'Tool "compose_*" matched expected arguments (exact) on tool:compose_reply. Args: {"tone":"friendly","citations":["doc_1","doc_2"]}',
-        assertion: params.assertion,
-      });
+    it('retains an unknown key alongside a matching default', async () => {
+      expect(
+        await matchOrder({ status: 'Q', page: 1, delete_database: true }, pagination),
+      ).toMatchObject(verdict(false, 'delete_database'));
     });
 
-    it('matches Vercel AI SDK spans end-to-end against expected args', () => {
-      const vercelTrace: TraceData = {
-        ...mockTraceData,
-        spans: [
-          {
-            spanId: 'vercel-span',
-            name: 'ai.toolCall',
-            startTime: 1000,
-            endTime: 1100,
-            attributes: {
-              'ai.toolCall.name': 'lookup_customer',
-              'ai.toolCall.args': '{"customer_id":"cust_1234","include_history":true}',
-              'ai.toolCall.result': '{"plan":"pro"}',
-            },
-          },
-        ],
+    it('supports false defaults through the arguments alias', async () => {
+      const value = {
+        name: 'search_orders',
+        mode: 'exact',
+        arguments: order.args,
+        defaults: { include_history: false },
       };
-      const params: AssertionParams = {
-        ...defaultParams,
-        assertionValueContext: { ...defaultParams.assertionValueContext, trace: vercelTrace },
-        baseType: 'trajectory:tool-args-match',
-        assertion: {
-          type: 'trajectory:tool-args-match',
-          value: createCustomerLookupAssertion(),
-        },
-        renderedValue: createCustomerLookupAssertion(),
-      };
-
-      const result = handleTrajectoryToolArgsMatch(params);
-      expect(result.pass).toBe(true);
-      expect(result.score).toBe(1);
-    });
-
-    it('fails when no matching tool arguments satisfy the expectation', () => {
-      const params: AssertionParams = {
-        ...defaultParams,
-        baseType: 'trajectory:tool-args-match',
-        assertion: {
-          type: 'trajectory:tool-args-match',
-          value: createDifferentOrderAssertion(),
-        },
-        renderedValue: createDifferentOrderAssertion(),
-      };
-
-      const result = handleTrajectoryToolArgsMatch(params);
-      expect(result).toEqual({
-        pass: false,
-        score: 0,
-        reason:
-          'No call to tool "search_orders" matched expected arguments (partial): {"order_id":"999"}. Observed args: {"order_id":"123","include_history":false}',
-        assertion: params.assertion,
-      });
-    });
-
-    it('fails when no tool call matches the requested tool', () => {
-      const params: AssertionParams = {
-        ...defaultParams,
-        baseType: 'trajectory:tool-args-match',
-        assertion: {
-          type: 'trajectory:tool-args-match',
-          value: {
-            name: 'missing_tool',
-            args: createOrderIdArgs(),
-          },
-        },
-        renderedValue: {
-          name: 'missing_tool',
-          args: createOrderIdArgs(),
-        },
-      };
-
-      const result = handleTrajectoryToolArgsMatch(params);
-      expect(result).toEqual({
-        pass: false,
-        score: 0,
-        reason:
-          'No tool call matched "missing_tool". Actual tools: tool:search_orders, tool:search_inventory, tool:compose_reply',
-        assertion: params.assertion,
-      });
-    });
-
-    it('fails when the tool is present but no arguments were captured', () => {
-      const params: AssertionParams = {
-        ...defaultParams,
-        assertionValueContext: {
-          ...defaultParams.assertionValueContext,
-          trace: {
-            ...mockTraceData,
-            spans: [
-              {
-                spanId: 'tool-without-args',
-                name: 'tool.call',
-                startTime: 1000,
-                endTime: 1100,
-                attributes: {
-                  'tool.name': 'search_orders',
-                },
-              },
-            ],
-          },
-        },
-        baseType: 'trajectory:tool-args-match',
-        assertion: {
-          type: 'trajectory:tool-args-match',
-          value: {
-            name: 'search_orders',
-            args: createOrderIdArgs(),
-          },
-        },
-        renderedValue: {
-          name: 'search_orders',
-          args: createOrderIdArgs(),
-        },
-      };
-
-      const result = handleTrajectoryToolArgsMatch(params);
-      expect(result).toEqual({
-        pass: false,
-        score: 0,
-        reason:
-          'Tool "search_orders" was observed but no arguments were captured. Actual tools: tool:search_orders',
-        assertion: params.assertion,
-      });
-    });
-
-    it('supports inverse assertions', () => {
-      const params: AssertionParams = {
-        ...defaultParams,
-        inverse: true,
-        baseType: 'trajectory:tool-args-match',
-        assertion: {
-          type: 'not-trajectory:tool-args-match',
-          value: {
-            name: 'search_orders',
-            args: createOrderIdArgs(),
-          },
-        },
-        renderedValue: {
-          name: 'search_orders',
-          args: createOrderIdArgs(),
-        },
-      };
-
-      const result = handleTrajectoryToolArgsMatch(params);
-      expect(result).toEqual({
-        pass: false,
-        score: 0,
-        reason:
-          'Forbidden argument match for tool "search_orders" was observed on tool:search_orders. Args: {"order_id":"123","include_history":false}',
-        assertion: params.assertion,
-      });
-    });
-
-    it('passes inverse assertions when no tool call matches the requested tool', () => {
-      const params: AssertionParams = {
-        ...defaultParams,
-        inverse: true,
-        baseType: 'trajectory:tool-args-match',
-        assertion: {
-          type: 'not-trajectory:tool-args-match',
-          value: {
-            name: 'missing_tool',
-            args: createOrderIdArgs(),
-          },
-        },
-        renderedValue: {
-          name: 'missing_tool',
-          args: createOrderIdArgs(),
-        },
-      };
-
-      const result = handleTrajectoryToolArgsMatch(params);
-      expect(result).toEqual({
-        pass: true,
-        score: 1,
-        reason:
-          'Forbidden argument match for tool "missing_tool" was not observed because no tool call matched it',
-        assertion: params.assertion,
-      });
-    });
-
-    it('rejects values without args', () => {
-      const params: AssertionParams = {
-        ...defaultParams,
-        baseType: 'trajectory:tool-args-match',
-        assertion: {
-          type: 'trajectory:tool-args-match',
-          value: {
-            name: 'search_orders',
-          },
-        },
-        renderedValue: {
-          name: 'search_orders',
-        },
-      };
-
-      expect(() => handleTrajectoryToolArgsMatch(params)).toThrow(
-        'trajectory:tool-args-match assertion must include an args or arguments property',
+      expect(await runTraceAssertion({ type, value }, trace)).toMatchObject(
+        verdict(true, 'Ignored default argument(s): include_history'),
       );
+      expect(
+        await runTraceAssertion({ type, value: { ...value, defaults: {} } }, trace),
+      ).toMatchObject({ pass: false });
     });
 
-    it('rejects invalid mode values', () => {
-      const params: AssertionParams = {
-        ...defaultParams,
-        baseType: 'trajectory:tool-args-match',
-        assertion: {
-          type: 'trajectory:tool-args-match',
-          value: {
-            name: 'search_orders',
-            mode: 'excat',
-            args: createOrderIdArgs(),
-          },
-        },
-        renderedValue: {
-          name: 'search_orders',
-          mode: 'excat',
-          args: createOrderIdArgs(),
-        },
+    it('requires a complete match for structured defaults and accepts null', async () => {
+      const value = {
+        ...exact,
+        defaults: { cursor: null, sort: { field: 'created', order: 'desc' } },
       };
-
-      expect(() => handleTrajectoryToolArgsMatch(params)).toThrow(
-        'trajectory:tool-args-match assertion mode must be "partial" or "exact"',
-      );
+      const observed = { status: 'Q', cursor: null, sort: { order: 'desc', field: 'created' } };
+      expect(await matchOrder(observed, value)).toMatchObject({ pass: true });
+      expect(
+        await matchOrder({ ...observed, sort: { ...observed.sort, limit: 1 } }, value),
+      ).toMatchObject({ pass: false });
     });
 
-    it('rejects non-object argument match values', () => {
-      const params: AssertionParams = {
-        ...defaultParams,
-        baseType: 'trajectory:tool-args-match',
-        assertion: {
-          type: 'trajectory:tool-args-match',
-          value: 'search_orders',
-        },
-        renderedValue: 'search_orders',
-      };
-
-      expect(() => handleTrajectoryToolArgsMatch(params)).toThrow(
-        'trajectory:tool-args-match assertion must have an object value',
-      );
-    });
-
-    it('rejects argument matchers without a name or pattern', () => {
-      const params: AssertionParams = {
-        ...defaultParams,
-        baseType: 'trajectory:tool-args-match',
-        assertion: {
-          type: 'trajectory:tool-args-match',
-          value: {
-            args: createOrderIdArgs(),
-          },
-        },
-        renderedValue: {
-          args: createOrderIdArgs(),
-        },
-      };
-
-      expect(() => handleTrajectoryToolArgsMatch(params)).toThrow(
-        'trajectory:tool-args-match assertion object must include a name or pattern property',
-      );
-    });
-
-    describe('defaults', () => {
-      it('passes in exact mode when an unexpected actual key matches a declared default', () => {
-        const params: AssertionParams = {
-          ...defaultParams,
-          baseType: 'trajectory:tool-args-match',
-          assertion: {
-            type: 'trajectory:tool-args-match',
-            value: createSearchHistoryAssertion('exact', false),
-          },
-          renderedValue: createSearchHistoryAssertion('exact', false),
-        };
-
-        const result = handleTrajectoryToolArgsMatch(params);
-        expect(result).toEqual({
-          pass: true,
-          score: 1,
-          reason:
-            'Tool "search_orders" matched expected arguments (exact) on tool:search_orders. Args: {"order_id":"123","include_history":false}. Ignored default argument(s): include_history',
-          assertion: params.assertion,
+    it.each(['partial', 'exact'])(
+      'strips an observed default before checking required %s arguments',
+      async (mode) => {
+        const args = { status: 'Q', page: 1 };
+        expect(await matchOrder(args, { ...pagination, mode, args })).toMatchObject({
+          pass: false,
         });
-      });
+      },
+    );
 
-      it('fails in exact mode when an actual key value differs from the declared default', () => {
-        const params: AssertionParams = {
-          ...defaultParams,
-          baseType: 'trajectory:tool-args-match',
-          assertion: {
-            type: 'trajectory:tool-args-match',
-            value: createSearchHistoryAssertion('exact', true),
-          },
-          renderedValue: createSearchHistoryAssertion('exact', true),
-        };
-
-        const result = handleTrajectoryToolArgsMatch(params);
-        expect(result.pass).toBe(false);
-        expect(result.score).toBe(0);
-        expect(result.reason).toContain(
-          'No call to tool "search_orders" matched expected arguments',
-        );
-      });
-
-      it('passes in exact mode when actual contains multiple keys all matching declared defaults', () => {
-        const allDefaultsTrace: TraceData = {
-          ...mockTraceData,
-          spans: [
-            {
-              spanId: 'span-all-defaults',
-              name: 'tool.call',
-              startTime: 1000,
-              endTime: 1100,
-              attributes: createToolTraceAttributes('{"status":"Q","page":1,"page_size":5}'),
-            },
-          ],
-        };
-        const params: AssertionParams = {
-          ...defaultParams,
-          assertionValueContext: {
-            ...defaultParams.assertionValueContext,
-            trace: allDefaultsTrace,
-          },
-          baseType: 'trajectory:tool-args-match',
-          assertion: createOrdersAssertion(),
-          renderedValue: createOrdersPaginationDefaultsAssertion(),
-        };
-
-        const result = handleTrajectoryToolArgsMatch(params);
-        expect(result.pass).toBe(true);
-      });
-
-      it('passes in exact mode when actual omits a key listed in defaults', () => {
-        const traceWithoutDefault: TraceData = {
-          ...mockTraceData,
-          spans: [
-            {
-              spanId: 'span-no-default',
-              name: 'tool.call',
-              startTime: 1000,
-              endTime: 1100,
-              attributes: {
-                'tool.name': 'orders',
-                'tool.arguments': '{"status":"Q"}',
-              },
-            },
-          ],
-        };
-        const params: AssertionParams = {
-          ...defaultParams,
-          assertionValueContext: {
-            ...defaultParams.assertionValueContext,
-            trace: traceWithoutDefault,
-          },
-          baseType: 'trajectory:tool-args-match',
-          assertion: createOrdersAssertion(),
-          renderedValue: createOrdersPaginationDefaultsAssertion(),
-        };
-
-        const result = handleTrajectoryToolArgsMatch(params);
-        expect(result.pass).toBe(true);
-      });
-
-      it('fails in exact mode when actual contains a hallucinated key not in args or defaults', () => {
-        const hallucinatedTrace: TraceData = {
-          ...mockTraceData,
-          spans: [
-            {
-              spanId: 'span-hallucinated',
-              name: 'tool.call',
-              startTime: 1000,
-              endTime: 1100,
-              attributes: {
-                'tool.name': 'orders',
-                'tool.arguments': '{"status":"Q","page":1,"delete_database":true}',
-              },
-            },
-          ],
-        };
-        const params: AssertionParams = {
-          ...defaultParams,
-          assertionValueContext: {
-            ...defaultParams.assertionValueContext,
-            trace: hallucinatedTrace,
-          },
-          baseType: 'trajectory:tool-args-match',
-          assertion: createPagedOrdersAssertion(),
-          renderedValue: createOrdersPageAssertion(),
-        };
-
-        const result = handleTrajectoryToolArgsMatch(params);
-        expect(result.pass).toBe(false);
-        expect(result.score).toBe(0);
-        expect(result.reason).toContain('delete_database');
-      });
-
-      it('treats empty defaults the same as no defaults', () => {
-        const params: AssertionParams = {
-          ...defaultParams,
-          baseType: 'trajectory:tool-args-match',
-          assertion: {
-            type: 'trajectory:tool-args-match',
-            value: createSearchWithoutDefaultsAssertion(),
-          },
-          renderedValue: createSearchWithoutDefaultsAssertion(),
-        };
-
-        const result = handleTrajectoryToolArgsMatch(params);
-        expect(result.pass).toBe(false);
-      });
-
-      it('supports defaults with structured values via deep equality', () => {
-        const structuredTrace: TraceData = {
-          ...mockTraceData,
-          spans: [
-            {
-              spanId: 'span-structured',
-              name: 'tool.call',
-              startTime: 1000,
-              endTime: 1100,
-              attributes: {
-                'tool.name': 'orders',
-                'tool.arguments': '{"status":"Q","sort":{"field":"created","order":"desc"}}',
-              },
-            },
-          ],
-        };
-        const params: AssertionParams = {
-          ...defaultParams,
-          assertionValueContext: {
-            ...defaultParams.assertionValueContext,
-            trace: structuredTrace,
-          },
-          baseType: 'trajectory:tool-args-match',
-          assertion: {
-            type: 'trajectory:tool-args-match',
-            value: createSortedOrdersAssertion(),
-          },
-          renderedValue: createSortedOrdersAssertion(),
-        };
-
-        const result = handleTrajectoryToolArgsMatch(params);
-        expect(result.pass).toBe(true);
-      });
-
-      it('still passes in partial mode when defaults are set', () => {
-        const params: AssertionParams = {
-          ...defaultParams,
-          baseType: 'trajectory:tool-args-match',
-          assertion: {
-            type: 'trajectory:tool-args-match',
-            value: createDefaultModeSearchAssertion(),
-          },
-          renderedValue: createDefaultModeSearchAssertion(),
-        };
-
-        const result = handleTrajectoryToolArgsMatch(params);
-        expect(result.pass).toBe(true);
-      });
-
-      it('rejects malformed defaults (array)', () => {
-        const params: AssertionParams = {
-          ...defaultParams,
-          baseType: 'trajectory:tool-args-match',
-          assertion: {
-            type: 'trajectory:tool-args-match',
-            value: {
-              name: 'search_orders',
-              args: { order_id: '123' },
-              defaults: ['include_history'] as unknown as Record<string, unknown>,
-            },
-          },
-          renderedValue: {
-            name: 'search_orders',
-            args: { order_id: '123' },
-            defaults: ['include_history'] as unknown as Record<string, unknown>,
-          },
-        };
-
-        expect(() => handleTrajectoryToolArgsMatch(params)).toThrow(
-          'trajectory:tool-args-match assertion defaults must be an object mapping argument names to default values',
-        );
-      });
-
-      it('matches the documented outcome table row "status:Q, page:1" using the example config', () => {
-        const docsTrace: TraceData = {
-          ...mockTraceData,
-          spans: [
-            {
-              spanId: 'span-docs-row-2',
-              name: 'tool.call',
-              startTime: 1000,
-              endTime: 1100,
-              attributes: createToolTraceAttributes('{"status":"Q","page":1}'),
-            },
-          ],
-        };
-        const params: AssertionParams = {
-          ...defaultParams,
-          assertionValueContext: { ...defaultParams.assertionValueContext, trace: docsTrace },
-          baseType: 'trajectory:tool-args-match',
-          assertion: createOrdersAssertion(),
-          renderedValue: createOrdersPaginationDefaultsAssertion(),
-        };
-
-        const result = handleTrajectoryToolArgsMatch(params);
-        expect(result.pass).toBe(true);
-      });
-
-      it('matches the documented outcome table row "status:Q, page:2" using the example config', () => {
-        const docsTrace: TraceData = {
-          ...mockTraceData,
-          spans: [
-            {
-              spanId: 'span-docs-row-4',
-              name: 'tool.call',
-              startTime: 1000,
-              endTime: 1100,
-              attributes: {
-                'tool.name': 'orders',
-                'tool.arguments': '{"status":"Q","page":2}',
-              },
-            },
-          ],
-        };
-        const params: AssertionParams = {
-          ...defaultParams,
-          assertionValueContext: { ...defaultParams.assertionValueContext, trace: docsTrace },
-          baseType: 'trajectory:tool-args-match',
-          assertion: createOrdersAssertion(),
-          renderedValue: createOrdersPaginationDefaultsAssertion(),
-        };
-
-        const result = handleTrajectoryToolArgsMatch(params);
-        expect(result.pass).toBe(false);
-      });
-
-      it('strips a null default value when actual emits null for that key', () => {
-        const nullTrace: TraceData = {
-          ...mockTraceData,
-          spans: [
-            {
-              spanId: 'span-null-default',
-              name: 'tool.call',
-              startTime: 1000,
-              endTime: 1100,
-              attributes: {
-                'tool.name': 'orders',
-                'tool.arguments': '{"status":"Q","cursor":null}',
-              },
-            },
-          ],
-        };
-        const params: AssertionParams = {
-          ...defaultParams,
-          assertionValueContext: { ...defaultParams.assertionValueContext, trace: nullTrace },
-          baseType: 'trajectory:tool-args-match',
-          assertion: {
-            type: 'trajectory:tool-args-match',
-            value: createNullCursorOrdersAssertion(),
-          },
-          renderedValue: createNullCursorOrdersAssertion(),
-        };
-
-        const result = handleTrajectoryToolArgsMatch(params);
-        expect(result.pass).toBe(true);
-      });
-
-      it('strips a key listed in defaults even when args also declares it (defaults applied first)', () => {
-        const collisionTrace: TraceData = {
-          ...mockTraceData,
-          spans: [
-            {
-              spanId: 'span-collision',
-              name: 'tool.call',
-              startTime: 1000,
-              endTime: 1100,
-              attributes: createToolTraceAttributes('{"status":"Q","page":1}'),
-            },
-          ],
-        };
-        const params: AssertionParams = {
-          ...defaultParams,
-          assertionValueContext: {
-            ...defaultParams.assertionValueContext,
-            trace: collisionTrace,
-          },
-          baseType: 'trajectory:tool-args-match',
-          assertion: {
-            type: 'trajectory:tool-args-match',
-            value: createExplicitPageOrdersAssertion(),
-          },
-          renderedValue: createExplicitPageOrdersAssertion(),
-        };
-
-        const result = handleTrajectoryToolArgsMatch(params);
-        expect(result.pass).toBe(false);
-      });
-
-      it('does not recurse into nested objects when stripping defaults (top-level only)', () => {
-        const nestedTrace: TraceData = {
-          ...mockTraceData,
-          spans: [
-            {
-              spanId: 'span-nested-default',
-              name: 'tool.call',
-              startTime: 1000,
-              endTime: 1100,
-              attributes: {
-                'tool.name': 'orders',
-                'tool.arguments': '{"status":"Q","pagination":{"page":1}}',
-              },
-            },
-          ],
-        };
-        const params: AssertionParams = {
-          ...defaultParams,
-          assertionValueContext: { ...defaultParams.assertionValueContext, trace: nestedTrace },
-          baseType: 'trajectory:tool-args-match',
-          assertion: createPagedOrdersAssertion(),
-          renderedValue: createOrdersPageAssertion(),
-        };
-
-        const result = handleTrajectoryToolArgsMatch(params);
-        expect(result.pass).toBe(false);
-      });
-
-      it('inverts correctly when defaults allow an otherwise-forbidden match', () => {
-        const params: AssertionParams = {
-          ...defaultParams,
-          inverse: true,
-          baseType: 'trajectory:tool-args-match',
-          assertion: {
-            type: 'not-trajectory:tool-args-match',
-            value: createSearchHistoryAssertion('exact', false),
-          },
-          renderedValue: createSearchHistoryAssertion('exact', false),
-        };
-
-        const result = handleTrajectoryToolArgsMatch(params);
-        expect(result.pass).toBe(false);
-        expect(result.reason).toContain('Forbidden argument match');
-      });
-
-      it('surfaces the stripped keys in the pass reason when multiple defaults are tolerated', () => {
-        const allDefaultsTrace: TraceData = {
-          ...mockTraceData,
-          spans: [
-            {
-              spanId: 'span-reason-defaults',
-              name: 'tool.call',
-              startTime: 1000,
-              endTime: 1100,
-              attributes: createToolTraceAttributes('{"status":"Q","page":1,"page_size":5}'),
-            },
-          ],
-        };
-        const params: AssertionParams = {
-          ...defaultParams,
-          assertionValueContext: {
-            ...defaultParams.assertionValueContext,
-            trace: allDefaultsTrace,
-          },
-          baseType: 'trajectory:tool-args-match',
-          assertion: createOrdersAssertion(),
-          renderedValue: createOrdersPaginationDefaultsAssertion(),
-        };
-
-        const result = handleTrajectoryToolArgsMatch(params);
-        expect(result.pass).toBe(true);
-        expect(result.reason).toContain('Ignored default argument(s): page, page_size');
-      });
-
-      it('does not append the ignored-defaults note when nothing was stripped', () => {
-        const params: AssertionParams = {
-          ...defaultParams,
-          baseType: 'trajectory:tool-args-match',
-          assertion: {
-            type: 'trajectory:tool-args-match',
-            value: createSearchHistoryAssertion('partial', true),
-          },
-          renderedValue: createSearchHistoryAssertion('partial', true),
-        };
-
-        // The observed call has include_history:false, which does not equal the
-        // declared default (true), so nothing is stripped and no note is added.
-        const result = handleTrajectoryToolArgsMatch(params);
-        expect(result.pass).toBe(true);
-        expect(result.reason).not.toContain('Ignored default');
-      });
-
-      it('does not let a hallucinated __proto__ argument escape exact matching when defaults are set', () => {
-        const protoTrace: TraceData = {
-          ...mockTraceData,
-          spans: [
-            {
-              spanId: 'span-proto-default',
-              name: 'tool.call',
-              startTime: 1000,
-              endTime: 1100,
-              attributes: {
-                'tool.name': 'orders',
-                'tool.arguments': '{"status":"Q","__proto__":{"polluted":true}}',
-              },
-            },
-          ],
-        };
-        const params: AssertionParams = {
-          ...defaultParams,
-          assertionValueContext: { ...defaultParams.assertionValueContext, trace: protoTrace },
-          baseType: 'trajectory:tool-args-match',
-          assertion: createPagedOrdersAssertion(),
-          renderedValue: createOrdersPageAssertion(),
-        };
-
-        // A non-default __proto__ key must be preserved through stripping so exact
-        // mode still rejects it as a hallucinated extra (matching no-defaults behavior).
-        const result = handleTrajectoryToolArgsMatch(params);
-        expect(result.pass).toBe(false);
-        // The prototype must not have been mutated by the stripping rebuild.
-        expect(({} as Record<string, unknown>).polluted).toBeUndefined();
-      });
-
-      it('fails in partial mode when a key in both args and defaults is stripped to nothing', () => {
-        const collisionTrace: TraceData = {
-          ...mockTraceData,
-          spans: [
-            {
-              spanId: 'span-partial-collision',
-              name: 'tool.call',
-              startTime: 1000,
-              endTime: 1100,
-              attributes: createToolTraceAttributes('{"status":"Q","page":1}'),
-            },
-          ],
-        };
-        const params: AssertionParams = {
-          ...defaultParams,
-          assertionValueContext: { ...defaultParams.assertionValueContext, trace: collisionTrace },
-          baseType: 'trajectory:tool-args-match',
-          assertion: {
-            type: 'trajectory:tool-args-match',
-            value: {
-              name: 'orders',
-              // partial (default) mode; page is listed in BOTH args and defaults
-              args: { status: 'Q', page: 1 },
-              defaults: { page: 1 },
-            },
-          },
-          renderedValue: {
-            name: 'orders',
-            args: { status: 'Q', page: 1 },
-            defaults: { page: 1 },
-          },
-        };
-
-        // Documented footgun: stripping removes page before the subset check, so the
-        // explicitly-asserted page:1 can no longer be satisfied.
-        const result = handleTrajectoryToolArgsMatch(params);
-        expect(result.pass).toBe(false);
-      });
-
-      it('applies defaults when the expected payload uses the arguments alias', () => {
-        const params: AssertionParams = {
-          ...defaultParams,
-          baseType: 'trajectory:tool-args-match',
-          assertion: {
-            type: 'trajectory:tool-args-match',
-            value: createLegacyArgumentsSearchAssertion(),
-          },
-          renderedValue: createLegacyArgumentsSearchAssertion(),
-        };
-
-        const result = handleTrajectoryToolArgsMatch(params);
-        expect(result.pass).toBe(true);
-      });
-
-      it('treats defaults as a no-op when the actual payload is a top-level array', () => {
-        const arrayTrace: TraceData = {
-          ...mockTraceData,
-          spans: [
-            {
-              spanId: 'span-array-args',
-              name: 'tool.call',
-              startTime: 1000,
-              endTime: 1100,
-              attributes: {
-                'tool.name': 'orders',
-                'tool.arguments': '[1,2,3]',
-              },
-            },
-          ],
-        };
-        const params: AssertionParams = {
-          ...defaultParams,
-          assertionValueContext: { ...defaultParams.assertionValueContext, trace: arrayTrace },
-          baseType: 'trajectory:tool-args-match',
-          assertion: {
-            type: 'trajectory:tool-args-match',
-            value: createArrayArgumentsOrdersAssertion(),
-          },
-          renderedValue: createArrayArgumentsOrdersAssertion(),
-        };
-
-        const result = handleTrajectoryToolArgsMatch(params);
-        expect(result.pass).toBe(true);
-      });
-
-      it.each([
-        ['null', null],
-        ['string', 'include_history'],
-        ['number', 1],
-      ])('rejects malformed defaults (%s)', (_label, malformed) => {
-        const params: AssertionParams = {
-          ...defaultParams,
-          baseType: 'trajectory:tool-args-match',
-          assertion: {
-            type: 'trajectory:tool-args-match',
-            value: {
-              name: 'search_orders',
-              args: { order_id: '123' },
-              defaults: malformed as unknown as Record<string, unknown>,
-            },
-          },
-          renderedValue: {
-            name: 'search_orders',
-            args: { order_id: '123' },
-            defaults: malformed as unknown as Record<string, unknown>,
-          },
-        };
-
-        expect(() => handleTrajectoryToolArgsMatch(params)).toThrow(
-          'trajectory:tool-args-match assertion defaults must be an object mapping argument names to default values',
-        );
-      });
-
-      it('strips a literal "*" default only when the observed value is exactly "*"', () => {
-        // A default of "*" is an ordinary value compared with deep equality — it must not
-        // act as an any-value wildcard (#9842); use `ignore` to drop a key unconditionally.
-        const runWithFields = (fields: string) => {
-          const trace: TraceData = {
-            ...mockTraceData,
-            spans: [
-              {
-                spanId: 'literal-star-default',
-                name: 'tool.call',
-                startTime: 1000,
-                endTime: 1100,
-                attributes: {
-                  'tool.name': 'search_orders',
-                  'tool.arguments': JSON.stringify({ status: 'Q', fields }),
-                },
-              },
-            ],
-          };
-          const value = {
-            name: 'search_orders',
-            mode: 'exact',
-            args: { status: 'Q' },
-            defaults: { fields: '*' },
-          };
-          return handleTrajectoryToolArgsMatch({
-            ...defaultParams,
-            assertionValueContext: { ...defaultParams.assertionValueContext, trace },
-            baseType: 'trajectory:tool-args-match',
-            assertion: { type: 'trajectory:tool-args-match', value },
-            renderedValue: value,
-          } as AssertionParams);
-        };
-
-        const stripped = runWithFields('*');
-        expect(stripped.pass).toBe(true);
-        expect(stripped.reason).toContain('Ignored default argument(s): fields');
-
-        expect(runWithFields('ssn,password').pass).toBe(false);
-      });
+    it('keeps partial matching when an extra argument differs from its default', async () => {
+      const result = await runTraceAssertion(
+        { type, value: { ...order, defaults: { include_history: true } } },
+        trace,
+      );
+      expect(result.pass).toBe(true);
+      expect(result.reason).not.toContain('Ignored default');
     });
 
-    describe('ignore', () => {
-      const makeIgnoreParams = (
-        toolArgs: Record<string, unknown> | unknown[] | string,
-        value: Record<string, unknown>,
-        inverse = false,
-      ): AssertionParams => {
-        const argsJson = typeof toolArgs === 'string' ? toolArgs : JSON.stringify(toolArgs);
-        const trace: TraceData = {
-          ...mockTraceData,
-          spans: [
-            {
-              spanId: 'ignore-tool-call',
-              name: 'tool.call',
-              startTime: 1000,
-              endTime: 1100,
-              attributes: { 'tool.name': 'search_orders', 'tool.arguments': argsJson },
-            },
-          ],
-        };
-        return {
-          ...defaultParams,
-          inverse,
-          assertionValueContext: { ...defaultParams.assertionValueContext, trace },
-          baseType: 'trajectory:tool-args-match',
-          assertion: { type: 'trajectory:tool-args-match', value },
-          renderedValue: value,
-        } as AssertionParams;
-      };
-
-      it('drops an ignored key regardless of value in exact mode', () => {
-        const value = {
-          name: 'search_orders',
-          mode: 'exact',
-          args: { status: 'Q' },
-          ignore: ['request_id'],
-        };
-
-        expect(
-          handleTrajectoryToolArgsMatch(makeIgnoreParams({ status: 'Q', request_id: 'a' }, value))
-            .pass,
-        ).toBe(true);
-        expect(
-          handleTrajectoryToolArgsMatch(makeIgnoreParams({ status: 'Q', request_id: 'z' }, value))
-            .pass,
-        ).toBe(true);
-      });
-
-      it('drops an ignored key across varying value types', () => {
-        const value = {
-          name: 'search_orders',
-          mode: 'exact',
-          args: { status: 'Q' },
-          ignore: ['cursor'],
-        };
-
-        for (const cursor of ['eyJvZmZzZXQiOjQyfQ==', null, 0, { page: 3 }]) {
-          expect(
-            handleTrajectoryToolArgsMatch(makeIgnoreParams({ status: 'Q', cursor }, value)).pass,
-          ).toBe(true);
-        }
-      });
-
-      it('accepts a bare string ignore value', () => {
-        const result = handleTrajectoryToolArgsMatch(
-          makeIgnoreParams(
-            { status: 'Q', request_id: 'abc' },
-            { name: 'search_orders', mode: 'exact', args: { status: 'Q' }, ignore: 'request_id' },
-          ),
-        );
-        expect(result.pass).toBe(true);
-      });
-
-      it('still fails on a non-ignored hallucinated argument', () => {
-        const result = handleTrajectoryToolArgsMatch(
-          makeIgnoreParams(
-            { status: 'Q', request_id: 'abc', delete_database: true },
-            { name: 'search_orders', mode: 'exact', args: { status: 'Q' }, ignore: ['request_id'] },
-          ),
-        );
-        expect(result.pass).toBe(false);
-      });
-
-      it('strips the ignored key from the expected payload too', () => {
-        // request_id is declared in args but ignored, so the agent omitting it still passes.
-        const result = handleTrajectoryToolArgsMatch(
-          makeIgnoreParams(
-            { status: 'Q' },
-            {
-              name: 'search_orders',
-              mode: 'exact',
-              args: { status: 'Q', request_id: 'expected' },
-              ignore: ['request_id'],
-            },
-          ),
-        );
-        expect(result.pass).toBe(true);
-      });
-
-      it('composes with defaults and reports both in the pass reason', () => {
-        const result = handleTrajectoryToolArgsMatch(
-          makeIgnoreParams(
-            { status: 'Q', page: 1, request_id: 'abc' },
-            {
-              name: 'search_orders',
-              mode: 'exact',
-              args: { status: 'Q' },
-              defaults: { page: 1 },
-              ignore: ['request_id'],
-            },
-          ),
-        );
-        expect(result.pass).toBe(true);
-        expect(result.reason).toContain('Ignored argument(s): request_id');
-        expect(result.reason).toContain('Ignored default argument(s): page');
-      });
-
-      it('works in partial mode', () => {
-        const result = handleTrajectoryToolArgsMatch(
-          makeIgnoreParams(
-            { status: 'Q', request_id: 'abc' },
-            {
-              name: 'search_orders',
-              mode: 'partial',
-              args: { status: 'Q' },
-              ignore: ['request_id'],
-            },
-          ),
-        );
-        expect(result.pass).toBe(true);
-      });
-
-      it('inverts correctly', () => {
-        const result = handleTrajectoryToolArgsMatch(
-          makeIgnoreParams(
-            { status: 'Q', request_id: 'abc' },
-            { name: 'search_orders', mode: 'exact', args: { status: 'Q' }, ignore: ['request_id'] },
-            true,
-          ),
-        );
-        expect(result.pass).toBe(false);
-      });
-
-      it('does not let a hallucinated __proto__ argument escape exact matching', () => {
-        const result = handleTrajectoryToolArgsMatch(
-          makeIgnoreParams('{"status":"Q","__proto__":{"polluted":true},"request_id":"abc"}', {
-            name: 'search_orders',
-            mode: 'exact',
-            args: { status: 'Q' },
-            ignore: ['request_id'],
-          }),
-        );
-        expect(result.pass).toBe(false);
-      });
-
-      it('treats ignore as a no-op when the actual payload is a top-level array', () => {
-        const result = handleTrajectoryToolArgsMatch(
-          makeIgnoreParams('["a","b"]', {
-            name: 'search_orders',
-            mode: 'exact',
-            args: ['a', 'b'],
-            ignore: ['request_id'],
-          }),
-        );
-        expect(result.pass).toBe(true);
-      });
-
-      it('treats entries containing glob characters as key patterns', () => {
-        const result = handleTrajectoryToolArgsMatch(
-          makeIgnoreParams(
-            { status: 'Q', request_id: 'a1', order_id: 'b2' },
-            { name: 'search_orders', mode: 'exact', args: { status: 'Q' }, ignore: ['*_id'] },
-          ),
-        );
-        expect(result.pass).toBe(true);
-        expect(result.reason).toContain('Ignored argument(s): request_id, order_id');
-      });
-
-      it('still fails when a glob pattern does not cover a hallucinated key', () => {
-        const result = handleTrajectoryToolArgsMatch(
-          makeIgnoreParams(
-            { status: 'Q', request_id: 'a1', delete_database: true },
-            { name: 'search_orders', mode: 'exact', args: { status: 'Q' }, ignore: ['*_id'] },
-          ),
-        );
-        expect(result.pass).toBe(false);
-      });
-
-      it('supports single-character ? glob patterns', () => {
-        const result = handleTrajectoryToolArgsMatch(
-          makeIgnoreParams(
-            { status: 'Q', v1: 'x' },
-            { name: 'search_orders', mode: 'exact', args: { status: 'Q' }, ignore: ['v?'] },
-          ),
-        );
-        expect(result.pass).toBe(true);
-      });
-
-      it('treats a plain entry as an exact match, not a substring or pattern', () => {
-        // "request" must not strip "request_id"; only an exact key or glob does.
-        const result = handleTrajectoryToolArgsMatch(
-          makeIgnoreParams(
-            { status: 'Q', request_id: 'a1' },
-            { name: 'search_orders', mode: 'exact', args: { status: 'Q' }, ignore: ['request'] },
-          ),
-        );
-        expect(result.pass).toBe(false);
-      });
-
-      it.each([
-        ['number', [5]],
-        ['empty string', ['']],
-        ['null', [null]],
-        ['object', [{ request_id: true }]],
-      ])('rejects malformed ignore entries (%s)', (_label, malformed) => {
-        const params = makeIgnoreParams(
-          { status: 'Q' },
-          {
-            name: 'search_orders',
-            mode: 'exact',
-            args: { status: 'Q' },
-            ignore: malformed as unknown as string[],
-          },
-        );
-        expect(() => handleTrajectoryToolArgsMatch(params)).toThrow(
-          'trajectory:tool-args-match assertion ignore must be a non-empty string or an array of non-empty strings',
-        );
+    it('compares a literal "*" default by value (#9842)', async () => {
+      const value = { ...exact, defaults: { fields: '*' } };
+      expect(await matchOrder({ status: 'Q', fields: '*' }, value)).toMatchObject(
+        verdict(true, 'Ignored default argument(s): fields'),
+      );
+      expect(await matchOrder({ status: 'Q', fields: 'ssn,password' }, value)).toMatchObject({
+        pass: false,
       });
     });
   });
 
-  describe('trajectory:step-count', () => {
-    it('counts steps by type', () => {
-      const params: AssertionParams = {
-        ...defaultParams,
-        baseType: 'trajectory:step-count',
-        assertion: {
-          type: 'trajectory:step-count',
-          value: createSingleCommandCountAssertion(),
-        },
-        renderedValue: createSingleCommandCountAssertion(),
+  describe('ignore', () => {
+    it('matches nested object subsets after ignoring a bare key in the expected payload', async () => {
+      const value = {
+        name: 'orders',
+        args: { status: 'Q', items: [{ sku: 'ABC' }], request_id: 'expected' },
+        ignore: 'request_id',
       };
-
-      const result = handleTrajectoryStepCount(params);
-      expect(result).toEqual({
-        pass: true,
-        score: 1,
-        reason:
-          'Matched 1 trajectory step(s) for type=command (expected 1-1). Matches: command:ls -la',
-        assertion: params.assertion,
-      });
+      const observed = { status: 'Q', items: [{ sku: 'ABC', price: 25 }], extra: 1 };
+      expect(await matchOrder(observed, value)).toMatchObject({ pass: true });
     });
 
-    it('counts steps by pattern', () => {
-      const params: AssertionParams = {
-        ...defaultParams,
-        baseType: 'trajectory:step-count',
-        assertion: {
-          type: 'trajectory:step-count',
-          value: createSpanPatternAssertion('reasoning*'),
-        },
-        renderedValue: createSpanPatternAssertion('reasoning*'),
+    it('reports ignored keys alongside defaults in exact mode', async () => {
+      const value = {
+        ...exact,
+        args: { status: 'Q', request_id: 'expected' },
+        defaults: { page_size: 5 },
+        ignore: ['request_id', 'cursor', 'attempt', 'page'],
       };
-
-      const result = handleTrajectoryStepCount(params);
-      expect(result).toEqual({
-        pass: true,
-        score: 1,
-        reason:
-          'Matched 1 trajectory step(s) for pattern=reasoning* (expected at least 1). Matches: reasoning:reasoning_plan',
-        assertion: params.assertion,
-      });
-    });
-
-    it('supports max-only count assertions', () => {
-      const params: AssertionParams = {
-        ...defaultParams,
-        baseType: 'trajectory:step-count',
-        assertion: {
-          type: 'trajectory:step-count',
-          value: createMaximumToolCountAssertion(),
+      const result = await matchOrder(
+        {
+          status: 'Q',
+          page_size: 5,
+          request_id: 'different',
+          cursor: null,
+          attempt: 0,
+          page: { number: 3 },
         },
-        renderedValue: createMaximumToolCountAssertion(),
-      };
-
-      const result = handleTrajectoryStepCount(params);
-      expect(result).toEqual({
-        pass: true,
-        score: 1,
-        reason:
-          'Matched 3 trajectory step(s) for type=tool (expected at most 3). Matches: tool:search_orders, tool:search_inventory, tool:compose_reply',
-        assertion: params.assertion,
-      });
-    });
-
-    it('supports inverse count assertions', () => {
-      const params: AssertionParams = {
-        ...defaultParams,
-        inverse: true,
-        baseType: 'trajectory:step-count',
-        assertion: {
-          type: 'not-trajectory:step-count',
-          value: createMinimumToolCountAssertion(),
-        },
-        renderedValue: createMinimumToolCountAssertion(),
-      };
-
-      const result = handleTrajectoryStepCount(params);
-      expect(result).toEqual({
-        pass: true,
-        score: 1,
-        reason: 'Trajectory step count did not satisfy the forbidden range',
-        assertion: params.assertion,
-      });
-    });
-
-    it('rejects count assertions without min or max', () => {
-      const params: AssertionParams = {
-        ...defaultParams,
-        baseType: 'trajectory:step-count',
-        assertion: {
-          type: 'trajectory:step-count',
-          value: {
-            type: 'tool',
-          },
-        },
-        renderedValue: {
-          type: 'tool',
-        },
-      };
-
-      expect(() => handleTrajectoryStepCount(params)).toThrow(
-        'trajectory:step-count assertion must include a min or max property',
+        value,
       );
+      expect(result.pass).toBe(true);
+      expect(result.reason).toContain('Ignored argument(s): request_id, cursor, attempt, page');
+      expect(result.reason).toContain('Ignored default argument(s): page_size');
     });
 
-    it('rejects non-object count assertions', () => {
-      const params: AssertionParams = {
-        ...defaultParams,
-        baseType: 'trajectory:step-count',
-        assertion: {
-          type: 'trajectory:step-count',
-          value: 'tool',
-        },
-        renderedValue: 'tool',
-      };
-
-      expect(() => handleTrajectoryStepCount(params)).toThrow(
-        'trajectory:step-count assertion must have an object value',
+    it('applies * and ? globs to the observed keys', async () => {
+      const value = { ...exact, ignore: ['*_id', 'v?'] };
+      const observed = { status: 'Q', request_id: 'a1', order_id: 'b2', v1: 'x' };
+      expect(await matchOrder(observed, value)).toMatchObject(
+        verdict(true, 'request_id, order_id'),
       );
+      expect(await matchOrder({ ...observed, v12: 'x' }, value)).toMatchObject({ pass: false });
+    });
+
+    it.each([
+      ['request', { request_id: 1 }],
+      ['request_id', { REQUEST_ID: 1 }],
+      ['request_id', { request_id: 1, delete_database: true }],
+      ['*_id', { request_id: 1, delete_database: true }],
+    ])('keeps unexpected arguments outside %s in %j', async (ignore, args) => {
+      expect(
+        await matchOrder({ status: 'Q', ...args }, { ...exact, ignore: [ignore] }),
+      ).toMatchObject({ pass: false });
     });
   });
+
+  it('preserves unexpected __proto__ keys while stripping defaults and ignored arguments', async () => {
+    const value = { ...exact, defaults: { page: 1 }, ignore: ['request_id'] };
+    const observed = '{"status":"Q","__proto__":{"polluted":true},"request_id":"abc","page":1}';
+    expect(await matchOrder(observed, value)).toMatchObject({ pass: false });
+    expect({}).not.toHaveProperty('polluted');
+  });
+
+  it('preserves a top-level array when applying defaults and ignore', async () => {
+    const value = { ...exact, args: ['a', 'b'], defaults: { 0: 'a' }, ignore: ['1'] };
+    expect(await matchOrder(['a', 'b'], value)).toMatchObject({ pass: true });
+    expect(await matchOrder(['a', 'c'], value)).toMatchObject({ pass: false });
+  });
+
+  it('inverts a match after applying defaults and ignore', async () => {
+    const observed = createTrace([
+      toolSpan('orders', '{"status":"Q","page":1,"request_id":"abc"}'),
+    ]);
+    const value = { ...exact, defaults: { page: 1 }, ignore: ['request_id'] };
+    const result = await runTraceAssertion({ type: inverse, value }, observed);
+    expect(result).toMatchObject(verdict(false, 'Forbidden argument match for tool "orders"'));
+    expect(result.reason).toContain('"request_id":"abc"');
+  });
+});
+
+describe('trajectory:step-count', () => {
+  const type = 'trajectory:step-count';
+
+  it.each([
+    [
+      'exec_command',
+      '{"cmd":"cat repo/tickets/TICKET-014.md","workdir":"/tmp/ws"}',
+      'exec_command',
+      'cat repo/tickets/TICKET-014.md',
+    ],
+    ['local_shell', '{"command":"ls -la /tmp","timeout":30}', 'tool local_shell', 'ls -la /tmp'],
+    [
+      'shell',
+      '{"commands":["cat skills/discount-review/SKILL.md","python3 skills/discount-review/scripts/analyze_discount_policy.py skill_fixture/repo"]}',
+      'cat',
+      'cat skills/discount-review/SKILL.md; python3 skills/discount-review/scripts/analyze_discount_policy.py skill_fixture/repo',
+    ],
+    [
+      'exec_command',
+      '{"cmd":["python","-m","pytest"],"workdir":"/ws"}',
+      'python',
+      'python -m pytest',
+    ],
+    [' Shell ', '{"cmd":"pwd"}', 'Shell', 'pwd'],
+  ])('counts %s with payload %s by its %s alias', async (tool, args, alias, command) => {
+    const calls = createTrace([toolSpan(tool, args)]);
+    for (const pattern of [alias, command]) {
+      const value = { type: 'command', pattern, min: 1, max: 1 };
+      expect(await runTraceAssertion({ type, value }, calls)).toMatchObject(
+        verdict(true, `command:${command}`),
+      );
+    }
+  });
+
+  it('extends built-in command tools with configured names and requires a command payload', async () => {
+    const calls = createTrace([
+      toolSpan('bash', '{"cmd":"pytest tests/"}'),
+      toolSpan('exec_command', '{"workdir":"/tmp"}'),
+      toolSpan('shell', '{"cmd":"echo hello"}'),
+    ]);
+    const configured = { ...calls, metadata: { commandToolNames: [123, '', '  ', ' BASH '] } };
+    const assertion = { type, value: { type: 'tool', min: 1, max: 1 } } as const;
+    expect(await runTraceAssertion(assertion, calls)).toMatchObject(
+      verdict(false, 'tool:bash, tool:exec_command'),
+    );
+    expect(await runTraceAssertion(assertion, configured)).toMatchObject(
+      verdict(true, 'tool:exec_command'),
+    );
+    const value = { type: 'command', min: 2, max: 2 };
+    expect(await runTraceAssertion({ type, value }, configured)).toMatchObject(
+      verdict(true, 'command:pytest tests/, command:echo hello'),
+    );
+  });
+
+  it('keeps a generic SQL query out of search results', async () => {
+    const calls = createTrace([
+      { name: 'sql.query', attributes: { query: 'SELECT * FROM users' } },
+      { name: 'document_search', attributes: { query: 'refund policy' } },
+      toolSpan('lookup'),
+    ]);
+    const value = { type: ['span', 'search'], min: 2, max: 2 };
+    expect(await runTraceAssertion({ type, value }, calls)).toMatchObject(
+      verdict(true, 'span:sql.query, search:refund policy'),
+    );
+  });
+
+  it.each([
+    [{ type: 'command', pattern: 'ls', min: 1, max: 1 }, 'command:ls -la'],
+    [{ type: 'span', min: 1, max: 1 }, 'span:chat gpt-5'],
+    [{ pattern: 'reasoning', min: 1 }, 'reasoning:reasoning_plan'],
+    [{ type: 'tool', max: 3 }, 'tool:search_orders, tool:search_inventory, tool:compose_reply'],
+  ])('counts steps selected by %j', async (value, matches) => {
+    const assertion = { type, value } as const;
+    expect(await runTraceAssertion(assertion, trace)).toMatchObject({
+      assertion,
+      ...verdict(true, matches),
+    });
+  });
+
+  it('negates the forbidden count range', async () => {
+    const result = await runTraceAssertion(
+      { type: 'not-trajectory:step-count', value: { type: 'tool', min: 4 } },
+      trace,
+    );
+    expect(result).toMatchObject(verdict(true, 'forbidden range'));
+  });
+
+  it.each([
+    [{ type: 'tool' }, 'min or max'],
+    ['tool', 'object value'],
+  ])('rejects invalid bounds %j', async (value, message) => {
+    await expect(runTraceAssertion({ type, value }, trace)).rejects.toThrow(message);
+  });
+});
+
+it.each([
+  'trajectory:tool-used',
+  'not-trajectory:tool-used',
+  'trajectory:step-count',
+  'not-trajectory:step-count',
+] as const)('rejects invalid bounds for %s before applying negation', async (type) => {
+  for (const bounds of [
+    { min: -1 },
+    { max: Infinity },
+    { min: 1.5 },
+    { min: 0, max: 'invalid' },
+    { max: null },
+    { min: 2, max: 1 },
+  ]) {
+    await expect(
+      runTraceAssertion({ type, value: { pattern: 'missing', ...bounds } }, trace),
+    ).rejects.toThrow(/min|max/);
+  }
+  const result = await runTraceAssertion({ type, value: { pattern: 'missing', max: 0 } }, trace);
+  expect(result.pass).toBe(!type.startsWith('not-'));
 });

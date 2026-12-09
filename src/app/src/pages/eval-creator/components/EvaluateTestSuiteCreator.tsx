@@ -304,7 +304,7 @@ const EvaluateTestSuiteCreator = () => {
                 </div>
 
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-                  <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
+                  <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap lg:hidden">
                     {setupSteps.map((step) => {
                       const summaryStatus = step.required
                         ? step.isComplete
@@ -436,47 +436,10 @@ const EvaluateTestSuiteCreator = () => {
                   <StepSection
                     stepNumber={1}
                     title="Choose Providers"
-                    description="Select what to evaluate: AI models, HTTP/WebSocket APIs, Python scripts, or custom code."
+                    description="Add a model, API, or script to test. Add more to compare results side by side."
                     isComplete={normalizedProviders.length > 0}
                     isRequired
                     count={normalizedProviders.length}
-                    guidance={
-                      normalizedProviders.length === 0 ? (
-                        <InfoBox variant="help">
-                          <strong>What are providers?</strong>
-                          <p className="mt-1">
-                            Providers are the systems you want to test. This can be:
-                          </p>
-                          <ul className="mt-2 space-y-1 list-disc list-inside ml-2">
-                            <li>
-                              <strong>AI Models</strong> - OpenAI GPT, Anthropic Claude, Google
-                              Gemini, etc.
-                            </li>
-                            <li>
-                              <strong>HTTP/WebSocket APIs</strong> - Your own API endpoints or
-                              third-party services
-                            </li>
-                            <li>
-                              <strong>Python Scripts</strong> - Custom Python code or agent
-                              frameworks (LangChain, CrewAI, etc.)
-                            </li>
-                            <li>
-                              <strong>JavaScript/Local Providers</strong> - Custom implementations
-                            </li>
-                          </ul>
-                          <p className="mt-2">
-                            <strong>Getting started:</strong> Select at least one provider below.
-                            You can compare multiple providers side-by-side.
-                          </p>
-                        </InfoBox>
-                      ) : (
-                        <InfoBox variant="subtle">
-                          <strong>Pro tip:</strong> Testing multiple providers helps you find the
-                          best option for your use case. Compare different models, API versions, or
-                          custom implementations to optimize for quality, cost, and latency.
-                        </InfoBox>
-                      )
-                    }
                   >
                     <ErrorBoundary
                       FallbackComponent={ErrorFallback}

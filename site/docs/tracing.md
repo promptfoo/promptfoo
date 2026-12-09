@@ -63,6 +63,10 @@ The following providers support automatic tracing. Model and agent providers can
 | OpenAI-compatible (Deepseek, Perplexity, etc.) | ✓ (inherited)     |
 | Cloudflare AI                                  | ✓ (inherited)     |
 
+The Anthropic provider also sends its span's trace context with each request, so spans from
+[Claude API tracing](https://platform.claude.com/docs/en/manage-claude/opentelemetry/api) join the
+eval's trace. See [Anthropic tracing](/docs/providers/anthropic/#tracing).
+
 ### GenAI Span Attributes
 
 Instrumented model and agent calls can include these attributes on their GenAI spans:
@@ -89,6 +93,7 @@ Instrumented model and agent calls can include these attributes on their GenAI s
 - `gen_ai.usage.cache_read.input_tokens` - Input tokens read from the provider's prompt cache
 - `gen_ai.usage.cache_creation.input_tokens` - Input tokens written to the provider's prompt cache
 - `gen_ai.response.finish_reasons` - Finish/stop reasons
+- `gen_ai.response.id` and `gen_ai.response.model` - Response ID and model, when the provider reports them
 
 **Promptfoo-specific Attributes:**
 
@@ -842,7 +847,7 @@ async function compareModels(prompt, context) {
 
 ## Red Team Tracing
 
-When running [red team tests](/docs/red-team/), tracing provides a powerful capability: **traces from your application's internal operations can be fed back to adversarial attack strategies**, allowing them to craft more sophisticated attacks based on what they observe.
+During [red team tests](/docs/red-team/), attack strategies can use application traces to adapt their next attempt based on observed model calls, tool executions, guardrails, and errors.
 
 This creates a feedback loop where:
 
