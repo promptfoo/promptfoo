@@ -295,3 +295,20 @@ describe('Completion errors', () => {
     expect(result.error).not.toContain('TypeError');
   });
 });
+
+it.each([
+  ['length', 'length'],
+  ['end_turn', 'stop'],
+  ['stop', 'stop'],
+  ['constructor', 'constructor'],
+])('surfaces completion reason %s as %s', async (raw, expected) => {
+  reply({ ...response, choices: [{ text: 'Completed', finish_reason: raw }] });
+  expect(await provider().callApi('Hello')).toMatchObject({
+    output: 'Completed',
+    finishReason: expected,
+  });
+});
+it('omits absent completion reasons', async () => {
+  reply();
+  expect(await provider().callApi('Hello')).not.toHaveProperty('finishReason');
+});
