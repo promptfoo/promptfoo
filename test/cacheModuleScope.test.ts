@@ -1,56 +1,88 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import * as primaryCache from '../src/cache';
+import { runEval } from '../src/evaluator';
+import { mockHttp } from './providers/mockHttp';
 
-const { fetchWithRetries } = vi.hoisted(() => ({ fetchWithRetries: vi.fn() }));
-vi.mock('../src/util/fetch/index', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../src/util/fetch/index')>()),
-  fetchWithRetries,
-}));
-
-afterEach(() => {
-  vi.resetAllMocks();
-});
+import type { ApiProvider } from '../src/types';
 
 async function loadCopies() {
   vi.resetModules();
-  const first = await import('../src/cache');
-  vi.resetModules();
   const second = await import('../src/cache');
   const agentic = await import('../src/providers/agentic-utils');
-  first.enableCache();
-  return { first, second, agentic };
+  primaryCache.enableCache();
+  return { first: primaryCache, second, agentic };
 }
 
 describe('cache policy across module copies', () => {
-  it('shares explicit toggles while giving the current scope precedence', async () => {
+  const send = mockHttp('PROMPTFOO_CACHE_');
+
+  it('shares explicit defaults across module copies while preserving scoped overrides', async () => {
     const { first, second } = await loadCopies();
     first.disableCache();
-    expect(second.isCacheEnabled()).toBe(false);
-    await first.withCacheEnabled(true, async () => expect(second.isCacheEnabled()).toBe(true));
-    expect(second.isCacheEnabled()).toBe(false);
-    second.enableCache();
+    try {
+      expect(second.isCacheEnabled()).toBe(false);
+      await first.withCacheEnabled(true, async () => expect(second.isCacheEnabled()).toBe(true));
+      expect(second.isCacheEnabled()).toBe(false);
+    } finally {
+      second.enableCache();
+    }
     expect(first.isCacheEnabled()).toBe(true);
   });
 
-  it('skips HTTP cache reads and writes without changing the other copy default', async () => {
-    const { first, second } = await loadCopies();
-    expect(first.fetchWithCache).not.toBe(second.fetchWithCache);
-    let requests = 0;
-    fetchWithRetries.mockImplementation(async () => Response.json({ output: ++requests }));
-    const request = () => second.fetchWithCache('https://example.test/cache-policy', {}, 1000);
-    const warm = await request();
-    expect(warm.data).toEqual({ output: 1 });
-    await first.withCacheEnabled(false, async () => {
-      expect(second.isCacheEnabled()).toBe(false);
-      const fresh = await request();
-      expect(fresh.cached).toBe(false);
-      expect(fresh.data).toEqual({ output: 2 });
-    });
-    expect(second.isCacheEnabled()).toBe(true);
-    const cached = await request();
-    expect(cached.cached).toBe(true);
-    expect(cached.data).toEqual({ output: 1 });
-    expect(requests).toBe(2);
-  });
+  it.each(['global', 'evaluation'])(
+    'bypasses HTTP cache reads and writes in a separately imported provider under the %s policy',
+    async (policy) => {
+      const { first, second } = await loadCopies();
+      expect(second.fetchWithCache).not.toBe(first.fetchWithCache);
+      send
+        .mockResolvedValueOnce(Response.json({ answer: 'warm' }))
+        .mockResolvedValueOnce(Response.json({ answer: 'fresh' }));
+      const fetch = () =>
+        second.fetchWithCache<{ answer: string }>('https://example.test/' + policy, {}, 1000);
+      const provider: ApiProvider = {
+        id: () => 'external',
+        callApi: async (_prompt, context) => {
+          const response = await fetch();
+          return {
+            output: {
+              answer: response.data.answer,
+              bustCache: context?.bustCache,
+              enabled: second.isCacheEnabled(),
+              cached: response.cached,
+            },
+          };
+        },
+      };
+      await fetch();
+      if (policy === 'global') {
+        first.disableCache();
+      }
+      try {
+        const [row] = await runEval({
+          delay: 0,
+          promptIdx: 0,
+          testIdx: 0,
+          repeatIndex: 0,
+          isRedteam: false,
+          prompt: { raw: 'question', label: 'question' },
+          test: {},
+          provider,
+          evaluateOptions: policy === 'evaluation' ? { cache: false } : {},
+        });
+        expect(row.response?.output).toEqual({
+          answer: 'fresh',
+          bustCache: true,
+          enabled: false,
+          cached: false,
+        });
+      } finally {
+        first.enableCache();
+      }
+      expect(second.isCacheEnabled()).toBe(true);
+      expect(await fetch()).toMatchObject({ cached: true, data: { answer: 'warm' } });
+      expect(send).toHaveBeenCalledTimes(2);
+    },
+  );
 
   it('disables agentic reads and writes while concurrent cached calls stay enabled', async () => {
     const { first, second, agentic } = await loadCopies();
