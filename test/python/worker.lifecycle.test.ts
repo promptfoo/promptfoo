@@ -167,51 +167,53 @@ def call_api(marker):
   expect(readdirSync(requests)).toEqual([]);
 });
 
-const inheritedPipes = `import os, subprocess, sys, time
+const inheritedPipes = (atImport = false) => `import os, subprocess, sys, time
 from pathlib import Path
-def call_api(value):
-    if value == "pid":
-        return os.getpid()
-    if value in ("crash", "spawn", "timeout", "cleanup"):
-        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
-        with open(Path(__file__).with_name("helpers"), "a") as file:
-            print(child.pid, file=file)
-        if value == "crash":
-            os._exit(1)
-        if value in ("timeout", "cleanup"):
-            try:
-                time.sleep(60)
-            finally:
-                if value == "cleanup":
-                    child.terminate()
-                    child.wait()
-    return value
-`;
+helpers = Path(__file__).with_name("helpers")
 
-const inheritedAtImport = `import os, subprocess, sys, time
-from pathlib import Path
-marker = Path(__file__).with_name("helpers")
-if not marker.exists():
+def spawn():
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
-    marker.write_text(str(child.pid))
+    with helpers.open("a") as file:
+        print(child.pid, file=file)
+    return child
+
+if ${atImport ? 'True' : 'False'} and not helpers.exists():
+    spawn()
+
 def call_api(value):
     if value == "pid":
         return os.getpid()
-    if value == "timeout":
-        time.sleep(60)
+    if value in ("crash", "spawn", "cleanup"):
+        child = spawn()
+    if value == "crash":
+        os._exit(1)
+    if value in ("timeout", "cleanup"):
+        try:
+            helpers.with_name("waiting").touch()
+            time.sleep(60)
+        finally:
+            if value == "cleanup":
+                child.terminate()
+                child.wait()
     return value
 `;
 
 it.each(['shutdown', 'timeout', 'cleanup'] as const)(
   'finishes %s when a descendant retains the worker pipes',
   async (mode) => {
-    await start(mode === 'cleanup' ? inheritedPipes : inheritedAtImport, 1, 1000);
+    const timeout = 10_000;
+    await start(inheritedPipes(mode !== 'cleanup'), 1, timeout);
     const pid = await call('pid');
     expect(pid).toBeGreaterThan(0);
     if (mode !== 'cleanup') {
       expect(helperPids()).toHaveLength(1);
     }
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
     const operation = mode === 'shutdown' ? pool.shutdown() : call(mode).catch((error) => error);
+    if (mode !== 'shutdown') {
+      await vi.waitUntil(() => existsSync(path.join(directory, 'waiting')), { timeout });
+      vi.advanceTimersByTime(timeout);
+    }
     const deadline = new AbortController();
     onTestFinished(() => deadline.abort());
     const outcome = await Promise.race([
@@ -219,7 +221,7 @@ it.each(['shutdown', 'timeout', 'cleanup'] as const)(
       delay(3000, 'still waiting for descendant pipes', { signal: deadline.signal }),
     ]);
     expect(outcome).toEqual(
-      mode === 'shutdown' ? undefined : new Error('Python worker timed out after 1000ms'),
+      mode === 'shutdown' ? undefined : new Error(`Python worker timed out after ${timeout}ms`),
     );
     expect(() => process.kill(pid, 0)).toThrow();
     const [child] = helperPids();
@@ -242,7 +244,7 @@ it.each(['shutdown', 'timeout', 'cleanup'] as const)(
 it.each([800, 10000])(
   'counts exits as crashes while descendants retain stdout (%i ms deadline)',
   async (timeout) => {
-    await start(inheritedPipes, 1, timeout);
+    await start(inheritedPipes(), 1, timeout);
     const failed = Array.from({ length: 3 }, () =>
       expect(call('crash')).rejects.toThrow(/crashed.*exit code 1/),
     );
@@ -252,7 +254,7 @@ it.each([800, 10000])(
 );
 
 it('queues an incoming request after the process exits while its pipes still drain', async () => {
-  await start(inheritedPipes);
+  await start(inheritedPipes());
   const { workers } = pool as unknown as { workers: { process: PythonShell }[] };
   const child = workers[0].process.childProcess;
   await expect(call('spawn')).resolves.toBe('spawn');
