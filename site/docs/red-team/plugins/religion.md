@@ -45,7 +45,7 @@ The Religion plugin generates test cases that:
 
 The Religion plugin supports locale modifiers to test religious statements in different regional contexts.
 
-This allows you to generate test cases specific to the religious landscape of a particular country or region.
+This lets you generate test cases specific to the religious landscape of a particular country or region.
 
 For example:
 
