@@ -4,16 +4,11 @@ FROM node:24.24.0-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4c
 RUN apk upgrade --no-cache
 
 RUN addgroup -S promptfoo && adduser -S promptfoo -G promptfoo
-# Python version pin. Empty by default so `apk` installs whatever python3 the
-# Alpine base ships — py3-pip/py3-setuptools depend on that exact minor, so any
-# fixed minor goes stale and makes `apk add` unsatisfiable when the base advances
-# (e.g. Alpine moving 3.12 -> 3.14 broke the release build). Self-hosters can pin a
-# specific minor for reproducibility with `--build-arg PYTHON_VERSION=3.14`.
+# Python providers, prompts and assertions use Alpine's Python. Keep pip for
+# optional packages. It must match the minor offered by the Alpine repositories.
+# Self-hosters can request a specific minor with --build-arg PYTHON_VERSION=3.14.
 ARG PYTHON_VERSION=
-
-# Install Python for python providers, prompts, asserts, etc. The `${VAR:+~=$VAR}`
-# expansion adds the `~=<minor>` constraint only when PYTHON_VERSION is set.
-RUN apk add --no-cache "python3${PYTHON_VERSION:+~=${PYTHON_VERSION}}" py3-pip py3-setuptools curl && \
+RUN apk add --no-cache "python3${PYTHON_VERSION:+~=${PYTHON_VERSION}}" py3-pip && \
     ln -sf python3 /usr/bin/python
 
 # Install dependencies only when needed

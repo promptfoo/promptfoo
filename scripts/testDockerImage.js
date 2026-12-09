@@ -210,6 +210,7 @@ def call_api(prompt, options, context):
   }
 
   // pip puts CLIs such as modelaudit in the non-root user's script directory.
+  run('python', ['-m', 'pip', '--version']);
   const userScripts = path.join(run('python3', ['-m', 'site', '--user-base']), 'bin');
   const stub = path.join(userScripts, 'modelaudit');
   fs.mkdirSync(userScripts, { recursive: true });
