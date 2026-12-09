@@ -21,47 +21,11 @@ interface CountCacheEntry {
   timestamp: number;
 }
 
-interface CountQueryState {
-  invalidated: boolean;
-}
-
 // Simple in-memory cache for counts with 5-minute TTL
 const countCache = new Map<string, CountCacheEntry>();
 const CACHE_TTL = 5 * 60 * 1000; // 5 minutes
-const activeCountQueries = new Map<string, Set<CountQueryState>>();
-
-function beginCountQuery(evalId: string): CountQueryState {
-  const query = { invalidated: false };
-  const activeQueries = activeCountQueries.get(evalId);
-  if (activeQueries) {
-    activeQueries.add(query);
-  } else {
-    activeCountQueries.set(evalId, new Set([query]));
-  }
-  return query;
-}
-
-function finishCountQuery(evalId: string, query: CountQueryState): void {
-  const activeQueries = activeCountQueries.get(evalId);
-  activeQueries?.delete(query);
-  if (activeQueries?.size === 0) {
-    activeCountQueries.delete(evalId);
-  }
-}
-
-function invalidateCountQueries(evalId?: string): void {
-  if (evalId) {
-    for (const query of activeCountQueries.get(evalId) ?? []) {
-      query.invalidated = true;
-    }
-    return;
-  }
-  for (const queries of activeCountQueries.values()) {
-    for (const query of queries) {
-      query.invalidated = true;
-    }
-  }
-}
+// Removing an entry detaches all pending reads for that eval from the cache.
+const activeCountQueries = new Map<string, { pending: number }>();
 
 async function getResultCount(evalId: string, distinct: boolean): Promise<number> {
   const cacheKey = `${distinct ? 'distinct' : 'total'}:${evalId}`;
@@ -74,7 +38,9 @@ async function getResultCount(evalId: string, distinct: boolean): Promise<number
     return cached.count;
   }
 
-  const query = beginCountQuery(evalId);
+  const query = activeCountQueries.get(evalId) ?? { pending: 0 };
+  query.pending++;
+  activeCountQueries.set(evalId, query);
   try {
     const db = await getDb();
     const start = Date.now();
@@ -94,13 +60,15 @@ async function getResultCount(evalId: string, distinct: boolean): Promise<number
       `${distinct ? 'Distinct count' : 'Total row count'} query for eval ${evalId}: ${count} in ${duration}ms`,
     );
 
-    if (!query.invalidated) {
+    if (activeCountQueries.get(evalId) === query) {
       countCache.set(cacheKey, { count, timestamp: Date.now() });
     }
 
     return count;
   } finally {
-    finishCountQuery(evalId, query);
+    if (--query.pending === 0 && activeCountQueries.get(evalId) === query) {
+      activeCountQueries.delete(evalId);
+    }
   }
 }
 
@@ -127,11 +95,12 @@ export function getTotalResultRowCount(evalId: string): Promise<number> {
 }
 
 export function clearCountCache(evalId?: string) {
-  invalidateCountQueries(evalId);
   if (evalId) {
+    activeCountQueries.delete(evalId);
     countCache.delete(`distinct:${evalId}`);
     countCache.delete(`total:${evalId}`);
   } else {
+    activeCountQueries.clear();
     countCache.clear();
   }
 }

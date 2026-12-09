@@ -61,6 +61,20 @@ describe('evalPerformance concurrent invalidation', () => {
     expect(databaseMocks.runCountQuery).toHaveBeenCalledTimes(2);
   });
 
+  it('lets a fresh read refill the cache after an older invalidated query finishes', async () => {
+    const old = deferred<Array<{ count: number }>>();
+    const fresh = deferred<Array<{ count: number }>>();
+    databaseMocks.runCountQuery.mockReturnValueOnce(old.promise).mockReturnValueOnce(fresh.promise);
+    const first = getCachedResultsCount('eval');
+    invalidateEvaluationCache('eval');
+    const second = getCachedResultsCount('eval');
+    old.resolve([{ count: 0 }]);
+    expect(await first).toBe(0);
+    fresh.resolve([{ count: 2 }]);
+    expect(await second).toBe(2);
+    expect(await getCachedResultsCount('eval')).toBe(2);
+    expect(databaseMocks.runCountQuery).toHaveBeenCalledTimes(2);
+  });
   it.each([
     ['scoped', (evalId: string) => invalidateEvaluationCache(evalId)],
     ['global', () => clearCountCache()],
