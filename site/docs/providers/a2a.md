@@ -207,6 +207,10 @@ providers:
 Use `mode: stream` to call `POST /message:stream` and consume Server-Sent Events (SSE). Promptfoo
 returns one final `ProviderResponse` when the stream closes or a terminal task state is reached.
 
+When a terminal task or malformed event ends processing before the stream closes, the provider
+cancels the remaining response body and releases its reader. Cleanup errors do not replace the
+task result or the original stream error.
+
 ```yaml
 providers:
   - id: a2a:https://agent.example.com/a2a/v1
