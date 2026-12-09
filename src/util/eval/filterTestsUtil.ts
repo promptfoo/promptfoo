@@ -95,7 +95,30 @@ export async function filterTestsByResults(
     return [];
   }
 
-  const filteredResults = results.results.filter(filterFn);
+  const tests = testSuite.tests;
+  // A renamed test (including a reordered CSV row) still owns its saved session
+  // when its inputs and provider match exactly one current definition.
+  const filteredResults = results.results.filter(filterFn).map((result) => {
+    if (!result.testCase?.description) {
+      return result;
+    }
+    let match: TestCase | undefined;
+    for (const test of tests) {
+      const unnamed = { ...test, description: undefined };
+      if (
+        resultIsForTestCase(result, unnamed) ||
+        resultIsForTestCase(result, mergeDefaultVars(unnamed, testSuite.defaultTest))
+      ) {
+        if (match || test.description === result.testCase.description) {
+          return result;
+        }
+        match = test;
+      }
+    }
+    return match
+      ? { ...result, testCase: { ...result.testCase, description: match.description } }
+      : result;
+  });
   logger.debug(
     `[filterTestsByResults] Found ${filteredResults.length} matching results out of ${results.results.length} total`,
   );
@@ -121,6 +144,8 @@ export async function filterTestsByResults(
   // When a match is found, we restore runtime variables (like _conversation, sessionId)
   // from the result into the test so they're available during re-evaluation.
   const matchedTests: Tests = [];
+  const legacyMatches = new Set<string>();
+  const matchedResultKeys = new Set<string>();
 
   for (const test of testSuite.tests) {
     const testWithDefaults = mergeDefaultVars(test, testSuite.defaultTest);
@@ -162,6 +187,14 @@ export async function filterTestsByResults(
     }
 
     if (matchedResult) {
+      matchedResultKeys.add(getResultTestKey(matchedResult));
+      if (!matchedResult.testCase?.description) {
+        const key = getTestCaseDeduplicationKey({ ...test, description: undefined });
+        if (legacyMatches.has(key)) {
+          continue;
+        }
+        legacyMatches.add(key);
+      }
       matchedTests.push(restoreRuntimeVars(test, matchedResult));
     }
   }
@@ -175,7 +208,6 @@ export async function filterTestsByResults(
   // that exist in results but not in the config file.
   const extractedTests: TestCase[] = [];
   const extractedTestKeys = new Set<string>();
-  const matchedResultKeys = new Set<string>();
 
   // Track which results matched config tests
   const matchedTestsWithDefaults = matchedTests.map((test) =>
@@ -203,27 +235,6 @@ export async function filterTestsByResults(
     if (!result.testCase) {
       logger.debug('[filterTestsByResults] Skipping result without testCase data for extraction');
       continue;
-    }
-
-    // Reordering CSV or JSON rows changes generated labels. Keep the current
-    // definition when the row's variables and provider uniquely identify it.
-    const rowLabel = /^Row #\d+$/;
-    if (rowLabel.test(result.testCase.description ?? '')) {
-      const matches = testSuite.tests.filter((test) => {
-        if (!rowLabel.test(test.description ?? '')) {
-          return false;
-        }
-        const unnamed = { ...test, description: undefined };
-        return (
-          resultIsForTestCase(result, mergeDefaultVars(unnamed, testSuite.defaultTest)) ||
-          resultIsForTestCase(result, unnamed)
-        );
-      });
-      if (matches.length === 1) {
-        matchedTests.push(restoreRuntimeVars(matches[0], result));
-        matchedResultKeys.add(resultKey);
-        continue;
-      }
     }
 
     if (extractedTestFilter && !extractedTestFilter(result.testCase)) {

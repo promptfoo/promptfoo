@@ -4,6 +4,50 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.127.0](https://github.com/promptfoo/promptfoo/compare/0.126.0...0.127.0) (2026-12-02)
+
+### ⚠ BREAKING CHANGES
+
+- **deps:** update proxy-agent and reject FTP-hosted PAC ([#12614](https://github.com/promptfoo/promptfoo/issues/12614))
+- **deps:** Promptfoo requires Node.js ^22.22.2, ^24.15.0 or >=26.
+
+### Features
+
+- **providers:** add portable Bedrock Converse schemas ([#11825](https://github.com/promptfoo/promptfoo/issues/11825)) ([a931683](https://github.com/promptfoo/promptfoo/commit/a931683e505cef9a603e677543a352ce64cdfe61))
+- **providers:** add portable Gemini config schemas ([#11824](https://github.com/promptfoo/promptfoo/issues/11824)) ([07a2023](https://github.com/promptfoo/promptfoo/commit/07a2023104fb1b2f9ee23d4ca306a1a4ec344e11))
+- **providers:** expose LiteLLM config schemas ([#12613](https://github.com/promptfoo/promptfoo/issues/12613)) ([018fc35](https://github.com/promptfoo/promptfoo/commit/018fc35538aed22d3cc04debea3ca42719a846da))
+- **providers:** expose Vertex Responses config schemas ([#12643](https://github.com/promptfoo/promptfoo/issues/12643)) ([44770eb](https://github.com/promptfoo/promptfoo/commit/44770eb1c2acad8b6f0892a17b28618b722314b1))
+- **providers:** support config.model for Vertex Responses ([#12785](https://github.com/promptfoo/promptfoo/issues/12785)) ([1b84a3b](https://github.com/promptfoo/promptfoo/commit/1b84a3b07e9288235c080785a17b6449701748e3))
+- **providers:** support OpenAI on Google Cloud ([#11905](https://github.com/promptfoo/promptfoo/issues/11905)) ([a6c2dff](https://github.com/promptfoo/promptfoo/commit/a6c2dff2c2ef8d2c4bbc1560e3bfdff074ae6b70))
+- **redteam:** add AIUC-1 framework preset ([#12484](https://github.com/promptfoo/promptfoo/issues/12484)) ([7648777](https://github.com/promptfoo/promptfoo/commit/76487778a5036ab70a8a4569e2e960329c520d11))
+- **redteam:** configure Vertex OpenAI Responses in the UI ([#12583](https://github.com/promptfoo/promptfoo/issues/12583)) ([8304fbf](https://github.com/promptfoo/promptfoo/commit/8304fbf1967a46b337b571c325abb10cc17565cd))
+
+### Bug Fixes
+
+- **deps:** require patched glob for the CLI and Storybook ([#12449](https://github.com/promptfoo/promptfoo/issues/12449)) ([04ab49c](https://github.com/promptfoo/promptfoo/commit/04ab49ccca3242b0309a60919c5c9180dc5b6703))
+- **deps:** require patched parse5 ([#12473](https://github.com/promptfoo/promptfoo/issues/12473)) ([ee3713d](https://github.com/promptfoo/promptfoo/commit/ee3713d7efdbb44f95d30db84cb8fdee538f8c00))
+- **deps:** update anthropic packages ([#12498](https://github.com/promptfoo/promptfoo/issues/12498)) ([eb0f11f](https://github.com/promptfoo/promptfoo/commit/eb0f11f41fbe906a8f939179c0ccd7566769e56d))
+- **deps:** update anthropic packages ([#12631](https://github.com/promptfoo/promptfoo/issues/12631)) ([87557c7](https://github.com/promptfoo/promptfoo/commit/87557c71f6bb50b79724cb680f38f0ed56013717))
+- **deps:** update anthropic packages ([#12742](https://github.com/promptfoo/promptfoo/issues/12742)) ([67a4b00](https://github.com/promptfoo/promptfoo/commit/67a4b0014222524745675d0ec4829cccf4a58b82))
+- **deps:** update dependency @anthropic-ai/sdk to v1.8.0 ([#12532](https://github.com/promptfoo/promptfoo/issues/12532)) ([3c2c86d](https://github.com/promptfoo/promptfoo/commit/3c2c86d3a173df1242b698f0c40fe4112a77288d))
+- **deps:** update dependency @hono/node-server to v2.1.11 ([#12751](https://github.com/promptfoo/promptfoo/issues/12751)) ([7e348d8](https://github.com/promptfoo/promptfoo/commit/7e348d87abad6d0dbe3fc702853beaae7f8fba7b))
+- **deps:** update dependency @hono/node-server to v2.1.7 ([#12551](https://github.com/promptfoo/promptfoo/issues/12551)) ([8f42ad9](https://github.com/promptfoo/promptfoo/commit/8f42ad9f74d6fe8ce507bf799dfb479e853e858a))
+- **deps:** update dependency @hono/node-server to v2.1.8 ([#12571](https://github.com/promptfoo/promptfoo/issues/12571)) ([6fe0e19](https://github.com/promptfoo/promptfoo/commit/6fe0e193a0e76ad452ca1b2b4f49f90aa799c1bd))
+- **deps:** update dependency @hono/node-server to v2.1.9 ([#12640](https://github.com/promptfoo/promptfoo/issues/12640)) ([eea6747](https://github.com/promptfoo/promptfoo/commit/eea6747e5be8f3489a469d96f9ca844e73c6ebae))
+- **deps:** update dependency @modelcontextprotocol/server-filesystem to v2.4.0 ([#12745](https://github.com/promptfoo/promptfoo/issues/12745)) ([70dc62d](https://github.com/promptfoo/promptfoo/commit/70dc62d04c2849970392a98165ddab4ea7eb6229))
+- **deps:** update dependency minimatch to v11.0.9 ([#12633](https://github.com/promptfoo/promptfoo/issues/12633)) ([7f18085](https://github.com/promptfoo/promptfoo/commit/7f180855a96d634940fee22cbf7fb9cb676d71a0))
+- **deps:** update Inquirer and supported Node.js releases ([#12531](https://github.com/promptfoo/promptfoo/issues/12531)) ([d3d91a8](https://github.com/promptfoo/promptfoo/commit/d3d91a8e877e0f0dbcc946b6d0fceaeea44fc7de))
+- **deps:** update opentelemetry ([#12499](https://github.com/promptfoo/promptfoo/issues/12499)) ([60424a1](https://github.com/promptfoo/promptfoo/commit/60424a1e7532d24eafc9b0fb0d103d43a841501f))
+- **deps:** update proxy-agent and reject FTP-hosted PAC ([#12614](https://github.com/promptfoo/promptfoo/issues/12614)) ([0ffeacd](https://github.com/promptfoo/promptfoo/commit/0ffeacd7bf1d41a53af0800fc4c6fb9e7bffe255))
+- **deps:** update XML and docs dependencies ([#12776](https://github.com/promptfoo/promptfoo/issues/12776)) ([7f3ed47](https://github.com/promptfoo/promptfoo/commit/7f3ed47c5243434d8c5b0fdcdb8a1f97a1f9bd91))
+- **eval:** honor explicit replay output paths ([#12735](https://github.com/promptfoo/promptfoo/issues/12735)) ([8084e71](https://github.com/promptfoo/promptfoo/commit/8084e71abd5c48551615f1a6312e5cbc36839a4d))
+- **eval:** preserve CLI vars on resume ([#12547](https://github.com/promptfoo/promptfoo/issues/12547)) ([a488833](https://github.com/promptfoo/promptfoo/commit/a488833212311e63ecd8cfd586c2e59eda51afb7))
+- **eval:** preserve custom filters in JSON prompts ([#12486](https://github.com/promptfoo/promptfoo/issues/12486)) ([1b7e4e5](https://github.com/promptfoo/promptfoo/commit/1b7e4e54ae5a35587babf705000c2a034eb5091f))
+- **examples:** require patched pypdf for RAG ingestion ([#12615](https://github.com/promptfoo/promptfoo/issues/12615)) ([772b59a](https://github.com/promptfoo/promptfoo/commit/772b59a6b32e531ecea3369e78c396ad49c59d92))
+- **providers:** allow HTTP requests without a body ([#12788](https://github.com/promptfoo/promptfoo/issues/12788)) ([dd39a60](https://github.com/promptfoo/promptfoo/commit/dd39a60c8d2787bcefb5de88af28a1eb438dcde6))
+- **providers:** classify transient WebSocket close codes for retries ([#10287](https://github.com/promptfoo/promptfoo/issues/10287)) ([4993336](https://github.com/promptfoo/promptfoo/commit/4993336bbd6ebc2c79201e82b92b7fd6645a4984))
+- **webui:** honor the runtime telemetry opt-out ([#12750](https://github.com/promptfoo/promptfoo/issues/12750)) ([c21a066](https://github.com/promptfoo/promptfoo/commit/c21a0665e0440a157cd690ff9601e65f27702615))
+
 ## [0.126.0](https://github.com/promptfoo/promptfoo/compare/0.125.1...0.126.0) (2026-11-18)
 
 ### ⚠ BREAKING CHANGES
