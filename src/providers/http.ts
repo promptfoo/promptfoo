@@ -21,10 +21,7 @@ import { HttpTlsFieldsSchema } from '../contracts/providerConfig/httpTls';
 import { getEnvString } from '../envars';
 import { importModule } from '../esm';
 import logger from '../logger';
-import {
-  createDecompressionInterceptor,
-  stripDecompressionHeaders,
-} from '../util/fetch/decompress';
+import { createDecompressionInterceptor } from '../util/fetch/decompress';
 import {
   maybeLoadConfigFromExternalFile,
   maybeLoadFromExternalFile,
@@ -337,14 +334,19 @@ export function urlEncodeRawRequestPath(rawRequest: string) {
   }
 }
 
-/**
- * Detects if a string is likely base64-encoded
- */
-function isBase64(str: string): boolean {
-  // Check for common base64 patterns
-  // Must be divisible by 4, only contain valid base64 chars, and optionally end with padding
-  const base64Regex = /^[A-Za-z0-9+/]*={0,2}$/;
-  return str.length % 4 === 0 && base64Regex.test(str) && str.length > 100;
+function decodeInlinePfx(pfx: string | Buffer): string | Buffer {
+  if (typeof pfx !== 'string') {
+    return pfx;
+  }
+  let binary: string;
+  try {
+    // atob accepts line breaks and omitted padding, and rejects stray characters.
+    binary = atob(pfx);
+  } catch {
+    // Leave raw strings for the TLS implementation to parse.
+    return pfx;
+  }
+  return Buffer.from(binary, 'latin1');
 }
 
 /**
@@ -1619,22 +1621,8 @@ async function createHttpsAgent(
 
   // Load PFX certificate
   if (tlsConfig.pfx) {
-    // Handle inline PFX content
-    if (typeof tlsConfig.pfx === 'string') {
-      // Check if it's base64-encoded (common for embedding binary data in config files)
-      if (isBase64(tlsConfig.pfx)) {
-        tlsOptions.pfx = Buffer.from(tlsConfig.pfx, 'base64');
-        logger.debug(`[HTTP Provider] Using base64-encoded inline PFX certificate`);
-      } else {
-        // Assume it's already in the correct format
-        tlsOptions.pfx = tlsConfig.pfx;
-        logger.debug(`[HTTP Provider] Using inline PFX certificate`);
-      }
-    } else {
-      // It's already a Buffer
-      tlsOptions.pfx = tlsConfig.pfx;
-      logger.debug(`[HTTP Provider] Using inline PFX certificate buffer`);
-    }
+    tlsOptions.pfx = decodeInlinePfx(tlsConfig.pfx);
+    logger.debug(`[HTTP Provider] Using inline PFX certificate`);
   } else if (pfxResult) {
     tlsOptions.pfx = pfxResult.contents;
     logger.debug(`[HTTP Provider] Loaded PFX certificate from ${pfxResult.resolved}`);
@@ -1668,14 +1656,9 @@ async function createHttpsAgent(
 
   logger.debug(`[HTTP Provider] Creating HTTPS agent with TLS configuration`);
 
-  // Compose the decompress interceptor like the shared pooled agents do — on
-  // Node 26 undici no longer auto-decompresses, so without this a gzip/br
-  // response body comes back to callers as raw compressed bytes.
   return new Agent({
     connect: tlsOptions,
-  })
-    .compose(createDecompressionInterceptor())
-    .compose(stripDecompressionHeaders());
+  }).compose(createDecompressionInterceptor());
 }
 
 export class HttpProvider implements ApiProvider {
@@ -1738,13 +1721,6 @@ export class HttpProvider implements ApiProvider {
 
     if (this.config.request) {
       this.config.request = maybeLoadFromExternalFile(this.config.request) as string;
-    } else {
-      invariant(
-        this.config.body || this.config.multipart || this.config.method === 'GET',
-        `Expected HTTP provider ${this.url} to have a config containing {body}, but instead got ${safeJsonStringify(
-          this.config,
-        )}`,
-      );
     }
 
     // Process body to resolve file:// references
@@ -2474,7 +2450,8 @@ export class HttpProvider implements ApiProvider {
       return this.callApiWithRawRequest(vars, context, options);
     }
 
-    const defaultHeaders = this.getDefaultHeaders(this.config.body);
+    const body = this.config.body === '' ? undefined : this.config.body;
+    const defaultHeaders = this.getDefaultHeaders(body);
     const headers = await this.getHeaders(defaultHeaders, vars);
 
     // Add W3C Trace Context headers if provided
@@ -2489,7 +2466,7 @@ export class HttpProvider implements ApiProvider {
     if (this.config.multipart) {
       removeMultipartContentType(headers);
     } else {
-      this.validateContentTypeAndBody(headers, this.config.body);
+      this.validateContentTypeAndBody(headers, body);
     }
 
     // Transform prompt using request transform
@@ -2503,14 +2480,10 @@ export class HttpProvider implements ApiProvider {
         vars,
       ),
       headers,
-      body: this.config.multipart
-        ? undefined
-        : determineRequestBody(
-            contentTypeIsJson(headers),
-            transformedPrompt,
-            this.config.body,
-            vars,
-          ),
+      body:
+        body === undefined
+          ? undefined
+          : determineRequestBody(contentTypeIsJson(headers), transformedPrompt, body, vars),
       queryParams: (() => {
         const baseQueryParams = this.config.queryParams
           ? Object.fromEntries(
