@@ -17,6 +17,7 @@ import {
   isRejectedPrefixedMythosId,
   requiresBedrockAnthropicMessagesModel,
 } from '@promptfoo/providers/bedrock/routing';
+import { getOpenAiTokenLimitField } from '@promptfoo/providers/constants';
 import {
   DEFAULT_BEDROCK_TARGET_ID,
   DEFAULT_GOOGLE_TARGET_ID,
@@ -26,6 +27,7 @@ import {
 } from '../constants';
 import { SetupSection } from '../SetupSection';
 import BedrockAuthentication from './BedrockAuthentication';
+import ModelTokenLimitField from './ModelTokenLimitField';
 
 import type { ProviderOptions } from '../../types';
 
@@ -33,6 +35,9 @@ interface FoundationModelConfigurationProps {
   selectedTarget: ProviderOptions;
   updateCustomTarget: (field: string, value: unknown) => void;
   providerType: string;
+  beforeModel?: React.ReactNode;
+  /** Return true when the owning editor handles the ID change itself. */
+  onModelIdChange?: (id: string) => boolean;
 }
 
 const BEDROCK_API_OPTIONS: { value: BedrockApiMode; label: string }[] = [
@@ -55,22 +60,24 @@ function supportsBedrockMcp(apiMode?: BedrockApiMode): boolean {
   );
 }
 
-function resolveBedrockTokenLimit(
+function resolveTokenLimit(
   mode?: BedrockApiMode,
   modelId = '',
   config?: ProviderOptions['config'],
 ) {
+  const openAiField = mode ? undefined : getOpenAiTokenLimitField(modelId, config);
   const key =
-    mode === 'responses' || mode === 'runtime-responses'
+    openAiField ??
+    (mode === 'responses' || mode === 'runtime-responses'
       ? 'max_output_tokens'
       : mode === 'runtime-chat' || (mode === 'invoke' && modelId.includes('openai.gpt-oss'))
         ? 'max_completion_tokens'
-        : 'max_tokens';
+        : 'max_tokens');
   // Converse prefers its native camelCase field; the UI continues to write its supported alias.
   const fields =
     mode === 'converse'
       ? ['maxTokens', 'max_tokens']
-      : key === 'max_completion_tokens'
+      : openAiField || key === 'max_completion_tokens'
         ? [key, 'max_tokens']
         : [key];
   // Match Converse's nullish fallback without changing explicit null on the other APIs.
@@ -188,6 +195,8 @@ const FoundationModelConfiguration = ({
   selectedTarget,
   updateCustomTarget,
   providerType,
+  beforeModel,
+  onModelIdChange,
 }: FoundationModelConfigurationProps) => {
   const isBedrock = providerType === 'bedrock';
   const bedrockRoute = isBedrock ? getBedrockTextRoute(selectedTarget.id || 'bedrock:') : undefined;
@@ -196,7 +205,7 @@ const FoundationModelConfiguration = ({
     key: tokenLimitKey,
     fields: tokenLimitFields,
     value: tokenLimit,
-  } = resolveBedrockTokenLimit(
+  } = resolveTokenLimit(
     bedrockApiMode,
     getBedrockModelFromId(selectedTarget.id),
     selectedTarget.config,
@@ -260,6 +269,9 @@ const FoundationModelConfiguration = ({
 
   const handleModelIdChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const newId = e.target.value;
+    if (onModelIdChange?.(newId)) {
+      return;
+    }
     const providerId =
       isBedrock && bedrockApiMode ? buildBedrockProviderId(bedrockApiMode, newId) : newId;
     setModelDraft({ modelId: newId, providerId });
@@ -275,7 +287,11 @@ const FoundationModelConfiguration = ({
   };
 
   const updateProviderId = (id: string, apiMode = bedrockApiMode) => {
-    const destination = resolveBedrockTokenLimit(apiMode, getBedrockModelFromId(id));
+    const destination = resolveTokenLimit(
+      apiMode,
+      getBedrockModelFromId(id),
+      selectedTarget.config,
+    );
     const hasCompetingLimit = [...tokenLimitFields, ...destination.fields].some(
       (field) => field !== destination.key && selectedTarget.config?.[field] !== undefined,
     );
@@ -420,21 +436,21 @@ const FoundationModelConfiguration = ({
       azure: {
         name: 'Azure OpenAI',
         defaultModel: 'azure:chat:gpt-4o',
-        placeholder: 'azure:chat:your-deployment-name',
+        placeholder: 'azure:responses:your-deployment-name',
         docUrl: 'https://www.promptfoo.dev/docs/providers/azure',
         envVar: 'AZURE_OPENAI_API_KEY',
       },
       bedrock: {
         name: 'AWS Bedrock',
         defaultModel: DEFAULT_BEDROCK_TARGET_ID,
-        placeholder: 'gpt-5.6-sol',
+        placeholder: 'gpt-6.2-sol',
         docUrl: 'https://www.promptfoo.dev/docs/providers/aws-bedrock',
         envVar: 'AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY',
       },
       openrouter: {
         name: 'OpenRouter',
         defaultModel: 'openrouter:openai/gpt-6-sol',
-        placeholder: 'openrouter:openai/gpt-6-sol, openrouter:anthropic/claude-opus-5.5',
+        placeholder: 'openrouter:openai/gpt-6.2-sol, openrouter:anthropic/claude-opus-5.5',
         docUrl: 'https://www.promptfoo.dev/docs/providers/openrouter',
         envVar: 'OPENROUTER_API_KEY',
       },
@@ -467,6 +483,7 @@ const FoundationModelConfiguration = ({
 
       <div className="rounded-lg border border-border p-4">
         <div className="space-y-2">
+          {beforeModel}
           {isBedrock && (
             <div className="mb-4 space-y-2">
               <Label htmlFor="bedrock-api-mode">
@@ -531,7 +548,7 @@ const FoundationModelConfiguration = ({
                 </>
               ) : (
                 <>
-                  Choose an API, then enter its model ID. GPT names such as <code>gpt-5.6-sol</code>{' '}
+                  Choose an API, then enter its model ID. GPT names such as <code>gpt-6.2-sol</code>{' '}
                   are saved with Bedrock's <code>openai.</code> prefix. Full Bedrock model IDs are
                   also accepted.
                 </>
@@ -733,6 +750,21 @@ const FoundationModelConfiguration = ({
           className="mt-4"
         >
           <div className="grid gap-4">
+            {providerType === 'azure' && (
+              <div className="space-y-2">
+                <Label htmlFor="azure-model-name">Underlying model</Label>
+                <Input
+                  id="azure-model-name"
+                  value={selectedTarget.config?.modelName ?? ''}
+                  placeholder="gpt-6.2-sol"
+                  onChange={(e) => updateCustomTarget('modelName', e.target.value || undefined)}
+                />
+                <p className="text-sm text-muted-foreground">
+                  Set the model name when your Azure deployment uses a custom name so Promptfoo can
+                  apply the model's request settings.
+                </p>
+              </div>
+            )}
             <div className="space-y-2">
               <Label htmlFor="temperature">Temperature</Label>
               <NumberInput
@@ -747,28 +779,18 @@ const FoundationModelConfiguration = ({
               <p className="text-sm text-muted-foreground">Controls randomness (0.0 to 2.0)</p>
             </div>
 
-            <div className="space-y-2">
-              <Label htmlFor="max-tokens">
-                {bedrockApiMode === 'responses' || bedrockApiMode === 'runtime-responses'
-                  ? 'Max Output Tokens'
-                  : 'Max Tokens'}
-              </Label>
-              <Input
-                id="max-tokens"
-                type="number"
-                min={isBedrock ? 0 : 1}
-                value={tokenLimit ?? ''}
-                onChange={(e) => {
-                  const value = e.target.value === '' ? undefined : parseInt(e.target.value, 10);
-                  if (hasAlternateTokenLimit) {
-                    updateTokenLimit(tokenLimitKey, value);
-                  } else {
-                    updateCustomTarget(tokenLimitKey, value);
-                  }
-                }}
-              />
-              <p className="text-sm text-muted-foreground">Maximum number of tokens to generate</p>
-            </div>
+            <ModelTokenLimitField
+              label={tokenLimitKey === 'max_output_tokens' ? 'Max Output Tokens' : 'Max Tokens'}
+              min={isBedrock ? 0 : 1}
+              value={tokenLimit}
+              onChange={(value) => {
+                if (hasAlternateTokenLimit) {
+                  updateTokenLimit(tokenLimitKey, value);
+                } else {
+                  updateCustomTarget(tokenLimitKey, value);
+                }
+              }}
+            />
 
             <div className="space-y-2">
               <Label htmlFor="top-p">Top P</Label>

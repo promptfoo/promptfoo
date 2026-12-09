@@ -831,7 +831,7 @@ async function prepareFetchResponse(
   isIdempotent: boolean,
   format: 'json' | 'text',
   logEnabled: boolean,
-  sanitizeResponse?: CacheOptions['sanitizeResponse'],
+  { sanitizeResponse, canCacheResponse }: CacheOptions,
   onRateLimitBackoff?: (observation: FetchRateLimitObservation) => void,
 ): Promise<PreparedFetchResponse> {
   const result = await fetchAndReadBody(
@@ -866,7 +866,7 @@ async function prepareFetchResponse(
     sanitizeResponse,
   );
 
-  if (!response.ok) {
+  if (!response.ok || (canCacheResponse && !canCacheResponse(parsedData))) {
     return { response: serializedResponse, cacheable: false };
   }
 
@@ -1079,7 +1079,7 @@ export async function fetchWithCache<T = unknown>(
       isIdempotent,
       format,
       logEnabled,
-      sanitizeResponse,
+      cacheOptions,
       (observation) => {
         rateLimitBackoff.latest = observation;
         for (const observer of rateLimitBackoff.observers) {
