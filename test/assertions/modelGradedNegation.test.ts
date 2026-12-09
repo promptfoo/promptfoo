@@ -40,6 +40,12 @@ it.each([
 );
 
 it.each([
+  ['factuality', { error: 'Grader unavailable', output: '{"category":"A"}' }],
+  ['factuality', { output: undefined }],
+  ['factuality', { output: 'I cannot grade this answer.' }],
+  ['model-graded-factuality', { error: 'Grader unavailable', output: '(A) Partial' }],
+  ['model-graded-factuality', { output: undefined }],
+  ['model-graded-factuality', { output: '{"category":"Z","reason":"(A)"}' }],
   ['not-factuality', { error: 'Grader unavailable' }],
   ['not-factuality', { output: '' }],
   ['not-model-graded-factuality', { output: 'I cannot grade this answer.' }],
@@ -47,7 +53,7 @@ it.each([
   ['not-model-graded-closedqa', { output: '' }],
   ['not-model-graded-closedqa', { output: undefined }],
   ['not-model-graded-closedqa', { output: 'I cannot grade this answer.' }],
-] as const)('%s keeps grader failure %j as a failure', async (type, response) => {
+] as const)('%s reports a grader error for %j', async (type, response) => {
   expect(await grade(type, response)).toMatchObject({
     pass: false,
     score: 0,
