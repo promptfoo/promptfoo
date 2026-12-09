@@ -16,6 +16,10 @@ import { type ScriptPromptInput, toScriptContext } from '../utils';
 
 import type { Prompt } from '../../types/index';
 
+export function getPromptExecutable(scriptPath: string): string | undefined {
+  return parseScriptParts(scriptPath)[0];
+}
+
 /**
  * Executable prompt function. Executes any script/binary and returns its output as the prompt.
  * The script receives context as JSON in its arguments.
@@ -101,8 +105,7 @@ export async function processExecutableFile(
 ): Promise<Prompt[]> {
   // For display purposes, try to read the file if it exists and is a text file
   let rawContent = displayPath;
-  const scriptParts = parseScriptParts(filePath);
-  const firstPart = scriptParts[0];
+  const firstPart = getPromptExecutable(filePath);
 
   if (firstPart) {
     try {

@@ -169,7 +169,7 @@ describe('executable prompts', () => {
     };
     const getCache = vi.spyOn(cacheModule, 'getCache').mockReturnValue(cache as never);
     try {
-      const [prompt] = await readPrompts([`exec:"${process.execPath}" "${file}"`]);
+      const [prompt] = await readPrompts([`exec:"${process.execPath}" "${file}"`], directory);
       const output = await cacheModule.withCacheEnabled(true, () => prompt.function!(context));
       expect(output).toBe('fresh output');
       expect(keys).toHaveLength(1);
