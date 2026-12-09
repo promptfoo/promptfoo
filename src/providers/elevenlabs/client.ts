@@ -156,7 +156,7 @@ export class ElevenLabsClient {
 
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), this.timeout);
-    const { headers: optionsHeaders, ...restOptions } = options || {};
+    const { headers: optionsHeaders, signal, ...restOptions } = options || {};
 
     try {
       const response = await fetchWithProxy(url, {
@@ -165,7 +165,7 @@ export class ElevenLabsClient {
           ...toPlainHeaders(optionsHeaders),
           'xi-api-key': this.apiKey,
         },
-        signal: controller.signal,
+        signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal,
         ...restOptions,
       });
 
@@ -189,7 +189,7 @@ export class ElevenLabsClient {
 
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), this.timeout);
-    const { headers: optionsHeaders, ...restOptions } = options || {};
+    const { headers: optionsHeaders, signal, ...restOptions } = options || {};
 
     try {
       const response = await fetchWithProxy(url, {
@@ -198,7 +198,7 @@ export class ElevenLabsClient {
           ...toPlainHeaders(optionsHeaders),
           'xi-api-key': this.apiKey,
         },
-        signal: controller.signal,
+        signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal,
         ...restOptions,
       });
 
