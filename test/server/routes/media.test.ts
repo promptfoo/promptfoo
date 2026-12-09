@@ -1,7 +1,9 @@
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import express from 'express';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { mediaRouter } from '../../../src/server/routes/media';
 import { createApp } from '../../../src/server/server';
 import { LocalFileSystemProvider, resetMediaStorage, setMediaStorage } from '../../../src/storage';
 import { setupTestServer } from '../../util/testServer';
@@ -139,4 +141,38 @@ it.each([
   const response = await api.get(info + key).expect(200);
   expect(response.headers['cache-control']).toBe('private, no-store');
   expect(response.body.data).toEqual({ key, exists: true, url: root + key, apiUrl: root + key });
+});
+
+const mounted = setupTestServer(() => express().use('/app/api/media', mediaRouter));
+
+it('serves a legacy file at the mounted API path even if URL generation fails', async () => {
+  await writeLegacy(audio);
+  const apiUrl = '/app/api/media/' + audio;
+  const infoPath = '/app/api/media/info/' + audio;
+  await mounted.get(infoPath).expect(200, {
+    success: true,
+    data: { key: audio, exists: true, url: apiUrl, apiUrl },
+  });
+
+  vi.spyOn(storage, 'getUrl').mockRejectedValue(new Error('private signing details'));
+  await mounted
+    .get(infoPath)
+    .expect('Cache-Control', 'private, no-store')
+    .expect(200, {
+      success: true,
+      data: { key: audio, exists: true, url: null, apiUrl },
+    });
+  const response = await mounted
+    .get(apiUrl)
+    .expect(200)
+    .expect('X-Content-Type-Options', 'nosniff');
+  expect(response.body).toEqual(data);
+});
+
+it('returns a private JSON error for an unmatched media path', async () => {
+  await api
+    .get(info + audio + '/extra')
+    .expect('Cache-Control', 'private, no-store')
+    .expect('Content-Type', /json/)
+    .expect(404, { error: 'Media route not found' });
 });
