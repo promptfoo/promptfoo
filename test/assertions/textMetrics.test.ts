@@ -100,6 +100,18 @@ describe('BLEU', () => {
     expect(result.score).toBeCloseTo(0.367879441171, 10);
   });
 
+  it('says an inverse failure at the threshold is greater than or equal to it', async () => {
+    // not-bleu fails when the score is at least the threshold, so a score equal to it
+    // must not be reported as greater than it.
+    const output = 'The cat sat on the mat.';
+    await expect(
+      grade({ type: 'not-bleu', value: output, threshold: 1 }, output),
+    ).resolves.toMatchObject({
+      pass: false,
+      reason: 'BLEU score 1.0000 is greater than or equal to threshold 1',
+    });
+  });
+
   it('inverts a zero score for empty output', async () => {
     await expect(grade({ type: 'not-bleu', value: 'reference' }, '')).resolves.toMatchObject({
       pass: true,
