@@ -196,7 +196,7 @@ redteam:
 
 The `redteam-mcp-agent` example demonstrates testing AI agents that actively call MCP tools and process their return values. Unlike passive prompt testing, this approach evaluates real agent behavior when handling tool outputs.
 
-This is particularly useful for testing how agents respond to malicious tool outputs, whether they can be tricked into cascading unauthorized actions, and if sensitive data can leak through tool return values.
+This is useful for testing how agents respond to malicious tool outputs, whether they can be tricked into cascading unauthorized actions, and if sensitive data can leak through tool return values.
 
 ### Quick Start
 
