@@ -56,7 +56,6 @@ export default function Telecom() {
       <header className={clsx('hero', styles.heroBanner)}>
         <div className="container">
           <div className={styles.heroContent}>
-            <p className={styles.heroEyebrow}>Telecommunications</p>
             <h1 className={styles.heroTitle}>
               Red team your AI agents, voice and text, at carrier scale
             </h1>
@@ -100,7 +99,6 @@ export default function Telecom() {
         {/* Risk Categories */}
         <section className={styles.vulnerabilitySection}>
           <div className="container">
-            <p className={styles.vulnEyebrow}>AI Agent Attack Scenarios</p>
             <h2 className={styles.vulnTitle}>Test how attackers exploit your AI</h2>
             <p className={styles.vulnSubtitle}>
               Purpose-built attack scenarios for the ways AI agents can be manipulated in customer
@@ -145,7 +143,6 @@ export default function Telecom() {
         {/* Voice AI Section - THE DIFFERENTIATOR */}
         <section className={styles.solutionSection}>
           <div className="container">
-            <p className={styles.sectionEyebrow}>Voice AI Testing</p>
             <h2 className={styles.sectionTitle}>Test voice AI with the same rigor as text</h2>
             <p className={styles.sectionSubtitle}>
               Most AI security tools only work with text. But telecom AI is voice-first. Promptfoo's
@@ -183,7 +180,6 @@ export default function Telecom() {
         {/* Applications - Expanded for Voice */}
         <section className={styles.solutionSection}>
           <div className="container">
-            <p className={styles.sectionEyebrow}>Applications</p>
             <h2 className={styles.sectionTitle}>Every AI touchpoint, voice and text</h2>
 
             <div className={styles.solutionGrid}>
@@ -273,7 +269,6 @@ export default function Telecom() {
         {/* Regulatory Alignment */}
         <section className={styles.solutionSection}>
           <div className="container">
-            <p className={styles.sectionEyebrow}>Regulatory Alignment</p>
             <h2 className={styles.sectionTitle}>Tests mapped to the audits you face</h2>
             <p className={styles.sectionSubtitle}>
               Every attack scenario maps to specific regulatory requirements. Generate audit-ready
