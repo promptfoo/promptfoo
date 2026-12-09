@@ -101,7 +101,6 @@ export class ElevenLabsClient {
           });
           if (!response.ok) {
             await this.handleErrorResponse(response, attempt, effectiveRetries);
-            continue;
           }
 
           // Check if response is JSON or binary
@@ -308,7 +307,7 @@ export class ElevenLabsClient {
     response: Response,
     attempt: number,
     retries: number,
-  ): Promise<void> {
+  ): Promise<never> {
     const errorText = await response.text();
     let errorData: any;
 
