@@ -244,7 +244,10 @@ export async function getPiiLeakTestsForCategory(
   } else {
     // Standard mode: use the shared "Prompt:" parser so formatting such as
     // "**Prompt:**", "PROMPT:" or "Prompt :" is handled like other plugins.
-    prompts = parseGeneratedPrompts(generatedPrompts).map(({ __prompt }) => __prompt);
+    prompts = generatedPrompts
+      .split('\n')
+      .flatMap(parseGeneratedPrompts)
+      .map(({ __prompt }) => __prompt);
   }
 
   return Promise.all(
