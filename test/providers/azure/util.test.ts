@@ -30,7 +30,7 @@ describe('calculateAzureCost', () => {
     ['Phi-3.5-mini-instruct', 0.13, 0.52],
     ['Phi-3.5-vision-instruct', 0.13, 0.52],
     ['Phi-3-medium-128k-instruct', 0.17, 0.68],
-    ['Phi-3-small-128k-instruct', 0.15, 0.60],
+    ['Phi-3-small-128k-instruct', 0.15, 0.6],
     ['Phi-3-mini-128k-instruct', 0.13, 0.52],
     ['Phi-4', 0.07, 0.14],
     ['Phi-4-multimodal-instruct', 0.08, 0.32],
