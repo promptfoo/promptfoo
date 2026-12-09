@@ -711,7 +711,7 @@ export const AZURE_MODELS: AzureModelCost[] = [
   }),
   ...modelsWithCost(['Phi-3-small-128k-instruct'], {
     input: 0.15 / 1000000,
-    output: 0.60 / 1000000,
+    output: 0.6 / 1000000,
   }),
   ...modelsWithCost(['Phi-3-mini-128k-instruct'], {
     input: 0.13 / 1000000,
