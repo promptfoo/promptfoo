@@ -18,11 +18,10 @@ export async function mockWebSocketModule() {
 }
 
 export async function websocketPeer(
-  handleProtocols?: ServerOptions['handleProtocols'],
-  options: Pick<ServerOptions, 'perMessageDeflate'> = {},
+  options: Pick<ServerOptions, 'handleProtocols' | 'perMessageDeflate'> = {},
 ) {
   const { WebSocketServer } = await vi.importActual<typeof import('ws')>('ws');
-  const server = new WebSocketServer({ host: '127.0.0.1', port: 0, handleProtocols, ...options });
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0, ...options });
   onTestFinished(async () => {
     for (const client of server.clients) {
       client.terminate();

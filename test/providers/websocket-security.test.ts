@@ -15,7 +15,7 @@ describe('WebSocket provider compression negotiation', () => {
     ['server_max_window_bits', '1e1', false],
     ['client_max_window_bits', '1e1', false],
   ] as const)('handles %s=%s before sending a prompt', async (parameter, value, valid) => {
-    const { server, url } = await websocketPeer(undefined, {
+    const { server, url } = await websocketPeer({
       perMessageDeflate: { serverMaxWindowBits: 10, clientMaxWindowBits: 10, threshold: 0 },
     });
     let negotiated = false;
