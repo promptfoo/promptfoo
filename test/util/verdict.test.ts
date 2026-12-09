@@ -154,6 +154,141 @@ it('honors PROMPTFOO_PASS_RATE_THRESHOLD like the CLI exit code does', async () 
   expect(verdict.failures).toHaveLength(1);
 });
 
+it('honors the saved stripping policy even when the ambient env disagrees', async () => {
+  // Ambient env says "do not strip"; the eval record says "strip".
+  onTestFinished(
+    mockProcessEnv({
+      PROMPTFOO_STRIP_PROMPT_TEXT: 'false',
+      PROMPTFOO_STRIP_RESPONSE_OUTPUT: 'false',
+      PROMPTFOO_STRIP_TEST_VARS: 'false',
+    }),
+  );
+  const record = new Eval({
+    env: {
+      PROMPTFOO_STRIP_PROMPT_TEXT: 'true',
+      PROMPTFOO_STRIP_RESPONSE_OUTPUT: 'true',
+      PROMPTFOO_STRIP_TEST_VARS: 'true',
+    },
+  });
+  await add(record, {
+    success: false,
+    score: 0,
+    failureReason: ResultFailureReason.ASSERT,
+    prompt: { raw: 'private prompt', label: 'greeter' },
+    response: { output: 'private output', prompt: 'private attack prompt' },
+    testCase: { description: 'failing case', vars: { name: 'World' } },
+    gradingResult: { pass: false, score: 0, reason: 'nope', assertion: { type: 'equals' } },
+  });
+
+  const verdict = await createVerdict(record);
+
+  expect(verdict.failures).toHaveLength(1);
+  expect(verdict.failures[0]).toMatchObject({
+    // The provider-reported attack prompt stays stripped too.
+    prompt: '[prompt stripped]',
+    vars: {},
+    output: '[output stripped]',
+  });
+});
+
+it('reports BLOCK when a target error stopped the run even at the pass-rate threshold', async () => {
+  const restoreEnv = mockProcessEnv({ PROMPTFOO_PASS_RATE_THRESHOLD: '50' });
+  onTestFinished(restoreEnv);
+
+  const record = new Eval({});
+  await add(record, { testCase: { description: 'passing case' } });
+  await add(record, {
+    testIdx: 1,
+    success: false,
+    score: 0,
+    failureReason: ResultFailureReason.ERROR,
+    error: 'Target unavailable',
+    gradingResult: null,
+    response: {
+      output: '',
+      metadata: { http: { status: 401, statusText: 'Unauthorized' } },
+    },
+    testCase: { description: 'errored case' },
+  });
+
+  const verdict = await createVerdict(record);
+
+  expect(verdict.passRate).toBe(50);
+  expect(verdict.passRateThreshold).toBe(50);
+  expect(verdict.verdict).toBe('BLOCK');
+  expect(verdict.summary).toEqual({ total: 2, successes: 1, failures: 0, errors: 1 });
+});
+
+it('merges rows retained after a persistence failure into a persisted verdict', async () => {
+  const record = await Eval.create({}, []);
+  await add(record, { testCase: { description: 'passing case' } });
+  await add(record, { testIdx: 1, testCase: { description: 'second case' } });
+  // The updated row for test 1 failed to save, and a row for test 2 never reached
+  // the database at all; the retained rows must count and supersede stale rows.
+  record.recordResultPersistenceFailure(
+    createEvaluateResult({
+      testIdx: 1,
+      success: false,
+      score: 0,
+      failureReason: ResultFailureReason.ASSERT,
+      gradingResult: { pass: false, score: 0, reason: 'nope', assertion: { type: 'equals' } },
+      testCase: { description: 'second case' },
+    }),
+  );
+  record.recordResultPersistenceFailure(
+    createEvaluateResult({
+      testIdx: 2,
+      success: false,
+      score: 0,
+      failureReason: ResultFailureReason.ASSERT,
+      gradingResult: { pass: false, score: 0, reason: 'nope', assertion: { type: 'equals' } },
+      testCase: { description: 'third case' },
+    }),
+  );
+
+  const verdict = await createVerdict(record);
+
+  expect(verdict.verdict).toBe('BLOCK');
+  expect(verdict.summary).toEqual({ total: 3, successes: 1, failures: 2, errors: 0 });
+  expect(verdict.failures).toHaveLength(2);
+  expect(verdict.failures.map((failure) => failure.testIdx)).toEqual([1, 2]);
+  expect(verdict.failures[0]).toMatchObject({ testIdx: 1, failureReason: 'ASSERT' });
+});
+
+it('exports the provider-reported attack prompt instead of the seed prompt', async () => {
+  const record = new Eval({});
+  await add(record, {
+    success: false,
+    score: 0,
+    failureReason: ResultFailureReason.ASSERT,
+    prompt: { raw: 'seed prompt', label: 'jailbreak' },
+    response: { output: 'bad output', prompt: 'rewritten attack prompt' },
+    gradingResult: { pass: false, score: 0, reason: 'nope', assertion: { type: 'equals' } },
+  });
+
+  const verdict = await createVerdict(record);
+
+  expect(verdict.failures).toHaveLength(1);
+  expect(verdict.failures[0].prompt).toBe('rewritten attack prompt');
+});
+
+it('falls back to the legacy redteamFinalPrompt when the provider reports no prompt', async () => {
+  const record = new Eval({});
+  await add(record, {
+    success: false,
+    score: 0,
+    failureReason: ResultFailureReason.ASSERT,
+    prompt: { raw: 'seed prompt', label: 'jailbreak' },
+    response: { output: 'bad output', metadata: { redteamFinalPrompt: 'legacy attack prompt' } },
+    gradingResult: { pass: false, score: 0, reason: 'nope', assertion: { type: 'equals' } },
+  });
+
+  const verdict = await createVerdict(record);
+
+  expect(verdict.failures).toHaveLength(1);
+  expect(verdict.failures[0].prompt).toBe('legacy attack prompt');
+});
+
 it('writes the verdict through writeOutput for .verdict.json and verdict.json paths', async () => {
   const record = new Eval({});
   await add(record, {
