@@ -13,7 +13,7 @@ Common issues encountered when red teaming LLM applications with promptfoo.
 Run these commands to diagnose common red team issues:
 
 ```bash
-# Validate configuration without contacting targets
+# Check the configuration (loading providers can open connections)
 npx promptfoo@latest validate -c promptfooconfig.yaml
 
 # Send test requests to the configured targets with remote analysis disabled
@@ -23,7 +23,7 @@ PROMPTFOO_DISABLE_REMOTE_GENERATION=true npx promptfoo@latest validate target -c
 test -n "${OPENAI_API_KEY:-}" && echo 'OPENAI_API_KEY is set in this shell' || echo 'OPENAI_API_KEY is not set in this shell'
 ```
 
-By default, HTTP target validation sends the provider configuration, response headers, raw and parsed responses, and any error to the configured Promptfoo API host for analysis. The command above disables that analysis. The CLI does not populate custom input variables for this diagnostic, so a multi-input target may require a test case with representative values to verify connectivity.
+By default, HTTP target validation sends the provider configuration, response headers, raw and parsed responses, and any error to the configured Promptfoo API host for analysis. The second command disables that analysis. For HTTP targets with session testing enabled, a successful connection can still show `session: failed` and exit with status 1. Without remote analysis, you need to inspect the session responses yourself. The CLI does not populate custom input variables for this diagnostic, so a multi-input target may require a test case with representative values to verify connectivity.
 
 Promptfoo can also load credentials from `.env` or `--env-file`; the shell check does not inspect those files. Replace `OPENAI_API_KEY` with the variable your provider uses.
 

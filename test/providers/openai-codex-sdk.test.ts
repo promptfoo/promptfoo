@@ -441,6 +441,7 @@ describe('OpenAICodexSDKProvider', () => {
           command('configured', 'cat "' + home + '" ' + system),
           command('profile', 'cat ' + profile),
           command('quoted', "/bin/bash -lc 'cat .agents/skills/quoted/SKILL.md'"),
+          command('current-directory', 'cat ./.agents/skills/current/SKILL.md ./' + relative),
           command('repeated', 'echo "`cat ' + relative + '`" "$(cat ' + relative + ')"'),
         ]),
       );
@@ -457,6 +458,7 @@ describe('OpenAICodexSDKProvider', () => {
           { name: 'deploy', path: system, source: 'heuristic' },
           { name: 'profile', path: profile, source: 'heuristic' },
           { name: 'quoted', path: '.agents/skills/quoted/SKILL.md', source: 'heuristic' },
+          { name: 'current', path: '.agents/skills/current/SKILL.md', source: 'heuristic' },
           { name: 'relative', path: relative, source: 'heuristic' },
         ],
       });
@@ -465,6 +467,10 @@ describe('OpenAICodexSDKProvider', () => {
     it('ignores listings, globs and skills outside configured roots', async () => {
       reply.mockReturnValue(
         answer('ok', undefined, [
+          command(
+            'nested',
+            'cat ../.agents/skills/parent/SKILL.md ./other/.agents/skills/nested/SKILL.md',
+          ),
           command('listing', 'find .agents -type f', '.agents/skills/listed/SKILL.md'),
           command('glob', 'cat .agents/skills/*/SKILL.md'),
           command('repo', 'cat /tmp/other/.agents/skills/foreign/SKILL.md'),
