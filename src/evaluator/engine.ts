@@ -545,21 +545,34 @@ async function runBeforeAllExtensions(testSuite: TestSuite): Promise<TestSuite> 
   // leaf must stay opaque across the suite-level hook boundary.
   const snapshotTestRegisterKeys = (testCase: AtomicTestCase | undefined): string[] =>
     testCase?.vars ? runtimeVarKeys(testCase.vars) : [];
-  const beforeAllRegisterKeys = (testSuite.tests ?? []).map((testCase) => ({
-    testCase,
-    keys: snapshotTestRegisterKeys(testCase),
-  }));
+  const testKeyMarker = '__promptfooTestKey';
+  const beforeAllRegisterKeys = (testSuite.tests ?? []).map((testCase, index) => {
+    // Tag each original test with a stable marker that survives the JSON
+    // round-trip. The hook may reorder the tests (e.g. reverse them), so the
+    // restored tests cannot be paired back by array index; the marker matches
+    // the test to its own captured register keys instead.
+    (testCase as Record<string, unknown>)[testKeyMarker] = index;
+    return { testCase, keys: snapshotTestRegisterKeys(testCase) };
+  });
+  const registerKeysByIndex = new Map<number, string[]>(
+    beforeAllRegisterKeys.map(({ keys }, index) => [index, keys]),
+  );
   const beforeAllDefaultRegisterKeys = snapshotTestRegisterKeys(
     getDefaultTest(testSuite) as AtomicTestCase | undefined,
   );
 
   const { suite } = await runExtensionHook(testSuite.extensions, 'beforeAll', { suite: testSuite });
-  beforeAllRegisterKeys.forEach(({ testCase, keys }, index) => {
-    const restored = suite.tests?.[index] ?? testCase;
-    if (restored && typeof restored === 'object') {
+  for (const restored of suite.tests ?? []) {
+    if (!restored || typeof restored !== 'object') {
+      continue;
+    }
+    const markerIndex = (restored as Record<string, unknown>)[testKeyMarker];
+    const keys = typeof markerIndex === 'number' ? registerKeysByIndex.get(markerIndex) : undefined;
+    if (keys) {
       carryRuntimeVars(keys, restored.vars);
     }
-  });
+    delete (restored as Record<string, unknown>)[testKeyMarker];
+  }
   if (suite.defaultTest && typeof suite.defaultTest === 'object' && suite.defaultTest.vars) {
     carryRuntimeVars(beforeAllDefaultRegisterKeys, suite.defaultTest.vars);
   }

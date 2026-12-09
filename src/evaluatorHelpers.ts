@@ -196,6 +196,16 @@ export function resolveVariables(
         skippedReference = true;
         return match;
       }
+      const targetValue = variables[varName];
+      if (
+        typeof targetValue === 'string' &&
+        new RegExp(`\\{\\{\\s*${varName}\\s*\\}\\}`).test(targetValue)
+      ) {
+        // A self-referential placeholder (`a: '{{ a }}'`) expands the text
+        // quadratically every pass. Leave the literal in place so the cycle
+        // cannot run the substitution loop out of stack space.
+        return match;
+      }
       replaced = true;
       skippedReference = skippedReference || isSkippedReference(varName);
       // `String.replace` with a replacer function keeps `$&`, `$'` and `` $` ``

@@ -404,6 +404,16 @@ describe('evaluatorHelpers', () => {
       expect(fs.readFileSync).toHaveBeenCalledTimes(1);
     });
 
+    it('should leave a self-referential placeholder literal instead of expanding it', () => {
+      const vars: Record<string, VarValue> = { a: '{{ a }}{{ a }}' };
+
+      const resolved = resolveVariables(vars);
+
+      // The cycle must not expand quadratically or run out of stack space; the
+      // placeholder stays literal for the final Nunjucks render.
+      expect(resolved.a).toBe('{{ a }}{{ a }}');
+    });
+
     it('should not dereference a top-level _conversation var', async () => {
       const vars = {
         _conversation: [{ role: 'assistant', content: 'file://data/reply.txt' }],
