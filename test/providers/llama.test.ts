@@ -94,3 +94,11 @@ it.each([
   expect(result.error).toBe(error);
   expect(result.output).toBeUndefined();
 });
+
+it('does not include an unexpected error payload in the result', async () => {
+  http.mockResolvedValueOnce(Response.json({ content: 'private prompt' }, { status: 400 }));
+  const result = await new LlamaProvider('model').callApi('prompt');
+  expect(result.output).toBeUndefined();
+  expect(result.error).toContain('400');
+  expect(result.error).not.toContain('private prompt');
+});
