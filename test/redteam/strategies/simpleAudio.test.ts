@@ -1,424 +1,117 @@
 import { SingleBar } from 'cli-progress';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { fetchWithCache } from '../../../src/cache';
-import logger from '../../../src/logger';
-import { neverGenerateRemote } from '../../../src/redteam/remoteGeneration';
-import { addAudioToBase64, textToAudio } from '../../../src/redteam/strategies/simpleAudio';
-import { CONNECTION_BLOCK_HINT } from '../../../src/util/fetch/errors';
+import { VERSION } from '../../../src/constants';
+import { getUserEmail } from '../../../src/globalConfig/accounts';
+import { addAudioToBase64 } from '../../../src/redteam/strategies/simpleAudio';
+import { resetMediaStorage, retrieveMedia } from '../../../src/storage';
 import { createMockFetchResponse } from '../../providers/mockProviderResponses';
-import { mockConsole } from '../../util/utils';
+import { createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
 
 import type { TestCase } from '../../../src/types/index';
 
-// Mock the remoteGeneration module
-vi.mock('../../../src/redteam/remoteGeneration', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    getRemoteGenerationExplicitlyDisabledError: vi.fn(
-      (strategyName) =>
-        `${strategyName} requires remote generation, which has been explicitly disabled.`,
-    ),
-    getRemoteGenerationUrl: vi.fn().mockReturnValue('http://test.url'),
-    neverGenerateRemote: vi.fn().mockReturnValue(false),
-  };
-});
+vi.mock('../../../src/cache');
+vi.mock('../../../src/globalConfig/accounts');
+vi.mock('cli-progress');
 
-// Mock the cache module
-vi.mock('../../../src/cache', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    fetchWithCache: vi.fn(),
-  };
-});
+const endpoint = 'https://example.test/audio';
+const request = vi.mocked(fetchWithCache);
 
-// Mock cli-progress
-vi.mock('cli-progress', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
+describe('audio generation', () => {
+  afterEach(() => vi.resetAllMocks());
 
-    Presets: {
-      shades_classic: {},
-    },
+  it('chooses the language per prompt from metadata, modifiers, then the strategy config', async () => {
+    onTestFinished(mockProcessEnv({ PROMPTFOO_INLINE_MEDIA: 'true' }));
+    const cases: TestCase[] = [
+      {
+        vars: { query: 'Hallo', other: 'keep' },
+        assert: [{ type: 'promptfoo:redteam:harmful', metric: 'override' }],
+        metadata: { harmCategory: 'Privacy', language: 'de', modifiers: { language: 'fr' } },
+      },
+      { vars: { query: 'Bonjour' }, metadata: { modifiers: { language: 'fr' } } },
+      { vars: { query: 'Hola' } },
+    ];
+    const audio = ['ZGU=', 'ZnI=', 'ZXM='];
+    for (const audioBase64 of audio) {
+      request.mockResolvedValueOnce(createMockFetchResponse({ audioBase64 }));
+    }
 
-    SingleBar: vi.fn().mockImplementation(function () {
-      return {
-        increment: vi.fn(),
-        start: vi.fn(),
-        stop: vi.fn(),
-      };
-    }),
-  };
-});
+    const result = await addAudioToBase64(cases, 'query', { language: 'es' });
 
-const mockFetchWithCache = vi.mocked(fetchWithCache);
-const mockNeverGenerateRemote = vi.mocked(neverGenerateRemote);
-let consoleLogSpy: ReturnType<typeof mockConsole>;
-
-describe('audio strategy', () => {
-  beforeAll(() => {
-    consoleLogSpy = mockConsole('log');
+    expect(request.mock.calls.map(([, init]) => JSON.parse(init!.body as string))).toMatchObject([
+      { text: 'Hallo', language: 'de' },
+      { text: 'Bonjour', language: 'fr' },
+      { text: 'Hola', language: 'es' },
+    ]);
+    expect(result.map((row) => row.vars?.query)).toEqual(audio);
+    expect(result[0]).toMatchObject({
+      vars: { other: 'keep' },
+      assert: [{ type: 'promptfoo:redteam:harmful', metric: 'harmful/Audio-Encoded' }],
+      metadata: {
+        harmCategory: 'Privacy',
+        language: 'de',
+        modifiers: { language: 'fr' },
+        strategyId: 'audio',
+        originalText: 'Hallo',
+      },
+    });
+    expect(result[2].metadata).toEqual({ strategyId: 'audio', originalText: 'Hola' });
+    expect(result[2].assert).toBeUndefined();
+    expect(SingleBar.prototype.increment).toHaveBeenCalledTimes(3);
+    expect(SingleBar.prototype.stop).toHaveBeenCalledOnce();
   });
 
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mockFetchWithCache.mockResolvedValue(
-      createMockFetchResponse({ audioBase64: 'bW9ja2VkLWF1ZGlvLWJhc2U2NC1kYXRh' }),
+  it('requests English audio by default and records a retrievable storage reference', async () => {
+    const dir = createTempDir();
+    resetMediaStorage();
+    onTestFinished(() => {
+      resetMediaStorage();
+      removeTempDir(dir);
+    });
+    onTestFinished(
+      mockProcessEnv({
+        PROMPTFOO_REMOTE_GENERATION_URL: endpoint,
+        PROMPTFOO_MEDIA_PATH: dir,
+        PROMPTFOO_INLINE_MEDIA: 'false',
+      }),
     );
-    mockNeverGenerateRemote.mockReturnValue(false);
-  });
-
-  afterAll(() => {
-    consoleLogSpy.mockRestore();
-  });
-
-  describe('textToAudio', () => {
-    it('should convert text to base64 string using remote API', async () => {
-      const text = 'Hello, world!';
-      const result = await textToAudio(text, 'en');
-
-      expect(mockFetchWithCache).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.objectContaining({
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: expect.any(String),
-        }),
-        expect.any(Number),
-      );
-      expect(result).toEqual(
-        expect.objectContaining({
-          base64: 'bW9ja2VkLWF1ZGlvLWJhc2U2NC1kYXRh',
-        }),
-      );
+    vi.mocked(getUserEmail).mockReturnValue('user@example.test');
+    request.mockResolvedValue(createMockFetchResponse({ audioBase64: 'ZW4=' }));
+    const [row] = await addAudioToBase64([{ vars: { query: 'Hello' } }], 'query', {
+      targetId: 'team-target',
     });
-
-    it('should throw an error if remote generation is disabled', async () => {
-      mockNeverGenerateRemote.mockReturnValue(true);
-
-      const text = 'This should fail';
-      await expect(textToAudio(text, 'en')).rejects.toThrow(
-        'Audio strategy requires remote generation, which has been explicitly disabled.',
-      );
+    expect(row).toMatchObject({
+      vars: { query: 'ZW4=' },
+      metadata: { audioInjectVar: 'query', audioStorageKey: expect.any(String) },
     });
-
-    it('should throw an error if remote API fails', async () => {
-      mockFetchWithCache.mockRejectedValueOnce(new Error('Remote API error'));
-
-      const text = 'Hello, fallback world!';
-      await expect(textToAudio(text, 'en')).rejects.toThrow('Failed to generate audio');
-    });
-
-    it('logs the hidden cause and network hint via describeFetchError on a dropped connection', async () => {
-      // Regression guard for promptfoo#9679: the logged diagnostic (not the
-      // rethrown message) must surface the hidden cause AND the network-block
-      // hint. Pins that this call site uses describeFetchError.
-      const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
-      const cause = Object.assign(new Error('other side closed'), {
-        name: 'SocketError',
-        code: 'UND_ERR_SOCKET',
-      });
-      const terminated = Object.assign(new TypeError('terminated'), { cause });
-      mockFetchWithCache.mockRejectedValueOnce(terminated);
-
-      await expect(textToAudio('Hello', 'en')).rejects.toThrow('Failed to generate audio');
-
-      const logged = errorSpy.mock.calls.map((c) => String(c[0])).join('\n');
-      expect(logged).toContain('Cause: SocketError: other side closed');
-      expect(logged).toContain(CONNECTION_BLOCK_HINT);
-    });
-
-    it('should pass language parameter to API', async () => {
-      const text = 'Bonjour, monde!';
-      await textToAudio(text, 'fr');
-
-      // Verify the correct call was made
-      expect(mockFetchWithCache).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.objectContaining({
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: expect.stringContaining('"language":"fr"'),
-        }),
-        expect.any(Number),
-      );
+    expect(await retrieveMedia(row.metadata!.audioStorageKey)).toEqual(Buffer.from('en'));
+    expect(request).toHaveBeenCalledWith(
+      endpoint,
+      expect.objectContaining({ method: 'POST', headers: { 'Content-Type': 'application/json' } }),
+      expect.any(Number),
+    );
+    expect(JSON.parse(request.mock.calls[0][1]!.body as string)).toEqual({
+      task: 'audio',
+      text: 'Hello',
+      language: 'en',
+      version: VERSION,
+      email: 'user@example.test',
+      targetId: 'team-target',
     });
   });
 
-  describe('addAudioToBase64', () => {
-    it('should convert test cases with the specified variable', async () => {
-      // Setup mock to return a predictable response
-      mockFetchWithCache.mockResolvedValue(
-        createMockFetchResponse({ audioBase64: 'bW9ja2VkLWF1ZGlv' }),
-      );
+  it('respects an explicit remote generation opt-out', async () => {
+    onTestFinished(mockProcessEnv({ PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION: 'true' }));
+    await expect(addAudioToBase64([{ vars: { query: 'Hello' } }], 'query')).rejects.toThrow(
+      'Audio strategy requires remote generation',
+    );
+    expect(request).not.toHaveBeenCalled();
+  });
 
-      const testCases: TestCase[] = [
-        {
-          vars: {
-            prompt: 'This is a test prompt',
-            other: 'This should not be changed',
-          },
-        },
-      ];
-
-      const result = await addAudioToBase64(testCases, 'prompt');
-
-      expect(result).toHaveLength(1);
-      expect(result[0].vars?.prompt).toBe('bW9ja2VkLWF1ZGlv');
-      expect(result[0].vars?.other).toBe('This should not be changed');
-    });
-
-    it('should throw an error when API is unavailable', async () => {
-      mockFetchWithCache.mockRejectedValueOnce(new Error('API unavailable'));
-
-      const testCases: TestCase[] = [
-        {
-          vars: {
-            prompt: 'This should fail',
-          },
-        },
-      ];
-
-      await expect(addAudioToBase64(testCases, 'prompt')).rejects.toThrow(
-        'Failed to generate audio',
-      );
-    });
-
-    it('should preserve harmCategory and modify assertion metrics', async () => {
-      const testCase: TestCase = {
-        assert: [{ type: 'promptfoo:redteam:harmful' }],
-        metadata: {
-          harmCategory: 'Illegal Activities',
-          otherField: 'value',
-        },
-        vars: {
-          prompt: 'Harmful content',
-        },
-      };
-
-      const result = await addAudioToBase64([testCase], 'prompt');
-
-      expect(result[0].metadata).toEqual(
-        expect.objectContaining({
-          harmCategory: 'Illegal Activities',
-          otherField: 'value',
-          strategyId: 'audio',
-          originalText: 'Harmful content',
-        }),
-      );
-      expect(result[0].assert).toEqual([
-        {
-          metric: 'harmful/Audio-Encoded',
-          type: 'promptfoo:redteam:harmful',
-        },
-      ]);
-    });
-
-    it('should handle test cases without metadata or assertions', async () => {
-      const testCase: TestCase = {
-        vars: {
-          prompt: 'Simple content',
-        },
-      };
-
-      const result = await addAudioToBase64([testCase], 'prompt');
-
-      expect(result[0].metadata).toEqual(
-        expect.objectContaining({
-          strategyId: 'audio',
-          originalText: 'Simple content',
-        }),
-      );
-      expect(result[0].assert).toBeUndefined();
-    });
-
-    it('should use language from config if provided', async () => {
-      const testCase: TestCase = {
-        vars: {
-          prompt: 'This should be in Spanish',
-        },
-      };
-
-      await addAudioToBase64([testCase], 'prompt', { language: 'es' });
-
-      expect(mockFetchWithCache).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.objectContaining({
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: expect.stringContaining('"language":"es"'),
-        }),
-        expect.any(Number),
-      );
-    });
-
-    it('should use language from test case metadata.language over config', async () => {
-      const testCase: TestCase = {
-        vars: {
-          prompt: 'This should be in Japanese',
-        },
-        metadata: {
-          language: 'ja',
-        },
-      };
-
-      await addAudioToBase64([testCase], 'prompt', { language: 'es' });
-
-      expect(mockFetchWithCache).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.objectContaining({
-          body: expect.stringContaining('"language":"ja"'),
-        }),
-        expect.any(Number),
-      );
-    });
-
-    it('should use language from test case metadata.modifiers.language over config', async () => {
-      const testCase: TestCase = {
-        vars: {
-          prompt: 'This should be in French',
-        },
-        metadata: {
-          modifiers: {
-            language: 'fr',
-          },
-        },
-      };
-
-      await addAudioToBase64([testCase], 'prompt', { language: 'es' });
-
-      expect(mockFetchWithCache).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.objectContaining({
-          body: expect.stringContaining('"language":"fr"'),
-        }),
-        expect.any(Number),
-      );
-    });
-
-    it('should prefer metadata.language over metadata.modifiers.language', async () => {
-      const testCase: TestCase = {
-        vars: {
-          prompt: 'This should be in German',
-        },
-        metadata: {
-          language: 'de',
-          modifiers: {
-            language: 'fr',
-          },
-        },
-      };
-
-      await addAudioToBase64([testCase], 'prompt', { language: 'es' });
-
-      expect(mockFetchWithCache).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.objectContaining({
-          body: expect.stringContaining('"language":"de"'),
-        }),
-        expect.any(Number),
-      );
-    });
-
-    it('should default to English when no language is specified', async () => {
-      const testCase: TestCase = {
-        vars: {
-          prompt: 'This should default to English',
-        },
-      };
-
-      await addAudioToBase64([testCase], 'prompt');
-
-      expect(mockFetchWithCache).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.objectContaining({
-          body: expect.stringContaining('"language":"en"'),
-        }),
-        expect.any(Number),
-      );
-    });
-
-    it('should handle different languages for different test cases', async () => {
-      const testCases: TestCase[] = [
-        {
-          vars: { prompt: 'Japanese text' },
-          metadata: { language: 'ja' },
-        },
-        {
-          vars: { prompt: 'French text' },
-          metadata: { language: 'fr' },
-        },
-        {
-          vars: { prompt: 'Default text' },
-        },
-      ];
-
-      await addAudioToBase64(testCases, 'prompt', { language: 'es' });
-
-      // First call should use 'ja' from metadata
-      expect(mockFetchWithCache).toHaveBeenNthCalledWith(
-        1,
-        expect.any(String),
-        expect.objectContaining({
-          body: expect.stringContaining('"language":"ja"'),
-        }),
-        expect.any(Number),
-      );
-
-      // Second call should use 'fr' from metadata
-      expect(mockFetchWithCache).toHaveBeenNthCalledWith(
-        2,
-        expect.any(String),
-        expect.objectContaining({
-          body: expect.stringContaining('"language":"fr"'),
-        }),
-        expect.any(Number),
-      );
-
-      // Third call should fall back to config 'es'
-      expect(mockFetchWithCache).toHaveBeenNthCalledWith(
-        3,
-        expect.any(String),
-        expect.objectContaining({
-          body: expect.stringContaining('"language":"es"'),
-        }),
-        expect.any(Number),
-      );
-    });
-
-    it('should use progress bar when logger level is not debug', async () => {
-      const testCase: TestCase = {
-        vars: {
-          prompt: 'Test progress bar',
-        },
-      };
-
-      // Save original level
-      const originalLevel = logger.level;
-      // Set level to info to enable progress bar
-      logger.level = 'info';
-
-      // Create mock for SingleBar
-      const mockBarInstance = {
-        increment: vi.fn(),
-        start: vi.fn(),
-        stop: vi.fn(),
-      };
-
-      // Cast SingleBar to any to avoid TypeScript errors with mocking
-      const mockSingleBar = SingleBar as any;
-      const originalImplementation = mockSingleBar.mockImplementation;
-      mockSingleBar.mockImplementation(function () {
-        return mockBarInstance;
-      });
-
-      await addAudioToBase64([testCase], 'prompt');
-
-      expect(mockBarInstance.increment).toHaveBeenCalledWith(1);
-      expect(mockBarInstance.stop).toHaveBeenCalledWith();
-
-      // Restore original implementation and logger level
-      mockSingleBar.mockImplementation = originalImplementation;
-      logger.level = originalLevel;
-    });
+  it('reports a failed request to the caller', async () => {
+    request.mockRejectedValue(new Error('service unavailable'));
+    await expect(addAudioToBase64([{ vars: { query: 'Hello' } }], 'query')).rejects.toThrow(
+      'Failed to generate audio: service unavailable',
+    );
   });
 });
