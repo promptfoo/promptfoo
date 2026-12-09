@@ -35,6 +35,8 @@ providers:
 
 `apiBaseUrl` overrides OpenAI endpoint environment variables. `apiKeyEnvar` reads only `ORUK_API_KEY`; a missing key does not fall back to `OPENAI_API_KEY`. The empty `OpenAI-Organization` header overrides any inherited `OPENAI_ORGANIZATION` value.
 
+The hosted API receives your recording. Review [Oruk’s privacy policy](https://oruk.ai/privacy) and obtain permission to send the audio before running the eval. The optional comparison also sends the recording to OpenAI.
+
 ## Compare transcriptions
 
 Set `audio_file` to the path of an English recording. The [Oruk example](https://github.com/promptfoo/promptfoo/tree/main/examples/provider-oruk) includes download instructions and compares the transcript with a reference using word error rate (WER). It counts substitutions, insertions, and deletions per reference word. The example accepts a WER of 15% or less and checks two phrases.
