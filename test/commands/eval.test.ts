@@ -1634,13 +1634,31 @@ it.each([
   { flags: ['--pass-rate-ci'], columns: 2, expected: false },
   { flags: ['--pass-rate-ci'], repeats: 2, expected: false },
   { flags: ['--pass-rate-ci'], cached: true, expected: false },
+  { flags: ['--pass-rate-ci'], cachedGrade: true, expected: false },
+  { flags: ['--pass-rate-ci'], cachedGrade: false, expected: true },
+  { flags: ['--pass-rate-ci'], cachedGrade: true, persist: true, expected: false },
+  { flags: ['--pass-rate-ci'], cachedGrade: false, persist: true, expected: true },
 ])(
   'reports an interval only for fresh single attempts with $flags',
-  async ({ flags, columns, repeats, cached, expected }) => {
+  async ({ flags, columns, repeats, cached, cachedGrade, persist, expected }) => {
     const config = file('sample.yaml', {
       ...base,
       prompts: columns === 2 ? ['hello', 'world'] : base.prompts,
-      tests: [{ options: { repeat: repeats ?? 1 } }],
+      tests: [
+        {
+          options: { repeat: repeats ?? 1 },
+          assert:
+            cachedGrade === undefined
+              ? []
+              : [
+                  { type: 'equals', value: 'hello' },
+                  {
+                    type: 'javascript',
+                    value: `({pass: true, score: 1, reason: 'graded', metadata: {cachedResponse: ${cachedGrade}}})`,
+                  },
+                ],
+        },
+      ],
     });
     if (cached) {
       vi.spyOn(EchoProvider.prototype, 'callApi').mockResolvedValue({
@@ -1649,7 +1667,7 @@ it.each([
       });
     }
     const info = vi.spyOn(logger, 'info').mockImplementation(() => logger);
-    await parse('-c', config, '--no-write', '--no-cache', ...flags);
+    await parse('-c', config, ...(persist ? [] : ['--no-write']), '--no-cache', ...flags);
     const line = info.mock.calls
       .map(([message]) => String(message))
       .find((message) => message.includes('passed'));

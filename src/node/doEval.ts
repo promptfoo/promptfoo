@@ -48,6 +48,7 @@ import {
 } from '../util/eval/filterProviders';
 import { filterTests } from '../util/eval/filterTests';
 import { warnIfRedteamConfigHasNoTests } from '../util/eval/redteamWarning';
+import { isCachedResult } from '../util/eval/repeatStability';
 import { generateEvalSummary } from '../util/eval/summary';
 import {
   getJsonlOutputPaths,
@@ -297,6 +298,16 @@ export function showRedteamProviderLabelMissingWarning(testSuite: TestSuite) {
       `,
     );
   }
+}
+
+// Target cache counts omit grader reuse, including partially cached assertion sets.
+async function hasCachedResults(record: Eval): Promise<boolean> {
+  for await (const batch of record.fetchResultsBatched()) {
+    if (batch.some(isCachedResult)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export async function doEval(
@@ -1114,7 +1125,10 @@ async function doEvalWithEnv(
         !resumeEval &&
         evalRecord.prompts.length === 1 &&
         repeat === 1 &&
-        !repeatStability,
+        !repeatStability &&
+        !cacheHits &&
+        !evalRecord.resultPersistenceFailed &&
+        !(await hasCachedResults(evalRecord)),
       tracker,
       targetErrorStatus,
       repeatStability,
