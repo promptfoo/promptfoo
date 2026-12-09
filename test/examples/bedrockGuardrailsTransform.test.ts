@@ -7,7 +7,7 @@ import type { ProviderResponse } from '../../src/types/index';
 
 const transformPath = path.resolve(
   process.cwd(),
-  'examples/provider-bedrock-guardrails/transforms/guardrail-response.js',
+  'examples/provider-bedrock-guardrails/transforms/guardrail-response.mjs',
 );
 
 let transform: (json: unknown) => ProviderResponse;

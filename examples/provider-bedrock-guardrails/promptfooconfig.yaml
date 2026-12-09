@@ -18,7 +18,7 @@ providers:
         content:
           - text:
               text: '{{prompt}}'
-      transformResponse: file://transforms/guardrail-response.js
+      transformResponse: file://transforms/guardrail-response.mjs
 
 tests:
   - description: Benign greeting
