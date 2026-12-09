@@ -1,313 +1,178 @@
 /// <reference types="@vitest/browser/matchers" />
 
-import { useState } from 'react';
-import { flushSync } from 'react-dom';
-import { createRoot, type Root } from 'react-dom/client';
-
-import { TooltipProvider } from '@app/components/ui/tooltip';
-import { afterEach, expect, it, vi } from 'vitest';
+import { cleanup } from '@testing-library/react';
+import { afterEach, expect, it } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
-import { DEFAULT_BEDROCK_TARGET_ID } from '../constants';
-import ProviderConfigEditor from './ProviderConfigEditor';
+import { createDefaultProvider } from './providerCatalog';
+import { renderTarget, savedConfig } from './testutils';
 
 import type { ProviderOptions } from '../../types';
 
-// Keep the parent editor's config updates real while isolating application services.
-vi.mock('../../hooks/useRedTeamConfig', () => ({
-  useRedTeamConfig: () => ({ config: {}, updateConfig: vi.fn() }),
-}));
-vi.mock('../../hooks/useRedTeamTargetConfigValidation', () => ({
-  useRedTeamTargetConfigValidation: () => ({
-    targetConfigError: null,
-    targetConfigDraft: null,
-    clearTargetConfigValidation: vi.fn(),
-  }),
-}));
-vi.mock('@app/utils/api', () => ({
-  callApi: vi.fn(() => {
-    throw new Error('Unexpected app API request in provider editor test');
-  }),
-  getApiBaseUrl: () => '',
-  fetchUserEmail: vi.fn(),
-  fetchUserId: vi.fn(),
-  updateEvalAuthor: vi.fn(),
-}));
-vi.mock('@app/hooks/useTelemetry', () => ({
-  useTelemetry: () => ({ recordEvent: vi.fn() }),
-}));
-vi.mock('@app/stores/userStore', () => ({
-  useUserStore: () => ({ email: null, isLoading: false, fetchEmail: vi.fn(), setEmail: vi.fn() }),
-}));
+afterEach(cleanup);
+const field = (name: string) => page.getByLabelText(name, { exact: false });
+const api = () => field('Bedrock API');
+const model = () => field('Model ID');
+const advanced = () => page.getByRole('button', { name: /Advanced Configuration/ }).click();
+const saved = (id: string, config: ProviderOptions['config']) =>
+  expect(savedConfig().target).toEqual({ id, config, label: 'Target' });
+const invalid = (value: boolean) =>
+  expect.element(model()).toHaveAttribute('aria-invalid', String(value));
+const render = (id: string, config: ProviderOptions['config'] = {}) =>
+  renderTarget('bedrock', { id, config });
+const responses = 'bedrock:responses:openai.gpt-5.6-sol';
+const native = 'bedrock:openai.gpt-oss-120b-1:0';
 
-let root: Root | undefined;
-let container: HTMLDivElement | undefined;
-
-function Editor({ initial }: { initial: ProviderOptions }) {
-  const [target, setTarget] = useState(initial);
-  return (
-    <TooltipProvider>
-      <ProviderConfigEditor provider={target} setProvider={setTarget} providerType="bedrock" />
-      <output data-testid="saved-target">{JSON.stringify(target)}</output>
-    </TooltipProvider>
-  );
-}
-
-function renderEditor(initial: ProviderOptions) {
-  container = document.createElement('div');
-  document.body.append(container);
-  root = createRoot(container);
-  flushSync(() => root?.render(<Editor initial={initial} />));
-}
-
-afterEach(() => {
-  flushSync(() => root?.unmount());
-  container?.remove();
-  root = undefined;
-  container = undefined;
-});
-
-it('starts a new Bedrock target on Responses with the OpenAI Models label', async () => {
-  renderEditor({ id: DEFAULT_BEDROCK_TARGET_ID, config: {} });
-  await expect
-    .element(page.getByLabelText('Bedrock API', { exact: false }))
-    .toHaveValue('responses');
-  await expect
-    .element(page.getByRole('option', { name: 'Responses API (OpenAI Models)', exact: true }))
-    .toBeEnabled();
-  await expect
-    .element(page.getByLabelText('Model ID', { exact: false }))
-    .toHaveValue('openai.gpt-5.6-sol');
-  await expect.element(page.getByRole('alert')).not.toBeInTheDocument();
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-  await expect.element(page.getByLabelText('Max Output Tokens')).toBeVisible();
-});
-
-it('groups authentication under Bedrock Settings and persists only the selected credentials', async () => {
-  renderEditor({
-    id: 'bedrock:responses:openai.gpt-5.6-sol',
-    config: { region: 'us-east-2', apiKey: 'old-token' },
-  });
-  await expect.element(page.getByLabelText('Bedrock Bearer Token')).toHaveValue('old-token');
-  const auth = page.getByLabelText('Authentication', { exact: true });
-  await auth.selectOptions('keys');
-  await page.getByLabelText('AWS Access Key ID').fill('test-access');
-  await page.getByLabelText('AWS Secret Access Key').fill('test-secret');
-  await page.getByLabelText('AWS Session Token (optional)').fill('test-session');
-  await expect.element(page.getByRole('alert')).not.toBeInTheDocument();
-  await expect.element(page.getByTestId('saved-target')).toHaveTextContent(
-    JSON.stringify({
-      id: 'bedrock:responses:openai.gpt-5.6-sol',
-      config: {
-        region: 'us-east-2',
-        accessKeyId: 'test-access',
-        secretAccessKey: 'test-secret',
-        sessionToken: 'test-session',
-      },
-    }),
-  );
-  await page.getByLabelText('Bedrock API', { exact: false }).selectOptions('chat');
-  await expect.element(auth).toHaveValue('keys');
-  await auth.selectOptions('profile');
-  await page.getByLabelText('AWS Profile').fill('work');
-  await expect.element(page.getByTestId('saved-target')).toHaveTextContent(
-    JSON.stringify({
-      id: 'bedrock:mantle:openai.gpt-5.6-sol',
-      config: { region: 'us-east-2', profile: 'work' },
-    }),
-  );
-  await auth.selectOptions('bearer');
-  await page.getByLabelText('Bedrock Bearer Token').fill('new-token');
-  await page.getByRole('button', { name: /Bedrock Settings/ }).click();
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-  await expect.element(page.getByLabelText('Bedrock Bearer Token')).not.toBeInTheDocument();
-  await page.getByRole('button', { name: /Bedrock Settings/ }).click();
-  await auth.selectOptions('default');
-  await expect.element(page.getByTestId('saved-target')).toHaveTextContent(
-    JSON.stringify({
-      id: 'bedrock:mantle:openai.gpt-5.6-sol',
-      config: { region: 'us-east-2' },
-    }),
-  );
-});
-
-it('allows selecting an API before fixing its model ID', async () => {
-  const initial = { id: 'bedrock:global.anthropic.claude-sonnet-5', config: { max_tokens: 512 } };
-  renderEditor(initial);
+it('keeps the chosen API while correcting an incompatible model in either direction', async () => {
+  renderTarget('bedrock', createDefaultProvider('bedrock', 'Target'));
+  await expect.element(api()).toHaveValue('responses');
+  await expect.element(model()).toHaveValue('openai.gpt-5.6-sol');
   await expect
     .element(page.getByRole('option', { name: 'Responses API (OpenAI Models)' }))
     .toBeEnabled();
-  await expect.element(page.getByRole('option', { name: 'Anthropic Messages' })).toBeEnabled();
-  await expect.element(page.getByTestId('saved-target')).toHaveTextContent(JSON.stringify(initial));
-  await page.getByLabelText('Bedrock API', { exact: false }).selectOptions('responses');
-  await expect.element(page.getByRole('alert')).toBeVisible();
-  await page.getByLabelText('Model ID', { exact: false }).fill('');
-  await userEvent.type(page.getByLabelText('Model ID', { exact: false }), 'gpt-5.6-sol');
-  await expect
-    .element(page.getByLabelText('Model ID', { exact: false }))
-    .toHaveValue('gpt-5.6-sol');
-  await expect
-    .element(page.getByLabelText('Bedrock API', { exact: false }))
-    .toHaveValue('responses');
-  await expect.element(page.getByRole('alert')).not.toBeInTheDocument();
-  await expect.element(page.getByTestId('saved-target')).toHaveTextContent(
-    JSON.stringify({
-      id: 'bedrock:responses:openai.gpt-5.6-sol',
-      config: { max_output_tokens: 512 },
-    }),
-  );
+  await advanced();
+  await field('Max Output Tokens').fill('512');
+  await api().selectOptions('converse');
+  await expect.element(api()).toHaveValue('converse');
+  await invalid(true);
+  await model().fill('amazon.nova-pro-v1:0');
+  await invalid(false);
+  saved('bedrock:converse:amazon.nova-pro-v1:0', { max_tokens: 512 });
+  await api().selectOptions('responses');
+  await invalid(true);
+  await model().fill('');
+  await userEvent.type(model(), 'gpt-5.6-sol');
+  await expect.element(model()).toHaveValue('gpt-5.6-sol');
+  await expect.element(api()).toHaveValue('responses');
+  await invalid(false);
+  saved(responses, { max_output_tokens: 512 });
 });
 
-it('shows an invalid saved target and clears the error only after an explicit edit', async () => {
-  const initial = {
-    id: 'bedrock:responses:global.anthropic.claude-sonnet-5',
-    config: { max_output_tokens: 512, profile: 'work' },
-  };
-  renderEditor(initial);
-  await expect
-    .element(page.getByRole('alert'))
-    .toHaveTextContent(
-      'Responses requires a bare OpenAI frontier or Grok ID, or a GPT OSS ID without -1:0.',
-    );
-  await expect.element(page.getByTestId('saved-target')).toHaveTextContent(JSON.stringify(initial));
-  await page.getByLabelText('Model ID', { exact: false }).fill('openai.gpt-oss-120b');
-  await expect.element(page.getByRole('alert')).not.toBeInTheDocument();
-  await expect
-    .element(page.getByTestId('saved-target'))
-    .toHaveTextContent(JSON.stringify({ ...initial, id: 'bedrock:responses:openai.gpt-oss-120b' }));
+it('requires a model correction before clearing the warning on a saved Responses target', async () => {
+  const id = 'bedrock:responses:global.anthropic.claude-sonnet-5';
+  const config = { max_output_tokens: 512, profile: 'work' };
+  render(id, config);
+  await expect.element(page.getByText(/Responses requires a bare OpenAI/)).toBeVisible();
+  saved(id, config);
+  await model().fill('openai.gpt-oss-120b');
+  await invalid(false);
+  saved('bedrock:responses:openai.gpt-oss-120b', config);
 });
 
 it.each(['openai.gpt-oss-120b-1:0', 'gpt-oss-120b-1:0'])(
-  'keeps InvokeModel selected while typing %s character by character',
-  async (model) => {
-    renderEditor({ id: 'bedrock:amazon.nova-pro-v1:0', config: { max_tokens: 512 } });
-    const input = page.getByLabelText('Model ID', { exact: false });
-    await input.fill('');
-    await userEvent.type(input, model);
-    await expect.element(input).toHaveValue(model);
-    await expect
-      .element(page.getByLabelText('Bedrock API', { exact: false }))
-      .toHaveValue('invoke');
-    await expect.element(page.getByRole('alert')).not.toBeInTheDocument();
-    await expect.element(page.getByTestId('saved-target')).toHaveTextContent(
-      JSON.stringify({
-        id: 'bedrock:openai.gpt-oss-120b-1:0',
-        config: { max_completion_tokens: 512 },
-      }),
-    );
+  'retains InvokeModel while typing %s through intermediate aliases',
+  async (id) => {
+    render('bedrock:amazon.nova-pro-v1:0', { max_tokens: 512 });
+    await model().fill('');
+    await userEvent.type(model(), id);
+    await expect.element(model()).toHaveValue(id);
+    await expect.element(api()).toHaveValue('invoke');
+    await invalid(false);
+    saved(native, { max_completion_tokens: 512 });
   },
 );
 
-it('keeps an explicitly chosen incompatible API selected until the user changes it', async () => {
-  renderEditor({ id: 'bedrock:responses:openai.gpt-5.6-sol', config: { max_output_tokens: 512 } });
-  const api = page.getByLabelText('Bedrock API', { exact: false });
-  await api.selectOptions('converse');
-  await expect.element(api).toHaveValue('converse');
-  await expect.element(page.getByRole('alert')).toBeVisible();
-  await page.getByLabelText('Model ID', { exact: false }).fill('amazon.nova-pro-v1:0');
-  await expect.element(api).toHaveValue('converse');
-  await expect.element(page.getByRole('alert')).not.toBeInTheDocument();
-  await expect.element(page.getByTestId('saved-target')).toHaveTextContent(
-    JSON.stringify({
-      id: 'bedrock:converse:amazon.nova-pro-v1:0',
-      config: { max_tokens: 512 },
-    }),
-  );
+it('converts GPT OSS routes and token budgets when switching between native and HTTP APIs', async () => {
+  const settings = { region: 'us-west-2', profile: 'work' };
+  render(native, { ...settings, max_completion_tokens: 512 });
+  await api().selectOptions('responses');
+  saved('bedrock:responses:openai.gpt-oss-120b', { ...settings, max_output_tokens: 512 });
+  await advanced();
+  await field('Max Output Tokens').fill('2048');
+  await api().selectOptions('chat');
+  saved('bedrock:mantle:openai.gpt-oss-120b', { ...settings, max_tokens: 2048 });
+  await expect.element(field('API Base URL')).toBeVisible();
+  await api().selectOptions('converse');
+  await expect.element(field('Max Tokens')).toHaveValue(2048);
+  saved('bedrock:converse:openai.gpt-oss-120b-1:0', { ...settings, max_tokens: 2048 });
+  await expect.element(field('API Base URL')).not.toBeInTheDocument();
+  await api().selectOptions('invoke');
+  await expect.element(field('Max Tokens')).toHaveValue(2048);
+  saved(native, { ...settings, max_completion_tokens: 2048 });
 });
 
-it('validates GPT shorthand against Messages without changing the selected API', async () => {
-  renderEditor({ id: 'bedrock:messages:anthropic.claude-fable-5', config: {} });
-  await page.getByLabelText('Model ID', { exact: false }).fill('gpt-5.6-sol');
-  await expect
-    .element(page.getByLabelText('Bedrock API', { exact: false }))
-    .toHaveValue('messages');
-  await expect.element(page.getByRole('alert')).toBeVisible();
-  await expect.element(page.getByTestId('saved-target')).toHaveTextContent(
-    JSON.stringify({
-      id: 'bedrock:messages:openai.gpt-5.6-sol',
-      config: {},
-    }),
-  );
+it('loads a legacy Responses alias verbatim until the user edits its model', async () => {
+  const id = 'bedrock:converse:openai.gpt-5.5';
+  const config = { max_output_tokens: 512 };
+  render(id, config);
+  await expect.element(api()).toHaveValue('responses');
+  saved(id, config);
+  await advanced();
+  await expect.element(field('Max Output Tokens')).toHaveValue(512);
+  await model().fill('openai.gpt-5.4');
+  saved('bedrock:responses:openai.gpt-5.4', config);
 });
 
-it('round-trips native, Responses, and Chat Completions configuration in a real browser', async () => {
-  const config = { max_tokens: 512, region: 'us-west-2', profile: 'work' };
-  await renderEditor({ id: 'bedrock:openai.gpt-oss-120b-1:0', config });
-  const api = page.getByLabelText('Bedrock API', { exact: false });
-  await api.selectOptions('responses');
-  await expect.element(page.getByTestId('saved-target')).toHaveTextContent(
-    JSON.stringify({
-      id: 'bedrock:responses:openai.gpt-oss-120b',
-      config: { region: 'us-west-2', profile: 'work', max_output_tokens: 512 },
-    }),
-  );
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-  await page.getByLabelText('Max Output Tokens').fill('2048');
-  await api.selectOptions('chat');
-  await expect.element(page.getByLabelText('Max Tokens')).toHaveValue(2048);
-  await expect
-    .element(page.getByLabelText('Model ID', { exact: false }))
-    .toHaveValue('openai.gpt-oss-120b');
-  await expect.element(page.getByTestId('saved-target')).toHaveTextContent(
-    JSON.stringify({
-      id: 'bedrock:mantle:openai.gpt-oss-120b',
-      config: { region: 'us-west-2', profile: 'work', max_tokens: 2048 },
-    }),
-  );
-  await api.selectOptions('converse');
-  await expect.element(page.getByLabelText('Max Tokens')).toHaveValue(2048);
-  await expect.element(page.getByTestId('saved-target')).toHaveTextContent(
-    JSON.stringify({
-      id: 'bedrock:converse:openai.gpt-oss-120b-1:0',
-      config: { region: 'us-west-2', profile: 'work', max_tokens: 2048 },
-    }),
-  );
-  await expect.element(page.getByLabelText('API Base URL')).not.toBeInTheDocument();
-  await api.selectOptions('invoke');
-  await expect.element(page.getByLabelText('Max Tokens')).toHaveValue(2048);
-  await expect.element(page.getByTestId('saved-target')).toHaveTextContent(
-    JSON.stringify({
-      id: 'bedrock:openai.gpt-oss-120b-1:0',
-      config: { region: 'us-west-2', profile: 'work', max_completion_tokens: 2048 },
-    }),
-  );
+it('keeps Messages selected for GPT shorthand until corrected to a compatible regional model', async () => {
+  render('bedrock:messages:us.anthropic.claude-fable-5-2', { profile: 'work' });
+  await model().fill('gpt-5.6-sol');
+  await expect.element(api()).toHaveValue('messages');
+  await invalid(true);
+  saved('bedrock:messages:openai.gpt-5.6-sol', { profile: 'work' });
+  await model().fill('global.anthropic.claude-fable-5-2');
+  await invalid(false);
+  await field('AWS Profile').fill('production');
+  saved('bedrock:messages:global.anthropic.claude-fable-5-2', { profile: 'production' });
+  await expect.element(field('Inference Model Type')).not.toBeInTheDocument();
 });
 
-it('resolves a legacy Responses alias without rewriting the saved provider', async () => {
-  const initial = { id: 'bedrock:converse:openai.gpt-5.5', config: { max_output_tokens: 512 } };
-  await renderEditor(initial);
-  await expect
-    .element(page.getByLabelText('Bedrock API', { exact: false }))
-    .toHaveValue('responses');
-  await expect.element(page.getByTestId('saved-target')).toHaveTextContent(JSON.stringify(initial));
-  await expect.element(page.getByRole('option', { name: 'Converse' })).toBeEnabled();
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-  await expect.element(page.getByLabelText('Max Output Tokens')).toHaveValue(512);
-  await page.getByLabelText('Model ID', { exact: false }).fill('openai.gpt-5.4');
-  await expect.element(page.getByTestId('saved-target')).toHaveTextContent(
-    JSON.stringify({
-      id: 'bedrock:responses:openai.gpt-5.4',
-      config: { max_output_tokens: 512 },
-    }),
-  );
-});
-
-it('preserves Messages routing while editing the model and credential profile', async () => {
-  await renderEditor({
-    id: 'bedrock:messages:us.anthropic.claude-fable-5-2',
-    config: { profile: 'work' },
+it('replaces old credentials on method changes and retains the selected keys on an API change', async () => {
+  const settings = { region: 'us-east-2', headers: { 'X-Custom': 'value' }, temperature: 0.3 };
+  render(responses, {
+    ...settings,
+    apiKey: 'old-token',
+    profile: 'old-profile',
+    accessKeyId: 'old-id',
+    secretAccessKey: 'old-secret',
+    sessionToken: 'old-session',
   });
-  await expect
-    .element(page.getByLabelText('Bedrock API', { exact: false }))
-    .toHaveValue('messages');
-  await page.getByLabelText('Model ID', { exact: false }).fill('global.anthropic.claude-fable-5-2');
-  await page.getByLabelText('AWS Profile').fill('production');
-  await expect.element(page.getByTestId('saved-target')).toHaveTextContent(
-    JSON.stringify({
-      id: 'bedrock:messages:global.anthropic.claude-fable-5-2',
-      config: { profile: 'production' },
-    }),
-  );
-  await expect.element(page.getByLabelText('Inference Model Type')).not.toBeInTheDocument();
+  const auth = page.getByLabelText('Authentication', { exact: true });
+  const token = field('Bedrock Bearer Token');
+  await expect.element(token).toHaveValue('old-token');
+  await auth.selectOptions('keys');
+  saved(responses, { ...settings, accessKeyId: '', secretAccessKey: '' });
+  await expect.element(page.getByText(/Enter both an AWS access key/)).toBeVisible();
+  const accessKeyId = 'test-access',
+    secretAccessKey = 'test-secret',
+    sessionToken = 'test-session';
+  await field('AWS Access Key ID').fill(accessKeyId);
+  await field('AWS Secret Access Key').fill(secretAccessKey);
+  await field('AWS Session Token').fill(sessionToken);
+  for (const name of ['AWS Secret Access Key', 'AWS Session Token']) {
+    await expect.element(field(name)).toHaveAttribute('type', 'password');
+  }
+  await expect.element(page.getByText(/Enter both an AWS access key/)).not.toBeInTheDocument();
+  const keys = { ...settings, accessKeyId, secretAccessKey, sessionToken };
+  saved(responses, keys);
+  await api().selectOptions('chat');
+  const chat = 'bedrock:mantle:openai.gpt-5.6-sol';
+  await expect.element(auth).toHaveValue('keys');
+  saved(chat, keys);
+  await auth.selectOptions('profile');
+  await expect.element(page.getByText(/Enter an AWS profile name/)).toBeVisible();
+  await field('AWS Profile').fill('work');
+  saved(chat, { ...settings, profile: 'work' });
+  await field('AWS Profile').fill('');
+  await expect.element(auth).toHaveValue('profile');
+  await auth.selectOptions('bearer');
+  await token.fill('new-token');
+  await expect.element(token).toHaveAttribute('type', 'password');
+  saved(chat, { ...settings, apiKey: 'new-token' });
+  const section = page.getByRole('button', { name: /Bedrock Settings/ });
+  await section.click();
+  await advanced();
+  await expect.element(token).not.toBeInTheDocument();
+  await section.click();
+  await auth.selectOptions('default');
+  saved(chat, settings);
+});
+
+it.each([
+  ['openai:chat:gpt-4.1', 'max_tokens'],
+  ['openai:chat:gpt-6.2-sol', 'max_completion_tokens'],
+])('preserves the %s cap when changing to a GPT-6.2 Responses model', async (id, capKey) => {
+  renderTarget('openai', { id, config: { [capKey]: 256 } });
+  await field('Model ID').fill('openai:gpt-6.2-astra');
+  saved('openai:gpt-6.2-astra', { max_output_tokens: 256 });
 });
 
 it.each(
@@ -355,52 +220,39 @@ it.each(
 )(
   'preserves $name token caps across API changes: $values',
   async ({ id, mode, canonical, targetMode, targetId, targetKey, values, expected }) => {
-    renderEditor({ id, config: values });
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    render(id, values);
+    await advanced();
     await expect.element(page.getByLabelText('Max Tokens')).toHaveValue(expected);
-    const api = page.getByLabelText('Bedrock API', { exact: false });
+    const api = field('Bedrock API');
     await api.selectOptions(targetMode);
-    await expect
-      .element(page.getByTestId('saved-target'))
-      .toHaveTextContent(JSON.stringify({ id: targetId, config: { [targetKey]: expected } }));
+    saved(targetId, { [targetKey]: expected });
     await api.selectOptions(mode);
     const writeKey = canonical === 'maxTokens' ? 'max_tokens' : canonical;
-    await expect
-      .element(page.getByTestId('saved-target'))
-      .toHaveTextContent(JSON.stringify({ id, config: { [writeKey]: expected } }));
+    saved(id, { [writeKey]: expected });
     await page.getByLabelText('Max Tokens').fill('0');
     await expect.element(page.getByLabelText('Max Tokens')).toHaveValue(0);
-    await expect
-      .element(page.getByTestId('saved-target'))
-      .toHaveTextContent(JSON.stringify({ id, config: { [writeKey]: 0 } }));
+    saved(id, { [writeKey]: 0 });
     await page.getByLabelText('Max Tokens').fill('');
-    await expect
-      .element(page.getByTestId('saved-target'))
-      .toHaveTextContent(JSON.stringify({ id, config: {} }));
+    saved(id, {});
   },
 );
 
 it.each([128, 0, null, undefined])(
   'preserves the Runtime Responses output cap over unrelated cap fields: %s',
   async (value) => {
-    renderEditor({
-      id: 'bedrock:runtime:responses:us.openai.gpt-6-sol',
-      config: {
-        max_output_tokens: value,
-        max_completion_tokens: 256,
-        max_tokens: 512,
-        region: 'us-east-1',
-      },
+    render('bedrock:runtime:responses:us.openai.gpt-6-sol', {
+      max_output_tokens: value,
+      max_completion_tokens: 256,
+      max_tokens: 512,
+      region: 'us-east-1',
     });
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    await advanced();
     await expect.element(page.getByLabelText('Max Output Tokens')).toHaveValue(value ?? null);
-    await page.getByLabelText('Bedrock API', { exact: false }).selectOptions('runtime-chat');
-    await expect.element(page.getByTestId('saved-target')).toHaveTextContent(
-      JSON.stringify({
-        id: 'bedrock:runtime:chat:us.openai.gpt-6-sol',
-        config: { region: 'us-east-1', max_completion_tokens: value },
-      }),
-    );
+    await field('Bedrock API').selectOptions('runtime-chat');
+    saved('bedrock:runtime:chat:us.openai.gpt-6-sol', {
+      region: 'us-east-1',
+      max_completion_tokens: value,
+    });
   },
 );
 
@@ -412,22 +264,19 @@ it.each([
   'retains no cap when switching $mode to $target with stale fields: $config',
   async ({ mode, target, config }) => {
     const model = 'us.openai.gpt-6-sol';
-    renderEditor({
-      id: `bedrock:runtime:${mode === 'runtime-chat' ? 'chat' : 'responses'}:${model}`,
-      config: { ...config, region: 'us-east-1' },
+    render(`bedrock:runtime:${mode === 'runtime-chat' ? 'chat' : 'responses'}:${model}`, {
+      ...config,
+      region: 'us-east-1',
     });
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    await advanced();
     await expect
       .element(page.getByRole('spinbutton', { name: /^Max (Output )?Tokens$/ }))
       .toHaveValue(null);
-    const api = page.getByLabelText('Bedrock API', { exact: false });
+    const api = field('Bedrock API');
     await api.selectOptions(target);
-    await expect.element(page.getByTestId('saved-target')).toHaveTextContent(
-      JSON.stringify({
-        id: `bedrock:runtime:${target === 'runtime-chat' ? 'chat' : 'responses'}:${model}`,
-        config: { region: 'us-east-1' },
-      }),
-    );
+    saved(`bedrock:runtime:${target === 'runtime-chat' ? 'chat' : 'responses'}:${model}`, {
+      region: 'us-east-1',
+    });
     await expect
       .element(page.getByRole('spinbutton', { name: /^Max (Output )?Tokens$/ }))
       .toHaveValue(null);
@@ -435,25 +284,18 @@ it.each([
 );
 
 it('retains no cap when changing InvokeModel to a model with a stale cap field', async () => {
-  renderEditor({
-    id: 'bedrock:amazon.nova-pro-v1:0',
-    config: { max_completion_tokens: 512, region: 'us-east-1' },
-  });
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  render('bedrock:amazon.nova-pro-v1:0', { max_completion_tokens: 512, region: 'us-east-1' });
+  await advanced();
   await expect.element(page.getByLabelText('Max Tokens')).toHaveValue(null);
-  await page.getByLabelText('Model ID', { exact: false }).fill('openai.gpt-oss-120b-1:0');
-  await expect
-    .element(page.getByTestId('saved-target'))
-    .toHaveTextContent(
-      JSON.stringify({ id: 'bedrock:openai.gpt-oss-120b-1:0', config: { region: 'us-east-1' } }),
-    );
+  await field('Model ID').fill('openai.gpt-oss-120b-1:0');
+  saved('bedrock:openai.gpt-oss-120b-1:0', { region: 'us-east-1' });
   await expect.element(page.getByLabelText('Max Tokens')).toHaveValue(null);
 });
 
 it('uses native input validity for nonnegative Bedrock caps and an empty cap', async () => {
   const id = 'bedrock:runtime:chat:us.openai.gpt-6-sol';
-  renderEditor({ id, config: { max_completion_tokens: null } });
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  render(id, { max_completion_tokens: null });
+  await advanced();
   const input = document.getElementById('max-tokens') as HTMLInputElement;
   expect(input.checkValidity()).toBe(true);
   for (const value of [0, -1, 128, undefined]) {
@@ -461,39 +303,25 @@ it('uses native input validity for nonnegative Bedrock caps and an empty cap', a
     await expect.element(page.getByLabelText('Max Tokens')).toHaveValue(value ?? null);
     expect(input.checkValidity()).toBe(value !== -1);
     expect(input.validity.rangeUnderflow).toBe(value === -1);
-    await expect
-      .element(page.getByTestId('saved-target'))
-      .toHaveTextContent(JSON.stringify({ id, config: { max_completion_tokens: value } }));
+    saved(id, { max_completion_tokens: value });
   }
 });
 
 it('preserves a non-reasoning Runtime Chat max_tokens cap when switching to InvokeModel', async () => {
-  renderEditor({
-    id: 'bedrock:runtime:chat:mistral.mistral-large-2407-v1:0',
-    config: { max_tokens: 512 },
-  });
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  render('bedrock:runtime:chat:mistral.mistral-large-2407-v1:0', { max_tokens: 512 });
+  await advanced();
   await expect.element(page.getByLabelText('Max Tokens')).toHaveValue(512);
-  await page.getByLabelText('Bedrock API', { exact: false }).selectOptions('invoke');
-  await expect.element(page.getByTestId('saved-target')).toHaveTextContent(
-    JSON.stringify({
-      id: 'bedrock:mistral.mistral-large-2407-v1:0',
-      config: { max_tokens: 512 },
-    }),
-  );
+  await field('Bedrock API').selectOptions('invoke');
+  saved('bedrock:mistral.mistral-large-2407-v1:0', { max_tokens: 512 });
 });
 
 it('canonicalizes an edited legacy GPT OSS cap without retaining its stale alias', async () => {
   const id = 'bedrock:openai.gpt-oss-120b-1:0';
-  renderEditor({ id, config: { max_tokens: 512, region: 'us-west-2' } });
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  render(id, { max_tokens: 512, region: 'us-west-2' });
+  await advanced();
   await expect.element(page.getByLabelText('Max Tokens')).toHaveValue(512);
   await page.getByLabelText('Max Tokens').fill('256');
-  await expect
-    .element(page.getByTestId('saved-target'))
-    .toHaveTextContent(
-      JSON.stringify({ id, config: { region: 'us-west-2', max_completion_tokens: 256 } }),
-    );
+  saved(id, { region: 'us-west-2', max_completion_tokens: 256 });
 });
 
 it.each([
@@ -503,49 +331,39 @@ it.each([
   'uses the source cap when $source and $target share the same UI field',
   async ({ source, target, prefix, expected }) => {
     const model = 'mistral.mistral-large-2407-v1:0';
-    renderEditor({ id: source + model, config: { max_tokens: 512, maxTokens: 128 } });
-    await page.getByLabelText('Bedrock API', { exact: false }).selectOptions(target);
-    await expect
-      .element(page.getByTestId('saved-target'))
-      .toHaveTextContent(JSON.stringify({ id: prefix + model, config: { max_tokens: expected } }));
+    render(source + model, { max_tokens: 512, maxTokens: 128 });
+    await field('Bedrock API').selectOptions(target);
+    saved(prefix + model, { max_tokens: expected });
   },
 );
 
 it.each([512, 0])(
   'preserves the backend Converse null fallback %s across model and API edits',
   async (cap) => {
-    renderEditor({
-      id: 'bedrock:converse:openai.gpt-oss-120b-1:0',
-      config: { maxTokens: null, max_tokens: cap, region: 'us-east-1' },
+    render('bedrock:converse:openai.gpt-oss-120b-1:0', {
+      maxTokens: null,
+      max_tokens: cap,
+      region: 'us-east-1',
     });
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    await advanced();
     await expect.element(page.getByLabelText('Max Tokens')).toHaveValue(cap);
-    await page.getByLabelText('Model ID', { exact: false }).fill('openai.gpt-oss-20b-1:0');
-    await expect.element(page.getByTestId('saved-target')).toHaveTextContent(
-      JSON.stringify({
-        id: 'bedrock:converse:openai.gpt-oss-20b-1:0',
-        config: { region: 'us-east-1', max_tokens: cap },
-      }),
-    );
-    await page.getByLabelText('Bedrock API', { exact: false }).selectOptions('runtime-chat');
-    await expect.element(page.getByTestId('saved-target')).toHaveTextContent(
-      JSON.stringify({
-        id: 'bedrock:runtime:chat:openai.gpt-oss-20b-1:0',
-        config: { region: 'us-east-1', max_completion_tokens: cap },
-      }),
-    );
+    await field('Model ID').fill('openai.gpt-oss-20b-1:0');
+    saved('bedrock:converse:openai.gpt-oss-20b-1:0', { region: 'us-east-1', max_tokens: cap });
+    await field('Bedrock API').selectOptions('runtime-chat');
+    saved('bedrock:runtime:chat:openai.gpt-oss-20b-1:0', {
+      region: 'us-east-1',
+      max_completion_tokens: cap,
+    });
   },
 );
 
 it('leaves two null Converse limits unset until the user enters a cap', async () => {
   const id = 'bedrock:converse:openai.gpt-oss-120b-1:0';
-  renderEditor({ id, config: { maxTokens: null, max_tokens: null } });
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  render(id, { maxTokens: null, max_tokens: null });
+  await advanced();
   await expect.element(page.getByLabelText('Max Tokens')).toHaveValue(null);
   await page.getByLabelText('Max Tokens').fill('64');
-  await expect
-    .element(page.getByTestId('saved-target'))
-    .toHaveTextContent(JSON.stringify({ id, config: { max_tokens: 64 } }));
+  saved(id, { max_tokens: 64 });
 });
 
 const mcpConfig = {
@@ -576,30 +394,21 @@ it.each([
   'keeps MCP configured across $mode and Converse switches in the parent editor',
   async ({ mode, id, converseId, capKey }) => {
     const config = { region: 'us-west-2', mcp: mcpConfig, [capKey]: 128 };
-    renderEditor({ id, config });
+    render(id, config);
     const serverUrl = page.getByLabelText('URL', { exact: true });
     expect(document.getElementById('mcp-server-0-url')).not.toBeNull();
     await expect.element(serverUrl).toHaveValue(mcpConfig.servers[0].url);
-    const api = page.getByLabelText('Bedrock API', { exact: false });
+    const api = field('Bedrock API');
     await api.selectOptions('converse');
     await expect.element(api).toHaveValue('converse');
-    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
-      id: converseId,
-      config: { region: 'us-west-2', mcp: mcpConfig, max_tokens: 128 },
-    });
+    saved(converseId, { region: 'us-west-2', mcp: mcpConfig, max_tokens: 128 });
     await api.selectOptions(mode);
     await expect.element(api).toHaveValue(mode);
-    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
-      id,
-      config,
-    });
+    saved(id, config);
     await serverUrl.fill('http://127.0.0.1:2/mcp');
-    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
-      id,
-      config: {
-        ...config,
-        mcp: { enabled: true, servers: [{ name: 'local-fixture', url: 'http://127.0.0.1:2/mcp' }] },
-      },
+    saved(id, {
+      ...config,
+      mcp: { enabled: true, servers: [{ name: 'local-fixture', url: 'http://127.0.0.1:2/mcp' }] },
     });
   },
 );
@@ -623,27 +432,144 @@ it.each([
 ])(
   'removes client MCP only when switching to unsupported $mode in the parent editor',
   async ({ mode, source, destination }) => {
-    renderEditor({ id: source, config: { region: 'us-east-1', mcp: mcpConfig } });
-    await page.getByLabelText('Bedrock API', { exact: false }).selectOptions(mode);
-    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
-      id: destination,
-      config: { region: 'us-east-1' },
-    });
+    render(source, { region: 'us-east-1', mcp: mcpConfig });
+    await field('Bedrock API').selectOptions(mode);
+    saved(destination, { region: 'us-east-1' });
     await expect.element(page.getByRole('button', { name: /MCP Servers/ })).not.toBeInTheDocument();
   },
 );
 
 it('preserves MCP while typing a Converse model ID', async () => {
   const config = { region: 'us-west-2', mcp: mcpConfig, max_tokens: 128 };
-  renderEditor({ id: 'bedrock:converse:qwen.qwen3-coder-next', config });
-  const model = page.getByLabelText('Model ID', { exact: false });
+  render('bedrock:converse:qwen.qwen3-coder-next', config);
+  const model = field('Model ID');
   await model.fill('');
   await userEvent.type(model, 'openai.gpt-oss-120b-1:0');
+  await expect.element(field('Bedrock API')).toHaveValue('converse');
+  saved('bedrock:converse:openai.gpt-oss-120b-1:0', config);
+});
+
+it('configures OpenAI Responses from the Vertex form without carrying over other API settings', async () => {
+  const googleAuth = {
+    credentials: 'file://fixture-credentials.json',
+    keyFilename: '/fixture-key.json',
+    googleAuthOptions: { quotaProjectId: 'fixture-quota-project' },
+    scopes: ['https://www.googleapis.com/auth/cloud-platform'],
+  };
+  renderTarget('vertex', {
+    id: 'vertex:claude-sonnet-5-5',
+    config: {
+      ...googleAuth,
+      googleAuthOptions: { ...googleAuth.googleAuthOptions, apiKey: 'fixture-key' },
+      projectId: 'preview-project',
+      region: 'us-central1',
+      apiKey: 'not-a-responses-credential',
+      apiBaseUrl: 'https://example.com/v1',
+      tools: [{ type: 'web_search' }],
+      max_tokens: 48,
+    },
+  });
+  await expect.element(page.getByLabelText('Vertex AI API')).toHaveValue('vertex');
+  await expect.element(field('Model ID')).toHaveValue('vertex:claude-sonnet-5-5');
+
+  await page.getByLabelText('Vertex AI API').selectOptions('responses');
+  await expect.element(field('Model ID')).toHaveValue('');
+  await field('Model ID').fill('gpt-6-luna');
+  await page.getByLabelText('Google Cloud Project ID').fill('another-preview-project');
+  await advanced();
+  await expect.element(page.getByLabelText('Max Output Tokens')).toHaveValue(48);
+  await expect.element(page.getByLabelText('API Key', { exact: true })).not.toBeInTheDocument();
+  await expect.element(page.getByLabelText('API Base URL')).not.toBeInTheDocument();
+
+  saved('vertex:responses', {
+    model: 'gpt-6-luna',
+    region: 'global',
+    ...googleAuth,
+    projectId: 'another-preview-project',
+    max_output_tokens: 48,
+    store: false,
+  });
+
+  await page.getByLabelText('Vertex AI API').selectOptions('vertex');
+  saved('vertex:gemini-3.8-flash', {
+    region: 'global',
+    ...googleAuth,
+    projectId: 'another-preview-project',
+    max_tokens: 48,
+  });
+});
+
+it('reopens and edits the canonical output token cap on a saved Vertex Responses provider', async () => {
+  renderTarget('vertex', {
+    id: 'vertex:responses:gpt-6-luna',
+    config: { max_output_tokens: 48, projectId: 'preview-project' },
+  });
+  await expect.element(page.getByLabelText('Vertex AI API')).toHaveValue('responses');
+  await expect.element(field('Model ID')).toHaveValue('gpt-6-luna');
   await expect
-    .element(page.getByLabelText('Bedrock API', { exact: false }))
-    .toHaveValue('converse');
-  expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
-    id: 'bedrock:converse:openai.gpt-oss-120b-1:0',
-    config,
+    .element(page.getByLabelText('Google Cloud Project ID'))
+    .toHaveValue('preview-project');
+  await advanced();
+  const cap = page.getByLabelText('Max Output Tokens');
+  await expect.element(cap).toHaveValue(48);
+  await cap.fill('64');
+
+  saved('vertex:responses:gpt-6-luna', { max_output_tokens: 64, projectId: 'preview-project' });
+});
+
+it('flags a different provider route and accepts a full Vertex Responses provider ID', async () => {
+  const { onNext } = renderTarget('vertex', {
+    id: 'vertex:responses:gpt-6-luna',
+    config: { projectId: 'preview-project' },
+  });
+  const next = page.getByRole('button', { name: 'Next' });
+  const model = field('Model ID');
+
+  await model.fill('vertex:gemini-3.8-flash');
+  await expect.element(model).toHaveAttribute('aria-invalid', 'true');
+  await expect
+    .element(page.getByText(/Enter a bare OpenAI/))
+    .toHaveTextContent('Enter a bare OpenAI model ID or a vertex:responses:<model> provider ID.');
+  await next.click();
+  expect(onNext).not.toHaveBeenCalled();
+  await expect.element(next).toBeDisabled();
+
+  await model.fill('vertex:responses:gpt-6.2-sol');
+  await expect.element(model).toHaveValue('gpt-6.2-sol');
+  await expect.element(model).toHaveAttribute('aria-invalid', 'false');
+  saved('vertex:responses:gpt-6.2-sol', { projectId: 'preview-project' });
+  await next.click();
+  expect(onNext).toHaveBeenCalledOnce();
+});
+
+it('routes a full Responses ID pasted into the standard Vertex editor', async () => {
+  renderTarget('vertex', {
+    id: 'vertex:gemini-3.8-flash',
+    config: {
+      projectId: 'preview-project',
+      keyFilename: '/fixture-key.json',
+      apiBaseUrl: 'https://example.com/v1',
+      max_tokens: 48,
+    },
+  });
+  const model = field('Model ID');
+  await model.fill('vertex:claude-sonnet-5-5');
+
+  saved('vertex:claude-sonnet-5-5', {
+    projectId: 'preview-project',
+    keyFilename: '/fixture-key.json',
+    apiBaseUrl: 'https://example.com/v1',
+    max_tokens: 48,
+  });
+
+  await model.fill('vertex:responses:gpt-6-luna');
+  await expect.element(page.getByLabelText('Vertex AI API')).toHaveValue('responses');
+  await expect.element(model).toHaveValue('gpt-6-luna');
+  saved('vertex:responses:gpt-6-luna', {
+    region: 'global',
+    projectId: 'preview-project',
+    keyFilename: '/fixture-key.json',
+    max_output_tokens: 48,
+    store: false,
   });
 });
