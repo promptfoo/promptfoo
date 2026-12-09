@@ -1,40 +1,22 @@
-import { createRequire } from 'node:module';
+import { handleBrokenLinks } from '@docusaurus/core/lib/server/brokenLinks';
+import { expect, it } from 'vitest';
+import config from '../../docusaurus.config';
 
-import { describe, expect, it } from 'vitest';
-
-const require = createRequire(import.meta.url);
-const requireFromDocusaurus = createRequire(require.resolve('@docusaurus/core/package.json'));
-// Exercise the same dependency resolution used by Docusaurus's broken-link checker.
-const { matchRoutes } = requireFromDocusaurus('react-router-config');
-
-describe('Docusaurus route matching', () => {
-  const routes = [
-    {
-      path: '/docs',
-      routes: [{ path: '/docs/:slug', exact: true }],
-    },
-  ];
-
-  it('matches nested routes and extracts path parameters', () => {
-    expect(matchRoutes(routes, '/docs/intro')).toEqual([
-      {
-        route: routes[0],
-        match: { path: '/docs', url: '/docs', isExact: false, params: {} },
-      },
-      {
-        route: routes[0].routes[0],
-        match: {
-          path: '/docs/:slug',
-          url: '/docs/intro',
-          isExact: true,
-          params: { slug: 'intro' },
+it('accepts a nested docs route but rejects links beyond its last segment in the site build', async () => {
+  const check = (link: string) =>
+    handleBrokenLinks({
+      onBrokenLinks: config.onBrokenLinks!,
+      onBrokenAnchors: config.onBrokenAnchors!,
+      collectedLinks: { '/': { links: [link], anchors: [] } },
+      routes: [
+        {
+          path: '/docs',
+          component: 'layout',
+          routes: [{ path: '/docs/:slug', component: 'page', exact: true }],
         },
-      },
-    ]);
-  });
+      ],
+    });
 
-  it('does not match unknown routes or extra segments on exact routes', () => {
-    expect(matchRoutes(routes, '/unknown')).toEqual([]);
-    expect(matchRoutes(routes[0].routes, '/docs/intro/extra')).toEqual([]);
-  });
+  await check('/docs/intro/');
+  await expect(check('/docs/intro/extra/')).rejects.toThrow('/docs/intro/extra/');
 });
