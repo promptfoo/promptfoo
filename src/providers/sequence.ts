@@ -1,5 +1,6 @@
 import logger from '../logger';
 import invariant from '../util/invariant';
+import { isSafeCost } from '../util/numeric';
 import { getNunjucksEngine } from '../util/templates';
 import { accumulateResponseTokenUsage, createEmptyTokenUsage } from '../util/tokenUsageUtils';
 
@@ -10,6 +11,14 @@ import type {
   ProviderOptions,
   ProviderResponse,
 } from '../types/index';
+
+function addCost(total: number | undefined, amount: number | undefined): number | undefined {
+  if (total === undefined || !isSafeCost(amount)) {
+    return undefined;
+  }
+  const sum = total + amount;
+  return Number.isFinite(sum) ? sum : undefined;
+}
 
 interface SequenceProviderConfig {
   inputs: string[];
@@ -67,12 +76,9 @@ export class SequenceProvider implements ApiProvider {
 
       // A failed request without a charge should preserve earlier steps' costs.
       const stepCost = response.cost ?? (response.error && responses.length > 0 ? 0 : undefined);
-      cost = cost === undefined || stepCost === undefined ? undefined : cost + stepCost;
+      cost = addCost(cost, stepCost);
       const responseIncurredCost = response.incurredCost ?? (response.cached ? 0 : stepCost);
-      incurredCost =
-        incurredCost === undefined || responseIncurredCost === undefined
-          ? undefined
-          : incurredCost + responseIncurredCost;
+      incurredCost = addCost(incurredCost, responseIncurredCost);
 
       if (response.error) {
         return { ...response, cached, tokenUsage: accumulatedTokenUsage, cost, incurredCost };

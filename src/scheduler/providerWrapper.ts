@@ -137,6 +137,17 @@ export function createProviderRateLimitOptions(
           }
         }
       }
+      // Providers with transport-specific recovery guidance can attach a
+      // finite delay directly to the error instead of encoding it in text.
+      const errorRetryAfterMs = (error as (Error & { retryAfterMs?: unknown }) | undefined)
+        ?.retryAfterMs;
+      if (
+        typeof errorRetryAfterMs === 'number' &&
+        Number.isFinite(errorRetryAfterMs) &&
+        errorRetryAfterMs >= 0
+      ) {
+        return errorRetryAfterMs;
+      }
       // Try to extract from error message (some providers include it)
       const match = error?.message?.match(/\bretry after (\d+)\b/i);
       if (match) {
@@ -163,7 +174,9 @@ export function createProviderRateLimitOptions(
           combinedCost += response.cost;
           hasCost = true;
         }
-        needsIncurredCost ||= response.incurredCost !== undefined || response.cached === true;
+        needsIncurredCost ||=
+          response.incurredCost !== undefined ||
+          (response.cached === true && (response === result || isSafeCost(response.cost)));
         const incurredCost = response.incurredCost ?? (response.cached ? 0 : response.cost);
         if (isSafeCost(incurredCost)) {
           combinedIncurredCost = (combinedIncurredCost ?? 0) + incurredCost;

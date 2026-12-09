@@ -134,6 +134,18 @@ describe('SequenceProvider', () => {
     expect(result.incurredCost).toBeCloseTo(0.02);
   });
 
+  it.each([-1, NaN, Infinity, Number.MAX_VALUE])(
+    'keeps unsafe totals unknown (%s)',
+    async (amount) => {
+      const { context } = contextWithSteps(
+        { output: 'first', cost: amount },
+        { output: 'second', cost: amount },
+      );
+      const result = await sequence(['a', 'b']).callApi('p', context);
+      expect(result.cost).toBeUndefined();
+      expect(result.incurredCost).toBeUndefined();
+    },
+  );
   it('keeps totals unknown when a fresh step omits its cost', async () => {
     const { context } = contextWithSteps({ output: 'one', cost: 0.01 }, { output: 'two' });
 
