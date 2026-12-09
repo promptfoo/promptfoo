@@ -329,10 +329,6 @@ const config: Config = {
               to: 'https://www.promptfoo.dev/models/',
             },
             {
-              label: 'Language Model Security DB',
-              to: 'https://www.promptfoo.dev/lm-security-db/',
-            },
-            {
               label: 'Running Benchmarks',
               to: '/docs/guides/censored-vs-uncensored-ollama/',
             },
@@ -416,7 +412,7 @@ const config: Config = {
             },
             {
               label: 'Trust Center',
-              href: 'https://trust.promptfoo.dev',
+              href: 'https://trust.openai.com',
             },
             {
               html: '<a href="#manage-cookies" class="footer__link-item">Cookie Settings</a>',

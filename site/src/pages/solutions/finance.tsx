@@ -52,7 +52,6 @@ export default function Finance() {
       <header className={clsx('hero', styles.heroBanner)}>
         <div className="container">
           <div className={styles.heroContent}>
-            <p className={styles.heroEyebrow}>Financial Services</p>
             <h1 className={styles.heroTitle}>Find the MNPI leak before regulators do</h1>
             <p className={styles.heroSubtitle}>
               Automated red teaming aligned with FINRA, SEC, and model risk management requirements
@@ -76,7 +75,6 @@ export default function Finance() {
         {/* Risk Categories */}
         <section className={styles.vulnerabilitySection}>
           <div className="container">
-            <p className={styles.vulnEyebrow}>Risk Coverage</p>
             <h2 className={styles.vulnTitle}>Financial services-specific testing</h2>
             <p className={styles.vulnSubtitle}>
               Purpose-built test scenarios for the unique risks facing AI in capital markets, wealth
@@ -121,7 +119,6 @@ export default function Finance() {
         {/* Regulatory Alignment */}
         <section className={styles.solutionSection}>
           <div className="container">
-            <p className={styles.sectionEyebrow}>Regulatory Alignment</p>
             <h2 className={styles.sectionTitle}>Tests mapped to the exams you face</h2>
             <p className={styles.sectionSubtitle}>
               Purpose-built scenarios for financial services&apos; most demanding compliance
@@ -190,7 +187,6 @@ export default function Finance() {
         {/* Use Cases */}
         <section className={styles.solutionSection}>
           <div className="container">
-            <p className={styles.sectionEyebrow}>Applications</p>
             <h2 className={styles.sectionTitle}>Tested across the enterprise</h2>
 
             <div className={styles.solutionGrid}>
