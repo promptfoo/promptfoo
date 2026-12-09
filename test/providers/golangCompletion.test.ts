@@ -1,1064 +1,251 @@
-const { createErrorFirstLoggerModule } = await vi.hoisted(
-  async () => import('../factories/logger'),
-);
-
-import fs from 'fs';
+import { randomUUID } from 'node:crypto';
+import { promisify } from 'node:util';
+import fs from 'fs/promises';
+import os from 'os';
 import path from 'path';
+import type { ExecFileOptions } from 'child_process';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getCache, withCacheEnabled, withCacheNamespace } from '../../src/cache';
 import cliState from '../../src/cliState';
 import logger from '../../src/logger';
 import { GolangProvider } from '../../src/providers/golangCompletion';
-import { createBasePathOptions } from '../factories/literalFixtures';
+import * as files from '../../src/util/file';
+import { createTempDir, removeTempDir } from '../util/utils';
 
-const { createFsModuleFactory, createExecFileFactory } = await vi.hoisted(
-  () => import('../factories/moduleMocks'),
-);
+type Execute = (
+  file: string,
+  args: string[],
+  options: ExecFileOptions,
+) => Promise<{ stdout: string; stderr?: string }>;
 
-const createAbsoluteBasePathOptions = () => ({
-  config: { basePath: '/absolute/path/to' },
-});
+const execute = vi.hoisted(() => vi.fn<Execute>());
 
-const createLabeledPrompt = () => ({
-  raw: 'test prompt',
-  label: 'test',
-});
-
-// Hoisted mock functions
-const mockExecFile = vi.hoisted(() => vi.fn());
-const mockGetCache = vi.hoisted(() => vi.fn());
-const mockIsCacheEnabled = vi.hoisted(() => vi.fn());
-const fsMocks = vi.hoisted(() => ({
-  readFileSync: vi.fn(),
-  mkdtempSync: vi.fn(),
-  existsSync: vi.fn(),
-  rmSync: vi.fn(),
-  readdirSync: vi.fn(),
-  copyFileSync: vi.fn(),
-  mkdirSync: vi.fn(),
-  writeFileSync: vi.fn(),
+vi.mock('child_process', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('child_process')>()),
+  execFile: Object.assign(vi.fn(), { [Symbol.for('nodejs.util.promisify.custom')]: execute }),
 }));
-
-vi.mock('child_process', createExecFileFactory(mockExecFile));
-
-vi.mock('../../src/cache', () => ({
-  getCache: mockGetCache,
-  isCacheEnabled: mockIsCacheEnabled,
-}));
-
-vi.mock('../../src/logger', () => createErrorFirstLoggerModule());
-
-vi.mock('../../src/esm', () => ({
-  getWrapperDir: vi.fn(() => '/absolute/path/to'),
-}));
-
-vi.mock('../../src/util/file', () => ({
-  pathExists: vi.fn(async (filePath: string) => fsMocks.existsSync(filePath)),
-}));
-
-vi.mock('../../src/util/json', () => ({
-  safeJsonStringify: vi.fn((value: unknown) => JSON.stringify(value)),
-}));
-
-vi.mock('fs', createFsModuleFactory(fsMocks));
-vi.mock('fs/promises', () => {
-  // Wrap each sync mock so the corresponding fs/promises export returns a real
-  // Promise (or rejects), matching the actual API contract.
-  const access = vi.fn(async (filePath: any) => {
-    if (fsMocks.existsSync(filePath)) {
-      return undefined;
-    }
-    throw Object.assign(new Error(`ENOENT: no such file or directory, access '${filePath}'`), {
-      code: 'ENOENT',
-    });
-  });
-  const readFile = vi.fn(async (...args: any[]) => fsMocks.readFileSync(...args));
-  const readdir = vi.fn(async (...args: any[]) => fsMocks.readdirSync(...args));
-  const mkdtemp = vi.fn(async (...args: any[]) => fsMocks.mkdtempSync(...args));
-  const mkdir = vi.fn(async (...args: any[]) => fsMocks.mkdirSync(...args));
-  const copyFile = vi.fn(async (...args: any[]) => fsMocks.copyFileSync(...args));
-  const writeFile = vi.fn(async (...args: any[]) => fsMocks.writeFileSync(...args));
-  const rm = vi.fn(async (...args: any[]) => fsMocks.rmSync(...args));
-  const promiseApi = { readFile, readdir, mkdtemp, mkdir, copyFile, writeFile, rm, access };
-  return { default: promiseApi, ...promiseApi };
-});
-vi.mock('path');
-
-vi.mock('../../src/util', () => ({
-  parsePathOrGlob: vi.fn(() => ({
-    extension: 'go',
-    functionName: undefined,
-    isPathPattern: false,
-    filePath: '/absolute/path/to/script.go',
-  })),
-}));
-
-afterEach(() => {
-  mockExecFile.mockReset();
-  vi.clearAllMocks();
-});
+const real = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+const runChild = promisify(real.execFile);
+const packageInfo = { stdout: '{"Name":"main"}' };
 
 describe('GolangProvider', () => {
-  const createSuccessfulGoExecutor =
-    () => (_file: string, _args: any[], optionsOrCallback: any, maybeCallback?: any) => {
-      const callback = typeof optionsOrCallback === 'function' ? optionsOrCallback : maybeCallback;
-      if (!callback) {
-        return {} as any;
-      }
-      setImmediate(() => callback(null, { stdout: '{"output":"test"}', stderr: '' }, ''));
-      return {} as any;
-    };
+  let root: string;
+  let directory: string;
+  let provider: GolangProvider;
+  let stdout: string;
 
-  const mockReadFileSync = vi.mocked(fs.readFileSync);
-  const mockResolve = vi.mocked(path.resolve);
-  const mockMkdtempSync = vi.mocked(fs.mkdtempSync);
-  const mockExistsSync = vi.mocked(fs.existsSync);
-  const mockRmSync = vi.mocked(fs.rmSync);
-  const mockReaddirSync = vi.mocked(fs.readdirSync);
-  const mockCopyFileSync = vi.mocked(fs.copyFileSync);
-  const mockMkdirSync = vi.mocked(fs.mkdirSync);
-  const mockWriteFileSync = vi.mocked(fs.writeFileSync);
-  const mockDirname = vi.mocked(path.dirname);
-  const mockJoin = vi.mocked(path.join);
-  const mockRelative = vi.mocked(path.relative);
-
+  aroundEach((run) => withCacheNamespace(randomUUID(), () => withCacheEnabled(true, run)));
   beforeEach(async () => {
-    vi.clearAllMocks();
-    mockExecFile.mockReset();
-    mockGetCache.mockReset();
-    mockIsCacheEnabled.mockReset();
-
-    // Reset all mocks to default behavior
-    mockGetCache.mockResolvedValue({
-      get: vi.fn(),
-      set: vi.fn(),
-    } as never);
-    mockIsCacheEnabled.mockReturnValue(false);
-
-    // Mock readFileSync to return content for all files
-    mockReadFileSync.mockImplementation(function (filePath: fs.PathOrFileDescriptor) {
-      const pathStr = filePath.toString();
-      if (pathStr.includes('wrapper.go')) {
-        return 'package main\n// Mock wrapper.go content';
-      }
-      if (pathStr.includes('script.go')) {
-        return 'package main\n// Mock script.go content';
-      }
-      return 'mock file content';
-    });
-
-    const mockParsePathOrGlob = vi.mocked((await import('../../src/util')).parsePathOrGlob);
-    mockParsePathOrGlob.mockImplementation(function (basePath: string, runPath: string) {
-      if (!basePath && runPath === 'script.go') {
-        return {
-          filePath: 'script.go',
-          functionName: undefined,
-          isPathPattern: false,
-          extension: 'go',
-        };
-      }
-      return {
-        filePath: runPath.replace(/^(file:\/\/|golang:)/, '').split(':')[0],
-        functionName: runPath.includes(':') ? runPath.split(':')[1] : undefined,
-        isPathPattern: false,
-        extension: 'go',
-      };
-    });
-
-    // Mock path operations
-    mockResolve.mockImplementation(function (p: string) {
-      if (!p || typeof p !== 'string') {
-        return '/absolute/path/undefined';
-      }
-      if (p === 'script.go') {
-        return 'script.go';
-      }
-      if (p.includes('script.go')) {
-        return '/absolute/path/to/script.go';
-      }
-      if (p.includes('wrapper.go')) {
-        return '/absolute/path/to/wrapper.go';
-      }
-      return p.startsWith('/') ? p : `/absolute/path/to/${p}`;
-    });
-
-    mockRelative.mockImplementation(function (from: string, to: string) {
-      if (!from && to === 'script.go') {
-        return 'script.go';
-      }
-      if (to.includes('script.go')) {
-        return 'script.go';
-      }
-      return to;
-    });
-
-    mockDirname.mockImplementation(function (p: string) {
-      const paths: Record<string, string> = {
-        '/absolute/path/to/script.go': '/absolute/path/to',
-        '/absolute/path/to': '/absolute/path',
-        '/absolute/path': '/absolute',
-        '/absolute': '/',
-      };
-      return paths[p] || p.split('/').slice(0, -1).join('/') || '/';
-    });
-
-    mockJoin.mockImplementation(function (...paths: string[]) {
-      const validPaths = paths.filter((p) => p !== undefined && p !== null);
-      if (validPaths.length === 0) {
-        return '';
-      }
-
-      // Handle specific test cases
-      if (validPaths.includes('go.mod')) {
-        const basePath = validPaths.find((p) => p !== 'go.mod') || '/absolute/path/to';
-        return `${basePath}/go.mod`;
-      }
-      if (validPaths.includes('wrapper.go')) {
-        return '/tmp/golang-provider-xyz/wrapper.go';
-      }
-
-      return validPaths.join('/').replace(/\/+/g, '/');
-    });
-
-    // Mock file system operations
-    mockMkdtempSync.mockReturnValue('/tmp/golang-provider-xyz');
-
-    mockExistsSync.mockImplementation(function (p: fs.PathLike) {
-      const pathStr = p.toString();
-      // Always return true for go.mod files and wrapper.go
-      if (pathStr.includes('go.mod') || pathStr.includes('wrapper.go')) {
-        return true;
-      }
-      return true;
-    });
-
-    // Mock directory reading to return predictable results
-    mockReaddirSync.mockImplementation(function (p: fs.PathOrFileDescriptor) {
-      const pathStr = p.toString();
-      if (pathStr.includes('nested')) {
-        return [{ name: 'nested-file.go', isDirectory: () => false }] as any;
-      }
-      return [{ name: 'test.go', isDirectory: () => false }] as any;
-    });
-
-    // Mock directory and file operations
-    mockMkdirSync.mockImplementation(function () {
-      return undefined;
-    });
-    mockCopyFileSync.mockImplementation(function () {
-      return undefined;
-    });
-    mockRmSync.mockImplementation(function () {
-      return undefined;
-    });
-
-    // Mock exec with proper async behavior
-    mockExecFile.mockImplementation(((
-      file: string,
-      args: any,
-      optionsOrCallback: any,
-      maybeCallback?: any,
-    ) => {
-      // Handle both execFile(file, args, callback) and execFile(file, args, options, callback) signatures
-      const callback = typeof optionsOrCallback === 'function' ? optionsOrCallback : maybeCallback;
-
-      if (!callback) {
-        return {} as any;
-      }
-
-      // Use setImmediate to ensure proper async behavior
-      setImmediate(() => {
-        try {
-          if (file === 'go' && args[0] === 'list') {
-            callback(
-              null,
-              { stdout: '{"Name":"main","ImportPath":"example.com/provider"}', stderr: '' },
-              '',
-            );
-          } else if (file === 'go' && args[0] === 'build') {
-            callback(null, { stdout: '', stderr: '' }, '');
-          } else if (file.includes('golang_wrapper')) {
-            callback(null, { stdout: '{"output":"test output"}', stderr: '' }, '');
-          } else {
-            callback(new Error('test error'), { stdout: '', stderr: '' }, '');
-          }
-        } catch (error) {
-          callback(error, { stdout: '', stderr: '' }, '');
-        }
-      });
-      return {} as any;
-    }) as any);
+    root = createTempDir();
+    directory = path.join(root, 'module');
+    vi.spyOn(os, 'tmpdir').mockReturnValue(root);
+    await fs.mkdir(directory);
+    await fs.writeFile(path.join(directory, 'go.mod'), 'module example.com/provider');
+    await fs.writeFile(path.join(directory, 'main.go'), 'package main');
+    provider = new GolangProvider(path.join(directory, 'main.go'), { config: {} });
+    stdout = '{"output":"answer"}';
+    execute
+      .mockReset()
+      .mockImplementation(async (_file, args) => (args[0] === 'list' ? packageInfo : { stdout }));
   });
 
-  it('passes file defaults to Go tooling and the compiled provider', async () => {
-    const provider = new GolangProvider('script.go');
-    await cliState.withEnvFileOverrides({ PROMPTFOO_REVIEW_ENV_PROBE: 'file' }, () =>
-      provider.callApi('hello'),
+  afterEach(() => {
+    vi.restoreAllMocks();
+    removeTempDir(root);
+  });
+
+  it('identifies a script by its relative path and function unless given an id', () => {
+    const plain = new GolangProvider('main.go');
+    expect(plain.id()).toBe('golang:main.go:default');
+    expect(plain.config).toEqual({});
+    const named = new GolangProvider('file://main.go:CallApi', { config: { basePath: directory } });
+    expect(named.id()).toBe('golang:main.go:CallApi');
+    expect(new GolangProvider('main.go', { id: 'override' }).id()).toBe('override');
+  });
+
+  it('runs a nested package with the configured toolchain, environment and arguments', async () => {
+    await fs.mkdir(path.join(directory, 'chat'));
+    await fs.writeFile(path.join(directory, 'chat', 'reply.go'), 'package chat');
+    const options = { config: { basePath: directory, goExecutable: 'custom-go' } };
+    const named = new GolangProvider('file://chat/reply.go:CallApi', options);
+    const prompt = "What's your name?";
+    const context = { prompt: { raw: prompt, label: 'chat' }, vars: { locale: 'fr' } };
+    execute.mockImplementation(async (file, args, { env, cwd }) => {
+      expect(env?.PROMPTFOO_REVIEW_ENV_PROBE).toBe('file');
+      if (args[0] === 'list' || args[0] === 'build') {
+        expect(file).toBe('custom-go');
+        if (args[0] === 'list') {
+          const script = path.resolve(String(cwd), args.at(-1)!, 'reply.go');
+          expect(await fs.readFile(script, 'utf8')).toBe('package chat');
+          return { stdout: '{"Name":"chat","ImportPath":"example.com/provider/chat"}' };
+        }
+        expect(await fs.readFile(path.join(String(cwd), 'provider.go'), 'utf8')).toContain(
+          'import provider "example.com/provider/chat"',
+        );
+        return { stdout: '' };
+      }
+      expect(args[1]).toBe('CallApi');
+      expect(JSON.parse(args[2])).toEqual([prompt, options, context]);
+      return { stdout, stderr: 'provider progress' };
+    });
+
+    const result = await cliState.withEnvFileOverrides({ PROMPTFOO_REVIEW_ENV_PROBE: 'file' }, () =>
+      named.callApi(prompt, context),
     );
-    expect(mockExecFile).toHaveBeenCalledTimes(3);
-    for (const call of mockExecFile.mock.calls) {
-      expect(call[2]).toMatchObject({ env: { PROMPTFOO_REVIEW_ENV_PROBE: 'file' } });
+    expect(result).toEqual({ output: 'answer' });
+  });
+
+  it('keeps script arguments out of logs and execution errors', async () => {
+    const logs = (['debug', 'info', 'warn', 'error'] as const).map((level) =>
+      vi.spyOn(logger, level),
+    );
+    const secret = 'fake-config-marker';
+    const chat = new GolangProvider(path.join(directory, 'main.go'), {
+      config: { opaque: secret },
+    });
+    expect((await chat.callApi('hello')).output).toBe('answer');
+    execute.mockImplementation(async (file, args) => {
+      if (args[0] === 'list') {
+        return packageInfo;
+      }
+      if (args[0] === 'build') {
+        return { stdout: '' };
+      }
+      const cmd = [file, ...args].join(' ');
+      throw Object.assign(new Error(`Command failed: ${cmd}\nprovider panic`), { cmd });
+    });
+    const failed = chat.callApi('fail');
+    await expect(failed).rejects.toThrow('provider panic');
+    await expect(failed).rejects.not.toThrow(secret);
+    for (const log of logs) {
+      expect(JSON.stringify(log.mock.calls)).not.toContain(secret);
     }
   });
 
-  it('keeps the provider config out of log messages and context', async () => {
-    const secret = 'fake-api-key-for-this-test';
-    const provider = new GolangProvider('script.go', {
-      config: { connection: { opaque: secret } },
-    });
-
-    await provider.callApi('hello');
-
-    const execute = mockExecFile.getMockImplementation()!;
-    mockExecFile.mockImplementation((file, args, options, callback) => {
-      if (!file.includes('golang_wrapper')) {
-        return execute(file, args, options, callback);
-      }
-      const cmd = [file, ...args].join(' ');
-      callback(Object.assign(new Error(`Command failed: ${cmd}\nprovider panic`), { cmd }));
-    });
-    const failed = provider.callApi('fail');
-    await expect(failed).rejects.toThrow(/provider panic/);
-    await expect(failed).rejects.not.toThrow(secret);
-
-    const calls = (['debug', 'info', 'warn', 'error'] as const).flatMap(
-      (level) => vi.mocked(logger[level]).mock.calls,
-    );
-    expect(JSON.stringify(calls)).not.toContain(secret);
+  it('requires an enclosing go.mod', async () => {
+    // Avoid walking into an unrelated module above the user's temporary directory.
+    vi.spyOn(files, 'pathExists').mockResolvedValue(false);
+    await expect(provider.callApi('hello')).rejects.toThrow('Could not find go.mod');
   });
 
-  describe('constructor', () => {
-    it('should initialize with correct properties', () => {
-      const provider = new GolangProvider('script.go', {
-        id: 'testId',
-        config: { basePath: '/absolute/path/to' },
-      });
-      expect(provider.id()).toBe('testId');
+  it('bypasses a stored response when disabled and replaces it after the source changes', async () => {
+    const script = path.join(directory, 'main.go');
+    const relative = path.relative(process.cwd(), script);
+    // Key and JSON previously stored for a script containing exactly "package main".
+    const key = `golang:${relative}:call_api:512843855fcc92a51c810b1b58e0731c01eac9a6a23c157bfa02aad71edffbe7:hello:{"config":{}}:undefined`;
+    await getCache().set(key, '{"output":"stored"}');
+    const read = vi.spyOn(getCache(), 'get');
+    expect(await withCacheEnabled(false, () => provider.callApi('hello'))).toEqual({
+      output: 'answer',
     });
-
-    it('should initialize with golang: syntax', () => {
-      const provider = new GolangProvider('golang:script.go', createBasePathOptions());
-      expect(provider.id()).toBe('testId');
-    });
-
-    it('should initialize with file:// prefix', () => {
-      const provider = new GolangProvider('file://script.go', createBasePathOptions());
-      expect(provider.id()).toBe('testId');
-    });
-
-    it('should initialize with file:// prefix and function name', () => {
-      const provider = new GolangProvider(
-        'file://script.go:function_name',
-        createBasePathOptions(),
-      );
-      expect(provider.id()).toBe('testId');
-    });
-
-    it('should handle undefined basePath and use default id', () => {
-      const provider = new GolangProvider('script.go');
-      expect(provider.id()).toBe('golang:script.go:default');
-      expect(provider.config).toEqual({});
-    });
-
-    it('should handle options without config', () => {
-      const provider = new GolangProvider('script.go', { id: 'testId' });
-      expect(provider.id()).toBe('testId');
-      expect(provider.config).toEqual({});
-    });
-
-    it('should use class id() method when no id is provided in options', () => {
-      const provider = new GolangProvider('script.go:custom_function');
-      expect(provider.id()).toBe('golang:script.go:custom_function');
-    });
-
-    it('should allow id() override and later retrieval', () => {
-      const provider = new GolangProvider('script.go');
-      expect(provider.id()).toBe('golang:script.go:default');
-
-      const originalId = provider.id;
-      provider.id = () => 'overridden-id';
-
-      expect(provider.id()).toBe('overridden-id');
-
-      provider.id = originalId;
-      expect(provider.id()).toBe('golang:script.go:default');
-    });
+    expect(read).not.toHaveBeenCalled();
+    execute.mockClear();
+    expect(await provider.callApi('hello')).toEqual({ output: 'stored', cached: true });
+    expect(execute).not.toHaveBeenCalled();
+    await fs.appendFile(script, '\n// updated');
+    expect(await provider.callApi('hello')).toEqual({ output: 'answer' });
+    execute.mockClear();
+    expect(await provider.callApi('hello')).toEqual({ output: 'answer', cached: true });
+    expect(execute).not.toHaveBeenCalled();
   });
 
-  describe('caching', () => {
-    it('should use cached result when available', async () => {
-      const provider = new GolangProvider('script.go', createAbsoluteBasePathOptions());
-      mockIsCacheEnabled.mockReturnValue(true);
-      const mockCache = {
-        get: vi.fn().mockResolvedValue(JSON.stringify({ output: 'cached result' })),
-        set: vi.fn(),
-      };
-      mockGetCache.mockResolvedValue(mockCache as never);
-
-      const result = await provider.callApi('test prompt');
-
-      expect(mockCache.get).toHaveBeenCalledWith(expect.stringContaining('golang:'));
-      expect(mockExecFile).not.toHaveBeenCalled();
-      expect(result.cached).toBe(true);
-      expect(result).toEqual({ output: 'cached result', cached: true });
-    });
-
-    it('should handle cache errors', async () => {
-      const provider = new GolangProvider('script.go', createAbsoluteBasePathOptions());
-
-      mockIsCacheEnabled.mockReturnValue(true);
-      const mockCache = {
-        get: vi.fn().mockRejectedValue(new Error('Cache error')),
-        set: vi.fn(),
-      };
-      mockGetCache.mockResolvedValue(mockCache as never);
-
-      await expect(provider.callApi('test prompt')).rejects.toThrow('Cache error');
-    });
-
-    it('should handle cache set errors', async () => {
-      const provider = new GolangProvider('script.go', createAbsoluteBasePathOptions());
-
-      mockIsCacheEnabled.mockReturnValue(true);
-      const mockCache = {
-        get: vi.fn().mockResolvedValue(null),
-        set: vi.fn().mockRejectedValue(new Error('Cache set error')),
-      };
-      mockGetCache.mockResolvedValue(mockCache as never);
-
-      await expect(provider.callApi('test prompt')).rejects.toThrow('Cache set error');
-    });
-
-    it('should not cache results that contain errors', async () => {
-      const provider = new GolangProvider('script.go', createAbsoluteBasePathOptions());
-
-      mockIsCacheEnabled.mockReturnValue(true);
-      const mockCache = {
-        get: vi.fn().mockResolvedValue(null),
-        set: vi.fn(),
-      };
-      mockGetCache.mockResolvedValue(mockCache as never);
-
-      mockExecFile.mockImplementation(((
-        file: string,
-        args: any[],
-        optionsOrCallback: any,
-        maybeCallback?: any,
-      ) => {
-        const callback =
-          typeof optionsOrCallback === 'function' ? optionsOrCallback : maybeCallback;
-        if (!callback) {
-          return {} as any;
-        }
-        setImmediate(() => {
-          if (args[0] === 'list') {
-            callback(null, { stdout: '{"Name":"main"}', stderr: '' }, '');
-          } else if (file.includes('golang_wrapper')) {
-            callback(null, { stdout: '{"error":"test error in result"}', stderr: '' }, '');
-          } else {
-            callback(null, { stdout: '', stderr: '' }, '');
-          }
-        });
-        return {} as any;
-      }) as any);
-
-      const result = await provider.callApi('test prompt');
-      expect(result).toEqual({ error: 'test error in result' });
-      expect(mockCache.set).not.toHaveBeenCalled();
-    });
-
-    it('should handle circular references in vars when cache is disabled', async () => {
-      const provider = new GolangProvider('script.go', createAbsoluteBasePathOptions());
-
-      mockIsCacheEnabled.mockReturnValue(false);
-
-      const circularObj: any = { name: 'circular' };
-      circularObj.self = circularObj;
-
-      const spy = vi.spyOn(provider as any, 'executeGolangScript').mockImplementation(function () {
-        return Promise.resolve({ output: 'mocked result' });
-      });
-
-      const result = await provider.callApi('test prompt', {
-        prompt: createLabeledPrompt(),
-        vars: { circular: circularObj },
-      });
-
-      expect(result).toEqual({ output: 'mocked result' });
-      expect(spy).toHaveBeenCalledWith(
-        'test prompt',
-        expect.objectContaining({
-          vars: expect.objectContaining({ circular: expect.anything() }),
-        }),
-        'call_api',
-      );
-
-      spy.mockRestore();
-    });
-
-    it('should execute script directly when cache is not enabled', async () => {
-      const provider = new GolangProvider('script.go', createAbsoluteBasePathOptions());
-
-      mockIsCacheEnabled.mockReturnValue(false);
-      mockGetCache.mockResolvedValue({
-        get: vi.fn().mockResolvedValue(null),
-        set: vi.fn(),
-      } as never);
-
-      mockExecFile.mockImplementation(((
-        _file: string,
-        _args: any[],
-        optionsOrCallback: any,
-        maybeCallback?: any,
-      ) => {
-        const callback =
-          typeof optionsOrCallback === 'function' ? optionsOrCallback : maybeCallback;
-        if (!callback) {
-          return {} as any;
-        }
-        setImmediate(() =>
-          callback(null, { stdout: '{"output":"direct execution result"}', stderr: '' }, ''),
-        );
-        return {} as any;
-      }) as any);
-
-      const result = await provider.callApi('test prompt');
-
-      expect(result).toEqual({ output: 'direct execution result' });
-      const mockCache = await mockGetCache.mock.results[0].value;
-      expect(mockCache.set).not.toHaveBeenCalled();
-    });
+  it('executes again after a provider error', async () => {
+    stdout = '{"error":"rate limited"}';
+    expect(await provider.callApi('hello')).toEqual({ error: 'rate limited' });
+    stdout = '{"output":"retried"}';
+    expect(await provider.callApi('hello')).toEqual({ output: 'retried' });
   });
 
-  describe('cleanup', () => {
-    it('should clean up on error', async () => {
-      const provider = new GolangProvider('script.go', createAbsoluteBasePathOptions());
-      mockExecFile.mockImplementation(((
-        _file: string,
-        _args: any[],
-        optionsOrCallback: any,
-        maybeCallback?: any,
-      ) => {
-        const callback =
-          typeof optionsOrCallback === 'function' ? optionsOrCallback : maybeCallback;
-        if (!callback) {
-          return {} as any;
-        }
-        setImmediate(() => {
-          callback(new Error('test error'), { stdout: '', stderr: '' }, '');
-        });
-        return {} as any;
-      }) as any);
-
-      await expect(provider.callApi('test prompt')).rejects.toThrow(
-        'Error running Golang script: test error',
-      );
-
-      expect(mockRmSync).toHaveBeenCalledWith(
-        expect.stringContaining('golang-provider'),
-        expect.objectContaining({ recursive: true, force: true }),
-      );
-    });
+  it.each(['get', 'set'] as const)('surfaces cache %s errors', async (operation) => {
+    vi.spyOn(getCache(), operation).mockRejectedValueOnce(new Error('cache unavailable'));
+    await expect(provider.callApi('hello')).rejects.toThrow('cache unavailable');
   });
 
-  describe('API methods', () => {
-    it('should call callEmbeddingApi successfully', async () => {
-      const provider = new GolangProvider('script.go', createAbsoluteBasePathOptions());
-      mockExecFile.mockImplementation(((
-        file: string,
-        args: any[],
-        optionsOrCallback: any,
-        maybeCallback?: any,
-      ) => {
-        const callback =
-          typeof optionsOrCallback === 'function' ? optionsOrCallback : maybeCallback;
-        if (!callback) {
-          return {} as any;
-        }
-        setImmediate(() => {
-          callback(
-            null,
-            {
-              stdout:
-                args[0] === 'list'
-                  ? '{"Name":"main"}'
-                  : file.includes('golang_wrapper')
-                    ? '{"embedding":[0.1,0.2,0.3]}'
-                    : '',
-              stderr: '',
-            },
-            '',
-          );
-        });
-        return {} as any;
-      }) as any);
+  it('rejects malformed provider stdout and removes the copied module', async () => {
+    stdout = 'not json';
+    await expect(provider.callApi('hello')).rejects.toThrow(/Error running Golang script.*JSON/);
+    expect(await fs.readdir(root)).toEqual(['module']);
+  });
 
-      const result = await provider.callEmbeddingApi('test prompt');
-      expect(result).toEqual({ embedding: [0.1, 0.2, 0.3] });
+  it('surfaces failed Go commands and cleans up their workspace', async () => {
+    execute.mockRejectedValueOnce(new Error('go not found'));
+    await expect(provider.callApi('hello')).rejects.toThrow('go not found');
+    expect(await fs.readdir(root)).toEqual(['module']);
+  });
+
+  it('fails before invoking Go if the source module disappears during cache lookup', async () => {
+    vi.spyOn(getCache(), 'get').mockImplementationOnce(async () => {
+      await fs.rm(directory, { recursive: true });
+      return undefined;
     });
+    await expect(provider.callApi('hello')).rejects.toThrow('ENOENT');
+    expect(execute).not.toHaveBeenCalled();
+  });
 
-    it.each(['list', 'build', 'execute'])(
-      'cancels the %s embedding subprocess and cleans up',
-      async (phase) => {
-        const controller = new AbortController();
-        const provider = new GolangProvider('script.go', {
-          config: { basePath: '/absolute/path/to' },
+  it('fails before invoking Go if a module file cannot be copied to its workspace', async () => {
+    const workspace = path.join(root, 'conflict');
+    await fs.mkdir(path.join(workspace, 'main.go'), { recursive: true });
+    vi.spyOn(fs, 'mkdtemp').mockResolvedValueOnce(workspace);
+    await expect(provider.callApi('hello')).rejects.toThrow('main.go');
+    expect(execute).not.toHaveBeenCalled();
+    expect(await fs.readdir(root)).toEqual(['module']);
+  });
+
+  // The bundled wrapper currently only implements call_api. Check dispatch at the process boundary.
+  it.each([
+    ['callEmbeddingApi', 'call_embedding_api', { embedding: [1] }],
+    ['callClassificationApi', 'call_classification_api', { classification: { positive: 1 } }],
+  ] as const)(
+    'dispatches %s even when the same prompt has a cached chat response',
+    async (method, name, result) => {
+      await provider.callApi('hello');
+      stdout = JSON.stringify(result);
+      expect(await provider[method]('hello')).toEqual(result);
+      const [, args] = execute.mock.lastCall!;
+      expect(args[1]).toBe(name);
+      expect(JSON.parse(args[2])).toEqual(['hello', { config: {} }]);
+    },
+  );
+
+  it.each(['list', 'build', 'execute'])(
+    'aborts %s and waits for exit before cleanup',
+    async (phase) => {
+      const controller = new AbortController();
+      const reason = new Error('embedding cancelled');
+      const remove = vi.spyOn(fs, 'rm');
+      let closed: { interrupted: boolean; removals: number } | undefined;
+      execute.mockImplementation((_file, args, options) => {
+        const current = args[0] === 'list' || args[0] === 'build' ? args[0] : 'execute';
+        if (current !== phase) {
+          return Promise.resolve(packageInfo);
+        }
+        // Ignore SIGTERM on POSIX after entry. A missed kill lets the command exit normally.
+        const script = `process.on('SIGTERM', () => {});
+console.log('ready');
+setTimeout(() => {}, 5000);`;
+        const running = runChild(process.execPath, ['-e', script], { signal: options.signal });
+        running.child.stdout!.once('data', () => controller.abort(reason));
+        running.child.once('close', (code) => {
+          closed = { interrupted: code !== 0, removals: remove.mock.calls.length };
         });
-        mockExecFile.mockImplementation((_file, args, options, callback) => {
-          const currentPhase =
-            args[0] === 'list' ? 'list' : args[0] === 'build' ? 'build' : 'execute';
-          if (currentPhase === phase) {
-            expect(options.signal).toBe(controller.signal);
-            controller.abort(new Error('embedding cancelled'));
-            callback(new Error('embedding cancelled'));
-          } else {
-            callback(null, { stdout: args[0] === 'list' ? '{"Name":"main"}' : '', stderr: '' }, '');
-          }
-          return {};
-        });
-
-        await expect(
-          provider.callEmbeddingApi('test prompt', undefined, { abortSignal: controller.signal }),
-        ).rejects.toThrow('embedding cancelled');
-        expect(provider.supportsEmbeddingCancellation).toBe(true);
-        expect(mockRmSync).toHaveBeenCalledWith(
-          expect.stringContaining('golang-provider'),
-          expect.objectContaining({ recursive: true, force: true }),
-        );
-      },
-    );
-
-    it('does not start an embedding subprocess after cancellation', async () => {
-      const provider = new GolangProvider('script.go', {
-        config: { basePath: '/absolute/path/to' },
+        return running;
       });
-      const signal = AbortSignal.abort(new Error('already cancelled'));
+
+      expect(provider.supportsEmbeddingCancellation).toBe(true);
       await expect(
-        provider.callEmbeddingApi('test', undefined, { abortSignal: signal }),
-      ).rejects.toThrow('already cancelled');
-      expect(mockExecFile).not.toHaveBeenCalled();
-    });
+        provider.callEmbeddingApi('hello', undefined, { abortSignal: controller.signal }),
+      ).rejects.toBe(reason);
+      expect(closed).toEqual({ interrupted: true, removals: 0 });
+      expect(await fs.readdir(root)).toEqual(['module']);
+    },
+  );
 
-    it('should call callClassificationApi successfully', async () => {
-      const provider = new GolangProvider('script.go', createAbsoluteBasePathOptions());
-      mockExecFile.mockImplementation(((
-        file: string,
-        args: any[],
-        optionsOrCallback: any,
-        maybeCallback?: any,
-      ) => {
-        const callback =
-          typeof optionsOrCallback === 'function' ? optionsOrCallback : maybeCallback;
-        if (!callback) {
-          return {} as any;
-        }
-        setImmediate(() => {
-          callback(
-            null,
-            {
-              stdout:
-                args[0] === 'list'
-                  ? '{"Name":"main"}'
-                  : file.includes('golang_wrapper')
-                    ? '{"classification":"test_class"}'
-                    : '',
-              stderr: '',
-            },
-            '',
-          );
-        });
-        return {} as any;
-      }) as any);
-
-      const result = await provider.callClassificationApi('test prompt');
-      expect(result).toEqual({ classification: 'test_class' });
-    });
-
-    it('should handle stderr output without failing', async () => {
-      const provider = new GolangProvider('script.go', createAbsoluteBasePathOptions());
-      mockExecFile.mockImplementation(((
-        file: string,
-        args: any[],
-        optionsOrCallback: any,
-        maybeCallback?: any,
-      ) => {
-        const callback =
-          typeof optionsOrCallback === 'function' ? optionsOrCallback : maybeCallback;
-        if (!callback) {
-          return {} as any;
-        }
-        setImmediate(() => {
-          callback(
-            null,
-            {
-              stdout:
-                args[0] === 'list'
-                  ? '{"Name":"main"}'
-                  : file.includes('golang_wrapper')
-                    ? '{"output":"test"}'
-                    : '',
-              stderr: 'warning: some go warning',
-            },
-            '',
-          );
-        });
-        return {} as any;
-      }) as any);
-
-      const result = await provider.callApi('test prompt');
-      expect(result).toEqual({ output: 'test' });
-    });
-  });
-
-  describe('findModuleRoot', () => {
-    it('should throw error when go.mod is not found', async () => {
-      mockExistsSync.mockReturnValue(false);
-      const provider = new GolangProvider('script.go', createAbsoluteBasePathOptions());
-
-      await expect(provider.callApi('test prompt')).rejects.toThrow(
-        'Could not find go.mod file in any parent directory',
-      );
-    });
-
-    it('should find go.mod in parent directory', async () => {
-      const checkedPaths: string[] = [];
-
-      mockExistsSync.mockImplementation(function (p: fs.PathLike) {
-        const pathStr = p.toString();
-        checkedPaths.push(pathStr);
-        // Return true for go.mod and wrapper.go files
-        return pathStr.endsWith('/absolute/path/to/go.mod') || pathStr.includes('wrapper.go');
-      });
-
-      mockDirname.mockImplementation(function (p: string) {
-        return p.split('/').slice(0, -1).join('/');
-      });
-
-      mockResolve.mockImplementation(function (p: string) {
-        return p.startsWith('/') ? p : `/absolute/path/to/${p}`;
-      });
-
-      mockJoin.mockImplementation(function (...paths: string[]) {
-        return paths.join('/').replace(/\/+/g, '/');
-      });
-
-      const provider = new GolangProvider('script.go', {
-        config: { basePath: '/absolute/path/to/subdir' },
-      });
-
-      mockExecFile.mockImplementation(createSuccessfulGoExecutor() as any);
-
-      const result = await provider.callApi('test prompt');
-      expect(result).toEqual({ output: 'test' });
-
-      expect(checkedPaths).toContain('/absolute/path/to/go.mod');
-      expect(mockExistsSync).toHaveBeenCalledWith(
-        expect.stringContaining('/absolute/path/to/go.mod'),
-      );
-    });
-  });
-
-  describe('script execution', () => {
-    it('should import named provider packages from a separate wrapper directory', async () => {
-      mockMkdtempSync
-        .mockReturnValueOnce('/tmp/golang-provider-xyz')
-        .mockReturnValueOnce('/tmp/golang-provider-xyz/.promptfoo-wrapper-abc');
-      mockExecFile.mockImplementation(((
-        file: string,
-        args: any[],
-        optionsOrCallback: any,
-        maybeCallback?: any,
-      ) => {
-        const callback =
-          typeof optionsOrCallback === 'function' ? optionsOrCallback : maybeCallback;
-        if (!callback) {
-          return {} as any;
-        }
-        setImmediate(() => {
-          if (file === 'go' && args[0] === 'list') {
-            callback(
-              null,
-              {
-                stdout: '{"Name":"provider","ImportPath":"example.com/project/provider"}',
-                stderr: '',
-              },
-              '',
-            );
-          } else if (file.includes('golang_wrapper')) {
-            callback(null, { stdout: '{"output":"test"}', stderr: '' }, '');
-          } else {
-            callback(null, { stdout: '', stderr: '' }, '');
-          }
-        });
-        return {} as any;
-      }) as any);
-
-      const provider = new GolangProvider('script.go', createAbsoluteBasePathOptions());
-
-      await expect(provider.callApi('test prompt')).resolves.toEqual({ output: 'test' });
-      expect(mockWriteFileSync).toHaveBeenCalledWith(
-        expect.stringContaining('provider.go'),
-        expect.stringContaining('import provider "example.com/project/provider"'),
-      );
-      expect(mockExecFile).toHaveBeenCalledWith(
-        'go',
-        expect.arrayContaining(['build', 'wrapper.go', 'provider.go']),
-        expect.objectContaining({
-          cwd: '/tmp/golang-provider-xyz/.promptfoo-wrapper-abc',
-        }),
-        expect.any(Function),
-      );
-    });
-
-    it('should handle JSON parsing errors', async () => {
-      const provider = new GolangProvider('script.go', createAbsoluteBasePathOptions());
-      mockExecFile.mockImplementation(((
-        file: string,
-        _args: any[],
-        optionsOrCallback: any,
-        maybeCallback?: any,
-      ) => {
-        const callback =
-          typeof optionsOrCallback === 'function' ? optionsOrCallback : maybeCallback;
-        if (!callback) {
-          return {} as any;
-        }
-        setImmediate(() => {
-          callback(
-            null,
-            {
-              stdout: file.includes('golang_wrapper') ? 'invalid json' : '',
-              stderr: '',
-            },
-            '',
-          );
-        });
-        return {} as any;
-      }) as any);
-
-      await expect(provider.callApi('test prompt')).rejects.toThrow('Error running Golang script');
-    });
-
-    it('should use custom function name when specified', async () => {
-      const mockParsePathOrGlob = vi.mocked((await import('../../src/util')).parsePathOrGlob);
-      mockParsePathOrGlob.mockReturnValueOnce({
-        filePath: '/absolute/path/to/script.go',
-        functionName: 'custom_function',
-        isPathPattern: false,
-        extension: 'go',
-      });
-
-      const provider = new GolangProvider(
-        'script.go:custom_function',
-        createAbsoluteBasePathOptions(),
-      );
-
-      let executedFunctionName = '';
-      mockExecFile.mockImplementation(((
-        file: string,
-        args: any[],
-        optionsOrCallback: any,
-        maybeCallback?: any,
-      ) => {
-        const callback =
-          typeof optionsOrCallback === 'function' ? optionsOrCallback : maybeCallback;
-        if (!callback) {
-          return {} as any;
-        }
-        if (file.includes('golang_wrapper')) {
-          executedFunctionName = args[1]; // args[1] is the function name
-        }
-        setImmediate(() => callback(null, { stdout: '{"output":"test"}', stderr: '' }, ''));
-        return {} as any;
-      }) as any);
-
-      await provider.callApi('test prompt');
-      expect(executedFunctionName).toBe('custom_function');
-    });
-
-    it('should use custom go executable when specified', async () => {
-      const provider = new GolangProvider('script.go', {
-        config: {
-          basePath: '/absolute/path/to',
-          goExecutable: '/custom/go',
-        },
-      });
-
-      let buildFile = '';
-      mockExecFile.mockImplementation(((
-        file: string,
-        args: any[],
-        optionsOrCallback: any,
-        maybeCallback?: any,
-      ) => {
-        const callback =
-          typeof optionsOrCallback === 'function' ? optionsOrCallback : maybeCallback;
-        if (!callback) {
-          return {} as any;
-        }
-        if (args?.[0] === 'build') {
-          buildFile = file;
-        }
-        setImmediate(() => callback(null, { stdout: '{"output":"test"}', stderr: '' }, ''));
-        return {} as any;
-      }) as any);
-
-      await provider.callApi('test prompt');
-      expect(buildFile).toBe('/custom/go');
-    });
-
-    it('should handle circular references in args', async () => {
-      const provider = new GolangProvider('script.go', createAbsoluteBasePathOptions());
-
-      // Create circular reference
-      const circularObj: any = { name: 'circular' };
-      circularObj.self = circularObj;
-
-      // We need to access a private method, so we'll create a spy using any type assertions
-      const spy = vi.spyOn(provider as any, 'executeGolangScript').mockImplementation(function () {
-        return Promise.resolve({ output: 'mocked result' });
-      });
-
-      // This should not throw even with circular references
-      const result = await provider.callApi('test prompt', {
-        prompt: createLabeledPrompt(),
-        vars: { circular: circularObj },
-      });
-
-      // Verify the result and that executeGolangScript was called
-      expect(result).toEqual({ output: 'mocked result' });
-      expect(spy).toHaveBeenCalledWith(
-        'test prompt',
-        expect.objectContaining({
-          vars: expect.objectContaining({ circular: expect.anything() }),
-        }),
-        'call_api',
-      );
-
-      // Restore the original implementation
-      spy.mockRestore();
-    });
-  });
-
-  describe('file operations', () => {
-    it('should handle directory copy errors', async () => {
-      const provider = new GolangProvider('script.go', createAbsoluteBasePathOptions());
-      mockReaddirSync.mockImplementation(function () {
-        throw new Error('Directory read error');
-      });
-
-      await expect(provider.callApi('test prompt')).rejects.toThrow('Directory read error');
-    });
-
-    it('should handle file copy errors', async () => {
-      const provider = new GolangProvider('script.go', createAbsoluteBasePathOptions());
-
-      mockCopyFileSync.mockImplementation(function () {
-        throw new Error('File copy error');
-      });
-
-      await expect(provider.callApi('test prompt')).rejects.toThrow('File copy error');
-    });
-
-    it('should copy main.go files without transformation', async () => {
-      const provider = new GolangProvider('script.go', createAbsoluteBasePathOptions());
-
-      const mainGoContent = `
-        package main
-
-        // CallApi declaration
-        var CallApi = func(prompt string) string {
-          return "test"
-        }
-
-        func main() {
-          // Some code
-        }`;
-
-      mockReaddirSync.mockReturnValue([{ name: 'main.go', isDirectory: () => false }] as any);
-
-      mockReadFileSync.mockImplementation(function (p: fs.PathOrFileDescriptor) {
-        if (p.toString().endsWith('main.go')) {
-          return mainGoContent;
-        }
-        return 'other content';
-      });
-
-      const copiedFiles: { src: string; dest: string }[] = [];
-      mockCopyFileSync.mockImplementation(function (src: fs.PathLike, dest: fs.PathLike) {
-        copiedFiles.push({ src: src.toString(), dest: dest.toString() });
-        return undefined;
-      });
-
-      mockExecFile.mockImplementation(createSuccessfulGoExecutor() as any);
-
-      await provider.callApi('test prompt');
-
-      // Verify that main.go was copied, not transformed
-      expect(copiedFiles).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            src: expect.stringContaining('main.go'),
-            dest: expect.stringContaining('main.go'),
-          }),
-        ]),
-      );
-    });
-
-    it('should correctly handle nested directories in copyDir', async () => {
-      const provider = new GolangProvider('script.go', createAbsoluteBasePathOptions());
-
-      // Mock a nested directory structure
-      mockReaddirSync.mockImplementation(function (p: fs.PathOrFileDescriptor) {
-        if (p.toString().includes('nested')) {
-          return [{ name: 'nested-file.go', isDirectory: () => false }] as any;
-        }
-        return [
-          { name: 'test.go', isDirectory: () => false },
-          { name: 'nested', isDirectory: () => true },
-        ] as any;
-      });
-
-      // Track created directories and copied files
-      const createdDirs: string[] = [];
-      const copiedFiles: { src: string; dest: string }[] = [];
-
-      mockMkdirSync.mockImplementation(function (p: fs.PathLike) {
-        createdDirs.push(p.toString());
-        return undefined;
-      });
-
-      mockCopyFileSync.mockImplementation(function (src: fs.PathLike, dest: fs.PathLike) {
-        copiedFiles.push({ src: src.toString(), dest: dest.toString() });
-        return undefined;
-      });
-
-      mockExecFile.mockImplementation(createSuccessfulGoExecutor() as any);
-
-      await provider.callApi('test prompt');
-
-      // Check that nested directories were created
-      expect(createdDirs).toEqual(expect.arrayContaining(['/tmp/golang-provider-xyz']));
-      // Check that nested files were copied
-      expect(copiedFiles).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            dest: expect.stringContaining('nested-file.go'),
-          }),
-        ]),
-      );
-    });
-
-    it('should handle copyFileSync errors', async () => {
-      const provider = new GolangProvider('script.go', createAbsoluteBasePathOptions());
-
-      mockReaddirSync.mockReturnValue([{ name: 'main.go', isDirectory: () => false }] as any);
-
-      mockCopyFileSync.mockImplementation(function () {
-        throw new Error('Failed to copy file');
-      });
-
-      await expect(provider.callApi('test prompt')).rejects.toThrow('Failed to copy file');
-    });
+  it('does not start an embedding subprocess after cancellation', async () => {
+    const signal = AbortSignal.abort(new Error('already cancelled'));
+    await expect(
+      provider.callEmbeddingApi('hello', undefined, { abortSignal: signal }),
+    ).rejects.toBe(signal.reason);
+    expect(execute).not.toHaveBeenCalled();
   });
 });
