@@ -122,7 +122,7 @@ The following CLI flags have been **removed** and replaced by environment variab
 
 ## Remote Model Scanning
 
-ModelAudit can scan models directly from various remote sources without manual downloading.
+ModelAudit can scan models directly from remote sources without manual downloading.
 
 ### HuggingFace
 
