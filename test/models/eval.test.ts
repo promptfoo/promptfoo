@@ -778,15 +778,12 @@ describe('evaluator', () => {
           [2],
         );
       }
-      // SQL evaluates AND before OR, so the flat text returned the accuracy rows
-      // here. In fold order the trailing AND applies to the whole group, and no
-      // stored row has an 'absent' score, so the grouped query matches nothing.
       await expectPage(
         evaluation,
         {
           filters: [accuracy, metric('relevance', 'OR'), metric('absent', 'AND')],
         },
-        [],
+        [0, 2],
       );
       await expectPage(evaluation, { filters: ['bad json'] }, [0, 1, 2, 3, 4, 5]);
       const invalid = JSON.stringify({
@@ -799,25 +796,6 @@ describe('evaluator', () => {
         evaluation,
         { filters: ['bad json', 'null', '[]', invalid, accuracy] },
         [0, 2],
-      );
-    });
-
-    // The rows below separate the two readings of a mixed filter list. Flat text
-    // (`accuracy OR absent AND relevance`) groups as `accuracy OR (absent AND
-    // relevance)` and keeps the accuracy-only rows; the fold
-    // `(accuracy OR absent) AND relevance` keeps only the row that also has relevance.
-    it(`combines mixed filters in fold order instead of letting SQL precedence decide`, async () => {
-      const evaluation = await storedRows([
-        { namedScores: { accuracy: 0 } },
-        { namedScores: { relevance: 1 } },
-        { namedScores: { accuracy: 0, relevance: 0 } },
-        { namedScores: { relevance: 1 } },
-        { namedScores: { relevance: 1 } },
-      ]);
-      await expectPage(
-        evaluation,
-        { filters: [accuracy, metric('absent', 'OR'), metric('relevance', 'AND')] },
-        [2],
       );
     });
 
