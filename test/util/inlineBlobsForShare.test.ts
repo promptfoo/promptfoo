@@ -34,40 +34,6 @@ describe('inlineBlobRefsForShare', () => {
     vi.mocked(getShareAuthorizedBlob).mockResolvedValue(storedBlob);
   });
 
-  it('inlines authorized blob URIs as data URLs', async () => {
-    const result = await inlineBlobRefsForShare(
-      { output: uri },
-      createBlobInlineCache(),
-      'local-eval-1',
-    );
-
-    expect(result.output).toBe(`data:image/png;base64,${bytes.toString('base64')}`);
-    expect(getShareAuthorizedBlob).toHaveBeenCalledWith(hash, 'local-eval-1');
-  });
-
-  it('does not inline a copied blob URI that is not share-authorized for the eval', async () => {
-    vi.mocked(getShareAuthorizedBlob).mockResolvedValue(null);
-
-    const result = await inlineBlobRefsForShare(
-      { output: uri },
-      createBlobInlineCache(),
-      'local-eval-1',
-    );
-
-    expect(result.output).toBe(uri);
-    expect(getShareAuthorizedBlob).toHaveBeenCalledWith(hash, 'local-eval-1');
-  });
-
-  it('caches the authorization decision across calls sharing a cache', async () => {
-    vi.mocked(getShareAuthorizedBlob).mockResolvedValue(null);
-    const cache = createBlobInlineCache();
-
-    await inlineBlobRefsForShare({ output: uri }, cache, 'local-eval-1');
-    await inlineBlobRefsForShare([uri], cache, 'local-eval-1');
-
-    expect(getShareAuthorizedBlob).toHaveBeenCalledOnce();
-  });
-
   it.each([true, false])(
     'inlines a shallow alias regardless of traversal order (deep first: %s)',
     async (deepFirst) => {

@@ -59,9 +59,8 @@ export function collectBlobHashes(
   value: unknown,
   options: CollectBlobHashesOptions = {},
   hashes = new Set<string>(),
-  visited = new WeakSet<object>(),
+  visited = new WeakMap<object, number>(),
   depth = 0,
-  shallowestVisit = new WeakMap<object, number>(),
 ): Set<string> {
   if (options.maxDepth !== undefined && depth > options.maxDepth) {
     return hashes;
@@ -76,20 +75,15 @@ export function collectBlobHashes(
   }
 
   // A shallower alias may expose children beyond an earlier path's depth limit.
-  if (
-    visited.has(value) &&
-    (options.maxDepth === undefined || depth >= (shallowestVisit.get(value) ?? 0))
-  ) {
+  const previousDepth = visited.get(value);
+  if (previousDepth !== undefined && (options.maxDepth === undefined || depth >= previousDepth)) {
     return hashes;
   }
-  visited.add(value);
-  if (options.maxDepth !== undefined) {
-    shallowestVisit.set(value, depth);
-  }
+  visited.set(value, depth);
 
   const children = Array.isArray(value) ? value : Object.values(value as Record<string, unknown>);
   for (const child of children) {
-    collectBlobHashes(child, options, hashes, visited, depth + 1, shallowestVisit);
+    collectBlobHashes(child, options, hashes, visited, depth + 1);
   }
 
   return hashes;
