@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'util';
 
 import async from 'async';
 import chalk from 'chalk';
-import { globSync } from 'glob';
+import { globSync } from 'glob/raw';
 import Clone from 'rfdc';
 import {
   getAssertionBaseType,
@@ -1148,13 +1148,11 @@ async function buildRunEvalOptions({
   tests: AtomicTestCase[];
 }): Promise<RunEvalOptions[]> {
   const runEvalOptions: RunEvalOptions[] = [];
-  const configuredProviderMap = buildConfiguredProviderMap(testSuite.providers);
 
   let testIdx = 0;
   for (let index = 0; index < tests.length; index++) {
     const testCase = tests[index];
     await prepareTestCaseForEval(testSuite, testCase, index);
-    resolveRuntimeGradingProviderReferences(testCase, configuredProviderMap);
     testIdx = appendRunEvalOptionsForTestCase({
       concurrency,
       conversations,
@@ -2449,6 +2447,12 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       test: evalStep.test,
     });
     evalStep.test = beforeEachOut.test;
+    // Resolve graders after the hook: Python hooks get the test as JSON, which strips
+    // provider instances down to plain objects.
+    resolveRuntimeGradingProviderReferences(
+      evalStep.test,
+      buildConfiguredProviderMap(testSuite.providers),
+    );
 
     const rows = await runEvalInternal(
       {
@@ -3470,20 +3474,15 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
           ),
       );
     }
-    if (!this.store.resultPersistenceFailed) {
-      return base;
+    // Include unsaved rows so they can still win and receive final grades.
+    let unsaved: TResult[] = [];
+    if (this.store.resultPersistenceFailed) {
+      const failed = await this.store.readFailedResultsByTestIdx(testIdx);
+      const seen = new Set(base.map(getResultIndexKey));
+      unsaved = failed.filter((r) => !seen.has(getResultIndexKey(r)));
     }
-    // A row that failed to persist is absent from the database (and from `results`), so it
-    // would otherwise be excluded from the comparison — skewing the winner for its siblings
-    // and leaving the failed row with stale, pre-comparison grading. Merge it back in.
-    const failed = await this.store.readFailedResultsByTestIdx(testIdx);
-    if (failed.length === 0) {
-      return base;
-    }
-    const seen = new Set(base.map(getResultIndexKey));
-    return [...base, ...failed.filter((r) => !seen.has(getResultIndexKey(r)))].sort(
-      (a, b) => a.promptIdx - b.promptIdx,
-    );
+    // Partial saves can reorder rows. Use column order for grader inputs and tie breaks.
+    return base.concat(unsaved).sort((a, b) => a.promptIdx - b.promptIdx);
   }
 
   private getComparisonCallApiContext(
@@ -3918,9 +3917,13 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     });
     markComparisonRows(runEvalOptions, rowsWithSelectBestAssertion, rowsWithMaxScoreAssertion);
     if (cliState.resume && this.store.persisted) {
+      const providerMap = buildConfiguredProviderMap(testSuite.providers);
       for (const step of runEvalOptions) {
         if (rowsWithSelectBestAssertion.has(step.testIdx)) {
-          this.comparisonProviders.set(getResultIndexKey(step), getComparisonProviders(step.test));
+          // Steps resolve graders after their beforeEach hook, which completed rows skip.
+          const test = { ...step.test };
+          resolveRuntimeGradingProviderReferences(test, providerMap);
+          this.comparisonProviders.set(getResultIndexKey(step), getComparisonProviders(test));
         }
       }
     }
