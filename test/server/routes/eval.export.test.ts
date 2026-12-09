@@ -474,3 +474,15 @@ it('discovers late descriptions and legacy metrics, then writes rows before load
   expect(late.slice(9)).toEqual(Array(6).fill(''));
   expect(streamed).toBe(true);
 });
+
+it('keeps structured vars as JSON in streamed and buffered CSV', async () => {
+  const ctx = { a: [1, 'a,b'] };
+  const record = await save(
+    [createCompletedPrompt('Prompt', {})],
+    [{ testCase: { vars: { ctx, text: 'plain' } }, response: { output: 'ok' } }],
+    ['ctx', 'text'],
+  );
+  for (const csv of await bothExports(record)) {
+    expect(csv[1].slice(0, 2)).toEqual([JSON.stringify(ctx), 'plain']);
+  }
+});
