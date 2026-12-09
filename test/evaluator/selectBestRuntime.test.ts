@@ -868,3 +868,29 @@ it.each([true, false])(
     expect(target.callApi).toHaveBeenCalledTimes(2);
   },
 );
+
+it.each([true, false])(
+  'preserves failed comparison usage when restoring a null verdict (cached retry %s)',
+  async (cached) => {
+    const { start, grader, resume } = comparison();
+    const record = await start();
+    const id = await removeWinnerVerdict(record);
+    grader.callApi
+      .mockResolvedValueOnce({ error: 'outage', tokenUsage: { total: 7, numRequests: 1 } })
+      .mockResolvedValueOnce({ output: '0', cached, tokenUsage: { total: 5, numRequests: 1 } });
+    await resume(record);
+    await expectGraderErrors(record, failed);
+    await resume(record);
+    await expectWinner(record);
+    const winner = (await rows(record)).find((r) => r.id === id)!;
+    const usage = winner.toEvaluateResult().tokenUsage!;
+    expect(usage.assertions?.total).toBe(12);
+    expect(usage.incurredTokenUsage?.assertions?.total ?? usage.assertions?.total).toBe(
+      cached ? 7 : 12,
+    );
+    expect(usage.assertions?.numRequests).toBe(2);
+    expect(usage.incurredTokenUsage?.assertions?.numRequests ?? usage.assertions?.numRequests).toBe(
+      cached ? 1 : 2,
+    );
+  },
+);

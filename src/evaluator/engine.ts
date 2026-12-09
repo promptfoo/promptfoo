@@ -3593,11 +3593,21 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     metrics: CompletedPrompt['metrics'] | undefined;
     result: TResult;
   }) {
+    const previousUsage = result.gradingResult?.tokensUsed;
     if (!this.restoreComparisonResult(result, metrics)) {
       return;
     }
     const wasSuccess = result.success;
     const wasScore = result.score;
+    // Restoring a missing verdict must not discard usage from failed comparisons.
+    if (!result.gradingResult && previousUsage) {
+      result.gradingResult = {
+        pass: wasSuccess,
+        score: wasScore,
+        reason: gradingResult.reason,
+        tokensUsed: previousUsage,
+      };
+    }
     mergeSelectBestGradingResult(result, gradingResult, this.stats.tokenUsage);
     await this.finalizeComparisonGrading({ gradingResult, metrics, result, wasSuccess, wasScore });
   }
