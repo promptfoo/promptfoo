@@ -1,21 +1,15 @@
-FROM mcr.microsoft.com/vscode/devcontainers/typescript-node:26
+FROM node:24.24.0-trixie-slim@sha256:dba4ec110a0d6a2f5c030319586a231e634325e344b80577e25f9cbf303aa6f7
 
-# Install additional OS packages including Python
-RUN apt-get update && export DEBIAN_FRONTEND=noninteractive \
-    && apt-get -y install --no-install-recommends \
-    jq htop python3 python3-venv \
-    && apt-get clean \
-    && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get upgrade -y && \
+    apt-get install -y --no-install-recommends \
+      build-essential ca-certificates curl git htop jq openssh-client procps \
+      python-is-python3 python3-venv ripgrep zsh && \
+    rm -rf /var/lib/apt/lists/*
 
-# Set python3 as the default python
-RUN update-alternatives --install /usr/bin/python python /usr/bin/python3 1
-
-# Set up npm directories and cache directory
-RUN mkdir -p /home/node/.promptfoo && \
-    chown -R node:node /home/node
+# Compose mounts the checkout and preserves these user-owned directories across builds.
+ENV NPM_CONFIG_PREFIX=/home/node/.npm-global
+ENV PATH="${NPM_CONFIG_PREFIX}/bin:${PATH}"
+RUN install -d -o node -g node /workspace /home/node/.promptfoo "$NPM_CONFIG_PREFIX"
 
 USER node
 WORKDIR /workspace
-
-# Copy package.json and package-lock.json
-COPY --chown=node:node package*.json ./

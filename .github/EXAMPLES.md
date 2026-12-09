@@ -61,7 +61,7 @@ real assertions. No model credentials are needed. Use WSL 2 rather than native
 Windows Python for the Docker example. Image pulls retry registry throttling with
 bounded backoff. If a public ECR pull encounters throttling and cannot complete,
 even if its final attempt times out, the runner pulls the same digest from Docker
-Hub and tags the successful image for the example. Pull failures without observed
+Hub. Both suites run the image by digest. Pull failures without observed
 throttling, exhausted mirrors, and example failures still fail the job.
 
 The Python-provider profiles preserve both upgrade-from-old-dependencies testing

@@ -55,6 +55,13 @@ let serverLog = '';
 let modelAuditStub;
 try {
   assert.notEqual(process.getuid(), 0, 'The final image must run as its non-root user');
+  for (const file of ['.', 'dist', 'dist/src/entrypoint.js', 'node_modules', 'package.json']) {
+    assert.throws(() => fs.accessSync(file, fs.constants.W_OK), { code: 'EACCES' });
+  }
+  const expectedNode = process.env.PROMPTFOO_TEST_NODE_VERSION;
+  if (expectedNode) {
+    assert(require('semver').gte(process.versions.node, expectedNode), 'Stale Node image digest');
+  }
   const manifest = require('./package.json');
   const { version } = manifest;
   // npm's dev+optional overlap must not silently remove supported runtime SDKs.

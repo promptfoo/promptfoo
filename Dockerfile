@@ -1,5 +1,4 @@
-# syntax=docker/dockerfile:1
-FROM node:24.24.0-alpine AS base
+FROM node:24.24.0-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4 AS base
 
 # Update Alpine packages to get latest security patches
 RUN apk upgrade --no-cache
@@ -50,7 +49,7 @@ RUN --mount=type=cache,target=/root/.npm \
 COPY . .
 
 WORKDIR /app
-RUN npm run build
+RUN npm run build && chmod -R go+rX,go-w package.json dist
 
 # Install production dependencies separately so the runtime image excludes
 # the app and docs build tools. Keep optional native packages, peers, and tsx.
@@ -67,12 +66,12 @@ RUN --mount=type=cache,target=/root/.npm \
 
 FROM base AS server
 WORKDIR /app
-COPY --from=production-deps --chown=promptfoo:promptfoo /app/node_modules ./node_modules
-COPY --from=builder --chown=promptfoo:promptfoo /app/package.json ./package.json
-COPY --from=builder --chown=promptfoo:promptfoo /app/dist ./dist
+# Keep executable code owned by root. The server writes state in its home directory.
+COPY --from=production-deps /app/node_modules ./node_modules
+COPY --from=builder /app/package.json ./package.json
+COPY --from=builder /app/dist ./dist
 
 RUN ln -s /app /app/node_modules/promptfoo && \
-    chown -h promptfoo:promptfoo /app/node_modules/promptfoo && \
     ln -s /app/dist/src/entrypoint.js /usr/local/bin/promptfoo && \
     ln -s /app/dist/src/entrypoint.js /usr/local/bin/pf && \
     mkdir -p /home/promptfoo/.promptfoo && chown promptfoo:promptfoo /home/promptfoo/.promptfoo

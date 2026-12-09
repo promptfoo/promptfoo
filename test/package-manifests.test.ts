@@ -361,30 +361,37 @@ describe('package manifests', () => {
       matchFileNames?: string[];
       matchPackageNames?: string[];
       matchCurrentValue?: string;
+      allowedVersions?: string;
     }>;
   }>('renovate.json');
 
-  it('applies the npm release-age policy to Renovate lockfile maintenance', () => {
-    const npmReleaseAgeRule = renovateConfig.packageRules?.find((rule) =>
-      rule.matchDatasources?.includes('npm'),
-    );
-
-    expect(npmReleaseAgeRule?.minimumReleaseAge).toBe('10 days');
+  it('applies the release-age policy to npm and Go proposals and npm lockfile maintenance', () => {
+    for (const source of ['npm', 'go']) {
+      const rule = renovateConfig.packageRules.find((rule) =>
+        rule.matchDatasources?.includes(source),
+      );
+      expect(rule?.minimumReleaseAge).toBe('10 days');
+    }
     expect(renovateConfig.npmrc).toMatch(/^min-release-age=10$/m);
   });
 
-  it('applies Python example safeguards even when Renovate selects Poetry for pyproject.toml', () => {
-    const { packageRules } = readPackageJson<{
-      packageRules: Array<{
-        matchPackageNames?: string[];
-        matchCurrentValue?: string;
-        allowedVersions?: string;
-      }>;
-    }>('renovate.json');
+  it('applies the example cooldown to Python manifests and subprocess tools', () => {
+    const { packageRules } = renovateConfig;
     expect(packageRules).toContainEqual(
       expect.objectContaining({
-        matchManagers: expect.arrayContaining(['pip_requirements', 'pep621', 'poetry']),
-        matchFileNames: ['examples/**/requirements*.txt', 'examples/**/pyproject.toml'],
+        matchManagers: expect.arrayContaining([
+          'pip_requirements',
+          'pep621',
+          'poetry',
+          'custom.regex',
+        ]),
+        matchFileNames: expect.arrayContaining([
+          'examples/**/requirements*.txt',
+          'examples/**/pyproject.toml',
+          'examples/redteam-api-top-10/app/mcp_client.py',
+          'examples/claude-agent-sdk/mcp/promptfooconfig.yaml',
+        ]),
+        automerge: false,
         schedule: ['before 6am on the first day of the month'],
         minimumReleaseAge: '10 days',
       }),
