@@ -1,4 +1,4 @@
-import { type FetchWithCacheResult, fetchWithCache } from '../../cache';
+import { fetchWithCache } from '../../cache';
 import { getEnvFloat, getEnvInt, getEnvString } from '../../envars';
 import logger from '../../logger';
 import {
@@ -771,10 +771,11 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
     return data;
   }
 
-  // A stream adapter can preserve reported usage without accepting a failed completion.
+  // Adapters can recover usage from a thrown stream error or a parsed error envelope.
   protected getChatResponseErrorAccounting(
     _error: unknown,
     _config: OpenAiBillingConfig,
+    _response?: OpenAiChatCompletionCostData,
   ): Pick<ProviderResponse, 'tokenUsage' | 'cost' | 'cached'> | undefined {
     return undefined;
   }
@@ -897,15 +898,14 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
     let latencyMs: number | undefined;
     let deleteFromCache: (() => Promise<void>) | undefined;
     let responseHeaders: Record<string, string> | undefined;
-    let completedRefusal: ProviderResponse | undefined;
-    const getRefusalResponse = ({
-      data,
-      cached,
-      status,
-      statusText,
-      headers,
-      latencyMs,
-    }: FetchWithCacheResult<OpenAIChatCompletionResponse>): ProviderResponse | undefined => {
+    let preparedCompletion:
+      | { data: OpenAIChatCompletionResponse; refusal?: ProviderResponse }
+      | undefined;
+    const getRefusalResponse = (
+      data: OpenAIChatCompletionResponse,
+      cached: boolean,
+      latencyMs: number | undefined,
+    ): ProviderResponse | undefined => {
       const choice = data?.choices?.[0];
       const message = choice?.message;
       const finishReason = normalizeFinishReason(choice?.finish_reason);
@@ -924,13 +924,31 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
         guardrails: { flagged: true },
         metadata: {
           ...this.getProviderResponseMetadata(data),
-          http: { status, statusText, headers: headers ?? {} },
+          http: { status, statusText, headers: responseHeaders ?? {} },
         },
       };
     };
     try {
       // Streaming deadlines and latency include body consumption, not just headers.
       const responseFormat = this.getChatResponseFormat(body);
+      const bustCache = this.shouldBustCache(context);
+      let streamFailure: { error: unknown } | undefined;
+      const prepareCompletion = (raw: unknown) => {
+        if (streamFailure) {
+          throw streamFailure.error;
+        }
+        preparedCompletion ??= { data: this.parseChatResponse(raw, body) };
+        return preparedCompletion;
+      };
+      const canCacheStream = (raw: unknown) => {
+        try {
+          return !prepareCompletion(raw).data?.error;
+        } catch (error) {
+          // Report the failure once the caller has the HTTP metadata.
+          streamFailure = { error };
+          return false;
+        }
+      };
       const streamStartTime = responseFormat === 'text' ? Date.now() : undefined;
       const streamController = responseFormat === 'text' ? new AbortController() : undefined;
       const timeout = getRequestTimeoutMs();
@@ -970,7 +988,9 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
           },
           timeout,
           responseFormat,
-          this.shouldBustCache(context),
+          responseFormat === 'text' && !bustCache
+            ? { canCacheResponse: canCacheStream }
+            : bustCache,
           this.config.maxRetries,
           (response) => {
             status = response.status;
@@ -980,14 +1000,14 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
               if (response.headers && getOpenAiGatewayRateLimitKind(response.data) !== 'quota') {
                 callApiOptions?.onResponseHeaders?.(response.headers);
               }
-              completedRefusal = getRefusalResponse({
-                ...response,
-                data: this.parseChatResponse(response.data, body),
-                latencyMs:
-                  streamStartTime !== undefined && !response.cached
-                    ? Date.now() - streamStartTime
-                    : response.latencyMs,
-              });
+              const completion = prepareCompletion(response.data);
+              completion.refusal = getRefusalResponse(
+                completion.data,
+                response.cached,
+                streamStartTime !== undefined && !response.cached
+                  ? Date.now() - streamStartTime
+                  : response.latencyMs,
+              );
             }
           },
           callApiOptions?.onResponseHeaders
@@ -1002,7 +1022,8 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       }
 
       if (status >= 200 && status < 300) {
-        data = this.parseChatResponse(data, body);
+        // Fresh responses were parsed in the transport path. Cache hits skip that callback.
+        data = preparedCompletion ? preparedCompletion.data : this.parseChatResponse(data, body);
       } else if (typeof data === 'string') {
         try {
           data = JSON.parse(data);
@@ -1121,8 +1142,8 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       ) {
         // Publication can still be pending after a complete refusal. Preserve
         // that provider diagnostic while its owned cache write settles later.
-        if (completedRefusal) {
-          return completedRefusal;
+        if (preparedCompletion?.refusal) {
+          return preparedCompletion.refusal;
         }
         throwIfAborted(signal);
       }
@@ -1159,16 +1180,9 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       | Pick<ProviderResponse, 'tokenUsage' | 'cost' | 'cached' | 'latencyMs'>
       | undefined;
     try {
-      const refusal =
-        completedRefusal ??
-        getRefusalResponse({
-          data,
-          cached,
-          status,
-          statusText,
-          headers: responseHeaders,
-          latencyMs,
-        });
+      const refusal = preparedCompletion
+        ? preparedCompletion.refusal
+        : getRefusalResponse(data, cached, latencyMs);
       if (refusal) {
         return refusal;
       }
@@ -1180,6 +1194,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
             ...data,
             error: { ...data.error, message: data.error.message },
           }),
+          ...this.getChatResponseErrorAccounting(data.error, config, data),
           metadata: {
             http: { status, statusText, headers: responseHeaders ?? {} },
           },
