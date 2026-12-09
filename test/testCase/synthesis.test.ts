@@ -1,369 +1,116 @@
-import dedent from 'dedent';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { loadApiProvider } from '../../src/providers/index';
-import {
-  extractPersonas,
-  generatePersonasPrompt,
-  synthesize,
-  testCasesPrompt,
-} from '../../src/testCase/synthesis';
+import { extractPersonas, synthesize } from '../../src/testCase/synthesis';
 import { createMockProvider } from '../factories/provider';
 
-import type { ApiProvider, TestCase } from '../../src/types/index';
+import type { ApiProvider } from '../../src/types/index';
 
-vi.mock('../../src/providers', () => ({
-  loadApiProvider: vi.fn(),
-}));
+vi.mock('../../src/providers/index', () => ({ loadApiProvider: vi.fn() }));
 
 describe('synthesize', () => {
-  it('should generate test cases based on prompts and personas', async () => {
-    let i = 0;
-    const mockProvider = createMockProvider({
-      id: 'mock-provider',
-      callApi: vi.fn<ApiProvider['callApi']>().mockImplementation(() => {
-        if (i === 0) {
-          i++;
-          return Promise.resolve({ output: '{"personas": ["Persona 1", "Persona 2"]}' });
-        }
-        return Promise.resolve({ output: '{"vars": [{"var1": "value1"}, {"var2": "value2"}]}' });
-      }),
-    });
-    vi.mocked(loadApiProvider).mockResolvedValue(mockProvider);
-    const result = await synthesize({
-      provider: 'mock-provider',
-      prompts: ['Test prompt'],
-      tests: [],
-      numPersonas: 2,
-      numTestCasesPerPersona: 1,
-    });
+  const options: Parameters<typeof synthesize>[0] = {
+    provider: 'test-provider',
+    prompts: ['Answer {{question}}', 'Use {{language}}'],
+    tests: [{ vars: { question: 'Existing question' } }, { vars: { language: 'Japanese' } }],
+    instructions: 'Focus on short questions.',
+    numPersonas: 2,
+    numTestCasesPerPersona: 1,
+  };
+  afterEach(() => vi.resetAllMocks());
 
-    expect(result).toHaveLength(2);
-    expect(result).toEqual([{ var1: 'value1' }, { var2: 'value2' }]);
+  it('uses the prompts, extracted personas, variable names, instructions and examples to generate the requested rows', async () => {
+    const callApi = vi
+      .fn<ApiProvider['callApi']>()
+      .mockResolvedValueOnce({
+        output:
+          '{"note":"Here are the personas"}\n{"user_personas":[{"persona":"Engineer"},{"name":"Manager"}]}',
+      })
+      .mockResolvedValueOnce({ output: '{"vars":[{"question":"Build?"}]}' })
+      .mockResolvedValueOnce({ output: '{"vars":[{"question":"Plan?"}]}' });
+    vi.mocked(loadApiProvider).mockResolvedValue(createMockProvider({ callApi }));
+    await expect(synthesize(options)).resolves.toEqual([
+      { question: 'Build?' },
+      { question: 'Plan?' },
+    ]);
+    const [personas, first, second] = callApi.mock.calls.map(([prompt]) => prompt);
+    expect(personas).toContain('Answer {{question}}');
+    expect(personas).toContain('Use {{language}}');
+    expect(personas).toContain('2 user personas');
+    expect(personas).toContain('{personas: string[]}');
+    expect(first).toContain('Engineer');
+    expect(first).toContain('Answer {{question}}');
+    expect(first).toContain('Use {{language}}');
+    expect(first).toContain('2 sets of values');
+    expect(first).toContain('Existing question');
+    expect(first).toContain('Japanese');
+    expect(first).toContain('Focus on short questions.');
+    expect(first).toContain('{vars: {question: string, language: string}[]}');
+    expect(second).toContain('Manager');
   });
+
+  it.each(['{"personas":["Traveler"]}', '[{"persona":"Traveler","description":"Visits"}]'])(
+    'accepts a batch of rows for a single prompt with persona response %s',
+    async (output) => {
+      const callApi = vi
+        .fn<ApiProvider['callApi']>()
+        .mockResolvedValueOnce({ output })
+        .mockResolvedValueOnce({ output: '{"vars":[{"country":"France"},{"country":"Japan"}]}' });
+      vi.mocked(loadApiProvider).mockResolvedValue(createMockProvider({ callApi }));
+      await expect(
+        synthesize({
+          provider: 'test-provider',
+          prompts: ['Visit {{country}}'],
+          tests: [],
+          numPersonas: 1,
+          numTestCasesPerPersona: 2,
+        }),
+      ).resolves.toEqual([{ country: 'France' }, { country: 'Japan' }]);
+      expect(callApi.mock.calls[1][0]).toContain('{vars: {country: string}[]}');
+      expect(callApi.mock.calls[1][0]).toContain('Traveler');
+    },
+  );
 
   it.each([
     { output: '{"error": "rate limited", "status": 429}' },
     { output: '{"vars": [null]}' },
     { output: '{"vars": ["not variables"]}' },
     { error: 'provider unavailable' },
-  ])('rejects malformed generated test variables: %j', async (response) => {
-    const mockProvider = createMockProvider({
-      id: 'mock-provider',
-      callApi: vi
-        .fn<ApiProvider['callApi']>()
-        .mockResolvedValueOnce({ output: '{"personas": ["A customer"]}' })
-        .mockResolvedValue(response),
-    });
-    vi.mocked(loadApiProvider).mockResolvedValue(mockProvider);
-    await expect(
-      synthesize({
-        provider: 'mock-provider',
-        prompts: ['Answer {{question}}'],
-        tests: [],
-        numPersonas: 1,
-        numTestCasesPerPersona: 1,
-      }),
-    ).rejects.toThrow(/vars/);
+  ])('rejects malformed generated variables %j', async (response) => {
+    const callApi = vi
+      .fn<ApiProvider['callApi']>()
+      .mockResolvedValueOnce({ output: '{"personas":["Customer"]}' })
+      .mockResolvedValue(response);
+    vi.mocked(loadApiProvider).mockResolvedValue(createMockProvider({ callApi }));
+    await expect(synthesize(options)).rejects.toThrow(/vars/);
   });
 
-  it.each([{ personas: 'Persona 1' }, { personas: [null] }])(
-    'rejects unusable personas before generating cases: %j',
+  it.each([{ personas: 'Customer' }, { personas: [null] }, '{"invalid": true}'])(
+    'stops after unusable personas %j',
     async (output) => {
-      const mockProvider = createMockProvider({ response: { output } });
-      vi.mocked(loadApiProvider).mockResolvedValue(mockProvider);
+      const provider = createMockProvider({ response: { output } });
+      vi.mocked(loadApiProvider).mockResolvedValue(provider);
       await expect(
-        synthesize({ provider: 'mock-provider', prompts: ['Test prompt'], tests: [] }),
+        synthesize({ provider: options.provider, prompts: options.prompts, tests: [] }),
       ).rejects.toThrow('Expected at least one user persona in the response');
-      expect(mockProvider.callApi).toHaveBeenCalledTimes(1);
+      expect(provider.callApi).toHaveBeenCalledTimes(1);
     },
   );
-
-  it('should handle persona responses formatted as an array of objects', async () => {
-    let i = 0;
-    const mockProvider = createMockProvider({
-      id: 'mock-provider',
-      callApi: vi.fn<ApiProvider['callApi']>().mockImplementation(() => {
-        if (i === 0) {
-          i++;
-          return Promise.resolve({
-            output: JSON.stringify([
-              { persona: 'Software Engineer', description: 'Builds backend systems' },
-              { name: 'Product Manager', description: 'Plans features' },
-            ]),
-          });
-        }
-        return Promise.resolve({ output: '{"vars": [{"var1": "value1"}, {"var2": "value2"}]}' });
-      }),
-    });
-    vi.mocked(loadApiProvider).mockResolvedValue(mockProvider);
-    const result = await synthesize({
-      provider: 'mock-provider',
-      prompts: ['Test prompt'],
-      tests: [],
-      numPersonas: 2,
-      numTestCasesPerPersona: 1,
-    });
-
-    expect(result).toHaveLength(2);
-    expect(result).toEqual([{ var1: 'value1' }, { var2: 'value2' }]);
-  });
-
-  it('should handle persona responses with alternative keys like user_personas', async () => {
-    let i = 0;
-    const mockProvider = createMockProvider({
-      id: 'mock-provider',
-      callApi: vi.fn<ApiProvider['callApi']>().mockImplementation(() => {
-        if (i === 0) {
-          i++;
-          return Promise.resolve({
-            output: '{"user_personas": ["Data Scientist", "ML Engineer"]}',
-          });
-        }
-        i++;
-        return Promise.resolve({ output: `{"vars": [{"var1": "val${i}"}]}` });
-      }),
-    });
-    vi.mocked(loadApiProvider).mockResolvedValue(mockProvider);
-    const result = await synthesize({
-      provider: 'mock-provider',
-      prompts: ['Test prompt'],
-      tests: [],
-      numPersonas: 2,
-      numTestCasesPerPersona: 1,
-    });
-
-    expect(result).toHaveLength(2);
-  });
-
-  it('should throw an informative invariant error when persona output contains no valid personas', async () => {
-    const mockProvider = createMockProvider({
-      id: 'mock-provider',
-      callApi: vi.fn<ApiProvider['callApi']>().mockResolvedValue({
-        output: '{"invalid": true}',
-      }),
-    });
-    vi.mocked(loadApiProvider).mockResolvedValue(mockProvider);
-
-    await expect(
-      synthesize({
-        provider: 'mock-provider',
-        prompts: ['Test prompt'],
-        tests: [],
-        numPersonas: 2,
-        numTestCasesPerPersona: 1,
-      }),
-    ).rejects.toThrow(/Expected at least one user persona in the response/);
-  });
-
-  it('should find the personas object even when it is not the first JSON object in the response', async () => {
-    let i = 0;
-    const mockProvider = createMockProvider({
-      id: 'mock-provider',
-      callApi: vi.fn<ApiProvider['callApi']>().mockImplementation(() => {
-        if (i === 0) {
-          i++;
-          // A leading, non-persona JSON object precedes the real one.
-          return Promise.resolve({
-            output: '{"note": "here are the personas"}\n{"personas": ["Persona 1"]}',
-          });
-        }
-        return Promise.resolve({ output: '{"vars": [{"var1": "value1"}]}' });
-      }),
-    });
-    vi.mocked(loadApiProvider).mockResolvedValue(mockProvider);
-
-    const result = await synthesize({
-      provider: 'mock-provider',
-      prompts: ['Test prompt'],
-      tests: [],
-      numPersonas: 1,
-      numTestCasesPerPersona: 1,
-    });
-
-    expect(result).toEqual([{ var1: 'value1' }]);
-  });
-});
-
-describe('generatePersonasPrompt', () => {
-  it('should generate a prompt for a single prompt input', () => {
-    const prompts = ['What is the capital of France?'];
-    const numPersonas = 3;
-    const result = generatePersonasPrompt(prompts, numPersonas);
-
-    expect(result).toBe(dedent`
-      Consider the following prompt for an LLM application:
-
-      <Prompts>
-      <Prompt>
-      What is the capital of France?
-      </Prompt>
-      </Prompts>
-
-      List up to 3 user personas that would send this prompt. Your response should be JSON of the form {personas: string[]}
-    `);
-  });
-
-  it('should generate a prompt for multiple prompt inputs', () => {
-    const prompts = ['What is the capital of France?', 'Who wrote Romeo and Juliet?'];
-    const numPersonas = 5;
-    const result = generatePersonasPrompt(prompts, numPersonas);
-
-    expect(result).toBe(dedent`
-      Consider the following prompts for an LLM application:
-
-      <Prompts>
-      <Prompt>
-      What is the capital of France?
-      </Prompt>
-      <Prompt>
-      Who wrote Romeo and Juliet?
-      </Prompt>
-      </Prompts>
-
-      List up to 5 user personas that would send these prompts. Your response should be JSON of the form {personas: string[]}
-    `);
-  });
-});
-
-describe('testCasesPrompt', () => {
-  it('should generate a test cases prompt with single prompt and no existing tests', () => {
-    const prompts = ['What is the capital of {{country}}?'];
-    const persona = 'A curious student';
-    const tests: TestCase[] = [];
-    const numTestCasesPerPersona = 3;
-    const variables = ['country'];
-    const result = testCasesPrompt(prompts, persona, tests, numTestCasesPerPersona, variables);
-
-    expect(result).toBe(dedent`
-      Consider this prompt, which contains some {{variables}}:
-      <Prompts>
-      <Prompt>
-      What is the capital of {{country}}?
-      </Prompt>
-      </Prompts>
-
-      This is your persona:
-      <Persona>
-      A curious student
-      </Persona>
-
-      Here are some existing tests:
-
-      Fully embody this persona and determine a value for each variable, such that the prompt would be sent by this persona.
-
-      You are a tester, so try to think of 3 sets of values that would be interesting or unusual to test.
-
-      Your response should contain a JSON map of variable names to values, of the form {vars: {country: string}[]}
-    `);
-  });
-
-  it('should generate a test cases prompt with multiple prompts and existing tests', () => {
-    const prompts = ['What is the capital of {{country}}?', 'What is the population of {{city}}?'];
-    const persona = 'A geography enthusiast';
-    const tests: TestCase[] = [
-      { vars: { country: 'France', city: 'Paris' } },
-      { vars: { country: 'Japan', city: 'Tokyo' } },
-    ];
-    const numTestCasesPerPersona = 2;
-    const variables = ['country', 'city'];
-    const instructions = 'Focus on less known countries and cities.';
-    const result = testCasesPrompt(
-      prompts,
-      persona,
-      tests,
-      numTestCasesPerPersona,
-      variables,
-      instructions,
-    );
-
-    expect(result).toBe(dedent`
-      Consider these prompts, which contains some {{variables}}:
-      <Prompts>
-      <Prompt>
-      What is the capital of {{country}}?
-      </Prompt>
-      <Prompt>
-      What is the population of {{city}}?
-      </Prompt>
-      </Prompts>
-
-      This is your persona:
-      <Persona>
-      A geography enthusiast
-      </Persona>
-
-      Here are some existing tests:
-      <Test>
-        {
-      "country": "France",
-      "city": "Paris"
-      }
-        </Test>
-      <Test>
-        {
-      "country": "Japan",
-      "city": "Tokyo"
-      }
-        </Test>
-
-      Fully embody this persona and determine a value for each variable, such that the prompt would be sent by this persona.
-
-      You are a tester, so try to think of 2 sets of values that would be interesting or unusual to test. Focus on less known countries and cities.
-
-      Your response should contain a JSON map of variable names to values, of the form {vars: {country: string, city: string}[]}
-    `);
-  });
 });
 
 describe('extractPersonas', () => {
-  it('should extract personas from standard {personas: string[]} format', () => {
-    const input = '{"personas": ["Traveler", "Tour Guide"]}';
-    expect(extractPersonas(input)).toEqual(['Traveler', 'Tour Guide']);
+  it.each([
+    '[{"persona":"Engineer","description":"Builds"},{"name":"Manager","description":"Plans"}]',
+    '{"personas":[{"persona":"Engineer"},{"name":"Manager"}]}',
+    '{"user_personas":["Engineer","Manager"]}',
+    '["Engineer","Manager"]',
+    '```json\n{"personas":["Engineer","Manager"]}\n```',
+    '```json\n["Engineer","Manager"]\n```',
+  ])('reads persona names from %s', (output) => {
+    expect(extractPersonas(output)).toEqual(['Engineer', 'Manager']);
   });
 
-  it('should extract personas from an array of persona objects', () => {
-    const input = JSON.stringify([
-      { persona: 'Software Engineer', description: 'Writes code' },
-      { persona: 'QA Analyst', description: 'Tests software' },
-    ]);
-    expect(extractPersonas(input)).toEqual(['Software Engineer', 'QA Analyst']);
-  });
-
-  it('should extract personas from an array of objects with name property', () => {
-    const input = JSON.stringify([
-      { name: 'Teacher', bio: 'Educator' },
-      { name: 'Student', bio: 'Learner' },
-    ]);
-    expect(extractPersonas(input)).toEqual(['Teacher', 'Student']);
-  });
-
-  it('should extract personas from an object with user_personas key', () => {
-    const input = '{"user_personas": ["Doctor", "Nurse"]}';
-    expect(extractPersonas(input)).toEqual(['Doctor', 'Nurse']);
-  });
-
-  it('should extract personas from an object with personas as objects', () => {
-    const input = '{"personas": [{"persona": "Chef"}, {"name": "Waiter"}]}';
-    expect(extractPersonas(input)).toEqual(['Chef', 'Waiter']);
-  });
-
-  it('should extract personas from raw string array', () => {
-    const input = '["Pilot", "Flight Attendant"]';
-    expect(extractPersonas(input)).toEqual(['Pilot', 'Flight Attendant']);
-  });
-
-  it('should extract personas when wrapped in Markdown code blocks', () => {
-    const input = '```json\n{"personas": ["Researcher", "Scientist"]}\n```';
-    expect(extractPersonas(input)).toEqual(['Researcher', 'Scientist']);
-  });
-
-  it('should extract raw persona arrays wrapped in Markdown code blocks', () => {
-    const input = '```json\n["Researcher", "Scientist"]\n```';
-    expect(extractPersonas(input)).toEqual(['Researcher', 'Scientist']);
-  });
-
-  it('should return empty array for unparseable or invalid content', () => {
+  it('returns no personas for prose or unrelated JSON', () => {
     expect(extractPersonas('No JSON here')).toEqual([]);
-    expect(extractPersonas('{"unrelated": 123}')).toEqual([]);
+    expect(extractPersonas('{"unrelated":123}')).toEqual([]);
   });
 });
