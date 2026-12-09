@@ -115,9 +115,7 @@ function normalizePerplexityCitations(citations: unknown[]): unknown[] {
   );
 }
 
-function withPerplexityIntegrationHeader(
-  headers?: Record<string, string>,
-): Record<string, string> {
+function withPerplexityIntegrationHeader(headers?: Record<string, string>): Record<string, string> {
   const existing = headers || {};
   const hasIntegrationHeader = Object.keys(existing).some(
     (k) => k.toLowerCase() === 'x-pplx-integration',
