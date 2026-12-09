@@ -1,692 +1,314 @@
-import { trace } from '@opentelemetry/api';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { disableCache, enableCache, fetchWithCache } from '../../../src/cache';
+import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import logger from '../../../src/logger';
 import { OpenAiCompletionProvider } from '../../../src/providers/openai/completion';
 import { mockProcessEnv } from '../../util/utils';
-import { createMockFetchResponse } from '../mockProviderResponses';
-import { getOpenAiMissingApiKeyMessage, restoreEnvVar } from './shared';
+import { mockHttp } from '../mockHttp';
+import { getOpenAiMissingApiKeyMessage, withCompletedCache, withoutCache } from './shared';
+import { installTracerSpy } from './tracing';
 
-vi.mock('../../../src/cache');
-vi.mock('../../../src/logger');
+import type { OpenAiCompletionOptions } from '../../../src/providers/openai/types';
 
-const mockFetchWithCache = vi.mocked(fetchWithCache);
+const http = mockHttp('OPENAI_');
+const sent = () => http.mock.lastCall![0];
+const response = {
+  choices: [{ text: 'Completed' }],
+  usage: { prompt_tokens: 1000, completion_tokens: 100, total_tokens: 1100 },
+};
+const gateway = 'https://gateway.example.test/v1';
 
-describe('OpenAI Provider', () => {
-  beforeEach(() => {
-    vi.resetAllMocks();
-    disableCache();
-    // Set a default API key for tests unless explicitly testing missing key
-    mockProcessEnv({ OPENAI_API_KEY: 'test-api-key' });
-  });
+function provider(config: OpenAiCompletionOptions = {}, model = 'ft:babbage-002:company::model') {
+  return new OpenAiCompletionProvider(model, { config });
+}
 
-  afterEach(() => {
-    enableCache();
-  });
+function reply(data: unknown = response, status = 200) {
+  http.mockResolvedValueOnce(Response.json(data, { status }));
+}
 
-  describe('OpenAiCompletionProvider', () => {
-    const mockResponse = {
-      data: {
-        choices: [{ text: 'Test output' }],
-        usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
+aroundEach(withoutCache);
+beforeEach(() => mockProcessEnv({ OPENAI_API_KEY: 'completion-key' }));
+afterEach(() => vi.restoreAllMocks());
+
+describe('legacy Completions', () => {
+  it('sends the prompt to the legacy endpoint and records the result and defaults in its span', async () => {
+    const spans = installTracerSpy();
+    reply();
+    const result = await provider({ headers: { 'X-Trace': 'lookup' } }).callApi('Hello', {
+      vars: {},
+      prompt: { raw: 'Hello', label: 'hello' },
+      testIdx: 7,
+    });
+    const { url, method, headers } = sent();
+    expect(method).toBe('POST');
+    expect(url).toBe('https://api.openai.com/v1/completions');
+    expect(await sent().json()).toMatchObject({
+      model: 'ft:babbage-002:company::model',
+      prompt: 'Hello',
+    });
+    expect(headers.get('content-type')).toBe('application/json');
+    expect(headers.get('x-openai-originator')).toBe('promptfoo');
+    expect(headers.get('authorization')).toBe('Bearer completion-key');
+    expect(headers.get('x-trace')).toBe('lookup');
+    expect(result.output).toBe('Completed');
+    expect(result.tokenUsage).toEqual({
+      total: 1100,
+      prompt: 1000,
+      completion: 100,
+      numRequests: 1,
+    });
+    expect(spans[0]).toMatchObject({
+      name: 'text_completion ft:babbage-002:company::model',
+      attributes: {
+        'gen_ai.operation.name': 'text_completion',
+        'gen_ai.provider.name': 'openai',
+        'gen_ai.request.model': 'ft:babbage-002:company::model',
+        'gen_ai.request.max_tokens': 1024,
+        'gen_ai.request.temperature': 0,
+        'gen_ai.request.top_p': 1,
+        'gen_ai.request.stop_sequences': ['<|im_end|>', '<|endoftext|>'],
+        'gen_ai.request.presence_penalty': 0,
+        'gen_ai.request.frequency_penalty': 0,
+        'gen_ai.usage.input_tokens': 1000,
+        'gen_ai.usage.output_tokens': 100,
+        'promptfoo.test.index': 7,
+        'promptfoo.usage.total_tokens': 1100,
       },
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-      severity: 'info',
+    });
+  });
+
+  it('traces the effective passthrough settings, converting a string stop to a list for telemetry', async () => {
+    const spans = installTracerSpy();
+    const passthrough = {
+      max_tokens: 120,
+      temperature: 0.8,
+      top_p: 0.6,
+      stop: 'passthrough',
+      presence_penalty: 0.7,
+      frequency_penalty: 0.9,
+      logprobs: 3,
     };
-
-    function recordSpanAttributes() {
-      const attributes: Record<string, unknown> = {};
-      const getTracer = vi.spyOn(trace, 'getTracer').mockReturnValue({
-        startActiveSpan: (
-          name: string,
-          options: { attributes: Record<string, unknown> },
-          _context: unknown,
-          callback: any,
-        ) => {
-          attributes.spanName = name;
-          Object.assign(attributes, options.attributes);
-          return callback({
-            setAttribute: (key: string, value: unknown) => {
-              attributes[key] = value;
-            },
-            setStatus: vi.fn(),
-            recordException: vi.fn(),
-            end: vi.fn(),
-          });
-        },
-      } as any);
-
-      return { attributes, restore: () => getTracer.mockRestore() };
-    }
-
-    it('should reject a Codex-only completion passthrough model override before dispatch', async () => {
-      const provider = new OpenAiCompletionProvider('ft:babbage-002:company::model', {
-        config: { apiKey: 'test-key', passthrough: { model: 'gpt-5.3-codex-spark' } },
-      });
-
-      await expect(provider.callApi('Test prompt')).rejects.toThrow(
-        'only available through openai:codex-sdk',
-      );
-      expect(mockFetchWithCache).not.toHaveBeenCalled();
-    });
-
-    it('should call API successfully with text completion', async () => {
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      const provider = new OpenAiCompletionProvider('ft:babbage-002:company::model');
-      const result = await provider.callApi('Test prompt');
-
-      expect(mockFetchWithCache).toHaveBeenCalledTimes(1);
-      expect(result.output).toBe('Test output');
-      expect(result.tokenUsage).toEqual({ total: 10, prompt: 5, completion: 5, numRequests: 1 });
-    });
-
-    it.each([
-      ['length', 'length'],
-      ['stop', 'stop'],
-    ])('should return the %s finish reason', async (rawReason, expected) => {
-      mockFetchWithCache.mockResolvedValue({
-        ...mockResponse,
-        data: {
-          ...mockResponse.data,
-          choices: [{ text: 'Test output', finish_reason: rawReason }],
-        },
-      });
-
-      const provider = new OpenAiCompletionProvider('gpt-3.5-turbo-instruct', {
-        config: { apiBaseUrl: 'https://openai-compatible.example/v1' },
-      });
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.finishReason).toBe(expected);
-    });
-
-    it('should omit the finish reason when the API does not return one', async () => {
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      const provider = new OpenAiCompletionProvider('gpt-3.5-turbo-instruct', {
-        config: { apiBaseUrl: 'https://openai-compatible.example/v1' },
-      });
-      const result = await provider.callApi('Test prompt');
-
-      expect(result).not.toHaveProperty('finishReason');
-    });
-
-    it('records standard text-completion model attributes and token usage', async () => {
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-      const { attributes, restore } = recordSpanAttributes();
-
-      try {
-        await new OpenAiCompletionProvider('ft:babbage-002:company::model').callApi('Test prompt', {
-          prompt: { raw: 'Test prompt', label: 'completion prompt' },
-          testIdx: 7,
-          vars: {},
-        });
-
-        expect(attributes).toMatchObject({
-          spanName: 'text_completion ft:babbage-002:company::model',
-          'gen_ai.operation.name': 'text_completion',
-          'gen_ai.provider.name': 'openai',
-          'gen_ai.request.model': 'ft:babbage-002:company::model',
-          'gen_ai.request.max_tokens': 1024,
-          'gen_ai.request.temperature': 0,
-          'gen_ai.request.top_p': 1,
-          'gen_ai.request.stop_sequences': ['<|im_end|>', '<|endoftext|>'],
-          'gen_ai.request.presence_penalty': 0,
-          'gen_ai.request.frequency_penalty': 0,
-          'gen_ai.usage.input_tokens': 5,
-          'gen_ai.usage.output_tokens': 5,
-          'promptfoo.test.index': 7,
-          'promptfoo.usage.total_tokens': 10,
-        });
-      } finally {
-        restore();
-      }
-    });
-
-    it('records completion request parameters after passthrough overrides are applied', async () => {
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-      const { attributes, restore } = recordSpanAttributes();
-
-      try {
-        const provider = new OpenAiCompletionProvider('ft:babbage-002:company::model', {
-          config: {
-            max_tokens: 50,
-            temperature: 0.2,
-            stop: ['configured-stop'],
-            presence_penalty: 0.1,
-            frequency_penalty: 0.2,
-            passthrough: {
-              max_tokens: 120,
-              temperature: 0.8,
-              top_p: 0.6,
-              stop: ['passthrough-stop'],
-              presence_penalty: 0.7,
-              frequency_penalty: 0.9,
-            },
-          },
-        });
-
-        await provider.callApi('Test prompt');
-
-        const requestBody = JSON.parse(mockFetchWithCache.mock.calls[0][1]?.body as string);
-        expect(attributes).toMatchObject({
-          'gen_ai.request.max_tokens': requestBody.max_tokens,
-          'gen_ai.request.temperature': requestBody.temperature,
-          'gen_ai.request.top_p': requestBody.top_p,
-          'gen_ai.request.stop_sequences': requestBody.stop,
-          'gen_ai.request.presence_penalty': requestBody.presence_penalty,
-          'gen_ai.request.frequency_penalty': requestBody.frequency_penalty,
-        });
-        expect(requestBody).toMatchObject({
-          max_tokens: 120,
-          temperature: 0.8,
-          top_p: 0.6,
-          stop: ['passthrough-stop'],
-          presence_penalty: 0.7,
-          frequency_penalty: 0.9,
-        });
-      } finally {
-        restore();
-      }
-    });
-
-    it('records completion settings resolved from environment variables', async () => {
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-      const restoreEnvironment = mockProcessEnv({
-        OPENAI_STOP: JSON.stringify(['environment-stop']),
-        OPENAI_PRESENCE_PENALTY: '0.35',
-        OPENAI_FREQUENCY_PENALTY: '0.65',
-      });
-      const { attributes, restore } = recordSpanAttributes();
-
-      try {
-        await new OpenAiCompletionProvider('ft:babbage-002:company::model', {
-          config: { stop: ['configured-stop'] },
-        }).callApi('Test prompt');
-
-        const requestBody = JSON.parse(mockFetchWithCache.mock.calls[0][1]?.body as string);
-        expect(attributes).toMatchObject({
-          'gen_ai.request.stop_sequences': requestBody.stop,
-          'gen_ai.request.presence_penalty': requestBody.presence_penalty,
-          'gen_ai.request.frequency_penalty': requestBody.frequency_penalty,
-        });
-        expect(requestBody).toMatchObject({
-          stop: ['environment-stop'],
-          presence_penalty: 0.35,
-          frequency_penalty: 0.65,
-        });
-      } finally {
-        restore();
-        restoreEnvironment();
-      }
-    });
-
-    it('normalizes a string completion stop sequence for OpenTelemetry', async () => {
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-      const { attributes, restore } = recordSpanAttributes();
-
-      try {
-        await new OpenAiCompletionProvider('ft:babbage-002:company::model', {
-          config: { passthrough: { stop: 'passthrough-stop' } },
-        }).callApi('Test prompt');
-
-        const requestBody = JSON.parse(mockFetchWithCache.mock.calls[0][1]?.body as string);
-        expect(requestBody.stop).toBe('passthrough-stop');
-        expect(attributes).toMatchObject({
-          'gen_ai.request.stop_sequences': ['passthrough-stop'],
-        });
-      } finally {
-        restore();
-      }
-    });
-
-    it('does not record completion stop sequences containing non-string values', async () => {
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-      const { attributes, restore } = recordSpanAttributes();
-
-      try {
-        await new OpenAiCompletionProvider('ft:babbage-002:company::model', {
-          config: { passthrough: { stop: ['valid-stop', 123] } },
-        }).callApi('Test prompt');
-
-        const requestBody = JSON.parse(mockFetchWithCache.mock.calls[0][1]?.body as string);
-        expect(requestBody.stop).toEqual(['valid-stop', 123]);
-        expect(attributes).not.toHaveProperty('gen_ai.request.stop_sequences');
-      } finally {
-        restore();
-      }
-    });
-
-    it.each([
-      ['babbage-002', 0.4, 0.4],
-      ['davinci-002', 2, 2],
-      ['ft:babbage-002:company::model', 1.6, 1.6],
-      ['ft:davinci-002:company::model', 12, 12],
-    ])(
-      'should call and price legacy Completions model %s on a custom gateway',
-      async (model, inputRate, outputRate) => {
-        mockFetchWithCache.mockResolvedValueOnce({
-          ...mockResponse,
-          data: {
-            choices: [{ text: 'Test output' }],
-            usage: { total_tokens: 3_000, prompt_tokens: 2_000, completion_tokens: 1_000 },
-          },
-        });
-
-        const result = await new OpenAiCompletionProvider(model, {
-          config: { apiBaseUrl: 'https://gateway.example/v1' },
-        }).callApi('Test prompt');
-        const request = mockFetchWithCache.mock.calls[0] as [string, { body: string }];
-
-        expect(request[0]).toContain('/completions');
-        expect(JSON.parse(request[1].body)).toMatchObject({ model, prompt: 'Test prompt' });
-        expect(result.cost).toBeCloseTo((2_000 * inputRate + 1_000 * outputRate) / 1e6, 10);
-      },
-    );
-
-    it('should bill a qualified passthrough completion model through a custom gateway', async () => {
-      mockFetchWithCache.mockResolvedValueOnce({
-        ...mockResponse,
-        data: {
-          choices: [{ text: 'Test output' }],
-          usage: {
-            total_tokens: 2_000_000,
-            prompt_tokens: 1_000_000,
-            completion_tokens: 1_000_000,
-          },
-        },
-      });
-      const provider = new OpenAiCompletionProvider('davinci-002', {
-        config: {
-          apiBaseUrl: 'https://gateway.example/v1',
-          passthrough: { model: 'openai/babbage-002' },
-        },
-      });
-
-      const result = await provider.callApi('Test prompt');
-      const request = mockFetchWithCache.mock.calls[0] as [string, { body: string }];
-
-      expect(JSON.parse(request[1].body).model).toBe('openai/babbage-002');
-      expect(result.cost).toBeCloseTo(0.8, 10);
-    });
-
-    it('should not apply OpenAI pricing to another gateway model namespace', async () => {
-      mockFetchWithCache.mockResolvedValueOnce({
-        ...mockResponse,
-        data: {
-          choices: [{ text: 'Test output' }],
-          usage: {
-            total_tokens: 2_000_000,
-            prompt_tokens: 1_000_000,
-            completion_tokens: 1_000_000,
-          },
-        },
-      });
-      const provider = new OpenAiCompletionProvider('davinci-002', {
-        config: {
-          apiBaseUrl: 'https://gateway.example/v1',
-          passthrough: { model: 'vendor/babbage-002' },
-        },
-      });
-
-      const result = await provider.callApi('Test prompt');
-      const request = mockFetchWithCache.mock.calls[0] as [string, { body: string }];
-
-      expect(JSON.parse(request[1].body).model).toBe('vendor/babbage-002');
-      expect(result.cost).toBeUndefined();
-    });
-
-    it('should send the configured fast tier while retaining fast billing', async () => {
-      mockFetchWithCache.mockResolvedValueOnce({
-        ...mockResponse,
-        data: {
-          choices: [{ text: 'Fast output' }],
-          usage: { total_tokens: 1_100, prompt_tokens: 1_000, completion_tokens: 100 },
-        },
-      });
-      const provider = new OpenAiCompletionProvider('gpt-5-mini', {
-        config: {
-          apiBaseUrl: 'https://gateway.example/v1',
-          service_tier: 'fast',
-        },
-      });
-
-      const result = await provider.callApi('Answer quickly');
-      const body = JSON.parse(mockFetchWithCache.mock.calls[0]![1]!.body as string);
-
-      expect(body.service_tier).toBe('fast');
-      expect(result.cost).toBeCloseTo((1_000 * 0.45 + 100 * 3.6) / 1e6, 10);
-    });
-
-    it('should bill the effective passthrough service tier when the response omits it', async () => {
-      mockFetchWithCache.mockResolvedValueOnce({
-        ...mockResponse,
-        data: {
-          choices: [{ text: 'Priority output' }],
-          usage: { total_tokens: 1_100, prompt_tokens: 1_000, completion_tokens: 100 },
-        },
-      });
-      const provider = new OpenAiCompletionProvider('gpt-5-mini', {
-        config: {
-          apiBaseUrl: 'https://gateway.example/v1',
-          service_tier: 'flex',
-          passthrough: { service_tier: 'priority' },
-        },
-      });
-
-      const result = await provider.callApi('Answer with priority');
-      const body = JSON.parse(mockFetchWithCache.mock.calls[0]![1]!.body as string);
-
-      expect(body.service_tier).toBe('priority');
-      expect(result.cost).toBeCloseTo((1_000 * 0.45 + 100 * 3.6) / 1e6, 10);
-    });
-
-    it('should remove inherited passthrough when a prompt replaces it with an empty object', async () => {
-      mockFetchWithCache.mockResolvedValueOnce({
-        ...mockResponse,
-        data: {
-          choices: [{ text: 'Standard output' }],
-          usage: { total_tokens: 1_100, prompt_tokens: 1_000, completion_tokens: 100 },
-        },
-      });
-      const provider = new OpenAiCompletionProvider('gpt-5-mini', {
-        config: {
-          apiBaseUrl: 'https://gateway.example/v1',
-          passthrough: { service_tier: 'priority' },
-        },
-      });
-
-      const result = await provider.callApi('Use the prompt override', {
-        prompt: { config: { passthrough: {} } },
-      } as any);
-      const body = JSON.parse(mockFetchWithCache.mock.calls[0]![1]!.body as string);
-
-      expect(body).not.toHaveProperty('service_tier');
-      expect(result.cost).toBeCloseTo((1_000 * 0.25 + 100 * 2) / 1e6, 10);
-    });
-
-    it('should prefer a per-prompt direct service tier over provider passthrough', async () => {
-      mockFetchWithCache.mockResolvedValueOnce({
-        ...mockResponse,
-        data: {
-          choices: [{ text: 'Flex output' }],
-          usage: { total_tokens: 1_100, prompt_tokens: 1_000, completion_tokens: 100 },
-        },
-      });
-      const provider = new OpenAiCompletionProvider('gpt-5-mini', {
-        config: {
-          apiBaseUrl: 'https://gateway.example/v1',
-          service_tier: 'default',
-          passthrough: { service_tier: 'priority' },
-        },
-      });
-
-      const result = await provider.callApi('Answer flexibly', {
-        prompt: { config: { service_tier: 'flex' } },
-      } as any);
-      const body = JSON.parse(mockFetchWithCache.mock.calls[0]![1]!.body as string);
-
-      expect(body.service_tier).toBe('flex');
-      expect(result.cost).toBeCloseTo((1_000 * 0.125 + 100 * 1) / 1e6, 10);
-    });
-
-    it.each([
-      undefined,
-      'https://us.api.openai.com/v1',
-      'https://eu.api.openai.com/v1',
-      'https://au.api.openai.com/v1',
-      'https://ca.api.openai.com/v1',
-      'https://jp.api.openai.com/v1',
-      'https://in.api.openai.com/v1',
-      'https://sg.api.openai.com/v1',
-      'https://kr.api.openai.com/v1',
-      'https://gb.api.openai.com/v1',
-      'https://ae.api.openai.com/v1',
-    ])(
-      'should omit service tiers from first-party legacy Completion requests at %s',
-      async (apiBaseUrl) => {
-        mockFetchWithCache.mockResolvedValueOnce(mockResponse);
-        const provider = new OpenAiCompletionProvider('ft:babbage-002:company::model', {
-          config: {
-            apiBaseUrl,
-            service_tier: 'default',
-            passthrough: { service_tier: 'priority' },
-          },
-        });
-
-        const result = await provider.callApi('Use the legacy endpoint', {
-          prompt: { config: { service_tier: 'flex' } },
-        } as any);
-        const body = JSON.parse(mockFetchWithCache.mock.calls[0]![1]!.body as string);
-
-        expect(body).not.toHaveProperty('service_tier');
-        expect(result.cost).toBeCloseTo((5 * 1.6 + 5 * 1.6) / 1e6, 10);
-      },
-    );
-
-    it('should handle API errors', async () => {
-      mockFetchWithCache.mockResolvedValue({
-        data: {
-          error: {
-            message: 'Test error',
-            type: 'test_error',
-          },
-        },
-        cached: false,
-        status: 400,
-        statusText: 'Bad Request',
-      });
-
-      const provider = new OpenAiCompletionProvider('ft:babbage-002:company::model');
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.error).toBeDefined();
-      expect(result.error).toContain('Test error');
-    });
-
-    it('should handle fetch errors', async () => {
-      mockFetchWithCache.mockRejectedValue(new Error('Network error'));
-
-      const provider = new OpenAiCompletionProvider('ft:babbage-002:company::model');
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.error).toBeDefined();
-      expect(result.error).toContain('Network error');
-    });
-
-    it.each([null, {}, { choices: [] }])(
-      'returns a clean error on a missing completion choice: %j',
-      async (data) => {
-        mockFetchWithCache.mockResolvedValue({
-          data,
-          cached: false,
-          status: 200,
-          statusText: 'OK',
-        });
-
-        const provider = new OpenAiCompletionProvider('ft:babbage-002:company::model');
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.error).toContain('Malformed response data');
-        expect(result.error).not.toContain('TypeError');
-      },
-    );
-
-    it('should handle missing API key', async () => {
-      // Save the original env var and clear it for this test
-      const originalApiKey = process.env.OPENAI_API_KEY;
-      mockProcessEnv({ OPENAI_API_KEY: undefined });
-
-      try {
-        const provider = new OpenAiCompletionProvider('ft:babbage-002:company::model', {
-          config: {
-            apiKeyRequired: true,
-          },
-          env: {
-            OPENAI_API_KEY: undefined,
-          },
-        });
-
-        await expect(provider.callApi('Test prompt')).rejects.toThrow(
-          getOpenAiMissingApiKeyMessage(),
-        );
-      } finally {
-        restoreEnvVar('OPENAI_API_KEY', originalApiKey);
-      }
-    });
-
-    it('should use custom apiKeyEnvar in missing API key errors', async () => {
-      const originalApiKey = process.env.OPENAI_API_KEY;
-      const originalCustomApiKey = process.env.CUSTOM_OPENAI_KEY;
-      mockProcessEnv({ OPENAI_API_KEY: undefined });
-      mockProcessEnv({ CUSTOM_OPENAI_KEY: undefined });
-
-      try {
-        const provider = new OpenAiCompletionProvider('ft:babbage-002:company::model', {
-          config: {
-            apiKeyEnvar: 'CUSTOM_OPENAI_KEY',
-          },
-          env: {
-            OPENAI_API_KEY: undefined,
-            CUSTOM_OPENAI_KEY: undefined,
-          },
-        });
-
-        await expect(provider.callApi('Test prompt')).rejects.toThrow(
-          getOpenAiMissingApiKeyMessage('CUSTOM_OPENAI_KEY'),
-        );
-      } finally {
-        restoreEnvVar('OPENAI_API_KEY', originalApiKey);
-        restoreEnvVar('CUSTOM_OPENAI_KEY', originalCustomApiKey);
-      }
-    });
-
-    it('should warn about unknown model', () => {
-      const warnSpy = vi.spyOn(logger, 'warn');
-
-      new OpenAiCompletionProvider('unknown-model');
-
-      expect(warnSpy).toHaveBeenCalledWith(
-        'FYI: Using unknown OpenAI completion model: unknown-model',
-      );
-      warnSpy.mockRestore();
-    });
-
-    it('should handle cached responses', async () => {
-      mockFetchWithCache.mockResolvedValue({
-        ...mockResponse,
-        cached: true,
-      });
-
-      const provider = new OpenAiCompletionProvider('ft:babbage-002:company::model');
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.cached).toBe(true);
-      expect(result.output).toBe('Test output');
-    });
-
-    it('should handle responses without usage information', async () => {
-      mockFetchWithCache.mockResolvedValue(
-        createMockFetchResponse({
-          choices: [{ text: 'Test output' }],
-        }),
-      );
-
-      const provider = new OpenAiCompletionProvider('ft:babbage-002:company::model');
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.output).toBe('Test output');
-      expect(result.tokenUsage).toEqual({});
-    });
-
-    it('should handle fetchWithCache returning undefined response', async () => {
-      mockFetchWithCache.mockResolvedValue(undefined as any);
-
-      const provider = new OpenAiCompletionProvider('ft:babbage-002:company::model');
-      const result = await provider.callApi('Test prompt');
-
-      expect(mockFetchWithCache).toHaveBeenCalledTimes(1);
-      expect(result.error).toMatch(/^API call error:/);
-    });
-
-    it('should pass custom headers from config', async () => {
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      const customHeaders = {
-        'X-Test-Header': 'test-value',
-      };
-
-      const provider = new OpenAiCompletionProvider('ft:babbage-002:company::model', {
-        config: {
-          headers: customHeaders,
-        },
-      });
-
-      await provider.callApi('Test prompt');
-
-      expect(mockFetchWithCache).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.objectContaining({
-          headers: expect.objectContaining({
-            'Content-Type': 'application/json',
-            'X-OpenAI-Originator': 'promptfoo',
-            'X-Test-Header': 'test-value',
-          }),
-        }),
-        expect.any(Number),
-        'json',
-        undefined,
-        undefined,
-      );
-    });
-
-    it('should pass passthrough config fields in body', async () => {
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      const provider = new OpenAiCompletionProvider('ft:babbage-002:company::model', {
-        config: {
-          passthrough: { logprobs: 3 },
-        },
-      });
-
-      await provider.callApi('Test prompt');
-
-      const actualCall = mockFetchWithCache.mock.calls[0];
-      const body = JSON.parse(actualCall[1]?.body as string);
-      expect(body.logprobs).toBe(3);
-    });
-
-    it('should handle response parsing errors', async () => {
-      mockFetchWithCache.mockResolvedValue({
-        data: {}, // Missing choices array
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      });
-
-      const provider = new OpenAiCompletionProvider('ft:babbage-002:company::model');
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.error).toContain('Malformed response data');
-    });
-
-    it('should handle invalid OPENAI_STOP env var', async () => {
-      mockProcessEnv({ OPENAI_STOP: '{invalid json}' });
-
-      const provider = new OpenAiCompletionProvider('ft:babbage-002:company::model', {
-        config: {
-          apiKey: 'test-api-key',
-        },
-      });
-
-      await expect(provider.callApi('test')).rejects.toThrow(
-        /OPENAI_STOP is not a valid JSON string/,
-      );
-
-      mockProcessEnv({ OPENAI_STOP: undefined });
+    reply();
+    await provider({
+      max_tokens: 50,
+      temperature: 0.2,
+      stop: ['configured'],
+      presence_penalty: 0.1,
+      frequency_penalty: 0.2,
+      passthrough,
+    }).callApi('Hello');
+    expect(await sent().json()).toMatchObject(passthrough);
+    expect(spans[0].attributes).toMatchObject({
+      'gen_ai.request.max_tokens': 120,
+      'gen_ai.request.temperature': 0.8,
+      'gen_ai.request.top_p': 0.6,
+      'gen_ai.request.stop_sequences': ['passthrough'],
+      'gen_ai.request.presence_penalty': 0.7,
+      'gen_ai.request.frequency_penalty': 0.9,
     });
   });
+
+  it('traces the stop and penalty settings resolved from the environment', async () => {
+    mockProcessEnv({
+      OPENAI_STOP: '["environment"]',
+      OPENAI_PRESENCE_PENALTY: '0.35',
+      OPENAI_FREQUENCY_PENALTY: '0.65',
+    });
+    const spans = installTracerSpy();
+    reply();
+    await provider({ stop: ['configured'] }).callApi('Hello');
+    expect(await sent().json()).toMatchObject({
+      stop: ['environment'],
+      presence_penalty: 0.35,
+      frequency_penalty: 0.65,
+    });
+    expect(spans[0].attributes).toMatchObject({
+      'gen_ai.request.stop_sequences': ['environment'],
+      'gen_ai.request.presence_penalty': 0.35,
+      'gen_ai.request.frequency_penalty': 0.65,
+    });
+  });
+
+  it('omits a mixed-type stop sequence from telemetry', async () => {
+    const spans = installTracerSpy();
+    const stop = ['valid', 123];
+    reply();
+    await provider({ passthrough: { stop } }).callApi('Hello');
+    expect((await sent().json()).stop).toEqual(stop);
+    expect(spans[0].attributes).not.toHaveProperty('gen_ai.request.stop_sequences');
+  });
+
+  it('replays a cached completion without charging or counting a new request', async () => {
+    await withCompletedCache(async () => {
+      reply();
+      const target = provider();
+      expect((await target.callApi('Hello')).cost).toBeCloseTo(0.00176, 10);
+      const hit = await target.callApi('Hello');
+      expect(hit).toMatchObject({ output: 'Completed', cached: true, cost: 0 });
+      expect(hit.tokenUsage).toEqual({ total: 1100, cached: 1100 });
+      expect(http).toHaveBeenCalledOnce();
+    });
+  });
+
+  it('returns text without usage when the server omits the ledger', async () => {
+    reply({ choices: [{ text: 'Completed' }] });
+    const result = await provider().callApi('Hello');
+    expect(result.output).toBe('Completed');
+    expect(result.tokenUsage).toEqual({});
+    expect(result.cost).toBeUndefined();
+  });
+
+  it.each([
+    ['davinci-002', 'default', 0.006],
+    ['gpt-3.5-turbo-instruct', 'default', 0.005],
+    ['gpt-3.5-turbo-instruct-0914', 'default', 0.005],
+    ['ft:babbage-002:company::model', 'default', 0.0048],
+    ['ft:davinci-002:company::model', 'default', 0.036],
+    ['ft:babbage-002:company::model', 'batch', 0.0025],
+  ] as const)('bills %s at served %s rates', async (model, service_tier, cost) => {
+    reply({
+      ...response,
+      service_tier,
+      usage: {
+        prompt_tokens: 2000,
+        completion_tokens: 1000,
+        prompt_tokens_details: { cached_tokens: 500 },
+      },
+    });
+    const apiBaseUrl = model.startsWith('ft:') ? 'https://api.openai.com/v1' : gateway;
+    const result = await provider({ apiBaseUrl }, model).callApi('Hello');
+    expect(sent().url).toBe(apiBaseUrl + '/completions');
+    expect((await sent().json()).model).toBe(model);
+    expect(result.cost).toBeCloseTo(cost, 10);
+  });
+
+  it.each([
+    ['openai/babbage-002', 0.00044],
+    ['vendor/babbage-002', undefined],
+  ] as const)('uses the overridden model namespace when billing %s', async (model, cost) => {
+    reply();
+    const result = await provider(
+      { apiBaseUrl: gateway, passthrough: { model } },
+      'davinci-002',
+    ).callApi('Hello');
+    expect((await sent().json()).model).toBe(model);
+    expect(result.output).toBe('Completed');
+    if (cost === undefined) {
+      expect(result.cost).toBeUndefined();
+    } else {
+      expect(result.cost).toBeCloseTo(cost, 10);
+    }
+  });
+
+  const tiers = { service_tier: 'flex', passthrough: { service_tier: 'priority' } } as const;
+  it('omits tiers for regional first-party requests and bills the fine-tuned model', async () => {
+    const model = 'ft:davinci-002:company::model';
+    reply();
+    const result = await provider(
+      { apiBaseUrl: 'https://eu.api.openai.com/v1', ...tiers },
+      model,
+    ).callApi('Hello', {
+      vars: {},
+      prompt: { raw: 'Hello', label: 'hello', config: { service_tier: 'fast' } },
+    });
+    expect(sent().url).toBe('https://eu.api.openai.com/v1/completions');
+    const body = await sent().json();
+    expect(body.model).toBe(model);
+    expect(body).not.toHaveProperty('service_tier');
+    expect(result.cost).toBeCloseTo(0.0132, 10);
+  });
+
+  it.each([
+    [{ service_tier: 'fast' }, {}, 'fast', 0.00081],
+    [tiers, {}, 'priority', 0.00081],
+    [{ passthrough: { service_tier: 'priority' } }, { passthrough: {} }, undefined, 0.00045],
+    [{ ...tiers, service_tier: 'default' }, { service_tier: 'flex' }, 'flex', 0.000225],
+  ] as const)(
+    'sends and bills the gateway tier from %j with prompt %j',
+    async (config, override, tier, cost) => {
+      reply();
+      const result = await provider({ apiBaseUrl: gateway, ...config }, 'gpt-5-mini').callApi(
+        'Hello',
+        {
+          vars: {},
+          prompt: { raw: 'Hello', label: 'hello', config: override },
+        },
+      );
+      expect((await sent().json()).service_tier).toBe(tier);
+      expect(result.cost).toBeCloseTo(cost, 10);
+    },
+  );
+});
+
+describe('Completion errors', () => {
+  it('warns about an unknown model only at the default endpoint', () => {
+    const warn = vi.spyOn(logger, 'warn');
+    provider({ apiBaseUrl: gateway }, 'local-model');
+    expect(warn).not.toHaveBeenCalled();
+    provider({}, 'unknown-model');
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('unknown-model'));
+  });
+
+  it('rejects a Codex-only override before dispatch', async () => {
+    const target = provider({ passthrough: { model: 'gpt-5.3-codex-spark' } });
+    await expect(target.callApi('Hello')).rejects.toThrow(
+      'only available through openai:codex-sdk',
+    );
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, 'CUSTOM_COMPLETION_KEY'])(
+    'identifies the missing credential (%s)',
+    async (apiKeyEnvar) => {
+      const key = apiKeyEnvar ?? 'OPENAI_API_KEY';
+      mockProcessEnv({ [key]: undefined });
+      await expect(provider({ apiKeyEnvar }).callApi('Hello')).rejects.toThrow(
+        getOpenAiMissingApiKeyMessage(key),
+      );
+      expect(http).not.toHaveBeenCalled();
+    },
+  );
+
+  it('rejects malformed OPENAI_STOP before dispatch', async () => {
+    mockProcessEnv({ OPENAI_STOP: '{invalid' });
+    await expect(provider().callApi('Hello')).rejects.toThrow(
+      'OPENAI_STOP is not a valid JSON string',
+    );
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it('preserves the upstream diagnostic on an error response', async () => {
+    reply({ error: { message: 'Context exhausted' } }, 400);
+    const result = await provider().callApi('Hello');
+    expect(result.error).toContain('Context exhausted');
+    expect(result.error).not.toMatch(/Type:|Code:|undefined/);
+    expect(result.output).toBeUndefined();
+  });
+
+  it('returns a failed fetch as a provider error', async () => {
+    http.mockRejectedValueOnce(new Error('Offline'));
+    expect((await provider({ maxRetries: 0 }).callApi('Hello')).error).toContain('Offline');
+  });
+
+  it.each([null, {}, { choices: [] }])('reports a missing choice cleanly (%j)', async (data) => {
+    reply(data);
+    const result = await provider().callApi('Hello');
+    expect(result.error).toContain('Malformed response data');
+    expect(result.error).not.toContain('TypeError');
+  });
+});
+
+it.each([
+  ['length', 'length'],
+  ['end_turn', 'stop'],
+  ['stop', 'stop'],
+  ['constructor', 'constructor'],
+])('surfaces completion reason %s as %s', async (raw, expected) => {
+  reply({ ...response, choices: [{ text: 'Completed', finish_reason: raw }] });
+  expect(await provider().callApi('Hello')).toMatchObject({
+    output: 'Completed',
+    finishReason: expected,
+  });
+});
+it('omits absent completion reasons', async () => {
+  reply();
+  expect(await provider().callApi('Hello')).not.toHaveProperty('finishReason');
 });
