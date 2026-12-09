@@ -144,7 +144,7 @@
       "gcp-metadata": "^9.2.3"
     },
     "webpack-bundle-analyzer": {
-      "ws": "^8.23.0"
+      "ws": "$ws"
     },
     "webpack-dev-server": {
       "express": "^4.22.3"
@@ -335,7 +335,7 @@
     "tsx": "^4.23.11",
     "undici": ">=7.30.2 <8",
     "winston": "^3.19.0",
-    "ws": "^8.23.0",
+    "ws": "^8.23.1",
     "zod": "^4.6.7"
   },
   "madge": {
