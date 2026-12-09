@@ -538,7 +538,31 @@ async function runBeforeAllExtensions(testSuite: TestSuite): Promise<TestSuite> 
     testSuite = { ...testSuite, providerPromptMap: map };
   }
 
+  // A Python `beforeAll` round-trips the suite through JSON, which drops the
+  // identity-based register tag on copied test variables. Read the register
+  // names beforehand and re-apply them after the hook returns, mirroring the
+  // `beforeEach` path: a restored structured `sessionId` carrying a `file://`
+  // leaf must stay opaque across the suite-level hook boundary.
+  const snapshotTestRegisterKeys = (testCase: AtomicTestCase | undefined): string[] =>
+    testCase?.vars ? runtimeVarKeys(testCase.vars) : [];
+  const beforeAllRegisterKeys = (testSuite.tests ?? []).map((testCase) => ({
+    testCase,
+    keys: snapshotTestRegisterKeys(testCase),
+  }));
+  const beforeAllDefaultRegisterKeys = snapshotTestRegisterKeys(
+    getDefaultTest(testSuite) as AtomicTestCase | undefined,
+  );
+
   const { suite } = await runExtensionHook(testSuite.extensions, 'beforeAll', { suite: testSuite });
+  beforeAllRegisterKeys.forEach(({ testCase, keys }, index) => {
+    const restored = suite.tests?.[index] ?? testCase;
+    if (restored && typeof restored === 'object') {
+      carryRuntimeVars(keys, restored.vars);
+    }
+  });
+  if (suite.defaultTest && typeof suite.defaultTest === 'object' && suite.defaultTest.vars) {
+    carryRuntimeVars(beforeAllDefaultRegisterKeys, suite.defaultTest.vars);
+  }
   if (seededMap) {
     // Hooks may mutate legacy map arrays. Only changed entries override instance filters;
     // untouched seeds must not merge duplicate providers or exclude newly added prompts.

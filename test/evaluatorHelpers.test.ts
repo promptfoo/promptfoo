@@ -915,6 +915,25 @@ describe('evaluatorHelpers', () => {
       expect(renderedPrompt).toBe('file://data/secret.txt');
       expect(fs.readFileSync).not.toHaveBeenCalled();
     });
+
+    it('keeps reused-container standings through a second resolveVariables pass', () => {
+      const payload = 'file://data/secret.txt';
+      const vars: Record<string, VarValue> = {
+        payload,
+        data: { attack: '{{ payload }}' },
+      };
+
+      const first = resolveVariables(vars, ['payload']);
+      // The settled `data` container is reused under a new parent; its standings
+      // must follow it so the second pass does not treat the skipped leaf as a
+      // resolvable placeholder.
+      const reparented = { payload, bundle: { data: first.data } };
+      const second = resolveVariables(reparented, ['payload']);
+
+      expect((second.bundle as Record<string, VarValue>).data).toEqual({
+        attack: 'file://data/secret.txt',
+      });
+    });
     it('should not load or rebuild conversation history nested in a variable', async () => {
       const prompt = toPrompt('{{ history.summary }}');
       const conversation = [{ role: 'assistant', content: 'file://data/ignored.txt' }];

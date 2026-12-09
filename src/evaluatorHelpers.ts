@@ -279,6 +279,17 @@ export function resolveVariables(
           settled.push(relative === '' ? encoded : `${encoded},${relative}`);
         }
       }
+      // A container reused under a new parent (e.g. `{ bundle: { data: prior } }`)
+      // carries its own settled standings with it. Forward those standings up
+      // the descent too, otherwise the reparented subtree looks like plain text
+      // on the next render and its skipped `file://` leaf is loaded as a source.
+      const childStandings = settledLeavesFor(child);
+      if (childStandings.size > 0) {
+        const encoded = JSON.stringify(segment);
+        for (const relative of childStandings) {
+          settled.push(relative === '' ? encoded : `${encoded},${relative}`);
+        }
+      }
       return result.value;
     };
 
