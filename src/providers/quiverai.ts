@@ -1,7 +1,7 @@
 import { fetchWithCache } from '../cache';
 import { getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
-import { fetchWithProxy } from '../util/fetch/index';
+import { fetchWithProxy, sleepWithAbort } from '../util/fetch/index';
 import { getRequestTimeoutMs } from './shared';
 
 import type { EnvOverrides } from '../types/env';
@@ -166,6 +166,7 @@ export class QuiverAiProvider implements ApiProvider {
       ...context?.prompt?.config,
     };
 
+    options?.abortSignal?.throwIfAborted();
     const useStream = config.stream !== false;
 
     let body: Record<string, unknown>;
@@ -288,7 +289,7 @@ export class QuiverAiProvider implements ApiProvider {
             `QuiverAI: rate limited, retry ${attempt + 1}/${MAX_RETRIES} in ${waitMs}ms`,
           );
           await lastResp.body?.cancel();
-          await waitBeforeRetry(waitMs, abortSignal);
+          await sleepWithAbort(waitMs, abortSignal);
           continue;
         }
 
@@ -446,22 +447,6 @@ function buildMetadata(parts: {
     meta.credits = parts.credits;
   }
   return Object.keys(meta).length ? (meta as Record<string, any>) : undefined;
-}
-
-/** Waits before a 429 retry, and rejects with the signal's reason as soon as the caller aborts. */
-function waitBeforeRetry(ms: number, signal?: AbortSignal): Promise<void> {
-  signal?.throwIfAborted();
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort);
-      resolve();
-    }, ms);
-    function onAbort() {
-      clearTimeout(timer);
-      reject(signal?.reason);
-    }
-    signal?.addEventListener('abort', onAbort, { once: true });
-  });
 }
 
 function getRetryAfterMs(headers: Headers, attempt: number): number {
