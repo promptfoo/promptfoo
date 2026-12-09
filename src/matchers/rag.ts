@@ -329,33 +329,40 @@ export async function matchesContextRelevance(
   // would score 1/N instead of 1.0).
   const insufficientInformation = resp.output.includes(CONTEXT_RELEVANCE_BAD);
   const segmentRelevant = contextIsPreSegmented ? splitIntoSentences : splitTextIntoSentences;
+  const normalizeForComparison = (value: string) => value.toLowerCase().replace(/\s+/g, ' ').trim();
+  const contextNormalized = normalizeForComparison(contextString);
   // Some graders echo the rubric's cue before their verbatim extractions. Remove
   // that cue before choosing line or sentence mode, preserving a quoted source cue.
   const graderOutput = resp.output.replace(/^\s*candidate sentences:[ \t]*(?:\r?\n)?/i, (cue) =>
-    contextString.toLowerCase().includes(cue.trim().toLowerCase()) ? cue : '',
+    contextNormalized.includes(normalizeForComparison(cue)) ? cue : '',
   );
   const segments = insufficientInformation ? [] : segmentRelevant(graderOutput);
 
   // Only count segments whose sentences are quoted from the context. A grader line can
   // join nonadjacent sentences from a chunk, but still counts as one selected unit.
   // Dedupe on normalized text so reformatted repeats count once.
-  const normalizeForComparison = (value: string) => value.toLowerCase().replace(/\s+/g, ' ').trim();
-  const contextNormalized = normalizeForComparison(contextString);
   const quotedSegments = new Map<string, string>();
+  const labeledQuotes = new Set<string>();
   for (const segment of segments) {
-    // A list marker needs following whitespace; otherwise preserve numbers like 1.2 and -5.
     const normalized = normalizeForComparison(segment);
-    const key = contextNormalized.includes(normalized)
-      ? normalized
-      : normalizeForComparison(segment.replace(LIST_MARKER_PREFIX, ''));
-    const sentences = splitTextIntoSentences(key);
-    if (
-      sentences.length > 0 &&
-      sentences.every((sentence) => contextNormalized.includes(sentence)) &&
-      !quotedSegments.has(key)
-    ) {
+    const quote = normalized.replace(LIST_MARKER_PREFIX, '');
+    const sentences = splitTextIntoSentences(quote);
+    if (!sentences.length || !sentences.every((sentence) => contextNormalized.includes(sentence))) {
+      continue;
+    }
+    // Keep a source label even if the remaining sentences are nonadjacent.
+    const label = normalized.slice(0, normalized.length - quote.length);
+    const key = label && contextNormalized.includes(label + sentences[0]) ? normalized : quote;
+    if (key !== quote) {
+      labeledQuotes.add(quote);
+    }
+    if (!quotedSegments.has(key)) {
       quotedSegments.set(key, segment);
     }
+  }
+  // A bare repeat of a labeled selection is not another source unit.
+  for (const quote of labeledQuotes) {
+    quotedSegments.delete(quote);
   }
   const relevantSentences = [...quotedSegments.values()];
 
