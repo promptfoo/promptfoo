@@ -1,10 +1,13 @@
 import * as fsPromises from 'fs/promises';
 
 import { getEnvFloat } from '../envars';
-import { type EvaluateResult, type GradingResult, ResultFailureReason } from '../types';
+import { asEvaluateResult, getResultIndexKey, getStripFlags } from '../models/evalResult';
+import { ResultFailureReason } from '../types';
+import { getActualPromptWithFallback } from './providerResponse';
 
 import type Eval from '../models/eval';
 import type EvalResult from '../models/evalResult';
+import type { EvaluateResult, GradingResult } from '../types';
 
 export type VerdictStatus = 'PASS' | 'BLOCK';
 
@@ -53,10 +56,15 @@ export interface VerdictOutput {
   failures: VerdictFailureEvidence[];
 }
 
+type StripFlags = ReturnType<typeof getStripFlags>;
+
 type VerdictProjectedResult = ReturnType<typeof projectEvalResult>;
 
-function projectEvalResult(result: EvalResult | EvaluateResult) {
-  const projected = 'toEvaluateResult' in result ? result.toEvaluateResult() : result;
+function projectEvalResult(result: EvalResult | EvaluateResult, stripFlags: StripFlags) {
+  // Resolve the saved stripping policy from the eval config, mirroring the JSON
+  // and JSONL exports: the record-local flags win over whatever the current
+  // process environment happens to set.
+  const projected = asEvaluateResult(result, stripFlags);
 
   return {
     description: projected.description,
@@ -77,21 +85,35 @@ function projectEvalResult(result: EvalResult | EvaluateResult) {
 
 async function* iterateVerdictProjectedResults(
   evalRecord: Eval,
+  stripFlags: StripFlags,
 ): AsyncGenerator<VerdictProjectedResult> {
   const usesOldResults = evalRecord.useOldResults();
   if (usesOldResults || !evalRecord.persisted) {
     const results = usesOldResults ? await evalRecord.getResults() : evalRecord.results;
     for (const result of results) {
-      yield projectEvalResult(result);
+      yield projectEvalResult(result, stripFlags);
     }
     return;
   }
 
+  // Persisted evals read only database rows, but the evaluator retains rows whose
+  // save failed so the JSONL recovery path can still emit them. Merge those rows
+  // by test/prompt index, letting a retained row supersede a stale database row,
+  // exactly as collectJsonlResultsAfterPersistenceFailure does in output.ts.
+  const resultsByKey = new Map<string, VerdictProjectedResult>();
   for await (const batchResults of evalRecord.fetchResultsBatched()) {
     for (const result of batchResults) {
-      yield projectEvalResult(result);
+      const projected = projectEvalResult(result, stripFlags);
+      if (!evalRecord.hasResultPersistenceFailure(projected)) {
+        resultsByKey.set(getResultIndexKey(projected), projected);
+      }
     }
   }
+  for (const result of evalRecord.getFinalJsonlResults()) {
+    const projected = projectEvalResult(result, stripFlags);
+    resultsByKey.set(getResultIndexKey(projected), projected);
+  }
+  yield* resultsByKey.values();
 }
 
 function toOutputText(output: EvaluateResult['response']): string | undefined {
@@ -132,7 +154,10 @@ function getFailedAssertionEvidence(
   return gradingResult.pass ? [] : [toAssertionEvidence(gradingResult)];
 }
 
-function toFailureEvidence(result: VerdictProjectedResult): VerdictFailureEvidence {
+function toFailureEvidence(
+  result: VerdictProjectedResult,
+  stripFlags: StripFlags,
+): VerdictFailureEvidence {
   const evidence: VerdictFailureEvidence = {
     testIdx: result.testIdx,
     promptIdx: result.promptIdx,
@@ -140,7 +165,13 @@ function toFailureEvidence(result: VerdictProjectedResult): VerdictFailureEviden
       ...(result.provider.id && { id: result.provider.id }),
       ...(result.provider.label && { label: result.provider.label }),
     },
-    prompt: result.prompt.raw,
+    // Prompt-rewriting strategies (e.g. iterative jailbreaks) run a provider-reported
+    // attack prompt that differs from the stored seed prompt; export the prompt that
+    // actually produced this output. When prompt text is stripped, the projected
+    // prompt is already the '[prompt stripped]' placeholder, so it stays stripped.
+    prompt: stripFlags.shouldStripPromptText
+      ? result.prompt.raw
+      : getActualPromptWithFallback(result.response, result.prompt.raw),
     vars: result.vars,
     score: result.score,
     failureReason: result.failureReason === ResultFailureReason.ASSERT ? 'ASSERT' : 'ERROR',
@@ -170,18 +201,23 @@ function toFailureEvidence(result: VerdictProjectedResult): VerdictFailureEviden
  *
  * The verdict mirrors the CLI's own exit-code semantics: the run passes when its
  * pass rate meets PROMPTFOO_PASS_RATE_THRESHOLD (default 100), the same check that
- * decides the eval command's exit code. The one deliberate difference is an eval
+ * decides the eval command's exit code. A run stopped by a non-transient target
+ * error blocks even when the completed results meet the threshold, matching the
+ * CLI's exit-code rule for aborted runs. The one deliberate difference is an eval
  * with no results: the CLI computes a NaN pass rate and exits 0, but a verdict
  * file that reports PASS for an eval that ran nothing would be a false green in
  * CI, so an empty eval blocks.
  */
 export async function createVerdict(evalRecord: Eval): Promise<VerdictOutput> {
+  // The saved stripping policy in the eval config wins over the ambient process
+  // environment, mirroring the JSON and JSONL exports.
+  const stripFlags = getStripFlags(evalRecord.config.env);
   let successes = 0;
   let failures = 0;
   let errors = 0;
   const failureEvidence: VerdictFailureEvidence[] = [];
 
-  for await (const result of iterateVerdictProjectedResults(evalRecord)) {
+  for await (const result of iterateVerdictProjectedResults(evalRecord, stripFlags)) {
     if (result.success) {
       successes += 1;
       continue;
@@ -191,7 +227,7 @@ export async function createVerdict(evalRecord: Eval): Promise<VerdictOutput> {
     } else {
       errors += 1;
     }
-    failureEvidence.push(toFailureEvidence(result));
+    failureEvidence.push(toFailureEvidence(result, stripFlags));
   }
 
   failureEvidence.sort((a, b) => a.testIdx - b.testIdx || a.promptIdx - b.promptIdx);
@@ -200,7 +236,11 @@ export async function createVerdict(evalRecord: Eval): Promise<VerdictOutput> {
   const passRate = total > 0 ? (successes / total) * 100 : 0;
   const configuredThreshold = getEnvFloat('PROMPTFOO_PASS_RATE_THRESHOLD', 100);
   const passRateThreshold = Number.isFinite(configuredThreshold) ? configuredThreshold : 100;
-  const verdict: VerdictStatus = total > 0 && passRate >= passRateThreshold ? 'PASS' : 'BLOCK';
+  // An eval stopped because its target is unavailable did not run every test, so it
+  // fails whatever the tests before the stop did.
+  const targetErrorStatus = await evalRecord.findTargetErrorStatus();
+  const verdict: VerdictStatus =
+    total > 0 && passRate >= passRateThreshold && targetErrorStatus == null ? 'PASS' : 'BLOCK';
 
   const createdAtDate = new Date(evalRecord.createdAt);
   const createdAt = Number.isNaN(createdAtDate.getTime()) ? undefined : createdAtDate.toISOString();
