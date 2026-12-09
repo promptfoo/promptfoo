@@ -7,7 +7,7 @@ import { mockProcessEnv } from './utils';
 vi.mock('../../src/cache', () => ({ fetchWithCache: vi.fn() }));
 let restoreEnv: () => void;
 beforeEach(() => {
-  restoreEnv = mockProcessEnv({ HF_TOKEN: undefined });
+  restoreEnv = mockProcessEnv({ HF_TOKEN: undefined, OPENAI_API_KEY: 'unrelated-fixture' });
 });
 afterEach(() => {
   restoreEnv();
@@ -53,6 +53,10 @@ it('surfaces rejected credentials without including the token', async () => {
   });
   const request = fetchHuggingFaceMetadata('owner/private-model');
   await expect(request).rejects.toThrow('status 401: Unauthorized');
+  const [url, options] = vi.mocked(fetchWithCache).mock.calls[0];
+  expect(url).toBe('https://huggingface.co/api/models/owner/private-model');
+  expect(options?.redirect).toBe('error');
+  expect(new Headers(options?.headers).get('authorization')).toBe('Bearer fixture-rejected-token');
   await expect(request).rejects.not.toThrow('fixture-rejected-token');
 });
 
@@ -79,3 +83,12 @@ it('redacts a valid token reflected in a transport exception', async () => {
   await expect(request).rejects.not.toThrow(token);
   expect(JSON.stringify(warn.mock.calls)).not.toContain(token);
 });
+
+it.each(['../other', 'owner/%2e%2e', 'owner/model?override'])(
+  'rejects invalid model path %s before sending credentials',
+  async (id) => {
+    mockProcessEnv({ HF_TOKEN: 'fixture' });
+    await expect(fetchHuggingFaceMetadata(id)).rejects.toThrow('Invalid HuggingFace model ID');
+    expect(fetchWithCache).not.toHaveBeenCalled();
+  },
+);

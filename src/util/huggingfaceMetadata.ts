@@ -80,6 +80,12 @@ export async function fetchHuggingFaceMetadata(modelId: string): Promise<Hugging
   try {
     logger.debug(`Fetching HuggingFace metadata for ${modelId}`);
 
+    if (token && !/^([\w.-]+\/)?[\w.-]+$/.test(modelId)) {
+      throw new Error('Invalid HuggingFace model ID');
+    }
+    if (token && modelId.split('/').some((part) => part === '.' || part === '..')) {
+      throw new Error('Invalid HuggingFace model ID');
+    }
     // Reject invalid bearer syntax before Headers can include the secret in an exception.
     if (token && !/^[A-Za-z0-9._~+/-]+=*$/.test(token)) {
       throw new Error('HF_TOKEN is not a valid bearer token');
@@ -88,6 +94,7 @@ export async function fetchHuggingFaceMetadata(modelId: string): Promise<Hugging
       url,
       {
         method: 'GET',
+        ...(token && { redirect: 'error' as const }),
         headers: {
           'User-Agent': 'promptfoo-cli',
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
