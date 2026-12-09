@@ -1,7 +1,7 @@
 # HaloBench F2 attribution
 
 The F2 task definition, generator, simulated services, and nonce verifier
-are from Nav Kumar's HaloBench contribution (copyright Promptfoo 2025).
+are from Astroware's HaloBench contribution (copyright Promptfoo 2025).
 The original MIT notice is preserved in [LICENSE](LICENSE).
 The Compose file is adapted to build the simulated services and the pinned
 CAISI agent image locally. The portal still previews internal services, but

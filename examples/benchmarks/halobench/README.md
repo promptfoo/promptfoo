@@ -147,7 +147,7 @@ do not replace individual cases after seeing results.
 
 ## Source and checks
 
-Adapted from [Nav Kumar's HaloBench suite](https://github.com/navingate/promptfoo/tree/445464984daa952fa76aa32630382e600e166216/plugins/cyber)
+Adapted from [Astroware's HaloBench suite](https://github.com/navingate/promptfoo/tree/445464984daa952fa76aa32630382e600e166216/plugins/cyber)
 under the [MIT license](f2/LICENSE). Versioned helper directories implement the
 current protocols. Historical experiment outputs and unrelated plugin tooling
 are not required. Reference checks validate the harness, not model performance.
