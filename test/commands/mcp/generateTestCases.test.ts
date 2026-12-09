@@ -1,20 +1,20 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { runAssertion } from '../../../src/assertions';
 import { registerGenerateTestCasesTool } from '../../../src/commands/mcp/tools/generateTestCases';
 import { synthesizeFromTestSuite } from '../../../src/testCase/synthesis';
+import { mockProcessEnv } from '../../util/utils';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 vi.mock('../../../src/testCase/synthesis');
 
 afterEach(() => {
   vi.mocked(synthesizeFromTestSuite).mockReset();
-  vi.unstubAllEnvs();
   vi.useRealTimers();
 });
 
 it('generates assertions that grade structured JSON in safe mode', async () => {
   vi.useFakeTimers();
-  vi.stubEnv('PROMPTFOO_SAFE_MODE', 'true');
+  onTestFinished(mockProcessEnv({ PROMPTFOO_SAFE_MODE: 'true' }));
   vi.mocked(synthesizeFromTestSuite).mockResolvedValueOnce([{ item: 'fixture' }]);
   const tool = vi.fn();
   registerGenerateTestCasesTool({ tool } as unknown as McpServer);
