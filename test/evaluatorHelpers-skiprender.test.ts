@@ -28,6 +28,20 @@ describe('renderPrompt with skipRenderVars', () => {
       expect(prefix).toHaveBeenCalledTimes(1);
     });
 
+    it('inserts stored bytes unchanged when a wrapper ends with an incomplete tag', async () => {
+      const vars = { stored: '{{7*7}}', wrapper: 'Answer: {{stored}}; literal {%' };
+      const result = await renderPrompt(
+        { raw: '{{wrapper}}', label: 'test' },
+        vars,
+        {},
+        undefined,
+        undefined,
+        ['stored'],
+      );
+      expect(result).toBe('Answer: {{7*7}}; literal {%');
+      expect(vars.wrapper).toBe(result);
+    });
+
     it('keeps derived alias expansion within the existing five-pass bound', async () => {
       const vars: Record<string, string> = { stored: 'x' };
       for (let index = 1; index <= 20; index++) {

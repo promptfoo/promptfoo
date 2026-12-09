@@ -515,12 +515,13 @@ export async function renderPrompt(
     if (typeof value !== 'string' || skipVariableValueRenderVarNames.has(key)) {
       return value;
     }
-    if (referencesUndefinedVariables(value, context)) {
+    const template = autoWrapRawIfPartialNunjucks(value);
+    if (template !== value || referencesUndefinedVariables(value, context)) {
       return varsResolvedFromSkipped.has(key)
         ? renderDefinedSkippedReferences(value, context)
         : value;
     }
-    return nunjucks.renderString(autoWrapRawIfPartialNunjucks(value), context);
+    return nunjucks.renderString(template, context);
   };
   const renderVarsDerivedFromSkipped = (): Record<string, VarValue> => {
     if (varsResolvedFromSkipped.size === 0) {
