@@ -1,11 +1,16 @@
-import * as path from 'path';
+import { lstatSync, realpathSync } from 'node:fs';
+import path from 'node:path';
 
 import { isJavascriptFile } from '../../../util/fileExtensions';
 import { ConfigurationError } from './errors';
 
-/**
- * Security utilities for MCP server operations
- */
+function hasOnlyShortDirectoryNames(filePath: string) {
+  const shortName = /^[^~.:\s]{1,6}~\d+(?:\.[^~.:\s]{1,3})?$/;
+  return (
+    !path.basename(filePath).includes('~') &&
+    filePath.split(/[\\/]/).every((part) => !part.includes('~') || shortName.test(part))
+  );
+}
 
 /**
  * Validates that a file path is safe and within allowed boundaries.
@@ -13,10 +18,10 @@ import { ConfigurationError } from './errors';
  * @param filePath - The file path to validate
  * @param basePath - Optional base directory to constrain paths within
  */
-export function validateFilePath(filePath: string, basePath?: string): void {
+function assertValidPath(filePath: string, basePath?: string, allowShortNames = false) {
   // Check for path traversal attempts BEFORE normalization
   // This prevents bypasses like "/tmp/../etc/passwd" which normalizes to "/etc/passwd"
-  if (filePath.includes('..') || filePath.includes('~')) {
+  if (filePath.includes('..') || (filePath.includes('~') && !allowShortNames)) {
     throw new ConfigurationError(
       'Path traversal detected. Paths cannot contain ".." or "~"',
       filePath,
@@ -53,6 +58,31 @@ export function validateFilePath(filePath: string, basePath?: string): void {
   if (isAbsolute && suspiciousPatterns.some((pattern) => pattern.test(normalizedPath))) {
     throw new ConfigurationError('Access to system directories is not allowed', filePath);
   }
+}
+
+function assertLocalDrive(filePath: string) {
+  if (!/^[a-z]:\\[^:]*$/i.test(filePath)) {
+    throw new ConfigurationError('Short directory names require a local drive path', filePath);
+  }
+}
+
+/** Return the checked destination so a caller writes to the path that passed validation. */
+export function validateFilePath(filePath: string, basePath?: string): string {
+  if (process.platform !== 'win32' || !filePath.includes('~')) {
+    assertValidPath(filePath, basePath);
+    return basePath ? path.resolve(basePath, filePath) : filePath;
+  }
+
+  assertValidPath(filePath, undefined, hasOnlyShortDirectoryNames(filePath));
+  const absolutePath = path.resolve(basePath ?? '', filePath);
+  assertLocalDrive(absolutePath);
+  // Resolve an existing output in full. A new dataset only has its parent on disk.
+  const canonical = lstatSync(absolutePath, { throwIfNoEntry: false })
+    ? realpathSync.native(absolutePath)
+    : path.join(realpathSync.native(path.dirname(absolutePath)), path.basename(absolutePath));
+  assertLocalDrive(canonical);
+  assertValidPath(canonical, basePath && realpathSync.native(basePath));
+  return canonical;
 }
 
 /**
