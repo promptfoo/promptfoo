@@ -122,20 +122,27 @@ describe('legacy Completions', () => {
     },
   );
 
-  it('rejects a nonfinite token probability without losing the completion', async () => {
-    // A large JSON exponent decodes as Infinity. Response.json would encode Infinity as null.
-    http.mockResolvedValueOnce(
-      new Response(
-        '{"choices":[{"text":"Completed","logprobs":{"token_logprobs":[-0.2,1e999]}}]}',
-        {
-          headers: { 'Content-Type': 'application/json' },
-        },
-      ),
-    );
-    const result = await provider().callApi('Hello');
-    expect(result.output).toBe('Completed');
-    expect(result.logProbs).toBeUndefined();
-    expect(result.error).toBeUndefined();
+  it.each([
+    { mode: 'disabled', run: withoutCache, hits: [false] },
+    { mode: 'enabled', run: withCompletedCache, hits: [false, true] },
+  ])('rejects a nonfinite token probability with caching $mode', async ({ run, hits }) => {
+    await run(async () => {
+      // Response.json would already have converted the overflowing exponent to null.
+      http.mockResolvedValueOnce(
+        new Response(
+          '{"choices":[{"text":"Completed","logprobs":{"token_logprobs":[-0.2,1e999]}}]}',
+          { headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+      const target = provider();
+      for (const cached of hits) {
+        const result = await target.callApi('Hello');
+        expect(result).toMatchObject({ output: 'Completed', cached });
+        expect(result.logProbs).toBeUndefined();
+        expect(result.error).toBeUndefined();
+      }
+      expect(http).toHaveBeenCalledOnce();
+    });
   });
 
   it('skips the null probability of the first echoed token', async () => {
