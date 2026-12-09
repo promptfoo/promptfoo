@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import readline from 'readline';
 
 import { afterEach, expect, it, vi } from 'vitest';
@@ -60,3 +61,18 @@ it.each([
   await expect(promptYesNo('Continue?', defaultYes)).resolves.toBe(expected);
   expect(rl.question.mock.calls[0][0]).toBe(defaultYes ? 'Continue? (Y/n): ' : 'Continue? (y/N): ');
 });
+
+it.each(['', 'unfinished'])(
+  'rejects incomplete input %j and subsequent questions after EOF',
+  async (line) => {
+    const input = new PassThrough();
+    vi.spyOn(process, 'stdin', 'get').mockReturnValue(input as unknown as typeof process.stdin);
+    const pending = promptUser('City?');
+    input.end(line);
+    await expect(pending).rejects.toThrow('Input closed before an answer was received');
+    await expect(promptUser('Again?')).rejects.toThrow(
+      'Input closed before an answer was received',
+    );
+    expect(input.listenerCount('data')).toBe(0);
+  },
+);
