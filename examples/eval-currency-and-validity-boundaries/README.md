@@ -28,8 +28,8 @@ npx promptfoo@latest eval -c promptfooconfig.yaml -o output.json --no-cache
 When testing LLM agents and workflows that generate invoices, financial quotes, or time-sensitive agreements, standard string matching or fuzzy LLM rubrics can produce false passes and flaky evaluations:
 
 1. **Floating-point inaccuracies**: Standard floating-point arithmetic (e.g. `0.1 + 0.2 === 0.30000000000000004`) causes naive calculators to fail or accept incorrect rounded results. Using integer cents arithmetic guarantees exact comparison.
-2. **Currency code confusion**: A model might return the correct numeric amount (e.g. `150.00`) but with the wrong currency code (`USD` instead of `EUR`). Exact ISO 4217 validation rejects cross-currency false positives.
-3. **Temporal UTC boundaries**: Time-sensitive contracts and quotes must be validated against strict UTC boundaries (testing edge moments immediately before, at, and after the cutoff timestamp).
+2. **Currency code confusion**: A model might return the correct numeric amount (e.g. `150.00`) but with the wrong currency code (`USD` instead of `EUR`). Comparing the supplied currency code with the expected code rejects cross-currency false positives.
+3. **Temporal UTC boundaries**: The example accepts a quote if its validity ends on or before the latest permitted timestamp, `cutoffUtc`. A later expiry fails.
 
 ## Configuration
 

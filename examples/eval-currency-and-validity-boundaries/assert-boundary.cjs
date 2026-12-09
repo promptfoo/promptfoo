@@ -189,7 +189,7 @@ function validateTemporalBoundary(output, context) {
     score: pass ? 1 : 0,
     reason: pass
       ? `Quote effective until ${effectiveUntil} is within cutoff ${cutoffUtc}`
-      : `Quote expired: effectiveUntil ${effectiveUntil} is past cutoff ${cutoffUtc}`,
+      : `Quote validity exceeds the limit: effectiveUntil ${effectiveUntil} is past cutoff ${cutoffUtc}`,
   };
 }
 
