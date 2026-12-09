@@ -96,6 +96,10 @@ export class OpenAiGenericProvider implements ApiProvider {
   }
 
   getOrganization(config: OpenAiSharedOptions = this.config): string | undefined {
+    // OpenAI-Organization is OpenAI's header; keep it off other vendors that reuse this client.
+    if (this.getGenAISystem() !== 'openai') {
+      return undefined;
+    }
     return (
       config.organization || this.env?.OPENAI_ORGANIZATION || getEnvString('OPENAI_ORGANIZATION')
     );
