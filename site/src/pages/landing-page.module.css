@@ -1045,20 +1045,6 @@ section {
   margin: 0 auto;
 }
 
-.heroEyebrow {
-  font-size: 0.875rem;
-  font-weight: 700;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--pf-red-dark);
-  margin-bottom: 1.5rem;
-  opacity: 0.9;
-}
-
-[data-theme='dark'] .heroEyebrow {
-  color: var(--pf-red-light);
-}
-
 .heroButtons {
   display: flex;
   gap: 1rem;
@@ -1069,21 +1055,6 @@ section {
 /* Section Common Styles */
 .section {
   padding: 5rem 0;
-}
-
-.sectionEyebrow {
-  font-size: 0.875rem;
-  font-weight: 700;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--pf-red-dark);
-  text-align: center;
-  margin-bottom: 1rem;
-  opacity: 0.9;
-}
-
-[data-theme='dark'] .sectionEyebrow {
-  color: var(--pf-red-light);
 }
 
 .sectionSubtitle {
@@ -1361,20 +1332,6 @@ section {
   padding: var(--section-spacing-xl) 0;
   background: transparent;
   position: relative;
-}
-
-.vulnEyebrow {
-  font-size: 0.875rem;
-  font-weight: 700;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--pf-red-dark);
-  text-align: center;
-  margin-bottom: 1rem;
-}
-
-[data-theme='dark'] .vulnEyebrow {
-  color: var(--pf-red-light);
 }
 
 .vulnTitle {
