@@ -90,7 +90,6 @@ export function shouldRetry(
 
     return (
       isTransientConnectionError(error) ||
-      TRANSIENT_NETWORK_CODES.has((error as SystemError).code ?? '') ||
       TRANSIENT_NETWORK_CODES.has(cause?.code ?? '') ||
       causeMessage.includes('econnrefused') ||
       message.includes('timeout') ||
