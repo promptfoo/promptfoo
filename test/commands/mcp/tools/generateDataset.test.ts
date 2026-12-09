@@ -1,127 +1,102 @@
-import { Messages } from '@anthropic-ai/sdk/resources/messages';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { disableCache, enableCache, isCacheEnabled } from '../../../../src/cache';
-import { registerGenerateDatasetTool } from '../../../../src/commands/mcp/tools/generateDataset';
-import { AnthropicMessagesProvider } from '../../../../src/providers/anthropic/messages';
-import { OpenAiChatCompletionProvider } from '../../../../src/providers/openai/chat';
-import type { Message } from '@anthropic-ai/sdk/resources/messages';
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { join, sep } from 'node:path';
 
-describe('generateDataset tool', () => {
-  let cacheWasEnabled: boolean;
+import { load } from 'js-yaml';
+import { aroundEach, beforeEach, describe, expect, it } from 'vitest';
+import { withCacheEnabled } from '../../../../src/cache';
+import { mockHttp } from '../../../providers/mockHttp';
+import { createTempDir, mockProcessEnv, removeTempDir } from '../../../util/utils';
+import { mcpSession } from '../session';
 
+const tool = 'generate_dataset';
+const args = { prompt: 'Discuss {{topic}}', numSamples: 1 };
+const dataset = [{ vars: { topic: 'gardening' } }];
+const outputs = [
+  JSON.stringify({ personas: ['A reader'] }),
+  JSON.stringify({ vars: [{ topic: 'gardening' }] }),
+];
+
+describe('generating datasets over MCP', () => {
+  const session = mcpSession();
+  const send = mockHttp('ANTHROPIC_');
+  let dir: string;
+  aroundEach((run) => withCacheEnabled(false, run));
   beforeEach(() => {
-    cacheWasEnabled = isCacheEnabled();
-    disableCache();
-  });
-
-  afterEach(() => {
-    if (cacheWasEnabled) {
-      enableCache();
-    }
-    vi.restoreAllMocks();
+    dir = realpathSync.native(createTempDir());
+    const restore = mockProcessEnv({
+      ANTHROPIC_API_KEY: 'anthropic-key',
+      OPENAI_API_KEY: 'openai-key',
+    });
+    return () => {
+      restore();
+      removeTempDir(dir);
+    };
   });
 
   it.each(['advertised', 'typed'])(
-    'generates through the actual Anthropic task (%s selector)',
+    'uses the %s Anthropic selector for both generation stages and saves the dataset',
     async (format) => {
-      const create = vi
-        .spyOn(Messages.prototype, 'create')
-        .mockRejectedValue(new Error('Unexpected Anthropic SDK call'));
-      for (const output of [
-        { personas: ['A curious reader'] },
-        { vars: [{ topic: 'gardening' }] },
-      ]) {
-        create.mockResolvedValueOnce({
-          model: 'claude-sonnet-5',
-          content: [{ type: 'text', text: JSON.stringify(output) }],
-          usage: { input_tokens: 1, output_tokens: 1 },
-          stop_reason: 'end_turn',
-        } as Message);
-      }
-      const callApi = vi.spyOn(AnthropicMessagesProvider.prototype, 'callApi');
-      const tool = vi.fn();
-      registerGenerateDatasetTool({ tool } as unknown as McpServer);
-      const [, schema, handler] = tool.mock.calls[0];
-      const advertisedMatch = schema.provider.description.match(/"(anthropic:[^"]+)"/);
-      expect(advertisedMatch).not.toBeNull();
       const provider =
-        format === 'advertised' ? advertisedMatch![1] : 'anthropic:messages:claude-sonnet-5';
-
-      const result = await handler({ prompt: 'Discuss {{topic}}', provider, numSamples: 1 });
-      const response = JSON.parse(result.content[0].text);
-
-      expect(result.isError).toBe(false);
-      expect(response.data.dataset).toEqual([{ vars: { topic: 'gardening' } }]);
-      expect(create).toHaveBeenCalledTimes(2);
-      for (const [request] of create.mock.calls) {
-        expect(request.model).toBe('claude-sonnet-5');
+        format === 'advertised'
+          ? await session.anthropicExample(tool, 'provider')
+          : 'anthropic:messages:claude-sonnet-5';
+      for (const text of outputs) {
+        send.mockResolvedValueOnce(
+          Response.json({
+            content: [{ type: 'text', text }],
+            usage: { input_tokens: 1, output_tokens: 1 },
+            stop_reason: 'end_turn',
+          }),
+        );
       }
-      expect(callApi.mock.contexts[0]).toBeInstanceOf(AnthropicMessagesProvider);
+      const outputPath = join(dir, 'cases.yaml');
+      expect((await session.call(tool, { ...args, provider, outputPath })).dataset).toEqual(
+        dataset,
+      );
+      expect(load(readFileSync(outputPath, 'utf8'))).toEqual({ tests: dataset });
+      expect(send).toHaveBeenCalledTimes(2);
+      for (const [request] of send.mock.calls) {
+        expect(request.url).toBe('https://api.anthropic.com/v1/messages');
+        expect((await request.json()).model).toBe('claude-sonnet-5');
+      }
     },
   );
 
   it.each(['gpt-4.1-mini', 'team/served-model:revision-1'])(
-    'preserves the OpenAI chat model on the request: %s',
+    'routes OpenAI chat model %s to both stages',
     async (model) => {
-      const fetch = vi
-        .spyOn(globalThis, 'fetch')
-        .mockRejectedValue(new Error('Unexpected HTTP request'));
-      for (const output of [
-        { personas: ['A curious reader'] },
-        { vars: [{ topic: 'gardening' }] },
-      ]) {
-        fetch.mockResolvedValueOnce(
-          new Response(
-            JSON.stringify({
-              choices: [{ message: { role: 'assistant', content: JSON.stringify(output) } }],
-              usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
-            }),
-            { status: 200, headers: { 'content-type': 'application/json' } },
-          ),
+      for (const content of outputs) {
+        send.mockResolvedValueOnce(
+          Response.json({ choices: [{ message: { role: 'assistant', content } }] }),
         );
       }
-      const callApi = vi.spyOn(OpenAiChatCompletionProvider.prototype, 'callApi');
-      const tool = vi.fn();
-      registerGenerateDatasetTool({ tool } as unknown as McpServer);
-      const handler = tool.mock.calls[0][2];
-
-      const result = await handler({
-        prompt: 'Discuss {{topic}}',
-        provider: `openai:chat:${model}`,
-        numSamples: 1,
-      });
-      const response = JSON.parse(result.content[0].text);
-
-      expect(result.isError).toBe(false);
-      expect(response.data.dataset).toEqual([{ vars: { topic: 'gardening' } }]);
-      expect(fetch).toHaveBeenCalledTimes(2);
-      for (const [url, options] of fetch.mock.calls) {
-        expect(String(url)).toBe('https://api.openai.com/v1/chat/completions');
-        expect(JSON.parse(options!.body as string).model).toBe(model);
+      expect(
+        (await session.call(tool, { ...args, provider: 'openai:chat:' + model })).dataset,
+      ).toEqual(dataset);
+      expect(send).toHaveBeenCalledTimes(2);
+      for (const [request] of send.mock.calls) {
+        expect(request.url).toBe('https://api.openai.com/v1/chat/completions');
+        expect((await request.json()).model).toBe(model);
       }
-      expect(callApi.mock.contexts[0]).toBeInstanceOf(OpenAiChatCompletionProvider);
     },
   );
 
-  it('rejects a missing model before calling the provider', async () => {
-    const create = vi
-      .spyOn(Messages.prototype, 'create')
-      .mockRejectedValue(new Error('Unexpected Anthropic SDK call'));
-    const callApi = vi.spyOn(AnthropicMessagesProvider.prototype, 'callApi');
-    const tool = vi.fn();
-    registerGenerateDatasetTool({ tool } as unknown as McpServer);
-    const handler = tool.mock.calls[0][2];
-
-    const result = await handler({
-      prompt: 'Discuss {{topic}}',
-      provider: 'anthropic:messages:',
-      numSamples: 1,
-    });
-
-    expect(result.isError).toBe(true);
-    expect(result.content[0].text).toContain('Failed to load AI provider for dataset generation');
-    expect(callApi).not.toHaveBeenCalled();
-    expect(create).not.toHaveBeenCalled();
+  it('rejects an empty model and a traversing output path before provider calls or writes', async () => {
+    const allowed = join(dir, 'cases.yaml');
+    mkdirSync(join(dir, 'nested'));
+    writeFileSync(allowed, 'prior dataset');
+    expect(await session.error(tool, { ...args, provider: 'anthropic:messages:' })).toContain(
+      'Failed to load AI provider',
+    );
+    const outputPath = [dir, '.', 'nested', '..', 'cases.yaml'].join(sep);
+    expect(
+      await session.error(tool, {
+        ...args,
+        provider: 'anthropic:messages:claude-sonnet-5',
+        outputPath,
+      }),
+    ).toContain('Path traversal');
+    expect(send).not.toHaveBeenCalled();
+    expect(readFileSync(allowed, 'utf8')).toBe('prior dataset');
   });
 });

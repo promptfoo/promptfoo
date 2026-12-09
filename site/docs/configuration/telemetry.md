@@ -33,7 +33,7 @@ Telemetry does not include prompts, model outputs, test cases, provider API keys
 To disable telemetry, set the following environment variable:
 
 ```sh
-PROMPTFOO_DISABLE_TELEMETRY=1
+export PROMPTFOO_DISABLE_TELEMETRY=1
 ```
 
 ## Updates
