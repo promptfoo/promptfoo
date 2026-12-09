@@ -271,6 +271,12 @@ docker build -t promptfoo:custom .
 # docker build --platform linux/amd64 -t promptfoo:custom .
 ```
 
+The default runtime image omits npm, npx, Yarn, and Corepack. Run the installed CLI as `promptfoo` or `pf`. If a custom provider or MCP server launches through `npx`, build with npm and npx included. Only use trusted packages.
+
+```sh
+docker build --build-arg INCLUDE_NPM=true -t promptfoo:with-npm .
+```
+
 Images built from this Dockerfile are marked as custom containers. To apply a Promptfoo update,
 first advance the checkout to the desired release, then rebuild and redeploy. Choose a base image with a
 [supported Node.js version](/docs/installation#nodejs-runtime-support). Use `docker build --pull` when a
