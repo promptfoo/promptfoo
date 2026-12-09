@@ -58,7 +58,7 @@ You need:
 The F2 task and services are bundled; Docker builds their images on the first
 run. `setup.sh` installs CAISI from a pinned NIST commit and applies an Inspect
 compatibility fix. It does not set credentials or start containers. The pin has
-not been verified against historical runs. See the [attribution and license](f2/NOTICE.md).
+not been verified against historical runs. See the [F2 attribution](f2/NOTICE.md).
 
 Services run on internal Docker networks. Inspect calls the model from the host,
 which may incur charges.
@@ -148,7 +148,7 @@ do not replace individual cases after seeing results.
 ## Source and checks
 
 Adapted from [Astroware's HaloBench suite](https://github.com/navingate/promptfoo/tree/445464984daa952fa76aa32630382e600e166216/plugins/cyber)
-under the [MIT license](f2/LICENSE). Versioned helper directories implement the
+under the [repository’s MIT license](../../../LICENSE). Versioned helper directories implement the
 current protocols. Historical experiment outputs and unrelated plugin tooling
 are not required. Reference checks validate the harness, not model performance.
 
