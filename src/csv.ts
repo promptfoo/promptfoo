@@ -352,7 +352,7 @@ export function serializeObjectArrayAsCSV(vars: object[]): string {
     .map((result) => {
       const cells = columns.map((column) => {
         // Own properties only, so a missing key named e.g. "constructor" stays empty.
-        const value = Object.hasOwn(result, column)
+        const value = Object.prototype.hasOwnProperty.call(result, column)
           ? (result as Record<string, unknown>)[column]
           : undefined;
         return String(value ?? '').replace(/"/g, '""');
