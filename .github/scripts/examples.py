@@ -115,9 +115,9 @@ EXAMPLES = {
         python_versions=("3.12",),
         minimums=True,
         extra_requirements=(
-            "opentelemetry-api>=1.44,<2",
-            "opentelemetry-sdk>=1.44,<2",
-            "opentelemetry-exporter-otlp-proto-http>=1.44,<2",
+            "opentelemetry-api>=1.45.2,<2",
+            "opentelemetry-sdk>=1.45.2,<2",
+            "opentelemetry-exporter-otlp-proto-http>=1.45.2,<2",
         ),
     ),
     "langgraph": Example(

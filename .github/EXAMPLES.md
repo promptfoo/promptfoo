@@ -115,7 +115,7 @@ python3.12 .github/scripts/examples.py run openai-agents-otel
 
 Default profiles install only the example's SDK requirement. The minimum profile
 pins the declared SDK floor and its OpenAI 3.0 lower bound. The optional profile
-independently pins the SDK and all three documented OpenTelemetry 1.44 floors.
+independently pins the SDK and all three documented OpenTelemetry 1.45.2 floors.
 The workspace and shell tests run in a separate process from the provider and
 tracing tests. Both suites use the installed SDK. The larger CLI harness lives in
 `scripts/tests/openai_agents`.

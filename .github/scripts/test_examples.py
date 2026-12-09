@@ -369,9 +369,9 @@ class LaunchTests(unittest.TestCase):
             "google-adk-litellm": ["litellm[mcp]>=1.101,<2"],
             "openai-agents-minimums": ["openai>=3.0,<4"],
             "openai-agents-otel": [
-                "opentelemetry-api>=1.44,<2",
-                "opentelemetry-sdk>=1.44,<2",
-                "opentelemetry-exporter-otlp-proto-http>=1.44,<2",
+                "opentelemetry-api>=1.45.2,<2",
+                "opentelemetry-sdk>=1.45.2,<2",
+                "opentelemetry-exporter-otlp-proto-http>=1.45.2,<2",
             ],
         }
         self.assertEqual(command[:3], ["install", "-r", str(manifest)])
