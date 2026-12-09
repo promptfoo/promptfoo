@@ -35,6 +35,18 @@ describe('VersionSchemas.Response', () => {
     expect(VersionSchemas.Response.parse(baseResponse)).toEqual(baseResponse);
   });
 
+  it('rejects unsupported command types in either location', () => {
+    const { updateCommands } = baseResponse;
+    const schema = VersionSchemas.Response;
+    expect(schema.safeParse({ ...baseResponse, commandType: 'brew' }).success).toBe(false);
+    expect(
+      schema.safeParse({
+        ...baseResponse,
+        updateCommands: { ...updateCommands, commandType: 'brew' },
+      }).success,
+    ).toBe(false);
+  });
+
   it('keeps custom-container guidance compatible with the legacy response schema', () => {
     const customContainerResponse = VersionSchemas.Response.parse({
       ...baseResponse,
