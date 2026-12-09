@@ -82,6 +82,7 @@ import { OpenAiImageProvider } from './openai/image';
 import { OpenAiModerationProvider } from './openai/moderation';
 import { OpenAiRealtimeProvider } from './openai/realtime';
 import { OpenAiResponsesProvider } from './openai/responses';
+import { shouldDefaultToOpenAiResponses } from './openai/routing';
 import { OpenAiTtsProvider } from './openai/tts';
 import {
   assertOpenAiApiModel,
@@ -334,20 +335,6 @@ function getConfiguredOpenAiModel(providerOptions: ProviderOptions): string | un
     : undefined;
 }
 
-function shouldDefaultToOpenAiResponses(modelName: string): boolean {
-  // Some compatible gateways spell the legacy GPT-3.5 family as GPT-35.
-  if (/^gpt-35(?:-|$)/.test(modelName)) {
-    return false;
-  }
-  const version = /^gpt-(\d+)(?:\.(\d+))?(?:-|$)/.exec(modelName);
-  if (!version) {
-    return false;
-  }
-  const major = Number(version[1]);
-  const minor = Number(version[2] ?? 0);
-  return major > 5 || (major === 5 && minor >= 6);
-}
-
 function configuredProviderFactory(
   prefix: string,
   getCreateProvider: () => (
@@ -572,6 +559,16 @@ export const providerMap: ProviderFactory[] = [
       const modelType = splits[1];
       const modelName = modelNameFromProviderPath(providerPath, 2);
 
+      if (modelType === 'managed-agents') {
+        const { AnthropicManagedAgentsProvider } = await import('./anthropic/managedAgents');
+        return new AnthropicManagedAgentsProvider({
+          ...providerOptions,
+          config: {
+            ...providerOptions.config,
+            ...(modelName ? { agent_id: modelName } : {}),
+          },
+        });
+      }
       if (modelType === 'messages') {
         return new AnthropicMessagesProvider(modelName, providerOptions);
       }
@@ -601,6 +598,7 @@ export const providerMap: ProviderFactory[] = [
         dedent`Unknown Anthropic model type or model name: ${modelType}. Use one of the following formats:
         - anthropic:messages:<model name> - For Messages API
         - anthropic:completion:<model name> - For Completion API
+        - anthropic:managed-agents[:<agent id>] - For hosted Managed Agents
         - anthropic:<model name> - Shorthand for Messages API, for a model id starting with "claude-"`,
       );
     },
@@ -1724,7 +1722,12 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
-    test: (providerPath: string) => isJavascriptFile(providerPath),
+    // An explicit socket URL can end in a module extension, even in its query.
+    // Let the WebSocket factory handle it without changing bare module paths.
+    test: (providerPath: string) =>
+      !providerPath.startsWith('ws://') &&
+      !providerPath.startsWith('wss://') &&
+      isJavascriptFile(providerPath),
     create: async (
       providerPath: string,
       providerOptions: ProviderOptions,
