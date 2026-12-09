@@ -140,7 +140,9 @@ async function expectPage(path: string, name: string) {
   await expect.element(heading(name)).toBeVisible();
   await expect.element(page.getByRole('main', { includeHidden: true })).toBeInTheDocument();
   expect(url()).toBe('/promptfoo' + path);
-  expect(capture).toHaveBeenCalledWith('webui_page_view', { path: path.split('?')[0] });
+  await expect
+    .poll(() => capture)
+    .toHaveBeenCalledWith('webui_page_view', { path: path.split('?')[0] });
 }
 
 it.each([
@@ -217,7 +219,7 @@ it.each([
   await Promise.all(fetchEmail.mock.results.map(({ value }) => value));
   expect(location.pathname).toBe('/promptfoo/login');
   expect(requests.map(({ pathname }) => pathname)).not.toContain(blockedRequest);
-  expect(capture).toHaveBeenCalledWith('webui_page_view', { path: '/login' });
+  await expect.poll(() => capture).toHaveBeenCalledWith('webui_page_view', { path: '/login' });
 });
 
 it('opens the requested report for a signed-in visitor', async () => {
