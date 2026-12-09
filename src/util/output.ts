@@ -35,6 +35,7 @@ import {
 } from './outputFormats';
 import { sanitizeConfigForOutput, sanitizeRuntimeOptions } from './sanitizer';
 import { getNunjucksEngine } from './templates';
+import { writeVerdictOutput } from './verdict';
 
 import type Eval from '../models/eval';
 import type { EvaluateResult, EvaluateTableOutput } from '../types';
@@ -586,6 +587,8 @@ async function writeReport(
 
   if (outputExtension === 'junit.xml') {
     await writeJunitXmlOutput(outputPath, evalRecord);
+  } else if (outputExtension === 'verdict.json') {
+    await writeVerdictOutput(outputPath, evalRecord);
   } else if (outputExtension === 'csv') {
     // Use streamEvalCsv for memory-efficient CSV generation
     // This produces the same format as WebUI CSV exports
