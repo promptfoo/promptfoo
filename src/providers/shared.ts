@@ -1,6 +1,6 @@
-import { getEnvBool, getEnvInt } from '../envars';
 import { getCallerAbortError } from '../util/fetch/requestSignal';
 import { loadYaml } from '../util/yamlLoad';
+import { isTemplatingDisabled, requiresJsonPrompts } from './env';
 import { getLiveModelCost, isLivePricingEnabled, refreshLivePricing } from './livePricing';
 
 import type {
@@ -9,6 +9,14 @@ import type {
   ProviderEmbeddingResponse,
   ProviderResponse,
 } from '../types/index';
+
+export {
+  getOpenAIChatOutputLimitFromEnv,
+  getOpenAICompletionTokenLimitFromEnv,
+  getRequestTimeoutMs,
+} from './env';
+
+export { getCallerAbortError };
 
 /** An explicit bustCache setting takes precedence over the legacy debug fallback. */
 export function shouldBustProviderCache(
@@ -89,31 +97,15 @@ export function modelNameFromProviderPath(providerPath: string, segments: number
   return providerPath.split(':').slice(segments).join(':');
 }
 
-/**
- * The default timeout for API requests in milliseconds.
- */
-export function getRequestTimeoutMs(): number {
-  return getEnvInt('REQUEST_TIMEOUT_MS', 300_000);
-}
-
 /** Read a simple eval variable without evaluating template expressions. */
 export function resolveDirectTestVariable(value: unknown, vars?: Record<string, unknown>): unknown {
-  if (typeof value !== 'string' || getEnvBool('PROMPTFOO_DISABLE_TEMPLATING')) {
+  if (typeof value !== 'string' || isTemplatingDisabled()) {
     return value;
   }
   const variable = /^\{\{\s*([A-Za-z_]\w*)\s*\}\}$/.exec(value)?.[1];
   return variable && vars && Object.prototype.hasOwnProperty.call(vars, variable)
     ? vars[variable]
     : value;
-}
-
-/** Match OpenAI-compatible output-limit environment precedence. */
-export function getOpenAIChatOutputLimitFromEnv(): number | undefined {
-  return getOpenAICompletionTokenLimitFromEnv() ?? getEnvInt('OPENAI_MAX_TOKENS');
-}
-
-export function getOpenAICompletionTokenLimitFromEnv(): number | undefined {
-  return getEnvInt('OPENAI_MAX_COMPLETION_TOKENS');
 }
 
 /**
@@ -280,7 +272,7 @@ export function parseChatPrompt<T>(prompt: string, defaultValue: T): T {
       // Try JSON
       return JSON.parse(prompt) as T;
     } catch (err) {
-      if (getEnvBool('PROMPTFOO_REQUIRE_JSON_PROMPTS') || looksLikeJson(trimmedPrompt)) {
+      if (requiresJsonPrompts() || looksLikeJson(trimmedPrompt)) {
         throw new Error(`Chat Completion prompt is not a valid JSON string: ${err}\n\n${prompt}`);
       }
       // Fall back to the provided default value
@@ -409,6 +401,12 @@ export function openaiToolChoiceToGoogle(
  * If the input is not in OpenAI format, it's returned as-is (native passthrough).
  */
 export function transformToolChoice(toolChoice: unknown, format: ToolChoiceFormat): unknown {
+  // Claude takes a named function in the Chat Completions or the Responses API shape.
+  const namedFunction = format === 'anthropic' ? getOpenAIFunction(toolChoice) : undefined;
+  if (namedFunction) {
+    return { type: 'tool', name: namedFunction.name };
+  }
+
   // If not OpenAI format, pass through as-is (native provider format)
   if (!isOpenAIToolChoice(toolChoice)) {
     return toolChoice;
@@ -455,6 +453,7 @@ export interface AnthropicTool {
   name: string;
   description?: string;
   input_schema: Record<string, unknown>;
+  strict?: boolean;
 }
 
 /**
@@ -503,14 +502,47 @@ export function isOpenAIToolArray(tools: unknown): tools is OpenAITool[] {
 }
 
 /**
- * Transforms OpenAI-format tools to Anthropic format.
+ * Returns the function of an OpenAI function tool or tool choice. Chat Completions nests it under
+ * `function`; the Responses API puts its fields at the top level.
  */
-export function openaiToolsToAnthropic(tools: OpenAITool[]): AnthropicTool[] {
-  return tools.map((tool) => ({
-    name: tool.function.name,
-    ...(tool.function.description ? { description: tool.function.description } : {}),
-    input_schema: tool.function.parameters || { type: 'object', properties: {} },
-  }));
+function getOpenAIFunction(value: unknown): OpenAITool['function'] | undefined {
+  if (typeof value !== 'object' || value === null) {
+    return undefined;
+  }
+  const candidate = value as Record<string, unknown>;
+  if (candidate.type !== 'function') {
+    return undefined;
+  }
+  const fn =
+    typeof candidate.function === 'object' && candidate.function !== null
+      ? (candidate.function as Record<string, unknown>)
+      : candidate;
+  return typeof fn.name === 'string' ? (fn as unknown as OpenAITool['function']) : undefined;
+}
+
+/**
+ * Transforms OpenAI function tools, in the Chat Completions or the Responses API shape, to Anthropic
+ * format. Claude takes a mix of tool kinds, so any other tool passes through unchanged.
+ */
+export function openaiToolsToAnthropic<T>(tools: T[]): (T | AnthropicTool)[] {
+  return tools.map((tool) => {
+    const fn = getOpenAIFunction(tool);
+    if (!fn) {
+      return tool;
+    }
+    const strict = fn.strict === true;
+    return {
+      name: fn.name,
+      ...(fn.description ? { description: fn.description } : {}),
+      // Claude requires a strict tool's object schemas to be closed, the default one included.
+      input_schema: fn.parameters || {
+        type: 'object',
+        properties: {},
+        ...(strict ? { additionalProperties: false } : {}),
+      },
+      ...(strict ? { strict } : {}),
+    };
+  });
 }
 
 /**
@@ -608,6 +640,11 @@ export type ToolFormat = 'openai' | 'anthropic' | 'bedrock' | 'google';
  * If the input is not in OpenAI format, it's returned as-is.
  */
 export function transformTools(tools: unknown, format: ToolFormat): unknown {
+  // Claude's conversion checks each tool, so it handles mixed lists.
+  if (format === 'anthropic') {
+    return Array.isArray(tools) ? openaiToolsToAnthropic(tools) : tools;
+  }
+
   // If not OpenAI format, pass through as-is
   if (!isOpenAIToolArray(tools)) {
     return tools;
@@ -616,8 +653,6 @@ export function transformTools(tools: unknown, format: ToolFormat): unknown {
   switch (format) {
     case 'openai':
       return tools; // Already in OpenAI format
-    case 'anthropic':
-      return openaiToolsToAnthropic(tools);
     case 'bedrock':
       return openaiToolsToBedrock(tools);
     case 'google':

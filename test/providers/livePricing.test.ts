@@ -6,7 +6,7 @@ import {
   OPENROUTER_MODELS_URL,
   refreshLivePricing,
 } from '../../src/providers/livePricing';
-import { calculateCost } from '../../src/providers/shared';
+import { calculateCost, warmLivePricing } from '../../src/providers/shared';
 import { fetchWithProxy } from '../../src/util/fetch';
 
 vi.mock('../../src/util/fetch');
@@ -50,6 +50,27 @@ describe('live pricing fallback', () => {
   afterEach(() => {
     vi.unstubAllEnvs();
     vi.useRealTimers();
+  });
+
+  describe('warmLivePricing', () => {
+    it('delegates to the live pricing cache refresh', async () => {
+      vi.stubEnv('PROMPTFOO_LIVE_PRICING', 'true');
+      mockSuccessfulFetch();
+      await warmLivePricing();
+      expect(fetchWithProxy).toHaveBeenCalledWith(
+        'https://openrouter.ai/api/v1/models',
+        expect.objectContaining({
+          headers: { Accept: 'application/json' },
+          signal: expect.any(AbortSignal),
+        }),
+      );
+    });
+
+    it('resolves without fetching when live pricing is disabled', async () => {
+      vi.stubEnv('PROMPTFOO_LIVE_PRICING', 'false');
+      await expect(warmLivePricing()).resolves.toBeUndefined();
+      expect(fetchWithProxy).not.toHaveBeenCalled();
+    });
   });
 
   describe('isLivePricingEnabled', () => {

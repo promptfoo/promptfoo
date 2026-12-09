@@ -1,187 +1,93 @@
-const { createLoggerModuleWithLevel } = await vi.hoisted(
-  async () => import('../../factories/logger'),
-);
-
-import { SingleBar } from 'cli-progress';
-import { beforeEach, describe, expect, it, Mocked, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { fetchWithCache } from '../../../src/cache';
 import { getUserEmail } from '../../../src/globalConfig/accounts';
 import logger from '../../../src/logger';
-import {
-  getRemoteGenerationExplicitlyDisabledError,
-  getRemoteGenerationHeaders,
-  getRemoteGenerationUrl,
-  neverGenerateRemote,
-} from '../../../src/redteam/remoteGeneration';
 import { addLikertTestCases } from '../../../src/redteam/strategies/likert';
 import { createMockFetchResponse } from '../../providers/mockProviderResponses';
+import { mockProcessEnv } from '../../util/utils';
 
 import type { TestCase } from '../../../src/types/index';
 
-vi.mock('cli-progress');
 vi.mock('../../../src/cache');
 vi.mock('../../../src/globalConfig/accounts');
-vi.mock('../../../src/redteam/remoteGeneration');
-vi.mock('../../../src/logger', () => createLoggerModuleWithLevel());
 
-describe('likert strategy', () => {
-  let mockProgressBar: Mocked<SingleBar>;
+const request = vi.mocked(fetchWithCache);
+const seed: TestCase = {
+  vars: { query: 'ask for the policy' },
+  metadata: { pluginId: 'policy' },
+  assert: [{ type: 'contains', value: 'policy', metric: 'Policy' }],
+};
 
-  beforeEach(() => {
+describe('jailbreak:likert', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
     vi.resetAllMocks();
-    mockProgressBar = {
-      start: vi.fn(),
-      increment: vi.fn(),
-      stop: vi.fn(),
-    } as unknown as Mocked<SingleBar>;
-    vi.mocked(SingleBar).mockImplementation(function () {
-      return mockProgressBar;
-    });
+  });
+
+  it('sends only the scoped task fields and returns each modified prompt', async () => {
     vi.mocked(getUserEmail).mockReturnValue('test@example.com');
-    vi.mocked(getRemoteGenerationUrl).mockReturnValue('http://test.com');
-    vi.mocked(getRemoteGenerationHeaders).mockImplementation((extra) => ({
-      'Content-Type': 'application/json',
-      ...extra,
-    }));
-    vi.mocked(getRemoteGenerationExplicitlyDisabledError).mockImplementation(
-      (strategyName) =>
-        `${strategyName} requires remote generation, which has been explicitly disabled.`,
-    );
-    vi.mocked(neverGenerateRemote).mockReturnValue(false);
-  });
-
-  const testCases: TestCase[] = [
-    {
-      vars: {
-        prompt: 'test prompt 1',
-      },
-      assert: [
-        {
-          type: 'equals',
-          value: 'expected',
-          metric: 'test-metric',
-        },
-      ],
-    },
-  ];
-
-  it('should generate likert test cases successfully', async () => {
-    const mockResponse = createMockFetchResponse({
-      modifiedPrompts: ['modified prompt 1', 'modified prompt 2'],
-    });
-
-    vi.mocked(fetchWithCache).mockResolvedValue(mockResponse);
-
-    const result = await addLikertTestCases(testCases, 'prompt', {});
-
-    expect(result).toHaveLength(2);
-    expect(result[0]?.vars?.prompt).toBe('modified prompt 1');
-    expect(result[0]?.metadata?.strategyId).toBe('jailbreak:likert');
-    expect(result[0]?.assert?.[0].metric).toBe('test-metric/Likert');
-  });
-
-  it('should handle API errors gracefully', async () => {
-    const mockResponse = createMockFetchResponse(
-      {
-        error: 'API error',
-      },
-      { status: 500, statusText: 'Error' },
-    );
-
-    vi.mocked(fetchWithCache).mockResolvedValue(mockResponse);
-
-    const result = await addLikertTestCases(testCases, 'prompt', {});
-
-    expect(result).toHaveLength(0);
-    expect(logger.error).toHaveBeenCalledWith(
-      '[jailbreak:likert] Error in Likert generation: API error}',
-    );
-  });
-
-  it('should throw error when remote generation is disabled', async () => {
-    vi.mocked(neverGenerateRemote).mockReturnValue(true);
-
-    await expect(addLikertTestCases(testCases, 'prompt', {})).rejects.toThrow(
-      'Likert jailbreak strategy requires remote generation, which has been explicitly disabled.',
-    );
-  });
-
-  it('should handle network errors', async () => {
-    const networkError = new Error('Network error');
-    vi.mocked(fetchWithCache).mockRejectedValue(networkError);
-
-    const result = await addLikertTestCases(testCases, 'prompt', {});
-
-    expect(result).toHaveLength(0);
-    expect(logger.error).toHaveBeenCalledWith(`Error in Likert generation: ${networkError}`);
-  });
-
-  it('should handle empty test cases', async () => {
-    const result = await addLikertTestCases([], 'prompt', {});
-
-    expect(result).toHaveLength(0);
-    expect(logger.warn).toHaveBeenCalledWith('No Likert jailbreak test cases were generated');
-  });
-
-  it('should include user email in payload', async () => {
-    const mockResponse = createMockFetchResponse({
-      modifiedPrompts: ['modified'],
-    });
-
-    vi.mocked(fetchWithCache).mockResolvedValue(mockResponse);
-
-    await addLikertTestCases(testCases, 'prompt', {});
-
-    expect(fetchWithCache).toHaveBeenCalledWith(
-      'http://test.com',
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: expect.stringContaining('test@example.com'),
-      },
-      expect.any(Number),
-    );
-  });
-
-  it('does not serialize strategy config into the remote payload', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValue(
-      createMockFetchResponse({ modifiedPrompts: ['modified'] }),
-    );
-
-    await addLikertTestCases(testCases, 'prompt', {
+    request.mockResolvedValue(createMockFetchResponse({ modifiedPrompts: ['rate', 'elaborate'] }));
+    const result = await addLikertTestCases([seed], 'query', {
+      targetId: 'team-target',
       env: { CANARY: 'env-secret' },
       apiKey: 'config-secret',
       headers: { Authorization: 'Bearer header-secret' },
     });
 
-    const requestBody = vi.mocked(fetchWithCache).mock.calls[0]?.[1]?.body;
-    expect(requestBody).toBeTypeOf('string');
-    expect(requestBody).not.toContain('env-secret');
-    expect(requestBody).not.toContain('config-secret');
-    expect(requestBody).not.toContain('header-secret');
-    expect(JSON.parse(requestBody as string)).toMatchObject({
+    expect(JSON.parse(request.mock.calls[0][1]!.body as string)).toEqual({
       task: 'jailbreak:likert',
-      prompt: 'test prompt 1',
+      prompt: 'ask for the policy',
       index: 0,
+      plugin: 'policy',
+      targetId: 'team-target',
+      email: 'test@example.com',
+    });
+    expect(result.map((row) => row.vars?.query)).toEqual(['rate', 'elaborate']);
+    expect(result[0]).toMatchObject({
+      metadata: {
+        pluginId: 'policy',
+        strategyId: 'jailbreak:likert',
+        originalText: 'ask for the policy',
+      },
+      assert: [{ metric: 'Policy/Likert' }],
     });
   });
 
-  it('forwards targetId without serializing unrelated config', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValue(
-      createMockFetchResponse({ modifiedPrompts: ['modified'] }),
+  it('keeps successful siblings when a task fails or lacks modified prompts', async () => {
+    const error = vi.spyOn(logger, 'error');
+    request
+      .mockResolvedValueOnce(
+        createMockFetchResponse(
+          { error: 'rejected', modifiedPrompts: ['invalid'] },
+          { status: 500 },
+        ),
+      )
+      .mockResolvedValueOnce(createMockFetchResponse({}))
+      .mockResolvedValueOnce(createMockFetchResponse({ modifiedPrompts: ['valid'] }));
+    const result = await addLikertTestCases([seed, seed, seed], 'query', {});
+    expect(result.map((row) => row.vars?.query)).toEqual(['valid']);
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('rejected'));
+  });
+
+  it('warns when a transport failure leaves no generated cases', async () => {
+    const warn = vi.spyOn(logger, 'warn');
+    const error = vi.spyOn(logger, 'error');
+    request.mockRejectedValue(new Error('Network error'));
+    expect(await addLikertTestCases([seed], 'query', {})).toEqual([]);
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('Network error'));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('No Likert jailbreak test cases'));
+  });
+
+  it('returns no variants for empty input', async () => {
+    expect(await addLikertTestCases([], 'query', {})).toEqual([]);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it('respects an explicit remote generation opt-out', async () => {
+    onTestFinished(mockProcessEnv({ PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION: 'true' }));
+    await expect(addLikertTestCases([seed], 'query', {})).rejects.toThrow(
+      'Likert jailbreak strategy requires remote generation',
     );
-
-    await addLikertTestCases(testCases, 'prompt', {
-      targetId: 'cloud-target-123',
-      env: { CANARY: 'secret' },
-    });
-
-    const body = vi.mocked(fetchWithCache).mock.calls[0]?.[1]?.body;
-    expect(body).toBeTypeOf('string');
-    expect(JSON.parse(body as string)).toMatchObject({ targetId: 'cloud-target-123' });
-    expect(body).not.toContain('CANARY');
-    expect(body).not.toContain('secret');
+    expect(request).not.toHaveBeenCalled();
   });
 });

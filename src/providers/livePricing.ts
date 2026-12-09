@@ -1,5 +1,5 @@
-import { getEnvBool } from '../envars';
 import logger from '../logger';
+import { isLivePricingEnabled } from './env';
 
 export const OPENROUTER_MODELS_URL = 'https://openrouter.ai/api/v1/models';
 const LIVE_PRICING_TTL_MS = 24 * 60 * 60 * 1000;
@@ -15,9 +15,7 @@ export interface LiveModelCost {
 let cache: { costs: Map<string, LiveModelCost>; fetchedAt: number } | undefined;
 let pendingRefresh: Promise<void> | undefined;
 
-export function isLivePricingEnabled(): boolean {
-  return getEnvBool('PROMPTFOO_LIVE_PRICING', false);
-}
+export { isLivePricingEnabled };
 
 function parseRate(value: unknown): number | undefined {
   if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) {
