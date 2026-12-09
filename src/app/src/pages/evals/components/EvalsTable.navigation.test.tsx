@@ -1,6 +1,6 @@
 import { TooltipProvider } from '@app/components/ui/tooltip';
 import { EVAL_ROUTES } from '@app/constants/routes';
-import { mockCallApiResponse } from '@app/tests/apiMocks';
+import { mockCallApiRoutes } from '@app/tests/apiMocks';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router';
@@ -47,20 +47,26 @@ async function showIdColumn(user: ReturnType<typeof userEvent.setup>) {
 
 describe('EvalsTable navigation', () => {
   beforeEach(() => {
-    mockCallApiResponse({
-      data: [
-        {
-          evalId: 'eval-1',
-          createdAt: 1,
-          description: 'Example evaluation',
-          datasetId: null,
-          isRedteam: false,
-          label: 'eval-1',
-          numTests: 1,
-          passRate: 100,
+    mockCallApiRoutes([
+      {
+        path: /^\/results/,
+        repeat: true,
+        response: {
+          data: [
+            {
+              evalId: 'eval-1',
+              createdAt: 1,
+              description: 'Example evaluation',
+              datasetId: null,
+              isRedteam: false,
+              label: 'eval-1',
+              numTests: 1,
+              passRate: 100,
+            },
+          ],
         },
-      ],
-    });
+      },
+    ]);
   });
 
   it.each(['click', 'Enter'])('selects an eval only once on ID link %s', async (activation) => {
