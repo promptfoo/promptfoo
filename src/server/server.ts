@@ -60,14 +60,7 @@ const JS_EXTENSIONS = new Set(['.js', '.mjs', '.cjs']);
 // Express middleware limits
 const DEFAULT_REQUEST_SIZE_LIMIT = '100mb';
 
-/**
- * Maximum JSON / urlencoded request body size accepted by the local server.
- * Operators who expose the server beyond loopback can lower it with
- * PROMPTFOO_REQUEST_SIZE_LIMIT (any value accepted by body-parser, e.g. "10mb").
- * Malformed values fall back to the default so an unbound limit is never applied.
- */
-// Cap magnitude so body-parser's bytes.parse cannot overflow to Infinity
-// (Number.MAX_VALUE ~ 1e308); an unbounded limit would skip raw-body's guard.
+// Bound the numeric part so a malformed limit cannot overflow and disable the body-size check.
 const REQUEST_SIZE_LIMIT_PATTERN = /^\d{1,15}(?:\.\d{1,15})?\s*(?:b|kb|mb|gb|tb|pb)?$/i;
 
 export function getRequestSizeLimit(): string {

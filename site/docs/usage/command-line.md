@@ -208,6 +208,7 @@ promptfoo eval --resume <evalId>   # resumes a specific eval
 ```
 
 - On resume, promptfoo reuses the original run's effective runtime options (e.g., `--delay`, `--no-cache`, `--max-concurrency`, `--repeat`), skips completed test/prompt pairs, ignores CLI flags that change test ordering to keep indices aligned, and disables watch mode.
+- When using `--resume` or `--retry-errors`, pass `--output` to choose report destinations for that run. Promptfoo also updates the original JSONL streams and retains the saved output paths for future runs.
 - If a red-team strategy is interrupted after completing a target request, promptfoo retains its output and usage as an interrupted error result. Resume skips that result to avoid repeating completed target actions. Use `--retry-errors` to explicitly run the case again.
 
 ### Retry Errors
@@ -396,13 +397,13 @@ The MCP server provides 14 tools for AI agents:
 **Core Eval Tools:**
 
 - **`list_evaluations`** - Browse your eval runs with optional dataset filtering
-- **`get_evaluation_details`** - Get comprehensive results, metrics, and test cases for a specific eval
+- **`get_evaluation_details`** - Get results, metrics, and test cases for an eval
 - **`run_evaluation`** - Run evals with custom parameters, test case filtering, and concurrency control
 - **`share_evaluation`** - Generate publicly shareable URLs for eval results
 
 **Redteam Security Tools:**
 
-- **`redteam_run`** - Execute comprehensive security testing against AI applications with dynamic attack probes
+- **`redteam_run`** - Run red team tests against an AI application
 - **`redteam_generate`** - Generate adversarial test cases for redteam security testing with configurable plugins and strategies
 
 **Configuration & Testing:**
@@ -1108,7 +1109,7 @@ These general-purpose environment variables are supported:
 | `PROMPTFOO_LOG_DIR`                           | Directory to write log files (both debug and error logs). Overrides the default `~/.promptfoo/logs` directory.                                                                                                                                                                                                                                                                                                                                                                                                   | `~/.promptfoo/logs`           |
 | `PROMPTFOO_PASS_RATE_THRESHOLD`               | Set a minimum pass rate threshold (as a percentage). If not set, defaults to 100% (no failures allowed)                                                                                                                                                                                                                                                                                                                                                                                                          | 100                           |
 | `PROMPTFOO_PROMPT_SEPARATOR`                  | Separator for [multiple prompts](/docs/configuration/prompts#multiple-prompts-in-one-file) in a `.txt` file.                                                                                                                                                                                                                                                                                                                                                                                                     | `---`                         |
-| `PROMPTFOO_REQUEST_SIZE_LIMIT`                | Maximum JSON / form request body size accepted by the local web server (`promptfoo view`), in any format Express accepts (e.g. `10mb`). Consider lowering it when the server is exposed beyond localhost.                                                                                                                                                                                                                                                                                                        | `100mb`                       |
+| `PROMPTFOO_REQUEST_SIZE_LIMIT`                | Maximum JSON / form request body size accepted by the local web server (`promptfoo view`), in bytes or with a size unit (for example, `10mb`). Invalid values fall back to the default. Keep the server on a trusted network.                                                                                                                                                                                                                                                                                    | `100mb`                       |
 | `PROMPTFOO_REQUIRE_JSON_PROMPTS`              | By default the chat completion provider will wrap non-JSON messages in a single user message. Setting this envar to true disables that behavior.                                                                                                                                                                                                                                                                                                                                                                 |                               |
 | `PROMPTFOO_SAFE_MODE`                         | Reject inline JavaScript assertions and shared transforms. [Does not sandbox configurations](/docs/configuration/expected-outputs/javascript#restrict-inline-assertions-and-transforms).                                                                                                                                                                                                                                                                                                                         | `false`                       |
 | `PROMPTFOO_SHARE_CHUNK_SIZE`                  | Number of results to send in each chunk. This is used to estimate the size of the results and to determine the number of chunks to send.                                                                                                                                                                                                                                                                                                                                                                         |                               |
