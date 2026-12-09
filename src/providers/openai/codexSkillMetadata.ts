@@ -73,10 +73,11 @@ export function extractCodexSkillPathCandidates(
     }
 
     const normalizedPath = token.replace(/\\/g, '/');
-    const repoMatch = normalizedPath.match(/^\.agents\/skills\/([^/\s]+)\/SKILL\.md$/);
+    const repoPath = normalizedPath.replace(/^(?:\.\/)+/, '');
+    const repoMatch = repoPath.match(/^\.agents\/skills\/([^/\s]+)\/SKILL\.md$/);
     if (repoMatch) {
       if (isValidCodexSkillName(repoMatch[1])) {
-        matches.set(normalizedPath, { name: repoMatch[1], path: normalizedPath });
+        matches.set(repoPath, { name: repoMatch[1], path: repoPath });
       }
       continue;
     }
