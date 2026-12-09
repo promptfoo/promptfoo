@@ -129,3 +129,15 @@ describe('Hugging Face generation cancellation', () => {
     });
   });
 });
+
+it('does not deliver a late successful response after cancellation', async () => {
+  const controller = new AbortController();
+  vi.mocked(fetchWithCache).mockImplementationOnce(async () => {
+    controller.abort();
+    return successfulResponse();
+  });
+  const provider = new HuggingfaceTextGenerationProvider('fixture/model');
+  await expect(
+    provider.callApi('hello', undefined, { abortSignal: controller.signal }),
+  ).rejects.toMatchObject({ name: 'AbortError' });
+});

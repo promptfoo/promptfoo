@@ -303,6 +303,7 @@ export class HuggingfaceTextGenerationProvider implements ApiProvider {
         };
       }
 
+      throwIfAborted(options?.abortSignal);
       return { output };
     } catch (err) {
       throwIfAborted(options?.abortSignal);
