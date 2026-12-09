@@ -102,6 +102,10 @@ describe('Azure realtime handshakes', () => {
   it.each([{ apiBaseUrl: 'https://prompt.example/openai/v1' }, { apiHost: 'prompt.example' }])(
     'requires a prompt credential before connecting to %j',
     async (config) => {
+      vi.stubEnv('OPENAI_API_KEY', 'ambient-key');
+      vi.spyOn(OpenAiRealtimeProvider.prototype, 'callApi').mockRejectedValueOnce(
+        new Error('Unexpected delegate'),
+      );
       await expect(provider().callApi('hello', context('A', 'chat', config))).rejects.toThrow(
         'apiKey or apiKeyEnvar',
       );
@@ -123,7 +127,7 @@ describe('Azure realtime handshakes', () => {
     expect(ws.headers.get('api-key')).toBe('local');
     expect(ws.headers.has('x-api-key')).toBe(false);
     expect(ws.headers.has('cookie')).toBe(false);
-    expect(ws.headers.get('x-tenant-id')).toBe('tenant-a');
+    expect(ws.headers.has('x-tenant-id')).toBe(false);
     expect(ws.headers.has('authorization')).toBe(false);
     expect(ws.events('session.update')).toMatchObject([
       { session: { instructions: 'Be concise' } },
@@ -256,9 +260,22 @@ describe('Azure realtime connections', () => {
 
   it('releases a stateless delegate on failure and honors the prompt timeout', async () => {
     const cleanup = vi.spyOn(OpenAiRealtimeProvider.prototype, 'cleanup');
-    const p = provider();
-    const pending = p.callApi('hi', context(undefined, 'chat', { websocketTimeout: 47 }));
+    vi.stubEnv('OPENAI_API_KEY', 'ambient-key');
+    vi.stubEnv('AZURE_PROMPT_KEY', 'prompt-key');
+    const p = provider({ headers: { 'x-custom': 'inherited' } });
+    const pending = p.callApi(
+      'hi',
+      context(undefined, 'chat', {
+        websocketTimeout: 47,
+        apiHost: 'prompt.example',
+        apiKeyEnvar: 'AZURE_PROMPT_KEY',
+      }),
+    );
     const ws = await connect();
+    expect(ws.url).toBe('wss://prompt.example' + route);
+    expect(ws.headers.get('api-key')).toBe('prompt-key');
+    expect(ws.headers.has('authorization')).toBe(false);
+    expect(ws.headers.has('x-custom')).toBe(false);
     await vi.advanceTimersByTimeAsync(47);
     expect(ws.readyState).not.toBe(Socket.OPEN);
     expect((await pending).error).toMatch(/timeout|timed out/i);
