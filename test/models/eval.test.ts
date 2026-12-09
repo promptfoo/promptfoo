@@ -753,8 +753,8 @@ describe('evaluator', () => {
     it('combines metric filters with lowercase OR, AND and an independent search and mode', async () => {
       const response = { output: 'needle' };
       const evaluation = await storedRows([
-        { response, namedScores: { accuracy: 0 } },
-        { response, namedScores: { relevance: 1 } },
+        { response, namedScores: { accuracy: 0, quality: 1 } },
+        { response, namedScores: { relevance: 1, quality: 1 } },
         { response, namedScores: { accuracy: 0, relevance: 0 } },
         { namedScores: { relevance: 1 } },
         { response, namedScores: { relevance: 1 }, success: false },
@@ -778,12 +778,16 @@ describe('evaluator', () => {
           [2],
         );
       }
+      // The final AND applies to both sides of (accuracy OR relevance).
       await expectPage(
         evaluation,
-        {
-          filters: [accuracy, metric('relevance', 'OR'), metric('absent', 'AND')],
-        },
-        [0, 2],
+        { filters: [accuracy, metric('relevance', 'OR'), metric('quality', 'AND')] },
+        [0, 1],
+      );
+      await expectPage(
+        evaluation,
+        { filters: [accuracy, metric('relevance', 'OR'), metric('absent', 'AND')] },
+        [],
       );
       await expectPage(evaluation, { filters: ['bad json'] }, [0, 1, 2, 3, 4, 5]);
       const invalid = JSON.stringify({
