@@ -27,6 +27,7 @@ vi.mock('./components/telemetryClient', () => ({
   default: {
     init: (_key: string, config: { loaded: () => void }) => config.loaded(),
     identify: vi.fn(),
+    set_config: vi.fn(),
     capture,
   },
 }));

@@ -3,6 +3,8 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useUserStore } from '@app/stores/userStore';
 import { PostHogContext, type PostHogContextType } from './PostHogContext';
 
+import type telemetryClient from './telemetryClient';
+
 // PostHog configuration - using the same key system as the backend
 const POSTHOG_KEY = import.meta.env.VITE_POSTHOG_KEY;
 const POSTHOG_HOST = import.meta.env.VITE_POSTHOG_HOST;
@@ -13,8 +15,9 @@ interface PostHogProviderProps {
 }
 
 export const PostHogProvider = ({ children }: PostHogProviderProps) => {
-  const [posthog, setPostHog] = useState<PostHogContextType['posthog']>(null);
+  const [sdk, setSdk] = useState<typeof telemetryClient | null>(null);
   const { email, userId, fetchEmail, fetchUserId, telemetryEnabled } = useUserStore();
+  const posthog = telemetryEnabled ? sdk : null;
 
   // Fetch user email and ID when component mounts
   useEffect(() => {
@@ -34,6 +37,12 @@ export const PostHogProvider = ({ children }: PostHogProviderProps) => {
   }, [posthog, email, userId]);
 
   useEffect(() => {
+    if (sdk) {
+      // A fresh server response can revoke telemetry. Keep the browser's own
+      // opt-out preference intact when the server enables it again.
+      sdk.set_config({ disable_session_recording: !telemetryEnabled });
+      return;
+    }
     if (!POSTHOG_KEY || !telemetryEnabled || DISABLE_TELEMETRY === 'true') {
       return;
     }
@@ -47,11 +56,8 @@ export const PostHogProvider = ({ children }: PostHogProviderProps) => {
         client.init(POSTHOG_KEY, {
           api_host: POSTHOG_HOST,
           disable_external_dependency_loading: true,
-          loaded: () => {
-            if (!cancelled) {
-              setPostHog(client);
-            }
-          },
+          before_send: (event) => (useUserStore.getState().telemetryEnabled ? event : null),
+          loaded: () => setSdk(client),
           capture_pageview: false,
           autocapture: {
             dom_event_allowlist: ['click'],
@@ -75,7 +81,7 @@ export const PostHogProvider = ({ children }: PostHogProviderProps) => {
     return () => {
       cancelled = true;
     };
-  }, [telemetryEnabled]);
+  }, [sdk, telemetryEnabled]);
 
   const value: PostHogContextType = useMemo(
     () => ({ posthog, isInitialized: posthog !== null }),
