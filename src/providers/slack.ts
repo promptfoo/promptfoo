@@ -179,7 +179,9 @@ export class SlackProvider implements ApiProvider {
     do {
       const page = await this.client.conversations.replies({ ...args, ts, cursor });
       // Slack may include the thread parent even with an oldest timestamp.
-      yield* (page.messages ?? []).filter((msg) => Number(msg.ts) > Number(afterTs));
+      yield* (page.messages ?? [])
+        .filter((msg) => Number(msg.ts) > Number(afterTs))
+        .sort((a, b) => Number(a.ts) - Number(b.ts));
       cursor = page.response_metadata?.next_cursor;
       if (!cursor || seenCursors.has(cursor)) {
         break;

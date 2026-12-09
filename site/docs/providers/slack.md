@@ -248,9 +248,7 @@ parent and older replies. Without `threadTs`, response collection reads channel 
 When `includeThread` is enabled, metadata contains the configured thread timestamp.
 
 Thread polling uses Slack's [`conversations.replies`](https://docs.slack.dev/reference/methods/conversations.replies/) method.
-The bot must be a member of the conversation and have the matching history scope:
-`channels:history` for public channels, `groups:history` for private channels,
-`im:history` for direct messages, or `mpim:history` for group direct messages.
+Use a token with access to the conversation and the matching history scope. Check Slack's token restrictions for this method before polling a channel. A bot that can post in a channel may lack permission to read its thread replies.
 
 ```yaml
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
