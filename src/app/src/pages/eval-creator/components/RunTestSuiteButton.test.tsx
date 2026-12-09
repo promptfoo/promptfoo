@@ -404,3 +404,28 @@ it('allows ambient keys only for explicit boolean opt-ins in live local configs'
   expect(JSON.parse(localStorage.getItem('promptfoo')!).state.config.providers).toEqual(expected);
   expect(providers[2].config.useDefaultApiKey).toBeNull();
 });
+
+it('blocks inherited reversed trajectory bounds before submitting', async () => {
+  useStore.getState().updateConfig({
+    defaultTest: {
+      assert: [
+        {
+          type: 'assert-set',
+          assert: [
+            { type: 'not-trajectory:tool-used', value: { pattern: 'lookup', min: 2, max: 1 } },
+          ],
+        },
+      ],
+    },
+  });
+  render(<RunTestSuiteButton />);
+  await clickRun();
+  expect(getCallApiMock()).not.toHaveBeenCalled();
+  expect(screen.getByRole('alert')).toHaveTextContent(/cannot exceed/);
+});
+it('allows disabling an invalid default trajectory check', async () => {
+  await submit({
+    defaultTest: { assert: [{ type: 'trajectory:step-count', value: { min: -1 } }] },
+    tests: [{ options: { disableDefaultAsserts: true } }],
+  });
+});
