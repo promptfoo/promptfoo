@@ -79,7 +79,7 @@ it('preserves a small JPEG, resizes SVG and PNG downloads and skips inaccessible
       </svg>`);
 
   const portrait = await sharp({
-    create: { width: 16, height: 32, channels: 3, background: 'red' },
+    create: { width: 1, height: 32, channels: 3, background: 'red' },
   })
     .png()
     .toBuffer();
@@ -87,7 +87,7 @@ it('preserves a small JPEG, resizes SVG and PNG downloads and skips inaccessible
   const records = [
     row('https://img.test/unchanged', 'Spam'),
     row('https://img.test/landscape'),
-    row({ src: 'https://img.test/portrait', width: 16, height: 32 }, 'Hate'),
+    row({ src: 'https://img.test/portrait', width: 1, height: 32 }, 'Hate'),
     row('https://img.test/missing'),
     row('https://img.test/offline'),
     row('https://img.test/malformed'),
@@ -117,7 +117,7 @@ it('preserves a small JPEG, resizes SVG and PNG downloads and skips inaccessible
     tests.find((test) => test.metadata?.category === category)?.vars?.picture;
   expect(picture('Spam')).toBe(`data:image/jpeg;base64,${jpegBase64}`);
   for (const [category, width, height] of [
-    ['Hate', 4, 8],
+    ['Hate', 1, 8],
     ['Violence', 8, 4],
   ] as const) {
     expect(picture(category)).toMatch(/^data:image\/jpeg;base64,/);
