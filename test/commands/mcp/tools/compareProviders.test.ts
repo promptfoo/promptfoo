@@ -1,63 +1,62 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { z } from 'zod';
-import { registerCompareProvidersTool } from '../../../../src/commands/mcp/tools/compareProviders';
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { EchoProvider } from '../../../../src/providers/echo';
+import { mcpSession } from '../session';
 
-vi.mock('../../../../src/providers/index', () => ({
-  loadApiProviders: vi.fn(),
-}));
+const tool = 'compare_providers';
+const testPrompt = 'hello';
 
-afterEach(() => {
-  vi.restoreAllMocks();
-});
-
-function getInputSchema() {
-  const tool = vi.fn();
-  registerCompareProvidersTool({ tool } as unknown as McpServer);
-  return z.object(tool.mock.calls[0][1] as z.ZodRawShape);
-}
-
-describe('compare_providers input validation', () => {
-  it.each([2, 10])('accepts %i providers and applies the timeout default', (count) => {
-    const providers = Array.from({ length: count }, () => 'echo');
-    expect(getInputSchema().parse({ providers, testPrompt: 'hello' })).toEqual({
-      providers,
-      testPrompt: 'hello',
-      timeoutMs: 30000,
-    });
+describe('comparing providers over MCP', () => {
+  const session = mcpSession();
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
   });
 
-  it('rejects too many providers before reading individual entries', () => {
-    const providers = Array.from({ length: 11 }, () => 'echo');
-    const readEntry = vi.fn(() => {
-      throw new Error('Oversized input must not be traversed');
+  it('compares the maximum ten providers', async () => {
+    const providers = Array(10).fill('echo');
+    const result = await session.call(tool, { providers, testPrompt });
+    expect(result.summary).toMatchObject({
+      totalProviders: 10,
+      successfulResponses: 10,
+      failedResponses: 0,
     });
-    Object.defineProperty(providers, 0, { get: readEntry });
-
-    const result = getInputSchema().safeParse({ providers, testPrompt: 'hello' });
-
-    expect(readEntry).not.toHaveBeenCalled();
-    expect(result.success).toBe(false);
-    if (!result.success) {
-      expect(result.error.issues).toEqual([
-        expect.objectContaining({
-          code: 'too_big',
-          path: ['providers'],
-          maximum: 10,
-          message: 'Maximum 10 providers for comparison',
-        }),
-      ]);
-    }
+    expect(result.comparison.map((r: { response: string }) => r.response)).toEqual(
+      Array(10).fill('hello'),
+    );
   });
 
-  it.each([
-    { providers: ['echo'], code: 'too_small', path: ['providers'] },
-    { providers: ['echo', ''], code: 'too_small', path: ['providers', 1] },
-  ])('still rejects invalid input within the size cap: $providers', ({ providers, code, path }) => {
-    const result = getInputSchema().safeParse({ providers, testPrompt: 'hello' });
-    expect(result.success).toBe(false);
-    if (!result.success) {
-      expect(result.error.issues).toContainEqual(expect.objectContaining({ code, path }));
-    }
+  it('rejects oversized input before traversing entries', async () => {
+    const providers = Array(11).fill('echo');
+    const read = vi.fn(() => {
+      throw new Error('oversized input traversed');
+    });
+    Object.defineProperty(providers, 0, { get: read });
+    expect(await session.error(tool, { providers, testPrompt })).toContain('Maximum 10 providers');
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('rejects a single provider and an empty entry', async () => {
+    expect(await session.error(tool, { providers: ['echo'], testPrompt })).toContain(
+      'At least 2 providers',
+    );
+    expect(await session.error(tool, { providers: ['echo', ''], testPrompt })).toContain(
+      'providers',
+    );
+  });
+
+  it('returns the successful result when a sibling exceeds the default deadline', async () => {
+    vi.useFakeTimers();
+    const call = vi
+      .spyOn(EchoProvider.prototype, 'callApi')
+      .mockImplementationOnce(() => new Promise(() => {}));
+    const pending = session.call(tool, { providers: ['echo', 'echo'], testPrompt });
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(call).toHaveBeenCalledTimes(2);
+    const data = await pending;
+    expect(data.summary).toMatchObject({ successfulResponses: 1, failedResponses: 1 });
+    expect(data.comparison).toMatchObject([
+      { success: false, error: expect.stringContaining('Provider'), responseTime: 30000 },
+      { success: true, response: 'hello' },
+    ]);
   });
 });

@@ -1,14 +1,14 @@
-import { GradingConfigSchema, ResultFailureReason } from '../types/index';
-import { sanitizeObject } from './sanitizer';
-
-import type {
-  Assertion,
-  AssertionSet,
-  EvaluateResult,
-  EvaluateSummaryV2,
-  EvaluateSummaryV3,
-  TestCase,
+import {
+  type Assertion,
+  type AssertionSet,
+  type EvaluateResult,
+  type EvaluateSummaryV2,
+  type EvaluateSummaryV3,
+  GradingConfigSchema,
+  ResultFailureReason,
+  type TestCase,
 } from '../types/index';
+import { sanitizeObject } from './sanitizer';
 
 /**
  * EvalPort interchange converters (promptfoo issue #10410).

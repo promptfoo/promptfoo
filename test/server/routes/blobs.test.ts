@@ -1,804 +1,413 @@
+import { mkdir, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { storeBlob } from '../../../src/blobs';
+import * as database from '../../../src/database';
+import {
+  blobAssetsTable,
+  blobReferencesTable,
+  evalResultsTable,
+  evalsTable,
+} from '../../../src/database/tables';
+import { runDbMigrations } from '../../../src/migrate';
 import { createApp } from '../../../src/server/server';
+import { prepareBlobStore } from '../../blobs/localStore';
+import { clearEvalTables } from '../../util/evalDb';
 import { setupTestServer } from '../../util/testServer';
 
-// Mock dependencies
-vi.mock('../../../src/blobs/extractor');
-vi.mock('../../../src/blobs', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../../src/blobs')>()),
-  getBlobStorageProvider: vi.fn(),
-}));
-vi.mock('../../../src/database');
+const api = setupTestServer(createApp, runDbMigrations);
+const root = '/api/blobs/';
+const library = root + 'library';
+const picker = library + '/evals';
+const signed = 'https://storage.example/';
+const png = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a5K0AAAAASUVORK5CYII=',
+  'base64',
+);
+const wav = Buffer.from(
+  'UklGRiwAAABXQVZFZm10IBAAAAABAAEAwF0AAIC7AAACABAAZGF0YQgAAAABAAIAAwAEAA==',
+  'base64',
+);
+const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAkQBADs=', 'base64');
+const registeredAt = 1704067200000;
+const date = '2024-01-01T00:00:00.000Z';
+const description = 'Review 30%_\\done';
+const latest = 'latest-evaluation';
 
-// Import after mocking
-import { getBlobStorageProvider } from '../../../src/blobs';
-import { isBlobStorageEnabled } from '../../../src/blobs/extractor';
-import { getDb } from '../../../src/database';
+let storage: Awaited<ReturnType<typeof prepareBlobStore>>;
+let db: Awaited<ReturnType<typeof database.getDb>>;
 
-const mockedIsBlobStorageEnabled = vi.mocked(isBlobStorageEnabled);
-const mockedProvider = {
-  providerId: 'test',
-  store: vi.fn(),
-  getByHash: vi.fn(),
-  exists: vi.fn(),
-  deleteByHash: vi.fn(),
-  getUrl: vi.fn(),
-};
-const mockedGetUrl = mockedProvider.getUrl;
-const mockedGetByHash = mockedProvider.getByHash;
-const mockedGetDb = vi.mocked(getDb);
+beforeEach(async () => {
+  vi.stubEnv('PROMPTFOO_INLINE_MEDIA', 'false');
+  db = await database.getDb();
+  await clearEvalTables();
+  storage = await prepareBlobStore();
+});
 
-describe('Blobs Routes', () => {
-  const api = setupTestServer(createApp);
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
 
-  describe('GET /api/blobs/:hash', () => {
-    const validHash = 'a'.repeat(64);
+const download = (hash: string) => api.get(root + hash);
 
-    // Create chainable mock DB that returns assetResult on first .get() and referenceResult on second
-    function createMockDb(assetResult?: any, referenceResult?: any) {
-      let callCount = 0;
-      return {
-        select: vi.fn().mockReturnThis(),
-        from: vi.fn().mockReturnThis(),
-        where: vi.fn().mockReturnThis(),
-        get: vi.fn().mockImplementation(() => {
-          callCount++;
-          return callCount === 1 ? assetResult : referenceResult;
-        }),
-      } as any;
-    }
+async function inline(url: string, mime: string) {
+  const res = await api
+    .get(url)
+    .expect(200)
+    .expect('Content-Type', mime)
+    .expect('X-Content-Type-Options', 'nosniff');
+  expect(res.headers['content-disposition']).toBeUndefined();
+  return res.body;
+}
 
-    function setupDbWithAssetAndReference(
-      asset: Record<string, unknown>,
-      reference: Record<string, unknown> = { evalId: 'eval-123' },
-    ) {
-      mockedIsBlobStorageEnabled.mockReturnValue(true);
-      const mockDb = createMockDb(asset, reference);
-      mockedGetDb.mockReturnValue(mockDb);
-    }
+async function save(data: Buffer, mime: string, evalId?: string) {
+  const { ref } = await storeBlob(data, mime, { evalId });
+  return ref.hash;
+}
 
-    function createBlobResponse(mimeType: string, sizeBytes: number) {
-      return {
-        data: Buffer.alloc(sizeBytes),
-        metadata: {
-          mimeType,
-          sizeBytes,
-          createdAt: new Date().toISOString(),
-          provider: 'local',
-          key: validHash,
-        },
-      };
-    }
+async function list(query: Record<string, unknown> = {}, path = library) {
+  const { body } = await api.get(path).query(query).expect(200);
+  expect(body.success).toBe(true);
+  return body.data;
+}
 
-    beforeEach(() => {
-      vi.resetAllMocks();
-      vi.mocked(getBlobStorageProvider).mockReturnValue(mockedProvider);
-    });
+it('hides the library, picker and stored files when storage is disabled', async () => {
+  const hash = await save(png, 'image/png', 'local');
+  vi.stubEnv('PROMPTFOO_INLINE_MEDIA', 'true');
+  const read = vi.spyOn(storage, 'getByHash');
+  expect(await list()).toEqual({ items: [], total: 0, hasMore: false, blobStorageEnabled: false });
+  expect(await list({}, picker)).toEqual([]);
+  await download(hash).expect(404, { error: 'Blob storage disabled' });
+  expect(read).not.toHaveBeenCalled();
+});
 
-    afterEach(() => {
-      vi.resetAllMocks();
-    });
+describe('serving stored bytes', () => {
+  it('requires both the requested asset and a reference to that hash before reading storage', async () => {
+    await save(gif, 'image/gif', 'other');
+    const hash = (await storage.store(png, 'image/png')).ref.hash;
+    const read = vi.spyOn(storage, 'getByHash');
+    const sign = vi.spyOn(storage, 'getUrl');
+    await download(hash).expect(404, { error: 'Blob not found' });
+    await save(png, 'image/png');
+    await download(hash).expect(403, { error: 'Not authorized to access this blob' });
+    expect(read).not.toHaveBeenCalled();
+    expect(sign).not.toHaveBeenCalled();
 
-    it('should return 404 when blob storage is disabled', async () => {
-      mockedIsBlobStorageEnabled.mockReturnValue(false);
-
-      const response = await api.get(`/api/blobs/${validHash}`);
-
-      expect(response.status).toBe(404);
-      expect(response.body).toEqual({ error: 'Blob storage disabled' });
-    });
-
-    it.each([
-      ['too short', 'abc123'],
-      ['invalid characters', 'g'.repeat(64)],
-      ['too long', 'a'.repeat(65)],
-    ])('should return 400 for invalid hash (%s)', async (_label, hash) => {
-      mockedIsBlobStorageEnabled.mockReturnValue(true);
-
-      const response = await api.get(`/api/blobs/${hash}`);
-
-      expect(response.status).toBe(400);
-      expect(response.body).toHaveProperty('error');
-    });
-
-    it('should return 404 when blob asset not found in DB', async () => {
-      mockedIsBlobStorageEnabled.mockReturnValue(true);
-      mockedGetDb.mockReturnValue(createMockDb(undefined));
-
-      const response = await api.get(`/api/blobs/${validHash}`);
-
-      expect(response.status).toBe(404);
-      expect(response.body).toEqual({ error: 'Blob not found' });
-    });
-
-    it('should return 403 when no reference exists', async () => {
-      const mockAsset = {
-        hash: validHash,
-        mimeType: 'image/png',
-        sizeBytes: 1024,
-        provider: 'local',
-      };
-      mockedIsBlobStorageEnabled.mockReturnValue(true);
-      mockedGetDb.mockReturnValue(createMockDb(mockAsset, undefined));
-
-      const response = await api.get(`/api/blobs/${validHash}`);
-
-      expect(response.status).toBe(403);
-      expect(response.body).toEqual({ error: 'Not authorized to access this blob' });
-    });
-
-    it.each(['image/png', 'video/mp4', 'audio/wav'])(
-      'redirects passive %s when a custom URL is available',
-      async (mimeType) => {
-        setupDbWithAssetAndReference({
-          hash: validHash,
-          mimeType,
-          sizeBytes: 1024,
-          provider: 's3',
-        });
-
-        const presignedUrl = 'https://s3.amazonaws.com/bucket/blob?signature=xyz';
-        mockedGetUrl.mockResolvedValue(presignedUrl);
-        mockedGetByHash.mockResolvedValue(createBlobResponse(mimeType, 1024));
-
-        const response = await api.get(`/api/blobs/${validHash}`);
-
-        expect(response.status).toBe(302);
-        expect(response.header.location).toBe(presignedUrl);
-        expect(mockedGetUrl).toHaveBeenCalledWith(validHash);
-        expect(mockedGetByHash).toHaveBeenCalledExactlyOnceWith(validHash);
-        expect(response.header['content-disposition']).toBeUndefined();
-      },
-    );
-
-    it('should serve blob data directly when no presigned URL', async () => {
-      setupDbWithAssetAndReference({
-        hash: validHash,
-        mimeType: 'image/png',
-        sizeBytes: 1024,
-        provider: 'local',
-      });
-
-      mockedGetUrl.mockResolvedValue(null);
-      mockedGetByHash.mockResolvedValue(createBlobResponse('image/png', 1024));
-
-      const response = await api.get(`/api/blobs/${validHash}`);
-
-      expect(response.status).toBe(200);
-      expect(response.header['content-type']).toBe('image/png');
-      expect(response.header['cache-control']).toBe('public, max-age=31536000, immutable');
-      expect(response.header['accept-ranges']).toBe('none');
-      // Content-Length may be absent if response is gzipped (Express uses transfer-encoding: chunked)
-      expect(
-        response.header['content-length'] === '1024' ||
-          response.header['transfer-encoding'] === 'chunked',
-      ).toBe(true);
-      expect(mockedGetByHash).toHaveBeenCalledExactlyOnceWith(validHash);
-    });
-
-    it('should use fallback MIME type for invalid MIME types', async () => {
-      setupDbWithAssetAndReference(
-        { hash: validHash, mimeType: 'audio/wav.html', sizeBytes: 2048, provider: 'local' },
-        { evalId: 'eval-456' },
-      );
-
-      mockedGetUrl.mockResolvedValue(null);
-      mockedGetByHash.mockResolvedValue(createBlobResponse('audio/wav.html', 2048));
-
-      const response = await api.get(`/api/blobs/${validHash}`);
-
-      expect(response.status).toBe(200);
-      expect(response.header['content-type']).toBe('application/octet-stream');
-      expect(response.header['cache-control']).toBe('public, max-age=31536000, immutable');
-      expect(response.header['accept-ranges']).toBe('none');
-    });
-
-    it('uses registered MIME and reuses stored bytes when passive types disagree', async () => {
-      setupDbWithAssetAndReference(
-        { hash: validHash, mimeType: 'image/png', sizeBytes: 1024, provider: 'local' },
-        { evalId: 'eval-789' },
-      );
-
-      mockedGetUrl.mockResolvedValue('https://storage.example/mismatched-type');
-      // A different stored label must not override registered MIME or authorize a redirect.
-      mockedGetByHash.mockResolvedValue(createBlobResponse('image/jpeg', 2048));
-
-      const response = await api.get(`/api/blobs/${validHash}`);
-
-      expect(response.status).toBe(200);
-      expect(response.header['content-type']).toBe('image/png');
-      expect(mockedGetUrl).not.toHaveBeenCalled();
-      expect(mockedGetByHash).toHaveBeenCalledExactlyOnceWith(validHash);
-      expect(response.header['cache-control']).toBe('public, max-age=31536000, immutable');
-      expect(response.header['accept-ranges']).toBe('none');
-      // Content-Length may be absent if response is gzipped
-      expect(
-        response.header['content-length'] === '2048' ||
-          response.header['transfer-encoding'] === 'chunked',
-      ).toBe(true);
-    });
-
-    it.each([
-      'image/avif',
-      'image/gif',
-      'image/jpeg',
-      'image/png',
-      'image/webp',
-      'video/mp4',
-      'video/ogg',
-      'video/webm',
-      'audio/wav',
-      'audio/x-custom',
-      'IMAGE/PNG',
-    ])('keeps passive %s blobs inline', async (mimeType) => {
-      setupDbWithAssetAndReference({
-        hash: validHash,
-        mimeType,
-        sizeBytes: 16,
-        provider: 'custom',
-      });
-      mockedGetUrl.mockResolvedValue(null);
-      mockedGetByHash.mockResolvedValue(createBlobResponse(mimeType, 16));
-
-      const response = await api.get(`/api/blobs/${validHash}`);
-
-      expect(response.status).toBe(200);
-      expect(response.header['content-type']).toBe(mimeType);
-      expect(response.header['content-disposition']).toBeUndefined();
-      expect(response.header['x-content-type-options']).toBe('nosniff');
-    });
-
-    it.each([
-      'text/html',
-      'image/svg+xml',
-      'application/xhtml+xml',
-      'application/xml',
-      'application/pdf',
-      'text/plain',
-      'application/json',
-      'application/octet-stream',
-      'application/x-custom',
-    ])(
-      'serves non-passive %s metadata as a download without changing its type',
-      async (mimeType) => {
-        // The route preserves registered MIME for valid download types.
-        setupDbWithAssetAndReference({
-          hash: validHash,
-          mimeType,
-          sizeBytes: 16,
-          provider: 'custom',
-        });
-        mockedGetUrl.mockResolvedValue('https://storage.example/active-object');
-        mockedGetByHash.mockResolvedValue({
-          ...createBlobResponse(mimeType, 16),
-          data: Buffer.from('{"fixture":true}'),
-        });
-
-        const response = await api.get(`/api/blobs/${validHash}`);
-
-        expect(response.status).toBe(200);
-        expect(response.header['content-type']).toBe(mimeType);
-        expect(response.header['content-disposition']).toBe('attachment');
-        expect(response.header['x-content-type-options']).toBe('nosniff');
-        expect(mockedGetUrl).not.toHaveBeenCalled();
-      },
-    );
-
-    it('returns 404 when a passive custom URL cannot be generated', async () => {
-      setupDbWithAssetAndReference({
-        hash: validHash,
-        mimeType: 'image/png',
-        sizeBytes: 16,
-        provider: 'custom',
-      });
-      mockedGetUrl.mockRejectedValue(new Error('URL generation failed'));
-      mockedGetByHash.mockResolvedValue(createBlobResponse('image/png', 16));
-
-      const response = await api.get(`/api/blobs/${validHash}`);
-
-      expect(response.status).toBe(404);
-      expect(response.body).toEqual({ error: 'Blob not found' });
-      expect(mockedGetByHash).toHaveBeenCalledExactlyOnceWith(validHash);
-    });
-
-    it('should return 404 when the provider cannot read the blob', async () => {
-      setupDbWithAssetAndReference(
-        { hash: validHash, mimeType: 'text/plain', sizeBytes: 512, provider: 'local' },
-        { evalId: 'eval-error' },
-      );
-
-      mockedGetUrl.mockResolvedValue(null);
-      mockedGetByHash.mockRejectedValue(new Error('File system error'));
-
-      const response = await api.get(`/api/blobs/${validHash}`);
-
-      expect(response.status).toBe(404);
-      expect(response.body).toEqual({ error: 'Blob not found' });
-    });
+    await save(png, 'image/png', 'local');
+    const res = await download(hash)
+      .set('Range', 'bytes=2-4')
+      .expect(200)
+      .expect('Content-Type', 'image/png')
+      .expect('Content-Length', '68')
+      .expect('Cache-Control', 'public, max-age=31536000, immutable')
+      .expect('Accept-Ranges', 'none')
+      .expect('X-Content-Type-Options', 'nosniff');
+    expect(res.headers['content-range']).toBeUndefined();
+    expect(res.body).toEqual(png);
+    expect(read).toHaveBeenCalledExactlyOnceWith(hash);
   });
 
-  describe('GET /api/blobs/library', () => {
-    /**
-     * Create a mock DB for library queries.
-     * The /library route executes 3 chained queries:
-     * 1. COUNT query via .get() → { count: number }
-     * 2. uniqueHashes query via .all() → [{ hash: string }]
-     * 3. items detail query via .all() → full item rows
-     *
-     * We track calls to .get() and .all() to return the right data.
-     */
-    function createLibraryMockDb(
-      countResult: { count: number },
-      uniqueHashes: Array<{ hash: string }>,
-      items: any[],
-    ) {
-      let getAllCallCount = 0;
-      return {
-        select: vi.fn().mockReturnThis(),
-        selectDistinct: vi.fn().mockReturnThis(),
-        from: vi.fn().mockReturnThis(),
-        innerJoin: vi.fn().mockReturnThis(),
-        leftJoin: vi.fn().mockReturnThis(),
-        where: vi.fn().mockReturnThis(),
-        orderBy: vi.fn().mockReturnThis(),
-        limit: vi.fn().mockReturnThis(),
-        offset: vi.fn().mockReturnThis(),
-        get: vi.fn().mockReturnValue(countResult),
-        all: vi.fn().mockImplementation(() => {
-          getAllCallCount++;
-          // First .all() call: uniqueHashes query
-          // Second .all() call: items detail query
-          return getAllCallCount === 1 ? uniqueHashes : items;
-        }),
-      } as any;
-    }
-
-    beforeEach(() => {
-      vi.resetAllMocks();
-    });
-
-    afterEach(() => {
-      vi.resetAllMocks();
-    });
-
-    it('should return empty list with blobStorageEnabled=false when blob storage is disabled', async () => {
-      mockedIsBlobStorageEnabled.mockReturnValue(false);
-
-      const response = await api.get('/api/blobs/library');
-
-      expect(response.status).toBe(200);
-      expect(response.body).toEqual({
-        success: true,
-        data: { items: [], total: 0, hasMore: false, blobStorageEnabled: false },
-      });
-    });
-
-    it('should return 400 for invalid query parameters', async () => {
-      mockedIsBlobStorageEnabled.mockReturnValue(true);
-
-      const response = await api.get('/api/blobs/library?limit=abc');
-
-      expect(response.status).toBe(400);
-      expect(response.body).toEqual({
-        success: false,
-        error: 'Invalid query parameters',
-      });
-    });
-
-    it('should return 400 for invalid type filter', async () => {
-      mockedIsBlobStorageEnabled.mockReturnValue(true);
-
-      const response = await api.get('/api/blobs/library?type=invalid');
-
-      expect(response.status).toBe(400);
-      expect(response.body).toEqual({
-        success: false,
-        error: 'Invalid query parameters',
-      });
-    });
-
-    it('should return empty list when no items match', async () => {
-      mockedIsBlobStorageEnabled.mockReturnValue(true);
-      const mockDb = createLibraryMockDb({ count: 0 }, [], []);
-      mockedGetDb.mockReturnValue(mockDb);
-
-      const response = await api.get('/api/blobs/library');
-
-      expect(response.status).toBe(200);
-      expect(response.body.success).toBe(true);
-      expect(response.body.data.items).toEqual([]);
-      expect(response.body.data.total).toBe(0);
-      expect(response.body.data.hasMore).toBe(false);
-    });
-
-    it('should return items with correct response shape (list mode)', async () => {
-      mockedIsBlobStorageEnabled.mockReturnValue(true);
-
-      const hash1 = 'a'.repeat(64);
-      const items = [
-        {
-          hash: hash1,
-          mimeType: 'image/png',
-          sizeBytes: 1024,
-          createdAt: '2025-01-01 00:00:00',
-          evalId: 'eval-1',
-          testIdx: 0,
-          promptIdx: 0,
-          location: 'response',
-          kind: 'image',
-          evalDescription: 'Test eval',
-          provider: { id: 'openai:gpt-4', label: 'GPT-4' },
-          success: true,
-          score: 0.9,
-        },
-      ];
-
-      const mockDb = createLibraryMockDb({ count: 1 }, [{ hash: hash1 }], items);
-      mockedGetDb.mockReturnValue(mockDb);
-
-      const response = await api.get('/api/blobs/library');
-
-      expect(response.status).toBe(200);
-      expect(response.body.success).toBe(true);
-      expect(response.body.data.total).toBe(1);
-      expect(response.body.data.hasMore).toBe(false);
-
-      const item = response.body.data.items[0];
-      expect(item.hash).toBe(hash1);
-      expect(item.mimeType).toBe('image/png');
-      expect(item.sizeBytes).toBe(1024);
-      expect(item.kind).toBe('image');
-      expect(item.url).toBe(`/api/blobs/${hash1}`);
-      expect(item.context.evalId).toBe('eval-1');
-      expect(item.context.evalDescription).toBe('Test eval');
-      expect(item.context.provider).toBe('GPT-4');
-      expect(item.context.pass).toBe(true);
-      expect(item.context.score).toBe(0.9);
-      // Detail-only fields should NOT be in list responses
-      expect(item.context.prompt).toBeUndefined();
-      expect(item.context.variables).toBeUndefined();
-      expect(item.context.graderResults).toBeUndefined();
-      expect(item.context.latencyMs).toBeUndefined();
-      expect(item.context.cost).toBeUndefined();
-    });
-
-    it('should return detail fields when hash filter is provided', async () => {
-      mockedIsBlobStorageEnabled.mockReturnValue(true);
-
-      const hash1 = 'a'.repeat(64);
-      const items = [
-        {
-          hash: hash1,
-          mimeType: 'image/png',
-          sizeBytes: 1024,
-          createdAt: '2025-01-01 00:00:00',
-          evalId: 'eval-1',
-          testIdx: 0,
-          promptIdx: 0,
-          location: 'response',
-          kind: 'image',
-          evalDescription: 'Test eval',
-          provider: { id: 'openai:gpt-4', label: 'GPT-4' },
-          prompt: { raw: 'Generate an image' },
-          success: true,
-          score: 0.9,
-          gradingResult: null,
-          testCase: { vars: { prompt: 'test' } },
-          latencyMs: 500,
-          cost: 0.01,
-        },
-      ];
-
-      const mockDb = createLibraryMockDb({ count: 1 }, [{ hash: hash1 }], items);
-      mockedGetDb.mockReturnValue(mockDb);
-
-      const response = await api.get(`/api/blobs/library?hash=${hash1}`);
-
-      expect(response.status).toBe(200);
-      const item = response.body.data.items[0];
-      expect(item.context.prompt).toBe('Generate an image');
-      expect(item.context.variables).toEqual({ prompt: 'test' });
-      expect(item.context.latencyMs).toBe(500);
-      expect(item.context.cost).toBe(0.01);
-    });
-
-    it('should handle string provider format (legacy)', async () => {
-      mockedIsBlobStorageEnabled.mockReturnValue(true);
-
-      const hash1 = 'b'.repeat(64);
-      const items = [
-        {
-          hash: hash1,
-          mimeType: 'audio/wav',
-          sizeBytes: 2048,
-          createdAt: 1700000000,
-          evalId: 'eval-2',
-          testIdx: 0,
-          promptIdx: 0,
-          location: null,
-          kind: null,
-          evalDescription: null,
-          provider: 'openai:tts-1',
-          prompt: null,
-          success: null,
-          score: null,
-          gradingResult: null,
-          testCase: null,
-          latencyMs: null,
-          cost: null,
-        },
-      ];
-
-      const mockDb = createLibraryMockDb({ count: 1 }, [{ hash: hash1 }], items);
-      mockedGetDb.mockReturnValue(mockDb);
-
-      const response = await api.get('/api/blobs/library');
-
-      expect(response.status).toBe(200);
-      const item = response.body.data.items[0];
-      expect(item.context.provider).toBe('openai:tts-1');
-      // Kind should be derived from mimeType when not set in reference
-      expect(item.kind).toBe('audio');
-    });
-
-    it('should indicate hasMore when more items exist beyond the page', async () => {
-      mockedIsBlobStorageEnabled.mockReturnValue(true);
-
-      const hash1 = 'c'.repeat(64);
-      const items = [
-        {
-          hash: hash1,
-          mimeType: 'image/jpeg',
-          sizeBytes: 512,
-          createdAt: '2025-06-01 12:00:00',
-          evalId: 'eval-3',
-          testIdx: 0,
-          promptIdx: 0,
-          location: null,
-          kind: 'image',
-          evalDescription: null,
-          provider: null,
-          prompt: null,
-          success: null,
-          score: null,
-          gradingResult: null,
-          testCase: null,
-          latencyMs: null,
-          cost: null,
-        },
-      ];
-
-      // Total is 5 but only 1 returned (limit=1, offset=0)
-      const mockDb = createLibraryMockDb({ count: 5 }, [{ hash: hash1 }], items);
-      mockedGetDb.mockReturnValue(mockDb);
-
-      const response = await api.get('/api/blobs/library?limit=1');
-
-      expect(response.status).toBe(200);
-      expect(response.body.data.total).toBe(5);
-      expect(response.body.data.hasMore).toBe(true);
-      expect(response.body.data.items).toHaveLength(1);
-    });
-
-    it('should accept valid filter parameters', async () => {
-      mockedIsBlobStorageEnabled.mockReturnValue(true);
-      const mockDb = createLibraryMockDb({ count: 0 }, [], []);
-      mockedGetDb.mockReturnValue(mockDb);
-
-      // Type filter
-      const res1 = await api.get('/api/blobs/library?type=image');
-      expect(res1.status).toBe(200);
-
-      // Sort parameters
-      const res2 = await api.get('/api/blobs/library?sortField=sizeBytes&sortOrder=asc');
-      expect(res2.status).toBe(200);
-
-      // Eval filter
-      const res3 = await api.get('/api/blobs/library?evalId=some-eval-id');
-      expect(res3.status).toBe(200);
-
-      // Hash filter (deep link)
-      const hash = 'd'.repeat(64);
-      const res4 = await api.get(`/api/blobs/library?hash=${hash}`);
-      expect(res4.status).toBe(200);
-    });
-
-    it('should handle grading results in detail response', async () => {
-      mockedIsBlobStorageEnabled.mockReturnValue(true);
-
-      const hash1 = 'e'.repeat(64);
-      const items = [
-        {
-          hash: hash1,
-          mimeType: 'image/png',
-          sizeBytes: 1024,
-          createdAt: '2025-01-01 00:00:00',
-          evalId: 'eval-grading',
-          testIdx: 0,
-          promptIdx: 0,
-          location: null,
-          kind: 'image',
-          evalDescription: null,
-          provider: null,
-          prompt: null,
-          success: true,
-          score: 0.75,
-          gradingResult: {
-            componentResults: [
-              { pass: true, score: 1.0, reason: 'Looks good', assertion: { type: 'human' } },
-              { pass: false, score: 0.5, reason: 'Low quality' },
-            ],
-          },
-          testCase: null,
-          latencyMs: null,
-          cost: null,
-        },
-      ];
-
-      const mockDb = createLibraryMockDb({ count: 1 }, [{ hash: hash1 }], items);
-      mockedGetDb.mockReturnValue(mockDb);
-
-      // Use hash filter to trigger detail mode
-      const response = await api.get(`/api/blobs/library?hash=${hash1}`);
-
-      expect(response.status).toBe(200);
-      const item = response.body.data.items[0];
-      expect(item.context.graderResults).toHaveLength(2);
-      expect(item.context.graderResults[0]).toEqual({
-        name: 'human',
-        pass: true,
-        score: 1.0,
-        reason: 'Looks good',
-      });
-      expect(item.context.graderResults[1]).toEqual({
-        name: 'Grader 2',
-        pass: false,
-        score: 0.5,
-        reason: 'Low quality',
-      });
-    });
-
-    it('should return 500 on database error', async () => {
-      mockedIsBlobStorageEnabled.mockReturnValue(true);
-      mockedGetDb.mockImplementation(() => {
-        throw new Error('Database connection failed');
-      });
-
-      const response = await api.get('/api/blobs/library');
-
-      expect(response.status).toBe(500);
-    });
+  it('serves registered MIME with retained bytes when the passive types disagree', async () => {
+    await storage.store(png, 'image/jpeg');
+    const hash = await save(png, 'image/png', 'local');
+    const sign = vi.spyOn(storage, 'getUrl').mockResolvedValue(signed);
+    const read = vi.spyOn(storage, 'getByHash');
+    expect(await inline(root + hash, 'image/png')).toEqual(png);
+    expect(sign).not.toHaveBeenCalled();
+    expect(read).toHaveBeenCalledExactlyOnceWith(hash);
   });
 
-  describe('GET /api/blobs/library/evals', () => {
-    function createEvalsMockDb(evals: any[]) {
-      return {
-        selectDistinct: vi.fn().mockReturnThis(),
-        from: vi.fn().mockReturnThis(),
-        innerJoin: vi.fn().mockReturnThis(),
-        where: vi.fn().mockReturnThis(),
-        orderBy: vi.fn().mockReturnThis(),
-        limit: vi.fn().mockReturnThis(),
-        all: vi.fn().mockReturnValue(evals),
-      } as any;
-    }
+  it.each([
+    'IMAGE/AVIF',
+    'image/jpeg',
+    'image/png',
+    'image/webp',
+    'video/mp4',
+    'video/ogg',
+    'video/webm',
+    'audio/wav',
+    'audio/x-custom',
+  ])('serves registered %s bytes inline or redirects to their signed URL', async (mime) => {
+    await storage.store(png, mime.toUpperCase());
+    const hash = await save(png, mime, 'local');
+    expect(await inline(root + hash, mime)).toEqual(png);
 
-    beforeEach(() => {
-      vi.resetAllMocks();
-    });
-
-    afterEach(() => {
-      vi.resetAllMocks();
-    });
-
-    it('should return empty array when blob storage is disabled', async () => {
-      mockedIsBlobStorageEnabled.mockReturnValue(false);
-
-      const response = await api.get('/api/blobs/library/evals');
-
-      expect(response.status).toBe(200);
-      expect(response.body).toEqual({ success: true, data: [] });
-    });
-
-    it('should return 400 for invalid query parameters', async () => {
-      mockedIsBlobStorageEnabled.mockReturnValue(true);
-
-      const response = await api.get('/api/blobs/library/evals?limit=abc');
-
-      expect(response.status).toBe(400);
-      expect(response.body).toEqual({
-        success: false,
-        error: 'Invalid query parameters',
-      });
-    });
-
-    it('should return evals with correct shape', async () => {
-      mockedIsBlobStorageEnabled.mockReturnValue(true);
-
-      const mockEvals = [
-        {
-          evalId: 'eval-abc-123',
-          description: 'Image generation test',
-          createdAt: '2025-06-15 10:30:00',
-        },
-        {
-          evalId: 'eval-def-456',
-          description: null,
-          createdAt: 1700000000,
-        },
-      ];
-
-      const mockDb = createEvalsMockDb(mockEvals);
-      mockedGetDb.mockReturnValue(mockDb);
-
-      const response = await api.get('/api/blobs/library/evals');
-
-      expect(response.status).toBe(200);
-      expect(response.body.success).toBe(true);
-      expect(response.body.data).toHaveLength(2);
-
-      // First eval with description
-      expect(response.body.data[0].evalId).toBe('eval-abc-123');
-      expect(response.body.data[0].description).toBe('Image generation test');
-      expect(response.body.data[0].createdAt).toBeDefined();
-
-      // Second eval falls back to truncated ID
-      expect(response.body.data[1].evalId).toBe('eval-def-456');
-      expect(response.body.data[1].description).toBe('Eval eval-def');
-    });
-
-    it('should respect custom limit parameter', async () => {
-      mockedIsBlobStorageEnabled.mockReturnValue(true);
-      const mockDb = createEvalsMockDb([]);
-      mockedGetDb.mockReturnValue(mockDb);
-
-      const response = await api.get('/api/blobs/library/evals?limit=5');
-
-      expect(response.status).toBe(200);
-      expect(mockDb.limit).toHaveBeenCalledWith(5);
-    });
-
-    it('should return 500 on database error', async () => {
-      mockedIsBlobStorageEnabled.mockReturnValue(true);
-      mockedGetDb.mockImplementation(() => {
-        throw new Error('Database connection failed');
-      });
-
-      const response = await api.get('/api/blobs/library/evals');
-
-      expect(response.status).toBe(500);
-    });
-
-    it('should pass search query to where clause', async () => {
-      mockedIsBlobStorageEnabled.mockReturnValue(true);
-      const mockDb = createEvalsMockDb([]);
-      mockedGetDb.mockReturnValue(mockDb);
-
-      const response = await api.get('/api/blobs/library/evals?search=test');
-
-      expect(response.status).toBe(200);
-      expect(mockDb.where).toHaveBeenCalled();
-    });
-
-    it('should not add where clause when search is empty', async () => {
-      mockedIsBlobStorageEnabled.mockReturnValue(true);
-      const mockDb = createEvalsMockDb([]);
-      mockedGetDb.mockReturnValue(mockDb);
-
-      const response = await api.get('/api/blobs/library/evals');
-
-      expect(response.status).toBe(200);
-      // where is called with undefined (no conditions)
-      expect(mockDb.where).toHaveBeenCalledWith(undefined);
-    });
-
-    it('should reject search strings exceeding max length', async () => {
-      mockedIsBlobStorageEnabled.mockReturnValue(true);
-
-      const longSearch = 'a'.repeat(201);
-      const response = await api.get(`/api/blobs/library/evals?search=${longSearch}`);
-
-      expect(response.status).toBe(400);
-    });
+    vi.spyOn(storage, 'getUrl').mockImplementation(async (key) => signed + key);
+    const read = vi.spyOn(storage, 'getByHash');
+    await download(hash)
+      .expect(302)
+      .expect('Location', signed + hash);
+    expect(read).toHaveBeenCalledExactlyOnceWith(hash);
   });
+
+  it.each([
+    'text/html',
+    'image/svg+xml',
+    'application/xhtml+xml',
+    'application/xml',
+    'application/pdf',
+    'text/plain',
+    'application/json',
+    'application/octet-stream',
+    'application/x-custom',
+    'audio/wav.html',
+  ])('forces a download for %s even when storage can issue a signed URL', async (mime) => {
+    const hash = await save(Buffer.from('{}'), mime, 'local');
+    const sign = vi.spyOn(storage, 'getUrl').mockResolvedValue(signed);
+    await download(hash)
+      .expect(200)
+      .expect('Content-Type', mime === 'audio/wav.html' ? 'application/octet-stream' : mime)
+      .expect('Content-Disposition', 'attachment')
+      .expect('X-Content-Type-Options', 'nosniff');
+    expect(sign).not.toHaveBeenCalled();
+  });
+
+  it('rejects a storage response containing text in place of bytes', async () => {
+    const hash = await save(png, 'image/png', 'local');
+    const { metadata } = await storage.getByHash(hash);
+    vi.spyOn(storage, 'getByHash').mockResolvedValue({
+      data: 'private text' as unknown as Buffer,
+      metadata,
+    });
+    await download(hash).expect(500, { error: 'Failed to serve blob' });
+  });
+
+  it('hides signing failures and missing bytes behind the public 404', async () => {
+    const hash = await save(png, 'image/png', 'local');
+    const sign = vi
+      .spyOn(storage, 'getUrl')
+      .mockRejectedValueOnce(new Error('private storage details'))
+      .mockResolvedValue(signed);
+    const missing = { error: 'Blob not found' };
+    await download(hash).expect(404, missing);
+    await storage.deleteByHash(hash);
+    await download(hash).expect(404, missing);
+    expect(sign).toHaveBeenCalledOnce();
+  });
+});
+
+async function seedLibrary() {
+  await db.insert(evalsTable).values([
+    { id: 'first', description, createdAt: registeredAt, results: {}, config: {} },
+    { id: latest, createdAt: registeredAt + 1000, results: {}, config: {} },
+  ]);
+  // Equal timestamps, reverse hash insertion order and reverse lexical reference IDs.
+  const second = await save(gif, 'image/gif', 'first');
+  const hash = await save(png, 'image/png');
+  const other = await save(Buffer.from('PDF'), 'application/pdf', latest);
+  await save(Buffer.from('orphan'), 'image/png');
+  await db.update(blobAssetsTable).set({ createdAt: registeredAt });
+  const ref = {
+    blobHash: hash,
+    location: 'response',
+    testIdx: 0,
+    promptIdx: 0,
+    createdAt: registeredAt,
+  };
+  await db.insert(blobReferencesTable).values([
+    { ...ref, id: 'z', evalId: 'first' },
+    { ...ref, id: 'a', evalId: latest, testIdx: 2, promptIdx: 3 },
+  ]);
+  return { hash, second, other };
+}
+
+it('paginates unique referenced images with deterministic ties and independent size sorting', async () => {
+  const { hash, second, other } = await seedLibrary();
+  const query = { type: 'image', limit: 1 };
+  const first = await list(query);
+  const next = await list({ ...query, offset: 1 });
+  expect(first).toMatchObject({
+    items: [{ hash, context: { evalId: latest } }],
+    total: 2,
+    hasMore: true,
+  });
+  expect(next).toMatchObject({ items: [{ hash: second }], total: 2, hasMore: false });
+  const sorted = await list({ type: 'image', sortField: 'sizeBytes', sortOrder: 'asc' });
+  expect(sorted).toMatchObject({ items: [{ hash: second }, { hash }], total: 2, hasMore: false });
+  expect(await inline(sorted.items[0].url, 'image/gif')).toEqual(gif);
+  expect(await inline(sorted.items[1].url, 'image/png')).toEqual(png);
+  expect(
+    await list({ sortField: 'sizeBytes', sortOrder: 'asc', offset: 1, limit: 1 }),
+  ).toMatchObject({
+    items: [{ hash: second }],
+    total: 3,
+    hasMore: true,
+  });
+  expect(await list({ type: 'other' })).toMatchObject({
+    items: [{ hash: other, kind: 'other' }],
+    total: 1,
+  });
+  expect(await list({ type: 'audio' })).toEqual({ items: [], total: 0, hasMore: false });
+});
+
+async function registerOld(hash: string) {
+  await db
+    .insert(blobAssetsTable)
+    .values({ hash, sizeBytes: wav.length, mimeType: 'audio/wav', provider: storage.providerId });
+  await db.insert(blobReferencesTable).values({ id: 'legacy', blobHash: hash, evalId: 'local' });
+}
+
+it('serves uppercase stored hashes and SQL timestamps without a matching result', async () => {
+  const hash = 'F654FB928697C8BBE75AA400A4912E9C25C1AD9F7B8E5FF39700FE4CB7520E6F';
+  const file = storage.getFilePath(hash);
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, wav);
+  await registerOld(hash);
+  await db.run("UPDATE blob_assets SET created_at = '2021-02-03 04:05:06'");
+  const { items } = await list({ hash, type: 'audio' });
+  expect(items).toMatchObject([{ hash, kind: 'audio', createdAt: '2021-02-03T04:05:06.000Z' }]);
+  expect(items[0].context).toEqual({ evalId: 'local' });
+  expect(await inline(items[0].url, 'audio/wav')).toEqual(wav);
+});
+
+it.each(['a'.repeat(63), 'x'.repeat(64)])(
+  'refuses malformed stored hash %s in library responses',
+  async (hash) => {
+    await registerOld(hash);
+    await api.get(library).expect(500, { error: 'Failed to list media library' });
+  },
+);
+
+it('filters by evaluation and joins its matching result, returning heavy fields only for details', async () => {
+  const { hash } = await seedLibrary();
+  const grade = { pass: false, score: 0, reason: 'Incorrect' };
+  const second = { pass: true, score: 1, reason: 'Valid shape' };
+  const result = {
+    evalId: 'first',
+    testIdx: 0,
+    promptIdx: 0,
+    success: false,
+    score: 0,
+    latencyMs: 0,
+    cost: 0,
+    provider: { id: 'assistant', label: 'Model' },
+    prompt: { raw: 'draw {{shape}}', label: 'shape' },
+    testCase: { vars: { shape: 'square', n: 0 } },
+    gradingResult: {
+      ...grade,
+      componentResults: [
+        { ...grade, assertion: { type: 'equals' as const, value: 'square' } },
+        second,
+      ],
+    },
+  };
+  await db.insert(evalResultsTable).values([
+    { ...result, id: 'wrong-prompt', promptIdx: 1 },
+    { ...result, id: 'wrong-test', testIdx: 1 },
+    { ...result, id: 'matched' },
+    {
+      ...result,
+      id: 'legacy',
+      evalId: latest,
+      testIdx: 2,
+      promptIdx: 3,
+      success: true,
+      score: 0.9,
+      latencyMs: 500,
+      cost: 0.01,
+    },
+  ]);
+  await db.run("UPDATE eval_results SET provider = '\"legacy provider\"' WHERE id = 'legacy'");
+  const context = {
+    evalId: 'first',
+    evalDescription: description,
+    provider: 'Model',
+    testIdx: 0,
+    promptIdx: 0,
+    location: 'response',
+    pass: false,
+    score: 0,
+  };
+  const item = {
+    hash,
+    url: root + hash,
+    mimeType: 'image/png',
+    sizeBytes: 68,
+    kind: 'image',
+    createdAt: date,
+    context,
+  };
+  expect(await list({ evalId: 'first', limit: 1 })).toEqual({
+    items: [item],
+    total: 2,
+    hasMore: true,
+  });
+  const detail = {
+    ...context,
+    prompt: 'draw {{shape}}',
+    variables: { shape: 'square', n: '0' },
+    latencyMs: 0,
+    cost: 0,
+    graderResults: [
+      { name: 'equals', ...grade },
+      { name: 'Grader 2', ...second },
+    ],
+  };
+  expect(await list({ evalId: 'first', hash })).toEqual({
+    items: [{ ...item, context: detail }],
+    total: 1,
+    hasMore: false,
+  });
+  await db.run("UPDATE blob_assets SET created_at = 1704067200 WHERE mime_type = 'image/png'");
+  const {
+    items: [shared],
+  } = await list({ hash });
+  expect(shared.createdAt).toBe(date);
+  expect(shared.context).toMatchObject({
+    evalId: latest,
+    testIdx: 2,
+    promptIdx: 3,
+    provider: 'legacy provider',
+    pass: true,
+    score: 0.9,
+    latencyMs: 500,
+    cost: 0.01,
+  });
+});
+
+it('offers distinct referenced evaluations and searches literally by description or ID', async () => {
+  await seedLibrary();
+  const recent = {
+    evalId: latest,
+    description: 'Eval latest-e',
+    createdAt: '2024-01-01T00:00:01.000Z',
+  };
+  const first = { evalId: 'first', description, createdAt: date };
+  expect(await list({ search: '' }, picker)).toEqual([recent, first]);
+  expect(await list({ limit: 1 }, picker)).toEqual([recent]);
+  for (const search of ['%', '_', '\\', 'view']) {
+    expect(await list({ search }, picker)).toEqual([first]);
+  }
+  expect(await list({ search: 'evaluation' }, picker)).toEqual([recent]);
+});
+
+it('bounds eval picker results while allowing the 501st item used to detect truncation', async () => {
+  const blobHash = await save(png, 'image/png');
+  const evals = Array.from({ length: 502 }, (_, n) => ({ id: String(n), config: {}, results: {} }));
+  await db.insert(evalsTable).values(evals);
+  await db
+    .insert(blobReferencesTable)
+    .values(evals.map(({ id }) => ({ id, blobHash, evalId: id })));
+  expect(await list({ limit: 501 }, picker)).toHaveLength(501);
+});
+
+it('rejects traversal, invalid library filters and oversized picker requests', async () => {
+  await api.get(root + '..%2Fetc%2Fpasswd').expect(400);
+  const error = { success: false, error: 'Invalid query parameters' };
+  for (const query of [{ type: 'document' }, { limit: 101 }, { hash: 'x'.repeat(64) }]) {
+    await api.get(library).query(query).expect(400, error);
+  }
+  await api.get(picker).query({ limit: 502 }).expect(400, error);
+  await api
+    .get(picker)
+    .query({ search: 'x'.repeat(201) })
+    .expect(400, error);
+});
+
+it('returns public errors when a library query fails', async () => {
+  vi.spyOn(database, 'getDb').mockRejectedValue(new Error('private database details'));
+  await api.get(library).expect(500, { error: 'Failed to list media library' });
+  await api.get(picker).expect(500, { error: 'Failed to list evals' });
 });
