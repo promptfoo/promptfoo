@@ -936,6 +936,8 @@ Span names come from your application's instrumentation, so choose patterns that
 names in your traces. An explicit filter can also include an operation that Promptfoo would
 otherwise leave out.
 
+Depth-limited trace reads exclude spans whose parent chain contains a cycle while preserving unrelated valid branches. Reads without a depth limit retain these spans for inspection.
+
 ### Strategy-Specific Configuration
 
 Different attack strategies can use different tracing settings:
