@@ -579,7 +579,7 @@ function parseFinalFaithfulnessVerdicts(
   const parsedVerdicts: FaithfulnessVerdict[] = [];
   const seenOrdinals = new Set<number>();
   let pendingOrdinal: string | undefined;
-  let hasConjunction = false;
+  let requireCompleteList = false;
   const addOrdinal = (explicitOrdinal: number | undefined): boolean => {
     if (explicitOrdinal === undefined) {
       return true;
@@ -612,7 +612,7 @@ function parseFinalFaithfulnessVerdicts(
       return undefined;
     }
     if (commaVerdicts) {
-      hasConjunction ||= commaVerdicts.hasConjunction;
+      requireCompleteList ||= commaVerdicts.hasConjunction;
       for (const { ordinal: explicitOrdinal, verdict } of commaVerdicts.entries) {
         if (!addOrdinal(explicitOrdinal)) {
           return undefined;
@@ -626,13 +626,18 @@ function parseFinalFaithfulnessVerdicts(
       const verdict = parseFaithfulnessVerdict(chunk);
       if (verdict) {
         parsedVerdicts.push(verdict);
+      } else if (/\p{L}/u.test(chunk)) {
+        // Unparsed text could be a malformed verdict if any slots are missing.
+        requireCompleteList = true;
       }
     }
     if (parsedVerdicts.length > expectedCount) {
       return undefined;
     }
   }
-  return hasConjunction && parsedVerdicts.length !== expectedCount ? undefined : parsedVerdicts;
+  return requireCompleteList && parsedVerdicts.length !== expectedCount
+    ? undefined
+    : parsedVerdicts;
 }
 
 export async function matchesContextFaithfulness(
