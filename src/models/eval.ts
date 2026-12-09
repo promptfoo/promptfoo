@@ -225,7 +225,7 @@ export function combineFilterConditions(
     return filterConditions[0].condition;
   }
 
-  // SQL binds AND tighter than OR, so flat text such as `a AND b OR c` does not
+  // SQL binds AND tighter than OR, so flat text such as `a OR b AND c` does not
   // mean the left-to-right fold this function performs. Group both sides at every
   // step so the emitted SQL evaluates in the order the UI describes.
   return filterConditions.reduce((acc, { condition: cond, logicOperator }, idx) => {
