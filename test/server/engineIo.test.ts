@@ -201,6 +201,66 @@ describe('Socket.IO transports', () => {
     }
   });
 
+  it('rejects noncanonical WebSocket versions and still delivers a valid client update', async () => {
+    const connected = vi.fn();
+    io.on('connection', connected);
+    for (const version of ['0xd', '013']) {
+      const outgoing = request(`${endpoint}?EIO=4&transport=websocket`, {
+        agent: false,
+        signal: AbortSignal.timeout(2000),
+        headers: {
+          Connection: 'Upgrade',
+          Upgrade: 'websocket',
+          'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==',
+          'Sec-WebSocket-Version': version,
+        },
+      });
+      try {
+        const status = await new Promise<number | undefined>((resolve, reject) => {
+          outgoing.once('error', reject);
+          outgoing.once('upgrade', (_response, socket) => {
+            socket.destroy();
+            reject(new Error(`Unexpected upgrade for version ${version}`));
+          });
+          outgoing.once('response', (response) => {
+            response.once('error', reject);
+            response.once('end', () => resolve(response.statusCode));
+            response.resume();
+          });
+          outgoing.end();
+        });
+        expect(status).toBe(400);
+        expect(io.engine.clientsCount).toBe(0);
+        expect(connected).not.toHaveBeenCalled();
+      } finally {
+        outgoing.destroy();
+      }
+    }
+
+    const client = createClient(endpoint.replace('/socket.io/', ''), {
+      autoConnect: false,
+      transports: ['websocket'],
+      reconnection: false,
+      timeout: 1000,
+    });
+    const updates: unknown[] = [];
+    client.on('update', (update: unknown) => updates.push(update));
+    try {
+      client.connect();
+      await vi.waitFor(() => expect(client.connected).toBe(true));
+      expect(client.io.engine.transport.name).toBe('websocket');
+      expect(connected).toHaveBeenCalledTimes(1);
+      const update = { evalId: 'after-rejected-upgrade' };
+      io.emit('update', update);
+      await vi.waitFor(() => expect(updates).toEqual([update]));
+    } finally {
+      client.disconnect();
+      client.removeAllListeners();
+      io.off('connection', connected);
+    }
+    await vi.waitFor(() => expect(io.engine.clientsCount).toBe(0));
+  });
+
   it.each(['throw', 'reject'])('returns a bad request when middleware fails (%s)', async (mode) => {
     io.engine.use(() => {
       const error = new Error('middleware failure');
