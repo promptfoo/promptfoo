@@ -17,8 +17,8 @@
     "cors": "^2.8.6",
     "dotenv": "^17.2.3",
     "express": "^5.3.0",
-    "openai": "^7.20.0",
-    "ws": "^8.23.0"
+    "openai": "^7.65.0",
+    "ws": "^8.23.1"
   },
   "devDependencies": {
     "nodemon": "^3.1.11"
