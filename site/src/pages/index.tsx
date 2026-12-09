@@ -33,11 +33,6 @@ function HomepageHeader() {
     <header className={clsx('hero', styles.heroBanner)}>
       <div className="container">
         <div className={styles.heroContent}>
-          {/*
-          <div className={styles.heroEyebrow}>
-            Shift left AI security for enterprise teams
-          </div>
-          */}
           <h1 className={styles.heroTitle}>Ship agents, not vulnerabilities</h1>
           <p className={styles.heroSubtitle}>
             Automated testing that finds & fixes AI risk in development
@@ -435,7 +430,6 @@ function SolutionSection() {
   return (
     <section id="solution" className={styles.solutionSection}>
       <div className="container">
-        <div className={styles.sectionEyebrow}>THE PROMPTFOO APPROACH</div>
         <h2 className={styles.sectionTitle}>
           AI security testing built into
           <br />
@@ -527,7 +521,6 @@ function CommunitySection() {
   return (
     <section className={styles.communitySection}>
       <div className="container">
-        <div className={styles.sectionEyebrow}>THREAT INTELLIGENCE AT GLOBAL SCALE</div>
         <h2 className={styles.sectionTitle}>
           Built on the world's largest
           <br />
@@ -649,7 +642,6 @@ function AsSeenOnSection() {
   return (
     <section className={styles.asSeenOnSection}>
       <div className="container">
-        <div className={styles.sectionEyebrow}>Used by the best</div>
         <h2 className={styles.sectionTitle}>Trusted by AI Leaders</h2>
         <p className={styles.sectionSubtitle}>
           See how teams at OpenAI and Anthropic use Promptfoo to build better AI applications.
@@ -804,7 +796,6 @@ function PersonaSection() {
   return (
     <section className={styles.personaSection}>
       <div className="container">
-        <div className={styles.sectionEyebrow}>SOLUTIONS FOR EVERY TEAM</div>
         <h2 className={styles.sectionTitle}>Security that works for everyone</h2>
         <p className={styles.sectionSubtitle}>
           Whether you're building AI security strategy or writing code, Promptfoo meets you where
