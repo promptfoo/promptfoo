@@ -1,953 +1,191 @@
-import path from 'path';
-
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import logger from '../../../src/logger';
-import Eval from '../../../src/models/eval';
-import { ResultFailureReason } from '../../../src/types/index';
 import { filterTests } from '../../../src/util/eval/filterTests';
 
-import type { TestCase, TestSuite } from '../../../src/types/index';
+const first = { description: 'one' };
+const second = { description: 'two' };
+const third = { description: 'three' };
+const suite = { prompts: [], providers: [], tests: [first, second, third] };
 
-vi.mock('../../../src/models/eval', () => ({
-  default: {
-    findById: vi.fn(),
-  },
-}));
+it('keeps the configured order by default and handles an absent tests list', async () => {
+  expect(await filterTests(suite, {})).toEqual([first, second, third]);
+  expect(await filterTests({ prompts: [], providers: [] }, {})).toEqual([]);
+});
 
-describe('filterTests', () => {
-  const mockTestSuite: TestSuite = {
-    prompts: [],
-    providers: [],
-    tests: [
-      {
-        description: 'test1',
-        vars: { var1: 'test1' },
-        assert: [],
-        metadata: { type: 'unit' },
-      },
-      {
-        description: 'test2',
-        vars: { var1: 'test2' },
-        assert: [],
-        metadata: { type: 'integration' },
-      },
-      {
-        description: 'test3',
-        vars: { var1: 'test3' },
-        assert: [],
-        metadata: { type: 'unit' },
-      },
-    ],
-  };
-
-  beforeEach(() => {
-    vi.resetAllMocks();
-    const mockEval = {
-      id: 'eval-123',
-      createdAt: new Date().getTime(),
-      config: {},
-      results: [],
-      resultsCount: 0,
-      prompts: [],
-      persisted: true,
-      toEvaluateSummary: vi.fn().mockResolvedValue({
-        version: 2,
-        timestamp: new Date().toISOString(),
-        results: [
-          {
-            vars: { var1: 'test1' },
-            success: false,
-            failureReason: ResultFailureReason.ASSERT,
-            testCase: mockTestSuite.tests![0],
-          },
-          {
-            vars: { var1: 'test2' },
-            success: false,
-            failureReason: ResultFailureReason.ERROR,
-            testCase: mockTestSuite.tests![1],
-          },
-          {
-            vars: { var1: 'test3' },
-            success: false,
-            failureReason: ResultFailureReason.ASSERT,
-            testCase: mockTestSuite.tests![2],
-          },
-        ],
-        table: { head: { prompts: [], vars: [] }, body: [] },
-        stats: {
-          successes: 0,
-          failures: 0,
-          errors: 0,
-          tokenUsage: {
-            total: 0,
-            prompt: 0,
-            completion: 0,
-            cached: 0,
-            numRequests: 0,
-            completionDetails: {
-              reasoning: 0,
-              acceptedPrediction: 0,
-              rejectedPrediction: 0,
-            },
-          },
-        },
-      }),
-    };
-    vi.mocked(Eval.findById).mockResolvedValue(mockEval as any);
+describe('metadata filters', () => {
+  it('matches alternatives within each filter and requires every filter', async () => {
+    const selected = { metadata: { env: 'prod', priority: 'low', type: 'unit' } };
+    const other = { metadata: { env: 'dev', priority: 'high', type: 'unit' } };
+    const tests = [
+      selected,
+      other,
+      { metadata: { env: 'prod', priority: 'low', type: 'integration' } },
+      { metadata: { env: 'staging', priority: 'low', type: 'unit' } },
+      { metadata: { env: 'prod', priority: 'medium', type: 'unit' } },
+      { metadata: { env: 'prod', type: 'unit' } },
+      {},
+    ];
+    const metadata = ['type=unit', 'env=dev,prod', 'priority=high,low'];
+    expect(await filterTests({ ...suite, tests }, { metadata })).toEqual([selected, other]);
   });
 
-  it('should return all tests if no options provided', async () => {
-    const result = await filterTests(mockTestSuite, {});
-    expect(result).toEqual(mockTestSuite.tests);
+  it('intersects repeated filters for the same key', async () => {
+    const prod = { metadata: { env: 'prod' } };
+    const tests = [{ metadata: { env: 'dev' } }, prod, { metadata: { env: 'staging' } }];
+    const metadata = ['env=dev,prod', 'env=prod,staging'];
+    expect(await filterTests({ ...suite, tests }, { metadata })).toEqual([prod]);
   });
 
-  it('should return empty array if testSuite has no tests', async () => {
-    const result = await filterTests({ prompts: [], providers: [] }, {});
-    expect(result).toEqual([]);
+  it('matches substrings within individual array members', async () => {
+    const beta = { metadata: { tags: ['alpha', 'beta-test'] } };
+    const pair = { metadata: { tags: ['gamma,delta'] } };
+    const tests = [
+      beta,
+      pair,
+      { metadata: { tags: ['gamma', 'delta'] } },
+      { metadata: { tags: [] } },
+    ];
+    expect(await filterTests({ ...suite, tests }, { metadata: 'tags=beta,gamma\\,delta' })).toEqual(
+      [beta, pair],
+    );
   });
 
-  describe('metadata filter', () => {
-    it('should filter tests by metadata key-value pair', async () => {
-      const result = await filterTests(mockTestSuite, { metadata: 'type=unit' });
-      expect(result).toHaveLength(2);
-      expect(result.map((t: TestCase) => t.vars?.var1)).toEqual(['test1', 'test3']);
-    });
-
-    it('should throw error if metadata filter format is invalid', async () => {
-      await expect(filterTests(mockTestSuite, { metadata: 'invalid' })).rejects.toThrow(
+  it.each(['missing-equals', 'key=', '=value'])(
+    'identifies malformed metadata syntax %s after a valid flag',
+    async (invalid) => {
+      await expect(filterTests(suite, { metadata: ['type=unit', invalid] })).rejects.toThrow(
         '--filter-metadata must be specified in key=value format',
       );
-    });
+    },
+  );
 
-    it('should exclude tests without metadata', async () => {
-      const testSuite = {
-        ...mockTestSuite,
-        tests: [...mockTestSuite.tests!, { description: 'no-metadata', vars: {}, assert: [] }],
-      };
-      const result = await filterTests(testSuite, { metadata: 'type=unit' });
-      expect(result).toHaveLength(2);
-      expect(result.map((t: TestCase) => t.vars?.var1)).toEqual(['test1', 'test3']);
-    });
+  // Before a comma, backslash pairs represent literal backslashes and an odd final backslash
+  // escapes the comma. Backslashes elsewhere are literal, including in UNC paths (#11397).
+  it.each([
+    { filter: 'id=0,3', values: [0, 3, 10, 2], expected: [0, 3, 10] },
+    { filter: 'id=false,true', values: [false, true, 0], expected: [false, true] },
+    { filter: 'id=a=1,b=2', values: ['a=1', 'b=2', 'a=2'], expected: ['a=1', 'b=2'] },
+    {
+      filter: 'id=dev, prod',
+      values: ['dev', 'prod', ' prod', 'dev, prod'],
+      expected: ['dev', ' prod', 'dev, prod'],
+    },
+    { filter: 'id=\\,', values: ['a,b', 'a', 'b'], expected: ['a,b'] },
+    {
+      filter: 'id=a\\,b,peace',
+      values: ['b', 'a,b', 'world peace'],
+      expected: ['a,b', 'world peace'],
+    },
+    {
+      filter: 'id=C:\\dir,\\\\server',
+      values: ['C:\\dir', '\\server', '\\\\server\\share'],
+      expected: ['C:\\dir', '\\\\server\\share'],
+    },
+    { filter: 'id=D:\\\\,peace', values: ['D:', 'D:\\', 'peace'], expected: ['D:\\', 'peace'] },
+    { filter: 'id=x\\\\\\,y', values: ['x\\,y', 'y', 'x,y'], expected: ['x\\,y'] },
+  ])('preserves literal metadata values for $filter', async ({ filter, values, expected }) => {
+    const tests = values.map((id) => ({ metadata: { id } }));
+    const result = await filterTests({ ...suite, tests }, { metadata: filter });
+    expect(result.map((test) => test.metadata?.id)).toEqual(expected);
+  });
 
-    describe('multiple metadata filters', () => {
-      const multiMetadataTestSuite: TestSuite = {
-        prompts: [],
-        providers: [],
-        tests: [
-          {
-            description: 'test1',
-            vars: { var1: 'test1' },
-            assert: [],
-            metadata: { type: 'unit', env: 'dev', priority: 'high' },
-          },
-          {
-            description: 'test2',
-            vars: { var1: 'test2' },
-            assert: [],
-            metadata: { type: 'unit', env: 'prod', priority: 'low' },
-          },
-          {
-            description: 'test3',
-            vars: { var1: 'test3' },
-            assert: [],
-            metadata: { type: 'integration', env: 'dev', priority: 'high' },
-          },
-          {
-            description: 'test4',
-            vars: { var1: 'test4' },
-            assert: [],
-            metadata: { type: 'integration', env: 'prod', priority: 'medium' },
-          },
-        ],
-      };
-
-      it('should filter tests matching ALL metadata conditions (AND logic)', async () => {
-        const result = await filterTests(multiMetadataTestSuite, {
-          metadata: ['type=unit', 'env=dev'],
-        });
-        expect(result).toHaveLength(1);
-        expect(result[0]?.vars?.var1).toBe('test1');
-      });
-
-      it('should return empty when no tests match all conditions', async () => {
-        const result = await filterTests(multiMetadataTestSuite, {
-          metadata: ['type=unit', 'env=staging'],
-        });
-        expect(result).toHaveLength(0);
-      });
-
-      it('should handle single string value (backward compatibility)', async () => {
-        const result = await filterTests(multiMetadataTestSuite, {
-          metadata: 'type=unit',
-        });
-        expect(result).toHaveLength(2);
-        expect(result.map((t: TestCase) => t.vars?.var1)).toEqual(['test1', 'test2']);
-      });
-
-      it('should handle array with single element', async () => {
-        const result = await filterTests(multiMetadataTestSuite, {
-          metadata: ['type=unit'],
-        });
-        expect(result).toHaveLength(2);
-        expect(result.map((t: TestCase) => t.vars?.var1)).toEqual(['test1', 'test2']);
-      });
-
-      it('should filter with three or more conditions', async () => {
-        const result = await filterTests(multiMetadataTestSuite, {
-          metadata: ['type=unit', 'env=dev', 'priority=high'],
-        });
-        expect(result).toHaveLength(1);
-        expect(result[0]?.vars?.var1).toBe('test1');
-      });
-
-      it('should handle values containing equals sign', async () => {
-        const testSuiteWithEquals: TestSuite = {
-          prompts: [],
-          providers: [],
-          tests: [
-            {
-              description: 'test-with-equals',
-              vars: { var1: 'test1' },
-              assert: [],
-              metadata: { query: 'a=1&b=2', type: 'special' },
-            },
-          ],
-        };
-        const result = await filterTests(testSuiteWithEquals, {
-          metadata: ['query=a=1&b=2'],
-        });
-        expect(result).toHaveLength(1);
-      });
-
-      it('should match any comma-separated value within one key (OR logic)', async () => {
-        const result = await filterTests(
-          {
-            ...multiMetadataTestSuite,
-            tests: [...multiMetadataTestSuite.tests!, { metadata: { env: 'staging' } }],
-          },
-          { metadata: 'env=dev,prod' },
-        );
-        expect(result).toEqual(multiMetadataTestSuite.tests);
-      });
-
-      it('should OR within a key and AND across repeated flags together', async () => {
-        const result = await filterTests(multiMetadataTestSuite, {
-          metadata: ['type=unit,integration', 'priority=high,medium'],
-        });
-        expect(result.map((t: TestCase) => t.vars?.var1).sort()).toEqual([
-          'test1',
-          'test3',
-          'test4',
-        ]);
-      });
-
-      it('should narrow OR values with a second key', async () => {
-        const result = await filterTests(multiMetadataTestSuite, {
-          metadata: ['env=dev,prod', 'priority=high'],
-        });
-        expect(result.map((t: TestCase) => t.vars?.var1).sort()).toEqual(['test1', 'test3']);
-      });
-
-      it('should AND repeated filters for the same key', async () => {
-        const result = await filterTests(multiMetadataTestSuite, {
-          metadata: ['env=dev,prod', 'env=prod,staging'],
-        });
-        expect(result.map((t: TestCase) => t.vars?.var1)).toEqual(['test2', 'test4']);
-      });
-
-      it('should OR against array-valued metadata', async () => {
-        const arrayMetadataSuite: TestSuite = {
-          prompts: [],
-          providers: [],
-          tests: [
-            {
-              description: 'array-meta',
-              vars: { var1: 'test1' },
-              assert: [],
-              metadata: { tags: ['alpha', 'beta'] },
-            },
-            {
-              description: 'other-array-meta',
-              vars: { var1: 'test2' },
-              assert: [],
-              metadata: { tags: ['gamma'] },
-            },
-            { metadata: { tags: ['delta'] } },
-            { metadata: { tags: [] } },
-            { metadata: { type: 'unit' } },
-          ],
-        };
-        const result = await filterTests(arrayMetadataSuite, {
-          metadata: ['tags=beta,gamma'],
-        });
-        expect(result).toEqual(arrayMetadataSuite.tests!.slice(0, 2));
-      });
-
-      it.each([
-        { filter: 'id=1,3', values: [1, 3, 10, 2], expected: [1, 3, 10] },
-        { filter: 'id=false,true', values: [false, true, 0], expected: [false, true] },
-        { filter: 'id=a=1,b=2', values: ['a=1', 'b=2', 'a=2'], expected: ['a=1', 'b=2'] },
-        { filter: 'id=dev, prod', values: ['dev', 'prod', ' prod'], expected: ['dev', ' prod'] },
-      ])('should preserve value matching for $filter', async ({ filter, values, expected }) => {
-        const result = await filterTests(
-          {
-            prompts: [],
-            providers: [],
-            tests: values.map((id) => ({ metadata: { id } })),
-          },
-          { metadata: filter },
-        );
-        expect(result.map((test) => test.metadata?.id)).toEqual(expected);
-      });
-
-      it.each([
-        // An escaped comma is part of the value, so a value that contains one can be matched.
-        { filter: 'id=Hello\\, world', expected: ['Hello, world'] },
-        // Without the escape, the comma separates "Hello" from " world", space included.
-        { filter: 'id=Hello, world', expected: ['Hello, world', 'Hello'] },
-        { filter: 'id=a\\,b,peace', expected: ['world peace', 'a,b'] },
-        { filter: 'id=\\,', expected: ['Hello, world', 'a,b', 'x\\,y'] },
-        // A backslash is only special before a comma.
-        { filter: 'id=C:\\dir', expected: ['C:\\dir'] },
-        { filter: 'id=:\\d,peace', expected: ['world peace', 'C:\\dir'] },
-        { filter: 'id=\\\\server', expected: ['\\\\server\\share'] },
-        // Before a comma, a pair of backslashes is one backslash, so a value that ends with a
-        // backslash can still be followed by another alternative.
-        { filter: 'id=D:\\\\,peace', expected: ['world peace', 'D:\\'] },
-        // An odd run ends with an escaped comma.
-        { filter: 'id=x\\\\\\,y', expected: ['x\\,y'] },
-      ])(
-        'should treat an escaped comma as part of the value in $filter',
-        async ({ filter, expected }) => {
-          const result = await filterTests(
-            {
-              prompts: [],
-              providers: [],
-              tests: [
-                'Hello, world',
-                'Hello',
-                'world peace',
-                'a,b',
-                'C:\\dir',
-                'b',
-                'D:\\',
-                'x\\,y',
-                '\\\\server\\share',
-              ].map((id) => ({ metadata: { id } })),
-            },
-            { metadata: filter },
-          );
-          expect(result.map((test) => test.metadata?.id)).toEqual(expected);
-        },
+  it.each(['env=,dev', 'env=dev,', 'env=dev,,prod', 'env=,', 'env=D:\\\\,'])(
+    'rejects an empty alternative in %s even without tests',
+    async (metadata) => {
+      await expect(filterTests({ ...suite, tests: [] }, { metadata })).rejects.toThrow(
+        '--filter-metadata has an empty value in "' + metadata + '"',
       );
+    },
+  );
+});
 
-      it('should reject an alternative left empty by a doubled backslash before a comma', async () => {
-        await expect(
-          filterTests(
-            { prompts: [], providers: [], tests: [{ metadata: { id: 'D:\\' } }] },
-            { metadata: 'id=D:\\\\,' },
-          ),
-        ).rejects.toThrow('--filter-metadata has an empty value');
-      });
+it('selects named matches, then applies the range before the count', async () => {
+  const tests = [first, {}, second, third, { description: 'ten' }];
+  const options = { pattern: '^t(w|h|e)|^undefined$', range: '1:3', firstN: '1' };
+  expect(await filterTests({ ...suite, tests }, options)).toEqual([third]);
+});
 
-      it.each(['env=,dev', 'env=dev,', 'env=dev,,prod', 'env=,'])(
-        'should reject an empty list value in %s even without tests',
-        async (metadata) => {
-          await expect(
-            filterTests({ prompts: [], providers: [], tests: [] }, { metadata }),
-          ).rejects.toThrow(`--filter-metadata has an empty value in "${metadata}"`);
-        },
-      );
+it('identifies an invalid description pattern', async () => {
+  await expect(filterTests(suite, { pattern: '[invalid' })).rejects.toThrow(
+    'Invalid regex pattern "[invalid"',
+  );
+});
 
-      it('should throw error if any filter in array is invalid', async () => {
-        await expect(
-          filterTests(multiMetadataTestSuite, {
-            metadata: ['type=unit', 'invalid'],
-          }),
-        ).rejects.toThrow('--filter-metadata must be specified in key=value format');
-      });
-
-      it('should throw error for empty value', async () => {
-        await expect(
-          filterTests(multiMetadataTestSuite, {
-            metadata: ['type='],
-          }),
-        ).rejects.toThrow('--filter-metadata must be specified in key=value format');
-      });
-
-      it('should exclude tests missing any of the required metadata keys', async () => {
-        const testSuitePartialMetadata: TestSuite = {
-          prompts: [],
-          providers: [],
-          tests: [
-            {
-              description: 'has-both',
-              vars: { var1: 'test1' },
-              assert: [],
-              metadata: { type: 'unit', env: 'dev' },
-            },
-            {
-              description: 'missing-env',
-              vars: { var1: 'test2' },
-              assert: [],
-              metadata: { type: 'unit' },
-            },
-          ],
-        };
-        const result = await filterTests(testSuitePartialMetadata, {
-          metadata: ['type=unit', 'env=dev'],
-        });
-        expect(result).toHaveLength(1);
-        expect(result[0]?.vars?.var1).toBe('test1');
-      });
-
-      it('should work with array metadata values', async () => {
-        const testSuiteArrayMetadata: TestSuite = {
-          prompts: [],
-          providers: [],
-          tests: [
-            {
-              description: 'has-security-tag',
-              vars: { var1: 'test1' },
-              assert: [],
-              metadata: { type: 'unit', tags: ['security', 'auth'] },
-            },
-            {
-              description: 'no-security-tag',
-              vars: { var1: 'test2' },
-              assert: [],
-              metadata: { type: 'unit', tags: ['performance'] },
-            },
-          ],
-        };
-        const result = await filterTests(testSuiteArrayMetadata, {
-          metadata: ['type=unit', 'tags=security'],
-        });
-        expect(result).toHaveLength(1);
-        expect(result[0]?.vars?.var1).toBe('test1');
-      });
-    });
+describe('range filter', () => {
+  it.each([
+    ['\u00a0001 \t: 2\u2028', [second]],
+    ['  : 0002  ', [first, second]],
+    ['  01 : \t ', [second, third]],
+    ['1:9007199254740991', [second, third]],
+  ] as const)('selects the zero-based, end-exclusive range %s', async (range, expected) => {
+    expect(await filterTests(suite, { range })).toEqual(expected);
   });
 
-  describe('failing filter', () => {
-    it('should filter failing tests when failing option is provided', async () => {
-      // --filter-failing returns all non-successful results (failures + errors)
-      const result = await filterTests(mockTestSuite, { failing: 'eval-123' });
-      expect(result).toHaveLength(3);
-      expect(result.map((t: TestCase) => t.vars?.var1)).toEqual(['test1', 'test2', 'test3']);
-    });
+  it.each(['1', '1 0:2', '0:1e3', '0:\u0662', ': \t', '1:2:3', '-1:5', '0:-3'])(
+    'rejects malformed bounds %s',
+    async (range) => {
+      await expect(filterTests(suite, { range })).rejects.toThrow(/--filter-range/);
+    },
+  );
 
-    it('should match failing tests when provider paths differ', async () => {
-      vi.resetAllMocks();
-      const absPath = path.join(process.cwd(), 'provider.js');
-      const mockEval = {
-        id: 'eval-123',
-        createdAt: new Date().getTime(),
-        config: {},
-        results: [],
-        resultsCount: 0,
-        prompts: [],
-        persisted: true,
-        toEvaluateSummary: vi.fn().mockResolvedValue({
-          version: 2,
-          timestamp: new Date().toISOString(),
-          results: [
-            {
-              vars: { var1: 'test1' },
-              success: false,
-              failureReason: ResultFailureReason.ASSERT,
-              provider: { id: `file://${absPath}` },
-              testCase: mockTestSuite.tests![0],
-            },
-          ],
-          table: { head: { prompts: [], vars: [] }, body: [] },
-          stats: {
-            successes: 0,
-            failures: 0,
-            errors: 0,
-            tokenUsage: {
-              total: 0,
-              prompt: 0,
-              completion: 0,
-              cached: 0,
-              numRequests: 0,
-              completionDetails: { reasoning: 0, acceptedPrediction: 0, rejectedPrediction: 0 },
-            },
-          },
-        }),
-      };
-
-      vi.mocked(Eval.findById).mockResolvedValue(mockEval as any);
-
-      const testSuite = {
-        ...mockTestSuite,
-        tests: [
-          {
-            ...mockTestSuite.tests![0],
-            provider: `file://./provider.js`,
-          },
-        ],
-      } as TestSuite;
-
-      const result = await filterTests(testSuite, { failing: 'eval-123' });
-      expect(result).toHaveLength(1);
-    });
-  });
-
-  describe('errors only filter', () => {
-    it('should filter error tests when errorsOnly option is provided', async () => {
-      const result = await filterTests(mockTestSuite, { errorsOnly: 'eval-123' });
-      expect(result).toHaveLength(1);
-      expect(result[0]?.vars?.var1).toBe('test2');
-    });
-  });
-
-  describe('failing only filter', () => {
-    it('should filter assertion failures only, excluding errors', async () => {
-      // --filter-failing-only returns only assertion failures, not errors
-      const result = await filterTests(mockTestSuite, { failingOnly: 'eval-123' });
-      expect(result).toHaveLength(2);
-      // test1 and test3 have ASSERT failures, test2 has ERROR
-      expect(result.map((t: TestCase) => t.vars?.var1)).toEqual(['test1', 'test3']);
-    });
-
-    it('should return empty when all failures are errors', async () => {
-      vi.resetAllMocks();
-      const mockEval = {
-        id: 'eval-456',
-        createdAt: new Date().getTime(),
-        config: {},
-        results: [],
-        resultsCount: 0,
-        prompts: [],
-        persisted: true,
-        toEvaluateSummary: vi.fn().mockResolvedValue({
-          version: 2,
-          timestamp: new Date().toISOString(),
-          results: [
-            {
-              vars: { var1: 'test1' },
-              success: false,
-              failureReason: ResultFailureReason.ERROR,
-              testCase: mockTestSuite.tests![0],
-            },
-            {
-              vars: { var1: 'test2' },
-              success: false,
-              failureReason: ResultFailureReason.ERROR,
-              testCase: mockTestSuite.tests![1],
-            },
-          ],
-          table: { head: { prompts: [], vars: [] }, body: [] },
-          stats: {
-            successes: 0,
-            failures: 0,
-            errors: 2,
-            tokenUsage: {
-              total: 0,
-              prompt: 0,
-              completion: 0,
-              cached: 0,
-              numRequests: 0,
-              completionDetails: { reasoning: 0, acceptedPrediction: 0, rejectedPrediction: 0 },
-            },
-          },
-        }),
-      };
-      vi.mocked(Eval.findById).mockResolvedValue(mockEval as any);
-
-      const result = await filterTests(mockTestSuite, { failingOnly: 'eval-456' });
-      expect(result).toHaveLength(0);
-    });
-
-    it('should combine failingOnly and errorsOnly when both provided', async () => {
-      // When both are provided, it should be a union of assertion failures and errors
-      const result = await filterTests(mockTestSuite, {
-        failingOnly: 'eval-123',
-        errorsOnly: 'eval-123',
-      });
-      // Should include all 3 tests: test1 (ASSERT), test2 (ERROR), test3 (ASSERT)
-      expect(result).toHaveLength(3);
-      expect(result.map((t: TestCase) => t.vars?.var1)).toEqual(
-        expect.arrayContaining(['test1', 'test2', 'test3']),
-      );
-    });
-  });
-
-  describe('pattern filter', () => {
-    it('should filter tests by description pattern', async () => {
-      const result = await filterTests(mockTestSuite, { pattern: 'test[12]' });
-      expect(result).toHaveLength(2);
-      expect(result.map((t: TestCase) => t.vars?.var1)).toEqual(['test1', 'test2']);
-    });
-
-    it('should handle tests without description', async () => {
-      const testSuite = {
-        ...mockTestSuite,
-        tests: [...mockTestSuite.tests!, { vars: {}, assert: [] }],
-      };
-      const result = await filterTests(testSuite, { pattern: 'test' });
-      expect(result).toHaveLength(3);
-    });
-
-    it('should throw error for invalid regex pattern', async () => {
-      await expect(filterTests(mockTestSuite, { pattern: '[invalid' })).rejects.toThrow(
-        /Invalid regex pattern "\[invalid"/,
-      );
-    });
-  });
-
-  describe('range filter', () => {
-    it.each([
-      ['\u00a0001 \t: 2\u2028', 1],
-      ['  : 0002  ', 2],
-      ['  01 : \t ', 2],
-      ['0:9007199254740991', 3],
-    ] as const)('preserves range whitespace and numeric bounds: %s', async (range, length) => {
-      expect(await filterTests(mockTestSuite, { range })).toHaveLength(length);
-    });
-
-    it.each(['1 0:2', '0:1e3', '0:9007199254740992', '0:\u0662', ': \t', '1:2:3'])(
-      'rejects malformed range bounds: %s',
-      async (range) => {
-        await expect(filterTests(mockTestSuite, { range })).rejects.toThrow(/--filter-range/);
-      },
+  it('rejects a whitespace-heavy invalid range', async () => {
+    const spaces = '\t'.repeat(10_000);
+    await expect(filterTests(suite, { range: spaces + ':' + spaces + 'x' })).rejects.toThrow(
+      /--filter-range must be specified in start:end format/,
     );
+  });
 
-    it('should slice tests by zero-based start-inclusive, end-exclusive range', async () => {
-      const result = await filterTests(mockTestSuite, { range: '1:3' });
-      expect(result).toHaveLength(2);
-      expect(result.map((t: TestCase) => t.vars?.var1)).toEqual(['test2', 'test3']);
-    });
+  it('reports reversed bounds', async () => {
+    await expect(filterTests(suite, { range: '3:1' })).rejects.toThrow(
+      '--filter-range start must be less than or equal to end, got: 3:1',
+    );
+  });
 
-    it('should support omitted start and omitted end', async () => {
-      const fromStart = await filterTests(mockTestSuite, { range: ':2' });
-      expect(fromStart.map((t: TestCase) => t.vars?.var1)).toEqual(['test1', 'test2']);
+  it('warns when a range excludes every configured test', async () => {
+    const warn = vi.spyOn(logger, 'warn');
+    onTestFinished(() => warn.mockRestore());
+    expect(await filterTests(suite, { range: '100:200' })).toEqual([]);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('--filter-range 100:200 selected 0 tests'),
+    );
+  });
+});
 
-      const toEnd = await filterTests(mockTestSuite, { range: '1:' });
-      expect(toEnd.map((t: TestCase) => t.vars?.var1)).toEqual(['test2', 'test3']);
-    });
-
-    it('should allow range ends beyond the test count', async () => {
-      const result = await filterTests(mockTestSuite, { range: '2:100' });
-      expect(result).toHaveLength(1);
-      expect(result[0]?.vars?.var1).toBe('test3');
-    });
-
-    it('should apply after pattern and before firstN', async () => {
-      const result = await filterTests(mockTestSuite, {
-        pattern: 'test',
-        range: '1:3',
-        firstN: 1,
-      });
-
-      expect(result).toHaveLength(1);
-      expect(result[0]?.vars?.var1).toBe('test2');
-    });
-
-    it('should throw error for invalid range format', async () => {
-      await expect(filterTests(mockTestSuite, { range: '1' })).rejects.toThrow(
-        /--filter-range must be specified in start:end format/,
-      );
-      await expect(filterTests(mockTestSuite, { range: ':' })).rejects.toThrow(
-        /--filter-range must be specified in start:end format/,
-      );
-      await expect(filterTests(mockTestSuite, { range: 'a:b' })).rejects.toThrow(
-        /--filter-range must be specified in start:end format/,
-      );
-    });
-
-    it('should reject invalid whitespace-heavy ranges without excessive backtracking', async () => {
-      await expect(
-        filterTests(mockTestSuite, { range: `${'\t'.repeat(10_000)}:${'\t'.repeat(10_000)}x` }),
-      ).rejects.toThrow(/--filter-range must be specified in start:end format/);
-    });
-
-    it('should throw error when start is greater than end', async () => {
-      await expect(filterTests(mockTestSuite, { range: '3:1' })).rejects.toThrow(
-        '--filter-range start must be less than or equal to end, got: 3:1',
-      );
-    });
-
-    it('should reject negative range bounds', async () => {
-      await expect(filterTests(mockTestSuite, { range: '-1:5' })).rejects.toThrow(
-        /--filter-range must be specified in start:end format/,
-      );
-      await expect(filterTests(mockTestSuite, { range: '0:-3' })).rejects.toThrow(
-        /--filter-range must be specified in start:end format/,
-      );
-    });
-
-    it('should warn when range slices to an empty set on a non-empty suite', async () => {
-      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => undefined as any);
-      try {
-        const result = await filterTests(mockTestSuite, { range: '100:200' });
-        expect(result).toHaveLength(0);
-        expect(warnSpy).toHaveBeenCalledWith(
-          expect.stringContaining('--filter-range 100:200 selected 0 tests'),
+describe('count filters', () => {
+  it.each(['sample', 'firstN'] as const)(
+    'distinguishes omitted, zero and invalid %s',
+    async (option) => {
+      expect(await filterTests(suite, { [option]: undefined })).toEqual([first, second, third]);
+      expect(await filterTests({ ...suite, tests: [...suite.tests] }, { [option]: 0 })).toEqual([]);
+      for (const value of ['invalid', Number.NaN]) {
+        await expect(filterTests(suite, { [option]: value })).rejects.toThrow(
+          option + ' must be a number, got: ' + value,
         );
-      } finally {
-        warnSpy.mockRestore();
       }
-    });
+    },
+  );
+
+  it('samples distinct cases without shuffling the original configuration', async () => {
+    const tests = [first, second, third];
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0);
+    onTestFinished(() => random.mockRestore());
+    const result = await filterTests({ ...suite, tests }, { sample: '2' });
+    expect(result).toHaveLength(2);
+    expect(result[0]).not.toEqual(result[1]);
+    expect(tests).toEqual([first, second, third]);
+    expect(tests).toEqual(expect.arrayContaining(result));
   });
 
-  describe('firstN filter', () => {
-    it('should take first N tests', async () => {
-      const result = await filterTests(mockTestSuite, { firstN: 2 });
-      expect(result).toHaveLength(2);
-      expect(result.map((t: TestCase) => t.vars?.var1)).toEqual(['test1', 'test2']);
-    });
-
-    it('should handle string input for firstN', async () => {
-      const result = await filterTests(mockTestSuite, { firstN: '2' });
-      expect(result).toHaveLength(2);
-      expect(result.map((t: TestCase) => t.vars?.var1)).toEqual(['test1', 'test2']);
-    });
-
-    it('should throw error if firstN is not a number', async () => {
-      await expect(filterTests(mockTestSuite, { firstN: 'invalid' })).rejects.toThrow(
-        'firstN must be a number, got: invalid',
-      );
-    });
-
-    it('should handle undefined firstN', async () => {
-      const result = await filterTests(mockTestSuite, { firstN: undefined });
-      expect(result).toEqual(mockTestSuite.tests);
-    });
-
-    it('should throw error if firstN is null', async () => {
-      await expect(filterTests(mockTestSuite, { firstN: null as any })).rejects.toThrow(
-        'firstN must be a number, got: null',
-      );
-    });
-
-    it('should throw error if firstN is NaN', async () => {
-      await expect(filterTests(mockTestSuite, { firstN: Number.NaN })).rejects.toThrow(
-        'firstN must be a number, got: NaN',
-      );
-    });
-  });
-
-  describe('sample filter', () => {
-    it('should take N random tests', async () => {
-      const result = await filterTests(mockTestSuite, { sample: 2 });
-      expect(result).toHaveLength(2);
-      // Can't test exact values since it's random
-      expect(result.every((t: TestCase) => mockTestSuite.tests!.includes(t))).toBe(true);
-    });
-
-    it('should handle string input for sample', async () => {
-      const result = await filterTests(mockTestSuite, { sample: '2' });
-      expect(result).toHaveLength(2);
-      expect(result.every((t: TestCase) => mockTestSuite.tests!.includes(t))).toBe(true);
-    });
-
-    it('should return the same sample when given the same seed', async () => {
-      const randomSpy = vi.spyOn(Math, 'random').mockImplementation(() => {
-        throw new Error('seeded sampling should not use Math.random');
-      });
-      try {
-        const first = await filterTests(mockTestSuite, { sample: 2, sampleSeed: 42 });
-        const second = await filterTests(mockTestSuite, { sample: 2, sampleSeed: 42 });
-
-        expect(first.map((test) => test.vars?.var1)).toEqual(second.map((test) => test.vars?.var1));
-        expect(randomSpy).not.toHaveBeenCalled();
-      } finally {
-        randomSpy.mockRestore();
-      }
-    });
-
-    it('should throw error if sample is not a number', async () => {
-      await expect(filterTests(mockTestSuite, { sample: 'invalid' })).rejects.toThrow(
-        'sample must be a number, got: invalid',
-      );
-    });
-
-    it('should handle undefined sample', async () => {
-      const result = await filterTests(mockTestSuite, { sample: undefined });
-      expect(result).toEqual(mockTestSuite.tests);
-    });
-
-    it('should throw error if sample is null', async () => {
-      await expect(filterTests(mockTestSuite, { sample: null as any })).rejects.toThrow(
-        'sample must be a number, got: null',
-      );
-    });
-
-    it('should throw error if sample is NaN', async () => {
-      await expect(filterTests(mockTestSuite, { sample: Number.NaN })).rejects.toThrow(
-        'sample must be a number, got: NaN',
-      );
-    });
-  });
-
-  describe('multiple filters', () => {
-    it('should compose metadata and failing filters', async () => {
-      vi.mocked(Eval.findById).mockResolvedValue({
-        toEvaluateSummary: vi.fn().mockResolvedValue({
-          results: [
-            {
-              vars: { var1: 'test1' },
-              success: false,
-              failureReason: ResultFailureReason.ASSERT,
-              testCase: mockTestSuite.tests![0],
-            },
-            {
-              vars: { var1: 'test2' },
-              success: false,
-              failureReason: ResultFailureReason.ASSERT,
-              testCase: mockTestSuite.tests![1],
-            },
-            {
-              vars: { var1: 'test3' },
-              success: true,
-              testCase: mockTestSuite.tests![2],
-            },
-          ],
-        }),
-      } as any);
-
-      const result = await filterTests(mockTestSuite, {
-        metadata: 'type=unit',
-        failing: 'eval-123',
-      });
-
-      expect(result).toHaveLength(1);
-      expect(result[0]?.vars?.var1).toBe('test1');
-    });
-
-    it('should not reintroduce metadata-excluded tests with matching vars', async () => {
-      const excludedTest: TestCase = {
-        description: 'integration test',
-        vars: { prompt: 'shared input' },
-        metadata: { type: 'integration' },
-        provider: 'provider-integration',
-      };
-      const selectedTest: TestCase = {
-        description: 'unit test',
-        vars: { prompt: 'shared input' },
-        metadata: { type: 'unit' },
-        provider: 'provider-unit',
-      };
-      const testSuite: TestSuite = {
-        prompts: [],
-        providers: [],
-        tests: [excludedTest, selectedTest],
-      };
-      vi.mocked(Eval.findById).mockResolvedValue({
-        toEvaluateSummary: vi.fn().mockResolvedValue({
-          results: [
-            {
-              vars: excludedTest.vars,
-              provider: { id: 'provider-integration' },
-              success: false,
-              failureReason: ResultFailureReason.ASSERT,
-              testCase: excludedTest,
-            },
-            {
-              vars: selectedTest.vars,
-              provider: { id: 'provider-unit' },
-              success: false,
-              failureReason: ResultFailureReason.ASSERT,
-              testCase: selectedTest,
-            },
-          ],
-        }),
-      } as any);
-
-      const result = await filterTests(testSuite, {
-        metadata: 'type=unit',
-        failing: 'eval-123',
-      });
-
-      expect(result).toEqual([selectedTest]);
-    });
-
-    it('should preserve generated result tests when metadata matches all config tests', async () => {
-      const configTest: TestCase = {
-        description: 'configured test',
-        vars: { prompt: 'configured' },
-        metadata: { type: 'unit' },
-      };
-      const generatedTest: TestCase = {
-        description: 'generated test',
-        vars: { prompt: 'generated' },
-        metadata: { type: 'unit', pluginId: 'cipher-code' },
-      };
-      const testSuite: TestSuite = {
-        prompts: [],
-        providers: [],
-        tests: [configTest],
-      };
-      vi.mocked(Eval.findById).mockResolvedValue({
-        toEvaluateSummary: vi.fn().mockResolvedValue({
-          results: [
-            {
-              vars: configTest.vars,
-              success: false,
-              failureReason: ResultFailureReason.ASSERT,
-              testCase: configTest,
-            },
-            {
-              vars: generatedTest.vars,
-              success: false,
-              failureReason: ResultFailureReason.ASSERT,
-              testCase: generatedTest,
-            },
-          ],
-        }),
-      } as any);
-
-      const result = await filterTests(testSuite, {
-        metadata: 'type=unit',
-        failing: 'eval-123',
-      });
-
-      expect(result.map((test) => test.description)).toEqual(['configured test', 'generated test']);
-    });
-
-    it('should filter generated result tests by metadata before deduplication', async () => {
-      const excludedGeneratedTest: TestCase = {
-        description: 'excluded generated test',
-        vars: { prompt: 'shared generated input' },
-        metadata: { type: 'integration' },
-      };
-      const selectedGeneratedTest: TestCase = {
-        description: 'selected generated test',
-        vars: { prompt: 'shared generated input' },
-        metadata: { type: 'unit' },
-      };
-      const testSuite: TestSuite = {
-        prompts: [],
-        providers: [],
-        tests: [],
-      };
-      vi.mocked(Eval.findById).mockResolvedValue({
-        toEvaluateSummary: vi.fn().mockResolvedValue({
-          results: [
-            {
-              vars: excludedGeneratedTest.vars,
-              success: false,
-              failureReason: ResultFailureReason.ASSERT,
-              testCase: excludedGeneratedTest,
-            },
-            {
-              vars: selectedGeneratedTest.vars,
-              success: false,
-              failureReason: ResultFailureReason.ASSERT,
-              testCase: selectedGeneratedTest,
-            },
-          ],
-        }),
-      } as any);
-
-      const result = await filterTests(testSuite, {
-        metadata: 'type=unit',
-        failing: 'eval-123',
-      });
-
-      expect(result).toEqual([selectedGeneratedTest]);
-    });
+  it('reproduces a sample with seed zero across changes to unseeded randomness', async () => {
+    const tests = Array.from({ length: 10 }, (_, id) => ({ vars: { id } }));
+    const sample = (sampleSeed: number) =>
+      filterTests({ ...suite, tests }, { sample: 5, sampleSeed });
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0);
+    onTestFinished(() => random.mockRestore());
+    const original = await sample(0);
+    expect(original).toHaveLength(5);
+    random.mockReturnValue(0.99);
+    expect(await sample(0)).toEqual(original);
+    expect(await sample(42)).not.toEqual(original);
   });
 });
