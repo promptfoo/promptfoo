@@ -12,7 +12,7 @@ import { getDefaultProviders } from '../providers/defaults';
 import { doRemoteGrading } from '../remoteGrading';
 import { doRemoteScoringWithPi } from '../remoteScoring';
 import invariant from '../util/invariant';
-import { extractFirstJsonObject, extractJsonObjects } from '../util/json';
+import { extractFirstJsonObject, extractJsonObjects, safeJsonStringify } from '../util/json';
 import { accumulateTokenUsage } from '../util/tokenUsageUtils';
 import {
   callProviderWithContext,
@@ -609,7 +609,7 @@ export async function matchesGEval(
   const rawScore = parseScore(result.score);
   if (!Number.isFinite(rawScore)) {
     return failWithTokens(
-      `G-Eval result has invalid or missing score: ${JSON.stringify(result.score)}`,
+      `G-Eval result has invalid or missing score: ${safeJsonStringify(result.score)}`,
     );
   }
   if (rawScore < 0 || rawScore > maxScore) {
@@ -619,7 +619,7 @@ export async function matchesGEval(
   }
   if (typeof result.reason !== 'string' || result.reason.trim() === '') {
     return failWithTokens(
-      `G-Eval result has invalid or missing reason: ${JSON.stringify(result.reason)}`,
+      `G-Eval result has invalid or missing reason: ${safeJsonStringify(result.reason)}`,
     );
   }
 
