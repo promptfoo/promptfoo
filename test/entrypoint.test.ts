@@ -27,15 +27,12 @@ function launch(
 ) {
   // Capture the settings at the import boundary. The logger reads them during module evaluation.
   const preload = `
+    import assert from 'node:assert/strict';
     import { registerHooks } from 'node:module';
     ${runtime ? `globalThis.${runtime} = {};` : ''}
+    const argv = [...process.argv];
     if (${Boolean(rejectMain)}) {
-      const argv = JSON.stringify(process.argv);
-      process.on('exit', () => {
-        if (JSON.stringify(process.argv) !== argv) {
-          throw new Error('Standalone version check changed argv');
-        }
-      });
+      process.on('exit', () => assert.deepEqual(process.argv, argv));
     }
     registerHooks({
       load(url, context, next) {
@@ -43,8 +40,9 @@ function launch(
           if (${Boolean(rejectMain)}) {
             throw new Error('Standalone version check loaded main');
           }
+          assert.deepEqual(process.argv.slice(2), argv.slice(2));
           const { LOG_LEVEL, PROMPTFOO_LOG_TO_STDERR } = process.env;
-          console.log(JSON.stringify([process.argv[1], LOG_LEVEL, PROMPTFOO_LOG_TO_STDERR, process.argv.slice(2)]));
+          console.log(JSON.stringify([process.argv[1], LOG_LEVEL, PROMPTFOO_LOG_TO_STDERR]));
           return { format: 'module', shortCircuit: true, source: '' };
         }
         return next(url, context);
@@ -113,18 +111,16 @@ const launchers = [
   ['localEntrypoint.ts', 'main.ts'],
 ];
 
-const nonStandaloneArgs = [
-  ['eval'],
+const forwardedArgs = [
   ['eval', '--version'],
-  ['--version', 'eval'],
-  ['--version', '--help'],
   ['--', '--version'],
+  ['--version', 'eval'],
 ];
 
 it('returns the shared version only for standalone version flags', () => {
   expect(getStandaloneVersion(['--version'])).toBe(VERSION);
   expect(getStandaloneVersion(['-V'])).toBe(VERSION);
-  for (const args of [[], ['--help'], ...nonStandaloneArgs]) {
+  for (const args of [[], ['--help'], ['eval'], ['--version', '--help'], ...forwardedArgs]) {
     expect(getStandaloneVersion(args)).toBeUndefined();
   }
 });
@@ -140,15 +136,14 @@ it.each(launchers)('%s prints only the version without loading main', (entry) =>
   }
 });
 
-it.each(launchers)('%s leaves non-standalone version flags to the parser', (entry, cli) => {
-  for (const args of nonStandaloneArgs) {
+it.each(launchers.flatMap(([entry, cli]) => forwardedArgs.map((args) => ({ entry, cli, args }))))(
+  '$entry forwards $args to the parser',
+  ({ entry, cli, args }) => {
     const { status, stdout, stderr } = launch(entry, `v${minimum.version}`, args);
     expect(status, stderr).toBe(0);
-    const [mainPath, , , forwardedArgs] = JSON.parse(stdout);
-    expect(mainPath).toBe(path.join(src, cli));
-    expect(forwardedArgs).toEqual(args);
-  }
-});
+    expect(JSON.parse(stdout)[0]).toBe(path.join(src, cli));
+  },
+);
 
 it.each(['--version', '-V'])('checks the Node.js runtime before answering %s', (flag) => {
   const { status, stdout, stderr } = launch(shipped, previousMajor, [flag]);
@@ -160,19 +155,26 @@ it.each(['--version', '-V'])('checks the Node.js runtime before answering %s', (
 it.each(launchers)(
   '%s reserves stdout before loading the CLI for a structured scan',
   (entry, cli) => {
-    const args = ['code-scans', 'run', '.', '--json', '--verbose'];
-    const { status, stdout, stderr } = launch(entry, `v${minimum.version}`, args);
+    const { status, stdout, stderr } = launch(entry, `v${minimum.version}`, [
+      'code-scans',
+      'run',
+      '.',
+      '--json',
+      '--verbose',
+    ]);
     expect(status, stderr).toBe(0);
-    expect(JSON.parse(stdout)).toEqual([path.join(src, cli), 'error', 'true', args]);
+    expect(JSON.parse(stdout)).toEqual([path.join(src, cli), 'error', 'true']);
   },
 );
 
 it.each(launchers)(
   '%s preserves ordinary logging and accepts a Node.js build suffix',
   (entry, cli) => {
-    const args = ['eval', '--verbose'];
-    const { status, stdout, stderr } = launch(entry, `v${minimum.version}+build.1`, args);
+    const { status, stdout, stderr } = launch(entry, `v${minimum.version}+build.1`, [
+      'eval',
+      '--verbose',
+    ]);
     expect(status, stderr).toBe(0);
-    expect(JSON.parse(stdout)).toEqual([path.join(src, cli), 'debug', null, args]);
+    expect(JSON.parse(stdout)).toEqual([path.join(src, cli), 'debug', null]);
   },
 );
