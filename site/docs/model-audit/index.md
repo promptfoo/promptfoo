@@ -90,19 +90,21 @@ pip install modelaudit[numpy1]                 # NumPy 1.x compatibility
 
 ### Docker
 
-Build an image from the [ModelAudit source](https://github.com/promptfoo/modelaudit) before scanning a model in your current directory:
+Scan a model in your current directory with the published image.
+
+```bash
+docker run --rm -v "$(pwd):/data:ro" ghcr.io/promptfoo/modelaudit:latest scan /data/model.pkl
+```
+
+For extra framework support, build the variant you need from the [ModelAudit source](https://github.com/promptfoo/modelaudit).
 
 ```bash
 git clone https://github.com/promptfoo/modelaudit.git
-docker build -t modelaudit ./modelaudit
-
-# Optional variants
 docker build -f modelaudit/Dockerfile.full -t modelaudit:full ./modelaudit
 docker build -f modelaudit/Dockerfile.tensorflow -t modelaudit:tensorflow ./modelaudit
-
-# Scan a model in the current directory
-docker run --rm -v "$(pwd):/data:ro" modelaudit scan /data/model.pkl
 ```
+
+Use `modelaudit:full` or `modelaudit:tensorflow` as the image name in the scan command.
 
 ## Usage
 
