@@ -1,47 +1,138 @@
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { handleMeteorAssertion } from '../../src/assertions/meteor';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runAssertion } from '../../src/assertions';
 
-const createUnrelatedTextParams = () => ({
-  assertion: { type: 'meteor', value: 'The cat sat on the mat' },
-  renderedValue: 'The cat sat on the mat',
-  outputString: 'The dog ran in the park',
-  inverse: false,
-});
+import type { Assertion } from '../../src/types';
+
+const loadDatabase = vi.hoisted(() => vi.fn());
 
 vi.mock('natural', () => ({
-  PorterStemmer: { stem: (word: string) => word.replace(/s$/, '') },
+  PorterStemmer: {
+    stem(word: string) {
+      const stems: Record<string, string> = { cats: 'cat', running: 'run' };
+      return stems[word] ?? word;
+    },
+  },
   WordNet: class {
+    constructor() {
+      loadDatabase();
+    }
+
     lookup(word: string, callback: (records: { synonyms: string[] }[]) => void) {
       const synonyms: Record<string, string[]> = {
-        cat: ['feline'],
-        mat: ['rug'],
-        sat: ['sitting'],
+        feline: ['cat', 'house_cat'],
+        canine: ['dog'],
       };
-      callback([{ synonyms: synonyms[word] || [] }]);
+      callback(synonyms[word] ? [{ synonyms: synonyms[word] }] : []);
     }
   },
 }));
 
-// Prime the lazy dependency once: concurrent imports can bypass Vitest's manual mock.
-beforeAll(() => handleMeteorAssertion(createUnrelatedTextParams() as any));
-
-interface MeteorAssertion {
-  type: string;
-  value?: string | string[];
+interface MeteorOptions {
+  inverse?: boolean;
   threshold?: number;
   alpha?: number;
   beta?: number;
   gamma?: number;
 }
 
-interface TestParams {
-  assertion: MeteorAssertion;
-  renderedValue: string | string[];
-  outputString: string;
-  inverse: boolean;
+function score(
+  output: string,
+  value: Assertion['value'],
+  { inverse, ...parameters }: MeteorOptions = {},
+) {
+  return runAssertion({
+    assertion: { type: inverse ? 'not-meteor' : 'meteor', value, ...parameters },
+    test: {},
+    providerResponse: { output },
+  });
 }
 
-describe('METEOR score calculation', () => {
+describe('METEOR matching', () => {
+  // Prime the lazy mock before the multiple-reference case can import it concurrently.
+  beforeAll(() => score('cat', 'cat'));
+  beforeEach(() => loadDatabase.mockReset());
+  afterEach(() => loadDatabase.mockReset());
+
+  it('reports missing WordNet data when Natural loads but its constructor fails', async () => {
+    loadDatabase.mockImplementationOnce(() => {
+      throw new Error("Cannot find module 'wordnet-db'");
+    });
+
+    await expect(score('feline', 'cat')).resolves.toMatchObject({
+      pass: false,
+      score: 0,
+      reason: expect.stringContaining('npm install natural'),
+    });
+  });
+
+  it.each([
+    ['exact', 'CAT dog cAt.'],
+    ['stem', 'cats dog cats'],
+    ['synonym', 'feline dog feline'],
+  ])('consumes each reference once and retains reverse %s matching order', async (_, output) => {
+    const result = await score(output, 'Cat DoG.');
+
+    // Two separate chunks give F-mean 20/21 with a fragmentation penalty of 1/2.
+    expect(result.score).toBeCloseTo(10 / 21, 12);
+    expect(result.pass).toBe(false);
+    expect(result.reason).toBe('METEOR score 0.4762 did not meet threshold 0.5');
+  });
+
+  it('rejects an unknown word and a multiword WordNet synonym', async () => {
+    const result = await score('unknown feline', 'house_cat');
+
+    expect(result.score).toBe(0);
+    expect(result.pass).toBe(false);
+  });
+
+  it('chooses the best reference after all matching stages', async () => {
+    // Three consecutive matches from different stages form one chunk.
+    const result = await score('cats running canine', ['unrelated', 'cat run dog', 'dog']);
+
+    expect(result.score).toBeCloseTo(53 / 54, 12);
+    expect(result.pass).toBe(true);
+  });
+
+  it('inverts the computed score and threshold result', async () => {
+    const result = await score('cat dog', 'cat dog bird', { inverse: true, threshold: 0.7 });
+
+    expect(result.score).toBeCloseTo(41 / 116, 12);
+    expect(result.pass).toBe(true);
+    expect(result.reason).toBe('METEOR assertion passed');
+  });
+
+  it.each([
+    { parameters: {}, expected: 75 / 116 },
+    { parameters: { alpha: 0 }, expected: 15 / 16 },
+    { parameters: { beta: 0 }, expected: 10 / 29 },
+    { parameters: { gamma: 0 }, expected: 20 / 29 },
+    { parameters: { alpha: 0.25, beta: 2, gamma: 0.4 }, expected: 0.8 },
+  ])('applies numeric scoring parameters $parameters', async ({ parameters, expected }) => {
+    // Two consecutive matches give precision 1, recall 2/3, and fragmentation 1/2.
+    const result = await score('cat dog', 'cat dog bird', parameters);
+
+    expect(result.score).toBeCloseTo(expected, 12);
+  });
+
+  it.each([false, true])('handles threshold equality with inverse=%s', async (inverse) => {
+    // A single exact match has F-mean 1 and fragmentation penalty 1/2.
+    const result = await score('cat', 'cat', { inverse });
+
+    expect(result.score).toBe(0.5);
+    expect(result.pass).toBe(!inverse);
+  });
+
+  it.each([{ value: 42 }, { value: ['cat', 42] }])(
+    'rejects non-string reference values: $value',
+    async ({ value }) => {
+      await expect(score('cat', value)).rejects.toThrow(
+        '"meteor" assertion must have a string or array of strings value',
+      );
+    },
+  );
+});
+
+describe('bounded METEOR reference scoring', () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
@@ -50,16 +141,10 @@ describe('METEOR score calculation', () => {
     [`cat${'.'.repeat(50_000)}`, 'cat', 0.5],
     ['cat', `cat${'.'.repeat(50_000)}`, 0.5],
     [`cat${'.'.repeat(50_000)}!`, 'cat!', 0],
-  ])(
+  ] as const)(
     'handles long punctuation runs without stripping internal periods',
-    async (candidate, reference, score) => {
-      const result = await handleMeteorAssertion({
-        assertion: { type: 'meteor' },
-        outputString: candidate,
-        renderedValue: reference,
-        inverse: false,
-      } as any);
-      expect(result.score).toBe(score);
+    async (candidate, reference, expected) => {
+      expect((await score(candidate, reference)).score).toBe(expected);
     },
   );
 
@@ -75,12 +160,7 @@ describe('METEOR score calculation', () => {
         callback([]);
       });
     });
-    const result = await handleMeteorAssertion({
-      assertion: { type: 'meteor' },
-      renderedValue: Array<string>(100).fill('unrelated'),
-      outputString: 'candidate',
-      inverse: false,
-    } as any);
+    const result = await score('candidate', Array<string>(100).fill('unrelated'));
     expect(result.score).toBe(0);
     expect(lookup).toHaveBeenCalledTimes(100);
     expect(maximum).toBe(1);
@@ -89,285 +169,8 @@ describe('METEOR score calculation', () => {
   it('finds the best reference beyond the JavaScript argument limit', async () => {
     const references = Array<string>(200_000).fill('cat');
     references[references.length - 1] = 'cat cat';
-    const params = {
-      assertion: { type: 'meteor' },
-      renderedValue: references,
-      outputString: 'cat cat',
-      inverse: false,
-    };
-    const result = await handleMeteorAssertion(params as any);
+    const result = await score('cat cat', references);
     expect(result.pass).toBe(true);
     expect(result.score).toBe(0.9375);
-  });
-
-  describe('identical sentences', () => {
-    it('should have high METEOR score', async () => {
-      const params: TestParams = {
-        assertion: { type: 'meteor', value: 'The cat sat on the mat' },
-        renderedValue: 'The cat sat on the mat',
-        outputString: 'The cat sat on the mat',
-        inverse: false,
-      };
-
-      const result = await handleMeteorAssertion(params as any);
-      expect(result.pass).toBe(true);
-      expect(result.score).toBeGreaterThan(0.95);
-    });
-
-    it('should handle period after words', async () => {
-      const params: TestParams = {
-        assertion: { type: 'meteor', value: 'The cat sat on the mat' },
-        renderedValue: 'The cat sat on the mat',
-        outputString: 'The cat sat on the mat.',
-        inverse: false,
-      };
-
-      const result = await handleMeteorAssertion(params as any);
-      expect(result.pass).toBe(true);
-      expect(result.score).toBeGreaterThan(0.95);
-    });
-  });
-
-  describe('similar sentences', () => {
-    it('should handle nltk example', async () => {
-      const params: TestParams = {
-        assertion: { type: 'meteor' },
-        renderedValue:
-          'It is a guide to action which ensures that the military always obeys the commands of the party',
-        outputString:
-          'It is a guide to action that ensures the military will forever heed Party commands',
-        inverse: false,
-      };
-
-      const result = await handleMeteorAssertion(params as any);
-      expect(result.pass).toBe(true);
-      expect(result.score).toBeGreaterThan(0.6);
-    });
-  });
-
-  describe('non-matching sentences', () => {
-    it('should handle non matching sentences', async () => {
-      const params: TestParams = {
-        assertion: { type: 'meteor' },
-        renderedValue: 'The cat sat on the mat',
-        outputString: 'non matching hypothesis',
-        inverse: false,
-      };
-
-      const result = await handleMeteorAssertion(params as any);
-      expect(result.pass).toBe(false);
-      expect(result.score).toBeLessThan(0.5);
-    });
-
-    it('should handle completely different sentences', async () => {
-      const params: TestParams = createUnrelatedTextParams();
-
-      const result = await handleMeteorAssertion(params as any);
-      expect(result.pass).toBe(false);
-      expect(result.score).toBeLessThan(0.5);
-    });
-  });
-
-  describe('multiple references', () => {
-    it('should handle multiple references', async () => {
-      const params: TestParams = {
-        assertion: { type: 'meteor' },
-        renderedValue: [
-          'It is a guide to action that ensures that the military will forever heed Party commands',
-          'It is the guiding principle which guarantees the military forces always being under the command of the Party',
-          'It is the practical guide for the army always to heed the directions of the party',
-        ],
-        outputString:
-          'It is a guide to action which ensures that the military always obeys the commands of the party',
-        inverse: false,
-      };
-
-      const result = await handleMeteorAssertion(params as any);
-      expect(result.pass).toBe(true);
-      expect(result.score).toBeGreaterThan(0.69);
-    });
-
-    it('should handle multiple references and take best matching score', async () => {
-      const params: TestParams = {
-        assertion: {
-          type: 'meteor',
-          value: [
-            'The cat sat on the mat.',
-            'There is a cat on the mat.',
-            'A cat is sitting on the mat.',
-          ],
-        },
-        renderedValue: [
-          'The cat sat on the mat.',
-          'There is a cat on the mat.',
-          'A cat is sitting on the mat.',
-        ],
-        outputString: 'The cat was sitting on the mat.',
-        inverse: false,
-      };
-
-      const result = await handleMeteorAssertion(params as any);
-      expect(result.pass).toBe(true);
-      expect(result.score).toBeGreaterThan(0.5);
-    });
-  });
-
-  describe('parameters and edge cases', () => {
-    it('should handle custom parameters', async () => {
-      const params: TestParams = {
-        assertion: {
-          type: 'meteor',
-          value: 'The cat sat on the mat',
-          threshold: 0.75,
-          alpha: 0.85,
-          beta: 2.0,
-          gamma: 0.4,
-        },
-        renderedValue: 'The cat sat on the mat',
-        outputString: 'The cat is sitting on the mat',
-        inverse: false,
-      };
-
-      const result = await handleMeteorAssertion(params as any);
-      expect(result.pass).toBe(true);
-      expect(result.score).toBeGreaterThan(0.5);
-    });
-
-    it('should handle inverse assertion', async () => {
-      const params: TestParams = {
-        assertion: {
-          type: 'meteor',
-          value: 'The cat sat on the mat',
-          threshold: 0.8,
-        },
-        renderedValue: 'The cat sat on the mat',
-        outputString: 'The dog ran in the park',
-        inverse: true,
-      };
-
-      const result = await handleMeteorAssertion(params as any);
-      expect(result.pass).toBe(true);
-      expect(result.score).toBeGreaterThan(0.5);
-    });
-
-    it('should throw error for invalid inputs', async () => {
-      const params: TestParams = {
-        assertion: { type: 'meteor', value: [] },
-        renderedValue: [],
-        outputString: 'test',
-        inverse: false,
-      };
-
-      await expect(handleMeteorAssertion(params as any)).rejects.toThrow('Invalid inputs');
-    });
-
-    it('should use default threshold of 0.5', async () => {
-      const params: TestParams = createUnrelatedTextParams();
-
-      const result = await handleMeteorAssertion(params as any);
-      expect(result.pass).toBe(false);
-      expect(result.score).toBeLessThan(0.5);
-      expect(result.reason).toMatch(/METEOR score \d+\.\d+ did not meet threshold 0\.5/);
-    });
-
-    it('should properly extract parameters from assertion', async () => {
-      const params: TestParams = {
-        assertion: {
-          type: 'meteor',
-          value: 'The cat sat on the mat',
-          threshold: 0.6,
-          alpha: 0.9,
-          beta: 3.0,
-          gamma: 0.5,
-        },
-        renderedValue: 'The cat sat on the mat',
-        outputString: 'The cat sat on the mat',
-        inverse: false,
-      };
-
-      const result = await handleMeteorAssertion(params as any);
-      expect(result.pass).toBe(true);
-      expect(result.score).toBeGreaterThan(0.95);
-    });
-  });
-
-  describe('tokenization and sentence processing', () => {
-    it('should handle empty references correctly', async () => {
-      const params: TestParams = {
-        assertion: { type: 'meteor', value: 'Empty output' },
-        renderedValue: [],
-        outputString: 'Not empty',
-        inverse: false,
-      };
-
-      await expect(handleMeteorAssertion(params as any)).rejects.toThrow('Invalid inputs');
-    });
-
-    it('should ignore punctuation in string comparison', async () => {
-      const params1: TestParams = {
-        assertion: { type: 'meteor', value: 'one two three' },
-        renderedValue: 'one two three',
-        outputString: 'one two three',
-        inverse: false,
-      };
-
-      const params2: TestParams = {
-        assertion: { type: 'meteor', value: 'one, two, three' },
-        renderedValue: 'one, two, three',
-        outputString: 'one, two, three',
-        inverse: false,
-      };
-
-      const result1 = await handleMeteorAssertion(params1 as any);
-      const result2 = await handleMeteorAssertion(params2 as any);
-
-      expect(result1.score).toBeGreaterThan(0.95);
-      expect(result2.score).toBeGreaterThan(0.95);
-    });
-
-    it('should handle case insensitivity in matching', async () => {
-      const params: TestParams = {
-        assertion: { type: 'meteor', value: 'THE CAT SAT ON THE MAT' },
-        renderedValue: 'THE CAT SAT ON THE MAT',
-        outputString: 'the cat sat on the mat',
-        inverse: false,
-      };
-
-      const result = await handleMeteorAssertion(params as any);
-      expect(result.pass).toBe(true);
-      expect(result.score).toBeGreaterThan(0.95);
-    });
-  });
-
-  describe('multiple word forms and stemming', () => {
-    it('should handle stemming variations', async () => {
-      const params: TestParams = {
-        assertion: {
-          type: 'meteor',
-          value: 'The cats are sitting on the mats',
-          threshold: 0.5,
-        },
-        renderedValue: 'The cats are sitting on the mats',
-        outputString: 'The cat is sitting on the mat',
-        inverse: false,
-      };
-
-      const result = await handleMeteorAssertion(params as any);
-      expect(result.pass).toBe(true);
-      expect(result.score).toBeGreaterThan(0.5);
-    });
-
-    it('should handle synonyms through the WordNet mock', async () => {
-      const params: TestParams = {
-        assertion: { type: 'meteor', value: 'The feline sat on the rug' },
-        renderedValue: 'The feline sat on the rug',
-        outputString: 'The cat sat on the mat',
-        inverse: false,
-      };
-
-      const result = await handleMeteorAssertion(params as any);
-      expect(result.pass).toBe(true);
-      expect(result.score).toBeGreaterThan(0.7);
-    });
   });
 });
