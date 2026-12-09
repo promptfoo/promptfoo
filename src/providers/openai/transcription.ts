@@ -195,8 +195,18 @@ export class OpenAiTranscriptionProvider extends OpenAiGenericProvider {
       }
     }
 
+    // Rows from remote test data must not choose which local file is read and uploaded.
+    if (context?.test?.metadata?.__promptfoo?.remote === true) {
+      return {
+        error:
+          'openai:transcription cannot read audio paths from remote test data. Set the audio file path in a local config or test file.',
+      };
+    }
+
     const filePath = prompt.trim();
-    const audioFilePath = config.basePath ? path.resolve(config.basePath, filePath) : filePath;
+    const audioFilePath = this.config.basePath
+      ? path.resolve(this.config.basePath, filePath)
+      : filePath;
 
     let fileBuffer: Awaited<ReturnType<typeof fs.readFile>>;
     try {

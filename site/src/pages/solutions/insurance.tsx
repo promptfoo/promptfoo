@@ -53,7 +53,6 @@ export default function Insurance() {
       <header className={clsx('hero', styles.heroBanner)}>
         <div className="container">
           <div className={styles.heroContent}>
-            <p className={styles.heroEyebrow}>Insurance</p>
             <h1 className={styles.heroTitle}>
               Find insurance AI risks before they reach policyholders
             </h1>
@@ -79,7 +78,6 @@ export default function Insurance() {
         {/* Risk Categories */}
         <section className={styles.vulnerabilitySection}>
           <div className="container">
-            <p className={styles.vulnEyebrow}>Risk Coverage</p>
             <h2 className={styles.vulnTitle}>Insurance-specific risk testing</h2>
             <p className={styles.vulnSubtitle}>
               Purpose-built test scenarios for the unique risks facing AI in policyholder service,
@@ -124,7 +122,6 @@ export default function Insurance() {
         {/* Regulatory Alignment */}
         <section className={styles.solutionSection}>
           <div className="container">
-            <p className={styles.sectionEyebrow}>Regulatory Alignment</p>
             <h2 className={styles.sectionTitle}>Tests mapped to the audits you face</h2>
             <p className={styles.sectionSubtitle}>
               Purpose-built scenarios for insurance&apos;s most demanding privacy, market conduct,
@@ -197,7 +194,6 @@ export default function Insurance() {
         {/* Use Cases */}
         <section className={styles.solutionSection}>
           <div className="container">
-            <p className={styles.sectionEyebrow}>Applications</p>
             <h2 className={styles.sectionTitle}>Tested across the insurance enterprise</h2>
 
             <div className={styles.solutionGrid}>
@@ -361,7 +357,6 @@ export default function Insurance() {
         {/* Network Accuracy Testing */}
         <section className={styles.solutionSection}>
           <div className="container">
-            <p className={styles.sectionEyebrow}>Provider & Vendor Network Accuracy</p>
             <h2 className={styles.sectionTitle}>Network accuracy testing</h2>
             <p className={styles.sectionSubtitle}>
               Prevent surprise bills, voided warranties, and claim delays by ensuring AI systems
