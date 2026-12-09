@@ -204,3 +204,10 @@ describe('executable prompts', () => {
     },
   );
 });
+
+it.each(['', '"'])('keeps a checkout-independent label with %j quotes and arguments', async (q) => {
+  const executable = path.join(directory, 'task.cjs');
+  write('task.cjs', 'console.log(process.argv[2])');
+  const [prompt] = await load([`exec:${q}${executable}${q} "two words"`]);
+  expect(prompt.label).toBe(`${q}task.cjs${q} "two words"`);
+});

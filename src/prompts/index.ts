@@ -121,7 +121,9 @@ async function processPrompt(
   } = parsePathOrGlob(basePath, absoluteCommand ? command : reference, labelBasePath);
   if (executable) {
     if (absoluteCommand) {
-      return processExecutableFile(reference, prompt);
+      const display =
+        labelBasePath === undefined ? reference : reference.replace(command, () => labelPath);
+      return processExecutableFile(reference, prompt, functionName, display);
     }
     return processExecutableFile(filePath, prompt, functionName, labelPath);
   }
