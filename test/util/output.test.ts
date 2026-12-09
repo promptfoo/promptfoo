@@ -287,12 +287,12 @@ it('isolates a failing provider serializer and keeps sibling references when str
       throw new Error('private-getter');
     },
   };
+  const serialized = [[{ id: 'echo', prompts: ['private-selector'] }], ...references];
   const record = new Eval({
     providers: [
       broken,
       brokenGetter,
-      { ...provider, toJSON: () => [{ id: 'echo', prompts: ['private-selector'] }] },
-      ...references.map((value) => ({ ...provider, toJSON: () => value })),
+      ...serialized.map((value) => ({ ...provider, toJSON: () => value })),
     ],
     env: { PROMPTFOO_STRIP_PROMPT_TEXT: 'true' },
   });
