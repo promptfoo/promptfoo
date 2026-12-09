@@ -53,7 +53,6 @@ describe('is-html', () => {
     '<head></head>',
     '<body>x</body>',
     '<BODY attr="val">x</BODY>',
-    '<body/>',
   ])('recognizes elements supplied by the author in %s', async (output) => {
     expect((await grade('is-html', output)).pass).toBe(true);
   });
@@ -112,4 +111,56 @@ it('applies the HTML limit to UTF-16 code units before trimming', async () => {
   expect((await grade('contains-html', document)).pass).toBe(true);
   expect((await grade('contains-html', document + 'x')).pass).toBe(false);
   expect((await grade('contains-html', ' ' + document)).pass).toBe(false);
+});
+
+it.each([
+  { input: '<del><p>x</del>', tag: 'del' },
+
+  { input: '<div>Unclosed div', tag: 'div' },
+  { input: '<div><search></div>', tag: 'search' },
+  { input: '<div><a href="/"><p>x</a></div>', tag: 'p' },
+  { input: '<div><svg><circle r=1/></svg></div>', tag: 'circle' },
+  { input: '<!DOCTYPE html><html><body><main><h1>Title</h1><p>Truncated', tag: 'main' },
+  { input: '<div><span>Missing span end tag</div>', tag: 'span' },
+  { input: '<div />', tag: 'div' },
+  { input: '<p />', tag: 'p' },
+  { input: '<body/>', tag: 'body' },
+  { input: '<dl><dt>a</dl>', tag: 'dt' },
+  { input: '<template><div>x</template>', tag: 'div' },
+  { input: '<table><thead><tr><th>x</th></tr></table>', tag: 'thead' },
+  { input: '<svg><circle cx="1"', tag: 'svg' },
+  { input: '<svg><g><circle r="1"/></svg>', tag: 'g' },
+  { input: '<math><mi>x</math>', tag: 'mi' },
+  { input: '<svg data=x/>', tag: 'svg' },
+  { input: '<table><thead><tbody></tbody><thead><tr><th>x</th></tr></table>', tag: 'thead' },
+])('rejects unclosed $tag in $input', async ({ input, tag }) => {
+  expect(await grade('is-html', input)).toMatchObject({
+    pass: false,
+    score: 0,
+    reason: `Output contains an unclosed <${tag}> element`,
+  });
+  expect((await grade('not-is-html', input)).pass).toBe(true);
+});
+it.each([
+  '<del><p>x</p></del>',
+
+  '<p>First paragraph<p>Second paragraph',
+  '<p data-value=x/>',
+  '<div><a href="/"><p>x</p></a></div>',
+  '<div><p>x<a href="/">y</a></div>',
+  '<div><a href="/"><p>x<div>y</div></a></div>',
+  '<div><svg><circle r="1"/></svg></div>',
+  '<ul><li>One<li>Two</ul>',
+  '<table><tr><td>1<td>2</table>',
+  '<table><thead><tr><th>Head<tbody><tr><td>Body</table>',
+  '<table><thead><tbody></tbody><thead><tbody></tbody><thead><tfoot></table>',
+  '<dl><dt>Term<dd>Definition</dl>',
+
+  '<svg><circle /></svg>',
+  '<svg><circle r="1"/></svg>',
+  '<svg><circle r="1" /></svg>',
+  '<svg viewBox="0 0 1 1"><path d="M0 0"/></svg>',
+  '<template><div>x</div></template>',
+])('allows valid optional endings and foreign content in %s', async (input) => {
+  expect((await grade('is-html', input)).pass).toBe(true);
 });
