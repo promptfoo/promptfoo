@@ -94,7 +94,7 @@ For `issue.updated` events, the `eventData` field includes information about wha
 }
 ```
 
-This structure allows you to:
+Use this structure to:
 
 1. See the complete current state of the issue
 2. Understand what specific attributes changed
