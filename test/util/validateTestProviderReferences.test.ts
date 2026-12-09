@@ -5,94 +5,13 @@ import {
 } from '../../src/util/validateTestProviderReferences';
 import { createMockProvider } from '../factories/provider';
 
-import type { Scenario, TestCase } from '../../src/types/index';
-import type { ApiProvider } from '../../src/types/providers';
-
 describe('validateTestProviderReferences', () => {
-  const createProvider = (id: string, label?: string): ApiProvider =>
-    createMockProvider({ id, label });
-
   const providers = [
-    createProvider('openai:gpt-4', 'smart-model'),
-    createProvider('openai:gpt-3.5-turbo', 'fast-model'),
+    createMockProvider({ id: 'openai:gpt-4', label: 'smart' }),
+    createMockProvider({ id: 'openai:gpt-3.5-turbo', label: 'fast' }),
   ];
-
-  it('passes with no providers filter', () => {
-    const tests: TestCase[] = [{ vars: { foo: 'bar' } }];
-    expect(() => validateTestProviderReferences(tests, providers)).not.toThrow();
-  });
-
-  it('passes with valid provider label', () => {
-    const tests: TestCase[] = [{ vars: { foo: 'bar' }, providers: ['smart-model'] }];
-    expect(() => validateTestProviderReferences(tests, providers)).not.toThrow();
-  });
-
-  it('passes with valid provider id', () => {
-    const tests: TestCase[] = [{ vars: { foo: 'bar' }, providers: ['openai:gpt-4'] }];
-    expect(() => validateTestProviderReferences(tests, providers)).not.toThrow();
-  });
-
-  it('passes with wildcard match', () => {
-    const tests: TestCase[] = [{ vars: { foo: 'bar' }, providers: ['openai:*'] }];
-    expect(() => validateTestProviderReferences(tests, providers)).not.toThrow();
-  });
-
-  it('passes with legacy prefix match', () => {
-    const tests: TestCase[] = [{ vars: { foo: 'bar' }, providers: ['openai'] }];
-    expect(() => validateTestProviderReferences(tests, providers)).not.toThrow();
-  });
-
-  it('throws for invalid provider reference', () => {
-    const tests: TestCase[] = [{ vars: { foo: 'bar' }, providers: ['nonexistent'] }];
-    expect(() => validateTestProviderReferences(tests, providers)).toThrow(
-      ProviderReferenceValidationError,
-    );
-    expect(() => validateTestProviderReferences(tests, providers)).toThrow(
-      /does not exist.*Available providers/,
-    );
-  });
-
-  it('throws for invalid provider reference with description', () => {
-    const tests: TestCase[] = [
-      { description: 'My test case', vars: { foo: 'bar' }, providers: ['nonexistent'] },
-    ];
-    expect(() => validateTestProviderReferences(tests, providers)).toThrow(/My test case/);
-  });
-
-  it('validates defaultTest providers', () => {
-    const tests: TestCase[] = [];
-    const defaultTest = { providers: ['smart-model'] };
-    expect(() => validateTestProviderReferences(tests, providers, defaultTest)).not.toThrow();
-  });
-
-  it('throws for invalid defaultTest provider reference', () => {
-    const tests: TestCase[] = [];
-    const defaultTest = { providers: ['nonexistent'] };
-    expect(() => validateTestProviderReferences(tests, providers, defaultTest)).toThrow(
-      /defaultTest references provider/,
-    );
-  });
-
-  it('throws for non-array providers field', () => {
-    const tests: TestCase[] = [{ vars: { foo: 'bar' }, providers: 'not-an-array' as any }];
-    expect(() => validateTestProviderReferences(tests, providers)).toThrow(/must be an array/);
-  });
-
-  it('validates multiple tests', () => {
-    const tests: TestCase[] = [
-      { vars: { foo: 'bar' }, providers: ['smart-model'] },
-      { vars: { baz: 'qux' }, providers: ['fast-model'] },
-    ];
-    expect(() => validateTestProviderReferences(tests, providers)).not.toThrow();
-  });
-
-  it('throws for second invalid test', () => {
-    const tests: TestCase[] = [
-      { vars: { foo: 'bar' }, providers: ['smart-model'] },
-      { vars: { baz: 'qux' }, providers: ['nonexistent'] },
-    ];
-    expect(() => validateTestProviderReferences(tests, providers)).toThrow(/Test #2/);
-  });
+  const valid = { providers: ['fast'] };
+  const invalid = { providers: ['smart', 'missing'] };
 
   it('matches raw IDs but redacts credentials in error descriptions and references', () => {
     const id =
@@ -132,75 +51,52 @@ describe('validateTestProviderReferences', () => {
     expect(() => validate(['typo'])).not.toThrow(/private/);
   });
 
-  describe('scenario validation', () => {
-    it('passes with valid scenario tests', () => {
-      const tests: TestCase[] = [];
-      const scenarios: Scenario[] = [
-        {
-          config: [{}],
-          tests: [{ vars: { foo: 'bar' }, providers: ['smart-model'] }],
-        },
-      ];
-      expect(() =>
-        validateTestProviderReferences(tests, providers, undefined, scenarios),
-      ).not.toThrow();
-    });
+  it('accepts an absent filter, labels, ids, wildcards and legacy prefixes', () => {
+    const tests = [{}, valid, { providers: ['smart', 'openai:gpt-4', 'openai:*', 'openai'] }];
+    expect(() =>
+      validateTestProviderReferences(tests, providers, valid, [
+        { config: [valid], tests: [valid] },
+      ]),
+    ).not.toThrow();
+  });
 
-    it('throws for invalid scenario test provider', () => {
-      const tests: TestCase[] = [];
-      const scenarios: Scenario[] = [
-        {
-          config: [{}],
-          tests: [{ vars: { foo: 'bar' }, providers: ['nonexistent'] }],
-        },
-      ];
-      expect(() => validateTestProviderReferences(tests, providers, undefined, scenarios)).toThrow(
-        /Scenario #1 test #1 references provider "nonexistent"/,
-      );
-    });
+  it('identifies the test and bad reference and lists available providers', () => {
+    const row = { ...invalid, description: 'named' };
+    const validate = () => validateTestProviderReferences([valid, row], providers);
+    expect(validate).toThrow(ProviderReferenceValidationError);
+    expect(validate).toThrow(
+      /Test #2 \("named"\) references provider "missing".*does not exist.*Available providers.*smart.*fast/,
+    );
+  });
 
-    it('throws for invalid scenario config provider', () => {
-      const tests: TestCase[] = [];
-      const scenarios: Scenario[] = [
-        {
-          config: [{ providers: ['nonexistent'] }],
-          tests: [],
-        },
-      ];
-      expect(() => validateTestProviderReferences(tests, providers, undefined, scenarios)).toThrow(
-        /Scenario #1 config\[0\] references provider "nonexistent"/,
-      );
-    });
+  it('validates defaultTest even without other tests', () => {
+    expect(() => validateTestProviderReferences([], providers, invalid)).toThrow(
+      /defaultTest references provider "missing"/,
+    );
+  });
 
-    it('includes scenario description in error', () => {
-      const tests: TestCase[] = [];
-      const scenarios: Scenario[] = [
-        {
-          description: 'My scenario',
-          config: [{}],
-          tests: [{ vars: { foo: 'bar' }, providers: ['nonexistent'] }],
-        },
-      ];
-      expect(() => validateTestProviderReferences(tests, providers, undefined, scenarios)).toThrow(
-        /Scenario #1 \("My scenario"\)/,
-      );
-    });
+  it('rejects a scalar providers field', () => {
+    // @ts-expect-error Invalid filter in user config
+    expect(() => validateTestProviderReferences([{ providers: 'smart' }], providers)).toThrow(
+      'must be an array',
+    );
+  });
 
-    it('validates multiple scenarios', () => {
-      const tests: TestCase[] = [];
-      const scenarios: Scenario[] = [
-        {
-          config: [{}],
-          tests: [{ vars: { foo: 'bar' }, providers: ['smart-model'] }],
-        },
-        {
-          config: [{}],
-          tests: [{ vars: { foo: 'bar' }, providers: ['nonexistent'] }],
-        },
-      ];
-      expect(() => validateTestProviderReferences(tests, providers, undefined, scenarios)).toThrow(
-        /Scenario #2/,
-      );
-    });
+  it('identifies an invalid provider in a named scenario test', () => {
+    const scenarios = [
+      { config: [], tests: [valid] },
+      { description: 'named', config: [], tests: [valid, invalid] },
+    ];
+    expect(() => validateTestProviderReferences([], providers, undefined, scenarios)).toThrow(
+      'Scenario #2 ("named") test #2 references provider "missing"',
+    );
+  });
+
+  it('identifies an invalid provider in a scenario config', () => {
+    expect(() =>
+      validateTestProviderReferences([], providers, undefined, [
+        { config: [valid, invalid], tests: [] },
+      ]),
+    ).toThrow('Scenario #1 config[1] references provider "missing"');
   });
 });
