@@ -843,6 +843,12 @@ it.each([true, false])(
     const record = await start();
     await removeWinnerVerdict(record);
     for (const row of await rows(record)) {
+      row.gradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'cached',
+        metadata: { cachedResponse: true },
+      };
       row.response!.tokenUsage!.numRequests = 0;
       await row.save();
     }
@@ -853,6 +859,10 @@ it.each([true, false])(
     });
     await resume(record);
     for (const row of await expectGraderErrors(record, failed)) {
+      const usage = row.toEvaluateResult().tokenUsage;
+      expect(usage?.incurredTokenUsage?.assertions?.total ?? usage?.assertions?.total).toBe(
+        cached ? 0 : 7,
+      );
       expect(row.response?.tokenUsage?.numRequests).toBe(cached ? 0 : 1);
     }
     expect(target.callApi).toHaveBeenCalledTimes(2);
