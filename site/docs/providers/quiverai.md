@@ -44,7 +44,7 @@ quiverai:vectorize:<model-name>   # image → SVG
 quiverai:generate:<model-name>    # explicit text → SVG (alias)
 ```
 
-`quiverai:chat:<model-name>` is a legacy alias for the generation endpoint.
+`quiverai:chat:<model-name>` is a legacy generation alias.
 
 ## Text → SVG
 
