@@ -1,11 +1,19 @@
+import { vertexResponsesModelError } from '@promptfoo/contracts';
 import {
   DEFAULT_BEDROCK_TARGET_ID,
   DEFAULT_GOOGLE_TARGET_ID,
   DEFAULT_OPENAI_TARGET_ID,
   DEFAULT_VERTEX_TARGET_ID,
+  VERTEX_RESPONSES_ID,
+  VERTEX_RESPONSES_PREFIX,
 } from '../constants';
 import { DEFAULT_WEBSOCKET_TIMEOUT_MS, DEFAULT_WEBSOCKET_TRANSFORM_RESPONSE } from './consts';
-import { getLocalProviderConfig, getProviderType, isLocalOpenAiProviderType } from './helpers';
+import {
+  getLocalProviderConfig,
+  getProviderType,
+  isLocalOpenAiProviderType,
+  isVertexResponsesId,
+} from './helpers';
 import { getProviderDocumentationUrl } from './providerDocumentationMap';
 
 import type { ProviderOptions } from '../../types';
@@ -13,6 +21,7 @@ import type { ProviderOptions } from '../../types';
 type ProviderEditorKind =
   | 'custom'
   | 'foundation'
+  | 'vertex'
   | 'agent'
   | 'http'
   | 'websocket'
@@ -286,7 +295,7 @@ const providerCatalog: ProviderTypeOption[] = [
   {
     value: 'openai',
     label: 'OpenAI',
-    description: 'GPT-6.1 Sol, GPT-6 Luna and Astra, and GPT-5.6 Terra',
+    description: 'GPT-6.2 Astra and Sol, GPT-6.1 Terra, and GPT-6 Luna',
     tag: 'providers',
     recommended: true,
     defaultId: DEFAULT_OPENAI_TARGET_ID,
@@ -369,11 +378,11 @@ const providerCatalog: ProviderTypeOption[] = [
   {
     value: 'vertex',
     label: 'Google Vertex AI',
-    description: 'Gemini on Google Cloud',
+    description: 'Gemini and other supported models on Google Cloud',
     tag: 'providers',
     defaultId: DEFAULT_VERTEX_TARGET_ID,
     createConfig: () => ({ region: 'global' }),
-    editor: 'foundation',
+    editor: 'vertex',
   },
   {
     value: 'bedrock',
@@ -406,6 +415,22 @@ const providerCatalog: ProviderTypeOption[] = [
     tag: 'providers',
     defaultId: 'openrouter:openai/gpt-6-sol',
     editor: 'foundation',
+  },
+  {
+    value: 'litellm',
+    label: 'LiteLLM',
+    description: 'Models configured on your LiteLLM proxy',
+    tag: 'providers',
+    defaultId: 'litellm:openai/gpt-6.2-sol',
+    editor: 'custom',
+  },
+  {
+    value: 'vercel',
+    label: 'Vercel AI Gateway',
+    description: 'OpenAI, Anthropic, and other models through Vercel',
+    tag: 'providers',
+    defaultId: 'vercel:openai/gpt-6.2-sol',
+    editor: 'custom',
   },
   {
     value: 'fireworks',
@@ -586,6 +611,32 @@ export const allProviderOptions = providerCatalog
     // Otherwise sort alphabetically
     return a.label.localeCompare(b.label);
   });
+export function isModelProviderId(id: string): boolean {
+  const separator = id.indexOf(':');
+  if (separator < 0 || separator === id.length - 1) {
+    return false;
+  }
+  // Match the provider family so agent and endpoint subtypes keep their full IDs.
+  const family = getProviderType(id.slice(0, separator));
+  return providerCatalog.some((option) => option.tag === 'providers' && option.value === family);
+}
+
+export function getVertexResponsesModelIdError(target?: ProviderOptions | null): string | null {
+  if (!target || !isVertexResponsesId(target.id)) {
+    return null;
+  }
+  const model =
+    target.id === VERTEX_RESPONSES_ID
+      ? target.config?.model
+      : target.id.slice(VERTEX_RESPONSES_PREFIX.length);
+  if (typeof model !== 'string' || !model.trim()) {
+    return 'Model ID is required';
+  }
+  return isModelProviderId(model)
+    ? 'Enter a bare OpenAI model ID or a vertex:responses:<model> provider ID.'
+    : vertexResponsesModelError(model, target.config);
+}
+
 export function getProviderEditorKind(type?: string): ProviderEditorKind | undefined {
   return (
     allProviderOptions.find((option) => option.value === type)?.editor ??
