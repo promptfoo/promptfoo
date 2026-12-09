@@ -1,11 +1,19 @@
+import { vertexResponsesModelError } from '@promptfoo/contracts';
 import {
   DEFAULT_BEDROCK_TARGET_ID,
   DEFAULT_GOOGLE_TARGET_ID,
   DEFAULT_OPENAI_TARGET_ID,
   DEFAULT_VERTEX_TARGET_ID,
+  VERTEX_RESPONSES_ID,
+  VERTEX_RESPONSES_PREFIX,
 } from '../constants';
 import { DEFAULT_WEBSOCKET_TIMEOUT_MS, DEFAULT_WEBSOCKET_TRANSFORM_RESPONSE } from './consts';
-import { getLocalProviderConfig, getProviderType, isLocalOpenAiProviderType } from './helpers';
+import {
+  getLocalProviderConfig,
+  getProviderType,
+  isLocalOpenAiProviderType,
+  isVertexResponsesId,
+} from './helpers';
 import { getProviderDocumentationUrl } from './providerDocumentationMap';
 
 import type { ProviderOptions } from '../../types';
@@ -611,6 +619,22 @@ export function isModelProviderId(id: string): boolean {
   // Match the provider family so agent and endpoint subtypes keep their full IDs.
   const family = getProviderType(id.slice(0, separator));
   return providerCatalog.some((option) => option.tag === 'providers' && option.value === family);
+}
+
+export function getVertexResponsesModelIdError(target?: ProviderOptions | null): string | null {
+  if (!target || !isVertexResponsesId(target.id)) {
+    return null;
+  }
+  const model =
+    target.id === VERTEX_RESPONSES_ID
+      ? target.config?.model
+      : target.id.slice(VERTEX_RESPONSES_PREFIX.length);
+  if (typeof model !== 'string' || !model.trim()) {
+    return 'Model ID is required';
+  }
+  return isModelProviderId(model)
+    ? 'Enter a bare OpenAI model ID or a vertex:responses:<model> provider ID.'
+    : vertexResponsesModelError(model, target.config);
 }
 
 export function getProviderEditorKind(type?: string): ProviderEditorKind | undefined {

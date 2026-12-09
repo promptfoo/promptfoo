@@ -1,73 +1,21 @@
-"""Focused tests for provider helper behavior."""
+"""Google ADK provider inputs and trace export."""
 
 import importlib.util
-import sys
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-EXAMPLE_DIR = Path(__file__).resolve().parent
-if str(EXAMPLE_DIR) not in sys.path:
-    sys.path.insert(0, str(EXAMPLE_DIR))
-
-import provider
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 
-class ProviderLoadingTests(unittest.TestCase):
-    def test_loads_by_file_path_without_a_sys_modules_entry(self):
-        # Promptfoo executes provider modules directly from their file paths.
-        spec = importlib.util.spec_from_file_location(
-            "promptfoo_adk_provider_by_path", EXAMPLE_DIR / "provider.py"
-        )
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        self.assertEqual(module._build_steps("hello", {}), ["hello"])
-        self.assertIsNone(module._tracer_provider_state.provider)
-
-
-class BuildStepsTests(unittest.TestCase):
-    def test_uses_prompt_when_no_steps_json(self):
-        self.assertEqual(provider._build_steps("hello", {}), ["hello"])
-
-    def test_parses_a_json_array_of_strings(self):
-        self.assertEqual(
-            provider._build_steps("ignored", {"steps_json": '["a", "b"]'}),
-            ["a", "b"],
-        )
-
-    def test_rejects_non_array_json(self):
-        with self.assertRaisesRegex(ValueError, "JSON array of strings"):
-            provider._build_steps("unused", {"steps_json": '{"bad": true}'})
-
-    def test_rejects_malformed_json_with_clear_error(self):
-        with self.assertRaisesRegex(ValueError, "JSON array of strings"):
-            provider._build_steps("unused", {"steps_json": "not json"})
-
-
-class SessionIdTests(unittest.TestCase):
-    def test_explicit_session_id_wins(self):
-        session_id = provider._session_id({}, {"session_id": "fixed"})
-        self.assertEqual(session_id, "fixed")
-
-    def test_uses_repeat_index_when_present(self):
-        session_id = provider._session_id(
-            {"evaluationId": "eval-1", "testCaseId": "case-1", "repeatIndex": 2},
-            {},
-        )
-        self.assertEqual(session_id, "promptfoo-adk-eval-1-case-1-repeat-2")
-
-    def test_falls_back_to_defaults(self):
-        session_id = provider._session_id({}, {})
-        self.assertEqual(session_id, "promptfoo-adk-local-eval-default-test")
-
-
-class TracerProviderTests(unittest.TestCase):
+class ProviderTests(unittest.TestCase):
     def setUp(self):
-        # Module-level state is process-wide; reset it so tests can re-install.
-        provider._tracer_provider_state = provider._TracerProviderState()
-        patcher = patch.object(provider.trace, "set_tracer_provider")
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        # The Python worker loads a fresh module without registering it in sys.modules.
+        spec = importlib.util.spec_from_file_location(
+            "adk_by_path", Path(__file__).with_name("provider.py")
+        )
+        self.provider = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.provider)
 
     def test_bounds_traceparent_before_extraction(self) -> None:
         parent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
@@ -79,29 +27,75 @@ class TracerProviderTests(unittest.TestCase):
         ):
             with (
                 self.subTest(value=value),
+                patch.object(self.provider, "_ensure_tracer_provider"),
                 patch.object(
-                    provider, "extract", return_value=provider.otel_context.Context()
+                    self.provider,
+                    "extract",
+                    return_value=self.provider.otel_context.Context(),
                 ) as extract,
             ):
-                with provider._provider_span(
+                with self.provider._provider_span(
                     {"traceparent": value}, "http://localhost:4318"
                 ):
                     extract.assert_called_once_with(expected)
 
-    def test_same_endpoint_returns_cached_provider(self):
-        first = provider._ensure_tracer_provider("http://localhost:4318")
-        second = provider._ensure_tracer_provider("http://localhost:4318")
-        self.assertIs(first, second)
-        self.assertEqual(len(first._active_span_processor._span_processors), 1)
+    def test_conversation_uses_steps_in_order_or_the_prompt(self):
+        self.assertEqual(self.provider._build_steps("hello", {}), ["hello"])
+        self.assertEqual(
+            self.provider._build_steps("ignored", {"steps_json": '["ask", "recall"]'}),
+            ["ask", "recall"],
+        )
 
-    def test_different_endpoint_keeps_existing_provider(self):
-        first = provider._ensure_tracer_provider("http://localhost:4318")
-        with self.assertLogs(provider._logger, level="WARNING") as captured:
-            second = provider._ensure_tracer_provider("http://localhost:4319")
-        self.assertIs(first, second)
-        # No additional processor stacked on the original provider.
-        self.assertEqual(len(first._active_span_processor._span_processors), 1)
+    def test_invalid_steps_explain_the_required_format(self):
+        for steps in ("not json", '{"bad": true}', '["hello", 1]'):
+            with (
+                self.subTest(steps=steps),
+                self.assertRaisesRegex(ValueError, "JSON array of strings"),
+            ):
+                self.provider._build_steps("ignored", {"steps_json": steps})
+
+    def test_session_id_uses_explicit_value_or_eval_case_and_repeat(self):
+        context = {"evaluationId": "eval-1", "testCaseId": "case-1", "repeatIndex": 0}
+        self.assertEqual(
+            self.provider._session_id(context, {"session_id": "fixed"}), "fixed"
+        )
+        for index in (0, 2):
+            context["repeatIndex"] = index
+            self.assertEqual(
+                self.provider._session_id(context, {}),
+                f"promptfoo-adk-eval-1-case-1-repeat-{index}",
+            )
+        self.assertEqual(
+            self.provider._session_id({}, {}), "promptfoo-adk-local-eval-default-test"
+        )
+
+    def test_provider_loaded_by_path_exports_each_span_once_to_the_first_endpoint(self):
+        exporter = InMemorySpanExporter()
+        endpoint = "http://localhost:7300/"
+
+        def emit(url, name):
+            tracer_provider = self.provider._ensure_tracer_provider(url)
+            with tracer_provider.get_tracer("example").start_as_current_span(name):
+                pass
+            tracer_provider.force_flush()
+
+        with (
+            patch.object(self.provider.trace, "set_tracer_provider") as install,
+            patch.object(
+                self.provider, "OTLPSpanExporter", return_value=exporter
+            ) as configure,
+        ):
+            emit(endpoint, "initial")
+            emit(endpoint, "repeat")
+            with self.assertLogs(level="WARNING") as captured:
+                emit("http://localhost:4319", "switched")
         self.assertTrue(any("ignoring request to switch" in m for m in captured.output))
+        install.assert_called_once()
+        configure.assert_called_once_with(endpoint="http://localhost:7300/v1/traces")
+        self.assertEqual(
+            [span.name for span in exporter.get_finished_spans()],
+            ["initial", "repeat", "switched"],
+        )
 
 
 if __name__ == "__main__":
