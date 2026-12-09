@@ -1,343 +1,333 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearCache } from '../../src/cache';
+import { aroundEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   HuggingfaceChatCompletionProvider,
-  HuggingfaceTextGenerationProvider,
+  HuggingfaceFeatureExtractionProvider,
+  HuggingfaceTextClassificationProvider,
+  HuggingfaceTokenExtractionProvider,
 } from '../../src/providers/huggingface';
 import { loadApiProvider } from '../../src/providers/index';
+import { createChatCompletion } from '../factories/literalFixtures';
 import { mockProcessEnv } from '../util/utils';
+import { connect } from './mcp/stdio';
+import { mockHttp } from './mockHttp';
+import { withCompletedCache, withoutCache } from './openai/shared';
 
-vi.mock('proxy-agent', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    ProxyAgent: vi.fn().mockImplementation(function () {
-      return {};
-    }),
-  };
-});
-
-vi.mock('../../src/database', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    getDb: vi.fn(),
-  };
-});
-
-vi.mock('../../src/globalConfig/cloud', () => {
-  return {
-    CLOUD_API_HOST: 'https://api.promptfoo.app',
-    API_HOST: 'https://api.promptfoo.app',
-    CloudConfig: vi.fn(),
-    cloudConfig: {
-      isEnabled: vi.fn().mockReturnValue(false),
-      getApiHost: vi.fn().mockReturnValue('https://api.promptfoo.dev'),
-      getApiKey: vi.fn().mockReturnValue('test-api-key'),
-      getAuthHeaderName: () => 'Authorization',
-    },
-  };
-});
-
-vi.mock('../../src/util/cloud', async () => ({
-  ...(await vi.importActual('../../src/util/cloud')),
-  getProviderFromCloud: vi.fn(),
-  validateLinkedTargetId: vi.fn(),
-}));
-
-const mockFetch = vi.mocked(vi.fn());
-global.fetch = mockFetch;
-
-const defaultMockResponse = {
-  status: 200,
-  statusText: 'OK',
-  headers: {
-    get: vi.fn().mockReturnValue(null),
-    entries: vi.fn().mockReturnValue([]),
-  },
-};
-
-function mockChatResponse(content: string, usage?: object) {
-  return {
-    ...defaultMockResponse,
-    text: vi.fn().mockResolvedValue(
-      JSON.stringify({
-        choices: [{ message: { content } }],
-        ...(usage && { usage }),
-      }),
-    ),
-  };
+const http = mockHttp('HF_');
+const request = () => http.mock.lastCall![0];
+const auth = () => request().headers.get('authorization');
+function reply(data: unknown, status = 200) {
+  http.mockResolvedValueOnce(
+    typeof data === 'string' ? new Response(data, { status }) : Response.json(data, { status }),
+  );
 }
 
-function mockErrorResponse(statusCode: number, errorMessage: string) {
-  return {
-    status: statusCode,
-    statusText: statusCode === 429 ? 'Too Many Requests' : 'Error',
-    headers: {
-      get: vi.fn().mockReturnValue(null),
-      entries: vi.fn().mockReturnValue([]),
+aroundEach(withCompletedCache);
+beforeEach(() =>
+  mockProcessEnv({
+    HF_TOKEN: 'host-token',
+    HF_API_TOKEN: 'legacy-token',
+    OPENAI_API_KEY: 'unrelated-key',
+  }),
+);
+
+describe('Hugging Face chat', () => {
+  it('routes the configured inference provider to the default router with mapped parameters', async () => {
+    const provider = await loadApiProvider('huggingface:chat:Qwen/QwQ-32B', {
+      options: {
+        config: {
+          inferenceProvider: 'featherless-ai',
+          max_new_tokens: 200,
+          temperature: 0.5,
+          top_p: 0.9,
+        },
+      },
+    });
+    reply(createChatCompletion('Hello!', 15, 5, 10));
+    const result = await provider.callApi('Hi there');
+
+    expect(provider.id()).toBe('huggingface:chat:Qwen/QwQ-32B:featherless-ai');
+    expect(request().url).toBe('https://router.huggingface.co/v1/chat/completions');
+    expect(auth()).toBe('Bearer host-token');
+    expect(await request().json()).toMatchObject({
+      model: 'Qwen/QwQ-32B:featherless-ai',
+      messages: [{ role: 'user', content: 'Hi there' }],
+      max_tokens: 200,
+      temperature: 0.5,
+      top_p: 0.9,
+    });
+    expect(result).toMatchObject({
+      output: 'Hello!',
+      tokenUsage: { total: 15, prompt: 5, completion: 10 },
+    });
+  });
+
+  it('honors an explicit suffix, token limit and credentials at a custom endpoint', async () => {
+    const provider = await loadApiProvider('hf:chat:Qwen/QwQ-32B:together', {
+      options: {
+        config: {
+          inferenceProvider: 'featherless-ai',
+          apiBaseUrl: 'https://gateway.example/v1/chat/completions/',
+          apiKey: 'custom-token',
+          max_tokens: 500,
+          max_new_tokens: 200,
+        },
+      },
+    });
+    const messages = [
+      { role: 'system', content: 'Be brief.' },
+      { role: 'user', content: 'Hi' },
+    ];
+    reply(createChatCompletion());
+    await provider.callApi(JSON.stringify(messages));
+
+    expect(provider.id()).toBe('huggingface:chat:Qwen/QwQ-32B:together');
+    expect(request().url).toBe('https://gateway.example/v1/chat/completions');
+    expect(auth()).toBe('Bearer custom-token');
+    expect(await request().json()).toMatchObject({
+      model: 'Qwen/QwQ-32B:together',
+      max_tokens: 500,
+      messages,
+    });
+  });
+
+  it.each([
+    [{}, 'legacy-token', 'Bearer legacy-token'],
+    [{ HF_TOKEN: 'scoped-token' }, 'legacy-token', 'Bearer scoped-token'],
+    [{ HF_API_TOKEN: 'scoped-token' }, 'legacy-token', 'Bearer scoped-token'],
+    [{}, undefined, null],
+  ] as const)(
+    'sends credentials from %j with ambient HF_API_TOKEN=%s',
+    async (env, legacy, expected) => {
+      mockProcessEnv({ HF_TOKEN: undefined, HF_API_TOKEN: legacy });
+      reply(createChatCompletion('hi'));
+      const provider = new HuggingfaceChatCompletionProvider('model', { env });
+      expect((await provider.callApi('hi')).output).toBe('hi');
+      expect(auth()).toBe(expected);
     },
-    text: vi.fn().mockResolvedValue(
-      JSON.stringify({
-        error: { message: errorMessage },
-      }),
-    ),
-  };
-}
+  );
 
-describe('HuggingfaceChatCompletionProvider', () => {
-  beforeEach(() => {
-    mockProcessEnv({ HF_TOKEN: 'test-hf-token' });
+  it.each([
+    [400, { error: { message: 'Model not found' } }, 'Model not found'],
+    [200, { choices: [] }, 'choices'],
+  ] as const)('retries after a failed router response %i', async (status, data, diagnostic) => {
+    const provider = new HuggingfaceChatCompletionProvider('model');
+    reply(data, status);
+    reply(createChatCompletion('recovered'));
+    expect((await provider.callApi('hi')).error).toContain(diagnostic);
+    expect(await provider.callApi('hi')).toMatchObject({ output: 'recovered', cached: false });
   });
 
-  afterEach(async () => {
-    vi.clearAllMocks();
-    await clearCache();
-    mockProcessEnv({ HF_TOKEN: undefined });
-    mockProcessEnv({ HF_API_TOKEN: undefined });
-  });
-
-  describe('constructor and identity', () => {
-    it('returns correct id', () => {
-      const provider = new HuggingfaceChatCompletionProvider('meta-llama/Llama-3.3-70B-Instruct');
-      expect(provider.id()).toBe('huggingface:chat:meta-llama/Llama-3.3-70B-Instruct');
-    });
-
-    it('returns correct toString', () => {
-      const provider = new HuggingfaceChatCompletionProvider('meta-llama/Llama-3.3-70B-Instruct');
-      expect(provider.toString()).toBe(
-        '[HuggingFace Chat Provider meta-llama/Llama-3.3-70B-Instruct]',
-      );
-    });
-
-    it('uses default HuggingFace API base URL', () => {
-      const provider = new HuggingfaceChatCompletionProvider('test-model');
-      expect(provider.getApiUrlDefault()).toBe('https://router.huggingface.co/v1');
-    });
-
-    it('appends inferenceProvider config to model name', () => {
-      const provider = new HuggingfaceChatCompletionProvider('Qwen/QwQ-32B', {
-        config: { inferenceProvider: 'featherless-ai' },
-      });
-      expect(provider.id()).toBe('huggingface:chat:Qwen/QwQ-32B:featherless-ai');
-    });
-
-    it('does not duplicate provider suffix if already in model name', () => {
-      const provider = new HuggingfaceChatCompletionProvider('Qwen/QwQ-32B:featherless-ai', {
-        config: { inferenceProvider: 'together' },
-      });
-      // Model name already contains ':', so inferenceProvider is ignored
-      expect(provider.id()).toBe('huggingface:chat:Qwen/QwQ-32B:featherless-ai');
-    });
-
-    it('passes provider suffix to API request model field', async () => {
-      mockFetch.mockResolvedValue(mockChatResponse('4'));
-      const provider = new HuggingfaceChatCompletionProvider('Qwen/QwQ-32B', {
-        config: { inferenceProvider: 'featherless-ai' },
-      });
-      await provider.callApi('test');
-      const [, options] = mockFetch.mock.calls[0];
-      const body = JSON.parse(options.body);
-      expect(body.model).toBe('Qwen/QwQ-32B:featherless-ai');
-    });
-  });
-
-  describe('API key handling', () => {
-    it('uses config.apiKey first', () => {
-      const provider = new HuggingfaceChatCompletionProvider('test-model', {
-        config: { apiKey: 'config-key' },
-      });
-      expect(provider.getApiKey()).toBe('config-key');
-    });
-
-    it('falls back to HF_TOKEN env var', () => {
-      mockProcessEnv({ HF_TOKEN: 'env-hf-token' });
-      const provider = new HuggingfaceChatCompletionProvider('test-model');
-      expect(provider.getApiKey()).toBe('env-hf-token');
-    });
-
-    it('falls back to HF_API_TOKEN env var', () => {
-      mockProcessEnv({ HF_TOKEN: undefined });
-      mockProcessEnv({ HF_API_TOKEN: 'env-hf-api-token' });
-      const provider = new HuggingfaceChatCompletionProvider('test-model');
-      expect(provider.getApiKey()).toBe('env-hf-api-token');
-    });
-
-    it('uses provider-level env overrides for HF_TOKEN', () => {
-      mockProcessEnv({ HF_TOKEN: undefined });
-      mockProcessEnv({ HF_API_TOKEN: undefined });
-      const provider = new HuggingfaceChatCompletionProvider('test-model', {
-        env: { HF_TOKEN: 'env-override-token' },
-      });
-      expect(provider.getApiKey()).toBe('env-override-token');
-    });
-
-    it('uses provider-level env overrides for HF_API_TOKEN', () => {
-      mockProcessEnv({ HF_TOKEN: undefined });
-      mockProcessEnv({ HF_API_TOKEN: undefined });
-      const provider = new HuggingfaceChatCompletionProvider('test-model', {
-        env: { HF_API_TOKEN: 'env-override-api-token' },
-      });
-      expect(provider.getApiKey()).toBe('env-override-api-token');
-    });
-
-    it('returns undefined when no key is set', () => {
-      mockProcessEnv({ HF_TOKEN: undefined });
-      mockProcessEnv({ HF_API_TOKEN: undefined });
-      const provider = new HuggingfaceChatCompletionProvider('test-model');
-      expect(provider.getApiKey()).toBeUndefined();
-    });
-  });
-
-  describe('URL handling', () => {
-    it('strips /chat/completions from apiBaseUrl', async () => {
-      mockFetch.mockResolvedValue(mockChatResponse('response'));
-      const provider = new HuggingfaceChatCompletionProvider('test-model', {
-        config: { apiBaseUrl: 'https://custom.endpoint.co/v1/chat/completions' },
-      });
-      await provider.callApi('test');
-      const [url] = mockFetch.mock.calls[0];
-      expect(url).toBe('https://custom.endpoint.co/v1/chat/completions');
-      expect(url).not.toContain('/chat/completions/chat/completions');
-    });
-
-    it('strips /chat/completions from apiEndpoint', async () => {
-      mockFetch.mockResolvedValue(mockChatResponse('response'));
-      const provider = new HuggingfaceChatCompletionProvider('test-model', {
-        config: { apiEndpoint: 'https://router.huggingface.co/v1/chat/completions' },
-      });
-      await provider.callApi('test');
-      const [url] = mockFetch.mock.calls[0];
-      expect(url).toBe('https://router.huggingface.co/v1/chat/completions');
-    });
-
-    it('uses default URL when no custom endpoint is provided', async () => {
-      mockFetch.mockResolvedValue(mockChatResponse('response'));
-      const provider = new HuggingfaceChatCompletionProvider('test-model');
-      await provider.callApi('test');
-      const [url] = mockFetch.mock.calls[0];
-      expect(url).toBe('https://router.huggingface.co/v1/chat/completions');
-    });
-  });
-
-  describe('parameter mapping', () => {
-    it('maps max_new_tokens to max_tokens', async () => {
-      mockFetch.mockResolvedValue(mockChatResponse('response'));
-      const provider = new HuggingfaceChatCompletionProvider('test-model', {
-        config: { max_new_tokens: 200 },
-      });
-      await provider.callApi('test');
-      const [, options] = mockFetch.mock.calls[0];
-      const body = JSON.parse(options.body);
-      expect(body.max_tokens).toBe(200);
-    });
-
-    it('does not override explicit max_tokens with max_new_tokens', async () => {
-      mockFetch.mockResolvedValue(mockChatResponse('response'));
-      const provider = new HuggingfaceChatCompletionProvider('test-model', {
-        config: { max_new_tokens: 200, max_tokens: 500 },
-      });
-      await provider.callApi('test');
-      const [, options] = mockFetch.mock.calls[0];
-      const body = JSON.parse(options.body);
-      expect(body.max_tokens).toBe(500);
-    });
-
-    it('passes temperature and top_p through', async () => {
-      mockFetch.mockResolvedValue(mockChatResponse('response'));
-      const provider = new HuggingfaceChatCompletionProvider('test-model', {
-        config: { temperature: 0.7, top_p: 0.9 },
-      });
-      await provider.callApi('test');
-      const [, options] = mockFetch.mock.calls[0];
-      const body = JSON.parse(options.body);
-      expect(body.temperature).toBe(0.7);
-      expect(body.top_p).toBe(0.9);
-    });
-  });
-
-  describe('API calls', () => {
-    it('sends correct chat completion request', async () => {
-      mockFetch.mockResolvedValue(
-        mockChatResponse('Hello!', { total_tokens: 15, prompt_tokens: 5, completion_tokens: 10 }),
-      );
-      const provider = new HuggingfaceChatCompletionProvider('deepseek-ai/DeepSeek-R1');
-      const result = await provider.callApi('Hi there');
-
-      expect(mockFetch).toHaveBeenCalledTimes(1);
-      const [url, options] = mockFetch.mock.calls[0];
-      expect(url).toBe('https://router.huggingface.co/v1/chat/completions');
-
-      const body = JSON.parse(options.body);
-      expect(body.model).toBe('deepseek-ai/DeepSeek-R1');
-      expect(body.messages).toEqual([{ role: 'user', content: 'Hi there' }]);
-
-      expect(result.output).toBe('Hello!');
-      expect(result.tokenUsage).toMatchObject({ total: 15, prompt: 5, completion: 10 });
-    });
-
-    it('sends Authorization header with HF token', async () => {
-      mockProcessEnv({ HF_TOKEN: 'my-secret-token' });
-      mockFetch.mockResolvedValue(mockChatResponse('response'));
-      const provider = new HuggingfaceChatCompletionProvider('test-model');
-      await provider.callApi('test');
-
-      const [, options] = mockFetch.mock.calls[0];
-      expect(options.headers.Authorization).toBe('Bearer my-secret-token');
-    });
-
-    it('handles structured message input', async () => {
-      mockFetch.mockResolvedValue(mockChatResponse('response'));
-      const provider = new HuggingfaceChatCompletionProvider('test-model');
-      const messages = JSON.stringify([
-        { role: 'system', content: 'You are helpful.' },
-        { role: 'user', content: 'Hello' },
-      ]);
-      await provider.callApi(messages);
-
-      const [, options] = mockFetch.mock.calls[0];
-      const body = JSON.parse(options.body);
-      expect(body.messages).toEqual([
-        { role: 'system', content: 'You are helpful.' },
-        { role: 'user', content: 'Hello' },
-      ]);
-    });
-  });
-
-  describe('error handling', () => {
-    it('handles API error in response body', async () => {
-      mockFetch.mockResolvedValue(mockErrorResponse(400, 'Model not found'));
-      const provider = new HuggingfaceChatCompletionProvider('nonexistent-model');
-      const result = await provider.callApi('test');
-      expect(result.error).toContain('Model not found');
-    });
-
-    it('handles 500 server error response', async () => {
-      mockFetch.mockResolvedValue(mockErrorResponse(500, 'Internal server error'));
-      const provider = new HuggingfaceChatCompletionProvider('test-model');
-      const result = await provider.callApi('test');
-      expect(result.error).toBeDefined();
-    });
-
-    it('handles empty response', async () => {
-      mockFetch.mockResolvedValue({
-        ...defaultMockResponse,
-        text: vi.fn().mockResolvedValue(JSON.stringify({ choices: [] })),
-      });
-      const provider = new HuggingfaceChatCompletionProvider('test-model');
-      const result = await provider.callApi('test');
-      expect(result.error).toBeDefined();
-    });
+  it('rejects a path without a model', async () => {
+    await expect(loadApiProvider('huggingface:chat')).rejects.toThrow(
+      'Invalid Huggingface provider path',
+    );
   });
 });
 
-describe('HuggingfaceTextGenerationProvider inference responses', () => {
-  const provider = new HuggingfaceTextGenerationProvider('fixture/generator');
+describe('Hugging Face text generation', () => {
+  it('detects a chat endpoint and delegates its credentials and parameters', async () => {
+    const apiEndpoint = 'https://gateway.example/v1/chat/completions';
+    const config = {
+      apiEndpoint,
+      apiKey: 'delegate-token',
+      max_new_tokens: 100,
+      temperature: 0.7,
+      top_p: 0.9,
+    };
+    const provider = await loadApiProvider('hf:text-generation:model', { options: { config } });
+    reply(createChatCompletion('Chat response'));
+    expect((await provider.callApi('hi')).output).toBe('Chat response');
+    expect(request().url).toBe(apiEndpoint);
+    expect(auth()).toBe('Bearer delegate-token');
+    expect(await request().json()).toMatchObject({
+      model: 'model',
+      messages: [{ role: 'user', content: 'hi' }],
+      temperature: 0.7,
+      top_p: 0.9,
+      max_tokens: 100,
+    });
+  });
+
+  it.each([
+    [{ apiEndpoint: undefined }, [{ generated_text: 'Native response' }]],
+    [
+      { apiEndpoint: 'https://gateway.example/v1/completions' },
+      { generated_text: 'Native response' },
+    ],
+    [
+      { apiEndpoint: 'https://gateway.example/v1/chat/completions', chatCompletion: false },
+      [{ generated_text: 'Native response' }],
+    ],
+  ] as const)('uses the native inference format for %j', async (config, response) => {
+    const provider = await loadApiProvider('huggingface:text-generation:gpt2', {
+      options: { config: { ...config, max_new_tokens: 20 } },
+    });
+    reply(response);
+    expect((await provider.callApi('hi')).output).toBe('Native response');
+    expect(request().url).toBe(
+      config.apiEndpoint ?? 'https://router.huggingface.co/hf-inference/models/gpt2',
+    );
+    expect(await request().json()).toEqual({
+      inputs: 'hi',
+      parameters: { return_full_text: false, max_new_tokens: 20 },
+    });
+    await provider.cleanup?.();
+  });
+
+  it('discovers tools in forced chat mode and closes the delegated MCP connection', async () => {
+    const provider = await loadApiProvider('huggingface:text-generation:org/model', {
+      options: {
+        config: {
+          apiEndpoint: 'https://gateway.example/api',
+          chatCompletion: true,
+          mcp: { enabled: true, servers: [{ command: 'records' }] },
+        },
+      },
+    });
+    reply(createChatCompletion('Chat response'));
+    expect((await provider.callApi('hi')).output).toBe('Chat response');
+    expect(request().url).toBe('https://gateway.example/api/chat/completions');
+    expect(await request().json()).toMatchObject({
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [{ function: { name: 'lookup' } }],
+    });
+    const server = connect.mock.calls[0][1];
+    expect(server.isConnected()).toBe(true);
+    await provider.cleanup?.();
+    expect(server.isConnected()).toBe(false);
+  });
+});
+
+describe('Hugging Face single-input inference', () => {
+  // Preserve overflowing JSON numbers until the provider validates them.
+  aroundEach(withoutCache);
+  const scores = [
+    { label: 'positive', score: 0.9 },
+    { label: 'negative', score: 0.1 },
+  ];
+  const vector = [0.1, 0.2];
+  const inputs = 'A pleasant day';
+  const options = { use_cache: false, wait_for_model: true };
+  const error = 'Fixture model unavailable';
+
+  async function routed(body: object) {
+    expect(auth()).toBe('Bearer scoped');
+    expect(request().url).toBe('https://router.huggingface.co/hf-inference/models/foobar/baz');
+    expect(await request().json()).toEqual(body);
+  }
+
+  it.each([
+    ['huggingface', scores, vector],
+    ['hf', [scores], [vector]],
+  ] as const)(
+    'reads the %s classification and embedding for one prompt',
+    async (prefix, labels, values) => {
+      const classifier = await loadApiProvider(prefix + ':text-classification:foobar/baz', {
+        env: { HF_TOKEN: 'scoped' },
+      });
+      reply(labels);
+      const { output } = await classifier.callApi(inputs);
+      expect(JSON.parse(output)).toEqual({ positive: 0.9, negative: 0.1 });
+      await routed({ inputs, parameters: {} });
+
+      const embedder = await loadApiProvider(prefix + ':feature-extraction:foobar/baz', {
+        env: { HF_API_TOKEN: 'scoped' },
+        options: { config: options },
+      });
+      reply(values);
+      expect(await embedder.callEmbeddingApi!(inputs)).toEqual({ embedding: vector });
+      await routed({ inputs, options });
+    },
+  );
+
+  const anonymousClassifier = new HuggingfaceTextClassificationProvider('fixture/classifier');
+  const anonymousEmbedder = new HuggingfaceFeatureExtractionProvider('fixture/embedder');
+
+  it.each([
+    ['null', null, null],
+    ['no rows', [], []],
+    ['an empty row', [[]], [[]]],
+    ['multiple results', [scores, scores], [vector, vector]],
+    ['a nested batch', [[scores, scores]], [[vector, vector]]],
+    ['an invalid object', [scores[0], { score: 0.1 }], [1, {}]],
+    ['a string value', [scores[0], { label: 'bad', score: '0.9' }], [1, 'invalid']],
+    ['a non-finite value', '[{"label":"large","score":1e309}]', '[1e309]'],
+    ['a service error', { error }, { error }, error],
+  ] as const)(
+    'reports %s to classification and embedding callers',
+    async (_, labels, values, diagnostic: string = 'Malformed response') => {
+      mockProcessEnv({ HF_TOKEN: undefined, HF_API_TOKEN: undefined });
+      reply(labels);
+      expect((await anonymousClassifier.callApi(inputs)).error).toContain(diagnostic);
+      expect(auth()).toBeNull();
+      reply(values);
+      expect((await anonymousEmbedder.callEmbeddingApi(inputs)).error).toContain(diagnostic);
+      expect(auth()).toBeNull();
+    },
+  );
+});
+
+describe('Hugging Face token classification labels', () => {
+  const tokens = new HuggingfaceTokenExtractionProvider('fixture/ner');
+
+  it.each([
+    {
+      shape: 'aggregated groups',
+      data: [
+        { entity_group: 'PER', score: 0.6 },
+        { entity_group: 'LOC', score: 0 },
+        { entity_group: 'PER', score: 0.9 },
+      ],
+      classification: { PER: 0.9, LOC: 0 },
+    },
+    {
+      shape: 'unaggregated tokens',
+      data: [
+        { entity: 'B-PER', score: 0.9 },
+        { entity: 'I-PER', score: 0 },
+        { entity: 'B-PER', score: 0.6 },
+      ],
+      classification: { 'B-PER': 0.9, 'I-PER': 0 },
+    },
+    {
+      shape: 'unaggregated tokens with a null entity_group',
+      data: [{ entity_group: null, entity: 'B-PER', score: 0.9 }],
+      classification: { 'B-PER': 0.9 },
+    },
+  ])('keeps the highest score per label for $shape', async ({ data, classification }) => {
+    reply(data);
+    expect(await tokens.callClassificationApi('Alice visits Paris')).toEqual({ classification });
+  });
+
+  it('preserves labels that are also object property names', async () => {
+    reply([
+      { entity: 'constructor', score: 0.8 },
+      { entity: '__proto__', score: 0.4 },
+    ]);
+    const { classification } = await tokens.callClassificationApi('Alice');
+    expect(Object.entries(classification ?? {})).toEqual([
+      ['constructor', 0.8],
+      ['__proto__', 0.4],
+    ]);
+  });
+
+  it('rejects a null response body', async () => {
+    reply(null);
+    expect(await tokens.callClassificationApi('Alice')).toEqual({
+      error: 'Malformed response data: null',
+    });
+  });
+
+  it.each([null, { label: 'PER', score: 0.9 }, { entity: 'PER', score: '0.9' }])(
+    'rejects malformed tokens: %j',
+    async (item) => {
+      reply([item]);
+      expect((await tokens.callClassificationApi('Alice')).error).toContain('Malformed response');
+    },
+  );
+});
+describe('Native text generation payloads', () => {
   const malformed = { error: expect.stringContaining('Malformed response data') };
-
-  afterEach(async () => {
-    vi.clearAllMocks();
-    await clearCache();
-  });
-
   it.each([
     [{ generated_text: '' }, { output: '' }],
     [[{ generated_text: '' }], { output: '' }],
@@ -352,184 +342,21 @@ describe('HuggingfaceTextGenerationProvider inference responses', () => {
     [{ generated_text: 0 }, malformed],
     [[], malformed],
   ])('handles inference response %j', async (body, expected) => {
-    mockFetch.mockResolvedValue({
-      ...defaultMockResponse,
-      text: vi.fn().mockResolvedValue(JSON.stringify(body)),
-    });
+    reply(body);
+    const provider = await loadApiProvider('huggingface:text-generation:fixture/generator');
     expect(await provider.callApi('Test prompt')).toEqual(expected);
   });
-
-  it('sends use_cache and wait_for_model as options, not generation parameters', async () => {
-    mockFetch.mockResolvedValue({
-      ...defaultMockResponse,
-      text: vi.fn().mockResolvedValue(JSON.stringify({ generated_text: 'Output' })),
-    });
-    const optionsProvider = new HuggingfaceTextGenerationProvider('fixture/generator', {
-      config: { temperature: 0.5, use_cache: false, wait_for_model: true },
-    });
-
-    await optionsProvider.callApi('Test prompt');
-
-    const [, request] = mockFetch.mock.calls[0];
-    expect(JSON.parse(request.body as string)).toEqual({
-      inputs: 'Test prompt',
-      parameters: { return_full_text: false, temperature: 0.5 },
-      options: { use_cache: false, wait_for_model: true },
-    });
-  });
 });
 
-describe('HuggingfaceTextGenerationProvider chat delegation', () => {
-  beforeEach(() => {
-    mockProcessEnv({ HF_TOKEN: 'test-hf-token' });
+it('sends explicit inference flags outside the native generation parameters', async () => {
+  reply({ generated_text: 'Output' });
+  const provider = await loadApiProvider('huggingface:text-generation:fixture/generator', {
+    options: { config: { temperature: 0.5, use_cache: false, wait_for_model: true } },
   });
-
-  afterEach(async () => {
-    vi.clearAllMocks();
-    await clearCache();
-    mockProcessEnv({ HF_TOKEN: undefined });
-  });
-
-  it('auto-detects chat completion format from /v1/chat URL', async () => {
-    mockFetch.mockResolvedValue(mockChatResponse('Chat response'));
-    const provider = new HuggingfaceTextGenerationProvider('deepseek-ai/DeepSeek-R1', {
-      config: {
-        apiEndpoint: 'https://router.huggingface.co/v1/chat/completions',
-        apiKey: 'test-key',
-      },
-    });
-    const result = await provider.callApi('Test prompt');
-
-    const [url, options] = mockFetch.mock.calls[0];
-    expect(url).toBe('https://router.huggingface.co/v1/chat/completions');
-    const body = JSON.parse(options.body);
-    expect(body).toHaveProperty('messages');
-    expect(body.messages[0]).toEqual({ role: 'user', content: 'Test prompt' });
-    expect(result.output).toBe('Chat response');
-  });
-
-  it('does NOT auto-detect chat format for /v1/completions endpoint', async () => {
-    const mockResponse = {
-      ...defaultMockResponse,
-      text: vi.fn().mockResolvedValue(JSON.stringify({ generated_text: 'Output' })),
-    };
-    mockFetch.mockResolvedValue(mockResponse);
-    const provider = new HuggingfaceTextGenerationProvider('model', {
-      config: { apiEndpoint: 'https://api.example.com/v1/completions' },
-    });
-    await provider.callApi('Test');
-
-    const [, options] = mockFetch.mock.calls[0];
-    const body = JSON.parse(options.body);
-    expect(body).toHaveProperty('inputs');
-    expect(body).not.toHaveProperty('messages');
-  });
-
-  it('uses explicit chatCompletion: true config', async () => {
-    mockFetch.mockResolvedValue(mockChatResponse('Chat response'));
-    const provider = new HuggingfaceTextGenerationProvider('my-model', {
-      config: {
-        apiEndpoint: 'https://my-custom-endpoint.com/api',
-        chatCompletion: true,
-      },
-    });
-    const result = await provider.callApi('Test prompt');
-
-    const [, options] = mockFetch.mock.calls[0];
-    const body = JSON.parse(options.body);
-    expect(body).toHaveProperty('messages');
-    expect(result.output).toBe('Chat response');
-  });
-
-  it('falls back to Inference API when chatCompletion is false', async () => {
-    const mockResponse = {
-      ...defaultMockResponse,
-      text: vi.fn().mockResolvedValue(JSON.stringify({ generated_text: 'Output' })),
-    };
-    mockFetch.mockResolvedValue(mockResponse);
-    const provider = new HuggingfaceTextGenerationProvider('model', {
-      config: {
-        apiEndpoint: 'https://api.example.com/v1/chat/completions',
-        chatCompletion: false,
-      },
-    });
-    await provider.callApi('Test');
-
-    const [, options] = mockFetch.mock.calls[0];
-    const body = JSON.parse(options.body);
-    expect(body).toHaveProperty('inputs');
-    expect(body).not.toHaveProperty('messages');
-  });
-
-  it('maps HuggingFace parameters to OpenAI format when delegating', async () => {
-    mockFetch.mockResolvedValue(mockChatResponse('Response'));
-    const provider = new HuggingfaceTextGenerationProvider('model', {
-      config: {
-        apiEndpoint: 'https://api.example.com/v1/chat/completions',
-        temperature: 0.7,
-        top_p: 0.9,
-        max_new_tokens: 100,
-      },
-    });
-    await provider.callApi('Test');
-
-    const [, options] = mockFetch.mock.calls[0];
-    const body = JSON.parse(options.body);
-    expect(body.temperature).toBe(0.7);
-    expect(body.top_p).toBe(0.9);
-    expect(body.max_tokens).toBe(100);
-  });
-
-  it('forwards cleanup to inner chat provider', async () => {
-    mockFetch.mockResolvedValue(mockChatResponse('response'));
-    const provider = new HuggingfaceTextGenerationProvider('model', {
-      config: {
-        apiEndpoint: 'https://api.example.com/v1/chat/completions',
-      },
-    });
-    // Trigger lazy creation of inner chat provider
-    await provider.callApi('test');
-    // cleanup should not throw even when inner provider has no MCP
-    await expect(provider.cleanup()).resolves.toBeUndefined();
-  });
-
-  it('cleanup is safe when no chat provider was created', async () => {
-    const provider = new HuggingfaceTextGenerationProvider('model', {
-      config: {},
-    });
-    await expect(provider.cleanup()).resolves.toBeUndefined();
-  });
-});
-
-describe('provider registry integration', () => {
-  afterEach(async () => {
-    vi.clearAllMocks();
-    await clearCache();
-  });
-
-  it('loads huggingface:chat provider from registry', async () => {
-    const provider = await loadApiProvider('huggingface:chat:meta-llama/Llama-3.3-70B-Instruct');
-    expect(provider).toBeInstanceOf(HuggingfaceChatCompletionProvider);
-    expect(provider.id()).toBe('huggingface:chat:meta-llama/Llama-3.3-70B-Instruct');
-  });
-
-  it('loads huggingface:text-generation provider from registry', async () => {
-    const provider = await loadApiProvider(
-      'huggingface:text-generation:meta-llama/Llama-3.3-70B-Instruct',
-    );
-    expect(provider).toBeInstanceOf(HuggingfaceTextGenerationProvider);
-  });
-
-  it('throws for invalid huggingface provider path', async () => {
-    await expect(loadApiProvider('huggingface:invalid')).rejects.toThrow(
-      'Invalid Huggingface provider path',
-    );
-  });
-
-  it('passes provider options to huggingface:chat', async () => {
-    const provider = await loadApiProvider('huggingface:chat:test-model', {
-      options: { config: { temperature: 0.5 } },
-    });
-    expect(provider).toBeInstanceOf(HuggingfaceChatCompletionProvider);
+  await provider.callApi('prompt');
+  expect(await request().json()).toEqual({
+    inputs: 'prompt',
+    parameters: { return_full_text: false, temperature: 0.5 },
+    options: { use_cache: false, wait_for_model: true },
   });
 });
