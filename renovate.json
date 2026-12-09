@@ -20,6 +20,14 @@
   "customManagers": [
     {
       "customType": "regex",
+      "managerFilePatterns": [".github/workflows/docker.yml"],
+      "datasourceTemplate": "docker",
+      "matchStrings": [
+        "SYFT_IMAGE: (?<depName>ghcr.io/anchore/syft):(?<currentValue>v[\\d.]+)@(?<currentDigest>sha256:[0-9a-f]{64})"
+      ]
+    },
+    {
+      "customType": "regex",
       "managerFilePatterns": ["examples/redteam-api-top-10/app/mcp_client.py"],
       "matchStrings": [
         "# renovate: datasource=(?<datasource>npm|pypi) depName=(?<depName>\\S+)\\s+\\w+_VERSION\\s*=\\s*[\"'](?<currentValue>[^\"']+)[\"']"

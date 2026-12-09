@@ -147,6 +147,7 @@ jobs:
             BUILD_DATE=${{ env.BUILD_DATE }}
             GIT_SHA=${{ steps.source.outputs.sha }}
             PROMPTFOO_OFFICIAL_DOCKER_IMAGE=0
+            INCLUDE_NPM=true
             OS_PACKAGE_REFRESH=${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Test final-image runtime dependencies
@@ -155,6 +156,35 @@ jobs:
             -e PROMPTFOO_TEST_NODE_VERSION="$(cat .nvmrc)" \
             -e PROMPTFOO_TEST_PRODUCTION_DEPS=1 \
             local-test-image:official node --input-type=module < scripts/testDockerImage.js
+          docker run --rm --network none -i \
+            -e PROMPTFOO_TEST_NODE_VERSION="$(cat .nvmrc)" \
+            -e PROMPTFOO_TEST_PRODUCTION_DEPS=1 \
+            -e PROMPTFOO_TEST_INCLUDE_NPM=1 \
+            local-test-image:custom node --input-type=module < scripts/testDockerImage.js
+
+      # Include OS packages and bundled tools absent from the npm lockfiles.
+      # Give the scanner the saved image only, without access to the Docker socket.
+      - name: Inventory the official runtime image
+        env:
+          SYFT_IMAGE: ghcr.io/anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a
+        run: |
+          archive="$RUNNER_TEMP/image.tar"
+          trap 'rm -f "$archive"' EXIT
+          docker image save local-test-image:official > "$archive"
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt=no-new-privileges \
+            --user "$(id -u):$(id -g)" --tmpfs /tmp:mode=1777 -e HOME=/tmp -e SYFT_CHECK_FOR_APP_UPDATE=false \
+            -v "$archive:/image.tar:ro" "$SYFT_IMAGE" docker-archive:/image.tar -o syft-json \
+            > "$RUNNER_TEMP/runtime-amd64.syft.json"
+          jq -e 'any(.artifacts[]; .type == "apk") and any(.artifacts[]; .type == "npm")' \
+            "$RUNNER_TEMP/runtime-amd64.syft.json"
+
+      - name: Save Docker dependency inventory
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: sbom-docker
+          path: ${{ runner.temp }}/runtime-amd64.syft.json
+          if-no-files-found: error
+          retention-days: 30
 
       # The registry cache replays the base stage, so only the final-stage upgrade is fresh.
       - name: Verify OS packages are current
