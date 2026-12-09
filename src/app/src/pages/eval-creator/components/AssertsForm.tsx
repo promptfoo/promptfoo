@@ -217,7 +217,9 @@ const AssertsForm = ({ onAdd, initialValues }: AssertsFormProps) => {
                     const leavingCount =
                       CHARACTER_COUNT_ASSERTION_TYPES.has(assert.type) &&
                       !CHARACTER_COUNT_ASSERTION_TYPES.has(type);
-                    const value = leavingCount ? formatAssertionValue(assert) : assert.value;
+                    const previous = leavingCount ? formatAssertionValue(assert) : assert.value;
+                    const value =
+                      typeof previous === 'string' ? parseAssertionValue(type, previous) : previous;
                     const newAsserts = asserts.map((a, i) =>
                       i === index ? { ...a, type, value } : a,
                     );
