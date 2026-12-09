@@ -116,6 +116,8 @@ describe('matchesContextRelevance', () => {
   it.each([
     { source: ['1. Alpha.', '2. Beta.'], output: '1. Alpha.\nAlpha.', count: 1 },
     { source: ['1. Alpha.', '2. Beta.'], output: 'Alpha.\n1. Alpha.', count: 1 },
+    { source: ['11. Alpha.', 'Other.'], output: '11. Alpha.\n1. Alpha.', count: 1 },
+    { source: ['(1) Ready.', 'Ready.'], output: '(1) Ready.\nReady.', count: 2 },
     { source: ['(1) Ready.', '(2) Ready.'], output: '(1) Ready.\n(2) Ready.', count: 2 },
     {
       source: ['A) First. Extra A. Last.', 'B) First. Extra B. Last.'],

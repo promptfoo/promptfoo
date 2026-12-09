@@ -342,6 +342,7 @@ export async function matchesContextRelevance(
   // join nonadjacent sentences from a chunk, but still counts as one selected unit.
   // Dedupe on normalized text so reformatted repeats count once.
   const quotedSegments = new Map<string, string>();
+  const normalizedUnits = contextUnits.map(normalizeForComparison);
   const labeledQuotes = new Set<string>();
   for (const segment of segments) {
     const normalized = normalizeForComparison(segment);
@@ -352,7 +353,10 @@ export async function matchesContextRelevance(
     }
     // Keep a source label even if the remaining sentences are nonadjacent.
     const label = normalized.slice(0, normalized.length - quote.length);
-    const key = label && contextNormalized.includes(label + sentences[0]) ? normalized : quote;
+    const key =
+      label && normalizedUnits.some((unit) => unit.startsWith(label + sentences[0]))
+        ? normalized
+        : quote;
     if (key !== quote) {
       labeledQuotes.add(quote);
     }
@@ -362,7 +366,9 @@ export async function matchesContextRelevance(
   }
   // A bare repeat of a labeled selection is not another source unit.
   for (const quote of labeledQuotes) {
-    quotedSegments.delete(quote);
+    if (!normalizedUnits.includes(quote)) {
+      quotedSegments.delete(quote);
+    }
   }
   const relevantSentences = [...quotedSegments.values()];
 
