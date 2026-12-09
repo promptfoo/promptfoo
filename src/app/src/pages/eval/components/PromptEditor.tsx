@@ -1,4 +1,4 @@
-import React from 'react';
+import type { ReactNode } from 'react';
 
 import { Alert, AlertContent, AlertDescription } from '@app/components/ui/alert';
 import { Button } from '@app/components/ui/button';
@@ -12,19 +12,6 @@ import {
 } from '@app/components/ui/tooltip';
 import { Pencil, Play } from 'lucide-react';
 
-interface CodeDisplayProps {
-  content: string;
-  title: string;
-  maxHeight?: string | number;
-  onCopy: () => void;
-  copied: boolean;
-  onMouseEnter?: () => void;
-  onMouseLeave?: () => void;
-  showCopyButton?: boolean;
-}
-
-type CodeDisplayComponent = React.FC<CodeDisplayProps>;
-
 interface PromptEditorProps {
   prompt: string;
   editMode: boolean;
@@ -35,12 +22,7 @@ interface PromptEditorProps {
   onPromptChange: (prompt: string) => void;
   onReplay: () => void;
   onCancel: () => void;
-  onCopy: () => void;
-  copied: boolean;
-  hoveredElement: string | null;
-  onMouseEnter: (element: string) => void;
-  onMouseLeave: () => void;
-  CodeDisplay: CodeDisplayComponent;
+  children: ReactNode;
   subtitleTypographyClassName: string;
   readOnly?: boolean;
 }
@@ -55,12 +37,7 @@ export function PromptEditor({
   onPromptChange,
   onReplay,
   onCancel,
-  onCopy,
-  copied,
-  hoveredElement,
-  onMouseEnter,
-  onMouseLeave,
-  CodeDisplay,
+  children,
   subtitleTypographyClassName,
   readOnly = false,
 }: PromptEditorProps) {
@@ -123,15 +100,7 @@ export function PromptEditor({
             rows={4}
           />
         ) : (
-          <CodeDisplay
-            content={prompt}
-            title=""
-            onCopy={onCopy}
-            copied={copied}
-            onMouseEnter={() => onMouseEnter('prompt')}
-            onMouseLeave={onMouseLeave}
-            showCopyButton={hoveredElement === 'prompt' || copied}
-          />
+          children
         )}
         {replayError && (
           <Alert variant="destructive" className="mt-2">
