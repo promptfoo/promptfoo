@@ -165,7 +165,7 @@ export async function testProviderConnectivity({
           config: provider.config,
           providerResponse: result.response?.raw,
           parsedResponse: result.response?.output,
-          error: providerError ?? result.error,
+          error: result.error,
           headers: result.response?.metadata?.http?.headers,
         }),
       });
@@ -191,6 +191,7 @@ export async function testProviderConnectivity({
         providerError && !analysisFailed
           ? `Provider returned error: ${providerError}`
           : analysis.message ||
+            analysis.error ||
             errorMsg ||
             (analysisFailed
               ? 'The provider configuration needs changes.'
