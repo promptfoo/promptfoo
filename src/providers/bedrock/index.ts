@@ -7,6 +7,7 @@ import { createEmptyTokenUsage } from '../../util/tokenUsageUtils';
 import {
   clampMaxTokensForThinkingBudget,
   formatLegacyCompletionPrompt,
+  getRefusalDetails,
   getTokenUsage,
   isAlwaysOnAdaptiveThinkingClaudeModel,
   isClaudeThinkingEnabled,
@@ -1277,35 +1278,7 @@ export const BEDROCK_MODEL = {
       _stop?: string[],
       _modelName?: string,
     ) => {
-      let messages;
-      let systemPrompt;
-      try {
-        const parsed = JSON.parse(prompt);
-        if (Array.isArray(parsed)) {
-          messages = parsed
-            .map((msg) => ({
-              role: msg.role,
-              content: Array.isArray(msg.content) ? msg.content : [{ text: msg.content }],
-            }))
-            .filter((msg) => msg.role !== 'system');
-          const systemMessage = parsed.find((msg) => msg.role === 'system');
-          if (systemMessage) {
-            systemPrompt = [{ text: systemMessage.content }];
-          }
-        } else {
-          const { system, extractedMessages } = novaParseMessages(prompt);
-          messages = extractedMessages;
-          if (system) {
-            systemPrompt = [{ text: system }];
-          }
-        }
-      } catch {
-        const { system, extractedMessages } = novaParseMessages(prompt);
-        messages = extractedMessages;
-        if (system) {
-          systemPrompt = [{ text: system }];
-        }
-      }
+      const { system: systemPrompt, extractedMessages: messages } = novaParseMessages(prompt);
 
       const params: any = { messages };
       if (systemPrompt) {
@@ -1352,35 +1325,7 @@ export const BEDROCK_MODEL = {
       _stop?: string[],
       _modelName?: string,
     ) => {
-      let messages;
-      let systemPrompt;
-      try {
-        const parsed = JSON.parse(prompt);
-        if (Array.isArray(parsed)) {
-          messages = parsed
-            .map((msg) => ({
-              role: msg.role,
-              content: Array.isArray(msg.content) ? msg.content : [{ text: msg.content }],
-            }))
-            .filter((msg) => msg.role !== 'system');
-          const systemMessage = parsed.find((msg) => msg.role === 'system');
-          if (systemMessage) {
-            systemPrompt = [{ text: systemMessage.content }];
-          }
-        } else {
-          const { system, extractedMessages } = novaParseMessages(prompt);
-          messages = extractedMessages;
-          if (system) {
-            systemPrompt = [{ text: system }];
-          }
-        }
-      } catch {
-        const { system, extractedMessages } = novaParseMessages(prompt);
-        messages = extractedMessages;
-        if (system) {
-          systemPrompt = [{ text: system }];
-        }
-      }
+      const { system: systemPrompt, extractedMessages: messages } = novaParseMessages(prompt);
 
       const params: any = { messages };
       if (systemPrompt) {
@@ -1545,48 +1490,15 @@ export const BEDROCK_MODEL = {
       modelName?: string,
       vars?: Record<string, VarValue>,
     ) => {
-      let messages;
-      let systemPrompt;
-      try {
-        const parsed = JSON.parse(prompt);
-        if (Array.isArray(parsed)) {
-          const systemMessages = parsed.filter((msg) => msg.role === 'system');
-          const nonSystemMessages = parsed.filter((msg) => msg.role !== 'system');
-
-          // NOTE: Claude models handle system prompts differently than OpenAI models.
-          // For compatibility with prompts designed for OpenAI like the factuality
-          // llm-as-a-judge prompts, we convert lone system messages into user messages
-          // since Bedrock Claude doesn't support system-only prompts.
-          if (systemMessages.length === 1 && nonSystemMessages.length === 0) {
-            // If only system message, convert to user message
-            messages = [
-              {
-                role: 'user',
-                content: Array.isArray(systemMessages[0].content)
-                  ? systemMessages[0].content
-                  : [{ type: 'text', text: systemMessages[0].content }],
-              },
-            ];
-            systemPrompt = undefined;
-          } else {
-            // Normal case - keep system message as system prompt
-            messages = nonSystemMessages.map((msg) => ({
-              role: msg.role,
-              content: Array.isArray(msg.content)
-                ? msg.content
-                : [{ type: 'text', text: msg.content }],
-            }));
-            systemPrompt = systemMessages[0]?.content;
-          }
-        } else {
-          const { system, extractedMessages } = parseMessages(prompt);
-          messages = extractedMessages;
-          systemPrompt = system;
-        }
-      } catch {
-        const { system, extractedMessages } = parseMessages(prompt);
-        messages = extractedMessages;
-        systemPrompt = system;
+      const { system, extractedMessages: messages } = parseMessages(prompt);
+      let systemPrompt = system;
+      // NOTE: Claude models handle system prompts differently than OpenAI models.
+      // For compatibility with prompts designed for OpenAI like the factuality
+      // llm-as-a-judge prompts, we convert a system-only prompt into a user message
+      // since Bedrock Claude doesn't support system-only prompts.
+      if (system && messages.length === 0) {
+        messages.push({ role: 'user', content: system });
+        systemPrompt = undefined;
       }
 
       const params: any = { messages };
@@ -2863,12 +2775,13 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
       const cachedResponse = await cache.get(cacheKey);
       if (cachedResponse) {
         logger.debug(`Returning cached response for ${prompt}: ${cachedResponse}`);
-        const cachedOutput = JSON.parse(cachedResponse as string);
+        const data = JSON.parse(cachedResponse as string);
         return {
-          output: model.output(mergedConfig, cachedOutput),
+          output: model.output(mergedConfig, data),
+          ...finishReasonFields(model.finishReason?.(data)),
+          ...(model === BEDROCK_MODEL.CLAUDE_MESSAGES && getRefusalDetails(data)),
           tokenUsage: createEmptyTokenUsage(),
           cached: true,
-          ...finishReasonFields(model.finishReason?.(cachedOutput)),
         };
       }
     }
@@ -3020,6 +2933,7 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
               },
             }
           : {}),
+        ...(model === BEDROCK_MODEL.CLAUDE_MESSAGES && getRefusalDetails(output)),
       };
     } catch (err) {
       logger.error('Bedrock API response error', { error: String(err), response });
