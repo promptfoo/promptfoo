@@ -88,7 +88,7 @@ export async function processCsvPrompts(
   const delimiter = getEnvString('PROMPTFOO_CSV_DELIMITER', ',');
   const enforceStrict = getEnvBool('PROMPTFOO_CSV_STRICT', false);
 
-  if (!content.includes(delimiter)) {
+  if (!content.includes(delimiter) && !/^[ \t\uFEFF]*"/m.test(content)) {
     return processCsvLines(content, basePrompt);
   }
 
