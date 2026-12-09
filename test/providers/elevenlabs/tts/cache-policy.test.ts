@@ -1,153 +1,124 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { disableCache, enableCache, getCache, withCacheEnabled } from '../../../../src/cache';
-import { ElevenLabsClient } from '../../../../src/providers/elevenlabs/client';
+import { randomUUID } from 'node:crypto';
+
+import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  disableCache,
+  enableCache,
+  getCache,
+  isCacheEnabled,
+  withCacheEnabled,
+  withCacheNamespace,
+} from '../../../../src/cache';
 import { ElevenLabsTTSProvider } from '../../../../src/providers/elevenlabs/tts';
+import { mockHttp } from '../../mockHttp';
 
 import type { ElevenLabsTTSConfig } from '../../../../src/providers/elevenlabs/tts/types';
 
-vi.mock('../../../../src/providers/elevenlabs/client');
-vi.mock('../../../../src/cache', async (importOriginal) => ({
-  ...(await importOriginal()),
-  getCache: vi.fn(),
-}));
-
-const entries = new Map<string, unknown>();
-const cache = {
-  get: vi.fn(async (key: string) => entries.get(key)),
-  set: vi.fn(async (key: string, value: unknown, _ttl: number) => {
-    entries.set(key, value);
-  }),
-};
-
-function createProvider(config: Partial<ElevenLabsTTSConfig> = {}) {
-  return new ElevenLabsTTSProvider('elevenlabs:tts', {
-    config: { apiKey: 'fixture-key', ...config },
-  });
+function synthesize(config: Partial<ElevenLabsTTSConfig> = {}) {
+  return new ElevenLabsTTSProvider('elevenlabs:tts:fixture-voice', {
+    config: { apiKey: 'secret', ...config },
+  }).callApi('Hello');
 }
 
-beforeEach(() => {
-  vi.resetAllMocks();
-  entries.clear();
-  enableCache();
-  vi.mocked(getCache).mockReturnValue(cache as unknown as ReturnType<typeof getCache>);
-  vi.mocked(ElevenLabsClient.prototype.post).mockResolvedValue(Buffer.from('fixture audio'));
-});
-
-afterEach(() => {
-  enableCache();
-  entries.clear();
-  vi.resetAllMocks();
-  vi.restoreAllMocks();
-});
-
-describe('ElevenLabs TTS cache policy', () => {
-  it('reuses enabled responses with cached audio and token metadata', async () => {
-    const provider = createProvider();
-    const first = await provider.callApi('Hello');
-    const second = await provider.callApi('Hello');
-
-    expect(first.error).toBeUndefined();
-    expect(first.cached).toBe(false);
-    expect(second.cached).toBe(true);
-    expect(second.audio).toEqual(first.audio);
-    expect(second.tokenUsage).toMatchObject({ total: 5, cached: 5 });
-    expect(ElevenLabsClient.prototype.post).toHaveBeenCalledOnce();
-  });
-
-  it('bypasses primed responses after global caching is disabled', async () => {
-    const provider = createProvider();
-    await provider.callApi('Hello');
-    cache.get.mockClear();
-    cache.set.mockClear();
-    disableCache();
-
-    const response = await provider.callApi('Hello');
-
-    expect(response.cached).toBe(false);
-    expect(ElevenLabsClient.prototype.post).toHaveBeenCalledTimes(2);
-    expect(cache.get).not.toHaveBeenCalled();
-    expect(cache.set).not.toHaveBeenCalled();
-  });
-
-  it('does not populate responses while global caching is disabled', async () => {
-    const provider = createProvider();
-    disableCache();
-    expect((await provider.callApi('Hello')).cached).toBe(false);
-    expect(entries.size).toBe(0);
+describe('ElevenLabs synthesis cache', () => {
+  const send = mockHttp('ELEVENLABS_');
+  const initiallyEnabled = isCacheEnabled();
+  aroundEach((run) => withCacheNamespace(randomUUID(), run));
+  beforeEach(() => {
     enableCache();
-    expect((await provider.callApi('Hello')).cached).toBe(false);
-    expect((await provider.callApi('Hello')).cached).toBe(true);
-    expect(ElevenLabsClient.prototype.post).toHaveBeenCalledTimes(2);
+    send.mockImplementation(async () => new Response('speech'));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    initiallyEnabled ? enableCache() : disableCache();
   });
 
-  it('bypasses reads and writes within a disabled scope', async () => {
-    const provider = createProvider();
-    await provider.callApi('Hello');
-    cache.get.mockClear();
-    cache.set.mockClear();
-
-    await withCacheEnabled(false, async () => {
-      expect((await provider.callApi('Hello')).cached).toBe(false);
-      expect((await provider.callApi('Fresh')).cached).toBe(false);
+  it('reuses speech across providers and reports cached tokens without a second charge', async () => {
+    const first = await synthesize();
+    expect(first.cost).toBeGreaterThan(0);
+    const second = await synthesize();
+    expect(second).toMatchObject({
+      audio: first.audio,
+      cached: true,
+      tokenUsage: { total: 5, cached: 5 },
     });
-
-    expect(cache.get).not.toHaveBeenCalled();
-    expect(cache.set).not.toHaveBeenCalled();
-    expect((await provider.callApi('Hello')).cached).toBe(true);
-    expect((await provider.callApi('Fresh')).cached).toBe(false);
+    expect(second.cost).toBeUndefined();
+    expect(send).toHaveBeenCalledOnce();
   });
 
-  it('keeps enabled and disabled overlapping scopes independent', async () => {
-    const provider = createProvider();
-    await provider.callApi('Hello');
-    const [disabled, enabled] = await Promise.all([
-      withCacheEnabled(false, () => provider.callApi('Hello')),
-      withCacheEnabled(true, () => provider.callApi('Hello')),
-    ]);
-    expect(disabled.cached).toBe(false);
-    expect(enabled.cached).toBe(true);
-    expect(ElevenLabsClient.prototype.post).toHaveBeenCalledTimes(2);
-  });
-
-  it('allows an enabled scope to override global disable', async () => {
-    const provider = createProvider();
+  it('bypasses reads and writes globally while allowing explicit enabled scopes', async () => {
     disableCache();
+    expect((await synthesize()).cached).toBe(false);
     await withCacheEnabled(true, async () => {
-      expect((await provider.callApi('Hello')).cached).toBe(false);
-      expect((await provider.callApi('Hello')).cached).toBe(true);
+      expect((await synthesize()).cached).toBe(false);
+      expect((await synthesize()).cached).toBe(true);
     });
-    expect((await provider.callApi('Hello')).cached).toBe(false);
-    expect(ElevenLabsClient.prototype.post).toHaveBeenCalledTimes(2);
+    expect((await synthesize()).cached).toBe(false);
+    expect(send).toHaveBeenCalledTimes(3);
   });
 
-  it('preserves provider-local cache false inside an enabled scope', async () => {
-    const provider = createProvider({ cache: false });
-    await withCacheEnabled(true, async () => {
-      expect((await provider.callApi('Hello')).cached).toBe(false);
-      expect((await provider.callApi('Hello')).cached).toBe(false);
-    });
-    expect(cache.get).not.toHaveBeenCalled();
-    expect(cache.set).not.toHaveBeenCalled();
-    expect(ElevenLabsClient.prototype.post).toHaveBeenCalledTimes(2);
+  it('isolates overlapping scopes and preserves the primed audio after a disabled request', async () => {
+    const primed = await synthesize();
+    send.mockResolvedValueOnce(new Response('different audio'));
+    const [fresh, cached] = await Promise.all([
+      withCacheEnabled(false, () => synthesize()),
+      withCacheEnabled(true, () => synthesize()),
+    ]);
+    expect(fresh.cached).toBe(false);
+    expect(fresh.audio).not.toEqual(primed.audio);
+    expect(cached).toMatchObject({ cached: true, audio: primed.audio });
+    expect(await synthesize()).toMatchObject({ cached: true, audio: primed.audio });
+    expect(send).toHaveBeenCalledTimes(2);
   });
 
-  it('does not store a response when caching is disabled during the request', async () => {
-    vi.mocked(ElevenLabsClient.prototype.post).mockImplementationOnce(async () => {
+  it('honors provider cache false inside an enabled scope', async () => {
+    await withCacheEnabled(true, async () => {
+      expect((await synthesize({ cache: false })).cached).toBe(false);
+      expect((await synthesize()).cached).toBe(false);
+      expect((await synthesize({ cache: false })).cached).toBe(false);
+    });
+    expect(send).toHaveBeenCalledTimes(3);
+  });
+
+  it('skips storing audio when caching is disabled during synthesis', async () => {
+    send.mockImplementationOnce(async () => {
       disableCache();
-      return Buffer.from('fixture audio');
+      return new Response('speech');
     });
-    expect((await createProvider().callApi('Hello')).error).toBeUndefined();
-    expect(cache.get).toHaveBeenCalledOnce();
-    expect(cache.set).not.toHaveBeenCalled();
-    expect(entries.size).toBe(0);
+    expect((await synthesize()).cached).toBe(false);
+    enableCache();
+    expect((await synthesize()).cached).toBe(false);
+    expect(send).toHaveBeenCalledTimes(2);
   });
 
   it.each([
-    [undefined, 3_600_000],
-    [0, 3_600_000],
-    [7, 7_000],
-  ])('preserves TTL %s as %s milliseconds', async (cacheTTL, expectedTtl) => {
-    await createProvider({ cacheTTL }).callApi('Hello');
-    expect(cache.set).toHaveBeenCalledWith(expect.any(String), expect.any(Object), expectedTtl);
+    [undefined, 3600],
+    [0, 3600],
+    [7, 7],
+  ])('expires TTL %s after %s seconds', async (cacheTTL, seconds) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const created = Date.now();
+    expect((await synthesize({ cacheTTL })).cached).toBe(false);
+    vi.setSystemTime(created + seconds * 1000 - 1);
+    expect((await synthesize({ cacheTTL })).cached).toBe(true);
+    vi.setSystemTime(created + seconds * 1000 + 1);
+    expect((await synthesize({ cacheTTL })).cached).toBe(false);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('bypasses stale v1 and v2 mu-law entries and separates latency settings', async () => {
+    const config = { outputFormat: 'ulaw_8000', seed: 42 } as const;
+    const cache = await getCache();
+    // Keys emitted by the first two request versions for this voice, prompt and config.
+    for (const hash of [
+      '716afc1711ba003e1fb0f4a70b15d9fc0b94a43ea421ab976c3e6f24458dbbad',
+      '0eeba12f737e09d8c7bebeadb4ea1bae2e82c3099e94a7f8caa79e72265b281f',
+    ]) {
+      await cache.set('elevenlabs:tts:' + hash, { audio: { data: 'b2xk', format: 'wav' } });
+    }
+    expect(await synthesize(config)).toMatchObject({ cached: false, audio: { format: 'basic' } });
+    expect(await synthesize(config)).toMatchObject({ cached: true, audio: { format: 'basic' } });
+    expect((await synthesize({ ...config, optimizeStreamingLatency: 3 })).cached).toBe(false);
+    expect(send).toHaveBeenCalledTimes(2);
   });
 });
