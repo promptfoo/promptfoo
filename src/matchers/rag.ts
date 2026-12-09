@@ -351,10 +351,10 @@ export async function matchesContextRelevance(
     if (!sentences.length || !sentences.every((sentence) => contextNormalized.includes(sentence))) {
       continue;
     }
-    // Keep a source label even if the remaining sentences are nonadjacent.
+    // Match labels at a word boundary, including inside a multi-sentence chunk.
     const label = normalized.slice(0, normalized.length - quote.length);
     const key =
-      label && normalizedUnits.some((unit) => unit.startsWith(label + sentences[0]))
+      label && normalizedUnits.some((unit) => (' ' + unit).includes(' ' + label + sentences[0]))
         ? normalized
         : quote;
     if (key !== quote) {
