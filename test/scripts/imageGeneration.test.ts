@@ -1,8 +1,8 @@
-import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import https from 'node:https';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { runInNewContext } from 'node:vm';
 import type { ClientRequest, IncomingMessage } from 'node:http';
 
@@ -15,8 +15,8 @@ const { requestImage, downloadImage } = require('../../scripts/imageGeneration.c
 };
 
 function mockHttps(method: 'request' | 'get') {
-  const request = Object.assign(new EventEmitter(), { write: vi.fn(), end: vi.fn() });
-  const response = Object.assign(new EventEmitter(), { statusCode: 200, resume: vi.fn() });
+  const request = new PassThrough();
+  const response = Object.assign(new PassThrough(), { statusCode: 200 });
   let onResponse: (response: IncomingMessage) => void;
   const spy = vi.spyOn(https, method).mockImplementation((...args: unknown[]) => {
     onResponse = args.find((arg) => typeof arg === 'function') as typeof onResponse;
@@ -59,125 +59,99 @@ describe('image generation request', () => {
       },
     }) as Promise<void>;
 
-    const data = transport.request.write.mock.calls[0][0] as string;
+    expect(transport.request.writableEnded).toBe(true);
+    const data = transport.request.read().toString('utf8');
     const options = transport.spy.mock.calls[0][0] as https.RequestOptions;
     transport.respond();
-    transport.response.emit('data', '{"data":[{"b64_json":"aW1hZ2U="}]}');
-    transport.response.emit('end');
+    transport.response.write(Buffer.from('{"data":['));
+    transport.response.write('{"b64_json":"aW1hZ2U="},{"b64_json":"b3RoZXI="}]}');
+    transport.response.end();
     await result;
 
-    expect(JSON.parse(data).prompt).toBe(prompt);
-    expect(Buffer.byteLength(data)).toBeGreaterThan(data.length);
-    expect(options.headers).toMatchObject({ 'Content-Length': Buffer.byteLength(data) });
+    expect(JSON.parse(data)).toMatchObject({ model: 'gpt-image-1', prompt });
+    expect(options).toMatchObject({
+      hostname: 'api.openai.com',
+      path: '/v1/images/generations',
+      method: 'POST',
+    });
+    expect(Number(options.port ?? 443)).toBe(443);
+    const headers = new Headers(options.headers as Record<string, string>);
+    expect(headers.get('content-type')).toBe('application/json');
+    expect(headers.get('authorization')).toBe('Bearer test-api-key');
+    expect(Number(headers.get('content-length'))).toBe(Buffer.byteLength(data));
     expect(write).toHaveBeenCalledExactlyOnceWith(
       path.join(path.dirname(scriptPath), '..', 'site', 'static', 'img', 'blog', 'blog-image.png'),
       Buffer.from('image'),
     );
   });
 
-  it.each(['ASCII prompt', 'Unicode 🐼 café'])(
-    'sends the serialized request for %s',
-    async (prompt) => {
-      const transport = mockHttps('request');
-      const data = JSON.stringify({ prompt, model: 'gpt-image-1' });
-      const length = Buffer.byteLength(data);
-      const result = requestImage(data, 'test-api-key');
-
-      expect(transport.spy).toHaveBeenCalledWith(
-        {
-          hostname: 'api.openai.com',
-          port: 443,
-          path: '/v1/images/generations',
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: 'Bearer test-api-key',
-            'Content-Length': length,
-          },
-        },
-        expect.any(Function),
-      );
-      expect(transport.request.write).toHaveBeenCalledWith(data);
-      expect(transport.request.end).toHaveBeenCalledTimes(1);
-
-      transport.respond();
-      transport.response.emit('data', Buffer.from('{"data":['));
-      transport.response.emit('data', '{"b64_json":"aW1hZ2U="}]}');
-      transport.response.emit('end');
-      await expect(result).resolves.toEqual({ b64_json: 'aW1hZ2U=' });
-    },
-  );
+  function requestWithResponse(body: string, status = 200) {
+    const { respond, response } = mockHttps('request');
+    const result = requestImage('{}', 'test-api-key');
+    response.statusCode = status;
+    respond();
+    response.end(body);
+    return result;
+  }
 
   it('returns the first generated image', async () => {
-    const transport = mockHttps('request');
-    const result = requestImage('{}', 'test-api-key');
-    transport.respond();
-    transport.response.emit(
-      'data',
-      JSON.stringify({ data: [{ url: 'https://example.com/first.png' }, { b64_json: 'second' }] }),
-    );
-    transport.response.emit('end');
-    await expect(result).resolves.toEqual({ url: 'https://example.com/first.png' });
+    const first = { url: 'https://example.com/first.png' };
+    const body = JSON.stringify({ data: [first, { b64_json: 'second' }] });
+    await expect(requestWithResponse(body)).resolves.toEqual(first);
   });
 
   it('rejects an API error response', async () => {
-    const transport = mockHttps('request');
-    const result = requestImage('{}', 'test-api-key');
-    const rejected = expect(result).rejects.toThrow('Invalid API key');
-    transport.response.statusCode = 401;
-    transport.respond();
-    transport.response.emit('data', '{"error":{"message":"Invalid API key"}}');
-    transport.response.emit('end');
-    await rejected;
+    const body = JSON.stringify({ error: { message: 'Invalid API key' } });
+    await expect(requestWithResponse(body, 401)).rejects.toThrow('Invalid API key');
   });
 
   it('rejects invalid JSON', async () => {
-    const transport = mockHttps('request');
-    const result = requestImage('{}', 'test-api-key');
-    const rejected = expect(result).rejects.toBeInstanceOf(SyntaxError);
-    transport.respond();
-    transport.response.emit('data', '<html>Unavailable</html>');
-    transport.response.emit('end');
-    await rejected;
+    await expect(requestWithResponse('<html>Unavailable</html>')).rejects.toBeInstanceOf(
+      SyntaxError,
+    );
   });
 
   it('rejects request connection errors', async () => {
     const transport = mockHttps('request');
     const error = new Error('Connection reset');
     const result = requestImage('{}', 'test-api-key');
-    const rejected = expect(result).rejects.toBe(error);
     transport.request.emit('error', error);
-    await rejected;
+    await expect(result).rejects.toBe(error);
   });
 });
 
 describe('image download', () => {
-  it('waits for the response to complete before writing all bytes', async () => {
+  const output = '/output/image.png';
+
+  function startDownload() {
     const transport = mockHttps('get');
     const write = vi.spyOn(fs, 'writeFile').mockResolvedValue();
-    const result = downloadImage('https://example.com/image.png', '/output/image.png');
+    const result = downloadImage('https://example.com/image.png', output);
+    return { transport, write, result };
+  }
+
+  it('waits for the response to complete before writing all bytes', async () => {
+    const { transport, write, result } = startDownload();
     transport.respond();
-    transport.response.emit('data', Buffer.from([0, 1, 255]));
-    transport.response.emit('data', 'tail');
+    transport.response.write(Buffer.from([0, 1, 255]));
+    transport.response.write('tail');
     expect(write).not.toHaveBeenCalled();
-    transport.response.emit('end');
+    transport.response.end();
     await result;
     expect(write).toHaveBeenCalledExactlyOnceWith(
-      '/output/image.png',
+      output,
       Buffer.concat([Buffer.from([0, 1, 255]), Buffer.from('tail')]),
     );
   });
 
-  it.each([404, 500])(
+  it.each([400, 500])(
     'drains a rejected HTTP %s response without writing a file',
     async (status) => {
-      const transport = mockHttps('get');
-      const write = vi.spyOn(fs, 'writeFile').mockResolvedValue();
-      const result = downloadImage('https://example.com/image.png', '/output/image.png');
-      const rejected = expect(result).rejects.toThrow(`Failed to download image: ${status}`);
+      const { transport, write, result } = startDownload();
+      vi.spyOn(transport.response, 'resume');
       transport.response.statusCode = status;
       transport.respond();
-      await rejected;
+      await expect(result).rejects.toThrow(`Failed to download image: ${status}`);
       expect(transport.response.resume).toHaveBeenCalledTimes(1);
       expect(write).not.toHaveBeenCalled();
     },
@@ -186,34 +160,28 @@ describe('image download', () => {
   it.each(['request', 'response'] as const)(
     'rejects %s errors without writing a file',
     async (source) => {
-      const transport = mockHttps('get');
-      const write = vi.spyOn(fs, 'writeFile').mockResolvedValue();
+      const { transport, write, result } = startDownload();
       const error = new Error('Stream failed');
-      const result = downloadImage('https://example.com/image.png', '/output/image.png');
-      const rejected = expect(result).rejects.toBe(error);
       transport.respond();
       transport[source].emit('error', error);
-      await rejected;
+      await expect(result).rejects.toBe(error);
       expect(write).not.toHaveBeenCalled();
     },
   );
 
   it.each([false, true])('preserves write errors when cleanup fails: %s', async (cleanupFails) => {
-    const transport = mockHttps('get');
+    const { transport, write, result } = startDownload();
     const error = new Error('Disk full');
-    vi.spyOn(fs, 'writeFile').mockRejectedValue(error);
+    write.mockRejectedValue(error);
     const unlink = vi.spyOn(fs, 'unlink');
     if (cleanupFails) {
       unlink.mockRejectedValue(new Error('Cleanup failed'));
     } else {
       unlink.mockResolvedValue();
     }
-    const result = downloadImage('https://example.com/image.png', '/output/image.png');
-    const rejected = expect(result).rejects.toBe(error);
     transport.respond();
-    transport.response.emit('data', Buffer.from('image'));
-    transport.response.emit('end');
-    await rejected;
-    expect(unlink).toHaveBeenCalledExactlyOnceWith('/output/image.png');
+    transport.response.end(Buffer.from('image'));
+    await expect(result).rejects.toBe(error);
+    expect(unlink).toHaveBeenCalledExactlyOnceWith(output);
   });
 });
