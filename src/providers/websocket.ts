@@ -191,40 +191,30 @@ export async function createStreamResponse(
         trimmedTransform,
       );
 
-      let transformFn: Function;
-      // Add process parameter for ESM compatibility - allows process.mainModule.require to work
-      if (isFunctionExpression) {
-        // For function expressions, call them with the arguments
-        transformFn = new Function(
+      const compile = (body: string) =>
+        new Function(
           'accumulator',
           'data',
           'context',
           'process',
-          `try { return (${trimmedTransform})(accumulator, data, context); } catch(e) { throw new Error('Error executing streamResponse function: ' + e.message) }`,
+          `try { ${body} } catch(e) { throw new Error('Error executing streamResponse function: ' + e.message) }`,
         );
-      } else {
-        // Check if it contains a return statement
-        const hasReturn = /\breturn\b/.test(trimmedTransform);
 
-        if (hasReturn) {
-          // Use as function body if it has return statements
-          transformFn = new Function(
-            'accumulator',
-            'data',
-            'context',
-            'process',
-            `try { ${trimmedTransform} } catch(e) { throw new Error('Error executing streamResponse function: ' + e.message); }`,
-          );
-        } else {
-          // Wrap simple expressions with return
-          transformFn = new Function(
-            'accumulator',
-            'data',
-            'context',
-            'process',
-            `try { return (${trimmedTransform}); } catch(e) { throw new Error('Error executing streamResponse function: ' + e.message); }`,
-          );
+      let transformFn: Function;
+      if (isFunctionExpression) {
+        try {
+          transformFn = compile(`return (${trimmedTransform})(accumulator, data, context);`);
+        } catch (error) {
+          // A function body can start with a helper declaration followed by a return.
+          if (!(error instanceof SyntaxError) || !/^function\s+[\w$]/.test(trimmedTransform)) {
+            throw error;
+          }
+          transformFn = compile(trimmedTransform);
         }
+      } else {
+        transformFn = compile(
+          /\breturn\b/.test(trimmedTransform) ? trimmedTransform : `return (${trimmedTransform});`,
+        );
       }
 
       const result: [ProviderResponse, boolean] = transformFn(

@@ -482,6 +482,7 @@ it.each([
 
 it.each([
   '(\n acc,\n data\n) => [{ output: data.data }, true]',
+  'function payload(e) { return e.data; } return [{ output: payload(data) }, true];',
   'function handler(acc, data) { return [{ output: data.data }, true]; }',
 ])('invokes streamResponse %s', async (streamResponse) => {
   expect(await fromPeer({ streamResponse }, 'hello')).toEqual({ output: 'hello' });
