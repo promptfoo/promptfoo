@@ -1,9 +1,10 @@
+import { sql } from 'drizzle-orm';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { getDb } from '../../src/database/index';
 import { spansTable, tracesTable } from '../../src/database/tables';
 import { runDbMigrations } from '../../src/migrate';
-import { getTraceStore, TraceStore } from '../../src/tracing/store';
-import EvalFactory from '../factories/evalFactory';
+import Eval from '../../src/models/eval';
+import { TraceStore } from '../../src/tracing/store';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -12,8 +13,11 @@ function sqliteTimestampFromMs(timestampMs: number): string {
 }
 
 describe('TraceStore retention cleanup', () => {
+  const store = new TraceStore();
+  let evaluationId: string;
   beforeAll(async () => {
     await runDbMigrations();
+    evaluationId = (await Eval.create({}, [])).id;
   });
 
   beforeEach(async () => {
@@ -22,95 +26,44 @@ describe('TraceStore retention cleanup', () => {
     await db.delete(tracesTable).run();
   });
 
-  async function insertTrace(evalId: string, traceId: string, createdAt: number | string) {
+  async function insertTrace(traceId: string, createdAt: number | string) {
+    await store.createTrace({ traceId, evaluationId, testCaseId: traceId });
+    await store.addSpans(traceId, [
+      { spanId: traceId + '-span', name: traceId + '-operation', startTime: 1 },
+    ]);
     const db = await getDb();
-
-    await db
-      .insert(tracesTable)
-      .values({
-        id: `${traceId}-id`,
-        traceId,
-        evaluationId: evalId,
-        testCaseId: `${traceId}-test`,
-        createdAt: createdAt as number,
-      })
-      .run();
-
-    await db
-      .insert(spansTable)
-      .values({
-        id: `${traceId}-span-id`,
-        traceId,
-        spanId: `${traceId}-span`,
-        name: `${traceId}-operation`,
-        startTime: 1,
-      })
-      .run();
+    await db.run(sql`UPDATE traces SET created_at = ${createdAt} WHERE trace_id = ${traceId}`);
   }
 
   it('prunes spans and traces for both numeric and SQLite timestamp rows', async () => {
-    const eval_ = await EvalFactory.create({ numResults: 0 });
     const now = Date.now();
 
-    await insertTrace(eval_.id, 'numeric-old', now - 60 * DAY_MS);
-    await insertTrace(eval_.id, 'numeric-new', now - DAY_MS);
-    await insertTrace(eval_.id, 'legacy-old', sqliteTimestampFromMs(now - 60 * DAY_MS));
-    await insertTrace(eval_.id, 'legacy-new', sqliteTimestampFromMs(now - DAY_MS));
+    await insertTrace('numeric-old', now - 60 * DAY_MS);
+    await insertTrace('numeric-new', now - DAY_MS);
+    await insertTrace('legacy-old', sqliteTimestampFromMs(now - 60 * DAY_MS));
+    await insertTrace('legacy-new', sqliteTimestampFromMs(now - DAY_MS));
 
-    await new TraceStore().deleteOldTraces(30);
-
+    await store.deleteOldTraces(30);
     const db = await getDb();
-    const traces = (await db.select({ traceId: tracesTable.traceId }).from(tracesTable).all())
-      .map(({ traceId }) => traceId)
-      .sort();
-    const spans = (await db.select({ traceId: spansTable.traceId }).from(spansTable).all())
-      .map(({ traceId }) => traceId)
-      .sort();
-
-    expect(traces).toEqual(['legacy-new', 'numeric-new']);
-    expect(spans).toEqual(['legacy-new', 'numeric-new']);
-  });
-});
-
-describe('TraceStore span retrieval', () => {
-  beforeAll(async () => {
-    await runDbMigrations();
+    for (const table of [tracesTable, spansTable]) {
+      const rows = await db.select({ traceId: table.traceId }).from(table).orderBy(table.traceId);
+      expect(rows).toEqual([{ traceId: 'legacy-new' }, { traceId: 'numeric-new' }]);
+    }
   });
 
-  beforeEach(async () => {
+  it('rolls back span deletion when deleting the parent trace fails', async () => {
+    await insertTrace('blocked', Date.now() - 60 * DAY_MS);
     const db = await getDb();
-    await db.delete(spansTable).run();
-    await db.delete(tracesTable).run();
-  });
-
-  it('returns spans for a stored trace', async () => {
-    const eval_ = await EvalFactory.create({ numResults: 0 });
-    const db = await getDb();
-
-    await db
-      .insert(tracesTable)
-      .values({
-        id: 'trace-fetch-id',
-        traceId: 'trace-fetch',
-        evaluationId: eval_.id,
-        testCaseId: 'trace-fetch-test',
-        createdAt: Date.now(),
-      })
-      .run();
-    await db
-      .insert(spansTable)
-      .values({
-        id: 'trace-fetch-span-id',
-        traceId: 'trace-fetch',
-        spanId: 'trace-fetch-span',
-        name: 'fetch-operation',
-        startTime: 100,
-      })
-      .run();
-
-    const spans = await getTraceStore().getSpans('trace-fetch');
-
-    expect(spans).toHaveLength(1);
-    expect(spans[0]).toMatchObject({ spanId: 'trace-fetch-span', name: 'fetch-operation' });
+    await db.run(
+      sql`CREATE TRIGGER reject_prune BEFORE DELETE ON traces BEGIN SELECT RAISE(ABORT, 'reject prune'); END`,
+    );
+    try {
+      await expect(store.deleteOldTraces(30)).rejects.toThrow();
+      expect((await store.getTrace('blocked'))?.spans).toMatchObject([
+        { spanId: 'blocked-span', name: 'blocked-operation' },
+      ]);
+    } finally {
+      await db.run(sql`DROP TRIGGER reject_prune`);
+    }
   });
 });
