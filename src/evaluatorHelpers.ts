@@ -493,11 +493,12 @@ export async function renderPrompt(
   const varsResolvedFromSkipped = new Set<string>();
   resolveVariables(vars, [...skipVariableValueRenderVarNames], varsResolvedFromSkipped);
 
+  const simpleReference = /\{\{\s*(\w+)\s*\}\}/g;
   const renderDefinedSkippedReferences = (
     value: string,
     context: Record<string, VarValue>,
   ): string =>
-    value.replace(/\{\{\s*(\w+)\s*\}\}/g, (placeholder, varName: string) => {
+    value.replace(simpleReference, (placeholder, varName: string) => {
       if (
         (!skipVariableValueRenderVarNames.has(varName) && !varsResolvedFromSkipped.has(varName)) ||
         !Object.prototype.hasOwnProperty.call(context, varName) ||
@@ -532,10 +533,16 @@ export async function renderPrompt(
     for (let iteration = 0; iteration < 5; iteration++) {
       const renderableVars = [...pendingVars].filter((key) => {
         const value = vars[key];
-        return (
-          typeof value !== 'string' ||
-          ![...pendingVars].some((sourceVar) => templateReferencesVariable(value, sourceVar))
-        );
+        if (typeof value !== 'string') {
+          return true;
+        }
+        if (autoWrapRawIfPartialNunjucks(value) !== value) {
+          // Partial templates only substitute simple references. Literal labels are not dependencies.
+          return !Array.from(value.matchAll(simpleReference)).some((match) =>
+            pendingVars.has(match[1]),
+          );
+        }
+        return ![...pendingVars].some((sourceVar) => templateReferencesVariable(value, sourceVar));
       });
       if (renderableVars.length === 0) {
         break;

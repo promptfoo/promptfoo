@@ -29,7 +29,11 @@ describe('renderPrompt with skipRenderVars', () => {
     });
 
     it('inserts stored bytes unchanged when a wrapper ends with an incomplete tag', async () => {
-      const vars = { stored: '{{7*7}}', wrapper: 'Answer: {{stored}}; literal {%' };
+      const vars = {
+        wrapper: 'wrapper: {{alias}}; literal {%',
+        alias: '{{stored}}',
+        stored: '{{7*7}}',
+      };
       const result = await renderPrompt(
         { raw: '{{wrapper}}', label: 'test' },
         vars,
@@ -38,7 +42,7 @@ describe('renderPrompt with skipRenderVars', () => {
         undefined,
         ['stored'],
       );
-      expect(result).toBe('Answer: {{7*7}}; literal {%');
+      expect(result).toBe('wrapper: {{7*7}}; literal {%');
       expect(vars.wrapper).toBe(result);
     });
 
