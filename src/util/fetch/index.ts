@@ -15,7 +15,7 @@ import { sleep } from '../../util/time';
 import { sha256 } from '../createHash';
 import { sanitizeUrl, sanitizeUrlForLogging } from '../sanitizer';
 import { CloudAuthRedirectError } from './cloudAuthRedirects';
-import { createDecompressionInterceptor, stripDecompressionHeaders } from './decompress';
+import { createDecompressionInterceptor } from './decompress';
 import {
   extractRateLimitErrorCode,
   extractRateLimitErrorType,
@@ -94,7 +94,7 @@ export function clearAgentCache(): void {
   activeAgents.clear(); // Outstanding calls close their dispatcher on last release.
   for (const agent of idleAgents.values()) {
     if (typeof agent.close === 'function') {
-      agent.close();
+      void agent.close();
     }
   }
   idleAgents.clear();
@@ -115,7 +115,7 @@ function createAgent(
   const agent = proxyUrl
     ? new ProxyAgent({ ...options, uri: proxyUrl, proxyTls: tlsOptions, requestTls: tlsOptions })
     : new Agent({ ...options, connect: tlsOptions });
-  return agent.compose(createDecompressionInterceptor()).compose(stripDecompressionHeaders());
+  return agent.compose(createDecompressionInterceptor());
 }
 
 function acquireAgent(proxyUrl: string, tlsOptions: ConnectionOptions): ActiveAgent {
