@@ -18,12 +18,17 @@ class MCPClientTest(unittest.IsolatedAsyncioTestCase):
         for server in ["sqlite", "fetch"]:
             args = config[server]["args"]
             self.assertIn("--no-build", args)
-            self.assertTrue(any(arg.startswith(f"mcp-server-{server}==") for arg in args))
+            self.assertTrue(
+                any(arg.startswith(f"mcp-server-{server}==") for arg in args)
+            )
         self.assertIn("--no-readability-js", config["fetch"]["args"])
         args = config["filesystem"]["args"]
         self.assertIn("--ignore-scripts", args)
         self.assertTrue(
-            any(arg.startswith("@modelcontextprotocol/server-filesystem@") for arg in args)
+            any(
+                arg.startswith("@modelcontextprotocol/server-filesystem@")
+                for arg in args
+            )
         )
 
     async def test_sqlite_tool_discovery_and_execution(self) -> None:
