@@ -10,6 +10,7 @@ describe('predefinedTargets', () => {
     expect(values).toContain('claude-mythos-5-2');
     expect(values).toContain('claude-opus-5-5');
     expect(values).toContain('claude-sonnet-5-5');
+    expect(values).toContain('claude-haiku-5-5');
     expect(values).not.toContain('claude-opus-4-1-20250805');
   });
 
@@ -26,6 +27,13 @@ describe('predefinedTargets', () => {
     expect(findPredefinedTarget('claude-fable-5-1')?.label).toBe('Anthropic Claude Fable 5.1');
     expect(findPredefinedTarget('claude-mythos-5-1')?.label).toBe(
       'Anthropic Claude Mythos 5.1 (limited access)',
+    );
+  });
+
+  it('resolves saved Vertex Gemini 2.5 Pro targets without offering the retired model', () => {
+    expect(predefinedTargets.map((target) => target.value)).not.toContain('vertex:gemini-2.5-pro');
+    expect(findPredefinedTarget('vertex:gemini-2.5-pro')?.label).toBe(
+      'Google Vertex AI Gemini 2.5 Pro',
     );
   });
 
