@@ -231,7 +231,7 @@ In this example, the `equals` assertion is twice as important as the `contains` 
 
 If the LLM output is `Goodbye world`, the `equals` assertion fails but the `contains` assertion passes, and the final score is 0.33 (1/3).
 
-An assertion with `weight: 0` records its score without failing the test: the measured score still lands in `namedScores` for reporting, but the assertion never makes the test case fail. This holds for redteam assertions too, which is how you keep an attack grade as a measurement instead of a failing result.
+Set `weight: 0` to record a grade without letting that assertion fail the test. This also applies to red team assertions. If you set `metric`, the measured score remains available in `namedScores`.
 
 ### Setting a score requirement
 
