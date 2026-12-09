@@ -62,6 +62,16 @@ try {
   if (expectedNode) {
     assert(require('semver').gte(process.versions.node, expectedNode), 'Stale Node image digest');
   }
+  const includeNpm = process.env.PROMPTFOO_TEST_INCLUDE_NPM === '1';
+  for (const command of ['corepack', 'yarn', 'yarnpkg', ...(includeNpm ? [] : ['npm', 'npx'])]) {
+    assert.equal(spawnSync(command, ['--version']).error?.code, 'ENOENT', `Unexpected ${command}`);
+  }
+  assert(!fs.existsSync('/usr/local/lib/node_modules/corepack'));
+  assert(!fs.readdirSync('/opt').some((name) => name.startsWith('yarn-v')));
+  assert.equal(fs.existsSync('/usr/local/lib/node_modules/npm'), includeNpm);
+  if (includeNpm) {
+    assert.equal(run('npx', ['--version']), run('npm', ['--version']));
+  }
   const manifest = require('./package.json');
   const { version } = manifest;
   // npm's dev+optional overlap must not silently remove supported runtime SDKs.

@@ -59,7 +59,21 @@ RUN --mount=type=cache,target=/root/.npm \
     npm ci --omit=dev --workspaces=false --install-links --include=peer --ignore-scripts && \
     npm rebuild ./node_modules/esbuild
 
-FROM base AS server
+# Keep this stage independent of the build/install stages and their npm caches.
+FROM base AS runtime-base
+ARG INCLUDE_NPM=false
+RUN case "$INCLUDE_NPM" in \
+      false) rm -rf /usr/local/lib/node_modules /usr/local/bin/np[mx] ;; \
+      true) ;; \
+      *) echo "INCLUDE_NPM must be true or false" >&2; exit 1 ;; \
+    esac && \
+    rm -rf /root/.npm /usr/local/lib/node_modules/corepack /usr/local/bin/corepack \
+           /opt/yarn-v* /usr/local/bin/yarn /usr/local/bin/yarnpkg
+
+# Copy the resulting filesystem so removed package managers aren't shipped in lower layers.
+FROM scratch AS server
+COPY --from=runtime-base / /
+ENTRYPOINT ["docker-entrypoint.sh"]
 WORKDIR /app
 # Keep executable code owned by root. The server writes state in its home directory.
 COPY --from=production-deps /app/node_modules ./node_modules
