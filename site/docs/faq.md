@@ -61,20 +61,13 @@ We do not collect PII through product analytics. The email or user identifier as
 
 ### Why do I still see one request after setting `PROMPTFOO_DISABLE_TELEMETRY`?
 
-Disabling telemetry suppresses every product-analytics event except one: a single opt-out acknowledgment, sent at most once per process, so that opt-out usage can be measured. If you are on a default-deny network you may see one blocked `POST` to `r.promptfoo.app` per run. This is expected; no further telemetry is sent.
+When the CLI or local server first records an event with telemetry disabled, it can send an opt-out acknowledgment to `r.promptfoo.app` once per process. Account, update, and other hosted requests have separate controls.
 
 ### How do I disable telemetry in the Web UI?
 
-Browser telemetry and session replay are a **separate, build-time** control from the CLI variable. The browser reads `VITE_PROMPTFOO_DISABLE_TELEMETRY` and treats only the exact string `true` as opt-out, so:
+Start the local server with `PROMPTFOO_DISABLE_TELEMETRY=1` or `true` and reload the page. The bundled Web UI checks the server setting before starting browser analytics and session replay.
 
-- `PROMPTFOO_DISABLE_TELEMETRY=1` does **not** disable browser telemetry — use `true`.
-- Setting the variable at runtime does not change an already-built Web UI. It must be set when the Web UI is built:
-
-```sh
-PROMPTFOO_DISABLE_TELEMETRY=true npm run build
-```
-
-If you use the prebuilt `promptfoo` package, the bundled Web UI assets were built without this flag.
+If you build the Web UI yourself, `PROMPTFOO_DISABLE_TELEMETRY=true npm run build` also disables browser analytics and session replay in those assets. This build-time setting requires the literal value `true`.
 
 ### How do I configure Promptfoo for corporate networks or proxies?
 
