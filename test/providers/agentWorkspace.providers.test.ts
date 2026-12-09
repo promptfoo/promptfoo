@@ -1,375 +1,257 @@
-import { execFileSync } from 'node:child_process';
+import childProcess, { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
+import type { SpawnOptions } from 'node:child_process';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearCache, disableCache, enableCache, isCacheEnabled } from '../../src/cache';
-import { importModule } from '../../src/esm';
 import { type AgentWorkspace, createAgentWorkspace } from '../../src/providers/agentWorkspace';
 import { ClaudeCodeSDKProvider } from '../../src/providers/claude-agent-sdk';
 import { OpenAICodexSDKProvider } from '../../src/providers/openai/codex-sdk';
-import { OpenCodeSDKProvider } from '../../src/providers/opencode-sdk';
-import { getPackageVersion } from '../../src/util/packageVersion';
-import { mockProcessEnv } from '../util/utils';
+import { type OpenCodeSDKConfig, OpenCodeSDKProvider } from '../../src/providers/opencode-sdk';
+import { createTempDir, mockProcessEnv, removeTempDir } from '../util/utils';
+import { interceptOpenCode } from './opencodeFixture';
 
-import type { CallApiContextParams } from '../../src/types/index';
+const prompt = 'Inspect the staged file';
+const notAnEvalStep = 'This call was not made by an eval step';
+const incompatibleEnv = 'OpenCode SDK does not support replacing that environment';
+const fixtureResponse = 'local SDK fixture response';
+let root: string;
+let source: string;
+let workspace: AgentWorkspace;
+let restoreEnv: () => void;
+let cacheWasEnabled: boolean;
+const providers: Array<{ cleanup(): Promise<void> }> = [];
 
-const mocks = vi.hoisted(() => ({
-  query: vi.fn(),
-  codex: vi.fn(),
-  startThread: vi.fn(),
-  createOpencode: vi.fn(),
-  createOpencodeClient: vi.fn(),
-  closeServer: vi.fn(),
-}));
-
-vi.mock('../../src/esm', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../src/esm')>()),
-  importModule: vi.fn(),
-  resolvePackageEntryPoint: vi.fn((name: string) => name),
-}));
-
-vi.mock('../../src/util/packageVersion', () => ({ getPackageVersion: vi.fn() }));
-
-vi.mock('@opencode-ai/sdk/v2', () => ({
-  createOpencode: mocks.createOpencode,
-  createOpencodeClient: mocks.createOpencodeClient,
-}));
-
-// A Claude Agent SDK query that immediately reports success.
-function claudeQuery(result: string) {
-  const messages = async function* () {
-    yield {
-      type: 'result',
-      subtype: 'success',
-      session_id: 'session',
-      uuid: '12345678-1234-1234-1234-123456789abc',
-      result,
-      usage: { input_tokens: 1, output_tokens: 1 },
-      total_cost_usd: 0,
-      duration_ms: 1,
-      duration_api_ms: 1,
-      is_error: false,
-      num_turns: 1,
-      permission_denials: [],
-    };
-  };
-  return Object.assign(messages(), {
-    interrupt: vi.fn().mockResolvedValue(undefined),
-    setPermissionMode: vi.fn().mockResolvedValue(undefined),
-  });
+function git(cwd: string, args: string[], env?: NodeJS.ProcessEnv) {
+  return execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim();
 }
 
-function workspaceContext(dir: string): CallApiContextParams {
+function stage(dir: string, content: string) {
+  fs.writeFileSync(path.join(dir, 'file.txt'), content);
+  git(dir, ['add', 'file.txt']);
+}
+
+function selectors(dir: string) {
   return {
-    prompt: { raw: 'Edit the file', label: 'edit', config: { working_dir: dir } },
+    GIT_DIR: path.join(dir, '.git'),
+    GIT_WORK_TREE: dir,
+    GIT_INDEX_FILE: path.join(dir, '.git', 'index'),
+    AGENT_WORKSPACE_TEST_VALUE: 'preserved',
+  };
+}
+
+function context() {
+  return {
+    prompt: { raw: prompt, label: 'inspect', config: { working_dir: workspace.dir } },
     vars: {},
   };
 }
 
-const NOT_AN_EVAL_STEP = 'This call was not made by an eval step';
-
-describe('copy_working_dir in agentic providers', () => {
-  let source: string;
-  let workspace: AgentWorkspace;
-  let cacheWasEnabled: boolean;
-  let restoreEnv: (() => void) | undefined;
-
-  beforeEach(async () => {
-    vi.resetAllMocks();
-    vi.mocked(getPackageVersion).mockImplementation((name) =>
-      name === '@openai/codex-sdk' ? '0.156.1' : '0.3.273',
-    );
-    source = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-workspace-provider-'));
-    execFileSync('git', ['init', '--quiet', source]);
-    fs.writeFileSync(path.join(source, 'file.txt'), 'content\n');
+// All calls inspect the two staged indexes. Only this setup writes to them.
+beforeAll(async () => {
+  restoreEnv = mockProcessEnv({
+    GIT_DIR: undefined,
+    GIT_WORK_TREE: undefined,
+    GIT_INDEX_FILE: undefined,
+    CLAUDE_CODE_USE_BEDROCK: undefined,
+    CLAUDE_CODE_USE_VERTEX: undefined,
+  });
+  root = fs.realpathSync.native(createTempDir('workspace + #'));
+  source = path.join(root, 'source');
+  fs.mkdirSync(source);
+  git(source, ['init', '--quiet']);
+  stage(source, 'original');
+  const temp = vi.spyOn(os, 'tmpdir').mockReturnValue(root);
+  try {
     workspace = await createAgentWorkspace(source, 'copy');
-    cacheWasEnabled = isCacheEnabled();
-    enableCache();
+  } finally {
+    temp.mockRestore();
+  }
+  stage(workspace.dir, 'in workspace');
+  cacheWasEnabled = isCacheEnabled();
+  enableCache();
+});
+
+beforeEach(() => mockProcessEnv({}));
+
+afterEach(async () => {
+  try {
+    await Promise.all(providers.splice(0).map((p) => p.cleanup()));
+  } finally {
+    vi.restoreAllMocks();
+    syncBuiltinESMExports();
+    vi.unstubAllGlobals();
+    await clearCache();
+  }
+});
+
+afterAll(async () => {
+  restoreEnv();
+  await workspace?.remove();
+  removeTempDir(root);
+  if (!cacheWasEnabled) {
+    disableCache();
+  }
+});
+
+type Launch = { cwd: string; env: NodeJS.ProcessEnv };
+function expectWorkspaceIndex({ cwd, env }: Launch) {
+  expect(git(cwd, ['show', ':file.txt'], env)).toBe('in workspace');
+  const root = git(cwd, ['rev-parse', '--show-toplevel'], env);
+  expect(fs.realpathSync.native(root)).toBe(fs.realpathSync.native(workspace.dir));
+  expect(env.AGENT_WORKSPACE_TEST_VALUE).toBe('preserved');
+}
+
+describe.each(['claude', 'codex'])('%s workspace', (kind) => {
+  const fixture = path.resolve('test/fixtures/package-artifact/coding-sdks/' + kind + '.mjs');
+  let launches: Launch[];
+  beforeEach(() => {
+    launches = [];
+    // Keep the installed SDK's CLI arguments, cwd and env while serving its normal protocol offline.
+    const launch = childProcess.spawn;
+    vi.spyOn(childProcess, 'spawn').mockImplementation(((
+      _cmd: string,
+      args: string[],
+      options: SpawnOptions,
+    ) => {
+      const cwd = kind === 'codex' ? args[args.indexOf('--cd') + 1] : String(options.cwd);
+      launches.push({ cwd, env: options.env ?? process.env });
+      return launch(process.execPath, [fixture, ...args], options);
+    }) as typeof childProcess.spawn);
+    syncBuiltinESMExports();
   });
 
-  afterEach(async () => {
-    restoreEnv?.();
-    restoreEnv = undefined;
-    vi.restoreAllMocks();
-    vi.resetAllMocks();
-    await workspace.remove();
-    fs.rmSync(source, { recursive: true, force: true });
-    await clearCache();
-    if (!cacheWasEnabled) {
-      disableCache();
+  function provider(copy_working_dir?: boolean, env?: Record<string, string>) {
+    const config = { working_dir: source, copy_working_dir };
+    const instance =
+      kind === 'claude'
+        ? new ClaudeCodeSDKProvider({
+            config: { ...config, env, path_to_claude_code_executable: fixture },
+            env: { ANTHROPIC_API_KEY: 'synthetic' },
+          })
+        : new OpenAICodexSDKProvider({
+            config: {
+              ...config,
+              inherit_process_env: true,
+              cli_env: env,
+              codex_path_override: fixture,
+              skip_codex_version_check: true,
+            },
+            env: { OPENAI_API_KEY: 'synthetic' },
+          });
+    providers.push(instance);
+    return instance;
+  }
+
+  it('rejects direct calls against the source before launching the CLI', async () => {
+    await expect(provider(true).callApi(prompt)).rejects.toThrow(notAnEvalStep);
+    expect(launches).toHaveLength(0);
+  });
+
+  it.each(['process', 'config', 'grader'])(
+    'isolates inherited Git settings from %s',
+    async (location) => {
+      const env = selectors(source);
+      if (location !== 'config') {
+        mockProcessEnv(env);
+      }
+      const sdk = provider(
+        location === 'grader' ? undefined : true,
+        location === 'config' ? env : undefined,
+      );
+      const turn = () => sdk.callApi(prompt, context());
+      await expect(turn()).resolves.toMatchObject({ output: fixtureResponse });
+      expect(launches[0].cwd).toBe(workspace.dir);
+      expectWorkspaceIndex(launches[0]);
+      expect(launches[0].env.GIT_DIR).toBeUndefined();
+      expect(launches[0].env.GIT_WORK_TREE).toBeUndefined();
+      expect(launches[0].env.GIT_INDEX_FILE).toBeUndefined();
+      if (location !== 'config') {
+        expect(process.env.GIT_DIR).toBe(env.GIT_DIR);
+      }
+      if (kind === 'claude' && location === 'process') {
+        expect((await turn()).cached).toBeFalsy();
+        expect(launches).toHaveLength(2);
+        expectWorkspaceIndex(launches[1]);
+      }
+    },
+  );
+
+  it('honors git selectors pointing at another index on an ordinary call', async () => {
+    const env = selectors(workspace.dir);
+    mockProcessEnv(env);
+    await expect(provider(false).callApi(prompt)).resolves.toMatchObject({
+      output: fixtureResponse,
+    });
+    expect(launches[0].cwd).toBe(source);
+    expectWorkspaceIndex(launches[0]);
+    expect(launches[0].env).toMatchObject(env);
+  });
+});
+
+describe('OpenCode workspace', () => {
+  function provider(config: OpenCodeSDKConfig = {}) {
+    const instance = new OpenCodeSDKProvider({
+      config: { working_dir: source, copy_working_dir: true, ...config },
+    });
+    providers.push(instance);
+    return instance;
+  }
+
+  it('rejects the source and inherited Git selectors before starting a local server', async () => {
+    const { servers, requests } = interceptOpenCode();
+    const allocate = vi.spyOn(fs, 'mkdtempSync');
+    const standalone = provider({ working_dir: undefined });
+    await expect(standalone.callApi(prompt)).rejects.toThrow(notAnEvalStep);
+    const sdk = provider();
+    await expect(sdk.callApi(prompt)).rejects.toThrow(notAnEvalStep);
+    const env = selectors(source);
+    mockProcessEnv(env);
+    await expect(sdk.callApi(prompt, context())).rejects.toThrow(incompatibleEnv);
+    expect(process.env.GIT_DIR).toBe(env.GIT_DIR);
+    expect(allocate).not.toHaveBeenCalled();
+    expect(servers).toHaveLength(0);
+    expect(requests).toHaveLength(0);
+  });
+
+  it('refuses to reuse an ordinary server with Git selectors for a grader', async () => {
+    const { servers, requests } = interceptOpenCode();
+    const sdk = provider({ copy_working_dir: undefined });
+    const restore = mockProcessEnv(selectors(workspace.dir));
+    await expect(sdk.callApi(prompt)).resolves.toMatchObject({ output: 'ok' });
+    expectWorkspaceIndex({ cwd: source, env: servers[0].env });
+    restore();
+    const count = requests.length;
+    await expect(sdk.callApi(prompt, context())).rejects.toThrow(incompatibleEnv);
+    expect(servers).toHaveLength(1);
+    expect(requests).toHaveLength(count);
+  });
+
+  it('routes both sessions to the isolated directory on one server', async () => {
+    const { servers, create, prompt: message } = interceptOpenCode();
+    const sdk = provider();
+    await expect(sdk.callApi(prompt, context())).resolves.toMatchObject({ output: 'ok' });
+    await expect(sdk.callApi(prompt, context())).resolves.toMatchObject({ output: 'ok' });
+    expect(servers).toHaveLength(1);
+    for (const endpoint of [create, message]) {
+      const directories = endpoint.mock.calls.map(([{ url }]) => url.searchParams.get('directory'));
+      expect(directories).toEqual([workspace.dir, workspace.dir]);
     }
   });
 
-  const repositoryEnv = () => ({
-    GIT_DIR: path.join(source, '.git'),
-    GIT_WORK_TREE: source,
-    GIT_INDEX_FILE: path.join(source, '.git', 'index'),
-    AGENT_WORKSPACE_TEST_VALUE: 'preserved',
-  });
-
-  const gitRoot = (cwd: string, env: NodeJS.ProcessEnv) =>
-    fs.realpathSync.native(
-      execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd, env, encoding: 'utf8' }).trim(),
-    );
-
-  describe('Claude Agent SDK', () => {
-    beforeEach(() => {
-      vi.mocked(importModule).mockResolvedValue({ query: mocks.query });
-      mocks.query.mockImplementation(() => claudeQuery('edited'));
+  it('uses the external server even with local Git selectors', async () => {
+    mockProcessEnv(selectors(source));
+    const { servers, prompt: message } = interceptOpenCode();
+    const origin = 'http://localhost:1234';
+    await expect(provider({ baseUrl: origin }).callApi(prompt, context())).resolves.toMatchObject({
+      output: 'ok',
     });
-
-    const createProvider = () =>
-      new ClaudeCodeSDKProvider({
-        config: { working_dir: source, copy_working_dir: true },
-        env: { ANTHROPIC_API_KEY: 'test-api-key' },
-      });
-
-    it('refuses a call that would run in working_dir itself', async () => {
-      await expect(createProvider().callApi('Edit the file')).rejects.toThrow(NOT_AN_EVAL_STEP);
-      expect(mocks.query).not.toHaveBeenCalled();
-    });
-
-    it('runs in the workspace and never answers from the cache', async () => {
-      const provider = createProvider();
-
-      const first = await provider.callApi('Edit the file', workspaceContext(workspace.dir));
-      const second = await provider.callApi('Edit the file', workspaceContext(workspace.dir));
-
-      expect(first.output).toBe('edited');
-      expect(second.cached).toBeFalsy();
-      expect(mocks.query).toHaveBeenCalledTimes(2);
-      expect(mocks.query.mock.calls[0][0].options.cwd).toBe(workspace.dir);
-    });
-
-    it.each(['process', 'config', 'grader'])(
-      'scrubs %s Git selectors for isolated calls',
-      async (location) => {
-        const overrides = repositoryEnv();
-        if (location !== 'config') {
-          restoreEnv = mockProcessEnv(overrides);
-        }
-        const provider = new ClaudeCodeSDKProvider({
-          config: {
-            working_dir: source,
-            copy_working_dir: location === 'grader' ? undefined : true,
-            ...(location === 'config' ? { env: overrides } : {}),
-          },
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-
-        const result = await provider.callApi(
-          'Inspect the repository',
-          workspaceContext(workspace.dir),
-        );
-        expect(result.error).toBeUndefined();
-
-        const { cwd, env } = mocks.query.mock.calls[0][0].options;
-        expect(gitRoot(cwd, env)).toBe(fs.realpathSync.native(workspace.dir));
-        expect(env.AGENT_WORKSPACE_TEST_VALUE).toBe('preserved');
-        if (location !== 'config') {
-          expect(process.env.GIT_DIR).toBe(overrides.GIT_DIR);
-        }
-      },
-    );
-
-    it('preserves Git selectors for ordinary calls', async () => {
-      const overrides = repositoryEnv();
-      restoreEnv = mockProcessEnv(overrides);
-      const provider = new ClaudeCodeSDKProvider({
-        config: { working_dir: source },
-        env: { ANTHROPIC_API_KEY: 'test-api-key' },
-      });
-
-      await provider.callApi('Inspect the repository');
-
-      expect(mocks.query.mock.calls[0][0].options.env).toMatchObject(overrides);
-    });
-  });
-
-  describe('Codex SDK', () => {
-    beforeEach(() => {
-      const thread = {
-        id: 'thread',
-        run: vi.fn().mockResolvedValue({ finalResponse: 'edited', items: [], usage: null }),
-      };
-      mocks.startThread.mockReturnValue(thread);
-      mocks.codex.mockImplementation(function () {
-        return { startThread: mocks.startThread };
-      });
-      vi.mocked(importModule).mockResolvedValue({ Codex: mocks.codex });
-    });
-
-    const createProvider = () =>
-      new OpenAICodexSDKProvider({
-        config: { working_dir: source, copy_working_dir: true, skip_git_repo_check: true },
-        env: { OPENAI_API_KEY: 'test-api-key' },
-      });
-
-    it('refuses a call that would run in working_dir itself', async () => {
-      await expect(createProvider().callApi('Edit the file')).rejects.toThrow(NOT_AN_EVAL_STEP);
-      expect(mocks.startThread).not.toHaveBeenCalled();
-    });
-
-    it('starts its thread in the workspace', async () => {
-      const response = await createProvider().callApi(
-        'Edit the file',
-        workspaceContext(workspace.dir),
-      );
-
-      expect(response.output).toBe('edited');
-      expect(mocks.startThread).toHaveBeenCalledWith(
-        expect.objectContaining({ workingDirectory: workspace.dir }),
-      );
-    });
-
-    it.each(['process', 'config', 'grader'])(
-      'scrubs %s Git selectors for isolated calls',
-      async (location) => {
-        const overrides = repositoryEnv();
-        if (location !== 'config') {
-          restoreEnv = mockProcessEnv(overrides);
-        }
-        const provider = new OpenAICodexSDKProvider({
-          config: {
-            working_dir: source,
-            copy_working_dir: location === 'grader' ? undefined : true,
-            inherit_process_env: true,
-            ...(location === 'config' ? { cli_env: overrides } : {}),
-          },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const result = await provider.callApi(
-          'Inspect the repository',
-          workspaceContext(workspace.dir),
-        );
-        expect(result.error).toBeUndefined();
-
-        const { env } = mocks.codex.mock.calls[0][0];
-        const { workingDirectory } = mocks.startThread.mock.calls[0][0];
-        expect(gitRoot(workingDirectory, env)).toBe(fs.realpathSync.native(workspace.dir));
-        expect(env.AGENT_WORKSPACE_TEST_VALUE).toBe('preserved');
-        if (location !== 'config') {
-          expect(process.env.GIT_DIR).toBe(overrides.GIT_DIR);
-        }
-      },
-    );
-
-    it('preserves Git selectors for ordinary calls', async () => {
-      const overrides = repositoryEnv();
-      restoreEnv = mockProcessEnv(overrides);
-      const provider = new OpenAICodexSDKProvider({
-        config: { working_dir: source, inherit_process_env: true },
-        env: { OPENAI_API_KEY: 'test-api-key' },
-      });
-
-      await provider.callApi('Inspect the repository');
-
-      expect(mocks.codex.mock.calls[0][0].env).toMatchObject(overrides);
-    });
-  });
-
-  describe('OpenCode SDK', () => {
-    beforeEach(() => {
-      const client = {
-        session: {
-          create: vi.fn().mockResolvedValue({ data: { id: 'session' } }),
-          prompt: vi
-            .fn()
-            .mockResolvedValue({ data: { parts: [{ type: 'text', text: 'edited' }] } }),
-          delete: vi.fn().mockResolvedValue({}),
-        },
-      };
-      mocks.createOpencode.mockResolvedValue({
-        client,
-        server: { url: 'http://localhost:1234', close: mocks.closeServer },
-      });
-      mocks.createOpencodeClient.mockReturnValue(client);
-    });
-
-    it('refuses a call that would run in working_dir itself', async () => {
-      const provider = new OpenCodeSDKProvider({
-        config: { working_dir: source, copy_working_dir: true },
-      });
-
-      await expect(provider.callApi('Edit the file')).rejects.toThrow(NOT_AN_EVAL_STEP);
-      expect(importModule).not.toHaveBeenCalled();
-    });
-
-    it('rejects a missing isolated working_dir before allocating a temporary directory', async () => {
-      const allocate = vi.spyOn(fs, 'mkdtempSync');
-      const provider = new OpenCodeSDKProvider({ config: { copy_working_dir: true } });
-
-      await expect(provider.callApi('Edit the file')).rejects.toThrow(NOT_AN_EVAL_STEP);
-
-      expect(allocate).not.toHaveBeenCalled();
-      expect(mocks.createOpencode).not.toHaveBeenCalled();
-    });
-
-    it('rejects inherited Git selectors before starting an isolated server', async () => {
-      const overrides = repositoryEnv();
-      restoreEnv = mockProcessEnv(overrides);
-      const allocate = vi.spyOn(fs, 'mkdtempSync');
-      const provider = new OpenCodeSDKProvider({
-        config: { working_dir: source, copy_working_dir: true },
-      });
-
-      await expect(
-        provider.callApi('Edit the file', workspaceContext(workspace.dir)),
-      ).rejects.toThrow('OpenCode SDK does not support replacing that environment');
-
-      expect(allocate).not.toHaveBeenCalled();
-      expect(mocks.createOpencode).not.toHaveBeenCalled();
-      expect(process.env.GIT_DIR).toBe(overrides.GIT_DIR);
-    });
-
-    it('preserves ordinary calls but rejects reusing a server started with Git selectors', async () => {
-      const overrides = repositoryEnv();
-      restoreEnv = mockProcessEnv(overrides);
-      const provider = new OpenCodeSDKProvider({ config: { working_dir: source } });
-
-      const response = await provider.callApi('Inspect the repository');
-      expect(response.output).toBe('edited');
-      expect(mocks.createOpencode.mock.calls[0][0].env).toMatchObject(overrides);
-      restoreEnv();
-
-      await expect(
-        provider.callApi('Edit the file', workspaceContext(workspace.dir)),
-      ).rejects.toThrow('OpenCode SDK does not support replacing that environment');
-      expect(mocks.createOpencode).toHaveBeenCalledTimes(1);
-      await provider.cleanup();
-    });
-
-    it('allows an isolated call when the local server has no Git selectors', async () => {
-      const provider = new OpenCodeSDKProvider({
-        config: { working_dir: source, copy_working_dir: true },
-      });
-
-      const response = await provider.callApi('Edit the file', workspaceContext(workspace.dir));
-
-      expect(response.output).toBe('edited');
-      expect(mocks.createOpencode).toHaveBeenCalledTimes(1);
-      await provider.cleanup();
-    });
-
-    it('does not apply the local-server restriction to an external OpenCode server', async () => {
-      restoreEnv = mockProcessEnv(repositoryEnv());
-      const provider = new OpenCodeSDKProvider({
-        config: {
-          baseUrl: 'http://localhost:1234',
-          working_dir: source,
-          copy_working_dir: true,
-        },
-      });
-
-      const response = await provider.callApi('Edit the file', workspaceContext(workspace.dir));
-
-      expect(response.output).toBe('edited');
-      expect(mocks.createOpencode).not.toHaveBeenCalled();
-      expect(mocks.createOpencodeClient).toHaveBeenCalledWith({ baseUrl: 'http://localhost:1234' });
-      await provider.cleanup();
-    });
+    const { url } = message.mock.calls[0][0];
+    expect(url.origin).toBe(origin);
+    expect(url.searchParams.get('directory')).toBe(workspace.dir);
+    expect(servers).toHaveLength(0);
   });
 });
