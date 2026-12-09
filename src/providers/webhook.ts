@@ -1,5 +1,6 @@
 import { fetchWithCache } from '../cache';
-import { getRequestTimeoutMs, rethrowCallerAbort, throwIfAborted } from './shared';
+import { isCallerAbortError } from '../util/fetch/requestSignal';
+import { getRequestTimeoutMs, throwIfAborted } from './shared';
 
 import type {
   ApiProvider,
@@ -63,7 +64,9 @@ export class WebhookProvider implements ApiProvider {
         'json',
       ));
     } catch (err) {
-      rethrowCallerAbort(err, signal);
+      if (isCallerAbortError(err, signal)) {
+        throwIfAborted(signal);
+      }
       return {
         error: `Webhook call error: ${String(err)}`,
       };
