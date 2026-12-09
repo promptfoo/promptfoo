@@ -16,45 +16,16 @@ export function createReadlineInterface(): readline.Interface {
  * Automatically handles cleanup and rejects if input closes before an answer.
  */
 export async function promptUser(question: string): Promise<string> {
-  return new Promise((resolve, reject) => {
-    let rl: readline.Interface | null = null;
-    let settled = false;
-
-    try {
-      rl = createReadlineInterface();
-
-      // Handle errors
-      rl.on('error', (err) => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        rl!.close();
-        reject(err);
-      });
-      rl.on('close', () => {
-        if (!settled) {
-          settled = true;
-          reject(new Error('Input closed before an answer was received'));
-        }
-      });
-
-      rl.question(question, (answer) => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        rl!.close();
-        resolve(answer);
-      });
-    } catch (err) {
-      settled = true;
-      if (rl) {
-        rl.close();
-      }
-      reject(err);
-    }
-  });
+  const rl = createReadlineInterface();
+  try {
+    return await new Promise<string>((resolve, reject) => {
+      rl.on('error', reject);
+      rl.once('close', () => reject(new Error('Input closed before an answer was received')));
+      rl.question(question, resolve);
+    });
+  } finally {
+    rl.close();
+  }
 }
 
 /**
