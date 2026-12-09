@@ -2,11 +2,16 @@ import { useState } from 'react';
 
 import { Input } from '@app/components/ui/input';
 import { Label } from '@app/components/ui/label';
-import { DEFAULT_VERTEX_TARGET_ID, VERTEX_RESPONSES_PREFIX } from '../constants';
+import {
+  DEFAULT_VERTEX_TARGET_ID,
+  VERTEX_RESPONSES_ID,
+  VERTEX_RESPONSES_PREFIX,
+} from '../constants';
 import { SetupSection } from '../SetupSection';
 import FoundationModelConfiguration from './FoundationModelConfiguration';
-import { getVertexResponsesModelIdError } from './helpers';
+import { isVertexResponsesId } from './helpers';
 import ModelTokenLimitField from './ModelTokenLimitField';
+import { getVertexResponsesModelIdError } from './providerCatalog';
 
 import type { ProviderOptions } from '../../types';
 
@@ -20,12 +25,12 @@ export default function VertexConfiguration({
   updateCustomTarget,
 }: VertexConfigurationProps) {
   const { id, config } = selectedTarget;
-  const isResponses = id.startsWith(VERTEX_RESPONSES_PREFIX);
+  const isResponses = isVertexResponsesId(id);
   const [isAdvancedOpen, setIsAdvancedOpen] = useState(false);
-  const modelError = getVertexResponsesModelIdError(id);
+  const modelError = getVertexResponsesModelIdError(selectedTarget);
 
   const switchRoute = (nextId: string) => {
-    const nextIsResponses = nextId.startsWith(VERTEX_RESPONSES_PREFIX);
+    const nextIsResponses = isVertexResponsesId(nextId);
     const { projectId, credentials, keyFilename, googleAuthOptions, scopes } = config ?? {};
     const tokenLimit = isResponses ? config?.max_output_tokens : config?.max_tokens;
     // Retain the Google OAuth identity, but don't copy keys, endpoints, or tools.
@@ -55,7 +60,7 @@ export default function VertexConfiguration({
         aria-describedby="vertex-api-help"
         onChange={(event) =>
           switchRoute(
-            event.target.value === 'responses' ? VERTEX_RESPONSES_PREFIX : DEFAULT_VERTEX_TARGET_ID,
+            event.target.value === 'responses' ? VERTEX_RESPONSES_ID : DEFAULT_VERTEX_TARGET_ID,
           )
         }
       >
@@ -77,7 +82,7 @@ export default function VertexConfiguration({
         beforeModel={apiSelector}
         onModelIdChange={(value) => {
           const nextId = value.trim();
-          if (!nextId.startsWith(VERTEX_RESPONSES_PREFIX)) {
+          if (!isVertexResponsesId(nextId)) {
             return false;
           }
           switchRoute(nextId);
@@ -98,16 +103,27 @@ export default function VertexConfiguration({
           </Label>
           <Input
             id="model-id"
-            value={id.slice(VERTEX_RESPONSES_PREFIX.length)}
+            value={
+              id === VERTEX_RESPONSES_ID
+                ? (config?.model ?? '')
+                : id.slice(VERTEX_RESPONSES_PREFIX.length)
+            }
             placeholder="gpt-6-luna"
             aria-invalid={Boolean(modelError)}
             aria-describedby={modelError ? 'vertex-model-error' : 'vertex-responses-model-help'}
             onChange={(event) => {
               const value = event.target.value.trim();
-              updateCustomTarget(
-                'id',
-                value.startsWith(VERTEX_RESPONSES_PREFIX) ? value : VERTEX_RESPONSES_PREFIX + value,
-              );
+              const model = value.startsWith(VERTEX_RESPONSES_PREFIX)
+                ? value.slice(VERTEX_RESPONSES_PREFIX.length)
+                : value;
+              if (id === VERTEX_RESPONSES_ID) {
+                updateCustomTarget('model', model);
+              } else {
+                if (config?.model !== undefined) {
+                  updateCustomTarget('model', undefined);
+                }
+                updateCustomTarget('id', VERTEX_RESPONSES_PREFIX + model);
+              }
             }}
           />
           {modelError && (

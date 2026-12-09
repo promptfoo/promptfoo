@@ -10,10 +10,10 @@ Install [Rapid-MLX](https://github.com/raullenchai/Rapid-MLX) on a Mac with Appl
 
 ```bash
 brew install rapid-mlx  # Or use pip install rapid-mlx with Python 3.12+
-rapid-mlx serve qwen3.5-4b-4bit --port 8000
+RAPID_MLX_TELEMETRY=0 rapid-mlx serve qwen3.5-4b-4bit --host 127.0.0.1 --port 8000
 ```
 
-In another terminal, check the model ID.
+The server may download model weights on first use. This command binds to loopback and disables Rapid-MLX’s default [metadata telemetry](https://rapidmlx.com/docs/telemetry.html). In another terminal, check the model ID.
 
 ```bash
 curl http://localhost:8000/v1/models
@@ -47,6 +47,6 @@ tests:
         value: The answer identifies Paris as the capital of France.
 ```
 
-Run `npx promptfoo@latest eval` from the directory containing the file. You can also omit `apiBaseUrl` and set `OPENAI_BASE_URL=http://localhost:8000/v1` as the default endpoint.
+Run `npx promptfoo@latest eval` from the directory containing the file.
 
-The placeholder key and empty organization header prevent the [OpenAI provider](/docs/providers/openai/) from sending inherited credentials to the local server. To require authentication, set `RAPID_MLX_API_KEY` in both terminals before starting Rapid-MLX. Replace `apiKey: local-placeholder` with `apiKeyEnvar: RAPID_MLX_API_KEY` and add `-H "Authorization: Bearer $RAPID_MLX_API_KEY"` to the curl command.
+The placeholder key and empty organization header keep the [OpenAI provider](/docs/providers/openai/) from sending your default OpenAI key and organization to the local server. To require authentication, set `RAPID_MLX_API_KEY` in both terminals before starting Rapid-MLX. Replace `apiKey: local-placeholder` with `apiKeyEnvar: RAPID_MLX_API_KEY` and add `-H "Authorization: Bearer $RAPID_MLX_API_KEY"` to the curl command.
