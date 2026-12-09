@@ -1,5 +1,5 @@
 import invariant from '../util/invariant';
-import { extractJsonObjects, getAjv } from '../util/json';
+import { extractJsonObjects, getAjv, MAX_JSON_CANDIDATE_LENGTH } from '../util/json';
 import { loadYaml } from '../util/yamlLoad';
 import type { ValidateFunction } from 'ajv';
 
@@ -71,7 +71,7 @@ function extractJsonArrayCandidate(outputString: string): unknown[] | null {
     }
     candidate = candidate.trim();
   }
-  if (!candidate.startsWith('[')) {
+  if (candidate.length > MAX_JSON_CANDIDATE_LENGTH || !candidate.startsWith('[')) {
     return null;
   }
   try {
@@ -90,8 +90,7 @@ export function handleContainsJson({
   valueFromScript,
 }: AssertionParams): GradingResult {
   let errorMessage = `Expected output to ${inverse ? 'not ' : ''}contain valid JSON`;
-  const jsonObjects = extractJsonObjects(outputString);
-  const candidates: object[] = [...jsonObjects];
+  const candidates = extractJsonObjects(outputString);
   const arrayCandidate = extractJsonArrayCandidate(outputString);
   if (arrayCandidate) {
     candidates.unshift(arrayCandidate);
