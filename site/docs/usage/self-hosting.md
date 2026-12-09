@@ -271,7 +271,9 @@ docker build -t promptfoo:custom .
 # docker build --platform linux/amd64 -t promptfoo:custom .
 ```
 
-The default runtime image omits npm, npx, Yarn, and Corepack. Run the installed CLI as `promptfoo` or `pf`. If a custom provider or MCP server launches through `npx`, build with npm and npx included. Only use trusted packages.
+The default runtime image includes Node.js, Python, and pip. It omits npm, npx, Yarn, Corepack, curl, and setuptools. Run the installed CLI as `promptfoo` or `pf`.
+
+If a custom provider or MCP server launches through `npx`, build with npm and npx included. This also restores npm's bundled dependencies. Only launch trusted packages.
 
 ```sh
 docker build --build-arg INCLUDE_NPM=true -t promptfoo:with-npm .
