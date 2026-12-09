@@ -1,118 +1,85 @@
 import { Command } from 'commander';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { feedbackCommand } from '../src/commands/feedback';
-import { gatherFeedback, sendFeedback } from '../src/feedback';
-import logger from '../src/logger';
-import { fetchWithProxy } from '../src/util/fetch/index';
-import * as readlineUtils from '../src/util/readline';
-import { createMockResponse } from './util/utils';
+import { gatherFeedback } from '../src/feedback';
+import { setUserEmail } from '../src/globalConfig/accounts';
+import { writeGlobalConfig } from '../src/globalConfig/globalConfig';
+import { setLogCallback } from '../src/logger';
+import * as http from '../src/util/fetch/index';
+import * as cli from '../src/util/readline';
 
-vi.mock('../src/util/fetch/index', () => ({
-  fetchWithProxy: vi.fn(),
-}));
+const messages: string[] = [];
+beforeEach(() => {
+  writeGlobalConfig({ id: 'local' });
+  messages.length = 0;
+  setLogCallback((message) => messages.push(message));
+  vi.spyOn(http, 'fetchWithProxy').mockResolvedValue(new Response());
+  vi.spyOn(cli, 'promptUser').mockRejectedValue(new Error('unexpected prompt'));
+});
+afterEach(() => {
+  setLogCallback(null);
+  vi.restoreAllMocks();
+});
 
-vi.mock('../src/logger', () => ({
-  default: {
-    info: vi.fn(),
-    error: vi.fn(),
-  },
-}));
-
-vi.mock('../src/globalConfig/accounts', () => ({
-  getUserEmail: vi.fn(),
-}));
-
-// Mock the readline utilities
-vi.mock('../src/util/readline', () => ({
-  promptUser: vi.fn(),
-  promptYesNo: vi.fn(),
-  createReadlineInterface: vi.fn(),
-}));
-
-describe('Feedback Module', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
+function sent() {
+  return vi.mocked(http.fetchWithProxy).mock.calls.map(([url, options]) => {
+    expect(url).toBe('https://api.promptfoo.dev/api/feedback');
+    expect(options?.method).toBe('POST');
+    expect(new Headers(options?.headers).get('content-type')).toBe('application/json');
+    return JSON.parse(String(options?.body));
   });
+}
 
-  describe('sendFeedback', () => {
-    it('should send feedback successfully', async () => {
-      const mockResponse = createMockResponse({ ok: true });
-      vi.mocked(fetchWithProxy).mockResolvedValueOnce(mockResponse);
+it('sends a direct message without attaching a saved email or prompting', async () => {
+  setUserEmail('private@example.org');
+  await gatherFeedback('direct');
+  expect(sent()).toEqual([{ message: 'direct' }]);
+  expect(cli.promptUser).not.toHaveBeenCalled();
+  expect(messages.join()).toContain('Feedback sent');
+});
 
-      await sendFeedback('Test feedback');
+it('attaches the saved email only during interactive feedback', async () => {
+  setUserEmail('stored@example.org');
+  vi.mocked(cli.promptUser).mockResolvedValueOnce('interactive');
+  await gatherFeedback();
+  expect(sent()).toEqual([{ message: 'interactive\n\nContact: stored@example.org' }]);
+});
 
-      // Verify fetch was called with correct parameters
-      expect(fetchWithProxy).toHaveBeenCalledWith(
-        'https://api.promptfoo.dev/api/feedback',
-        expect.objectContaining({
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ message: 'Test feedback' }),
-        }),
-      );
+it.each([
+  ['  contact@example.org ', 'feedback\n\nContact: contact@example.org'],
+  ['  ', 'feedback'],
+])('trims optional contact information %j', async (address, message) => {
+  vi.mocked(cli.promptUser).mockResolvedValueOnce('feedback').mockResolvedValueOnce(address);
+  await gatherFeedback();
+  expect(sent()).toEqual([{ message }]);
+});
 
-      expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('Feedback sent'));
-    });
+it('sends nothing for blank input or a failed prompt', async () => {
+  await gatherFeedback('   ');
+  vi.mocked(cli.promptUser).mockResolvedValueOnce('   ');
+  await gatherFeedback();
+  await gatherFeedback();
+  expect(messages.join()).toContain('Error gathering feedback');
+  expect(sent()).toEqual([]);
+});
 
-    it('should handle API failure', async () => {
-      const mockResponse = createMockResponse({ ok: false, status: 500 });
-      vi.mocked(fetchWithProxy).mockResolvedValueOnce(mockResponse);
+it('reports rejected and unreachable submissions without a success notice', async () => {
+  vi.mocked(http.fetchWithProxy)
+    .mockResolvedValueOnce(new Response(null, { status: 403 }))
+    .mockRejectedValueOnce(new Error('offline'));
+  await gatherFeedback('first');
+  expect(messages.join()).toContain('Failed to send');
+  await gatherFeedback('second');
+  expect(messages.join()).toContain('Network error');
+  expect(messages.join()).not.toContain('Feedback sent');
+});
 
-      await sendFeedback('Test feedback');
-
-      expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('Failed to send feedback'));
-    });
-
-    it('should handle network errors', async () => {
-      vi.mocked(fetchWithProxy).mockRejectedValueOnce(new Error('Network error'));
-
-      await sendFeedback('Test feedback');
-
-      expect(logger.error).toHaveBeenCalledWith('Network error while sending feedback');
-    });
-
-    it('should not send empty feedback', async () => {
-      await sendFeedback('');
-
-      expect(fetchWithProxy).not.toHaveBeenCalled();
-    });
+it('reports prompt failure before the feedback command finishes without sending', async () => {
+  const program = new Command();
+  feedbackCommand(program);
+  program.hook('postAction', () => {
+    expect(messages.join()).toContain('Error gathering feedback');
   });
-
-  describe('gatherFeedback', () => {
-    it('should send feedback directly if a message is provided', async () => {
-      vi.mocked(fetchWithProxy).mockResolvedValueOnce(createMockResponse({ ok: true }));
-
-      await gatherFeedback('Direct feedback');
-
-      expect(fetchWithProxy).toHaveBeenCalledWith(
-        'https://api.promptfoo.dev/api/feedback',
-        expect.objectContaining({ body: JSON.stringify({ message: 'Direct feedback' }) }),
-      );
-      expect(readlineUtils.promptUser).not.toHaveBeenCalled();
-    });
-
-    it('should handle empty feedback input', async () => {
-      // Mock promptUser to return empty string
-      vi.mocked(readlineUtils.promptUser).mockResolvedValueOnce('   ');
-
-      await gatherFeedback();
-
-      expect(fetchWithProxy).not.toHaveBeenCalled();
-    });
-
-    it('reports prompt errors before the feedback command finishes', async () => {
-      const program = new Command();
-      feedbackCommand(program);
-      const finished = vi.fn();
-      program.hook('postAction', finished);
-      vi.mocked(readlineUtils.promptUser).mockRejectedValueOnce(new Error('Test error'));
-
-      await program.parseAsync(['feedback'], { from: 'user' });
-
-      expect(logger.error).toHaveBeenCalledWith(
-        expect.stringContaining('Error gathering feedback'),
-      );
-      expect(logger.error).toHaveBeenCalledBefore(finished);
-    });
-  });
+  await program.parseAsync(['feedback'], { from: 'user' });
+  expect(sent()).toEqual([]);
 });
