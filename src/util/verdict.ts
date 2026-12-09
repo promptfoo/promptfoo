@@ -1,11 +1,10 @@
 import * as fsPromises from 'fs/promises';
 
 import { getEnvFloat } from '../envars';
-import { ResultFailureReason } from '../types';
+import { type EvaluateResult, type GradingResult, ResultFailureReason } from '../types';
 
 import type Eval from '../models/eval';
 import type EvalResult from '../models/evalResult';
-import type { EvaluateResult, GradingResult } from '../types';
 
 export type VerdictStatus = 'PASS' | 'BLOCK';
 

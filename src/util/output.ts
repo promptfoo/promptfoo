@@ -21,6 +21,8 @@ import {
 } from '../models/evalResult';
 import {
   type CsvRow,
+  type EvaluateResult,
+  type EvaluateTableOutput,
   type ExportedBlobAsset,
   type OutputFile,
   ResultFailureReason,
@@ -38,7 +40,6 @@ import { getNunjucksEngine } from './templates';
 import { writeVerdictOutput } from './verdict';
 
 import type Eval from '../models/eval';
-import type { EvaluateResult, EvaluateTableOutput } from '../types';
 
 export interface OutputOptions {
   includeMedia?: boolean;
