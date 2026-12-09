@@ -272,11 +272,8 @@ describe('Perplexity response cost', () => {
         vars: {},
       }),
     );
-    const [, firstInit] = send.mock.calls.at(-1) as [string, { headers: Record<string, string> }];
-    expect(firstInit.headers).toMatchObject({
-      'X-Pplx-Integration': 'promptfoo',
-      'X-Trace': 'abc',
-    });
+    expect(request().headers.get('x-pplx-integration')).toBe('promptfoo');
+    expect(request().headers.get('x-trace')).toBe('abc');
 
     send.mockResolvedValueOnce(Response.json({ choices, usage: counts }));
     await withCacheEnabled(false, () =>
@@ -289,8 +286,7 @@ describe('Perplexity response cost', () => {
         vars: {},
       }),
     );
-    const [, secondInit] = send.mock.calls.at(-1) as [string, { headers: Record<string, string> }];
-    expect(secondInit.headers['x-pplx-integration']).toBe('custom-prompt');
-    expect(secondInit.headers['X-Pplx-Integration']).toBeUndefined();
+    // Headers combines differently cased duplicates, so only the override should appear.
+    expect(request().headers.get('x-pplx-integration')).toBe('custom-prompt');
   });
 });
