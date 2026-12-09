@@ -7,37 +7,11 @@ import { normalizeResponseTransformResult } from './transformResult';
 import type { FetchWithCacheResult } from '../cache';
 import type { CallApiContextParams, ProviderResponse } from '../types/index';
 
+// A parenthesized value may contain an arrow callback without being a handler.
+const handlerExpression = /^(?:function\b|\(.*\)\s*=>)/s;
+
 export interface TransformResponseContext {
   response: FetchWithCacheResult<any>;
-}
-
-// Detects `(...) =>` and `function(...) {}` source strings. The arrow check walks
-// the first parenthesized group and only accepts `=>` when it closes the outer
-// group, so a nested callback (e.g. `map((item) => ...)` inside a parenthesized
-// object literal) stays on the expression path instead of being invoked.
-function isFunctionExpressionSource(source: string): boolean {
-  if (/^function\b[\w$\s]*\(.*?\)/s.test(source)) {
-    return true;
-  }
-  if (source[0] !== '(') {
-    return false;
-  }
-  let depth = 0;
-  for (let i = 0; i < source.length; i++) {
-    const ch = source[i];
-    if (ch === '(') {
-      depth++;
-    } else if (ch === ')') {
-      depth--;
-      if (depth === 0) {
-        return /^\s*=>/.test(source.slice(i + 1));
-      }
-      if (depth < 0) {
-        return false;
-      }
-    }
-  }
-  return false;
 }
 
 // This is in another module so it can be imported by the frontend
@@ -73,7 +47,8 @@ export async function createTransformResponse(
     return (data, text, context) => {
       try {
         const trimmedParser = parser.trim();
-        const isFunctionExpression = isFunctionExpressionSource(trimmedParser);
+        // Check if it's a function expression (either arrow or regular)
+        const isFunctionExpression = handlerExpression.test(trimmedParser);
         // Add process parameter for ESM compatibility - allows process.mainModule.require to work
         const transformFn = new Function(
           'json',
@@ -81,7 +56,7 @@ export async function createTransformResponse(
           'context',
           'process',
           isFunctionExpression
-            ? `try { return (${trimmedParser})(json, text, context); } catch(e) { throw new Error('Transform failed: ' + e.message + ' : ' + text + ' : ' + JSON.stringify(json) + ' : ' + JSON.stringify(context)); }`
+            ? `try { const handler = (${trimmedParser}); return typeof handler === "function" ? handler(json, text, context) : handler; } catch(e) { throw new Error('Transform failed: ' + e.message + ' : ' + text + ' : ' + JSON.stringify(json) + ' : ' + JSON.stringify(context)); }`
             : `try { return (${trimmedParser}); } catch(e) { throw new Error('Transform failed: ' + e.message + ' : ' + text + ' : ' + JSON.stringify(json) + ' : ' + JSON.stringify(context)); }`,
         );
         const processShim = getProcessShim();
@@ -131,12 +106,13 @@ export async function createTransformRequest(
     return async (prompt, vars, context) => {
       try {
         const trimmedTransform = transform.trim();
-        const isFunctionExpression = isFunctionExpressionSource(trimmedTransform);
+        // Check if it's a function expression (either arrow or regular)
+        const isFunctionExpression = handlerExpression.test(trimmedTransform);
 
         let body: string;
         if (isFunctionExpression) {
           // For function expressions, call them with the arguments
-          body = `try { return (${trimmedTransform})(prompt, vars, context); } catch(e) { throw new Error('Transform failed: ' + e.message) }`;
+          body = `try { const handler = (${trimmedTransform}); return typeof handler === "function" ? handler(prompt, vars, context) : handler; } catch(e) { throw new Error('Transform failed: ' + e.message) }`;
         } else {
           // Check if it contains a return statement
           const hasReturn = /\breturn\b/.test(trimmedTransform);
