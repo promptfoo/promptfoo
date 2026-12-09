@@ -1,2 +1,7 @@
-// Share the CLI's version source without loading Commander for a standalone probe.
-export { VERSION } from '../version';
+import { VERSION } from '../version';
+
+export { VERSION };
+
+export function getStandaloneVersion(args: readonly string[]): string | undefined {
+  return args.length === 1 && (args[0] === '--version' || args[0] === '-V') ? VERSION : undefined;
+}
