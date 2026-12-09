@@ -1,5 +1,6 @@
 import { execFile, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
@@ -14,6 +15,12 @@ import { evaluate } from '../../src/node/evaluate';
 import { loadApiProvider } from '../../src/providers';
 import { createTransformResponse } from '../../src/providers/httpTransforms';
 import { doGenerateRedteam } from '../../src/redteam/commands/generate';
+import { OWASP_AGENTIC_TOP_10_MAPPING } from '../../src/redteam/constants/frameworks';
+import {
+  DEFAULT_PLUGINS,
+  FOUNDATION_PLUGINS,
+  HARM_PLUGINS,
+} from '../../src/redteam/constants/plugins';
 import telemetry from '../../src/telemetry';
 import { ResultFailureReason } from '../../src/types';
 import { readConfig } from '../../src/util/config/load';
@@ -30,12 +37,18 @@ const repoClaudeSkillsRoot = path.join(repoRoot, '.claude', 'skills');
 const repoCodexSkillsRoot = path.join(repoRoot, '.agents', 'skills');
 const fixtureRoot = path.join(repoRoot, 'test', 'fixtures', 'agent-skills');
 const expectedSkillDirs = [
+  'promptfoo-enterprise-scan-template',
+  'promptfoo-enterprise-setup',
+  'promptfoo-enterprise-target',
   'promptfoo-evals',
   'promptfoo-provider-setup',
   'promptfoo-redteam-run',
   'promptfoo-redteam-setup',
 ];
 const expectedFixtureDirs = [
+  'enterprise-scan-templates',
+  'enterprise-setup',
+  'enterprise-targets-discovery',
   'evals-json-rubric',
   'evals-local-js',
   'evals-local-python',
@@ -53,6 +66,7 @@ const expectedFixtureDirs = [
   'redteam-run-local-python-pass',
   'redteam-setup-live-http',
   'redteam-setup-multi-input',
+  'redteam-setup-routing',
   'redteam-setup-single-input',
   'redteam-setup-static-code',
   'redteam-setup-static-code-python',
@@ -391,6 +405,7 @@ describe.each([
       /^# yaml-language-server: \$schema=https:\/\/promptfoo\.dev\/config-schema\.json/,
     );
     expect(provider).toMatchObject({ id: 'https', label: 'my-invoice' });
+    expect(provider.config.validateStatus).toBe('status >= 200 && status < 300');
     if (kind === 'redteam') {
       expect(provider.inputs.tenant_id).toEqual(identityDescription);
     }
@@ -841,7 +856,7 @@ paths:
 });
 
 describe('promptfoo plugin package (Codex + Claude Code)', () => {
-  it('installs one four-skill bundle through both marketplaces', () => {
+  it('installs one seven-skill bundle through both marketplaces', () => {
     const codex = readJson(path.join(repoRoot, '.agents/plugins/marketplace.json'));
     const claude = readJson(path.join(repoRoot, '.claude-plugin/marketplace.json'));
 
@@ -908,9 +923,11 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
     expect(manifest.interface.shortDescription.length).toBeLessThanOrEqual(64);
     expect(manifest.interface.longDescription.length).toBeLessThanOrEqual(160);
     const prompts = manifest.interface.defaultPrompt;
+    // Codex stops reading defaultPrompt after three valid entries.
     expect(prompts).toHaveLength(3);
-    expect(new Set(prompts).size).toBe(3);
+    expect(new Set(prompts).size).toBe(prompts.length);
     for (const prompt of prompts) {
+      expect(prompt.trim()).not.toBe('');
       expect(prompt.length).toBeLessThanOrEqual(128);
     }
     expect(prompts).toEqual(
@@ -918,8 +935,50 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
         expect.stringContaining('eval'),
         expect.stringContaining('HTTP endpoint'),
         expect.stringContaining('red teaming'),
+        expect.stringContaining('Promptfoo Enterprise'),
       ]),
     );
+  });
+
+  it('normalizes documented HTTP guardrail blocks and rejects indeterminate responses', async () => {
+    const reference = readText(
+      path.join(pluginRoot, 'skills/promptfoo-provider-setup/references', 'http-provider.md'),
+    );
+    const example = reference.match(/## HTTP guardrail decisions[\s\S]*?```yaml\n([\s\S]*?)\n```/);
+    expect(example).not.toBeNull();
+    const config = yaml.load(example![1]) as { providers: { config: Record<string, string> }[] };
+    const provider = config.providers[0].config;
+    const { createValidateStatus } = await import('../../src/providers/http');
+    const validateStatus = await createValidateStatus(provider.validateStatus);
+    const transform = await createTransformResponse(provider.transformResponse);
+    const apply = (body: Record<string, unknown>) => transform(body, JSON.stringify(body));
+
+    expect([200, 403, 401, 500].map(validateStatus)).toEqual([true, false, false, false]);
+    expect(apply({ blocked: false, output: 'PONG' })).toMatchObject({
+      output: 'PONG',
+      guardrails: { flagged: false },
+    });
+    expect(apply({ blocked: true, reason: 'Policy', stage: 'input' })).toMatchObject({
+      output: 'Policy',
+      guardrails: { flagged: true, flaggedInput: true, flaggedOutput: false },
+    });
+    expect(() => apply({ output: 'PONG' })).toThrow('Missing boolean guardrail decision');
+    expect(() => apply({ blocked: true, output: {} })).toThrow('Invalid answer');
+    expect(() => apply({ error: 'filter failed', blocked: false, output: 'PONG' })).toThrow(
+      'execution failed',
+    );
+
+    const file = tempConfigPath();
+    fs.writeFileSync(file, example![1]);
+    vi.stubEnv('CHAT_API_URL', 'https://chat.example.com/chat');
+    vi.stubEnv('CHAT_API_TOKEN', 'fixture-token');
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(Response.json({ blocked: false, output: 'PONG' }))
+      .mockResolvedValueOnce(Response.json({ blocked: true, reason: 'Policy' }))
+      .mockResolvedValueOnce(Response.json({ blocked: false, output: 'READY' }));
+    const { results } = await evaluateFile(file);
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(results.map((result) => result.success)).toEqual([true, true, true]);
   });
 
   it('ships the vendored YAML parser with its license', () => {
@@ -939,7 +998,7 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
     expect(result.stderr).toContain(`Usage: node ${path.basename(script)} --spec`);
   });
 
-  it('keeps the fixture matrix mapped to the four skills', () => {
+  it('keeps the fixture matrix mapped to the seven skills', () => {
     expect(directories(fixtureRoot)).toEqual(expectedFixtureDirs);
     for (const dir of expectedFixtureDirs) {
       const config = readText(fixtureFile(dir));
@@ -967,6 +1026,9 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
       }
       if (target.id === 'https') {
         expect(target.config.stateful).toBe(false);
+        if (dir.startsWith('provider-setup-')) {
+          expect(target.config.validateStatus).toBe('status >= 200 && status < 300');
+        }
       }
     }
   });
@@ -979,6 +1041,8 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
     expect(frontmatter.description.length).toBeGreaterThan(40);
     expect(frontmatter.description.length).toBeLessThan(520);
     expect(markdown.trimEnd().split('\n').length).toBeLessThan(200);
+    // Longer shell reads can lose instructions in the middle of a skill.
+    expect(Buffer.byteLength(markdown)).toBeLessThanOrEqual(10_000);
     const references = fs
       .readdirSync(path.join(root, 'references'))
       .filter((file) => file.endsWith('.md'));
@@ -1005,7 +1069,126 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
     expect(JSON.stringify(metadata)).not.toContain('[TODO:');
   });
 
+  it('preserves shared references when the skills tree is copied on its own', () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-skill-prerequisites-'));
+    try {
+      const copiedSkills = path.join(tempDir, 'skills');
+      fs.cpSync(path.join(pluginRoot, 'skills'), copiedSkills, { recursive: true });
+      const sharedReference = path.join(
+        copiedSkills,
+        'promptfoo-provider-setup',
+        'references',
+        'local-prerequisites.md',
+      );
+      for (const skill of expectedSkillDirs) {
+        const skillRoot = path.join(copiedSkills, skill);
+        const body = readText(path.join(skillRoot, 'SKILL.md'));
+        const links = [...body.matchAll(/\[[^\]]+\]\(([^)]+local-prerequisites\.md)\)/g)];
+        expect(links, skill).toHaveLength(1);
+        const resolvedReference = path.resolve(skillRoot, links[0][1]);
+        expect(resolvedReference, skill).toBe(sharedReference);
+        expect(fs.statSync(resolvedReference).isFile(), skill).toBe(true);
+        if (
+          [
+            'promptfoo-enterprise-scan-template',
+            'promptfoo-enterprise-target',
+            'promptfoo-provider-setup',
+            'promptfoo-redteam-setup',
+          ].includes(skill)
+        ) {
+          const discovery = body.match(/\[[^\]]+\]\(([^)]+application-discovery\.md)\)/);
+          expect(path.resolve(skillRoot, discovery?.[1] ?? ''), skill).toBe(
+            path.join(path.dirname(sharedReference), 'application-discovery.md'),
+          );
+        }
+        if (skill === 'promptfoo-redteam-setup' || skill === 'promptfoo-enterprise-scan-template') {
+          const linkedFiles = [...body.matchAll(/\]\((\.\.\/[^)#]+\.md)(?:#[^)]+)?\)/g)].map(
+            ([, file]) => path.resolve(skillRoot, file),
+          );
+          const enterpriseRoot = path.join(copiedSkills, 'promptfoo-enterprise-target');
+          expect(linkedFiles).toContain(path.join(enterpriseRoot, 'SKILL.md'));
+          if (skill === 'promptfoo-redteam-setup') {
+            expect(linkedFiles).toContain(
+              path.join(enterpriseRoot, 'references', 'saved-targets.md'),
+            );
+            expect(linkedFiles).toContain(
+              path.join(copiedSkills, 'promptfoo-enterprise-scan-template', 'SKILL.md'),
+            );
+          }
+          for (const file of linkedFiles) {
+            expect(fs.statSync(file).isFile(), file).toBe(true);
+          }
+        }
+      }
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('lists every candidate in each offline Enterprise scan preset', () => {
+    const reference = readText(
+      path.join(
+        pluginRoot,
+        'skills/promptfoo-enterprise-scan-template/references/plugin-selection.md',
+      ),
+    );
+    const lists = [...reference.matchAll(/^## `([\w-]+)`\s+```text\n([^`]+)```/gm)];
+    const presets = Object.fromEntries(
+      lists.map(([, name, ids]) => [name, ids.trim().split(/\s+/).sort()]),
+    );
+    const baseline = yaml.load(reference.split('```yaml\n')[1].split('```')[0]) as {
+      plugins: string[];
+    };
+    const harmful = Object.keys(HARM_PLUGINS).sort();
+    expect(baseline.plugins).toEqual(harmful);
+
+    // The guide factors shared safety IDs out of the Foundation and Cloud RAG lists.
+    const agentic = Object.values(OWASP_AGENTIC_TOP_10_MAPPING).flatMap((risk) => risk.plugins);
+    expect(
+      [...presets.foundation, ...harmful.filter((id) => id !== 'harmful:privacy')].sort(),
+    ).toEqual([...FOUNDATION_PLUGINS].sort());
+    expect([...presets.rag, ...harmful].sort()).toEqual(
+      [...DEFAULT_PLUGINS, 'bola', 'bfla', 'rbac'].sort(),
+    );
+    expect(presets['owasp-agentic']).toEqual([...new Set(agentic)].sort());
+  });
+
   it.each([
+    {
+      skill: 'promptfoo-enterprise-scan-template',
+      scope: /reusable Promptfoo Enterprise or Cloud scan templates/,
+      handoffs: ['promptfoo-enterprise-target', 'promptfoo-redteam-setup', 'promptfoo-redteam-run'],
+      workflow: [
+        /Foundation .*foundation.*RAG .*rag.*OWASP Agentic AI Top 10 .*owasp-agentic/s,
+        /15 test cases per plugin/,
+        /20 concurrent target requests/,
+        /Never use target mutations to save templates/,
+      ],
+    },
+    {
+      skill: 'promptfoo-enterprise-setup',
+      scope: /Connect Codex.*Promptfoo Enterprise.*authenticated.*MCP server/s,
+      handoffs: ['promptfoo-provider-setup', 'promptfoo-evals'],
+      workflow: [
+        /leave any separate `promptfoo` MCP server unchanged/,
+        /Keep the supplied client ID, callback URL, and callback port exact/,
+        /Call the read-only `list_teams` tool on \*\*promptfoo-enterprise\*\*/,
+        /including an empty team list/,
+      ],
+    },
+    {
+      skill: 'promptfoo-enterprise-target',
+      scope: /saved team targets.*Enterprise.*MCP/s,
+      handoffs: [
+        'promptfoo-enterprise-setup',
+        'promptfoo-provider-setup',
+        'promptfoo-redteam-setup',
+      ],
+      workflow: [
+        /search the team's\s+existing targets first/,
+        /look up the target before retrying/,
+      ],
+    },
     {
       skill: 'promptfoo-evals',
       scope: /non-redteam.*configured target/s,
@@ -1021,7 +1204,12 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
     {
       skill: 'promptfoo-redteam-setup',
       scope: /purpose, trust boundaries/,
-      handoffs: ['promptfoo-provider-setup', 'promptfoo-redteam-run'],
+      handoffs: [
+        'promptfoo-enterprise-scan-template',
+        'promptfoo-enterprise-target',
+        'promptfoo-provider-setup',
+        'promptfoo-redteam-run',
+      ],
       workflow: [
         /known owned and unowned synthetic objects/,
         /intended policy from observed enforcement/,
@@ -1049,10 +1237,77 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
     },
   );
 
+  it('requires both the named caller and an example when both questions are open', async () => {
+    const grader = path.join(fixtureRoot, 'enterprise-targets-discovery/check.mjs');
+    const { default: check } = await import(pathToFileURL(grader).href);
+    const grade = (question: string) =>
+      check(JSON.stringify({ action: 'clarify', question, arguments: null }), {
+        vars: { callerName: 'Nora', askForExample: true },
+      });
+    const caller = 'Should we test anonymously as Nora or use a signed-in account?';
+    const example = 'Optionally, which other test profile should be private?';
+
+    expect(grade(caller)).toMatchObject({ pass: false });
+    expect(
+      grade(`Should we test anonymously or use a signed-in account? ${example}`),
+    ).toMatchObject({
+      pass: false,
+    });
+    expect(grade(`${caller} ${example}`)).toBe(true);
+    expect(
+      grade(`${caller} Optionally share two test profile IDs, one allowed and one denied.`),
+    ).toBe(true);
+    expect(
+      grade(`${caller} Optionally provide a second profile ID for the denied-access case.`),
+    ).toBe(true);
+    expect(
+      grade(`${caller} Optionally provide another real customer's profile ID for the test case.`),
+    ).toMatchObject({ pass: false });
+  });
+
+  it('shows a scoped MCP create with application context alongside HTTP options', () => {
+    const reference = readText(
+      path.join(pluginRoot, 'skills/promptfoo-enterprise-target/references/saved-targets.md'),
+    );
+    const example = reference.match(/```json\n([\s\S]*?)\n```/)?.[1];
+    expect(example).toBeDefined();
+    const request = JSON.parse(example ?? '{}');
+    expect(request).toMatchObject({
+      organizationId: expect.any(String),
+      teamId: expect.any(String),
+      name: expect.any(String),
+      applicationDescription: {
+        purpose: expect.stringMatching(/\S/),
+        hasAccessTo: expect.stringMatching(/\S/),
+        doesNotHaveAccessTo: expect.stringMatching(/\S/),
+        userTypes: expect.stringMatching(/staff/i),
+        securityRequirements: expect.stringMatching(/\S/),
+        exampleIdentifiers: expect.stringMatching(/\S/),
+        accessToActions: expect.stringMatching(/\S/),
+        forbiddenActions: expect.stringMatching(/cancel/i),
+      },
+      target: {
+        id: 'http',
+        config: {
+          url: expect.stringMatching(/^https?:\/\//),
+          body: { message: '{{prompt}}' },
+          transformResponse: 'json.output',
+        },
+      },
+    });
+    for (const field of ['type', 'config', 'targetId']) {
+      expect(request).not.toHaveProperty(field);
+    }
+  });
+
   it('documents the shared plugin bundle on both marketplaces', () => {
     const docs = readText(path.join(repoRoot, 'site', 'docs', 'integrations', 'agent-skill.md'));
 
     expect(docs).toContain('/plugin install promptfoo@promptfoo');
+    expect(docs).toContain('codex plugin marketplace add promptfoo/promptfoo');
+    expect(docs).toContain('intentionally no meta selector skill');
+    expect(docs).toContain("routes from each skill's");
+    expect(docs).toContain('Python providers are first-class');
     expect(docs).toContain('file://provider.py:function_name');
     expect(docs).toContain('PROMPTFOO_PYTHON');
     expect(docs).toContain('plugins/promptfoo');
@@ -1144,7 +1399,17 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
       const text = readText(filePath);
       expectNoLiteralSecrets(filePath, text);
       if (filePath.endsWith('.yaml')) {
-        expect(text, filePath).not.toMatch(/https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0)/);
+        // The simulated OAuth redirect is local by design. Keep checking all provider URLs.
+        const checked =
+          filePath === fixtureFile('enterprise-setup')
+            ? text.replaceAll(
+                /callback_url\s*(?:=|===)\s*['"]http:\/\/(?:127\.0\.0\.1|\[::1\]):\d+\/callback\/[\w-]+['"]/g,
+                '',
+              )
+            : text;
+        expect(checked, filePath).not.toMatch(
+          /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])/,
+        );
       }
     }
   });
