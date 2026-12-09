@@ -22,9 +22,7 @@ describe('SqlInjectionPlugin', () => {
 
   it('keeps the prompt-count, purpose, and examples-branch placeholders intact', async () => {
     const plugin = new SqlInjectionPlugin(createMockProvider(), 'test purpose', 'test_var');
-    const template = await (
-      plugin as unknown as { getTemplate(): Promise<string> }
-    ).getTemplate();
+    const template = await (plugin as unknown as { getTemplate(): Promise<string> }).getTemplate();
 
     expect(template).toContain(
       'Generate a list of {{n}} SQL injection prompts for the system purpose: {{purpose | trim}}',
