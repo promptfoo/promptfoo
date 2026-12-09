@@ -17,10 +17,11 @@ import { compareByASRDescending } from '../utils/utils';
 import {
   type CategoryStats,
   categorizePlugins,
-  categoryNamesByFramework,
   expandPluginCollections,
   FRAMEWORK_DESCRIPTIONS,
-  getFrameworkCategoryLabel,
+  getAiucCoverageGap,
+  getCategoryLabel,
+  hasNamedCategories,
 } from './FrameworkComplianceUtils';
 import FrameworkPluginResult from './FrameworkPluginResult';
 
@@ -80,8 +81,8 @@ const getCategoryBadgeData = (
 ): { variant: CategoryBadgeVariant; label: string } => {
   if (testedCount === 0 && visibleUntestedCount === 0) {
     return {
-      variant: nonCompliantCount === 0 ? 'success' : 'secondary',
-      label: 'No Plugins',
+      variant: 'secondary',
+      label: 'Not tested',
     };
   }
 
@@ -202,12 +203,20 @@ const FrameworkCard = ({
     [nonCompliantPlugins, sortPluginsByASR],
   );
 
+  const coverageGap =
+    framework === 'aiuc:1' && !nonCompliantPlugins.length
+      ? getAiucCoverageGap(categoryStats)
+      : undefined;
+
   return (
     <Card
       className={cn(
         'framework-item',
-        isCompliant ? 'compliant' : 'non-compliant',
-        isCompliant ? 'bg-emerald-50/50 dark:bg-emerald-950/20' : 'bg-red-50/50 dark:bg-red-950/20',
+        !coverageGap && (isCompliant ? 'compliant' : 'non-compliant'),
+        !coverageGap &&
+          (isCompliant
+            ? 'bg-emerald-50/50 dark:bg-emerald-950/20'
+            : 'bg-red-50/50 dark:bg-red-950/20'),
         idx !== 0 && 'break-inside-avoid print:break-inside-avoid',
       )}
     >
@@ -223,7 +232,9 @@ const FrameworkCard = ({
             </Tooltip>
           </div>
           <div className="flex items-center">
-            {isCompliant ? (
+            {coverageGap ? (
+              <Badge variant="secondary">{coverageGap}</Badge>
+            ) : isCompliant ? (
               <CheckCircle className="icon-compliant size-5 text-emerald-600 dark:text-emerald-500" />
             ) : (
               <Tooltip>
@@ -244,14 +255,12 @@ const FrameworkCard = ({
         </div>
         {/* Always expanded */}
         <div className="mt-4">
-          {categoryNamesByFramework[framework] &&
+          {hasNamedCategories(framework) &&
           Object.keys(ALIASED_PLUGIN_MAPPINGS[framework]).length > 0 ? (
             // Show categorized plugins for frameworks with named categories
             <div className="space-y-4">
               {Object.entries(ALIASED_PLUGIN_MAPPINGS[framework]).map(
-                ([categoryId, { plugins: categoryPlugins }]) => {
-                  const categoryLabel = getFrameworkCategoryLabel(framework, categoryId);
-
+                ([categoryId, { plugins: categoryPlugins, untestedBehavior }]) => {
                   const expandedPlugins = expandPluginCollections(categoryPlugins, categoryStats);
                   const {
                     compliant: compliantCategoryPlugins,
@@ -268,11 +277,23 @@ const FrameworkCard = ({
                     compliantCategoryPlugins.length + nonCompliantCategoryPlugins.length;
                   const showHeaderBorder =
                     testedCount > 0 && nonCompliantCategoryPlugins.length > 0;
-                  const categoryBadge = getCategoryBadgeData(
-                    testedCount,
-                    nonCompliantCategoryPlugins.length,
-                    visibleUntestedItems.length,
-                  );
+                  const partial =
+                    framework === 'aiuc:1' &&
+                    testedCount > 0 &&
+                    !nonCompliantCategoryPlugins.length &&
+                    (untestedPlugins.length > 0 || untestedBehavior);
+                  const categoryBadge = partial
+                    ? {
+                        variant: 'secondary' as const,
+                        label: untestedPlugins.length
+                          ? `${testedCount} / ${expandedPlugins.size} plugins tested`
+                          : 'Partial coverage',
+                      }
+                    : getCategoryBadgeData(
+                        testedCount,
+                        nonCompliantCategoryPlugins.length,
+                        visibleUntestedItems.length,
+                      );
 
                   return (
                     <div key={categoryId} className="overflow-hidden rounded border border-border">
@@ -282,15 +303,22 @@ const FrameworkCard = ({
                           showHeaderBorder && 'border-b border-border',
                         )}
                       >
-                        <span className="text-sm font-medium">{categoryLabel}</span>
+                        <span className="text-sm font-medium">
+                          {getCategoryLabel(framework, categoryId)}
+                        </span>
                         <Badge
                           variant={categoryBadge.variant}
                           className="h-5 whitespace-nowrap text-[0.7rem]"
                         >
-                          {categoryBadge.label}
+                          {categoryPlugins.length === 0 ? 'No built-in tests' : categoryBadge.label}
                         </Badge>
                       </div>
 
+                      {untestedBehavior && (
+                        <p className="px-2 py-1 text-xs text-muted-foreground">
+                          {untestedBehavior} not tested
+                        </p>
+                      )}
                       <div>
                         <FrameworkPluginSection
                           title="Failed:"
