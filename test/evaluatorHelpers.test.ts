@@ -4,7 +4,12 @@ import path from 'node:path';
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../src/cliState';
-import { getExtensionHookName, renderPrompt, runExtensionHook } from '../src/evaluatorHelpers';
+import {
+  getExtensionHookName,
+  renderPrompt,
+  resolveVariables,
+  runExtensionHook,
+} from '../src/evaluatorHelpers';
 import logger from '../src/logger';
 import { runDbMigrations } from '../src/migrate';
 import { AIStudioChatProvider } from '../src/providers/google/ai.studio';
@@ -534,3 +539,27 @@ it.each(['Alice', 'notes\\draft', 'first line\nsecond line'])(
     expect(JSON.parse(renderedPrompt)).toEqual([{ content: `"${name}"` }]);
   },
 );
+
+describe('locked variable normalization', () => {
+  it.each([
+    ['expected', 'phrase', 'token'],
+    ['expected', 'token', 'phrase'],
+    ['phrase', 'expected', 'token'],
+    ['phrase', 'token', 'expected'],
+    ['token', 'expected', 'phrase'],
+    ['token', 'phrase', 'expected'],
+  ])('resolves reordered variable mappings consistently: %s, %s, %s', (...keys) => {
+    const source: Record<string, string> = {
+      expected: '{{phrase}}',
+      phrase: '{{token}} {{token}} {{token}} {{token}} {{token}}',
+      token: 'ok',
+    };
+    const vars = Object.fromEntries(keys.map((key) => [key, source[key]]));
+
+    expect(resolveVariables(vars)).toEqual({
+      expected: 'ok ok ok ok {{token}}',
+      phrase: 'ok ok ok ok ok',
+      token: 'ok',
+    });
+  });
+});

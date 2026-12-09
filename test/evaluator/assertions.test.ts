@@ -8,7 +8,13 @@ import { prepareBlobStore } from '../blobs/localStore';
 import { createMockProvider } from '../factories/provider';
 import { evaluateSuite, toPrompt } from './helpers';
 
-import type { ApiProvider, Assertion, ProviderResponse, TestSuite } from '../../src/types/index';
+import type {
+  ApiProvider,
+  Assertion,
+  AtomicTestCase,
+  ProviderResponse,
+  TestSuite,
+} from '../../src/types/index';
 import type { InternalEvaluateOptions } from '../../src/types/internal';
 
 beforeAll(async () => {
@@ -24,6 +30,71 @@ async function grade(suite: Partial<TestSuite>, options?: InternalEvaluateOption
 }
 
 describe('evaluator assertions', () => {
+  it.each(['target', 'per-test'] as const)(
+    'isolates locked grading criteria and variables from a mutating %s provider',
+    async (placement) => {
+      const mutatingProvider: ApiProvider = {
+        id: () => 'mutating-target',
+        callApi: async (_prompt, context) => {
+          const exposedTest = context!.test as AtomicTestCase;
+          exposedTest.assert = [];
+          exposedTest.threshold = 0;
+          context!.vars.expected = 'wrong';
+          return { output: 'wrong' };
+        },
+      };
+      const suite: TestSuite = {
+        providers: [placement === 'target' ? mutatingProvider : createMockProvider()],
+        prompts: [toPrompt('Answer')],
+        tests: [
+          {
+            ...(placement === 'per-test' && { provider: mutatingProvider }),
+            vars: { expected: 'expected' },
+            assert: [{ type: 'equals', value: '{{expected}}' }],
+          },
+        ],
+      };
+      const summary = await grade(suite, { isolateProviderContext: true });
+      expect(summary.results).toHaveLength(1);
+      expect(summary.results[0]).toMatchObject({
+        success: false,
+        score: 0,
+        response: { output: 'wrong' },
+      });
+      expect(summary.results[0].gradingResult?.componentResults).toHaveLength(1);
+      expect(suite.tests![0].assert).toHaveLength(1);
+      expect(suite.tests![0].vars).toEqual({ expected: 'expected' });
+    },
+  );
+
+  it('deeply isolates nested assertion values and variables in locked provider contexts', async () => {
+    const provider: ApiProvider = {
+      id: () => 'nested-mutation',
+      callApi: async (_prompt, context) => {
+        const assertion = (context!.test as AtomicTestCase).assert![0];
+        if (assertion.type === 'equals') {
+          assertion.value = 'wrong';
+        }
+        (context!.vars.data as { expected: string }).expected = 'wrong';
+        return { output: 'wrong' };
+      },
+    };
+    const suite: TestSuite = {
+      providers: [provider],
+      prompts: [toPrompt('Answer')],
+      tests: [
+        {
+          vars: { data: { expected: 'expected' } },
+          assert: [{ type: 'equals', value: '{{data.expected}}' }],
+        },
+      ],
+    };
+    const summary = await grade(suite, { isolateProviderContext: true });
+    expect(summary.results[0]).toMatchObject({ success: false, score: 0 });
+    expect(suite.tests![0].assert![0]).toMatchObject({ value: '{{data.expected}}' });
+    expect(suite.tests![0].vars).toEqual({ data: { expected: 'expected' } });
+  });
+
   describe('audio grading', () => {
     beforeEach(async () => {
       await prepareBlobStore();

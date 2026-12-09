@@ -324,6 +324,21 @@ const ASSERTION_HANDLERS: Record<
 };
 
 const nunjucks = getNunjucksEngine();
+const forcedTemplatingNunjucks = getNunjucksEngine(undefined, false, true);
+
+function renderAssertionTemplate(
+  template: string,
+  vars: Record<string, unknown>,
+  disableTemplating?: boolean,
+): string {
+  if (disableTemplating === true) {
+    return template;
+  }
+  return (disableTemplating === false ? forcedTemplatingNunjucks : nunjucks).renderString(
+    template,
+    vars,
+  );
+}
 
 /**
  * Renders a metric name template with test variables.
@@ -334,12 +349,13 @@ const nunjucks = getNunjucksEngine();
 export function renderMetricName(
   metric: string | undefined,
   vars: Record<string, unknown>,
+  disableTemplating?: boolean,
 ): string | undefined {
   if (!metric) {
     return metric;
   }
   try {
-    const rendered = nunjucks.renderString(metric, vars);
+    const rendered = renderAssertionTemplate(metric, vars, disableTemplating);
     if (rendered === '' && metric !== '') {
       logger.debug(`Metric template "${metric}" rendered to empty string`);
     }
@@ -427,6 +443,8 @@ async function runAssertionInternal({
   traceId,
   traceData,
   claimStoredGradingUsage,
+  disableTemplating,
+  strictJsonSchema,
 }: {
   prompt?: string;
   provider?: ApiProvider;
@@ -439,6 +457,8 @@ async function runAssertionInternal({
   traceId?: string;
   traceData?: TraceData | null;
   claimStoredGradingUsage?: () => boolean;
+  disableTemplating?: boolean;
+  strictJsonSchema?: boolean;
 }): Promise<GradingResult> {
   // Use resolved vars if provided, otherwise fall back to test.vars
   const resolvedVars = vars || test.vars || {};
@@ -541,7 +561,7 @@ async function runAssertionInternal({
       }
     } else {
       // It's a normal string value
-      renderedValue = nunjucks.renderString(renderedValue, resolvedVars);
+      renderedValue = renderAssertionTemplate(renderedValue, resolvedVars, disableTemplating);
     }
   } else if (renderedValue && Array.isArray(renderedValue)) {
     // Process each element in the array
@@ -550,7 +570,7 @@ async function runAssertionInternal({
         if (v.startsWith('file://')) {
           return processFileReference(v);
         }
-        return nunjucks.renderString(v, resolvedVars);
+        return renderAssertionTemplate(v, resolvedVars, disableTemplating);
       }
       return v;
     });
@@ -625,6 +645,7 @@ async function runAssertionInternal({
 
   const assertionParams: AssertionParams = {
     assertion,
+    strictJsonSchema,
     baseType: getAssertionBaseType(assertion),
     providerCallContext,
     assertionValueContext: context,
@@ -746,6 +767,9 @@ export async function runAssertions({
   test,
   vars,
   traceId,
+  disableTemplating,
+  strictJsonSchema,
+  shortCircuitTestFailures,
 }: {
   assertScoringFunction?: ScoringFunction;
   latencyMs?: number;
@@ -755,6 +779,9 @@ export async function runAssertions({
   test: AtomicTestCase;
   vars?: Record<string, VarValue>;
   traceId?: string;
+  disableTemplating?: boolean;
+  strictJsonSchema?: boolean;
+  shortCircuitTestFailures?: boolean;
 }): Promise<GradingResult> {
   if (!test.assert || test.assert.length < 1) {
     return AssertionsResult.noAssertsResult();
@@ -762,6 +789,7 @@ export async function runAssertions({
 
   const mainAssertResult = new AssertionsResult({
     threshold: test.threshold,
+    shortCircuitTestFailures,
   });
   const subAssertResults: AssertionsResult[] = [];
   const asserts: {
@@ -773,6 +801,7 @@ export async function runAssertions({
       if (assertion.type === 'assert-set') {
         const subAssertResult = new AssertionsResult({
           threshold: assertion.threshold,
+          shortCircuitTestFailures,
           parentAssertionSet: {
             assertionSet: assertion,
             index: i,
@@ -850,12 +879,14 @@ export async function runAssertions({
       traceId,
       traceData: preloadedTraceData,
       claimStoredGradingUsage,
+      disableTemplating,
+      strictJsonSchema,
     });
 
     assertResult.addResult({
       index,
       result,
-      metric: renderMetricName(assertion.metric, vars || test.vars || {}),
+      metric: renderMetricName(assertion.metric, vars || test.vars || {}, disableTemplating),
       weight: assertion.weight,
     });
   };
@@ -886,7 +917,7 @@ export async function runAssertions({
     mainAssertResult.addResult({
       index,
       result,
-      metric: renderMetricName(metric, vars || test.vars || {}),
+      metric: renderMetricName(metric, vars || test.vars || {}, disableTemplating),
       weight,
     });
   });

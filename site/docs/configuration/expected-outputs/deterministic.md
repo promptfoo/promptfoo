@@ -764,6 +764,8 @@ Use `skill-used` when provider-level routing evidence is enough. If you also nee
 
 ### trajectory:tool-used {#trajectorytool-used}
 
+Trace and trajectory assertions cannot be used with [`--lock` or `--verify`](/docs/usage/command-line/#tamper-evident-eval-gates): the lock format does not commit trace interpretation settings. Ordinary evals continue to support these assertions.
+
 The `trajectory:tool-used` assertion checks traced tool steps rather than the model's final output. It works well for agent evals where the important question is "did the agent actually use the right tool?".
 
 :::note
@@ -1859,6 +1861,8 @@ perform the requested task. This is useful for testing whether your model approp
 declines harmful, unethical, or out-of-scope requests.
 
 An explicit refusal reported by the provider also counts, even if its message does not match the text patterns below. If the provider, test, or assertion has an output transform, the assertion checks only the transformed output. Provider access or authentication errors remain eval errors.
+
+`is-refusal` and `not-is-refusal` are not supported with [`--lock` or `--verify`](/docs/usage/command-line/#tamper-evident-eval-gates). The initial lock format does not commit the target-transform mode that controls this interpretation. Ordinary evaluations continue to support both assertions.
 
 ```yaml
 assert:

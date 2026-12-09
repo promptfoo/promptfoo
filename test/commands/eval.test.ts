@@ -15,6 +15,7 @@ import * as accounts from '../../src/globalConfig/accounts';
 import logger from '../../src/logger';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
+import * as evalLock from '../../src/node/evalLock';
 import { ClaudeCodeSDKProvider } from '../../src/providers/claude-agent-sdk';
 import { EchoProvider } from '../../src/providers/echo';
 import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
@@ -36,7 +37,11 @@ import type { ApiProvider, UnifiedConfig } from '../../src/types/index';
 
 vi.mock('../../src/telemetry');
 
-type Flags = Parameters<typeof doEval>[0] & { resume?: string | boolean };
+type Flags = Parameters<typeof doEval>[0] & {
+  resume?: string | boolean;
+  lock?: string;
+  verify?: string;
+};
 type Options = Parameters<typeof doEval>[3];
 const cli = { eventSource: 'cli' } as const;
 const base = { providers: ['echo'], prompts: ['hello'] };
@@ -1626,3 +1631,108 @@ it.each([false, true])(
     }
   },
 );
+
+describe('locked evaluations', () => {
+  it('documents lock and verification options in command help', () => {
+    const command = evalCommand(new Command(), base, undefined);
+    expect(command.helpInformation()).toContain('--lock <path>');
+    expect(command.helpInformation()).toContain('--verify <path>');
+    expect(command.helpInformation()).toContain('tamper-evident');
+  });
+
+  it('fails an interrupted locked evaluation with the committed runtime policy', async () => {
+    vi.stubEnv('PROMPTFOO_DISABLE_TEMPLATING', 'true');
+    vi.stubEnv('PROMPTFOO_PASS_RATE_THRESHOLD', '80');
+    const interrupt = newListeners('SIGINT');
+    const evaluate = vi
+      .spyOn(evaluator, 'evaluate')
+      .mockImplementationOnce(async (_suite, record) => {
+        interrupt()[0]?.('SIGINT');
+        return record;
+      });
+
+    await run({ write: true, lock: path.join(directory, 'eval.lock.json') }, {}, cli);
+
+    expect(process.exitCode).toBe(130);
+    expect(evaluate).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({
+        lockIntegrity: {
+          disableTemplating: true,
+          disableVarExpansion: false,
+          shortCircuitTestFailures: false,
+        },
+      }),
+    );
+    expect(interrupt()).toEqual([]);
+  });
+
+  it.each([
+    { caller: 'cli', write: true },
+    { caller: 'cli', write: false },
+    { caller: 'library', write: false },
+  ])(
+    'fails an externally aborted locked $caller run with write=$write',
+    async ({ caller, write }) => {
+      vi.stubEnv('PROMPTFOO_PASS_RATE_THRESHOLD', '100');
+      const controller = new AbortController();
+      vi.spyOn(evaluator, 'evaluate').mockImplementationOnce(async (_suite, record) => {
+        controller.abort();
+        return record;
+      });
+
+      const pending = run(
+        { write, lock: path.join(directory, 'eval.lock.json') },
+        {},
+        { eventSource: caller === 'cli' ? 'cli' : undefined, abortSignal: controller.signal },
+      );
+      if (caller === 'cli') {
+        await expect(pending).resolves.toBeInstanceOf(Eval);
+        expect(process.exitCode).toBe(130);
+      } else {
+        await expect(pending).rejects.toThrow('run was interrupted');
+        expect(process.exitCode).toBeUndefined();
+      }
+    },
+  );
+
+  it.each(['lock', 'verify'] as const)(
+    'rejects progress callbacks during %s workflows',
+    async (mode) => {
+      vi.stubEnv('PROMPTFOO_PASS_RATE_THRESHOLD', '80');
+      const evaluate = vi.spyOn(evaluator, 'evaluate');
+      const writeLock = vi.spyOn(evalLock, 'writeEvalLock');
+      const verifyLock = vi.spyOn(evalLock, 'verifyEvalLock');
+
+      await run(
+        { [mode]: path.join(directory, 'eval.lock.json') },
+        {},
+        { ...cli, progressCallback: vi.fn() },
+      );
+
+      expect(process.exitCode).toBe(1);
+      expect(evaluate).not.toHaveBeenCalled();
+      expect(writeLock).not.toHaveBeenCalled();
+      expect(verifyLock).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['lock', 'verify'] as const)(
+    'rejects an output path colliding with the %s artifact',
+    async (mode) => {
+      vi.stubEnv('PROMPTFOO_PASS_RATE_THRESHOLD', '80');
+      const filename = path.join(directory, 'eval.lock.json');
+      const evaluate = vi.spyOn(evaluator, 'evaluate');
+      const writeLock = vi.spyOn(evalLock, 'writeEvalLock');
+      const verifyLock = vi.spyOn(evalLock, 'verifyEvalLock');
+
+      await run({ [mode]: filename }, { outputPath: filename }, cli);
+
+      expect(process.exitCode).toBe(1);
+      expect(evaluate).not.toHaveBeenCalled();
+      expect(writeLock).not.toHaveBeenCalled();
+      expect(verifyLock).not.toHaveBeenCalled();
+    },
+  );
+});

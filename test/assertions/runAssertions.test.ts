@@ -6,6 +6,7 @@ import cliState from '../../src/cliState';
 import { DefaultGradingJsonProvider } from '../../src/providers/openai/defaults';
 import { ReplicateModerationProvider } from '../../src/providers/replicate';
 import { createMockProvider } from '../factories/provider';
+import { mockProcessEnv } from '../util/utils';
 
 import type { AssertionOrSet, AtomicTestCase, ProviderResponse } from '../../src/types/index';
 
@@ -23,6 +24,40 @@ afterEach(() => {
 });
 
 describe('runAssertions', () => {
+  it.each([true, false])(
+    'uses an explicit short-circuit mode of %s for nested assertion sets',
+    async (shortCircuitTestFailures) => {
+      const restoreEnv = mockProcessEnv({
+        PROMPTFOO_SHORT_CIRCUIT_TEST_FAILURES: String(!shortCircuitTestFailures),
+      });
+      try {
+        const result = runAssertions({
+          providerResponse: { output: 'actual' },
+          shortCircuitTestFailures,
+          test: {
+            assert: [
+              {
+                type: 'assert-set',
+                threshold: 0.5,
+                assert: [
+                  { type: 'equals', value: 'actual' },
+                  { type: 'equals', value: 'different' },
+                ],
+              },
+            ],
+          },
+        });
+        if (shortCircuitTestFailures) {
+          await expect(result).rejects.toThrow();
+        } else {
+          await expect(result).resolves.toMatchObject({ pass: true, score: 0.5 });
+        }
+      } finally {
+        restoreEnv();
+      }
+    },
+  );
+
   const correct = { type: 'equals', value: 'answer' } as const;
   const wrong = { type: 'equals', value: 'expected' } as const;
 
