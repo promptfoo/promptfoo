@@ -5,6 +5,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 describe('generate_test_cases template variables', () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -12,6 +13,7 @@ describe('generate_test_cases template variables', () => {
     ['{{城市}}', ['城市']],
     ['{{city}} / {{ 城市 }} / {{城市}}', ['city', '城市']],
   ] as const)('reports variable coverage for %s', async (prompt, variables) => {
+    vi.useFakeTimers();
     vi.spyOn(synthesis, 'synthesizeFromTestSuite').mockResolvedValue([
       { city: 'Beijing', 城市: '北京' },
     ]);
