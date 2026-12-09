@@ -49,6 +49,7 @@ import EstimationsDisplay from './EstimationsDisplay';
 import { LogViewer } from './LogViewer';
 import PageWrapper from './PageWrapper';
 import { RunOptionsContent } from './RunOptions';
+import { getVertexResponsesModelIdError } from './Targets/providerCatalog';
 import type { PluginConfig, Policy, PolicyObject, RedteamPlugin } from '@promptfoo/redteam/types';
 import type { Job, RedteamRunOptions } from '@promptfoo/types';
 
@@ -162,7 +163,8 @@ export default function Review({
   navigateToPurpose,
 }: ReviewProps) {
   const { config, updateConfig } = useRedTeamConfig();
-  const { targetConfigError } = useRedTeamTargetConfigValidation();
+  const { targetConfigError: targetDraftError } = useRedTeamTargetConfigValidation();
+  const targetConfigError = targetDraftError ?? getVertexResponsesModelIdError(config.target);
   const { recordEvent } = useTelemetry();
   const {
     data: { status: apiHealthStatus },
@@ -549,7 +551,22 @@ export default function Review({
     [clearJob, recordEvent, showToast],
   );
 
-  const handleRunWithSettings = async (restartTarget?: ProviderOptions) => {
+  const [isStarting, setIsStarting] = useState(false);
+  const handleRunWithSettings = async (restartTarget?: ProviderOptions, cancelId?: string) => {
+    if (isStarting) {
+      return;
+    }
+    setIsStarting(true);
+    try {
+      if (!cancelId || (await handleCancel(cancelId))) {
+        await startRun(restartTarget);
+      }
+    } finally {
+      setIsStarting(false);
+    }
+  };
+
+  const startRun = async (restartTarget?: ProviderOptions) => {
     if (targetConfigError) {
       confirmedRunTargetRef.current = null;
       showToast(targetConfigError, 'error');
@@ -590,7 +607,7 @@ export default function Review({
     const { targetConfigError: latestTargetConfigError } =
       useRedTeamTargetConfigValidation.getState();
     const runTargetValidationError = getRunTargetValidationError(
-      latestTargetConfigError,
+      latestTargetConfigError ?? getVertexResponsesModelIdError(latestConfig.target),
       confirmedTarget,
       latestConfig.target,
     );
@@ -733,9 +750,7 @@ export default function Review({
     }
     setConflictingJobId(null);
     confirmedRunTargetRef.current = null;
-    if (await handleCancel(conflictingJobId)) {
-      await handleRunWithSettings(restartTarget);
-    }
+    await handleRunWithSettings(restartTarget, conflictingJobId);
   };
 
   useEffect(() => {
@@ -1014,22 +1029,9 @@ export default function Review({
                   <Info className="size-4 shrink-0 text-muted-foreground" />
                   <h3 className="min-w-0 text-lg font-semibold">Application Details</h3>
                 </div>
-                {config.purpose && (
-                  <Badge
-                    variant="outline"
-                    className={cn(
-                      'text-xs',
-                      config.purpose.length < 100
-                        ? 'border-amber-500 text-amber-600'
-                        : 'border-green-500 text-green-600',
-                    )}
-                  >
-                    {config.purpose.length < 100 ? 'Needs more detail' : 'Configured'}
-                  </Badge>
-                )}
-                {!config.purpose && (
-                  <Badge variant="outline" className="border-destructive text-xs text-destructive">
-                    Not configured
+                {!config.purpose?.trim() && !isFoundationModelProvider(config.target.id) && (
+                  <Badge variant="outline" className="text-xs">
+                    No details added
                   </Badge>
                 )}
               </div>
@@ -1064,14 +1066,12 @@ export default function Review({
                   </div>
                 )}
 
-                {(!config.purpose?.trim() || config.purpose.length < 100) &&
-                !isFoundationModelProvider(config.target.id) ? (
+                {!config.purpose?.trim() && !isFoundationModelProvider(config.target.id) ? (
                   <div className="mb-4">
                     <Alert variant="warning">
                       <AlertContent>
                         <AlertDescription>
-                          Application details are required to generate a high quality red team. Go
-                          to the Application Details section and add a purpose.{' '}
+                          Describe what your application does so Promptfoo can tailor its tests.{' '}
                           <Link
                             className="underline"
                             target="_blank"
@@ -1315,7 +1315,7 @@ export default function Review({
                           confirmedRunTargetRef.current = null;
                           handleRunWithSettings();
                         }}
-                        disabled={isRunNowDisabled}
+                        disabled={isRunNowDisabled || isStarting}
                         className="gap-2"
                       >
                         {isRunning ? <Spinner className="size-4" /> : <Play className="size-4" />}

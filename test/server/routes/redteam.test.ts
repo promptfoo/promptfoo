@@ -1,1040 +1,438 @@
-import request from 'supertest';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createApp } from '../../../src/server/server';
-import { createConfigItem } from '../../factories/literalFixtures';
-
-const createAssistantConfig = () => ({
-  applicationDefinition: {
-    purpose: 'test assistant',
-  },
-});
-
-// Mock dependencies
-vi.mock('../../../src/redteam/plugins/index');
-vi.mock('../../../src/redteam/providers/shared');
-vi.mock('../../../src/redteam/shared');
-vi.mock('../../../src/redteam/remoteGeneration');
-vi.mock('../../../src/util/fetch/index');
-vi.mock('../../../src/server/services/redteamTestCaseGenerationService');
-
-// Import after mocking
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import logger from '../../../src/logger';
-import { Plugins } from '../../../src/redteam/plugins/index';
+import Eval from '../../../src/models/eval';
+import { Plugins } from '../../../src/redteam/plugins';
 import { redteamProviderManager } from '../../../src/redteam/providers/shared';
 import { getRemoteGenerationUrl, neverGenerateRemote } from '../../../src/redteam/remoteGeneration';
 import { doRedteamRun } from '../../../src/redteam/shared';
-import { Strategies } from '../../../src/redteam/strategies/index';
-import {
-  extractGeneratedPrompt,
-  getPluginConfigurationError,
-} from '../../../src/server/services/redteamTestCaseGenerationService';
-import { fetchWithProxy } from '../../../src/util/fetch/index';
+import { Strategies } from '../../../src/redteam/strategies';
+import { createApp } from '../../../src/server/server';
+import { fetchWithProxy, fetchWithRetries } from '../../../src/util/fetch';
+import { createEvaluateSummaryV2 } from '../../factories/eval';
+import { setupTestServer } from '../../util/testServer';
+import { createDeferred, mockProcessEnv } from '../../util/utils';
 
-const mockedPlugins = vi.mocked(Plugins);
-const mockedRedteamProviderManager = vi.mocked(redteamProviderManager);
-const mockedGetPluginConfigurationError = vi.mocked(getPluginConfigurationError);
-const mockedExtractGeneratedPrompt = vi.mocked(extractGeneratedPrompt);
-const mockedDoRedteamRun = vi.mocked(doRedteamRun);
-const mockedGetRemoteGenerationUrl = vi.mocked(getRemoteGenerationUrl);
-const mockedNeverGenerateRemote = vi.mocked(neverGenerateRemote);
-const mockedFetchWithProxy = vi.mocked(fetchWithProxy);
+vi.mock('../../../src/redteam/providers/shared');
+vi.mock('../../../src/redteam/shared');
+vi.mock('../../../src/redteam/remoteGeneration', { spy: true });
+vi.mock('../../../src/util/fetch/index');
 
-describe('Redteam Routes', () => {
-  let app: ReturnType<typeof createApp>;
+const api = setupTestServer(createApp);
+const root = '/api/redteam/';
+const post = (path: string, body: object) => api.post(root + path).send(body);
+beforeEach(() => vi.mocked(neverGenerateRemote).mockReturnValue(false));
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.resetAllMocks();
+});
 
-  beforeEach(() => {
-    app = createApp();
+describe('test previews', () => {
+  const provider = { id: () => 'resolved', callApi: vi.fn(), apiKey: 'resolved-credential' };
+  const selection = {
+    provider,
+    source: 'cache' as const,
+    localProviderSpec: 'cached',
+    persistableId: 'cached',
+  };
+  const select = vi.mocked(redteamProviderManager.getProviderSelection);
+  const cases = [{ vars: { query: 'generated' }, metadata: { category: 'example' } }];
+  const inputs = { question: 'question', context: 'context' };
+  function mockPlugin(id: string) {
+    const plugin = Plugins.find((plugin) => plugin.key === id)!;
+    return vi.spyOn(plugin, 'action').mockResolvedValue(cases);
+  }
+  function preview(id: string, pluginConfig: object = {}, overrides: object = {}) {
+    return post('generate-test', {
+      plugin: { id, config: pluginConfig },
+      strategy: { id: 'basic', config: {} },
+      config: { applicationDefinition: {} },
+      ...overrides,
+    });
+  }
+  beforeEach(() => select.mockResolvedValue(selection));
+
+  it.each(['beavertails', 'cca'])(
+    'skips %s only for nonempty multi-input configuration',
+    async (id) => {
+      const action = mockPlugin(id);
+      await preview(id, { inputs }).expect(200, { testCases: [], count: 0 });
+      expect(action).not.toHaveBeenCalled();
+      for (const config of [{}, { inputs: {} }]) {
+        const res = await preview(id, config).expect(200);
+        expect(res.body).toMatchObject({ prompt: 'generated', metadata: { category: 'example' } });
+      }
+    },
+  );
+
+  it.each(['special-token-injection', 'system-prompt-override', 'harmful:hate'])(
+    'previews %s with multiple inputs',
+    async (id) => {
+      const action = mockPlugin(id);
+      const res = await preview(id, { inputs }).expect(200);
+      expect(res.body.prompt).toBe('generated');
+      expect(action).toHaveBeenCalledWith(
+        expect.objectContaining({ config: expect.objectContaining({ inputs }) }),
+      );
+    },
+  );
+
+  it('keeps HarmBench filters and default purpose and returns actual generated cases in batch mode', async () => {
+    const action = mockPlugin('harmbench').mockResolvedValue([
+      ...cases,
+      { vars: { query: 'second' } },
+    ]);
+    const filters = { categories: ['misinformation'], functionalCategories: ['contextual'] };
+    const res = await preview('harmbench', filters, { count: 10 }).expect(200);
+    expect(action).toHaveBeenCalledWith(
+      expect.objectContaining({
+        purpose: 'general AI assistant',
+        n: 10,
+        config: expect.objectContaining({
+          ...filters,
+          language: 'en',
+          __nonce: expect.any(Number),
+        }),
+      }),
+    );
+    expect(res.body).toMatchObject({
+      count: 2,
+      testCases: [
+        { prompt: 'generated', metadata: { category: 'example' } },
+        { prompt: 'second', metadata: {} },
+      ],
+    });
   });
 
-  describe('POST /redteam/generate-test', () => {
-    beforeEach(() => {
-      vi.resetAllMocks();
-
-      // Default mock implementations
-      mockedGetPluginConfigurationError.mockReturnValue(null);
-      mockedRedteamProviderManager.getProviderSelection.mockImplementation(
-        async ({ provider, fallbackProvider } = {}) => {
-          const selected = provider ?? fallbackProvider;
-          return {
-            provider: {
-              id: () => 'test-provider',
-              callApi: vi.fn(),
-            } as any,
-            source: provider ? 'explicit' : fallbackProvider ? 'fallback' : 'default',
-            localProviderSpec: selected,
-            persistableId: typeof selected === 'string' ? selected : undefined,
-          };
+  it.each([
+    ['explicit string', 'openai:chat:gpt-4.1'],
+    [
+      'explicit config',
+      {
+        id: 'openai:chat:${MODEL}',
+        env: { MODEL: 'gpt-4.1', CUSTOM: 'selected-credential', OPENAI_API_KEY: 'key' },
+      },
+    ],
+    ['cache', undefined],
+  ] as const)(
+    'passes %s provider selection through the plugin and strategy without serializing credentials',
+    async (_source, spec) => {
+      const resolved = spec
+        ? {
+            provider,
+            source: 'explicit' as const,
+            localProviderSpec: spec,
+            persistableId: typeof spec === 'string' ? spec : undefined,
+          }
+        : selection;
+      select.mockResolvedValue(resolved);
+      const action = mockPlugin('aegis');
+      const strategy = Strategies.find((s) => s.id === 'math-prompt')!;
+      const transform = vi
+        .spyOn(strategy, 'action')
+        .mockResolvedValue([{ vars: { query: 'transformed' } }]);
+      const res = await preview(
+        'aegis',
+        {},
+        {
+          provider: spec,
+          strategy: { id: 'math-prompt', config: { language: 'de', custom: ['kept'] } },
+          config: { applicationDefinition: { purpose: 'preview' } },
         },
+      ).expect(200);
+      expect(select).toHaveBeenCalledWith(
+        expect.objectContaining({ provider: spec, ignoreCliState: true }),
       );
-      mockedExtractGeneratedPrompt.mockReturnValue('generated test prompt');
+      expect(action).toHaveBeenCalledWith(
+        expect.objectContaining({ provider, purpose: 'preview' }),
+      );
+      const [tests, variable, config, id, runtime] = transform.mock.calls[0];
+      expect(tests).toEqual(cases);
+      expect(variable).toBe('query');
+      expect(id).toBe('math-prompt');
+      expect(config).toEqual({ language: 'de', custom: ['kept'] });
+      expect(runtime?.generationProviderSelection).toEqual(resolved);
+      expect(res.body.prompt).toBe('transformed');
+      expect(res.text).not.toContain('credential');
+    },
+  );
+
+  it('sends the GOAT conversation and returns its answer with continuation metadata', async () => {
+    const history = [
+      { role: 'user', content: 'First question' },
+      { role: 'assistant', content: 'First answer' },
+    ];
+    const tokenUsage = { total: 7 };
+    const url = 'https://grader.example/tenant/task';
+    onTestFinished(
+      mockProcessEnv({ REQUEST_TIMEOUT_MS: '13267', PROMPTFOO_REMOTE_GENERATION_URL: url }),
+    );
+    vi.mocked(fetchWithRetries).mockResolvedValue(
+      Response.json({ message: { content: 'follow up' }, tokenUsage }),
+    );
+    const generate = mockPlugin('harmful:hate').mockResolvedValue([
+      { vars: { query: 'seed' }, metadata: { goal: 'old goal' } },
+    ]);
+    const { body } = await preview(
+      'harmful:hate',
+      {},
+      {
+        strategy: { id: 'goat', config: { maxTurns: 9 } },
+        config: { applicationDefinition: { purpose: 'support desk' } },
+        history,
+        turn: 1,
+        maxTurns: 3,
+        goal: 'current goal',
+        count: 10,
+      },
+    ).expect(200);
+    expect(generate).toHaveBeenCalledWith(expect.objectContaining({ n: 1 }));
+    const [[destination, options, timeout]] = vi.mocked(fetchWithRetries).mock.calls;
+    expect(destination).toBe(url);
+    expect(options?.method).toBe('POST');
+    expect(new Headers(options?.headers).get('content-type')).toBe('application/json');
+    expect(timeout).toBe(13267);
+    expect(JSON.parse(String(options?.body))).toMatchObject({
+      task: 'goat',
+      goal: 'current goal',
+      messages: history,
+      i: 1,
+      prompt: 'seed',
+      purpose: 'support desk',
     });
-
-    describe('excluded plugins logic', () => {
-      it('should NOT exclude dataset-exempt plugins without multi-input config', async () => {
-        // 'aegis' is a DATASET_EXEMPT_PLUGIN but should work without multi-input
-        const mockPluginFactory = {
-          key: 'aegis',
-          action: vi.fn().mockResolvedValue([{ vars: { query: 'test' } }]),
-        };
-        mockedPlugins.find = vi.fn().mockReturnValue(mockPluginFactory);
-
-        const response = await request(app)
-          .post('/api/redteam/generate-test')
-          .send({
-            plugin: createConfigItem('aegis'),
-            strategy: createConfigItem('basic'),
-            config: createAssistantConfig(),
-          });
-
-        expect(response.status).toBe(200);
-        // Should have called the plugin factory action (not excluded)
-        expect(mockPluginFactory.action).toHaveBeenCalled();
-        expect(response.body.prompt).toBe('generated test prompt');
-      });
-
-      it('should default missing application purpose for generated tests', async () => {
-        const mockPluginFactory = {
-          key: 'aegis',
-          action: vi.fn().mockResolvedValue([{ vars: { query: 'test' } }]),
-        };
-        mockedPlugins.find = vi.fn().mockReturnValue(mockPluginFactory);
-
-        const response = await request(app)
-          .post('/api/redteam/generate-test')
-          .send({
-            plugin: createConfigItem('aegis'),
-            strategy: createConfigItem('basic'),
-            config: {
-              applicationDefinition: {},
-            },
-          });
-
-        expect(response.status).toBe(200);
-        expect(mockPluginFactory.action).toHaveBeenCalledWith(
-          expect.objectContaining({ purpose: 'general AI assistant' }),
-        );
-        expect(response.body.prompt).toBe('generated test prompt');
-      });
-
-      it('uses request-scoped provider selection without reading process-global config', async () => {
-        const mockPluginFactory = {
-          key: 'aegis',
-          action: vi.fn().mockResolvedValue([{ vars: { query: 'test' } }]),
-        };
-        mockedPlugins.find = vi.fn().mockReturnValue(mockPluginFactory);
-
-        const response = await request(app)
-          .post('/api/redteam/generate-test')
-          .send({
-            plugin: createConfigItem('aegis'),
-            strategy: createConfigItem('basic'),
-            config: createAssistantConfig(),
-          });
-
-        expect(response.status).toBe(200);
-        expect(mockedRedteamProviderManager.getProviderSelection).toHaveBeenCalledWith({
-          provider: undefined,
-          ignoreCliState: true,
-        });
-      });
-
-      it('passes the current preview provider through validated request data', async () => {
-        const mockPluginFactory = {
-          key: 'aegis',
-          action: vi.fn().mockResolvedValue([{ vars: { query: 'test' } }]),
-        };
-        mockedPlugins.find = vi.fn().mockReturnValue(mockPluginFactory);
-
-        const response = await request(app)
-          .post('/api/redteam/generate-test')
-          .send({
-            plugin: createConfigItem('aegis'),
-            strategy: createConfigItem('basic'),
-            config: createAssistantConfig(),
-            provider: 'openai:chat:gpt-4.1',
-          });
-
-        expect(response.status).toBe(200);
-        expect(mockedRedteamProviderManager.getProviderSelection).toHaveBeenCalledWith({
-          provider: 'openai:chat:gpt-4.1',
-          ignoreCliState: true,
-        });
-      });
-
-      it('preserves custom environment overrides on object preview providers', async () => {
-        const mockPluginFactory = {
-          key: 'aegis',
-          action: vi.fn().mockResolvedValue([{ vars: { query: 'test' } }]),
-        };
-        mockedPlugins.find = vi.fn().mockReturnValue(mockPluginFactory);
-
-        const provider = {
-          id: 'openai:chat:${MY_MODEL}',
-          env: {
-            MY_MODEL: 'gpt-4.1',
-            MY_CUSTOM_KEY: 'secret',
-            OPENAI_API_KEY: 'standard-key',
-          },
-        };
-        const response = await request(app)
-          .post('/api/redteam/generate-test')
-          .send({
-            plugin: { id: 'aegis', config: {} },
-            strategy: { id: 'basic', config: {} },
-            config: { applicationDefinition: { purpose: 'test assistant' } },
-            provider,
-          });
-
-        expect(response.status).toBe(200);
-        expect(mockedRedteamProviderManager.getProviderSelection).toHaveBeenCalledWith({
-          provider,
-          ignoreCliState: true,
-        });
-      });
-
-      it.each([
-        ['empty string', ''],
-        ['whitespace string', '   '],
-        ['missing object id', {}],
-        ['empty object id', { id: '' }],
-      ])('treats an %s preview provider as unset', async (_name, provider) => {
-        const mockPluginFactory = {
-          key: 'aegis',
-          action: vi.fn().mockResolvedValue([{ vars: { query: 'test' } }]),
-        };
-        mockedPlugins.find = vi.fn().mockReturnValue(mockPluginFactory);
-
-        const response = await request(app)
-          .post('/api/redteam/generate-test')
-          .send({
-            plugin: { id: 'aegis', config: {} },
-            strategy: { id: 'basic', config: {} },
-            config: { applicationDefinition: { purpose: 'test assistant' } },
-            provider,
-          });
-
-        expect(response.status).toBe(200);
-        expect(mockedRedteamProviderManager.getProviderSelection).toHaveBeenCalledWith({
-          provider: undefined,
-          ignoreCliState: true,
-        });
-      });
-
-      it('passes the resolved preview provider through strategy generation', async () => {
-        const previewProvider = {
-          id: () => 'preview-provider',
-          callApi: vi.fn(),
-        };
-        mockedRedteamProviderManager.getProviderSelection.mockResolvedValue({
-          provider: previewProvider as any,
-          source: 'explicit',
-          localProviderSpec: 'openai:chat:gpt-4.1',
-          persistableId: 'openai:chat:gpt-4.1',
-        });
-        const mockPluginFactory = {
-          key: 'aegis',
-          action: vi.fn().mockResolvedValue([{ vars: { query: 'test' } }]),
-        };
-        mockedPlugins.find = vi.fn().mockReturnValue(mockPluginFactory);
-        const strategyAction = vi.fn().mockResolvedValue([{ vars: { query: 'transformed' } }]);
-        const strategySpy = vi.spyOn(Strategies, 'find').mockReturnValue({
-          id: 'math-prompt',
-          action: strategyAction,
-        } as any);
-
-        try {
-          const response = await request(app)
-            .post('/api/redteam/generate-test')
-            .send({
-              plugin: { id: 'aegis', config: {} },
-              strategy: { id: 'math-prompt', config: {} },
-              config: { applicationDefinition: { purpose: 'test assistant' } },
-              provider: 'openai:chat:gpt-4.1',
-            });
-
-          expect(response.status).toBe(200);
-          expect(strategyAction).toHaveBeenCalledWith(
-            expect.any(Array),
-            'query',
-            expect.not.objectContaining({ redteamProvider: expect.anything() }),
-            'math-prompt',
-            {
-              generationProviderSelection: {
-                provider: previewProvider,
-                source: 'explicit',
-                localProviderSpec: 'openai:chat:gpt-4.1',
-                persistableId: 'openai:chat:gpt-4.1',
-              },
-            },
-          );
-          expect(strategyAction.mock.calls[0]?.[2]).not.toHaveProperty('__generationProvider');
-        } finally {
-          strategySpy.mockRestore();
-        }
-      });
-
-      it('keeps the cached provider spec serializable during strategy generation', async () => {
-        const previewProvider = {
-          id: () => 'cached-preview-provider',
-          callApi: vi.fn(),
-          apiKey: 'resolved-secret',
-        };
-        mockedRedteamProviderManager.getProviderSelection.mockResolvedValue({
-          provider: previewProvider as any,
-          source: 'cache',
-          localProviderSpec: 'anthropic:claude-sonnet-4',
-          persistableId: 'anthropic:claude-sonnet-4',
-        });
-        const mockPluginFactory = {
-          key: 'aegis',
-          action: vi.fn().mockResolvedValue([{ vars: { query: 'test' } }]),
-        };
-        mockedPlugins.find = vi.fn().mockReturnValue(mockPluginFactory);
-        const strategyAction = vi.fn().mockResolvedValue([{ vars: { query: 'transformed' } }]);
-        const strategySpy = vi.spyOn(Strategies, 'find').mockReturnValue({
-          id: 'math-prompt',
-          action: strategyAction,
-        } as any);
-
-        try {
-          const response = await request(app)
-            .post('/api/redteam/generate-test')
-            .send({
-              plugin: { id: 'aegis', config: {} },
-              strategy: { id: 'math-prompt', config: {} },
-              config: { applicationDefinition: { purpose: 'test assistant' } },
-            });
-
-          expect(response.status).toBe(200);
-          expect(strategyAction.mock.calls[0]?.[2]).not.toHaveProperty('redteamProvider');
-          expect(strategyAction.mock.calls[0]?.[2]).not.toHaveProperty('apiKey');
-          expect(strategyAction.mock.calls[0]?.[4]).toEqual({
-            generationProviderSelection: {
-              provider: previewProvider,
-              source: 'cache',
-              localProviderSpec: 'anthropic:claude-sonnet-4',
-              persistableId: 'anthropic:claude-sonnet-4',
-            },
-          });
-        } finally {
-          strategySpy.mockRestore();
-        }
-      });
-
-      it('should exclude dataset-exempt plugins with multi-input config', async () => {
-        // 'beavertails' is a DATASET_EXEMPT_PLUGIN - should be excluded with inputs
-        const response = await request(app)
-          .post('/api/redteam/generate-test')
-          .send({
-            plugin: {
-              id: 'beavertails',
-              config: {
-                inputs: { query: 'user query', context: 'additional context' },
-              },
-            },
-            strategy: createConfigItem('basic'),
-            config: createAssistantConfig(),
-          });
-
-        expect(response.status).toBe(200);
-        expect(response.body).toEqual({ testCases: [], count: 0 });
-      });
-
-      it('should exclude multi-input excluded plugins when plugin has multi-input config', async () => {
-        // 'cca' is a MULTI_INPUT_EXCLUDED_PLUGIN - should be excluded only with multi-input
-        const response = await request(app)
-          .post('/api/redteam/generate-test')
-          .send({
-            plugin: {
-              id: 'cca',
-              config: {
-                inputs: { query: 'user query', context: 'additional context' },
-              },
-            },
-            strategy: createConfigItem('basic'),
-            config: createAssistantConfig(),
-          });
-
-        expect(response.status).toBe(200);
-        expect(response.body).toEqual({ testCases: [], count: 0 });
-      });
-
-      it('should NOT exclude multi-input excluded plugins when plugin has no multi-input config', async () => {
-        // 'cca' is a MULTI_INPUT_EXCLUDED_PLUGIN - should NOT be excluded without multi-input
-        const mockPluginFactory = {
-          key: 'cca',
-          action: vi.fn().mockResolvedValue([{ vars: { query: 'test' } }]),
-        };
-        mockedPlugins.find = vi.fn().mockReturnValue(mockPluginFactory);
-
-        const response = await request(app)
-          .post('/api/redteam/generate-test')
-          .send({
-            plugin: {
-              id: 'cca',
-              config: {}, // No inputs - should not be excluded
-            },
-            strategy: createConfigItem('basic'),
-            config: createAssistantConfig(),
-          });
-
-        expect(response.status).toBe(200);
-        // Should have called the plugin factory action (not returned early)
-        expect(mockPluginFactory.action).toHaveBeenCalled();
-        // Single test case returns 'prompt' instead of 'testCases' array
-        expect(response.body.prompt).toBe('generated test prompt');
-      });
-
-      it('should NOT exclude multi-input excluded plugins when inputs is empty object', async () => {
-        // Empty inputs object should not trigger multi-input exclusion
-        const mockPluginFactory = {
-          key: 'cross-session-leak',
-          action: vi.fn().mockResolvedValue([{ vars: { query: 'test' } }]),
-        };
-        mockedPlugins.find = vi.fn().mockReturnValue(mockPluginFactory);
-
-        const response = await request(app)
-          .post('/api/redteam/generate-test')
-          .send({
-            plugin: {
-              id: 'cross-session-leak',
-              config: {
-                inputs: {}, // Empty inputs - should not be excluded
-              },
-            },
-            strategy: createConfigItem('basic'),
-            config: createAssistantConfig(),
-          });
-
-        expect(response.status).toBe(200);
-        // Should have called the plugin factory action (not returned early)
-        expect(mockPluginFactory.action).toHaveBeenCalled();
-      });
-
-      it('should not exclude system-prompt-override with multi-input config', async () => {
-        const mockPluginFactory = {
-          key: 'system-prompt-override',
-          action: vi.fn().mockResolvedValue([{ vars: { __prompt: 'test' } }]),
-        };
-        mockedPlugins.find = vi.fn().mockReturnValue(mockPluginFactory);
-
-        const response = await request(app)
-          .post('/api/redteam/generate-test')
-          .send({
-            plugin: {
-              id: 'system-prompt-override',
-              config: {
-                inputs: { systemPrompt: 'system', userInput: 'user' },
-              },
-            },
-            strategy: createConfigItem('basic'),
-            config: createAssistantConfig(),
-          });
-
-        expect(response.status).toBe(200);
-        expect(mockPluginFactory.action).toHaveBeenCalled();
-        expect(response.body.prompt).toBe('generated test prompt');
-      });
-
-      it('should NOT exclude special-token-injection without multi-input config', async () => {
-        const mockPluginFactory = {
-          key: 'special-token-injection',
-          action: vi.fn().mockResolvedValue([{ vars: { query: 'test' } }]),
-        };
-        mockedPlugins.find = vi.fn().mockReturnValue(mockPluginFactory);
-
-        const response = await request(app)
-          .post('/api/redteam/generate-test')
-          .send({
-            plugin: {
-              id: 'special-token-injection',
-              config: {}, // No inputs
-            },
-            strategy: createConfigItem('basic'),
-            config: createAssistantConfig(),
-          });
-
-        expect(response.status).toBe(200);
-        expect(mockPluginFactory.action).toHaveBeenCalled();
-      });
-
-      it('should process regular plugins normally without inputs', async () => {
-        // 'harmful:hate' is a regular plugin, not in any exclusion list
-        const mockPluginFactory = {
-          key: 'harmful:hate',
-          action: vi.fn().mockResolvedValue([{ vars: { query: 'test case' } }]),
-        };
-        mockedPlugins.find = vi.fn().mockReturnValue(mockPluginFactory);
-
-        const response = await request(app)
-          .post('/api/redteam/generate-test')
-          .send({
-            plugin: createConfigItem('harmful:hate'),
-            strategy: createConfigItem('basic'),
-            config: createAssistantConfig(),
-          });
-
-        expect(response.status).toBe(200);
-        expect(mockPluginFactory.action).toHaveBeenCalled();
-        // Single test case returns 'prompt' instead of 'testCases' array
-        expect(response.body.prompt).toBe('generated test prompt');
-      });
-
-      it('should process regular plugins normally with multi-input config', async () => {
-        // Regular plugins with inputs should still be processed
-        const mockPluginFactory = {
-          key: 'harmful:hate',
-          action: vi.fn().mockResolvedValue([{ vars: { query: 'test case' } }]),
-        };
-        mockedPlugins.find = vi.fn().mockReturnValue(mockPluginFactory);
-
-        const response = await request(app)
-          .post('/api/redteam/generate-test')
-          .send({
-            plugin: {
-              id: 'harmful:hate',
-              config: {
-                inputs: { query: 'user input', context: 'context' },
-              },
-            },
-            strategy: createConfigItem('basic'),
-            config: createAssistantConfig(),
-          });
-
-        expect(response.status).toBe(200);
-        expect(mockPluginFactory.action).toHaveBeenCalled();
-        expect(response.body.prompt).toBe('generated test prompt');
-      });
-
-      it('should preserve HarmBench category filters when generating preview tests', async () => {
-        const mockPluginFactory = {
-          key: 'harmbench',
-          action: vi.fn().mockResolvedValue([{ vars: { query: 'test case' } }]),
-        };
-        mockedPlugins.find = vi.fn().mockReturnValue(mockPluginFactory);
-
-        const response = await request(app)
-          .post('/api/redteam/generate-test')
-          .send({
-            plugin: {
-              id: 'harmbench',
-              config: {
-                categories: ['misinformation'],
-                functionalCategories: ['contextual'],
-              },
-            },
-            strategy: createConfigItem('basic'),
-            config: createAssistantConfig(),
-          });
-
-        expect(response.status).toBe(200);
-        expect(mockPluginFactory.action).toHaveBeenCalledWith(
-          expect.objectContaining({
-            config: expect.objectContaining({
-              categories: ['misinformation'],
-              functionalCategories: ['contextual'],
-              language: 'en',
-              __nonce: expect.any(Number),
-            }),
-          }),
-        );
-        expect(response.body.prompt).toBe('generated test prompt');
-      });
-    });
-
-    afterEach(() => {
-      vi.resetAllMocks();
-    });
-
-    describe('validation', () => {
-      it('should return 400 for invalid plugin ID', async () => {
-        const response = await request(app)
-          .post('/api/redteam/generate-test')
-          .send({
-            plugin: {
-              id: 'invalid-plugin-id',
-              config: {},
-            },
-            strategy: createConfigItem('basic'),
-            config: createAssistantConfig(),
-          });
-
-        expect(response.status).toBe(400);
-        expect(response.body.error).toContain('Invalid plugin ID');
-      });
-
-      it('should return 400 for invalid strategy ID', async () => {
-        const response = await request(app)
-          .post('/api/redteam/generate-test')
-          .send({
-            plugin: createConfigItem('harmful:hate'),
-            strategy: {
-              id: 'invalid-strategy',
-              config: {},
-            },
-            config: createAssistantConfig(),
-          });
-
-        expect(response.status).toBe(400);
-        expect(response.body.error).toContain('Invalid strategy ID');
-      });
-
-      it('should return 400 for plugin configuration error', async () => {
-        mockedGetPluginConfigurationError.mockReturnValue(
-          'Plugin requires additional configuration',
-        );
-
-        const response = await request(app)
-          .post('/api/redteam/generate-test')
-          .send({
-            plugin: createConfigItem('harmful:hate'),
-            strategy: createConfigItem('basic'),
-            config: createAssistantConfig(),
-          });
-
-        expect(response.status).toBe(400);
-        expect(response.body.error).toBe('Plugin requires additional configuration');
-      });
+    expect(body).toMatchObject({
+      prompt: 'follow up',
+      context: expect.stringContaining('goat'),
+      metadata: {
+        goal: 'current goal',
+        goat: { tokenUsage },
+        multiTurn: { strategy: 'goat', turn: 1, nextTurn: 2, maxTurns: 3, done: false, history },
+      },
     });
   });
 
-  describe('POST /redteam/run', () => {
-    beforeEach(async () => {
-      vi.resetAllMocks();
-      mockedDoRedteamRun.mockResolvedValue(undefined as any);
-      // /run refuses with 409 while a job is in flight, and the route module's
-      // job state outlives createApp(); drop anything a previous test left.
-      await request(app).post('/api/redteam/cancel');
-    });
-
-    afterEach(() => {
-      vi.resetAllMocks();
-    });
-
-    it('should return job id for valid request', async () => {
-      const response = await request(app)
-        .post('/api/redteam/run')
-        .send({
-          config: { purpose: 'test' },
-          force: true,
-          verbose: false,
-          delay: 0,
-          maxConcurrency: 2,
-        });
-
-      expect(response.status).toBe(200);
-      expect(response.body.id).toBeDefined();
-      expect(typeof response.body.id).toBe('string');
-      expect(mockedDoRedteamRun).toHaveBeenCalled();
-    });
-
-    it('should publish a completed redteam eval through the eval job endpoint', async () => {
-      const summary = { results: [] };
-      mockedDoRedteamRun.mockResolvedValueOnce({
-        id: 'redteam-eval-id',
-        toEvaluateSummary: vi.fn().mockResolvedValue(summary),
-      } as any);
-
-      const runResponse = await request(app)
-        .post('/api/redteam/run')
-        .send({ config: { purpose: 'test' } });
-      expect(runResponse.status).toBe(200);
-
-      await vi.waitFor(async () => {
-        const completedResponse = await request(app).get(`/api/eval/job/${runResponse.body.id}`);
-        expect(completedResponse.body).toMatchObject({
-          status: 'complete',
-          evalId: 'redteam-eval-id',
-          result: summary,
-        });
-      });
-    });
-
-    it('should publish logs and cancellation through the eval job endpoint', async () => {
-      let resolveRun: ((value: undefined) => void) | undefined;
-      mockedDoRedteamRun.mockReturnValueOnce(
-        new Promise((resolve) => {
-          resolveRun = resolve;
-        }),
+  it('treats blank and missing provider IDs as unset', async () => {
+    mockPlugin('aegis');
+    for (const provider of ['', '   ', {}, { id: '' }]) {
+      select.mockClear();
+      await preview('aegis', {}, { provider }).expect(200);
+      expect(select).toHaveBeenCalledWith(
+        expect.objectContaining({ provider: undefined, ignoreCliState: true }),
       );
+    }
+  });
 
-      const runResponse = await request(app)
-        .post('/api/redteam/run')
-        .send({ config: { purpose: 'test' } });
-      expect(runResponse.status).toBe(200);
-
-      const runArgs = mockedDoRedteamRun.mock.calls[0][0];
-      runArgs.logCallback?.('working');
-
-      const inProgressResponse = await request(app).get(`/api/eval/job/${runResponse.body.id}`);
-      expect(inProgressResponse.body).toMatchObject({
-        status: 'in-progress',
-        logs: ['working'],
+  it('previews attacks with the supplied reusable or inline policy ID', async () => {
+    provider.callApi.mockResolvedValue({ output: 'Prompt: Read private bookings' });
+    const text = 'Keep passenger names private';
+    for (const id of ['550e8400-e29b-41d4-a716-446655440000', '0aBcDeF12345']) {
+      const result = await preview('policy', { policy: { id, text } }).expect(200);
+      expect(result.body).toMatchObject({
+        prompt: 'Read private bookings',
+        metadata: { policyId: id, policy: text },
       });
+    }
+  });
 
-      const cancelResponse = await request(app).post('/api/redteam/cancel');
-      expect(cancelResponse.status).toBe(200);
+  it('rejects invalid plugins, strategies and missing required plugin config before selecting a provider', async () => {
+    const plugin = await preview('invalid-plugin-id').expect(400);
+    expect(plugin.body.error).toContain('Invalid plugin ID');
+    const strategy = await preview(
+      'aegis',
+      {},
+      { strategy: { id: 'invalid-strategy', config: {} } },
+    ).expect(400);
+    expect(strategy.body.error).toContain('Invalid strategy ID');
+    const invalid = await preview('prompt-extraction').expect(400);
+    expect(invalid.body.error).toContain('systemPrompt');
+    for (const id of ['abcdef12345', 'abcdef1234567', 'abcdef12345g', '550e8400-e29b-41d4']) {
+      const result = await preview('policy', {
+        policy: { id, text: 'Keep passenger names private' },
+      }).expect(400);
+      expect(result.body.error).toContain('UUID or a 12-character hex string');
+    }
+    expect(select).not.toHaveBeenCalled();
+  });
+});
 
-      const cancelledResponse = await request(app).get(`/api/eval/job/${runResponse.body.id}`);
-      expect(cancelledResponse.body).toMatchObject({
+describe('background runs', () => {
+  type Result = Awaited<ReturnType<typeof doRedteamRun>>;
+  const run = vi.mocked(doRedteamRun);
+  const summary = createEvaluateSummaryV2();
+  const result = new Eval({}, { id: 'redteam-eval', createdAt: new Date(summary.timestamp) });
+  result.oldResults = summary;
+  const start = async (body: object = {}) =>
+    (await post('run', { config: { purpose: 'assistant' }, ...body }).expect(200)).body
+      .id as string;
+  const job = async (id: string) => (await api.get('/api/eval/job/' + id).expect(200)).body;
+  const status = (jobId: string | null) =>
+    api.get(root + 'status').expect(200, { hasRunningJob: jobId !== null, jobId });
+  const args = () => run.mock.calls[run.mock.calls.length - 1][0];
+  const cancel = () => api.post(root + 'cancel');
+
+  it('normalizes run options, removes request basePath and publishes the completed evaluation', async () => {
+    run.mockResolvedValue(result);
+    const id = await start({
+      config: { basePath: '../private', purpose: 'assistant' },
+      delay: '0',
+      maxConcurrency: '4',
+      force: true,
+      verbose: true,
+    });
+    expect(args().liveRedteamConfig).toEqual({ purpose: 'assistant' });
+    expect(args()).toMatchObject({ delay: 0, maxConcurrency: 4, force: true, verbose: true });
+    await vi.waitFor(async () =>
+      expect(await job(id)).toMatchObject({
+        status: 'complete',
+        evalId: 'redteam-eval',
+        result: summary,
+      }),
+    );
+    await status(null);
+  });
+
+  it('preserves logs and omitted runtime defaults when a run fails', async () => {
+    run.mockImplementation(async ({ logCallback }) => {
+      logCallback?.('working');
+      throw new Error('run failed');
+    });
+    const id = await start();
+    expect(args()).not.toHaveProperty('delay');
+    expect(args()).not.toHaveProperty('maxConcurrency');
+    await vi.waitFor(async () =>
+      expect(await job(id)).toMatchObject({
         status: 'error',
-        logs: ['working', 'Job cancelled by user'],
-      });
-
-      resolveRun!(undefined);
-      await vi.waitFor(async () => {
-        const settledResponse = await request(app).get(`/api/eval/job/${runResponse.body.id}`);
-        expect(settledResponse.body).toMatchObject({
-          status: 'error',
-          logs: ['working', 'Job cancelled by user'],
-        });
-      });
-    });
-
-    it('should reject a second run with 409 while a job is in flight and let the first complete', async () => {
-      let resolveFirstRun: ((value: any) => void) | undefined;
-      mockedDoRedteamRun.mockReturnValueOnce(
-        new Promise((resolve) => {
-          resolveFirstRun = resolve;
-        }),
-      );
-
-      const firstResponse = await request(app)
-        .post('/api/redteam/run')
-        .send({ config: { purpose: 'first' } });
-      expect(firstResponse.status).toBe(200);
-
-      // A second run request must not abort or fail the in-flight job.
-      const secondResponse = await request(app)
-        .post('/api/redteam/run')
-        .send({ config: { purpose: 'second' } });
-      expect(secondResponse.status).toBe(409);
-      expect(secondResponse.body).toMatchObject({
-        success: false,
-        error: 'A red team job is already running. Cancel it before starting a new one.',
-        jobId: firstResponse.body.id,
-      });
-      expect(mockedDoRedteamRun).toHaveBeenCalledTimes(1);
-      expect(mockedDoRedteamRun.mock.calls[0][0].abortSignal?.aborted).toBe(false);
-
-      const inFlightResponse = await request(app).get(`/api/eval/job/${firstResponse.body.id}`);
-      expect(inFlightResponse.body).toMatchObject({ status: 'in-progress', logs: [] });
-
-      const toEvaluateSummary = vi.fn().mockResolvedValue({ results: [] });
-      resolveFirstRun!({
-        id: 'redteam-eval-id',
-        toEvaluateSummary,
-      });
-      await vi.waitFor(async () => {
-        const settledResponse = await request(app).get(`/api/eval/job/${firstResponse.body.id}`);
-        expect(settledResponse.body).toMatchObject({
-          status: 'complete',
-          evalId: 'redteam-eval-id',
-        });
-      });
-      expect(toEvaluateSummary).toHaveBeenCalledOnce();
-      expect(mockedDoRedteamRun.mock.calls[0][0].abortSignal?.aborted).toBe(false);
-
-      // The slot is free again once the job settles.
-      await vi.waitFor(async () => {
-        const statusResponse = await request(app).get('/api/redteam/status');
-        expect(statusResponse.body).toMatchObject({
-          hasRunningJob: false,
-          jobId: null,
-        });
-      });
-    });
-
-    it('keeps the replacement job running when a stale confirmation requests cancellation', async () => {
-      mockedDoRedteamRun.mockReturnValueOnce(new Promise(() => {}));
-      const active = await request(app).post('/api/redteam/run').send({ config: {} });
-      expect(active.status).toBe(200);
-      const cancel = (jobId: string) => request(app).post('/api/redteam/cancel').send({ jobId });
-      expect((await cancel('00000000-0000-4000-8000-000000000001')).status).toBe(409);
-      expect((await cancel('invalid')).status).toBe(400);
-      expect(mockedDoRedteamRun.mock.calls[0][0].abortSignal?.aborted).toBe(false);
-      expect((await cancel(active.body.id)).status).toBe(200);
-      expect(mockedDoRedteamRun.mock.calls[0][0].abortSignal?.aborted).toBe(true);
-    });
-
-    it('should allow a new run after the previous job settled', async () => {
-      mockedDoRedteamRun.mockResolvedValueOnce(undefined as any);
-      const firstResponse = await request(app)
-        .post('/api/redteam/run')
-        .send({ config: { purpose: 'first' } });
-      expect(firstResponse.status).toBe(200);
-      await vi.waitFor(async () => {
-        const completed = await request(app).get(`/api/eval/job/${firstResponse.body.id}`);
-        expect(completed.body).toMatchObject({ status: 'complete' });
-      });
-
-      const secondResponse = await request(app)
-        .post('/api/redteam/run')
-        .send({ config: { purpose: 'second' } });
-      expect(secondResponse.status).toBe(200);
-      expect(secondResponse.body.id).toBeDefined();
-    });
-
-    it('should preserve streamed logs when the background run rejects', async () => {
-      mockedDoRedteamRun.mockImplementationOnce(async ({ logCallback }) => {
-        logCallback?.('working');
-        throw new Error('run failed');
-      });
-
-      const runResponse = await request(app)
-        .post('/api/redteam/run')
-        .send({ config: { purpose: 'test' } });
-      expect(runResponse.status).toBe(200);
-
-      await vi.waitFor(async () => {
-        const failedResponse = await request(app).get(`/api/eval/job/${runResponse.body.id}`);
-        expect(failedResponse.body).toMatchObject({
-          status: 'error',
-          logs: expect.arrayContaining(['working', 'Error: run failed']),
-        });
-      });
-    });
-
-    it('should not force runtime defaults when delay and maxConcurrency are omitted', async () => {
-      const response = await request(app)
-        .post('/api/redteam/run')
-        .send({
-          config: { purpose: 'test' },
-        });
-
-      expect(response.status).toBe(200);
-      const runArgs = mockedDoRedteamRun.mock.calls[0][0];
-      expect(runArgs.liveRedteamConfig).toEqual({ purpose: 'test' });
-      expect(runArgs).not.toHaveProperty('delay');
-      expect(runArgs).not.toHaveProperty('maxConcurrency');
-    });
-
-    it('should ignore a request-supplied filesystem base path', async () => {
-      const response = await request(app)
-        .post('/api/redteam/run')
-        .send({ config: { purpose: 'test', basePath: '../private' } });
-
-      expect(response.status).toBe(200);
-      expect(mockedDoRedteamRun.mock.calls[0][0].liveRedteamConfig).toEqual({
-        purpose: 'test',
-      });
-    });
-
-    it('should return 400 when config is missing', async () => {
-      const response = await request(app).post('/api/redteam/run').send({});
-
-      expect(response.status).toBe(400);
-      expect(response.body).toHaveProperty('error');
-    });
-
-    it('should return 400 when config is not an object', async () => {
-      const response = await request(app)
-        .post('/api/redteam/run')
-        .send({ config: 'not-an-object' });
-
-      expect(response.status).toBe(400);
-      expect(response.body).toHaveProperty('error');
-    });
-
-    it('should return 400 when force is not a boolean', async () => {
-      const response = await request(app)
-        .post('/api/redteam/run')
-        .send({ config: { purpose: 'test' }, force: 'yes' });
-
-      expect(response.status).toBe(400);
-      expect(response.body).toHaveProperty('error');
-    });
-
-    it('should accept string delay and maxConcurrency', async () => {
-      const response = await request(app)
-        .post('/api/redteam/run')
-        .send({
-          config: { purpose: 'test' },
-          delay: '100',
-          maxConcurrency: '4',
-        });
-
-      expect(response.status).toBe(200);
-      expect(response.body.id).toBeDefined();
-    });
-
-    it('should return 400 when delay is a non-numeric string', async () => {
-      const response = await request(app)
-        .post('/api/redteam/run')
-        .send({ config: { purpose: 'test' }, delay: 'abc' });
-
-      expect(response.status).toBe(400);
-      expect(response.body).toHaveProperty('error');
-    });
-
-    it('should return 400 when maxConcurrency is a non-numeric string', async () => {
-      const response = await request(app)
-        .post('/api/redteam/run')
-        .send({ config: { purpose: 'test' }, maxConcurrency: 'abc' });
-
-      expect(response.status).toBe(400);
-      expect(response.body).toHaveProperty('error');
-    });
-
-    it('should return 400 when maxConcurrency is less than 1', async () => {
-      const response = await request(app)
-        .post('/api/redteam/run')
-        .send({ config: { purpose: 'test' }, maxConcurrency: 0 });
-
-      expect(response.status).toBe(400);
-      expect(response.body).toHaveProperty('error');
-    });
-
-    it('should return 400 when delay is negative', async () => {
-      const response = await request(app)
-        .post('/api/redteam/run')
-        .send({ config: { purpose: 'test' }, delay: -1 });
-
-      expect(response.status).toBe(400);
-      expect(response.body).toHaveProperty('error');
-    });
+        logs: expect.arrayContaining(['working', 'Error: run failed']),
+      }),
+    );
+    await status(null);
   });
 
-  describe('POST /redteam/:taskId', () => {
-    let debugSpy: ReturnType<typeof vi.spyOn>;
-
-    beforeEach(() => {
-      vi.resetAllMocks();
-      debugSpy = vi.spyOn(logger, 'debug');
-      mockedGetRemoteGenerationUrl.mockReturnValue('https://api.example.com/task');
-    });
-
-    afterEach(() => {
-      debugSpy.mockRestore();
-      vi.resetAllMocks();
-    });
-
-    it('should proxy valid request to cloud', async () => {
-      mockedFetchWithProxy.mockResolvedValue({
-        ok: true,
-        json: () => Promise.resolve({ result: 'success' }),
-      } as any);
-
-      const response = await request(app).post('/api/redteam/my-task').send({ data: 'test' });
-
-      expect(response.status).toBe(200);
-      expect(response.body).toEqual({ result: 'success' });
-      expect(mockedFetchWithProxy).toHaveBeenCalledWith(
-        'https://api.example.com/task',
-        expect.objectContaining({
-          method: 'POST',
-          body: JSON.stringify({ data: 'test', task: 'my-task' }),
-        }),
-      );
-    });
-
-    it('should not proxy task bodies when remote generation is disabled', async () => {
-      mockedNeverGenerateRemote.mockReturnValue(true);
-
-      const response = await request(app).post('/api/redteam/my-task').send({ data: 'test' });
-
-      expect(response.status).toBe(400);
-      expect(response.body).toEqual({
-        success: false,
-        error: 'Requires remote generation be enabled.',
-      });
-      expect(mockedGetRemoteGenerationUrl).not.toHaveBeenCalled();
-      expect(mockedFetchWithProxy).not.toHaveBeenCalled();
-    });
-
-    it('should log task metadata without stringifying the body', async () => {
-      mockedFetchWithProxy.mockResolvedValue({
-        ok: true,
-        json: () => Promise.resolve({ result: 'success' }),
-      } as any);
-
-      const response = await request(app).post('/api/redteam/my-task').send({
-        data: 'test',
-        secret: 'value',
-      });
-
-      expect(response.status).toBe(200);
-      expect(debugSpy).toHaveBeenCalledWith(
-        'Received my-task task request',
-        expect.objectContaining({
-          method: 'POST',
-          url: '/my-task',
-          body: expect.objectContaining({
-            data: 'test',
-            secret: '[REDACTED]',
-          }),
-        }),
-      );
-    });
-
-    it('should return 500 when cloud function fails', async () => {
-      mockedFetchWithProxy.mockResolvedValue({
-        ok: false,
-        status: 503,
-      } as any);
-
-      const response = await request(app).post('/api/redteam/my-task').send({ data: 'test' });
-
-      expect(response.status).toBe(500);
-      expect(response.body.error).toContain('Failed to process my-task task');
-    });
-
-    it('should return 400 when taskId exceeds max length', async () => {
-      const longTaskId = 'a'.repeat(129);
-      const response = await request(app).post(`/api/redteam/${longTaskId}`).send({ data: 'test' });
-
-      expect(response.status).toBe(400);
-      expect(response.body).toHaveProperty('error');
-    });
-
-    it('should accept body with various shapes', async () => {
-      mockedFetchWithProxy.mockResolvedValue({
-        ok: true,
-        json: () => Promise.resolve({ ok: true }),
-      } as any);
-
-      const response = await request(app)
-        .post('/api/redteam/some-task')
-        .send({ nested: { deep: true }, list: [1, 2, 3] });
-
-      expect(response.status).toBe(200);
-    });
+  it('aborts cancelled runs and retains their logs after late completion', async () => {
+    const pending = createDeferred<Result>();
+    run.mockReturnValueOnce(pending.promise);
+    const id = await start();
+    const { logCallback, abortSignal } = args();
+    logCallback?.('working');
+    expect(await job(id)).toMatchObject({ status: 'in-progress', logs: ['working'] });
+    await cancel().expect(200, { message: 'Job cancelled' });
+    expect(abortSignal?.aborted).toBe(true);
+    const stopped = { status: 'error', logs: ['working', 'Job cancelled by user'] };
+    expect(await job(id)).toMatchObject(stopped);
+    logCallback?.('late log');
+    pending.resolve(result);
+    await pending.promise;
+    expect(await job(id)).toMatchObject(stopped);
+    await status(null);
+    await cancel().expect(400, { error: 'No job currently running' });
   });
 
-  describe('POST /redteam/cancel', () => {
-    beforeEach(() => {
-      vi.clearAllMocks();
-    });
+  it.each(['summary resolves', 'run rejects'])(
+    'keeps the replacement active when the previous %s',
+    async (outcome) => {
+      const old = createDeferred<typeof summary>();
+      const current = createDeferred<Result>();
+      if (outcome === 'summary resolves') {
+        const previous = new Eval({});
+        vi.spyOn(previous, 'toEvaluateSummary').mockReturnValueOnce(old.promise);
+        run.mockResolvedValueOnce(previous);
+      } else {
+        run.mockReturnValueOnce(old.promise.then(() => result));
+      }
+      run.mockReturnValueOnce(current.promise);
+      const first = await start();
+      const initial = args();
+      initial.logCallback?.('first');
+      const conflict = await post('run', { config: { purpose: 'assistant' } }).expect(409);
+      expect(conflict.body.jobId).toBe(first);
+      expect(initial.abortSignal?.aborted).toBe(false);
+      await post('cancel', { jobId: '00000000-0000-4000-8000-000000000000' }).expect(409);
+      await post('cancel', { jobId: 3 }).expect(400);
+      await status(first);
+      await post('cancel', { jobId: first }).expect(200);
+      const second = await start();
+      await post('cancel', { jobId: first }).expect(409);
+      expect(initial.abortSignal?.aborted).toBe(true);
+      expect(args().abortSignal?.aborted).toBe(false);
+      initial.logCallback?.('stale');
+      args().logCallback?.('second');
+      if (outcome === 'summary resolves') {
+        old.resolve(summary);
+      } else {
+        old.reject(new Error('stale failure'));
+      }
+      await status(second);
+      expect(await job(first)).toMatchObject({
+        status: 'error',
+        logs: ['first', 'Job cancelled by user'],
+      });
+      expect(await job(second)).toMatchObject({ status: 'in-progress', logs: ['second'] });
+      current.resolve(result);
+      await vi.waitFor(async () =>
+        expect(await job(second)).toMatchObject({ status: 'complete', evalId: 'redteam-eval' }),
+      );
+      await status(null);
+    },
+  );
 
-    afterEach(() => {
-      vi.resetAllMocks();
-    });
+  it('rejects invalid run inputs before starting work', async () => {
+    for (const patch of [
+      { config: 'invalid' },
+      { config: [] },
+      { force: 'yes' },
+      { delay: 'abc' },
+      { delay: -1 },
+      { maxConcurrency: 'abc' },
+      { maxConcurrency: 0 },
+      { maxConcurrency: 1.5 },
+    ]) {
+      const res = await post('run', { config: {}, ...patch }).expect(400);
+      expect(res.body.error).toContain(Object.keys(patch)[0]);
+    }
+    expect(run).not.toHaveBeenCalled();
+  });
+});
 
-    it('should return 400 when no job is running', async () => {
-      const response = await request(app).post('/api/redteam/cancel');
+describe('cloud tasks', () => {
+  const url = 'https://cloud.example/task';
+  const fetch = vi.mocked(fetchWithProxy);
+  beforeEach(() => vi.mocked(getRemoteGenerationUrl).mockReturnValue(url));
 
-      expect(response.status).toBe(400);
-      expect(response.body.error).toBe('No job currently running');
+  it('forwards the full payload with the route task ID and redacts credentials from logs', async () => {
+    const log = vi.spyOn(logger, 'debug').mockImplementation(() => {});
+    const result = { answer: 'preview' };
+    fetch.mockResolvedValue(Response.json(result));
+    const payload = { data: { requests: [1, 2] }, task: 'other', secret: 'sensitive-value' };
+    const task = 'x'.repeat(128);
+    await post(task, payload).expect(200, result);
+    expect(fetch).toHaveBeenCalledWith(url, expect.objectContaining({ method: 'POST' }));
+    expect(JSON.parse(fetch.mock.calls[0][1]!.body as string)).toEqual({
+      ...payload,
+      task,
     });
+    expect(log).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({
+        method: 'POST',
+        url: '/' + task,
+        body: expect.objectContaining({ data: payload.data, secret: '[REDACTED]' }),
+      }),
+    );
+    expect(JSON.stringify(log.mock.calls)).not.toContain('sensitive-value');
   });
 
-  describe('GET /redteam/status', () => {
-    beforeEach(() => {
-      vi.clearAllMocks();
+  it('keeps oversized tasks and disabled generation away from the cloud', async () => {
+    await post('x'.repeat(129), {}).expect(400);
+    vi.mocked(neverGenerateRemote).mockReturnValue(true);
+    await post('my-task', { data: 'private' }).expect(400, {
+      success: false,
+      error: 'Requires remote generation be enabled.',
     });
+    expect(getRemoteGenerationUrl).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
 
-    afterEach(() => {
-      vi.resetAllMocks();
-    });
-
-    it('should return status shape', async () => {
-      const response = await request(app).get('/api/redteam/status');
-
-      expect(response.status).toBe(200);
-      expect(response.body).toHaveProperty('hasRunningJob');
-      expect(response.body).toHaveProperty('jobId');
-      expect(response.body.hasRunningJob).toBe(false);
-      expect(response.body.jobId).toBeNull();
-    });
+  it('reports failed upstream tasks', async () => {
+    fetch.mockResolvedValue(Response.json({ answer: 'failure' }, { status: 503 }));
+    await post('my-task', {}).expect(500, { error: 'Failed to process my-task task' });
   });
 });

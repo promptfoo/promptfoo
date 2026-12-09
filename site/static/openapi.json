@@ -5120,7 +5120,10 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "properties": { "email": { "type": ["string", "null"], "format": "email" } },
+                  "properties": {
+                    "email": { "type": ["string", "null"], "format": "email" },
+                    "telemetryEnabled": { "type": "boolean" }
+                  },
                   "required": ["email"]
                 }
               }
