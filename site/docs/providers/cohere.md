@@ -1,6 +1,6 @@
 ---
 sidebar_label: Cohere
-description: Evaluate Cohere chat, embedding, and speech recognition models, including Command A+, Embed, Transcribe 2, and Transcribe 2 Nano.
+description: Configure Cohere chat, embedding, and transcription models in promptfoo. Grade chat responses, compare speech recognition, and inspect word timestamps.
 ---
 
 # Cohere
@@ -82,17 +82,16 @@ even when caching is enabled, and may incur additional charges.
 
 ## Audio transcription
 
-Use `cohere:transcription:<model>` with a model ID from [Cohere Transcribe](https://docs.cohere.com/v2/docs/transcribe).
-The short ID `cohere:transcription` defaults to `cohere-transcribe-2.0`. For the smaller model, use
-`cohere:transcription:cohere-transcribe-2.0-nano`.
+Set `COHERE_API_KEY` and choose a recording you can share with [Cohere Transcribe](https://docs.cohere.com/v2/docs/transcribe).
+The short ID `cohere:transcription` uses `cohere-transcribe-2.0`. To compare it with Nano, run this config with a recording that contains the phrase “good morning”.
 
 ```yaml title="promptfooconfig.yaml"
 prompts:
   - '{{audio_file}}'
 providers:
-  - id: cohere:transcription:cohere-transcribe-2.0
+  - cohere:transcription
+  - id: cohere:transcription:cohere-transcribe-2.0-nano
     config:
-      language: auto
       timestamp_granularities: [word]
 tests:
   - vars:
@@ -102,19 +101,9 @@ tests:
         value: good morning
 ```
 
-The rendered prompt is a local path relative to the directory where you run Promptfoo, or an
-absolute path. Choose a FLAC, MP3, MPEG, MPGA, OGG, or WAV file up to 25 MB. Each eval uploads
-the recording to Cohere's [Audio Transcriptions API](https://docs.cohere.com/docs/audio-transcription-quickstart)
-and bypasses the local response cache. Promptfoo refuses file paths supplied by remote test data.
+The prompt is a local path relative to the working directory or an absolute path. Each request uploads a FLAC, MP3, MPEG, MPGA, OGG, or WAV file up to 25 MB and bypasses the cache. Promptfoo rejects paths from remote test data.
 
-Both Transcribe 2 models detect the spoken language by default. Set `language` to a two-letter
-code such as `en` to specify it yourself. Set `transcript_mode: clean` to remove filler words
-and repetitions, or keep the default verbatim transcript. Earlier Transcribe models require
-an explicit language and do not support clean transcripts or word timestamps.
-
-The provider returns the transcript as text. Setting `timestamp_granularities: [word]` requests
-`verbose_json` and exposes `duration`, the requested `language`, and `words` in
-`context.providerResponse.metadata`. Each word includes `word`, `start`, and `end`, with times in seconds.
+Both models detect the language automatically. Use `language: en` to specify a language or `transcript_mode: clean` to omit filler words and repetitions. Promptfoo returns the transcript as text. Setting `timestamp_granularities: [word]` requests `verbose_json`. Each entry in `context.providerResponse.metadata.words` includes the word and its start and end times in seconds.
 
 ## Control over prompting
 
