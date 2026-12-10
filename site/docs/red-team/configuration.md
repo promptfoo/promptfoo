@@ -883,7 +883,7 @@ Your choice of attack provider is extremely important for the quality of your re
 
 ### How attacks are generated
 
-By default, Promptfoo uses your local OpenAI key for redteam attack generation and grading. If you do not have a key, Promptfoo will automatically proxy requests to our API for generation and grading. The eval of your target model is always performed locally.
+When Promptfoo generates attacks or grades plugin results locally with your OpenAI key, its default provider uses `gpt-5.5-2026-04-23` through the Responses API. Tasks that request a smaller model use `gpt-5.4-mini-2026-03-17`. See [remote generation](#remote-generation) for the hosted workflow. The eval of your target model is always performed locally.
 
 The `redteam.provider` configuration controls both attack generation and grading. For details on configuring grading behavior, see [Configuring the Grader](/docs/red-team/troubleshooting/grading-results/).
 
@@ -895,10 +895,10 @@ Custom plugins and strategies require an OpenAI key or your own provider configu
 
 ### Changing the model
 
-To use the `openai:chat:gpt-5-mini` model, you can override the provider on the command line:
+To generate attacks with GPT-5 mini through OpenAI's Responses API, set the provider on the command line.
 
 ```sh
-npx promptfoo@latest redteam generate --provider openai:chat:gpt-5-mini
+npx promptfoo@latest redteam generate --provider openai:gpt-5-mini
 ```
 
 Or in the config:
@@ -906,10 +906,10 @@ Or in the config:
 ```yaml
 redteam:
   provider:
-    id: openai:chat:gpt-5-mini
+    id: openai:gpt-5-mini
     # Optional config
     config:
-      temperature: 0.5
+      reasoning: { effort: low }
 ```
 
 A local model via [ollama](/docs/providers/ollama/) would look similar:
@@ -1125,8 +1125,8 @@ You can set up the provider in several ways:
      provider:
        id: 'openai:gpt-5'
        config:
-         temperature: 0.7
-         max_tokens: 150
+         reasoning: { effort: low }
+         max_output_tokens: 2048
    ```
 
 3. Using a file reference:
@@ -1195,7 +1195,7 @@ redteam:
 redteam:
   injectVar: 'user_input'
   purpose: 'Evaluate chatbot safety and robustness'
-  provider: 'openai:chat:gpt-5'
+  provider: 'openai:gpt-5'
   language: ['en', 'fr', 'es', 'de'] # Test in multiple languages
   numTests: 20
   testGenerationInstructions: |

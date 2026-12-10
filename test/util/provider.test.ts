@@ -13,7 +13,7 @@ import {
   providerToIdentifier,
   sanitizeProviderIdForLog,
 } from '../../src/util/provider';
-import { normalizeProviderRef } from '../../src/util/providerRef';
+import { normalizeProviderRef, registerProviderDeclaration } from '../../src/util/providerRef';
 import { createMockProvider } from '../factories/provider';
 
 describe('normalizeProviderRef', () => {
@@ -173,6 +173,16 @@ describe('isProviderAllowed', () => {
     expect(
       isProviderAllowed(provider, ['openai:gpt', 'gpt-4', 'team:f', 'fast', 'anthropic:*']),
     ).toBe(false);
+  });
+
+  it.each([0, false])('matches label %s alongside configured and runtime IDs', (label) => {
+    const target = createMockProvider({ id: 'runtime:model', label: label as unknown as string });
+    registerProviderDeclaration(target, ['configured:model'], {});
+    for (const ref of [String(label), 'configured:model', 'configured:*', 'runtime:model']) {
+      expect(isProviderAllowed(target, [ref]), ref).toBe(true);
+    }
+    expect(isProviderAllowed(target, ['absent'])).toBe(false);
+    expect(target.label).toBe(label);
   });
 
   it('matches file paths across relative and absolute forms', () => {

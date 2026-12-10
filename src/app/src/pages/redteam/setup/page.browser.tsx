@@ -70,7 +70,7 @@ it('switches the plugin and replaces its cached prompts in a phone strategy prev
   settings().setFullConfig({
     ...settings().config,
     target: { id: '', config: {} },
-    plugins: ['harmful:privacy', plugin],
+    plugins: [{ id: 'harmful:privacy', numTests: 5 }, 'shell-injection', plugin],
     strategies: [strategy],
   });
   vi.spyOn(Math, 'random').mockReturnValue(0);
@@ -90,6 +90,11 @@ it('switches the plugin and replaces its cached prompts in a phone strategy prev
   const dialog = page.getByRole('dialog', { name: 'Meta-Agent Strategic Jailbreak' });
   await expect.element(dialog.getByText('Strategy Preview')).toBeVisible();
   await expect.element(dialog.getByText('Old prompt')).toBeVisible();
+  expect(requests[0]).toHaveProperty('plugin', {
+    id: 'harmful:privacy',
+    config: {},
+    isStatic: true,
+  });
   const docs = dialog.getByRole('link', { name: /Learn more about/ });
   expect(docs.query()).toBeNull();
   const selector = dialog.getByRole('combobox');

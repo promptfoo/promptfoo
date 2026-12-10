@@ -770,6 +770,25 @@ describe('evaluator', () => {
       await expectPage(evaluation, { filterMode: 'errors', filters }, [2]);
     });
 
+    it('matches literal metadata substrings with ASCII case folding', async () => {
+      const rows = [
+        { tag: 'gpt_4 100% marker\\%_ tail\\ x\0z' },
+        { tag: 'gptX4 1000 marker\\AB tail x' },
+        { tag: null },
+        {},
+      ];
+      const eval_ = await storedRows(rows.map((metadata) => ({ metadata })));
+
+      for (const value of ['GPT_4', '100%', 'marker\\%_', 'tail\\', 'X\0Z']) {
+        for (const [operator, expected] of [
+          ['contains', [0]],
+          ['not_contains', [1, 2, 3]],
+        ] as const) {
+          await expectPage(eval_, { filters: [metadata('tag', operator, value)] }, [...expected]);
+        }
+      }
+    });
+
     it('combines metric filters with lowercase OR, AND and an independent search and mode', async () => {
       const response = { output: 'needle' };
       const evaluation = await storedRows([
