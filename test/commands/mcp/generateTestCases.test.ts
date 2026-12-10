@@ -1,26 +1,25 @@
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { runAssertion } from '../../../src/assertions';
 import { registerGenerateTestCasesTool } from '../../../src/commands/mcp/tools/generateTestCases';
-import { synthesizeFromTestSuite } from '../../../src/testCase/synthesis';
+import * as synthesis from '../../../src/testCase/synthesis';
 import { mockProcessEnv } from '../../util/utils';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
-vi.mock('../../../src/testCase/synthesis');
-
 afterEach(() => {
-  vi.mocked(synthesizeFromTestSuite).mockReset();
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
 it('generates assertions that grade structured JSON in safe mode', async () => {
   vi.useFakeTimers();
   onTestFinished(mockProcessEnv({ PROMPTFOO_SAFE_MODE: 'true' }));
-  vi.mocked(synthesizeFromTestSuite).mockResolvedValueOnce([{ item: 'fixture' }]);
+  vi.spyOn(synthesis, 'synthesizeFromTestSuite').mockResolvedValue([{ item: 'fixture' }]);
   const tool = vi.fn();
   registerGenerateTestCasesTool({ tool } as unknown as McpServer);
 
   const run = tool.mock.calls[0][2];
   const response = await run({ prompt: '{{item}}', numTestCases: 1 });
+  expect(response.isError).toBe(false);
   const [test] = JSON.parse(response.content[0].text).data.testCases;
   expect(test.assert).toEqual([{ type: 'is-json' }]);
 
