@@ -964,6 +964,32 @@ describe('Robotics generation controls', () => {
 });
 
 describe('managed tools', () => {
+  it.each([
+    [{ tool_choice: 'none' }, {}, false],
+    [{}, { generationConfig: { toolChoice: 'none' } }, false],
+    [{ tool_choice: 'auto' }, { generation_config: { tool_choice: { mode: 'none' } } }, false],
+    [{ tool_choice: 'none' }, { generation_config: { tool_choice: 'auto' } }, true],
+  ])(
+    'uses the effective native tool choice for search grading (%j, %j)',
+    (generationConfig, passthrough, expected) => {
+      const provider = new GoogleInteractionsProvider('gemini-4-argon', {
+        config: {
+          generationConfig: { maxOutputTokens: 256, ...generationConfig },
+          passthrough: { tools: [{ type: 'google_search' }], ...passthrough },
+        },
+      });
+      expect(provider.hasWebSearchCapability()).toBe(expected);
+    },
+  );
+
+  it.each([
+    [{ maxOutputTokens: 48, max_output_tokens: 96 }, 96],
+    [{ max_output_tokens: 96, maxOutputTokens: 48 }, 48],
+  ] as const)('retains the last nested token alias in %j', async (generationConfig, cap) => {
+    await provider('gemini-4-argon', { generationConfig }).callApi('Hello');
+    expect((await body()).generation_config.max_output_tokens).toBe(cap);
+  });
+
   const configured = { tools: [{ googleSearch: {} }] };
   const mcp = { mcp: { enabled: true } };
   const managed = { passthrough: { tools: search } };
