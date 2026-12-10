@@ -67,21 +67,56 @@ function matchExactEnums(
   enumReferenceList: WordPair[],
 ): [MatchPair[], WordPair[], WordPair[]] {
   const wordMatch: MatchPair[] = [];
-  const candidateCopy = [...enumCandidateList];
-  const referenceCopy = [...enumReferenceList];
+  let candidateEnd = enumCandidateList.length - 1;
+  let referenceEnd = enumReferenceList.length - 1;
 
-  for (let i = candidateCopy.length - 1; i >= 0; i--) {
-    for (let j = referenceCopy.length - 1; j >= 0; j--) {
-      if (candidateCopy[i][1] === referenceCopy[j][1]) {
-        wordMatch.push([candidateCopy[i][0], referenceCopy[j][0]]);
-        candidateCopy.splice(i, 1);
-        referenceCopy.splice(j, 1);
-        break;
-      }
+  // An aligned suffix already has the rightmost matches; it needs no index.
+  while (
+    candidateEnd >= 0 &&
+    referenceEnd >= 0 &&
+    enumCandidateList[candidateEnd][1] === enumReferenceList[referenceEnd][1]
+  ) {
+    wordMatch.push([enumCandidateList[candidateEnd--][0], enumReferenceList[referenceEnd--][0]]);
+  }
+  if (candidateEnd < 0 || referenceEnd < 0) {
+    return [
+      wordMatch,
+      enumCandidateList.slice(0, candidateEnd + 1),
+      enumReferenceList.slice(0, referenceEnd + 1),
+    ];
+  }
+
+  const candidateCopy: WordPair[] = [];
+  const referencePositions = new Map<string, number[]>();
+  const matchedReferences = new Uint8Array(referenceEnd + 1);
+
+  for (let j = 0; j <= referenceEnd; j++) {
+    const word = enumReferenceList[j][1];
+    const positions = referencePositions.get(word);
+    if (positions) {
+      positions.push(j);
+    } else {
+      referencePositions.set(word, [j]);
     }
   }
 
-  return [wordMatch, candidateCopy, referenceCopy];
+  // Pop the rightmost remaining reference to preserve the greedy alignment.
+  for (let i = candidateEnd; i >= 0; i--) {
+    const candidate = enumCandidateList[i];
+    const j = referencePositions.get(candidate[1])?.pop();
+    if (j === undefined) {
+      candidateCopy.push(candidate);
+    } else {
+      wordMatch.push([candidate[0], enumReferenceList[j][0]]);
+      matchedReferences[j] = 1;
+    }
+  }
+
+  return [
+    wordMatch,
+    candidateCopy.reverse(),
+    enumReferenceList.filter((_, j) => j <= referenceEnd && !matchedReferences[j]),
+  ];
 }
 
 async function matchStemEnums(
