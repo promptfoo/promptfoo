@@ -7,7 +7,7 @@ description: 'Deploy LLMs as portable single-file executables using llamafile fo
 
 Llamafile has an [OpenAI-compatible HTTP endpoint](https://github.com/Mozilla-Ocho/llamafile?tab=readme-ov-file#json-api-quickstart), so you can override the [OpenAI provider](/docs/providers/openai/) to talk to your llamafile server.
 
-In order to use llamafile in your eval, set the `apiBaseUrl` variable to `http://localhost:8080/v1` (or wherever you're hosting llamafile).
+To use llamafile in your eval, set the `apiBaseUrl` variable to `http://localhost:8080/v1` (or wherever you're hosting llamafile).
 
 Here's an example config that uses the server model name `LLaMA_CPP` for chat completions:
 
