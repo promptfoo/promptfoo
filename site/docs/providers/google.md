@@ -409,6 +409,8 @@ Use distinct serving models when comparing results. Google can redirect a Gemini
 - `google:gemini-3.8-flash` - Latest Gemini Flash model for coding and agentic workflows ($0.75/1M input, $3.75/1M output through December 31, 2026)
 - `google:gemini-3.6-flash` - Previous-generation Gemini Flash model for coding and agentic tasks ($0.75/1M input, $3.75/1M output through December 31, 2026)
 - `google:gemini-3.5-flash-lite` - Fast, cost-efficient Gemini 3.5 model for high-volume agentic workflows ($0.30/1M input, $2.50/1M output)
+- `google:live:gemini-4-live` - Gemini 4 Live for spoken dialogue with optional background reasoning
+- `google:live:gemini-4-live-translate` - [Gemini 4 Live Translate](#live-translate) for speech translation with optional instructions
 - `google:live:gemini-3.5-live-translate-preview` - Gemini 3.5 Live Translate for real-time audio-to-audio translation with text transcripts ($3.50/1M audio input, $21/1M audio output)
 - `google:gemini-omni-1.1-flash` - Gemini Omni Flash for conversational video generation and editing via the Interactions API
 - `google:gemini-3.1-pro-preview` - Gemini 3.1 Pro preview with improved reasoning and performance ($2/1M input, $12/1M output; $4/$18 above 200K)
@@ -1283,16 +1285,22 @@ Use `google:live:gemini-3.5-transcribe-live` for speech-to-text evals. Supply a 
 
 Use `google:live:gemini-3.8-live` for low-latency dialogue or `google:live:gemini-3.8-live-extended-thinking` for background reasoning. Both default to the `v1alpha` endpoint, audio output, and output transcription (`output.text`), and accept `GOOGLE_API_KEY` or `GEMINI_API_KEY`. Text response modality requests are converted to audio with transcription and billed at audio rates.
 
-Extended Thinking accepts `generationConfig.thinkingConfig.thinkingLevel: LOW` (default), `MEDIUM`, or `HIGH`. Promptfoo sets function declarations to `behavior: NON_BLOCKING` and waits for `interactionStatus: IDLE` before advancing the conversation or returning a result; intermediate spoken updates are included in the transcript. Blocking tools are rejected. The standard 3.8 Live model does not accept `thinkingConfig`; neither model accepts `enableAffectiveDialog` or disabled proactive audio. Finite PCM audio inputs use explicit activity boundaries instead of automatic voice activity detection. See [Google's migration guide](https://ai.google.dev/gemini-api/docs/live-api/thinking) and the [Gemini 3.8 example](https://github.com/promptfoo/promptfoo/blob/main/examples/google-live/promptfooconfig.yaml).
+Extended Thinking accepts `generationConfig.thinkingConfig.thinkingLevel: LOW` (default), `MEDIUM`, or `HIGH`. Promptfoo sets function declarations to `behavior: NON_BLOCKING` and waits for `interactionStatus: IDLE` before advancing the conversation or returning a result. The transcript includes intermediate spoken updates. Blocking tools are rejected. The standard 3.8 Live model does not accept `thinkingConfig`. Neither model accepts `enableAffectiveDialog` or disabled proactive audio. Finite PCM audio inputs use explicit activity boundaries instead of automatic voice activity detection. See [Google's migration guide](https://ai.google.dev/gemini-api/docs/live-api/thinking).
 
 ### Using the Live Provider
 
-Access the Google Live API by specifying the model with the 'live' service type:
+[Gemini 4 Live](https://aistudio.google.com/docs/models/gemini-4-live) uses the `v1beta` Live API and returns audio with a transcript in `output.text`. Omit `thinkingLevel` or set it to `MINIMAL` for fast dialogue. Set it to `LOW`, `MEDIUM`, or `HIGH` for background reasoning. In these modes, promptfoo requires non-blocking tools and waits for `interactionStatus: IDLE` before grading the transcript. See the [Gemini Live comparison example](https://github.com/promptfoo/promptfoo/blob/main/examples/google-live/promptfooconfig.yaml).
 
 ```yaml
 providers:
-  - google:live:gemini-3.8-live
+  - id: google:live:gemini-4-live
+    config:
+      generationConfig:
+        thinkingConfig:
+          thinkingLevel: LOW
 ```
+
+Use `generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName` for a preset voice. Set `generationConfig.proactivity.proactiveVideo: true` for proactive responses to video frames. Proactive audio is always enabled.
 
 Supply video as individual `image/jpeg` or `image/png` frames. Promptfoo paces them at one frame per second. For model replacements and shutdown dates, see [Gemini API deprecations](https://ai.google.dev/gemini-api/docs/deprecations).
 
@@ -1312,6 +1320,25 @@ providers:
 It supports text, image, video-frame, and raw PCM audio input plus function calling, Search grounding,
 and thinking. It does not support caching, code execution, computer use, file search, Maps grounding,
 structured output, or URL context.
+
+### Live Translate
+
+Use [Gemini 4 Live Translate](https://aistudio.google.com/docs/live-api/live-translate) for speech translation. Supply base64-encoded 16-bit mono PCM at 16 kHz. Set `outputAudioTranscription: {}` to grade the translated speech in `output.text`. You can guide terminology or formality with `systemInstruction`. The model accepts audio input only and does not support tools or thinking.
+
+```yaml
+providers:
+  - id: google:live:gemini-4-live-translate
+    config:
+      systemInstruction: Keep product names in English.
+      generationConfig:
+        translationConfig:
+          targetLanguageCode: es
+        outputAudioTranscription: {}
+
+prompts:
+  - |
+    [{"role":"user","parts":[{"inlineData":{"mimeType":"audio/pcm;rate=16000","data":"{{audio_base64}}"}}]}]
+```
 
 ### Gemini 3.5 Live Translate
 
@@ -1425,11 +1452,11 @@ See [Google's Live API capabilities](https://ai.google.dev/gemini-api/docs/live-
 Try the examples:
 
 ```sh
-# Initialize the Gemini 3.8 Live comparison
+# Compare Gemini Live thinking levels
 promptfoo init --example google-live
 cd google-live
 
-# Grade both models' spoken-response transcripts
+# Grade both spoken-response transcripts
 promptfoo eval -c promptfooconfig.yaml --no-cache -j 1
 
 # Audio generation example
