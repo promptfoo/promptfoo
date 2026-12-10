@@ -1,39 +1,36 @@
-import { mockClipboard } from '@app/tests/browserMocks';
+import { ToastProvider } from '@app/contexts/ToastContext';
 import { render, screen } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import Convert from 'ansi-to-html';
+import { expect, it, vi } from 'vitest';
 import { LogViewer } from './LogViewer';
 
-vi.mock('@app/hooks/useToast', () => ({
-  useToast: () => ({
-    showToast: vi.fn(),
-  }),
-}));
+it('wraps long log lines without forcing horizontal overflow', () => {
+  const line = 'unbroken'.repeat(100);
+  render(
+    <ToastProvider>
+      <LogViewer logs={[line]} />
+    </ToastProvider>,
+  );
 
-describe('LogViewer', () => {
-  beforeEach(() => {
-    mockClipboard();
-  });
+  const content = screen.getByText(line);
+  expect(content.parentElement).toHaveClass('overflow-y-auto', 'overflow-x-hidden');
+  expect(content).toHaveClass('whitespace-pre-wrap', 'break-words');
+  expect(content).not.toHaveClass('min-w-max');
+});
 
-  afterEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it('should wrap long log lines instead of forcing horizontal overflow', () => {
-    const longLogLine =
-      'this_is_a_very_long_log_line_that_should_definitely_overflow_the_container_'.repeat(10);
-    const logs = ['A normal log line.', longLogLine, 'Another normal log line.'];
-
-    const { container } = render(<LogViewer logs={logs} />);
-
-    const logTextElement = screen.getByText(new RegExp(longLogLine));
-    const logContent = logTextElement.closest('div');
-    const logContainerOuter = container.querySelector('.overflow-y-auto');
-
-    expect(logContainerOuter).toBeInTheDocument();
-    expect(logTextElement).toBeInTheDocument();
-    expect(logContainerOuter).toHaveClass('overflow-x-hidden');
-    expect(logContent).toHaveClass('whitespace-pre-wrap');
-    expect(logContent).toHaveClass('break-words');
-    expect(logContent).not.toHaveClass('min-w-max');
-  });
+it.each([false, true])('escapes log HTML even if ANSI conversion fails (%s)', (fail) => {
+  if (fail) {
+    vi.spyOn(Convert.prototype, 'toHtml').mockImplementation(() => {
+      throw new Error('Unable to format log');
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+  }
+  const payload = '<img src="/missing" onerror="alert(1)">';
+  render(
+    <ToastProvider>
+      <LogViewer logs={[payload]} />
+    </ToastProvider>,
+  );
+  expect(screen.getByText(payload)).toBeVisible();
+  expect(screen.queryByRole('img')).not.toBeInTheDocument();
 });

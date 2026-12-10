@@ -11,6 +11,7 @@ import {
 } from '../anthropic/util';
 import { calculateOpenAIUsageCost } from '../openai/billing';
 import { getBedrockGovCloudTextRates } from './openaiGovCloudPricing';
+import { isBedrockErgoProfile } from './routing';
 
 /** A first-party Runtime endpoint determines the billing region, including FIPS and PrivateLink. */
 export function getBedrockRuntimeBillingRegion(region: string, endpoint?: string): string {
@@ -518,6 +519,10 @@ export function isBedrockGrokRuntimeProfile(modelId: string): boolean {
   return /(?:^|:inference-profile\/)(?:us|global)\.xai\.grok-4\.[67]$/.test(modelId.toLowerCase());
 }
 
+function invalidTokenCount(count: number): boolean {
+  return !Number.isSafeInteger(count) || count < 0;
+}
+
 /**
  * Calculate cost based on model and token usage
  */
@@ -541,8 +546,14 @@ export function calculateBedrockCost(
   }
 
   const normalizedModelId = modelId.toLowerCase();
-  // Each commercial GPT-5.6 or GPT-6 system profile goes to the shared Runtime billing table, which owns the
-  // list of priced variants and returns no cost for the others.
+  if (
+    isNovaPromptCachingModel(normalizedModelId) &&
+    ([promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens].some(invalidTokenCount) ||
+      cacheWrite1hTokens !== 0)
+  ) {
+    return undefined;
+  }
+  // The shared Runtime billing table prices supported GPT-5.6 and GPT-6 profiles.
   const gptProfile =
     /^(?:arn:aws:bedrock:([a-z0-9-]+):\d{12}:inference-profile\/)?(us|global)\.openai\.(gpt-(?:5\.6|6(?:\.\d+)?)-[a-z]+)$/.exec(
       normalizedModelId,
@@ -559,7 +570,7 @@ export function calculateBedrockCost(
       (arnRegion && region && arnRegion !== region) ||
       !sourceRegionPattern.test(sourceRegion ?? '') ||
       [inputTokens, promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens].some(
-        (count) => !Number.isSafeInteger(count) || count < 0,
+        invalidTokenCount,
       ) ||
       cacheWrite1hTokens !== 0
     ) {
@@ -609,47 +620,66 @@ export function calculateBedrockCost(
       completionTokens * rates.output
     );
   }
-  // AWS model cards publish separate geo/global cache rates for these Runtime
-  // profiles. Converse inputTokens excludes the separately reported cache tokens.
-  const grok47 = /(?:^|:inference-profile\/)(us|global)\.xai\.grok-4\.7$/.exec(normalizedModelId);
-  const kimi3 = /(?:^|:inference-profile\/)(us|in|global)\.moonshotai\.kimi-k3$/.exec(
-    normalizedModelId,
-  );
-  const glm53 = /(?:^|:inference-profile\/)(us|global)\.zai\.glm-5\.3$/.exec(normalizedModelId);
-  if (grok47 || kimi3 || glm53) {
-    // AWS specifies Kimi's non-default tier multipliers for the US and global profiles.
+  const isGlobalEndpoint =
+    normalizedModelId.startsWith('global.') || normalizedModelId.includes('/global.');
+  const geographicMultiplier = isGlobalEndpoint ? 1 : 1.1;
+  const serviceTierMultiplier =
+    serviceTier?.type === 'priority' ? 1.75 : serviceTier?.type === 'flex' ? 0.5 : 1;
+  // Model cards quote global Standard rates per million tokens. The input count
+  // here excludes the separately metered cache reads and writes.
+  const profileCost = (
+    rates: { input: number; output: number; read: number; write: number },
+    multiplier = geographicMultiplier * serviceTierMultiplier,
+  ) =>
+    ((promptTokens * rates.input +
+      completionTokens * rates.output +
+      cacheReadTokens * rates.read +
+      cacheWriteTokens * rates.write) /
+      1_000_000) *
+    multiplier;
+
+  if (isBedrockErgoProfile(normalizedModelId)) {
+    // Standard and Flex have the same rates, including 30-minute cache writes.
+    // https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html
     if (
-      (kimi3?.[1] === 'in' && serviceTier && serviceTier.type !== 'default') ||
-      (grok47 && cacheWriteTokens > 0)
+      (serviceTier && serviceTier.type !== 'default' && serviceTier.type !== 'flex') ||
+      cacheWrite1hTokens !== 0 ||
+      [promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens].some(invalidTokenCount)
     ) {
       return undefined;
     }
-    const globalProfile = (grok47 ?? kimi3 ?? glm53)?.[1] === 'global';
-    const govCloudGrok =
-      grok47 && (region?.startsWith('us-gov-') || normalizedModelId.startsWith('arn:aws-us-gov:'));
-    // The geographic ID is shared by the commercial and GovCloud partitions.
-    if (grok47 && !globalProfile && !region && !normalizedModelId.startsWith('arn:')) {
+    return profileCost({ input: 1, output: 3, read: 0.03, write: 1.25 }, geographicMultiplier);
+  }
+  if (/(?:^|:inference-profile\/)(us|global)\.xai\.grok-4\.7$/.test(normalizedModelId)) {
+    if (cacheWriteTokens > 0) {
       return undefined;
     }
-    if (govCloudGrok && globalProfile) {
+    const govCloud =
+      region?.startsWith('us-gov-') || normalizedModelId.startsWith('arn:aws-us-gov:');
+    // Grok 4.7's geographic ID is shared by the commercial and GovCloud partitions.
+    if (!isGlobalEndpoint && !region && !normalizedModelId.startsWith('arn:')) {
       return undefined;
     }
-    const rates = grok47
-      ? { input: 2, output: 6, read: 0.5, write: 0 }
-      : kimi3
-        ? { input: 3, output: 15, read: 0.3, write: 3.75 }
-        : { input: 1.68, output: 5.28, read: 0.312, write: 2.1 };
-    const multiplier =
-      (globalProfile ? 1 : govCloudGrok ? 1.32 : 1.1) *
-      (serviceTier?.type === 'priority' ? 1.75 : serviceTier?.type === 'flex' ? 0.5 : 1);
-    return (
-      ((promptTokens * rates.input +
-        completionTokens * rates.output +
-        cacheReadTokens * rates.read +
-        cacheWriteTokens * rates.write) /
-        1_000_000) *
-      multiplier
+    if (govCloud && isGlobalEndpoint) {
+      return undefined;
+    }
+    return profileCost(
+      { input: 2, output: 6, read: 0.5, write: 0 },
+      (govCloud ? 1.32 : geographicMultiplier) * serviceTierMultiplier,
     );
+  }
+  const kimi3 = /(?:^|:inference-profile\/)(us|in|global)\.moonshotai\.kimi-k3$/.exec(
+    normalizedModelId,
+  );
+  if (kimi3) {
+    // AWS specifies Kimi's non-default tier multipliers for the US and global profiles.
+    if (kimi3[1] === 'in' && serviceTier && serviceTier.type !== 'default') {
+      return undefined;
+    }
+    return profileCost({ input: 3, output: 15, read: 0.3, write: 3.75 });
+  }
+  if (/(?:^|:inference-profile\/)(us|global)\.zai\.glm-5\.3$/.test(normalizedModelId)) {
+    return profileCost({ input: 1.68, output: 5.28, read: 0.312, write: 2.1 });
   }
   if (isBedrockGrokRuntimeProfile(normalizedModelId)) {
     // AWS publishes Standard rates for these profiles, with a separate cached-input rate.
@@ -657,9 +687,7 @@ export function calculateBedrockCost(
     if ((serviceTier?.type && serviceTier.type !== 'default') || cacheWriteTokens > 0) {
       return undefined;
     }
-    const globalProfile =
-      normalizedModelId.startsWith('global.') || normalizedModelId.includes('/global.');
-    const [input, output, cachedInput] = globalProfile ? [2, 6, 0.5] : [2.2, 6.6, 0.55];
+    const [input, output, cachedInput] = isGlobalEndpoint ? [2, 6, 0.5] : [2.2, 6.6, 0.55];
     return (
       (promptTokens * input + cacheReadTokens * cachedInput + completionTokens * output) / 1_000_000
     );
@@ -671,16 +699,12 @@ export function calculateBedrockCost(
   // Global endpoints bill at base rate; regional and geo endpoints carry a 10%
   // premium for Claude 4.5+ models. The model ID may be a bare `global.` profile
   // or an inference-profile ARN wrapping it (`arn:...:inference-profile/global....`).
-  const isGlobalEndpoint =
-    normalizedModelId.startsWith('global.') || normalizedModelId.includes('/global.');
   const endpointMultiplier =
     isClaudeRegionalPremiumModel(normalizedModelId) &&
     !isGlobalEndpoint &&
     !hasPublishedRegionalPricing(normalizedModelId, region)
       ? CLAUDE_REGIONAL_ENDPOINT_PREMIUM
       : 1;
-  const serviceTierMultiplier =
-    serviceTier?.type === 'priority' ? 1.75 : serviceTier?.type === 'flex' ? 0.5 : 1;
   const pricingMultiplier = endpointMultiplier * serviceTierMultiplier;
   // Long-context tiers are billed on total input size, which for Anthropic means the uncached
   // prompt plus any cache reads and writes (`input_tokens` excludes cached tokens).
@@ -739,6 +763,7 @@ export function calculateBedrockInvokeModelCost(
     return undefined;
   }
   if (
+    !isBedrockErgoProfile(normalizedModelId) &&
     !isBedrockGrokRuntimeProfile(normalizedModelId) &&
     !isClaudeFableOrMythos5Model(normalizedModelId) &&
     !isClaudeHaiku55Model(normalizedModelId) &&
