@@ -3,11 +3,10 @@ import cliState from '../cliState';
 import { evaluate } from '../evaluator';
 import logger from '../logger';
 import Eval from '../models/eval';
-import { asEvaluateResult } from '../models/evalResult';
 import { generateIdFromPrompt } from '../models/prompt';
 import { OPTIMIZE_PROMPT_SYSTEM_MESSAGE } from '../prompts/index';
 import { getDefaultProviders } from '../providers/defaults';
-import { waitForPromiseWithAbort } from '../providers/shared';
+import { runSuggestionTask } from '../suggestions';
 import {
   type CompletedPrompt,
   type EvaluateResult,
@@ -137,8 +136,8 @@ function createOptimizationExamples(results: EvaluateResult[]) {
 
 function selectPromptFeedback(evalRecord: Eval, promptIndex: number) {
   const rows = evalRecord.results
-    .map((row) => asEvaluateResult(row))
-    .filter((row) => row.promptIdx === promptIndex);
+    .filter((row) => row.promptIdx === promptIndex)
+    .map((row) => row.toEvaluateResult());
   return {
     failures: rows.filter((row) => !row.success).slice(0, MAX_FAILURE_EXAMPLES),
     successes: rows.filter((row) => row.success).slice(0, MAX_SUCCESS_EXAMPLES),
@@ -223,8 +222,6 @@ export async function generateOptimizedPromptCandidates(params: {
 }): Promise<PromptOptimizationCandidate[]> {
   throwIfOptimizationAborted(params.abortSignal);
   const candidateCount = params.candidateCount ?? DEFAULT_CANDIDATE_COUNT;
-  const provider = (await getDefaultProviders()).suggestionsProvider;
-  throwIfOptimizationAborted(params.abortSignal);
   const payload = buildCandidateGenerationPayload({
     prompt: params.prompt,
     failures: params.failures,
@@ -232,16 +229,18 @@ export async function generateOptimizedPromptCandidates(params: {
     candidateCount,
     history: params.history,
   });
-  const response = params.abortSignal
-    ? await waitForPromiseWithAbort(
-        provider.callApi(payload, undefined, { abortSignal: params.abortSignal }),
-        params.abortSignal,
-      ).catch((error) => {
-        throwIfOptimizationAborted(params.abortSignal);
-        throw error;
-      })
-    : await provider.callApi(payload);
-  throwIfOptimizationAborted(params.abortSignal);
+  const { abortSignal } = params;
+  const response = await runSuggestionTask(async () => {
+    const provider = (await getDefaultProviders()).suggestionsProvider;
+    throwIfOptimizationAborted(abortSignal);
+    return abortSignal
+      ? provider.callApi(payload, undefined, { abortSignal })
+      : provider.callApi(payload);
+  }, abortSignal).catch((error) => {
+    throwIfOptimizationAborted(abortSignal);
+    throw error;
+  });
+  throwIfOptimizationAborted(abortSignal);
 
   if (response.error || !response.output) {
     throw new Error(
@@ -709,18 +708,19 @@ function throwIfOptimizationAborted(abortSignal: AbortSignal | undefined): void 
   }
 }
 
-function applyFilterRangeBeforeValidationSplit(
+function selectOptimizationRange(
   config: Partial<UnifiedConfig>,
   testSuite: TestSuite,
   validationSplit: number | undefined,
 ): { filterRangeApplied: boolean; testSuite: TestSuite } {
   const filterRange = config.evaluateOptions?.filterRange;
+  // Implicit tests and scenarios are expanded by the evaluator. Unsplit extensions
+  // also need to run before the range is applied, since they can reorder the tests.
   if (
-    validationSplit === undefined ||
+    filterRange === undefined ||
     testSuite.scenarios?.length ||
-    !Array.isArray(testSuite.tests) ||
-    testSuite.tests.length < 2 ||
-    filterRange === undefined
+    !testSuite.tests?.length ||
+    (testSuite.extensions?.length && (validationSplit === undefined || testSuite.tests.length < 2))
   ) {
     return { filterRangeApplied: false, testSuite };
   }
@@ -796,10 +796,12 @@ export async function optimizePromptTestSuite(
   if (selectedTestSuite.prompts[0].function) {
     throw new Error('Prompt optimization currently supports literal string prompts only.');
   }
-  // Partition an already filtered explicit test set; forwarding the original
-  // range into each partition would apply absolute indices a second time.
-  const { testSuite: partitionableTestSuite, filterRangeApplied } =
-    applyFilterRangeBeforeValidationSplit(config, selectedTestSuite, options.validationSplit);
+  // Count only selected tests, even without a split. Never apply absolute indices twice.
+  const { testSuite: partitionableTestSuite, filterRangeApplied } = selectOptimizationRange(
+    config,
+    selectedTestSuite,
+    options.validationSplit,
+  );
   const { searchTestSuite, validationTestSuite, searchTestCount, validationTestCount } =
     createValidationPartition(partitionableTestSuite, options.validationSplit);
 

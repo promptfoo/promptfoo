@@ -1,394 +1,204 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
 import { Command } from 'commander';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { doOptimize, optimizeCommand } from '../../src/commands/optimize';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { optimizeCommand } from '../../src/commands/optimize';
 import logger from '../../src/logger';
-import { optimizePromptTestSuite } from '../../src/optimizer/promptOptimizer';
 import telemetry from '../../src/telemetry';
-import { resolveConfigs } from '../../src/util/config/load';
-import { setupEnv } from '../../src/util/index';
+import * as time from '../../src/util/time';
+import { createChatCompletion } from '../factories/literalFixtures';
+import { mockHttp } from '../providers/mockHttp';
 
-vi.mock('../../src/optimizer/promptOptimizer', () => ({
-  optimizePromptTestSuite: vi.fn(),
-}));
+const http = mockHttp('OPENAI_');
 
-vi.mock('../../src/telemetry', () => ({
-  default: {
-    record: vi.fn(),
-  },
-}));
+let dir: string;
+let defaultConfig: string;
+let previousExit: typeof process.exitCode;
 
-vi.mock('../../src/util/config/load', () => ({
-  resolveConfigs: vi.fn(),
-}));
+beforeEach(() => {
+  previousExit = process.exitCode;
+  process.exitCode = undefined;
+  dir = mkdtempSync(path.join(os.tmpdir(), 'promptfoo-optimize-cli-'));
+  defaultConfig = path.join(dir, 'config.yaml');
+  const env = path.join(dir, 'config.env');
+  writeFileSync(env, 'OPENAI_API_KEY=config-key\nOPTIMIZE_CONFIG_ONLY=present');
+  const tests = Array.from({ length: 4 }, () => ({
+    assert: [{ type: 'contains', value: 'answer' }],
+  }));
+  writeFileSync(
+    defaultConfig,
+    JSON.stringify({
+      prompts: ['first', 'unused', 'second answer'],
+      providers: [
+        { id: 'echo', label: 'a', prompts: ['first'] },
+        { id: 'echo', label: 'b', prompts: ['second answer'] },
+      ],
+      tests,
+      commandLineOptions: { envPath: env },
+    }),
+  );
+  vi.stubEnv('OPTIMIZE_CONFIG_ONLY', undefined);
+  http.mockImplementation(async () =>
+    Response.json(createChatCompletion('{"candidates":[{"prompt":"suggested answer"}]}')),
+  );
+  vi.spyOn(logger, 'info');
+  vi.spyOn(logger, 'error');
+  vi.spyOn(telemetry, 'record').mockImplementation(() => {});
+});
 
-vi.mock('../../src/util', () => ({
-  printBorder: vi.fn(),
-  setupEnv: vi.fn(),
-}));
+afterEach(() => {
+  process.exitCode = previousExit;
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  rmSync(dir, { recursive: true, force: true });
+});
 
-vi.mock('../../src/logger', () => ({
-  default: {
-    debug: vi.fn(),
-    info: vi.fn(),
-    error: vi.fn(),
-    warn: vi.fn(),
-  },
-}));
+function authorizations() {
+  return new Set(
+    http.mock.calls
+      .filter(([req]) => req.url.includes('/chat/completions'))
+      .map(([req]) => req.headers.get('authorization')),
+  );
+}
 
-vi.mock('../../src/util/promptfooCommand', () => ({
-  promptfooCommand: vi.fn().mockReturnValue('promptfoo init'),
-}));
+function cli(config?: string, ...args: string[]) {
+  const program = new Command().exitOverride();
+  optimizeCommand(program, {}, config);
+  return program.parseAsync(['optimize', ...args], { from: 'user' });
+}
 
-describe('optimize command', () => {
-  beforeEach(() => {
-    vi.resetAllMocks();
-    process.exitCode = undefined;
-    vi.mocked(resolveConfigs).mockResolvedValue({
-      config: {},
-      testSuite: {
-        providers: [],
-        prompts: [{ raw: 'Prompt', label: 'Prompt' }],
-        tests: [{}],
-      },
-      basePath: '',
-    } as any);
-    vi.mocked(optimizePromptTestSuite).mockResolvedValue({
-      baselinePrompt: { label: 'Prompt', raw: 'Prompt', metrics: { score: 0.5 } },
-      bestPrompt: { label: 'Prompt [optimized 1]', raw: 'Better prompt', metrics: { score: 0.8 } },
-      improved: true,
-      candidates: [{ prompt: 'Better prompt', hypothesis: 'Improve clarity.' }],
-    } as any);
-  });
+it('uses the default config, environment and first pair to print the improved prompt', async () => {
+  await cli(defaultConfig);
+  expect(process.exitCode).toBeUndefined();
+  expect(logger.info).toHaveBeenCalledWith('Baseline search: first (0)');
+  expect(authorizations()).toEqual(new Set(['Bearer config-key']));
+  expect(logger.info).toHaveBeenCalledWith('suggested answer');
+  expect(logger.info).toHaveBeenCalledWith('Best search: first [optimized 1] (4)');
+  expect(telemetry.record).toHaveBeenCalledWith(
+    'command_used',
+    expect.objectContaining({ name: 'optimize - started' }),
+  );
+});
 
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.resetAllMocks();
-    process.exitCode = undefined;
-  });
+it('honors explicit selections and environment, reporting held-out scores on a tie', async () => {
+  const env = path.join(dir, 'explicit.env');
+  writeFileSync(env, 'OPENAI_API_KEY=cli-key');
+  await cli(
+    'unused.yaml',
+    '-c',
+    defaultConfig,
+    '--prompt-index',
+    '2',
+    '--provider-index',
+    '1',
+    '--validation-split',
+    '0.25',
+    '--env-file',
+    env,
+  );
+  expect(process.exitCode).toBeUndefined();
+  expect(authorizations()).toEqual(new Set(['Bearer cli-key']));
+  expect(process.env.OPTIMIZE_CONFIG_ONLY).toBeUndefined();
+  expect(logger.info).toHaveBeenCalledWith('Baseline validation: second answer (1)');
+  expect(logger.info).toHaveBeenCalledWith('Best validation: second answer (1)');
+  expect(logger.info).toHaveBeenCalledWith('Best search: second answer (3)');
+  expect(logger.info).toHaveBeenCalledWith('second answer');
+  expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('Baseline remains strongest'));
+  expect(telemetry.record).toHaveBeenCalledWith(
+    'command_used',
+    expect.objectContaining({ name: 'optimize', searchTestCount: 3, validationTestCount: 1 }),
+  );
+});
 
-  it('uses the implicit default config path when -c is omitted', async () => {
-    await doOptimize({
-      defaultConfig: {},
-      defaultConfigPath: 'promptfooconfig.yaml',
-    });
+it.each([
+  ['--prompt-index', '-1'],
+  ['--provider-index', '1.5'],
+  ['--validation-split', '0.75'],
+  ['--validation-split', '0.2typo'],
+])('rejects malformed selections %s %s', async (flag, value) => {
+  await expect(cli(defaultConfig, flag, value)).rejects.toThrow(flag + ' must be');
+});
 
-    expect(setupEnv).toHaveBeenCalledWith(undefined);
-    expect(resolveConfigs).toHaveBeenCalledWith({ config: ['promptfooconfig.yaml'] }, {});
-    expect(optimizePromptTestSuite).toHaveBeenCalledTimes(1);
-    expect(optimizePromptTestSuite).toHaveBeenCalledWith({}, expect.any(Object), {
-      promptIndex: 0,
-      providerIndex: 0,
-      validationSplit: undefined,
-    });
+it('explains how to provide a missing config and fails the command', async () => {
+  await cli();
+  expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('--config'));
+  expect(process.exitCode).toBe(1);
+});
+
+it('reports the available indices on an out-of-range selection', async () => {
+  await cli(defaultConfig, '--provider-index', '2');
+  expect(logger.error).toHaveBeenCalledWith(expect.stringMatching(/Provider index 2.*0-1/));
+  expect(process.exitCode).toBe(1);
+});
+
+it.each([0, 25])(
+  'uses command options including a %i ms delay over eval defaults',
+  async (delay) => {
+    const sleep = vi.spyOn(time, 'sleep').mockResolvedValue(undefined);
+    const tests = Array.from({ length: 5 }, (_, i) => ({ vars: { row: String(i) } }));
+    writeFileSync(
+      defaultConfig,
+      JSON.stringify({
+        providers: ['echo'],
+        prompts: [`start ${delay} {{row}}`],
+        tests,
+        defaultTest: { assert: [{ type: 'contains', value: 'answer' }] },
+        evaluateOptions: { maxConcurrency: 7, repeat: 1, delay: 100, filterRange: '0:4' },
+        commandLineOptions: {
+          maxConcurrency: 3,
+          repeat: 2,
+          delay,
+          filterRange: '1:3',
+          generateSuggestions: true,
+          suggestionsCount: 2,
+        },
+      }),
+    );
+    vi.stubEnv('OPENAI_API_KEY', 'fixture');
+    await cli(defaultConfig);
+    expect(process.exitCode).toBeUndefined();
+    expect(logger.info).toHaveBeenCalledWith(
+      `Best search: start ${delay} {{row}} [optimized 1] (4)`,
+    );
     expect(telemetry.record).toHaveBeenCalledWith(
       'command_used',
-      expect.objectContaining({ name: 'optimize - started' }),
+      expect.objectContaining({ name: 'optimize', searchTestCount: 2, validationTestCount: 0 }),
     );
-  });
+    // Two selected rows, each repeated twice for baseline and both candidate prompts.
+    expect(sleep.mock.calls.map(([ms]) => ms)).toEqual(delay ? Array(12).fill(delay) : []);
+    expect(http.mock.calls.filter(([req]) => req.url.includes('/chat/completions'))).toHaveLength(
+      2,
+    );
+  },
+);
 
-  it('loads config-defined env files when the CLI does not override them', async () => {
-    vi.mocked(resolveConfigs).mockResolvedValue({
-      config: {},
-      testSuite: {
-        providers: [],
-        prompts: [{ raw: 'Prompt', label: 'Prompt' }],
-        tests: [{}],
-      },
-      basePath: '',
-      commandLineOptions: {
-        envPath: '.env.optimize',
-      },
-    } as any);
-
-    await doOptimize({
-      defaultConfig: {},
-      defaultConfigPath: 'promptfooconfig.yaml',
-    });
-
-    expect(setupEnv).toHaveBeenNthCalledWith(1, undefined);
-    expect(setupEnv).toHaveBeenNthCalledWith(2, '.env.optimize');
-  });
-
-  it('keeps explicit CLI env files ahead of config-defined env files', async () => {
-    vi.mocked(resolveConfigs).mockResolvedValue({
-      config: {},
-      testSuite: {
-        providers: [],
-        prompts: [{ raw: 'Prompt', label: 'Prompt' }],
-        tests: [{}],
-      },
-      basePath: '',
-      commandLineOptions: {
-        envPath: '.env.config',
-      },
-    } as any);
-
-    await doOptimize({
-      defaultConfig: {},
-      defaultConfigPath: 'promptfooconfig.yaml',
-      envPath: '.env.cli',
-    });
-
-    expect(setupEnv).toHaveBeenCalledTimes(1);
-    expect(setupEnv).toHaveBeenCalledWith('.env.cli');
-  });
-
-  it('applies commandLineOptions eval settings to optimization', async () => {
-    vi.mocked(resolveConfigs).mockResolvedValue({
-      config: {
-        evaluateOptions: {
-          maxConcurrency: 9,
-        },
-      },
-      testSuite: {
-        providers: [],
-        prompts: [{ raw: 'Prompt', label: 'Prompt' }],
-        tests: Array.from({ length: 5 }, (_, id) => ({ vars: { id } })),
-      },
-      basePath: '',
-      commandLineOptions: {
-        delay: 25,
-        filterRange: '0:4',
-        maxConcurrency: 5,
-        repeat: 2,
-      },
-    } as any);
-
-    await doOptimize({ defaultConfig: {}, defaultConfigPath: 'promptfooconfig.yaml' });
-
-    expect(optimizePromptTestSuite).toHaveBeenCalledWith(
-      {
-        evaluateOptions: {
-          delay: 25,
-          filterRange: '0:4',
-          maxConcurrency: 5,
-          repeat: 2,
-        },
-      },
-      expect.objectContaining({
-        tests: expect.arrayContaining([
-          expect.objectContaining({ vars: { id: expect.any(Number) } }),
-        ]),
+it.each(['SIGINT', 'SIGTERM'] as const)(
+  'cancels suggestions and restores listeners on %s',
+  async (signal) => {
+    writeFileSync(
+      defaultConfig,
+      JSON.stringify({
+        providers: ['echo'],
+        prompts: ['cancel ' + signal],
+        tests: [{ assert: [{ type: 'contains', value: 'answer' }] }],
       }),
-      expect.any(Object),
     );
-    const filteredSuite = vi.mocked(optimizePromptTestSuite).mock.calls[0][1];
-    expect(filteredSuite.tests?.map((test) => test.vars?.id)).toEqual([0, 1, 2, 3, 4]);
-  });
-
-  it('does not merge command prompt-suggestion settings into optimizer eval config', async () => {
-    vi.mocked(resolveConfigs).mockResolvedValue({
-      config: {
-        evaluateOptions: {
-          generateSuggestions: false,
-          suggestionsCount: 4,
-        },
-      },
-      testSuite: {
-        providers: [],
-        prompts: [{ raw: 'Prompt', label: 'Prompt' }],
-        tests: [{}],
-      },
-      basePath: '',
-      commandLineOptions: {
-        generateSuggestions: true,
-        suggestionsCount: 3,
-      },
-    } as any);
-
-    await doOptimize({ defaultConfig: {}, defaultConfigPath: 'promptfooconfig.yaml' });
-
-    expect(optimizePromptTestSuite).toHaveBeenCalledWith(
-      {
-        evaluateOptions: {
-          generateSuggestions: false,
-          suggestionsCount: 4,
-        },
-      },
-      expect.any(Object),
-      expect.any(Object),
-    );
-  });
-
-  it('lets commandLineOptions delay zero disable a positive evaluateOptions delay', async () => {
-    vi.mocked(resolveConfigs).mockResolvedValue({
-      config: { evaluateOptions: { delay: 100, maxConcurrency: 8 } },
-      testSuite: {
-        providers: [],
-        prompts: [{ raw: 'Prompt', label: 'Prompt' }],
-        tests: [{}],
-      },
-      basePath: '',
-      commandLineOptions: { delay: 0, maxConcurrency: 4 },
-    } as any);
-
-    await doOptimize({ defaultConfig: {}, defaultConfigPath: 'promptfooconfig.yaml' });
-
-    expect(optimizePromptTestSuite).toHaveBeenCalledWith(
-      { evaluateOptions: { delay: 0, maxConcurrency: 4 } },
-      expect.any(Object),
-      expect.any(Object),
-    );
-  });
-
-  it('passes validation split through to the optimizer', async () => {
-    await doOptimize({
-      defaultConfig: {},
-      defaultConfigPath: 'promptfooconfig.yaml',
-      validationSplit: 0.2,
+    vi.stubEnv('OPENAI_API_KEY', 'fixture');
+    const before = process.listeners(signal);
+    const other = signal === 'SIGINT' ? 'SIGTERM' : 'SIGINT';
+    const otherBefore = process.listeners(other);
+    http.mockImplementationOnce(async () => {
+      const cancel = process.listeners(signal).find((fn) => !before.includes(fn));
+      cancel?.(signal);
+      return Response.json(createChatCompletion('{"candidates":[{"prompt":"late answer"}]}'));
     });
-
-    expect(optimizePromptTestSuite).toHaveBeenCalledWith({}, expect.any(Object), {
-      promptIndex: 0,
-      providerIndex: 0,
-      validationSplit: 0.2,
-    });
-  });
-
-  it('passes explicit prompt and provider indices through to the optimizer', async () => {
-    await doOptimize({
-      defaultConfig: {},
-      defaultConfigPath: 'promptfooconfig.yaml',
-      promptIndex: 2,
-      providerIndex: 1,
-    });
-
-    expect(optimizePromptTestSuite).toHaveBeenCalledWith({}, expect.any(Object), {
-      promptIndex: 2,
-      providerIndex: 1,
-      validationSplit: undefined,
-    });
-  });
-
-  it('requires a config path when no default config is available', async () => {
-    await expect(
-      doOptimize({
-        defaultConfig: {},
-        defaultConfigPath: undefined,
-      }),
-    ).rejects.toThrow('Could not find a config file.');
-  });
-
-  it('logs validation scores and a non-improving result', async () => {
-    vi.mocked(optimizePromptTestSuite).mockResolvedValue({
-      baselinePrompt: { label: 'Prompt', raw: 'Prompt', metrics: { score: 0.5 } },
-      bestPrompt: { label: 'Prompt', raw: 'Prompt', metrics: { score: 0.5 } },
-      baselineValidationPrompt: {
-        label: 'Prompt',
-        raw: 'Prompt',
-        metrics: { score: 0.4 },
-      },
-      bestValidationPrompt: {
-        label: 'Prompt',
-        raw: 'Prompt',
-        metrics: { score: 0.4 },
-      },
-      improved: false,
-      candidates: [],
-      searchTestCount: 1,
-      validationSplit: 0.2,
-      validationTestCount: 1,
-    } as any);
-
-    await doOptimize({
-      defaultConfig: {},
-      defaultConfigPath: 'promptfooconfig.yaml',
-      validationSplit: 0.2,
-    });
-
-    expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('Baseline validation:'));
-    expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('Best validation:'));
-    expect(logger.info).toHaveBeenCalledWith(
-      expect.stringContaining('Baseline remains strongest.'),
-    );
-  });
-
-  it('parses valid CLI optimizer selections and validation split', async () => {
-    const program = new Command();
-    optimizeCommand(program, {}, 'promptfooconfig.yaml');
-
-    await program.parseAsync([
-      'node',
-      'test',
-      'optimize',
-      '--prompt-index',
-      '2',
-      '--provider-index',
-      '1',
-      '--validation-split',
-      '0.3',
-    ]);
-
-    expect(optimizePromptTestSuite).toHaveBeenCalledWith({}, expect.any(Object), {
-      abortSignal: expect.any(AbortSignal),
-      promptIndex: 2,
-      providerIndex: 1,
-      validationSplit: 0.3,
-    });
-  });
-
-  it.each([
-    ['--prompt-index', '-1', '--prompt-index must be a non-negative integer.'],
-    ['--provider-index', '1.5', '--provider-index must be a non-negative integer.'],
-    [
-      '--validation-split',
-      '0.75',
-      '--validation-split must be greater than 0 and less than or equal to 0.5',
-    ],
-    [
-      '--validation-split',
-      '0.2typo',
-      '--validation-split must be greater than 0 and less than or equal to 0.5',
-    ],
-  ])('rejects invalid %s values', async (flag, value, message) => {
-    const program = new Command();
-    program.exitOverride();
-    optimizeCommand(program, {}, 'promptfooconfig.yaml');
-
-    await expect(program.parseAsync(['node', 'test', 'optimize', flag, value])).rejects.toThrow(
-      message,
-    );
-  });
-
-  it.each(['SIGINT', 'SIGTERM'] as const)(
-    'cancels the active optimization on %s',
-    async (signal) => {
-      const before = process.listeners(signal);
-      vi.mocked(optimizePromptTestSuite).mockImplementationOnce(
-        async (_config, _suite, options) => {
-          process.listeners(signal).find((fn) => !before.includes(fn))!(signal);
-          expect(options?.abortSignal?.aborted).toBe(true);
-          throw new Error('Operation cancelled');
-        },
-      );
-      const program = new Command();
-      optimizeCommand(program, {}, 'input.yaml');
-      await program.parseAsync(['node', 'test', 'optimize']);
-      expect(process.exitCode).toBe(signal === 'SIGINT' ? 130 : 143);
-      expect(process.listeners(signal)).toEqual(before);
-    },
-  );
-
-  it('logs action handler failures and sets the exit code', async () => {
-    vi.mocked(resolveConfigs).mockRejectedValue(new Error('config exploded'));
-    const program = new Command();
-    optimizeCommand(program, {}, 'promptfooconfig.yaml');
-
-    await program.parseAsync(['node', 'test', 'optimize']);
-
-    expect(logger.error).toHaveBeenCalledWith('config exploded');
-    expect(process.exitCode).toBe(1);
-  });
-
-  it('registers a top-level optimize command', () => {
-    const program = new Command();
-    optimizeCommand(program, {}, 'promptfooconfig.yaml');
-
-    const command = program.commands[0];
-    expect(command.name()).toBe('optimize');
-    expect(command.description()).toBe('Optimize one prompt against one configured provider');
-    expect(command.options.some((option) => option.long === '--prompt-index')).toBe(true);
-    expect(command.options.some((option) => option.long === '--provider-index')).toBe(true);
-    expect(command.options.some((option) => option.long === '--validation-split')).toBe(true);
-  });
-});
+    await cli(defaultConfig);
+    expect(process.exitCode).toBe(signal === 'SIGINT' ? 130 : 143);
+    expect(logger.error).toHaveBeenCalledWith('Operation cancelled');
+    expect(logger.info).not.toHaveBeenCalledWith('late answer');
+    expect(process.listeners(signal)).toEqual(before);
+    expect(process.listeners(other)).toEqual(otherBefore);
+  },
+);
