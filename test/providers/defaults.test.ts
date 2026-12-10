@@ -20,7 +20,7 @@ import {
   hasCodexDefaultCredentials,
 } from '../../src/providers/openai/codexDefaults';
 import { providerRegistry } from '../../src/providers/providerRegistry';
-import { createResponseMessage } from '../factories/literalFixtures';
+import { createCompletedResponse, createResponseMessage } from '../factories/literalFixtures';
 import { createMockProvider } from '../factories/provider';
 import { mockProcessEnv } from '../util/utils';
 import { mockHttp } from './mockHttp';
@@ -91,6 +91,12 @@ function defaults(source: 'process' | 'scoped', env: EnvOverrides) {
     return getDefaultProviders();
   }
   return getDefaultProviders(env);
+}
+async function responses(provider: ApiProvider) {
+  send.mockResolvedValueOnce(Response.json(createCompletedResponse('{"answer":"ok"}')));
+  const result = await provider.callApi('Question');
+  expect(result.output, result.error).toBe('{"answer":"ok"}');
+  return request().json();
 }
 async function chat(provider: ApiProvider) {
   send.mockResolvedValueOnce(Response.json(chatReply));
@@ -316,21 +322,22 @@ it.each(['GEMINI_API_KEY', 'MISTRAL_API_KEY', 'Codex'])(
     const p = await getDefaultProviders();
     for (const role of roles) {
       mockProcessEnv({ OPENAI_MAX_COMPLETION_TOKENS: undefined });
-      const body = await chat(p[role]);
-      expect(request().url).toBe(openai + 'chat/completions');
+      const body = await responses(p[role]);
+      expect(request().url).toBe(openai + 'responses');
       expect(request().headers.get('authorization')).toBe('Bearer openai-key');
       expect(body.model).toBe('gpt-6-sol');
-      expect(body.response_format).toEqual(
+      expect(body.store).toBe(false);
+      expect(body.text?.format).toEqual(
         role === 'gradingJsonProvider' || role === 'synthesizeProvider'
           ? { type: 'json_object' }
-          : undefined,
+          : { type: 'text' },
       );
       expect(body).not.toHaveProperty('temperature');
       expect(body).not.toHaveProperty('max_tokens');
       expect(body).not.toHaveProperty('max_completion_tokens');
       mockProcessEnv({ OPENAI_MAX_COMPLETION_TOKENS: '4000' });
-      const capped = await chat(p[role]);
-      expect(capped.max_completion_tokens).toBe(4000);
+      const capped = await responses(p[role]);
+      expect(capped.max_output_tokens).toBe(4000);
       expect(capped).not.toHaveProperty('max_tokens');
     }
     expect(p.embeddingProvider.id()).toBe(embedding);
@@ -445,11 +452,12 @@ it.each(['process', 'scoped'] as const)(
     mockProcessEnv({ OPENAI_API_KEY: 'ambient', XAI_API_KEY: 'ambient' });
     const p = await defaults(source, { XAI_API_KEY: 'xai-key', OPENAI_API_KEY: '' });
     for (const role of roles) {
-      expect((await chat(p[role])).model).toBe('grok-4.3');
-      expect(request().url).toBe(xai + 'chat/completions');
+      expect((await responses(p[role])).model).toBe('grok-4.3');
+      expect(request().url).toBe(xai + 'responses');
       expect(request().headers.get('authorization')).toBe('Bearer xai-key');
     }
     expect(p.webSearchProvider?.id()).toBe('xai:responses:grok-4.3');
+    expect(p.webSearchProvider?.config?.store).toBe(false);
     expect(p.embeddingProvider.id()).toBe(embedding);
     expect(
       (await (p.embeddingProvider as ApiEmbeddingProvider).callEmbeddingApi('doc')).error,

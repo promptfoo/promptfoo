@@ -1,6 +1,8 @@
 import { isGpt6Model } from './openai/gpt6';
 import { shouldDefaultToOpenAiResponses } from './openai/routing';
 
+export { OPENAI_SHORTHAND_TOKEN_LIMIT_FIELDS } from './openai/outputLimit';
+
 const NON_BASE_MODEL_PROVIDERS = ['http', 'ws', 'mcp', 'n8n', 'https', 'webhook', 'file', 'exec'];
 
 export const isFoundationModelProvider = (providerId: string) => {
