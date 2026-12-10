@@ -101,10 +101,10 @@ export function matchesScriptFileExtension(reference: string, fileExtension: str
     fileExists: fileExistsAtBasePath,
   });
   if (fileExtension === 'py') {
-    // The portable provider contract also gives a Python suffix priority over Ruby.
+    // Only a literal lowercase .py selector has legacy precedence over Ruby.
     return (
       isPythonFile(filePath, { reference: true }) ||
-      (filePath.endsWith('.rb') && isPythonFile(reference, { reference: true }))
+      (filePath.endsWith('.rb') && reference.endsWith('.py'))
     );
   }
   return filePath.endsWith(`.${fileExtension}`);
