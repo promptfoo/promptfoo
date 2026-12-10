@@ -138,9 +138,8 @@ function getProviderEnvAliasGroups(
   config?: ProviderOptions['config'],
   env?: ProviderOptions['env'],
 ): readonly (readonly string[])[] {
-  const isGeminiImage = /^(?:google|palm):(?:image:)?(?:[^:]*-image|gemini-nano-banana-2\.1$)/.test(
-    providerPath,
-  );
+  const isGeminiImage =
+    /^(?:google|palm):(?:image:)?(?:[^:]*-image|gemini-nano-banana-[^:]+$)/.test(providerPath);
   if (
     (isGeminiImage && determineGoogleVertexMode(config ?? {}, env)) ||
     (config?.vertexai === true &&
