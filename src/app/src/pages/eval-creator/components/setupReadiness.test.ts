@@ -331,3 +331,10 @@ it('checks large unbalanced loop templates without catastrophic backtracking', (
   expect(performance.now() - start).toBeLessThan(1000);
   expect(result.requiredVariables).toEqual(['y']);
 });
+
+it('requires a character count before running', () => {
+  expect(ready({ tests: [{ assert: [{ type: 'character-count' }] }] }).isReadyToRun).toBe(false);
+  expect(
+    ready({ tests: [{ assert: [{ type: 'character-count', value: { max: 120 } }] }] }).isReadyToRun,
+  ).toBe(true);
+});

@@ -247,3 +247,15 @@ it('returns the first failing check in authored order, descending into sets', ()
   ).toBeUndefined();
   expect(getFirstRunnableAssertionValueError(undefined)).toBeUndefined();
 });
+
+it.each(['character-count', 'not-character-count'] as const)(
+  '%s validates exact counts and ranges',
+  (type) => {
+    for (const value of [undefined, -1, 1.5, { min: 2, max: 1 }, { max: '9' }]) {
+      expect(error(type, value)).toBeDefined();
+    }
+    for (const value of [0, 3, { min: 2 }, { max: 4 }, { min: 2, max: 2 }]) {
+      expect(error(type, value)).toBeUndefined();
+    }
+  },
+);

@@ -615,3 +615,10 @@ Turn 3: Expected tool "execute_create"
     });
   });
 });
+
+it('counts an astral code point once', async () => {
+  expect(await grade({ type: 'character-count', value: 3 }, 'A😀B')).toMatchObject({
+    pass: true,
+    score: 1,
+  });
+});
