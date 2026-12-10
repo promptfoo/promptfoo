@@ -41,7 +41,11 @@ import { readFilters, renderEnvOnlyInObject } from '../../util/index';
 import invariant from '../../util/invariant';
 import { PromptSchema } from '../../validators/prompts';
 import { filterPrompts } from '../eval/filterPrompts';
-import { filterProviderConfigs, getProviderIdAndLabel } from '../eval/filterProviders';
+import {
+  excludedProviderIdentities,
+  filterProviderConfigs,
+  getProviderIdAndLabel,
+} from '../eval/filterProviders';
 import { filterTests } from '../eval/filterTests';
 import { promptfooCommand } from '../promptfooCommand';
 import { preserveTracingCredentialReferences } from '../sanitizer';
@@ -1161,7 +1165,12 @@ async function resolveLoadedConfig(
   // Filter providers BEFORE instantiation to avoid loading providers that won't be used.
   // Filtering on resolved configs allows matching by provider id/label from file-based providers.
   const filterOption = cmdObj.filterProviders || cmdObj.filterTargets;
-  const filteredProviderConfigs = filterProviderConfigs(cliFilteredProviderConfigs, filterOption);
+  const excluded: ReturnType<typeof getProviderIdAndLabel>[] = [];
+  const filteredProviderConfigs = filterProviderConfigs(
+    cliFilteredProviderConfigs,
+    filterOption,
+    excluded,
+  );
 
   if (
     filterOption &&
@@ -1201,6 +1210,9 @@ async function resolveLoadedConfig(
     env: runtimeEnv,
     basePath,
   });
+  if (excluded.length) {
+    excludedProviderIdentities.set(parsedProviders, excluded);
+  }
   const testConfigs = await readTestSources(
     testSources?.length
       ? testSources
