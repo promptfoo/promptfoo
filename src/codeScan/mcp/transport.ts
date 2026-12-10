@@ -6,6 +6,7 @@
  * - Listens to socket → writes to MCP stdin
  */
 
+import { StringDecoder } from 'node:string_decoder';
 import type { ChildProcess } from 'child_process';
 
 import { type Socket } from 'socket.io-client';
@@ -50,7 +51,7 @@ interface WireIdMapping {
  * Bridge between MCP stdio and socket.io
  */
 export class SocketIoMcpBridge {
-  private readBuffer = '';
+  private stopBridging?: () => void;
   private wireIdSeq = 0; // Sequence counter for unique wire IDs
   private wireIdMap = new Map<string, WireIdMapping>(); // Wire ID → original ID mapping
 
@@ -68,46 +69,30 @@ export class SocketIoMcpBridge {
       throw new SocketIoMcpBridgeError('Socket must be connected before starting bridge');
     }
 
-    logger.debug(`Using existing socket connection (id: ${this.socket.id})`);
-    this.startBridging();
-  }
-
-  /**
-   * Start bridging MCP stdio and socket.io
-   */
-  private startBridging(): void {
-    if (!this.socket) {
-      throw new SocketIoMcpBridgeError('Socket not initialized');
+    if (this.stopBridging) {
+      return;
     }
 
-    // Only return responses to requests the scanner actually made.
-    this.mcpProcess.stdout?.on('data', (chunk: Buffer) => {
-      this.readBuffer += chunk.toString('utf8');
-
-      // Process complete lines (JSON-RPC messages are newline-delimited)
-      while (true) {
-        const newlineIndex = this.readBuffer.indexOf('\n');
-        if (newlineIndex === -1) {
-          break;
-        }
-
-        const line = this.readBuffer.slice(0, newlineIndex);
-        this.readBuffer = this.readBuffer.slice(newlineIndex + 1);
-
+    let partial = '';
+    const decoder = new StringDecoder('utf8');
+    const onData = (chunk: Buffer) => {
+      const lines = decoder.write(chunk).split('\n');
+      lines[0] = partial + lines[0];
+      partial = lines.pop()!;
+      for (const line of lines) {
         if (!line.trim()) {
-          continue; // Skip empty lines
+          continue;
         }
-
         try {
           this.handleServerMessage(line);
         } catch (_error) {
           logger.debug('Failed to process filesystem MCP output');
         }
       }
-    });
+    };
 
     // Allow the scanner to control a read-only MCP client session.
-    this.socket.on('mcp:request', (message: JsonRpcMessage) => {
+    const onRequest = (message: JsonRpcMessage) => {
       try {
         const { id, method, params, _batch_id } = message;
         if (
@@ -151,14 +136,19 @@ export class SocketIoMcpBridge {
           this.wireIdMap.set(wireId, { batchId, originalId: id, method });
           forwarded.id = wireId;
         }
-        // Write JSON-RPC message to MCP stdin with newline
-        const jsonLine = JSON.stringify(forwarded) + '\n';
-        this.mcpProcess.stdin?.write(jsonLine);
+        this.mcpProcess.stdin?.write(JSON.stringify(forwarded) + '\n');
       } catch {
         logger.error('Failed to forward filesystem MCP request');
       }
-    });
+    };
 
+    const { socket, mcpProcess } = this;
+    this.stopBridging = () => {
+      socket.off('mcp:request', onRequest);
+      mcpProcess.stdout?.off('data', onData);
+    };
+    mcpProcess.stdout?.on('data', onData);
+    socket.on('mcp:request', onRequest);
     logger.debug('MCP ↔ Socket.io bridge active');
   }
 
@@ -228,9 +218,9 @@ export class SocketIoMcpBridge {
   async disconnect(): Promise<void> {
     logger.debug('Stopping MCP bridge...');
 
-    // Clear wire ID map to prevent stale mappings
+    this.stopBridging?.();
+    this.stopBridging = undefined;
     this.wireIdMap.clear();
-    this.wireIdSeq = 0;
 
     logger.debug('MCP bridge stopped');
   }

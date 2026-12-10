@@ -1,19 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { runAssertion } from '../../src/assertions/index';
+import { createMockProvider } from '../factories/provider';
 
-import type { ApiProvider, ProviderResponse } from '../../src/types/index';
-
-const targetProvider = {
-  id: () => 'target',
-  callApi: async () => ({ output: 'unused' }),
-} as ApiProvider;
-
-function grader(response: ProviderResponse): ApiProvider {
-  return {
-    id: () => 'grader',
-    callApi: async () => response,
-  } as ApiProvider;
-}
+import type { ProviderResponse } from '../../src/types/index';
 
 async function runClosedQa(
   response: ProviderResponse,
@@ -21,9 +10,8 @@ async function runClosedQa(
 ) {
   return runAssertion({
     prompt: 'question',
-    provider: targetProvider,
     assertion: { type, value: 'criterion' },
-    test: { options: { provider: grader(response) }, vars: {} },
+    test: { options: { provider: createMockProvider({ response }) }, vars: {} },
     providerResponse: { output: 'answer' },
   });
 }

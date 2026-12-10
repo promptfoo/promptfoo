@@ -35,13 +35,10 @@ function isErrorSpan(span: TraceSpan): boolean {
       }
     }
 
-    // Check for HTTP status codes in attributes (handle both string and number types)
-    const httpStatusCode = span.attributes['http.status_code'];
-    if (httpStatusCode !== undefined && httpStatusCode !== null) {
-      const statusCodeNum = Number(httpStatusCode);
-      if (!isNaN(statusCodeNum) && statusCodeNum >= 400) {
-        return true;
-      }
+    const httpStatusCode =
+      span.attributes['http.response.status_code'] ?? span.attributes['http.status_code'];
+    if (Number(httpStatusCode) >= 400) {
+      return true;
     }
 
     // Check for OTEL standard error attributes
@@ -62,6 +59,18 @@ function isErrorSpan(span: TraceSpan): boolean {
   }
 
   return false;
+}
+
+function validateErrorLimits(maxCount?: number, maxPercentage?: number): void {
+  if (maxCount !== undefined && (!Number.isInteger(maxCount) || maxCount < 0)) {
+    throw new Error('trace-error-spans max_count must be a non-negative integer');
+  }
+  if (
+    maxPercentage !== undefined &&
+    (!Number.isFinite(maxPercentage) || maxPercentage < 0 || maxPercentage > 100)
+  ) {
+    throw new Error('trace-error-spans max_percentage must be a number between 0 and 100');
+  }
 }
 
 export const handleTraceErrorSpans = ({
@@ -90,6 +99,7 @@ export const handleTraceErrorSpans = ({
     attributes = objValue.attributes;
   }
 
+  validateErrorLimits(maxCount, maxPercentage);
   if (maxCount === undefined && maxPercentage === undefined) {
     maxCount = 0; // Default to no errors allowed
   }

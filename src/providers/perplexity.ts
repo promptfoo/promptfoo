@@ -122,8 +122,17 @@ function normalizePerplexityCitations(citations: unknown[]): unknown[] {
  * and adds custom cost calculation.
  */
 export class PerplexityProvider extends OpenAiChatCompletionProvider {
+  hasWebSearchCapability(): boolean {
+    return true;
+  }
+
   public modelName: string;
   public config: any;
+
+  // Reported as 'openai' for billing and error parsing, so opt out of OpenAI-Organization here.
+  override getOrganization(): undefined {
+    return undefined;
+  }
 
   constructor(modelName: string, providerOptions: PerplexityProviderOptions = {}) {
     // Handle the case when config is nested inside config

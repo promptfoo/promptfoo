@@ -26,6 +26,11 @@ export const handleTraceSpanCount = ({
   }
 
   const { pattern, min, max, attributes } = value;
+  for (const bound of [min, max]) {
+    if (bound !== undefined && (!Number.isInteger(bound) || bound < 0)) {
+      throw new Error('trace-span-count min and max must each be a non-negative integer');
+    }
+  }
   if (min !== undefined && max !== undefined && min > max) {
     throw new Error('trace-span-count minimum must not exceed maximum');
   }
