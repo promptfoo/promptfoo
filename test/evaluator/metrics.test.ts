@@ -1,64 +1,55 @@
-import { createTokenOutput } from '../factories/literalFixtures';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 
-import './setup';
-
-import { randomUUID } from 'crypto';
-
-import { beforeEach, expect, it, vi } from 'vitest';
-import { handleRedteam } from '../../src/assertions/redteam';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import * as grading from '../../src/assertions/redteam';
+import cliState from '../../src/cliState';
 import { evaluate } from '../../src/evaluator';
-import { runExtensionHook } from '../../src/evaluatorHelpers';
+import * as evaluatorHelpers from '../../src/evaluatorHelpers';
+import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
+import { EvalEvaluationStore } from '../../src/node/evaluationStore';
 import telemetry from '../../src/telemetry';
 import { type ApiProvider, ResultFailureReason, type TestSuite } from '../../src/types/index';
+import { createMockProvider } from '../factories/provider';
 import { createDeferred } from '../util/utils';
-import { mockApiProvider, toPrompt } from './helpers';
-import { describeEvaluator } from './lifecycle';
+import { evaluateSuite, toPrompt } from './helpers';
 
-const createErrorMetricTest = (errorValue: number) => ({
-  vars: { errorValue },
-  assert: [
-    {
-      type: 'javascript' as const,
-      value: 'context.vars.errorValue',
-      metric: 'APE',
-    },
-  ],
-});
-
-vi.mock('../../src/assertions/redteam', () => ({
-  handleRedteam: vi.fn(),
-}));
-
-describeEvaluator('evaluator metrics and scoring', () => {
-  beforeEach(() => {
-    vi.mocked(handleRedteam)
-      .mockReset()
-      .mockResolvedValue({ pass: true, score: 1, reason: 'Fixture category only' });
+describe('evaluator metrics and scoring', () => {
+  beforeAll(async () => {
+    await runDbMigrations();
   });
-
+  afterEach(() => {
+    cliState.resume = false;
+    vi.restoreAllMocks();
+  });
   it.each([
     ['promptfoo:redteam:pii', 'promptfoo:redteam:pii'],
     ['promptfoo:redteam:policy', 'promptfoo:redteam:policy'],
     ['promptfoo:redteam:fixture-private-label', 'custom'],
   ])('preserves only registered assertion category %s', async (type, category) => {
-    const record = vi.spyOn(telemetry, 'record');
+    vi.spyOn(grading, 'handleRedteam').mockResolvedValue({
+      pass: true,
+      score: 1,
+      reason: 'Fixture category only',
+    });
+    const record = vi.spyOn(telemetry, 'record').mockImplementation(() => {});
     const suite: TestSuite = {
-      providers: [mockApiProvider],
+      providers: [createMockProvider()],
       prompts: [toPrompt('Hello fixture')],
       tests: [{ assert: [{ type: type as 'promptfoo:redteam:pii' }] }],
     };
-    const evalRecord = await Eval.create({}, suite.prompts, { id: randomUUID() });
-    await evaluate(suite, evalRecord, {});
+    await evaluateSuite(suite);
     const event = record.mock.calls.find(([name]) => name === 'eval_ran')?.[1];
     expect(event).toMatchObject({ assertionTypes: [category] });
     expect(JSON.stringify(event)).not.toContain('fixture-private');
   });
 
   it('retains the built-in category for assertion sets', async () => {
-    const record = vi.spyOn(telemetry, 'record');
+    const record = vi.spyOn(telemetry, 'record').mockImplementation(() => {});
     const suite: TestSuite = {
-      providers: [mockApiProvider],
+      providers: [createMockProvider()],
       prompts: [toPrompt('Hello fixture')],
       tests: [
         {
@@ -71,20 +62,20 @@ describeEvaluator('evaluator metrics and scoring', () => {
         },
       ],
     };
-    const evalRecord = await Eval.create({}, suite.prompts, { id: randomUUID() });
-    await evaluate(suite, evalRecord, {});
+    await evaluateSuite(suite);
     const event = record.mock.calls.find(([name]) => name === 'eval_ran')?.[1];
     expect(event).toMatchObject({ assertionTypes: ['assert-set'], numPasses: 1 });
   });
 
   it('emits bounded provider and assertion categories without changing evaluation counters', async () => {
-    const record = vi.spyOn(telemetry, 'record');
+    const record = vi.spyOn(telemetry, 'record').mockImplementation(() => {});
     const providers = [
       'manual-input',
       'agent-provider',
       'fixture-private-team:private-endpoint',
       'minimax:private-model',
       'moonshot:private-model',
+      'typesafe:private-model',
       'novita:private-model',
       'elevenlabs:private-voice',
       'file:///fixture/local-provider.js',
@@ -115,8 +106,7 @@ describeEvaluator('evaluator metrics and scoring', () => {
         },
       ],
     };
-    const evalRecord = await Eval.create({}, suite.prompts, { id: randomUUID() });
-    await evaluate(suite, evalRecord, {});
+    await evaluateSuite(suite);
     const event = record.mock.calls.find(([name]) => name === 'eval_ran')?.[1];
     expect(event).toMatchObject({
       providerPrefixes: [
@@ -133,6 +123,7 @@ describeEvaluator('evaluator metrics and scoring', () => {
         'moonshot',
         'novita',
         'orcarouter',
+        'typesafe',
       ],
       assertionTypes: ['contains', 'not-contains'],
       numPasses: providers.length,
@@ -145,332 +136,16 @@ describeEvaluator('evaluator metrics and scoring', () => {
   });
 
   it('categorizes unrecognized assertion types without emitting their names', async () => {
-    const record = vi.spyOn(telemetry, 'record');
+    const record = vi.spyOn(telemetry, 'record').mockImplementation(() => {});
     const suite: TestSuite = {
-      providers: [mockApiProvider],
+      providers: [createMockProvider()],
       prompts: [toPrompt('Hello fixture')],
       tests: [{ assert: [{ type: 'fixture-private-assertion' as 'contains', value: 'Hello' }] }],
     };
-    const evalRecord = await Eval.create({}, suite.prompts, { id: randomUUID() });
-    await evaluate(suite, evalRecord, {});
+    await evaluateSuite(suite);
     const event = record.mock.calls.find(([name]) => name === 'eval_ran')?.[1];
     expect(event).toMatchObject({ assertionTypes: ['custom'] });
     expect(JSON.stringify(event)).not.toContain('fixture-private');
-  });
-
-  it('evaluator should count named score assertions per metric', async () => {
-    const testSuite: TestSuite = {
-      providers: [mockApiProvider],
-      prompts: [toPrompt('Test prompt for namedScoresCount')],
-      tests: [
-        {
-          vars: { var1: 'value1' },
-          assert: [
-            {
-              type: 'equals',
-              value: 'Test output',
-              metric: 'Accuracy',
-            },
-            {
-              type: 'contains',
-              value: 'Test',
-              metric: 'Accuracy',
-            },
-            {
-              type: 'javascript',
-              value: 'output.length > 0',
-              metric: 'Completeness',
-            },
-          ],
-        },
-      ],
-    };
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    await evaluate(testSuite, evalRecord, {});
-    const summary = await evalRecord.toEvaluateSummary();
-
-    expect(summary.results).toHaveLength(1);
-    const result = summary.results[0];
-
-    // Use toMatchObject pattern to avoid conditional expects
-    expect(evalRecord.prompts).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          provider: result.provider.id,
-          metrics: expect.objectContaining({
-            namedScoresCount: expect.objectContaining({
-              Accuracy: 2,
-              Completeness: 1,
-            }),
-          }),
-        }),
-      ]),
-    );
-  });
-
-  it('evaluator should count named scores with template metric variables per assertion', async () => {
-    const testSuite: TestSuite = {
-      providers: [mockApiProvider],
-      prompts: [toPrompt('Test prompt for template metrics')],
-      tests: [
-        {
-          vars: { metricCategory: 'Accuracy' },
-          assert: [
-            {
-              type: 'equals',
-              value: 'Test output',
-              metric: '{{metricCategory}}',
-            },
-            {
-              type: 'contains',
-              value: 'Test',
-              metric: '{{metricCategory}}',
-            },
-          ],
-        },
-        {
-          vars: { metricCategory: 'Accuracy' },
-          assert: [
-            {
-              type: 'javascript',
-              value: 'output.length > 0',
-              metric: '{{metricCategory}}',
-            },
-          ],
-        },
-      ],
-    };
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    await evaluate(testSuite, evalRecord, {});
-
-    expect(evalRecord.prompts).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          metrics: expect.objectContaining({
-            namedScores: expect.objectContaining({
-              Accuracy: expect.any(Number),
-            }),
-            namedScoresCount: expect.objectContaining({
-              Accuracy: 3, // 2 assertions in the first test + 1 in the second
-            }),
-          }),
-        }),
-      ]),
-    );
-  });
-
-  it('evaluator should preserve weighted named score totals alongside prompt denominators', async () => {
-    const testSuite: TestSuite = {
-      providers: [mockApiProvider],
-      prompts: [toPrompt('Test prompt for weighted metrics')],
-      tests: [
-        {
-          assert: [
-            {
-              type: 'equals',
-              value: 'Test output',
-              metric: 'Accuracy',
-              weight: 3,
-            },
-            {
-              type: 'contains',
-              value: 'Missing output',
-              metric: 'Accuracy',
-              weight: 1,
-            },
-          ],
-        },
-      ],
-    };
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    await evaluate(testSuite, evalRecord, {});
-    const results = await evalRecord.getResults();
-    const promptMetrics = evalRecord.prompts[0]?.metrics;
-
-    expect(results[0].namedScores?.Accuracy).toBeCloseTo(0.75, 10);
-    expect(results[0].gradingResult?.namedScoreWeights?.Accuracy).toBe(4);
-    expect(promptMetrics?.namedScores.Accuracy).toBeCloseTo(3, 10);
-    expect(promptMetrics?.namedScoresCount.Accuracy).toBe(2);
-    expect(promptMetrics?.namedScoreWeights?.Accuracy).toBe(4);
-    expect(
-      (promptMetrics?.namedScores.Accuracy ?? 0) /
-        (promptMetrics?.namedScoreWeights?.Accuracy ?? 1),
-    ).toBeCloseTo(0.75, 10);
-  });
-
-  it('evaluator should handle mixed static and template metrics correctly', async () => {
-    const testSuite: TestSuite = {
-      providers: [mockApiProvider],
-      prompts: [toPrompt('Test mixed metrics')],
-      tests: [
-        {
-          vars: { category: 'Dynamic' },
-          assert: [
-            {
-              type: 'equals',
-              value: 'Test output',
-              metric: '{{category}}',
-            },
-            {
-              type: 'contains',
-              value: 'Test',
-              metric: 'Static',
-            },
-          ],
-        },
-      ],
-    };
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    await evaluate(testSuite, evalRecord, {});
-
-    expect(evalRecord.prompts).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          metrics: expect.objectContaining({
-            namedScoresCount: expect.objectContaining({
-              Dynamic: 1,
-              Static: 1,
-            }),
-          }),
-        }),
-      ]),
-    );
-  });
-
-  it('evaluator should calculate derived metrics with __count variable for averages', async () => {
-    const testSuite: TestSuite = {
-      providers: [mockApiProvider],
-      prompts: [toPrompt('Test prompt for derived metrics')],
-      tests: [createErrorMetricTest(0.1), createErrorMetricTest(0.2), createErrorMetricTest(0.3)],
-      derivedMetrics: [
-        {
-          name: 'APE_sum',
-          value: 'APE', // Should be 0.1 + 0.2 + 0.3 = 0.6
-        },
-        {
-          name: 'MAPE',
-          value: 'APE / __count', // Should be 0.6 / 3 = 0.2
-        },
-      ],
-    };
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    await evaluate(testSuite, evalRecord, {});
-
-    const metrics = evalRecord.prompts[0]?.metrics;
-    expect(metrics).toBeDefined();
-    expect(metrics!.namedScores.APE).toBeCloseTo(0.6, 10);
-    expect(metrics!.namedScores.APE_sum).toBeCloseTo(0.6, 10);
-    expect(metrics!.namedScores.MAPE).toBeCloseTo(0.2, 10);
-  });
-
-  it('evaluator should pass __count to JavaScript function derived metrics', async () => {
-    const testSuite: TestSuite = {
-      providers: [mockApiProvider],
-      prompts: [toPrompt('Test prompt for function derived metrics')],
-      tests: [
-        {
-          vars: { score: 10 },
-          assert: [{ type: 'javascript', value: 'context.vars.score', metric: 'Score' }],
-        },
-        {
-          vars: { score: 20 },
-          assert: [{ type: 'javascript', value: 'context.vars.score', metric: 'Score' }],
-        },
-      ],
-      derivedMetrics: [
-        {
-          name: 'AverageScore',
-          value: (namedScores: Record<string, number>) => {
-            // __count should be available in namedScores
-            const count = namedScores.__count || 1;
-            return namedScores.Score / count;
-          },
-        },
-      ],
-    };
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    await evaluate(testSuite, evalRecord, {});
-
-    expect(evalRecord.prompts).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          metrics: expect.objectContaining({
-            namedScores: expect.objectContaining({
-              Score: 30, // 10 + 20
-              AverageScore: 15, // 30 / 2
-            }),
-          }),
-        }),
-      ]),
-    );
-  });
-
-  it('evaluator should calculate __count per-prompt with multiple prompts', async () => {
-    // With 2 prompts and 3 tests, each prompt should have __count = 3 (not 6)
-    const testSuite: TestSuite = {
-      providers: [mockApiProvider],
-      prompts: [toPrompt('First prompt'), toPrompt('Second prompt')],
-      tests: [createErrorMetricTest(0.1), createErrorMetricTest(0.2), createErrorMetricTest(0.3)],
-      derivedMetrics: [
-        {
-          name: 'MAPE',
-          value: 'APE / __count', // Should be 0.6 / 3 = 0.2 for each prompt
-        },
-      ],
-    };
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    await evaluate(testSuite, evalRecord, {});
-
-    // Both prompts should have the same MAPE since they each get 3 test evaluations
-    const metrics0 = evalRecord.prompts[0]?.metrics;
-    const metrics1 = evalRecord.prompts[1]?.metrics;
-    expect(metrics0).toBeDefined();
-    expect(metrics1).toBeDefined();
-    expect(metrics0!.namedScores.APE).toBeCloseTo(0.6, 10);
-    expect(metrics0!.namedScores.MAPE).toBeCloseTo(0.2, 10); // 0.6 / 3, not 0.6 / 6
-    expect(metrics1!.namedScores.APE).toBeCloseTo(0.6, 10);
-    expect(metrics1!.namedScores.MAPE).toBeCloseTo(0.2, 10); // 0.6 / 3, not 0.6 / 6
-  });
-
-  it('evaluator should calculate __count per-prompt with multiple providers', async () => {
-    // With 1 prompt and 2 providers, there are 2 prompt entries (one per provider).
-    // Each prompt entry gets 2 test evaluations, so __count = 2 for each.
-    const mockProvider1: ApiProvider = {
-      id: () => 'provider1',
-      callApi: async () => ({ output: 'response1' }),
-    };
-    const mockProvider2: ApiProvider = {
-      id: () => 'provider2',
-      callApi: async () => ({ output: 'response2' }),
-    };
-    const testSuite: TestSuite = {
-      providers: [mockProvider1, mockProvider2],
-      prompts: [toPrompt('Test prompt')],
-      tests: [createErrorMetricTest(0.1), createErrorMetricTest(0.2)],
-      derivedMetrics: [
-        {
-          name: 'MAPE',
-          value: 'APE / __count', // 0.3 / 2 = 0.15 for each provider's prompt
-        },
-      ],
-    };
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    await evaluate(testSuite, evalRecord, {});
-
-    // With 2 providers, there are 2 prompt entries (one per provider)
-    expect(evalRecord.prompts).toHaveLength(2);
-
-    // Each prompt entry has its own metrics from its 2 test evaluations
-    const metrics0 = evalRecord.prompts[0]?.metrics;
-    const metrics1 = evalRecord.prompts[1]?.metrics;
-    expect(metrics0).toBeDefined();
-    expect(metrics1).toBeDefined();
-    // Each provider's prompt gets APE = 0.3 (0.1 + 0.2)
-    expect(metrics0!.namedScores.APE).toBeCloseTo(0.3, 10);
-    expect(metrics1!.namedScores.APE).toBeCloseTo(0.3, 10);
-    // __count = 2 (tests per provider), so MAPE = 0.3 / 2 = 0.15
-    expect(metrics0!.namedScores.MAPE).toBeCloseTo(0.15, 10);
-    expect(metrics1!.namedScores.MAPE).toBeCloseTo(0.15, 10);
   });
 
   it('rejects an unsupported formula before calling the provider, even in an unused branch', async () => {
@@ -481,38 +156,189 @@ describeEvaluator('evaluator metrics and scoring', () => {
       tests: [{}],
       derivedMetrics: [{ name: 'score', value: '1 ? 42 : sqrt(9)' }],
     };
-    const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
-    await expect(evaluate(suite, record, {})).rejects.toThrow(
+    await expect(evaluateSuite(suite)).rejects.toThrow(
       'Invalid formula for derived metric "score"',
     );
     expect(provider.callApi).not.toHaveBeenCalled();
   });
 
-  it('should keep derived scores and __count consistent across concurrent rows', async () => {
-    const provider: ApiProvider = {
-      id: () => 'concurrent-metrics-provider',
-      callApi: async () => ({ output: 'ok' }),
-    };
-    const testSuite: TestSuite = {
-      providers: [provider],
-      prompts: [toPrompt('Concurrent derived metrics prompt')],
-      tests: Array.from({ length: 20 }, (_, index) => ({
-        vars: { index },
-        assert: [{ type: 'javascript' as const, value: '1', metric: 'Score' }],
-      })),
-      derivedMetrics: [
+  it('aggregates weighted scores and counts each assertion under its rendered metric name', async () => {
+    const record = await evaluateSuite({
+      providers: [createMockProvider()],
+      prompts: [toPrompt('prompt')],
+      tests: [
         {
-          name: 'PeakAverage',
-          value: (scores) => Math.max(scores.PeakAverage || 0, scores.Score / scores.__count),
+          vars: { category: 'Accuracy' },
+          assert: [
+            { type: 'contains', value: 'Test', metric: '{{category}}', weight: 3 },
+            { type: 'equals', value: 'missing', metric: '{{category}}' },
+            { type: 'contains', value: 'output', metric: 'Completeness' },
+          ],
+        },
+        { assert: [{ type: 'equals', value: 'Test output', metric: 'Accuracy' }] },
+        {
+          vars: { group: 'Checks', name: 'Accuracy', version: 'v2' },
+          assert: [
+            {
+              type: 'assert-set',
+              metric: '{{group}}',
+              threshold: 0.6,
+              weight: 2,
+              assert: [
+                { type: 'equals', value: 'Test output', metric: '{{name}}_{{version}}', weight: 3 },
+                { type: 'equals', value: 'no', metric: 'Accuracy_v2' },
+                { type: 'equals', value: 'no', metric: '{{name}}' },
+              ],
+            },
+          ],
         },
       ],
+    });
+    const [weighted] = await record.fetchResultsByTestIdx(0);
+    expect(weighted.namedScores).toEqual({ Accuracy: 0.75, Completeness: 1 });
+    expect(weighted.gradingResult?.namedScoreWeights).toEqual({ Accuracy: 4, Completeness: 1 });
+    const [set] = await record.fetchResultsByTestIdx(2);
+    expect(set).toMatchObject({
+      success: true,
+      score: 0.6,
+      gradingResult: { reason: 'All assertions passed' },
+    });
+    expect(set.namedScores).toEqual({ Checks: 0.6, Accuracy_v2: 0.75, Accuracy: 0 });
+    expect(set.gradingResult?.namedScoreWeights).toEqual({
+      Checks: 2,
+      Accuracy_v2: 8,
+      Accuracy: 2,
+    });
+    const metrics = (await Eval.findById(record.id))!.prompts[0].metrics!;
+    expect(metrics).toMatchObject({
+      assertPassCount: 5,
+      assertFailCount: 3,
+      testPassCount: 2,
+      testFailCount: 1,
+    });
+    expect(metrics.namedScores).toEqual({
+      Accuracy: 4,
+      Completeness: 1,
+      Checks: 1.2,
+      Accuracy_v2: 6,
+    });
+    expect(metrics.namedScoresCount).toEqual({
+      Accuracy: 4,
+      Completeness: 1,
+      Checks: 1,
+      Accuracy_v2: 2,
+    });
+    expect(metrics.namedScoreWeights).toEqual({
+      Accuracy: 7,
+      Completeness: 1,
+      Checks: 2,
+      Accuracy_v2: 8,
+    });
+  });
+
+  it('resumes columns sharing a label with their own counts and backfills legacy named score weights', async () => {
+    const provider = createMockProvider({ callApi: async (prompt) => ({ output: prompt }) });
+    const suite = {
+      providers: [provider],
+      prompts: [
+        { raw: 'A', label: 'same' },
+        { raw: 'B', label: 'same' },
+      ],
     };
+    const first = { type: 'equals' as const, value: 'A', metric: 'accuracy' };
+    const firstRow = { assert: [first, { ...first, metric: 'other', weight: 3 }] };
+    const previous = await evaluateSuite({ ...suite, tests: [firstRow] });
+    delete previous.prompts[0].metrics!.namedScoreWeights;
+    delete previous.prompts[1].metrics!.namedScoreWeights!.accuracy;
+    await previous.save();
+    const record = (await Eval.findById(previous.id))!;
+    expect(record.prompts[0].metrics).not.toHaveProperty('namedScoreWeights');
 
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    await evaluate(testSuite, evalRecord, { maxConcurrency: 10 });
+    cliState.resume = true;
+    await evaluate(
+      {
+        ...suite,
+        tests: [
+          firstRow,
+          {
+            threshold: 0.5,
+            assert: [
+              { ...first, weight: 3 },
+              { ...first, value: 'missing', weight: 1 },
+            ],
+          },
+        ],
+      },
+      record,
+      {},
+    );
 
-    // Remember intermediate averages so an inflated value cannot self-correct.
-    expect(evalRecord.prompts[0]?.metrics?.namedScores).toEqual({ Score: 20, PeakAverage: 1 });
+    const reloaded = (await Eval.findById(record.id))!;
+    expect(provider.callApi).toHaveBeenCalledTimes(4);
+    expect(reloaded.prompts.map(({ raw }) => raw)).toEqual(['A', 'B']);
+    expect(reloaded.prompts.map(({ metrics }) => metrics)).toMatchObject([
+      {
+        testPassCount: 2,
+        testFailCount: 0,
+        namedScores: { accuracy: 4 },
+        namedScoresCount: { accuracy: 3 },
+        namedScoreWeights: { accuracy: 5, other: 1 },
+      },
+      {
+        testPassCount: 0,
+        testFailCount: 2,
+        namedScores: { accuracy: 0 },
+        namedScoresCount: { accuracy: 3 },
+        namedScoreWeights: { accuracy: 5, other: 3 },
+      },
+    ]);
+  });
+
+  it('provides derived expressions and functions with the count of evaluated rows in their column', async () => {
+    const providers = ['one', 'two'].map((id) =>
+      createMockProvider({ id, callApi: async (prompt) => ({ output: prompt }) }),
+    );
+    const assertion = { type: 'javascript', value: 'Number(output)', metric: 'Score' } as const;
+    const record = await evaluateSuite({
+      providers,
+      prompts: [toPrompt('{{score}}'), toPrompt('8')],
+      tests: [
+        { vars: { score: 2 }, assert: [assertion] },
+        { vars: { score: 4 }, providers: ['one'], assert: [assertion] },
+      ],
+      derivedMetrics: [
+        { name: 'Mean', value: 'Score / __count' },
+        { name: 'Rows', value: (scores) => scores.__count },
+      ],
+    });
+    expect(
+      record.prompts.map(({ provider, label, metrics }) => [provider, label, metrics?.namedScores]),
+    ).toEqual([
+      ['one', '{{score}}', { Score: 6, Mean: 3, Rows: 2 }],
+      ['one', '8', { Score: 16, Mean: 8, Rows: 2 }],
+      ['two', '{{score}}', { Score: 2, Mean: 2, Rows: 1 }],
+      ['two', '8', { Score: 8, Mean: 8, Rows: 1 }],
+    ]);
+  });
+
+  const concurrent: TestSuite = {
+    providers: [createMockProvider()],
+    prompts: [toPrompt('prompt')],
+    tests: [0, 1].map((index) => ({
+      vars: { index },
+      assert: [{ type: 'javascript' as const, value: '1', metric: 'Score' }],
+    })),
+    derivedMetrics: [
+      { name: 'Average', value: 'Score / __count' },
+      // Keep the peak so an inflated intermediate average cannot self-correct.
+      { name: 'PeakAverage', value: (scores) => Math.max(scores.PeakAverage || 0, scores.Average) },
+    ],
+  };
+  const averages = { Score: 2, Average: 1, PeakAverage: 1 };
+
+  it('keeps derived scores and __count consistent across concurrent rows', async () => {
+    const record = await evaluateSuite(concurrent, { maxConcurrency: 2 });
+    expect(record.prompts[0].metrics?.namedScores).toEqual(averages);
   });
 
   it.each(['afterEach', 'persistence'])(
@@ -527,39 +353,29 @@ describeEvaluator('evaluator metrics and scoring', () => {
           await resumeFirstRow.promise;
         }
       };
-      const provider: ApiProvider = {
-        id: () => 'out-of-order-metrics-provider',
+      const provider = createMockProvider({
         callApi: async (_prompt, context) => {
-          if (context?.vars?.index === 1) {
+          if (context?.vars.index === 1) {
             await firstRowPaused.promise;
           }
           return { output: 'ok' };
         },
-      };
-      const testSuite: TestSuite = {
+      });
+      const testSuite = {
+        ...concurrent,
         providers: [provider],
-        prompts: [toPrompt('Out-of-order derived metrics prompt')],
-        tests: [0, 1].map((index) => ({
-          vars: { index },
-          assert: [{ type: 'javascript' as const, value: '1', metric: 'Score' }],
-        })),
         extensions: delayAt === 'afterEach' ? ['file://delayed-hook.js'] : undefined,
-        derivedMetrics: [
-          { name: 'Average', value: 'Score / __count' },
-          {
-            name: 'PeakAverage',
-            value: (scores) => Math.max(scores.PeakAverage || 0, scores.Average),
-          },
-        ],
       };
-      const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
+      const evalRecord = await Eval.create({}, testSuite.prompts);
       if (delayAt === 'afterEach') {
-        vi.mocked(runExtensionHook).mockImplementation(async (_extensions, hookName, context) => {
-          if (hookName === 'afterEach' && 'result' in context) {
-            await pauseFirstRow(context.result.testIdx);
-          }
-          return context;
-        });
+        vi.spyOn(evaluatorHelpers, 'runExtensionHook').mockImplementation(
+          async (_extensions, hookName, context) => {
+            if (hookName === 'afterEach' && 'result' in context) {
+              await pauseFirstRow(context.result.testIdx);
+            }
+            return context;
+          },
+        );
       } else {
         const addResult = evalRecord.addResult.bind(evalRecord);
         vi.spyOn(evalRecord, 'addResult').mockImplementation(async (result) => {
@@ -579,181 +395,156 @@ describeEvaluator('evaluator metrics and scoring', () => {
       });
 
       expect(completedRows).toEqual([1, 0]);
-      expect(evalRecord.prompts[0]?.metrics?.namedScores).toEqual({
-        Score: 2,
-        Average: 1,
-        PeakAverage: 1,
-      });
+      expect(evalRecord.prompts[0].metrics?.namedScores).toEqual(averages);
     },
   );
 
-  it('should apply max-score to overall pass/fail and stats', async () => {
-    const maxScoreProvider: ApiProvider = {
-      id: vi.fn().mockReturnValue('max-score-provider'),
-      callApi: vi.fn().mockResolvedValue(createTokenOutput('hello world', 1, 1, 0)),
-    };
+  const winner = { assertPassCount: 2, assertFailCount: 0, testPassCount: 1, testFailCount: 0 };
+  const loser = { assertPassCount: 1, assertFailCount: 1, testPassCount: 0, testFailCount: 1 };
+  async function savedMetrics(record: Eval) {
+    return (await Eval.findById(record.id))?.prompts.map(({ metrics }) => metrics);
+  }
 
-    const testSuite: TestSuite = {
-      providers: [maxScoreProvider],
-      prompts: [toPrompt('Prompt A'), toPrompt('Prompt B')],
-      tests: [
-        {
-          assert: [{ type: 'contains', value: 'hello' }, { type: 'max-score' }],
-        },
-      ],
-    };
+  it('breaks max-score ties in column order and counts the loser as an assertion failure', async () => {
+    const record = await evaluateSuite(
+      {
+        providers: [createMockProvider()],
+        prompts: [toPrompt('A'), toPrompt('B')],
+        tests: [{ assert: [{ type: 'contains', value: 'output' }, { type: 'max-score' }] }],
+      },
+      { maxConcurrency: 1 },
+    );
 
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    await evaluate(testSuite, evalRecord, {});
-    const summary = await evalRecord.toEvaluateSummary();
-    const results = summary.results
-      .filter((result) => result.testIdx === 0)
-      .sort((a, b) => a.promptIdx - b.promptIdx);
-
-    expect(results).toHaveLength(2);
-    expect(results[0].success).toBe(true);
-    expect(results[1].success).toBe(false);
-    expect(results[1].failureReason).toBe(ResultFailureReason.ASSERT);
-    expect(summary.stats.successes).toBe(1);
-    expect(summary.stats.failures).toBe(1);
-    expect(summary.stats.errors).toBe(0);
-  });
-
-  it('should apply select-best to overall pass/fail and stats', async () => {
-    // Mock matchesSelectBest to return deterministic results (first wins, second loses)
-    const matchers = await import('../../src/matchers/comparison');
-    const matchesSelectBestSpy = vi.spyOn(matchers, 'matchesSelectBest').mockResolvedValue([
-      { pass: true, score: 1, reason: 'Selected as best' },
-      { pass: false, score: 0, reason: 'Not selected' },
+    const { results, stats } = await record.toEvaluateSummary();
+    expect(results.sort((a, b) => a.promptIdx - b.promptIdx)).toMatchObject([
+      { promptIdx: 0, success: true },
+      { promptIdx: 1, success: false, failureReason: ResultFailureReason.ASSERT },
     ]);
-
-    try {
-      const selectBestProvider: ApiProvider = {
-        id: vi.fn().mockReturnValue('select-best-provider'),
-        callApi: vi.fn().mockResolvedValue(createTokenOutput('hello world', 1, 1, 0)),
-      };
-
-      const testSuite: TestSuite = {
-        providers: [selectBestProvider],
-        prompts: [toPrompt('Prompt A'), toPrompt('Prompt B')],
-        tests: [
-          {
-            assert: [
-              { type: 'contains', value: 'hello' },
-              { type: 'select-best', value: 'choose the best one' },
-            ],
-          },
-        ],
-      };
-
-      const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-      await evaluate(testSuite, evalRecord, {});
-      const summary = await evalRecord.toEvaluateSummary();
-      const results = summary.results
-        .filter((result) => result.testIdx === 0)
-        .sort((a, b) => a.promptIdx - b.promptIdx);
-
-      expect(results).toHaveLength(2);
-      expect(results[0].success).toBe(true);
-      expect(results[1].success).toBe(false);
-      expect(results[1].failureReason).toBe(ResultFailureReason.ASSERT);
-      expect(summary.stats.successes).toBe(1);
-      expect(summary.stats.failures).toBe(1);
-      expect(summary.stats.errors).toBe(0);
-    } finally {
-      matchesSelectBestSpy.mockRestore();
-    }
+    expect(await savedMetrics(record)).toMatchObject([winner, loser]);
+    expect(stats).toMatchObject({ successes: 1, failures: 1, errors: 0 });
   });
 
-  it('clears cached assertion provenance when select-best performs fresh grading', async () => {
-    const matchers = await import('../../src/matchers/comparison');
-    const freshComparison = {
-      pass: true,
-      score: 1,
-      reason: 'Fresh comparison grade',
-      tokensUsed: { total: 13, prompt: 8, completion: 5, numRequests: 1 },
-    };
-    const matchesSelectBestSpy = vi
-      .spyOn(matchers, 'matchesSelectBest')
-      .mockResolvedValue([freshComparison, { ...freshComparison }]);
-    const cachedGradingProvider: ApiProvider = {
-      id: vi.fn().mockReturnValue('cached-grading-provider'),
-      callApi: vi.fn().mockResolvedValue({
-        output: JSON.stringify({ pass: true, score: 1, reason: 'Cached grading result' }),
-        cached: true,
-        tokenUsage: { total: 97, prompt: 61, completion: 36, numRequests: 1 },
-      }),
-    };
-
-    try {
-      const testSuite: TestSuite = {
-        providers: [mockApiProvider],
-        prompts: [toPrompt('Prompt A'), toPrompt('Prompt B')],
-        tests: [
-          {
-            assert: [
-              {
-                type: 'llm-rubric',
-                value: 'The response should be useful',
-                provider: cachedGradingProvider,
-              },
-              { type: 'select-best', value: 'choose the best response' },
-            ],
-          },
-        ],
+  it.each(['select-best', 'max-score'] as const)(
+    'keeps %s candidates in column order after an interrupted comparison',
+    async (type) => {
+      const ids = ['A', 'B', 'C'];
+      const providers = ids.map((id) => createMockProvider({ id, response: { output: id } }));
+      const judge = createMockProvider({ response: { output: '0' } });
+      const compare =
+        type === 'select-best' ? { type, provider: judge, value: 'Pick the first tie' } : { type };
+      const suite: TestSuite = {
+        providers,
+        prompts: [toPrompt('question')],
+        tests: [{ assert: [{ type: 'regex', value: '[ABC]' }, compare] }],
       };
-      const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
+      const record = await Eval.create({}, suite.prompts);
+      const run = () => evaluate(suite, record, { maxConcurrency: 1 });
 
-      await evaluate(testSuite, evalRecord, {});
-      const summary = await evalRecord.toEvaluateSummary();
+      // Persist A's win and B's loss, then interrupt C's verdict.
+      const { saveResult } = EvalEvaluationStore.prototype;
+      const writes = vi
+        .spyOn(EvalEvaluationStore.prototype, 'saveResult')
+        .mockImplementationOnce(saveResult)
+        .mockImplementationOnce(saveResult)
+        .mockRejectedValueOnce(new Error('write interrupted'));
+      await expect(run()).rejects.toThrow('write interrupted');
+      expect(writes.mock.calls.map(([row]) => row.provider.id)).toEqual(ids);
 
-      expect(summary.results).toHaveLength(2);
-      for (const result of summary.results) {
-        expect(result.gradingResult?.metadata?.cachedResponse).toBeUndefined();
-        expect(result.tokenUsage?.assertions).toMatchObject({
-          total: 110,
-          cached: 97,
-          numRequests: 2,
-        });
-        expect(result.tokenUsage?.incurredTokenUsage?.assertions).toMatchObject({
-          total: 13,
-          numRequests: 1,
-        });
+      cliState.resume = true;
+      await run();
+      const rows = await record.fetchResultsByTestIdx(0);
+      expect(providers.map((provider) => provider.callApi.mock.calls.length)).toEqual([1, 1, 1]);
+      expect(rows).toHaveLength(3);
+      expect(rows.filter((row) => row.success).map((row) => row.provider.id)).toEqual(['A']);
+      if (type === 'select-best') {
+        expect(judge.callApi).toHaveBeenCalledTimes(2);
+        for (const [, context] of judge.callApi.mock.calls) {
+          expect(context?.vars.outputs).toEqual(ids);
+          expect(context?.originalProvider).toBe(providers[0]);
+        }
       }
-    } finally {
-      matchesSelectBestSpy.mockRestore();
+    },
+  );
+
+  it('applies a fresh comparison to cached rubric grades and updates both verdicts and usage', async () => {
+    const target = createMockProvider({
+      id: 'target',
+      callApi: async (prompt) => ({ output: prompt }),
+    });
+    const cachedRubric = createMockProvider({
+      id: 'rubric',
+      response: {
+        output: '{"pass":true,"score":1}',
+        cached: true,
+        tokenUsage: { total: 97, numRequests: 1 },
+      },
+    });
+    const judge = createMockProvider({
+      id: 'judge',
+      response: { output: '1', tokenUsage: { total: 13, numRequests: 1 } },
+    });
+    const record = await evaluateSuite(
+      {
+        providers: [target],
+        prompts: [toPrompt('red'), toPrompt('blue')],
+        tests: [
+          {
+            assert: [
+              { type: 'llm-rubric', value: 'A color', provider: cachedRubric },
+              { type: 'select-best', value: 'Choose the coolest color', provider: judge },
+            ],
+          },
+        ],
+      },
+      { maxConcurrency: 1 },
+    );
+
+    expect(judge.callApi).toHaveBeenCalledTimes(1);
+    const [, context] = judge.callApi.mock.calls[0];
+    expect(context?.originalProvider).toBe(target);
+    expect(context?.vars?.outputs).toEqual(['red', 'blue']);
+    const { results, stats } = await record.toEvaluateSummary();
+    expect(results.sort((a, b) => a.promptIdx - b.promptIdx)).toMatchObject([
+      { response: { output: 'red' }, success: false, failureReason: ResultFailureReason.ASSERT },
+      { response: { output: 'blue' }, success: true },
+    ]);
+    expect(await savedMetrics(record)).toMatchObject([loser, winner]);
+    expect(stats).toMatchObject({ successes: 1, failures: 1, errors: 0 });
+    for (const result of results) {
+      expect(result.gradingResult?.metadata?.cachedResponse).toBeUndefined();
+      expect(result.tokenUsage).toMatchObject({
+        assertions: { total: 110, cached: 97, numRequests: 2 },
+        incurredTokenUsage: { assertions: { total: 13, numRequests: 1 } },
+      });
     }
   });
 
-  it('evaluate with assertScoringFunction', async () => {
-    const testSuite: TestSuite = {
-      providers: [mockApiProvider],
-      prompts: [toPrompt('Test prompt')],
-      tests: [
-        {
-          assertScoringFunction: 'file://path/to/scoring.js:customScore',
-          assert: [
-            {
-              type: 'equals',
-              value: 'Test output',
-              metric: 'accuracy',
-            },
-            {
-              type: 'contains',
-              value: 'output',
-              metric: 'relevance',
-            },
-          ],
-        },
-      ],
-    };
-
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    await evaluate(testSuite, evalRecord, {});
-    const summary = await evalRecord.toEvaluateSummary();
-
-    expect(summary.stats.successes).toBe(1);
-    expect(summary.stats.failures).toBe(0);
-    expect(summary.results[0].score).toBe(0.75);
+  it('uses the named scoring function from the test file with the actual metric scores', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'custom-'));
+    try {
+      const scorer = path.join(directory, 'score.cjs');
+      await writeFile(
+        scorer,
+        'exports.weighted = ({accuracy, relevance}) => ({ pass: accuracy === 1, score: (4 * accuracy + relevance) / 5, reason: "weighted" });',
+      );
+      const record = await evaluateSuite({
+        providers: [createMockProvider()],
+        prompts: [toPrompt('prompt')],
+        tests: [
+          {
+            assertScoringFunction: `file://${scorer}:weighted`,
+            assert: [
+              { type: 'equals', value: 'Test output', metric: 'accuracy' },
+              { type: 'contains', value: 'absent', metric: 'relevance' },
+            ],
+          },
+        ],
+      });
+      const { stats, results } = await record.toEvaluateSummary();
+      expect(stats).toMatchObject({ successes: 1, failures: 0 });
+      expect(results).toMatchObject([{ success: true, score: 0.8 }]);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 });
