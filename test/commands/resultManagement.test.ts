@@ -11,12 +11,17 @@ import { getDb } from '../../src/database/index';
 import logger from '../../src/logger';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
+import * as tableOutput from '../../src/table';
+import * as database from '../../src/util/database';
+import * as cliUtils from '../../src/util/index';
 import {
   createCompletedPrompt,
   createEvaluateResult,
   createPromptMetrics,
 } from '../factories/eval';
 import { clearEvalTables } from '../util/evalDb';
+
+import type { TestCasesWithMetadata } from '../../src/types/index';
 
 vi.mock('@inquirer/confirm', () => ({ default: vi.fn() }));
 vi.mock('../../src/telemetry');
@@ -122,6 +127,86 @@ it.each([
     expect((await ok('list', kind, '--ids-only', '-n', '1')).lines).toEqual(latest);
   },
 );
+
+async function listJson(resource: string) {
+  const wrapTable = vi.spyOn(tableOutput, 'wrapTable');
+  const printBorder = vi.spyOn(cliUtils, 'printBorder');
+  const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+  try {
+    expect((await ok('list', resource, '--json')).lines).toEqual([]);
+    expect(wrapTable).not.toHaveBeenCalled();
+    expect(printBorder).not.toHaveBeenCalled();
+    expect(stdout).toHaveBeenCalledOnce();
+    return JSON.parse(String(stdout.mock.calls[0][0]));
+  } finally {
+    stdout.mockRestore();
+  }
+}
+
+it('outputs full eval metadata as JSON, oldest first', async () => {
+  const newer = 'eval-newer-' + 'long-description-'.repeat(10);
+  await save('eval-older-full-id', 'Rome', 1000);
+  await save(newer, 'Oslo', 2000, 'Full prompt');
+  expect(await listJson('evals')).toEqual([
+    { id: 'eval-older-full-id', description: 'eval-older-full-id run', promptIds: [], vars: [] },
+    { id: newer, description: newer + ' run', promptIds: [id('Full prompt')], vars: ['city'] },
+  ]);
+});
+
+it('outputs prompt metadata as JSON without shortening IDs or text', async () => {
+  const raw = 'Long prompt '.repeat(12);
+  for (const [index, name] of ['eval-0', 'eval-1', 'full-eval-id'].entries()) {
+    await save(name, 'Rome', (index + 1) * 1000, raw);
+  }
+  expect(await listJson('prompts')).toEqual([
+    { id: id(raw), raw, evalCount: 3, recentEvalId: 'full-eval-id' },
+  ]);
+});
+
+it('outputs dataset metadata as JSON including full prompt IDs', async () => {
+  const datasets: TestCasesWithMetadata[] = [
+    {
+      id: 'dataset-empty',
+      testCases: [],
+      prompts: [],
+      count: 0,
+      recentEvalDate: new Date('2025-01-01T00:00:00.000Z'),
+      recentEvalId: 'eval-001',
+    },
+    {
+      id: 'dataset-full-id',
+      testCases: [],
+      prompts: [
+        {
+          id: 'prompt-full-id',
+          evalId: 'eval-999',
+          prompt: { raw: 'Hello', label: 'Hello', provider: 'echo' },
+        },
+      ],
+      count: 2,
+      recentEvalDate: new Date('2025-01-02T00:00:00.000Z'),
+      recentEvalId: 'eval-999',
+    },
+  ];
+
+  vi.spyOn(database, 'getTestCases').mockResolvedValue(datasets);
+  expect(await listJson('datasets')).toEqual([
+    {
+      id: 'dataset-full-id',
+      bestPromptId: 'prompt-full-id',
+      evalCount: 2,
+      promptIds: ['prompt-full-id'],
+      recentEvalId: 'eval-999',
+    },
+    {
+      id: 'dataset-empty',
+      bestPromptId: null,
+      evalCount: 0,
+      promptIds: [],
+      recentEvalId: 'eval-001',
+    },
+  ]);
+});
 
 it('lists the oldest eval first with its prompt and variable names', async () => {
   await seed();

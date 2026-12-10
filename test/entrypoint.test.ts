@@ -5,7 +5,8 @@ import { pathToFileURL } from 'node:url';
 import { minVersion } from 'semver';
 import { expect, it } from 'vitest';
 import { engines } from '../package.json';
-import { spoofedNodeVersionEnv } from './util/utils';
+import { configureCliOutput } from '../src/commands/cliOutput';
+import { mockProcessEnv, spoofedNodeVersionEnv } from './util/utils';
 
 const src = path.resolve(__dirname, '../src');
 const mainUrl = pathToFileURL(path.join(src, 'main.ts')).href;
@@ -91,6 +92,25 @@ const launchers = [
   ['localEntrypoint.ts', 'main.ts'],
 ];
 
+it.each([
+  ['code-scans run . --json', 'error', 'true'],
+  ['--env-file settings.env list evals -n 1 --json', 'debug', 'true'],
+  ['list datasets --verbose --json', 'debug', 'true'],
+  ['list prompts --env-path --json', 'debug', undefined],
+  ['list evals -- --json', 'debug', undefined],
+  ['list unknown --json', 'debug', undefined],
+  ['eval --json', 'debug', undefined],
+] as const)('configures early logging for %s', (args, level, redirect) => {
+  const restore = mockProcessEnv({ LOG_LEVEL: 'debug', PROMPTFOO_LOG_TO_STDERR: undefined });
+  try {
+    configureCliOutput(args.split(' '));
+    expect(process.env.LOG_LEVEL).toBe(level);
+    expect(process.env.PROMPTFOO_LOG_TO_STDERR).toBe(redirect);
+  } finally {
+    restore();
+  }
+});
+
 it.each(launchers)(
   '%s reserves stdout before loading the CLI for a structured scan',
   (entry, cli) => {
@@ -117,3 +137,18 @@ it.each(launchers)(
     expect(JSON.parse(stdout)).toEqual([path.join(src, cli), 'debug', null]);
   },
 );
+
+for (const [entry, cli] of launchers) {
+  it.each(['evals', 'prompts', 'datasets'])(
+    `${entry} reserves stdout for list %s --json without changing the log level`,
+    (kind) => {
+      const { status, stdout, stderr } = launch(entry, `v${minimum.version}`, [
+        'list',
+        kind,
+        '--json',
+      ]);
+      expect(status, stderr).toBe(0);
+      expect(JSON.parse(stdout)).toEqual([path.join(src, cli), 'debug', 'true']);
+    },
+  );
+}
