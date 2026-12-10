@@ -193,7 +193,13 @@ describe('Converse billing', () => {
     );
     expect(result).toMatchObject({
       output: 'Answer',
-      tokenUsage: { prompt: counts.inputTokens, completion: counts.outputTokens },
+      tokenUsage: {
+        prompt:
+          counts.inputTokens +
+          (counts.cacheReadInputTokens ?? 0) +
+          (counts.cacheWriteInputTokens ?? 0),
+        completion: counts.outputTokens,
+      },
     });
     return result.cost;
   }
@@ -1382,7 +1388,13 @@ describe('Converse streaming', () => {
     });
     expect(result).toMatchObject({
       output: 'Hello World',
-      tokenUsage: { prompt: 100, completion: 50, total: 750, numRequests: 1 },
+      tokenUsage: {
+        prompt: 700,
+        completion: 50,
+        total: 750,
+        numRequests: 1,
+        completionDetails: { cacheReadInputTokens: 500, cacheCreationInputTokens: 100 },
+      },
       metadata: { stopReason: 'end_turn' },
     });
     expect(result.cost).toBeCloseTo(0.00555, 8);
@@ -1609,4 +1621,96 @@ it.each([
     });
     expect(grade.pass).toBe(threshold >= expectedCost);
   }
+});
+
+describe('Ergo Converse', () => {
+  const model = 'global.amazon.ergo-1.0';
+  const redacted = { reasoningContent: { redactedContent: new Uint8Array([1, 2, 3]) } };
+  it.each([
+    [model, undefined],
+    ['us.amazon.ergo-1.0', undefined],
+    ['arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.amazon.ergo-1.0', undefined],
+    ['arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/test', 'ergo'],
+  ] as const)('sends supported options for %s', async (id, inferenceModelType) => {
+    send.mockResolvedValueOnce(response([redacted, { text: '{"count":4}' }]));
+    const client = provider(
+      {
+        inferenceModelType,
+        max_tokens: 8192,
+        temperature: 0,
+        top_p: 0.9,
+        reasoning_effort: 'xhigh',
+        additionalModelRequestFields: {
+          reasoning: { effort: 'low', summary: 'auto' },
+          temperature: 0,
+        },
+      },
+      id,
+    );
+    expect((await client.callApi('Return JSON')).output).toBe('{"count":4}');
+    expect(sentBody()).toEqual({
+      messages: [{ role: 'user', content: [{ text: 'Return JSON' }] }],
+      inferenceConfig: { maxTokens: 8192 },
+      additionalModelRequestFields: { reasoning: { effort: 'xhigh', summary: 'auto' } },
+    });
+  });
+
+  describe.each(['callApi', 'callApiStreaming'] as const)('%s', (method) => {
+    function serve(text: string, stopReason: 'end_turn' | 'max_tokens' = 'end_turn') {
+      const usage = {
+        inputTokens: 600,
+        outputTokens: 300,
+        totalTokens: 3300,
+        cacheReadInputTokens: 1300,
+        cacheWriteInputTokens: 1100,
+      };
+      send.mockResolvedValueOnce(
+        method === 'callApi'
+          ? response([redacted, { text }], { usage, stopReason })
+          : eventStream(
+              { contentBlockDelta: { contentBlockIndex: 0, delta: { text } } },
+              { messageStop: { stopReason } },
+              { metadata: { usage, metrics: { latencyMs: 300 } } },
+            ),
+      );
+    }
+    it('bills cache separately and honors prompt effort without environment sampling', async () => {
+      mockProcessEnv({
+        AWS_BEDROCK_TEMPERATURE: '0.8',
+        AWS_BEDROCK_TOP_P: '0.95',
+        AWS_BEDROCK_STOP: '["END"]',
+      });
+      serve('ok');
+      const client = provider({ reasoning_effort: 'low' }, model);
+      const result = await client[method]('Say ok', {
+        prompt: { raw: 'Say ok', label: 'test', config: { reasoning_effort: 'medium' } },
+        vars: {},
+      });
+      expect(result.output).toBe('ok');
+      expect(client.config.reasoning_effort).toBe('low');
+      expect(sentBody()).toEqual({
+        messages: [{ role: 'user', content: [{ text: 'Say ok' }] }],
+        additionalModelRequestFields: { reasoning: { effort: 'medium' } },
+      });
+      expect(result.tokenUsage).toMatchObject({
+        prompt: 3000,
+        completion: 300,
+        total: 3300,
+        completionDetails: { cacheReadInputTokens: 1300, cacheCreationInputTokens: 1100 },
+      });
+      expect(result.cost).toBeCloseTo(0.002914, 12);
+    });
+    it.each(['', 'Partial'])('reports token-limited output %j', async (text) => {
+      serve(text, 'max_tokens');
+      const result = await provider({}, model)[method]('Hello');
+      expect(result.finishReason).toBe('length');
+      expect(result.cost).toBeGreaterThan(0);
+      if (text) {
+        expect(result.output).toContain(text);
+        expect(result.error).toBeUndefined();
+      } else {
+        expect(result.error).toContain('token limit');
+      }
+    });
+  });
 });
