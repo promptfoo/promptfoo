@@ -1,0 +1,22 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Synthetic benchmark runner error classification
+prompts:
+  - 'Run {{task}}.'
+providers:
+  - id: file://provider.py
+    label: Interrupted runner
+    config:
+      fixture: interrupted
+  - id: file://provider.py
+    label: Failed runner
+    config:
+      fixture: runner-error
+  - id: file://provider.py
+    label: Missing score
+    config:
+      fixture: missing-score
+defaultTest:
+  assert:
+    - type: python
+      value: file://assertion.py
+tests: file://generate_tests.py:generate_tests
