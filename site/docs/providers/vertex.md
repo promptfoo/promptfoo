@@ -482,7 +482,7 @@ This approach:
 
 #### Option 4: Express Mode API Key (Quick Start) {#option-5-express-mode-api-key-quick-start}
 
-Vertex AI Express Mode provides simplified authentication using an API key. Just provide an API key and it works automatically.
+With `vertex:` Gemini IDs, Promptfoo selects Express Mode when it finds a `VERTEX_API_KEY` or `GOOGLE_API_KEY`. Use an Express Mode key issued for Vertex AI.
 
 1. Create an API key in the [Google Cloud Console](https://console.cloud.google.com/apis/credentials) or [Vertex AI Studio](https://console.cloud.google.com/vertex-ai)
 2. Set the environment variable:
@@ -493,10 +493,10 @@ export GOOGLE_API_KEY="your-express-mode-api-key"
 
 ```yaml
 providers:
-  - vertex:gemini-3-flash-preview
+  - vertex:gemini-3.8-flash
 ```
 
-Choose a model from the [Express mode model list](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/start/express-mode/overview#available_models_and_rate_limits).
+Model availability depends on your account. Google demonstrates Gemini 3.8 Flash with an Express Mode key for both APIs. [GenerateContent quickstart](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/start/express-mode/express-mode-api-quickstart#non-streaming-request) · [Interactions quickstart](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/capabilities/interactions/developer-guide#connect-api-key)
 
 Express mode benefits:
 
@@ -615,7 +615,9 @@ providers:
 
 ### 1. Basic Setup
 
-The examples below use standard Vertex AI authentication with ADC or a service account. Set `expressMode: false` in the provider config if an API key is also available. For API-key authentication, follow the [Express mode quickstart](#option-5-express-mode-api-key-quick-start) and its supported-model list.
+Run `promptfoo init` and choose **Google Vertex AI** for a Gemini comparison. The starter sets `region: global` on the targets and the rubric grader. Remove any models your account cannot access from `providers`. If your account lacks Gemini 3.8 Flash, set `defaultTest.options.provider.id` to an available `vertex:` Gemini text model for grading.
+
+The examples below use standard Vertex AI authentication with ADC or a service account. Set `expressMode: false` in the provider config if an API key is also available. For API-key authentication, follow the [Express Mode quickstart](#option-5-express-mode-api-key-quick-start).
 
 ```yaml title="promptfooconfig.yaml"
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json

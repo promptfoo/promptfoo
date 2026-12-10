@@ -211,28 +211,80 @@ describe('project onboarding', () => {
     expect(models).toEqual(new Set(['gpt-6.2-sol', 'gpt-6.2-astra']));
   });
 
-  it('reports one prefix per advertised Gemini model and sets every Vertex region to global', async () => {
-    await choose(
-      'compare',
-      '[Google] Gemini 4 Argon, 4 Hydrogen, 3.8 Flash, 3.7 Flash, 3.6 Flash, 3.5 Flash-Lite, ...',
-    );
-    const models = [
-      'gemini-4-argon',
-      'gemini-4-hydrogen',
-      'gemini-3.8-flash',
-      'gemini-3.7-flash',
-      'gemini-3.6-flash',
-      'gemini-3.5-flash-lite',
-      'gemini-3.1-pro-preview',
-    ];
-    expect(suite().providers).toEqual(
-      models.map((id) => ({ id: 'vertex:' + id, config: { region: 'global' } })),
-    );
-    expect(telemetry.record).toHaveBeenCalledWith(
-      'command_used',
-      expect.objectContaining({ providerPrefixes: models.map(() => 'vertex') }),
-    );
+  it('asks for one AI Studio key and allows Vertex to use Application Default Credentials', () => {
+    onTestFinished(mockProcessEnv({ GOOGLE_API_KEY: '', GEMINI_API_KEY: '', PALM_API_KEY: '' }));
+    expect(
+      reportProviderAPIKeyWarnings(['google:gemini-3.8-flash', 'google:gemini-4-argon']),
+    ).toEqual([expect.stringContaining('export GEMINI_API_KEY=')]);
+    expect(reportProviderAPIKeyWarnings(['vertex:gemini-3.8-flash'])).toEqual([]);
   });
+
+  it.each(['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'PALM_API_KEY'])(
+    'recognizes the AI Studio key in %s',
+    (key) => {
+      onTestFinished(
+        mockProcessEnv({
+          GOOGLE_API_KEY: '',
+          GEMINI_API_KEY: '',
+          PALM_API_KEY: '',
+          [key]: 'fixture',
+        }),
+      );
+      expect(reportProviderAPIKeyWarnings(['google:gemini-3.8-flash'])).toEqual([]);
+    },
+  );
+
+  const GEMINI_MODELS = [
+    'gemini-4-argon',
+    'gemini-4-hydrogen',
+    'gemini-3.8-flash',
+    'gemini-3.7-flash',
+    'gemini-3.6-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-3.1-pro-preview',
+  ];
+
+  it.each([
+    {
+      choiceName: '[Google Vertex AI]',
+      prefix: 'vertex',
+      providers: GEMINI_MODELS.map((model) => ({
+        id: `vertex:${model}`,
+        config: { region: 'global' },
+      })),
+      grader: { id: 'vertex:gemini-3.8-flash', config: { region: 'global' } },
+      instructions: [
+        'gcloud auth application-default login',
+        'GOOGLE_CLOUD_PROJECT',
+        'expressMode: false',
+        'defaultTest.options.provider',
+      ],
+    },
+    {
+      choiceName: '[Google AI Studio]',
+      prefix: 'google',
+      providers: GEMINI_MODELS.map((model) => `google:${model}`),
+      grader: 'google:gemini-3.8-flash',
+      instructions: ['export GEMINI_API_KEY=', 'GOOGLE_API_KEY'],
+    },
+  ])(
+    'writes $choiceName models and credential instructions',
+    async ({ choiceName, prefix, providers, grader, instructions }) => {
+      await choose('compare', choiceName);
+      expect(telemetry.record).toHaveBeenCalledWith(
+        'command_used',
+        expect.objectContaining({ providerPrefixes: providers.map(() => prefix) }),
+      );
+      const config = suite();
+      expect(config.providers).toEqual(providers);
+      expect(config.defaultTest).toMatchObject({ options: { provider: grader } });
+      const readme = read('README.md');
+      for (const instruction of instructions) {
+        expect(readme).toContain(instruction);
+      }
+      expect(readme).not.toContain('OPENAI_API_KEY');
+    },
+  );
 
   it('includes current directly hosted Cohere models', async () => {
     await choose('compare', '[Cohere]');
