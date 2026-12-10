@@ -1,588 +1,432 @@
-import * as path from 'path';
+import fs from 'fs';
+import path from 'path';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { runAssertion, runAssertions } from '../../src/assertions/index';
+import { resolveAssertionFileUrl } from '../../src/assertions/utils';
 import cliState from '../../src/cliState';
-import { importModule } from '../../src/esm';
-import * as llmGradingMatchers from '../../src/matchers/llmGrading';
-import { runPython } from '../../src/python/pythonUtils';
-import { runRuby } from '../../src/ruby/rubyUtils.js';
-import { createStringAssertion } from '../factories/literalFixtures';
+import { createMockProvider } from '../factories/provider';
+import { createTempDir, removeTempDir } from '../util/utils';
 
-import type { ProviderResponse } from '../../src/types/index';
+import type { Assertion, VarValue } from '../../src/types/index';
 
-const { createRequireModuleFactory } = await vi.hoisted(() => import('../factories/moduleMocks'));
+const fixtures = path.resolve(__dirname, '../fixtures/file-script-assertions');
+const script = 'file://rubric-generator.cjs';
 
-const createNamespacedRubyParams = () => ({
-  assertion: createStringAssertion('ruby', 'file://some_ruby_file.rb:MyModule::Nested.method'),
-  test: { vars: {} },
-  providerResponse: {
-    output: 'namespaced result',
-    tokenUsage: { total: 0, prompt: 0, completion: 0 },
-  },
-});
-
-const createUnexpectedProviderOutput = () => ({
-  output: 'wrong output',
-  tokenUsage: { total: 0, prompt: 0, completion: 0 },
-});
-
-// Mock dependencies
-vi.mock('../../src/redteam/remoteGeneration', () => ({
-  shouldGenerateRemote: vi.fn().mockReturnValue(false),
-}));
-
-vi.mock('libsql');
-
-vi.mock('proxy-agent', () => ({
-  ProxyAgent: vi.fn().mockImplementation(() => ({})),
-}));
-
-vi.mock('node:module', createRequireModuleFactory());
-
-vi.mock('glob', () => ({
-  globSync: vi.fn(),
-}));
-
-vi.mock('../../src/esm', () => ({
-  importModule: vi.fn(),
-  getDirectory: vi.fn().mockReturnValue('/test/dir'),
-}));
-vi.mock('../../src/database', () => ({
-  getDb: vi.fn(),
-}));
-
-vi.mock('../../src/ruby/rubyUtils.js', () => ({
-  runRuby: vi.fn(),
-}));
-
-vi.mock(import('../../src/python/pythonUtils'), async (importOriginal) => ({
-  ...(await importOriginal()),
-  runPython: vi.fn(),
-}));
-
-vi.mock('../../src/matchers/llmGrading', async () => {
-  const actual = await vi.importActual('../../src/matchers/llmGrading');
-  return {
-    ...actual,
-    matchesLlmRubric: vi.fn().mockResolvedValue({ pass: true, score: 1, reason: 'Mocked' }),
-    matchesFactuality: vi.fn().mockResolvedValue({ pass: true, score: 1, reason: 'Mocked' }),
-    matchesClosedQa: vi.fn().mockResolvedValue({ pass: true, score: 1, reason: 'Mocked' }),
-  };
-});
-
-vi.mock('../../src/matchers/similarity', async () => {
-  const actual = await vi.importActual('../../src/matchers/similarity');
-  return {
-    ...actual,
-    matchesSimilarity: vi.fn().mockResolvedValue({ pass: true, score: 1, reason: 'Mocked' }),
-  };
-});
-
-describe('Script value resolution', () => {
-  const originalBasePath = cliState.basePath;
-
-  beforeEach(() => {
-    vi.resetAllMocks();
-
-    // Restore importModule mock implementation after reset
-    vi.mocked(importModule).mockImplementation((filePath: string, functionName?: string) => {
-      const mod = require(path.resolve(filePath));
-      if (functionName) {
-        return Promise.resolve(mod[functionName]);
-      }
-      return Promise.resolve(mod);
-    });
-
-    cliState.basePath = path.resolve(__dirname, '../fixtures/file-script-assertions');
-  });
-
-  afterEach(() => {
-    cliState.basePath = originalBasePath;
-    vi.resetAllMocks();
-  });
-
-  const baseProviderResponse: ProviderResponse = {
-    output: 'test output',
-    tokenUsage: { total: 0, prompt: 0, completion: 0 },
-  };
-
-  describe('llm-rubric with file:// script', () => {
-    it('should pass script output to matchesLlmRubric', async () => {
-      const mockMatchesLlmRubric = vi.mocked(llmGradingMatchers.matchesLlmRubric);
-      mockMatchesLlmRubric.mockResolvedValue({ pass: true, score: 1, reason: 'Mocked' });
-
-      await runAssertion({
-        assertion: {
-          type: 'llm-rubric',
-          value: 'file://rubric-generator.cjs:knownValue',
-        },
-        test: { vars: {}, options: { provider: { id: 'echo' } } },
-        providerResponse: baseProviderResponse,
+describe('a file script as the expected value', () => {
+  it.each(['group:one/checks.cjs', 'C:/fixtures/checks.cjs'])(
+    'preserves the path and named export when the path contains a colon: %s',
+    (scriptPath) => {
+      expect(resolveAssertionFileUrl(`file://${scriptPath}:checkOutput`)).toEqual({
+        filePath: path.resolve(cliState.basePath || '', scriptPath),
+        functionName: 'checkOutput',
       });
+    },
+  );
 
-      expect(mockMatchesLlmRubric).toHaveBeenCalledWith(
-        'SCRIPT_OUTPUT_12345', // Script output, NOT file path
-        expect.any(String),
-        expect.anything(),
-        expect.anything(),
-        expect.anything(),
-        undefined,
-        undefined,
-      );
-    });
-
-    it('should pass direct value to matchesLlmRubric when no script', async () => {
-      const mockMatchesLlmRubric = vi.mocked(llmGradingMatchers.matchesLlmRubric);
-      mockMatchesLlmRubric.mockResolvedValue({ pass: true, score: 1, reason: 'Mocked' });
-
-      await runAssertion({
-        assertion: {
-          type: 'llm-rubric',
-          value: 'direct rubric text',
-        },
-        test: { vars: {}, options: { provider: { id: 'echo' } } },
-        providerResponse: baseProviderResponse,
-      });
-
-      expect(mockMatchesLlmRubric).toHaveBeenCalledWith(
-        'direct rubric text',
-        expect.any(String),
-        expect.anything(),
-        expect.anything(),
-        expect.anything(),
-        undefined,
-        undefined,
-      );
-    });
-
-    it('should pass object returned by script to matchesLlmRubric', async () => {
-      const mockMatchesLlmRubric = vi.mocked(llmGradingMatchers.matchesLlmRubric);
-      mockMatchesLlmRubric.mockResolvedValue({ pass: true, score: 1, reason: 'Mocked' });
-
-      await runAssertion({
-        assertion: {
-          type: 'llm-rubric',
-          value: 'file://rubric-generator.cjs:rubricObject',
-        },
-        test: { vars: {}, options: { provider: { id: 'echo' } } },
-        providerResponse: baseProviderResponse,
-      });
-
-      expect(mockMatchesLlmRubric).toHaveBeenCalledWith(
-        { role: 'system', content: 'Evaluate the response for accuracy' },
-        expect.any(String),
-        expect.anything(),
-        expect.anything(),
-        expect.anything(),
-        undefined,
-        undefined,
-      );
-    });
-  });
-
-  describe('contains with file:// script', () => {
-    it('should use script output for contains assertion', async () => {
-      const result = await runAssertion({
-        assertion: createStringAssertion('contains', 'file://rubric-generator.cjs:knownValue'),
-        test: { vars: {} },
-        providerResponse: {
-          output: 'The answer is SCRIPT_OUTPUT_12345 here',
-          tokenUsage: { total: 0, prompt: 0, completion: 0 },
-        },
-      });
-
-      expect(result.pass).toBe(true);
-    });
-
-    it('should fail when output does not contain script value', async () => {
-      const result = await runAssertion({
-        assertion: createStringAssertion('contains', 'file://rubric-generator.cjs:knownValue'),
-        test: { vars: {} },
-        providerResponse: createUnexpectedProviderOutput(),
-      });
-
-      expect(result.pass).toBe(false);
-      // Verify error message contains script output, not file path
-      expect(result.reason).toContain('SCRIPT_OUTPUT_12345');
-      expect(result.reason).not.toContain('file://');
-    });
-
-    it('should use numeric script output for contains assertion', async () => {
-      const result = await runAssertion({
-        assertion: {
-          type: 'contains',
-          value: 'file://rubric-generator.cjs:numericValue',
-        },
-        test: { vars: {} },
-        providerResponse: {
-          output: 'There are 0 errors',
-          tokenUsage: { total: 0, prompt: 0, completion: 0 },
-        },
-      });
-
-      expect(result.pass).toBe(true);
-    });
-
-    it('should reject NaN script output for inverse contains assertions', async () => {
-      await expect(
-        runAssertion({
-          assertion: {
-            type: 'not-contains',
-            value: 'file://rubric-generator.cjs:nanValue',
-          },
-          test: { vars: {} },
-          providerResponse: {
-            output: 'ordinary output',
-            tokenUsage: { total: 0, prompt: 0, completion: 0 },
-          },
-        }),
-      ).rejects.toThrow('"contains" assertion type must have a string or number value');
-    });
-  });
-
-  describe('equals with file:// script', () => {
-    it('should use script output for equals assertion', async () => {
-      const result = await runAssertion({
-        assertion: createStringAssertion('equals', 'file://rubric-generator.cjs:knownValue'),
-        test: { vars: {} },
-        providerResponse: {
-          output: 'SCRIPT_OUTPUT_12345',
-          tokenUsage: { total: 0, prompt: 0, completion: 0 },
-        },
-      });
-
-      expect(result.pass).toBe(true);
-    });
-
-    it('should fail when output does not equal script value', async () => {
-      const result = await runAssertion({
-        assertion: createStringAssertion('equals', 'file://rubric-generator.cjs:knownValue'),
-        test: { vars: {} },
-        providerResponse: createUnexpectedProviderOutput(),
-      });
-
-      expect(result.pass).toBe(false);
-    });
-  });
-
-  describe('regex with file:// script', () => {
-    it('should use script output as regex pattern', async () => {
-      const result = await runAssertion({
-        assertion: {
-          type: 'regex',
-          value: 'file://rubric-generator.cjs:getPattern',
-        },
-        test: { vars: { pattern: '\\d+' } },
-        providerResponse: {
-          output: 'Code: 12345',
-          tokenUsage: { total: 0, prompt: 0, completion: 0 },
-        },
-      });
-
-      expect(result.pass).toBe(true);
-    });
-  });
-
-  describe('error handling', () => {
-    it('should throw error when script returns function for non-script assertion', async () => {
-      await expect(
-        runAssertion({
-          assertion: {
-            type: 'equals',
-            value: 'file://rubric-generator.cjs:functionValue',
-          },
-          test: { vars: {} },
-          providerResponse: baseProviderResponse,
-        }),
-      ).rejects.toThrow(/Script for "equals" assertion returned a function/);
-    });
-
-    it('should throw error when script returns boolean for non-script assertion', async () => {
-      await expect(
-        runAssertion({
-          assertion: {
-            type: 'contains',
-            value: 'file://rubric-generator.cjs:booleanValue',
-          },
-          test: { vars: {} },
-          providerResponse: baseProviderResponse,
-        }),
-      ).rejects.toThrow(/Script for "contains" assertion returned a boolean/);
-    });
-
-    it('should throw error when script returns GradingResult for non-script assertion', async () => {
-      await expect(
-        runAssertion({
-          assertion: {
-            type: 'llm-rubric',
-            value: 'file://rubric-generator.cjs:gradingResultValue',
-          },
-          test: { vars: {}, options: { provider: { id: 'echo' } } },
-          providerResponse: baseProviderResponse,
-        }),
-      ).rejects.toThrow(/Script for "llm-rubric" assertion returned a GradingResult/);
-    });
-  });
-
-  // REGRESSION TESTS: Ensure javascript/python/ruby assertions still work correctly
-  describe('javascript assertion regression', () => {
-    it.each(['group:one/checks.cjs', 'C:/fixtures/checks.cjs'])(
-      'loads a named export when the path already contains a colon: %s',
-      async (scriptPath) => {
-        vi.mocked(importModule).mockResolvedValueOnce(() => true);
-
-        const result = await runAssertion({
-          assertion: createStringAssertion('javascript', `file://${scriptPath}:checkOutput`),
-          test: { vars: {} },
-          providerResponse: baseProviderResponse,
-        });
-
-        expect(importModule).toHaveBeenCalledWith(
-          path.resolve(cliState.basePath || '', scriptPath),
-          'checkOutput',
-        );
-        expect(result.pass).toBe(true);
-      },
-    );
-
-    it('should use script return value as assertion result (NOT as comparison)', async () => {
-      // The gradingFunction returns { pass: true, score: 1, reason: '...' } when output contains 'expected'
-      const result = await runAssertion({
-        assertion: createStringAssertion(
-          'javascript',
-          'file://rubric-generator.cjs:gradingFunction',
-        ),
-        test: { vars: {} },
-        providerResponse: {
-          output: 'this contains expected word',
-          tokenUsage: { total: 0, prompt: 0, completion: 0 },
-        },
-      });
-
-      expect(result.pass).toBe(true);
-      expect(result.reason).toContain('expected');
-    });
-
-    it('should fail when javascript grading function returns false', async () => {
-      const result = await runAssertion({
-        assertion: createStringAssertion(
-          'javascript',
-          'file://rubric-generator.cjs:gradingFunction',
-        ),
-        test: { vars: {} },
-        providerResponse: {
-          output: 'does not contain the magic word',
-          tokenUsage: { total: 0, prompt: 0, completion: 0 },
-        },
-      });
-
-      expect(result.pass).toBe(false);
-    });
-
-    it('should work with inline javascript code', async () => {
-      const result = await runAssertion({
+  it('loads the named export through a path containing a colon', async () => {
+    const result = await cliState.withBasePath(fixtures, () =>
+      runAssertion({
         assertion: {
           type: 'javascript',
-          value: 'output.includes("hello")',
+          value: 'file://group:one/../rubric-generator.cjs:reference',
         },
-        test: { vars: {} },
-        providerResponse: {
-          output: 'hello world',
-          tokenUsage: { total: 0, prompt: 0, completion: 0 },
-        },
-      });
-
-      expect(result.pass).toBe(true);
-    });
+        test: { vars: { reference: true } },
+        providerResponse: { output: 'ok' },
+      }),
+    );
+    expect(result.pass).toBe(true);
   });
 
-  describe('javascript file assertion that throws (#11917)', () => {
-    it('should fail the assertion instead of throwing', async () => {
-      const result = await runAssertion({
-        assertion: createStringAssertion('javascript', 'file://throws.cjs'),
-        test: { vars: {} },
-        providerResponse: baseProviderResponse,
+  function compare(
+    type: Assertion['type'],
+    reference: VarValue,
+    output: string,
+    name = 'reference',
+  ) {
+    return cliState.withBasePath(fixtures, () =>
+      runAssertion({
+        assertion: { type, value: `${script}:${name}` },
+        test: { vars: { reference } },
+        providerResponse: { output },
+      }),
+    );
+  }
+
+  it.each([
+    ['contains', 0, '0 errors'],
+    ['equals', '', ''],
+    ['regex', '^item-[a-z]+$', 'item-blue'],
+    ['contains-all', ['blue', 'green'], 'green and blue'],
+  ] as const)('compares %s against the returned value', async (type, reference, output) => {
+    expect((await compare(type, reference, output)).pass).toBe(true);
+  });
+
+  it('names the missing reference in the failure reason', async () => {
+    const result = await compare('contains', 'mango', 'a peach');
+    expect(result).toMatchObject({ pass: false, reason: expect.stringContaining('mango') });
+    expect(result.reason).not.toContain('file://');
+  });
+
+  it('rejects NaN before an inverse comparison can pass', async () => {
+    await expect(compare('not-contains', Number.NaN, '0 errors')).rejects.toThrow(
+      '"contains" assertion type must have a string or number value',
+    );
+  });
+
+  it.each(['Mentions a fruit', { role: 'system', content: 'Mentions a fruit' }])(
+    'sends a returned rubric to the grading provider (%j)',
+    async (reference) => {
+      const provider = createMockProvider({
+        response: { output: { pass: true, score: 1, reason: 'ok' } },
       });
-
-      expect(result.pass).toBe(false);
-      expect(result.score).toBe(0);
-      expect(result.reason).toBe('Custom function threw error: boom');
-    });
-
-    it('should keep the results of the other assertions in the row', async () => {
-      const result = await runAssertions({
-        test: {
-          vars: { n: 1 },
-          assert: [
-            { type: 'contains', value: 'hello' },
-            { type: 'javascript', value: 'file://throws.cjs' },
-          ],
-        },
-        providerResponse: {
-          output: 'hello 1',
-          tokenUsage: { total: 0, prompt: 0, completion: 0 },
-        },
-      });
-
-      expect(result.pass).toBe(false);
-      expect(result.componentResults).toHaveLength(2);
-      expect(result.componentResults?.[0]).toMatchObject({ pass: true });
-      expect(result.componentResults?.[1]).toMatchObject({
-        pass: false,
-        reason: 'Custom function threw error: boom',
-      });
-    });
-
-    it('should apply the weight: 0 override to a throwing file assertion', async () => {
-      const result = await runAssertion({
-        assertion: { type: 'javascript', value: 'file://throws.cjs', weight: 0 },
-        test: { vars: {} },
-        providerResponse: baseProviderResponse,
-      });
-
-      expect(result.pass).toBe(true);
-      expect(result.score).toBe(0);
-      expect(result.reason).toBe('Custom function threw error: boom');
-
-      const rowResult = await runAssertions({
-        test: {
-          vars: { n: 1 },
-          assert: [
-            { type: 'contains', value: 'hello' },
-            { type: 'javascript', value: 'file://throws.cjs', weight: 0 },
-          ],
-        },
-        providerResponse: {
-          output: 'hello 1',
-          tokenUsage: { total: 0, prompt: 0, completion: 0 },
-        },
-      });
-
-      expect(rowResult.pass).toBe(true);
-      expect(rowResult.componentResults?.[1]).toMatchObject({
-        pass: true,
-        reason: 'Custom function threw error: boom',
-      });
-    });
-
-    it('should still throw when the file does not export a function', async () => {
-      await expect(
+      await cliState.withBasePath(fixtures, () =>
         runAssertion({
-          assertion: createStringAssertion('javascript', 'file://no-function-export.cjs'),
-          test: { vars: {} },
-          providerResponse: baseProviderResponse,
+          assertion: { type: 'llm-rubric', value: `${script}:reference` },
+          test: { vars: { reference }, options: { provider } },
+          providerResponse: { output: 'mango' },
         }),
-      ).rejects.toThrow('must export a function');
-    });
+      );
+      expect(provider.callApi.mock.calls[0][1]?.vars?.rubric).toEqual(reference);
+    },
+  );
+
+  it('rejects a function as a comparison value', async () => {
+    await expect(compare('contains', '', '', 'functionValue')).rejects.toThrow(
+      'Script for "contains" assertion returned a function',
+    );
   });
 
-  describe.each([
-    ['python', 'file://grade.py', runPython],
-    ['ruby', 'file://grade.rb', runRuby],
-  ] as const)('throwing %s file assertions', (type, value, runner) => {
+  it('rejects a boolean verdict as a comparison value', async () => {
+    await expect(compare('contains', false, '')).rejects.toThrow(
+      'Script for "contains" assertion returned a boolean',
+    );
+  });
+
+  it('rejects a grade as a rubric', async () => {
+    await expect(compare('llm-rubric', { pass: true, score: 1, reason: 'ok' }, '')).rejects.toThrow(
+      'Script for "llm-rubric" assertion returned a GradingResult',
+    );
+  });
+});
+
+describe.each([
+  {
+    language: 'Python',
+    type: 'not-python',
+    file: 'grade answer.py',
+    method: 'zero',
+    source: `def get_assert(output, context):
+    with open(__file__ + '.calls', 'a') as calls:
+        calls.write('graded')
+    return {"pass_": True, "score": 0.75, "reason": output, "metadata": context}
+
+def zero(output, context):
+    if not output or output == 'missing':
+        raise ValueError('missing citation')
+    return 0
+`,
+  },
+  {
+    language: 'Ruby',
+    type: 'not-ruby',
+    file: 'grade answer.rb',
+    method: 'MyModule::Nested.check',
+    source: `def get_assert(output, context)
+  File.write(__FILE__ + '.calls', 'graded', mode: 'a')
+  { pass_: true, score: 0.75, reason: output, metadata: context }
+end
+
+module MyModule
+  class Nested
+    def self.check(output, context)
+      raise 'missing citation' if output.empty? || output == 'missing'
+      0
+    end
+  end
+end
+`,
+  },
+] as const)(
+  'external $language graders',
+  { timeout: 15000 },
+  ({ language, type, file, method, source }) => {
+    let directory: string;
+    const reference = `file://${file}`;
+    const named: Assertion = { type, value: `${reference}:${method}`, threshold: 0 };
+    const test = { vars: { topic: 'birds' } };
+    const prompt = 'Describe "migration"';
+    const metadata = { citations: 2 };
+    const logProbs = [-0.7, -0.2];
+
+    function grade(assertion: Assertion, output: string) {
+      return cliState.withBasePath(directory, () =>
+        runAssertion({
+          assertion,
+          test,
+          prompt,
+          provider: createMockProvider({ label: 'target' }),
+          providerResponse: { output, metadata, logProbs },
+        }),
+      );
+    }
+    beforeAll(() => {
+      directory = createTempDir();
+      fs.writeFileSync(path.join(directory, file), source);
+    });
+    afterAll(() => removeTempDir(directory));
+
     it.each([
       { weight: 0, pass: true, score: 1 },
       { weight: undefined, pass: false, score: 0.5 },
-    ])(
-      'grades the row and records the metric with weight $weight',
-      async ({ weight, pass, score }) => {
-        vi.mocked(runner).mockRejectedValueOnce(new Error('script failed'));
-
-        const result = await runAssertions({
+    ])('scores a failed file grader with weight $weight', async ({ weight, pass, score }) => {
+      const result = await cliState.withBasePath(directory, () =>
+        runAssertions({
           test: {
             assert: [
-              { type: 'contains', value: 'test' },
-              { type, value, weight, metric: 'Script' },
+              { type: 'contains', value: 'missing' },
+              {
+                type: type === 'not-python' ? 'python' : 'ruby',
+                value: named.value,
+                weight,
+                metric: 'Script',
+              },
             ],
           },
-          providerResponse: baseProviderResponse,
-        });
+          providerResponse: { output: 'missing' },
+        }),
+      );
+      expect(result).toMatchObject({
+        pass,
+        score,
+        namedScores: { Script: 0 },
+        componentResults: [
+          { pass: true, score: 1 },
+          { pass, score: 0, reason: expect.stringContaining('missing citation') },
+        ],
+      });
+    });
 
-        expect(result).toMatchObject({ pass, score, namedScores: { Script: 0 } });
-        expect(result.componentResults?.[1]).toMatchObject({
-          pass,
+    it('reports a script exception when its sibling provider has circular state', async () => {
+      const client: Record<string, unknown> = {};
+      client.self = client;
+      const provider = { ...createMockProvider(), client };
+      const result = await cliState.withBasePath(directory, () =>
+        runAssertion({
+          assertion: named,
+          test: { assert: [{ type: 'llm-rubric', value: 'check', provider }] },
+          providerResponse: { output: '' },
+        }),
+      );
+      expect(result).toMatchObject({
+        pass: false,
+        score: 0,
+        reason: expect.stringContaining('missing citation'),
+      });
+    });
+
+    it('calls get_assert once with the caller’s context and preserves its reason on inversion', async () => {
+      const output = 'A "quote" and a \'reply\'\n\ton another line';
+      const config = { minLength: 3 };
+      expect(await grade({ type, value: reference, config }, output)).toMatchObject({
+        pass: false,
+        score: 0.75,
+        reason: output,
+        metadata: {
+          prompt,
+          test,
+          vars: test.vars,
+          config,
+          provider: { label: 'target' },
+          providerResponse: { output, metadata, logProbs },
+          logProbs,
+          metadata,
+        },
+      });
+      expect(fs.readFileSync(path.join(directory, `${file}.calls`), 'utf8')).toBe('graded');
+    });
+
+    it('inverts the named method’s zero at threshold zero', async () => {
+      expect(await grade(named, 'a trail')).toMatchObject({
+        pass: false,
+        score: 0,
+        reason: `${language} code returned true\n${named.value}`,
+        assertion: named,
+      });
+    });
+
+    it('keeps the named method’s exception as a failed grade even when inverted', async () => {
+      expect(await grade(named, '')).toMatchObject({
+        pass: false,
+        score: 0,
+        reason: expect.stringContaining('missing citation'),
+        assertion: named,
+      });
+    });
+  },
+);
+
+describe('external JavaScript graders', () => {
+  const file = 'file://node_modules/grader/index.js';
+  const pkg = 'package:grader';
+  let basePath: string;
+
+  beforeAll(() => {
+    basePath = createTempDir();
+    fs.writeFileSync(
+      path.join(basePath, 'changing.cjs'),
+      'module.exports = ' + changingScore.toString(),
+    );
+    const installed = path.join(basePath, 'node_modules', 'grader');
+    fs.mkdirSync(installed, { recursive: true });
+    fs.copyFileSync(path.join(fixtures, 'rubric-generator.cjs'), path.join(installed, 'index.js'));
+  });
+
+  afterAll(() => removeTempDir(basePath));
+
+  it.each([file, `${pkg}:inspect`])('awaits %s with the caller’s context', async (value) => {
+    const provider = createMockProvider();
+    const providerResponse = { output: 'missed a citation', metadata: { citations: 0 } };
+    const test = { vars: { source: 'book' } };
+    const config = { minimum: 2 };
+    const result = await cliState.withBasePath(basePath, () =>
+      runAssertion({
+        assertion: { type: 'not-javascript', value, config },
+        test,
+        provider,
+        prompt: 'Quote a source',
+        providerResponse,
+      }),
+    );
+    expect(result).toMatchObject({
+      pass: true,
+      score: 0.75,
+      reason: 'missed a citation',
+      metadata: {
+        prompt: 'Quote a source',
+        provider,
+        providerResponse,
+        test,
+        vars: test.vars,
+        config,
+      },
+    });
+  });
+
+  it.each([`${file}:metrics`, `${pkg}:reference`])(
+    'inverts a zero at threshold zero from %s',
+    async (value) => {
+      const assertion: Assertion = { type: 'not-javascript', value, threshold: 0 };
+      const result = await cliState.withBasePath(basePath, () =>
+        runAssertion({
+          assertion,
+          test: { vars: { reference: 0 } },
+          providerResponse: { output: 'value' },
+        }),
+      );
+      expect(result).toMatchObject({
+        pass: false,
+        score: 0,
+        reason: `Custom function returned true\n${value}`,
+        assertion,
+      });
+    },
+  );
+
+  function changingScore(output: string) {
+    let reads = 0;
+    return {
+      pass: true,
+      get score() {
+        return ++reads === 1 ? 1 : Number(output);
+      },
+      reason: 'private-marker',
+    };
+  }
+
+  it.each([
+    ['callable', changingScore],
+    ['inline', 'return (' + changingScore.toString() + ')(output)'],
+    ['file', 'file://changing.cjs'],
+  ] as const)(
+    'rejects the %s grade when its recorded score becomes nonfinite',
+    async (_, value) => {
+      for (const output of ['NaN', 'Infinity']) {
+        const result = await cliState.withBasePath(basePath, () =>
+          runAssertion({
+            assertion: { type: 'javascript', value },
+            test: {},
+            providerResponse: { output },
+          }),
+        );
+        expect(result).toMatchObject({
+          pass: false,
           score: 0,
-          reason: 'script failed',
+          reason: expect.stringContaining('object with a finite score'),
+        });
+        expect(result.reason).not.toContain('private-marker');
+        if (typeof value === 'string') {
+          expect(result.assertion?.value).toBe(value);
+        }
+      }
+    },
+  );
+
+  it('rejects an invalid metric returned by a file grader', async () => {
+    const reference = { pass: true, score: 1, reason: '', namedScores: { quality: Infinity } };
+    const result = await cliState.withBasePath(fixtures, () =>
+      runAssertion({
+        assertion: { type: 'javascript', value: `${script}:reference` },
+        test: { vars: { reference } },
+        providerResponse: { output: '' },
+      }),
+    );
+    expect(result).toMatchObject({
+      pass: false,
+      score: 0,
+      reason: expect.stringContaining('finite'),
+    });
+    expect(result.namedScores).toBeUndefined();
+  });
+
+  describe.each([file, pkg])('errors from %s', (source) => {
+    it.each([
+      ['reject', undefined, false],
+      ['fail', 0, true],
+    ] as const)(
+      'keeps the sibling grade on %s with weight %s (#11917)',
+      async (method, weight, pass) => {
+        const result = await cliState.withBasePath(basePath, () =>
+          runAssertions({
+            test: {
+              assert: [
+                { type: 'contains', value: 'hello' },
+                { type: 'javascript', value: `${source}:${method}`, weight },
+              ],
+            },
+            providerResponse: { output: 'hello world' },
+          }),
+        );
+        expect(result).toMatchObject({
+          pass,
+          componentResults: [
+            { pass: true, score: 1 },
+            { pass, score: 0, reason: 'Custom function threw error: boom' },
+          ],
         });
       },
     );
 
-    it('keeps the script error even when a sibling grader contains circular state', async () => {
-      vi.mocked(runner).mockRejectedValueOnce(new Error('script failed'));
-      const client: Record<string, unknown> = {};
-      client.self = client;
-      const provider = { id: () => 'custom', callApi: async () => ({ output: '' }), client };
-      const result = await runAssertion({
-        assertion: { type, value },
-        test: { assert: [{ type: 'llm-rubric', value: 'check', provider }] },
-        providerResponse: baseProviderResponse,
-      });
-
-      expect(result).toMatchObject({ pass: false, score: 0, reason: 'script failed' });
-    });
-  });
-
-  describe('edge cases', () => {
-    it('should handle empty string from script', async () => {
-      const result = await runAssertion({
-        assertion: {
-          type: 'equals',
-          value: 'file://rubric-generator.cjs:emptyValue',
-        },
-        test: { vars: {} },
-        providerResponse: {
-          output: '',
-          tokenUsage: { total: 0, prompt: 0, completion: 0 },
-        },
-      });
-
-      expect(result.pass).toBe(true);
-    });
-
-    it('should handle array from script for contains-all', async () => {
-      const result = await runAssertion({
-        assertion: {
-          type: 'contains-all',
-          value: 'file://rubric-generator.cjs:referenceArray',
-        },
-        test: { vars: {} },
-        providerResponse: {
-          output: 'This has reference one and also reference two in it',
-          tokenUsage: { total: 0, prompt: 0, completion: 0 },
-        },
-      });
-
-      expect(result.pass).toBe(true);
-    });
-
-    it('should allow colons in class or function names when parsing file names', async () => {
-      const mockRunRuby = vi.mocked(runRuby);
-      mockRunRuby.mockResolvedValue(true);
-
-      const result = await runAssertion(createNamespacedRubyParams());
-
-      expect(mockRunRuby).toHaveBeenCalledWith(
-        expect.stringContaining('some_ruby_file.rb'),
-        'MyModule::Nested.method',
-        expect.any(Array),
-      );
-      expect(result.pass).toBe(true);
-    });
-
-    it('should return fail result when runRuby throws for a namespaced method', async () => {
-      const mockRunRuby = vi.mocked(runRuby);
-      mockRunRuby.mockRejectedValue(new Error('Ruby execution error'));
-
-      const result = await runAssertion(createNamespacedRubyParams());
-
-      expect(mockRunRuby).toHaveBeenCalledWith(
-        expect.stringContaining('some_ruby_file.rb'),
-        'MyModule::Nested.method',
-        expect.any(Array),
-      );
-      expect(result.pass).toBe(false);
-      expect(result.reason).toContain('Ruby execution error');
+    it('rejects a non-callable export as a configuration error', async () => {
+      await expect(
+        cliState.withBasePath(basePath, () =>
+          runAssertion({
+            assertion: { type: 'javascript', value: `${source}:constant` },
+            test: {},
+            providerResponse: { output: '' },
+          }),
+        ),
+      ).rejects.toThrow(/must (export|be) a function/);
     });
   });
 });
