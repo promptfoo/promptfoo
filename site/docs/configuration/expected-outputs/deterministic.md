@@ -165,6 +165,8 @@ Compact assertion strings in CSV, XLSX, and Google Sheets `__expected` columns u
 
 The `regex` assertion checks if the LLM output matches the provided regular expression.
 
+The `value` can be a string or a finite number. A number becomes a pattern using its JavaScript string representation. For example, `1.2` matches `1x2` because the dot is a wildcard. Use a quoted pattern such as `'1[.]2'` for a literal dot. The same conversion applies to `not-regex`.
+
 Example:
 
 ```yaml
