@@ -2,7 +2,9 @@ import path from 'path';
 
 import { isApiProvider, isProviderOptions, type TestCase } from '../types';
 import { excludedProviderIdentities } from './eval/filterProviders';
+import { localFilePath, parsePromptScriptPath } from './functions/loadFunction';
 import { providerDeclarations } from './gradingProvider';
+import { relativeFilePath } from './pathUtils';
 import { createReferenceMatcher } from './promptMatching';
 import { canonicalizeProviderId, normalizeProviderRef } from './providerRef';
 import { sanitizeUrl } from './sanitizer';
@@ -118,6 +120,26 @@ function matchesBasenameScriptWildcard(ref: string, id: string, basePath: unknow
   return resolvedId.startsWith(resolvedRef.slice(0, -1));
 }
 
+// Filtering can remove a raw declaration before its constructor assigns a relative
+// script ID. Derive the same ID without loading or inspecting excluded files.
+function excludedScriptId(id: string, basePath = ''): string | undefined {
+  if (!id.startsWith('python:') && !id.startsWith('golang:') && !id.startsWith('file://')) {
+    return undefined;
+  }
+  const script = localFilePath(id.replace(/^(?:python|golang):/, ''));
+  const { filePath, functionName } = parsePromptScriptPath(script);
+  const language = filePath.endsWith('.py')
+    ? 'python'
+    : filePath.endsWith('.go')
+      ? 'golang'
+      : undefined;
+  if (!language || (!id.startsWith('file://') && !id.startsWith(language + ':'))) {
+    return undefined;
+  }
+  const relative = relativeFilePath(basePath, path.resolve(basePath, filePath));
+  return `${language}:${relative}:${functionName || 'default'}`;
+}
+
 function createProviderIdentityMatcher(ref: string) {
   const matches = createReferenceMatcher(ref);
   const canonicalRef = canonicalizeProviderId(ref);
@@ -190,7 +212,13 @@ export function createTestProviderFilter(
       );
       if (
         !selected.size &&
-        !excluded?.some(({ id, label, basePath }) => matchesIdentity(id, label, basePath))
+        !excluded?.some(({ id, label, basePath }) => {
+          if (matchesIdentity(id, label, basePath)) {
+            return true;
+          }
+          const script = excludedScriptId(id, typeof basePath === 'string' ? basePath : undefined);
+          return script !== undefined && matchesIdentity(script, undefined, basePath);
+        })
       ) {
         selected = new Set(
           providers.filter((p) =>

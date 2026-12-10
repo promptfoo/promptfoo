@@ -5,7 +5,11 @@ import path from 'path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { GolangProvider } from '../../src/providers/golangCompletion';
 import { PythonProvider } from '../../src/providers/pythonCompletion';
-import { filterProviderConfigs, filterProviders } from '../../src/util/eval/filterProviders';
+import {
+  excludedProviderIdentities,
+  filterProviderConfigs,
+  filterProviders,
+} from '../../src/util/eval/filterProviders';
 import { providerDeclarations } from '../../src/util/gradingProvider';
 import {
   createTestProviderFilter,
@@ -92,14 +96,22 @@ describe('wildcards for basename script provider IDs', () => {
       const matches = createTestProviderFilter(all, true);
       expect(matches(owner, refs)).toBe(true);
       expect(matches(other, refs)).toBe(false);
-      const excluded: { id: string; label?: string; basePath?: string }[] = [];
-      filterProviderConfigs(
-        [{ id: owner.id(), config: { basePath, apiKey: 'fake' } }],
-        'other',
-        excluded,
-        directory,
-      );
-      expect(excluded).toEqual([{ id: owner.id(), basePath }]);
+      // The CLI filters raw declarations before constructing providers.
+      for (const id of [`${prefix}:./model.${extension}`, `file://./model.${extension}`]) {
+        const excluded: { id: string; label?: string; basePath?: string }[] = [];
+        filterProviderConfigs(
+          [{ id, config: { basePath, apiKey: 'fake' } }],
+          'other',
+          excluded,
+          directory,
+        );
+        expect(excluded).toEqual([{ id, basePath }]);
+        const remaining = [other];
+        excludedProviderIdentities.set(remaining, excluded);
+        const match = createTestProviderFilter(remaining, true);
+        expect(match(other, refs)).toBe(false);
+        expect(match(other, [`${prefix}:${path.join(basePath, 'model-alt*')}`])).toBe(true);
+      }
       const selected = filterProviders(all, '^other$');
       expect(selected).toEqual([other]);
       expect(createTestProviderFilter(selected, true)(other, refs)).toBe(false);
