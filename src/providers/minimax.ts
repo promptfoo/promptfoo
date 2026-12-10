@@ -1,5 +1,4 @@
 import logger from '../logger';
-import { renderVarsInObject } from '../util/render';
 import { resolveConfiguredApiKey } from './credentials';
 import { OpenAiChatCompletionProvider } from './openai/chat';
 import { getOpenAICompletionTokenDetails } from './openai/util';
@@ -226,7 +225,7 @@ class MiniMaxProvider extends OpenAiChatCompletionProvider {
     if (effort == null) {
       delete body.reasoning_effort;
     } else {
-      body.reasoning_effort = renderVarsInObject(effort, context?.vars);
+      body.reasoning_effort = this.renderReasoningEffort(effort, context);
     }
 
     // The wire model can differ from the provider ID after a prompt override.
