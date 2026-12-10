@@ -228,7 +228,7 @@ Note that any valid JSON string within `body` will be converted to a JSON object
 
 ## Query parameters
 
-Query parameters can be specified in the provider config using the `queryParams` field. These will be appended to the URL as GET parameters.
+Use `queryParams` to append parameters to the URL for any HTTP method. For example, this endpoint takes the prompt in the query string and expects a POST with no request body:
 
 ```yaml
 providers:
@@ -236,12 +236,14 @@ providers:
     config:
       url: 'https://example.com/search'
       // highlight-start
-      method: 'GET'
+      method: 'POST'
       queryParams:
         q: '{{prompt}}'
         foo: 'bar'
       // highlight-end
 ```
+
+Omitting `body` or setting `body: ""` sends zero body bytes. Set `body: {}` to send an empty JSON object instead.
 
 ## Dynamic URLs
 
@@ -349,7 +351,7 @@ transformRequest: 'file://transforms/request.js:transformRequest'
 
 Compressed responses are decoded automatically. A request fails if a decompression stage produces more than 64 MiB of data.
 
-The `transformResponse` option allows you to extract and transform the API response. If no `transformResponse` is specified, the provider will attempt to parse the response as JSON. If JSON parsing fails, it will return the raw text response.
+The `transformResponse` option lets you extract and transform the API response. If no `transformResponse` is specified, the provider will attempt to parse the response as JSON. If JSON parsing fails, it will return the raw text response.
 
 You can override this behavior by specifying a `transformResponse` in the provider config. The `transformResponse` can be one of the following:
 
@@ -1489,6 +1491,8 @@ signatureAuth:
   # keyPath: '/path/to/private.key'
 ```
 
+Use `pfxPassword: ''` for an archive with an empty password. If a saved config has an empty password field and the archive needs `PROMPTFOO_PFX_PASSWORD`, remove `pfxPassword` and `certificatePassword` from the config so the environment value is used.
+
 #### Full Configuration Example
 
 ```yaml
@@ -1795,7 +1799,7 @@ providers:
               }
             } catch {}
           }
-          return out.trim();
+          return out;
         }
 ```
 
@@ -1809,7 +1813,7 @@ Supported config options:
 | ----------------- | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | url               | string                  | The URL to send the HTTP request to. Supports Nunjucks templates. If not provided, the `id` of the provider will be used as the URL.                                                |
 | request           | string                  | A raw HTTP request to send. This will override the `url`, `method`, `headers`, `body`, and `queryParams` options.                                                                   |
-| method            | string                  | HTTP method (GET, POST, etc). Defaults to POST if body is provided, GET otherwise.                                                                                                  |
+| method            | string                  | HTTP method (GET, POST, etc). Defaults to POST for multipart requests and GET otherwise.                                                                                            |
 | headers           | Record\<string, string> | Key-value pairs of HTTP headers to include in the request.                                                                                                                          |
 | body              | object \| string        | The request body. For POST requests, objects are automatically stringified as JSON.                                                                                                 |
 | multipart         | object                  | Multipart form configuration with ordered `parts`. Supports text fields, local file uploads, and generated PDF/PNG/JPEG documents.                                                  |

@@ -9,8 +9,18 @@ const scope = 'https://ai.azure.com/.default';
 const nonblankString = z.string().regex(/\S/);
 const FoundryAgentSchema = z.looseObject({ id: nonblankString, name: nonblankString });
 export type FoundryAgent = z.infer<typeof FoundryAgentSchema>;
+const FoundryAgentPageSchema = z
+  .object({
+    data: z.array(z.unknown()),
+    has_more: z.boolean().optional(),
+    last_id: z.string().nullish(),
+  })
+  .refine((page) => !page.has_more || Boolean(page.last_id?.trim()), {
+    message: 'Foundry agent pagination requires a nonblank last_id when has_more is true',
+    path: ['last_id'],
+  });
 
-function readBody<T>(response: PathUncheckedResponse): T {
+function readBody(response: PathUncheckedResponse): unknown {
   if (response.status !== '200') {
     const error = createRestError(response);
     error.details = response.body;
@@ -41,16 +51,23 @@ export class FoundryProjectClient {
   }
 
   async *listAgents(): AsyncGenerator<FoundryAgent> {
+    const cursors = new Set<string>();
     let after: string | undefined;
     do {
       const response = await this.rest.path('/agents').get({
         queryParameters: { 'api-version': 'v1', after },
       });
-      const page = readBody<{ data: unknown[]; last_id?: string; has_more?: boolean }>(response);
+      const page = FoundryAgentPageSchema.parse(readBody(response));
+      after = page.has_more ? (page.last_id ?? undefined) : undefined;
+      if (after) {
+        if (cursors.has(after)) {
+          throw new Error('Foundry agent list repeated a pagination cursor');
+        }
+        cursors.add(after);
+      }
       for (const agent of page.data) {
         yield FoundryAgentSchema.parse(agent);
       }
-      after = page.has_more ? page.last_id : undefined;
     } while (after);
   }
 
