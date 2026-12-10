@@ -701,7 +701,7 @@ Solution: Ensure your API key is properly set:
 
 ```sh
 # Check if key is set
-echo $ELEVENLABS_API_KEY
+node -p "process.env.ELEVENLABS_API_KEY ? 'ELEVENLABS_API_KEY is set' : 'ELEVENLABS_API_KEY is missing'"
 
 # Set it if missing
 export ELEVENLABS_API_KEY=your_key_here
