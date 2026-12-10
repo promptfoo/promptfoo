@@ -13,6 +13,17 @@ it('keeps the configured order by default and handles an absent tests list', asy
 });
 
 describe('metadata filters', () => {
+  it('matches only an own constructor key', async () => {
+    const selected = { metadata: { constructor: 'ObjectWorks' } };
+    const tests = [{ metadata: { team: 'qa' } }, selected, { metadata: { constructor: 'Acme' } }];
+    expect(await filterTests({ ...suite, tests }, { metadataAny: 'constructor=Object' })).toEqual([
+      selected,
+    ]);
+    expect(await filterTests({ ...suite, tests }, { metadata: 'constructor=Object' })).toEqual([
+      selected,
+    ]);
+  });
+
   it('combines required conditions with alternatives across keys and respects default overrides', async () => {
     const both = { metadata: { env: 'prod', priority: 'high' } };
     const one = { metadata: { priority: 'high' } };
@@ -204,4 +215,14 @@ describe('count filters', () => {
     expect(await sample(0)).toEqual(original);
     expect(await sample(42)).not.toEqual(original);
   });
+});
+
+it('skips nulls while matching literal null and falsy metadata', async () => {
+  const tests = [null, [null], 'null', 0, [null, 0], [null, false], true].map((id) => ({
+    metadata: { id },
+  }));
+  expect(await filterTests({ ...suite, tests }, { metadata: ['id=null'] })).toEqual([tests[2]]);
+  expect(await filterTests({ ...suite, tests }, { metadata: ['id=0,false'] })).toEqual(
+    tests.slice(3, 6),
+  );
 });

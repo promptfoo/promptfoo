@@ -106,6 +106,9 @@ function createMetadataFilter(
       return false;
     }
     const matches = ({ key, values }: MetadataFilter) => {
+      if (!Object.prototype.hasOwnProperty.call(metadata, key)) {
+        return false;
+      }
       const entry = metadata[key];
       const entries = Array.isArray(entry) ? entry : [entry];
       return entries.some((item) => {

@@ -79,7 +79,8 @@ it('uses the materialized red-team flag and refreshes it on config update', asyn
   await db.update(evalsTable).set({ isRedteam: false }).where(eq(evalsTable.id, record.id)).run();
   clearStandaloneEvalCache();
   expect((await row(record)).isRedteam).toBe(false);
-  await updateResult(record.id, nullable);
+  await expect(updateResult('missing-id', nullable)).resolves.toBe(false);
+  await expect(updateResult(record.id, nullable)).resolves.toBe(true);
   expect(readSignalEvalId()).toBe(record.id);
   expect((await row(record)).isRedteam).toBe(true);
   await updateResult(record.id, {});

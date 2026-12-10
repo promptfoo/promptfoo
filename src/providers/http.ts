@@ -160,7 +160,7 @@ function preprocessSignatureAuthConfig(signatureAuth: any): any {
         if (certificateContent && !processedAuth.pfxContent) {
           processedAuth.pfxContent = certificateContent;
         }
-        if (certificatePassword && !processedAuth.pfxPassword) {
+        if (certificatePassword != null && processedAuth.pfxPassword == null) {
           processedAuth.pfxPassword = certificatePassword;
         }
         if (certificateFilename && !processedAuth.pfxPath) {
@@ -518,11 +518,11 @@ export async function generateSignature(
         if (hasPfxPath || hasPfxContent) {
           // Check for PFX password in config first, then fallback to environment variable
           const pfxPassword =
-            signatureAuth.pfxPassword ||
-            signatureAuth.certificatePassword ||
+            signatureAuth.pfxPassword ??
+            signatureAuth.certificatePassword ??
             getEnvString('PROMPTFOO_PFX_PASSWORD');
 
-          if (!pfxPassword) {
+          if (pfxPassword == null) {
             throw new Error(
               'PFX certificate password is required. Provide it via config pfxPassword/certificatePassword or PROMPTFOO_PFX_PASSWORD environment variable',
             );
@@ -2937,19 +2937,6 @@ export class HttpProvider implements ApiProvider {
   }
 
   /**
-   * Extracts completion text from parsed output with fallback to raw text
-   */
-  private getCompletionText(parsedOutput: any, rawText: string): string {
-    if (typeof parsedOutput === 'string') {
-      return parsedOutput;
-    }
-    if (parsedOutput?.output && typeof parsedOutput.output === 'string') {
-      return parsedOutput.output;
-    }
-    return rawText;
-  }
-
-  /**
    * Processes response and adds token estimation if enabled
    */
   private async processResponseWithTokenEstimation(
@@ -2968,15 +2955,16 @@ export class HttpProvider implements ApiProvider {
       typeof originalResponse.tokenUsage === 'object'
         ? (originalResponse.tokenUsage as Partial<TokenUsage>)
         : undefined;
+    const normalizedOutput = normalizeResponseTransformResult(parsedOutput);
     // Estimate tokens if enabled
     let estimatedTokenUsage: Partial<TokenUsage> | undefined;
     if (this.config.tokenEstimation?.enabled) {
       const promptText = typeof transformedPrompt === 'string' ? transformedPrompt : prompt;
-      const completionText = this.getCompletionText(parsedOutput, rawText);
+      const completionText =
+        typeof normalizedOutput.output === 'string' ? normalizedOutput.output : rawText;
       estimatedTokenUsage = await this.estimateTokenUsage(promptText, completionText);
     }
 
-    const normalizedOutput = normalizeResponseTransformResult(parsedOutput);
     const result = {
       ...ret,
       ...normalizedOutput,
