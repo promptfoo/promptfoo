@@ -412,6 +412,16 @@ describe('Bedrock Converse', () => {
     });
   });
 
+  it('requires a stop reason for guarded responses, but no trace for an ordinary stop', async () => {
+    send.mockResolvedValueOnce(response([{ text: 'unchecked' }], { stopReason: undefined, usage }));
+    const client = provider({ guardrailIdentifier: 'policy' });
+    const result = await client.callApi('Hi');
+    expect(result.error).toContain('stopReason');
+    expect(result.output).toBeUndefined();
+    expect(result.tokenUsage?.total).toBe(usage.totalTokens);
+    expect((await client.callApi('Hi')).output).toBe('Hello');
+  });
+
   it('sends the performance options and prices priority requests in the selected region', async () => {
     send.mockResolvedValueOnce(
       response([{ text: 'Answer' }], {
@@ -1371,6 +1381,13 @@ describe('Converse streaming', () => {
     });
     expect(sentBody().guardrailConfig).toEqual(guardrailConfig);
     expect(result.guardrails).toEqual({ flagged: true, reason: 'guardrail_intervened' });
+  });
+
+  it('does not return an unchecked partial stream when the guardrail stop event is absent', async () => {
+    stream(text('unchecked'));
+    const result = await provider({ guardrailIdentifier: 'policy' }).callApiStreaming('Test');
+    expect(result.error).toContain('stopReason');
+    expect(result.output).toBeUndefined();
   });
 
   it('posts to ConverseStream, joins deltas, and bills mixed TTL usage from the final event', async () => {
