@@ -238,3 +238,9 @@ describe('MCP tool results', () => {
     expect(await grade(tools, 'MCP Tool Error')).toMatchObject(failureContaining('unknown'));
   });
 });
+
+it('validates structured calls against flat Responses function definitions', async () => {
+  const provider = createMockProvider({ config: { tools: [{ type: 'function', ...lookup }] } });
+  expect(await grade(tools, [toolCall], provider)).toMatchObject(passed);
+  expect(await grade(tools, [invalidToolCall], provider)).toMatchObject(schemaMismatch);
+});

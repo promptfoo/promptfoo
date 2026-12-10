@@ -352,13 +352,13 @@ tests:
 This works at every level where a grader can be set — per-assertion (`assertion.provider`), per-test (`test.options.provider`), and globally (`defaultTest.options.provider`).
 
 If you configure a full provider object globally, do not also add a shorthand
-`provider: openai:chat:...` to the assertion. Assertion-level providers take precedence, so the
+`provider: openai:gpt-6-sol` to the assertion. Assertion-level providers take precedence, so the
 global provider object's `config` values such as `apiBaseUrl`, `apiKey`, `temperature`, or
 `showThinking` will not be inherited. Either remove the assertion-level provider or repeat the full
 provider object there.
 
 :::note
-The built-in OpenAI grader uses GPT-6 Sol with reasoning enabled, so it does not send `temperature`. To control sampling, configure a custom grader with `reasoning.effort: none` and `temperature`, as above.
+On OpenAI, the built-in grader uses GPT-6 Sol through the Responses API with reasoning enabled. To control sampling, configure a custom grader with `reasoning.effort: none` and `temperature`, as above. To use Chat Completions for grading, specify `provider: openai:chat:<model>`.
 
 The built-in OpenAI grader may spend hidden reasoning tokens internally, but promptfoo receives the
 final grader output without private reasoning text prepended to the output string. The
@@ -410,13 +410,16 @@ defaultTest:
   options:
     provider:
       text:
-        id: azureopenai:chat:gpt-4-deployment
+        id: azure:responses:my-grader-deployment
         config:
-          apiHost: xxx.openai.azure.com
+          apiHost: my-resource.openai.azure.com
+          apiVersion: v1
+          store: false
+          omitDefaults: true
       embedding:
-        id: azureopenai:embeddings:text-embedding-ada-002-deployment
+        id: azure:embedding:my-embedding-deployment
         config:
-          apiHost: xxx.openai.azure.com
+          apiHost: my-resource.openai.azure.com
 ```
 
 If you are implementing a custom provider, `text` providers require a `callApi` function that returns a [`ProviderResponse`](/docs/configuration/reference/#providerresponse), whereas embedding providers require a `callEmbeddingApi` function that returns a [`ProviderEmbeddingResponse`](/docs/configuration/reference/#providerembeddingresponse).

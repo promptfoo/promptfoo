@@ -1,7 +1,7 @@
 import { AwsBedrockConverseProvider } from '../bedrock/converse';
 import { AwsBedrockCompletionProvider, AwsBedrockEmbeddingProvider } from '../bedrock/index';
 import {
-  getBedrockRuntimeModelError,
+  assertBedrockModelRoute,
   getBedrockTextRoute,
   isBedrockAnthropicMessagesModel,
   isRejectedPrefixedGrokId,
@@ -32,27 +32,23 @@ export const awsProviderFactories: ProviderFactory[] = [
       const httpOptions = { ...providerOptions, id: providerOptions.id ?? providerPath };
 
       if (modelType === 'runtime') {
-        const api = splits[2];
-        const runtimeModel = splits.slice(3).join(':');
-        if (!runtimeModel || (api !== 'chat' && api !== 'responses')) {
+        if (!textRoute?.modelId) {
           throw new Error(
             'Use bedrock:runtime:chat:<model-id> or bedrock:runtime:responses:<model-id>.',
           );
         }
-        const effectiveModel = providerOptions.config?.passthrough?.model ?? runtimeModel;
-        const modelError = getBedrockRuntimeModelError(
-          api === 'chat' ? 'runtime-chat' : 'runtime-responses',
-          effectiveModel,
-        );
-        if (modelError) {
-          throw new Error(modelError);
-        }
+        const { apiMode, modelId } = textRoute;
+        assertBedrockModelRoute(apiMode, providerOptions.config?.passthrough?.model ?? modelId);
         const { BedrockRuntimeChatProvider, BedrockRuntimeResponsesProvider } = await import(
           '../bedrock/runtimeOpenai'
         );
         const Provider =
-          api === 'chat' ? BedrockRuntimeChatProvider : BedrockRuntimeResponsesProvider;
-        return new Provider(runtimeModel, httpOptions);
+          apiMode === 'runtime-chat' ? BedrockRuntimeChatProvider : BedrockRuntimeResponsesProvider;
+        return new Provider(modelId, httpOptions);
+      }
+
+      if (textRoute && !providerOptions.config?.apiBaseUrl) {
+        assertBedrockModelRoute(textRoute.apiMode, textRoute.modelId);
       }
 
       const isLegacyType = modelType === 'converse' || modelType === 'completion';
