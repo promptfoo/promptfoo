@@ -881,7 +881,10 @@ describe('suite environment loading', () => {
   it('grades recorded model outputs verbatim while leaving normal prompt variables templated', async () => {
     const assertions = path.join(tempDir, 'assertions.yaml');
     const modelOutputs = path.join(tempDir, 'outputs.json');
-    const recorded = 'Hello {{ tags }}! Title: {{ env.REPORT_LABEL }}\n';
+    const recorded = [
+      'Hello {{ tags }}! Title: {{ env.REPORT_LABEL }}\n',
+      'file://reports/December.txt',
+    ];
     writeFiles({
       'assertions.yaml': dump([
         {
@@ -889,7 +892,7 @@ describe('suite environment loading', () => {
           value: 'output === context.vars.output && context.vars.tags === "billing"',
         },
       ]),
-      'outputs.json': JSON.stringify([{ output: recorded, tags: ['billing'] }]),
+      'outputs.json': JSON.stringify(recorded.map((output) => ({ output, tags: ['billing'] }))),
     });
 
     const initial = await resolveConfigs({ assertions, modelOutputs }, {});
@@ -899,9 +902,9 @@ describe('suite environment loading', () => {
     );
     for (const { config, testSuite } of [initial, replay]) {
       const offline = await evaluateResolved(testSuite, new Eval(config), { cache: false });
-      expect(await offline.getResults()).toMatchObject([
-        { success: true, response: { output: recorded } },
-      ]);
+      const rows = await offline.getResults();
+      expect(rows.map((row) => row.response?.output).sort()).toEqual([...recorded].sort());
+      expect(rows.every((row) => row.success)).toBe(true);
     }
 
     const live = await evaluate(
