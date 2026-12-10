@@ -389,3 +389,18 @@ it.each(['。', '．', '.。．'])('normalizes trailing full stops %s in either 
   expect(calculateGleuScore(suffix, [suffix])).toBe(0);
   expect(calculateGleuScore('北京。今天下雨', [sentence])).toBe(0);
 });
+
+it.each(['word-count', 'not-word-count'] as const)('%s rejects invalid bounds', async (type) => {
+  for (const value of [
+    { min: null },
+    { max: 'invalid' },
+    { min: true },
+    { max: Infinity },
+    { min: NaN },
+    { min: 0, max: null },
+  ]) {
+    await expect(grade({ type, value }, 'hello world')).rejects.toThrow(
+      'min/max must be finite numbers',
+    );
+  }
+});
