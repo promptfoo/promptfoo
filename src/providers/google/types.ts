@@ -179,6 +179,11 @@ export interface GoogleSpeechConfig {
   languageCode?: string;
 }
 
+export type GoogleThinkingConfigInput = Pick<
+  NonNullable<GoogleAiStudioConfigInput['generationConfig']>,
+  'thinking_config' | 'thinkingConfig'
+>;
+
 export interface CompletionOptions
   extends Pick<
     GoogleAiStudioConfigInput,

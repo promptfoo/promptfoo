@@ -31,7 +31,6 @@ import {
 } from './util';
 import type WebSocket from 'ws';
 
-import type { GoogleAiStudioConfigInput } from '../../contracts/providerConfig/google';
 import type {
   ApiProvider,
   CallApiContextParams,
@@ -43,6 +42,7 @@ import type {
   FunctionCall,
   FunctionDeclaration,
   GoogleProviderConfig,
+  GoogleThinkingConfigInput,
   Tool,
 } from './types';
 import type { GeminiFormat } from './util';
@@ -400,9 +400,8 @@ const getTokenCount = (...values: unknown[]): number => {
 function normalizeLiveThinking(
   generationConfig: NonNullable<CompletionOptions['generationConfig']>,
 ) {
-  type Config = NonNullable<GoogleAiStudioConfigInput['generationConfig']>;
   const { thinking_config, thinkingConfig, ...rest } = generationConfig as typeof generationConfig &
-    Pick<Config, 'thinking_config' | 'thinkingConfig'>;
+    GoogleThinkingConfigInput;
   const thinking = thinkingConfig ?? thinking_config;
   if (!thinking) {
     return generationConfig;
