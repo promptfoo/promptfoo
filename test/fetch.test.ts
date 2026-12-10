@@ -999,26 +999,41 @@ describe('rate-limit backoff observations', () => {
 
 describe('fetchWithProxy transient retries', () => {
   it.each(['option', 'argument'])(
-    'stops a 503 retry wait when the %s signal aborts',
+    'cancels a combined retry wait with the %s signal and preserves its reason',
     async (source) => {
-      vi.useFakeTimers();
       const option = new AbortController();
       const argument = new AbortController();
+      const caller = source === 'option' ? option : argument;
+      const reason = new DOMException('Evaluation stopped', 'AbortError');
       transport.mockResolvedValueOnce(
         new Response(null, { status: 503, statusText: 'Service Unavailable' }),
       );
-      const pending = fetchWithProxy(endpoint, { signal: option.signal }, argument.signal).catch(
-        (error: unknown) => error,
-      );
-      await vi.advanceTimersByTimeAsync(1);
-      expect(transport).toHaveBeenCalledOnce();
-      const reason = new DOMException('Evaluation stopped', 'AbortError');
-      (source === 'option' ? option : argument).abort(reason);
+      setTimeout(() => caller.abort(reason), 50);
+
+      await expect(
+        fetchWithProxy(endpoint, { signal: option.signal }, argument.signal),
+      ).rejects.toBe(reason);
+      expect(Date.now() - start).toBe(50);
       expect(vi.getTimerCount()).toBe(0);
-      expect(await pending).toBe(reason);
-      expect(transport).toHaveBeenCalledOnce();
+      expect(dispatchTimes).toEqual([0]);
     },
   );
+
+  it.each(['options', 'request'])('cancels backoff via the %s signal', async (source) => {
+    const caller = new AbortController();
+    transport.mockResolvedValueOnce(
+      new Response(null, { status: 503, statusText: 'Service Unavailable' }),
+    );
+    setTimeout(() => caller.abort(), 50);
+    const pending =
+      source === 'options'
+        ? fetchWithProxy(endpoint, { signal: caller.signal })
+        : fetchWithProxy(new Request(endpoint, { signal: caller.signal }));
+
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(Date.now() - start).toBe(50);
+    expect(dispatchTimes).toEqual([0]);
+  });
 
   it.each([
     [502, 'BAD Gateway', 524, 'Unknown Error'],

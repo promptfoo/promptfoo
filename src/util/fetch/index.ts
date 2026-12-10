@@ -357,7 +357,7 @@ async function fetchWithTransientRetries(
           `Transient error (${response.status} ${response.statusText}), retry ${attempt + 1}/${maxTransientRetries} after ${backoffMs}ms`,
         );
       }
-      await sleepWithAbort(backoffMs, options.signal);
+      await sleepWithAbort(backoffMs, getEffectiveRequestSignal(url, options));
       continue;
     }
 
