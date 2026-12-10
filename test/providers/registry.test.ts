@@ -1226,6 +1226,8 @@ describe('Provider Registry', () => {
       ['google:gemini-2.5-flash-image', GeminiImageProvider],
       ['google:gemini-nano-banana-2.1', GeminiImageProvider],
       ['palm:gemini-nano-banana-2.1', GeminiImageProvider],
+      ['google:gemini-nano-banana-3', GeminiImageProvider],
+      ['palm:gemini-nano-banana-3', GeminiImageProvider],
       ['google:gemini-3-pro-image', GeminiImageProvider],
       ['google:gemini-omni-1.1-flash', GoogleInteractionsProvider],
       ['palm:gemini-omni-1.1-flash', GoogleInteractionsProvider],
