@@ -8,7 +8,7 @@ import { parsePathOrGlob, relativeFilePath } from '../util/index';
 import invariant from '../util/invariant';
 import { PromptSchema } from '../validators/prompts';
 import { processCsvPrompts } from './processors/csv';
-import { processExecutableFile } from './processors/executable';
+import { getPromptExecutable, processExecutableFile } from './processors/executable';
 import { processJsFile } from './processors/javascript';
 import { processJsonFile } from './processors/json';
 import { processJsonlFile } from './processors/jsonl';
@@ -108,14 +108,23 @@ async function processPrompt(
   }
 
   const reference = executable ? prompt.raw.slice('exec:'.length) : prompt.raw;
+  // Resolving the entire command line as a path can prefix a quoted absolute executable
+  // with the base directory. Validate the executable alone and keep its arguments intact.
+  const command = executable ? getPromptExecutable(reference) : undefined;
+  const absoluteCommand = command && command !== reference && path.isAbsolute(command);
   const {
     extension,
     functionName,
     isPathPattern,
     filePath,
     labelPath = filePath,
-  } = parsePathOrGlob(basePath, reference, labelBasePath);
+  } = parsePathOrGlob(basePath, absoluteCommand ? command : reference, labelBasePath);
   if (executable) {
+    if (absoluteCommand) {
+      const display =
+        labelBasePath === undefined ? reference : reference.replace(command, () => labelPath);
+      return processExecutableFile(reference, prompt, functionName, display);
+    }
     return processExecutableFile(filePath, prompt, functionName, labelPath);
   }
 

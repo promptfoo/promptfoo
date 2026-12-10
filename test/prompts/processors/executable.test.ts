@@ -2,7 +2,7 @@ import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { withCacheEnabled } from '../../../src/cache';
+import * as cacheModule from '../../../src/cache';
 import cliState from '../../../src/cliState';
 import { readPrompts } from '../../../src/prompts';
 import { getConfiguredPythonPath, validatePythonPath } from '../../../src/python/pythonUtils';
@@ -139,6 +139,46 @@ describe('executable prompts', () => {
     expect(process.env[key]).toBe('host');
   });
 
+  it('passes shell-style quoted arguments to the script as single arguments', async () => {
+    // The last argument is always the JSON context
+    write('args.cjs', 'console.log(JSON.stringify(process.argv.slice(2, -1)))');
+    const [prompt] = await readPrompts([
+      {
+        id: `exec:node args.cjs --name="John Smith" "" --x='a b' --empty=""`,
+        config: { basePath: directory },
+      },
+    ]);
+    expect(JSON.parse(await prompt.function!(context))).toEqual([
+      '--name=John Smith',
+      '',
+      '--x=a b',
+      '--empty=',
+    ]);
+  });
+
+  it('keys the cache by parser version so output cached for the old argv is not reused', async () => {
+    const file = path.join(directory, 'cached.cjs');
+    writeFileSync(file, 'console.log("fresh output")');
+    const keys: string[] = [];
+    const cache = {
+      get: vi.fn(async (key: string) => {
+        keys.push(key);
+        return key.startsWith('exec-prompt:argv-v2:') ? undefined : 'stale output';
+      }),
+      set: vi.fn(),
+    };
+    const getCache = vi.spyOn(cacheModule, 'getCache').mockReturnValue(cache as never);
+    try {
+      const [prompt] = await readPrompts([`exec:"${process.execPath}" "${file}"`], directory);
+      const output = await cacheModule.withCacheEnabled(true, () => prompt.function!(context));
+      expect(output).toBe('fresh output');
+      expect(keys).toHaveLength(1);
+      expect(keys[0]).toMatch(/^exec-prompt:argv-v2:/);
+    } finally {
+      getCache.mockRestore();
+    }
+  });
+
   it('uses the display path for an unreadable executable and for a small binary', async () => {
     write('binary.exe', '\0binary');
     const prompts = await load(['missing.sh', { id: 'binary.exe', label: 'Binary' }]);
@@ -156,11 +196,18 @@ describe('executable prompts', () => {
       writeFileSync(file, source, { mode: 0o755 });
       const [prompt] = await load('file://prompt');
       expect(prompt).toMatchObject({ raw: source, label: 'prompt' });
-      await withCacheEnabled(true, async () => {
+      await cacheModule.withCacheEnabled(true, async () => {
         expect(await prompt.function!(context)).toBe('first');
         writeFileSync(file, '#!/bin/sh\necho second');
         expect(await prompt.function!(context)).toBe('second');
       });
     },
   );
+});
+
+it.each(['', '"'])('keeps a checkout-independent label with %j quotes and arguments', async (q) => {
+  const executable = path.join(directory, 'task.cjs');
+  write('task.cjs', 'console.log(process.argv[2])');
+  const [prompt] = await load([`exec:${q}${executable}${q} "two words"`]);
+  expect(prompt.label).toBe(`${q}task.cjs${q} "two words"`);
 });

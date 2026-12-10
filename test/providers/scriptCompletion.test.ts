@@ -5,7 +5,11 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { getCache, isCacheEnabled } from '../../src/cache';
 import cliState from '../../src/cliState';
 import { loadApiProvider } from '../../src/providers';
-import { ScriptCompletionProvider } from '../../src/providers/scriptCompletion';
+import {
+  getFileHashes,
+  parseScriptParts,
+  ScriptCompletionProvider,
+} from '../../src/providers/scriptCompletion';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../util/utils';
 
 vi.mock('../../src/cache', async (original) => ({
@@ -111,4 +115,129 @@ it('skips caching a command with no hashable file', async () => {
   const first = await target.callApi(prompt);
   expect(first.output).toMatch(/^\d+$/);
   expect(cache.size).toBe(0);
+});
+
+it.each([
+  // Plain commands tokenize as before
+  ['node script.js', ['node', 'script.js']],
+  ['python3 inference.py --model gpt-4 -v', ['python3', 'inference.py', '--model', 'gpt-4', '-v']],
+  ['./run.sh --k=v', ['./run.sh', '--k=v']],
+  // Whitespace
+  ['node  a.js \t b\n c', ['node', 'a.js', 'b', 'c']],
+  ['   node a.js   ', ['node', 'a.js']],
+  ['', []],
+  ['   ', []],
+  // Quotes in the middle of a token join the token
+  ['node a.js --name="John Smith"', ['node', 'a.js', '--name=John Smith']],
+  ['node a.js --x=\'a b\' --y="c d"', ['node', 'a.js', '--x=a b', '--y=c d']],
+  ['a"b c"d', ['ab cd']],
+  ['"a b"\'c d\'', ['a bc d']],
+  // Empty quotes are empty arguments
+  ['node a.js "" b', ['node', 'a.js', '', 'b']],
+  ["node a.js '' b", ['node', 'a.js', '', 'b']],
+  ['node a.js --empty=""', ['node', 'a.js', '--empty=']],
+  ["node a.js --empty=''", ['node', 'a.js', '--empty=']],
+  ['node a.js ""', ['node', 'a.js', '']],
+  // The other quote style is literal inside quotes
+  ['"it\'s"', ["it's"]],
+  ['\'say "hi"\'', ['say "hi"']],
+  // Backslashes are always literal, so Windows paths work, even before a closing quote
+  ['C:\\Users\\x\\script.py arg', ['C:\\Users\\x\\script.py', 'arg']],
+  ['.\\script.js arg', ['.\\script.js', 'arg']],
+  [
+    '"C:\\Program Files\\node\\node.exe" "C:\\Users\\x y\\s.js"',
+    ['C:\\Program Files\\node\\node.exe', 'C:\\Users\\x y\\s.js'],
+  ],
+  ["'C:\\Users\\x y\\s.js' a", ['C:\\Users\\x y\\s.js', 'a']],
+  ['"\\\\server\\share\\run.bat" a', ['\\\\server\\share\\run.bat', 'a']],
+  ['node a.js --out="C:\\out dir\\" next', ['node', 'a.js', '--out=C:\\out dir\\', 'next']],
+  ['"C:\\dir\\" "D:\\x y\\"', ['C:\\dir\\', 'D:\\x y\\']],
+  // A quote with no closing match is a literal character and does not swallow later arguments
+  ["node a.js --name=O'Brien --verbose", ['node', 'a.js', "--name=O'Brien", '--verbose']],
+  ['node a.js "b c', ['node', 'a.js', '"b', 'c']],
+  ['node a.js "', ['node', 'a.js', '"']],
+  ['node a.js "a b" "c', ['node', 'a.js', 'a b', '"c']],
+])('parses %j', (input, expected) => {
+  expect(parseScriptParts(input)).toEqual(expected);
+});
+
+it.each(['--fixture=', '-f'])('skips hashing a command with a file attached to %s', (option) => {
+  write('');
+  const data = path.join(dir, 'input file.txt');
+  fs.writeFileSync(data, 'secret');
+  expect(getFileHashes([file, data])).toHaveLength(2);
+  expect(getFileHashes([file, option + data])).toEqual([]);
+});
+
+it('does not hash relative files from a different working directory', () => {
+  expect(getFileHashes(['package.json'])).toHaveLength(1);
+  expect(getFileHashes(['package.json'], dir)).toEqual([]);
+});
+
+it.each([
+  [
+    'provider env values',
+    () =>
+      new ScriptCompletionProvider(script, {
+        config: {},
+        env: { OPENAI_API_KEY: 'synthetic-fixture' },
+      }),
+  ],
+  [
+    'a joined quoted file argument',
+    () => new ScriptCompletionProvider(`${script} "${path.join(dir, 'credential')}".txt`),
+  ],
+])('skips file hashing and caching for %s', async (_case, create) => {
+  const cache = enableCache();
+  write("console.log('ok')");
+  fs.writeFileSync(path.join(dir, 'credential.txt'), 'secret');
+  expect(await create().callApi(prompt)).toEqual({ output: 'ok' });
+  expect(cache.size).toBe(0);
+  expect(getCache).not.toHaveBeenCalled();
+});
+
+it('does not reuse output cached under the unversioned key', async () => {
+  const cache = enableCache();
+  write("console.log('fresh output')");
+  const hashes = getFileHashes(parseScriptParts(script));
+  expect(hashes).toHaveLength(1);
+  const staleKey = `exec:${script}:${hashes.join(':')}:${prompt}:undefined`;
+  cache.set(staleKey, JSON.stringify({ output: 'stale output' }));
+  expect(await new ScriptCompletionProvider(script).callApi(prompt)).toEqual({
+    output: 'fresh output',
+  });
+  expect([...cache.keys()].filter((key) => key !== staleKey)).toEqual([
+    expect.stringMatching(/^exec:argv-v2:/),
+  ]);
+});
+
+it('delivers shell-style quoted arguments, including empty ones, to the script intact', async () => {
+  // The last three arguments are always prompt, options and context
+  write('console.log(JSON.stringify(process.argv.slice(2, -3)))');
+  const target = new ScriptCompletionProvider(
+    `${script} --name="John Smith" "" --x='a b' --empty="" plain`,
+  );
+  expect(JSON.parse((await target.callApi(prompt)).output)).toEqual([
+    '--name=John Smith',
+    '',
+    '--x=a b',
+    '--empty=',
+    'plain',
+  ]);
+});
+
+it('does not replay a cached result after a quoted short-option file changes', async () => {
+  const cache = enableCache();
+  const rules = path.join(dir, 'rules.txt');
+  fs.writeFileSync(rules, 'first');
+  // Option `-f<file>` is an attached value; the last three arguments are prompt, options and context
+  write(
+    "const a = process.argv.slice(2, -3)[0]; console.log(require('fs').readFileSync(a.slice(2), 'utf8'))",
+  );
+  const target = new ScriptCompletionProvider(`${script} -f"${rules}"`);
+  expect(await target.callApi(prompt)).toEqual({ output: 'first' });
+  fs.writeFileSync(rules, 'second');
+  expect(await target.callApi(prompt)).toEqual({ output: 'second' });
+  expect(cache.size).toBe(0);
+  expect(getCache).not.toHaveBeenCalled();
 });
