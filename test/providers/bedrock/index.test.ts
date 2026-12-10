@@ -1593,6 +1593,7 @@ describe('native model selectors', () => {
       [],
       [
         'completion:openai.gpt-oss-120b-1:0',
+        'openai.gpt-oss-120b-1:0',
         'openai.gpt-oss-20b-1:0',
         'openai.gpt-oss-safeguard-120b',
         'openai.gpt-oss-safeguard-20b',
@@ -1692,8 +1693,8 @@ describe('native model selectors', () => {
     ['anthropic.claude-fable-5-2', 'requires a cross-region inference profile'],
     ['anthropic.claude-mythos-5-2', 'requires a cross-region inference profile'],
     ['xai.other-model', 'bedrock:converse:us.xai.grok-4.6'],
-    ['openai.gpt-oss-120b', 'bedrock:openai.gpt-oss-120b-1:0'],
-    ['openai.gpt-oss-20b', 'Mantle id'],
+    ['completion:openai.gpt-oss-120b', 'bedrock:openai.gpt-oss-120b-1:0'],
+    ['completion:openai.gpt-oss-20b', 'Mantle id'],
   ])('suggests a supported selector for %s', async (model, reason) => {
     const client = await loadApiProvider('bedrock:' + model);
     await expect(client.callApi('Hi')).rejects.toThrow(reason);
