@@ -36,8 +36,8 @@ cd amazon-bedrock/models
 This directory contains several example configurations for different Bedrock models:
 
 - [`promptfooconfig.claude.yaml`](promptfooconfig.claude.yaml) - Claude Opus, Sonnet, and Haiku, including adaptive thinking and inference profiles
-- [`promptfooconfig.openai.yaml`](promptfooconfig.openai.yaml) - OpenAI GPT-OSS models (120B and 20B) with reasoning effort
-- [`promptfooconfig.openai-responses.yaml`](promptfooconfig.openai-responses.yaml) - OpenAI GPT-OSS 120B through the Bedrock Responses API (AWS credentials or `AWS_BEARER_TOKEN_BEDROCK`)
+- [`promptfooconfig.openai.yaml`](promptfooconfig.openai.yaml) - GPT OSS 120B and 20B on Runtime InvokeModel
+- [`promptfooconfig.openai-responses.yaml`](promptfooconfig.openai-responses.yaml) - GPT OSS 120B on Mantle Responses
 - [`promptfooconfig.openai-frontier.yaml`](promptfooconfig.openai-frontier.yaml) - OpenAI GPT-6 Sol, GPT-5.6 Terra, and GPT-6 Luna with reasoning, explicit prompt caching, and streaming
 - [`promptfooconfig.grok.yaml`](promptfooconfig.grok.yaml) - xAI Grok 4.3 on the Bedrock Mantle endpoint (AWS credentials or `AWS_BEARER_TOKEN_BEDROCK`)
 - [`promptfooconfig.mantle.yaml`](promptfooconfig.mantle.yaml) - `bedrock:mantle:` Chat Completions with GLM 5 and DeepSeek V3.2 (AWS credentials or `AWS_BEARER_TOKEN_BEDROCK`)
@@ -239,37 +239,21 @@ We provide two inference profile examples:
 
 ## OpenAI Models Example
 
-The OpenAI example (`promptfooconfig.openai.yaml`) demonstrates OpenAI's GPT-OSS models available through AWS Bedrock:
-
-- **openai.gpt-oss-120b-1:0** - 120 billion parameter model with strong reasoning capabilities
-- **openai.gpt-oss-20b-1:0** - 20 billion parameter model, more cost-effective
-
-### Key Features
-
-- **Reasoning Effort**: Control reasoning depth with `low`, `medium`, or `high` settings
-- **OpenAI API Format**: Uses familiar OpenAI parameters like `max_completion_tokens`
-- **Available in us-west-2**: Ensure you have model access in the correct region
-
-For the OpenAI-compatible Responses API variant, use
-`promptfooconfig.openai-responses.yaml`. It targets the shorter mantle model id
-`openai.gpt-oss-120b` through `bedrock:responses:`. Authenticate with either
-`AWS_BEARER_TOKEN_BEDROCK` or standard AWS credentials (explicit keys, a named
-profile, or the default credential chain). With AWS credentials, Promptfoo generates
-short-lived bearer tokens for requests using the optional
-`@aws/bedrock-token-generator` package. Explicit `config.accessKeyId` / `config.secretAccessKey`
-or `config.profile` override environment bearer tokens. Unset `AWS_BEARER_TOKEN_BEDROCK`
-when relying on environment AWS credentials or the default credential chain instead.
-
-Run the OpenAI example with:
-
-```bash
-promptfoo eval -c examples/amazon-bedrock/models/promptfooconfig.openai.yaml
-```
-
-Run the Responses API example with:
+`bedrock:openai.gpt-oss-120b` and `bedrock:openai.gpt-oss-20b` use Mantle Responses.
+The example sets `max_output_tokens` and `reasoning_effort` for a request in `us-east-1`.
+Set `AWS_BEARER_TOKEN_BEDROCK` or use AWS credentials with the optional
+`@aws/bedrock-token-generator` package. [Credential precedence](https://www.promptfoo.dev/docs/providers/aws-bedrock/#openai-models)
 
 ```bash
 promptfoo eval -c examples/amazon-bedrock/models/promptfooconfig.openai-responses.yaml --no-cache
+```
+
+Append `-1:0` to either ID to use Runtime InvokeModel with AWS credentials.
+The Runtime example compares both models in `us-west-2` using `max_completion_tokens`.
+Both APIs accept `low`, `medium`, or `high` for `reasoning_effort`.
+
+```bash
+promptfoo eval -c examples/amazon-bedrock/models/promptfooconfig.openai.yaml
 ```
 
 ## OpenAI Frontier Models Example
