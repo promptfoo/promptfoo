@@ -1,9 +1,15 @@
 import logger from '../../logger';
 import { fetchWithProxy } from '../../util/fetch/index';
-import { getRequestTimeoutMs } from '../shared';
+import { getRequestTimeoutMs, rethrowCallerAbort, throwIfAborted } from '../shared';
 import { buildOpenClawContextHeaders, resolveAuthToken, resolveGatewayUrl } from './shared';
 
-import type { ApiProvider, ProviderOptions, ProviderResponse } from '../../types/providers';
+import type {
+  ApiProvider,
+  CallApiContextParams,
+  CallApiOptionsParams,
+  ProviderOptions,
+  ProviderResponse,
+} from '../../types/providers';
 import type { OpenClawConfig } from './types';
 
 /**
@@ -52,7 +58,12 @@ export class OpenClawToolInvokeProvider implements ApiProvider {
     return { provider: this.id() };
   }
 
-  async callApi(prompt: string): Promise<ProviderResponse> {
+  async callApi(
+    prompt: string,
+    _context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
+    throwIfAborted(options?.abortSignal);
     let args: Record<string, unknown>;
     try {
       args = JSON.parse(prompt);
@@ -82,15 +93,18 @@ export class OpenClawToolInvokeProvider implements ApiProvider {
 
     logger.debug(`[OpenClaw Tool] POST ${url}`, { tool: this.toolName, args });
 
+    const controller = new AbortController();
+    const fetchTimeout = setTimeout(() => controller.abort(), this.timeoutMs);
+    const signal = options?.abortSignal
+      ? AbortSignal.any([controller.signal, options.abortSignal])
+      : controller.signal;
     try {
-      const controller = new AbortController();
-      const fetchTimeout = setTimeout(() => controller.abort(), this.timeoutMs);
       const response = await fetchWithProxy(url, {
         method: 'POST',
         headers,
         body: JSON.stringify(body),
-        signal: controller.signal,
-      }).finally(() => clearTimeout(fetchTimeout));
+        signal,
+      });
 
       if (!response.ok) {
         const text = await response.text();
@@ -106,6 +120,7 @@ export class OpenClawToolInvokeProvider implements ApiProvider {
       };
 
       if (data.ok) {
+        signal.throwIfAborted();
         const output = typeof data.result === 'string' ? data.result : JSON.stringify(data.result);
         return { output };
       }
@@ -117,9 +132,14 @@ export class OpenClawToolInvokeProvider implements ApiProvider {
         error: data.error?.message || data.error?.type || data.error?.code || 'Unknown tool error',
       };
     } catch (err) {
+      if (signal.reason === options?.abortSignal?.reason) {
+        rethrowCallerAbort(err, options?.abortSignal);
+      }
       return {
         error: `OpenClaw tool invoke error: ${err instanceof Error ? err.message : String(err)}`,
       };
+    } finally {
+      clearTimeout(fetchTimeout);
     }
   }
 }
