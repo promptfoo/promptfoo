@@ -86,6 +86,8 @@ it('routes each default grading role to its scoped project and host in the globa
     VERTEX_REGION: 'us-central1',
     GOOGLE_API_KEY: '',
   });
+  expect(defaults.webSearchProvider.hasWebSearchCapability()).toBe(true);
+  expect(defaults.gradingProvider.hasWebSearchCapability()).toBe(false);
   const other = getGoogleVertexProviders({ GOOGLE_CLOUD_PROJECT: 'other', GOOGLE_API_KEY: '' });
   reply(geminiText('graded'));
   const route = '/locations/global/publishers/google/models/gemini-3.8-flash:generateContent';
@@ -94,14 +96,21 @@ it('routes each default grading role to its scoped project and host in the globa
     'gradingJsonProvider',
     'suggestionsProvider',
     'synthesizeProvider',
+    'webSearchProvider',
   ] as const) {
     const provider = defaults[role];
     expect(provider.id()).toBe('vertex:gemini-3.8-flash');
     expect((await provider.callApi(role)).output).toBe('graded');
     expect(lastRequest().url).toBe(`https://gateway.example.test/v1/projects/tenant${route}`);
   }
-  await other.gradingProvider.callApi('question');
-  expect(lastRequest().url).toBe(`https://aiplatform.googleapis.com/v1/projects/other${route}`);
+  reply({
+    status: 'completed',
+    steps: [{ type: 'model_output', content: [{ type: 'text', text: 'graded' }] }],
+  });
+  expect((await other.gradingProvider.callApi('question')).output).toBe('graded');
+  expect(lastRequest().url).toBe(
+    'https://aiplatform.googleapis.com/v1beta1/projects/other/locations/global/interactions',
+  );
 });
 
 function llamaReply(content: string) {
@@ -372,7 +381,7 @@ describe('Vertex Gemini', () => {
           'https://www.googleapis.com/auth/cloud-platform',
           'https://www.googleapis.com/auth/userinfo.email',
         ],
-        apiHost: 'config.example.com',
+        apiHost: 'config.example.com/',
         region: 'global',
         projectId: 'configured-project',
       },
@@ -747,7 +756,7 @@ describe('Vertex Gemini', () => {
     });
     const proxyProvider = new VertexChatProvider('gemini-pro', {
       config: { region: 'global' },
-      env: { VERTEX_API_HOST: 'vertex-proxy.example.test' },
+      env: { VERTEX_API_HOST: 'vertex-proxy.example.test//' },
     });
 
     reply(geminiText('public'));
@@ -761,7 +770,7 @@ describe('Vertex Gemini', () => {
     expect(send).toHaveBeenCalledTimes(2);
     expect(send.mock.calls.map(([request]) => request.url)).toEqual([
       expect.stringContaining('https://aiplatform.googleapis.com/'),
-      expect.stringContaining('https://vertex-proxy.example.test/'),
+      expect.stringContaining('https://vertex-proxy.example.test/v1'),
     ]);
   });
 

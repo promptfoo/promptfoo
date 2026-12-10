@@ -1,6 +1,11 @@
 import { TooltipProvider } from '@app/components/ui/tooltip';
 import { deferred } from '@app/tests/apiMocks';
-import { mockIntersectionObserver, mockMatchMedia } from '@app/tests/browserMocks';
+import {
+  mockIntersectionObserver,
+  mockMatchMedia,
+  mockWindowLocation,
+} from '@app/tests/browserMocks';
+import { captureDownloads } from '@app/tests/downloads';
 import { useTestTimers } from '@app/tests/timers';
 import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -77,8 +82,11 @@ it('tracks the viewed card through modal navigation, Back and close', async () =
   expect(screen.getByRole('dialog')).toHaveAccessibleName(/third/);
   expect(screen.queryByRole('button', { name: 'Next' })).toBeNull();
 
+  await user.keyboard('+');
+  expect(screen.getByRole('dialog')).toHaveTextContent('150%');
   await back();
   expect(screen.getByRole('dialog')).toHaveAccessibleName(/second/);
+  expect(screen.getByRole('dialog')).toHaveTextContent('100%');
   await user.click(button('Previous'));
   expect(params().hash).toBe('first');
   expect(screen.queryByRole('button', { name: 'Previous' })).toBeNull();
@@ -362,35 +370,37 @@ it('retries the library and appends the next page for the active filter at its l
   expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull();
 });
 
-it('downloads a file from its bookmark or card and an image from its own download button', async () => {
-  const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+it('downloads and shares the current item after navigating from a file bookmark', async () => {
+  const files = captureDownloads();
+  const bookmark = '?hash=report&evalId=eval-1';
+  mockWindowLocation('/preview/media' + bookmark);
   const paper: MediaItem = { ...mediaItem('report'), kind: 'other', mimeType: 'application/pdf' };
   serve(() => list([paper, mediaItem('0123456789abcdef')]));
-  const { user } = await visit('?hash=report');
+  const { user } = await visit(bookmark);
   expect(within(screen.getByRole('dialog')).getByText('Preview not available')).toBeVisible();
-  const pdf = { pathname: '/preview/api/blobs/report', download: 'report.pdf' };
+  const base = location.origin + '/preview/api/blobs/';
+  const pdf = { url: base + 'report', name: 'report.pdf' };
+  const png = { url: base + '0123456789abcdef', name: '0123456789ab.png' };
   await user.keyboard('{Control>}d{/Control}');
-  expect(download).not.toHaveBeenCalled();
-  for (const key of ['d', 'D']) {
-    await user.keyboard(key);
-    expect(download.mock.contexts).toMatchObject([pdf]);
-    download.mockClear();
-  }
+  expect(files).toHaveLength(0);
+  await user.keyboard('d{ArrowRight}D');
+  expect(files).toMatchObject([pdf, png]);
+  await user.click(screen.getAllByRole('button', { name: 'Copy permalink' })[0]);
+  expect(await navigator.clipboard.readText()).toBe(
+    location.origin + '/preview/media?hash=0123456789abcdef',
+  );
   await user.keyboard('{Escape}');
   expect(within(screen.getAllByRole('listitem')[0]).getByText('2 KB')).toBeVisible();
   await user.click(button('File: report'));
   const image = within(screen.getAllByRole('listitem')[1]);
   await user.click(image.getByRole('button', { name: 'Download' }));
   expect(screen.queryByRole('dialog')).toBeNull();
-  expect(download.mock.contexts).toMatchObject([
-    pdf,
-    { pathname: '/preview/api/blobs/0123456789abcdef', download: '0123456789ab.png' },
-  ]);
+  expect(files).toMatchObject([pdf, png, pdf, png]);
 });
 
 it('downloads selected files and stops the remaining download when leaving the page', async () => {
   serve();
-  const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+  const files = captureDownloads();
   const { user, unmount } = await visit();
   await user.click(screen.getAllByRole('button', { name: 'Download' })[0]);
   await user.click(screen.getByRole('menuitem', { name: /Select Items/ }));
@@ -403,10 +413,10 @@ it('downloads selected files and stops the remaining download when leaving the p
 
   const timers = useTestTimers();
   act(() => button('Download (2)').click());
-  expect(download.mock.contexts).toMatchObject([
-    { pathname: '/preview/api/blobs/second', download: 'second.png' },
+  expect(files).toMatchObject([
+    { url: location.origin + '/preview/api/blobs/second', name: 'second.png' },
   ]);
   unmount();
   await timers.advanceByAsync(1000);
-  expect(download).toHaveBeenCalledOnce();
+  expect(files).toHaveLength(1);
 });

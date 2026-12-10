@@ -216,6 +216,8 @@ export const GeminiSharedConfigInputSchema = Sampling.extend({
   mcp: McpClientConfigInputSchema.optional(),
   useAssistantRole: z.boolean().optional(),
   streaming: z.boolean().optional(),
+  store: z.boolean().optional(),
+  previousInteractionId: z.string().optional(),
 });
 
 export const GoogleAiStudioConfigInputSchema = GeminiSharedConfigInputSchema.extend({
@@ -255,7 +257,9 @@ export const GoogleAiStudioProviderOptionsInputSchema = Options.extend({
   id: z
     .string()
     .regex(
-      new RegExp(`^(?:google|palm):(?!gemini-(?:omni-1\\.1-flash|3\\.5-transcribe)$)${Model}$`),
+      new RegExp(
+        `^(?:google|palm):(?:chat:)?(?!gemini-(?:omni-1\\.1-flash|3\\.5-transcribe)$)${Model}$`,
+      ),
     ),
   config: GoogleAiStudioConfigInputSchema.optional(),
 });

@@ -177,7 +177,7 @@ it('requires login before sharing publicly without a cloud account', async () =>
 });
 
 it('shares the active eval even when saved with sharing disabled', async () => {
-  mockDocumentExecCommand();
+  mockDocumentExecCommand().mockReturnValueOnce(false);
   const { promise: pending, resolve } = deferred<Response>();
   const url = 'https://team.example/current';
   renderForSharing(
@@ -196,6 +196,9 @@ it('shares the active eval even when saved with sharing disabled', async () => {
   await userEvent.click(screen.getByRole('button', { name: 'Copy share URL' }));
   expect(input.value.slice(input.selectionStart!, input.selectionEnd!)).toBe(url);
   expect(document.execCommand).toHaveBeenCalledWith('copy');
+  expect(
+    screen.getByRole('button', { name: 'Copy share URL' }).querySelector('.lucide-check'),
+  ).toBeNull();
   act(() => useTableStore.setState({ evalId: 'later' }));
   expect(await screen.findByDisplayValue('https://team.example/later')).toBeVisible();
   expect(shareRequests()).toEqual([
