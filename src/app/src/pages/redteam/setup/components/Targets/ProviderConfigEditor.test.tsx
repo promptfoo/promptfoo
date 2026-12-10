@@ -10,6 +10,7 @@ import userEvent from '@testing-library/user-event';
 import { expect, it, vi } from 'vitest';
 import { useRedTeamConfig } from '../../hooks/useRedTeamConfig';
 import { useRedTeamTargetConfigValidation } from '../../hooks/useRedTeamTargetConfigValidation';
+import ProviderConfigEditor from './ProviderConfigEditor';
 import { renderTarget, savedConfig } from './testutils';
 
 import type { ProviderOptions } from '../../types';
@@ -393,4 +394,100 @@ it.each([
   const replacement = 'anthropic.claude-3-5-sonnet';
   await replace(field(/Model ID/), replacement);
   expect(savedConfig().target).toEqual({ id: prefix + replacement, label: 'Target', config });
+});
+
+it.each(
+  ['azure', 'azureopenai'].flatMap((family) => [
+    { family, normal: -1, passthrough: 64, valid: false },
+    { family, normal: 64, passthrough: -1, valid: true },
+    { family, normal: null, passthrough: 64, valid: true },
+    { family, normal: '{{ budget }}', passthrough: 64, valid: true },
+  ]),
+)(
+  'validates the visible Azure normal cap for $family ($normal, $passthrough)',
+  ({ family, normal, passthrough, valid }) => {
+    validation().clearTargetConfigValidation();
+    const setError = vi.fn();
+    let validate: (() => boolean) | undefined;
+    renderWithProviders(
+      <ProviderConfigEditor
+        provider={{
+          id: `${family}:chat:deployment`,
+          config: {
+            max_completion_tokens: normal,
+            passthrough: { model: 'gpt-6-luna', max_completion_tokens: passthrough },
+          },
+        }}
+        setProvider={vi.fn()}
+        setError={setError}
+        providerType="azure"
+        onValidationRequest={(validator) => {
+          validate = validator;
+        }}
+      />,
+    );
+    expect(validate?.()).toBe(valid);
+    expect(setError).toHaveBeenLastCalledWith(valid ? null : 'Max tokens must be greater than 0');
+  },
+);
+
+it.each([
+  { name: 'object without primitive conversion', value: { toString: null }, valid: false },
+  { name: 'array', value: [64], valid: false },
+  { name: 'boolean', value: true, valid: false },
+  { name: 'null', value: null, valid: true },
+  { name: 'undefined', value: undefined, valid: true },
+  { name: 'empty string', value: '', valid: false },
+  { name: 'positive numeric string', value: '64', valid: true },
+  { name: 'zero numeric string', value: '0', valid: false },
+  { name: 'negative numeric string', value: '-1', valid: false },
+  { name: 'template', value: '{{ token_budget }}', valid: true },
+  { name: 'fraction', value: 1.5, valid: false },
+  { name: 'fractional string', value: '1.5', valid: false },
+  { name: 'infinity', value: Infinity, valid: false },
+  { name: 'NaN', value: NaN, valid: false },
+  { name: 'unsafe integer', value: Number.MAX_SAFE_INTEGER + 1, valid: false },
+])('validates an imported Google cap safely: $name', ({ value, valid }) => {
+  validation().clearTargetConfigValidation();
+  const setError = vi.fn();
+  let validate: (() => boolean) | undefined;
+  renderWithProviders(
+    <ProviderConfigEditor
+      provider={{ id: 'google:gemini-3.8-flash', config: { maxOutputTokens: value } }}
+      setProvider={vi.fn()}
+      setError={setError}
+      providerType="google"
+      onValidationRequest={(validator) => {
+        validate = validator;
+      }}
+    />,
+  );
+  expect(validate?.()).toBe(valid);
+  expect(setError).toHaveBeenLastCalledWith(
+    valid ? null : 'Max tokens must be greater than 0 and a whole number',
+  );
+});
+
+it.each([
+  { max_output_tokens: -1, max_tokens: 64, valid: false },
+  { max_output_tokens: 64, max_tokens: -1, valid: true },
+  { max_output_tokens: null, max_tokens: -1, valid: true },
+])('validates the visible Foundation Responses cap ($max_output_tokens)', (row) => {
+  const { valid, ...config } = row;
+  validation().clearTargetConfigValidation();
+  const setError = vi.fn();
+  let validate: (() => boolean) | undefined;
+  renderWithProviders(
+    <ProviderConfigEditor
+      provider={{ id: 'openai:responses:gpt-6-luna', config }}
+      setProvider={vi.fn()}
+      setError={setError}
+      providerType="openai"
+      onValidationRequest={(validator) => {
+        validate = validator;
+      }}
+    />,
+  );
+  expect(validate?.()).toBe(valid);
+  expect(setError).toHaveBeenLastCalledWith(valid ? null : 'Max tokens must be greater than 0');
 });
