@@ -516,3 +516,11 @@ describe('shared input definitions', () => {
     ]);
   });
 });
+
+it('accepts the reasoning override in the chat and responses contracts', () => {
+  for (const schema of [OpenAiChatConfigInputSchema, OpenAiResponsesConfigInputSchema]) {
+    expect(schema.safeParse({ isReasoningModel: true }).success).toBe(true);
+    expect(schema.safeParse({ isReasoningModel: false }).success).toBe(true);
+    expect(schema.safeParse({ isReasoningModel: 'false' }).success).toBe(false);
+  }
+});

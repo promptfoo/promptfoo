@@ -1315,3 +1315,47 @@ describe('Chat function callbacks', () => {
     expect(result.tokenUsage).toEqual(freshUsage);
   });
 });
+
+it.each([
+  ['deployment', true, undefined, true],
+  ['o3', false, undefined, false],
+  ['deployment', false, true, true],
+  ['gpt-5.5', true, false, false],
+  ['openai/gpt-oss-120b', false, undefined, false],
+] as const)(
+  'shapes %s with provider %s and prompt %s',
+  async (model, option, override, reasoning) => {
+    reply(answer());
+    const provider = chat(
+      {
+        isReasoningModel: option,
+        max_tokens: 33,
+        max_completion_tokens: 44,
+        temperature: 0.5,
+        reasoning_effort: 'high',
+      },
+      model,
+    );
+    await provider.callApi(
+      'Say ready',
+      context(override === undefined ? {} : { isReasoningModel: override }),
+    );
+    const body = await request().json();
+    expect(body).not.toHaveProperty('isReasoningModel');
+    if (reasoning) {
+      expect(body).toMatchObject({ max_completion_tokens: 44, reasoning_effort: 'high' });
+      expect(body).not.toHaveProperty('max_tokens');
+      expect(body).not.toHaveProperty('temperature');
+    } else {
+      expect(body).toMatchObject({ max_tokens: 33, temperature: 0.5 });
+      expect(body).not.toHaveProperty('reasoning_effort');
+      expect(body).not.toHaveProperty('max_completion_tokens');
+    }
+  },
+);
+it('rejects malformed reasoning overrides before sending', async () => {
+  await expect(
+    chat().getOpenAiBody('hello', context({ isReasoningModel: 'false' })),
+  ).rejects.toThrow('isReasoningModel must be a boolean');
+  expect(fetch).not.toHaveBeenCalled();
+});

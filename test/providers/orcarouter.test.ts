@@ -182,3 +182,19 @@ describe('OrcaRouter requests', () => {
     expect((await request().json()).temperature).toBe(0.7);
   });
 });
+
+it('does not re-add reasoning_effort after an explicit false override', async () => {
+  const p = new OrcaRouterProvider('openai/gpt-5.5', {
+    config: {
+      isReasoningModel: false,
+      reasoning_effort: 'high',
+      max_tokens: 33,
+      temperature: 0.5,
+    },
+  });
+
+  const { body } = await p.getOpenAiBody('Hi');
+
+  expect(body).toMatchObject({ max_tokens: 33, temperature: 0.5 });
+  expect(body.reasoning_effort).toBeUndefined();
+});

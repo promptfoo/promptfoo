@@ -135,3 +135,43 @@ describe('long-running Responses', () => {
     expect((await sentBody()).tools).toEqual([{ type: 'web_search_preview' }]);
   });
 });
+
+it.each([
+  ['deployment', true, true],
+  ['o3', false, false],
+] as const)('shapes %s with an explicit %s override', async (model, option, reasoning) => {
+  const provider = responses(
+    {
+      isReasoningModel: option,
+      temperature: 0.5,
+      reasoning_effort: 'high',
+      max_output_tokens: 256,
+    },
+    model,
+  );
+  const body = await send(provider);
+  expect(body.isReasoningModel).toBeUndefined();
+  expect(body.max_output_tokens).toBe(256);
+  expect(body.reasoning).toEqual(reasoning ? { effort: 'high' } : undefined);
+  expect(body.temperature).toBe(reasoning ? undefined : 0.5);
+  const overridden = await provider.getOpenAiBody('Question', {
+    vars: {},
+    prompt: { raw: 'Question', label: 'q', config: { isReasoningModel: !option } },
+  });
+  expect(overridden.body.reasoning).toEqual(reasoning ? undefined : { effort: 'high' });
+});
+it('disables inferred reasoning on an Azure-compatible deployment', async () => {
+  const p = responses(
+    {
+      apiBaseUrl: 'https://fixture.openai.azure.com/openai/v1',
+      isReasoningModel: false,
+      reasoning_effort: 'high',
+      temperature: 0.7,
+      max_output_tokens: 256,
+    },
+    'deployment',
+  );
+  const { body } = await p.getOpenAiBody('hello');
+  expect(body.reasoning).toBeUndefined();
+  expect(body).toMatchObject({ temperature: 0.7, max_output_tokens: 256 });
+});
