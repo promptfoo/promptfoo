@@ -3,8 +3,6 @@ import { fetchWithProxy } from '../util/fetch/index';
 import { TOKEN_REFRESH_BUFFER_MS } from '../util/oauth';
 import { getRequestTimeoutMs } from './shared';
 
-import type { HttpProviderConfig } from './http';
-
 const tokenResponse = z.object({
   access_token: z.string().regex(/^\S+$/),
   refresh_token: z.string().min(1).optional(),
@@ -31,9 +29,7 @@ function jwtExpiry(token: string): number | undefined {
   return undefined;
 }
 
-type RefreshConfig = NonNullable<
-  Extract<HttpProviderConfig['auth'], { type: 'bearer' }>['refresh']
->;
+type RefreshConfig = { tokenUrl: string; clientId: string; refreshToken: string };
 type AccessToken = { token: string; refreshAt?: number };
 
 // Keep the rotated pair together, outside the response cache and the user's config.
