@@ -1,3 +1,4 @@
+import { useStore } from '@app/stores/evalConfig';
 import {
   type ConfigDraft,
   normalizeConfigDraft,
@@ -29,6 +30,30 @@ export function validateYamlConfigDraft(
       ? `Invalid YAML configuration at ${issue.path.map(String).join('.')}: ${issue.message}`
       : 'Invalid YAML configuration',
   };
+}
+
+export const SAVE_CONFIG_ERROR =
+  'Could not save the configuration. Check browser storage and try again.';
+
+export function persistYamlConfigDraft(config: ConfigDraft, mode: 'replace' | 'update'): boolean {
+  const state = useStore.getState();
+  try {
+    if (mode === 'replace') {
+      state.setConfig(config);
+    } else {
+      state.updateConfig(config);
+    }
+    return true;
+  } catch {
+    // Zustand updates memory before writing to storage. Restore the previous draft
+    // even when the storage write fails (for example, when the quota is full).
+    try {
+      useStore.setState({ config: state.config });
+    } catch {
+      // The rollback restored memory before attempting the same storage write.
+    }
+    return false;
+  }
 }
 
 export const INVALID_FULL_CONFIG_YAML_MESSAGE =

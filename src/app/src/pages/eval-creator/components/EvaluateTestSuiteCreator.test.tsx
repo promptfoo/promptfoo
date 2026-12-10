@@ -1,551 +1,318 @@
+import { TooltipProvider } from '@app/components/ui/tooltip';
+import { ToastContext } from '@app/contexts/ToastContextDef';
 import { DEFAULT_CONFIG, useStore } from '@app/stores/evalConfig';
-import { callApi } from '@app/utils/api';
+import { getCallApiMock, mockCallApiRoutes } from '@app/tests/apiMocks';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MemoryRouter } from 'react-router';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import EvaluateTestSuiteCreator from './EvaluateTestSuiteCreator';
-import type {
-  DerivedMetric,
-  EnvOverrides,
-  EvaluateOptions,
-  ProviderOptions,
-  Scenario,
-  TestCase,
-} from '@promptfoo/types';
+import type { UnifiedConfig } from '@promptfoo/types';
 
-// Mock useToast hook
-const showToastMock = vi.fn();
-vi.mock('@app/hooks/useToast', () => ({
-  useToast: () => ({
-    showToast: showToastMock,
-  }),
-}));
+vi.mock('@app/utils/api', () => ({ callApi: vi.fn() }));
 
-// Mock child components
-vi.mock('./ConfigureEnvButton', () => ({
-  default: vi.fn(() => <div data-testid="mock-configure-env-button" />),
-}));
-vi.mock('./PromptsSection', () => ({
-  default: vi.fn(({ onOpenYamlEditor }) => (
-    <div data-testid="mock-prompts-section">
-      <button onClick={onOpenYamlEditor}>Mock Edit Prompt YAML</button>
-    </div>
-  )),
-}));
-vi.mock('./ProvidersListSection', () => ({
-  ProvidersListSection: vi.fn(({ providers, onChange }) => (
-    <div data-testid="mock-provider-selector">
-      <button onClick={() => onChange([])}>Mock Clear Providers</button>
-      {/* Render something based on providers if needed for other tests, or keep simple */}
-      <span>{providers?.length || 0} providers</span>
-    </div>
-  )),
-}));
-vi.mock('./RunOptionsSection', () => ({
-  RunOptionsSection: vi.fn(() => <div data-testid="mock-run-options-section" />),
-}));
-vi.mock('./RunTestSuiteButton', () => ({
-  default: vi.fn(() => <div data-testid="mock-run-test-suite-button" />),
-}));
-vi.mock('./TestCasesSection', () => ({
-  // TestCasesSection expects varsList prop.
-  default: vi.fn(({ varsList, onOpenYamlEditor }) => (
-    <div data-testid="mock-test-cases-section">
-      <span>Vars: {varsList?.join(', ')}</span>
-      <button onClick={onOpenYamlEditor}>Mock Edit Test YAML</button>
-    </div>
-  )),
-}));
-vi.mock('./StepSection', () => ({
-  StepSection: vi.fn(({ children }) => <div data-testid="mock-step-section">{children}</div>),
-}));
-vi.mock('./InfoBox', () => ({
-  InfoBox: vi.fn(({ children }) => <div data-testid="mock-info-box">{children}</div>),
-}));
+const button = (name: string) => screen.getByRole('button', { name });
+const config = () => useStore.getState().config;
+async function reloadDraft() {
+  await act(async () => {
+    await useStore.persist.rehydrate();
+  });
+  return config();
+}
 
-vi.mock('@app/utils/api', () => ({
-  callApi: vi.fn(() =>
-    Promise.resolve({
-      ok: true,
-      json: () => Promise.resolve({ hasCustomConfig: false }),
-    }),
-  ),
-}));
+async function renderCreator(initial: Partial<UnifiedConfig> = {}) {
+  const user = userEvent.setup();
+  const showToast = vi.fn();
+  useStore.getState().updateConfig(initial);
+  mockCallApiRoutes([
+    {
+      path: '/providers/config-status',
+      response: { success: true, data: { hasCustomConfig: false } },
+    },
+  ]);
 
-describe('EvaluateTestSuiteCreator', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    // Reset store to its default state before each test
-    useStore.getState().reset();
+  await act(async () => {
+    render(
+      <MemoryRouter>
+        <TooltipProvider>
+          <ToastContext.Provider value={{ showToast }}>
+            <EvaluateTestSuiteCreator />
+          </ToastContext.Provider>
+        </TooltipProvider>
+      </MemoryRouter>,
+    );
   });
 
-  afterEach(() => {
-    vi.restoreAllMocks();
-    act(() => useStore.getState().reset());
+  return { user, showToast };
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  useStore.getState().reset();
+});
+
+describe('resetting a draft', () => {
+  it('keeps the draft when reset is cancelled', async () => {
+    const { user } = await renderCreator({ description: 'Keep' });
+    await user.click(button('Reset'));
+    const dialog = screen.getByRole('dialog', { name: 'Reset evaluation setup?' });
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(config().description).toBe('Keep');
+    expect((await reloadDraft()).description).toBe('Keep');
   });
 
-  it('should open the reset confirmation dialog when the Reset button is clicked', async () => {
-    render(<EvaluateTestSuiteCreator />);
-    const resetButton = screen.getByRole('button', { name: 'Reset' });
-    await userEvent.click(resetButton);
-    const dialog = await screen.findByRole('dialog', { name: 'Reset evaluation setup?' });
-    expect(dialog).toBeInTheDocument();
-  });
-
-  it('should close the reset confirmation dialog when the Cancel button is clicked', async () => {
-    render(<EvaluateTestSuiteCreator />);
-
-    const resetButton = screen.getByRole('button', { name: 'Reset' });
-    await userEvent.click(resetButton);
-
-    const dialog = await screen.findByRole('dialog', { name: 'Reset evaluation setup?' });
-    const cancelButton = within(dialog).getByRole('button', { name: 'Cancel' });
-    await userEvent.click(cancelButton);
-
-    // Wait for the dialog to be removed from the DOM
-    await waitFor(() => {
-      expect(screen.queryByRole('dialog', { name: 'Reset evaluation setup?' })).toBeNull();
-    });
-  });
-
-  it('should close the reset confirmation dialog after the Reset button in the dialog is clicked', async () => {
-    render(<EvaluateTestSuiteCreator />);
-
-    // Act: Click the main "Reset" button to open the dialog
-    const mainResetButton = screen.getByRole('button', { name: 'Reset' });
-    await userEvent.click(mainResetButton);
-
-    // Wait for dialog to appear and find the "Reset" button within the dialog
-    const dialog = await screen.findByRole('dialog', { name: 'Reset evaluation setup?' });
-    const dialogResetButton = within(dialog).getByRole('button', { name: 'Reset' });
-    await userEvent.click(dialogResetButton);
-
-    // Assert: Check if the dialog is no longer open
-    await waitFor(() => {
-      expect(screen.queryByRole('dialog', { name: 'Reset evaluation setup?' })).toBeNull();
-    });
-  });
-
-  it('should update varsList to empty array after reset', async () => {
-    // Arrange
-    const initialPrompts = ['Test Prompt {{var}}'];
-    useStore.getState().updateConfig({ prompts: initialPrompts });
-
-    render(<EvaluateTestSuiteCreator />);
-
-    // Navigate to step 3 (Test Cases) to see the TestCasesSection
-    const step3Button = screen.getByRole('button', { name: /add test cases/i });
-    await userEvent.click(step3Button);
-
-    // Verify initial state has the variable
-    const testCasesSectionBefore = screen.getByTestId('mock-test-cases-section');
-    expect(testCasesSectionBefore).toHaveTextContent('Vars: var');
-
-    // Act
-    const mainResetButton = screen.getByRole('button', { name: 'Reset' });
-    await userEvent.click(mainResetButton);
-
-    const dialog = await screen.findByRole('dialog', { name: 'Reset evaluation setup?' });
-    const dialogResetButton = within(dialog).getByRole('button', { name: 'Reset' });
-    await userEvent.click(dialogResetButton);
-
-    // Assert
-    const testCasesSectionAfter = screen.getByTestId('mock-test-cases-section');
-    expect(testCasesSectionAfter).toHaveTextContent('Vars:'); // varsList is empty
-  });
-
-  it('should reset all fields to their default state when the Reset button is clicked', async () => {
-    // Arrange: Set up initial non-default state in useStore
-    const nonEmptyState = {
+  it('clears the draft, saved configuration and derived variables on confirmation', async () => {
+    const draft = {
       description: 'Test Description',
-      providers: [{ id: 'provider1', label: 'Provider 1' }] as ProviderOptions[],
-      prompts: ['Test Prompt {{var}}'],
-      tests: [{ vars: { var: 'value' } }] as TestCase[],
-      defaultTest: { assert: [{ type: 'equals', value: 'expected' }] } as TestCase,
-      derivedMetrics: [{ name: 'precision', value: 'formula' }] as DerivedMetric[],
-      env: { OPENAI_API_KEY: 'testkey' } as EnvOverrides,
-      evaluateOptions: { maxConcurrency: 5 } as EvaluateOptions,
-      scenarios: [{ description: 'Test Scenario', config: [], tests: [] }] as Scenario[],
-      extensions: ['file://path/to/extension.py:function_name'] as string[],
-    };
-    useStore.getState().updateConfig(nonEmptyState);
+      providers: [{ id: 'echo' }],
+      prompts: ['Hello {{name}}'],
+      tests: [{ vars: { name: 'Ada' } }],
+      defaultTest: { assert: [{ type: 'equals', value: 'expected' }] },
+      derivedMetrics: [{ name: 'precision', value: 'formula' }],
+      env: { AWS_BEDROCK_REGION: 'us-west-2' },
+      evaluateOptions: { maxConcurrency: 5 },
+      scenarios: [{ description: 'Test scenario', config: [], tests: [] }],
+      extensions: ['file://extension.py:fn'],
+    } satisfies Partial<UnifiedConfig>;
+    const { user } = await renderCreator(draft);
+    await user.click(button('Test Cases: 1 ready'));
+    expect(screen.getByText('Required variables:')).toBeVisible();
+    await user.click(button('Reset'));
+    expect(config()).toMatchObject(draft);
 
-    render(<EvaluateTestSuiteCreator />);
-
-    // Act: Click the main "Reset" button to open the dialog
-    const mainResetButton = screen.getByRole('button', { name: 'Reset' });
-    await userEvent.click(mainResetButton);
-
-    // Wait for dialog to appear and find the "Reset" button within the dialog
-    const dialog = await screen.findByRole('dialog', { name: 'Reset evaluation setup?' });
-    const dialogResetButton = within(dialog).getByRole('button', { name: 'Reset' });
-    await userEvent.click(dialogResetButton);
-
-    // Assert: Check if the store state has been reset to default values
-    const currentConfig = useStore.getState().config;
-
-    expect(currentConfig).toEqual(DEFAULT_CONFIG);
+    const dialog = screen.getByRole('dialog', { name: 'Reset evaluation setup?' });
+    await user.click(within(dialog).getByRole('button', { name: 'Reset' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(config()).toEqual(DEFAULT_CONFIG);
+    await user.click(button('Add Test Case'));
+    expect(screen.getByText(/Add variables to your prompt using/)).toBeVisible();
+    expect(screen.queryByRole('textbox', { name: 'name' })).toBeNull();
+    expect(await reloadDraft()).toEqual(DEFAULT_CONFIG);
   });
+});
 
-  it('should render the Upload YAML button in the header', () => {
-    render(<EvaluateTestSuiteCreator />);
-
-    const uploadButton = screen.getByRole('button', { name: /Upload YAML/i });
-    expect(uploadButton).toBeInTheDocument();
-  });
-
-  it('should summarize incomplete setup progress and recommend the next required step', () => {
-    render(<EvaluateTestSuiteCreator />);
-
-    expect(screen.getByText('0 of 3 required steps complete')).toBeInTheDocument();
-    expect(screen.getByText('Next up: Choose Providers.')).toBeInTheDocument();
+describe('setup progress', () => {
+  it('guides an empty draft through adding a matching example prompt and case', async () => {
+    const { user } = await renderCreator();
+    expect(screen.getByText('0 of 3 required steps complete')).toBeVisible();
+    expect(screen.getByText('Next up: Choose Providers.')).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Continue to Providers' })).toBeNull();
     expect(screen.getByRole('button', { name: /Choose Providers Required/i })).toHaveAttribute(
       'aria-current',
       'step',
     );
+
+    await user.click(button('Prompts: Missing'));
+    expect(button('Prompts: Missing')).toHaveAttribute('aria-current', 'step');
+    await user.click(button('Add Example'));
+    expect(button('Prompts: 1 ready')).toBeVisible();
+    await user.click(button('Test Cases: Missing'));
+    await user.click(button('Add Example'));
+    expect(button('Test Cases: 1 ready')).toBeVisible();
+    expect(screen.getByText('Required variables:')).toBeVisible();
+    expect(screen.queryByText(/Missing variables:/)).toBeNull();
   });
 
-  it('should advance the progress summary as required setup is completed', () => {
-    useStore.getState().updateConfig({
-      providers: [{ id: 'openai:gpt-4.1' }],
-    });
-
-    render(<EvaluateTestSuiteCreator />);
-
-    expect(screen.getByText('1 of 3 required steps complete')).toBeInTheDocument();
-    expect(screen.getByText('Next up: Write Prompts.')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Continue to Prompts' })).toBeInTheDocument();
+  it('does not count provider options without an id as ready', async () => {
+    await renderCreator({ providers: [{ label: 'Missing id', config: { foo: 'bar' } }] });
+    expect(screen.getByText('0 of 3 required steps complete')).toBeVisible();
+    expect(button('Providers: Missing')).toBeVisible();
   });
 
-  it('should count shorthand string providers from YAML as configured providers', () => {
-    useStore.getState().updateConfig({
-      providers: ['openai:gpt-4.1'],
-    });
-
-    render(<EvaluateTestSuiteCreator />);
-
-    expect(screen.getByText('1 of 3 required steps complete')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Providers: 1 ready' })).toBeInTheDocument();
-  });
-
-  it('should count provider maps from YAML as configured providers', () => {
-    useStore.getState().updateConfig({
+  it('counts a provider map and file references as ready and opens the linked YAML', async () => {
+    const { user } = await renderCreator({
       providers: [{ 'openai:gpt-4.1': { config: { temperature: 0 } } }],
-    });
-
-    render(<EvaluateTestSuiteCreator />);
-
-    expect(screen.getByText('1 of 3 required steps complete')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Providers: 1 ready' })).toBeInTheDocument();
-  });
-
-  it('should not count provider option objects without ids as configured providers', () => {
-    useStore.getState().updateConfig({
-      providers: [{ label: 'Missing id', config: { foo: 'bar' } }],
-    });
-
-    render(<EvaluateTestSuiteCreator />);
-
-    expect(screen.getByText('0 of 3 required steps complete')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Providers: Missing' })).toBeInTheDocument();
-  });
-
-  it('should count scalar prompt and test configs as complete setup steps', () => {
-    useStore.getState().updateConfig({
-      providers: ['openai:gpt-4.1'],
       prompts: 'file://prompt.txt',
       tests: 'file://tests.csv',
     });
-
-    render(<EvaluateTestSuiteCreator />);
-
-    expect(screen.getByText('Ready to run')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Prompts: 1 ready' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Test Cases: 1 ready' })).toBeInTheDocument();
-  });
-
-  it('should let users jump between required steps from the progress summary', async () => {
-    render(<EvaluateTestSuiteCreator />);
-
-    await userEvent.click(screen.getByRole('button', { name: 'Prompts: Missing' }));
-
-    expect(screen.getByTestId('mock-prompts-section')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Prompts: Missing' })).toHaveAttribute(
-      'aria-current',
-      'step',
+    expect(screen.getByText('Ready to run')).toBeVisible();
+    expect(button('Providers: 1 ready')).toBeVisible();
+    expect(button('Test Cases: 1 ready')).toBeVisible();
+    await user.click(button('Prompts: 1 ready'));
+    expect(screen.getByText('Managed in YAML')).toBeVisible();
+    expect(screen.getByText('file://prompt.txt')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Add Prompt' })).toBeNull();
+    await user.click(button('Edit YAML'));
+    expect(screen.getByRole('tab', { name: 'YAML Editor' })).toHaveAttribute(
+      'aria-selected',
+      'true',
     );
+    expect(
+      screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'YAML configuration editor' }).value,
+    ).toContain('file://prompt.txt');
   });
 
-  it('should let nested editors open the YAML tab', async () => {
-    render(<EvaluateTestSuiteCreator />);
-
-    await userEvent.click(screen.getByRole('button', { name: 'Prompts: Missing' }));
-    await userEvent.click(screen.getByRole('button', { name: 'Mock Edit Prompt YAML' }));
-
-    expect(screen.getByLabelText('YAML configuration editor')).toBeInTheDocument();
-  });
-
-  it('should show a ready state and jump to run options once required setup is complete', async () => {
-    useStore.getState().updateConfig({
-      providers: [{ id: 'openai:gpt-4.1' }],
-      prompts: ['Hello {{name}}'],
-      tests: [{ vars: { name: 'Ada' } }],
-    });
-
-    render(<EvaluateTestSuiteCreator />);
-
-    expect(screen.getByText('Ready to run')).toBeInTheDocument();
-
-    await userEvent.click(screen.getByRole('button', { name: 'Review run options' }));
-
-    expect(screen.getByTestId('mock-run-options-section')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Review run options' })).toBeNull();
-  });
-
-  it('should successfully upload and parse a valid YAML file', async () => {
-    const user = userEvent.setup();
-    render(<EvaluateTestSuiteCreator />);
-
-    const mockYamlContent = 'description: Test Config\nproviders:\n  - id: test-provider';
-    const mockFile = new File([mockYamlContent], 'test.yaml', { type: 'application/yaml' });
-
-    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
-    await user.upload(fileInput, mockFile);
-
-    await user.click(await screen.findByRole('button', { name: 'Replace configuration' }));
-    expect(showToastMock).toHaveBeenCalledWith('Configuration loaded successfully', 'success');
-
-    expect(useStore.getState().config.description).toBe('Test Config');
-  });
-
-  it('makes the runtime provider alias available to the form and evaluation after upload', async () => {
-    const user = userEvent.setup();
-    render(<EvaluateTestSuiteCreator />);
-    const file = new File(['targets:\n  - echo'], 'targets.yaml', { type: 'application/yaml' });
-
-    const input = screen.getByLabelText('Upload YAML configuration');
-    await user.upload(input, file);
-
-    await user.click(await screen.findByRole('button', { name: 'Replace configuration' }));
-    expect(showToastMock).toHaveBeenCalledWith('Configuration loaded successfully', 'success');
-    expect(useStore.getState().getTestSuite().providers).toEqual(['echo']);
-    expect(useStore.getState().config.targets).toBeUndefined();
-  });
-
-  it('keeps the current configuration when an upload violates the runtime field contract', async () => {
-    const user = userEvent.setup();
-    render(<EvaluateTestSuiteCreator />);
-    const previousConfig = useStore.getState().config;
-    const file = new File(['tracing:\n  enabled: incorrect-value'], 'invalid-config.yaml', {
-      type: 'application/yaml',
-    });
-
-    const input = screen.getByLabelText('Upload YAML configuration');
-    await user.upload(input, file);
-
-    await waitFor(() => {
-      expect(showToastMock).toHaveBeenCalledWith(
-        expect.stringContaining('tracing.enabled'),
-        'error',
-      );
-    });
-    expect(useStore.getState().config).toBe(previousConfig);
-  });
-
-  it('does not replace the form with an uploaded configuration that supplies basePath', async () => {
-    const user = userEvent.setup();
-    render(<EvaluateTestSuiteCreator />);
-    const previous = useStore.getState().config;
-    const file = new File(['basePath: /work/config\nprompts: [file://prompt.txt]'], 'config.yaml', {
-      type: 'application/yaml',
-    });
-
-    await user.upload(screen.getByLabelText('Upload YAML configuration'), file);
-
-    await waitFor(() => {
-      expect(showToastMock).toHaveBeenCalledWith(expect.stringMatching(/basePath.*CLI/), 'error');
-    });
-    expect(useStore.getState().config).toBe(previous);
-  });
-
-  it('should handle invalid YAML with error toast', async () => {
-    const user = userEvent.setup();
-    render(<EvaluateTestSuiteCreator />);
-
-    const mockInvalidYaml = 'invalid: yaml: content: [unclosed';
-    const mockFile = new File([mockInvalidYaml], 'invalid.yaml', { type: 'application/yaml' });
-
-    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
-    await user.upload(fileInput, mockFile);
-
-    await waitFor(() => {
-      expect(showToastMock).toHaveBeenCalledWith(
-        expect.stringContaining('Failed to parse YAML'),
-        'error',
-      );
-    });
-  });
-
-  it('should handle empty YAML files with an error toast', async () => {
-    const user = userEvent.setup();
-    render(<EvaluateTestSuiteCreator />);
-
-    const mockFile = new File([''], 'empty.yaml', { type: 'application/yaml' });
-
-    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
-    await user.upload(fileInput, mockFile);
-
-    await waitFor(() => {
-      expect(showToastMock).toHaveBeenCalledWith(
-        'The file appears to be empty. Please select a YAML file with content.',
-        'error',
-      );
-    });
-  });
-
-  it('should handle whitespace-only YAML files with the empty-file error toast', async () => {
-    const user = userEvent.setup();
-    render(<EvaluateTestSuiteCreator />);
-
-    const mockFile = new File([' \n\t '], 'empty.yaml', { type: 'application/yaml' });
-
-    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
-    await user.upload(fileInput, mockFile);
-
-    await waitFor(() => {
-      expect(showToastMock).toHaveBeenCalledWith(
-        'The file appears to be empty. Please select a YAML file with content.',
-        'error',
-      );
-    });
-  });
-
-  it('should handle non-object YAML with error toast', async () => {
-    const user = userEvent.setup();
-    render(<EvaluateTestSuiteCreator />);
-
-    // YAML that parses to a string instead of an object
-    const mockScalarYaml = 'just a plain string';
-    const mockFile = new File([mockScalarYaml], 'scalar.yaml', { type: 'application/yaml' });
-
-    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
-    await user.upload(fileInput, mockFile);
-
-    await waitFor(() => {
-      expect(showToastMock).toHaveBeenCalledWith('Invalid YAML configuration', 'error');
-    });
-  });
-
-  it('should reset file input after upload to allow re-uploading same file', async () => {
-    const user = userEvent.setup();
-    render(<EvaluateTestSuiteCreator />);
-
-    const mockYamlContent = 'description: Test';
-    const mockFile = new File([mockYamlContent], 'test.yaml', { type: 'application/yaml' });
-
-    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
-    await user.upload(fileInput, mockFile);
-
-    await user.click(await screen.findByRole('button', { name: 'Replace configuration' }));
-    expect(showToastMock).toHaveBeenCalledWith('Configuration loaded successfully', 'success');
-
-    // File input should be reset to allow re-uploading
-    expect(fileInput.value).toBe('');
-  });
-
-  it('should clear configured providers through the provider selector', async () => {
-    useStore.getState().updateConfig({ providers: [{ id: 'echo' }] });
-    render(<EvaluateTestSuiteCreator />);
-
-    // Step 1 (Choose Providers) should be active by default, so provider selector should be visible
-    // Find the provider selector
-    const providerSelector = await screen.findByTestId('mock-provider-selector');
-    expect(providerSelector).toHaveTextContent('1 providers');
-
-    // Click the clear providers button to trigger onChange
-    const clearButton = within(providerSelector).getByText('Mock Clear Providers');
-    await userEvent.click(clearButton);
-
-    // Verify the state was updated
-    expect(useStore.getState().config.providers).toEqual([]);
-  });
-
-  it('should handle new fields like derivedMetrics automatically', async () => {
-    // This demonstrates that new fields work without any store changes
-    const configWithNewField = {
-      derivedMetrics: [{ name: 'f1', value: '2 * precision * recall / (precision + recall)' }],
-      someNewFieldInFuture: 'This will work automatically!',
-    };
-
-    useStore.getState().updateConfig(configWithNewField);
-
-    const config = useStore.getState().config;
-    expect(config.derivedMetrics).toEqual(configWithNewField.derivedMetrics);
-    expect((config as any).someNewFieldInFuture).toBe('This will work automatically!');
-  });
-
-  it('should handle edge cases in variable extraction from prompts', async () => {
-    useStore.getState().updateConfig({
+  it('offers fields for the complete variable names extracted from the prompts', async () => {
+    const { user } = await renderCreator({
       prompts: [
         '{{{nestedVar}}}',
         '{{ var with spaces }}',
         '{{incomplete',
-        '{{ complete }}',
-        '{{validVar}}',
+        { id: '{{unused}}', raw: '{{ complete }}', label: 'display' },
+        { id: '{{validVar}}' },
+        { raw: '  ', id: '{{fallback}}' },
+        { raw: '  ', label: 'Blank' },
+        '',
       ],
     });
+    expect(button('Prompts: 6 ready')).toBeVisible();
+    await user.click(screen.getByRole('button', { name: /add test cases/i }));
+    await user.click(button('Add Test Case'));
+    expect(screen.getByLabelText('nestedVar')).toBeVisible();
+    expect(screen.getByLabelText('complete')).toBeVisible();
+    expect(screen.getByLabelText('validVar')).toBeVisible();
+    expect(screen.getByLabelText('fallback')).toBeVisible();
+    expect(screen.queryByLabelText('unused')).toBeNull();
+    expect(screen.queryByLabelText('var with spaces')).toBeNull();
+    expect(screen.queryByLabelText('incomplete')).toBeNull();
+  });
+});
 
-    render(<EvaluateTestSuiteCreator />);
+describe('YAML configuration upload', () => {
+  const input = () => screen.getByLabelText('Upload YAML configuration');
+  async function confirmUpload(user: ReturnType<typeof userEvent.setup>, file: File) {
+    await user.upload(input(), file);
+    await user.click(await screen.findByRole('button', { name: 'Replace configuration' }));
+  }
 
-    // Navigate to step 3 (Test Cases) to see the TestCasesSection
-    const step3Button = screen.getByRole('button', { name: /add test cases/i });
-    await userEvent.click(step3Button);
+  it('updates progress when removing a provider and reloading the same file', async () => {
+    const { user, showToast } = await renderCreator();
+    const yaml = `
+description: Uploaded
+providers:
+  - id: anthropic:messages:claude-sonnet-4
+    label: Comparison model
+  - id: openai:codex-security:gpt-5.6-luna
+    label: Deep repository scan
+    config: {operation: deep-security-scan}
+`;
+    const file = new File([yaml], 'config.yaml');
+    const picker = vi.fn();
+    input().addEventListener('click', picker);
+    await user.click(button('Upload YAML'));
+    expect(picker).toHaveBeenCalled();
+    await confirmUpload(user, file);
+    await waitFor(() =>
+      expect(showToast).toHaveBeenCalledWith(expect.stringContaining('loaded'), 'success'),
+    );
+    const providers = [
+      { id: 'anthropic:messages:claude-sonnet-4', label: 'Comparison model' },
+      {
+        id: 'openai:codex-security:gpt-5.6-luna',
+        label: 'Deep repository scan',
+        config: { operation: 'deep-security-scan' },
+      },
+    ];
+    expect(config()).toMatchObject({ description: 'Uploaded', providers });
+    expect(screen.getByText('Anthropic')).toBeVisible();
+    expect(screen.getByText('Codex Security SDK')).toBeVisible();
+    expect(screen.queryByText('OpenAI')).toBeNull();
 
-    const testCasesSection = screen.getByTestId('mock-test-cases-section');
-    expect(testCasesSection).toHaveTextContent('Vars: nestedVar, complete, validVar');
+    expect(screen.getByText('1 of 3 required steps complete')).toBeVisible();
+    expect(screen.getByText('Next up: Write Prompts.')).toBeVisible();
+    expect(button('Continue to Prompts')).toBeVisible();
+    await user.click(button('Delete Deep repository scan'));
+    expect(screen.getByRole('dialog', { name: 'Delete provider?' })).toBeVisible();
+    expect(config().providers).toEqual(providers);
+    await user.click(button('Cancel'));
+    expect(config().providers).toEqual(providers);
+    await user.click(button('Delete Deep repository scan'));
+    await user.click(button('Delete'));
+    expect((await reloadDraft()).providers).toEqual([providers[0]]);
+    await user.click(button('Delete Comparison model'));
+    await user.click(button('Delete'));
+    expect(config().providers).toEqual([]);
+    expect(button('Providers: Missing')).toBeVisible();
+    await confirmUpload(user, file);
+    await waitFor(() => expect(config().providers).toEqual(providers));
   });
 
-  it('should gracefully handle a missing hasCustomConfig property in the /providers/config-status response', async () => {
-    vi.mocked(callApi).mockResolvedValue({
-      ok: true,
-      json: async () => ({}),
-    } as Response);
+  it('submits target aliases and derived metrics from an uploaded draft', async () => {
+    const { user, showToast } = await renderCreator();
+    const yaml = `
+targets: [echo]
+prompts: {'Hello {{name}}': Greeting}
+tests: [{vars: {name: Ada}}, {vars: {name: Bob}}]
+derivedMetrics:
+  - name: precision
+    value: true_positives / (true_positives + false_positives)
+`;
+    await confirmUpload(user, new File([yaml], 'targets.yaml'));
+    await waitFor(() =>
+      expect(showToast).toHaveBeenCalledWith(expect.stringContaining('loaded'), 'success'),
+    );
+    expect(button('Providers: 1 ready')).toBeVisible();
+    expect(useStore.getState().getTestSuite().providers).toEqual(['echo']);
+    expect(config().targets).toBeUndefined();
+    await user.click(button('Test Cases: 2 ready'));
+    expect(screen.getByText('Required variables:')).toBeVisible();
+    expect(screen.getByText('Ready to run')).toBeVisible();
 
-    render(<EvaluateTestSuiteCreator />);
-
-    await waitFor(() => {
-      expect(callApi).toHaveBeenCalledWith('/providers/config-status');
+    await user.click(button('Review run options'));
+    expect(screen.queryByRole('button', { name: 'Review run options' })).toBeNull();
+    const api = mockCallApiRoutes([{ method: 'POST', path: '/eval/job', response: { id: 'job' } }]);
+    await user.click(button('Run Eval'));
+    const [url, request] = api.mock.calls[0];
+    expect(url).toBe('/eval/job');
+    expect(request?.method).toBe('POST');
+    expect(JSON.parse(request?.body as string)).toMatchObject({
+      providers: ['echo'],
+      prompts: [{ raw: 'Hello {{name}}', label: 'Greeting' }],
+      derivedMetrics: [
+        { name: 'precision', value: 'true_positives / (true_positives + false_positives)' },
+      ],
     });
-
-    expect(showToastMock).not.toHaveBeenCalled();
-
-    const configureEnvButton = screen.getByTestId('mock-configure-env-button');
-    expect(configureEnvButton).toBeInTheDocument();
   });
 
-  it('should show the ConfigureEnvButton when the server responds with { hasCustomConfig: false }', async () => {
-    render(<EvaluateTestSuiteCreator />);
-
-    const configureEnvButton = await screen.findByTestId('mock-configure-env-button');
-
-    expect(configureEnvButton).toBeInTheDocument();
+  it.each([
+    ['invalid runtime field', 'tracing:\n  enabled: incorrect-value', /tracing\.enabled/],
+    ['local base path', 'basePath: /work/config\nprompts: [file://prompt.txt]', /basePath.*CLI/],
+    ['syntax error', 'prompts: [', /failed to parse YAML/i],
+    ['whitespace', ' \n\t ', /empty/i],
+    ['scalar', 'text', /invalid YAML configuration/i],
+    ['cycle', 'extra: &loop [*loop]', /circular references/i],
+  ])('explains %s and preserves the draft', async (_name, yaml, message) => {
+    const { user, showToast } = await renderCreator({ description: 'Keep', prompts: ['Keep'] });
+    const previous = structuredClone(config());
+    await user.upload(input(), new File([yaml], 'invalid.yaml'));
+    await waitFor(() =>
+      expect(showToast).toHaveBeenCalledWith(expect.stringMatching(message), 'error'),
+    );
+    expect(config()).toEqual(previous);
+    expect(input()).toHaveValue('');
   });
+});
+
+it('offers API key settings without a custom server configuration', async () => {
+  const { showToast } = await renderCreator();
+  expect(getCallApiMock()).toHaveBeenCalledWith('/providers/config-status');
+  expect(button('API keys')).toBeVisible();
+  expect(showToast).not.toHaveBeenCalled();
+});
+
+describe('edits to a YAML draft', () => {
+  async function editDraft(user: ReturnType<typeof userEvent.setup>, text: string) {
+    await user.click(screen.getByRole('tab', { name: 'YAML Editor' }));
+    const editor = screen.getByRole<HTMLTextAreaElement>('textbox', {
+      name: 'YAML configuration editor',
+    });
+    const original = editor.value;
+    await user.click(editor);
+    await user.keyboard('{Control>}a{/Control}');
+    await user.paste(text);
+    return { editor, original };
+  }
 
   it('keeps a YAML draft when switching tabs is cancelled and discards it only on confirmation', async () => {
-    const user = userEvent.setup();
-    render(<EvaluateTestSuiteCreator />);
-    await user.click(screen.getByRole('tab', { name: 'YAML Editor' }));
-    const editor = screen.getByLabelText('YAML configuration editor');
-    const original = (editor as HTMLTextAreaElement).value;
-    await user.clear(editor);
-    await user.type(editor, 'description: Unsaved draft');
+    const { user } = await renderCreator();
+    const { editor, original } = await editDraft(user, 'description: Unsaved draft');
 
     await user.click(screen.getByRole('tab', { name: 'UI Editor' }));
-    await user.click(screen.getByRole('button', { name: 'Keep editing' }));
+    await user.click(button('Keep editing'));
     expect(editor).toHaveValue('description: Unsaved draft');
     await waitFor(() => expect(screen.getByRole('tab', { name: 'YAML Editor' })).toHaveFocus());
-    expect(useStore.getState().config.description).toBe('');
+    expect(config().description).toBe('');
 
     await user.click(screen.getByRole('tab', { name: 'UI Editor' }));
     const dialog = screen.getByRole('dialog', { name: 'Discard unsaved YAML changes?' });
@@ -560,45 +327,23 @@ describe('EvaluateTestSuiteCreator', () => {
   });
 
   it('allows switching tabs after saving a partial draft and preserves existing fields', async () => {
-    const user = userEvent.setup();
     const initial = { description: 'Before', futureSetting: { enabled: true } };
-    useStore.getState().setConfig(initial);
-    render(<EvaluateTestSuiteCreator />);
-    await user.click(screen.getByRole('tab', { name: 'YAML Editor' }));
-    const editor = screen.getByLabelText('YAML configuration editor');
-    await user.clear(editor);
-    await user.type(editor, 'description: Saved draft');
-    await user.click(screen.getByRole('button', { name: 'Save' }));
+    const { user } = await renderCreator(initial);
+    await editDraft(user, 'description: Saved draft');
+    await user.click(button('Save'));
     await user.click(screen.getByRole('tab', { name: 'UI Editor' }));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    expect(useStore.getState().config).toMatchObject({ ...initial, description: 'Saved draft' });
-  });
-
-  it('rejects recursive YAML before offering to replace the current config', async () => {
-    render(<EvaluateTestSuiteCreator />);
-    const previous = useStore.getState().config;
-    await userEvent.upload(
-      screen.getByLabelText('Upload YAML configuration'),
-      new File(['extra: &loop [*loop]'], 'config.yaml', { type: 'application/yaml' }),
-    );
-    await waitFor(() => expect(showToastMock).toHaveBeenCalledWith(expect.any(String), 'error'));
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    expect(useStore.getState().config).toBe(previous);
+    expect(config()).toMatchObject({ ...initial, description: 'Saved draft' });
   });
 
   it('preserves unsaved YAML on import cancellation and clears omitted fields on replacement', async () => {
-    const user = userEvent.setup();
-    useStore.getState().updateConfig({
-      env: { OPENAI_API_KEY: 'test-only' },
+    const { user, showToast } = await renderCreator({
+      env: { AWS_BEDROCK_REGION: 'us-west-2' },
       extensions: ['file://old-extension.js'],
       evaluateOptions: { maxConcurrency: 3 },
     });
-    render(<EvaluateTestSuiteCreator />);
-    const previous = useStore.getState().config;
-    await user.click(screen.getByRole('tab', { name: 'YAML Editor' }));
-    const editor = screen.getByLabelText('YAML configuration editor');
-    await user.clear(editor);
-    await user.type(editor, 'description: Unsaved draft');
+    const previous = config();
+    const { editor } = await editDraft(user, 'description: Unsaved draft');
     const file = new File(['description: Imported draft'], 'config.yaml', {
       type: 'application/yaml',
     });
@@ -612,106 +357,92 @@ describe('EvaluateTestSuiteCreator', () => {
     });
     await user.click(within(dialog).getByRole('button', { name: 'Replace configuration' }));
     write.mockRestore();
-    expect(showToastMock).toHaveBeenCalledWith(expect.stringContaining('browser storage'), 'error');
-    expect(useStore.getState().config).toBe(previous);
+    expect(showToast).toHaveBeenCalledWith(expect.stringContaining('browser storage'), 'error');
+    expect(config()).toBe(previous);
     await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     expect(editor).toHaveValue('description: Unsaved draft');
-    expect(useStore.getState().config).toBe(previous);
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Upload YAML' })).toHaveFocus());
+    expect(config()).toBe(previous);
+    await waitFor(() => expect(button('Upload YAML')).toHaveFocus());
 
     await user.upload(screen.getByLabelText('Upload YAML configuration'), file);
     await user.click(await screen.findByRole('button', { name: 'Replace configuration' }));
-    expect(useStore.getState().config).toEqual({ description: 'Imported draft' });
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Upload YAML' })).toHaveFocus());
+    expect(config()).toEqual({ description: 'Imported draft' });
+    expect((await reloadDraft()).extensions).toEqual(DEFAULT_CONFIG.extensions);
+    await waitFor(() => expect(button('Upload YAML')).toHaveFocus());
     expect(
       (screen.getByLabelText('YAML configuration editor') as HTMLTextAreaElement).value,
     ).toContain('description: Imported draft');
-    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    expect(button('Save')).toBeDisabled();
     await user.upload(screen.getByLabelText('Upload YAML configuration'), file);
     await screen.findByRole('dialog', { name: 'Replace evaluation configuration?' });
     await user.keyboard('{Escape}');
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Upload YAML' })).toHaveFocus());
+    await waitFor(() => expect(button('Upload YAML')).toHaveFocus());
   });
+});
 
-  it('asks before replacing edits made while an upload is still reading', async () => {
-    const user = userEvent.setup();
-    let reader: FileReader;
-    vi.spyOn(FileReader.prototype, 'readAsText').mockImplementation(function (this: FileReader) {
-      reader = this;
-    });
-    render(<EvaluateTestSuiteCreator />);
-    await user.upload(
-      screen.getByLabelText('Upload YAML configuration'),
-      new File([''], 'config.yaml'),
-    );
-    act(() => useStore.getState().updateConfig({ prompts: ['A new prompt'] }));
-    act(() => {
-      Object.defineProperty(reader, 'result', { value: 'description: Imported' });
-      reader.dispatchEvent(new ProgressEvent('load'));
-    });
-    expect(useStore.getState().config.prompts).toEqual(['A new prompt']);
-    const dialog = screen.getByRole('dialog', { name: 'Replace evaluation configuration?' });
-    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
-    expect(useStore.getState().config.prompts).toEqual(['A new prompt']);
-  });
-
-  it('ignores an older upload when file reads finish out of order', async () => {
-    const user = userEvent.setup();
+describe('pending configuration reads', () => {
+  function holdReads() {
     const readers: FileReader[] = [];
     vi.spyOn(FileReader.prototype, 'readAsText').mockImplementation(function (this: FileReader) {
       readers.push(this);
     });
-    render(<EvaluateTestSuiteCreator />);
-    const input = screen.getByLabelText('Upload YAML configuration');
-    await user.upload(input, new File([''], 'first.yaml'));
-    await user.upload(input, new File([''], 'second.yaml'));
-    act(() => {
-      Object.defineProperty(readers[1], 'result', { value: 'description: Second upload' });
-      readers[1].dispatchEvent(new ProgressEvent('load'));
-      Object.defineProperty(readers[0], 'result', { value: 'description: First upload' });
-      readers[0].dispatchEvent(new ProgressEvent('load'));
-    });
-    await user.click(screen.getByRole('button', { name: 'Replace configuration' }));
-    expect(useStore.getState().config).toEqual({ description: 'Second upload' });
+    return (index: number, yaml?: string) =>
+      act(() => {
+        const reader = readers[index];
+        if (yaml === undefined) {
+          reader.dispatchEvent(new ProgressEvent('error'));
+        } else {
+          Object.defineProperty(reader, 'result', { value: yaml });
+          reader.dispatchEvent(new ProgressEvent('load'));
+        }
+      });
+  }
+
+  const input = () => screen.getByLabelText('Upload YAML configuration');
+
+  it('asks before replacing edits made while reading an upload', async () => {
+    const finish = holdReads();
+    const { user } = await renderCreator();
+    await user.upload(input(), new File([''], 'file.yaml'));
+    act(() => useStore.getState().updateConfig({ prompts: ['A new prompt'] }));
+    finish(0, 'description: Imported');
+    expect(config().prompts).toEqual(['A new prompt']);
+    const dialog = screen.getByRole('dialog', { name: 'Replace evaluation configuration?' });
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(config().prompts).toEqual(['A new prompt']);
   });
 
-  it('cancels an in-flight upload when resetting the form', async () => {
-    const user = userEvent.setup();
-    let reader: FileReader;
-    vi.spyOn(FileReader.prototype, 'readAsText').mockImplementation(function (this: FileReader) {
-      reader = this;
-    });
-    render(<EvaluateTestSuiteCreator />);
-    await user.upload(
-      screen.getByLabelText('Upload YAML configuration'),
-      new File([''], 'config.yaml'),
-    );
-    await user.click(screen.getByRole('button', { name: 'Reset' }));
+  it('ignores a stale read after the latest one finishes', async () => {
+    const finish = holdReads();
+    const { user } = await renderCreator();
+    await user.upload(input(), new File([''], 'first.yaml'));
+    await user.upload(input(), new File([''], 'second.yaml'));
+    finish(1, 'description: Second');
+    finish(0, 'description: First');
+    await user.click(button('Replace configuration'));
+    expect(config()).toEqual({ description: 'Second' });
+  });
+
+  it('ignores an in-flight upload after resetting the form', async () => {
+    const finish = holdReads();
+    const { user } = await renderCreator({ description: 'Before' });
+    await user.upload(input(), new File([''], 'draft.yaml'));
+    await user.click(button('Reset'));
     const dialog = screen.getByRole('dialog', { name: 'Reset evaluation setup?' });
     await user.click(within(dialog).getByRole('button', { name: 'Reset' }));
-    act(() => {
-      Object.defineProperty(reader, 'result', { value: 'description: Outdated upload' });
-      reader.dispatchEvent(new ProgressEvent('load'));
-    });
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    expect(useStore.getState().config).toEqual(DEFAULT_CONFIG);
+    finish(0, 'description: Outdated upload');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(config()).toEqual(DEFAULT_CONFIG);
   });
 
-  it('keeps the current configuration when reading an upload fails', async () => {
-    const user = userEvent.setup();
-    let reader: FileReader;
-    vi.spyOn(FileReader.prototype, 'readAsText').mockImplementation(function (this: FileReader) {
-      reader = this;
-    });
-    render(<EvaluateTestSuiteCreator />);
-    const previous = useStore.getState().config;
-    await user.upload(
-      screen.getByLabelText('Upload YAML configuration'),
-      new File([''], 'config.yaml'),
-    );
-    act(() => reader.dispatchEvent(new ProgressEvent('error')));
-    expect(showToastMock).toHaveBeenCalledWith('Failed to read file', 'error');
-    expect(useStore.getState().config).toBe(previous);
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  it('preserves the current configuration when the file cannot be read', async () => {
+    const finish = holdReads();
+    const { user, showToast } = await renderCreator({ description: 'Before' });
+    const previous = config();
+    await user.upload(input(), new File([''], 'draft.yaml'));
+    finish(0);
+    expect(showToast).toHaveBeenCalledWith('Failed to read file', 'error');
+    expect(config()).toBe(previous);
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 });

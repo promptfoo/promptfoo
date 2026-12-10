@@ -11,7 +11,11 @@ import { cn } from '@app/lib/utils';
 import { useStore } from '@app/stores/evalConfig';
 import { loadYaml } from '@promptfoo/util/yamlLoad';
 import * as yaml from 'js-yaml';
-import { validateYamlConfigDraft } from './yamlConfigValidation';
+import {
+  persistYamlConfigDraft,
+  SAVE_CONFIG_ERROR,
+  validateYamlConfigDraft,
+} from './yamlConfigValidation';
 import 'prismjs/themes/prism.css';
 
 interface YamlEditorProps {
@@ -54,7 +58,7 @@ const YamlEditorComponent = ({
   const editorContainerRef = React.useRef<HTMLDivElement>(null);
   const { showToast } = useToast();
 
-  const { getTestSuite, updateConfig } = useStore();
+  const getTestSuite = useStore((state) => state.getTestSuite);
 
   const parseAndUpdateStore = (yamlContent: string) => {
     try {
@@ -62,17 +66,18 @@ const YamlEditorComponent = ({
       const contentForParsing = yamlContent.replace(YAML_SCHEMA_COMMENT, '').trim();
       const validation = validateYamlConfigDraft(loadYaml(contentForParsing));
 
-      if (validation.success) {
-        updateConfig(validation.config);
-
-        setParseError(null);
-        showToast('Configuration saved successfully', 'success');
-        return true;
-      } else {
+      if (!validation.success) {
         setParseError(validation.error);
         showToast(validation.error, 'error');
         return false;
       }
+      setParseError(null);
+      if (!persistYamlConfigDraft(validation.config, 'update')) {
+        showToast(SAVE_CONFIG_ERROR, 'error');
+        return false;
+      }
+      showToast('Configuration saved successfully', 'success');
+      return true;
     } catch (err) {
       const errorMsg = `Failed to parse YAML: ${err instanceof Error ? err.message : String(err)}`;
       console.error(errorMsg, err);

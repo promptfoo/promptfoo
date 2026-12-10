@@ -28,8 +28,12 @@ import { StepSection } from './StepSection';
 import { countTests, normalizePrompts, normalizeProviders } from './setupReadiness';
 import TestCasesSection from './TestCasesSection';
 import YamlEditor from './YamlEditor';
-import { validateYamlConfigDraft } from './yamlConfigValidation';
-import type { EvalConfigState } from '@app/stores/evalConfig';
+import {
+  persistYamlConfigDraft,
+  SAVE_CONFIG_ERROR,
+  validateYamlConfigDraft,
+} from './yamlConfigValidation';
+import type { ConfigDraft } from '@promptfoo/types/configDraft';
 
 type SetupStepId = 1 | 2 | 3 | 4;
 type EditorTab = 'ui' | 'yaml';
@@ -91,12 +95,12 @@ const EvaluateTestSuiteCreator = () => {
   const [discardYamlDialogOpen, setDiscardYamlDialogOpen] = useState(false);
   const discardYamlDescriptionId = React.useId();
   const importDescriptionId = React.useId();
-  const [pendingImport, setPendingImport] = useState<EvalConfigState['config'] | null>(null);
+  const [pendingImport, setPendingImport] = useState<ConfigDraft | null>(null);
   const fileReaderRef = React.useRef<FileReader | null>(null);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
   const uploadButtonRef = React.useRef<HTMLButtonElement>(null);
 
-  const { config, setConfig, updateConfig, reset } = useStore();
+  const { config, updateConfig, reset } = useStore();
   const { providers = [], prompts = [] } = config;
 
   const normalizedProviders = React.useMemo(() => normalizeProviders(providers), [providers]);
@@ -252,18 +256,8 @@ const EvaluateTestSuiteCreator = () => {
     if (!pendingImport) {
       return;
     }
-    const previous = useStore.getState().config;
-    try {
-      setConfig(pendingImport);
-    } catch {
-      // Zustand updates memory before writing storage. A failed write leaves
-      // the old storage entry intact. Restore the exact in-memory config too.
-      try {
-        useStore.setState({ config: previous });
-      } catch {
-        // Storage may reject the rollback write after memory has been restored.
-      }
-      showToast('Could not save the configuration. Check browser storage and try again.', 'error');
+    if (!persistYamlConfigDraft(pendingImport, 'replace')) {
+      showToast(SAVE_CONFIG_ERROR, 'error');
       return;
     }
     setPendingImport(null);
@@ -354,7 +348,7 @@ const EvaluateTestSuiteCreator = () => {
                 </div>
 
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-                  <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
+                  <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap lg:hidden">
                     {setupSteps.map((step) => {
                       const summaryStatus = step.required
                         ? step.isComplete
@@ -486,47 +480,10 @@ const EvaluateTestSuiteCreator = () => {
                   <StepSection
                     stepNumber={1}
                     title="Choose Providers"
-                    description="Select what to evaluate: AI models, HTTP/WebSocket APIs, Python scripts, or custom code."
+                    description="Add a model, API, or script to test. Add more to compare results side by side."
                     isComplete={normalizedProviders.length > 0}
                     isRequired
                     count={normalizedProviders.length}
-                    guidance={
-                      normalizedProviders.length === 0 ? (
-                        <InfoBox variant="help">
-                          <strong>What are providers?</strong>
-                          <p className="mt-1">
-                            Providers are the systems you want to test. This can be:
-                          </p>
-                          <ul className="mt-2 space-y-1 list-disc list-inside ml-2">
-                            <li>
-                              <strong>AI Models</strong> - OpenAI GPT, Anthropic Claude, Google
-                              Gemini, etc.
-                            </li>
-                            <li>
-                              <strong>HTTP/WebSocket APIs</strong> - Your own API endpoints or
-                              third-party services
-                            </li>
-                            <li>
-                              <strong>Python Scripts</strong> - Custom Python code or agent
-                              frameworks (LangChain, CrewAI, etc.)
-                            </li>
-                            <li>
-                              <strong>JavaScript/Local Providers</strong> - Custom implementations
-                            </li>
-                          </ul>
-                          <p className="mt-2">
-                            <strong>Getting started:</strong> Select at least one provider below.
-                            You can compare multiple providers side-by-side.
-                          </p>
-                        </InfoBox>
-                      ) : (
-                        <InfoBox variant="subtle">
-                          <strong>Pro tip:</strong> Testing multiple providers helps you find the
-                          best option for your use case. Compare different models, API versions, or
-                          custom implementations to optimize for quality, cost, and latency.
-                        </InfoBox>
-                      )
-                    }
                   >
                     <ErrorBoundary
                       FallbackComponent={ErrorFallback}
