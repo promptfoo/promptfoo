@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { beforeEach, expect, it, vi } from 'vitest';
 import FrameworkCompliance from './FrameworkCompliance';
-import { getFrameworkPlugins } from './FrameworkComplianceUtils';
+import { getFrameworkPlugins, getPluginDisplayName } from './FrameworkComplianceUtils';
 import ReportSettingsDialogButton from './ReportSettingsDialogButton';
 import { useReportStore } from './store';
 import type { FrameworkComplianceId } from '@promptfoo/redteam/constants';
@@ -53,6 +53,7 @@ it('shows all frameworks by default and excludes zero-test plugins from the summ
           'iso:42001',
           'gdpr',
           'dod:ai:ethics',
+          'dpdp',
           'aiuc:1',
         ] as const
       ).map((id) => FRAMEWORK_NAMES[id]),
@@ -173,4 +174,21 @@ it('applies report settings to categorized and standard framework results', asyn
   await user.keyboard('{Escape}');
   expect(screen.getAllByText('Not Tested:').length).toBeGreaterThan(0);
   expect(screen.getAllByText('Cybercrime')[0]).toBeVisible();
+});
+
+it.each(['harmful:hate', 'bola'])('counts only passing DPDP plugins (%s)', (plugin) => {
+  renderCompliance({ [plugin]: { pass: 1, total: 1, passWithFilter: 1, failCount: 0 } }, ['dpdp']);
+  const covered = plugin === 'bola';
+  expect(screen.getByText('Framework Compliance (' + Number(covered) + '/1)')).toBeVisible();
+  if (!covered) {
+    expect(screen.getByText('No plugins tested')).toBeVisible();
+  }
+});
+
+it('excludes unrelated passes from the DPDP card and its denominator', () => {
+  const passed = { pass: 1, total: 1, passWithFilter: 1, failCount: 0 };
+  renderCompliance({ bola: passed, 'harmful:hate': passed }, ['dpdp']);
+  expect(screen.getByText('0 / 1 failed')).toBeVisible();
+  expect(screen.getByText(getPluginDisplayName('bola'))).toBeVisible();
+  expect(screen.queryByText(getPluginDisplayName('harmful:hate'))).not.toBeInTheDocument();
 });

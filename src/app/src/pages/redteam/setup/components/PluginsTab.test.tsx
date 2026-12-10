@@ -253,6 +253,7 @@ describe('presets', () => {
       'EU AI Act': frameworkPlugins('eu:ai-act'),
       'ISO 42001': frameworkPlugins('iso:42001'),
       GDPR: frameworkPlugins('gdpr'),
+      'India DPDP Act': frameworkPlugins('dpdp'),
     };
     const user = renderPlugins();
     expect(screen.queryByText('DoD AI Ethical Principles')).not.toBeInTheDocument();
