@@ -1,7 +1,15 @@
 import { getEnvInt } from '../../envars';
-import { calculateOpenAIUsageCost, getBedrockGptInferenceProfile } from '../openai/billing';
+import {
+  calculateOpenAIUsageCost,
+  getBedrockGptInferenceProfile,
+  hasValidOpenAITokenBreakdown,
+} from '../openai/billing';
 import { isGpt6Model } from '../openai/gpt6';
-import { getOpenAICacheWriteInputTokens, getTokenUsage } from '../openai/util';
+import {
+  getOpenAICacheWriteInputTokens,
+  getReportedChatUsage,
+  getTokenUsage,
+} from '../openai/util';
 import { getResponsesTokenUsage } from '../responses/processor';
 import { BedrockChatStreamError, collectBedrockChatStream } from './chatStream';
 import { resolveBedrockMantleRegion } from './mantle';
@@ -267,13 +275,23 @@ export class BedrockRuntimeChatProvider extends BedrockMantleChatProvider {
     return body.stream && typeof data === 'string' ? collectBedrockChatStream(data) : data;
   }
 
-  protected getChatResponseErrorAccounting(error: unknown, config: OpenAiBillingConfig) {
-    if (!(error instanceof BedrockChatStreamError) || !error.response.usage) {
+  protected getChatResponseErrorAccounting(
+    error: unknown,
+    config: OpenAiBillingConfig,
+    response?: OpenAiChatCompletionCostData,
+  ) {
+    const data = error instanceof BedrockChatStreamError ? error.response : response;
+    const report = getReportedChatUsage(data?.usage);
+    if (!data || !report) {
       return undefined;
     }
-    const cost = this.calculateResponseCost(error.response, config, false);
+    // Runtime inherits Mantle's unconditional response-cache bypass.
+    const cost =
+      report.valid && hasValidOpenAITokenBreakdown(report.billingUsage)
+        ? this.calculateResponseCost(data, config, false, report.billingUsage)
+        : undefined;
     return {
-      tokenUsage: getTokenUsage(error.response, false),
+      tokenUsage: getTokenUsage(report, false),
       cached: false,
       ...(cost === undefined ? {} : { cost }),
     };
@@ -283,12 +301,13 @@ export class BedrockRuntimeChatProvider extends BedrockMantleChatProvider {
     data: OpenAiChatCompletionCostData,
     config: OpenAiBillingConfig,
     cached: boolean,
+    usage: unknown = data.usage,
   ): number | undefined {
     const override = (config.passthrough as { model?: unknown } | undefined)?.model;
     const model = typeof override === 'string' ? override : this.modelName;
     return runtimeCost(
       model,
-      data.usage,
+      usage,
       config,
       data.service_tier ?? config.service_tier,
       this.getBillingRegion(),

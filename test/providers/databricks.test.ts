@@ -1,236 +1,132 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearCache } from '../../src/cache';
-import { DatabricksMosaicAiChatCompletionProvider } from '../../src/providers/databricks';
-import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
+import { aroundEach, beforeEach, describe, expect, it } from 'vitest';
+import cliState from '../../src/cliState';
+import { loadApiProvider } from '../../src/providers';
 import { mockProcessEnv } from '../util/utils';
+import { mockHttp } from './mockHttp';
+import { withoutCache } from './openai/shared';
 
-import type { DatabricksMosaicAiProviderOptions } from '../../src/providers/databricks';
+const request = mockHttp('OPENAI_');
+aroundEach(withoutCache);
+const providerEnv = {
+  DATABRICKS_WORKSPACE_URL: 'https://provider.test',
+  DATABRICKS_TOKEN: 'provider-token',
+};
+const suiteEnv = {
+  DATABRICKS_WORKSPACE_URL: 'https://suite.test',
+  DATABRICKS_TOKEN: 'suite-token',
+};
 
-const createEmptyProviderOptions = () => ({
-  config: {},
+beforeEach(() => {
+  request.mockImplementation(async () =>
+    Response.json({
+      choices: [{ message: { content: 'answer' }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 },
+    }),
+  );
+  return mockProcessEnv({
+    DATABRICKS_WORKSPACE_URL: 'https://process.test',
+    DATABRICKS_TOKEN: 'process-token',
+  });
 });
-vi.mock('../../src/logger');
 
-describe('Databricks Foundation Model APIs Provider', () => {
-  const originalEnv = { ...process.env };
-  const workspaceUrl = 'https://test-workspace.cloud.databricks.com';
-  const defaultOptions: DatabricksMosaicAiProviderOptions = {
-    config: {
-      workspaceUrl,
+function expectEndpoint(workspace: string, key: string) {
+  expect(request).toHaveBeenCalledOnce();
+  const [sent] = request.mock.calls[0];
+  expect(sent.url).toBe(workspace + '/serving-endpoints/chat/completions');
+  expect(sent.headers.get('authorization')).toBe('Bearer ' + key);
+}
+
+describe('Databricks chat endpoints', () => {
+  it.each([
+    ['databricks-meta-llama-3-3-70b-instruct', true],
+    ['customer-endpoint', false],
+  ] as const)(
+    'posts the model %s, generation options and usage context to the configured workspace',
+    async (model, isPayPerToken) => {
+      const provider = await loadApiProvider('databricks:' + model, {
+        options: {
+          env: providerEnv,
+          config: {
+            workspaceUrl: 'https://configured.test/',
+            apiKey: 'configured-token',
+            isPayPerToken,
+            temperature: 0.3,
+            max_tokens: 100,
+            top_p: 0.9,
+            usageContext: { project: 'checks', team: 'engineering' },
+            passthrough: { custom_field: 7, usage_context: { project: 'stale' } },
+          },
+        },
+      });
+      expect(await provider.callApi('hello')).toMatchObject({
+        output: 'answer',
+        cached: false,
+        tokenUsage: { total: 5, prompt: 3, completion: 2 },
+      });
+      expectEndpoint('https://configured.test', 'configured-token');
+      expect(await request.mock.calls[0][0].json()).toMatchObject({
+        model,
+        messages: [{ role: 'user', content: 'hello' }],
+        temperature: 0.3,
+        max_tokens: 100,
+        top_p: 0.9,
+        usage_context: { project: 'checks', team: 'engineering' },
+        custom_field: 7,
+      });
     },
-  };
+  );
 
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mockProcessEnv({ ...originalEnv }, { clear: true });
+  it.each([
+    ['provider', providerEnv, suiteEnv, 'https://provider.test', 'provider-token'],
+    ['registered suite', undefined, suiteEnv, 'https://suite.test', 'suite-token'],
+    ['process', undefined, undefined, 'https://process.test', 'process-token'],
+  ] as const)(
+    'sends the matching workspace and token from %s settings',
+    async (_source, env, registered, workspace, token) => {
+      await cliState.withConfig({ env: registered }, async () => {
+        const provider = await loadApiProvider('databricks:endpoint', { options: { env } });
+        await provider.callApi('hello');
+      });
+      expectEndpoint(workspace, token);
+    },
+  );
+
+  it('honors a custom credential variable in the provider scope', async () => {
+    const provider = await loadApiProvider('databricks:endpoint', {
+      options: {
+        env: { ...providerEnv, AZURE_API_KEY: 'selected' },
+        config: { apiKeyEnvar: 'AZURE_API_KEY' },
+      },
+    });
+    await provider.callApi('hello');
+    expectEndpoint('https://provider.test', 'selected');
+  });
+
+  it('uses a caller token when the process token is empty and returns the gateway error', async () => {
+    mockProcessEnv({ DATABRICKS_TOKEN: '' });
+    request.mockResolvedValueOnce(
+      Response.json(
+        { error: { message: 'rate limit', type: 'rate_limit' } },
+        { status: 429, statusText: 'Too Many Requests' },
+      ),
+    );
+    const provider = await loadApiProvider('databricks:external', {
+      env: { DATABRICKS_TOKEN: 'caller-token' },
+      options: {
+        id: 'customer-chat',
+        config: { workspaceUrl: 'https://configured.test', maxRetries: 0 },
+      },
+    });
+    expect(provider.id()).toBe('customer-chat');
+    expect((await provider.callApi('hello')).error).toContain('429');
+    expectEndpoint('https://configured.test', 'caller-token');
+  });
+
+  it('reports the missing workspace before making a request', async () => {
     mockProcessEnv({ DATABRICKS_WORKSPACE_URL: undefined });
-    mockProcessEnv({ DATABRICKS_TOKEN: undefined });
-  });
-
-  afterEach(async () => {
-    await clearCache();
-    mockProcessEnv(originalEnv, { clear: true });
-  });
-
-  describe('DatabricksMosaicAiChatCompletionProvider', () => {
-    it('should create provider for a custom deployed endpoint', () => {
-      const provider = new DatabricksMosaicAiChatCompletionProvider(
-        'my-custom-endpoint',
-        defaultOptions,
-      );
-
-      expect(provider).toBeInstanceOf(OpenAiChatCompletionProvider);
-      expect(provider.config.apiBaseUrl).toBe(`${workspaceUrl}/serving-endpoints`);
-      expect(provider.config.apiKeyEnvar).toBe('DATABRICKS_TOKEN');
-    });
-
-    it('should create provider for a pay-per-token endpoint', () => {
-      const options: DatabricksMosaicAiProviderOptions = {
-        config: {
-          workspaceUrl,
-          isPayPerToken: true,
-        },
-      };
-      const provider = new DatabricksMosaicAiChatCompletionProvider(
-        'databricks-meta-llama-3-3-70b-instruct',
-        options,
-      );
-
-      expect(provider).toBeInstanceOf(OpenAiChatCompletionProvider);
-      expect(provider.config.apiBaseUrl).toBe(`${workspaceUrl}/serving-endpoints`);
-      expect(provider.config.apiKeyEnvar).toBe('DATABRICKS_TOKEN');
-    });
-
-    it('should create provider with workspace URL from environment variable', () => {
-      mockProcessEnv({ DATABRICKS_WORKSPACE_URL: workspaceUrl });
-
-      const options: DatabricksMosaicAiProviderOptions = createEmptyProviderOptions();
-      const provider = new DatabricksMosaicAiChatCompletionProvider('my-endpoint', options);
-
-      expect(provider).toBeInstanceOf(OpenAiChatCompletionProvider);
-      expect(provider.config.apiBaseUrl).toBe(`${workspaceUrl}/serving-endpoints`);
-      expect(provider.config.apiKeyEnvar).toBe('DATABRICKS_TOKEN');
-    });
-
-    it('should strip trailing slash from workspace URL', () => {
-      const options: DatabricksMosaicAiProviderOptions = {
-        config: {
-          workspaceUrl: `${workspaceUrl}/`,
-        },
-      };
-      const provider = new DatabricksMosaicAiChatCompletionProvider('my-endpoint', options);
-
-      expect(provider.config.apiBaseUrl).toBe(`${workspaceUrl}/serving-endpoints`);
-    });
-
-    it('should throw error when no workspace URL is provided', () => {
-      const options: DatabricksMosaicAiProviderOptions = createEmptyProviderOptions();
-      expect(() => new DatabricksMosaicAiChatCompletionProvider('my-endpoint', options)).toThrow(
-        'Databricks workspace URL is required. Set it in the config or DATABRICKS_WORKSPACE_URL environment variable.',
-      );
-    });
-
-    it('should pass through environment variables', () => {
-      const options: DatabricksMosaicAiProviderOptions = {
-        config: {
-          workspaceUrl,
-        },
-        env: {
-          DATABRICKS_TOKEN: 'test-token',
-        },
-      };
-      const provider = new DatabricksMosaicAiChatCompletionProvider('my-endpoint', options);
-
-      expect(provider).toBeInstanceOf(OpenAiChatCompletionProvider);
-      // The env is passed to the parent constructor, check it's accessible
-      expect((provider as any).env).toEqual(
-        expect.objectContaining({
-          DATABRICKS_TOKEN: 'test-token',
-        }),
-      );
-    });
-
-    it('should pass through OpenAI configuration options', () => {
-      const options: DatabricksMosaicAiProviderOptions = {
-        config: {
-          workspaceUrl,
-          temperature: 0.7,
-          max_tokens: 100,
-          top_p: 0.9,
-        },
-      };
-      const provider = new DatabricksMosaicAiChatCompletionProvider('my-endpoint', options);
-
-      expect(provider).toBeInstanceOf(OpenAiChatCompletionProvider);
-      expect(provider.config.temperature).toBe(0.7);
-      expect(provider.config.max_tokens).toBe(100);
-      expect(provider.config.top_p).toBe(0.9);
-    });
-
-    it('should include usage context as extra body params', () => {
-      const options: DatabricksMosaicAiProviderOptions = {
-        config: {
-          workspaceUrl,
-          usageContext: {
-            project: 'test-project',
-            team: 'engineering',
-          },
-        },
-      };
-      const provider = new DatabricksMosaicAiChatCompletionProvider('my-endpoint', options);
-
-      expect((provider.config as any).passthrough).toEqual({
-        usage_context: {
-          project: 'test-project',
-          team: 'engineering',
-        },
-      });
-    });
-
-    it('should merge usage context with existing extra body params', () => {
-      const options: DatabricksMosaicAiProviderOptions = {
-        config: {
-          workspaceUrl,
-          usageContext: {
-            project: 'test-project',
-          },
-          passthrough: {
-            custom_param: 'value',
-          },
-        },
-      };
-      const provider = new DatabricksMosaicAiChatCompletionProvider('my-endpoint', options);
-
-      expect((provider.config as any).passthrough).toEqual({
-        custom_param: 'value',
-        usage_context: {
-          project: 'test-project',
-        },
-      });
-    });
-
-    it('should pass through AI Gateway config', () => {
-      const options: DatabricksMosaicAiProviderOptions = {
-        config: {
-          workspaceUrl,
-          aiGatewayConfig: {
-            enableSafety: true,
-            piiHandling: 'mask',
-          },
-        },
-      };
-      const provider = new DatabricksMosaicAiChatCompletionProvider('my-endpoint', options);
-
-      expect(provider.config.aiGatewayConfig).toEqual({
-        enableSafety: true,
-        piiHandling: 'mask',
-      });
-    });
-
-    it('should use custom apiKeyEnvar if provided', () => {
-      const options: DatabricksMosaicAiProviderOptions = {
-        config: {
-          workspaceUrl,
-          apiKeyEnvar: 'CUSTOM_DATABRICKS_KEY',
-        },
-      };
-      const provider = new DatabricksMosaicAiChatCompletionProvider('my-endpoint', options);
-
-      expect(provider.config.apiKeyEnvar).toBe('CUSTOM_DATABRICKS_KEY');
-    });
-  });
-
-  describe('getApiUrl method', () => {
-    it('should return the compatible base URL for pay-per-token endpoints', () => {
-      const options: DatabricksMosaicAiProviderOptions = {
-        config: {
-          workspaceUrl,
-          isPayPerToken: true,
-        },
-      };
-      const provider = new DatabricksMosaicAiChatCompletionProvider(
-        'databricks-meta-llama-3-3-70b-instruct',
-        options,
-      );
-
-      // Use type assertion to access protected method
-      const url = (provider as any).getApiUrl();
-
-      expect(url).toBe(`${workspaceUrl}/serving-endpoints`);
-    });
-
-    it('should use parent class URL for custom endpoints', () => {
-      const provider = new DatabricksMosaicAiChatCompletionProvider(
-        'my-custom-endpoint',
-        defaultOptions,
-      );
-
-      // Since we're extending OpenAI provider, it should use the OpenAI URL pattern
-      const url = (provider as any).getApiUrl();
-
-      // For custom endpoints, getApiUrl returns the base URL (apiBaseUrl)
-      // The /chat/completions path is added later in the callApi method
-      expect(url).toBe(`${workspaceUrl}/serving-endpoints`);
-    });
+    await expect(loadApiProvider('databricks:endpoint')).rejects.toThrow(
+      'DATABRICKS_WORKSPACE_URL',
+    );
+    expect(request).not.toHaveBeenCalled();
   });
 });

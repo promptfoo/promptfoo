@@ -308,12 +308,17 @@ export function getGoogleApiBaseUrl(
   return resolveGoogleApiBaseUrl(config, env).replace(/\/+$/, '');
 }
 
+function googleUrlFromHost(host: string): string {
+  const rendered = getNunjucksEngine().renderString(host, {});
+  return /^https?:\/\//i.test(rendered) ? rendered : `https://${rendered}`;
+}
+
 function resolveGoogleApiBaseUrl(
   config: CompletionOptions,
   env?: Readonly<Record<string, string | undefined>>,
 ): string {
   if (config.apiHost) {
-    return `https://${getNunjucksEngine().renderString(config.apiHost, {})}`;
+    return googleUrlFromHost(config.apiHost);
   }
   if (config.apiBaseUrl) {
     return config.apiBaseUrl;
@@ -326,7 +331,7 @@ function resolveGoogleApiBaseUrl(
   if (endpoint?.name === 'GOOGLE_API_BASE_URL') {
     return endpoint.value;
   }
-  return `https://${getNunjucksEngine().renderString(endpoint?.value || 'generativelanguage.googleapis.com', {})}`;
+  return googleUrlFromHost(endpoint?.value || 'generativelanguage.googleapis.com');
 }
 
 export function mergeGoogleCompletionOptions(

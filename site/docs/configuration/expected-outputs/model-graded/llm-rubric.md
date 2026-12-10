@@ -106,6 +106,21 @@ tests:
       question: How many planets are in our solar system?
 ```
 
+Rubrics loaded from text files are also rendered with test variables:
+
+```yaml
+tests:
+  - vars:
+      topic: capybaras
+    assert:
+      - type: llm-rubric
+        value: file://rubric.txt
+```
+
+```txt title="rubric.txt"
+The response mentions {{topic}}.
+```
+
 ## Overriding the LLM grader
 
 To use a particular judge across environments, pin the grader for a run, suite, test, or assertion.
