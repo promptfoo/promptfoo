@@ -370,6 +370,14 @@ describe('word count', () => {
   });
 });
 
+it.each(['。', '．', '.。．'])('normalizes trailing full stops %s in either text', (suffix) => {
+  const sentence = '北京今天下雨';
+  expect(calculateGleuScore(sentence + suffix, [sentence])).toBe(1);
+  expect(calculateGleuScore(sentence, [sentence + suffix])).toBe(1);
+  expect(calculateGleuScore(suffix, [suffix])).toBe(0);
+  expect(calculateGleuScore('北京。今天下雨', [sentence])).toBe(0);
+});
+
 it.each(['word-count', 'not-word-count'] as const)('%s rejects invalid bounds', async (type) => {
   for (const value of [
     { min: null },
