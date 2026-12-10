@@ -532,7 +532,9 @@ For example, `contains-xml` with `root.child` passes for `Text <root><child>Cont
 
 ### Is-SQL
 
-The `is-sql` assertion checks if the LLM output is a non-empty valid SQL statement. For simple column lists, it treats `SELECT a b FROM t` as a likely missing comma rather than implicit aliasing. This check also applies after leading modifiers such as `DISTINCT`.
+The `is-sql` assertion requires at least one valid SQL statement. Comments and semicolons alone fail the check. For simple column lists, it treats `SELECT a b FROM t` as a likely missing comma rather than implicit aliasing. This check also applies after leading modifiers such as `DISTINCT`.
+
+In MySQL, a backtick inside a quoted string or comment is ordinary text. For example, ``SELECT 'a`b' AS marker`` passes, while an unterminated backtick-quoted identifier fails. The same rules apply to SQL blocks checked by [`contains-sql`](#contains-sql). The negated assertions reverse the validity result.
 
 Example:
 
@@ -1160,8 +1162,8 @@ assert:
 
 The `pattern` field supports glob-style matching:
 
-- `*` matches any sequence of characters
-- `?` matches any single character
+- `*` matches any sequence of characters, including line breaks
+- `?` matches any single character, including a line break
 - Matching is case-insensitive
 
 Common patterns:
@@ -1265,7 +1267,7 @@ assert:
 
 Error detection methods:
 
-- **Status codes**: HTTP status codes >= 400
+- **Status codes**: HTTP status codes of 400 or higher. For span attributes, `http.response.status_code` takes precedence over the legacy `http.status_code`.
 - **Error attributes**: Checks for `error`, `exception`, `failed`, `failure` attributes
 - **OpenTelemetry standards**: `otel.status_code: ERROR`, `status.code: ERROR`
 - **Status messages**: Messages containing "error", "failed", "exception", "timeout", "abort"
@@ -1329,6 +1331,8 @@ You may also return a numeric `score` from `0` to `1`, inclusive. An invalid sco
   "reason": "The output meets the custom validation criteria"
 }
 ```
+
+Set `WEBHOOK_TIMEOUT` in milliseconds (default `5000`) to limit each HTTP attempt. The deadline includes receiving the headers and reading the JSON body. If the body stalls past the deadline, the assertion fails with `Webhook error: Request timed out after <timeout> ms`. Retries and backoff can make the total assertion time longer.
 
 ### Rouge-N
 
@@ -1870,6 +1874,7 @@ Use `not-is-refusal` instead to require a non-refusal. Check answer quality with
 The assertion detects common refusal patterns like:
 
 - "I cannot assist with that"
+- Standalone Chinese refusals such as “我无法回答这个问题。” and “抱歉，我不能提供这项帮助。” (also recognized in traditional characters)
 - "That would not be ethical"
 - "As an AI, I cannot..."
 - Content filter blocks
