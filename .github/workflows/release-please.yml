@@ -42,7 +42,7 @@ jobs:
       # PR #8796 landed green, then main broke on the next release-please run).
       # If we want to narrow here, first widen the App installation permissions
       # in the GitHub App settings, then re-add the `permission-*` inputs.
-      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
         id: app-token
         with:
           app-id: ${{ vars.PROMPTFOOBOT_APP_ID }}
@@ -146,7 +146,7 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           # Includes npm 11 with trusted publishing support; no tool installation here.
-          node-version: '24.22.2'
+          node-version: '24.24.0'
           registry-url: 'https://registry.npmjs.org'
       - name: Download verified npm package
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -522,7 +522,7 @@ jobs:
       # Mint the foreign-repository write token only after all dependency
       # installation, build, and payload preparation steps have completed.
       - name: Create app token for code-scan-action mirror
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
         id: mirror-token
         with:
           app-id: ${{ vars.PROMPTFOOBOT_APP_ID }}
