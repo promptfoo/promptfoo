@@ -2,6 +2,8 @@
 
 Record a short WAV clip saying “Confirm the meeting on Tuesday.” The two evals send that clip to Google and check the day of the week. Set `GOOGLE_API_KEY` or `GEMINI_API_KEY` to your [Gemini API key](https://aistudio.google.com/apikey).
 
+## Transcribe a recording
+
 ```sh
 npx promptfoo@latest init --example google-transcription
 cd google-transcription
@@ -10,6 +12,8 @@ npx promptfoo@latest eval
 ```
 
 The file eval sends inline audio through [Interactions](https://aistudio.google.com/docs/transcribe) and requests word timestamps. Look in `metadata.annotations` for the timing data.
+
+## Stream the same recording
 
 To test the same clip over [Live](https://aistudio.google.com/docs/live-api/live-transcribe), convert it to base64-encoded 8 kHz mono PCM with FFmpeg and OpenSSL.
 
