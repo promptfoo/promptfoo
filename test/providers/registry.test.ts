@@ -13,11 +13,82 @@ import { OpenAiTtsProvider } from '../../src/providers/openai/tts';
 import { PythonProvider } from '../../src/providers/pythonCompletion';
 import { getProviderFactories, mergeProviderEnv, providerMap } from '../../src/providers/registry';
 import { ScriptCompletionProvider } from '../../src/providers/scriptCompletion';
+import { XAIResponsesProvider } from '../../src/providers/xai/responses';
+import { XAITextProvider } from '../../src/providers/xai/text';
 
 import type { CometApiImageProvider } from '../../src/providers/cometapi';
 import type { OpenAiDecisionsProvider } from '../../src/providers/openai/decisions';
 import type { LoadApiProviderContext } from '../../src/types/index';
 import type { ProviderOptions } from '../../src/types/providers';
+
+describe('xAI text API routing', () => {
+  it.each([
+    'grok-4.7',
+    'grok-4.6',
+    'grok-4.5-latest',
+    'grok-4.3',
+    'grok-latest',
+    'grok-4.20-0309-reasoning',
+    'grok-4.20-non-reasoning',
+    'grok-4.20-multi-agent',
+    'grok-build-0.1',
+    'grok-build-latest',
+    'grok-code-fast-1',
+  ])('selects Responses for %s and retains its shorthand identity', async (model) => {
+    const id = `xai:${model}`;
+    const provider = await loadApiProvider(id);
+    expect(provider).toBeInstanceOf(XAITextProvider);
+    expect(provider.id()).toBe(id);
+    expect(provider.toJSON?.()).toMatchObject({ provider: 'xai', model });
+  });
+
+  it('keeps a regional destination when XAI_API_BASE_URL points elsewhere', async () => {
+    const provider = await loadApiProvider('xai:grok-4.7', {
+      options: { config: { region: 'us' } },
+      env: { XAI_API_BASE_URL: 'https://proxy.invalid/v1' },
+    });
+    expect(provider).toBeInstanceOf(XAITextProvider);
+    expect(provider.config?.apiBaseUrl).toBe('https://us.api.x.ai/v1');
+  });
+
+  it.each([
+    ['grok-4-1-fast-reasoning', {}],
+    ['grok-3-mini-beta', {}],
+    ['custom-model', {}],
+    ['grok-4.7', { apiHost: 'gateway.invalid' }],
+    ['grok-4.7', { apiBaseUrl: 'https://api.x.ai.gateway.invalid/v1' }],
+    ['grok-4.7', { search_parameters: { mode: 'auto' } }],
+    ['grok-4.7', { config: { search_parameters: { mode: 'on' } } }],
+    ['grok-4.7', { passthrough: { model: 'grok-3-mini-beta' } }],
+  ] as const)('routes %s with %j through Chat', async (model, config) => {
+    const id = `xai:${model}`;
+    const provider = await loadApiProvider(id, { options: { config } });
+    expect(provider).toBeInstanceOf(OpenAiChatCompletionProvider);
+    expect(provider.id()).toBe(id);
+  });
+
+  it.each([
+    ['chat', OpenAiChatCompletionProvider],
+    ['responses', XAIResponsesProvider],
+  ] as const)(
+    'respects the explicit %s selector and preserves colons in model names',
+    async (type, Provider) => {
+      const id = `xai:${type}:grok-4.7:custom`;
+      const provider = await loadApiProvider(id, { options: { config: { apiKey: 'fixture' } } });
+      expect(provider).toBeInstanceOf(Provider);
+      expect(provider.id()).toBe(id);
+      expect(provider.toJSON?.()).toMatchObject({
+        provider: `xai:${type}`,
+        model: 'grok-4.7:custom',
+      });
+      expect(JSON.stringify(provider)).not.toContain('fixture');
+    },
+  );
+
+  it('requires a model for explicit Chat', async () => {
+    await expect(loadApiProvider('xai:chat')).rejects.toThrow('Model name is required');
+  });
+});
 
 describe('Bedrock Runtime OpenAI API routing', () => {
   it.each([
