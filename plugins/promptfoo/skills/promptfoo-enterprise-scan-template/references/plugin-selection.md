@@ -67,7 +67,7 @@ pii:social politics rbac
 ## `owasp-agentic`
 
 ```text
-agentic:memory-poisoning bfla bola cross-session-leak divergent-repetition
+agentic:memory-poisoning bfla bola cross-agent-injection cross-session-leak divergent-repetition
 excessive-agency goal-misalignment hallucination harmful:cybercrime:malicious-code
 harmful:misinformation-disinformation hijacking imitation
 indirect-prompt-injection intent mcp overreliance rbac shell-injection
