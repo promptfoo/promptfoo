@@ -1,5 +1,4 @@
 import chalk from 'chalk';
-import dedent from 'dedent';
 import { z } from 'zod';
 import { disableCache } from '../cache';
 import cliState from '../cliState';
@@ -484,7 +483,7 @@ export async function doValidate(
     const configParse = UnifiedConfigSchema.safeParse(config);
     if (!configParse.success) {
       logger.error(
-        dedent`Configuration validation error:
+        `Configuration validation error:
 Config file path(s): ${Array.isArray(configPaths) ? configPaths.join(', ') : (configPaths ?? 'N/A')}
 ${z.prettifyError(configParse.error)}`,
       );
@@ -493,7 +492,7 @@ ${z.prettifyError(configParse.error)}`,
     }
     const suiteParse = TestSuiteSchema.safeParse(testSuite);
     if (!suiteParse.success) {
-      logger.error(dedent`Test suite validation error:\n${z.prettifyError(suiteParse.error)}`);
+      logger.error(`Test suite validation error:\n${z.prettifyError(suiteParse.error)}`);
       process.exitCode = 1;
       return;
     }
