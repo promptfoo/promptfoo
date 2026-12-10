@@ -36,6 +36,73 @@ afterEach(() => {
 });
 
 describe('generatePrompts', () => {
+  it('derives totals from partial usage and retains usage from thrown failures', async () => {
+    vi.mocked(provider.callApi)
+      .mockResolvedValueOnce({
+        output: 'Variant',
+        tokenUsage: { prompt: 7, completion: 3 },
+      })
+      .mockRejectedValueOnce(
+        Object.assign(new Error('generation failed'), {
+          tokenUsage: { prompt: 4, completion: 2 },
+        }),
+      );
+
+    const result = await generatePrompts('Original', 2);
+
+    expect(result.prompts).toEqual(['Variant']);
+    expect(result.tokensUsed).toMatchObject({
+      total: 16,
+      prompt: 11,
+      completion: 5,
+      numRequests: 2,
+    });
+  });
+
+  it('keeps cached suggestion usage separate from newly incurred usage', async () => {
+    vi.mocked(provider.callApi)
+      .mockResolvedValueOnce({
+        output: 'Cached variant',
+        cached: true,
+        tokenUsage: { cached: 10, total: 0, numRequests: 0 },
+      })
+      .mockResolvedValueOnce({
+        output: 'Fresh variant',
+        tokenUsage: { prompt: 4, completion: 1 },
+      });
+
+    const result = await generatePrompts('Original', 2);
+
+    expect(result.tokensUsed).toMatchObject({
+      total: 15,
+      cached: 10,
+      numRequests: 2,
+      incurredTokenUsage: { total: 5, cached: 0, numRequests: 1 },
+    });
+  });
+
+  it('retains billed usage when every suggestion throws', async () => {
+    vi.mocked(provider.callApi).mockRejectedValue(
+      Object.assign(new Error('failed after generation'), {
+        tokenUsage: { total: 6, prompt: 4, completion: 2 },
+      }),
+    );
+
+    const result = await generatePrompts('Original', 2);
+
+    expect(result.prompts).toBeUndefined();
+    expect(result.error).toContain('failed after generation');
+    expect(result.tokensUsed).toMatchObject({ total: 12, numRequests: 2 });
+  });
+
+  it('counts completed suggestion requests when the provider omits token counts', async () => {
+    provider.callApi.mockResolvedValue({ output: 'Variant' });
+
+    const result = await generatePrompts('Original', 2);
+
+    expect(result.tokensUsed).toMatchObject({ total: 0, numRequests: 2 });
+  });
+
   it('skips provider resolution for an already-cancelled request', async () => {
     const reason = new Error('stop suggestions');
     await expect(generatePrompts('Original prompt', 1, AbortSignal.abort(reason))).rejects.toBe(

@@ -5,9 +5,9 @@ import { getDefaultProviders } from './providers/defaults';
 import { providerRegistry } from './providers/providerRegistry';
 import { MAX_SUGGESTIONS_COUNT } from './types/index';
 import {
-  accumulateTokenUsage,
+  accumulateResponseTokenUsage,
   createEmptyTokenUsage,
-  normalizeTokenUsage,
+  getErrorTokenUsage,
 } from './util/tokenUsageUtils';
 
 import type { TokenUsage } from './types/index';
@@ -86,7 +86,13 @@ async function generatePromptsWithProvider(
       abortSignal?.throwIfAborted();
       // Convert thrown errors into the same {error} shape as a returned failure
       // so a single rejection doesn't discard already-generated variants.
-      return { i, resp: { error: err instanceof Error ? err.message : String(err) } };
+      return {
+        i,
+        resp: {
+          error: err instanceof Error ? err.message : String(err),
+          tokenUsage: getErrorTokenUsage(err),
+        },
+      };
     }
   });
 
@@ -95,7 +101,7 @@ async function generatePromptsWithProvider(
   const errors: string[] = [];
 
   for (const { i, resp } of responses) {
-    accumulateTokenUsage(tokensUsed, normalizeTokenUsage(resp.tokenUsage));
+    accumulateResponseTokenUsage(tokensUsed, resp);
     if (resp.error || !resp.output) {
       const message = resp.error || 'Unknown error';
       errors.push(`Variant ${i + 1}: ${message}`);
