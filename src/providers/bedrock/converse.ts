@@ -30,6 +30,7 @@ import {
   normalizeClaudeThinkingConfig,
   resolveClaudeSamplingParams,
 } from '../anthropic/util';
+import { getFinishFields } from '../finishReason';
 import {
   executeProviderFunctionCallback,
   loadProviderCallbackFromFileUrl,
@@ -1522,12 +1523,12 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
     const content = this.isErgo
       ? blocks.filter((block) => block.reasoningContent?.redactedContent === undefined)
       : blocks;
-    const finishFields =
-      this.isErgo &&
-      getErgoFinishFields(
-        response.stopReason,
-        content.some((block) => block.text?.trim() || block.toolUse),
-      );
+    const finishFields = this.isErgo
+      ? getErgoFinishFields(
+          response.stopReason,
+          content.some((block) => block.text?.trim() || block.toolUse),
+        )
+      : getFinishFields(response.stopReason);
     const showThinking = this.config.showThinking !== false;
 
     const { tokenUsage, cost } = this.getBilling(
@@ -1868,8 +1869,9 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       const error = malformedError ?? joinMcpErrors(mcpErrors);
 
       return {
-        ...(this.isErgo &&
-          getErgoFinishFields(stopReason, Boolean(output.trim() || toolUseBlocks.size))),
+        ...(this.isErgo
+          ? getErgoFinishFields(stopReason, Boolean(output.trim() || toolUseBlocks.size))
+          : getFinishFields(stopReason)),
         output: finalOutput,
         tokenUsage,
         ...getConverseGuardrailMetadata(stopReason),
