@@ -93,16 +93,21 @@ function fileExistsAtBasePath(filePath: string): boolean {
 
 /** Matches a provider script extension after resolving its optional selector. */
 export function matchesScriptFileExtension(reference: string, fileExtension: string): boolean {
+  // Go has priority even when the suffix is also a Ruby or Python selector.
+  if (fileExtension === 'go') {
+    return reference.endsWith('.go') || reference.includes('.go:');
+  }
   const { filePath } = parseExecutableFileReference(reference, {
     fileExists: fileExistsAtBasePath,
   });
   if (fileExtension === 'py') {
-    return isPythonFile(filePath, { reference: true });
+    // The portable provider contract also gives a Python suffix priority over Ruby.
+    return (
+      isPythonFile(filePath, { reference: true }) ||
+      (filePath.endsWith('.rb') && isPythonFile(reference, { reference: true }))
+    );
   }
-  return (
-    filePath.endsWith(`.${fileExtension}`) ||
-    (fileExtension === 'go' && /\.go:[^:/\\]+$/.test(filePath))
-  );
+  return filePath.endsWith(`.${fileExtension}`);
 }
 
 /**
