@@ -28,7 +28,7 @@ import {
   SelectValue,
 } from '@app/components/ui/select';
 import { Switch } from '@app/components/ui/switch';
-import Prism from '@app/lib/prism';
+import { highlightJS } from '@app/lib/codeHighlight';
 import { cn } from '@app/lib/utils';
 import { callApi } from '@app/utils/api';
 import * as yaml from 'js-yaml';
@@ -52,6 +52,7 @@ import type { ProviderOptions } from '../../types';
 import type { TestResult } from './TestSection';
 
 interface HttpEndpointConfigurationProps {
+  getParentConfig?: () => object;
   selectedTarget: ProviderOptions;
   updateCustomTarget: (field: string, value: unknown) => void;
   bodyError: string | React.ReactNode | null;
@@ -77,19 +78,8 @@ interface GeneratedConfig {
   };
 }
 
-const highlightJS = (code: string): string => {
-  try {
-    const grammar = Prism?.languages?.javascript;
-    if (!grammar) {
-      return code;
-    }
-    return Prism.highlight(code, grammar, 'javascript');
-  } catch {
-    return code;
-  }
-};
-
 const HttpEndpointConfiguration = ({
+  getParentConfig,
   selectedTarget,
   updateCustomTarget,
   bodyError,
@@ -964,6 +954,7 @@ ${exampleRequest}`;
       />
 
       <HttpAdvancedConfiguration
+        getParentConfig={getParentConfig}
         selectedTarget={selectedTarget}
         updateCustomTarget={updateCustomTarget}
         defaultRequestTransform={selectedTarget.config.transformRequest}

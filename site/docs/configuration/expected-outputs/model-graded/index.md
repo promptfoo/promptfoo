@@ -1,6 +1,6 @@
 ---
 sidebar_position: 7
-description: 'Comprehensive overview of model-graded evaluation techniques leveraging AI models to assess quality, safety, and accuracy'
+description: Choose model-graded assertions to score LLM outputs against rubrics, references, retrieved context, conversations, and agent traces. See configuration examples.
 ---
 
 # Model-graded metrics
@@ -13,21 +13,21 @@ Output-based:
 - [`agent-rubric`](/docs/configuration/expected-outputs/model-graded/agent-rubric) - Like `llm-rubric`, but uses a coding-agent grader that can inspect configured workspace and tool evidence.
 - [`search-rubric`](/docs/configuration/expected-outputs/model-graded/search-rubric) - Like `llm-rubric` but with web search capabilities for verifying current information.
 - [`model-graded-closedqa`](/docs/configuration/expected-outputs/model-graded/model-graded-closedqa) - Checks if LLM answers meet specific requirements using OpenAI's public evals prompts.
-- [`factuality`](/docs/configuration/expected-outputs/model-graded/factuality) - Evaluates factual consistency between LLM output and a reference statement. Uses OpenAI's public evals prompt to determine if the output is factually consistent with the reference.
+- [`factuality`](/docs/configuration/expected-outputs/model-graded/factuality) (alias: `model-graded-factuality`) - Evaluates factual consistency between LLM output and a reference statement. Uses OpenAI's public evals prompt to determine if the output is factually consistent with the reference.
 - [`g-eval`](/docs/configuration/expected-outputs/model-graded/g-eval) - Uses chain-of-thought prompting to evaluate outputs against custom criteria following the G-Eval framework.
-- [`answer-relevance`](/docs/configuration/expected-outputs/model-graded/answer-relevance) - Evaluates whether LLM output is directly related to the original query.
+- [`answer-relevance`](/docs/configuration/expected-outputs/model-graded/answer-relevance) - Evaluates whether LLM output is directly related to the original query. Defaults to threshold `0.5`.
 - [`similar`](/docs/configuration/expected-outputs/similar) - Checks semantic similarity between output and expected value using embedding models.
 - [`pi`](/docs/configuration/expected-outputs/model-graded/pi) - Alternative scoring approach using a dedicated evaluation model to score inputs/outputs against criteria.
 - [`classifier`](/docs/configuration/expected-outputs/classifier) - Runs LLM output through HuggingFace text classifiers for detection of tone, bias, toxicity, and other properties. See [classifier grading docs](/docs/configuration/expected-outputs/classifier).
-- [`moderation`](/docs/configuration/expected-outputs/moderation) - Uses OpenAI's moderation API to ensure LLM outputs are safe and comply with usage policies. See [moderation grading docs](/docs/configuration/expected-outputs/moderation).
+- [`moderation`](/docs/configuration/expected-outputs/moderation) - Checks outputs against configured moderation categories. See [moderation grading docs](/docs/configuration/expected-outputs/moderation).
 - [`select-best`](/docs/configuration/expected-outputs/model-graded/select-best) - Compares multiple outputs from different prompts/providers and selects the best one based on custom criteria.
 - [`max-score`](/docs/configuration/expected-outputs/model-graded/max-score) - Selects the output with the highest aggregate score based on other assertion results.
 
 Context-based:
 
-- [`context-recall`](/docs/configuration/expected-outputs/model-graded/context-recall) - ensure that ground truth appears in context
-- [`context-relevance`](/docs/configuration/expected-outputs/model-graded/context-relevance) - ensure that context is relevant to original query
-- [`context-faithfulness`](/docs/configuration/expected-outputs/model-graded/context-faithfulness) - ensure that LLM output is supported by context
+- [`context-recall`](/docs/configuration/expected-outputs/model-graded/context-recall) - ensure that ground truth appears in context. Defaults to threshold `0.5`.
+- [`context-relevance`](/docs/configuration/expected-outputs/model-graded/context-relevance) - ensure that context is relevant to original query. Defaults to threshold `0.5`.
+- [`context-faithfulness`](/docs/configuration/expected-outputs/model-graded/context-faithfulness) - ensure that LLM output is supported by context. Defaults to threshold `0.5`.
 
 Conversational:
 
@@ -82,7 +82,7 @@ tests:
       - type: trajectory:goal-success
         value: Resolve the user's issue and provide the correct next step
         threshold: 0.8
-        provider: openai:gpt-5.6
+        provider: openai:gpt-6-sol
 ```
 
 This works best alongside deterministic trajectory checks such as [`trajectory:tool-used`](/docs/configuration/expected-outputs/deterministic/#trajectorytool-used), [`trajectory:tool-args-match`](/docs/configuration/expected-outputs/deterministic/#trajectorytool-args-match), or [`trajectory:tool-sequence`](/docs/configuration/expected-outputs/deterministic/#trajectorytool-sequence) when the exact path through the task also matters.
@@ -152,7 +152,7 @@ You can use test `vars` in the LLM rubric. This example uses the `question` vari
 
 ```yaml
 providers:
-  - openai:gpt-5.6
+  - openai:gpt-6-sol
 prompts:
   - file://prompt1.txt
   - file://prompt2.txt
@@ -179,7 +179,7 @@ prompts:
   - 'Write a very concise, funny tweet about {{topic}}'
 
 providers:
-  - openai:gpt-5.6
+  - openai:gpt-6-sol
 
 tests:
   - vars:
@@ -195,6 +195,19 @@ tests:
         value: choose the tweet that contains the most facts
 ```
 
+The `select-best` criteria are rendered with test `vars` before grading, so they can change per test case:
+
+```yaml
+tests:
+  - vars:
+      audience: children
+    assert:
+      - type: select-best
+        value: 'choose the response best suited for {{ audience }}'
+```
+
+To pass Nunjucks delimiters to the grader literally, wrap them in a `{% raw %}` block. The resolved criteria are stored as `metadata.renderedAssertionValue` while the original template stays in the assertion value.
+
 The `max-score` assertion type is used to objectively select the output with the highest score from other assertions:
 
 ```yaml
@@ -204,7 +217,7 @@ prompts:
   - 'Write a comprehensive summary of {{article}} with key points'
 
 providers:
-  - openai:gpt-5.6
+  - openai:gpt-6-sol
 
 tests:
   - vars:
@@ -224,16 +237,27 @@ tests:
 
 ## Overriding the LLM grader
 
-By default, model-graded asserts use promptfoo's built-in grading provider. Promptfoo chooses that
-provider from the credentials available in the environment; for example, OpenAI, Anthropic, Gemini,
-Mistral, Azure OpenAI, and Codex login credentials can each activate a different
-default. If you do not have access to the selected default or prefer a different judge, you can
-override the grader. There are several ways to do this, depending on your preferred workflow:
+For local model-graded assertions such as `llm-rubric`, Promptfoo selects the first text grader whose credentials are configured. This order applies when multiple services are available.
+
+| Priority | Service          | Credentials for automatic selection                                                                   | Grader                 |
+| -------- | ---------------- | ----------------------------------------------------------------------------------------------------- | ---------------------- |
+| 1        | OpenAI           | `OPENAI_API_KEY`                                                                                      | `gpt-6-sol`            |
+| 2        | Azure OpenAI     | API key or service principal and both [deployment settings](/docs/providers/azure#default-deployment) | Your deployment        |
+| 3        | Anthropic        | `ANTHROPIC_API_KEY`                                                                                   | `claude-sonnet-5`      |
+| 4        | Google AI Studio | `GOOGLE_API_KEY`, `GEMINI_API_KEY`, or `PALM_API_KEY`                                                 | `gemini-3.8-flash`     |
+| 5        | Google Vertex AI | `VERTEX_API_KEY` or Google Cloud Application Default Credentials                                      | `gemini-3.8-flash`     |
+| 6        | Mistral          | `MISTRAL_API_KEY`                                                                                     | `mistral-large-latest` |
+| 7        | xAI              | `XAI_API_KEY`                                                                                         | `grok-4.3`             |
+| 8        | Codex SDK        | Installed SDK with `CODEX_API_KEY` or a Codex login                                                   | `openai:codex-sdk`     |
+
+If none of these credentials is configured, the local text grader falls back to OpenAI and requires its API key. For assertions that also compare vectors, Promptfoo selects an embedding provider separately. [Embedding selection](../similar.md)
+
+Pin the grader to use the same model across environments.
 
 1. Using the `--grader` CLI option:
 
    ```
-   promptfoo eval --grader openai:gpt-5.6
+   promptfoo eval --grader openai:gpt-6-sol
    ```
 
 2. Using `test.options` or `defaultTest.options` on a per-test or testsuite basis:
@@ -241,7 +265,7 @@ override the grader. There are several ways to do this, depending on your prefer
    ```yaml
    defaultTest:
      options:
-       provider: openai:gpt-5.6
+       provider: openai:gpt-6-sol
    tests:
      - description: Use LLM to evaluate output
        assert:
@@ -257,10 +281,60 @@ override the grader. There are several ways to do this, depending on your prefer
        assert:
          - type: llm-rubric
            value: Is spoken like a pirate
-           provider: openai:gpt-5.6
+           provider: openai:gpt-6-sol
    ```
 
-Use the `provider.config` field to set custom parameters such as `temperature`, `max_tokens`, or API host:
+:::caution `defaultTest.provider` also sets the grader for output-based assertions
+
+`defaultTest.provider` is the field that pins the **target model** for every test in a suite.
+For output-based model-graded assertions (`llm-rubric`, `factuality`, `g-eval`,
+`model-graded-closedqa`, `answer-relevance`, etc.) it is also consulted as a grader fallback when
+no explicit grader is configured — **after** `--grader`, `assertion.provider`, and
+`test.options.provider` / `defaultTest.options.provider` have all been checked and found absent.
+
+In practice this means the following config generates responses **and** grades them with `gpt-4.1`:
+
+```yaml
+defaultTest:
+  provider: openai:gpt-4.1 # ← also becomes the judge when no grader is set
+tests:
+  - assert:
+      - type: llm-rubric
+        value: Answers the question accurately
+```
+
+To use a dedicated judge while still pinning the target, set `defaultTest.options.provider`
+(option 2 above) or pass `--grader` on the CLI:
+
+```yaml
+defaultTest:
+  provider: openai:gpt-4.1 # target model
+  options:
+    provider: openai:gpt-6-sol # explicit judge — takes precedence over the fallback
+```
+
+**Notes:**
+
+- This fallback applies to the output-based assertions listed above. `agent-rubric` and
+  `search-rubric` use capability-specific provider selection and are not affected.
+  **Red-team runs (`promptfoo redteam run`):** `RedteamProviderManager` selects `defaultTest.provider`
+  _before_ `defaultTest.options.provider`, so setting `defaultTest.options.provider` alone does not
+  override the judge. The reliable pattern is to move the target to the top-level `providers` list
+  and reserve `defaultTest.options.provider` for the judge:
+
+```yaml
+providers:
+  - openai:gpt-4.1 # target — no longer in defaultTest.provider
+defaultTest:
+  options:
+    provider: openai:gpt-6-sol # judge — now effective in both standard and red-team grading
+```
+
+:::
+
+The [data-exfil red team grader](/docs/red-team/plugins/data-exfil#grading) uses confirmed page-tracking evidence when available. Missing or malformed tracking identifiers fall back to model grading rather than a deterministic pass.
+
+Use the `provider.config` field to set custom parameters such as `temperature`, the output token limit, or API host:
 
 ```yaml
 tests:
@@ -268,23 +342,23 @@ tests:
       - type: llm-rubric
         value: Is not apologetic and provides a clear, concise answer
         provider:
-          id: openai:gpt-5.6
+          id: openai:gpt-6-sol
           config:
+            reasoning:
+              effort: none
             temperature: 0
 ```
 
 This works at every level where a grader can be set — per-assertion (`assertion.provider`), per-test (`test.options.provider`), and globally (`defaultTest.options.provider`).
 
 If you configure a full provider object globally, do not also add a shorthand
-`provider: openai:chat:...` to the assertion. Assertion-level providers take precedence, so the
+`provider: openai:gpt-6-sol` to the assertion. Assertion-level providers take precedence, so the
 global provider object's `config` values such as `apiBaseUrl`, `apiKey`, `temperature`, or
 `showThinking` will not be inherited. Either remove the assertion-level provider or repeat the full
 provider object there.
 
 :::note
-The built-in OpenAI grader already uses `temperature=0` by default, so you only need to set it when
-overriding the grader with a custom `provider` block that would otherwise inherit a non-zero
-default. GPT-5 series reasoning models ignore `temperature` entirely.
+On OpenAI, the built-in grader uses GPT-6 Sol through the Responses API with reasoning enabled. To control sampling, configure a custom grader with `reasoning.effort: none` and `temperature`, as above. To use Chat Completions for grading, specify `provider: openai:chat:<model>`.
 
 The built-in OpenAI grader may spend hidden reasoning tokens internally, but promptfoo receives the
 final grader output without private reasoning text prepended to the output string. The
@@ -336,13 +410,16 @@ defaultTest:
   options:
     provider:
       text:
-        id: azureopenai:chat:gpt-4-deployment
+        id: azure:responses:my-grader-deployment
         config:
-          apiHost: xxx.openai.azure.com
+          apiHost: my-resource.openai.azure.com
+          apiVersion: v1
+          store: false
+          omitDefaults: true
       embedding:
-        id: azureopenai:embeddings:text-embedding-ada-002-deployment
+        id: azure:embedding:my-embedding-deployment
         config:
-          apiHost: xxx.openai.azure.com
+          apiHost: my-resource.openai.azure.com
 ```
 
 If you are implementing a custom provider, `text` providers require a `callApi` function that returns a [`ProviderResponse`](/docs/configuration/reference/#providerresponse), whereas embedding providers require a `callEmbeddingApi` function that returns a [`ProviderEmbeddingResponse`](/docs/configuration/reference/#providerembeddingresponse).
@@ -391,12 +468,14 @@ See the [full example](https://github.com/promptfoo/promptfoo/blob/main/examples
 
 ### Image-based rubric prompts
 
-`llm-rubric` can also grade responses that reference images. Provide a `rubricPrompt` in OpenAI chat format that includes an image and use a vision-capable provider such as `openai:gpt-5.6`.
+When the target generates an image, `llm-rubric` attaches it to the grading request automatically. [Grading image output](./llm-rubric.md#image-output)
+
+To check a response against a separate reference image, provide a `rubricPrompt` in OpenAI chat format and use a vision-capable provider such as `openai:gpt-6-sol`.
 
 ```yaml
 defaultTest:
   options:
-    provider: openai:gpt-5.6
+    provider: openai:gpt-6-sol
     rubricPrompt: |
       [
         { "role": "system", "content": "Evaluate if the answer matches the image. Respond with JSON {reason:string, pass:boolean, score:number}" },
@@ -457,13 +536,13 @@ assert:
     threshold: 0.8
 ```
 
-The `contextTransform` property accepts a stringified Javascript expression which itself accepts two arguments: `output` and `context`, and **must return a non-empty string.**
+The `contextTransform` property accepts a stringified JavaScript expression which itself accepts two arguments: `output` and `context`, and **must return a non-empty string, or an array of non-empty strings.**
 
 ```typescript
 /**
  * The context transform function signature.
  */
-type ContextTransform = (output: Output, context: Context) => string;
+type ContextTransform = (output: Output, context: Context) => string | string[];
 
 /**
  * The provider's response output.
@@ -532,7 +611,13 @@ contextTransform: 'JSON.stringify(output, null, 2)'
 
 ### Examples
 
-Context-based metrics require a `query` and context. You must also set the `threshold` property on your test (all scores are normalized between 0 and 1).
+What each metric needs:
+
+- `context-relevance` and `context-faithfulness`: a `query` variable and context.
+- `context-recall`: context, plus the fact to look for in `value`. Falls back to the prompt as context.
+- `answer-relevance`: no context. Uses the `query` variable if set, otherwise the prompt.
+
+Scores are normalized between 0 and 1; when `threshold` is omitted, `answer-relevance`, `context-recall`, `context-relevance`, and `context-faithfulness` default to `0.5`.
 
 Here's an example config using statically-defined (`test.vars.context`) context:
 
@@ -543,7 +628,7 @@ prompts:
     Respond to this query: {{query}}
     Here is some context that you can use to write your response: {{context}}
 providers:
-  - openai:gpt-5.6
+  - openai:gpt-6-sol
 tests:
   - vars:
       query: What is the max purchase that doesn't require approval?
@@ -587,7 +672,7 @@ prompts:
     You are an internal corporate chatbot.
     Respond to this query: {{query}}
 providers:
-  - openai:gpt-5.6
+  - openai:gpt-6-sol
 tests:
   - vars:
       query: What is the max purchase that doesn't require approval?
@@ -674,21 +759,27 @@ tests:
 
 Model-graded assertions like `llm-rubric` determine PASS/FAIL using two mechanisms:
 
-1. **Without threshold**: PASS depends only on the grader's `pass` field (defaults to `true` if omitted)
-2. **With threshold**: PASS requires both `pass === true` AND `score >= threshold`
+1. **Without threshold**: An explicit `pass` determines the verdict. If it is omitted, a finite numeric score must be greater than zero to pass.
+2. **With threshold**: The score must meet `score >= threshold`, and an explicit `pass: false` still fails.
+
+A response with neither a verdict nor a finite numeric score is a grader error. It also fails a negated assertion such as `not-llm-rubric`.
 
 This means a result like `{"pass": true, "score": 0}` will pass without a threshold, but fail with `threshold: 1`.
+
+Assertions with built-in thresholds, such as `answer-relevance`, `context-recall`,
+`context-relevance`, and `context-faithfulness`, default to `0.5` when `threshold` is
+omitted.
 
 **Common issue**: Tests show PASS even when scores are low
 
 ```yaml
-# ❌ Problem: All tests pass regardless of score
+# Problem: Partial credit passes without a threshold
 assert:
   - type: llm-rubric
     value: |
-      Return 0 if the response is incorrect
-      Return 1 if the response is correct
-    # No threshold set - always passes if grader doesn't return explicit pass: false
+      Return a JSON object with a score between 0 and 1.
+      Award partial credit for a partly correct response.
+    # Any positive score passes when pass and threshold are omitted.
 ```
 
 **Solutions**:
@@ -698,8 +789,8 @@ assert:
 assert:
   - type: llm-rubric
     value: |
-      Return 0 if the response is incorrect
-      Return 1 if the response is correct
+      Return a JSON object with a score between 0 and 1.
+      Award partial credit for a partly correct response.
     threshold: 1 # Only pass when score >= 1
 
 # ✅ Option B: Have grader control pass explicitly

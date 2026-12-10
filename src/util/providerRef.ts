@@ -2,10 +2,24 @@ import fs from 'fs';
 import path from 'path';
 
 import { maybeLoadConfigFromExternalFile } from './file';
+import { providerDeclarations } from './gradingProvider';
 import invariant from './invariant';
 import { loadYaml } from './yamlLoad';
 
-import type { ProviderOptions, ProviderOptionsMap } from '../types/providers';
+import type { ApiProvider, ProviderOptions, ProviderOptionsMap } from '../types/providers';
+
+export function registerProviderDeclaration(
+  provider: ApiProvider,
+  ids: string[],
+  config?: Record<string, unknown>,
+): void {
+  if (config) {
+    providerDeclarations.set(provider, { ids, config });
+  } else {
+    // Cloud resolution already registered the underlying adapter.
+    providerDeclarations.get(provider)?.ids.push(...ids);
+  }
+}
 
 // Keys belonging to the ProviderOptions interface (src/types/providers.ts).
 // When an object's first key matches one of these, it is NOT treated as a
@@ -113,6 +127,13 @@ export function canonicalizeProviderId(id: string): string {
     (id.endsWith('.js') || id.endsWith('.ts') || id.endsWith('.mjs')) &&
     (id.includes('/') || id.includes('\\'))
   ) {
+    // A WebSocket ID can resolve to an HTTP(S) URL, or still have a templated
+    // scheme or host that the URL parser cannot read yet. Neither is a file.
+    const hasUrlPrefix = /^\s*[a-z\d+.-]*(?::\/|:?\{[{%#])/i.test(id);
+    // URL.canParse treats Windows drive letters as schemes.
+    if (!path.win32.isAbsolute(id) && (hasUrlPrefix || URL.canParse(id))) {
+      return id;
+    }
     return `file://${path.resolve(id)}`;
   }
 
@@ -133,6 +154,8 @@ export function isProviderConfigFileReference(providerPath: string): boolean {
 
 /**
  * Reads a provider config file and normalizes single-provider and multi-provider files.
+ * An explicit base path also scopes nested configuration files; otherwise their
+ * caller scope is retained.
  * Returns a `wasArray` flag so callers can detect multi-provider files that require
  * `loadApiProviders` instead of `loadApiProvider`.
  */
@@ -153,7 +176,7 @@ export function readProviderConfigFile(
       `Failed to load provider config ${relativePath}: ${err instanceof Error ? err.message : err}`,
     );
   }
-  const fileContent = maybeLoadConfigFromExternalFile(rawContent) as
+  const fileContent = maybeLoadConfigFromExternalFile(rawContent, undefined, basePath) as
     | ProviderOptions
     | ProviderOptions[];
   invariant(fileContent, `Provider config ${relativePath} is undefined`);

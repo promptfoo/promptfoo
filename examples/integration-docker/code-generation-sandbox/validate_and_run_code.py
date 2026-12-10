@@ -1,9 +1,12 @@
+import os
 import re
+from pathlib import Path
 
 import epicbox
 
-# Replace with your preferred Docker image
-DOCKER_IMAGE = "python:3.9-alpine"
+# CI can pull the same digest through a mirror.
+IMAGE = Path(__file__).with_name("Dockerfile").read_text().strip().removeprefix("FROM ")
+DOCKER_IMAGE = os.environ.get("PROMPTFOO_SANDBOX_REGISTRY", "") + IMAGE
 
 
 def get_assert(output, context):
@@ -15,7 +18,19 @@ def get_assert(output, context):
     function_code = function_match.group(1)
 
     # Configure epicbox
-    epicbox.configure(profiles=[epicbox.Profile("python", DOCKER_IMAGE)])
+    epicbox.configure(
+        profiles=[
+            epicbox.Profile("python", DOCKER_IMAGE, user="nobody", read_only=True)
+        ],
+        docker_url=os.environ.get("DOCKER_HOST"),
+    )
+
+    # Docker can silently discard resource limits on hosts without cgroup support.
+    info = epicbox.utils.get_docker_client().info()
+    if not (info.get("MemoryLimit") and info.get("PidsLimit")):
+        raise RuntimeError(
+            "Docker must support memory and process limits to run generated code"
+        )
 
     # Get the function name, test input, and expected output from the context
     function_name = context["vars"]["function_name"]
@@ -31,11 +46,10 @@ result = {function_name}({test_input})
 print(result)
 """
 
-    files = [{"name": "main.py", "content": test_code.encode("utf-8")}]
-    limits = {"cputime": 1, "memory": 64}
+    limits = {"cputime": 1, "memory": 64, "processes": 16}
 
     # Run the code in the sandbox
-    result = epicbox.run("python", "python main.py", files=files, limits=limits)
+    result = epicbox.run("python", "python -I -", stdin=test_code, limits=limits)
 
     if result["exit_code"] != 0:
         return {

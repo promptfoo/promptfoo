@@ -17,6 +17,47 @@ import { getNunjucksEngine } from './util/templates';
 import type { EnvOverrides } from './types/env';
 import type { ProviderOptions } from './types/providers';
 
+const GEMINI_GRADER_MODEL = 'gemini-3.8-flash';
+const GEMINI_STARTER_MODELS = [
+  'gemini-4-argon',
+  'gemini-4-hydrogen',
+  GEMINI_GRADER_MODEL,
+  'gemini-3.7-flash',
+  'gemini-3.6-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-pro-preview',
+];
+
+const GEMINI_STARTERS = [
+  {
+    name: '[Google AI Studio] Gemini with a Gemini API key',
+    prefix: 'google',
+    provider: (model: string) => `google:${model}`,
+    credentials: `Create a Gemini API key in [Google AI Studio](https://aistudio.google.com/apikey) and set it in your shell.
+
+\`\`\`bash
+export GEMINI_API_KEY="your-gemini-api-key"
+\`\`\`
+
+Promptfoo also accepts \`GOOGLE_API_KEY\`, which takes precedence when both variables are set. [Google AI Studio setup](https://promptfoo.dev/docs/providers/google/)`,
+  },
+  {
+    name: '[Google Vertex AI] Gemini with Google Cloud credentials or an Express Mode key',
+    prefix: 'vertex',
+    provider: (model: string) => ({ id: `vertex:${model}`, config: { region: 'global' } }),
+    credentials: `Enable Vertex AI for your Google Cloud project and use the Google Cloud CLI to configure Application Default Credentials.
+
+\`\`\`bash
+gcloud auth application-default login
+export GOOGLE_CLOUD_PROJECT="your-project-id"
+\`\`\`
+
+If \`VERTEX_API_KEY\` or \`GOOGLE_API_KEY\` is set, this starter uses Vertex AI Express Mode. To use Application Default Credentials with a key in your environment, set \`expressMode: false\` under \`config\` for each target in \`providers\` and for the grader in \`defaultTest.options.provider\`.
+
+Remove any models your account cannot access from \`providers\`. If your account lacks \`${GEMINI_GRADER_MODEL}\`, set \`defaultTest.options.provider.id\` to an available \`vertex:\` Gemini text model for grading. [Vertex AI setup](https://promptfoo.dev/docs/providers/vertex/)`,
+  },
+];
+
 const CONFIG_TEMPLATE = `# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 
 # Learn more about building a configuration: https://promptfoo.dev/docs/configuration/guide
@@ -32,6 +73,12 @@ providers:
   {% for provider in providers -%}
   - {{provider | dump }}
   {% endfor %}
+{%- if grader %}
+
+defaultTest:
+  options:
+    provider: {{grader | dump }}
+{% endif %}
 
 tests:
 {%- if type == 'rag' or type == 'agent' %}
@@ -240,7 +287,16 @@ module.exports = function (varName, prompt, otherVars) {
 };
 `;
 
-function getDefaultReadme(action?: string): string {
+const DEFAULT_CREDENTIAL_INSTRUCTIONS = `Set your API key (if using a cloud provider):
+
+\`\`\`bash
+export OPENAI_API_KEY=sk-...
+# Or for other providers:
+# export ANTHROPIC_API_KEY=sk-ant-...
+# export GOOGLE_API_KEY=...
+\`\`\``;
+
+function getDefaultReadme(action: string, credentials = DEFAULT_CREDENTIAL_INSTRUCTIONS): string {
   const useCase =
     action === 'rag'
       ? 'RAG evaluation'
@@ -252,14 +308,7 @@ function getDefaultReadme(action?: string): string {
 
 ## Quick start
 
-1. Set your API key (if using a cloud provider):
-
-\`\`\`bash
-export OPENAI_API_KEY=sk-...
-# Or for other providers:
-# export ANTHROPIC_API_KEY=sk-ant-...
-# export GOOGLE_API_KEY=...
-\`\`\`
+1. ${credentials}
 
 2. Edit \`promptfooconfig.yaml\` to customize prompts, providers, and test cases.
 
@@ -292,27 +341,27 @@ function recordOnboardingStep(step: string, properties: EventProperties = {}) {
   });
 }
 
-/**
- * Iterate through user choices and determine if the user has selected a provider that needs an API key
- * but has not set and API key in their environment.
- */
+function getProviderPrefix(provider: string | ProviderOptions): string {
+  const id = typeof provider === 'string' ? provider : provider.id;
+  return id?.split(':')[0] ?? 'unknown';
+}
+
 export function reportProviderAPIKeyWarnings(
   providerChoices: (string | ProviderOptions)[],
 ): string[] {
-  const ids = providerChoices.map((c) => (typeof c === 'object' ? (c.id ?? '') : c));
-
-  const map: Record<string, keyof EnvOverrides> = {
-    openai: 'OPENAI_API_KEY',
-    anthropic: 'ANTHROPIC_API_KEY',
-    vertex: 'GOOGLE_API_KEY',
-    google: 'GOOGLE_API_KEY',
-    cohere: 'COHERE_API_KEY',
+  const selected = new Set(providerChoices.map(getProviderPrefix));
+  // The first key is the one recommended in the starter instructions.
+  const keys: Record<string, (keyof EnvOverrides)[]> = {
+    openai: ['OPENAI_API_KEY'],
+    anthropic: ['ANTHROPIC_API_KEY'],
+    google: ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'PALM_API_KEY'],
+    cohere: ['COHERE_API_KEY'],
   };
 
-  return Object.entries(map)
-    .filter(([prefix, key]) => ids.some((id) => id.startsWith(prefix)) && !getEnvString(key))
+  return Object.entries(keys)
+    .filter(([prefix, names]) => selected.has(prefix) && !names.some((name) => getEnvString(name)))
     .map(
-      ([_prefix, key]) => dedent`
+      ([, [key]]) => dedent`
     ${chalk.bold(`Warning: ${key} environment variable is not set.`)}
     Please set this environment variable like: export ${key}=<my-api-key>
   `,
@@ -354,7 +403,7 @@ export async function createDummyFiles(
   interactive: boolean = true,
 ): Promise<InitProjectResult> {
   const outDirectory = directory || '.';
-  const outDirAbsolute = path.join(process.cwd(), outDirectory);
+  const outDirAbsolute = path.resolve(outDirectory);
 
   async function writeFile({
     file,
@@ -390,7 +439,8 @@ export async function createDummyFiles(
   }
 
   const prompts: string[] = [];
-  const providers: (string | ProviderOptions)[] = [];
+  const defaultProviders = ['openai:gpt-6-luna', 'openai:gpt-6-sol'];
+  let providers: (string | ProviderOptions)[];
   let action: string;
   let language: string;
 
@@ -467,68 +517,62 @@ export async function createDummyFiles(
       });
     }
 
+    const weatherTool = {
+      type: 'function',
+      name: 'get_current_weather',
+      description: 'Get the current weather in a given location',
+      parameters: {
+        type: 'object',
+        properties: {
+          location: {
+            type: 'string',
+            description: 'The city and state, e.g. San Francisco, CA',
+          },
+        },
+        required: ['location'],
+      },
+    };
+    const gpt62Models = ['openai:gpt-6.2-sol', 'openai:gpt-6.2-astra'];
     const choices: { name: string; value: (string | ProviderOptions)[] }[] = [
-      { name: `I'll choose later`, value: ['openai:gpt-5.6-luna', 'openai:gpt-5.6-terra'] },
+      { name: `I'll choose later`, value: defaultProviders },
       {
-        name: '[OpenAI] GPT-5.6 Luna, Terra, Sol, GPT-6 Astra, ...',
+        name: '[OpenAI] GPT-6.2 Sol and Astra',
+        value:
+          action === 'agent'
+            ? gpt62Models.map((id) => ({
+                id,
+                config: { tools: [weatherTool] },
+              }))
+            : gpt62Models,
+      },
+      {
+        name: action === 'agent' ? '[OpenAI] GPT-6 Sol' : '[OpenAI] GPT-6 Luna and Sol',
         value:
           action === 'agent'
             ? [
                 {
-                  id: 'openai:chat:gpt-5.6-terra',
-                  config: {
-                    tools: [
-                      {
-                        type: 'function',
-                        function: {
-                          name: 'get_current_weather',
-                          description: 'Get the current weather in a given location',
-                          parameters: {
-                            type: 'object',
-                            properties: {
-                              location: {
-                                type: 'string',
-                                description: 'The city and state, e.g. San Francisco, CA',
-                              },
-                            },
-                            required: ['location'],
-                          },
-                        },
-                      },
-                    ],
-                  },
+                  id: 'openai:gpt-6-sol',
+                  config: { reasoning: { effort: 'none' }, tools: [weatherTool] },
                 },
               ]
-            : ['openai:gpt-5.6-luna', 'openai:gpt-5.6-terra'],
+            : defaultProviders,
       },
       {
         name: '[Anthropic] Claude Fable, Opus, Sonnet, Haiku, ...',
         value: [
-          'anthropic:messages:claude-fable-5',
-          'anthropic:messages:claude-opus-5',
+          'anthropic:messages:claude-fable-5-2',
+          'anthropic:messages:claude-opus-5-5',
           'anthropic:messages:claude-opus-4-8',
-          'anthropic:messages:claude-sonnet-5',
+          'anthropic:messages:claude-sonnet-5-5',
           'anthropic:messages:claude-sonnet-4-6',
           'anthropic:messages:claude-opus-4-6',
-          'anthropic:messages:claude-haiku-4-5',
+          'anthropic:messages:claude-haiku-5-5',
         ],
       },
-      {
-        name: '[Google] Gemini 3.8 Flash, 3.7 Flash, 3.6 Flash, 3.5 Flash-Lite, ...',
-        value: [
-          ...[
-            'gemini-3.8-flash',
-            'gemini-3.7-flash',
-            'gemini-3.6-flash',
-            'gemini-3.5-flash-lite',
-          ].map((id) => ({
-            id: `vertex:${id}`,
-            config: { region: 'global' },
-          })),
-          'vertex:gemini-3.1-pro-preview',
-          'vertex:gemini-2.5-pro',
-        ],
-      },
+      ...GEMINI_STARTERS.map(({ name, provider }) => ({
+        name,
+        value: GEMINI_STARTER_MODELS.map((model) => provider(model)),
+      })),
       {
         name: '[HuggingFace] Llama, Phi, Gemma, ...',
         value: [
@@ -554,7 +598,21 @@ export async function createDummyFiles(
         value: ['https://example.com/api/generate'],
       },
       {
-        name: '[Azure] OpenAI, DeepSeek, Llama, ...',
+        name: '[Azure] OpenAI (Responses API)',
+        value: [
+          {
+            id: 'azure:responses:deploymentNameHere',
+            config: {
+              apiHost: 'xxxxxxxx.openai.azure.com',
+              apiVersion: 'v1',
+              omitDefaults: true,
+              store: false,
+            },
+          },
+        ],
+      },
+      {
+        name: '[Azure] Chat Completions (OpenAI, DeepSeek, Llama, ...)',
         value: [
           {
             id: 'azure:chat:deploymentNameHere',
@@ -566,15 +624,15 @@ export async function createDummyFiles(
       },
       {
         name: '[AWS Bedrock] Claude, Llama, Titan, ...',
-        value: ['bedrock:us.anthropic.claude-sonnet-4-5-20250929-v1:0'],
+        value: ['bedrock:us.anthropic.claude-sonnet-5'],
       },
       {
-        name: '[Cohere] Command R, Command R+, ...',
-        value: ['cohere:command-r', 'cohere:command-r-plus'],
+        name: '[Cohere] Command A+, Command A, ...',
+        value: ['cohere:command-a-plus-05-2026', 'cohere:command-a-03-2025'],
       },
       {
         name: '[Ollama] Llama, Qwen, Phi, ...',
-        value: ['ollama:chat:llama3.3', 'ollama:chat:phi4'],
+        value: ['ollama:chat:llama3.2:3b', 'ollama:chat:phi4'],
       },
       {
         name: '[WatsonX] Llama, IBM Granite, ...',
@@ -585,71 +643,48 @@ export async function createDummyFiles(
       },
     ];
 
-    /**
-     * The potential of the object type here is given by the agent action conditional
-     * for openai as a value choice
-     */
-    const providerChoice = await select({
+    providers = await select({
       message: 'Which model provider would you like to use?',
       choices,
       loop: false,
       pageSize: process.stdout.rows - 6,
     });
-    const providerChoices: (string | ProviderOptions)[] = Array.isArray(providerChoice)
-      ? providerChoice
-      : [providerChoice];
-
     recordOnboardingStep('choose providers', {
-      value: providerChoices.map((choice) =>
+      value: providers.map((choice) =>
         typeof choice === 'string' ? choice : JSON.stringify(choice),
       ),
     });
 
     // Tell the user if they have providers selected without relevant API keys set in env.
-    reportProviderAPIKeyWarnings(providerChoices).forEach((warningText) =>
-      logger.warn(warningText),
-    );
+    reportProviderAPIKeyWarnings(providers).forEach((warningText) => logger.warn(warningText));
 
-    if (providerChoices.length > 0) {
-      if (providerChoices.length > 3) {
-        providers.push(
-          ...providerChoices.map((choice) => (Array.isArray(choice) ? choice[0] : choice)),
-        );
-      } else {
-        providers.push(...providerChoices);
-      }
-
-      const providerIds = providerChoices.filter((choice) => typeof choice === 'string');
-      if (providerIds.some((id) => id.startsWith('file://') && id.endsWith('.js'))) {
-        await writeFile({
-          file: 'provider.js',
-          contents: JAVASCRIPT_PROVIDER,
-          required: true,
-        });
-      }
-      if (providerIds.some((id) => id.startsWith('exec:'))) {
-        // Generate platform-appropriate executable provider script
-        const isWindows = process.platform === 'win32';
-        await writeFile({
-          file: isWindows ? 'provider.bat' : 'provider.sh',
-          contents: isWindows ? WINDOWS_PROVIDER : BASH_PROVIDER,
-          required: true,
-        });
-      }
-      if (
-        providerIds.some(
-          (id) => id.startsWith('python:') || (id.startsWith('file://') && id.endsWith('.py')),
-        )
-      ) {
-        await writeFile({
-          file: 'provider.py',
-          contents: PYTHON_PROVIDER,
-          required: true,
-        });
-      }
-    } else {
-      providers.push('openai:gpt-5.6-luna');
-      providers.push('openai:gpt-5.6-terra');
+    const providerIds = providers.filter((choice) => typeof choice === 'string');
+    if (providerIds.some((id) => id.startsWith('file://') && id.endsWith('.js'))) {
+      await writeFile({
+        file: 'provider.js',
+        contents: JAVASCRIPT_PROVIDER,
+        required: true,
+      });
+    }
+    if (providerIds.some((id) => id.startsWith('exec:'))) {
+      // Generate platform-appropriate executable provider script
+      const isWindows = process.platform === 'win32';
+      await writeFile({
+        file: isWindows ? 'provider.bat' : 'provider.sh',
+        contents: isWindows ? WINDOWS_PROVIDER : BASH_PROVIDER,
+        required: true,
+      });
+    }
+    if (
+      providerIds.some(
+        (id) => id.startsWith('python:') || (id.startsWith('file://') && id.endsWith('.py')),
+      )
+    ) {
+      await writeFile({
+        file: 'provider.py',
+        contents: PYTHON_PROVIDER,
+        required: true,
+      });
     }
 
     if (action === 'compare') {
@@ -687,21 +722,22 @@ export async function createDummyFiles(
     language = 'not_sure';
     prompts.push(`Write a tweet about {{topic}}`);
     prompts.push(`Write a concise, funny tweet about {{topic}}`);
-    providers.push('openai:gpt-5.6-luna');
-    providers.push('openai:gpt-5.6-terra');
+    providers = defaultProviders;
   }
 
-  const nunjucks = getNunjucksEngine();
-  const config = nunjucks.renderString(CONFIG_TEMPLATE, {
+  const providerPrefixes = providers.map(getProviderPrefix);
+  const starter = GEMINI_STARTERS.find(({ prefix }) => prefix === providerPrefixes[0]);
+  const config = getNunjucksEngine().renderString(CONFIG_TEMPLATE, {
     prompts,
     providers,
+    grader: starter?.provider(GEMINI_GRADER_MODEL),
     type: action,
     language,
   });
 
   await writeFile({
     file: 'README.md',
-    contents: getDefaultReadme(action),
+    contents: getDefaultReadme(action, starter?.credentials),
     required: false,
   });
 
@@ -713,10 +749,7 @@ export async function createDummyFiles(
 
   return {
     numPrompts: prompts.length,
-    providerPrefixes: providers.map((provider) => {
-      const providerId = typeof provider === 'string' ? provider : provider.id;
-      return providerId?.split(':')[0] ?? 'unknown';
-    }),
+    providerPrefixes,
     action,
     language,
     outDirectory,
@@ -739,8 +772,8 @@ export async function initializeProject(directory: string | null, interactive: b
         `  ${chalk.bold('2.')} Run ${chalk.cyan(viewCommand)} to view results in your browser`,
       );
     } else {
-      logger.info(chalk.green(`✅ Wrote promptfooconfig.yaml to ./${outDirectory}\n`));
-      logger.info(`  ${chalk.bold('1.')} Run ${chalk.cyan(`cd ${outDirectory}`)}`);
+      logger.info(chalk.green(`✅ Wrote promptfooconfig.yaml to ${outDirectory}\n`));
+      logger.info(`  ${chalk.bold('1.')} Open ${chalk.cyan(outDirectory)} in your terminal`);
       logger.info(`  ${chalk.bold('2.')} Run ${chalk.cyan(runCommand)} to evaluate your prompts`);
       logger.info(
         `  ${chalk.bold('3.')} Run ${chalk.cyan(viewCommand)} to view results in your browser`,

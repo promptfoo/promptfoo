@@ -1,7 +1,10 @@
-import { isApiProvider } from '../types/providers';
+import { type ApiProvider, isApiProvider, type ProviderTypeMap } from '../types/providers';
 
-import type { EnvOverrides } from '../types/env';
-import type { ApiProvider, ProviderTypeMap } from '../types/providers';
+// The adapter path comes first, followed by the other names declared for this instance.
+export const providerDeclarations = new WeakMap<
+  ApiProvider,
+  { ids: string[]; config: Record<string, unknown> }
+>();
 
 type ProviderTypeValue = NonNullable<ProviderTypeMap[keyof ProviderTypeMap]>;
 
@@ -32,27 +35,29 @@ export function isProviderTypeMap(provider: unknown): provider is ProviderTypeMa
       typeof provider === 'object' &&
       !Array.isArray(provider) &&
       !isApiProvider(provider) &&
-      !Object.hasOwn(provider, 'id') &&
+      !Object.prototype.hasOwnProperty.call(provider, 'id') &&
       GRADING_PROVIDER_TYPE_KEYS.some(
         (providerType) =>
-          Object.hasOwn(provider, providerType) &&
+          Object.prototype.hasOwnProperty.call(provider, providerType) &&
           isTypedProviderValue((provider as Record<string, unknown>)[providerType]),
       ),
   );
 }
 
-// Build a lookup of configured providers by both id() and label, with a
-// null prototype so '__proto__'/'constructor' keys cannot pollute lookups.
-// IDs are added first; labels only fill keys an ID has not already claimed,
-// so a label collision can never silently shadow another provider's ID.
+// Resolve runtime IDs first, then labels, then declared paths such as model shorthand.
 export function buildConfiguredProviderMap(providers: ApiProvider[]): Record<string, ApiProvider> {
   const providerMap: Record<string, ApiProvider> = Object.create(null);
   for (const provider of providers) {
     providerMap[provider.id()] = provider;
   }
   for (const provider of providers) {
-    if (provider.label && !Object.hasOwn(providerMap, provider.label)) {
-      providerMap[provider.label] = provider;
+    if (provider.label) {
+      providerMap[provider.label] ??= provider;
+    }
+  }
+  for (const provider of providers) {
+    for (const id of providerDeclarations.get(provider)?.ids ?? []) {
+      providerMap[id] ??= provider;
     }
   }
   return providerMap;
@@ -62,16 +67,15 @@ function getConfiguredProvider(
   id: string,
   providerMap: Record<string, ApiProvider>,
 ): ApiProvider | undefined {
-  return Object.hasOwn(providerMap, id) ? providerMap[id] : undefined;
+  return Object.prototype.hasOwnProperty.call(providerMap, id) ? providerMap[id] : undefined;
 }
 
 function resolveTypedProviderValue(
   provider: ProviderTypeValue,
   providerMap: Record<string, ApiProvider>,
-  env: EnvOverrides | undefined,
 ): ProviderTypeValue {
   if (typeof provider === 'string') {
-    return getConfiguredProvider(provider, providerMap) ?? (env ? { id: provider, env } : provider);
+    return getConfiguredProvider(provider, providerMap) ?? provider;
   }
   if (isApiProvider(provider)) {
     return provider;
@@ -86,15 +90,13 @@ function resolveTypedProviderValue(
     return configuredProvider;
   }
 
-  return env ? { ...provider, env: { ...env, ...provider.env } } : provider;
+  return provider;
 }
 
-// Resolve configured grader references while carrying suite env into typed
-// provider values that must stay lazy until their assertion type is selected.
+// Unconfigured typed entries stay lazy and inherit the evaluation scope when loaded.
 export function resolveConfiguredProviderReference<T>(
   provider: T,
   providerMap: Record<string, ApiProvider>,
-  env?: EnvOverrides,
 ): T | ApiProvider {
   if (typeof provider === 'string') {
     return getConfiguredProvider(provider, providerMap) ?? provider;
@@ -110,7 +112,7 @@ export function resolveConfiguredProviderReference<T>(
       continue;
     }
 
-    const resolvedProvider = resolveTypedProviderValue(nestedProvider, providerMap, env);
+    const resolvedProvider = resolveTypedProviderValue(nestedProvider, providerMap);
     if (resolvedProvider !== nestedProvider) {
       resolvedTypeMap ??= { ...provider };
       resolvedTypeMap[providerType] = resolvedProvider;

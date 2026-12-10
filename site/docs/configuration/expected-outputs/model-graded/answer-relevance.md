@@ -1,6 +1,6 @@
 ---
 sidebar_label: Answer Relevance
-description: 'Score LLM response relevance and completeness against user queries using sophisticated AI-powered evaluation metrics'
+description: Score how relevant an LLM response is to the query using three generated questions and embedding similarity. Configure the assertion threshold and grader.
 ---
 
 # Answer Relevance
@@ -17,11 +17,13 @@ assert:
     threshold: 0.7 # Score between 0 and 1
 ```
 
+If `threshold` is omitted, it defaults to `0.5`.
+
 ### How it works
 
 The answer relevance checker:
 
-1. Uses an LLM to generate potential questions that the output could be answering
+1. Uses three independent LLM calls to generate potential questions that the output could be answering. Each sample is cached separately and reused on later runs. Deterministic graders can return the same question for multiple samples.
 2. Compares these questions with the original query using embedding similarity
 3. Calculates a relevance score based on the similarity scores
 
@@ -46,23 +48,16 @@ tests:
 
 ### Overriding the Providers
 
-Answer relevance uses two types of providers:
+The default text grader generates the questions, and the default embedding model compares them with the query. With `ANTHROPIC_API_KEY` and `VOYAGE_API_KEY` as your only provider credentials, Promptfoo uses Claude for the questions and Voyage for the comparisons. [Embedding selection](../similar.md)
 
-- A text provider for generating questions
-- An embedding provider for calculating similarity
-
-You can override either or both:
+Set `text` or `embedding` under `defaultTest.options.provider` to pin either model for the suite.
 
 ```yaml
 defaultTest:
   options:
     provider:
-      text:
-        id: gpt-5
-        config:
-          temperature: 0
-      embedding:
-        id: openai:text-embedding-ada-002
+      text: anthropic:claude-sonnet-5
+      embedding: voyage:voyage-3.5
 ```
 
 You can also override providers at the assertion level:
@@ -72,7 +67,7 @@ assert:
   - type: answer-relevance
     threshold: 0.8
     provider:
-      text: anthropic:claude-sonnet-4-6
+      text: anthropic:claude-sonnet-5
       embedding: cohere:embedding:embed-english-v3.0
 ```
 

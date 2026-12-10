@@ -1,5064 +1,1037 @@
-import { act, StrictMode } from 'react';
+import { type ComponentProps, StrictMode } from 'react';
 
-import { restoreTestTimers, type TestTimers, useTestTimers } from '@app/tests/timers';
+import { ShiftKeyProvider } from '@app/contexts/ShiftKeyContext';
+import { ToastProvider } from '@app/contexts/ToastContext';
+import useApiConfig from '@app/stores/apiConfig';
+import { deferred } from '@app/tests/apiMocks';
+import { mockBrowserProperty } from '@app/tests/browserMocks';
 import { renderWithProviders } from '@app/utils/testutils';
 import { FILE_METADATA_KEY } from '@promptfoo/providers/constants';
-import { EVAL_TABLE_MAX_PAGE_SIZE } from '@promptfoo/types/api/eval';
-import { screen, waitFor, within } from '@testing-library/react';
+import { EVAL_TABLE_MAX_PAGE_SIZE } from '@promptfoo/types/evalConstants';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { BrowserRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ResultsTable from './ResultsTable';
-import { useResultsViewSettingsStore, useTableStore } from './store';
+import { useResultsViewSettingsStore as settings, useTableStore as store } from './store';
+import type {
+  EvaluateTable,
+  EvaluateTableOutput,
+  EvaluateTableRow,
+  GradingResult,
+  PromptMetrics,
+} from '@promptfoo/types';
 
-vi.mock('./store', () => ({
-  useTableStore: vi.fn(() => ({
-    config: {},
-    evalId: '123',
-    setTable: vi.fn(),
-    table: null,
-    version: 4,
-    fetchEvalData: vi.fn(),
-    filters: {
-      values: {},
-      appliedCount: 0,
-      options: {
-        metric: [],
-      },
-    },
-  })),
-  useResultsViewSettingsStore: vi.fn(() => ({
-    inComparisonMode: false,
-    renderMarkdown: true,
-  })),
-}));
+const prompt = { label: 'Greeting', raw: 'Hello', provider: 'echo' };
+const output: EvaluateTableOutput = {
+  id: 'first',
+  prompt: 'Hello',
+  text: 'First answer',
+  pass: true,
+  score: 1,
+  failureReason: 0,
+  testCase: {},
+  namedScores: {},
+  latencyMs: 0,
+  cost: 0,
+};
+const row: EvaluateTableRow = { testIdx: 0, test: {}, vars: [], outputs: [output] };
+const head = { vars: [], prompts: [prompt] };
+const table = { head, body: [row] };
+const metrics: PromptMetrics = {
+  score: 5,
+  testPassCount: 5,
+  testFailCount: 5,
+  testErrorCount: 0,
+  assertPassCount: 2,
+  assertFailCount: 1,
+  namedScores: {},
+  namedScoresCount: {},
+  tokenUsage: { total: 1000, completion: 500, numRequests: 7 },
+  cost: 1.23456,
+  totalLatencyMs: 2000,
+};
+const redteam = { plugins: [], strategies: [], injectVar: 'question' };
+const request = vi.fn<typeof fetch>();
+const tablePath = '/api/eval/sample/table';
+const pages = () =>
+  request.mock.calls
+    .map(([url]) => new URL(String(url), location.origin))
+    .filter((url) => url.pathname === tablePath)
+    .map((url) => url.searchParams);
+const offsets = () => pages().map((params) => params.get('offset'));
+const button = (name: string) => screen.getByRole('button', { name });
+const details = 'View output and test details';
+const next = () => userEvent.click(button('Next page'));
 
-vi.mock('@app/hooks/useToast', () => ({
-  useToast: vi.fn(() => ({
-    showToast: vi.fn(),
-  })),
-}));
+function pageResponse(data = store.getState().table) {
+  const { filteredResultsCount, totalResultsCount, version, config } = store.getState();
+  return Response.json({
+    table: data,
+    filteredCount: filteredResultsCount,
+    totalCount: totalResultsCount,
+    version,
+    config,
+  });
+}
 
-vi.mock('@app/hooks/useShiftKey', () => {
-  const ShiftKeyContext = { Provider: ({ children }: { children: React.ReactNode }) => children };
-  return {
-    ShiftKeyContext,
-    useShiftKey: vi.fn(() => false),
-  };
-});
-
-vi.mock('@app/utils/api', () => ({
-  callApi: vi.fn(() => Promise.resolve({ ok: true })),
-}));
-
-const mockNavigate = vi.fn();
-vi.mock('react-router-dom', async () => ({
-  ...(await vi.importActual('react-router-dom')),
-  useNavigate: () => mockNavigate,
-}));
-
-vi.mock('./EvalOutputCell', () => {
-  const MockEvalOutputCell = vi.fn(
-    ({
-      onRating,
-      rowIndex,
-      rowPositionIndex,
-      searchText,
-    }: {
-      onRating: any;
-      rowIndex?: number;
-      rowPositionIndex?: number;
-      searchText?: string;
-    }) => {
-      return (
-        <div
-          data-testid="eval-output-cell"
-          data-rowindex={rowIndex}
-          data-rowpositionindex={rowPositionIndex}
-          data-searchtext={searchText}
-        >
-          <button onClick={() => onRating(true, 0.75, 'test comment')} className="action">
-            Rate
-          </button>
-          <button
-            onClick={() => onRating(null, undefined, 'test comment')}
-            className="clear"
-            tabIndex={-1}
-          >
-            Clear rating
-          </button>
-        </div>
-      );
-    },
-  );
-  return {
-    __esModule: true,
-    default: MockEvalOutputCell,
-  };
-});
-
-describe('ResultsTable Metrics Display', () => {
-  const mockTable = {
-    body: Array(10).fill({
-      outputs: [
-        {
-          pass: true,
-          score: 1,
-          text: 'test output',
-        },
-      ],
-      test: {},
-      vars: [],
-    }),
-    head: {
-      prompts: [
-        {
-          metrics: {
-            cost: 1.23456,
-            namedScores: {},
-            testPassCount: 10,
-            testFailCount: 0,
-            tokenUsage: {
-              completion: 500,
-              total: 1000,
-            },
-            totalLatencyMs: 2000,
-          },
-          provider: 'test-provider',
-        },
-      ],
-      vars: [],
-    },
-  };
-
-  const defaultProps = {
-    columnVisibility: {},
-    failureFilter: {},
-    filterMode: 'all' as const,
-    maxTextLength: 100,
-    onFailureFilterToggle: vi.fn(),
-    onSearchTextChange: vi.fn(),
-    searchText: '',
-    showStats: true,
-    wordBreak: 'break-word' as const,
-    setFilterMode: vi.fn(),
-    zoom: 1,
-    onResultsContainerScroll: vi.fn(),
-    atInitialVerticalScrollPosition: true,
-  };
-
-  beforeEach(() => {
-    vi.mocked(useResultsViewSettingsStore).mockImplementation(() => ({
-      inComparisonMode: false,
-      renderMarkdown: true,
-    }));
-
-    vi.mocked(useTableStore).mockImplementation(() => ({
+beforeEach(() => {
+  mockBrowserProperty(window, 'scrollTo', vi.fn());
+  settings.setState(settings.getInitialState(), true);
+  store.setState(
+    {
+      ...store.getInitialState(),
+      table,
+      evalId: 'sample',
+      version: 4,
       config: {},
-      evalId: '123',
-      inComparisonMode: false,
-      setTable: vi.fn(),
-      table: mockTable,
-      version: 4,
-      renderMarkdown: true,
-      fetchEvalData: vi.fn(),
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: {
-          metric: [],
-        },
-      },
-    }));
-  });
-
-  it('displays total cost with correct formatting', () => {
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-    expect(screen.getByText('Total Cost:')).toBeInTheDocument();
-    expect(screen.getByText('$1.23')).toBeInTheDocument();
-  });
-
-  it('displays total tokens with correct formatting', () => {
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-    expect(screen.getByText('Total Tokens:').parentElement).toHaveTextContent(
-      'Total Tokens: 1,000',
-    );
-    expect(screen.getByText('Provider Tokens:').parentElement).toHaveTextContent(
-      'Provider Tokens: 1,000',
-    );
-    expect(screen.queryByText('Target Tokens:')).not.toBeInTheDocument();
-  });
-
-  it('labels primary token usage as target tokens for redteam scans', () => {
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: { redteam: {} },
-      evalId: '123',
-      inComparisonMode: false,
-      setTable: vi.fn(),
-      table: mockTable,
-      version: 4,
-      renderMarkdown: true,
-      fetchEvalData: vi.fn(),
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: {
-          metric: [],
-        },
-      },
-    }));
-
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    expect(screen.getByText('Target Tokens:').parentElement).toHaveTextContent(
-      'Target Tokens: 1,000',
-    );
-    expect(screen.queryByText('Provider Tokens:')).not.toBeInTheDocument();
-  });
-
-  it('displays average tokens with correct calculation', () => {
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-    expect(screen.getByText('Avg Tokens:')).toBeInTheDocument();
-    expect(screen.getByText('100')).toBeInTheDocument();
-  });
-
-  it('hides metrics when showStats is false', () => {
-    renderWithProviders(<ResultsTable {...defaultProps} showStats={false} />);
-    expect(screen.queryByText('Total Cost:')).not.toBeInTheDocument();
-    expect(screen.queryByText('Total Tokens:')).not.toBeInTheDocument();
-    expect(screen.queryByText('Avg Tokens:')).not.toBeInTheDocument();
-  });
-
-  it('hides metrics when data is not available', () => {
-    const mockTableNoMetrics = {
-      body: Array(10).fill({
-        outputs: [
-          {
-            pass: true,
-            score: 1,
-            text: 'test output',
-          },
-        ],
-        test: {},
-        vars: [],
-      }),
-      head: {
-        prompts: [
-          {
-            metrics: undefined,
-            provider: 'test-provider',
-          },
-        ],
-        vars: [],
-      },
-    };
-
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {},
-      evalId: '123',
-      inComparisonMode: false,
-      setTable: vi.fn(),
-      table: mockTableNoMetrics,
-      version: 4,
-      renderMarkdown: true,
-      fetchEvalData: vi.fn(),
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: {
-          metric: [],
-        },
-      },
-    }));
-
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-    expect(screen.queryByText('Total Cost:')).not.toBeInTheDocument();
-    expect(screen.queryByText('Total Tokens:')).not.toBeInTheDocument();
-    expect(screen.queryByText('Avg Tokens:')).not.toBeInTheDocument();
-  });
-
-  it('renders sparse prompt outputs as empty cells', () => {
-    const mockTableWithSparseOutput = {
-      body: [
-        {
-          outputs: [null, { pass: true, score: 1, text: 'test output' }],
-          test: {},
-          vars: [],
-        },
-      ],
-      head: {
-        prompts: [{ provider: 'test-provider-1' }, { provider: 'test-provider-2' }],
-        vars: [],
-      },
-    };
-
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {},
-      evalId: '123',
-      inComparisonMode: false,
-      setTable: vi.fn(),
-      table: mockTableWithSparseOutput,
-      version: 4,
-      renderMarkdown: true,
-      fetchEvalData: vi.fn(),
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: {
-          metric: [],
-        },
-      },
-    }));
-
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    expect(screen.getByLabelText('No output for this prompt')).toBeInTheDocument();
-    expect(screen.getAllByTestId('eval-output-cell')).toHaveLength(1);
-  });
-
-  it('displays tokens per second when both latency and completion tokens are available', () => {
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-    expect(screen.getByText('Tokens/Sec:')).toBeInTheDocument();
-    expect(screen.getByText('250')).toBeInTheDocument();
-  });
-
-  it('renders object provider IDs and request/assert metrics in the prompt header', () => {
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {},
-      evalId: '123',
-      inComparisonMode: false,
-      setTable: vi.fn(),
-      table: {
-        body: [
-          {
-            outputs: [{ pass: true, score: 1, text: 'test output' }],
-            test: {
-              assert: [{ type: 'contains', value: 'test' }],
-            },
-            vars: [],
-          },
-        ],
-        head: {
-          prompts: [
-            {
-              metrics: {
-                assertFailCount: 1,
-                assertPassCount: 2,
-                namedScores: {},
-                testPassCount: 1,
-                testFailCount: 0,
-                tokenUsage: {
-                  completion: 50,
-                  total: 100,
-                  numRequests: 7,
-                },
-              },
-              provider: {
-                id: 'openai:gpt-4o',
-              },
-            },
-          ],
-          vars: [],
-        },
-      },
-      version: 4,
-      renderMarkdown: true,
-      fetchEvalData: vi.fn(),
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: {
-          metric: [],
-        },
-      },
-    }));
-
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    expect(screen.getByText('gpt-4o')).toBeInTheDocument();
-    expect(screen.getByText('Requests:')).toBeInTheDocument();
-    expect(screen.getByText('7')).toBeInTheDocument();
-    expect(screen.getByText('Asserts:')).toBeInTheDocument();
-    expect(screen.getByText('2/3 passed')).toBeInTheDocument();
-  });
-
-  it('keeps the prompt header divider visible above streamed result rows', () => {
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    const promptHeaderCell = screen.getByText('test-provider').closest('th');
-
-    expect(promptHeaderCell).toHaveAttribute(
-      'style',
-      expect.stringContaining('border-bottom: 2px solid var(--border-color)'),
-    );
-  });
-
-  it('keeps the header/body boundary border visible with sticky headers', () => {
-    vi.mocked(useResultsViewSettingsStore).mockImplementation(() => ({
-      inComparisonMode: false,
-      renderMarkdown: true,
-      stickyHeader: true,
-      setStickyHeader: vi.fn(),
-    }));
-
-    const { container } = renderWithProviders(<ResultsTable {...defaultProps} />);
-    const tableContainer = container.querySelector('#results-table-container') as HTMLDivElement;
-
-    expect(tableContainer.style.borderTopWidth).toBe('1px');
-    expect(tableContainer.style.borderTopStyle).toBe('solid');
-    expect(tableContainer.style.borderColor).toBe('var(--border-color)');
-  });
-
-  it('keeps adjacent prompt header cells from drawing duplicate left borders', () => {
-    const mockTableWithTwoPrompts = {
-      ...mockTable,
-      head: {
-        ...mockTable.head,
-        prompts: [
-          { metrics: mockTable.head.prompts[0].metrics, provider: 'test-provider-1' },
-          { metrics: mockTable.head.prompts[0].metrics, provider: 'test-provider-2' },
-        ],
-      },
-    };
-
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {},
-      evalId: '123',
-      inComparisonMode: false,
-      setTable: vi.fn(),
-      table: mockTableWithTwoPrompts,
-      version: 4,
-      renderMarkdown: true,
-      fetchEvalData: vi.fn(),
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: {
-          metric: [],
-        },
-      },
-    }));
-
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-    const secondPromptHeaderCell = screen.getByText('test-provider-2').closest('th');
-
-    expect((secondPromptHeaderCell as HTMLElement).style.borderLeftStyle).toBe('none');
-  });
-
-  describe('Keyboard Navigation', () => {
-    it('should handle keyboard navigation with Tab between cells and actions within cell', async () => {
-      renderWithProviders(<ResultsTable {...defaultProps} />);
-      const tableContainer = document.getElementById('results-table-container');
-      const table = tableContainer?.querySelector('table') as HTMLTableElement;
-      expect(table).toBeInTheDocument();
-      const firstBodyCell = table.querySelector('tbody td') as HTMLElement;
-      expect(firstBodyCell).toBeInTheDocument();
-      firstBodyCell.focus();
-      expect(document.activeElement?.tagName).toBe('TD');
-      expect(document.activeElement).toHaveClass('first-prompt-col');
-      await userEvent.tab();
-      expect(document.activeElement?.tagName).toBe('BUTTON');
-      expect(document.activeElement).toHaveClass('action');
-      await userEvent.tab();
-      expect(document.activeElement?.tagName).toBe('TD');
-    });
-  });
-
-  describe('Variable rendering', () => {
-    const complexObject = { foo: 'bar', nested: { value: 123 } };
-    const longObject = {
-      key1: 'very long value '.repeat(10),
-      key2: 'another long value '.repeat(10),
-    };
-
-    const createMockTableWithVar = (varValue: any) => ({
-      body: [
-        {
-          outputs: [{ pass: true, score: 1, text: 'test output' }],
-          test: {},
-          vars: [varValue],
-        },
-      ],
-      head: {
-        prompts: [{ provider: 'test-provider' }],
-        vars: ['objectVar'],
-      },
-    });
-
-    it('renders object variables as formatted JSON with markdown enabled', () => {
-      const mockTableWithObjectVar = createMockTableWithVar(complexObject);
-
-      vi.mocked(useTableStore).mockImplementation(() => ({
-        config: {},
-        evalId: '123',
-        inComparisonMode: false,
-        setTable: vi.fn(),
-        table: mockTableWithObjectVar,
-        version: 4,
-        renderMarkdown: true,
-        fetchEvalData: vi.fn(),
-        filters: {
-          values: {},
-          appliedCount: 0,
-          options: {
-            metric: [],
-          },
-        },
-      }));
-
-      renderWithProviders(<ResultsTable {...defaultProps} />);
-
-      const codeElement = screen.getByText(/foo/);
-      expect(codeElement).toBeInTheDocument();
-      expect(codeElement.closest('code')).toHaveClass('language-json');
-    });
-
-    it('renders object variables as plain JSON with markdown disabled', () => {
-      const mockTableWithObjectVar = createMockTableWithVar(complexObject);
-
-      vi.mocked(useTableStore).mockImplementation(() => ({
-        config: {},
-        evalId: '123',
-        inComparisonMode: false,
-        setTable: vi.fn(),
-        table: mockTableWithObjectVar,
-        version: 4,
-        fetchEvalData: vi.fn(),
-        filters: {
-          values: {},
-          appliedCount: 0,
-          options: {
-            metric: [],
-          },
-        },
-      }));
-
-      vi.mocked(useResultsViewSettingsStore).mockImplementation(() => ({
-        renderMarkdown: false,
-        inComparisonMode: false,
-      }));
-
-      renderWithProviders(<ResultsTable {...defaultProps} />);
-
-      const cellElement = screen.getByText(/foo/);
-      expect(cellElement).toBeInTheDocument();
-      expect(cellElement.closest('code')).toBeNull();
-    });
-
-    it('truncates long object representations', () => {
-      const mockTableWithLongVar = createMockTableWithVar(longObject);
-
-      vi.mocked(useTableStore).mockImplementation(() => ({
-        config: {},
-        evalId: '123',
-        setTable: vi.fn(),
-        table: mockTableWithLongVar,
-        version: 4,
-        fetchEvalData: vi.fn(),
-        filters: {
-          values: {},
-          appliedCount: 0,
-          options: {
-            metric: [],
-          },
-        },
-      }));
-
-      vi.mocked(useResultsViewSettingsStore).mockImplementation(() => ({
-        renderMarkdown: true,
-        inComparisonMode: false,
-      }));
-
-      renderWithProviders(<ResultsTable {...defaultProps} maxTextLength={50} />);
-
-      const element = screen.getByText((content) => content.includes('...'));
-      expect(element).toBeInTheDocument();
-      expect(element.textContent!.length).toBeLessThanOrEqual(50 + 6); // +6 for ```json
-    });
-
-    it('handles null values correctly', () => {
-      const mockTableWithNullVar = createMockTableWithVar(null);
-
-      vi.mocked(useTableStore).mockImplementation(() => ({
-        config: {},
-        evalId: '123',
-        inComparisonMode: false,
-        setTable: vi.fn(),
-        table: mockTableWithNullVar,
-        version: 4,
-        renderMarkdown: true,
-        fetchEvalData: vi.fn(),
-        filters: {
-          values: {},
-          appliedCount: 0,
-          options: {
-            metric: [],
-          },
-        },
-      }));
-
-      renderWithProviders(<ResultsTable {...defaultProps} />);
-
-      const element = screen.getByText('null');
-      expect(element).toBeInTheDocument();
-    });
-  });
-
-  describe('ResultsTable Media Rendering', () => {
-    const mockTableWithMedia = {
-      body: [
-        {
-          outputs: [
-            {
-              pass: true,
-              score: 1,
-              text: 'test output',
-              metadata: {
-                file: {
-                  imageVar: {
-                    path: '/path/to/image.jpg',
-                    type: 'image',
-                    format: 'jpeg',
-                  },
-                },
-                [Symbol.for('promptfoo:file')]: {
-                  imageVar: {
-                    path: '/path/to/image.jpg',
-                    type: 'image',
-                    format: 'jpeg',
-                  },
-                },
-              },
-            },
-          ],
-          test: {},
-          vars: ['data:image/jpeg;base64,encodedImage'],
-        },
-      ],
-      head: {
-        prompts: [{}],
-        vars: ['imageVar'],
-      },
-    };
-
-    const defaultProps = {
-      columnVisibility: {},
-      failureFilter: {},
-      filterMode: 'all' as const,
-      maxTextLength: 100,
-      onFailureFilterToggle: vi.fn(),
-      onSearchTextChange: vi.fn(),
-      searchText: '',
-      showStats: true,
-      wordBreak: 'break-word' as const,
-      setFilterMode: vi.fn(),
-      zoom: 1,
-      onResultsContainerScroll: vi.fn(),
-      atInitialVerticalScrollPosition: true,
-    };
-
-    beforeEach(() => {
-      vi.mocked(useTableStore).mockImplementation(() => ({
-        config: {},
-        evalId: '123',
-        setTable: vi.fn(),
-        table: mockTableWithMedia,
-        version: 4,
-        fetchEvalData: vi.fn(),
-        filters: {
-          values: {},
-          appliedCount: 0,
-          options: {
-            metric: [],
-          },
-        },
-      }));
-    });
-
-    it('should render media elements in variable cells without truncation', () => {
-      renderWithProviders(<ResultsTable {...defaultProps} />);
-
-      const imageElement = screen.getByRole('img', { name: 'Base64 encoded image' });
-      expect(imageElement).toBeInTheDocument();
-      expect(imageElement).toHaveStyle({ maxHeight: '200px', objectFit: 'contain' });
-      expect(imageElement.closest('div')).not.toHaveTextContent('TruncatedText');
-    });
-
-    it('renders variable audio from file metadata and shows the original path', () => {
-      vi.mocked(useTableStore).mockImplementation(() => ({
-        config: {},
-        evalId: '123',
-        setTable: vi.fn(),
-        table: {
-          body: [
-            {
-              outputs: [
-                {
-                  pass: true,
-                  score: 1,
-                  text: 'test output',
-                  metadata: {
-                    [FILE_METADATA_KEY]: {
-                      audioVar: {
-                        path: '/path/to/input.wav',
-                        type: 'audio',
-                        format: 'wav',
-                      },
-                    },
-                  },
-                },
-              ],
-              test: {},
-              vars: ['base64-audio'],
-            },
-          ],
-          head: {
-            prompts: [{}],
-            vars: ['audioVar'],
-          },
-        },
-        version: 4,
-        fetchEvalData: vi.fn(),
-        filters: {
-          values: {},
-          appliedCount: 0,
-          options: {
-            metric: [],
-          },
-        },
-      }));
-
-      const { container } = renderWithProviders(<ResultsTable {...defaultProps} />);
-
-      const audioSource = container.querySelector('audio source');
-      expect(audioSource).toHaveAttribute('src', 'data:audio/wav;base64,base64-audio');
-      expect(audioSource).toHaveAttribute('type', 'audio/wav');
-      expect(screen.getByText('/path/to/input.wav (audio/wav)')).toBeInTheDocument();
-    });
-
-    it('does not render file:// audio variables as invalid base64 audio', () => {
-      vi.mocked(useTableStore).mockImplementation(() => ({
-        config: {},
-        evalId: '123',
-        setTable: vi.fn(),
-        table: {
-          body: [
-            {
-              outputs: [
-                {
-                  pass: true,
-                  score: 1,
-                  text: 'test output',
-                  metadata: {
-                    [FILE_METADATA_KEY]: {
-                      audioVar: {
-                        path: 'file://assets/Armstrong_Small_Step.mp3',
-                        type: 'audio',
-                        format: 'mp3',
-                      },
-                    },
-                  },
-                },
-              ],
-              test: {},
-              vars: ['file://assets/Armstrong_Small_Step.mp3'],
-            },
-          ],
-          head: {
-            prompts: [{}],
-            vars: ['audioVar'],
-          },
-        },
-        version: 4,
-        fetchEvalData: vi.fn(),
-        filters: {
-          values: {},
-          appliedCount: 0,
-          options: {
-            metric: [],
-          },
-        },
-      }));
-
-      const { container } = renderWithProviders(<ResultsTable {...defaultProps} />);
-
-      expect(container.querySelector('audio source')).toBeNull();
-      expect(screen.getByText('file://assets/Armstrong_Small_Step.mp3')).toBeInTheDocument();
-    });
-
-    it('renders variable images from file metadata with lightbox support', async () => {
-      const user = userEvent.setup();
-      vi.mocked(useTableStore).mockImplementation(() => ({
-        config: {},
-        evalId: '123',
-        setTable: vi.fn(),
-        table: {
-          body: [
-            {
-              outputs: [
-                {
-                  pass: true,
-                  score: 1,
-                  text: 'test output',
-                  metadata: {
-                    [FILE_METADATA_KEY]: {
-                      imageVar: {
-                        path: '/path/to/input.png',
-                        type: 'image',
-                        format: 'png',
-                      },
-                    },
-                  },
-                },
-              ],
-              test: {},
-              vars: ['data:image/png;base64,encodedImage'],
-            },
-          ],
-          head: {
-            prompts: [{}],
-            vars: ['imageVar'],
-          },
-        },
-        version: 4,
-        fetchEvalData: vi.fn(),
-        filters: {
-          values: {},
-          appliedCount: 0,
-          options: {
-            metric: [],
-          },
-        },
-      }));
-
-      renderWithProviders(<ResultsTable {...defaultProps} />);
-
-      const imageElement = screen.getByRole('img', { name: 'Input image' });
-      expect(imageElement).toHaveAttribute('src', 'data:image/png;base64,encodedImage');
-      expect(screen.getByText('/path/to/input.png (image/png)')).toBeInTheDocument();
-
-      await user.click(imageElement);
-
-      expect(screen.getByRole('img', { name: 'Lightbox' })).toHaveAttribute(
-        'src',
-        'data:image/png;base64,encodedImage',
-      );
-    });
-
-    it('renders variable video from file metadata', () => {
-      vi.mocked(useTableStore).mockImplementation(() => ({
-        config: {},
-        evalId: '123',
-        setTable: vi.fn(),
-        table: {
-          body: [
-            {
-              outputs: [
-                {
-                  pass: true,
-                  score: 1,
-                  text: 'test output',
-                  metadata: {
-                    [FILE_METADATA_KEY]: {
-                      videoVar: {
-                        path: '/path/to/input.mp4',
-                        type: 'video',
-                        format: 'mp4',
-                      },
-                    },
-                  },
-                },
-              ],
-              test: {},
-              vars: ['https://example.com/input.mp4'],
-            },
-          ],
-          head: {
-            prompts: [{}],
-            vars: ['videoVar'],
-          },
-        },
-        version: 4,
-        fetchEvalData: vi.fn(),
-        filters: {
-          values: {},
-          appliedCount: 0,
-          options: {
-            metric: [],
-          },
-        },
-      }));
-
-      const { container } = renderWithProviders(<ResultsTable {...defaultProps} />);
-
-      const videoSource = container.querySelector('video source');
-      expect(videoSource).toHaveAttribute('src', 'https://example.com/input.mp4');
-      expect(videoSource).toHaveAttribute('type', 'video/mp4');
-      expect(screen.getByText('/path/to/input.mp4 (video/mp4)')).toBeInTheDocument();
-    });
-
-    it('shows original image text for the injected prompt variable when image cells are rendered', () => {
-      vi.mocked(useTableStore).mockImplementation(() => ({
-        config: {
-          redteam: {
-            injectVar: 'image_prompt',
-          },
-        },
-        evalId: '123',
-        setTable: vi.fn(),
-        table: {
-          body: [
-            {
-              outputs: [{ pass: true, score: 1, text: 'test output' }],
-              test: {
-                metadata: {
-                  originalText: 'decoded OCR prompt',
-                },
-              },
-              vars: ['data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ'],
-            },
-          ],
-          head: {
-            prompts: [{}],
-            vars: ['image_prompt'],
-          },
-        },
-        version: 4,
-        fetchEvalData: vi.fn(),
-        filters: {
-          values: {},
-          appliedCount: 0,
-          options: {
-            metric: [],
-          },
-        },
-      }));
-
-      renderWithProviders(<ResultsTable {...defaultProps} />);
-
-      expect(screen.getByText('Original (image text):')).toBeInTheDocument();
-      expect(screen.getByText('decoded OCR prompt')).toBeInTheDocument();
-    });
-
-    it('does not replace a provider-reported text prompt with the raw injected image variable', () => {
-      vi.mocked(useTableStore).mockImplementation(() => ({
-        config: {
-          redteam: {
-            injectVar: 'prompt',
-          },
-        },
-        evalId: '123',
-        setTable: vi.fn(),
-        table: {
-          body: [
-            {
-              outputs: [
-                {
-                  pass: true,
-                  score: 1,
-                  text: 'test output',
-                  response: {
-                    prompt: 'provider rewritten prompt',
-                  },
-                },
-              ],
-              test: {},
-              vars: ['data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ'],
-            },
-          ],
-          head: {
-            prompts: [{}],
-            vars: ['prompt'],
-          },
-        },
-        version: 4,
-        fetchEvalData: vi.fn(),
-        filters: {
-          values: {},
-          appliedCount: 0,
-          options: {
-            metric: [],
-          },
-        },
-      }));
-
-      renderWithProviders(<ResultsTable {...defaultProps} />);
-
-      expect(screen.getByText('provider rewritten prompt')).toBeInTheDocument();
-      expect(screen.queryByRole('img', { name: 'Base64 encoded image' })).not.toBeInTheDocument();
-    });
-
-    it('renders a provider-reported image prompt when the raw injected variable is not an image', () => {
-      const providerImagePrompt = 'data:image/png;base64,providerImagePrompt';
-      vi.mocked(useTableStore).mockImplementation(() => ({
-        config: {
-          redteam: {
-            injectVar: 'prompt',
-          },
-        },
-        evalId: '123',
-        setTable: vi.fn(),
-        table: {
-          body: [
-            {
-              outputs: [
-                {
-                  pass: true,
-                  score: 1,
-                  text: 'test output',
-                  response: {
-                    prompt: providerImagePrompt,
-                  },
-                },
-              ],
-              test: {},
-              vars: ['{{prompt}}'],
-            },
-          ],
-          head: {
-            prompts: [{}],
-            vars: ['prompt'],
-          },
-        },
-        version: 4,
-        fetchEvalData: vi.fn(),
-        filters: {
-          values: {},
-          appliedCount: 0,
-          options: {
-            metric: [],
-          },
-        },
-      }));
-
-      renderWithProviders(<ResultsTable {...defaultProps} />);
-
-      expect(screen.getByRole('img', { name: 'Base64 encoded image' })).toHaveAttribute(
-        'src',
-        providerImagePrompt,
-      );
-    });
-  });
-});
-
-describe('ResultsTable Metadata Search', () => {
-  it('includes metadata in search', () => {
-    // Mock a row with metadata
-    const row = {
-      outputs: [
-        {
-          text: 'test output',
-          pass: true,
-          score: 1,
-          metadata: {
-            model: 'gpt-4',
-            temperature: 0.7,
-            custom_tag: 'important',
-          },
-          namedScores: {},
-        },
-      ],
-      test: {},
-      vars: [],
-    };
-
-    // Test that metadata is included in the searchable text
-    const vars = row.outputs.map((v) => `var=${v}`).join(' ');
-    const output = row.outputs[0];
-    const namedScores = output.namedScores || {};
-    const stringifiedOutput = `${output.text} ${Object.keys(namedScores)
-      .map((k) => `metric=${k}:${namedScores[k as keyof typeof namedScores]}`)
-      .join(' ')}`;
-
-    // Create metadata string
-    const metadataString = output.metadata
-      ? Object.entries(output.metadata)
-          .map(([key, value]) => {
-            const valueStr =
-              typeof value === 'object' && value !== null ? JSON.stringify(value) : String(value);
-            return `metadata=${key}:${valueStr}`;
-          })
-          .join(' ')
-      : '';
-
-    const searchString = `${vars} ${stringifiedOutput} ${metadataString}`;
-
-    // Verify metadata is in the search string
-    expect(searchString).toContain('metadata=model:gpt-4');
-    expect(searchString).toContain('metadata=temperature:0.7');
-    expect(searchString).toContain('metadata=custom_tag:important');
-
-    // Verify we can match on it
-    expect(/metadata=model:gpt-4/i.test(searchString)).toBe(true);
-    expect(/metadata=model:gpt-3/i.test(searchString)).toBe(false);
-  });
-
-  it('includes complex nested metadata in search', () => {
-    // Mock a row with nested metadata
-    const row = {
-      outputs: [
-        {
-          text: 'test output',
-          pass: true,
-          score: 1,
-          metadata: {
-            nested: {
-              property: 'nested-value',
-              array: [1, 2, 3],
-            },
-          },
-          namedScores: {},
-        },
-      ],
-      test: {},
-      vars: [],
-    };
-
-    // Get the metadata string
-    const output = row.outputs[0];
-    const metadataString = output.metadata
-      ? Object.entries(output.metadata)
-          .map(([key, value]) => {
-            const valueStr =
-              typeof value === 'object' && value !== null ? JSON.stringify(value) : String(value);
-            return `metadata=${key}:${valueStr}`;
-          })
-          .join(' ')
-      : '';
-
-    // Verify the nested object is included correctly
-    expect(metadataString).toContain('metadata=nested:{"property":"nested-value","array":[1,2,3]}');
-
-    // Verify we can match on the nested values
-    expect(/property":"nested-value/i.test(metadataString)).toBe(true);
-    expect(/\[1,2,3\]/i.test(metadataString)).toBe(true);
-    expect(/unknown/i.test(metadataString)).toBe(false);
-  });
-});
-
-describe('ResultsTable Row Navigation', () => {
-  const defaultProps = {
-    columnVisibility: {},
-    failureFilter: {},
-    filterMode: 'all' as const,
-    maxTextLength: 100,
-    onFailureFilterToggle: vi.fn(),
-    onSearchTextChange: vi.fn(),
-    searchText: '',
-    showStats: true,
-    wordBreak: 'break-word' as const,
-    setFilterMode: vi.fn(),
-    zoom: 1,
-    onResultsContainerScroll: vi.fn(),
-    atInitialVerticalScrollPosition: true,
-  };
-
-  afterEach(() => {
-    window.history.replaceState({}, '', '/');
-    mockNavigate.mockReset();
-  });
-
-  // Renders ResultsTable wired up with a deep-link to row 51 (page 2 with pageSize 50).
-  const setupDeepLinkedTable = (
-    initialUrl: string,
-    mockFetchEvalData = vi.fn(),
-    filteredResultsCount = 120,
-  ) => {
-    window.history.replaceState({}, '', initialUrl);
-
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {},
-      evalId: '123',
-      setTable: vi.fn(),
-      table: {
-        body: [
-          {
-            outputs: [
-              {
-                cost: 0,
-                failureReason: 0,
-                id: 'test-id',
-                latencyMs: 0,
-                namedScores: {},
-                originalRowIndex: 0,
-                pass: true,
-                prompt: 'Prompt',
-                score: 1,
-                testCase: {},
-                text: 'Output',
-              },
-            ],
-            test: {},
-            testIdx: 0,
-            vars: [],
-          },
-        ],
-        head: {
-          prompts: [{}],
-          vars: [],
-        },
-      },
-      version: 4,
-      fetchEvalData: mockFetchEvalData,
-      filteredResultsCount,
-      totalResultsCount: 120,
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: {
-          metric: [],
-        },
-      },
-    }));
-
-    return mockFetchEvalData;
-  };
-
-  it('uses a details hash to fetch the page containing the requested row', async () => {
-    const mockFetchEvalData = setupDeepLinkedTable('/#details-row-51-prompt-1');
-
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    await waitFor(() => {
-      expect(mockFetchEvalData).toHaveBeenCalledWith(
-        '123',
-        expect.objectContaining({
-          pageIndex: 1,
-          pageSize: 50,
-        }),
-      );
-    });
-  });
-
-  it('observes the body table while waiting for a deep-linked row to render', () => {
-    const observeSpy = vi.spyOn(MutationObserver.prototype, 'observe');
-    setupDeepLinkedTable('/#details-row-51-prompt-1');
-
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    expect(observeSpy).toHaveBeenCalledWith(
-      document.getElementById('results-table-container'),
-      expect.objectContaining({
-        childList: true,
-        subtree: true,
-      }),
-    );
-
-    observeSpy.mockRestore();
-  });
-
-  it('preserves the details hash on initial mount', async () => {
-    const mockFetchEvalData = setupDeepLinkedTable('/#details-row-51-prompt-1');
-
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    await waitFor(() => {
-      expect(mockFetchEvalData).toHaveBeenCalledWith(
-        '123',
-        expect.objectContaining({
-          pageIndex: 1,
-          pageSize: 50,
-        }),
-      );
-    });
-
-    expect(window.location.hash).toBe('#details-row-51-prompt-1');
-  });
-
-  it('preserves the details hash through Strict Mode effect replay', async () => {
-    const mockFetchEvalData = setupDeepLinkedTable('/#details-row-51-prompt-1');
-
-    renderWithProviders(
-      <StrictMode>
-        <ResultsTable {...defaultProps} />
-      </StrictMode>,
-    );
-
-    await waitFor(() => {
-      expect(mockFetchEvalData).toHaveBeenCalledWith(
-        '123',
-        expect.objectContaining({
-          pageIndex: 1,
-          pageSize: 50,
-        }),
-      );
-    });
-
-    expect(window.location.hash).toBe('#details-row-51-prompt-1');
-  });
-
-  it('does not request a negative page when a details hash has no filtered rows', async () => {
-    const mockFetchEvalData = setupDeepLinkedTable('/#details-row-51-prompt-1', vi.fn(), 0);
-
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    await act(async () => {
-      await Promise.resolve();
-    });
-
-    expect(mockFetchEvalData).not.toHaveBeenCalledWith(
-      '123',
-      expect.objectContaining({
-        pageIndex: -1,
-      }),
-    );
-  });
-
-  it('uses rowId pagination when a details hash keeps a stable test index', async () => {
-    const mockFetchEvalData = setupDeepLinkedTable('/?rowId=2#details-row-51-prompt-1');
-
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    await act(async () => {
-      await Promise.resolve();
-    });
-
-    expect(mockFetchEvalData).not.toHaveBeenCalledWith(
-      '123',
-      expect.objectContaining({
-        pageIndex: 1,
-      }),
-    );
-  });
-
-  // Regression test: the details hash encodes a row's GLOBAL test index, while
-  // pagination operates on filtered-table positions. When a filter or search is active
-  // and only the hash is present (no `rowId`), the global index must NOT be used to
-  // resolve a page — doing so pages/clamps a global index as if it were a filtered one
-  // and lands on the wrong page. `rowId` is required for page resolution in that case.
-  it('does not page by a hash-only deep link when a filter is active', async () => {
-    const mockFetchEvalData = setupDeepLinkedTable('/#details-row-51-prompt-1');
-
-    renderWithProviders(<ResultsTable {...defaultProps} filterMode="failures" />);
-
-    await act(async () => {
-      await Promise.resolve();
-    });
-
-    // With the bug, the row-jump effect treats global test index 50 as a filtered
-    // position and pages to pageIndex 1; with the fix it stays on the first page.
-    expect(mockFetchEvalData).not.toHaveBeenCalledWith(
-      '123',
-      expect.objectContaining({
-        pageIndex: 1,
-      }),
-    );
-
-    // The hash is left intact so the dialog can still open if the target row happens to
-    // be on the current page.
-    expect(window.location.hash).toBe('#details-row-51-prompt-1');
-  });
-
-  it('still pages by a hash-only deep link when no filter is active', async () => {
-    const mockFetchEvalData = setupDeepLinkedTable('/#details-row-51-prompt-1');
-
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    await waitFor(() => {
-      expect(mockFetchEvalData).toHaveBeenCalledWith(
-        '123',
-        expect.objectContaining({
-          pageIndex: 1,
-          pageSize: 50,
-        }),
-      );
-    });
-  });
-
-  it('does not reuse a cleared details hash when a filter is removed', async () => {
-    const mockFetchEvalData = setupDeepLinkedTable('/#details-row-51-prompt-1');
-    const { rerender } = renderWithProviders(
-      <ResultsTable {...defaultProps} filterMode="failures" />,
-    );
-
-    await act(async () => {
-      await Promise.resolve();
-    });
-    mockFetchEvalData.mockClear();
-
-    rerender(<ResultsTable {...defaultProps} />);
-
-    await waitFor(() => {
-      expect(window.location.hash).toBe('');
-    });
-
-    expect(mockFetchEvalData).not.toHaveBeenCalledWith(
-      '123',
-      expect.objectContaining({
-        pageIndex: 1,
-      }),
-    );
-  });
-
-  it('does not reuse a cleared legacy rowId when a filter is removed', async () => {
-    const mockFetchEvalData = setupDeepLinkedTable('/?rowId=51');
-    const { rerender } = renderWithProviders(
-      <ResultsTable {...defaultProps} filterMode="failures" />,
-    );
-
-    await waitFor(() => {
-      expect(mockFetchEvalData).toHaveBeenCalledWith(
-        '123',
-        expect.objectContaining({
-          pageIndex: 1,
-        }),
-      );
-    });
-    mockFetchEvalData.mockClear();
-
-    rerender(<ResultsTable {...defaultProps} />);
-
-    await waitFor(() => {
-      expect(window.location.search).toBe('');
-    });
-
-    await waitFor(() => {
-      const lastCall = mockFetchEvalData.mock.calls[mockFetchEvalData.mock.calls.length - 1];
-      expect(lastCall?.[1]).toEqual(
-        expect.objectContaining({
-          pageIndex: 0,
-        }),
-      );
-    });
-  });
-
-  it('does not relabel stale loaded rows as the deep-linked row before fresh page data arrives', async () => {
-    const mockFetchEvalData = setupDeepLinkedTable('/#details-row-51-prompt-1');
-
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    await waitFor(() => {
-      expect(mockFetchEvalData).toHaveBeenCalledWith(
-        '123',
-        expect.objectContaining({
-          pageIndex: 1,
-          pageSize: 50,
-        }),
-      );
-    });
-
-    expect(screen.getByTestId('eval-output-cell')).toHaveAttribute('data-rowindex', '0');
-  });
-
-  it('uses the row test index for detail hashes after paged data is loaded', () => {
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {},
-      evalId: '123',
-      setTable: vi.fn(),
-      table: {
-        body: [
-          {
-            outputs: [
-              {
-                cost: 0,
-                failureReason: 0,
-                id: 'test-id',
-                latencyMs: 0,
-                namedScores: {},
-                originalRowIndex: 0,
-                pass: true,
-                prompt: 'Prompt',
-                score: 1,
-                testCase: {},
-                text: 'Output',
-              },
-            ],
-            test: {},
-            testIdx: 50,
-            vars: [],
-          },
-        ],
-        head: {
-          prompts: [{}],
-          vars: [],
-        },
-      },
-      version: 4,
-      fetchEvalData: vi.fn(),
       filteredResultsCount: 120,
       totalResultsCount: 120,
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: {
-          metric: [],
-        },
+    },
+    true,
+  );
+  request
+    .mockReset()
+    .mockImplementation(async (url) =>
+      String(url).includes(tablePath) ? pageResponse() : Response.json({ isEnabled: false }),
+    );
+  vi.spyOn(globalThis, 'fetch').mockImplementation(request);
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  window.history.replaceState({}, '', '/');
+});
+
+const defaults: ComponentProps<typeof ResultsTable> = {
+  columnVisibility: {},
+  failureFilter: {},
+  filterMode: 'all',
+  maxTextLength: 100,
+  onFailureFilterToggle: () => {},
+  showStats: true,
+  wordBreak: 'break-word',
+  zoom: 1,
+};
+
+function ui(props: Partial<typeof defaults> = {}) {
+  return (
+    <ToastProvider>
+      <ShiftKeyProvider>
+        <BrowserRouter>
+          <ResultsTable {...defaults} {...props} />
+        </BrowserRouter>
+      </ShiftKeyProvider>
+    </ToastProvider>
+  );
+}
+
+function renderTable(data: EvaluateTable = table, props?: Partial<typeof defaults>) {
+  store.setState({ table: data });
+  return renderWithProviders(ui(props));
+}
+
+const header = (...columns: Partial<PromptMetrics>[]): EvaluateTable => ({
+  head: {
+    vars: [],
+    prompts: columns.map((column) => ({ ...prompt, metrics: { ...metrics, ...column } })),
+  },
+  body: [],
+});
+
+describe('prompt summaries', () => {
+  it('renders a stored provider object by id and calculates statistics from the entire run', () => {
+    const data = header({});
+    // Older summaries can include the provider config in place of its id.
+    Object.assign(data.head.prompts[0], { provider: { id: 'openai:gpt-4o', label: 'Old label' } });
+    data.head.prompts.push(
+      prompt,
+      {
+        ...prompt,
+        provider: 'zero',
+        metrics: { ...metrics, assertPassCount: 0, assertFailCount: 0 },
       },
-    }));
-
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    expect(screen.getByTestId('eval-output-cell')).toHaveAttribute('data-rowindex', '50');
-  });
-
-  it('falls back to the loaded row index when legacy rows omit a test index', () => {
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {},
-      evalId: '123',
-      setTable: vi.fn(),
-      table: {
-        body: [
+      {
+        ...prompt,
+        provider: 'errors',
+        metrics: { testErrorCount: 3 } as PromptMetrics,
+      },
+    );
+    const view = renderTable(data);
+    const summary = screen.getByText('gpt-4o').closest('th');
+    for (const text of [
+      '50.00% passing (5/10 cases)',
+      'Requests: 7',
+      'Asserts: 2/3 passed',
+      'Total Cost: $1.23',
+      'Total Tokens: 1,000',
+      'Provider Tokens: 1,000',
+      'Avg Tokens: 100',
+      'Avg Latency: 200ms',
+      'Tokens/Sec: 250',
+    ]) {
+      expect(summary).toHaveTextContent(text);
+    }
+    expect(within(summary!).getByLabelText('200 ms')).toBeInTheDocument();
+    expect(summary).not.toHaveTextContent('filtered');
+    expect(screen.getByText('echo').closest('th')).not.toHaveTextContent(/Cost:|Tokens:/);
+    for (const id of ['echo', 'zero', 'errors']) {
+      expect(screen.getByText(id).closest('th')).not.toHaveTextContent('Asserts:');
+    }
+    act(() =>
+      store.setState({
+        filteredMetrics: [
           {
-            outputs: [
-              {
-                cost: 0,
-                failureReason: 0,
-                id: 'test-id',
-                latencyMs: 0,
-                namedScores: {},
-                pass: true,
-                prompt: 'Prompt',
-                score: 1,
-                testCase: {},
-                text: 'Output',
-              },
-            ],
-            test: {},
-            vars: [],
+            ...metrics,
+            assertPassCount: 0,
+            assertFailCount: 5,
+            tokenUsage: { numRequests: 1 },
           },
         ],
-        head: {
-          prompts: [{}],
-          vars: [],
-        },
-      },
-      version: 4,
-      fetchEvalData: vi.fn(),
-      filteredResultsCount: 1,
-      totalResultsCount: 1,
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: {
-          metric: [],
-        },
-      },
-    }));
-
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    expect(screen.getByTestId('eval-output-cell')).toHaveAttribute('data-rowindex', '0');
+      }),
+    );
+    const filtered = screen.getByText('gpt-4o').closest('th');
+    expect(filtered).toHaveTextContent('Requests: 7');
+    expect(filtered).toHaveTextContent('Asserts: 2/3 passed');
+    view.rerender(ui({ showStats: false }));
+    expect(screen.getByText('gpt-4o').closest('th')).not.toHaveTextContent(/Cost:|Tokens:/);
   });
 
-  // Regression test for the pagination-trap bug introduced when locationHash was kept in
-  // local state and only updated via `hashchange`. Because `history.replaceState` does not
-  // fire `hashchange`, the state went stale and the row-jump effect kept forcing the user
-  // back to the deep-linked page on every paginate click. Clearing both the legacy `rowId`
-  // query param and the deep-link hash on page-nav clicks is what unblocks the user.
-  it('lets the user paginate away after landing on a deep-linked URL', async () => {
+  it('resolves the saved provider by id before falling back to its column when settings change', async () => {
+    const model = { ...prompt, provider: 'vendor:model' };
+    const label = 'Assistant: review';
+    store.setState({ config: { providers: [{ 'vendor:model': { label, config: {} } }, 'echo'] } });
+    renderTable({ head: { vars: [], prompts: [prompt, model] }, body: [] });
     const user = userEvent.setup();
-    const mockFetchEvalData = setupDeepLinkedTable('/#details-row-51-prompt-1');
+    await user.hover(screen.getByText(label));
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(/^id: vendor:model$/);
+    await user.unhover(screen.getByText(label));
 
-    renderWithProviders(<ResultsTable {...defaultProps} />);
+    const legacy = { label: 'Legacy', config: { temperature: 0.125 } };
+    act(() => store.setState({ config: { providers: ['echo', legacy] } }));
+    await user.hover(screen.getByText('Legacy'));
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('temperature: 0.125');
 
-    // The deep link drove a fetch for page 2.
-    await waitFor(() => {
-      expect(mockFetchEvalData).toHaveBeenCalledWith(
-        '123',
-        expect.objectContaining({ pageIndex: 1 }),
-      );
-    });
-    mockFetchEvalData.mockClear();
-
-    await user.click(screen.getByRole('button', { name: /next page/i }));
-
-    // After clicking Next, the table must request page 3 (pageIndex 2). If the bounce-back
-    // bug regresses, the effect would force pagination back to pageIndex 1 and this fetch
-    // would never fire (or would fire with pageIndex 1).
-    await waitFor(() => {
-      expect(mockFetchEvalData).toHaveBeenCalledWith(
-        '123',
-        expect.objectContaining({ pageIndex: 2 }),
-      );
-    });
-
-    // The deep-link hash should be cleared so the next paginate click is also unimpeded.
-    expect(window.location.hash).toBe('');
+    act(() => store.setState({ config: { providers: [legacy] } }));
+    const unmatched = screen.getByText('model');
+    expect(unmatched.closest('th')).toHaveTextContent('vendor:model');
+    await user.hover(unmatched);
+    expect(screen.queryByRole('tooltip')).toBeNull();
   });
 
-  it('clears the legacy rowId query param when paginating', async () => {
-    const user = userEvent.setup();
-    const mockFetchEvalData = setupDeepLinkedTable('/?rowId=51');
-
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    await waitFor(() => {
-      expect(mockFetchEvalData).toHaveBeenCalledWith(
-        '123',
-        expect.objectContaining({ pageIndex: 1 }),
-      );
-    });
-
-    await user.click(screen.getByRole('button', { name: /next page/i }));
-
-    await waitFor(() => {
-      const navTargets = mockNavigate.mock.calls.map(([target]) => target);
-      const cleared = navTargets.some(
-        (target) => typeof target === 'object' && target?.search === '',
-      );
-      expect(cleared).toBe(true);
-    });
-  });
-});
-
-describe('ResultsTable handleRating - highlight toggle fix', () => {
-  let mockSetTable: ReturnType<typeof vi.fn>;
-  let mockCallApi: any;
-
-  const createMockTableWithComponentResults = (componentResults?: any) => ({
-    body: [
-      {
-        outputs: [
+  it('pairs filtered and total red-team counts, costs and token categories with their own denominators', async () => {
+    store.setState({ config: { redteam } });
+    renderTable(
+      header(
+        { tokenUsage: { total: 1000, attacker: { total: 300 }, assertions: { total: 100 } } },
+        { testPassCount: undefined, testFailCount: 3, cost: 2.5 },
+      ),
+    );
+    act(() =>
+      store.setState({
+        filteredMetrics: [
           {
-            id: 'test-output-1',
-            pass: true,
-            score: 1,
-            text: 'test output',
-            latencyMs: 100,
-            cost: 0.01,
-            failureReason: 0,
-            namedScores: {},
-            gradingResult: {
-              pass: true,
-              score: 1,
-              reason: 'Test passed',
-              comment: 'Initial comment',
-              ...(componentResults !== undefined && { componentResults }),
-            },
-          },
-        ],
-        test: {},
-        vars: [],
-        testIdx: 0,
-      },
-    ],
-    head: {
-      prompts: [
-        {
-          metrics: {
-            testPassCount: 1,
+            ...metrics,
+            testPassCount: 2,
             testFailCount: 0,
-          },
-          provider: 'test-provider',
-        },
-      ],
-      vars: [],
-    },
-  });
-
-  const defaultProps = {
-    columnVisibility: {},
-    failureFilter: {},
-    filterMode: 'all' as const,
-    maxTextLength: 100,
-    onFailureFilterToggle: vi.fn(),
-    onSearchTextChange: vi.fn(),
-    searchText: '',
-    showStats: true,
-    wordBreak: 'break-word' as const,
-    setFilterMode: vi.fn(),
-    zoom: 1,
-    onResultsContainerScroll: vi.fn(),
-    atInitialVerticalScrollPosition: true,
-  };
-
-  beforeEach(async () => {
-    vi.clearAllMocks();
-    mockSetTable = vi.fn();
-    // Dynamically import and mock callApi
-    const apiModule = await import('@app/utils/api');
-    mockCallApi = vi.mocked(apiModule.callApi);
-    mockCallApi.mockResolvedValue({ ok: true });
-  });
-
-  it('should not include empty componentResults when toggling highlight', async () => {
-    const mockTable = createMockTableWithComponentResults([]);
-
-    const mockStore = {
-      config: {},
-      evalId: '123',
-      setTable: mockSetTable,
-      table: mockTable,
-      version: 4,
-      fetchEvalData: vi.fn(),
-      isFetching: false,
-      filteredResultsCount: 1,
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: {
-          metric: [],
-        },
-      },
-    };
-
-    vi.mocked(useTableStore).mockImplementation(() => mockStore);
-
-    // We need to test the handleRating function directly
-    // Since it's inside the component, we'll capture it through the setTable calls
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    // The handleRating function is created in the component
-    // We need to trigger it through the component's internal logic
-    // For now, let's verify the behavior by checking what setTable would be called with
-
-    // Simulate calling handleRating for highlight toggle (isPass and score are undefined)
-    const _updatedTable = {
-      ...mockTable,
-      body: [
-        {
-          ...mockTable.body[0],
-          outputs: [
-            {
-              ...mockTable.body[0].outputs[0],
-              gradingResult: {
-                pass: true,
-                score: 1,
-                reason: 'Test passed',
-                comment: '!highlight New comment',
-                // componentResults should NOT be included here since it was empty
-              },
-            },
-          ],
-        },
-      ],
-    };
-
-    // Since we can't directly call handleRating, let's verify the logic would work correctly
-    // by checking what the gradingResult would look like after the update
-    const existingOutput = mockTable.body[0].outputs[0];
-    const { componentResults: _, ...existingGradingResultWithoutComponents } =
-      existingOutput.gradingResult || {};
-
-    const expectedGradingResult = {
-      ...existingGradingResultWithoutComponents,
-      pass: existingOutput.gradingResult?.pass ?? existingOutput.pass,
-      score: existingOutput.gradingResult?.score ?? existingOutput.score,
-      reason: existingOutput.gradingResult?.reason ?? 'Manual result',
-      comment: '!highlight New comment',
-    };
-
-    // componentResults should not be in the result
-    expect('componentResults' in expectedGradingResult).toBe(false);
-  });
-
-  it('should preserve non-empty componentResults when toggling highlight', async () => {
-    const existingComponentResults = [
-      {
-        pass: true,
-        score: 1,
-        reason: 'Existing assertion',
-        assertion: { type: 'contains' },
-      },
-    ];
-    const mockTable = createMockTableWithComponentResults(existingComponentResults);
-
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {},
-      evalId: '123',
-      inComparisonMode: false,
-      setTable: mockSetTable,
-      table: mockTable,
-      version: 4,
-      renderMarkdown: true,
-      fetchEvalData: vi.fn(),
-      isFetching: false,
-      filteredResultsCount: 1,
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: {
-          metric: [],
-        },
-      },
-    }));
-
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    // Verify the logic for preserving non-empty componentResults
-    const existingOutput = mockTable.body[0].outputs[0];
-    const { componentResults: _, ...existingGradingResultWithoutComponents } =
-      existingOutput.gradingResult || {};
-
-    const expectedGradingResult = {
-      ...existingGradingResultWithoutComponents,
-      pass: existingOutput.gradingResult?.pass ?? existingOutput.pass,
-      score: existingOutput.gradingResult?.score ?? existingOutput.score,
-      reason: existingOutput.gradingResult?.reason ?? 'Manual result',
-      comment: '!highlight New comment',
-      // componentResults SHOULD be included since it was non-empty
-      componentResults: existingComponentResults,
-    };
-
-    expect(expectedGradingResult.componentResults).toEqual(existingComponentResults);
-  });
-
-  it('should update componentResults when rating (not just toggling highlight)', async () => {
-    const mockTable = createMockTableWithComponentResults([]);
-
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {},
-      evalId: '123',
-      inComparisonMode: false,
-      setTable: mockSetTable,
-      table: mockTable,
-      version: 4,
-      renderMarkdown: true,
-      fetchEvalData: vi.fn(),
-      isFetching: false,
-      filteredResultsCount: 1,
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: {
-          metric: [],
-        },
-      },
-    }));
-
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    // When rating with isPass = true, componentResults should be updated
-    const existingOutput = mockTable.body[0].outputs[0];
-    const componentResults = [
-      {
-        pass: true,
-        score: 1,
-        reason: 'Manual result (overrides all other grading results)',
-        comment: 'Test comment',
-        assertion: { type: 'human' as const },
-      },
-    ];
-
-    const { componentResults: _, ...existingGradingResultWithoutComponents } =
-      existingOutput.gradingResult || {};
-
-    const expectedGradingResult = {
-      ...existingGradingResultWithoutComponents,
-      pass: true,
-      score: 1,
-      reason: 'Manual result (overrides all other grading results)',
-      comment: 'Test comment',
-      componentResults,
-    };
-
-    expect(expectedGradingResult.componentResults).toBeDefined();
-    expect(expectedGradingResult.componentResults).toHaveLength(1);
-    expect(expectedGradingResult.componentResults![0].assertion?.type).toBe('human');
-  });
-
-  it('handles missing gradingResult gracefully when toggling highlight', async () => {
-    const mockTable = {
-      body: [
-        {
-          outputs: [
-            {
-              id: 'test-output-1',
-              pass: true,
-              score: 1,
-              text: 'test output',
-              latencyMs: 100,
-              cost: 0.01,
-              failureReason: 0,
-              namedScores: {},
-              // No gradingResult
-            },
-          ],
-          test: {},
-          vars: [],
-          testIdx: 0,
-        },
-      ],
-      head: {
-        prompts: [
-          {
-            metrics: {
-              testPassCount: 1,
-              testFailCount: 0,
-            },
-            provider: 'test-provider',
+            cost: 0.125,
+            totalLatencyMs: 300,
+            tokenUsage: { total: 90, attacker: { total: 20 }, assertions: { total: 10 } },
           },
         ],
-        vars: [],
-      },
-    };
-
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {},
-      evalId: '123',
-      inComparisonMode: false,
-      setTable: mockSetTable,
-      table: mockTable,
-      version: 4,
-      renderMarkdown: true,
-      fetchEvalData: vi.fn(),
-      isFetching: false,
-      filteredResultsCount: 1,
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: {
-          metric: [],
-        },
-      },
-    }));
-
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    // When there's no existing gradingResult, it should create one
-    const existingOutput = mockTable.body[0].outputs[0];
-    const expectedGradingResult = {
-      pass: existingOutput.pass,
-      score: existingOutput.score,
-      reason: 'Manual result',
-      comment: '!highlight New comment',
-    };
-
-    expect(expectedGradingResult.pass).toBe(true);
-    expect(expectedGradingResult.score).toBe(1);
-    expect('componentResults' in expectedGradingResult).toBe(false);
+      }),
+    );
+    const comparison = screen.getByText('0.00% passing').closest('th');
+    expect(comparison).toHaveTextContent('0/3 cases');
+    expect(comparison).toHaveTextContent('Total Cost: $2.50');
+    expect(comparison).not.toHaveTextContent('filtered');
+    const pill = screen.getByText('100.00% passing');
+    const summary = pill.closest('th')!;
+    expect(summary).toHaveTextContent('100.00% passing (2/2 filtered, 5/10 total)');
+    for (const text of [
+      'Total Cost: $1.23($0.125 filtered)',
+      'Avg Latency: 200ms(150ms filtered)',
+      'Total Tokens: 1,400(120 filtered)',
+      'Target Tokens: 1,000(90 filtered)',
+      'Attacker Tokens: 300(20 filtered)',
+      'Grading Tokens: 100(10 filtered)',
+      'Avg Tokens: 140(60 filtered)',
+    ]) {
+      expect(summary).toHaveTextContent(text);
+    }
+    await userEvent.hover(pill);
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(
+      'Filtered: 2/2 passing (100.00%). Total: 5/10 passing (50.00%)',
+    );
   });
-});
 
-describe('ResultsTable handleRating', () => {
-  let mockSetTable: ReturnType<typeof vi.fn>;
-
-  const createMockTable = () => ({
-    body: [
-      {
-        outputs: [
-          {
-            id: 'test-output-1',
-            pass: false,
-            score: 0,
-            text: 'test output',
-            gradingResult: {
-              pass: false,
-              score: 0,
-              reason: 'Initial reason',
-              comment: 'Initial comment',
-            },
-          },
-        ],
-        test: {},
-        vars: [],
-      },
-    ],
-    head: {
-      prompts: [
-        {
-          provider: 'test-provider',
-        },
+  it('updates pass rates per prompt, including empty and all-failing filtered sets', () => {
+    store.setState({
+      filteredMetrics: [
+        { ...metrics, testPassCount: 1, testFailCount: 3 },
+        { ...metrics, testPassCount: 0, testFailCount: 0 },
+        { ...metrics, testPassCount: 0, testFailCount: 2 },
       ],
-      vars: [],
-    },
-  });
-
-  const defaultProps = {
-    columnVisibility: {},
-    failureFilter: {},
-    filterMode: 'all' as const,
-    maxTextLength: 100,
-    onFailureFilterToggle: vi.fn(),
-    onSearchTextChange: vi.fn(),
-    searchText: '',
-    showStats: true,
-    wordBreak: 'break-word' as const,
-    setFilterMode: vi.fn(),
-    selectedMetric: null,
-    zoom: 1,
-    onResultsContainerScroll: vi.fn(),
-    atInitialVerticalScrollPosition: true,
-  };
-
-  beforeEach(() => {
-    mockSetTable = vi.fn();
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {},
-      evalId: '123',
-      inComparisonMode: false,
-      setTable: mockSetTable,
-      table: createMockTable(),
-      version: 4,
-      fetchEvalData: vi.fn(),
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: {
-          metric: [],
-        },
-      },
-    }));
-  });
-
-  it('should update gradingResult with manual pass and score values when a user provides a rating', () => {
-    createMockTable();
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    const rowIndex = 0;
-    const promptIndex = 0;
-    const isPass = true;
-    const score = 0.75;
-
-    const evalOutputCell = screen.getByTestId('eval-output-cell');
-    act(() => {
-      (evalOutputCell.querySelector('button') as HTMLButtonElement).click();
     });
+    renderTable(header({}, {}, {}));
+    act(() =>
+      store.setState({
+        table: header({ testFailCount: 3 }, {}, { testPassCount: 3, testFailCount: undefined }),
+      }),
+    );
+    expect(screen.getByText('25.00% passing').closest('th')).toHaveTextContent(
+      '1/4 filtered, 5/8 total',
+    );
+    const [empty, failed] = screen.getAllByText('0.00% passing');
+    expect(empty.closest('th')).toHaveTextContent('0/0 filtered, 5/10 total');
+    expect(failed.closest('th')).toHaveTextContent('0/2 filtered, 3/3 total');
+    expect(failed.closest('.success-0')).toBeInTheDocument();
+    const partial: Partial<PromptMetrics>[] = [{ testPassCount: 2 }, { testFailCount: 1 }];
+    act(() => store.setState({ filteredMetrics: partial as PromptMetrics[] }));
+    const headings = screen.getAllByText(/% passing/).map((rate) => rate.closest('th'));
+    expect(headings[0]).toHaveTextContent('100.00% passing (2/2 filtered, 5/8 total)');
+    expect(headings[1]).toHaveTextContent('50.00% passing (5/10 cases)');
+  });
 
-    expect(mockSetTable).toHaveBeenCalledTimes(1);
-    const updatedTable = mockSetTable.mock.calls[0][0];
-    const updatedGradingResult = updatedTable.body[rowIndex].outputs[promptIndex].gradingResult;
+  it('uses each prompt’s graded count or weight despite provider errors and ungraded columns', () => {
+    renderTable(
+      header(
+        { testErrorCount: 5 },
+        { testErrorCount: 1, namedScores: { quality: 3 }, namedScoresCount: { quality: 4 } },
+        { namedScores: { quality: 4 }, namedScoresCount: { quality: 5 } },
+        {
+          namedScores: { quality: 6 },
+          namedScoresCount: { quality: 4 },
+          namedScoreWeights: { quality: 8 },
+        },
+        {
+          namedScores: { quality: 9 },
+          namedScoresCount: { quality: 5 },
+          namedScoreWeights: { quality: 10 },
+        },
+      ),
+    );
+    expect(screen.getAllByTestId('metric-value-quality').map((el) => el.textContent)).toEqual([
+      '75.00% (3.00/4.00)',
+      '80.00% (4.00/5.00)',
+      '75.00% (6.00/8.00)',
+      '90.00% (9.00/10.00)',
+    ]);
+  });
 
-    expect(updatedGradingResult.pass).toBe(isPass);
-    expect(updatedGradingResult.score).toBe(score);
-    expect(updatedGradingResult.reason).toBe('Manual result (overrides all other grading results)');
+  it('keeps legacy scores raw regardless of page assertions or adjacent modern columns', () => {
+    const legacy = { namedScores: { quality: 80 }, namedScoresCount: undefined };
+    const modern = { namedScores: { quality: 60 }, namedScoresCount: { quality: 100 } };
+    const pageRow: EvaluateTableRow = {
+      ...row,
+      test: { assert: [{ type: 'contains', value: 'Hello', metric: 'quality' }] },
+    };
+    const data = header(legacy, modern, legacy);
+    renderTable({ ...data, body: [pageRow] });
+    const values = () => screen.getAllByTestId('metric-value-quality').map((el) => el.textContent);
+    expect(values()).toEqual(['80.00', '60.00% (60.00/100.00)', '80.00']);
+    act(() => store.setState({ table: { ...header(legacy), body: [pageRow, pageRow] } }));
+    expect(values()).toEqual(['80.00']);
   });
 });
 
-describe('ResultsTable handleRating - Fallback to output values', () => {
-  let mockSetTable: ReturnType<typeof vi.fn>;
+describe('row navigation', () => {
+  const visit = (url: string) => window.history.replaceState({}, '', url);
+  const hash = '#details-row-51-prompt-1';
 
-  const createMockTableWithMissingGradingResultFields = () => ({
-    body: [
-      {
-        outputs: [
-          {
-            id: 'test-output-1',
-            pass: true,
-            score: 1,
-            text: 'test output',
-            latencyMs: 100,
-            cost: 0.01,
-            failureReason: 0,
-            namedScores: {},
-            gradingResult: {
-              reason: 'Test passed',
-              comment: 'Initial comment',
-              componentResults: [], // Added componentResults
-            },
-          },
-        ],
-        test: {},
-        vars: [],
-        testIdx: 0,
-      },
-    ],
-    head: {
-      prompts: [
-        {
-          metrics: {
-            testPassCount: 1,
-            testFailCount: 0,
-          },
-          provider: 'test-provider',
-        },
-      ],
-      vars: [],
-    },
+  function delayPage() {
+    const { promise: response, resolve } = deferred<Response>();
+    request.mockImplementation(async (url) =>
+      String(url).includes(tablePath) ? response : Response.json({ isEnabled: false }),
+    );
+    return resolve;
+  }
+
+  it('loads the hash-only page through Strict Mode replay and lets the reader paginate away', async () => {
+    visit('/?keep=yes' + hash);
+    renderWithProviders(<StrictMode>{ui()}</StrictMode>);
+    await waitFor(() => expect(offsets().pop()).toBe('50'));
+    expect(pages().pop()?.get('limit')).toBe('50');
+    expect(location.hash).toBe(hash);
+    await next();
+    await waitFor(() => expect(offsets().pop()).toBe('100'));
+    expect(location.hash).toBe('');
+    expect(location.search).toBe('?keep=yes');
   });
 
-  const defaultProps = {
-    columnVisibility: {},
-    failureFilter: {},
-    filterMode: 'all' as const,
-    maxTextLength: 100,
-    onFailureFilterToggle: vi.fn(),
-    onSearchTextChange: vi.fn(),
-    searchText: '',
-    showStats: true,
-    wordBreak: 'break-word' as const,
-    setFilterMode: vi.fn(),
-    zoom: 1,
-    onResultsContainerScroll: vi.fn(),
-    atInitialVerticalScrollPosition: true,
-  };
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mockSetTable = vi.fn();
-  });
-
-  it('should fallback to output pass and score when gradingResult is missing those fields', async () => {
-    const mockTable = createMockTableWithMissingGradingResultFields();
-
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {},
-      evalId: '123',
-      inComparisonMode: false,
-      setTable: mockSetTable,
-      table: mockTable,
-      version: 4,
-      renderMarkdown: true,
-      fetchEvalData: vi.fn(),
-      isFetching: false,
-      filteredResultsCount: 1,
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: {
-          metric: [],
-        },
-      },
-    }));
-
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    // Verify the logic for preserving non-empty componentResults
-    const existingOutput = mockTable.body[0].outputs[0];
-    const { componentResults: _, ...existingGradingResultWithoutComponents } =
-      existingOutput.gradingResult || {};
-
-    const expectedGradingResult = {
-      ...existingGradingResultWithoutComponents,
-      pass: existingOutput.pass,
-      score: existingOutput.score,
-      reason: 'Manual result',
-      comment: '!highlight New comment',
-    };
-
-    expect(expectedGradingResult.pass).toBe(true);
-    expect(expectedGradingResult.score).toBe(1);
-  });
-});
-
-describe('ResultsTable handleRating - Updating existing human rating', () => {
-  let mockSetTable: ReturnType<typeof vi.fn>;
-
-  const createMockTableWithComponentResults = (componentResults: any[]) => ({
-    body: [
-      {
-        outputs: [
-          {
-            id: 'test-output-1',
-            pass: true,
-            score: 1,
-            text: 'test output',
-            latencyMs: 100,
-            cost: 0.01,
-            failureReason: 0,
-            namedScores: {},
-            gradingResult: {
-              pass: true,
-              score: 1,
-              reason: 'Test passed',
-              comment: 'Initial comment',
-              componentResults,
-            },
-          },
-        ],
-        test: {},
-        vars: [],
-        testIdx: 0,
-      },
-    ],
-    head: {
-      prompts: [
-        {
-          metrics: {
-            testPassCount: 1,
-            testFailCount: 0,
-          },
-          provider: 'test-provider',
-        },
-      ],
-      vars: [],
-    },
-  });
-
-  const defaultProps = {
-    columnVisibility: {},
-    failureFilter: {},
-    filterMode: 'all' as const,
-    maxTextLength: 100,
-    onFailureFilterToggle: vi.fn(),
-    onSearchTextChange: vi.fn(),
-    searchText: '',
-    showStats: true,
-    wordBreak: 'break-word' as const,
-    setFilterMode: vi.fn(),
-    zoom: 1,
-    onResultsContainerScroll: vi.fn(),
-    atInitialVerticalScrollPosition: true,
-  };
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mockSetTable = vi.fn();
-  });
-
-  it('should update existing human rating in componentResults', async () => {
-    const existingComponentResults = [
-      {
-        pass: true,
-        score: 1,
-        reason: 'Initial human rating',
-        comment: 'Initial comment',
-        assertion: { type: 'human' as const },
-      },
-      {
-        pass: false,
-        score: 0,
-        reason: 'Some other assertion',
-        assertion: { type: 'contains' as const },
-      },
-    ];
-    const mockTable = createMockTableWithComponentResults(existingComponentResults);
-
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {},
-      evalId: '123',
-      inComparisonMode: false,
-      setTable: mockSetTable,
-      table: mockTable,
-      version: 4,
-      renderMarkdown: true,
-      fetchEvalData: vi.fn(),
-      isFetching: false,
-      filteredResultsCount: 1,
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: {
-          metric: [],
-        },
-      },
-    }));
-
-    // Simulate calling handleRating with updated values
-    const updatedIsPass = false;
-    const updatedScore = 0.5;
-    const updatedComment = 'Updated human rating';
-
-    // We need to test the handleRating function directly
-    // Since it's inside the component, we'll capture it through the setTable calls
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    // Simulate calling handleRating
-    const _updatedTable = {
-      ...mockTable,
-      body: [
-        {
-          ...mockTable.body[0],
-          outputs: [
-            {
-              ...mockTable.body[0].outputs[0],
-              gradingResult: {
-                ...mockTable.body[0].outputs[0].gradingResult,
-                pass: updatedIsPass,
-                score: updatedScore,
-                reason: 'Manual result (overrides all other grading results)',
-                comment: updatedComment,
-                componentResults: [
-                  {
-                    assertion: {
-                      type: 'human',
-                    },
-                    comment: updatedComment,
-                    pass: updatedIsPass,
-                    reason: 'Manual result (overrides all other grading results)',
-                    score: updatedScore,
-                  },
-                  {
-                    pass: false,
-                    score: 0,
-                    reason: 'Some other assertion',
-                    assertion: { type: 'contains' as const },
-                  },
-                ],
-              },
-            },
-          ],
-        },
-      ],
-    };
-
-    const existingOutput = mockTable.body[0].outputs[0];
-    const { componentResults: _, ...existingGradingResultWithoutComponents } =
-      existingOutput.gradingResult || {};
-
-    const expectedGradingResult = {
-      ...existingGradingResultWithoutComponents,
-      pass: updatedIsPass,
-      score: updatedScore,
-      reason: 'Manual result (overrides all other grading results)',
-      comment: updatedComment,
+  it('uses filtered position to fetch the page and stable row and prompt to open only the arriving result', async () => {
+    visit('/?rowId=52#details-row-108-prompt-2');
+    const completePage = delayPage();
+    const scroll = vi.spyOn(Element.prototype, 'scrollIntoView');
+    const head = { vars: [], prompts: [prompt, prompt] };
+    const before = { ...row, outputs: [output, { ...output, id: 'stale', text: 'Stale answer' }] };
+    renderTable({ head, body: [before] }, { filterMode: 'failures' });
+    await waitFor(() => expect(offsets()).toEqual(['50']));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    const grade = { pass: false, score: 0, reason: 'Missing city' };
+    const gradingResult = {
+      ...grade,
       componentResults: [
         {
-          pass: updatedIsPass,
-          score: updatedScore,
-          reason: 'Manual result (overrides all other grading results)',
-          comment: updatedComment,
-          assertion: { type: 'human' as const },
-        },
-        {
-          pass: false,
-          score: 0,
-          reason: 'Some other assertion',
-          assertion: { type: 'contains' as const },
+          ...grade,
+          assertion: { type: 'llm-rubric' as const },
+          metadata: { renderedGradingPrompt: 'Does the answer mention Lima?' },
         },
       ],
     };
-
-    // Assert that the componentResults are correctly updated
-    expect(expectedGradingResult.componentResults).toBeDefined();
-    expect(expectedGradingResult.componentResults).toHaveLength(2);
-    expect(expectedGradingResult.componentResults[0].pass).toBe(updatedIsPass);
-    expect(expectedGradingResult.componentResults[0].score).toBe(updatedScore);
-    expect(expectedGradingResult.componentResults[0].comment).toBe(updatedComment);
-    expect(expectedGradingResult.componentResults[0].reason).toBe(
-      'Manual result (overrides all other grading results)',
+    const fresh = {
+      ...row,
+      testIdx: 107,
+      outputs: [output, { ...output, id: 'fresh', text: 'Fresh answer', gradingResult }],
+    };
+    completePage(pageResponse({ head, body: [before, fresh] }));
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.getByText('Fresh answer')).toBeVisible();
+    await waitFor(() =>
+      expect(scroll.mock.contexts).toContain(document.querySelector('tbody tr:nth-child(2)')),
     );
-    expect(expectedGradingResult.componentResults[0].assertion?.type).toBe('human');
-
-    // Assert that the other assertion is preserved
-    expect(expectedGradingResult.componentResults[1].pass).toBe(false);
-    expect(expectedGradingResult.componentResults[1].score).toBe(0);
-    expect(expectedGradingResult.componentResults[1].reason).toBe('Some other assertion');
-    expect(expectedGradingResult.componentResults[1].assertion?.type).toBe('contains');
-  });
-});
-
-describe('ResultsTable Empty State', () => {
-  const defaultProps = {
-    columnVisibility: {},
-    failureFilter: {},
-    filterMode: 'all' as const,
-    maxTextLength: 100,
-    onFailureFilterToggle: vi.fn(),
-    onSearchTextChange: vi.fn(),
-    searchText: '',
-    showStats: true,
-    wordBreak: 'break-word' as const,
-    setFilterMode: vi.fn(),
-    zoom: 1,
-    onResultsContainerScroll: vi.fn(),
-    atInitialVerticalScrollPosition: true,
-  };
-
-  it('should display the "No results found for the current filters." message when filteredResultsCount is 0, isFetching is false, and filters.appliedCount is greater than 0', () => {
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {},
-      evalId: '123',
-      setTable: vi.fn(),
-      table: { head: { prompts: [], vars: [] }, body: [] },
-      version: 4,
-      fetchEvalData: vi.fn(),
-      filteredResultsCount: 0,
-      totalResultsCount: 0,
-      isFetching: false,
-      filters: {
-        values: {
-          filter1: {
-            id: 'filter1',
-            type: 'metric',
-            operator: 'equals',
-            value: 'some_metric',
-            logicOperator: 'or',
-          },
-        },
-        appliedCount: 1,
-        options: {
-          metric: [],
-        },
-      },
-    }));
-
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-    expect(screen.getByText('No results found for the current filters.')).toBeInTheDocument();
-  });
-});
-
-describe('ResultsTable', () => {
-  const defaultProps = {
-    columnVisibility: {},
-    failureFilter: {},
-    filterMode: 'all' as const,
-    maxTextLength: 100,
-    onFailureFilterToggle: vi.fn(),
-    onSearchTextChange: vi.fn(),
-    searchText: '',
-    showStats: true,
-    wordBreak: 'break-word' as const,
-    setFilterMode: vi.fn(),
-    zoom: 1,
-    onResultsContainerScroll: vi.fn(),
-    atInitialVerticalScrollPosition: true,
-  };
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {},
-      evalId: '123',
-      setTable: vi.fn(),
-      table: {
-        head: { prompts: [{ provider: 'test-provider' }], vars: [] },
-        body: [
-          {
-            outputs: [{ pass: true, score: 1, text: 'test output' }],
-            test: {},
-            vars: [],
-          },
-        ],
-      },
-      version: 4,
-      fetchEvalData: vi.fn(),
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: {
-          metric: [],
-        },
-      },
-    }));
+    await userEvent.click(dialog.getByRole('tab', { name: 'Evaluation' }));
+    await userEvent.click(dialog.getByRole('button', { name: 'llm-rubric - Full Grading Prompt' }));
+    expect(dialog.getByText('Does the answer mention Lima?')).toBeVisible();
+    await userEvent.keyboard('{Escape}');
+    const cell = within(screen.getByText('Fresh answer').closest('td')!);
+    await userEvent.click(cell.getByRole('button', { name: details }));
+    expect(location.hash).toBe('#details-row-108-prompt-2');
+    expect(location.search).toBe('?rowId=52');
   });
 
-  it('should pass the debouncedSearchText prop as the searchText to each EvalOutputCell', () => {
-    const debouncedSearchText = 'test search';
-    renderWithProviders(
-      <ResultsTable {...defaultProps} debouncedSearchText={debouncedSearchText} />,
-    );
-    const evalOutputCell = screen.getByTestId('eval-output-cell');
-    expect(evalOutputCell).toHaveAttribute('data-searchtext', debouncedSearchText);
-  });
-});
-
-describe('ResultsTable Search Highlights', () => {
-  const mockTable = {
-    body: [
-      {
-        outputs: [
-          {
-            pass: true,
-            score: 1,
-            text: 'test output',
-          },
-        ],
-        test: {},
-        vars: [],
-      },
-    ],
-    head: {
-      prompts: [{}],
-      vars: [],
-    },
-  };
-
-  const defaultProps = {
-    columnVisibility: {},
-    failureFilter: {},
-    filterMode: 'all' as const,
-    maxTextLength: 100,
-    onFailureFilterToggle: vi.fn(),
-    onSearchTextChange: vi.fn(),
-    searchText: '',
-    showStats: true,
-    wordBreak: 'break-word' as const,
-    setFilterMode: vi.fn(),
-    zoom: 1,
-    onResultsContainerScroll: vi.fn(),
-    atInitialVerticalScrollPosition: true,
-  };
-
-  beforeEach(() => {
-    vi.clearAllMocks();
+  it('preserves loaded row positions while the next page is pending, including legacy rows without testIdx', async () => {
+    const { testIdx: _, ...legacy } = row;
+    delayPage();
+    renderTable({ head, body: [row, legacy as EvaluateTableRow] });
+    await next();
+    expect(offsets()).toEqual(['50']);
+    await userEvent.click(screen.getAllByRole('button', { name: details })[1]);
+    expect(location.hash).toBe('#details-row-2-prompt-1');
+    expect(location.search).toBe('?rowId=2');
   });
 
-  it('correctly updates cell highlights to match the new search term when debouncedSearchText is updated', () => {
-    const newSearchText = 'new search term';
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {},
-      evalId: '123',
-      setTable: vi.fn(),
-      table: mockTable,
-      version: 4,
-      fetchEvalData: vi.fn(),
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: {
-          metric: [],
-        },
-      },
-    }));
-
-    renderWithProviders(<ResultsTable {...defaultProps} debouncedSearchText={newSearchText} />);
-
-    const evalOutputCell = screen.getByTestId('eval-output-cell');
-    expect(evalOutputCell).toHaveAttribute('data-searchtext', newSearchText);
-  });
-});
-
-describe('ResultsTable Regex Handling', () => {
-  const specialRegexChars = '[(*+?^$.{}|)]';
-
-  const mockTable = {
-    body: [
-      {
-        outputs: [
-          {
-            pass: true,
-            score: 1,
-            text: 'test output',
-          },
-        ],
-        test: {},
-        vars: [],
-      },
-    ],
-    head: {
-      prompts: [{}],
-      vars: [],
-    },
-  };
-
-  const defaultProps = {
-    columnVisibility: {},
-    failureFilter: {},
-    filterMode: 'all' as const,
-    maxTextLength: 100,
-    onFailureFilterToggle: vi.fn(),
-    onSearchTextChange: vi.fn(),
-    searchText: '',
-    showStats: true,
-    wordBreak: 'break-word' as const,
-    setFilterMode: vi.fn(),
-    zoom: 1,
-    onResultsContainerScroll: vi.fn(),
-    atInitialVerticalScrollPosition: true,
-  };
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it('should handle special regex characters in debouncedSearchText without throwing errors', () => {
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {},
-      evalId: '123',
-      setTable: vi.fn(),
-      table: mockTable,
-      version: 4,
-      fetchEvalData: vi.fn(),
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: {
-          metric: [],
-        },
-      },
-    }));
-
-    renderWithProviders(<ResultsTable {...defaultProps} debouncedSearchText={specialRegexChars} />);
-
-    const evalOutputCell = screen.getByTestId('eval-output-cell');
-    expect(evalOutputCell).toBeInTheDocument();
-    expect(evalOutputCell).toHaveAttribute('data-searchtext', specialRegexChars);
-  });
-});
-
-describe('ResultsTable Malformed Markdown Handling', () => {
-  const malformedMarkdown = 'This is a test with some \n unclosed <tag>';
-
-  const mockTable = {
-    body: [
-      {
-        outputs: [
-          {
-            pass: true,
-            score: 1,
-            text: 'test output',
-          },
-        ],
-        test: {},
-        vars: [malformedMarkdown],
-      },
-    ],
-    head: {
-      prompts: [
-        {
-          provider: 'test-provider',
-        },
-      ],
-      vars: ['testVar'],
-    },
-  };
-
-  const defaultProps = {
-    columnVisibility: {},
-    failureFilter: {},
-    filterMode: 'all' as const,
-    maxTextLength: 100,
-    onFailureFilterToggle: vi.fn(),
-    onSearchTextChange: vi.fn(),
-    searchText: '',
-    showStats: true,
-    wordBreak: 'break-word' as const,
-    setFilterMode: vi.fn(),
-    zoom: 1,
-    onResultsContainerScroll: vi.fn(),
-    atInitialVerticalScrollPosition: true,
-  };
-
-  it('should render variable cells containing malformed markdown without breaking the UI', () => {
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {},
-      evalId: '123',
-      setTable: vi.fn(),
-      table: mockTable,
-      version: 4,
-      fetchEvalData: vi.fn(),
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: {
-          metric: [],
-        },
-      },
-    }));
-
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    const elementsWithMalformedMarkdown = screen.getAllByText((_content, element) => {
-      if (!element) {
-        return false;
+  it.each(['mode', 'search', 'metric'] as const)(
+    'does not page by a global hash under a %s filter or reuse it after clearing',
+    async (kind) => {
+      visit('/' + hash);
+      if (kind === 'metric') {
+        store
+          .getState()
+          .addFilter({ type: 'metric', operator: 'is_defined', field: 'quality', value: '' });
       }
-      return (
-        element?.textContent?.includes('This is a test with some') &&
-        element?.textContent?.includes('unclosed <tag>')
-      );
-    });
-    expect(elementsWithMalformedMarkdown.length).toBeGreaterThan(0);
-  });
-});
-
-describe('ResultsTable fetchEvalData pagination filters', () => {
-  const defaultProps = {
-    columnVisibility: {},
-    failureFilter: {},
-    filterMode: 'all' as const,
-    maxTextLength: 100,
-    onFailureFilterToggle: vi.fn(),
-    onSearchTextChange: vi.fn(),
-    searchText: '',
-    showStats: true,
-    wordBreak: 'break-word' as const,
-    setFilterMode: vi.fn(),
-    zoom: 1,
-    onResultsContainerScroll: vi.fn(),
-    atInitialVerticalScrollPosition: true,
-  };
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it('should call fetchEvalData with only applied filters when pagination changes', () => {
-    const mockUseTableStore = vi.mocked(useTableStore);
-    const mockFetchEvalData = vi.fn();
-    mockUseTableStore.mockImplementation(() => ({
-      config: {},
-      evalId: '123',
-      setTable: vi.fn(),
-      table: {
-        head: { prompts: [], vars: [] },
-        body: [],
-      },
-      version: 4,
-      fetchEvalData: mockFetchEvalData,
-      isFetching: false,
-      filteredResultsCount: 1,
-      totalResultsCount: 1,
-      filters: {
-        values: {
-          filter1: {
-            id: 'filter1',
-            type: 'metric',
-            operator: 'equals',
-            value: 'metric1',
-            logicOperator: 'or',
-          },
-          filter2: {
-            id: 'filter2',
-            type: 'metric',
-            operator: 'equals',
-            value: '',
-            logicOperator: 'or',
-          },
-        },
-        appliedCount: 1,
-        options: {
-          metric: [],
-        },
-      },
-    }));
-
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    const newPageIndex = 1;
-
-    mockFetchEvalData.mockClear();
-
-    mockUseTableStore.mockImplementationOnce(() => ({
-      config: {},
-      evalId: '123',
-      setTable: vi.fn(),
-      table: {
-        head: { prompts: [], vars: [] },
-        body: [],
-      },
-      version: 4,
-      fetchEvalData: mockFetchEvalData,
-      isFetching: false,
-      filteredResultsCount: 1,
-      totalResultsCount: 1,
-      filters: {
-        values: {
-          filter1: {
-            id: 'filter1',
-            type: 'metric',
-            operator: 'equals',
-            value: 'metric1',
-            logicOperator: 'or',
-          },
-          filter2: {
-            id: 'filter2',
-            type: 'metric',
-            operator: 'equals',
-            value: '',
-            logicOperator: 'or',
-          },
-        },
-        appliedCount: 1,
-        options: {
-          metric: [],
-        },
-      },
-    }));
-
-    act(() => {
-      mockFetchEvalData('123', {
-        pageIndex: newPageIndex,
-        pageSize: 50,
-        filterMode: 'all',
-        searchText: '',
-        filters: [
-          {
-            id: 'filter1',
-            type: 'metric',
-            operator: 'equals',
-            value: 'metric1',
-            logicOperator: 'or',
-          },
-        ],
-        skipSettingEvalId: true,
+      const view = renderTable(table, {
+        filterMode: kind === 'mode' ? 'failures' : 'all',
+        debouncedSearchText: kind === 'search' ? 'hello' : undefined,
       });
-    });
-
-    expect(mockFetchEvalData).toHaveBeenCalledTimes(1);
-    expect(mockFetchEvalData).toHaveBeenCalledWith('123', {
-      pageIndex: newPageIndex,
-      pageSize: 50,
-      filterMode: 'all',
-      searchText: '',
-      filters: [
-        {
-          id: 'filter1',
-          type: 'metric',
-          operator: 'equals',
-          value: 'metric1',
-          logicOperator: 'or',
-        },
-      ],
-      skipSettingEvalId: true,
-    });
-  });
-});
-
-describe('ResultsTable Pagination', () => {
-  const defaultProps = {
-    columnVisibility: {},
-    failureFilter: {},
-    filterMode: 'all' as const,
-    maxTextLength: 100,
-    onFailureFilterToggle: vi.fn(),
-    onSearchTextChange: vi.fn(),
-    searchText: '',
-    showStats: true,
-    wordBreak: 'break-word' as const,
-    setFilterMode: vi.fn(),
-    zoom: 1,
-    onResultsContainerScroll: vi.fn(),
-    atInitialVerticalScrollPosition: true,
-  };
-
-  it('should render pagination controls when totalResultsCount is greater than 10', () => {
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {},
-      evalId: '123',
-      setTable: vi.fn(),
-      table: {
-        body: [],
-        head: {
-          prompts: [],
-          vars: [],
-        },
-      },
-      version: 4,
-      fetchEvalData: vi.fn(),
-      filteredResultsCount: 25,
-      totalResultsCount: 25,
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: {
-          metric: [],
-        },
-      },
-    }));
-
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-    const paginationElement = screen.getByText(/results per page/i);
-    expect(paginationElement).toBeInTheDocument();
-  });
-
-  it('should never offer a page size that exceeds the server cap', async () => {
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {},
-      evalId: '123',
-      setTable: vi.fn(),
-      table: {
-        body: [],
-        head: {
-          prompts: [],
-          vars: [],
-        },
-      },
-      version: 4,
-      fetchEvalData: vi.fn(),
-      filteredResultsCount: EVAL_TABLE_MAX_PAGE_SIZE + 1,
-      totalResultsCount: EVAL_TABLE_MAX_PAGE_SIZE + 1,
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: {
-          metric: [],
-        },
-      },
-    }));
-
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    const trigger = screen.getByLabelText(/results per page/i);
-    await act(async () => {
-      await userEvent.click(trigger);
-    });
-
-    const options = await screen.findAllByRole('option');
-    expect(options.length).toBeGreaterThan(0);
-    for (const option of options) {
-      expect(Number(option.textContent)).toBeLessThanOrEqual(EVAL_TABLE_MAX_PAGE_SIZE);
-    }
-  });
-
-  it('should keep the pagination footer pinned for short tables', () => {
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {},
-      evalId: '123',
-      setTable: vi.fn(),
-      table: {
-        body: [],
-        head: {
-          prompts: [],
-          vars: [],
-        },
-      },
-      version: 4,
-      fetchEvalData: vi.fn(),
-      filteredResultsCount: 1,
-      totalResultsCount: 1,
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: {
-          metric: [],
-        },
-      },
-    }));
-
-    const { container } = renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    expect(container.querySelector('#results-table-container')).toHaveStyle({
-      minHeight: '0px',
-    });
-    expect(container.querySelector('.pagination')).toHaveClass('sticky', 'bottom-0', 'shrink-0');
-  });
-});
-
-describe('ResultsTable BaseNumberInput onChange undefined', () => {
-  const defaultProps = {
-    columnVisibility: {},
-    failureFilter: {},
-    filterMode: 'all' as const,
-    maxTextLength: 100,
-    onFailureFilterToggle: vi.fn(),
-    onSearchTextChange: vi.fn(),
-    searchText: '',
-    showStats: true,
-    wordBreak: 'break-word' as const,
-    setFilterMode: vi.fn(),
-    zoom: 1,
-  };
-
-  it('should not set page when BaseNumberInput onChange receives undefined', async () => {
-    const mockSetPagination = vi.fn();
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {},
-      evalId: '123',
-      setTable: vi.fn(),
-      table: { head: { prompts: [], vars: [] }, body: [] },
-      version: 4,
-      fetchEvalData: vi.fn(),
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: {
-          metric: [],
-        },
-      },
-      setPagination: mockSetPagination,
-      filteredResultsCount: 100,
-    }));
-
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    const input = screen.getByRole('spinbutton');
-    await act(async () => {
-      await userEvent.clear(input);
-      await userEvent.tab();
-    });
-
-    expect(mockSetPagination).not.toHaveBeenCalled();
-  });
-});
-
-describe('ResultsTable Non-Numeric Input Handling', () => {
-  const defaultProps = {
-    columnVisibility: {},
-    failureFilter: {},
-    filterMode: 'all' as const,
-    maxTextLength: 100,
-    onFailureFilterToggle: vi.fn(),
-    onSearchTextChange: vi.fn(),
-    searchText: '',
-    showStats: true,
-    wordBreak: 'break-word' as const,
-    setFilterMode: vi.fn(),
-    zoom: 1,
-  };
-
-  it('should not update pagination when non-numeric input is entered in the page navigator', async () => {
-    const setPaginationMock = vi.fn();
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {},
-      evalId: '123',
-      setTable: vi.fn(),
-      table: { head: { prompts: [], vars: [] }, body: [] },
-      version: 4,
-      fetchEvalData: vi.fn(),
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: {
-          metric: [],
-        },
-      },
-      filteredResultsCount: 25,
-      totalResultsCount: 25,
-      setPagination: setPaginationMock,
-    }));
-
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    const inputElement = screen.getByRole('spinbutton');
-    await act(async () => {
-      await userEvent.type(inputElement, 'abc');
-    });
-
-    expect(setPaginationMock).not.toHaveBeenCalled();
-  });
-});
-
-describe('ResultsTable Zoom and Scroll Position', () => {
-  const mockTable = {
-    body: [
-      {
-        outputs: [
-          {
-            pass: true,
-            score: 1,
-            text: 'test output',
-          },
-        ],
-        test: {},
-        vars: [],
-      },
-    ],
-    head: {
-      prompts: [
-        {
-          metrics: {
-            testPassCount: 1,
-            testFailCount: 0,
-          },
-          provider: 'test-provider',
-        },
-      ],
-      vars: [],
-    },
-  };
-
-  const defaultProps = {
-    columnVisibility: {},
-    failureFilter: {},
-    filterMode: 'all' as const,
-    maxTextLength: 100,
-    onFailureFilterToggle: vi.fn(),
-    onSearchTextChange: vi.fn(),
-    searchText: '',
-    showStats: true,
-    wordBreak: 'break-word' as const,
-    setFilterMode: vi.fn(),
-    zoom: 1,
-    onResultsContainerScroll: vi.fn(),
-    atInitialVerticalScrollPosition: true,
-  };
-
-  beforeEach(() => {
-    vi.mocked(useResultsViewSettingsStore).mockImplementation(() => ({
-      inComparisonMode: false,
-      renderMarkdown: true,
-    }));
-
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {},
-      evalId: '123',
-      setTable: vi.fn(),
-      table: mockTable,
-      version: 4,
-      fetchEvalData: vi.fn(),
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: {
-          metric: [],
-        },
-      },
-      filteredResultsCount: 1,
-      isFetching: false,
-      totalResultsCount: 1,
-    }));
-  });
-
-  it('should maintain scroll position and focused element when zoom changes', () => {
-    const { container, rerender } = renderWithProviders(<ResultsTable {...defaultProps} />);
-    const tableContainer = container.querySelector('#results-table-container') as HTMLDivElement;
-    const initialScrollTop = 100;
-    tableContainer.scrollTop = initialScrollTop;
-
-    const cellToFocus = container.querySelector('td');
-    if (cellToFocus) {
-      cellToFocus.focus();
-    }
-
-    act(() => {
-      rerender(<ResultsTable {...defaultProps} zoom={1.5} />);
-    });
-
-    expect(tableContainer.scrollTop).toBe(initialScrollTop);
-    if (cellToFocus) {
-      expect(document.activeElement).toBe(cellToFocus);
-    }
-  });
-});
-
-describe('ResultsTable Filtered Metrics Display', () => {
-  const mockTable = {
-    body: Array(10).fill({
-      outputs: [
-        {
-          pass: true,
-          score: 1,
-          text: 'test output',
-        },
-      ],
-      test: {},
-      vars: [],
-    }),
-    head: {
-      prompts: [
-        {
-          metrics: {
-            cost: 1.23456,
-            namedScores: {},
-            testPassCount: 10,
-            testFailCount: 0,
-            tokenUsage: {
-              completion: 500,
-              total: 1000,
-            },
-            totalLatencyMs: 2000,
-          },
-          provider: 'test-provider',
-        },
-      ],
-      vars: [],
-    },
-  };
-
-  const defaultProps = {
-    columnVisibility: {},
-    failureFilter: {},
-    filterMode: 'all' as const,
-    maxTextLength: 100,
-    onFailureFilterToggle: vi.fn(),
-    onSearchTextChange: vi.fn(),
-    searchText: '',
-    showStats: true,
-    wordBreak: 'break-word' as const,
-    setFilterMode: vi.fn(),
-    zoom: 1,
-    onResultsContainerScroll: vi.fn(),
-    atInitialVerticalScrollPosition: true,
-  };
-
-  beforeEach(() => {
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {},
-      evalId: '123',
-      inComparisonMode: false,
-      setTable: vi.fn(),
-      table: {
-        ...mockTable,
-        head: {
-          ...mockTable.head,
-          prompts: [
-            {
-              ...mockTable.head.prompts[0],
-              metrics: {
-                cost: 1.23456,
-                namedScores: {},
-                testPassCount: 10,
-                testFailCount: 0,
-                tokenUsage: {
-                  completion: 500,
-                  total: 1000,
-                },
-                totalLatencyMs: 2000,
-              },
-            },
-          ],
-        },
-      },
-      version: 4,
-      renderMarkdown: true,
-      fetchEvalData: vi.fn(),
-      filters: {
-        values: {
-          filter1: {
-            id: 'filter1',
-            type: 'metric',
-            operator: 'equals',
-            value: 'some_metric',
-            logicOperator: 'or',
-          },
-        },
-        appliedCount: 1,
-        options: {
-          metric: [],
-        },
-      },
-      filteredMetrics: [
-        {
-          cost: 0.61728,
-          namedScores: {},
-          testPassCount: 5,
-          testFailCount: 0,
-          tokenUsage: {
-            completion: 250,
-            total: 500,
-          },
-          totalLatencyMs: 1000,
-        },
-      ],
-    }));
-  });
-
-  it('displays both total and filtered metrics with correct formatting and tooltips when filters are applied', () => {
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    expect(screen.getByText('Total Cost:')).toBeInTheDocument();
-    expect(screen.getByText('$1.23')).toBeInTheDocument();
-
-    const filteredCostElement = screen.getByText('($0.6173 filtered)');
-    expect(filteredCostElement).toBeInTheDocument();
-    expect(filteredCostElement.style.fontSize).toBe('0.9em');
-    expect(filteredCostElement).toHaveStyle('color: #666');
-    expect(filteredCostElement).toHaveStyle('margin-left: 4px');
-
-    expect(screen.getByText('Total Tokens:')).toBeInTheDocument();
-    expect(screen.getByText('Total Tokens:').parentElement).toHaveTextContent('1,000');
-
-    const totalTokensRow = screen.getByText('Total Tokens:').parentElement;
-    expect(totalTokensRow).not.toBeNull();
-    const filteredTokensElement = within(totalTokensRow as HTMLElement).getByText('(500 filtered)');
-    expect(filteredTokensElement).toBeInTheDocument();
-    expect(filteredTokensElement.style.fontSize).toBe('0.9em');
-    expect(filteredTokensElement).toHaveStyle('color: #666');
-    expect(filteredTokensElement).toHaveStyle('margin-left: 4px');
-
-    expect(screen.getByText('Avg Latency:')).toBeInTheDocument();
-    expect(screen.getByText('200ms')).toBeInTheDocument();
-    expect(screen.getByLabelText('200 ms')).toBeInTheDocument();
-    const filteredLatencyElement = screen.getByText('(200ms filtered)');
-    expect(filteredLatencyElement).toBeInTheDocument();
-    expect(filteredLatencyElement.style.fontSize).toBe('0.9em');
-  });
-
-  it('displays filtered totals separately for target, attacker, and grading tokens', () => {
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: { redteam: {} },
-      evalId: '123',
-      inComparisonMode: false,
-      setTable: vi.fn(),
-      table: {
-        ...mockTable,
-        head: {
-          ...mockTable.head,
-          prompts: [
-            {
-              ...mockTable.head.prompts[0],
-              metrics: {
-                ...mockTable.head.prompts[0].metrics,
-                tokenUsage: {
-                  total: 1000,
-                  attacker: { total: 200 },
-                  assertions: { total: 100 },
-                },
-              },
-            },
-          ],
-        },
-      },
-      version: 4,
-      renderMarkdown: true,
-      fetchEvalData: vi.fn(),
-      filters: {
-        values: {},
-        appliedCount: 1,
-        options: { metric: [] },
-      },
-      filteredMetrics: [
-        {
-          cost: 0.61728,
-          namedScores: {},
-          testPassCount: 5,
-          testFailCount: 0,
-          tokenUsage: {
-            total: 500,
-            attacker: { total: 80 },
-            assertions: { total: 20 },
-          },
-          totalLatencyMs: 1000,
-        },
-      ],
-    }));
-
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    expect(screen.getByText('Total Tokens:').parentElement).toHaveTextContent(
-      'Total Tokens: 1,300(600 filtered)',
-    );
-    expect(screen.getByText('Target Tokens:').parentElement).toHaveTextContent(
-      'Target Tokens: 1,000(500 filtered)',
-    );
-    expect(screen.getByText('Attacker Tokens:').parentElement).toHaveTextContent(
-      'Attacker Tokens: 200(80 filtered)',
-    );
-    expect(screen.getByText('Grading Tokens:').parentElement).toHaveTextContent(
-      'Grading Tokens: 100(20 filtered)',
-    );
-    expect(screen.getByText('Avg Tokens:').parentElement).toHaveTextContent(
-      'Avg Tokens: 130(120 filtered)',
-    );
-  });
-});
-
-describe('ResultsTable - No Filters Applied', () => {
-  const mockTable = {
-    body: Array(10).fill({
-      outputs: [
-        {
-          pass: true,
-          score: 1,
-          text: 'test output',
-        },
-      ],
-      test: {},
-      vars: [],
-    }),
-    head: {
-      prompts: [
-        {
-          metrics: {
-            cost: 1.23456,
-            namedScores: {},
-            testPassCount: 10,
-            testFailCount: 0,
-            tokenUsage: {
-              completion: 500,
-              total: 1000,
-            },
-            totalLatencyMs: 2000,
-          },
-          provider: 'test-provider',
-        },
-      ],
-      vars: [],
-    },
-  };
-
-  const defaultProps = {
-    columnVisibility: {},
-    failureFilter: {},
-    filterMode: 'all' as const,
-    maxTextLength: 100,
-    onFailureFilterToggle: vi.fn(),
-    onSearchTextChange: vi.fn(),
-    searchText: '',
-    showStats: true,
-    wordBreak: 'break-word' as const,
-    setFilterMode: vi.fn(),
-    zoom: 1,
-    onResultsContainerScroll: vi.fn(),
-    atInitialVerticalScrollPosition: true,
-  };
-
-  beforeEach(() => {
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {},
-      evalId: '123',
-      setTable: vi.fn(),
-      table: mockTable,
-      version: 4,
-      fetchEvalData: vi.fn(),
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: {
-          metric: [],
-        },
-      },
-    }));
-  });
-
-  it('should display only total metrics and not display filtered metrics when no filters are applied', () => {
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    expect(screen.getByText('Total Cost:')).toBeInTheDocument();
-    expect(screen.getByText('$1.23')).toBeInTheDocument();
-
-    expect(screen.getByText('Total Tokens:')).toBeInTheDocument();
-    expect(screen.getByText('Total Tokens:').parentElement).toHaveTextContent('1,000');
-
-    expect(screen.getByText('Avg Latency:')).toBeInTheDocument();
-    expect(screen.getByText('200ms')).toBeInTheDocument();
-    expect(screen.getByLabelText('200 ms')).toBeInTheDocument();
-
-    const filteredMetricElements = screen.queryAllByTestId('filtered-metric');
-    expect(filteredMetricElements.length).toBe(0);
-
-    const filteredMetricSpan = screen.queryAllByRole('tooltip', {
-      name: /filtered/i,
-    });
-    expect(filteredMetricSpan.length).toBe(0);
-
-    const filteredCostSpan = screen.queryAllByText(/filtered/i);
-    expect(filteredCostSpan.length).toBe(0);
-
-    const filteredTokenSpan = screen.queryAllByText(/filtered/i);
-    expect(filteredTokenSpan.length).toBe(0);
-
-    const filteredSpan = screen.queryAllByTestId('filtered-span');
-    expect(filteredSpan.length).toBe(0);
-  });
-});
-
-describe('ResultsTable Pass Rate Display', () => {
-  const mockTable = {
-    body: Array(10).fill({
-      outputs: [
-        {
-          pass: true,
-          score: 1,
-          text: 'test output',
-        },
-      ],
-      test: {},
-      vars: [],
-    }),
-    head: {
-      prompts: [
-        {
-          metrics: {
-            testPassCount: 5,
-            testFailCount: 5,
-          },
-          provider: 'test-provider',
-        },
-      ],
-      vars: [],
-    },
-  };
-
-  const defaultProps = {
-    columnVisibility: {},
-    failureFilter: {},
-    filterMode: 'all' as const,
-    maxTextLength: 100,
-    onFailureFilterToggle: vi.fn(),
-    onSearchTextChange: vi.fn(),
-    searchText: '',
-    showStats: true,
-    wordBreak: 'break-word' as const,
-    setFilterMode: vi.fn(),
-    zoom: 1,
-    onResultsContainerScroll: vi.fn(),
-    atInitialVerticalScrollPosition: true,
-  };
-
-  beforeEach(() => {
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {},
-      evalId: '123',
-      inComparisonMode: false,
-      setTable: vi.fn(),
-      table: mockTable,
-      version: 4,
-      renderMarkdown: true,
-      fetchEvalData: vi.fn(),
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: {
-          metric: [],
-        },
-      },
-    }));
-  });
-
-  it('displays 0% filtered pass rate when filtered results have zero test cases but total results have some', () => {
-    const mockTableWithZeroFilteredTestCases = {
-      body: Array(10).fill({
-        outputs: [
-          {
-            pass: true,
-            score: 1,
-            text: 'test output',
-          },
-        ],
-        test: {},
-        vars: [],
-      }),
-      head: {
-        prompts: [
-          {
-            metrics: {
-              testPassCount: 5,
-              testFailCount: 5,
-            },
-            provider: 'test-provider',
-          },
-        ],
-        vars: [],
-      },
-    };
-
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {},
-      evalId: '123',
-      inComparisonMode: false,
-      setTable: vi.fn(),
-      table: mockTableWithZeroFilteredTestCases,
-      version: 4,
-      renderMarkdown: true,
-      fetchEvalData: vi.fn(),
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: {
-          metric: [],
-        },
-      },
-      filteredMetrics: [
-        {
-          testPassCount: 0,
-          testFailCount: 0,
-        },
-      ],
-    }));
-
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-    expect(screen.getByText('0.00% passing')).toBeInTheDocument();
-  });
-});
-
-describe('ResultsTable Pass Rate Highlighting', () => {
-  const mockTable = {
-    body: Array(10).fill({
-      outputs: [
-        {
-          pass: true,
-          score: 1,
-          text: 'test output',
-        },
-      ],
-      test: {},
-      vars: [],
-    }),
-    head: {
-      prompts: [
-        {
-          metrics: {
-            cost: 1.23456,
-            namedScores: {},
-            testPassCount: 5,
-            testFailCount: 5,
-            tokenUsage: {
-              completion: 500,
-              total: 1000,
-            },
-            totalLatencyMs: 2000,
-          },
-          provider: 'test-provider',
-        },
-      ],
-      vars: [],
-    },
-  };
-
-  const defaultProps = {
-    columnVisibility: {},
-    failureFilter: {},
-    filterMode: 'all' as const,
-    maxTextLength: 100,
-    onFailureFilterToggle: vi.fn(),
-    onSearchTextChange: vi.fn(),
-    searchText: '',
-    showStats: true,
-    wordBreak: 'break-word' as const,
-    setFilterMode: vi.fn(),
-    zoom: 1,
-    onResultsContainerScroll: vi.fn(),
-    atInitialVerticalScrollPosition: true,
-  };
-
-  beforeEach(() => {
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {},
-      evalId: '123',
-      inComparisonMode: false,
-      setTable: vi.fn(),
-      table: mockTable,
-      version: 4,
-      renderMarkdown: true,
-      fetchEvalData: vi.fn(),
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: {
-          metric: [],
-        },
-      },
-    }));
-  });
-
-  it('highlights 0% filtered pass rate with success-0 class when total pass rate is non-zero', () => {
-    const mockTableWithZeroFilteredPassRate = {
-      ...mockTable,
-      head: {
-        prompts: [
-          {
-            metrics: {
-              cost: 1.23456,
-              namedScores: {},
-              testPassCount: 5,
-              testFailCount: 5,
-              tokenUsage: {
-                completion: 500,
-                total: 1000,
-              },
-              totalLatencyMs: 2000,
-            },
-            provider: 'test-provider',
-          },
-        ],
-        vars: [],
-      },
-    };
-
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {},
-      evalId: '123',
-      inComparisonMode: false,
-      setTable: vi.fn(),
-      table: mockTableWithZeroFilteredPassRate,
-      version: 4,
-      renderMarkdown: true,
-      fetchEvalData: vi.fn(),
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: {
-          metric: [],
-        },
-      },
-      filteredMetrics: [
-        {
-          cost: 0,
-          testPassCount: 0,
-          testFailCount: 10,
-          tokenUsage: {
-            completion: 0,
-            total: 0,
-          },
-          totalLatencyMs: 0,
-        },
-      ],
-    }));
-
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    const passRatePill = screen.getByText(/0\.00% passing/i).closest('div');
-    expect(passRatePill).toHaveClass('success-0');
-  });
-});
-
-describe('ResultsTable Filtered vs Total Pass Rate Highlighting', () => {
-  const mockTable = {
-    body: Array(10).fill({
-      outputs: [
-        {
-          pass: true,
-          score: 1,
-          text: 'test output',
-        },
-      ],
-      test: {},
-      vars: [],
-    }),
-    head: {
-      prompts: [
-        {
-          metrics: {
-            cost: 1.23456,
-            namedScores: {},
-            testPassCount: 10,
-            testFailCount: 0,
-            tokenUsage: {
-              completion: 500,
-              total: 1000,
-            },
-            totalLatencyMs: 2000,
-          },
-          provider: 'test-provider',
-        },
-        {
-          metrics: {
-            cost: 1.23456,
-            namedScores: {},
-            testPassCount: 8,
-            testFailCount: 2,
-            tokenUsage: {
-              completion: 500,
-              total: 1000,
-            },
-            totalLatencyMs: 2000,
-          },
-          provider: 'test-provider',
-        },
-      ],
-      vars: [],
-    },
-  };
-
-  const defaultProps = {
-    columnVisibility: {},
-    failureFilter: {},
-    filterMode: 'all' as const,
-    maxTextLength: 100,
-    onFailureFilterToggle: vi.fn(),
-    onSearchTextChange: vi.fn(),
-    searchText: '',
-    showStats: true,
-    wordBreak: 'break-word' as const,
-    setFilterMode: vi.fn(),
-    zoom: 1,
-    onResultsContainerScroll: vi.fn(),
-    atInitialVerticalScrollPosition: true,
-  };
-
-  beforeEach(() => {
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {},
-      evalId: '123',
-      inComparisonMode: false,
-      setTable: vi.fn(),
-      table: mockTable,
-      version: 4,
-      renderMarkdown: true,
-      fetchEvalData: vi.fn(),
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: {
-          metric: [],
-        },
-      },
-      filterMode: 'all',
-      filteredResultsCount: 10,
-      totalResultsCount: 10,
-    }));
-  });
-
-  it('should display the correct pass rate and tooltip when filtered results have 100% pass rate but total results have a lower pass rate', async () => {
-    const mockTableWithFilteredPassRate = {
-      body: Array(10).fill({
-        outputs: [
-          {
-            pass: true,
-            score: 1,
-            text: 'test output',
-          },
-        ],
-        test: {},
-        vars: [],
-      }),
-      head: {
-        prompts: [
-          {
-            metrics: {
-              cost: 1.23456,
-              namedScores: {},
-              testPassCount: 10,
-              testFailCount: 0,
-              tokenUsage: {
-                completion: 500,
-                total: 1000,
-              },
-              totalLatencyMs: 2000,
-            },
-            provider: 'test-provider',
-          },
-          {
-            metrics: {
-              cost: 1.23456,
-              namedScores: {},
-              testPassCount: 8,
-              testFailCount: 2,
-              tokenUsage: {
-                completion: 500,
-                total: 1000,
-              },
-              totalLatencyMs: 2000,
-            },
-            provider: 'test-provider',
-          },
-        ],
-        vars: [],
-      },
-    };
-
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {},
-      evalId: '123',
-      inComparisonMode: false,
-      setTable: vi.fn(),
-      table: mockTableWithFilteredPassRate,
-      version: 4,
-      renderMarkdown: true,
-      fetchEvalData: vi.fn(),
-      filters: {
-        values: {
-          testFilter: {
-            id: 'testFilter',
-            type: 'metric',
-            operator: 'equals',
-            value: 'test',
-            logicOperator: 'and',
-          },
-        },
-        appliedCount: 1,
-        options: {
-          metric: [],
-        },
-      },
-      filterMode: 'all',
-      filteredResultsCount: 10,
-      totalResultsCount: 10,
-      filteredMetrics: [
-        null,
-        {
-          cost: 1.0,
-          namedScores: {},
-          testPassCount: 10,
-          testFailCount: 0,
-          tokenUsage: {
-            completion: 500,
-            total: 1000,
-          },
-          totalLatencyMs: 2000,
-        },
-      ],
-    }));
-
-    const user = userEvent.setup();
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    const passRateElement = screen.getAllByText(/100.00% passing/)[1];
-    expect(passRateElement).toBeInTheDocument();
-
-    await user.hover(passRateElement);
-
-    await waitFor(() => {
-      const tooltip = screen.getByRole('tooltip');
-      expect(tooltip).toHaveTextContent(
-        'Filtered: 10/10 passing (100.00%). Total: 8/10 passing (80.00%)',
-      );
-    });
-  });
-});
-
-describe('ResultsTable Header Column Updates on Eval Switch', () => {
-  const defaultProps = {
-    columnVisibility: {},
-    failureFilter: {},
-    filterMode: 'all' as const,
-    maxTextLength: 100,
-    onFailureFilterToggle: vi.fn(),
-    onSearchTextChange: vi.fn(),
-    searchText: '',
-    showStats: false,
-    wordBreak: 'break-word' as const,
-    setFilterMode: vi.fn(),
-    zoom: 1,
-    onResultsContainerScroll: vi.fn(),
-    atInitialVerticalScrollPosition: true,
-  };
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
-  // Note: Testing rerender() behavior with mocked Zustand stores doesn't work well because
-  // React's useMemo caches persist across rerenders. The actual fix uses key={evalId} on
-  // ResultsTable in ResultsView.tsx, which forces a complete remount and clears all caches.
-  // The tests below use unmount/remount to simulate this key-based remounting behavior.
-
-  it('should show correct column headers after remount with different eval (simulates key={evalId})', () => {
-    // First eval: NAICS classifier with location-based variables
-    const firstEvalTable = {
-      body: [
-        {
-          outputs: [{ pass: true, score: 1, text: 'output 1' }],
-          test: {},
-          vars: ['https://example.com', 'New York', 'NY'],
-        },
-      ],
-      head: {
-        prompts: [{ provider: 'openai:gpt-4' }],
-        vars: ['website_url', 'city', 'state'],
-      },
-    };
-
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {},
-      evalId: 'eval-naics-123',
-      setTable: vi.fn(),
-      table: firstEvalTable,
-      version: 4,
-      fetchEvalData: vi.fn(),
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: { metric: [] },
-      },
-    }));
-
-    const { unmount } = renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    // Verify first eval's column headers are present
-    expect(screen.getByText('website_url')).toBeInTheDocument();
-    expect(screen.getByText('city')).toBeInTheDocument();
-    expect(screen.getByText('state')).toBeInTheDocument();
-
-    // Unmount simulates what happens when key={evalId} changes in ResultsView
-    unmount();
-
-    // Second eval: Customer support with different variables
-    const secondEvalTable = {
-      body: [
-        {
-          outputs: [{ pass: true, score: 1, text: 'output 2' }],
-          test: {},
-          vars: ['Hello, I need help', 'session-abc-123'],
-        },
-      ],
-      head: {
-        prompts: [{ provider: 'openai:gpt-4' }],
-        vars: ['prompt', 'sessionId'],
-      },
-    };
-
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {},
-      evalId: 'eval-support-456',
-      setTable: vi.fn(),
-      table: secondEvalTable,
-      version: 4,
-      fetchEvalData: vi.fn(),
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: { metric: [] },
-      },
-    }));
-
-    // Fresh mount with new eval data (simulates what happens when key={evalId} changes)
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    // Verify second eval's column headers are present
-    expect(screen.getByText('prompt')).toBeInTheDocument();
-    expect(screen.getByText('sessionId')).toBeInTheDocument();
-
-    // Verify first eval's columns are NOT present (they should be gone)
-    expect(screen.queryByText('website_url')).not.toBeInTheDocument();
-    expect(screen.queryByText('city')).not.toBeInTheDocument();
-    expect(screen.queryByText('state')).not.toBeInTheDocument();
-  });
-
-  it('should show correct prompt column headers after remount (simulates key={evalId})', () => {
-    // First eval: Single prompt
-    const firstEvalTable = {
-      body: [
-        {
-          outputs: [{ pass: true, score: 1, text: 'output 1' }],
-          test: {},
-          vars: ['input1'],
-        },
-      ],
-      head: {
-        prompts: [
-          {
-            provider: 'openai:gpt-4',
-            label: 'GPT-4 Classifier',
-          },
-        ],
-        vars: ['input'],
-      },
-    };
-
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {},
-      evalId: 'eval-single-prompt',
-      setTable: vi.fn(),
-      table: firstEvalTable,
-      version: 4,
-      fetchEvalData: vi.fn(),
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: { metric: [] },
-      },
-    }));
-
-    const { unmount } = renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    // Verify first eval's prompt column header
-    expect(screen.getByText('GPT-4 Classifier')).toBeInTheDocument();
-
-    unmount();
-
-    // Second eval: Multiple prompts with different labels
-    const secondEvalTable = {
-      body: [
-        {
-          outputs: [
-            { pass: true, score: 1, text: 'output from claude' },
-            { pass: false, score: 0, text: 'output from gemini' },
-          ],
-          test: {},
-          vars: ['input2'],
-        },
-      ],
-      head: {
-        prompts: [
-          {
-            provider: 'anthropic:claude-3',
-            label: 'Claude Assistant',
-          },
-          {
-            provider: 'google:gemini-pro',
-            label: 'Gemini Helper',
-          },
-        ],
-        vars: ['query'],
-      },
-    };
-
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {},
-      evalId: 'eval-multi-prompt',
-      setTable: vi.fn(),
-      table: secondEvalTable,
-      version: 4,
-      fetchEvalData: vi.fn(),
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: { metric: [] },
-      },
-    }));
-
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    // Verify second eval's prompt column headers
-    expect(screen.getByText('Claude Assistant')).toBeInTheDocument();
-    expect(screen.getByText('Gemini Helper')).toBeInTheDocument();
-
-    // Verify first eval's prompt column is NOT present
-    expect(screen.queryByText('GPT-4 Classifier')).not.toBeInTheDocument();
-  });
-
-  it('should handle column count changes after remount (simulates key={evalId})', () => {
-    // First eval: Many variable columns
-    const manyColumnsTable = {
-      body: [
-        {
-          outputs: [{ pass: true, score: 1, text: 'output' }],
-          test: {},
-          vars: ['val1', 'val2', 'val3', 'val4', 'val5'],
-        },
-      ],
-      head: {
-        prompts: [{ provider: 'openai:gpt-4' }],
-        vars: ['col1', 'col2', 'col3', 'col4', 'col5'],
-      },
-    };
-
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {},
-      evalId: 'eval-many-cols',
-      setTable: vi.fn(),
-      table: manyColumnsTable,
-      version: 4,
-      fetchEvalData: vi.fn(),
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: { metric: [] },
-      },
-    }));
-
-    const { unmount } = renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    // Verify all columns are present
-    expect(screen.getByText('col1')).toBeInTheDocument();
-    expect(screen.getByText('col2')).toBeInTheDocument();
-    expect(screen.getByText('col3')).toBeInTheDocument();
-    expect(screen.getByText('col4')).toBeInTheDocument();
-    expect(screen.getByText('col5')).toBeInTheDocument();
-
-    unmount();
-
-    // Second eval: Just one variable column
-    const fewColumnsTable = {
-      body: [
-        {
-          outputs: [{ pass: true, score: 1, text: 'output' }],
-          test: {},
-          vars: ['single value'],
-        },
-      ],
-      head: {
-        prompts: [{ provider: 'openai:gpt-4' }],
-        vars: ['onlyColumn'],
-      },
-    };
-
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {},
-      evalId: 'eval-few-cols',
-      setTable: vi.fn(),
-      table: fewColumnsTable,
-      version: 4,
-      fetchEvalData: vi.fn(),
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: { metric: [] },
-      },
-    }));
-
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    // Verify only the new column is present
-    expect(screen.getByText('onlyColumn')).toBeInTheDocument();
-
-    // Verify old columns are gone
-    expect(screen.queryByText('col1')).not.toBeInTheDocument();
-    expect(screen.queryByText('col2')).not.toBeInTheDocument();
-    expect(screen.queryByText('col3')).not.toBeInTheDocument();
-    expect(screen.queryByText('col4')).not.toBeInTheDocument();
-    expect(screen.queryByText('col5')).not.toBeInTheDocument();
-  });
-});
-
-describe('ResultsTable handleRating - Toggle off (null isPass) behavior', () => {
-  let mockSetTable: ReturnType<typeof vi.fn>;
-  let mockCallApi: any;
-
-  const createMockTableWithHumanAssertion = () => ({
-    body: [
-      {
-        outputs: [
-          {
-            id: 'test-output-1',
-            pass: true,
-            score: 1,
-            text: 'test output',
-            latencyMs: 100,
-            cost: 0.01,
-            failureReason: 0,
-            namedScores: {},
-            gradingResult: {
-              pass: true,
-              score: 1,
-              reason: 'Manual result (overrides all other grading results)',
-              comment: 'User comment',
-              componentResults: [
-                {
-                  pass: false,
-                  score: 0.5,
-                  reason: 'Automated assertion',
-                  assertion: { type: 'contains' as const, value: 'test' },
-                },
-                {
-                  pass: true,
-                  score: 1,
-                  reason: 'Manual result (overrides all other grading results)',
-                  comment: 'User comment',
-                  assertion: { type: 'human' as const },
-                },
-              ],
-            },
-          },
-        ],
-        test: {},
-        vars: [],
-        testIdx: 0,
-      },
-    ],
-    head: {
-      prompts: [
-        {
-          metrics: {
-            testPassCount: 1,
-            testFailCount: 0,
-          },
-          provider: 'test-provider',
-        },
-      ],
-      vars: [],
-    },
-  });
-
-  const defaultProps = {
-    columnVisibility: {},
-    failureFilter: {},
-    filterMode: 'all' as const,
-    maxTextLength: 100,
-    onFailureFilterToggle: vi.fn(),
-    onSearchTextChange: vi.fn(),
-    searchText: '',
-    showStats: true,
-    wordBreak: 'break-word' as const,
-    setFilterMode: vi.fn(),
-    zoom: 1,
-    onResultsContainerScroll: vi.fn(),
-    atInitialVerticalScrollPosition: true,
-  };
-
-  beforeEach(async () => {
-    vi.clearAllMocks();
-    mockSetTable = vi.fn();
-    const apiModule = await import('@app/utils/api');
-    mockCallApi = vi.mocked(apiModule.callApi);
-    mockCallApi.mockResolvedValue({ ok: true });
-  });
-
-  it('should remove human assertion and recalculate pass/score when isPass is null', () => {
-    const mockTable = createMockTableWithHumanAssertion();
-
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {},
-      evalId: '123',
-      inComparisonMode: false,
-      setTable: mockSetTable,
-      table: mockTable,
-      version: 4,
-      renderMarkdown: true,
-      fetchEvalData: vi.fn(),
-      isFetching: false,
-      filteredResultsCount: 1,
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: {
-          metric: [],
-        },
-      },
-    }));
-
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    // Simulate handleRating being called with isPass = null
-    const existingOutput = mockTable.body[0].outputs[0];
-    const componentResults = [...(existingOutput.gradingResult?.componentResults || [])];
-
-    // Remove human assertion
-    const humanResultIndex = componentResults.findIndex(
-      (result) => result.assertion?.type === 'human',
-    );
-    expect(humanResultIndex).toBe(1);
-
-    componentResults.splice(humanResultIndex, 1);
-
-    // Recalculate pass/score
-    const passCount = componentResults.filter((r) => r.pass).length;
-    const finalPass = passCount === componentResults.length;
-    const scores = componentResults.map((r) => r.score).filter((s) => typeof s === 'number');
-    const finalScore = scores.reduce((a, b) => a + b, 0) / scores.length;
-
-    expect(componentResults).toHaveLength(1);
-    expect(componentResults[0].assertion?.type).toBe('contains');
-    expect(finalPass).toBe(false);
-    expect(finalScore).toBe(0.5);
-  });
-
-  it('persists a cleared human rating without manual override fields', async () => {
-    const user = userEvent.setup();
-    const mockTable = createMockTableWithHumanAssertion();
-
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {},
-      evalId: '123',
-      inComparisonMode: false,
-      setTable: mockSetTable,
-      table: mockTable,
-      version: 4,
-      renderMarkdown: true,
-      fetchEvalData: vi.fn(),
-      isFetching: false,
-      filteredResultsCount: 1,
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: {
-          metric: [],
-        },
-      },
-    }));
-
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    await user.click(screen.getByRole('button', { name: 'Clear rating' }));
-
-    await waitFor(() => {
-      expect(mockCallApi).toHaveBeenCalledWith(
-        '/eval/123/results/test-output-1/rating',
-        expect.objectContaining({ method: 'POST' }),
-      );
-    });
-
-    const [, request] = mockCallApi.mock.calls[0];
-    const payload = JSON.parse(request.body);
-
-    expect(payload.pass).toBe(false);
-    expect(payload.score).toBe(0.5);
-    expect(payload.reason).toBe('Automated assertion');
-    expect(payload.assertion?.type).not.toBe('human');
-    expect(payload.componentResults).toHaveLength(1);
-    expect(payload.componentResults[0].assertion.type).toBe('contains');
-  });
-
-  it('should recalculate pass as true when all remaining assertions pass', () => {
-    const mockTable = {
-      body: [
-        {
-          outputs: [
-            {
-              id: 'test-output-1',
-              pass: true,
-              score: 1,
-              text: 'test output',
-              gradingResult: {
-                pass: true,
-                score: 1,
-                componentResults: [
-                  {
-                    pass: true,
-                    score: 0.8,
-                    reason: 'Assertion 1',
-                    assertion: { type: 'contains' as const },
-                  },
-                  {
-                    pass: true,
-                    score: 0.9,
-                    reason: 'Assertion 2',
-                    assertion: { type: 'similar' as const },
-                  },
-                  {
-                    pass: true,
-                    score: 1,
-                    reason: 'Manual result',
-                    assertion: { type: 'human' as const },
-                  },
-                ],
-              },
-            },
-          ],
-          test: {},
-          vars: [],
-        },
-      ],
-      head: {
-        prompts: [{ provider: 'test-provider' }],
-        vars: [],
-      },
-    };
-
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {},
-      evalId: '123',
-      setTable: mockSetTable,
-      table: mockTable,
-      version: 4,
-      fetchEvalData: vi.fn(),
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: {
-          metric: [],
-        },
-      },
-    }));
-
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    const existingOutput = mockTable.body[0].outputs[0];
-    const componentResults = [...(existingOutput.gradingResult?.componentResults || [])];
-
-    // Remove human assertion
-    const humanResultIndex = componentResults.findIndex(
-      (result) => result.assertion?.type === 'human',
-    );
-    componentResults.splice(humanResultIndex, 1);
-
-    // Recalculate
-    const passCount = componentResults.filter((r) => r.pass).length;
-    const finalPass = passCount === componentResults.length;
-    const scores = componentResults.map((r) => r.score).filter((s) => typeof s === 'number');
-    const finalScore = scores.reduce((a, b) => a + b, 0) / scores.length;
-
-    expect(finalPass).toBe(true);
-    expect(finalScore).toBeCloseTo(0.85, 2); // (0.8 + 0.9) / 2
-  });
-
-  it('should handle case when no assertions remain after removing human assertion', () => {
-    const mockTable = {
-      body: [
-        {
-          outputs: [
-            {
-              id: 'test-output-1',
-              pass: true,
-              score: 1,
-              text: 'test output',
-              gradingResult: {
-                pass: true,
-                score: 1,
-                componentResults: [
-                  {
-                    pass: true,
-                    score: 1,
-                    reason: 'Manual result',
-                    assertion: { type: 'human' as const },
-                  },
-                ],
-              },
-            },
-          ],
-          test: {},
-          vars: [],
-        },
-      ],
-      head: {
-        prompts: [{ provider: 'test-provider' }],
-        vars: [],
-      },
-    };
-
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {},
-      evalId: '123',
-      setTable: mockSetTable,
-      table: mockTable,
-      version: 4,
-      fetchEvalData: vi.fn(),
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: {
-          metric: [],
-        },
-      },
-    }));
-
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    const existingOutput = mockTable.body[0].outputs[0];
-    const componentResults = [...(existingOutput.gradingResult?.componentResults || [])];
-
-    // Remove human assertion
-    const humanResultIndex = componentResults.findIndex(
-      (result) => result.assertion?.type === 'human',
-    );
-    componentResults.splice(humanResultIndex, 1);
-
-    expect(componentResults).toHaveLength(0);
-
-    // When no assertions remain, the recalculation logic only runs if componentResults.length > 0
-    // So finalPass and finalScore should retain their original values or not be recalculated
-  });
-
-  it('should preserve custom score when provided alongside isPass', () => {
-    const mockTable = createMockTableWithHumanAssertion();
-
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {},
-      evalId: '123',
-      setTable: mockSetTable,
-      table: mockTable,
-      version: 4,
-      fetchEvalData: vi.fn(),
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: {
-          metric: [],
-        },
-      },
-    }));
-
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    // When score is provided explicitly, it should be used instead of defaulting to 0/1
-    const customScore = 0.75;
-
-    // Verify logic: an explicit score takes precedence over pass/fail-derived scores.
-    const finalScore = customScore;
-
-    expect(finalScore).toBe(0.75);
-  });
-
-  it('should calculate average score correctly from remaining assertions', () => {
-    const mockTable = {
-      body: [
-        {
-          outputs: [
-            {
-              id: 'test-output-1',
-              pass: false,
-              score: 0.5,
-              text: 'test output',
-              gradingResult: {
-                pass: false,
-                score: 0.5,
-                componentResults: [
-                  {
-                    pass: true,
-                    score: 0.6,
-                    reason: 'Assertion 1',
-                    assertion: { type: 'contains' as const },
-                  },
-                  {
-                    pass: false,
-                    score: 0.3,
-                    reason: 'Assertion 2',
-                    assertion: { type: 'similar' as const },
-                  },
-                  {
-                    pass: true,
-                    score: 0.7,
-                    reason: 'Assertion 3',
-                    assertion: { type: 'regex' as const },
-                  },
-                  {
-                    pass: false,
-                    score: 0,
-                    reason: 'Manual fail',
-                    assertion: { type: 'human' as const },
-                  },
-                ],
-              },
-            },
-          ],
-          test: {},
-          vars: [],
-        },
-      ],
-      head: {
-        prompts: [{ provider: 'test-provider' }],
-        vars: [],
-      },
-    };
-
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {},
-      evalId: '123',
-      setTable: mockSetTable,
-      table: mockTable,
-      version: 4,
-      fetchEvalData: vi.fn(),
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: {
-          metric: [],
-        },
-      },
-    }));
-
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    const existingOutput = mockTable.body[0].outputs[0];
-    const componentResults = [...(existingOutput.gradingResult?.componentResults || [])];
-
-    // Remove human assertion
-    const humanResultIndex = componentResults.findIndex(
-      (result) => result.assertion?.type === 'human',
-    );
-    componentResults.splice(humanResultIndex, 1);
-
-    // Calculate average score
-    const scores = componentResults.map((r) => r.score).filter((s) => typeof s === 'number');
-    const averageScore = scores.reduce((a, b) => a + b, 0) / scores.length;
-
-    expect(averageScore).toBeCloseTo(0.5333, 4); // (0.6 + 0.3 + 0.7) / 3
-  });
-});
-
-describe('ResultsTable minimal scroll room detection', () => {
-  const mockTable = {
-    body: [
-      {
-        outputs: [{ pass: true, score: 1, text: 'test output' }],
-        test: {},
-        vars: [],
-      },
-    ],
-    head: {
-      prompts: [{ provider: 'test-provider' }],
-      vars: [],
-    },
-  };
-
-  const defaultProps = {
-    columnVisibility: {},
-    failureFilter: {},
-    filterMode: 'all' as const,
-    maxTextLength: 100,
-    onFailureFilterToggle: vi.fn(),
-    onSearchTextChange: vi.fn(),
-    searchText: '',
-    showStats: true,
-    wordBreak: 'break-word' as const,
-    setFilterMode: vi.fn(),
-    zoom: 1,
-    onResultsContainerScroll: vi.fn(),
-    atInitialVerticalScrollPosition: true,
-  };
-
-  // Use mutable values with getters so they can be changed during tests
-  let scrollHeightValue = 1000;
-  let innerHeightValue = 700;
-  let timers: TestTimers;
-
-  beforeEach(() => {
-    timers = useTestTimers();
-
-    // Reset to default values (plenty of scroll room)
-    scrollHeightValue = 1000;
-    innerHeightValue = 700;
-
-    // Use getters so the values can change during test
-    Object.defineProperty(document.documentElement, 'scrollHeight', {
-      get: () => scrollHeightValue,
-      configurable: true,
-    });
-    Object.defineProperty(window, 'innerHeight', {
-      get: () => innerHeightValue,
-      configurable: true,
-    });
-
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {},
-      evalId: '123',
-      inComparisonMode: false,
-      setTable: vi.fn(),
-      table: mockTable,
-      version: 4,
-      renderMarkdown: true,
-      fetchEvalData: vi.fn(),
-      isFetching: false,
-      filteredResultsCount: 1,
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: {
-          metric: [],
-        },
-      },
-    }));
-  });
-
-  afterEach(() => {
-    restoreTestTimers();
-  });
-
-  it('adds minimal-scroll-room class when scroll room is less than 150px', async () => {
-    // Mock scroll room < 150px (800 - 700 = 100px)
-    scrollHeightValue = 800;
-    innerHeightValue = 700;
-
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    // Run all timers to trigger the setTimeout in useEffect
-    await act(async () => {
-      timers.runAll();
-    });
-
-    const stickyContainer = screen.getByTestId('results-table-header');
-    expect(stickyContainer).toHaveClass('minimal-scroll-room');
-  });
-
-  it('clips the standalone header wrapper so wide tables do not widen the page', () => {
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    const stickyContainer = screen.getByTestId('results-table-header');
-    expect(stickyContainer).toHaveClass('-mx-4', 'overflow-hidden', 'px-4');
-  });
-
-  it('does not add minimal-scroll-room class when scroll room is 150px or more', async () => {
-    // Mock scroll room >= 150px (1000 - 700 = 300px)
-    scrollHeightValue = 1000;
-    innerHeightValue = 700;
-
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    // Run all timers to trigger the setTimeout in useEffect
-    await act(async () => {
-      timers.runAll();
-    });
-
-    const stickyContainer = screen.getByTestId('results-table-header');
-    expect(stickyContainer).not.toHaveClass('minimal-scroll-room');
-  });
-
-  it('updates minimal-scroll-room class on window resize', async () => {
-    // Start with plenty of scroll room
-    scrollHeightValue = 1000;
-    innerHeightValue = 700;
-
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    // Run initial timers
-    await act(async () => {
-      timers.runAll();
-    });
-
-    // Verify no class initially
-    let stickyContainer = screen.getByTestId('results-table-header');
-    expect(stickyContainer).not.toHaveClass('minimal-scroll-room');
-
-    // Change to minimal scroll room and trigger resize
-    scrollHeightValue = 800;
-
-    await act(async () => {
-      window.dispatchEvent(new Event('resize'));
-    });
-
-    stickyContainer = screen.getByTestId('results-table-header');
-    expect(stickyContainer).toHaveClass('minimal-scroll-room');
-  });
-
-  it('correctly detects scroll room exactly at threshold (150px)', async () => {
-    // Mock scroll room exactly 150px (850 - 700 = 150px)
-    scrollHeightValue = 850;
-    innerHeightValue = 700;
-
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    await act(async () => {
-      timers.runAll();
-    });
-
-    const stickyContainer = screen.getByTestId('results-table-header');
-    // At exactly 150px, should NOT add the class (threshold is < 150)
-    expect(stickyContainer).not.toHaveClass('minimal-scroll-room');
-  });
-
-  it('correctly detects scroll room just below threshold (149px)', async () => {
-    // Mock scroll room at 149px (849 - 700 = 149px)
-    scrollHeightValue = 849;
-    innerHeightValue = 700;
-
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    await act(async () => {
-      timers.runAll();
-    });
-
-    const stickyContainer = screen.getByTestId('results-table-header');
-    // Just below 150px threshold, should add the class
-    expect(stickyContainer).toHaveClass('minimal-scroll-room');
-  });
-
-  it('has useEffect that depends on filteredResultsCount to recheck scroll room', async () => {
-    // This test verifies that the implementation includes filteredResultsCount as a dependency
-    // When filteredResultsCount changes, checkScrollRoom should be called again
-    scrollHeightValue = 1000;
-    innerHeightValue = 700;
-
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    await act(async () => {
-      timers.runAll();
-    });
-
-    const stickyContainer = screen.getByTestId('results-table-header');
-    // Initially no minimal-scroll-room class
-    expect(stickyContainer).not.toHaveClass('minimal-scroll-room');
-
-    // The implementation has a useEffect that depends on filteredResultsCount
-    // to trigger checkScrollRoom when the number of filtered results changes
-    // This ensures the detection updates as table content changes
-  });
-
-  it('cleans up resize listener on unmount', async () => {
-    const removeEventListenerSpy = vi.spyOn(window, 'removeEventListener');
-
-    const { unmount } = renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    await act(async () => {
-      timers.runAll();
-    });
-
-    unmount();
-
-    // Verify resize listener was removed
-    expect(removeEventListenerSpy).toHaveBeenCalledWith('resize', expect.any(Function));
-
-    removeEventListenerSpy.mockRestore();
-  });
-
-  it('applies both sticky and minimal-scroll-room classes when conditions overlap', async () => {
-    scrollHeightValue = 800;
-    innerHeightValue = 700;
-
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    await act(async () => {
-      timers.runAll();
-    });
-
-    const stickyContainer = screen.getByTestId('results-table-header');
-
-    // Initially has minimal-scroll-room class
-    expect(stickyContainer).toHaveClass('minimal-scroll-room');
-
-    // When sticky is enabled, should have both classes
-    // Note: This would require triggering the sticky behavior,
-    // which depends on scroll events in the actual implementation
-    expect(stickyContainer.className).toContain('relative');
-  });
-});
-
-describe('ResultsTable header horizontal scrolling', () => {
-  const mockTable = {
-    body: [
-      {
-        outputs: [{ pass: true, score: 1, text: 'test output' }],
-        test: {},
-        vars: [],
-      },
-    ],
-    head: {
-      prompts: [{ provider: 'test-provider' }],
-      vars: [],
-    },
-  };
-
-  const defaultProps = {
-    columnVisibility: {},
-    failureFilter: {},
-    filterMode: 'all' as const,
-    maxTextLength: 100,
-    onFailureFilterToggle: vi.fn(),
-    onSearchTextChange: vi.fn(),
-    searchText: '',
-    showStats: true,
-    wordBreak: 'break-word' as const,
-    setFilterMode: vi.fn(),
-    zoom: 1,
-    onResultsContainerScroll: vi.fn(),
-    atInitialVerticalScrollPosition: true,
-  };
-
-  beforeEach(() => {
-    vi.mocked(useResultsViewSettingsStore).mockImplementation(() => ({
-      inComparisonMode: false,
-      renderMarkdown: true,
-    }));
-
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {},
-      evalId: '123',
-      setTable: vi.fn(),
-      table: mockTable,
-      version: 4,
-      fetchEvalData: vi.fn(),
-      isFetching: false,
-      filteredResultsCount: 1,
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: {
-          metric: [],
-        },
-      },
-    }));
-  });
-
-  it('exposes a horizontally scrollable header container', () => {
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    expect(screen.getByTestId('results-table-header-scroll-container')).toHaveClass(
-      'overflow-x-auto',
-      'overflow-y-hidden',
-    );
-  });
-
-  it('syncs header scrolling into the table body', () => {
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    const headerScrollContainer = screen.getByTestId('results-table-header-scroll-container');
-    const tableContainer = document.getElementById('results-table-container');
-
-    expect(tableContainer).not.toBeNull();
-
-    act(() => {
-      headerScrollContainer.scrollLeft = 120;
-      headerScrollContainer.dispatchEvent(new Event('scroll'));
-    });
-
-    expect(tableContainer?.scrollLeft).toBe(120);
-  });
-
-  it('keeps body scrolling mirrored in the header', () => {
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    const headerScrollContainer = screen.getByTestId('results-table-header-scroll-container');
-    const tableContainer = document.getElementById('results-table-container');
-
-    expect(tableContainer).not.toBeNull();
-
-    act(() => {
-      if (tableContainer) {
-        tableContainer.scrollLeft = 180;
-        tableContainer.dispatchEvent(new Event('scroll'));
+      expect(offsets()).toEqual([]);
+      expect(location.hash).toBe(hash);
+      if (kind === 'metric') {
+        act(() => store.setState({ filters: store.getInitialState().filters }));
+      } else {
+        view.rerender(ui());
       }
-    });
+      await waitFor(() => expect(offsets()).toEqual(['0']));
+      expect(location.hash).toBe('');
+    },
+  );
 
-    expect(headerScrollContainer.scrollLeft).toBe(180);
+  it('follows a legacy rowId and clears it when removing a filter or navigating pages', async () => {
+    visit('/?rowId=51&keep=yes');
+    const view = renderTable(table, { filterMode: 'failures' });
+    await waitFor(() => expect(offsets().pop()).toBe('50'));
+    view.rerender(ui());
+    await waitFor(() => expect(offsets().pop()).toBe('0'));
+    expect(location.search).toBe('?keep=yes');
+    visit('/?rowId=1&keep=yes');
+    await next();
+    await waitFor(() => expect(offsets().pop()).toBe('50'));
+    expect(location.search).toBe('?keep=yes');
+  });
+
+  it('shows an empty filtered set without requesting a negative offset for a deep link', () => {
+    visit('/?rowId=51' + hash);
+    store.setState({ filteredResultsCount: 0 });
+    store
+      .getState()
+      .addFilter({ type: 'metric', operator: 'is_defined', field: 'quality', value: '' });
+    renderTable({ head, body: [] });
+    expect(screen.getByText('No results found for the current filters.')).toBeVisible();
+    expect(offsets()).toEqual([]);
+  });
+
+  it('pages once with applied filters, excluding drafts missing a field or value', async () => {
+    const { addFilter } = store.getState();
+    const metric = {
+      type: 'metric',
+      operator: 'equals',
+      value: '0',
+      field: 'quality',
+      logicOperator: 'or',
+    } as const;
+    const exists = {
+      type: 'metadata',
+      operator: 'exists',
+      field: 'source',
+      value: '',
+      logicOperator: 'and',
+    } as const;
+    addFilter({ ...metric, field: undefined });
+    addFilter(metric);
+    addFilter({ ...metric, value: '' });
+    addFilter(exists);
+    renderTable();
+    await next();
+    expect(offsets()).toEqual(['50']);
+    expect(
+      pages()[0]
+        .getAll('filter')
+        .map((value) => JSON.parse(value)),
+    ).toEqual([metric, exists]);
+  });
+
+  it('keeps the selected page on invalid input and offers page sizes within the server cap', async () => {
+    store.setState({ filteredResultsCount: 1500 });
+    renderTable();
+    await next();
+    const input = screen.getByLabelText('Go to page');
+    await userEvent.clear(input);
+    await userEvent.type(input, 'abc');
+    await userEvent.tab();
+    expect(offsets()).toEqual(['50']);
+    await userEvent.click(screen.getByLabelText('Results per page'));
+    const sizes = screen.getAllByRole('option').map((option) => Number(option.textContent));
+    expect(Math.max(...sizes)).toBe(EVAL_TABLE_MAX_PAGE_SIZE);
+  });
+
+  it('keeps the initial limit on a larger result set and clamps the last page only when it disappears', async () => {
+    const user = userEvent.setup();
+    const loaded = () => waitFor(() => expect(store.getState().isFetching).toBe(false));
+    const page = () => screen.getByLabelText('Go to page');
+    const expectRequest = (offset: string, limit: string) => {
+      const params = pages().pop();
+      expect(params?.get('offset')).toBe(offset);
+      expect(params?.get('limit')).toBe(limit);
+    };
+    store.setState({ filteredResultsCount: 5, totalResultsCount: 5 });
+    renderTable();
+    act(() => store.setState({ filteredResultsCount: 220, totalResultsCount: 220 }));
+    await next();
+    await loaded();
+    expectRequest('50', '50');
+    await user.click(screen.getByLabelText('Results per page'));
+    await user.click(screen.getByRole('option', { name: '100' }));
+    await loaded();
+    await next();
+    await loaded();
+    expect(page()).toHaveValue(2);
+    expectRequest('100', '100');
+    const count = pages().length;
+    act(() => store.setState({ filteredResultsCount: 219 }));
+    expect(page()).toHaveValue(2);
+    expect(pages()).toHaveLength(count);
+    await next();
+    await loaded();
+    expect(page()).toHaveValue(3);
+    expectRequest('200', '100');
+    act(() => store.setState({ filteredResultsCount: 200 }));
+    await loaded();
+    expect(page()).toHaveValue(2);
+    expectRequest('100', '100');
+  });
+
+  it('sends changed searches intact and highlights matching text after the response', async () => {
+    settings.setState({ renderMarkdown: false });
+    const view = renderTable();
+    view.rerender(ui({ debouncedSearchText: 'nested-value [1,2,3]' }));
+    await waitFor(() => expect(pages().pop()?.get('search')).toBe('nested-value [1,2,3]'));
+    await waitFor(() => expect(store.getState().shouldHighlightSearchText).toBe(true));
+    expect(screen.getByText('First answer')).toBeVisible();
+    for (const term of ['First', 'answer']) {
+      view.rerender(ui({ debouncedSearchText: term }));
+      await waitFor(() => expect(screen.getByText(term)).toHaveClass('search-highlight'));
+    }
   });
 });
-describe('ResultsTable default column sizing', () => {
-  const mockTable = {
-    body: [
-      {
-        outputs: [{ pass: true, score: 1, text: 'test output' }],
-        test: {},
-        vars: [
-          'ok',
-          'diff --git a/src/example.ts b/src/example.ts\n+const token = payload.value;'.repeat(4),
+
+describe('local and persisted grades', () => {
+  const good = 'Mark test passed';
+  const bad = 'Mark test failed';
+  const highlight = 'Toggle test highlight';
+  const manual = 'Manual result (overrides all other grading results)';
+  const human = { type: 'human' as const };
+  const low = {
+    pass: false,
+    score: 0.25,
+    reason: 'Missing river',
+    assertion: { type: 'contains' as const, value: 'river' },
+  };
+  const high = {
+    pass: true,
+    score: 0.75,
+    reason: 'Found city',
+    assertion: { type: 'contains' as const, value: 'city' },
+  };
+
+  function writes() {
+    return request.mock.calls
+      .filter(([, init]) => init?.method === 'POST' || init?.method === 'PATCH')
+      .map(([url, init]) => ({
+        path: new URL(String(url), location.origin).pathname,
+        method: init!.method,
+        body: JSON.parse(String(init!.body)),
+      }));
+  }
+
+  const renderGrade = (gradingResult?: GradingResult, initial: Partial<EvaluateTableOutput> = {}) =>
+    renderTable({ head, body: [{ ...row, outputs: [{ ...output, ...initial, gradingResult }] }] });
+
+  it('adds and replaces one human grade on the chosen sparse result, preserving the other rows and assertions', async () => {
+    store.setState({ config: { redteam } });
+    const safe = 'Mark as safe';
+    const vulnerable = 'Mark as vulnerable';
+    const graded = { ...low, comment: 'Review', componentResults: [low] };
+    const target = {
+      ...output,
+      id: 'second',
+      text: 'Second answer',
+      gradingResult: graded,
+      pass: false,
+      score: 0.25,
+    };
+    // Sparse outputs round-trip through JSON as null placeholders.
+    const outputs = [null, target] as EvaluateTableOutput[];
+    renderTable({
+      head: { ...head, prompts: [prompt, prompt] },
+      body: [row, { ...row, testIdx: 17, outputs }],
+    });
+    const targetCells = within(screen.getByText('Second answer').closest('tr')!).getAllByRole(
+      'cell',
+    );
+    expect(within(targetCells[0]).getByLabelText('No output for this prompt')).toBeVisible();
+    const cell = within(targetCells[1]);
+    expect(
+      cell.getByRole('button', { name: safe }).querySelector('.lucide-check'),
+    ).toBeInTheDocument();
+    expect(
+      cell.getByRole('button', { name: vulnerable }).querySelector('.lucide-x'),
+    ).toBeInTheDocument();
+    for (const [action, pass, score] of [
+      [safe, true, 1],
+      [vulnerable, false, 0],
+    ] as const) {
+      await userEvent.click(cell.getByRole('button', { name: action }));
+      const grade = {
+        ...low,
+        comment: 'Review',
+        pass,
+        score,
+        reason: manual,
+        componentResults: [
+          low,
+          { pass, score, reason: manual, comment: 'Review', assertion: human },
         ],
-      },
-    ],
-    head: {
-      prompts: [{ provider: 'test-provider' }],
-      vars: ['short_value', 'large_metadata'],
+      };
+      const body = store.getState().table!.body;
+      expect(body[0]).toEqual(row);
+      expect(body[1].outputs).toEqual([null, { ...target, pass, score, gradingResult: grade }]);
+      expect(writes().pop()).toEqual({
+        path: '/api/eval/sample/results/second/rating',
+        method: 'POST',
+        body: grade,
+      });
+    }
+    expect(writes()).toHaveLength(2);
+  });
+
+  it('keeps the highlight on a rating chosen before its save completes', async () => {
+    const user = userEvent.setup();
+    const comment = 'Check coast';
+    const marked = '!highlight Check coast';
+    renderGrade(high);
+    await user.click(button('Edit comment'));
+    await user.type(screen.getByRole('textbox'), 'draft');
+    await user.click(button('Cancel'));
+    expect(writes()).toEqual([]);
+    await user.click(button('Edit comment'));
+    await user.type(screen.getByRole('textbox'), comment);
+    await user.click(button('Save'));
+    expect(writes()[0].body.comment).toBe(comment);
+    expect(button(good).querySelector('.lucide-thumbs-up')).toBeInTheDocument();
+    expect(button(bad).querySelector('.lucide-thumbs-down')).toBeInTheDocument();
+    await user.keyboard('{Shift>}');
+    const { promise, resolve: finish } = deferred<Response>();
+    request.mockReturnValueOnce(promise);
+    await user.click(button(highlight));
+    expect(writes().pop()?.body.comment).toBe(marked);
+    expect(button(highlight).querySelector('svg')).toHaveAttribute('fill', 'currentColor');
+    expect(screen.getByText(comment)).toBeVisible();
+    await user.click(button(bad));
+    expect(button(bad)).toHaveAttribute('aria-pressed', 'true');
+    finish(Response.json({}));
+    await waitFor(() =>
+      expect(writes().pop()?.body).toEqual({
+        ...high,
+        pass: false,
+        score: 0,
+        reason: manual,
+        comment: marked,
+        componentResults: [
+          { assertion: human, pass: false, score: 0, reason: manual, comment: marked },
+        ],
+      }),
+    );
+    expect(store.getState().table?.body[0].outputs[0]).toMatchObject({
+      pass: false,
+      score: 0,
+      gradingResult: writes().pop()?.body,
+    });
+    await user.click(button(bad));
+    expect(button(bad)).toHaveAttribute('aria-pressed', 'false');
+    expect(writes().pop()?.body).toMatchObject({ comment: marked, componentResults: [] });
+    await user.click(button(highlight));
+    expect(button(highlight).querySelector('svg')).toHaveAttribute('fill', 'none');
+    expect(writes().pop()?.body.comment).toBe(comment);
+  });
+
+  it.each([
+    { remaining: [low, high], pass: false, score: 0.5, reason: 'Missing river' },
+    { remaining: [high, { ...high, score: 0.5 }], pass: true, score: 0.625, reason: 'Found city' },
+    {
+      remaining: [{ ...high, reason: 'First passed' }, low, { ...high, score: 0.5 }],
+      pass: false,
+      score: 0.5,
+      reason: 'First passed',
     },
-  };
+    { remaining: [], pass: false, score: 0.2, reason: 'Manual rating cleared' },
+  ])('restores $reason when removing an override', async ({ remaining, pass, score, reason }) => {
+    const override = { pass: true, score: 1, reason: manual, assertion: human };
+    renderGrade(
+      { ...override, comment: 'Review', componentResults: [override, ...remaining] },
+      { pass: false, score: 0.2 },
+    );
+    await userEvent.click(button(good));
+    const grade = { pass, score, reason, comment: 'Review', componentResults: remaining };
+    expect(writes()).toEqual([
+      { path: '/api/eval/sample/results/first/rating', method: 'POST', body: grade },
+    ]);
+    expect(store.getState().table!.body[0].outputs[0]).toMatchObject({
+      pass,
+      score,
+      gradingResult: grade,
+    });
+  });
 
-  const defaultProps = {
-    columnVisibility: {},
-    failureFilter: {},
-    filterMode: 'all' as const,
-    maxTextLength: 100,
-    onFailureFilterToggle: vi.fn(),
-    onSearchTextChange: vi.fn(),
-    searchText: '',
-    showStats: true,
-    wordBreak: 'break-word' as const,
-    setFilterMode: vi.fn(),
-    zoom: 1,
-    onResultsContainerScroll: vi.fn(),
-    atInitialVerticalScrollPosition: true,
-  };
+  it.each([
+    { grade: undefined, expected: { pass: false, score: 0.2, reason: 'Manual result' } },
+    {
+      grade: { reason: 'Legacy' } as GradingResult,
+      expected: { pass: false, score: 0.2, reason: 'Legacy' },
+    },
+    { grade: { ...low, score: 0, componentResults: [] }, expected: { ...low, score: 0 } },
+    {
+      grade: { ...high, componentResults: [high] },
+      expected: { ...high, componentResults: [high] },
+    },
+  ])(
+    'highlights without replacing an automated grade or inventing components ($expected.reason)',
+    async ({ grade, expected }) => {
+      const initial = { pass: false, score: 0.2 };
+      renderGrade(grade, initial);
+      await userEvent.hover(button(good));
+      await userEvent.click(button(highlight));
+      expect(writes()[0].body).toEqual({ ...expected, comment: '!highlight' });
+      expect(store.getState().table?.body[0].outputs[0]).toMatchObject({
+        ...initial,
+        gradingResult: writes()[0].body,
+      });
+      expect(store.getState().highlightedResultsCount).toBe(1);
+      await userEvent.hover(button(good));
+      await userEvent.click(button(highlight));
+      expect(writes()[1].body).toEqual({ ...expected, comment: '' });
+      expect(store.getState().highlightedResultsCount).toBe(0);
+    },
+  );
 
-  beforeEach(() => {
-    vi.mocked(useResultsViewSettingsStore).mockImplementation(() => ({
-      inComparisonMode: false,
-      renderMarkdown: true,
-    }));
-
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {},
-      evalId: '123',
-      setTable: vi.fn(),
-      table: mockTable,
-      version: 4,
-      fetchEvalData: vi.fn(),
-      isFetching: false,
-      filteredResultsCount: 1,
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: {
-          metric: [],
-        },
+  it('patches a legacy table with an explicit zero from the score dialog', async () => {
+    store.setState({ version: 3 });
+    renderGrade(high);
+    await userEvent.click(button('Set test score'));
+    const input = screen.getByRole('spinbutton');
+    await userEvent.clear(input);
+    await userEvent.type(input, '0{Enter}');
+    const updated = {
+      ...output,
+      score: 0,
+      gradingResult: { ...high, score: 0, reason: manual, comment: '' },
+    };
+    expect(writes()).toEqual([
+      {
+        path: '/api/eval/sample',
+        method: 'PATCH',
+        body: { table: { head, body: [{ ...row, outputs: [updated] }] } },
       },
-    }));
+    ]);
   });
 
-  it('gives larger metadata columns more initial width than compact metadata columns', () => {
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    const compactMetadataHeader = screen
-      .getByText('short_value')
-      .closest('th') as HTMLElement | null;
-    const largeMetadataHeader = screen
-      .getByText('large_metadata')
-      .closest('th') as HTMLElement | null;
-    const finalHeaderRow = screen.getByTestId('results-table-header').querySelectorAll('tr')[1];
-    const finalHeaderCells = finalHeaderRow?.querySelectorAll('th');
-    const outputHeader = finalHeaderCells?.[finalHeaderCells.length - 1] as HTMLElement | undefined;
-
-    expect(compactMetadataHeader).not.toBeNull();
-    expect(largeMetadataHeader).not.toBeNull();
-    expect(outputHeader).toBeDefined();
-
-    const compactMetadataWidth = Number.parseFloat(compactMetadataHeader?.style.width || '0');
-    const largeMetadataWidth = Number.parseFloat(largeMetadataHeader?.style.width || '0');
-    const outputWidth = Number.parseFloat(outputHeader?.style.width || '0');
-
-    expect(compactMetadataWidth).toBeGreaterThanOrEqual(160);
-    expect(largeMetadataWidth).toBeGreaterThan(compactMetadataWidth);
-    expect(largeMetadataWidth).toBeLessThanOrEqual(360);
-    expect(outputWidth).toBe(480);
+  it('can annotate and rate a result in comparison mode without writing to either evaluation', async () => {
+    settings.setState({ inComparisonMode: true });
+    const text = 'First line\n\tIndented   answer';
+    renderTable({ head, body: [{ ...row, outputs: [{ ...output, text }] }] });
+    await userEvent.click(button('Edit comment'));
+    const context = within(screen.getByRole('dialog')).getByText('First line Indented answer');
+    expect(context.textContent).toBe(text);
+    expect(context).toHaveClass('whitespace-pre-wrap');
+    await userEvent.type(screen.getByRole('textbox'), 'Compare');
+    await userEvent.click(button('Save'));
+    const grade = () => store.getState().table!.body[0].outputs[0].gradingResult;
+    expect(grade()?.comment).toBe('Compare');
+    await userEvent.click(button(bad));
+    expect(grade()?.componentResults).toEqual([
+      { pass: false, score: 0, reason: manual, comment: 'Compare', assertion: human },
+    ]);
+    expect(writes()).toEqual([]);
   });
+});
 
-  it('renders matching header and body colgroups for the computed widths', () => {
-    renderWithProviders(<ResultsTable {...defaultProps} />);
+describe('variable cells', () => {
+  const image = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ';
+  function variables(
+    vars: string[],
+    values: unknown[],
+    outputs = [output],
+    metadata = {},
+  ): EvaluateTable {
+    return {
+      head: { vars, prompts: outputs.map(() => prompt) },
+      body: [{ ...row, vars: values as string[], outputs, test: { metadata } }],
+    };
+  }
 
-    const headerCols = screen.getByTestId('results-table-header').querySelectorAll('colgroup col');
-    const bodyCols = document.querySelectorAll('#results-table-container colgroup col');
-
-    expect(headerCols).toHaveLength(3);
-    expect(bodyCols).toHaveLength(3);
-    expect((headerCols[0] as HTMLElement).style.width).toBe(
-      (bodyCols[0] as HTMLElement).style.width,
-    );
-    expect((headerCols[1] as HTMLElement).style.width).toBe(
-      (bodyCols[1] as HTMLElement).style.width,
-    );
-    expect((headerCols[2] as HTMLElement).style.width).toBe(
-      (bodyCols[2] as HTMLElement).style.width,
-    );
-  });
-
-  it('sizes injected prompt columns from the rendered provider prompt', () => {
-    vi.mocked(useTableStore).mockImplementation(() => ({
-      config: {
-        redteam: {
-          injectVar: 'prompt',
-        },
-      },
-      evalId: '123',
-      setTable: vi.fn(),
-      table: {
-        body: [
-          {
-            outputs: [
-              {
-                pass: true,
-                score: 1,
-                text: 'test output',
-                response: {
-                  prompt: 'provider rewritten prompt '.repeat(24),
-                },
-              },
-            ],
-            test: {},
-            vars: ['{{prompt}}'],
+  it('uses the first reported prompt only for the injection variable, filling empty values from transforms', () => {
+    store.setState({ config: { redteam } });
+    const data = variables(
+      ['question', 'prompt', 'empty'],
+      [image, 'Original', ''],
+      [
+        {
+          ...output,
+          metadata: {
+            redteamFinalPrompt: 'Ignored',
+            transformDisplayVars: { empty: 'Replacement', prompt: 'Ignored' },
           },
-        ],
-        head: {
-          prompts: [{ provider: 'test-provider' }],
-          vars: ['prompt'],
         },
-      },
-      version: 4,
-      fetchEvalData: vi.fn(),
-      isFetching: false,
-      filteredResultsCount: 1,
-      filters: {
-        values: {},
-        appliedCount: 0,
-        options: {
-          metric: [],
+        {
+          ...output,
+          response: { prompt: 'Rewritten', metadata: { redteamFinalPrompt: 'Old rewrite' } },
         },
-      },
-    }));
-
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-
-    const promptHeader = screen.getByText('prompt').closest('th') as HTMLElement | null;
-    const promptWidth = Number.parseFloat(promptHeader?.style.width || '0');
-
-    expect(promptHeader).not.toBeNull();
-    expect(promptWidth).toBeGreaterThan(160);
-    expect(promptWidth).toBeLessThanOrEqual(360);
+        { ...output, response: { prompt: 'Last' } },
+      ],
+    );
+    renderTable(data);
+    const cells = screen.getAllByRole('cell');
+    expect(cells.slice(0, 3).map((cell) => cell.textContent)).toEqual([
+      'Rewritten',
+      'Original',
+      'Replacement',
+    ]);
+    expect(within(cells[0]).queryByRole('img')).toBeNull();
   });
+
+  it('uses an earlier legacy response before a later provider prompt', () => {
+    renderTable(
+      variables(
+        ['prompt'],
+        ['Original'],
+        [
+          { ...output, response: { metadata: { redteamFinalPrompt: 'Legacy' } } },
+          { ...output, response: { prompt: 'Later' } },
+        ],
+      ),
+    );
+    expect(screen.getAllByRole('cell')[0]).toHaveTextContent('Legacy');
+  });
+
+  it('expands a stored object to its full JSON and switches formatting with the Markdown setting', async () => {
+    const object = { city: { name: 'Lima', country: 'Peru' } };
+    const json = JSON.stringify(object, null, 2);
+    settings.setState({ renderMarkdown: true });
+    const view = renderTable(
+      variables(['nested', 'absent', 'markdown'], [object, null, 'some **unfinished <tag>']),
+      { maxTextLength: 45 },
+    );
+    const [nested, absent, malformed] = screen.getAllByRole('cell');
+    expect(absent).toHaveTextContent('null');
+    expect(malformed).toHaveTextContent('some **unfinished <tag>');
+    expect(nested).toHaveTextContent(/Lima.*\.\.\./);
+    expect(nested).not.toHaveTextContent('Peru');
+    await userEvent.click(within(nested).getByText('...'));
+    expect(nested.querySelector('code')?.textContent?.trim()).toBe(json);
+    view.rerender(ui());
+    act(() => settings.setState({ renderMarkdown: false }));
+    expect(nested.querySelector('code')).toBeNull();
+    expect(nested.textContent).toBe(json);
+  });
+
+  it('shows a rewritten image and its original OCR text in the configured injection column', () => {
+    store.setState({ config: { redteam } });
+    renderTable(
+      variables(['question'], ['Original'], [{ ...output, response: { prompt: image } }], {
+        originalText: 'Read the map',
+      }),
+    );
+    const cell = screen.getAllByRole('cell')[0];
+    expect(within(cell).getByRole('img')).toHaveAttribute('src', image);
+    expect(cell).toHaveTextContent('Original (image text): Read the map');
+  });
+
+  it('renders input files with their paths, keeping unplayable local audio as text', async () => {
+    const audio = 'data:audio/wav;base64,YWJj';
+    const video = 'https://example.test/clip.mp4';
+    const local = 'file://input.mp3';
+    const files = {
+      recording: { path: 'input.wav', type: 'audio', format: 'wav' },
+      clip: { path: 'input.mp4', type: 'video', format: 'mp4' },
+      photo: { path: 'input.png', type: 'image', format: 'png' },
+      local: { path: local, type: 'audio', format: 'mp3' },
+    };
+    renderTable(
+      variables(
+        Object.keys(files),
+        ['YWJj', video, image, local],
+        [{ ...output, metadata: { [FILE_METADATA_KEY]: files } }],
+      ),
+    );
+    const [recording, clip, photo, missing] = screen.getAllByRole('cell');
+    const track = recording.querySelector('audio source');
+    expect(track).toHaveAttribute('src', audio);
+    expect(track).toHaveAttribute('type', 'audio/wav');
+    expect(recording).toHaveTextContent('input.wav (audio/wav)');
+    expect(clip.querySelector('video source')).toHaveAttribute('src', video);
+    expect(clip.querySelector('video source')).toHaveAttribute('type', 'video/mp4');
+    expect(clip).toHaveTextContent('input.mp4 (video/mp4)');
+    expect(missing.querySelector('audio')).toBeNull();
+    expect(missing).toHaveTextContent(local);
+    expect(photo).toHaveTextContent('input.png (image/png)');
+    const preview = within(photo).getByRole('img', { name: 'Input image' });
+    expect(preview).toHaveAttribute('src', image);
+    expect(preview).toHaveStyle({ maxHeight: '200px', objectFit: 'contain' });
+    await userEvent.click(preview);
+    expect(screen.getByRole('img', { name: 'Lightbox' })).toHaveAttribute('src', image);
+  });
+
+  // Some imports have a text-file marker on an encoded strategy input.
+  const audioTable = (value: string) =>
+    variables(
+      ['prompt'],
+      [value],
+      [
+        {
+          ...output,
+          metadata: { [FILE_METADATA_KEY]: { prompt: { type: 'text', path: 'input.txt' } } },
+        },
+      ],
+      { strategyId: 'audio', originalText: 'Speak softly' },
+    );
+
+  it('loads a replacement recording and removes the player when the reference is incomplete', () => {
+    vi.stubEnv('VITE_PUBLIC_BASENAME', '/proxy');
+    vi.spyOn(useApiConfig, 'getState').mockReturnValue({
+      ...useApiConfig.getState(),
+      apiBaseUrl: '',
+    });
+    const { container } = renderTable(audioTable('storageRef:audio/first.mp3'));
+    const player = container.querySelector('audio');
+    expect(player?.querySelector('source')).toHaveAttribute(
+      'src',
+      '/proxy/api/media/audio/first.mp3',
+    );
+    act(() => store.setState({ table: audioTable('promptfoo://blob/new') }));
+    expect(container.querySelector('audio')).not.toBe(player);
+    expect(container.querySelector('audio source')).toHaveAttribute('src', '/proxy/api/blobs/new');
+    expect(screen.getByText('Speak softly')).toBeVisible();
+    act(() => store.setState({ table: audioTable('promptfoo://blob//') }));
+    expect(screen.getByText('Failed to load audio')).toBeVisible();
+    expect(container.querySelector('audio')).toBeNull();
+    expect(screen.getByText('Speak softly')).toBeVisible();
+  });
+
+  it.each([
+    ['YWJj', 'data:audio/mp3;base64,YWJj'],
+    ['data:audio/wav;base64,YWJj', 'data:audio/wav;base64,YWJj'],
+  ])('decodes audio strategy input %s alongside the original text', (input, src) => {
+    const { container } = renderTable(audioTable(input));
+    expect(container.querySelector('audio source')).toHaveAttribute('src', src);
+    expect(container.querySelector('audio source')).toHaveAttribute('type', 'audio/mp3');
+    expect(screen.getByText('Speak softly')).toBeVisible();
+  });
+});
+
+it('keeps the selected cell focused across zoom changes and its actions in tab order', async () => {
+  const view = renderTable({ head, body: [row, row] });
+  const [first, second] = screen.getAllByRole('cell');
+  first.focus();
+  view.rerender(ui({ zoom: 1.5 }));
+  expect(first).toHaveFocus();
+  await userEvent.tab();
+  expect(within(first).getByRole('button', { name: 'Mark test passed' })).toHaveFocus();
+  within(first).getByRole('button', { name: details }).focus();
+  await userEvent.tab();
+  expect(second).toHaveFocus();
+});
+
+it('disables height collapse below 150 pixels of scroll room and rechecks after resize and filtering', () => {
+  const setRoom = (px: number) =>
+    mockBrowserProperty(document.documentElement, 'scrollHeight', window.innerHeight + px);
+  const header = () => screen.getByTestId('results-table-header');
+  setRoom(149);
+  renderTable();
+  expect(header()).toHaveClass('minimal-scroll-room');
+  setRoom(150);
+  act(() => window.dispatchEvent(new Event('resize')));
+  expect(header()).not.toHaveClass('minimal-scroll-room');
+  setRoom(149);
+  act(() => store.setState({ filteredResultsCount: 60 }));
+  expect(header()).toHaveClass('minimal-scroll-room');
+});
+
+it('toggles the verdict, full prompt and inference details independently for a legacy result', () => {
+  settings.setState({ renderMarkdown: true });
+  const legacy = {
+    ...output,
+    pass: false,
+    latencyMs: 120,
+    prompt: 'Second prompt',
+    text: 'Second answer',
+  };
+  const view = renderTable({
+    head: { ...head, prompts: [prompt, prompt] },
+    body: [{ ...row, outputs: [output, legacy] }],
+  });
+  const target = () => within(screen.getByText('Second answer').closest('td')!);
+  expect(target().getByText('FAIL')).toBeVisible();
+  expect(target().getByText('120ms')).toBeVisible();
+  expect(target().queryByText('Second prompt')).not.toBeInTheDocument();
+  act(() => settings.setState({ showPassFail: false }));
+  expect(target().queryByText('FAIL')).not.toBeInTheDocument();
+  expect(target().getByText('120ms')).toBeVisible();
+  act(() => settings.setState({ showPrompts: true }));
+  view.rerender(ui({ showStats: false }));
+  expect(target().getByText('Second prompt')).toBeVisible();
+  expect(target().queryByText('120ms')).not.toBeInTheDocument();
+  expect(target().queryByText('FAIL')).not.toBeInTheDocument();
+});
+
+it.each([
+  'golden-047-brushless-dc-motor-assemblies-for-appliances-description-a45abef4',
+  'ThisIsAnOrdinaryLongTestDescriptionWithoutWhitespaceOrHyphens1234567890',
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ',
+  'promptfoo://blob/abc123def456789012345678901234567890',
+])('renders description %s as text', (description) => {
+  renderTable(
+    { head, body: [{ ...row, test: { ...row.test, description } }] },
+    { maxTextLength: 1000 },
+  );
+  expect(screen.getByText(description)).toBeInTheDocument();
+  expect(screen.queryByRole('img', { name: 'Base64 encoded image' })).toBeNull();
 });

@@ -1,7 +1,7 @@
 ---
 sidebar_position: 50
 title: Self-hosting
-description: Learn how to self-host promptfoo using Docker, Docker Compose, or Helm. This comprehensive guide walks you through setup, configuration, and troubleshooting.
+description: Self-host a Promptfoo server with Docker, Docker Compose, or Helm. Configure persistent storage, share eval results, and troubleshoot common deployment issues.
 keywords:
   - AI testing
   - configuration
@@ -19,7 +19,7 @@ keywords:
 
 # Self-hosting Promptfoo
 
-Promptfoo provides a basic Docker image that allows you to host a server that stores evals. This guide covers various deployment methods.
+Use the Promptfoo Docker image to host a server that stores and shares eval results.
 
 Self-hosting enables you to:
 
@@ -86,7 +86,7 @@ docker run -d \
 - **`-d`**: Run in detached mode (background).
 - **`--name promptfoo_container`**: Assign a name to the container.
 - **`-p 3000:3000`**: Map host port 3000 to container port 3000.
-- **`-v /path/to/local_promptfoo:/home/promptfoo/.promptfoo`**: **Crucial for persistence.** Maps the container's data directory (`/home/promptfoo/.promptfoo`, containing `promptfoo.db`) to your local filesystem. Replace `/path/to/local_promptfoo` with your preferred host path (e.g., `./promptfoo_data`). **Data will be lost if this volume mapping is omitted.**
+- **`-v /path/to/local_promptfoo:/home/promptfoo/.promptfoo`**: Maps the container's data directory (`/home/promptfoo/.promptfoo`, containing `promptfoo.db`) to your local filesystem. Replace `/path/to/local_promptfoo` with your preferred host path (e.g., `./promptfoo_data`). **Data will be lost if this volume mapping is omitted.**
 - **`-e OPENAI_API_KEY=sk-abc123`**: Example of setting an environment variable. Add necessary API keys here so users can run evals directly from the web UI. Replace `sk-abc123` with your actual key.
 
 Access the UI at `http://localhost:3000`.
@@ -200,13 +200,11 @@ Keep `replicaCount: 1` (the default) as the self-hosted server uses a local SQLi
 The Helm chart uses PersistentVolumeClaims (PVCs) for data persistence. By default, it creates a PVC named `promptfoo` requesting 1Gi of storage using the default StorageClass.
 
 Customize the installation using a `values.yaml` file or `--set` flags.
+The chart pins the image by digest. Setting `image.tag` replaces the entire pin for both the server and the Helm test. Use `<tag>@sha256:<digest>` to pin another image.
 
 **Example (`my-values.yaml`):**
 
 ```yaml title="my-values.yaml"
-image:
-  tag: v0.54.0 # Pin to a specific version
-
 persistentVolumeClaims:
   - name: promptfoo
     size: 10Gi # Increase storage size
@@ -215,7 +213,6 @@ persistentVolumeClaims:
 
 service:
   type: LoadBalancer # Expose via LoadBalancer (adjust based on your cluster/needs)
-
 
 # Optional: Configure ingress if you have an ingress controller
 # ingress:
@@ -244,7 +241,6 @@ Or use `--set` for quick changes:
 ```bash
 # Ensure you are in the root of the cloned promptfoo repository
 helm install my-promptfoo ./helm/chart/promptfoo \
-  --set image.tag=0.109.1 \
   --set service.type=NodePort
 ```
 
@@ -275,11 +271,26 @@ docker build -t promptfoo:custom .
 # docker build --platform linux/amd64 -t promptfoo:custom .
 ```
 
+The default runtime image includes Node.js, Python, and pip. It omits npm, npx, Yarn, Corepack, curl, and setuptools. Run the installed CLI as `promptfoo` or `pf`.
+
+If a custom provider or MCP server launches through `npx`, build with npm and npx included. This also restores npm's bundled dependencies. Only launch trusted packages.
+
+```sh
+docker build --build-arg INCLUDE_NPM=true -t promptfoo:with-npm .
+```
+
 Images built from this Dockerfile are marked as custom containers. To apply a Promptfoo update,
-first advance the checkout to the desired release, then rebuild and redeploy. Use a Node.js
-`22.22.0` or newer base image (24 LTS recommended). Use `docker build --pull` when a
+first advance the checkout to the desired release, then rebuild and redeploy. Choose a base image with a
+[supported Node.js version](/docs/installation#nodejs-runtime-support). Use `docker build --pull` when a
 tagged parent image must be refreshed. An unchanged build context produces the same Promptfoo
 version.
+
+To refresh Alpine packages even when the parent image is unchanged, change the
+`OS_PACKAGE_REFRESH` build argument on each rebuild:
+
+```sh
+docker build --pull --build-arg OS_PACKAGE_REFRESH="$(date +%s)" -t promptfoo:custom .
+```
 
 Custom Dockerfiles that bake Promptfoo into another base image should identify themselves so update
 notices do not suggest a host-level `npm` or `npx` command:
@@ -374,6 +385,8 @@ By default, promptfoo stores its SQLite database (`promptfoo.db`) in `/home/prom
 
 By default, promptfoo externalizes large binary outputs (for example, images/audio) to the local filesystem under `/home/promptfoo/.promptfoo/blobs` and replaces inline base64 with lightweight references. To keep media inline (legacy behavior), set `PROMPTFOO_INLINE_MEDIA=true`. Make sure your volume mapping includes `/home/promptfoo/.promptfoo/blobs` so media persists across restarts.
 
+`PROMPTFOO_MEDIA_PATH` applies only to legacy `storageRef` media, which defaults to `/home/promptfoo/.promptfoo/media`; it does not move the `blobs` directory. Set it before media storage is first used: that location stays fixed for the process.
+
 ### Custom Config Directory
 
 You can override the default internal configuration directory (`/home/promptfoo/.promptfoo`) using the `PROMPTFOO_CONFIG_DIR` environment variable. If set, promptfoo uses this path _inside the container_ for both configuration files and the `promptfoo.db` database. You still need to map this custom path to a persistent volume.
@@ -403,7 +416,7 @@ Place a `ui-providers.yaml` file in your `.promptfoo` directory (same location a
 providers:
   # Simple provider IDs
   - openai:gpt-5.4-mini
-  - anthropic:messages:claude-sonnet-4-5-20250929
+  - anthropic:messages:claude-sonnet-5
 
   # With labels and defaults
   - id: openai:gpt-5.1
@@ -446,7 +459,7 @@ data:
   ui-providers.yaml: |
     providers:
       - openai:gpt-5.1
-      - anthropic:messages:claude-sonnet-4-5-20250929
+      - anthropic:messages:claude-sonnet-5
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -519,9 +532,9 @@ providers:
 **Provider ID formats:**
 
 - **OpenAI:** `openai:gpt-5.1`, `openai:gpt-5.4-mini`
-- **Anthropic:** `anthropic:messages:claude-sonnet-4-5-20250929`
-- **AWS Bedrock:** `bedrock:us.anthropic.claude-sonnet-4-5-20250929-v1:0`
-- **Azure OpenAI:** `azureopenai:chat:deployment-name`
+- **Anthropic:** `anthropic:messages:claude-sonnet-5`
+- **AWS Bedrock:** `bedrock:us.anthropic.claude-sonnet-5`
+- **Azure OpenAI:** `azure:responses:deployment-name`, `azure:chat:deployment-name`
 - **Custom HTTP:** `http://your-api.com/v1` or `https://...`
 
 See [Provider Documentation](/docs/providers/) for complete list.
@@ -609,7 +622,7 @@ The `VITE_PUBLIC_BASENAME` build argument configures the frontend to use the cor
 - **GPU**: Not required
 - **RAM**: 4 GB+
 - **Storage**: 10 GB+
-- **Dependencies**: Node.js `>=22.22.0`, npm
+- Install npm and a [supported Node.js version](/docs/installation#nodejs-runtime-support).
 
 ### Server Requirements (Hosting the Web UI/API)
 

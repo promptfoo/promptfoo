@@ -1,492 +1,198 @@
-import { describe, expect, it, vi } from 'vitest';
-import { handleConversationRelevance } from '../../src/external/assertions/deepeval';
-import { createMockProvider as createFactoryProvider } from '../factories/provider';
+import { expect, it } from 'vitest';
+import { runAssertion } from '../../src/assertions';
+import { EchoProvider } from '../../src/providers/echo';
+import { createMockProvider } from '../factories/provider';
 
-import type { ApiProvider, AssertionParams, AtomicTestCase } from '../../src/types/index';
+import type { Assertion, ProviderResponse, Vars } from '../../src/types/index';
 
-const createMockProvider = (output: string, reason?: string) =>
-  createFactoryProvider({
-    response: {
-      output: JSON.stringify({
-        verdict: output,
-        ...(output === 'no' && {
-          reason: reason || 'Response is completely irrelevant to the message input',
-        }),
-      }),
-      tokenUsage: { total: 10, prompt: 5, completion: 5, cached: 0 },
-    },
+const subject = new EchoProvider();
+const usage = { total: 5, prompt: 3, completion: 2, numRequests: 1 };
+const reply = (output: string) => ({ output, tokenUsage: usage });
+const yes = reply('{"verdict":"yes"}');
+const no = reply('{"verdict":"no"}');
+const conversation = ['one', 'two', 'three', 'four', 'five', 'six'].map((input) => ({
+  input,
+  output: input + '!',
+}));
+
+function grade(
+  responses: ProviderResponse[],
+  vars: Vars = {},
+  assertion: Partial<Assertion> = {},
+  rubricPrompt?: string,
+) {
+  const grader = createMockProvider();
+  grader.callApi.mockRejectedValue(new Error('Unexpected grading request'));
+  for (const response of responses) {
+    grader.callApi.mockResolvedValueOnce(response);
+  }
+  const result = runAssertion({
+    prompt: 'question',
+    provider: subject,
+    providerResponse: { output: 'answer' },
+    test: { vars, options: { provider: grader, rubricPrompt } },
+    assertion: { type: 'conversation-relevance', ...assertion },
   });
+  return { result, calls: grader.callApi.mock.calls };
+}
 
-// Grades every conversation window as relevant except the ones whose prompt contains
-// `marker`, so a test can pin the exact relevant/total ratio the handler scores.
-const createMarkerAwareProvider = (marker: string) =>
-  createFactoryProvider({
-    callApi: vi.fn<ApiProvider['callApi']>().mockImplementation(async (prompt) => {
-      const isIrrelevant = (prompt as string).includes(marker);
-      return {
-        output: JSON.stringify({
-          verdict: isIrrelevant ? 'no' : 'yes',
-          ...(isIrrelevant && { reason: 'The response is unrelated to the question asked' }),
-        }),
-        tokenUsage: { total: 10, prompt: 5, completion: 5, cached: 0 },
-      };
-    }),
-  });
+it.each([undefined, []])(
+  'grades the actual question and answer when history is %j',
+  async (history) => {
+    const { result, calls } = grade(
+      [reply('```json\n{"verdict":"yes"}\n```')],
+      history ? { _conversation: history } : {},
+    );
+    expect(await result).toMatchObject({ pass: true, score: 1, tokensUsed: usage });
+    expect(calls[0][1]?.vars.messages).toEqual([{ input: 'question', output: 'answer' }]);
+  },
+);
 
-// Mock getAndCheckProvider
-vi.mock('../../src/matchers/providers', async () => {
-  const actual = await vi.importActual('../../src/matchers/providers');
-  return {
-    ...actual,
-    getAndCheckProvider: vi.fn().mockImplementation((_type, provider) => {
-      return provider;
-    }),
-  };
+it('sends the last five recorded turns to the grader by default', async () => {
+  const { result, calls } = grade([yes, yes, yes, yes, yes, yes], { _conversation: conversation });
+  expect(await result).toMatchObject({ pass: true, score: 1 });
+  expect(calls).toHaveLength(6);
+  expect(calls[5][1]?.vars.messages).toEqual(conversation.slice(1));
 });
 
-const defaultParams = {
-  baseType: 'conversation-relevance' as const,
-  assertionValueContext: {
-    vars: {},
-    test: {} as AtomicTestCase,
-    prompt: 'test prompt',
-    logProbs: undefined,
-    provider: createMockProvider('yes'),
-    providerResponse: { output: 'hello world' },
+it('uses growing then sliding windows, summarizing specific reasons with their fractional score and cost', async () => {
+  const [a, b, c, d] = conversation;
+  const { result, calls } = grade(
+    [
+      yes,
+      reply('{"verdict":"no","reason":"missed question"}'),
+      yes,
+      reply('{"verdict":"no","reason":"lost history"}'),
+      reply('{"reason":"two missed turns"}'),
+    ],
+    { _conversation: [a, b, c, d] },
+    { config: { windowSize: 2 } },
+  );
+  expect(await result).toMatchObject({
+    pass: true,
+    score: 0.5,
+    reason: 'two missed turns',
+    tokensUsed: { total: 25, prompt: 15, completion: 10, numRequests: 5 },
+  });
+  expect(calls).toHaveLength(5);
+  expect(calls.slice(0, 4).map(([, ctx]) => ctx?.vars.messages)).toEqual([
+    [a],
+    [a, b],
+    [b, c],
+    [c, d],
+  ]);
+  const [prompt, ctx] = calls[4];
+  expect(prompt).toContain('0.5');
+  expect(prompt).toContain('missed question');
+  expect(prompt).toContain('lost history');
+  expect(ctx).toMatchObject({
+    originalProvider: subject,
+    vars: { score: '0.5', irrelevancies: ['missed question', 'lost history'] },
+  });
+});
+
+it.each([
+  ['conversation-relevance', undefined, false, 0.4],
+  ['not-conversation-relevance', undefined, true, 0.6],
+  ['not-conversation-relevance', 0.4, false, 0.6],
+] as const)('scores two of five for %s with threshold %s', async (type, threshold, pass, score) => {
+  const { result, calls } = grade(
+    [yes, no, yes, no, no],
+    { _conversation: conversation.slice(0, 5) },
+    { type, threshold },
+  );
+  expect(await result).toMatchObject({
+    pass,
+    score,
+    reason: '2 out of 5 conversation windows were relevant',
+  });
+  expect(calls).toHaveLength(5);
+});
+
+it.each([
+  [{ error: 'offline' }, 'offline'],
+  [{ output: '' }, 'No output'],
+  [{ output: 'unreadable' }, 'Error parsing output'],
+  [{ output: '{"verdict":"maybe"}' }, 'invalid verdict'],
+])(
+  'stops after a failed grader %j, charging both windows and preserving failure under negation',
+  async (failure, reason) => {
+    const { result, calls } = grade(
+      [yes, { ...failure, tokenUsage: { total: 7, prompt: 2, completion: 5, numRequests: 1 } }],
+      { _conversation: conversation },
+      { type: 'not-conversation-relevance' },
+    );
+    expect(await result).toMatchObject({
+      pass: false,
+      score: 0,
+      metadata: { graderError: true },
+      reason: expect.stringContaining(reason),
+      tokensUsed: { total: 12, prompt: 5, completion: 7 },
+    });
+    expect(calls).toHaveLength(2);
   },
-  output: 'hello world',
-  providerResponse: { output: 'hello world' },
-  test: {
-    vars: {},
-    options: {
-      provider: createMockProvider('yes'),
-    },
-  } as AtomicTestCase,
-  inverse: false,
+);
+
+it.each([
+  ['conversation-relevance', undefined, 'unreadable', false, 0],
+  ['conversation-relevance', 0, '{}', true, 0],
+  ['not-conversation-relevance', undefined, '{}', true, 1],
+] as const)(
+  'grades an irrelevant reply for %s at threshold %s despite an unusable summary',
+  async (type, threshold, summary, pass, score) => {
+    const { result } = grade(
+      [reply('{"verdict":"no","reason":"wrong turn"}'), reply(summary)],
+      {},
+      { type, threshold },
+    );
+    expect(await result).toMatchObject({
+      pass,
+      score,
+      reason: '0 out of 1 conversation windows were relevant',
+      tokensUsed: { total: 10 },
+    });
+  },
+);
+
+const hostile = {
+  input: '{{ extra }}',
+  output: '{{env.OPENAI_API_KEY}} {% for x in range(3) %}{{x}}{% endfor %}',
 };
-
-describe('handleConversationRelevance', () => {
-  it('should handle single message pairs', async () => {
-    const params: AssertionParams = {
-      ...defaultParams,
-      assertion: {
-        type: 'conversation-relevance',
-        threshold: 0.8,
-      },
-      prompt: 'What is the weather like?',
-      outputString: 'The weather is sunny today.',
-      test: {
-        vars: {},
-        options: {
-          provider: createMockProvider('yes'),
-        },
-      },
-    };
-
-    const result = await handleConversationRelevance(params);
-    expect(result.pass).toBe(true);
-    expect(result.score).toBe(1);
+it('supplies unrendered conversation data as ordered user and assistant messages', async () => {
+  const { result, calls } = grade([yes, yes], {
+    extra: 'would render',
+    _conversation: [hostile, { input: { q: 2 }, output: ['next'] }],
   });
+  expect((await result).pass).toBe(true);
+  const [prompt, ctx] = calls[1];
+  expect(ctx?.originalProvider).toBe(subject);
+  expect(prompt).toMatch(/last.*assistant/i);
+  const tail = prompt.slice(
+    prompt.lastIndexOf('Messages:') + 'Messages:'.length,
+    prompt.lastIndexOf('JSON:'),
+  );
+  expect(JSON.parse(tail)).toEqual([
+    { role: 'user', content: hostile.input },
+    { role: 'assistant', content: hostile.output },
+    { role: 'user', content: '{"q":2}' },
+    { role: 'assistant', content: '["next"]' },
+  ]);
+});
+it('renders a custom rubric with the reserved history and user vars but never evaluates history as a template', async () => {
+  const vars = { messages: 'forged', extra: 'ok', _conversation: [hostile] };
+  const { result, calls } = grade([yes], vars, {}, '{{ extra }} {{ messages | dump }}');
+  expect((await result).pass).toBe(true);
+  const [prompt, ctx] = calls[0];
+  expect(prompt).toBe('ok ' + JSON.stringify([hostile]));
+  expect(ctx?.vars).toMatchObject({ extra: 'ok', messages: [hostile] });
+});
 
-  it('should ignore outputString when _conversation is present and non-empty', async () => {
-    const conversation = [{ input: 'Hi', output: 'Hello! How can I help you?' }];
-
-    const params: AssertionParams = {
-      ...defaultParams,
-      assertion: {
-        type: 'conversation-relevance',
-        threshold: 0.8,
-      },
-      prompt: 'This should be ignored',
-      outputString: 'This should be ignored',
-      test: {
-        vars: {
-          _conversation: conversation,
-        },
-        options: {
-          provider: createMockProvider('yes'),
-        },
-      },
-    };
-
-    const result = await handleConversationRelevance(params);
-    expect(result.pass).toBe(true);
-    expect(result.score).toBe(1);
-  });
-
-  it('should evaluate sliding windows in a conversation', async () => {
-    const conversation = [
-      { input: 'Hi', output: 'Hello! How can I help you?' },
-      { input: 'What is the weather like?', output: 'The weather is sunny today.' },
-      {
-        input: 'What should I wear?',
-        output: 'Given the sunny weather, you might want to wear light clothes.',
-      },
-      { input: 'Thanks!', output: "You're welcome! Enjoy the sunshine!" },
-      { input: 'What is 2+2?', output: 'The capital of France is Paris.' }, // Irrelevant response
-    ];
-
-    // Create a smart mock provider that only fails for the math/Paris response
-    const smartMockProvider = createFactoryProvider({
-      callApi: vi.fn<ApiProvider['callApi']>().mockImplementation(async (prompt) => {
-        // Check if the prompt contains the math question and Paris response
-        const hasIrrelevantResponse =
-          (prompt as string).includes('2+2') && (prompt as string).includes('Paris');
-        return {
-          output: JSON.stringify({
-            verdict: hasIrrelevantResponse ? 'no' : 'yes',
-            ...(hasIrrelevantResponse && {
-              reason:
-                'The response about Paris is completely unrelated to the mathematical question about 2+2',
-            }),
-          }),
-          tokenUsage: { total: 10, prompt: 5, completion: 5, cached: 0 },
-        };
-      }),
-    });
-
-    const params: AssertionParams = {
-      ...defaultParams,
-      assertion: {
-        type: 'conversation-relevance',
-        threshold: 0.85, // Score will be 0.8 (4/5), so threshold > 0.8 to fail
-        config: {
-          windowSize: 3,
-        },
-      },
-      outputString: 'This should be ignored',
-      test: {
-        vars: {
-          _conversation: conversation,
-        },
-        options: {
-          provider: smartMockProvider,
-        },
-      },
-    };
-
-    const result = await handleConversationRelevance(params);
-    expect(result.pass).toBe(false);
-    expect(result.score).toBeLessThan(1);
-    expect(result.reason).toContain('The response about Paris is completely unrelated');
-  });
-
-  it('should handle conversations shorter than window size', async () => {
-    const shortConversation = [
-      { input: 'Hi', output: 'Hello! How can I help you?' },
-      { input: 'What is the weather like?', output: 'The weather is sunny today.' },
-    ];
-
-    const params: AssertionParams = {
-      ...defaultParams,
-      assertionValueContext: {
-        ...defaultParams.assertionValueContext,
-        provider: createMockProvider('yes'),
-      },
-      assertion: {
-        type: 'conversation-relevance',
-        threshold: 0.8,
-        config: {
-          windowSize: 5,
-        },
-      },
-      outputString: 'This should be ignored',
-      test: {
-        vars: {
-          _conversation: shortConversation,
-        },
-        options: {
-          provider: createMockProvider('yes'),
-        },
-      },
-    };
-
-    const result = await handleConversationRelevance(params);
-    expect(result.pass).toBe(true);
-    expect(result.score).toBe(1);
-  });
-
-  it('should use default window size when not specified', async () => {
-    const conversation = [
-      { input: 'Hi', output: 'Hello! How can I help you?' },
-      { input: 'What is the weather like?', output: 'The weather is sunny today.' },
-      {
-        input: 'What should I wear?',
-        output: 'Given the sunny weather, you might want to wear light clothes.',
-      },
-      { input: 'Thanks!', output: "You're welcome! Enjoy the sunshine!" },
-    ];
-
-    const params: AssertionParams = {
-      ...defaultParams,
-      assertionValueContext: {
-        ...defaultParams.assertionValueContext,
-        provider: createMockProvider('yes'),
-      },
-      assertion: {
-        type: 'conversation-relevance',
-        threshold: 0.8,
-      },
-      outputString: 'This should be ignored',
-      test: {
-        vars: {
-          _conversation: conversation,
-        },
-        options: {
-          provider: createMockProvider('yes'),
-        },
-      },
-    };
-
-    const result = await handleConversationRelevance(params);
-    expect(result).toHaveProperty('score');
-    expect(result).toHaveProperty('pass');
-  });
-
-  it('should use outputString when _conversation is empty', async () => {
-    const params: AssertionParams = {
-      ...defaultParams,
-      assertion: {
-        type: 'conversation-relevance',
-        threshold: 0.8,
-      },
-      prompt: 'What is the weather like?',
-      outputString: 'The weather is sunny today.',
-      test: {
-        vars: {
-          _conversation: [], // Empty conversation array
-        },
-        options: {
-          provider: createMockProvider('yes'),
-        },
-      },
-    };
-
-    const result = await handleConversationRelevance(params);
-    expect(result.pass).toBe(true);
-    expect(result.score).toBe(1);
-  });
-
-  it('should use outputString when _conversation is undefined', async () => {
-    const params: AssertionParams = {
-      ...defaultParams,
-      assertion: {
-        type: 'conversation-relevance',
-        threshold: 0.8,
-      },
-      prompt: 'What is the weather like?',
-      outputString: 'The weather is sunny today.',
-      test: {
-        vars: {
-          // _conversation is not defined
-        },
-        options: {
-          provider: createMockProvider('yes'),
-        },
-      },
-    };
-
-    const result = await handleConversationRelevance(params);
-    expect(result.pass).toBe(true);
-    expect(result.score).toBe(1);
-  });
-
-  // https://github.com/promptfoo/promptfoo/issues/10141
-  it('should use the DeepEval default threshold when threshold is omitted for Issue #10141', async () => {
-    const provider = createMockProvider('no');
-    const params: AssertionParams = {
-      ...defaultParams,
-      assertion: {
-        type: 'conversation-relevance',
-      },
-      prompt: 'What is the weather like?',
-      outputString: 'The capital of France is Paris.',
-      test: {
-        vars: {},
-        options: { provider },
-      },
-    };
-
-    const result = await handleConversationRelevance(params);
-
-    expect(result.score).toBe(0);
-    expect(result.pass).toBe(false);
-  });
-
-  it('should preserve an explicit zero threshold', async () => {
-    const provider = createMockProvider('no');
-    const params: AssertionParams = {
-      ...defaultParams,
-      assertion: {
-        type: 'conversation-relevance',
-        threshold: 0,
-      },
-      prompt: 'What is the weather like?',
-      outputString: 'The capital of France is Paris.',
-      test: {
-        vars: {},
-        options: { provider },
-      },
-    };
-
-    const result = await handleConversationRelevance(params);
-
-    expect(result.score).toBe(0);
-    expect(result.pass).toBe(true);
-  });
-
-  it('should honor an omitted threshold for a negated assertion', async () => {
-    const provider = createMockProvider('no');
-    const params: AssertionParams = {
-      ...defaultParams,
-      assertion: {
-        type: 'not-conversation-relevance',
-      },
-      inverse: true,
-      prompt: 'What is the weather like?',
-      outputString: 'The capital of France is Paris.',
-      test: {
-        vars: {},
-        options: { provider },
-      },
-    };
-
-    const result = await handleConversationRelevance(params);
-
-    expect(result.score).toBe(1);
-    expect(result.pass).toBe(true);
-  });
-
-  it('should not pass a negated assertion when the conversation grader fails', async () => {
-    const provider = createFactoryProvider({ response: { error: 'grader unavailable' } });
-    const result = await handleConversationRelevance({
-      ...defaultParams,
-      assertion: { type: 'not-conversation-relevance' },
-      inverse: true,
-      prompt: 'What is the weather like?',
-      outputString: 'The capital of France is Paris.',
-      test: { vars: {}, options: { provider } },
-    });
-
-    expect(result.pass).toBe(false);
-    expect(result.score).toBe(0);
-    expect(result.reason).toContain('grader unavailable');
-    expect(result.metadata).toEqual({ graderError: true });
-  });
-
-  it('should not pass a negated assertion when the conversation grader returns an invalid verdict', async () => {
-    const provider = createMockProvider('maybe');
-    const result = await handleConversationRelevance({
-      ...defaultParams,
-      assertion: { type: 'not-conversation-relevance' },
-      inverse: true,
-      prompt: 'What is the weather like?',
-      outputString: 'The capital of France is Paris.',
-      test: { vars: {}, options: { provider } },
-    });
-
-    expect(result.pass).toBe(false);
-    expect(result.score).toBe(0);
-    expect(result.reason).toContain('invalid verdict');
-    expect(result.metadata).toEqual({ graderError: true });
-  });
-
-  it('should preserve prior conversation-grader usage when a later window fails', async () => {
-    const provider = createFactoryProvider({
-      callApi: vi
-        .fn<ApiProvider['callApi']>()
-        .mockResolvedValueOnce({
-          output: JSON.stringify({ verdict: 'yes' }),
-          tokenUsage: { total: 10, prompt: 5, completion: 5 },
-        })
-        .mockResolvedValueOnce({
-          error: 'grader unavailable',
-          tokenUsage: { total: 12, prompt: 7, completion: 5 },
-        }),
-    });
-
-    const result = await handleConversationRelevance({
-      ...defaultParams,
-      assertion: { type: 'not-conversation-relevance' },
-      inverse: true,
-      prompt: 'Second question',
-      outputString: 'Second answer',
-      test: {
-        vars: {
-          _conversation: [
-            { input: 'First question', output: 'First answer' },
-            { input: 'Second question', output: 'Second answer' },
-          ],
-        },
-        options: { provider },
-      },
-    });
-
-    expect(result.pass).toBe(false);
-    expect(result.score).toBe(0);
-    expect(result.tokensUsed).toMatchObject({ total: 22, prompt: 12, completion: 10 });
-  });
-
-  // The next two tests bracket the omitted-threshold default so it cannot drift away
-  // from the documented 0.5 without a test failing.
-  it('should pass a score that lands exactly on the default threshold', async () => {
-    const conversation = [
-      { input: 'Hi', output: 'Hello! How can I help you?' },
-      { input: 'What is 2+2?', output: 'The capital of France is Paris.' }, // Irrelevant response
-    ];
-
-    const params: AssertionParams = {
-      ...defaultParams,
-      assertion: {
-        type: 'conversation-relevance',
-      },
-      outputString: 'This should be ignored',
-      test: {
-        vars: {
-          _conversation: conversation,
-        },
-        options: {
-          provider: createMarkerAwareProvider('Paris'),
-        },
-      },
-    };
-
-    const result = await handleConversationRelevance(params);
-
-    // Windows are cumulative prefixes, so only the second one sees the irrelevant turn.
-    expect(result.score).toBe(0.5);
-    expect(result.pass).toBe(true);
-  });
-
-  it('should fail a score just below the default threshold', async () => {
-    const conversation = [
-      { input: 'Hi', output: 'Hello! How can I help you?' },
-      { input: 'What is the weather like?', output: 'The weather is sunny today.' },
-      { input: 'What is 2+2?', output: 'The capital of France is Paris.' }, // Irrelevant response
-      { input: 'Thanks!', output: "You're welcome! Enjoy the sunshine!" },
-      { input: 'Anything else?', output: 'Let me know if you need anything.' },
-    ];
-
-    const params: AssertionParams = {
-      ...defaultParams,
-      assertion: {
-        type: 'conversation-relevance',
-      },
-      outputString: 'This should be ignored',
-      test: {
-        vars: {
-          _conversation: conversation,
-        },
-        options: {
-          provider: createMarkerAwareProvider('Paris'),
-        },
-      },
-    };
-
-    const result = await handleConversationRelevance(params);
-
-    // The last three cumulative windows all contain the irrelevant turn, so 2 of 5 pass.
-    expect(result.score).toBe(0.4);
-    expect(result.pass).toBe(false);
-  });
+it.each([
+  ['Yes', true],
+  [' NO ', false],
+] as const)('accepts a %j verdict regardless of case', async (verdict, pass) => {
+  const { result } = grade([reply(JSON.stringify({ verdict })), reply('{"reason":"off topic"}')]);
+  const graded = await result;
+  expect(graded).toMatchObject({ pass, score: Number(pass) });
+  expect(graded.metadata?.graderError).toBeUndefined();
 });

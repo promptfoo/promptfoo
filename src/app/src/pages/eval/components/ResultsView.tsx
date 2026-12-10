@@ -24,7 +24,7 @@ import { displayNameOverrides } from '@promptfoo/redteam/constants/metadata';
 import { formatPolicyIdentifierAsMetric } from '@promptfoo/redteam/plugins/policy/utils';
 import invariant from '@promptfoo/util/invariant';
 import { BarChart, Copy, Edit, Eye, Play, Settings, Share, Trash2, X } from 'lucide-react';
-import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useSearchParams } from 'react-router';
 import { useDebouncedCallback } from 'use-debounce';
 import { ColumnSelector } from './ColumnSelector';
 import CompareEvalMenuItem from './CompareEvalMenuItem';
@@ -46,7 +46,7 @@ import SettingsModal from './TableSettings/TableSettingsModal';
 import { buildEvalUrlWithSearchParams, hashVarSchema, setEvalDetailsHash } from './utils';
 import type { EvalResultsFilterMode, ResultLightweightWithLabel } from '@promptfoo/types';
 import type { CopyEvalResponse } from '@promptfoo/types/api/eval';
-import type { VisibilityState } from '@tanstack/table-core';
+import type { VisibilityState } from '@tanstack/react-table';
 
 import type { ActiveView } from './EvalHeader';
 import type { ResultsFilter } from './store';
@@ -71,6 +71,8 @@ interface ResultsChartsSectionProps {
   isRedteamEval: boolean;
   resultsChartsScores: number[];
   resultsChartsUnavailableReasons: string[];
+  showCharts: boolean | null;
+  toggleShowCharts: (defaultShowCharts: boolean) => void;
   children: (toggleButton: React.ReactNode | null) => React.ReactNode;
 }
 
@@ -180,22 +182,24 @@ export function ResultsChartsSection({
   isRedteamEval,
   resultsChartsScores,
   resultsChartsUnavailableReasons,
+  showCharts,
+  toggleShowCharts,
   children,
 }: ResultsChartsSectionProps) {
-  const [renderResultsCharts, setRenderResultsCharts] = React.useState(
-    !isRedteamEval &&
-      window.innerHeight >= MIN_VIEWPORT_HEIGHT_FOR_CHARTS &&
-      canRenderResultsCharts,
-  );
-
   if (isRedteamEval) {
     return <>{children(null)}</>;
   }
 
+  const shouldShowCharts =
+    showCharts ??
+    (canRenderResultsCharts &&
+      typeof window !== 'undefined' &&
+      window.innerHeight >= MIN_VIEWPORT_HEIGHT_FOR_CHARTS);
+
   const toggleButton = (
-    <Button variant="ghost" size="sm" onClick={() => setRenderResultsCharts((prev) => !prev)}>
+    <Button variant="ghost" size="sm" onClick={() => toggleShowCharts(shouldShowCharts)}>
       <BarChart className="size-4 mr-2" />
-      {renderResultsCharts ? 'Hide Charts' : 'Show Charts'}
+      {shouldShowCharts ? 'Hide Charts' : 'Show Charts'}
     </Button>
   );
 
@@ -203,16 +207,16 @@ export function ResultsChartsSection({
     <>
       {children(toggleButton)}
       <div
-        aria-hidden={!renderResultsCharts}
+        aria-hidden={!shouldShowCharts}
         className="overflow-hidden transition-all duration-200 ease-out motion-reduce:transition-none"
         style={{
-          maxHeight: renderResultsCharts ? '1200px' : '0px',
-          opacity: renderResultsCharts ? 1 : 0,
-          transform: renderResultsCharts ? 'translateY(0)' : 'translateY(-4px)',
-          pointerEvents: renderResultsCharts ? 'auto' : 'none',
+          maxHeight: shouldShowCharts ? '1200px' : '0px',
+          opacity: shouldShowCharts ? 1 : 0,
+          transform: shouldShowCharts ? 'translateY(0)' : 'translateY(-4px)',
+          pointerEvents: shouldShowCharts ? 'auto' : 'none',
         }}
       >
-        {renderResultsCharts &&
+        {shouldShowCharts &&
           (canRenderResultsCharts ? (
             <ResultsCharts scores={resultsChartsScores} />
           ) : (
@@ -274,6 +278,8 @@ export default function ResultsView({
     setComparisonEvalIds,
     hiddenVarNamesBySchema,
     setHiddenVarNamesForSchema,
+    showCharts,
+    toggleShowCharts,
   } = useResultsViewSettingsStore();
 
   const { updateConfig } = useMainStore();
@@ -813,7 +819,7 @@ export default function ResultsView({
   return (
     <>
       <div
-        className="flex flex-col bg-zinc-50 dark:bg-zinc-950 print:bg-white"
+        className="flex flex-col bg-background text-foreground print:bg-white"
         style={{
           isolation: 'isolate',
           minHeight: 'calc(100vh - var(--nav-height) - var(--update-banner-height, 0px))',
@@ -837,6 +843,8 @@ export default function ResultsView({
               isRedteamEval={isRedteamEval}
               resultsChartsScores={resultsChartsScores}
               resultsChartsUnavailableReasons={resultsChartsUnavailableReasons}
+              showCharts={showCharts}
+              toggleShowCharts={toggleShowCharts}
             >
               {(chartsToggleButton) => (
                 <div className="flex flex-col gap-3 mt-4 pt-4 border-t border-border/50">
@@ -848,8 +856,8 @@ export default function ResultsView({
                         debouncedUpdate(value);
                       }}
                       onClear={handleClearSearch}
-                      containerClassName="w-[200px]"
-                      className="h-8 text-xs"
+                      containerClassName="w-full sm:w-72"
+                      className="h-9 text-sm"
                     />
                     <FiltersForm />
                     <div className="flex-1" />
@@ -874,7 +882,7 @@ export default function ResultsView({
                     {chartsToggleButton}
                   </div>
                   <div className="flex flex-wrap gap-2 items-center">
-                    <span className="text-xs font-medium text-muted-foreground">Display:</span>
+                    <span className="sr-only">Display:</span>
                     <FilterModeSelector
                       filterMode={filterMode}
                       onChange={handleFilterModeChange}

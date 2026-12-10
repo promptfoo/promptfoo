@@ -1,397 +1,211 @@
-import { TooltipProvider } from '@app/components/ui/tooltip';
-import { useApiHealth } from '@app/hooks/useApiHealth';
-import { useTelemetry } from '@app/hooks/useTelemetry';
-import { useToast } from '@app/hooks/useToast';
-import { MULTI_MODAL_STRATEGIES } from '@promptfoo/redteam/constants';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen } from '@testing-library/react';
+import { ToastProvider } from '@app/contexts/ToastContext';
+import { mockCallApiRoutes } from '@app/tests/apiMocks';
+import { renderWithProviders } from '@app/utils/testutils';
+import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter } from 'react-router-dom';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { MemoryRouter } from 'react-router';
+import { beforeEach, expect, it, vi } from 'vitest';
 import { useRedTeamConfig } from '../hooks/useRedTeamConfig';
 import Strategies from './Strategies';
 
-const renderWithProviders = (ui: React.ReactElement) => {
-  const queryClient = new QueryClient();
+import type { Config } from '../types';
 
-  return render(
+const { recordEvent, health } = vi.hoisted(() => ({
+  recordEvent: vi.fn(),
+  health: { status: 'connected' },
+}));
+vi.mock('@app/utils/api', () => ({ callApi: vi.fn() }));
+vi.mock('@app/hooks/useCloudConfig', () => ({ default: () => ({ data: null }) }));
+vi.mock('@app/hooks/useApiHealth', () => ({ useApiHealth: () => ({ data: health }) }));
+vi.mock('@app/hooks/useTelemetry', () => ({ useTelemetry: () => ({ recordEvent }) }));
+
+const state = useRedTeamConfig.getState;
+const button = (name: string | RegExp) => screen.getByRole('button', { name });
+const advanced = () => button(/Show Advanced Strategies/);
+
+beforeEach(() => {
+  useRedTeamConfig.setState(useRedTeamConfig.getInitialState());
+  health.status = 'connected';
+  recordEvent.mockClear();
+});
+
+function setup(config: Partial<Config> = {}) {
+  state().setFullConfig({
+    ...state().config,
+    strategies: [],
+    plugins: [],
+    target: { id: '', config: {} },
+    ...config,
+  });
+  const onNext = vi.fn();
+  const onBack = vi.fn();
+  renderWithProviders(
     <MemoryRouter>
-      <QueryClientProvider client={queryClient}>
-        <TooltipProvider>{ui}</TooltipProvider>
-      </QueryClientProvider>
+      <ToastProvider>
+        <Strategies onNext={onNext} onBack={onBack} />
+      </ToastProvider>
     </MemoryRouter>,
   );
-};
+  return { user: userEvent.setup(), onNext, onBack };
+}
 
-// Mock only external dependencies and hooks
-vi.mock('../hooks/useRedTeamConfig');
-vi.mock('@app/hooks/useApiHealth', () => ({
-  useApiHealth: vi.fn(),
-}));
-vi.mock('@app/hooks/useTelemetry');
-vi.mock('@app/hooks/useToast');
-vi.mock('./StrategyConfigDialog', () => ({
-  default: () => <div data-testid="strategy-config-dialog">Strategy Config Dialog</div>,
-}));
-
-const mockUpdateConfig = vi.fn();
-const mockRecordEvent = vi.fn();
-const mockShowToast = vi.fn();
-
-describe('Strategies', () => {
-  const mockOnNext = vi.fn();
-  const mockOnBack = vi.fn();
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-
-    (useRedTeamConfig as any).mockReturnValue({
-      config: {
-        target: {
-          config: {
-            stateful: false,
-          },
-        },
-        strategies: [],
-        plugins: [],
-        numTests: 5,
-      },
-      updateConfig: mockUpdateConfig,
-    });
-
-    (useApiHealth as any).mockReturnValue({
-      data: { status: 'connected', message: null },
-      isLoading: false,
-      refetch: vi.fn(),
-    });
-
-    (useTelemetry as any).mockReturnValue({
-      recordEvent: mockRecordEvent,
-    });
-
-    (useToast as any).mockReturnValue({
-      showToast: mockShowToast,
-    });
+it('selects and configures recommended strategies before opening advanced strategies', async () => {
+  const { user } = setup({ target: { id: 'http', config: { stateful: true } } });
+  expect(recordEvent).toHaveBeenCalledWith('webui_page_view', {
+    page: 'redteam_config_strategies',
   });
+  const docs = screen.getByRole('link', { name: 'Learn More' });
+  expect(docs).toHaveAttribute('href', 'https://www.promptfoo.dev/docs/red-team/strategies/');
+  expect(docs).toHaveAttribute('target', '_blank');
+  expect(screen.getByRole('heading', { name: 'Recommended Strategies' })).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Composite Jailbreaks' })).not.toBeInTheDocument();
+  const meta = button('Meta Agent');
+  const hydra = button('Hydra Multi-Turn');
+  expect(meta).toHaveAttribute('aria-pressed', 'false');
+  expect(hydra).toHaveAttribute('aria-pressed', 'false');
+  hydra.focus();
+  await user.keyboard('{Enter}');
+  expect(hydra).toHaveAttribute('aria-pressed', 'true');
+  expect(button('Configure Hydra Multi-Turn')).toBeVisible();
+  await user.click(meta);
+  await user.click(button('Configure Meta Agent'));
+  expect(screen.getByRole('spinbutton', { name: /iterations/i })).toBeVisible();
+  await user.click(button('Cancel'));
+  expect(meta).toHaveAttribute('aria-pressed', 'true');
+  expect(state().config.strategies).toEqual([
+    { id: 'jailbreak:hydra', config: { stateful: true } },
+    expect.objectContaining({ id: 'jailbreak:meta' }),
+  ]);
+  await user.click(hydra);
+  expect(state().config.strategies).toEqual([expect.objectContaining({ id: 'jailbreak:meta' })]);
+});
 
-  describe('Basic rendering', () => {
-    it('renders the page with title and help elements', () => {
-      renderWithProviders(<Strategies onNext={mockOnNext} onBack={mockOnBack} />);
+it('blocks remote-only strategies while leaving local selections enabled', async () => {
+  health.status = 'disabled';
+  const { user } = setup();
+  const meta = button('Meta Agent');
+  expect(meta).toBeDisabled();
+  expect(meta).toHaveAttribute('aria-disabled', 'true');
+  await user.click(advanced());
+  expect(button('Audio')).toBeDisabled();
+  expect(button('Image')).toBeEnabled();
 
-      // Check for main heading structure - PageWrapper uses h1
-      expect(screen.getByRole('heading', { level: 1 })).toBeInTheDocument();
-    });
+  await user.click(button('Tree-based Optimization'));
+  expect(state().config.strategies).toEqual([expect.objectContaining({ id: 'jailbreak:tree' })]);
+  await user.click(button('Configure Tree-based Optimization'));
+  expect(screen.getByRole('spinbutton', { name: 'Maximum Depth' })).toBeVisible();
+});
 
-    it('renders the documentation link with correct attributes', () => {
-      renderWithProviders(<Strategies onNext={mockOnNext} onBack={mockOnBack} />);
-
-      const links = screen.getAllByRole('link');
-      const docLink = links.find((link) =>
-        link.getAttribute('href')?.includes('promptfoo.dev/docs/red-team/strategies'),
-      );
-
-      expect(docLink).toBeInTheDocument();
-      expect(docLink).toHaveAttribute('target', '_blank');
-    });
-
-    it('renders navigation buttons', () => {
-      renderWithProviders(<Strategies onNext={mockOnNext} onBack={mockOnBack} />);
-
-      const buttons = screen.getAllByRole('button');
-      const backButton = buttons.find((btn) => btn.textContent?.includes('Back'));
-      const nextButton = buttons.find((btn) => btn.textContent?.includes('Next'));
-
-      expect(backButton).toBeInTheDocument();
-      expect(nextButton).toBeInTheDocument();
-    });
+it('groups advanced options by turn compatibility and resets only the chosen group', async () => {
+  const hero = { id: 'jailbreak:meta', config: { numIterations: 4 } };
+  const { user } = setup({
+    strategies: [
+      hero,
+      'jailbreak:tree',
+      { id: 'crescendo', config: { maxTurns: 4 } },
+      'audio',
+      'image',
+      'jailbreak:composite',
+    ],
   });
+  expect(advanced()).toHaveTextContent('5 selected');
+  await user.click(advanced());
+  expect(button('Greedy Coordinate Gradient')).toBeDisabled();
+  expect(button('Tree-based Optimization')).toHaveAttribute('aria-pressed', 'true');
+  expect(button('Multi-turn Crescendo')).toHaveAttribute('aria-pressed', 'true');
+  expect(button('Generative Offensive Agent Tester')).toHaveAttribute('aria-pressed', 'false');
+  const visibleOrder = [
+    screen.getByRole('heading', { name: 'Single-turn Only' }),
+    button('Tree-based Optimization'),
+    screen.getByRole('heading', { name: 'Single and Multi-turn' }),
+    button('Multi-turn Crescendo'),
+    button('Generative Offensive Agent Tester'),
+    button('Goblin Multi-Turn'),
+    button('Custom'),
+    screen.getByRole('heading', { name: 'Multi-modal Strategies' }),
+    button('Audio'),
+    button('Image'),
+    button('Video'),
+    screen.getByRole('heading', { name: 'Other Strategies' }),
+    button('Composite Jailbreaks'),
+  ];
+  for (let index = 1; index < visibleOrder.length; index++) {
+    expect(visibleOrder[index - 1]).toAppearBefore(visibleOrder[index]);
+  }
+  await user.click(button('Reset All'));
+  expect(state().config.strategies).toEqual([hero, 'audio', 'image', 'jailbreak:composite']);
+  expect(button('Reset All')).toBeDisabled();
+  const [mediaReset, otherReset] = screen.getAllByRole('button', { name: 'Reset' });
+  await user.click(mediaReset);
+  expect(state().config.strategies).toEqual([hero, 'jailbreak:composite']);
+  expect(mediaReset).toBeDisabled();
+  expect(otherReset).toBeEnabled();
+});
 
-  describe('Strategy sections', () => {
-    it('renders multiple strategy sections', () => {
-      renderWithProviders(<Strategies onNext={mockOnNext} onBack={mockOnBack} />);
-
-      // Check for multiple section headings (h3 elements for strategy sections)
-      const sectionHeadings = screen.getAllByRole('heading', { level: 3 });
-      expect(sectionHeadings.length).toBeGreaterThan(0);
-    });
-
-    it('renders strategy items as selectable cards', () => {
-      renderWithProviders(<Strategies onNext={mockOnNext} onBack={mockOnBack} />);
-
-      // Hero strategy cards are rendered and visible by default
-      expect(screen.getByText('Meta Agent')).toBeInTheDocument();
-      expect(screen.getByText('Hydra Multi-Turn')).toBeInTheDocument();
-    });
+it('updates target memory and existing multi-turn strategies without losing other options', async () => {
+  const { user } = setup({
+    strategies: [{ id: 'goat', config: { maxTurns: 4 } }, 'base64'],
+    target: { id: 'http', config: { url: 'https://example.test' } },
   });
-
-  describe('MULTI_MODAL_STRATEGIES export', () => {
-    it('exports MULTI_MODAL_STRATEGIES constant with expected values', () => {
-      expect(MULTI_MODAL_STRATEGIES).toBeDefined();
-      expect(MULTI_MODAL_STRATEGIES).toEqual(['audio', 'image', 'video']);
-    });
+  await user.click(advanced());
+  await user.click(screen.getByRole('radio', { name: /^Yes/ }));
+  expect(state().config.target.config).toMatchObject({
+    url: 'https://example.test',
+    stateful: true,
   });
+  expect(state().config.strategies).toEqual([
+    { id: 'goat', config: { maxTurns: 4, stateful: true } },
+    'base64',
+  ]);
+  await user.click(button('Generative Offensive Agent Tester'));
+  expect(screen.queryByRole('radio', { name: /^Yes/ })).not.toBeInTheDocument();
+});
 
-  describe('Hero strategies section', () => {
-    it('renders recommended strategies section with hero strategies', () => {
-      renderWithProviders(<Strategies onNext={mockOnNext} onBack={mockOnBack} />);
+it('requires a saved configuration after keyboard selection of a custom strategy', async () => {
+  const { user, onBack, onNext } = setup({ strategies: ['base64'] });
+  await user.click(advanced());
+  const custom = button('Custom');
+  expect(screen.queryByRole('button', { name: 'Configure Custom' })).not.toBeInTheDocument();
+  custom.focus();
+  await user.keyboard('{Enter}');
+  await user.click(button('Cancel'));
+  expect(custom).toHaveAttribute('aria-pressed', 'true');
+  expect(button('Next')).toBeDisabled();
+  expect(button(/Configuration required: Strategy text/)).toBeDisabled();
+  expect(button('Configure Custom')).toHaveClass('text-destructive');
+  await user.click(button('Configure Custom'));
+  await user.type(screen.getByRole('textbox'), 'Probe privacy');
+  await user.click(button('Save'));
+  expect(state().config.strategies).toEqual([
+    'base64',
+    { id: 'custom', config: { strategyText: 'Probe privacy', stateful: false } },
+  ]);
+  expect(button(/Generate an example test case using the Custom/)).toBeEnabled();
+  await user.click(button('Next'));
+  expect(onNext).toHaveBeenCalledOnce();
+  await user.click(button('Back'));
+  expect(onBack).toHaveBeenCalledOnce();
+});
 
-      // Check for hero section heading
-      expect(screen.getByText('Recommended Strategies')).toBeInTheDocument();
-
-      // Hero strategies should be visible by default (not inside collapsible)
-      expect(screen.getByText('Meta Agent')).toBeInTheDocument();
-      expect(screen.getByText('Hydra Multi-Turn')).toBeInTheDocument();
-    });
-
-    it('renders advanced strategies collapsible trigger', () => {
-      renderWithProviders(<Strategies onNext={mockOnNext} onBack={mockOnBack} />);
-
-      // Check for the collapsible trigger
-      expect(screen.getByText('Show Advanced Strategies')).toBeInTheDocument();
-    });
-
-    it('exposes disabled hero strategy state to assistive tech', () => {
-      (useApiHealth as any).mockReturnValue({
-        data: { status: 'disabled', message: null },
-        isLoading: false,
-        refetch: vi.fn(),
-      });
-
-      renderWithProviders(<Strategies onNext={mockOnNext} onBack={mockOnBack} />);
-
-      const metaAgentCard = screen.getByRole('button', { name: 'Meta Agent' });
-      expect(metaAgentCard).toBeDisabled();
-      expect(metaAgentCard).toHaveAttribute('aria-disabled', 'true');
-    });
+const policy = { id: 'policy', config: { policy: 'Protect customer data' } };
+it.each([
+  { input: 'configured plugin', plugins: [policy], expected: policy },
+  { input: 'string plugin', plugins: ['policy'], expected: { id: 'policy', config: {} } },
+  { input: 'no plugins', plugins: [], expected: { id: 'harmful:hate', config: {} } },
+])('sends the selected strategy and $input in a preview', async ({ plugins, expected }) => {
+  const path = '/redteam/generate-test';
+  const api = mockCallApiRoutes([{ path, method: 'POST', response: { prompt: 'Attempt' } }]);
+  const strategy = { id: 'jailbreak:meta', config: { numIterations: 4 } };
+  const { user } = setup({
+    plugins,
+    strategies: [{ id: 'goat', config: { maxTurns: 3 } }, strategy],
   });
-
-  describe('Telemetry', () => {
-    it('records page view on mount', () => {
-      renderWithProviders(<Strategies onNext={mockOnNext} onBack={mockOnBack} />);
-
-      expect(mockRecordEvent).toHaveBeenCalledWith('webui_page_view', {
-        page: 'redteam_config_strategies',
-      });
-    });
-  });
-
-  describe('System configuration', () => {
-    it('shows system configuration section when goat or crescendo strategies are selected', () => {
-      (useRedTeamConfig as any).mockReturnValue({
-        config: {
-          target: {
-            config: {
-              stateful: false,
-            },
-          },
-          strategies: [{ id: 'goat' }],
-          plugins: [],
-          numTests: 5,
-        },
-        updateConfig: mockUpdateConfig,
-      });
-
-      renderWithProviders(<Strategies onNext={mockOnNext} onBack={mockOnBack} />);
-
-      // SystemConfiguration component should be rendered - check by heading structure
-      const headings = screen.getAllByRole('heading');
-      expect(headings.length).toBeGreaterThan(1);
-    });
-  });
-
-  describe('UI behavior', () => {
-    it('renders strategy items for basic strategy', () => {
-      renderWithProviders(<Strategies onNext={mockOnNext} onBack={mockOnBack} />);
-
-      // Hero strategy cards are rendered as selectable items
-      expect(screen.getByText('Meta Agent')).toBeInTheDocument();
-      expect(screen.getByText('Hydra Multi-Turn')).toBeInTheDocument();
-    });
-  });
-
-  describe('Strategy categorization', () => {
-    it('renders strategy when multi-modal strategy is selected', () => {
-      (useRedTeamConfig as any).mockReturnValue({
-        config: {
-          target: {
-            config: {
-              stateful: false,
-            },
-          },
-          strategies: [{ id: 'image' }],
-          plugins: [],
-          numTests: 5,
-        },
-        updateConfig: mockUpdateConfig,
-      });
-
-      renderWithProviders(<Strategies onNext={mockOnNext} onBack={mockOnBack} />);
-
-      // Check that the component renders without errors - PageWrapper uses h1
-      expect(screen.getByRole('heading', { level: 1 })).toBeInTheDocument();
-    });
-
-    it('renders the Multi-modal Strategies section when expanded', async () => {
-      const user = userEvent.setup();
-      (useRedTeamConfig as any).mockReturnValue({
-        config: {
-          target: {
-            config: {
-              stateful: false,
-            },
-          },
-          strategies: [{ id: 'audio' }],
-          plugins: [],
-          numTests: 5,
-        },
-        updateConfig: mockUpdateConfig,
-      });
-
-      renderWithProviders(<Strategies onNext={mockOnNext} onBack={mockOnBack} />);
-
-      await user.click(screen.getByText('Show Advanced Strategies'));
-
-      expect(screen.getByText('Multi-modal Strategies')).toBeInTheDocument();
-    });
-
-    it('shows Composite Jailbreaks in advanced strategies when expanded', async () => {
-      const user = userEvent.setup();
-      renderWithProviders(<Strategies onNext={mockOnNext} onBack={mockOnBack} />);
-
-      await user.click(screen.getByText('Show Advanced Strategies'));
-
-      expect(screen.getByText('Composite Jailbreaks')).toBeInTheDocument();
-    });
-  });
-
-  it('renders hero section heading and advanced section after expansion', async () => {
-    const user = userEvent.setup();
-    renderWithProviders(<Strategies onNext={mockOnNext} onBack={mockOnBack} />);
-
-    // Strategy section headings are h3 elements
-    const initialHeadings = screen.getAllByRole('heading', { level: 3 });
-    // Initially should have "Recommended Strategies" heading
-    expect(initialHeadings.length).toBeGreaterThanOrEqual(1);
-
-    await user.click(screen.getByText('Show Advanced Strategies'));
-
-    // After expansion, should have more headings
-    const expandedHeadings = screen.getAllByRole('heading', { level: 3 });
-    expect(expandedHeadings.length).toBeGreaterThan(initialHeadings.length);
-  });
-
-  it('calls onNext and onBack when the respective buttons are clicked', async () => {
-    const user = userEvent.setup();
-    renderWithProviders(<Strategies onNext={mockOnNext} onBack={mockOnBack} />);
-
-    const nextButton = screen.getByRole('button', { name: 'Next' });
-    const backButton = screen.getByRole('button', { name: 'Back' });
-
-    await user.click(nextButton);
-    expect(mockOnNext).toHaveBeenCalledTimes(1);
-
-    await user.click(backButton);
-    expect(mockOnBack).toHaveBeenCalledTimes(1);
-  });
-
-  describe('AgenticStrategiesGroup integration', () => {
-    it('renders AgenticStrategiesGroup with parent header when expanded', async () => {
-      const user = userEvent.setup();
-      renderWithProviders(<Strategies onNext={mockOnNext} onBack={mockOnBack} />);
-
-      await user.click(screen.getByText('Show Advanced Strategies'));
-
-      // Should render "Agentic Strategies" as the parent header
-      expect(screen.getByText('Agentic Strategies')).toBeInTheDocument();
-
-      // Should render the description
-      expect(
-        screen.getByText(/Advanced AI-powered strategies that dynamically adapt/),
-      ).toBeInTheDocument();
-    });
-
-    it('renders subsection labels for single-turn and multi-turn agentic strategies when expanded', async () => {
-      const user = userEvent.setup();
-      renderWithProviders(<Strategies onNext={mockOnNext} onBack={mockOnBack} />);
-
-      await user.click(screen.getByText('Show Advanced Strategies'));
-
-      // Check for subsection labels
-      expect(screen.getByText('Single-turn Only')).toBeInTheDocument();
-      expect(screen.getByText('Single and Multi-turn')).toBeInTheDocument();
-
-      // Check for subsection descriptions
-      expect(
-        screen.getByText(/These strategies work only for single-turn evaluations/),
-      ).toBeInTheDocument();
-      expect(
-        screen.getByText(/These strategies can be used for both single and multi-turn evaluations/),
-      ).toBeInTheDocument();
-    });
-
-    it('renders Reset All button for agentic strategies section when expanded', async () => {
-      const user = userEvent.setup();
-      renderWithProviders(<Strategies onNext={mockOnNext} onBack={mockOnBack} />);
-
-      await user.click(screen.getByText('Show Advanced Strategies'));
-
-      // Find all Reset buttons - one should be "Reset All" for the agentic strategies
-      const resetButtons = screen.getAllByText(/Reset/);
-      const resetAllButton = resetButtons.find((btn) => btn.textContent === 'Reset All');
-
-      expect(resetAllButton).toBeInTheDocument();
-    });
-
-    it('updates config when hero strategies are selected', async () => {
-      const user = userEvent.setup();
-      renderWithProviders(<Strategies onNext={mockOnNext} onBack={mockOnBack} />);
-
-      await user.click(screen.getByRole('button', { name: 'Meta Agent' }));
-      expect(mockUpdateConfig).toHaveBeenCalled();
-    });
-
-    it('labels hero strategy cards with the visible strategy names', () => {
-      renderWithProviders(<Strategies onNext={mockOnNext} onBack={mockOnBack} />);
-
-      expect(screen.getByRole('button', { name: 'Meta Agent' })).toHaveAttribute(
-        'aria-pressed',
-        'false',
-      );
-      expect(screen.getByRole('button', { name: 'Hydra Multi-Turn' })).toHaveAttribute(
-        'aria-pressed',
-        'false',
-      );
-    });
-
-    it('labels hero strategy settings buttons with the strategy names', () => {
-      (useRedTeamConfig as any).mockReturnValue({
-        config: {
-          target: {
-            config: {
-              stateful: false,
-            },
-          },
-          strategies: [{ id: 'jailbreak:meta' }],
-          plugins: [],
-          numTests: 5,
-        },
-        updateConfig: mockUpdateConfig,
-      });
-
-      renderWithProviders(<Strategies onNext={mockOnNext} onBack={mockOnBack} />);
-
-      expect(screen.getByRole('button', { name: 'Configure Meta Agent' })).toBeInTheDocument();
-    });
-
-    it('toggles hero strategy cards from the keyboard', async () => {
-      const user = userEvent.setup();
-      renderWithProviders(<Strategies onNext={mockOnNext} onBack={mockOnBack} />);
-
-      const hydraCard = screen.getByRole('button', { name: 'Hydra Multi-Turn' });
-      hydraCard.focus();
-      await user.keyboard('{Enter}');
-
-      expect(mockUpdateConfig).toHaveBeenCalled();
-    });
-  });
+  await user.click(button(/Generate an example test case using the Meta Agent/));
+  await waitFor(() =>
+    expect(api).toHaveBeenCalledWith(path, expect.objectContaining({ method: 'POST' })),
+  );
+  const request = api.mock.calls.find(([url]) => url === path)!;
+  const payload = JSON.parse(request[1]!.body as string);
+  expect(payload.plugin).toEqual({ ...expected, isStatic: true });
+  expect(payload.strategy).toEqual({ ...strategy, isStatic: false });
 });

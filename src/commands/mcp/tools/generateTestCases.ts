@@ -60,12 +60,7 @@ export function registerGenerateTestCasesTool(server: McpServer) {
       assertionTypes: z
         .array(z.enum(['equals', 'contains', 'icontains', 'regex', 'javascript', 'llm-rubric']))
         .optional()
-        .describe(
-          dedent`
-            Types of assertions to generate.
-            Defaults to appropriate types based on the prompt.
-          `,
-        ),
+        .describe('Types of assertions to generate. Defaults to is-json.'),
 
       provider: z
         .string()
@@ -73,7 +68,7 @@ export function registerGenerateTestCasesTool(server: McpServer) {
         .describe(
           dedent`
             AI provider to use for generation.
-            Examples: "openai:gpt-4o", "anthropic:claude-sonnet-4-6"
+            Examples: "openai:gpt-5.6", "anthropic:claude-sonnet-5"
             Defaults to configured default provider.
           `,
         ),
@@ -97,7 +92,7 @@ export function registerGenerateTestCasesTool(server: McpServer) {
           return createToolResponse(
             'generate_test_cases',
             false,
-            { prompt, example: 'Translate to French: {{text}}' },
+            undefined,
             'No variables found in prompt. Use {{variable}} syntax to define variables.',
           );
         }
@@ -130,20 +125,11 @@ export function registerGenerateTestCasesTool(server: McpServer) {
           );
         }
 
-        // Format results as test cases with basic assertions
-        const tests: GeneratedTestCase[] = results.map((vars) => {
-          const testCase: GeneratedTestCase = { vars, assert: [] };
-
-          // Add basic assertions based on the prompt type
-          if (assertionTypes && assertionTypes.length > 0) {
-            testCase.assert = assertionTypes.map((type) => ({ type }));
-          } else {
-            // Default assertions
-            testCase.assert = [{ type: 'is-json' }, { type: 'not-empty' }];
-          }
-
-          return testCase;
-        });
+        const types = assertionTypes?.length ? assertionTypes : ['is-json'];
+        const tests: GeneratedTestCase[] = results.map((vars) => ({
+          vars,
+          assert: types.map((type) => ({ type })),
+        }));
 
         // Save to file if outputPath is provided
         if (outputPath) {
@@ -176,10 +162,7 @@ export function registerGenerateTestCasesTool(server: McpServer) {
           return createToolResponse(
             'generate_test_cases',
             false,
-            {
-              originalError: errorMessage,
-              suggestion: 'Check that the provider is properly configured with valid credentials',
-            },
+            undefined,
             'Failed to load AI provider for test case generation',
           );
         }
@@ -188,10 +171,7 @@ export function registerGenerateTestCasesTool(server: McpServer) {
           return createToolResponse(
             'generate_test_cases',
             false,
-            {
-              originalError: errorMessage,
-              suggestion: 'Try reducing numTestCases or wait before retrying',
-            },
+            undefined,
             'Rate limit exceeded while generating test cases',
           );
         }
@@ -200,11 +180,7 @@ export function registerGenerateTestCasesTool(server: McpServer) {
           return createToolResponse(
             'generate_test_cases',
             false,
-            {
-              originalError: errorMessage,
-              suggestion:
-                'Ensure your provider API keys are correctly configured and the provider is reachable',
-            },
+            undefined,
             'Test case generation timed out',
           );
         }

@@ -1,6 +1,5 @@
 import { normalizeMediaText, resolveImageSource } from '@app/utils/media';
 import { fromMarkdown } from 'mdast-util-from-markdown';
-import type { ImageOutput } from '@promptfoo/types';
 import type { Nodes } from 'mdast';
 
 function getImageDataUriComparisonKey(src: string): string | undefined {
@@ -90,7 +89,9 @@ export function extractMarkdownImageSources(markdown: string): string[] {
   return [...sources];
 }
 
-export function resolveEvalImageOutputSource(image: ImageOutput): string | undefined {
+export function resolveEvalImageOutputSource(
+  image: Extract<Parameters<typeof resolveImageSource>[0], object>,
+): string | undefined {
   if (typeof image.data === 'string' && /^https?:\/\//.test(image.data)) {
     return image.data;
   }

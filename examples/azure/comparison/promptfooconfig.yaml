@@ -8,22 +8,22 @@ prompts:
     Question: {{question}}
 
 providers:
-  # OpenAI GPT-5.1 (Latest flagship)
-  - id: azure:chat:gpt-5.1
+  - id: azure:responses:gpt-5.1
     label: gpt-5.1
     config:
       apiHost: 'your-resource.openai.azure.com'
-      max_tokens: 1024
-      temperature: 0.7
+      apiVersion: v1
+      modelName: gpt-5.1
+      max_output_tokens: 1024
+      store: false
 
-  # Anthropic Claude Sonnet 4.6
-  - id: azure:chat:claude-sonnet-4-6
+  # Anthropic Claude Sonnet 5 (rejects temperature/top_p/top_k)
+  - id: azure:chat:claude-sonnet-5
     label: claude-sonnet
     config:
       apiHost: 'your-deployment.services.ai.azure.com'
       apiVersion: '2025-04-01-preview'
       max_tokens: 1024
-      temperature: 0.7
 
   # Meta Llama 4 Maverick
   - id: azure:chat:Llama-4-Maverick-17B-128E-Instruct-FP8

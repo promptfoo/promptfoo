@@ -12,7 +12,7 @@ import type { UrlTransform } from 'react-markdown';
 export const REMARK_PLUGINS = [remarkGfm];
 
 const INLINE_IMAGE_DATA_URI =
-  /^data:(?:image\/[a-z0-9.+-]+|application\/octet-stream)(?:;[^,\s]*)*;base64,/i;
+  /^data:(?:image\/[a-z0-9.+-]+|application\/octet-stream)(?:;[^,\s]*)?;base64,/i;
 
 /**
  * Allows base64 image sources required for image previews while retaining

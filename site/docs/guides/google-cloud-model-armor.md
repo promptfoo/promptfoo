@@ -260,7 +260,7 @@ For floor settings to actually block content (not just log violations), set enfo
 
 Floor settings apply to supported calls only after Vertex AI is added as an integrated service and enforcement is configured. They are separate from the explicit `modelArmor` template paths in a provider request.
 
-For more details, see the [Model Armor floor settings documentation](https://cloud.google.com/security-command-center/docs/set-up-model-armor-floor-settings).
+For more details, see the [Model Armor floor settings documentation](https://docs.cloud.google.com/model-armor/configure-floor-settings).
 
 <details>
 <summary>Advanced: Direct Sanitization API</summary>
@@ -360,4 +360,4 @@ promptfoo eval
 - [Testing Guardrails Guide](/docs/guides/testing-guardrails/) - General guardrails testing patterns
 - [Vertex AI Provider](/docs/providers/vertex/) - Using Gemini with Model Armor
 - [Model Armor Documentation](https://cloud.google.com/security-command-center/docs/model-armor-overview) - Official Google Cloud docs
-- [Model Armor Floor Settings](https://cloud.google.com/security-command-center/docs/set-up-model-armor-floor-settings) - Configure organization-wide policies
+- [Model Armor Floor Settings](https://docs.cloud.google.com/model-armor/configure-floor-settings) - Configure organization-wide policies

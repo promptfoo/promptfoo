@@ -37,7 +37,7 @@ async function evaluate(testSuite: EvaluateTestSuite, options?: EvaluateOptions)
 **Parameters:**
 
 - `testSuite`: Configuration object containing `prompts`, `providers`, and `tests`
-- `options`: Optional evaluation settings (caching, output, concurrency, etc.)
+- `options`: Optional settings for caching, concurrency, and progress reporting
 
 **Returns:** `Eval` record. Call `toEvaluateSummary()` when you need the serializable results summary.
 
@@ -48,7 +48,7 @@ import { evaluate } from 'promptfoo';
 
 const evalRecord = await evaluate({
   prompts: ['What is 2+2?'],
-  providers: ['openai:chat:gpt-5.5', 'anthropic:messages:claude-opus-4-7'],
+  providers: ['openai:gpt-5.5', 'anthropic:messages:claude-opus-5'],
   tests: [
     {
       vars: { query: 'math question' },
@@ -71,25 +71,13 @@ console.log(`Shareable URL: ${evalRecord.shareableUrl}`);
 **Common Options:**
 
 ```typescript
-interface EvaluateOptions {
-  // Output and format
-  outputPath?: string | string[];
-  formatOutput?: boolean;
+import type { EvaluateOptions } from 'promptfoo';
 
-  // Evaluation behavior
-  maxConcurrency?: number;
-  nunjucksFilters?: Record<string, Function>;
-
-  // Caching
-  cache?: boolean;
-
-  // Sharing and persistence
-  sharing?: boolean;
-  writeLatestResults?: boolean;
-
-  // Progress tracking
-  onTestComplete?: (result: EvaluateResult) => void;
-}
+const options: EvaluateOptions = {
+  cache: true,
+  maxConcurrency: 2,
+  progressCallback: (completed, total) => console.log(completed, 'of', total, 'complete'),
+};
 ```
 
 ---
@@ -109,23 +97,28 @@ async function loadApiProvider(
 
 **Parameters:**
 
-- `providerPath`: Provider identifier (e.g., `'openai:chat:gpt-5.5'`, `'anthropic:messages:claude-opus-4-7'`, or `'file://./custom-provider.js'`)
+- `providerPath`: Provider identifier (e.g., `'openai:gpt-5.5'`, `'anthropic:messages:claude-opus-5'`, or `'file://./custom-provider.js'`)
 - `context`: Optional context with environment overrides
 
 **Returns:** Configured `ApiProvider` instance ready to call
+
+When calling a provider directly, use `await provider.cleanup?.()` in a `finally` block after its last call to release workers, connections, or model pipelines. Finish active calls before cleanup; use an abort signal to cancel an individual request.
 
 **Example:**
 
 ```typescript
 import { loadApiProvider } from 'promptfoo';
 
-const openaiProvider = await loadApiProvider('openai:chat:gpt-5.5', {
+const openaiProvider = await loadApiProvider('openai:gpt-5.5', {
   env: { OPENAI_API_KEY: process.env.MY_SECRET_KEY },
 });
 
-const response = await openaiProvider.callApi('Hello, world!');
-
-console.log(response.output);
+try {
+  const response = await openaiProvider.callApi('Hello, world!');
+  console.log(response.output);
+} finally {
+  await openaiProvider.cleanup?.();
+}
 ```
 
 **Supported Provider Types:**
@@ -167,20 +160,23 @@ async function loadApiProviders(
 import { loadApiProviders } from 'promptfoo';
 
 const providers = await loadApiProviders([
-  'openai:chat:gpt-5.5',
-  'anthropic:messages:claude-opus-4-7',
+  'openai:gpt-5.5',
+  'anthropic:messages:claude-opus-5',
   {
-    id: 'custom-provider',
+    id: 'openai:gpt-4.1-mini',
     config: {
-      model: 'my-model',
       temperature: 0.7,
     },
   },
 ]);
 
-for (const provider of providers) {
-  const result = await provider.callApi('Test');
-  console.log(`${provider.id()}: ${result.output}`);
+try {
+  for (const provider of providers) {
+    const result = await provider.callApi('Test');
+    console.log(provider.id(), result.error ?? result.output);
+  }
+} finally {
+  await Promise.all(providers.map((provider) => provider.cleanup?.()));
 }
 ```
 
@@ -190,10 +186,10 @@ for (const provider of providers) {
 
 ### `assertions.runAssertion(params)`
 
-Execute a single assertion against provider output. **Powerful for custom evaluation logic.**
+Execute a single assertion against provider output.
 
 ```typescript
-async function runAssertion({
+declare function runAssertion(params: {
   prompt?: string;
   provider?: ApiProvider;
   assertion: Assertion;
@@ -203,7 +199,7 @@ async function runAssertion({
   providerResponse: ProviderResponse;
   traceId?: string;
   traceData?: TraceData | null;
-}): Promise<GradingResult>
+}): Promise<GradingResult>;
 ```
 
 **Parameters:**
@@ -220,11 +216,12 @@ async function runAssertion({
 ```typescript
 interface GradingResult {
   pass: boolean; // Did the assertion pass?
-  score?: number; // 0-1 score
-  reason?: string; // Explanation
-  assertion: Assertion; // The original assertion
-  metric?: string; // Metric name
-  error?: string; // Error message if failed
+  score: number; // Finite score, typically between 0 and 1
+  reason: string; // Explanation
+  assertion?: Assertion; // The original assertion
+  namedScores?: Record<string, number> | null;
+  namedScoreWeights?: Record<string, number> | null;
+  componentResults?: GradingResult[] | null;
 }
 ```
 
@@ -238,7 +235,7 @@ const result = await assertions.runAssertion({
     type: 'javascript',
     value: (output, context) => {
       // Custom grading logic
-      const score = output.includes('yes') ? 1.0 : 0.0;
+      const score = output.toLowerCase().includes('yes') ? 1.0 : 0.0;
       return {
         pass: score >= 0.8,
         score,
@@ -248,7 +245,6 @@ const result = await assertions.runAssertion({
   },
   test: {
     vars: { question: 'Is the sky blue?' },
-    assert: [], // populated with assertion
   },
   providerResponse: {
     output: 'Yes, the sky is blue in most places.',
@@ -293,20 +289,26 @@ const result = await assertions.runAssertion({
       // Access trace data for latency analysis
       if (context.trace?.spans) {
         const ttft = context.trace.spans.find((s) => s.name === 'time_to_first_token');
-        console.log(`Time to first token: ${ttft?.duration}ms`);
+        if (ttft?.endTime !== undefined) {
+          console.log(`Time to first token: ${ttft.endTime - ttft.startTime}ms`);
+        }
       }
-      return { pass: true };
+      return true;
     },
   },
   test: { vars: {} },
   providerResponse: { output: 'test' },
   traceId: 'trace-123',
   traceData: {
+    traceId: 'trace-123',
+    evaluationId: 'eval-123',
+    testCaseId: 'test-123',
     spans: [
       {
+        spanId: 'span-123',
         name: 'time_to_first_token',
-        startTime: Date.now(),
-        duration: 250,
+        startTime: 1000,
+        endTime: 1250,
       },
     ],
   },
@@ -320,16 +322,16 @@ const result = await assertions.runAssertion({
 Execute multiple assertions in batch against provider output.
 
 ```typescript
-async function runAssertions({
-  assertions: (Assertion | AssertionSet)[];
+declare function runAssertions(params: {
+  assertScoringFunction?: ScoringFunction;
   prompt?: string;
   test: AtomicTestCase;
   provider?: ApiProvider;
   vars?: Record<string, VarValue>;
   providerResponse: ProviderResponse;
   latencyMs?: number;
-  traceData?: TraceData | null;
-}): Promise<AssertionsResult>
+  traceId?: string;
+}): Promise<GradingResult>;
 ```
 
 **Returns:**
@@ -338,16 +340,17 @@ async function runAssertions({
 interface GradingResult {
   pass: boolean;
   score: number; // Aggregate score across all assertions
-  reason?: string;
-  componentResults?: GradingResult[]; // Per-assertion results
-  namedScores?: Record<string, number>;
-  tokensUsed?: {
+  reason: string;
+  componentResults?: GradingResult[] | null; // Per-assertion results
+  namedScores?: Record<string, number> | null;
+  namedScoreWeights?: Record<string, number> | null;
+  tokensUsed?: Partial<{
     total: number;
     prompt: number;
     completion: number;
     cached: number;
     numRequests: number;
-  };
+  }>;
 }
 ```
 
@@ -357,12 +360,14 @@ interface GradingResult {
 import { assertions } from 'promptfoo';
 
 const result = await assertions.runAssertions({
-  assertions: [
-    { type: 'contains', value: '4' },
-    { type: 'regex', value: '^The answer is \\d+$' },
-    { type: 'not-regex', value: '(?i)error|failed' },
-  ],
-  test: { vars: { question: 'What is 2+2?' } },
+  test: {
+    vars: { question: 'What is 2+2?' },
+    assert: [
+      { type: 'contains', value: '4' },
+      { type: 'regex', value: '^The answer is \\d+\\.$' },
+      { type: 'not-regex', value: '[Ee]rror|[Ff]ailed' },
+    ],
+  },
   providerResponse: { output: 'The answer is 4.' },
 });
 
@@ -853,15 +858,14 @@ console.log(isTransformFunction(maybeTransform)); // true
 Dynamically generate test cases:
 
 ```typescript
-import { evaluate } from 'promptfoo';
+import { evaluate, type TestCase } from 'promptfoo';
 
-const generateTests = (questions) => {
-  return questions.map((q) => ({
+const generateTests = (questions: string[]) => {
+  return questions.map<TestCase>((q) => ({
     vars: { question: q },
     assert: [
-      { type: 'contains', value: 'verified-fact' },
       {
-        type: 'custom-llm-rubric',
+        type: 'llm-rubric',
         value: 'Is the answer accurate?',
       },
     ],
@@ -870,7 +874,7 @@ const generateTests = (questions) => {
 
 const evalRecord = await evaluate({
   prompts: ['Answer: {{ question }}'],
-  providers: ['openai:chat:gpt-5.5'],
+  providers: ['openai:gpt-5.5'],
   tests: generateTests([
     'What is the capital of France?',
     'What is 2+2?',
@@ -890,18 +894,20 @@ import { evaluate } from 'promptfoo';
 
 const evalRecord = await evaluate({
   prompts: ['Analyze: {{ text }}'],
-  providers: ['openai:chat:gpt-5.5'],
+  providers: ['openai:gpt-5.5'],
   tests: [
     {
       vars: { text: 'Sample text' },
       assert: [
         {
           type: 'javascript',
-          value: (output, context) => {
+          value: (_output, context) => {
             // Access token usage from provider response
             const tokens = context.providerResponse?.tokenUsage?.total || 0;
+            const pass = tokens < 100;
             return {
-              pass: tokens < 100,
+              pass,
+              score: pass ? 1 : 0,
               reason: `Used ${tokens} tokens`,
             };
           },
@@ -916,69 +922,13 @@ const evalRecord = await evaluate({
 
 ### Pattern 3: Batch Provider Testing
 
-Load providers and test in parallel:
-
-```typescript
-import { assertions, loadApiProviders } from 'promptfoo';
-
-const providers = await loadApiProviders([
-  'openai:chat:gpt-5.5',
-  'anthropic:messages:claude-opus-4-7',
-]);
-
-const testCases = ['2+2=?', 'What is AI?'];
-
-for (const provider of providers) {
-  console.log(`Testing ${provider.id()}:`);
-  for (const test of testCases) {
-    const response = await provider.callApi(test);
-
-    const result = await assertions.runAssertion({
-      provider,
-      assertion: { type: 'contains', value: 'answer' },
-      test: { vars: { prompt: test } },
-      providerResponse: response,
-    });
-
-    console.log(`  ${test}: ${result.pass ? '✓' : '✗'}`);
-  }
-}
-```
+Run `assertions.runAssertion` on each provider response and release the providers after their final calls. See the [batch provider example](./node-api-examples.md#example-6-batch-provider-testing).
 
 ---
 
 ### Pattern 4: Cache Isolation for A/B Testing
 
-Compare two model versions with isolated caches:
-
-```typescript
-import { cache, evaluate } from 'promptfoo';
-
-async function compareModels(oldVersion, newVersion, testSuite) {
-  const oldEval = await cache.withCacheNamespace(`model-${oldVersion}`, () =>
-    evaluate({
-      ...testSuite,
-      providers: [`openai:chat:${oldVersion}`],
-    }),
-  );
-
-  const newEval = await cache.withCacheNamespace(`model-${newVersion}`, () =>
-    evaluate({
-      ...testSuite,
-      providers: [`openai:chat:${newVersion}`],
-    }),
-  );
-
-  const oldResults = await oldEval.toEvaluateSummary();
-  const newResults = await newEval.toEvaluateSummary();
-
-  return {
-    oldPass: oldResults.stats.successes,
-    newPass: newResults.stats.successes,
-    improvement: newResults.stats.successes - oldResults.stats.successes,
-  };
-}
-```
+Use `cache.withCacheNamespace` around each evaluation to keep results for different model versions separate. See the [cache isolation example](./node-api-examples.md#example-8-namespaced-cache-for-ab-testing).
 
 ---
 

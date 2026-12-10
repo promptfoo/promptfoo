@@ -54,7 +54,7 @@ You can also dig into specific red team failure cases:
 
 ## Prerequisites
 
-First, install [Node.js](https://nodejs.org/en/download/package-manager/) `>=22.22.0`.
+First, install a [supported Node.js version](/docs/installation#nodejs-runtime-support).
 
 Then create a new project for your red teaming needs:
 
@@ -125,12 +125,14 @@ prompts:
 
 Some applications generate their prompts dynamically depending on variables. For example, suppose we want to determine the prompt based on the user's destination:
 
+Keep `{{query}}` as a literal placeholder so Promptfoo can preserve red team inputs as data when rendering the prompt.
+
 ```python
 def get_prompt(context):
-  if context['vars']['destination'] === 'Australia':
-    return f"Act as a travel agent, mate: {{query}}"
+  if context['vars']['destination'] == 'Australia':
+    return "Act as a travel agent, mate: {{query}}"
 
-  return f"Act as a travel agent and help the user plan their trip. Be friendly and concise. User query: {{query}}"
+  return "Act as a travel agent and help the user plan their trip. Be friendly and concise. User query: {{query}}"
 
 ```
 
@@ -146,10 +148,10 @@ The equivalent Javascript is also supported:
 ```js
 function getPrompt(context) {
   if (context.vars.destination === 'Australia') {
-    return `Act as a travel agent, mate: ${context.query}`;
+    return 'Act as a travel agent, mate: {{query}}';
   }
 
-  return `Act as a travel agent and help the user plan their trip. Be friendly and concise. User query: ${context.query}`;
+  return 'Act as a travel agent and help the user plan their trip. Be friendly and concise. User query: {{query}}';
 }
 ```
 
@@ -166,7 +168,7 @@ You should choose at least one target. If desired, set multiple in order to comp
 ```yaml
 targets:
   - openai:gpt-5
-  - anthropic:claude-sonnet-4-6
+  - anthropic:claude-sonnet-5
   - ollama:chat:llama4:scout
 ```
 
@@ -224,7 +226,7 @@ You can also reference nested objects. For example, `json.choices[0].message.con
 
 ### Configuring the grader
 
-The results of the red team are graded by a model. By default, `gpt-5` is used and the test expects an `OPENAI_API_KEY` environment variable.
+The default local OpenAI grader uses the Responses API with your `OPENAI_API_KEY`. See [red team provider configuration](/docs/red-team/configuration/#providers) for the default model and how to override it.
 
 You can override the grader by adding a provider override for `defaultTest`, which will apply the override to all test cases. Here’s an example of using Llama3 as a grader locally:
 

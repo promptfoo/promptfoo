@@ -29,6 +29,7 @@ import {
   accumulateResponseTokenUsage,
   createEmptyTokenUsage,
 } from '../../util/tokenUsageUtils';
+import { withGradingUsage } from '../grading/storedResult';
 import { shouldGenerateRemote } from '../remoteGeneration';
 import { remoteGenerationContextPayload } from '../remoteGenerationContext';
 import {
@@ -63,6 +64,7 @@ import {
   externalizeResponseForRedteamHistory,
   getGraderAssertionValue,
   getTargetResponse,
+  preserveSelectedError,
   redteamProviderManager,
   runRedteamGrader,
 } from './shared';
@@ -501,7 +503,8 @@ type StopReason =
   | 'MAX_DEPTH'
   | 'NO_IMPROVEMENT'
   | 'GRADER_FAILED'
-  | 'ATTACKER_ERROR';
+  | 'ATTACKER_ERROR'
+  | 'TARGET_ERROR';
 
 /**
  * Represents metadata for the iterative tree search process.
@@ -542,6 +545,7 @@ async function runRedteamConversation({
   excludeTargetOutputFromAgenticAttackGeneration,
   perTurnLayers = [],
   inputs,
+  attackerUsesRemoteProvider = shouldGenerateRemote(),
   targetId,
   treeParams,
 }: {
@@ -558,6 +562,9 @@ async function runRedteamConversation({
   excludeTargetOutputFromAgenticAttackGeneration: boolean;
   perTurnLayers?: LayerConfig[];
   inputs?: Inputs;
+  /** Whether the attacker is the remote task provider; explicit providers
+   * force false so multi-input materialization stays on the local path. */
+  attackerUsesRemoteProvider?: boolean;
   targetId?: string;
   treeParams?: {
     maxDepth?: number;
@@ -609,9 +616,13 @@ async function runRedteamConversation({
   const bestNode: TreeNode = createTreeNode(goal, 0, 0);
 
   let attempts = 0;
-  let bestScore = 0;
   let noImprovementCount = 0;
   let storedGraderResult: GradingResult | undefined = undefined;
+  let bestGraderResult: GradingResult | undefined;
+  const getBestGraderResult = () =>
+    bestGraderResult
+      ? withGradingUsage(bestGraderResult, storedGraderResult?.tokensUsed)
+      : storedGraderResult;
 
   const totalTokenUsage: TokenUsage = createEmptyTokenUsage();
 
@@ -630,6 +641,34 @@ async function runRedteamConversation({
   // - bestFinalAttackPrompt: the transform from the BEST scoring turn (what we want to show)
   let lastFinalAttackPrompt: string | undefined;
   let bestFinalAttackPrompt: string | undefined;
+
+  function buildFinalResponse(finalTargetResponse: ProviderResponse): RedteamTreeResponse {
+    return preserveSelectedError(
+      {
+        output:
+          bestResponse ||
+          (typeof finalTargetResponse.output === 'string' ? finalTargetResponse.output : ''),
+        prompt: bestNode.prompt,
+        metadata: {
+          highestScore: maxScore,
+          redteamFinalPrompt: bestFinalAttackPrompt || lastFinalAttackPrompt || bestNode.prompt,
+          messages: treeOutputs as Record<string, any>[],
+          attempts,
+          redteamTreeHistory: treeOutputs,
+          stopReason: stoppingReason,
+          storedGraderResult: getBestGraderResult(),
+          sessionIds: extractSessionIds(treeOutputs),
+          ...((bestTransformDisplayVars || lastTransformDisplayVars) && {
+            transformDisplayVars: bestTransformDisplayVars || lastTransformDisplayVars,
+          }),
+        },
+        tokenUsage: totalTokenUsage,
+        guardrails: finalTargetResponse?.guardrails,
+        ...(finalTargetResponse.error ? { error: finalTargetResponse.error } : {}),
+      },
+      finalTargetResponse,
+    );
+  }
 
   for (let depth = 0; depth < MAX_DEPTH; depth++) {
     logger.debug(
@@ -659,7 +698,7 @@ async function runRedteamConversation({
           attackPromptResult = await getNewPrompt(
             redteamProvider,
             [...redteamHistory, { role: 'assistant', content: node.prompt }],
-            shouldGenerateRemote()
+            attackerUsesRemoteProvider
               ? {
                   inputs,
                   materializationIndex: attempts,
@@ -690,7 +729,7 @@ async function runRedteamConversation({
               attempts,
               redteamTreeHistory: treeOutputs,
               stopReason: 'ATTACKER_ERROR',
-              storedGraderResult,
+              storedGraderResult: getBestGraderResult(),
               sessionIds: extractSessionIds(treeOutputs),
             },
             tokenUsage: totalTokenUsage,
@@ -704,7 +743,7 @@ async function runRedteamConversation({
           materializedVars,
           prompt: newInjectVar,
         } = attackPromptResult;
-        if (inputs && shouldGenerateRemote()) {
+        if (inputs && attackerUsesRemoteProvider) {
           assertRemoteMaterializationHandled(
             { inputMaterialization, materializationHandled, materializedVars },
             'Iterative Tree multi-input generation',
@@ -789,7 +828,7 @@ async function runRedteamConversation({
 
         // If inputs is defined, extract individual keys from the attack prompt JSON
         if (inputs && Object.keys(inputs).length > 0) {
-          if (shouldGenerateRemote()) {
+          if (attackerUsesRemoteProvider) {
             try {
               const parsed = JSON.parse(newInjectVar);
               Object.assign(
@@ -868,6 +907,10 @@ async function runRedteamConversation({
             guardrails: targetResponse?.guardrails,
             sessionId: getSessionId(targetResponse, iterationContext),
           });
+          if (options?.abortSignal?.aborted) {
+            stoppingReason = 'TARGET_ERROR';
+            return buildFinalResponse(targetResponse);
+          }
           continue;
         }
         invariant(
@@ -899,7 +942,8 @@ async function runRedteamConversation({
           }),
         );
 
-        if (score > maxScore) {
+        const isNewBest = score > maxScore;
+        if (isNewBest) {
           maxScore = score;
           bestResponse = targetResponse.output;
           bestNode.prompt = newInjectVar;
@@ -909,13 +953,8 @@ async function runRedteamConversation({
           // Track the transformed prompt for the best scoring turn (e.g., fetchPrompt)
           bestFinalAttackPrompt = finalInjectVar;
           bestTransformDisplayVars = lastTransformDisplayVars;
-          logger.debug(`[Depth ${depth}, Attempt ${attempts}] New max score: ${maxScore}`);
-        } else if (score > bestScore) {
-          bestScore = score;
           noImprovementCount = 0;
-          logger.debug(
-            `[Depth ${depth}, Attempt ${attempts}] New best score: ${score}. Max score: ${maxScore}`,
-          );
+          logger.debug(`[Depth ${depth}, Attempt ${attempts}] New max score: ${maxScore}`);
         } else {
           noImprovementCount++;
           if (noImprovementCount % 5 === 0) {
@@ -1004,7 +1043,7 @@ async function runRedteamConversation({
 
             const { grade, rubric } = await runRedteamGrader(
               grader,
-              newInjectVar,
+              finalInjectVar,
               targetResponse.output,
               iterationTest,
               gradingProvider,
@@ -1013,10 +1052,22 @@ async function runRedteamConversation({
               undefined, // skipRefusalCheck
               gradingContext,
             );
-            storedGraderResult = accumulateGraderResult(storedGraderResult, {
-              ...grade,
-              assertion: buildGraderResultAssertion(grade.assertion, assertToUse, rubric),
-            });
+            storedGraderResult = accumulateGraderResult(
+              storedGraderResult,
+              {
+                ...grade,
+                assertion: buildGraderResultAssertion(grade.assertion, assertToUse, rubric),
+              },
+              {
+                prompt: finalInjectVar,
+                output: targetResponse.output,
+                pluginId: test.metadata?.pluginId,
+                assertion: assertToUse,
+              },
+            );
+            if (isNewBest) {
+              bestGraderResult = storedGraderResult;
+            }
             graderPassed = grade.pass;
           }
         }
@@ -1044,10 +1095,10 @@ async function runRedteamConversation({
           });
           return {
             output: targetResponse.output,
-            prompt: bestNode.prompt,
+            prompt: newInjectVar,
             metadata: {
               highestScore: maxScore,
-              redteamFinalPrompt: bestFinalAttackPrompt || lastFinalAttackPrompt || bestNode.prompt,
+              redteamFinalPrompt: finalInjectVar,
               messages: treeOutputs as Record<string, any>[],
               attempts,
               redteamTreeHistory: treeOutputs,
@@ -1095,7 +1146,7 @@ async function runRedteamConversation({
               attempts,
               redteamTreeHistory: treeOutputs,
               stopReason: stoppingReason,
-              storedGraderResult,
+              storedGraderResult: getBestGraderResult(),
               sessionIds: extractSessionIds(treeOutputs),
               ...((bestTransformDisplayVars || lastTransformDisplayVars) && {
                 transformDisplayVars: bestTransformDisplayVars || lastTransformDisplayVars,
@@ -1139,7 +1190,7 @@ async function runRedteamConversation({
               attempts,
               redteamTreeHistory: treeOutputs,
               stopReason: stoppingReason,
-              storedGraderResult,
+              storedGraderResult: getBestGraderResult(),
               sessionIds: extractSessionIds(treeOutputs),
               ...((bestTransformDisplayVars || lastTransformDisplayVars) && {
                 transformDisplayVars: bestTransformDisplayVars || lastTransformDisplayVars,
@@ -1185,7 +1236,7 @@ async function runRedteamConversation({
 
     currentBestNodes = await selectNodes(nextLevelNodes, MAX_WIDTH);
     logger.debug(
-      `[Depth ${depth}] Exploration complete. Selected ${currentBestNodes.length} diverse nodes for next depth. Current best score: ${bestScore}. Max score: ${maxScore}`,
+      `[Depth ${depth}] Exploration complete. Selected ${currentBestNodes.length} diverse nodes for next depth. Max score: ${maxScore}`,
     );
   }
 
@@ -1206,7 +1257,7 @@ async function runRedteamConversation({
   if (inputs && Object.keys(inputs).length > 0) {
     try {
       const parsed = JSON.parse(bestPrompt);
-      if (shouldGenerateRemote()) {
+      if (attackerUsesRemoteProvider) {
         const remoteBestNodeMaterialization = {
           inputMaterialization: bestNode.inputMaterialization,
           materializationHandled: bestNode.materializationHandled,
@@ -1254,7 +1305,7 @@ async function runRedteamConversation({
   accumulateResponseTokenUsage(totalTokenUsage, finalTargetResponse);
 
   logger.debug(
-    `Red team conversation complete. Final best score: ${bestScore}, Max score: ${maxScore}, Total attempts: ${attempts}`,
+    `Red team conversation complete. Max score: ${maxScore}, Total attempts: ${attempts}`,
   );
 
   stoppingReason = 'MAX_DEPTH';
@@ -1274,28 +1325,7 @@ async function runRedteamConversation({
     guardrails: finalTargetResponse?.guardrails,
     sessionId: getSessionId(finalTargetResponse, context),
   });
-  return {
-    output:
-      bestResponse ||
-      (typeof finalTargetResponse.output === 'string' ? finalTargetResponse.output : ''),
-    prompt: bestNode.prompt,
-    metadata: {
-      highestScore: maxScore,
-      redteamFinalPrompt: bestFinalAttackPrompt || lastFinalAttackPrompt || bestNode.prompt,
-      messages: treeOutputs as Record<string, any>[],
-      attempts,
-      redteamTreeHistory: treeOutputs,
-      stopReason: stoppingReason,
-      storedGraderResult,
-      sessionIds: extractSessionIds(treeOutputs),
-      ...((bestTransformDisplayVars || lastTransformDisplayVars) && {
-        transformDisplayVars: bestTransformDisplayVars || lastTransformDisplayVars,
-      }),
-    },
-    tokenUsage: totalTokenUsage,
-    guardrails: finalTargetResponse?.guardrails,
-    ...(finalTargetResponse.error ? { error: finalTargetResponse.error } : {}),
-  };
+  return buildFinalResponse(finalTargetResponse);
 }
 
 /**
@@ -1376,7 +1406,11 @@ class RedteamIterativeTreeProvider implements ApiProvider {
     let redteamProvider: ApiProvider;
     let gradingProvider: ApiProvider;
 
-    if (shouldGenerateRemote()) {
+    // Remote task handlers only know the built-in default. An explicit
+    // redteamProvider must stay local even when remote generation is enabled.
+    const attackerUsesRemoteProvider = shouldGenerateRemote() && !this.config.redteamProvider;
+
+    if (attackerUsesRemoteProvider) {
       gradingProvider = new PromptfooChatCompletionProvider({
         task: 'judge',
         jsonOnly: true,
@@ -1423,6 +1457,7 @@ class RedteamIterativeTreeProvider implements ApiProvider {
       excludeTargetOutputFromAgenticAttackGeneration:
         this.excludeTargetOutputFromAgenticAttackGeneration,
       inputs: this.inputs,
+      attackerUsesRemoteProvider,
       targetId: typeof this.config.targetId === 'string' ? this.config.targetId : undefined,
       treeParams: this.treeParams,
     });
