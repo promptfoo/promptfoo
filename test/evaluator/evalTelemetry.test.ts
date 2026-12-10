@@ -1,87 +1,51 @@
-import './setup';
-
-import { randomUUID } from 'crypto';
-
-import { expect, it, vi } from 'vitest';
-import { evaluate } from '../../src/evaluator';
+import { afterEach, beforeAll, expect, it, vi } from 'vitest';
+import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import telemetry from '../../src/telemetry';
-import { toPrompt } from './helpers';
-import { describeEvaluator } from './lifecycle';
+import { createMockProvider } from '../factories/provider';
+import { evaluateSuite, toPrompt } from './helpers';
 
-import type { ApiProvider, TestSuite } from '../../src/types/index';
+beforeAll(() => runDbMigrations());
+afterEach(() => vi.restoreAllMocks());
 
-function createSuite(label: unknown): TestSuite {
-  const provider: ApiProvider = {
-    id: () => 'echo',
-    // Node API callers can hand the evaluator a provider whose label is not a string.
+async function runAndReload(label: unknown) {
+  const provider = createMockProvider({
     label: label as string,
-    callApi: vi.fn<ApiProvider['callApi']>().mockResolvedValue({ output: 'Hello world' }),
-  };
-  return {
+    response: { output: 'Hello world' },
+  });
+  const record = await evaluateSuite({
     providers: [provider],
     prompts: [toPrompt('Hello {{name}}')],
     tests: [{ vars: { name: 'world' }, assert: [{ type: 'contains', value: 'world' }] }],
-  };
+  });
+  expect(provider.callApi).toHaveBeenCalledOnce();
+  expect(record.getStats().successes).toBe(1);
+  const saved = await Eval.findById(record.id);
+  // Duration is persisted during finalization, after telemetry.
+  expect(saved?.durationMs).toEqual(expect.any(Number));
 }
 
-async function runAndReload(suite: TestSuite) {
-  const evalRecord = await Eval.create({}, suite.prompts, { id: randomUUID() });
-  await evaluate(suite, evalRecord, {});
-  const saved = await Eval.findById(evalRecord.id);
-  return { evalRecord, saved };
-}
+it.each([2.5, 3, true, { name: 'not-a-string' }, 'My Example Target'])(
+  'saves results and records telemetry for label %j',
+  async (label) => {
+    const events = vi.spyOn(telemetry, 'record');
+    await runAndReload(label);
+    expect(events).toHaveBeenCalledWith(
+      'eval_ran',
+      expect.objectContaining({
+        numPasses: 1,
+        usesExampleProvider: label === 'My Example Target',
+      }),
+    );
+  },
+);
 
-function lastEvalRanProperties(recordSpy: { mock: { calls: unknown[][] } }) {
-  return recordSpy.mock.calls.filter(([event]) => event === 'eval_ran').at(-1)?.[1];
-}
-
-describeEvaluator('evaluator telemetry', () => {
-  it.each([2.5, 3, true, { name: 'not-a-string' }])(
-    'finishes and saves the eval when a provider label is %j',
-    async (label) => {
-      const recordSpy = vi.spyOn(telemetry, 'record');
-      try {
-        const { evalRecord, saved } = await runAndReload(createSuite(label));
-
-        expect(evalRecord.getStats().successes).toBe(1);
-        expect(lastEvalRanProperties(recordSpy)).toMatchObject({
-          numPasses: 1,
-          usesExampleProvider: false,
-        });
-        // save() runs after telemetry, so a stored duration proves finalization completed.
-        expect(saved?.durationMs).toEqual(expect.any(Number));
-      } finally {
-        recordSpy.mockRestore();
-      }
-    },
-  );
-
-  it('still reports providers whose string label names an example', async () => {
-    const recordSpy = vi.spyOn(telemetry, 'record');
-    try {
-      await runAndReload(createSuite('My Example Target'));
-
-      expect(lastEvalRanProperties(recordSpy)).toMatchObject({ usesExampleProvider: true });
-    } finally {
-      recordSpy.mockRestore();
+it('still saves completed results if evaluation telemetry throws', async () => {
+  const events = vi.spyOn(telemetry, 'record').mockImplementation((event) => {
+    if (event === 'eval_ran') {
+      throw new Error('telemetry fixture failure');
     }
   });
-
-  it('finishes and saves the eval when recording telemetry throws', async () => {
-    const recordSpy = vi.spyOn(telemetry, 'record').mockImplementation((event) => {
-      if (event === 'eval_ran') {
-        throw new Error('telemetry fixture failure');
-      }
-    });
-    try {
-      const { evalRecord, saved } = await runAndReload(createSuite('label'));
-
-      expect(recordSpy).toHaveBeenCalledWith('eval_ran', expect.any(Object));
-      expect(evalRecord.getStats().successes).toBe(1);
-      expect(saved?.durationMs).toEqual(expect.any(Number));
-    } finally {
-      recordSpy.mockRestore();
-    }
-  });
+  await runAndReload('label');
+  expect(events).toHaveBeenCalledWith('eval_ran', expect.any(Object));
 });

@@ -142,7 +142,7 @@ More details on using assertions, including examples [here](/docs/configuration/
 | Property         | Type                                                              | Required | Description                                                                                                                                                                                                                                                                                                          |
 | ---------------- | ----------------------------------------------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | type             | string                                                            | Yes      | Type of assertion. See [assertion types](/docs/configuration/expected-outputs#assertion-types) for all available types. `not-` prefixes are supported for most base assertion types.                                                                                                                                 |
-| value            | string \| string[] \| number \| object \| function                | No       | The expected value, if applicable                                                                                                                                                                                                                                                                                    |
+| value            | string \| string[] \| number \| boolean \| object \| function     | No       | The expected value, if applicable                                                                                                                                                                                                                                                                                    |
 | config           | Record\<string, any\>                                             | No       | Extra configuration passed to the assertion or assertion value function                                                                                                                                                                                                                                              |
 | threshold        | number                                                            | No       | The threshold value, applicable only to certain types such as [`similar`](/docs/configuration/expected-outputs/similar), [`cost`](/docs/configuration/expected-outputs/deterministic#cost), [`javascript`](/docs/configuration/expected-outputs/javascript), [`python`](/docs/configuration/expected-outputs/python) |
 | weight           | number                                                            | No       | Weight of this assertion compared to other assertions in the test case. Defaults to 1                                                                                                                                                                                                                                |
@@ -168,6 +168,8 @@ An assertion set groups multiple assertions and can define its own threshold, me
 ### CommandLineOptions
 
 Set default values for command-line options. These defaults will be used unless overridden by command-line arguments.
+
+For output files, `-o` takes precedence, followed by a nonempty top-level `outputPath` and then `commandLineOptions.output`.
 
 | Property                 | Type               | Description                                                                                                                                                                                         |
 | ------------------------ | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -856,6 +858,10 @@ interface ProviderResponse {
   images?: ImageOutput[];
 }
 ```
+
+If a provider returns an `error` after usage details are available, keep `cost`, `tokenUsage`,
+and `metadata` on the same response. Promptfoo preserves those fields for structured results
+and accounting on provider error rows.
 
 ### ProviderEmbeddingResponse
 

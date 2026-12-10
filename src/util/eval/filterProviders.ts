@@ -1,4 +1,4 @@
-import { normalizeProviderRef } from '../../util/providerRef';
+import { normalizeProviderLabel, normalizeProviderRef } from '../../util/providerRef';
 
 import type { ApiProvider, CommandLineOptions, TestSuiteConfig } from '../../types/index';
 import type { ProviderOptions, ProviderOptionsMap } from '../../types/providers';
@@ -70,12 +70,7 @@ export function filterProviderConfigs(
 
   if (typeof providers === 'function') {
     const filterRegex = new RegExp(filterOption);
-    const label = (providers as { label?: string }).label;
-    const id = label ?? 'custom-function';
-    if (filterRegex.test(id) || (label && filterRegex.test(label))) {
-      return providers;
-    }
-    return [];
+    return filterRegex.test(normalizeProviderRef(providers).id) ? providers : [];
   }
 
   if (!Array.isArray(providers)) {
@@ -106,7 +101,7 @@ export function filterProviders(
 
   return providers.filter((provider) => {
     const providerId = provider.id();
-    const providerLabel = provider.label;
+    const providerLabel = normalizeProviderLabel(provider.label);
 
     return filterRegex.test(providerId) || (providerLabel && filterRegex.test(providerLabel));
   });

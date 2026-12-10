@@ -128,6 +128,13 @@ export function canonicalizeProviderId(id: string): string {
     (id.endsWith('.js') || id.endsWith('.ts') || id.endsWith('.mjs')) &&
     (id.includes('/') || id.includes('\\'))
   ) {
+    // A WebSocket ID can resolve to an HTTP(S) URL, or still have a templated
+    // scheme or host that the URL parser cannot read yet. Neither is a file.
+    const hasUrlPrefix = /^\s*[a-z\d+.-]*(?::\/|:?\{[{%#])/i.test(id);
+    // URL.canParse treats Windows drive letters as schemes.
+    if (!path.win32.isAbsolute(id) && (hasUrlPrefix || URL.canParse(id))) {
+      return id;
+    }
     return `file://${path.resolve(id)}`;
   }
 

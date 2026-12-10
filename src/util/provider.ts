@@ -1,5 +1,9 @@
 import { isApiProvider, isProviderOptions, type TestCase } from '../types';
-import { canonicalizeProviderId, normalizeProviderRef } from './providerRef';
+import {
+  canonicalizeProviderId,
+  normalizeProviderLabel,
+  normalizeProviderRef,
+} from './providerRef';
 import { sanitizeUrl } from './sanitizer';
 
 import type { ApiProvider } from '../types/providers';
@@ -44,7 +48,7 @@ export function providerToIdentifier(
  * Gets the identifier string for a provider (label or id).
  */
 export function getProviderIdentifier(provider: ApiProvider): string {
-  return provider.label || provider.id();
+  return normalizeProviderLabel(provider.label) || provider.id();
 }
 
 /**
@@ -52,7 +56,7 @@ export function getProviderIdentifier(provider: ApiProvider): string {
  * Useful for error messages to help users debug provider reference issues.
  */
 export function getProviderDescription(provider: ApiProvider): string {
-  const label = provider.label;
+  const label = normalizeProviderLabel(provider.label);
   const id = provider.id();
   if (label && label !== id) {
     return `${label} (${id})`;
@@ -77,7 +81,7 @@ export function sanitizeProviderIdForLog(providerId: string): string {
  * Supports exact matching and wildcard patterns.
  */
 export function doesProviderRefMatch(ref: string, provider: ApiProvider): boolean {
-  const label = provider.label;
+  const label = normalizeProviderLabel(provider.label);
   const id = provider.id();
 
   // Canonicalize the reference for file/exec providers
