@@ -32,6 +32,7 @@ import { resolveAgenticWorkingDir } from '../agentic-utils';
 import { AgenticRunQueue, createAbortError } from '../agenticRunQueue';
 import { assertIsolatedWorkingDir, clearRepositoryEnv } from '../agentWorkspace';
 import { resolveProviderApiKey } from '../credentials';
+import { isCodexSearchEnabled } from '../nativeSearch';
 import { providerRegistry } from '../providerRegistry';
 import { calculateOpenAIUsageCostFromTokenUsage } from './billing';
 import {
@@ -498,6 +499,13 @@ function extractCodexRateLimitCode(message: string): string | undefined {
     return 'credit_balance_exhausted';
   }
 
+  if (
+    /\b(?:api_key|project|organization)_spend_limit_exceeded\b/i.test(message) ||
+    /\byour API (?:key|project|organization) has reached its spend limit\b/i.test(message)
+  ) {
+    return 'billing_hard_limit_reached';
+  }
+
   const explicitCode = CODEX_RATE_LIMIT_CODES.find((code) => lowerMessage.includes(code));
   if (explicitCode) {
     return explicitCode;
@@ -598,7 +606,7 @@ function buildCodexRateLimitResponse(
   };
 }
 
-export const CODEX_SDK_VERSION_RANGE = '>=0.156.1 <0.170.0';
+export const CODEX_SDK_VERSION_RANGE = '>=0.156.1 <0.173.0';
 
 export function resolveCodexSdkPackage(): string | null {
   const basePaths = [
@@ -665,6 +673,10 @@ async function loadCodexSDK(): Promise<{ entryPoint: string; module: any }> {
 }
 
 export class OpenAICodexSDKProvider implements ApiProvider {
+  hasWebSearchCapability(): boolean {
+    return isCodexSearchEnabled(this.config);
+  }
+
   private cleanupGeneration = 0;
 
   static OPENAI_MODELS = [
@@ -995,11 +1007,11 @@ export class OpenAICodexSDKProvider implements ApiProvider {
 
     if (!skipGitCheck && !this.isInsideGitRepository(workingDir)) {
       throw new Error(
-        dedent`Working directory ${workingDir} is not inside a Git repository.
-
-        Codex requires a Git repository by default to prevent unrecoverable errors.
-
-        To bypass this check, set skip_git_repo_check: true in your provider config.`,
+        [
+          `Working directory ${workingDir} is not inside a Git repository.`,
+          'Codex requires a Git repository by default to prevent unrecoverable errors.',
+          'To bypass this check, set skip_git_repo_check: true in your provider config.',
+        ].join('\n\n'),
       );
     }
   }
@@ -1490,7 +1502,8 @@ export class OpenAICodexSDKProvider implements ApiProvider {
     return (
       item.status === 'failed' ||
       item.type === 'error' ||
-      item.error !== undefined ||
+      // The SDK sends `error: null` on successful items.
+      item.error != null ||
       (item.type === 'command_execution' &&
         typeof item.exit_code === 'number' &&
         item.exit_code !== 0)

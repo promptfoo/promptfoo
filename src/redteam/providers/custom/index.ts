@@ -571,6 +571,10 @@ export class CustomProvider implements ApiProvider {
           continue;
         }
 
+        // The target answered, so the next attack prompt should be built from this
+        // response and its score rather than from an earlier refusal.
+        lastFeedback = '';
+
         if (test && assertToUse) {
           if (grader) {
             const gradingContext: RedteamGradingContext | undefined = {
