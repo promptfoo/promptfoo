@@ -5,7 +5,11 @@ import { type EnvVarKey, getEnvBool, parseEnvBool } from '../envars';
 import logger from '../logger';
 import { PromptfooAttributes } from '../tracing/genaiTracer';
 import { isApiProvider, isProviderOptions } from '../types/providers';
-import { GRADING_PROVIDER_TYPE_KEYS, isProviderTypeMap } from '../util/gradingProvider';
+import {
+  GRADING_PROVIDER_TYPE_KEYS,
+  isProviderTypeMap,
+  providerDeclarations,
+} from '../util/gradingProvider';
 import { safeJsonStringify } from '../util/json';
 import {
   isSecretField,
@@ -306,10 +310,55 @@ export function sanitizeProvider(
   return JSON.parse(safeJsonStringify(provider) as string);
 }
 
-/** Snapshot live provider references for replay without retaining runtime client state. */
-export function toSerializableProviderRef(provider: unknown): unknown {
+// A constructor may insert a key selector or credential header from the environment.
+// Omit derived placeholders so the next load resolves them in its own environment.
+function removeDerivedRedactions(saved: unknown, supplied: unknown): void {
+  const config = asRecord(saved);
+  if (!config) {
+    return;
+  }
+  const authored = asRecord(supplied);
+  for (const [key, value] of Object.entries(config)) {
+    if (value === REDACTED && !Object.prototype.hasOwnProperty.call(authored ?? {}, key)) {
+      delete config[key];
+    } else if (asRecord(value)) {
+      removeDerivedRedactions(value, authored?.[key]);
+    }
+  }
+}
+
+// Transport URLs and commands can contain credentials absent from the result ID.
+function isReplayableId(id: string): boolean {
+  return (
+    (!id.includes('://') && !id.startsWith('exec:')) || /^promptfoo:\/\/provider\/[\w-]+$/.test(id)
+  );
+}
+
+type ReplayRole = 'target' | 'grader';
+
+function serializeDeclaration(provider: ApiProvider, saved: ProviderOptions, role: ReplayRole) {
+  const declaration = providerDeclarations.get(provider);
+  if (!declaration || typeof saved.id !== 'string') {
+    return saved;
+  }
+  const [adapterPath, ...ids] = declaration.ids;
+  const path = isReplayableId(adapterPath) ? adapterPath : saved.id;
+  removeDerivedRedactions(saved.config, declaration.config);
+  if (role === 'grader') {
+    return { ...saved, id: path };
+  }
+  const aliases = ids.filter((id) => id !== path && id !== saved.id && isReplayableId(id));
+  if (aliases.length) {
+    saved.config = { ...saved.config, __promptfooProviderAliases: aliases };
+  }
+  // The map form loads the original adapter and retains the ID shown in the results.
+  return path === saved.id ? saved : { [path]: saved };
+}
+
+/** Snapshot live provider references without retaining runtime client state. */
+export function toSerializableProviderRef(provider: unknown, replayRole?: ReplayRole): unknown {
   if (isApiProvider(provider)) {
-    return {
+    const saved = {
       ...sanitizeProvider(provider),
       ...sanitizeObject(
         {
@@ -321,16 +370,17 @@ export function toSerializableProviderRef(provider: unknown): unknown {
       ),
       ...(provider.prompts && { prompts: [...provider.prompts] }),
     };
+    return replayRole ? serializeDeclaration(provider, saved, replayRole) : saved;
   }
   if (Array.isArray(provider)) {
-    return provider.map(toSerializableProviderRef);
+    return provider.map((value) => toSerializableProviderRef(value, replayRole));
   }
   if (isProviderTypeMap(provider)) {
     let serialized: Record<string, unknown> | undefined;
     for (const type of GRADING_PROVIDER_TYPE_KEYS) {
       if (isApiProvider(provider[type])) {
         serialized ??= { ...provider };
-        serialized[type] = toSerializableProviderRef(provider[type]);
+        serialized[type] = toSerializableProviderRef(provider[type], replayRole);
       }
     }
     return serialized ?? provider;
