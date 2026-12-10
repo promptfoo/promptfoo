@@ -1,12 +1,19 @@
+import importlib.util
+import io
+import json
+import runpy
 import sys
 import tempfile
 import unittest
 import warnings
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
 sys.path.append(str(Path(__file__).resolve().parents[1]))
 from python import wrapper
+
+NUMPY_INSTALLED = importlib.util.find_spec("numpy") is not None
 
 
 class TestWrapper(unittest.TestCase):
@@ -52,6 +59,58 @@ class Prompt:
         ):
             with self.assertRaises(FileNotFoundError):
                 wrapper.call_method(Path(directory, "missing.py"), "call_api")
+
+    def run_main(self, grader_source):
+        """Runs wrapper.py as a script on a get_assert grader and returns its output."""
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(sys, "path", sys.path.copy()),
+            redirect_stdout(io.StringIO()),
+        ):
+            grader = Path(directory, "grader.py")
+            grader.write_text(grader_source)
+            args = Path(directory, "args.json")
+            args.write_text(json.dumps(["positive", {"vars": {}}]))
+            output = Path(directory, "output.json")
+            argv = ["wrapper.py", str(grader), "get_assert", str(args), str(output)]
+            with patch.object(sys, "argv", argv):
+                runpy.run_path(wrapper.__file__, run_name="__main__")
+            return json.loads(output.read_text(encoding="utf-8"))
+
+    def test_main_writes_numpy_like_values_as_json(self):
+        output = self.run_main(
+            """
+from types import SimpleNamespace
+
+def get_assert(output, context):
+    # NumPy scalars are not JSON serializable, but have tolist().
+    return {
+        "pass": SimpleNamespace(tolist=lambda: True),
+        "score": SimpleNamespace(tolist=lambda: 0.25),
+        "reason": "ok",
+    }
+"""
+        )
+        self.assertEqual(
+            output,
+            {
+                "type": "final_result",
+                "data": {"pass": True, "score": 0.25, "reason": "ok"},
+            },
+        )
+
+    @unittest.skipUnless(NUMPY_INSTALLED, "numpy is not installed")
+    def test_main_writes_numpy_values_as_json(self):
+        output = self.run_main(
+            """
+import numpy as np
+
+def get_assert(output, context):
+    hit = (np.array(["positive"]) == output).all()
+    return {"pass": hit, "score": np.float32(hit), "reason": "ok"}
+"""
+        )
+        self.assertEqual(output["data"], {"pass": True, "score": 1.0, "reason": "ok"})
 
 
 if __name__ == "__main__":
