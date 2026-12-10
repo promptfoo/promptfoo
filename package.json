@@ -40,6 +40,9 @@
     }
   },
   "files": [
+    ".agents/plugins/marketplace.json",
+    ".claude-plugin/marketplace.json",
+    "plugins/promptfoo",
     "dist",
     "!dist/test",
     "!dist/src/__mocks__",
