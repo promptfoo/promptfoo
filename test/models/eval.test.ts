@@ -1,3 +1,4 @@
+import { parse as parseCsv } from 'csv-parse/sync';
 import { sql } from 'drizzle-orm';
 import { beforeAll, beforeEach, describe, expect, it, onTestFinished } from 'vitest';
 import { getDb } from '../../src/database/index';
@@ -16,6 +17,7 @@ import {
   type UnifiedConfig,
 } from '../../src/types/index';
 import { updateResult, writeResultsToDatabase } from '../../src/util/database';
+import { streamEvalCsv } from '../../src/util/eval/evalTableUtils';
 import { redactAzureBlobSasTokens } from '../../src/util/sanitizer';
 import { oldStyleEval } from '../factories/data/eval/database_records';
 import {
@@ -1162,4 +1164,33 @@ describe('evaluator', () => {
       ]),
     );
   });
+});
+it('exports complete CSV rows when interleaved prompts span result batches', async () => {
+  const evaluation = new Eval({});
+  const prompts = ['one', 'two', 'three'];
+  await evaluation.addPrompts(prompts.map((raw) => ({ raw, label: raw, provider: 'echo' })));
+  for (const [promptIdx, prompt] of prompts.entries()) {
+    for (let testIdx = 33; testIdx >= 0; testIdx--) {
+      await evaluation.addResult(
+        createEvaluateResult({
+          promptIdx,
+          testIdx,
+          response: { output: `${prompt}-${testIdx}` },
+        }),
+      );
+    }
+  }
+  expect((await evaluation.fetchResultsBatched().next()).value).toHaveLength(100);
+
+  let csv = '';
+  await streamEvalCsv(evaluation, {
+    write: (chunk) => {
+      csv += chunk;
+    },
+  });
+  const [, ...rows] = parseCsv(csv) as string[][];
+  expect(rows).toHaveLength(34);
+  for (const [index, row] of rows.entries()) {
+    expect(row).toEqual(expect.arrayContaining(prompts.map((prompt) => `${prompt}-${index}`)));
+  }
 });

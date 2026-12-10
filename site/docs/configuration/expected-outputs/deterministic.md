@@ -532,7 +532,9 @@ For example, `contains-xml` with `root.child` passes for `Text <root><child>Cont
 
 ### Is-SQL
 
-The `is-sql` assertion checks if the LLM output is a non-empty valid SQL statement. For simple column lists, it treats `SELECT a b FROM t` as a likely missing comma rather than implicit aliasing. This check also applies after leading modifiers such as `DISTINCT`.
+The `is-sql` assertion requires at least one valid SQL statement. Comments and semicolons alone fail the check. For simple column lists, it treats `SELECT a b FROM t` as a likely missing comma rather than implicit aliasing. This check also applies after leading modifiers such as `DISTINCT`.
+
+In MySQL, a backtick inside a quoted string or comment is ordinary text. For example, ``SELECT 'a`b' AS marker`` passes, while an unterminated backtick-quoted identifier fails. The same rules apply to SQL blocks checked by [`contains-sql`](#contains-sql). The negated assertions reverse the validity result.
 
 Example:
 
@@ -1160,8 +1162,8 @@ assert:
 
 The `pattern` field supports glob-style matching:
 
-- `*` matches any sequence of characters
-- `?` matches any single character
+- `*` matches any sequence of characters, including line breaks
+- `?` matches any single character, including a line break
 - Matching is case-insensitive
 
 Common patterns:
@@ -1265,7 +1267,7 @@ assert:
 
 Error detection methods:
 
-- **Status codes**: HTTP status codes >= 400
+- **Status codes**: HTTP status codes of 400 or higher. For span attributes, `http.response.status_code` takes precedence over the legacy `http.status_code`.
 - **Error attributes**: Checks for `error`, `exception`, `failed`, `failure` attributes
 - **OpenTelemetry standards**: `otel.status_code: ERROR`, `status.code: ERROR`
 - **Status messages**: Messages containing "error", "failed", "exception", "timeout", "abort"
