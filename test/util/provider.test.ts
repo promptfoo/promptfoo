@@ -17,6 +17,20 @@ describe('normalizeProviderRef', () => {
   const key = 'openai:responses:gpt-5.4';
   const config = { temperature: 0.2 };
 
+  it.each([
+    ['file://.yaml', 'file'],
+    ['file://providers.yml', 'file'],
+    ['file://providers.json', 'file'],
+    ['file://provider.js', 'named'],
+    ['file://providers.YAML.bak', 'named'],
+    ['https://example.com/providers.YAML', 'named'],
+    ['FILE://providers.YAML', 'named'],
+    ['providers.YAML', 'named'],
+    ['openai:responses:gpt-5.4', 'named'],
+  ])('classifies %s as %s', (id, kind) => {
+    expect(normalizeProviderRef(id)).toEqual({ kind, id, loadProviderPath: id });
+  });
+
   it('loads the map key even when the nested options set a different id', () => {
     const options = { id: 'custom', label: 'Fast', config };
     expect(normalizeProviderRef({ [key]: options })).toMatchObject({
