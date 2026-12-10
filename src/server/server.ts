@@ -368,7 +368,7 @@ export function createApp() {
 
   // Handle client routing, return all requests to the app
   app.get('/*splat', (_req: Request, res: Response): void => {
-    res.sendFile('index.html', { root: staticDir, dotfiles: 'allow' });
+    res.type('html').sendFile('index.html', { root: staticDir, dotfiles: 'allow' });
   });
   app.use(defaultErrorHandler);
   return app;

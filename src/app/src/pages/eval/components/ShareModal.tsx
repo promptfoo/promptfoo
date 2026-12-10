@@ -88,8 +88,7 @@ const ShareModal = ({ open, onClose, evalId, onShare }: ShareModalProps) => {
   const handleCopyClick = () => {
     if (inputRef.current) {
       inputRef.current.select();
-      document.execCommand('copy');
-      setCopied(true);
+      setCopied(document.execCommand?.('copy') === true);
     }
   };
 

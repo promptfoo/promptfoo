@@ -1,117 +1,33 @@
-import path from 'node:path';
-import type { PathLike } from 'node:fs';
-
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-
-// Mock fs before importing the module - spread original to keep other functions working
-vi.mock('node:fs', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('node:fs')>();
-  return {
-    ...actual,
-    default: {
-      ...actual,
-      existsSync: vi.fn(),
-    },
-  };
-});
-
-vi.mock('../../src/esm', () => ({
-  getDirectory: vi.fn(),
-}));
-
-vi.mock('../../src/logger', () => ({
-  default: {
-    info: vi.fn(),
-    warn: vi.fn(),
-    error: vi.fn(),
-    debug: vi.fn(),
-  },
-}));
-
 import fs from 'node:fs';
+import path from 'node:path';
 
-import { getDirectory } from '../../src/esm';
+import request from 'supertest';
+import { expect, it, onTestFinished, vi } from 'vitest';
+import * as esm from '../../src/esm';
 import logger from '../../src/logger';
-import { findStaticDir } from '../../src/server/server';
+import { createApp, findStaticDir } from '../../src/server/server';
+import { createTempDir, removeTempDir } from '../util/utils';
 
-describe('findStaticDir', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it('returns standard path when index.html exists there (development)', () => {
-    // Simulate development: getDirectory returns 'src/', app is at 'src/app/'
-    vi.mocked(getDirectory).mockReturnValue('/project/src');
-    vi.mocked(fs.existsSync).mockImplementation((filePath: PathLike) => {
-      // Standard path check: /project/src/app/index.html
-      return String(filePath) === path.join('/project/src', 'app', 'index.html');
-    });
-
-    const result = findStaticDir();
-
-    expect(result).toBe(path.join('/project/src', 'app'));
-    expect(logger.debug).not.toHaveBeenCalled();
-    expect(logger.warn).not.toHaveBeenCalled();
-  });
-
-  it('returns parent path when bundled (standard path missing, parent exists)', () => {
-    // Simulate bundled: getDirectory returns 'dist/src/server/', app is at 'dist/src/app/'
-    vi.mocked(getDirectory).mockReturnValue('/project/dist/src/server');
-    vi.mocked(fs.existsSync).mockImplementation((filePath: PathLike) => {
-      const pathStr = String(filePath);
-      // Standard path doesn't exist
-      if (pathStr === path.join('/project/dist/src/server', 'app', 'index.html')) {
-        return false;
-      }
-      // Parent path exists: /project/dist/src/app/index.html
-      if (pathStr === path.resolve('/project/dist/src/server', '..', 'app', 'index.html')) {
-        return true;
-      }
-      return false;
-    });
-
-    const result = findStaticDir();
-
-    expect(result).toBe(path.resolve('/project/dist/src/server', '..', 'app'));
-    expect(logger.debug).toHaveBeenCalledWith(
-      expect.stringContaining('Static directory resolved to parent'),
-    );
-    expect(logger.warn).not.toHaveBeenCalled();
-  });
-
-  it('falls back to standard path with warning when neither path exists', () => {
-    vi.mocked(getDirectory).mockReturnValue('/project/dist/src/server');
-    vi.mocked(fs.existsSync).mockReturnValue(false);
-
-    const result = findStaticDir();
-
-    // Should return standard path as fallback
-    expect(result).toBe(path.join('/project/dist/src/server', 'app'));
-    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('Static directory not found'));
-  });
-
-  it('checks index.html in both paths before falling back', () => {
-    vi.mocked(getDirectory).mockReturnValue('/test/dir');
-    vi.mocked(fs.existsSync).mockReturnValue(false);
-
-    findStaticDir();
-
-    // Should have checked both paths
-    expect(fs.existsSync).toHaveBeenCalledWith(path.join('/test/dir', 'app', 'index.html'));
-    expect(fs.existsSync).toHaveBeenCalledWith(
-      path.resolve('/test/dir', '..', 'app', 'index.html'),
-    );
-  });
-
-  it('prefers standard path over parent path when both exist', () => {
-    vi.mocked(getDirectory).mockReturnValue('/project/src');
-    // Both paths have index.html
-    vi.mocked(fs.existsSync).mockReturnValue(true);
-
-    const result = findStaticDir();
-
-    // Should return standard path (first check wins)
-    expect(result).toBe(path.join('/project/src', 'app'));
-    expect(logger.debug).not.toHaveBeenCalled();
-  });
+it('serves the bundled UI until the development layout has an index', async () => {
+  const dir = createTempDir();
+  onTestFinished(() => removeTempDir(dir));
+  const base = path.join(dir, 'server');
+  const dev = path.join(base, 'app');
+  const bundled = path.join(dir, 'app');
+  fs.mkdirSync(dev, { recursive: true });
+  fs.mkdirSync(bundled);
+  const directory = vi.spyOn(esm, 'getDirectory').mockReturnValue(base);
+  onTestFinished(() => directory.mockRestore());
+  const warning = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+  onTestFinished(() => warning.mockRestore());
+  expect(findStaticDir()).toBe(dev);
+  expect(warning).toHaveBeenCalledWith(`Static directory not found at ${dev} or ${bundled}`);
+  fs.writeFileSync(path.join(bundled, 'index.html'), 'bundled viewer');
+  await request(createApp()).get('/').expect(200, 'bundled viewer');
+  await request(createApp())
+    .get('/eval/imported.js')
+    .expect('Content-Type', /text\/html/)
+    .expect(200, 'bundled viewer');
+  fs.writeFileSync(path.join(dev, 'index.html'), 'development viewer');
+  await request(createApp()).get('/').expect(200, 'development viewer');
 });
