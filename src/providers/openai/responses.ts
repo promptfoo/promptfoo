@@ -75,9 +75,9 @@ import {
   prepareOpenAiResponsesInput,
   prepareOpenAiTools,
 } from './prepare';
-import { OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS } from './routing';
 import {
   isOpenAiShortOutputLimit,
+  OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS,
   OpenAiChatOnlyRequestError,
   requiresOpenAiChat,
 } from './routing';
