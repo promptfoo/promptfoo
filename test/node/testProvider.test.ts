@@ -69,7 +69,11 @@ it('keeps resolved provider credentials local when requesting connectivity analy
         http: {
           status: 200,
           statusText: 'OK',
-          headers: { 'x-request-id': 'r7', 'set-cookie': 'private-cookie' },
+          headers: {
+            'content-type': 'application/json',
+            'x-request-id': 'private-request',
+            'set-cookie': 'private-cookie',
+          },
         },
       },
     },
@@ -80,7 +84,7 @@ it('keeps resolved provider credentials local when requesting connectivity analy
   expect(body).toMatchObject({
     config: { model: 'sample' },
     providerResponse: { message: 'hello' },
-    headers: { 'x-request-id': 'r7' },
+    headers: { 'content-type': 'application/json' },
   });
   expect(body.config).toEqual({ model: 'sample', url: 'https://example.test' });
   expect(body).not.toHaveProperty('parsedResponse');

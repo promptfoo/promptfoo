@@ -196,7 +196,7 @@ it.each([true, false])(
         config: { url: new URL(url).origin, transformResponse: 'json.answer' },
         providerResponse: '{"answer":"parsed"}',
         parsedResponse: 'parsed',
-        headers: { 'x-request': 'r7' },
+        headers: { 'content-type': 'application/json' },
       },
     });
     expect(analysis?.headers.get('X-Credential')).toBe('Bearer synthetic');

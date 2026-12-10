@@ -55,9 +55,7 @@ function analysisHeaders(headers?: Record<string, unknown>) {
   return Object.fromEntries(
     Object.entries(headers).filter(
       ([key, value]) =>
-        /^(content-type|x-request|x-request-id)$/i.test(key) &&
-        typeof value === 'string' &&
-        !isCredentialHeader(key, value),
+        /^content-type$/i.test(key) && typeof value === 'string' && !isCredentialHeader(key, value),
     ),
   );
 }
