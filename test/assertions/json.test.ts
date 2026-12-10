@@ -133,3 +133,36 @@ it('isolates strict keywords across concurrent evaluations and enforces email fo
   ]);
   await expect(grade(valid, tagged)).rejects.toThrow('unknown keyword');
 });
+
+describe('whole arrays in contains-json', () => {
+  function grade(output: string, value?: AssertionValue, inverse = false) {
+    return runAssertion({
+      assertion: { type: inverse ? 'not-contains-json' : 'contains-json', value },
+      test: {},
+      providerResponse: { output },
+    });
+  }
+
+  it.each(['[1, 2]', '[]', '  ```JsOn\n[1, 2]\n```  '])('recognizes %s', async (output) => {
+    expect((await grade(output)).pass).toBe(true);
+    expect((await grade(output, undefined, true)).pass).toBe(false);
+  });
+
+  it('validates the whole array and preserves inner object matching', async () => {
+    const arraySchema = { type: 'array', items: schema };
+    expect((await grade('[{"name":"Ada"}]', arraySchema)).pass).toBe(true);
+    expect((await grade('[{"other":1}]', arraySchema)).pass).toBe(false);
+    expect((await grade('[{"name":"Ada"}]', yaml)).pass).toBe(true);
+  });
+
+  it('rejects oversized candidates, broken fences and prose around an array', async () => {
+    for (const output of [
+      '["' + 'a'.repeat(100_000) + '"]',
+      '```' + '\t'.repeat(50_000) + '[1]',
+      'item [1]',
+      '[1,]',
+    ]) {
+      expect((await grade(output)).pass).toBe(false);
+    }
+  });
+});
