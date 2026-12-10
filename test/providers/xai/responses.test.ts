@@ -718,8 +718,7 @@ describe('current Grok shorthand', () => {
     });
   });
 
-  it(
-    'reports zero incurred requests and cost for a cached grade',
+  it('reports zero incurred requests and cost for a cached grade', () =>
     withCompletedCache(async () => {
       serve(usage);
       const provider = create();
@@ -729,8 +728,7 @@ describe('current Grok shorthand', () => {
         cost: 0,
         tokenUsage: { cached: 15, numRequests: 0, incurredTokenUsage: {} },
       });
-    }),
-  );
+    }));
 
   it.each([
     [{ passthrough: { conversation: 'conv_123' } }, false],
