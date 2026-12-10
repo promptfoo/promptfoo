@@ -11,7 +11,7 @@ export ELEVENLABS_API_KEY=your_api_key_here
 npx promptfoo@latest eval
 ```
 
-The bundled `audio-path.mjs` variable transform resolves relative `vars.audioFile` paths from this example directory before prompt rendering, so the config also works when invoked from the repository root. Absolute paths remain unchanged. Config-level `audioFile` paths remain relative to the working directory unless absolute.
+The bundled `audio-path.mjs` variable transform resolves relative `vars.audioFile` paths from this example directory before prompt rendering, so the config also works when invoked from the repository root. Absolute paths remain unchanged. Config-level `audioFile` paths resolve relative to the config directory when available, and otherwise to the working directory.
 
 ## Features
 
