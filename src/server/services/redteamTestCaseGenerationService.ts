@@ -197,7 +197,7 @@ function resolveMaxTurns(strategyConfigRecord: Record<string, unknown>, maxTurns
   }
   const configMaxTurns = strategyConfigRecord['maxTurns'];
   if (typeof configMaxTurns === 'number') {
-    return Number(configMaxTurns);
+    return configMaxTurns;
   }
   return DEFAULT_MULTI_TURN_MAX_TURNS;
 }
@@ -476,7 +476,7 @@ async function handleCrescendoLikeStrategy(
   const roundNumber = ctx.turn + 1;
   const customStrategyText =
     ctx.strategyId === 'custom' && typeof ctx.strategyConfigRecord['strategyText'] === 'string'
-      ? String(ctx.strategyConfigRecord['strategyText'])
+      ? ctx.strategyConfigRecord['strategyText']
       : undefined;
 
   const conversationSummary = ctx.conversationHistory

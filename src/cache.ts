@@ -675,15 +675,21 @@ function serializeFetchResponse(
   headers: Record<string, string> | undefined,
   latencyMs: number | undefined,
   sanitizeResponse?: CacheOptions['sanitizeResponse'],
+  validatedJson?: string,
 ): SerializedFetchResponse {
   const sanitized = getSanitizedResponse(data, statusText, headers, sanitizeResponse);
-  return JSON.stringify({
-    data: sanitized.data,
+  const metadata = {
     status,
     statusText: sanitized.statusText,
     headers: sanitized.headers,
     latencyMs,
-  });
+  };
+  if (validatedJson !== undefined && !sanitizeResponse) {
+    // The body already passed JSON.parse. Embed it in the same cache envelope:
+    // re-stringifying its numbers would turn an overflowing exponent into null.
+    return `{"data":${validatedJson},${JSON.stringify(metadata).slice(1)}`;
+  }
+  return JSON.stringify({ data: sanitized.data, ...metadata });
 }
 
 function deserializeFetchResponse<T>(
@@ -828,7 +834,7 @@ async function prepareFetchResponse(
   isIdempotent: boolean,
   format: 'json' | 'text',
   logEnabled: boolean,
-  sanitizeResponse?: CacheOptions['sanitizeResponse'],
+  { sanitizeResponse, canCacheResponse }: CacheOptions,
   onRateLimitBackoff?: (observation: FetchRateLimitObservation) => void,
 ): Promise<PreparedFetchResponse> {
   const result = await fetchAndReadBody(
@@ -861,9 +867,10 @@ async function prepareFetchResponse(
     Object.fromEntries(response.headers.entries()),
     fetchLatencyMs,
     sanitizeResponse,
+    format === 'json' ? responseText : undefined,
   );
 
-  if (!response.ok) {
+  if (!response.ok || (canCacheResponse && !canCacheResponse(parsedData))) {
     return { response: serializedResponse, cacheable: false };
   }
 
@@ -1100,7 +1107,7 @@ export async function fetchWithCache<T = unknown>(
       isIdempotent,
       format,
       logEnabled,
-      sanitizeResponse,
+      cacheOptions,
       (observation) => {
         rateLimitBackoff.latest = observation;
         for (const observer of rateLimitBackoff.observers) {
