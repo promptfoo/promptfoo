@@ -63,6 +63,10 @@ The following providers support automatic tracing. Model and agent providers can
 | OpenAI-compatible (Deepseek, Perplexity, etc.) | ✓ (inherited)     |
 | Cloudflare AI                                  | ✓ (inherited)     |
 
+The Anthropic provider also sends its span's trace context with each request, so spans from
+[Claude API tracing](https://platform.claude.com/docs/en/manage-claude/opentelemetry/api) join the
+eval's trace. See [Anthropic tracing](/docs/providers/anthropic/#tracing).
+
 ### GenAI Span Attributes
 
 Instrumented model and agent calls can include these attributes on their GenAI spans:
@@ -89,6 +93,7 @@ Instrumented model and agent calls can include these attributes on their GenAI s
 - `gen_ai.usage.cache_read.input_tokens` - Input tokens read from the provider's prompt cache
 - `gen_ai.usage.cache_creation.input_tokens` - Input tokens written to the provider's prompt cache
 - `gen_ai.response.finish_reasons` - Finish/stop reasons
+- `gen_ai.response.id` and `gen_ai.response.model` - Response ID and model, when the provider reports them
 
 **Promptfoo-specific Attributes:**
 
@@ -258,6 +263,10 @@ tests:
 Use trajectory assertions when your spans identify tools, commands, searches, reasoning steps, or messages. Promptfoo also normalizes common command-like tool spans, including OpenAI Agents SDK `exec_command` calls with `cmd` arguments and `shell` calls with `commands` arrays, into command trajectory steps. For traced tool calls, Promptfoo recognizes both generic attributes such as `tool.name` and `tool.arguments` and framework-specific ones such as Vercel AI SDK's `ai.toolCall.name`, `ai.toolCall.args`, `ai.toolCall.arguments`, and `ai.toolCall.input`. If you only need raw span counts, durations, or error detection, use [`trace-span-count`](/docs/configuration/expected-outputs/deterministic/#trace-span-count), [`trace-span-duration`](/docs/configuration/expected-outputs/deterministic/#trace-span-duration), or [`trace-error-spans`](/docs/configuration/expected-outputs/deterministic/#trace-error-spans).
 
 The three raw-span assertions accept `value.attributes` to select spans by exact attributes in addition to their name pattern. For example, `attributes: { 'gen_ai.tool.name': 'search' }` limits a count, duration, or error-rate check to the search tool even when every tool emits a span named `execute_tool`. All supplied attributes must match; missing attributes are excluded. See the [attribute-filter examples](/docs/configuration/expected-outputs/deterministic/#trace-span-count) for supported values and presence checks.
+
+Name patterns in these trace assertions and `trajectory:step-count` support `*` and `?` wildcards that also match line breaks, so multiline span names and command steps are included.
+
+For HTTP spans, `trace-error-spans` counts status codes of 400 or higher. It checks `http.response.status_code` first and falls back to `http.status_code`.
 
 ### Turn marker spans {#per-llm-turn-spans}
 
@@ -838,7 +847,7 @@ async function compareModels(prompt, context) {
 
 ## Red Team Tracing
 
-When running [red team tests](/docs/red-team/), tracing provides a powerful capability: **traces from your application's internal operations can be fed back to adversarial attack strategies**, allowing them to craft more sophisticated attacks based on what they observe.
+During [red team tests](/docs/red-team/), attack strategies can use application traces to adapt their next attempt based on observed model calls, tool executions, guardrails, and errors.
 
 This creates a feedback loop where:
 
@@ -928,6 +937,8 @@ redteam:
 Span names come from your application's instrumentation, so choose patterns that match the
 names in your traces. An explicit filter can also include an operation that Promptfoo would
 otherwise leave out.
+
+Depth-limited trace reads exclude spans whose parent chain contains a cycle while preserving unrelated valid branches. Reads without a depth limit retain these spans for inspection.
 
 ### Strategy-Specific Configuration
 

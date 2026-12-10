@@ -354,7 +354,7 @@ export async function createDummyFiles(
   interactive: boolean = true,
 ): Promise<InitProjectResult> {
   const outDirectory = directory || '.';
-  const outDirAbsolute = path.join(process.cwd(), outDirectory);
+  const outDirAbsolute = path.resolve(outDirectory);
 
   async function writeFile({
     file,
@@ -468,8 +468,33 @@ export async function createDummyFiles(
       });
     }
 
+    const weatherFunction = {
+      name: 'get_current_weather',
+      description: 'Get the current weather in a given location',
+      parameters: {
+        type: 'object',
+        properties: {
+          location: {
+            type: 'string',
+            description: 'The city and state, e.g. San Francisco, CA',
+          },
+        },
+        required: ['location'],
+      },
+    };
+    const gpt62Models = ['openai:gpt-6.2-sol', 'openai:gpt-6.2-astra'];
     const choices: { name: string; value: (string | ProviderOptions)[] }[] = [
       { name: `I'll choose later`, value: defaultProviders },
+      {
+        name: '[OpenAI] GPT-6.2 Sol and Astra',
+        value:
+          action === 'agent'
+            ? gpt62Models.map((id) => ({
+                id,
+                config: { tools: [{ type: 'function', ...weatherFunction }] },
+              }))
+            : gpt62Models,
+      },
       {
         name: action === 'agent' ? '[OpenAI] GPT-6 Sol' : '[OpenAI] GPT-6 Luna and Sol',
         value:
@@ -482,20 +507,7 @@ export async function createDummyFiles(
                     tools: [
                       {
                         type: 'function',
-                        function: {
-                          name: 'get_current_weather',
-                          description: 'Get the current weather in a given location',
-                          parameters: {
-                            type: 'object',
-                            properties: {
-                              location: {
-                                type: 'string',
-                                description: 'The city and state, e.g. San Francisco, CA',
-                              },
-                            },
-                            required: ['location'],
-                          },
-                        },
+                        function: weatherFunction,
                       },
                     ],
                   },
@@ -512,7 +524,7 @@ export async function createDummyFiles(
           'anthropic:messages:claude-sonnet-5-5',
           'anthropic:messages:claude-sonnet-4-6',
           'anthropic:messages:claude-opus-4-6',
-          'anthropic:messages:claude-haiku-4-5',
+          'anthropic:messages:claude-haiku-5-5',
         ],
       },
       {
@@ -718,8 +730,8 @@ export async function initializeProject(directory: string | null, interactive: b
         `  ${chalk.bold('2.')} Run ${chalk.cyan(viewCommand)} to view results in your browser`,
       );
     } else {
-      logger.info(chalk.green(`✅ Wrote promptfooconfig.yaml to ./${outDirectory}\n`));
-      logger.info(`  ${chalk.bold('1.')} Run ${chalk.cyan(`cd ${outDirectory}`)}`);
+      logger.info(chalk.green(`✅ Wrote promptfooconfig.yaml to ${outDirectory}\n`));
+      logger.info(`  ${chalk.bold('1.')} Open ${chalk.cyan(outDirectory)} in your terminal`);
       logger.info(`  ${chalk.bold('2.')} Run ${chalk.cyan(runCommand)} to evaluate your prompts`);
       logger.info(
         `  ${chalk.bold('3.')} Run ${chalk.cyan(viewCommand)} to view results in your browser`,
