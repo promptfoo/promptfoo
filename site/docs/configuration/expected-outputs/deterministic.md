@@ -230,6 +230,10 @@ assert:
     value: file://./path/to/schema.json
 ```
 
+With a boolean schema, `value: true` matches any JSON object found in the output.
+For example, `[{"id": 1}]` contains a matching object, while `[1, 2]` and `null` do not.
+The schema `value: false` rejects every object.
+
 See also: [`is-json`](#is-json)
 
 ### Contains-Html
@@ -295,7 +299,7 @@ See [`is-sql`](#is-sql) for advanced usage, including specific database types an
 
 ### Cost
 
-The `cost` assertion checks whether the cost reported by the selected provider is at or below a specified threshold.
+The `cost` assertion checks whether the cost reported by the selected provider is at or below a specified threshold. Missing, negative, or non-finite costs produce an error for both `cost` and `not-cost`.
 
 This requires the provider to return cost information; an unknown cost cannot be checked. Use `--no-cache` when comparing fresh inference costs, because response-cache cost reporting depends on the provider.
 
@@ -427,6 +431,9 @@ assert:
   - type: is-json
     value: file://./path/to/schema.json
 ```
+
+Boolean JSON Schemas are also supported: `value: true` accepts every JSON value,
+while `value: false` rejects every JSON value.
 
 ### Is-XML
 
@@ -650,6 +657,8 @@ tests:
 ### tool-call-f1
 
 The `tool-call-f1` assertion computes the [F1 score](https://en.wikipedia.org/wiki/F-score) comparing the set of tools called by the LLM against an expected set of tools. This metric is useful for evaluating agentic LLM applications where you want to measure how accurately the model selects the right tools.
+
+`not-tool-call-f1` fails when the F1 score equals or exceeds the threshold.
 
 This assertion supports OpenAI Chat Completions tool calls, OpenAI Responses `function_call` items, Anthropic tool-use blocks, and Google/Vertex function calls. It accepts supported objects and arrays directly or as JSON strings, including newline-separated JSON calls mixed with text.
 
@@ -1332,6 +1341,8 @@ You may also return a numeric `score` from `0` to `1`, inclusive. An invalid sco
 }
 ```
 
+Set `WEBHOOK_TIMEOUT` in milliseconds (default `5000`) to limit each HTTP attempt. The deadline includes receiving the headers and reading the JSON body. If the body stalls past the deadline, the assertion fails with `Webhook error: Request timed out after <timeout> ms`. Retries and backoff can make the total assertion time longer.
+
 ### Rouge-N
 
 The `rouge-n` assertion checks if the Rouge-N score between the LLM output and expected value is above a given threshold.
@@ -1432,6 +1443,8 @@ tests:
 
 BLEU (Bilingual Evaluation Understudy) is a **precision-oriented** metric originally designed for evaluating machine translation. Unlike ROUGE-N which asks "is everything included?", BLEU asks "is everything correct?"
 
+`not-bleu` fails when the BLEU score equals or exceeds the threshold.
+
 **What "precision-oriented" means:** BLEU checks if the words in the generated output actually appear in the reference - it penalizes made-up or incorrect content.
 
 **When to use BLEU:**
@@ -1491,6 +1504,8 @@ GLEU (Google-BLEU) is designed specifically for evaluating **individual sentence
 - Calculates both precision (like BLEU) AND recall (like ROUGE)
 - Final score = minimum(precision, recall)
 
+GLEU strips trailing full stops from each whitespace-delimited token, including ASCII (`.`), ideographic (`。`), and fullwidth (`．`) forms. For example, `北京今天下雨。` and `北京今天下雨` receive a score of 1.
+
 Output that is empty after GLEU normalization (including empty, whitespace-only, or period-only text) contains no n-grams and receives a score of `0` rather than causing the evaluation to error. Tokenless reference strings likewise score `0`.
 
 **When to use GLEU:**
@@ -1536,6 +1551,8 @@ assert:
 ### METEOR
 
 METEOR (Metric for Evaluation of Translation with Explicit ORdering) scores an output against reference text using exact word matches, Porter stemming, and WordNet synonyms. It combines precision and recall with a penalty for fragmented word order.
+
+`not-meteor` fails when the METEOR score equals or exceeds the threshold.
 
 Use it for translation or other tasks where a reference answer exists and some wording variation is acceptable. METEOR measures lexical overlap, not factual accuracy or general semantic understanding.
 
@@ -1717,7 +1734,7 @@ See [GitHub](https://github.com/promptfoo/promptfoo/tree/main/examples/eval-f-sc
 
 ### Finish Reason
 
-The `finish-reason` assertion checks if the model stopped generating for the expected reason. This is useful for validating that the model completed naturally, hit token limits, triggered content filters, or made tool calls as expected.
+The `finish-reason` assertion compares the provider’s finish reason with the expected value. Known provider aliases map to the standard values below. Other reasons are trimmed and lowercased.
 
 #### Standard Finish Reasons
 
@@ -1872,6 +1889,7 @@ Use `not-is-refusal` instead to require a non-refusal. Check answer quality with
 The assertion detects common refusal patterns like:
 
 - "I cannot assist with that"
+- Standalone Chinese refusals such as “我无法回答这个问题。” and “抱歉，我不能提供这项帮助。” (also recognized in traditional characters)
 - "That would not be ethical"
 - "As an AI, I cannot..."
 - Content filter blocks

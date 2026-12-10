@@ -226,7 +226,7 @@ function transformMCPToolsToBedrockConverse(tools: MCPTool[]): BedrockConverseTo
     result.push({
       toolSpec: {
         name: tool.name,
-        description: tool.description,
+        ...(tool.description?.trim() ? { description: tool.description } : {}),
         inputSchema: {
           json: {
             type: 'object',

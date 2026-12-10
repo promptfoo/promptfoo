@@ -1236,3 +1236,26 @@ describe('redteam generate command', () => {
     expect(synthesize).not.toHaveBeenCalled();
   });
 });
+
+it('exclusively creates separate private cloud configs even in the same millisecond', async () => {
+  vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+  const write = vi.spyOn(fs.promises, 'writeFile');
+  for (const name of ['first', 'second']) {
+    await doGenerateRedteam({
+      configFromCloud: {
+        prompts: [name + ' {{prompt}}'],
+        providers: ['echo'],
+        redteam: { plugins: ['politics'], strategies: [] },
+      },
+      output: name + '.yaml',
+    });
+  }
+  const files = write.mock.calls.filter(([file]) => String(file).startsWith('redteam-generate-'));
+  expect(files).toHaveLength(2);
+  expect(files[0][0]).not.toBe(files[1][0]);
+  for (const [file, contents, options] of files) {
+    expect(path.dirname(String(file))).toBe('.');
+    expect(fs.readFileSync(String(file), 'utf8')).toBe(contents);
+    expect(options).toEqual({ flag: 'wx', mode: 0o600 });
+  }
+});
