@@ -15,7 +15,7 @@ import { sleep } from '../../util/time';
 import { sha256 } from '../createHash';
 import { sanitizeUrl, sanitizeUrlForLogging } from '../sanitizer';
 import { CloudAuthRedirectError } from './cloudAuthRedirects';
-import { createDecompressionInterceptor, stripDecompressionHeaders } from './decompress';
+import { createDecompressionInterceptor } from './decompress';
 import {
   extractRateLimitErrorCode,
   extractRateLimitErrorType,
@@ -94,7 +94,7 @@ export function clearAgentCache(): void {
   activeAgents.clear(); // Outstanding calls close their dispatcher on last release.
   for (const agent of idleAgents.values()) {
     if (typeof agent.close === 'function') {
-      agent.close();
+      void agent.close();
     }
   }
   idleAgents.clear();
@@ -115,7 +115,7 @@ function createAgent(
   const agent = proxyUrl
     ? new ProxyAgent({ ...options, uri: proxyUrl, proxyTls: tlsOptions, requestTls: tlsOptions })
     : new Agent({ ...options, connect: tlsOptions });
-  return agent.compose(createDecompressionInterceptor()).compose(stripDecompressionHeaders());
+  return agent.compose(createDecompressionInterceptor());
 }
 
 function acquireAgent(proxyUrl: string, tlsOptions: ConnectionOptions): ActiveAgent {
@@ -405,16 +405,9 @@ export function fetchWithTimeout(
       });
   });
 }
-/**
- * Check if a response indicates rate limiting.
- *
- * A 2xx response is never rate limited: it succeeded, and the provider has
- * usually already billed it. Its `remaining: 0` headers describe the next
- * request, which the scheduler paces from the observed headers. Retrying it
- * would discard the result and pay for it again.
- */
+
+/** A successful response can exhaust the window. Its headers pace the next request, not a retry. */
 export function isRateLimited(response: Response): boolean {
-  // These checks helps make sure we set up tests correctly.
   invariant(response.headers, 'Response headers are missing');
   invariant(response.status, 'Response status is missing');
 
@@ -422,12 +415,10 @@ export function isRateLimited(response: Response): boolean {
     return false;
   }
 
-  // Check for OpenAI specific rate limit headers and status codes. Some APIs
-  // reject with a non-429 status (e.g. 403) and `X-RateLimit-Remaining: 0`.
+  // Some providers reject requests with a 403 and an exhausted quota header.
   return (
-    response.headers.get('X-RateLimit-Remaining') === '0' ||
     response.status === 429 ||
-    // OpenAI specific error codes
+    response.headers.get('X-RateLimit-Remaining') === '0' ||
     response.headers.get('x-ratelimit-remaining-requests') === '0' ||
     response.headers.get('x-ratelimit-remaining-tokens') === '0'
   );
@@ -701,14 +692,6 @@ export function isTransientError(response: Response): boolean {
 export type { FetchOptions } from './types';
 
 /**
- * Decide what to do with a rate-limited response inside `fetchWithRetries`.
- *
- * Throws on hard-quota fail-fast or retry exhaustion (with a structured
- * {@link HttpRateLimitError} for status 429, or a plain `Error` for the soft
- * `X-RateLimit-Remaining=0` 200 case). Otherwise sleeps via
- * {@link handleRateLimit} and returns so the caller can `continue` the loop.
- */
-/**
  * Returns a string form of a {@link RequestInfo} suitable for log output.
  * Strips basic-auth credentials and known sensitive query parameters (api_key,
  * token, password, signature, …) via {@link sanitizeUrl} so providers that
@@ -720,6 +703,10 @@ function urlForLog(url: RequestInfo): string {
   return sanitizeUrlForLogging(raw);
 }
 
+/**
+ * Wait before retrying a rejected request. Only a 429 produces a structured
+ * HttpRateLimitError; other exhausted responses throw a plain error on the last attempt.
+ */
 async function handleRateLimitedResponse(
   response: Response,
   url: RequestInfo,
@@ -729,9 +716,6 @@ async function handleRateLimitedResponse(
   signal?: AbortSignal | null,
   onRateLimitBackoff?: (observation: FetchRateLimitObservation) => void,
 ): Promise<void> {
-  // Only the 429 path produces a structured error. A non-429 rejection with
-  // `X-RateLimit-Remaining=0` (e.g. a 403) is retried after the reset wait, but
-  // its body is not classified as a rate-limit error.
   const isHardRateLimit = response.status === 429;
   const safeUrl = urlForLog(url);
 
