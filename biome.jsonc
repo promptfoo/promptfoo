@@ -240,11 +240,8 @@
   },
   "overrides": [
     {
-      // Match the JSON emitted by Release Please when it updates plugin versions.
-      "includes": [
-        "plugins/promptfoo/.codex-plugin/plugin.json",
-        "plugins/promptfoo/.claude-plugin/plugin.json"
-      ],
+      // Match Release Please's JSON output.
+      "includes": ["plugins/promptfoo/.*-plugin/plugin.json"],
       "json": { "formatter": { "expand": "always" } }
     },
     {

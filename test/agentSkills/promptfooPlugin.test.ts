@@ -878,8 +878,6 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
     const root = path.resolve(repoRoot, claude.plugins[0].source);
     const codexManifest = readJson(path.join(root, '.codex-plugin/plugin.json'));
     const claudeManifest = readJson(path.join(root, '.claude-plugin/plugin.json'));
-    // Claude caches the bundle by version. Both marketplaces follow the npm release.
-    expect(codexManifest.version).toMatch(/^\d+\.\d+\.\d+/);
     expect(codexManifest.version).toBe(readJson(path.join(repoRoot, 'package.json')).version);
     expect(claudeManifest).toMatchObject({
       name: 'promptfoo',
