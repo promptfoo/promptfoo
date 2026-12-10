@@ -1,5 +1,9 @@
-import { expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { loadAiSdk } from '../../src/providers/vercelSdk';
+
+afterEach(() => {
+  vi.resetAllMocks();
+});
 
 it.each([
   {

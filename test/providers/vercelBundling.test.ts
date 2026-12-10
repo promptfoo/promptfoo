@@ -1,7 +1,11 @@
-import { expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { withConsumerBundle } from '../helpers/consumerBundle';
 
 import type { loadAiSdk } from '../../src/providers/vercelSdk';
+
+afterEach(() => {
+  vi.resetAllMocks();
+});
 
 it.each(['webpack', 'esbuild'] as const)(
   'loads the optional AI SDK at runtime after %s bundling',

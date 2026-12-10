@@ -488,8 +488,10 @@ export class VercelAiProvider implements ApiProvider {
     let response: ProviderResponse = {};
 
     try {
-      sdk = await loadAiSdk();
-      const gateway = createGatewayInstance(sdk, config, this.env);
+      const loadedSdk = await loadAiSdk();
+      const gateway = createGatewayInstance(loadedSdk, config, this.env);
+      // Only generation errors should be classified by the SDK's output error types.
+      sdk = loadedSdk;
       const { generateText, Output, jsonSchema } = sdk;
 
       logger.debug('Calling Vercel AI Gateway', {

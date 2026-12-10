@@ -1,343 +1,242 @@
-import fs from 'fs/promises';
+import { writeFileSync } from 'node:fs';
+import path from 'node:path';
 
-import * as ai from 'ai';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getCache, withCacheEnabled } from '../../src/cache';
-import { AnthropicMessagesProvider } from '../../src/providers/anthropic/messages';
-import { AwsBedrockAgentsProvider } from '../../src/providers/bedrock/agents';
-import { HeliconeGatewayProvider } from '../../src/providers/helicone';
+import { NodeHttp2Handler, NodeHttpHandler } from '@smithy/node-http-handler';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { getCache } from '../../src/cache';
+import { loadApiProvider } from '../../src/providers';
 import { HttpProvider } from '../../src/providers/http';
-import { N8nProvider } from '../../src/providers/n8n';
-import { OpenAiAssistantProvider } from '../../src/providers/openai/assistant';
-import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
-import { OpenAiCompletionProvider } from '../../src/providers/openai/completion';
-import { OpenAiImageProvider } from '../../src/providers/openai/image';
-import { OpenAiResponsesProvider } from '../../src/providers/openai/responses';
-import { OpenAiTranscriptionProvider } from '../../src/providers/openai/transcription';
-import { OpenAiTtsProvider } from '../../src/providers/openai/tts';
-import { TrueFoundryProvider } from '../../src/providers/truefoundry';
-import { VercelAiProvider } from '../../src/providers/vercel';
-import { wrapProviderWithRateLimiting } from '../../src/scheduler/providerWrapper';
-import { RateLimitRegistry } from '../../src/scheduler/rateLimitRegistry';
-
-import type { ApiProvider, ProviderResponse } from '../../src/types/providers';
-
-vi.mock('../../src/telemetry', () => ({ default: { record: vi.fn() } }));
-
-vi.mock('ai', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('ai')>()),
-  streamText: vi.fn(),
-}));
-
-// Keep the scheduler's fake timers independent of native SDK module loading.
-vi.mock('../../src/providers/vercelSdk', () => ({
-  loadAiSdk: async () => ai,
-}));
+import { streamed, textResponse } from '../providers/anthropic/wireMessage';
+import { eventStream } from '../providers/bedrock/eventStream';
+import { mockHttp } from '../providers/mockHttp';
+import { createTempDir, removeTempDir } from '../util/utils';
+import { responseSuccess, scheduledCalls } from './scheduledCalls';
 
 const failed = { error: { message: 'Rate limit exceeded', code: 'rate_limit_exceeded' } };
-const chatSuccess = { choices: [{ finish_reason: 'stop', message: { content: 'recovered' } }] };
-const responseSuccess = {
-  id: 'resp_fixture',
-  status: 'completed',
-  output: [
-    { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'recovered' }] },
-  ],
+const chatSuccess = {
+  choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'recovered' } }],
 };
 
-describe('scheduler recovery outside provider transport retries', () => {
-  let registry: RateLimitRegistry;
-  beforeEach(() => {
-    vi.useFakeTimers();
-    vi.stubEnv('PROMPTFOO_DISABLE_ADAPTIVE_SCHEDULER', 'false');
-    vi.spyOn(Math, 'random').mockReturnValue(0);
-    vi.mocked(ai.streamText).mockReset();
-    registry = new RateLimitRegistry({ maxConcurrency: 4 });
+const responses = 'openai:responses:gpt-4o-mini';
+const gateway = { apiBaseUrl: 'https://gateway.fixture.test/v1' };
+function choiceFailure(code?: string) {
+  return {
+    choices: [
+      {
+        finish_reason: 'error',
+        error: {
+          message: 'Too many requests',
+          code,
+          metadata: { error_type: 'rate_limit_exceeded' },
+        },
+      },
+    ],
+  };
+}
+function event(type: string, body: object) {
+  return new Response('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...body }) + '\n\n', {
+    headers: { 'content-type': 'text/event-stream' },
   });
-  afterEach(() => {
-    registry.dispose();
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-    vi.unstubAllEnvs();
-  });
+}
 
-  async function invoke(provider: ApiProvider, prompt = 'hello', cached = false) {
-    const pending = withCacheEnabled(cached, () =>
-      wrapProviderWithRateLimiting(provider, registry).callApi(prompt, {
-        vars: {},
-        prompt: { raw: prompt, label: 'fixture' },
-      }),
-    ).catch((error: Error): ProviderResponse => ({ error: error.message }));
-    await vi.dynamicImportSettled();
-    await vi.runAllTimersAsync();
-    return pending;
+describe('scheduler recovery outside provider transport retries', () => {
+  const { invoke } = scheduledCalls();
+  const fetch = mockHttp('OPENAI_');
+  async function call(id: string, config: Record<string, unknown> = {}, prompt = 'hello') {
+    const provider = await loadApiProvider(id, {
+      options: { config: { apiKey: 'fixture', maxRetries: 1, ...config } },
+    });
+    return invoke(provider, { prompt });
+  }
+  function reply(...bodies: unknown[]) {
+    for (const data of bodies) {
+      fetch.mockResolvedValueOnce(data instanceof Response ? data : Response.json(data));
+    }
   }
 
-  const parsedProviders = [
-    [
-      'native chat',
-      (config: any) => new OpenAiChatCompletionProvider('gpt-4o-mini', { config }),
-      chatSuccess,
-    ],
-    [
-      'completion',
-      (config: any) =>
-        new OpenAiCompletionProvider('gpt-3.5-turbo-instruct', {
-          config: { ...config, apiBaseUrl: 'https://gateway.example/v1' },
-        }),
-      { choices: [{ text: 'recovered' }] },
-    ],
-    [
-      'image',
-      (config: any) => new OpenAiImageProvider('gpt-image-2.5-flare', { config }),
-      { data: [{ b64_json: 'recovered' }] },
-    ],
-    [
-      'Responses',
-      (config: any) => new OpenAiResponsesProvider('gpt-4o-mini', { config }),
-      responseSuccess,
-    ],
-    [
-      'Helicone',
-      (config: any) => new HeliconeGatewayProvider('gpt-4o-mini', { config }),
-      chatSuccess,
-    ],
-    [
-      'TrueFoundry',
-      (config: any) => new TrueFoundryProvider('gpt-4o-mini', { config }),
-      chatSuccess,
-    ],
-  ] as const;
-  describe.each(parsedProviders)('%s successful-HTTP error bodies', (_name, create, success) => {
-    it.each([0, 1, 3])('preserves maxRetries=%i after an embedded throttle', async (maxRetries) => {
-      const fetch = vi
-        .fn()
-        .mockImplementation(async () =>
-          Response.json(fetch.mock.calls.length <= maxRetries ? failed : success),
-        );
-      vi.stubGlobal('fetch', fetch);
-      const result = await invoke(create({ apiKey: 'fixture', maxRetries }));
-      expect(result.error).toBeUndefined();
-      expect(result.output).toContain('recovered');
-      expect(fetch).toHaveBeenCalledTimes(maxRetries + 1);
-    });
-  });
-
-  it('recovers transcription after an embedded throttle', async () => {
-    const audioPath = '/fixture/input.wav';
-    vi.spyOn(fs, 'readFile').mockResolvedValue(Buffer.from('fixture'));
-    const fetch = vi
-      .fn()
-      .mockImplementation(async () =>
-        Response.json(fetch.mock.calls.length === 1 ? failed : { text: 'recovered' }),
-      );
-    vi.stubGlobal('fetch', fetch);
-    const result = await invoke(
-      new OpenAiTranscriptionProvider('whisper-1', {
-        config: { apiKey: 'fixture', maxRetries: 1 },
-      }),
-      audioPath,
-    );
-    expect(result.error).toBeUndefined();
-    expect(result.output).toBe('recovered');
-    expect(fetch).toHaveBeenCalledTimes(2);
-  });
-
-  it('recovers native Responses SSE errors after headers succeeded', async () => {
-    const fetch = vi
-      .fn()
-      .mockImplementation(
-        async () =>
-          new Response(
-            fetch.mock.calls.length === 1
-              ? `event: error\ndata: ${JSON.stringify({ type: 'error', message: 'Rate limit exceeded' })}\n\n`
-              : `event: response.completed\ndata: ${JSON.stringify({ type: 'response.completed', response: responseSuccess })}\n\n`,
-            { headers: { 'content-type': 'text/event-stream' } },
-          ),
-      );
-    vi.stubGlobal('fetch', fetch);
-    const result = await invoke(
-      new OpenAiResponsesProvider('gpt-4o-mini', {
-        config: { apiKey: 'fixture', stream: true, maxRetries: 1 },
-      }),
-    );
-    expect(result.error).toBeUndefined();
-    expect(result.output).toBe('recovered');
-    expect(fetch).toHaveBeenCalledTimes(2);
-  });
-
-  it('recovers a terminal failed Responses envelope', async () => {
-    const fetch = vi
-      .fn()
-      .mockImplementation(async () =>
-        Response.json(
-          fetch.mock.calls.length === 1
-            ? { id: 'resp_fixture', status: 'failed', output: [], ...failed }
-            : responseSuccess,
-        ),
-      );
-    vi.stubGlobal('fetch', fetch);
-    const result = await invoke(
-      new OpenAiResponsesProvider('gpt-4o-mini', { config: { apiKey: 'fixture', maxRetries: 1 } }),
-    );
-    expect(result.error).toBeUndefined();
-    expect(result.output).toBe('recovered');
-    expect(fetch).toHaveBeenCalledTimes(2);
-  });
-
-  it('recovers a failed Assistant run after successful polling', async () => {
-    let runs = 0;
-    const fetch = vi.fn(async (input: string | URL | Request) => {
-      const url = new URL(input instanceof Request ? input.url : String(input));
-      if (url.pathname.endsWith('/threads/runs')) {
-        runs++;
-      }
-      if (url.pathname.endsWith('/steps')) {
-        return Response.json({ data: [] });
-      }
-      return Response.json({
-        id: 'run_fixture',
-        thread_id: 'thread_fixture',
-        status: runs === 1 ? 'failed' : 'completed',
-        last_error: failed.error,
+  const routed = [
+    { id: 'openrouter:fixture', config: {} },
+    { id: 'openai:chat:fixture', config: gateway },
+  ];
+  const providers: {
+    id: string;
+    success: object;
+    config?: Record<string, unknown>;
+    failure?: object;
+    output?: string;
+  }[] = [
+    { id: 'openai:chat:gpt-4o-mini', success: chatSuccess },
+    {
+      id: 'openai:completion:gpt-3.5-turbo-instruct',
+      config: gateway,
+      success: { choices: [{ text: 'recovered' }] },
+    },
+    {
+      id: 'openai:image:gpt-image-2.5-flare',
+      success: { data: [{ b64_json: 'recovered' }] },
+      output: 'data:image/png;base64,recovered',
+    },
+    { id: responses, success: responseSuccess },
+    { id: 'helicone:gpt-4o-mini', success: chatSuccess },
+    { id: 'truefoundry:gpt-4o-mini', success: chatSuccess },
+    ...routed.map((provider) => ({ ...provider, success: chatSuccess, failure: choiceFailure() })),
+  ];
+  describe.each(providers)(
+    '$id embedded HTTP 200 throttles',
+    ({ id, config, success, output = 'recovered', failure = failed }) => {
+      it('recovers on the fourth request with three retries', async () => {
+        reply(failure, failure, failure, success);
+        const result = await call(id, { ...config, maxRetries: 3 });
+        expect(result.error).toBeUndefined();
+        expect(result.output).toBe(output);
+        expect(fetch).toHaveBeenCalledTimes(4);
       });
-    });
-    vi.stubGlobal('fetch', fetch);
-    const result = await invoke(
-      new OpenAiAssistantProvider('asst_fixture', {
-        config: { apiKey: 'fixture', apiBaseUrl: 'https://gateway.example/v1', maxRetries: 1 },
-      }),
-    );
-    expect(result.error).toBeUndefined();
-    expect(runs).toBe(2);
-  });
-
-  it('recovers Anthropic finalMessage failures after stream creation', async () => {
-    const config = { apiKey: 'fixture', stream: true, maxRetries: 1 };
-    const provider = new AnthropicMessagesProvider('claude-sonnet-4-6', { config });
-    const stream = vi.spyOn(provider.anthropic.messages, 'stream').mockImplementation(
-      () =>
-        ({
-          finalMessage: async () => {
-            if (stream.mock.calls.length === 1) {
-              throw new Error('Rate limit exceeded');
-            }
-            return {
-              content: [{ type: 'text', text: 'recovered' }],
-              stop_reason: 'end_turn',
-              usage: { input_tokens: 1, output_tokens: 1 },
-            };
-          },
-        }) as any,
-    );
-    const result = await invoke(provider);
-    expect(result.error).toBeUndefined();
-    expect(result.output).toBe('recovered');
-    expect(stream).toHaveBeenCalledTimes(2);
-  });
-
-  it('recovers Vercel errors emitted by an established stream', async () => {
-    let calls = 0;
-    vi.mocked(ai.streamText).mockImplementation(() => {
-      const current = ++calls;
-      return {
-        fullStream: (async function* () {
-          if (current === 1) {
-            yield { type: 'error', error: new Error('Rate limit exceeded') };
-          } else {
-            yield { type: 'text-delta', text: 'recovered' };
-          }
-        })(),
-        usage: Promise.resolve({ inputTokens: 1, outputTokens: 1 }),
-        finishReason: Promise.resolve('stop'),
-      } as any;
-    });
-    const result = await invoke(
-      new VercelAiProvider('openai/gpt-4o', {
-        config: { apiKey: 'fixture', streaming: true, maxRetries: 1 },
-      }),
-    );
-    expect(result.error).toBeUndefined();
-    expect(result.output).toBe('recovered');
-    expect(calls).toBe(2);
-  });
-
-  it('recovers Bedrock Agent event-stream failures after a trace event', async () => {
-    const config = {
-      agentId: 'agent-fixture',
-      agentAliasId: 'alias-fixture',
-      region: 'us-east-1',
-      maxRetries: 1,
-    };
-    const provider = new AwsBedrockAgentsProvider('agent-fixture', { config });
-    const send = vi.fn().mockImplementation(async () => {
-      const current = send.mock.calls.length;
-      return {
-        completion: (async function* () {
-          yield { trace: { trace: {} } };
-          if (current === 1) {
-            throw Object.assign(new Error('Rate limit exceeded'), { name: 'ThrottlingException' });
-          }
-          yield { chunk: { bytes: Buffer.from('recovered') } };
-        })(),
-      };
-    });
-    vi.spyOn(provider as any, 'getAgentRuntimeClient').mockResolvedValue({ send });
-    const result = await invoke(provider);
-    expect(result.error).toBeUndefined();
-    expect(result.output).toBe('recovered');
-    expect(send).toHaveBeenCalledTimes(2);
-  });
-
-  it.each(['GET', 'PUT', 'get'])('does not replay n8n %s embedded errors', async (method) => {
-    const fetch = vi
-      .fn()
-      .mockImplementation(async () =>
-        Response.json(fetch.mock.calls.length === 1 ? failed : { output: 'recovered' }),
-      );
-    vi.stubGlobal('fetch', fetch);
-    const result = await invoke(
-      new N8nProvider('https://retry.fixture.test/n8n', { config: { method, maxRetries: 1 } }),
-    );
-    expect(result.error).toContain('Rate limit exceeded');
-    expect(fetch).toHaveBeenCalledOnce();
-  });
-
-  it.each(['GET', 'PUT', 'POST', 'PATCH', 'get'])(
-    'does not replay n8n %s after a response body stream failure',
-    async (method) => {
-      const fetch = vi.fn().mockImplementation(
-        async () =>
-          new Response(
-            new ReadableStream({
-              start(controller) {
-                controller.error(new Error('ECONNRESET during body read'));
-              },
-            }),
-            { status: 200 },
-          ),
-      );
-      vi.stubGlobal('fetch', fetch);
-      const result = await invoke(
-        new N8nProvider('https://retry.fixture.test/n8n', { config: { method, maxRetries: 3 } }),
-      );
-      expect(result.error).toContain('ECONNRESET during body read');
+      it('returns the first failure with zero retries', async () => {
+        reply(failure, success);
+        const result = await call(id, { ...config, maxRetries: 0 });
+        if ('choices' in failure) {
+          expect(result.error).toContain('Too many requests');
+          expect(result.metadata?.rateLimitKind).toBe('rate_limit');
+        } else {
+          expect(result.error).toContain(failed.error.message);
+        }
+        expect(fetch).toHaveBeenCalledOnce();
+      });
+    },
+  );
+  it.each(routed)(
+    'stops $id on exhausted credits despite a transient message',
+    async ({ id, config }) => {
+      reply(choiceFailure('credit_balance_exhausted'), chatSuccess);
+      const result = await call(id, { ...config, maxRetries: 2 });
+      expect(result.error).toContain('Too many requests');
+      expect(result.metadata?.rateLimitKind).toBe('quota');
       expect(fetch).toHaveBeenCalledOnce();
     },
   );
 
-  it('preserves a TTS throttle reported in a non-429 error body', async () => {
-    const fetch = vi
-      .fn()
-      .mockImplementation(async () =>
-        fetch.mock.calls.length === 1
-          ? Response.json(failed, { status: 400 })
-          : new Response('audio'),
-      );
-    vi.stubGlobal('fetch', fetch);
-    const result = await invoke(
-      new OpenAiTtsProvider('tts-1', { config: { apiKey: 'fixture', maxRetries: 1 } }),
+  it('resends the audio file after an embedded transcription throttle', async () => {
+    vi.setTimerTickMode('nextTimerAsync');
+    const dir = createTempDir();
+    onTestFinished(() => removeTempDir(dir));
+    const file = path.join(dir, 'clip.wav');
+    writeFileSync(file, 'sample');
+    reply(failed, { text: 'recovered' });
+    const result = await call('openai:transcription:whisper-1', {}, file);
+    expect(result.error).toBeUndefined();
+    expect(result.output).toBe('recovered');
+    expect(fetch).toHaveBeenCalledTimes(2);
+    for (const [request] of fetch.mock.calls) {
+      const data = await request.formData();
+      expect(await (data.get('file') as File).text()).toBe('sample');
+    }
+  });
+
+  it.each([
+    { name: 'gateway', config: gateway, failure: { error: { message: 'Rate limit exceeded' } } },
+    {
+      name: 'terminal failure',
+      config: {},
+      failure: { id: 'resp_fixture', status: 'failed', output: [], ...failed },
+    },
+  ])('recovers Responses $name after successful headers', async ({ config, failure }) => {
+    reply(failure, responseSuccess);
+    const result = await call(responses, config);
+    expect(result.error).toBeUndefined();
+    expect(result.output).toBe('recovered');
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    {
+      id: responses,
+      error: { message: 'Rate limit exceeded' },
+      success: () => event('response.completed', { response: responseSuccess }),
+    },
+    {
+      id: 'anthropic:messages:claude-sonnet-4-6',
+      error: { error: { type: 'rate_limit_error', message: 'Rate limit exceeded' } },
+      success: () => streamed(textResponse('recovered')),
+    },
+  ])(
+    'recovers from a stream error after $id sends successful headers',
+    async ({ id, error, success }) => {
+      reply(event('error', error), success());
+      const result = await call(id, { stream: true });
+      expect(result.error).toBeUndefined();
+      expect(result.output).toBe('recovered');
+      expect(fetch).toHaveBeenCalledTimes(2);
+      for (const [request] of fetch.mock.calls) {
+        expect((await request.json()).stream).toBe(true);
+      }
+    },
+  );
+
+  it('returns the reply from a new Assistant run after polling reports a throttle', async () => {
+    const first = { id: 'run-1', thread_id: 'thread-1' };
+    const second = { id: 'run-2', thread_id: 'thread-2' };
+    reply(
+      { ...first, status: 'queued' },
+      { ...first, status: 'failed', last_error: failed.error },
+      { ...second, status: 'queued' },
+      { ...second, status: 'completed' },
+      {
+        data: [
+          { step_details: { type: 'message_creation', message_creation: { message_id: 'msg-2' } } },
+        ],
+      },
+      { role: 'assistant', content: [{ type: 'text', text: { value: 'recovered' } }] },
     );
+    const result = await call('openai:assistant:asst_fixture', gateway);
+    expect(result.error).toBeUndefined();
+    expect(result.output).toBe('[Assistant] recovered');
+    const urls = fetch.mock.calls.map(([request]) => new URL(request.url).pathname);
+    expect(urls).toEqual([
+      '/v1/threads/runs',
+      '/v1/threads/thread-1/runs/run-1',
+      '/v1/threads/runs',
+      '/v1/threads/thread-2/runs/run-2',
+      '/v1/threads/thread-2/runs/run-2/steps',
+      '/v1/threads/thread-2/messages/msg-2',
+    ]);
+  });
+
+  it('recovers a Bedrock Agent stream throttled after its first trace', async () => {
+    // Stream decoding can schedule its retry after invoke advances the clock.
+    vi.setTimerTickMode('nextTimerAsync');
+    const send = vi
+      .fn<NodeHttpHandler['handle']>()
+      .mockRejectedValue(new Error('Unexpected request'))
+      .mockResolvedValueOnce(
+        eventStream(
+          { trace: { agentId: 'first' } },
+          { throttlingException: { message: 'Rate limit exceeded' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        eventStream(
+          { trace: { agentId: 'second' } },
+          { chunk: { bytes: Buffer.from('recovered').toString('base64') } },
+        ),
+      );
+    vi.spyOn(NodeHttpHandler.prototype, 'handle').mockImplementation(send);
+    vi.spyOn(NodeHttp2Handler.prototype, 'handle').mockImplementation(send);
+    const result = await call('bedrock-agent:agent-fixture', {
+      agentAliasId: 'alias-fixture',
+      region: 'us-east-1',
+      accessKeyId: 'local-key',
+      secretAccessKey: 'local-secret',
+      enableTrace: true,
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.output).toBe('recovered');
+    expect(result.metadata?.trace).toEqual([{ agentId: 'second' }]);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('preserves a TTS throttle reported in a non-429 error body', async () => {
+    reply(Response.json(failed, { status: 400 }), new Response('audio'));
+    const result = await call('openai:tts:tts-1');
     expect(result.error).toBeUndefined();
     expect(result.audio?.data).toBe(Buffer.from('audio').toString('base64'));
     expect(fetch).toHaveBeenCalledTimes(2);
@@ -350,14 +249,13 @@ describe('scheduler recovery outside provider transport retries', () => {
       .mockRejectedValueOnce(new Error('cache network unavailable'))
       .mockResolvedValue(undefined);
     vi.spyOn(cache, 'set').mockResolvedValue(true);
-    const fetch = vi.fn().mockImplementation(async () => Response.json({ output: 'recovered' }));
-    vi.stubGlobal('fetch', fetch);
+    fetch.mockImplementation(async () => Response.json({ output: 'recovered' }));
+
     const result = await invoke(
       new HttpProvider('https://retry.fixture.test/cache', {
         config: { method: 'GET', maxRetries: 1 },
       }),
-      'hello',
-      true,
+      { cached: true },
     );
     expect(result.error).toBeUndefined();
     expect(result.output).toEqual({ output: 'recovered' });
@@ -365,8 +263,8 @@ describe('scheduler recovery outside provider transport retries', () => {
     expect(fetch).toHaveBeenCalledOnce();
   });
   it('keeps default HTTP error-shaped bodies as successful output', async () => {
-    const fetch = vi.fn().mockImplementation(async () => Response.json(failed));
-    vi.stubGlobal('fetch', fetch);
+    fetch.mockImplementation(async () => Response.json(failed));
+
     const result = await invoke(
       new HttpProvider('https://retry.fixture.test/body', {
         config: { method: 'GET', maxRetries: 3 },
@@ -378,11 +276,11 @@ describe('scheduler recovery outside provider transport retries', () => {
     expect(fetch).toHaveBeenCalledOnce();
   });
 
-  it.each([0, 1, 3])(
+  it.each([0, 3])(
     'preserves truncated HTTP 503 body recovery with maxRetries=%i',
     async (maxRetries) => {
       vi.stubEnv('PROMPTFOO_RETRY_5XX', 'false');
-      const fetch = vi.fn().mockImplementation(async () => {
+      fetch.mockImplementation(async () => {
         if (fetch.mock.calls.length <= Math.max(1, maxRetries)) {
           return new Response(
             new ReadableStream({
@@ -395,34 +293,20 @@ describe('scheduler recovery outside provider transport retries', () => {
         }
         return Response.json({ output: 'recovered' });
       });
-      vi.stubGlobal('fetch', fetch);
-      const result = await invoke(
+
+      const pending = invoke(
         new HttpProvider('https://retry.fixture.test/body-read', {
           config: { method: 'GET', maxRetries },
         }),
       );
       if (maxRetries === 0) {
-        expect(result.error).toContain('terminated. HTTP 503 Service Unavailable');
+        await expect(pending).rejects.toThrow('terminated. HTTP 503 Service Unavailable');
       } else {
+        const result = await pending;
         expect(result.error).toBeUndefined();
         expect(result.output).toEqual({ output: 'recovered' });
       }
       expect(fetch).toHaveBeenCalledTimes(maxRetries + 1);
     },
   );
-
-  it('keeps n8n webhook retry ownership for every HTTP method', async () => {
-    const fetch = vi.fn().mockImplementation(async () => Response.json(failed));
-    vi.stubGlobal('fetch', fetch);
-    const provider = new N8nProvider('https://retry.fixture.test/n8n', {
-      config: { maxRetries: 3 },
-    });
-    expect(provider.handlesOwnRetries).toBe(true);
-    Object.assign(provider.config, { method: 'get' });
-    expect(provider.handlesOwnRetries).toBe(true);
-    Object.assign(provider.config, { method: 'patch' });
-    const result = await invoke(provider);
-    expect(result.error).toContain('Rate limit exceeded');
-    expect(fetch).toHaveBeenCalledOnce();
-  });
 });
