@@ -406,6 +406,7 @@ it.each(
 )(
   'validates the visible Azure normal cap for $family ($normal, $passthrough)',
   ({ family, normal, passthrough, valid }) => {
+    validation().clearTargetConfigValidation();
     const setError = vi.fn();
     let validate: (() => boolean) | undefined;
     renderWithProviders(
@@ -447,6 +448,7 @@ it.each([
   { name: 'NaN', value: NaN, valid: false },
   { name: 'unsafe integer', value: Number.MAX_SAFE_INTEGER + 1, valid: false },
 ])('validates an imported Google cap safely: $name', ({ value, valid }) => {
+  validation().clearTargetConfigValidation();
   const setError = vi.fn();
   let validate: (() => boolean) | undefined;
   renderWithProviders(
@@ -472,6 +474,7 @@ it.each([
   { max_output_tokens: null, max_tokens: -1, valid: true },
 ])('validates the visible Foundation Responses cap ($max_output_tokens)', (row) => {
   const { valid, ...config } = row;
+  validation().clearTargetConfigValidation();
   const setError = vi.fn();
   let validate: (() => boolean) | undefined;
   renderWithProviders(
