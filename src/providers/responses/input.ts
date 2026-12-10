@@ -1,28 +1,44 @@
-type UnknownRecord = Record<string, unknown>;
+import { parseChatPrompt } from '../shared';
 
-/** Translate Chat Completions text and image parts, preserving Responses-native parts. */
-function normalizeContentPart(part: unknown): unknown {
-  if (!part || typeof part !== 'object' || Array.isArray(part)) {
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+export function parseJsonOrText(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
+  }
+}
+
+/** Only array prompts encode Responses items. Keep the original text for other JSON values. */
+export function parseResponsesPrompt(prompt: string, fromChat: boolean) {
+  const parsed = fromChat ? parseChatPrompt(prompt, prompt) : parseJsonOrText(prompt);
+  return Array.isArray(parsed) ? normalizeResponsesInput(parsed) : prompt;
+}
+
+/** Chat text, images, and files have distinct representations in Responses. */
+function normalizeContentPart(part: unknown, role: unknown): unknown {
+  if (!isRecord(part)) {
     return part;
   }
-  const candidate = part as UnknownRecord;
-  const { type } = candidate;
+  const { type } = part;
+  if (type === 'text' && typeof part.text === 'string') {
+    return { ...part, type: role === 'assistant' ? 'output_text' : 'input_text' };
+  }
 
-  // Responses EasyInputMessage accepts input_text for every role, including
-  // assistant. Replayed ResponseOutputMessage parts already use output_text.
-  if (type === 'text' && typeof candidate.text === 'string') {
-    return { ...candidate, type: 'input_text' };
+  if (type === 'file' && isRecord(part.file)) {
+    return { ...part.file, type: 'input_file' };
   }
 
   if (type === 'image_url') {
-    const nested =
-      typeof candidate.image_url === 'object' ? (candidate.image_url as UnknownRecord) : undefined;
-    const url = typeof candidate.image_url === 'string' ? candidate.image_url : nested?.url;
+    const nested = isRecord(part.image_url) ? part.image_url : undefined;
+    const url = typeof part.image_url === 'string' ? part.image_url : nested?.url;
     if (typeof url === 'string') {
-      const { image_url: _chatImageUrl, ...rest } = candidate;
-      const detail = nested?.detail ?? candidate.detail;
+      const detail = nested?.detail ?? part.detail;
       return {
-        ...rest,
+        ...part,
         type: 'input_image',
         image_url: url,
         ...(typeof detail === 'string' ? { detail } : {}),
@@ -33,36 +49,24 @@ function normalizeContentPart(part: unknown): unknown {
   return part;
 }
 
-/** Normalize message content while preserving tool calls, outputs, and other input items. */
-function normalizeResponsesInput(input: unknown[]): unknown[] {
-  return input.map((item) => {
-    if (!item || typeof item !== 'object' || Array.isArray(item)) {
-      return item;
-    }
-    const message = item as UnknownRecord;
+/** Convert content parts on messages while preserving native tool and reasoning items. */
+export function normalizeResponsesInput<T>(input: T): T {
+  if (!Array.isArray(input)) {
+    return input;
+  }
+
+  return input.map((message) => {
     if (
+      !isRecord(message) ||
       (message.type !== undefined && message.type !== 'message') ||
       !('role' in message) ||
       !Array.isArray(message.content)
     ) {
-      return item;
+      return message;
     }
     return {
       ...message,
-      content: message.content.map(normalizeContentPart),
+      content: message.content.map((part) => normalizeContentPart(part, message.role)),
     };
-  });
-}
-
-/** Parse JSON message arrays; send plain text and other JSON values verbatim. */
-export function parseResponsesInput(prompt: string): unknown {
-  if (!prompt.trimStart().startsWith('[')) {
-    return prompt;
-  }
-  try {
-    const parsed = JSON.parse(prompt);
-    return Array.isArray(parsed) ? normalizeResponsesInput(parsed) : prompt;
-  } catch {
-    return prompt;
-  }
+  }) as T;
 }

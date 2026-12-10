@@ -29,7 +29,7 @@ import {
   readTextDecisionRubric,
   resolveDecisionThreshold,
 } from '../decisionGrading';
-import { parseResponsesInput } from '../responses/input';
+import { parseResponsesPrompt } from '../responses/input';
 import { getResponsesTokenUsage } from '../responses/processor';
 import { getRequestTimeoutMs } from '../shared';
 import { decodeUrlComponent } from '../urlEncoding';
@@ -473,7 +473,7 @@ export class OpenAiDecisionsProvider extends OpenAiGenericProvider {
         error: `OpenAI Decisions cannot grade \`${label}\` assertions. Use \`llm-rubric\` or \`classifier\`.`,
       };
     }
-    return this.ask(parseResponsesInput(prompt), config, context, options);
+    return this.ask(parseResponsesPrompt(prompt, false), config, context, options);
   }
 
   async callClassificationApi(
