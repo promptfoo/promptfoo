@@ -29,7 +29,6 @@ import { getBedrockTextRoute } from './bedrock/routing';
 import { BrowserProvider } from './browser';
 import { ClouderaAiChatCompletionProvider } from './cloudera';
 import { CohereChatCompletionProvider, CohereEmbeddingProvider } from './cohere';
-import { getGoogleProviderRoute, NATIVE_GOOGLE_INTERACTIONS_MODELS } from './constants';
 import { DatabricksMosaicAiChatCompletionProvider } from './databricks';
 import { createDeepSeekProvider } from './deepseek';
 import { EchoProvider } from './echo';
@@ -44,7 +43,7 @@ import {
 import { FalImageGenerationProvider } from './fal';
 import { createGitHubProvider } from './github/index';
 import { GolangProvider } from './golangCompletion';
-import { determineGoogleVertexMode } from './google/auth';
+import { determineGoogleVertexMode, usesNativeGoogleInteractionsAuth } from './google/auth';
 import { GroqProvider, GroqResponsesProvider } from './groq/index';
 import { HeliconeGatewayProvider } from './helicone';
 import { HttpProvider } from './http';
@@ -221,11 +220,7 @@ function getProviderEnvAliasGroups(
         : ['VERTEX_REGION', 'GOOGLE_CLOUD_LOCATION'],
     ];
   }
-  const googleRoute = getGoogleProviderRoute(providerPath);
-  if (
-    googleRoute?.api === 'interactions' &&
-    NATIVE_GOOGLE_INTERACTIONS_MODELS.has(googleRoute.modelName)
-  ) {
+  if (usesNativeGoogleInteractionsAuth(providerPath)) {
     return [['GOOGLE_API_KEY', 'GEMINI_API_KEY', 'PALM_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY']];
   }
   if (/^(?:google|palm):/.test(providerPath)) {
