@@ -371,15 +371,17 @@ describe('Bedrock InvokeModel', () => {
     }
   });
 
-  it('replays a signed reply after reloading the provider', async () => {
+  it('uses a fresh signed request when reloading the process-local cache namespace', async () => {
     const memory = useCache();
     expect((await provider(credentials).callApi('Hi')).output).toBe('Hello');
     vi.resetModules();
     const { AwsBedrockCompletionProvider } = await import('../../../src/providers/bedrock/index');
     useCache(memory, await import('../../../src/cache'));
     const reloaded = new AwsBedrockCompletionProvider(claude, { config: credentials });
-    expect(await reloaded.callApi('Hi')).toMatchObject({ output: 'Hello', cached: true });
-    expect(send).toHaveBeenCalledTimes(1);
+    send.mockResolvedValueOnce(reply({ content: [{ type: 'text', text: 'Fresh' }] }));
+    expect((await reloaded.callApi('Hi')).output).toBe('Fresh');
+    expect(await reloaded.callApi('Hi')).toMatchObject({ output: 'Fresh', cached: true });
+    expect(send).toHaveBeenCalledTimes(2);
   });
 
   const claudeResponse = (usage: unknown) => ({ content: [{ type: 'text', text: 'ok' }], usage });
