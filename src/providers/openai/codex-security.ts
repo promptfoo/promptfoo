@@ -4,6 +4,7 @@ import path from 'path';
 import dedent from 'dedent';
 import semverSatisfies from 'semver/functions/satisfies.js';
 import { z } from 'zod';
+import manifest from '../../../package.json' with { type: 'json' };
 import { resolveAgenticWorkingDir } from '../agentic-utils';
 import { providerRegistry } from '../providerRegistry';
 import {
@@ -39,7 +40,7 @@ export const CODEX_SECURITY_OPERATIONS = [
   'validation',
 ] as const;
 
-const CODEX_SECURITY_SDK_VERSION_RANGE = '>=0.2.0 <0.11.0';
+const CODEX_SECURITY_SDK_VERSION_RANGE = manifest.peerDependencies['@openai/codex-security'];
 
 const ReasoningEffortSchema = z.enum(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
 
@@ -171,7 +172,7 @@ function parseConfig(
 }
 
 async function ensureScanHelperDefault(sdk: CodexSecurityModule): Promise<void> {
-  if (!semverSatisfies(sdk.VERSION, '>=0.3.0 <0.11.0')) {
+  if (!semverSatisfies(sdk.VERSION, '>=0.3.0')) {
     return;
   }
   // tsx unwraps this SDK's marked CommonJS helper before the SDK reads its

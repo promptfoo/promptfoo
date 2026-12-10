@@ -84,6 +84,7 @@ interface SessionState {
   promptEnded?: boolean;
   responseHandlers: Map<string, (data: any) => void>;
   isActive: boolean;
+  completed: boolean;
   audioContentId: string;
   promptName: string;
 }
@@ -267,6 +268,7 @@ export class NovaSonicProvider extends AwsBedrockGenericProvider implements ApiP
       upload,
       responseHandlers: new Map(),
       isActive: true,
+      completed: false,
       audioContentId: crypto.randomUUID(),
       promptName: crypto.randomUUID(),
     };
@@ -300,7 +302,11 @@ export class NovaSonicProvider extends AwsBedrockGenericProvider implements ApiP
     if (!session) {
       throw new Error(`Session ${sessionId} not found`);
     }
-    session.upload.abort();
+    // A successful terminal event can arrive while the SDK is still pulling audio.
+    // Let the reader drain queued input in order; discard remaining audio only on failure.
+    if (!session.completed) {
+      session.upload.abort();
+    }
     if (!session.isActive || session.events.destroyed) {
       session.isActive = false;
       logger.debug(`Session ${sessionId} is not active`);
@@ -465,7 +471,6 @@ export class NovaSonicProvider extends AwsBedrockGenericProvider implements ApiP
     const audioChunks: Buffer[] = [];
     const tokenUsage: TokenUsage = { numRequests: 1 };
     let hasCompletionStart = false;
-    let complete = false;
     const textBlocks = new Map<string, { role: string; stage?: string; text: string }>();
     const toolCalls: { toolUseId: string; toolName: string; content: string }[] = [];
 
@@ -528,12 +533,12 @@ export class NovaSonicProvider extends AwsBedrockGenericProvider implements ApiP
           // Keep reading the response until those events have been processed.
           this.endPrompt(sessionId, session);
         } else {
-          complete = true;
+          session.completed = true;
         }
       }
     });
     session.responseHandlers.set('completionEnd', () => {
-      complete = true;
+      session.completed = true;
     });
 
     session.responseHandlers.set('audioOutput', (data) => {
@@ -580,13 +585,13 @@ export class NovaSonicProvider extends AwsBedrockGenericProvider implements ApiP
         const eventType = Object.keys(data.event || {})[0];
         logger.debug('processing eventType: ' + eventType);
         session.responseHandlers.get(eventType)?.(data.event[eventType]);
-        if (complete || toolCalls.length > 0) {
+        if (session.completed || toolCalls.length > 0) {
           break;
         }
       }
 
       signal.throwIfAborted();
-      if (!complete && !toolCalls.length) {
+      if (!session.completed && !toolCalls.length) {
         throw new Error('Nova Sonic response stream ended before completionEnd');
       }
 
