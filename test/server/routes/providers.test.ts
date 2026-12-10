@@ -193,7 +193,7 @@ it.each([true, false])(
     expect(analysis).toMatchObject({
       method: 'POST',
       body: {
-        config: { url, transformResponse: 'json.answer' },
+        config: { url: new URL(url).origin, transformResponse: 'json.answer' },
         providerResponse: '{"answer":"parsed"}',
         parsedResponse: 'parsed',
         headers: { 'x-request': 'r7' },
