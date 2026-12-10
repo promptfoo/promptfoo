@@ -904,3 +904,15 @@ describe('renderLlmRubricPrompt', () => {
     expect(result).toBe('Items:\nplain\n{"name":"one"}\n42\n[1,2]\n{"details":{"tags":["blue"]}}');
   });
 });
+
+it.each(['0.50', '12345678901234567890', '1e3', '"Paris"', 'null', 'false'])(
+  'keeps scalar output %s intact in the grader prompt',
+  async (text) => {
+    const provider = localProvider();
+    await matchesLlmRubric('Check the value', text, {
+      rubricPrompt: 'Output: {{ output }}',
+      provider,
+    });
+    expect(provider.callApi.mock.calls[0][0]).toBe(`Output: ${text}`);
+  },
+);
