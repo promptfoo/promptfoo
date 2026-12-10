@@ -11,6 +11,8 @@ interface CountCacheEntry {
 // Simple in-memory cache for counts with 5-minute TTL
 const countCache = new Map<string, CountCacheEntry>();
 const CACHE_TTL = 5 * 60 * 1000; // 5 minutes
+// Removing an entry detaches all pending reads for that eval from the cache.
+const activeCountQueries = new Map<string, { pending: number }>();
 
 async function getResultCount(evalId: string, distinct: boolean): Promise<number> {
   const cacheKey = `${distinct ? 'distinct' : 'total'}:${evalId}`;
@@ -23,28 +25,38 @@ async function getResultCount(evalId: string, distinct: boolean): Promise<number
     return cached.count;
   }
 
-  const db = await getDb();
-  const start = Date.now();
+  const query = activeCountQueries.get(evalId) ?? { pending: 0 };
+  query.pending++;
+  activeCountQueries.set(evalId, query);
+  try {
+    const db = await getDb();
+    const start = Date.now();
 
-  // Count distinct test indices (unique test cases) - this is what the UI shows as "results"
-  // Count all result rows - use this when iterating over all results
-  const result = await db
-    .select({ count: distinct ? sql<number>`COUNT(DISTINCT test_idx)` : sql<number>`COUNT(*)` })
-    .from(evalResultsTable)
-    .where(sql`eval_id = ${evalId}`)
-    .all();
+    // Count distinct test indices (unique test cases) - this is what the UI shows as "results"
+    // Count all result rows - use this when iterating over all results
+    const result = await db
+      .select({ count: distinct ? sql<number>`COUNT(DISTINCT test_idx)` : sql<number>`COUNT(*)` })
+      .from(evalResultsTable)
+      .where(sql`eval_id = ${evalId}`)
+      .all();
 
-  const count = Number(result[0]?.count ?? 0);
-  const duration = Date.now() - start;
+    const count = Number(result[0]?.count ?? 0);
+    const duration = Date.now() - start;
 
-  logger.debug(
-    `${distinct ? 'Distinct count' : 'Total row count'} query for eval ${evalId}: ${count} in ${duration}ms`,
-  );
+    logger.debug(
+      `${distinct ? 'Distinct count' : 'Total row count'} query for eval ${evalId}: ${count} in ${duration}ms`,
+    );
 
-  // Cache the result
-  countCache.set(cacheKey, { count, timestamp: Date.now() });
+    if (activeCountQueries.get(evalId) === query) {
+      countCache.set(cacheKey, { count, timestamp: Date.now() });
+    }
 
-  return count;
+    return count;
+  } finally {
+    if (--query.pending === 0 && activeCountQueries.get(evalId) === query) {
+      activeCountQueries.delete(evalId);
+    }
+  }
 }
 
 /**
@@ -71,9 +83,11 @@ export function getTotalResultRowCount(evalId: string): Promise<number> {
 
 export function clearCountCache(evalId?: string) {
   if (evalId) {
+    activeCountQueries.delete(evalId);
     countCache.delete(`distinct:${evalId}`);
     countCache.delete(`total:${evalId}`);
   } else {
+    activeCountQueries.clear();
     countCache.clear();
   }
 }

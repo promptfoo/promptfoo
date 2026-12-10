@@ -1,1147 +1,893 @@
-import './setup';
-
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { inspect } from 'node:util';
 
-import { expect, it, vi } from 'vitest';
+import {
+  afterEach,
+  aroundEach,
+  beforeAll,
+  beforeEach,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from 'vitest';
 import { runCompareAssertion } from '../../src/assertions';
+import { clearCache, withCacheEnabled } from '../../src/cache';
 import cliState from '../../src/cliState';
+import * as esm from '../../src/esm';
 import { evaluate } from '../../src/evaluator';
-import { runExtensionHook } from '../../src/evaluatorHelpers';
 import logger, { getLogLevel, setLogLevel } from '../../src/logger';
+import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
-import EvalResult, { sanitizeResultForJsonlArtifact } from '../../src/models/evalResult';
+import EvalResult from '../../src/models/evalResult';
 import { EchoProvider } from '../../src/providers/echo';
 import { HttpProvider } from '../../src/providers/http';
+import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
 import telemetry from '../../src/telemetry';
 import { ResultFailureReason } from '../../src/types/index';
-import { sanitizeProviderIdForLog } from '../../src/util/provider';
+import { writeOutput } from '../../src/util/output';
+import { createMockProvider } from '../factories/provider';
+import { mockHttp } from '../providers/mockHttp';
 import { toPrompt } from './helpers';
-import { describeEvaluator } from './lifecycle';
 
-import type { ApiProvider, Assertion, EnvOverrides, TestSuite } from '../../src/types/index';
+import type { Assertion, TestCase, TestSuite } from '../../src/types/index';
 
 const secret = 'select-best-grader-secret';
+const { NONE, ASSERT, ERROR } = ResultFailureReason;
+const send = mockHttp('OPENAI_');
+const incompatible = 'Supply a grader configuration matching the saved result';
+const failed = 'Check the grader configuration and credentials';
+const outputs = '{{ outputs | dump }}';
+const voteFor = (output: string) => async (input: string) => ({
+  output: String(JSON.parse(input).indexOf(output)),
+});
 
-function makeSuite() {
-  const seenKeys: string[] = [];
-  const grader: ApiProvider = {
-    id: () => 'select-best-grader',
-    config: { apiKey: secret },
-    callApi: vi.fn(async () => {
-      seenKeys.push(grader.config?.apiKey as string);
-      return { output: '0' };
-    }),
-  };
-  const target: ApiProvider = {
-    id: () => 'select-best-target',
-    callApi: vi.fn(async () => ({ output: 'candidate' })),
-  };
-  const suite: TestSuite = {
-    providers: [target],
-    prompts: [toPrompt('first'), toPrompt('second')],
-    tests: [
-      {
-        assert: [
-          {
-            type: 'select-best',
-            value: 'choose the best',
-            provider: grader,
-            config: { apiKey: secret },
-          },
-        ],
-      },
-    ],
-  };
-  return { grader, seenKeys, suite, target };
+aroundEach((run) => withCacheEnabled(false, run));
+beforeAll(() => runDbMigrations());
+beforeEach(() => {
+  vi.spyOn(telemetry, 'record').mockImplementation(() => {});
+});
+afterEach(async () => {
+  vi.restoreAllMocks();
+  cliState.resume = false;
+  cliState.retryMode = false;
+  delete cliState._retryErrorResultIds;
+  await clearCache();
+});
+
+const rows = (record: Eval) => record.fetchResultsByTestIdx(0);
+
+// Model a partially stored comparison. Resume must recover the absent verdict on this row.
+async function removeWinnerVerdict(record: Eval) {
+  const winner = (await rows(record)).find((r) => r.success)!;
+  winner.gradingResult = null;
+  await winner.save();
+  return winner.id;
 }
 
-// These fixtures exercise restoration for pending comparisons, not regrading completed work.
-async function markComparisonPending(record: Eval) {
-  for (const row of await record.fetchResultsByTestIdx(0)) {
-    if (row.gradingResult) {
-      if (row.gradingResult.assertion?.type === 'select-best') {
-        delete row.gradingResult.assertion;
-      }
-      row.gradingResult.componentResults = row.gradingResult.componentResults?.filter(
-        (component) => component.assertion?.type !== 'select-best',
-      );
-      await row.save();
+function comparison() {
+  const seenKeys: string[] = [];
+  const grader = createMockProvider({
+    id: 'judge',
+    config: { apiKey: secret },
+    callApi: async () => {
+      seenKeys.push(grader.config!.apiKey);
+      return { output: '0' };
+    },
+  });
+  const target = createMockProvider({
+    id: 'target',
+    callApi: async (prompt) => ({ output: prompt }),
+  });
+  const assertion: Assertion = {
+    type: 'select-best',
+    value: 'choose the best',
+    provider: grader,
+    config: { apiKey: secret },
+  };
+  const test: TestCase = { assert: [assertion] };
+  const suite: TestSuite = {
+    providers: [target],
+    prompts: ['first', 'second'].map(toPrompt),
+    tests: [test],
+  };
+  function hook(update: (test: TestCase) => TestCase) {
+    suite.extensions = ['file://custom.js:beforeEach'];
+    vi.spyOn(esm, 'importModule').mockResolvedValue({
+      beforeEach: ({ test }: { test: TestCase }) => ({ test: update(test) }),
+    });
+  }
+  async function start({
+    timeoutMs = 0,
+    outputPath,
+  }: {
+    timeoutMs?: number;
+    outputPath?: string;
+  } = {}) {
+    const record = await Eval.create({ outputPath }, suite.prompts, { id: randomUUID() });
+    return evaluate(suite, record, { maxConcurrency: 1, timeoutMs });
+  }
+  function resume(record: Eval) {
+    cliState.resume = true;
+    return evaluate(suite, record, { maxConcurrency: 1 });
+  }
+  async function regrade(record: Eval) {
+    await removeWinnerVerdict(record);
+    return resume(record);
+  }
+  return { grader, seenKeys, target, assertion, test, suite, hook, start, resume, regrade };
+}
+
+async function expectGraderErrors(record: Eval, reason: string) {
+  const results = await rows(record);
+  expect(results).toHaveLength(2);
+  for (const row of results) {
+    expect(row).toMatchObject({
+      success: false,
+      failureReason: ERROR,
+      error: expect.stringContaining(reason),
+    });
+  }
+  expect(record.getStats()).toMatchObject({ successes: 0, failures: 0, errors: 2 });
+  return results;
+}
+
+async function expectWinner(record: Eval) {
+  const results = await rows(record);
+  expect(record.getStats()).toMatchObject({ successes: 1, failures: 1, errors: 0 });
+  for (const row of results) {
+    expect(row.failureReason).toBe(row.success ? NONE : ASSERT);
+    expect(row.metadata?.__promptfoo?.comparisonError).toBeUndefined();
+  }
+  const winner = results.find((r) => r.success)!;
+  expect(winner.error).toBeFalsy();
+  return winner;
+}
+
+async function artifacts() {
+  const directory = await mkdtemp(path.join(tmpdir(), 'select-best-'));
+  onTestFinished(() => rm(directory, { recursive: true, force: true }));
+  return {
+    yaml: path.join(directory, 'grader.yaml'),
+    stream: path.join(directory, 'streamed.jsonl'),
+    final: path.join(directory, 'final.jsonl'),
+  };
+}
+
+async function expectRedacted(
+  record: Eval,
+  files: Awaited<ReturnType<typeof artifacts>>,
+  reasons: ResultFailureReason[],
+  credentials: string[],
+) {
+  await writeOutput(files.final, record, null);
+  const final = await readFile(files.final, 'utf8');
+  const actual = final
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line).failureReason);
+  expect(actual.sort()).toEqual([...reasons].sort());
+  for (const text of [
+    final,
+    await readFile(files.stream, 'utf8'),
+    JSON.stringify(await record.toResultsFile()),
+    JSON.stringify(await rows(record)),
+  ]) {
+    for (const value of credentials) {
+      expect(text).not.toContain(value);
     }
   }
 }
 
-describeEvaluator('select-best runtime grading configuration', () => {
-  it.each([0, 10000])('grades the replacement test with timeoutMs=%s', async (timeoutMs) => {
-    const { grader, suite } = makeSuite();
-    vi.mocked(runExtensionHook).mockImplementation(async (_extensions, hookName, context) => {
-      if (hookName !== 'beforeEach' || !('test' in context)) {
-        return context;
-      }
-      return {
-        ...context,
-        test: {
-          ...context.test,
-          assert: [{ type: 'select-best', value: 'Use the updated criteria', provider: grader }],
-        },
-      };
-    });
-    const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
-
-    await evaluate(suite, record, { maxConcurrency: 1, timeoutMs });
-
-    expect(grader.callApi).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(grader.callApi).mock.calls[0][0]).toContain('Use the updated criteria');
-    expect(vi.mocked(grader.callApi).mock.calls[0][0]).not.toContain('choose the best');
-  });
-
-  it('uses the first result’s criteria when a later column removes the comparison', async () => {
-    const { grader, suite } = makeSuite();
+it.each([0, 10000])(
+  'uses first-column criteria and credentials even if the next hook replaces them (%d ms)',
+  async (timeoutMs) => {
+    const { hook, start, assertion } = comparison();
+    const provider = {
+      id: 'openai:chat:gpt-4o',
+      config: { apiKey: 'initial', apiBaseUrl: 'https://judge.example/v1' },
+    };
+    assertion.provider = provider;
     let column = 0;
-    vi.mocked(runExtensionHook).mockImplementation(async (_extensions, hookName, context) => {
-      if (hookName !== 'beforeEach' || !('test' in context)) {
-        return context;
-      }
+    hook((test) => {
+      provider.config.apiKey = 'column-' + column;
       return {
-        ...context,
-        test: {
-          ...context.test,
-          assert:
-            column++ === 0
-              ? [{ type: 'select-best', value: 'Use the first column criteria', provider: grader }]
-              : [],
-        },
+        ...test,
+        options: { rubricPrompt: '{{ criteria }}' },
+        assert: column++ === 0 ? [{ ...assertion, value: 'hook criteria' }] : [],
       };
     });
-    const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+    send.mockResolvedValueOnce(
+      Response.json({ choices: [{ message: { role: 'assistant', content: '0' } }] }),
+    );
+    const record = await start({ timeoutMs });
+    expect(provider.config.apiKey).toBe('column-1');
+    expect(send).toHaveBeenCalledOnce();
+    const request = send.mock.calls[0][0];
+    expect(request.url).toBe('https://judge.example/v1/chat/completions');
+    expect(request.headers.get('authorization')).toBe('Bearer column-0');
+    expect((await request.json()).messages).toEqual([{ role: 'user', content: 'hook criteria' }]);
+    await expectWinner(record);
+  },
+);
 
-    await evaluate(suite, record, { maxConcurrency: 1 });
-
-    expect(grader.callApi).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(grader.callApi).mock.calls[0][0]).toContain('Use the first column criteria');
-  });
-
-  it.each(['assertion', 'options'])(
-    'resumes saved hook criteria and vars with a live %s grader',
-    async (location) => {
-      const { grader, seenKeys, suite, target } = makeSuite();
-      if (location === 'options') {
-        delete (suite.tests![0].assert![0] as Assertion).provider;
-        suite.tests![0].options = { provider: grader };
-      }
-      const beforeEach = vi.fn();
-      vi.mocked(runExtensionHook).mockImplementation(async (_extensions, hookName, context) => {
-        if (hookName !== 'beforeEach' || !('test' in context)) {
-          return context;
-        }
-        beforeEach();
-        return {
-          ...context,
-          test: {
-            ...context.test,
-            vars: { preference: 'hook-adjusted preference' },
-            options: { ...context.test.options, rubricPrompt: '{{criteria}}: {{preference}}' },
-            assert: context.test.assert!.map((assertion) => ({
-              ...assertion,
-              value: 'Use the saved criteria',
-            })),
-          },
-        };
-      });
-      const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
-
-      await evaluate(suite, record, { maxConcurrency: 1 });
-      await markComparisonPending(record);
-      cliState.resume = true;
-      await evaluate(suite, record, { maxConcurrency: 1 });
-
-      expect(beforeEach).toHaveBeenCalledTimes(2);
-      expect(target.callApi).toHaveBeenCalledTimes(2);
-      expect(grader.callApi).toHaveBeenCalledTimes(2);
-      expect(seenKeys).toEqual([secret, secret]);
-      for (const [prompt] of vi.mocked(grader.callApi).mock.calls) {
-        expect(prompt).toBe('Use the saved criteria: hook-adjusted preference');
-      }
-    },
-  );
-
-  it.each(['assertion', 'options'])(
-    'preserves a hook-selected %s grader on resume',
-    async (location) => {
-      const { grader, suite } = makeSuite();
-      if (location === 'options') {
-        delete (suite.tests![0].assert![0] as Assertion).provider;
-        suite.tests![0].options = { provider: grader };
-      }
-      const changedGrader = vi
-        .spyOn(EchoProvider.prototype, 'callApi')
-        .mockResolvedValue({ output: '0' });
-      vi.mocked(runExtensionHook).mockImplementation(async (_extensions, hookName, context) => {
-        if (hookName !== 'beforeEach' || !('test' in context)) {
-          return context;
-        }
-        return {
-          ...context,
-          test: {
-            ...context.test,
-            ...(location === 'options'
-              ? { options: { ...context.test.options, provider: { id: 'echo' } } }
-              : {
-                  assert: context.test.assert!.map((assertion) => ({
-                    ...assertion,
-                    provider: 'echo',
-                  })),
-                }),
-          },
-        };
-      });
-      const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
-
-      try {
-        await evaluate(suite, record, { maxConcurrency: 1 });
-        const [saved] = await record.fetchResultsByTestIdx(0);
-        expect(
-          location === 'options'
-            ? saved.testCase.options?.provider
-            : (saved.testCase.assert![0] as Assertion).provider,
-        ).toEqual(location === 'options' ? { id: 'echo' } : 'echo');
-        await markComparisonPending(record);
-        cliState.resume = true;
-        await evaluate(suite, record, { maxConcurrency: 1 });
-
-        expect(grader.callApi).not.toHaveBeenCalled();
-        expect(changedGrader).toHaveBeenCalledTimes(2);
-      } finally {
-        changedGrader.mockRestore();
-      }
-    },
-  );
-
-  it('keeps each persisted column snapshot when hooks mutate shared test objects', async () => {
-    const { grader, suite } = makeSuite();
-    const otherGrader: ApiProvider = {
-      id: () => 'other-column-grader',
-      callApi: vi.fn(async () => ({ output: '0' })),
-    };
-    suite.tests![0].vars = { preference: 'original' };
-    suite.tests![0].options = { rubricPrompt: '{{criteria}}: {{preference}}' };
-    let column = 0;
-    vi.mocked(runExtensionHook).mockImplementation(async (_extensions, hookName, context) => {
-      if (hookName === 'beforeEach' && 'test' in context) {
-        const assertion = context.test.assert![0] as Assertion;
-        assertion.value = `criteria-${column}`;
-        assertion.provider = column === 0 ? grader : otherGrader;
-        context.test.vars!.preference = `var-${column++}`;
-      }
-      return context;
-    });
-    const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
-
-    await evaluate(suite, record, { maxConcurrency: 1, timeoutMs: 10000 });
-
-    const saved = (await record.fetchResultsByTestIdx(0)).find((result) => result.promptIdx === 0)!;
-    expect((saved.testCase.assert![0] as Assertion).value).toBe('criteria-0');
-    expect(saved.testCase.vars?.preference).toBe('var-0');
-    expect(grader.callApi).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(grader.callApi).mock.calls[0][0]).toBe('criteria-0: var-0');
-    expect(otherGrader.callApi).not.toHaveBeenCalled();
-  });
-
-  it('restores only credentials while retaining saved grader overrides and removed settings', async () => {
-    const { suite } = makeSuite();
-    const initialConfig = {
-      temperature: 0,
-      apiBaseUrl: 'https://original.example/v1',
-      apiKey: secret,
-      max_tokens: 100,
-      nested: { setting: 'original', apiKey: secret, removed: true },
-      tools: [{ name: 'original', apiKey: secret }],
-    };
-    const hookConfig = {
-      temperature: 1,
-      apiBaseUrl: 'https://hook.example/v1',
-      apiKey: secret,
-      nested: { setting: 'hook', apiKey: secret },
-      tools: [{ name: 'hook', apiKey: secret }],
-    };
-    (suite.tests![0].assert![0] as Assertion).provider = { id: 'echo', config: initialConfig };
-    const seenConfigs: Record<string, unknown>[] = [];
-    const call = vi.spyOn(EchoProvider.prototype, 'callApi').mockImplementation(async function (
-      this: EchoProvider,
-    ) {
-      seenConfigs.push(this.config);
-      return { output: '0' };
-    });
-    vi.mocked(runExtensionHook).mockImplementation(async (_extensions, hookName, context) => {
-      if (hookName !== 'beforeEach' || !('test' in context)) {
-        return context;
-      }
-      return {
-        ...context,
-        test: {
-          ...context.test,
-          assert: [
-            {
-              type: 'select-best',
-              value: 'choose the best',
-              provider: { id: 'echo', config: hookConfig },
-            },
-          ],
-        },
-      };
-    });
-    const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
-
-    try {
-      await evaluate(suite, record, { maxConcurrency: 1 });
-      await markComparisonPending(record);
-      cliState.resume = true;
-      await evaluate(suite, record, { maxConcurrency: 1 });
-      for (const row of await record.fetchResultsByTestIdx(0)) {
-        expect(row.success).toBe(false);
-        expect(row.error).toContain('Supply a grader configuration matching the saved result');
-      }
-      expect(seenConfigs).toHaveLength(1);
-      (suite.tests![0].assert![0] as Assertion).provider = { id: 'echo', config: hookConfig };
-      await evaluate(suite, record, { maxConcurrency: 1 });
-
-      expect(seenConfigs).toHaveLength(2);
-      for (const config of seenConfigs) {
-        expect(config).toMatchObject(hookConfig);
-        expect(config.max_tokens).toBeUndefined();
-        expect(config.nested).not.toHaveProperty('removed');
-      }
-      expect(JSON.stringify(await record.fetchResultsByTestIdx(0))).not.toContain(secret);
-      expect(initialConfig.temperature).toBe(0);
-      expect(initialConfig.nested.removed).toBe(true);
-    } finally {
-      call.mockRestore();
+it.each(['assertion', 'options'])(
+  'regrades saved criteria and vars with live keys from %s',
+  async (location) => {
+    const { test, assertion, grader, target, hook, start, regrade, seenKeys } = comparison();
+    if (location === 'options') {
+      delete assertion.provider;
+      test.options = { provider: grader };
     }
-  });
-
-  it('does not replace a saved grader with a different provider sharing its label', async () => {
-    const { grader, suite } = makeSuite();
-    grader.label = 'shared-label';
-    const changedGrader = vi
-      .spyOn(EchoProvider.prototype, 'callApi')
-      .mockResolvedValue({ output: '0' });
-    vi.mocked(runExtensionHook).mockImplementation(async (_extensions, hookName, context) => {
-      if (hookName !== 'beforeEach' || !('test' in context)) {
-        return context;
-      }
-      return {
-        ...context,
-        test: {
-          ...context.test,
-          assert: [
-            {
-              type: 'select-best',
-              value: 'choose the best',
-              provider: { id: 'echo', label: 'shared-label' },
-            },
-          ],
-        },
-      };
-    });
-    const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
-
-    try {
-      await evaluate(suite, record, { maxConcurrency: 1 });
-      await markComparisonPending(record);
-      cliState.resume = true;
-      await evaluate(suite, record, { maxConcurrency: 1 });
-
-      expect(grader.callApi).not.toHaveBeenCalled();
-      expect(changedGrader).toHaveBeenCalledTimes(2);
-    } finally {
-      changedGrader.mockRestore();
+    const before = vi.fn((test: TestCase) => ({
+      ...test,
+      vars: { choice: 'hook value' },
+      options: { ...test.options, rubricPrompt: '{{criteria}}: {{choice}}' },
+      assert: [{ ...assertion, value: 'hook criteria' }],
+    }));
+    hook(before);
+    const record = await start();
+    grader.config!.apiKey = 'new key';
+    await regrade(record);
+    expect(before).toHaveBeenCalledTimes(2);
+    expect(target.callApi).toHaveBeenCalledTimes(2);
+    expect(seenKeys).toEqual([secret, 'new key']);
+    for (const [input, context] of grader.callApi.mock.calls) {
+      expect(input).toBe('hook criteria: hook value');
+      expect(context?.originalProvider).toBe(target);
+      expect(context?.vars).toMatchObject({ choice: 'hook value', criteria: 'hook criteria' });
     }
-  });
+  },
+);
 
-  it.each([0, 10000])(
-    'snapshots shared inline grader keys with timeoutMs=%s',
-    async (timeoutMs) => {
-      const { suite } = makeSuite();
-      const provider = { id: 'echo', config: { apiKey: 'initial' } };
-      (suite.tests![0].assert![0] as Assertion).provider = provider;
-      let column = 0;
-      vi.mocked(runExtensionHook).mockImplementation(async (_extensions, hookName, context) => {
-        if (hookName === 'beforeEach' && 'test' in context) {
-          provider.config.apiKey = `column-key-${column++}`;
-        }
-        return context;
-      });
-      const keys: string[] = [];
-      const call = vi.spyOn(EchoProvider.prototype, 'callApi').mockImplementation(async function (
-        this: EchoProvider,
-      ) {
-        keys.push(this.config.apiKey);
-        return { output: '0' };
-      });
-      const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
-      try {
-        await evaluate(suite, record, { maxConcurrency: 1, timeoutMs });
-        expect(keys).toEqual(['column-key-0']);
-        expect(provider.config.apiKey).toBe('column-key-1');
-      } finally {
-        call.mockRestore();
-      }
-    },
-  );
-
-  it.each(['changed endpoint', 'redacted credential'])(
-    'refuses credential restoration with a %s',
-    async (change) => {
-      const { suite } = makeSuite();
-      const assertion = suite.tests![0].assert![0] as Assertion;
-      assertion.provider = {
-        id: 'echo',
-        config: { apiBaseUrl: 'https://old.example/v1', apiKey: 'old-key' },
-      };
-      const call = vi.spyOn(EchoProvider.prototype, 'callApi').mockResolvedValue({ output: '0' });
-      const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
-      try {
-        await evaluate(suite, record, { maxConcurrency: 1 });
-        assertion.provider = {
-          id: 'echo',
-          config:
-            change === 'changed endpoint'
-              ? { apiBaseUrl: 'https://new.example/v1', apiKey: 'new-key' }
-              : { apiBaseUrl: 'https://old.example/v1', apiKey: '[REDACTED]' },
-        };
-        await markComparisonPending(record);
-        cliState.resume = true;
-        await evaluate(suite, record, { maxConcurrency: 1 });
-        for (const row of await record.fetchResultsByTestIdx(0)) {
-          expect(row.success).toBe(false);
-          expect(row.error).toContain('Supply a grader configuration matching the saved result');
-        }
-        expect(call).toHaveBeenCalledTimes(1);
-      } finally {
-        call.mockRestore();
-      }
-    },
-  );
-
-  it('retains nonsecret hook overrides without inheriting removed settings on resume', async () => {
-    const { suite } = makeSuite();
-    (suite.tests![0].assert![0] as Assertion).provider = {
-      id: 'echo',
-      config: { temperature: 0, apiBaseUrl: 'https://original.example/v1', max_tokens: 100 },
-    };
-    const configs: Record<string, unknown>[] = [];
-    const call = vi.spyOn(EchoProvider.prototype, 'callApi').mockImplementation(async function (
-      this: EchoProvider,
-    ) {
-      configs.push(this.config);
-      return { output: '0' };
-    });
-    vi.mocked(runExtensionHook).mockImplementation(async (_extensions, hookName, context) => {
-      if (hookName !== 'beforeEach' || !('test' in context)) {
-        return context;
-      }
-      return {
-        ...context,
-        test: {
-          ...context.test,
-          assert: [
-            {
-              type: 'select-best',
-              value: 'choose the best',
-              provider: {
-                id: 'echo',
-                config: { temperature: 1, apiBaseUrl: 'https://hook.example/v1' },
-              },
-            },
-          ],
-        },
-      };
-    });
-    const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
-    try {
-      await evaluate(suite, record, { maxConcurrency: 1 });
-      await markComparisonPending(record);
-      cliState.resume = true;
-      await evaluate(suite, record, { maxConcurrency: 1 });
-      expect(configs).toHaveLength(2);
-      for (const config of configs) {
-        expect(config).toMatchObject({ temperature: 1, apiBaseUrl: 'https://hook.example/v1' });
-        expect(config.max_tokens).toBeUndefined();
-      }
-    } finally {
-      call.mockRestore();
+const labeled = { id: 'echo', label: 'shared' };
+it.each([
+  { location: 'assertion', provider: 'echo' },
+  { location: 'assertion', provider: labeled },
+  { location: 'options', provider: labeled },
+])(
+  'uses the saved $location grader $provider even with a colliding live label',
+  async ({ location, provider }) => {
+    const { test, grader, assertion, hook, start, regrade } = comparison();
+    grader.label = 'shared';
+    if (location === 'options') {
+      delete assertion.provider;
+      test.options = { provider: grader };
     }
-  });
+    hook((test) =>
+      location === 'options'
+        ? { ...test, options: { provider } }
+        : { ...test, assert: [{ ...assertion, provider }] },
+    );
+    const call = vi.spyOn(EchoProvider.prototype, 'callApi').mockResolvedValue({ output: '1' });
+    const record = await start();
+    const [saved] = await rows(record);
+    expect(
+      location === 'options'
+        ? saved.testCase.options?.provider
+        : (saved.testCase.assert![0] as Assertion).provider,
+    ).toEqual(provider);
+    await regrade(record);
+    expect(grader.callApi).not.toHaveBeenCalled();
+    expect(call).toHaveBeenCalledTimes(2);
+  },
+);
 
-  it('persists a hook-selected runtime grader identity and requires its handle to resume', async () => {
-    const { grader, suite } = makeSuite();
-    const hookGrader: ApiProvider = {
-      id: () => 'hook-runtime-grader',
-      config: { apiKey: secret },
-      callApi: vi.fn(async () => ({ output: '0' })),
+it('snapshots criteria, variables and grader before the next hook edits the same test', async () => {
+  const { grader, test, hook, start } = comparison();
+  const other = createMockProvider({ id: 'other' });
+  test.vars = { preference: 'original' };
+  test.options = { rubricPrompt: '{{criteria}}: {{preference}}' };
+  let column = 0;
+  hook((test) => {
+    const assertion = test.assert![0] as Assertion;
+    assertion.value = 'criterion ' + column;
+    assertion.provider = column === 0 ? grader : other;
+    test.vars!.preference = 'var ' + column++;
+    return test;
+  });
+  const record = await start({ timeoutMs: 10000 });
+  for (const row of await rows(record)) {
+    expect((row.testCase.assert![0] as Assertion).value).toBe('criterion ' + row.promptIdx);
+    expect(row.testCase.vars?.preference).toBe('var ' + row.promptIdx);
+  }
+  expect(grader.callApi.mock.calls.map((c) => c[0])).toEqual(['criterion 0: var 0']);
+  expect(other.callApi).not.toHaveBeenCalled();
+});
+
+it('demands the live hook-selected grader to resume and saves its redacted identity', async () => {
+  const { grader, assertion, hook, start, resume, regrade } = comparison();
+  const judge = createMockProvider({
+    id: 'hook grader',
+    config: { apiKey: secret },
+    response: { output: '0' },
+  });
+  hook((test) => ({ ...test, assert: [{ ...assertion, provider: judge }] }));
+  const record = await start();
+  const [saved] = await rows(record);
+  expect((saved.testCase.assert![0] as Assertion).provider).toMatchObject({
+    id: 'hook grader',
+    config: { apiKey: '[REDACTED]' },
+  });
+  await regrade(record);
+  for (const row of await expectGraderErrors(record, incompatible)) {
+    expect(row.error).toContain('hook grader');
+  }
+  expect(judge.callApi).toHaveBeenCalledOnce();
+  assertion.provider = judge;
+  await resume(record);
+  expect(judge.callApi).toHaveBeenCalledTimes(2);
+  expect(grader.callApi).not.toHaveBeenCalled();
+});
+
+const firstUrl = 'https://first.example/v1';
+const nextUrl = 'https://next.example/v1';
+const auth = { apiKey: secret };
+const oldSettings = {
+  ...auth,
+  apiBaseUrl: firstUrl,
+  max_tokens: 100,
+  temperature: 0,
+  nested: { ...auth, setting: 'old', removed: true },
+  tools: [{ name: 'old', ...auth }],
+};
+const hookSettings = {
+  ...auth,
+  apiBaseUrl: nextUrl,
+  temperature: 1,
+  nested: { ...auth, setting: 'new' },
+  tools: [{ name: 'new', ...auth }],
+};
+
+it('restores hook settings including nested credentials only with matching live settings', async () => {
+  const { assertion, hook, start, resume, regrade } = comparison();
+  const seen: unknown[] = [];
+  vi.spyOn(EchoProvider.prototype, 'callApi').mockImplementation(async function (
+    this: EchoProvider,
+  ) {
+    seen.push(this.config);
+    return { output: '0' };
+  });
+  assertion.provider = { id: 'echo', config: oldSettings };
+  const provider = { id: 'echo', config: hookSettings };
+  hook((test) => ({ ...test, assert: [{ ...assertion, provider }] }));
+  const record = await start();
+  await regrade(record);
+  await expectGraderErrors(record, incompatible);
+  expect(seen).toHaveLength(1);
+  assertion.provider = provider;
+  await resume(record);
+  expect(seen).toMatchObject([hookSettings, hookSettings]);
+  for (const config of seen) {
+    expect(config).not.toHaveProperty('max_tokens');
+    expect(config).not.toHaveProperty('nested.removed');
+  }
+  expect(JSON.stringify(await rows(record))).not.toContain(secret);
+  expect(oldSettings).toMatchObject({ temperature: 0, nested: { removed: true } });
+});
+
+it('uses the saved public hook endpoint and body when the current settings differ', async () => {
+  const { assertion, hook, start, regrade } = comparison();
+  const provider = {
+    id: 'https://judge.example/grade',
+    config: { method: 'POST', body: { model: 'current', removed: true, prompt: '{{prompt}}' } },
+  };
+  assertion.provider = provider;
+  const saved = {
+    ...provider,
+    config: { method: 'POST', body: { model: 'hook', prompt: '{{prompt}}' } },
+  };
+  hook((test) => ({
+    ...test,
+    options: { rubricPrompt: '{{criteria}}' },
+    assert: [{ ...assertion, provider: saved }],
+  }));
+  send.mockImplementation(async () => new Response('0'));
+  const record = await start();
+  await regrade(record);
+  expect(send).toHaveBeenCalledTimes(2);
+  for (const [req] of send.mock.calls) {
+    expect(req.url).toBe(provider.id);
+    expect(await req.json()).toEqual({ model: 'hook', prompt: 'choose the best' });
+  }
+});
+
+it.each([
+  { apiBaseUrl: nextUrl, apiKey: 'rotated' },
+  { apiBaseUrl: firstUrl, apiKey: '[REDACTED]' },
+])('rejects a changed endpoint or placeholder before HTTP dispatch (%j)', async (config) => {
+  const { assertion, start, regrade } = comparison();
+  const id = 'openai:chat:gpt-4o';
+  assertion.provider = { id, config: { ...auth, apiBaseUrl: firstUrl } };
+  send.mockResolvedValueOnce(vote('0'));
+  const record = await start();
+  assertion.provider = { id, config };
+  await regrade(record);
+  await expectGraderErrors(record, incompatible);
+  expect(send).toHaveBeenCalledOnce();
+  expect(send.mock.calls[0][0].url).toBe(firstUrl + '/chat/completions');
+});
+
+it.each(['removed', 'changed'])(
+  'ignores a %s default when the assertion overrides the grader',
+  async (change) => {
+    const { test, grader, start, regrade } = comparison();
+    test.options = { provider: { id: 'echo', config: oldSettings } };
+    const record = await start();
+    test.options = change === 'removed' ? {} : { provider: { id: 'echo', config: hookSettings } };
+    await regrade(record);
+    expect(grader.callApi).toHaveBeenCalledTimes(2);
+    for (const row of await rows(record)) {
+      expect(row.failureReason).not.toBe(ERROR);
+    }
+  },
+);
+
+function vote(content: string) {
+  return Response.json({ choices: [{ message: { role: 'assistant', content } }] });
+}
+
+it.each(['OPENAI_BASE_URL', 'OPENAI_ORGANIZATION'] as const)(
+  'rejects changed %s but sends a rotated key on resume',
+  async (key) => {
+    const { test, assertion, target, start, regrade, resume } = comparison();
+    const env = {
+      OPENAI_BASE_URL: firstUrl,
+      OPENAI_ORGANIZATION: 'original-org',
+      OPENAI_API_KEY: secret,
     };
-    vi.mocked(runExtensionHook).mockImplementation(async (_extensions, hookName, context) => {
-      if (hookName !== 'beforeEach' || !('test' in context)) {
-        return context;
-      }
-      return {
-        ...context,
-        test: {
-          ...context.test,
-          assert: [{ type: 'select-best', value: 'choose the best', provider: hookGrader }],
-        },
-      };
+    const client = new OpenAiChatCompletionProvider('gpt-4o', { env, config: { maxRetries: 0 } });
+    assertion.provider = client;
+    test.options = { rubricPrompt: 'Vote: ' + outputs };
+    send.mockImplementation(async (req) => {
+      const json = await req.json();
+      const order = JSON.parse(json.messages[0].content.slice('Vote: '.length));
+      return vote(String(order.indexOf('first')));
     });
-    const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
-    await evaluate(suite, record, { maxConcurrency: 1 });
-    const [saved] = await record.fetchResultsByTestIdx(0);
+    const record = await start();
+    const [saved] = await rows(record);
     expect((saved.testCase.assert![0] as Assertion).provider).toMatchObject({
-      id: 'hook-runtime-grader',
-      config: { apiKey: '[REDACTED]' },
+      env: { ...env, OPENAI_API_KEY: '[REDACTED]' },
     });
-    await markComparisonPending(record);
-    cliState.resume = true;
-    await evaluate(suite, record, { maxConcurrency: 1 });
-    for (const row of await record.fetchResultsByTestIdx(0)) {
-      expect(row.success).toBe(false);
-      expect(row.error).toContain('hook-runtime-grader');
-      expect(row.error).toContain('Supply a grader configuration matching the saved result');
+    expect(JSON.stringify(saved.testCase)).not.toContain(secret);
+    const rotated = { ...env, OPENAI_API_KEY: 'rotated' };
+    client.env = { ...rotated, [key]: nextUrl };
+    await regrade(record);
+    await expectGraderErrors(record, incompatible);
+    expect(send).toHaveBeenCalledOnce();
+    client.env = rotated;
+    await resume(record);
+    expect((await expectWinner(record)).promptIdx).toBe(0);
+    expect(send.mock.calls.map(([req]) => req.headers.get('authorization'))).toEqual([
+      'Bearer ' + secret,
+      'Bearer rotated',
+    ]);
+    for (const [req] of send.mock.calls) {
+      expect(req.url).toBe(firstUrl + '/chat/completions');
+      expect(req.headers.get('openai-organization')).toBe('original-org');
     }
-    expect(grader.callApi).not.toHaveBeenCalled();
-    expect(hookGrader.callApi).toHaveBeenCalledTimes(1);
-    (suite.tests![0].assert![0] as Assertion).provider = hookGrader;
-    await evaluate(suite, record, { maxConcurrency: 1 });
-    expect(hookGrader.callApi).toHaveBeenCalledTimes(2);
-    expect(grader.callApi).not.toHaveBeenCalled();
-  });
+    expect(target.callApi).toHaveBeenCalledTimes(2);
+  },
+);
 
-  it('recovers a grader exception without retaining a failed comparison verdict', async () => {
-    const { grader, suite, target } = makeSuite();
-    vi.mocked(grader.callApi).mockRejectedValueOnce(new Error('temporary grader failure'));
-    const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
-    // The cause is logged only when debug output was asked for, as with --verbose.
-    const previousLogLevel = getLogLevel();
+it.each([
+  'Prefer answers that replace PII with [REDACTED]',
+  '[REDACTED]',
+  'https://example.com/[REDACTED]',
+])('accepts literal grader prompt %s', async (system) => {
+  const { grader, seenKeys, start, regrade, target } = comparison();
+  grader.config!.custom_system_prompt = system;
+  const record = await start();
+  await regrade(record);
+  expect(seenKeys).toEqual([secret, secret]);
+  expect(target.callApi).toHaveBeenCalledTimes(2);
+  for (const row of await rows(record)) {
+    expect(row.failureReason).not.toBe(ERROR);
+    expect((row.testCase.assert![0] as Assertion).provider).toMatchObject({
+      config: { custom_system_prompt: system },
+    });
+  }
+});
+
+it.each([
+  ['config', (key: string) => ({ config: { apiKey: key } })],
+  ['env', (key: string) => ({ env: { OPENAI_API_KEY: key } })],
+  ['headers', (key: string) => ({ config: { headers: { 'x-gateway-auth': key } } })],
+] as const)('rejects a redaction placeholder in %s credentials', async (_location, settings) => {
+  const { grader, start, regrade } = comparison();
+  Object.assign(grader, settings(secret));
+  const record = await start();
+  Object.assign(grader, settings('[REDACTED]'));
+  await regrade(record);
+  await expectGraderErrors(record, incompatible);
+  expect(grader.callApi).toHaveBeenCalledOnce();
+});
+
+it('stores a retryable comparison error and sends the cause to verbose logs', async () => {
+  const { grader, target, start, resume } = comparison();
+  const cause = 'temporary grader failure';
+  grader.callApi.mockRejectedValueOnce(new Error(cause));
+  const level = getLogLevel();
+  onTestFinished(() => setLogLevel(level));
+  const debug = vi.spyOn(logger, 'debug').mockImplementation(() => logger);
+  setLogLevel('debug');
+  const record = await start();
+  expect(debug).toHaveBeenCalledWith('[Evaluator] select-best grading failed', {
+    error: expect.stringContaining(cause),
+    graderId: 'judge',
+    testIdx: 0,
+  });
+  for (const row of await expectGraderErrors(record, failed)) {
+    expect(row.error).toContain('Run with --verbose to log the underlying error');
+    expect(row.error).not.toContain(cause);
+    expect(row.gradingResult).toMatchObject({ pass: true, componentResults: [] });
+  }
+  expect(await EvalResult.getCompletedIndexPairs(record.id, { excludeErrors: true })).toEqual(
+    new Set(),
+  );
+  await resume(record);
+  await expectWinner(record);
+  expect(target.callApi).toHaveBeenCalledTimes(2);
+  expect(grader.callApi).toHaveBeenCalledTimes(2);
+});
+
+it.each(['malformed YAML', 'exception', 'thrown string'])(
+  'protects a grader secret in %s in logs and exports',
+  async (mode) => {
+    const { grader, target, test, assertion, start, resume } = comparison();
+    const files = await artifacts();
+    const cause = 'grader-secret-in-error';
     const debug = vi.spyOn(logger, 'debug').mockImplementation(() => logger);
-    setLogLevel('debug');
-    try {
-      await evaluate(suite, record, { maxConcurrency: 1 });
-
-      expect(debug).toHaveBeenCalledWith('[Evaluator] select-best grading failed', {
-        error: expect.stringContaining('temporary grader failure'),
-        graderId: 'select-best-grader',
-        testIdx: 0,
-      });
-    } finally {
-      setLogLevel(previousLogLevel);
-      debug.mockRestore();
+    const file = mode === 'malformed YAML';
+    if (file) {
+      await writeFile(files.yaml, 'id: echo\nconfig:\n  apiKey: ' + cause + ': invalid\n');
+      assertion.provider = 'file://' + files.yaml;
+      test.options = { rubricPrompt: '0' };
+    } else {
+      grader.callApi.mockRejectedValueOnce(mode === 'exception' ? new Error(cause) : cause);
     }
-    // Saved rows say how to find the cause instead of carrying it.
-    const failed = await record.fetchResultsByTestIdx(0);
-    expect(failed).toHaveLength(2);
-    for (const row of failed) {
-      expect(row.failureReason).toBe(ResultFailureReason.ERROR);
-      expect(row.error).toContain('Check the grader configuration and credentials');
-      expect(row.error).toContain('Run with --verbose to log the underlying error');
-      expect(row.error).not.toContain('temporary grader failure');
-      expect(row.gradingResult?.pass).toBe(true);
-      expect(row.gradingResult?.componentResults).toEqual([]);
+    const record = await start({ outputPath: files.stream });
+    for (const row of await expectGraderErrors(record, failed)) {
+      expect(row.error).toContain(file ? files.yaml : grader.id());
     }
-    expect(record.getStats()).toMatchObject({ successes: 0, failures: 0, errors: 2 });
-    expect(await EvalResult.getCompletedIndexPairs(record.id, { excludeErrors: true })).toEqual(
-      new Set(),
+    await expectRedacted(record, files, [ERROR, ERROR], [cause]);
+    expect(getLogLevel()).not.toBe('debug');
+    expect(inspect(debug.mock.calls, { depth: null })).not.toContain(cause);
+    expect(debug).not.toHaveBeenCalledWith(
+      '[Evaluator] select-best grading failed',
+      expect.anything(),
     );
-
-    await markComparisonPending(record);
-
-    cliState.resume = true;
-    await evaluate(suite, record, { maxConcurrency: 1 });
-
-    const recovered = await record.fetchResultsByTestIdx(0);
-    expect(recovered.filter((row) => row.success)).toHaveLength(1);
-    expect(recovered.find((row) => row.success)?.error).toBeFalsy();
-    expect(recovered.every((row) => row.metadata?.__promptfoo?.comparisonError === undefined)).toBe(
-      true,
-    );
-    expect(recovered.every((row) => row.failureReason !== ResultFailureReason.ERROR)).toBe(true);
-    expect(record.getStats()).toMatchObject({ successes: 1, failures: 1, errors: 0 });
+    if (file) {
+      await writeFile(files.yaml, 'id: echo\n');
+    }
+    await resume(record);
+    await expectWinner(record);
+    await expectRedacted(record, files, [ASSERT, NONE], [cause]);
     expect(target.callApi).toHaveBeenCalledTimes(2);
-    expect(grader.callApi).toHaveBeenCalledTimes(2);
-  });
+  },
+);
 
-  it.each(['malformed YAML', 'Error', 'string'])(
-    'keeps secrets in a grader %s out of persisted errors and recovers on resume',
-    async (failure) => {
-      const { grader, suite, target } = makeSuite();
-      const errorSecret = 'fixture-non-url-grader-secret';
-      const directory = await mkdtemp(path.join(tmpdir(), 'comparison-error-'));
-      const outputPath = path.join(directory, 'results.jsonl');
-      const graderPath = path.join(directory, 'grader.yaml');
-      const call = vi.spyOn(EchoProvider.prototype, 'callApi').mockResolvedValue({ output: '0' });
-      const debug = vi.spyOn(logger, 'debug').mockImplementation(() => logger);
-      try {
-        if (failure === 'malformed YAML') {
-          await writeFile(graderPath, `id: echo\nconfig:\n  apiKey: ${errorSecret}: invalid\n`);
-          (suite.tests![0].assert![0] as Assertion).provider = `file://${graderPath}`;
-        } else {
-          vi.mocked(grader.callApi).mockRejectedValueOnce(
-            failure === 'Error' ? new Error(errorSecret) : errorSecret,
-          );
-        }
-        const record = await Eval.create({ outputPath }, suite.prompts, { id: randomUUID() });
-        await evaluate(suite, record, { maxConcurrency: 1 });
-        const rows = await record.fetchResultsByTestIdx(0);
-        expect(rows).toHaveLength(2);
-        for (const serialized of [
-          JSON.stringify(rows),
-          JSON.stringify(await record.toResultsFile()),
-          await readFile(outputPath, 'utf8'),
-        ]) {
-          expect(serialized).not.toContain(errorSecret);
-        }
-        for (const row of rows) {
-          expect(row.failureReason).toBe(ResultFailureReason.ERROR);
-          expect(row.error).toContain('Check the grader configuration and credentials');
-          expect(row.error).toContain(failure === 'malformed YAML' ? graderPath : grader.id());
-        }
-        expect(record.getStats()).toMatchObject({ successes: 0, failures: 0, errors: 2 });
-        // The run's log file records debug messages on every run, so without debug output
-        // enabled the cause must not be logged at all.
-        expect(getLogLevel()).not.toBe('debug');
-        expect(debug).not.toHaveBeenCalledWith(
-          '[Evaluator] select-best grading failed',
-          expect.anything(),
-        );
-        expect(inspect(debug.mock.calls, { depth: null })).not.toContain(errorSecret);
+it('compares only replacement outputs on an error-only retry', async () => {
+  const { test, grader, target, start, resume } = comparison();
+  test.options = { rubricPrompt: outputs };
+  grader.callApi
+    .mockRejectedValueOnce(new Error('judge offline'))
+    .mockImplementation(voteFor('retry second'));
+  const record = await start();
+  const previous = (await expectGraderErrors(record, failed)).map((r) => r.id);
+  target.callApi.mockImplementation(async (prompt) => ({ output: 'retry ' + prompt }));
+  cliState.retryMode = true;
+  cliState._retryErrorResultIds = previous;
+  await resume(record);
+  expect(target.callApi).toHaveBeenCalledTimes(4);
+  expect(grader.callApi.mock.calls.map((c) => JSON.parse(c[0]))).toEqual([
+    ['first', 'second'],
+    ['retry first', 'retry second'],
+  ]);
+  const all = await rows(record);
+  const old = all.filter((r) => previous.includes(r.id));
+  const replacements = all
+    .filter((r) => !previous.includes(r.id))
+    .sort((a, b) => a.promptIdx - b.promptIdx);
+  expect(old.map((r) => r.failureReason)).toEqual([ERROR, ERROR]);
+  expect(replacements).toMatchObject([
+    { response: { output: 'retry first' }, failureReason: ASSERT },
+    { response: { output: 'retry second' }, success: true },
+  ]);
+});
 
-        await writeFile(graderPath, 'id: echo\n');
-        await markComparisonPending(record);
-        cliState.resume = true;
-        await evaluate(suite, record, { maxConcurrency: 1 });
-        expect(record.getStats()).toMatchObject({ successes: 1, failures: 1, errors: 0 });
-        expect(
-          (await record.fetchResultsByTestIdx(0)).find((row) => row.success)?.error,
-        ).toBeNull();
-        expect(target.callApi).toHaveBeenCalledTimes(2);
-      } finally {
-        debug.mockRestore();
-        call.mockRestore();
-        await rm(directory, { recursive: true, force: true });
-      }
-    },
+it('keeps ordinary and comparison-like target errors when the judge recovers', async () => {
+  const { grader, target, test, suite, start, resume } = comparison();
+  suite.prompts.push(toPrompt('third'));
+  const errors = ['target unavailable', 'Error grading select-best: target unavailable'];
+  const spoof = { success: true, score: 1, failureReason: NONE };
+  for (const error of errors) {
+    target.callApi.mockResolvedValueOnce({
+      error,
+      metadata: { __promptfoo: { comparisonError: spoof, retained: true } },
+    });
+  }
+  test.options = { rubricPrompt: outputs };
+  grader.callApi
+    .mockRejectedValueOnce(new Error('judge unavailable'))
+    .mockImplementation(voteFor('third'));
+  const record = await start();
+  await resume(record);
+  const results = (await rows(record)).sort((a, b) => a.promptIdx - b.promptIdx);
+  for (const [i, error] of errors.entries()) {
+    expect(results[i]).toMatchObject({
+      promptIdx: i,
+      success: false,
+      error: expect.stringContaining(error),
+      failureReason: ERROR,
+    });
+    expect(results[i].metadata?.__promptfoo).toEqual({ retained: true });
+  }
+  expect(results[2]).toMatchObject({ promptIdx: 2, success: true });
+  expect(record.getStats()).toMatchObject({ successes: 1, failures: 0, errors: 2 });
+});
+
+it('counts a fresh comparison error even when the sibling has no comparison', async () => {
+  const { grader, hook, start, resume } = comparison();
+  grader.callApi.mockRejectedValueOnce(new Error('judge unavailable'));
+  let column = 0;
+  hook((test) => (column++ === 1 ? { ...test, assert: [] } : test));
+  const event = () =>
+    vi
+      .mocked(telemetry.record)
+      .mock.calls.filter(([name]) => name === 'eval_ran')
+      .at(-1)?.[1];
+  const record = await start();
+  await expectGraderErrors(record, failed);
+  expect(event()).toMatchObject({ numPasses: 0, numFails: 0, numErrors: 2 });
+  await resume(record);
+  expect(event()).toMatchObject({ numTests: 0, numPasses: 0, numFails: 0, numErrors: 0 });
+});
+
+it('keeps the select-best error through max-score and recovers the expected winner', async () => {
+  const { grader, assertion, test, target, start, resume } = comparison();
+  test.assert = [{ type: 'contains', value: 'first' }, assertion, { type: 'max-score' }];
+  test.options = { rubricPrompt: outputs };
+  grader.callApi
+    .mockRejectedValueOnce(new Error('judge unavailable'))
+    .mockImplementation(voteFor('first'));
+  const record = await start();
+  await expectGraderErrors(record, failed);
+  await resume(record);
+  expect((await expectWinner(record)).promptIdx).toBe(0);
+  expect(target.callApi).toHaveBeenCalledTimes(2);
+  expect(grader.callApi).toHaveBeenCalledTimes(2);
+});
+
+const user = 'judge-account';
+function tokens(age: string) {
+  const keys = ['password', 'before-quote', 'after-quote', 'in-parentheses', 'after-space'].map(
+    (name) => age + '-' + name,
   );
+  const [password, left, middle, right, last] = keys;
+  const query = left + "'" + middle + ' (' + right + ' ' + last + ')';
+  const authority = user + ':' + password;
+  const encoded = Buffer.from(authority).toString('base64');
+  return { authority, query, authorization: 'Basic ' + encoded, keys: [...keys, encoded, user] };
+}
 
-  it('compares only replacement rows during an error-only retry', async () => {
-    const { grader, suite, target } = makeSuite();
-    suite.tests![0].options = { rubricPrompt: '{{ outputs | dump }}' };
-    vi.mocked(grader.callApi).mockRejectedValueOnce(new Error('temporary grader failure'));
-    const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
-    await evaluate(suite, record, { maxConcurrency: 1 });
-    const previousIds = (await record.fetchResultsByTestIdx(0)).map((row) => row.id);
-    await markComparisonPending(record);
-    cliState.resume = true;
-    cliState.retryMode = true;
-    cliState._retryErrorResultIds = previousIds;
-    try {
-      await evaluate(suite, record, { maxConcurrency: 1 });
-      expect(target.callApi).toHaveBeenCalledTimes(4);
-      const calls = vi.mocked(grader.callApi).mock.calls;
-      expect(calls).toHaveLength(2);
-      expect(JSON.parse(calls[1][0])).toHaveLength(2);
-      const allRows = await record.fetchResultsByTestIdx(0);
-      const replacements = allRows.filter((row) => !previousIds.includes(row.id));
-      expect(replacements).toHaveLength(2);
-      expect(replacements.filter((row) => row.success)).toHaveLength(1);
-      expect(
-        allRows
-          .filter((row) => previousIds.includes(row.id))
-          .every((row) => row.failureReason === ResultFailureReason.ERROR),
-      ).toBe(true);
-    } finally {
-      delete cliState._retryErrorResultIds;
-    }
-  });
-
-  it.each(['target unavailable', 'Error grading select-best: target unavailable'])(
-    'preserves the target error %s when the comparison recovers',
-    async (targetMessage) => {
-      const { grader, suite, target } = makeSuite();
-      suite.tests![0].options = { rubricPrompt: '{{ outputs | dump }}' };
-      vi.mocked(target.callApi).mockImplementation(async (prompt) =>
-        prompt === 'first'
-          ? {
-              error: targetMessage,
-              metadata: {
-                __promptfoo: {
-                  comparisonError: {
-                    success: true,
-                    score: 1,
-                    failureReason: ResultFailureReason.NONE,
-                  },
-                  retained: true,
-                },
-              },
-            }
-          : { output: prompt },
-      );
-      vi.mocked(grader.callApi)
-        .mockImplementation(async (prompt) => ({
-          output: String(JSON.parse(prompt).indexOf('second')),
-        }))
-        .mockRejectedValueOnce(new Error('temporary grader failure'));
-      const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
-      await evaluate(suite, record, { maxConcurrency: 1 });
-      await markComparisonPending(record);
-      cliState.resume = true;
-      await evaluate(suite, record, { maxConcurrency: 1 });
-
-      const results = await record.fetchResultsByTestIdx(0);
-      const targetError = results.find((row) => row.promptIdx === 0)!;
-      expect(targetError.failureReason).toBe(ResultFailureReason.ERROR);
-      expect(targetError.error).toContain(targetMessage);
-      expect(targetError.metadata?.__promptfoo).toEqual({ retained: true });
-      expect(targetError.success).toBe(false);
-      expect(results.find((row) => row.promptIdx === 1)?.success).toBe(true);
-      expect(record.getStats()).toMatchObject({ successes: 1, failures: 0, errors: 1 });
-    },
-  );
-
-  it.each(['removed', 'changed'])(
-    'ignores an overridden default grader that was %s',
-    async (change) => {
-      const { grader, suite } = makeSuite();
-      suite.tests![0].options = {
-        provider: {
-          id: 'echo',
-          config: { apiKey: secret, apiBaseUrl: 'https://original.example' },
+it.each(['runtime', 'declarative', 'string', 'typed'])(
+  'sends rotated HTTP credentials and protects saved %s graders',
+  async (kind) => {
+    const { suite, target, assertion, test, start, resume, regrade } = comparison();
+    test.options = { rubricPrompt: outputs };
+    const original = tokens('old');
+    const rotated = tokens('new');
+    const secrets = [...original.keys, ...rotated.keys];
+    function setGrader({ authority, query }: ReturnType<typeof tokens>, host = 'judge.example') {
+      const id = 'https://' + authority + '@' + host + '/grade?api_key=' + query;
+      const options = {
+        id,
+        config: {
+          method: 'POST',
+          body: { outputs: '{{prompt}}' },
+          transformResponse: 'json.verdict',
+          maxRetries: 0,
         },
       };
-      const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
-      await evaluate(suite, record, { maxConcurrency: 1 });
-      suite.tests![0].options =
-        change === 'removed'
-          ? {}
-          : {
-              provider: {
-                id: 'echo',
-                config: { apiKey: secret, apiBaseUrl: 'https://changed.example' },
-              },
-            };
-      await markComparisonPending(record);
-      cliState.resume = true;
-      await evaluate(suite, record, { maxConcurrency: 1 });
-
-      expect(grader.callApi).toHaveBeenCalledTimes(2);
-      expect(
-        (await record.fetchResultsByTestIdx(0)).every(
-          (row) => !row.error?.includes('Cannot resume'),
-        ),
-      ).toBe(true);
-    },
-  );
-
-  it.each(['OPENAI_BASE_URL', 'OPENAI_ORGANIZATION'] as const)(
-    'checks runtime %s before restoring a live grader',
-    async (key) => {
-      const { grader, suite } = makeSuite();
-      const runtimeGrader = grader as ApiProvider & { env: EnvOverrides };
-      const original = {
-        OPENAI_BASE_URL: 'https://original.example/v1',
-        OPENAI_ORGANIZATION: 'original-org',
-        OPENAI_API_KEY: secret,
-      };
-      runtimeGrader.env = { ...original };
-      suite.tests![0].options = { rubricPrompt: '{{ outputs | dump }}' };
-      vi.mocked(suite.providers[0].callApi).mockImplementation(async (prompt) => ({
-        output: prompt,
-      }));
-      vi.mocked(grader.callApi).mockImplementation(async (prompt) => ({
-        output: String(JSON.parse(prompt).indexOf('first')),
-      }));
-      const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
-      await evaluate(suite, record, { maxConcurrency: 1 });
-      const savedProvider = (await record.fetchResultsByTestIdx(0))[0].testCase
-        .assert![0] as Assertion;
-      expect(savedProvider.provider).toMatchObject({
-        env: { ...original, OPENAI_API_KEY: '[REDACTED]' },
-      });
-      expect(JSON.stringify(savedProvider)).not.toContain(secret);
-      runtimeGrader.env = { ...original, [key]: 'changed', OPENAI_API_KEY: 'rotated-key' };
-      await markComparisonPending(record);
-      cliState.resume = true;
-      await evaluate(suite, record, { maxConcurrency: 1 });
-      expect(grader.callApi).toHaveBeenCalledTimes(1);
-      expect(record.getStats()).toMatchObject({ successes: 0, failures: 0, errors: 2 });
-
-      runtimeGrader.env = { ...original, OPENAI_API_KEY: 'rotated-key' };
-      await evaluate(suite, record, { maxConcurrency: 1 });
-      expect(grader.callApi).toHaveBeenCalledTimes(2);
-      expect(record.getStats()).toMatchObject({ successes: 1, failures: 1, errors: 0 });
-      const recovered = await record.fetchResultsByTestIdx(0);
-      expect(recovered.find((row) => row.promptIdx === 0)?.success).toBe(true);
-      expect(recovered.find((row) => row.promptIdx === 0)?.error).toBeFalsy();
-    },
-  );
-
-  it('uses the original grader key without exposing it in returned grading results', async () => {
-    const { grader, seenKeys, suite } = makeSuite();
-    const [result] = await runCompareAssertion(
-      suite.tests![0],
-      suite.tests![0].assert![0] as Assertion,
-      ['first answer', 'second answer'],
-    );
-    expect(grader.callApi).toHaveBeenCalledTimes(1);
-    expect(seenKeys).toEqual([secret]);
-    expect(JSON.stringify(result.assertion)).not.toContain(secret);
-    expect(result.assertion).toMatchObject({ type: 'select-best', value: 'choose the best' });
-    expect(result.assertion?.provider).toBeUndefined();
-    expect(result.assertion?.config).toBeUndefined();
-    expect(grader.config?.apiKey).toBe(secret);
-  });
-
-  it('grades with a live provider whose SDK client contains a cycle', async () => {
-    const { grader, seenKeys, suite } = makeSuite();
-    const client: { parent?: unknown } = {};
-    client.parent = client;
-    Object.assign(grader.config!, { sdkClient: client });
-
-    const [result] = await runCompareAssertion(
-      suite.tests![0],
-      suite.tests![0].assert![0] as Assertion,
-      ['first answer', 'second answer'],
-    );
-
-    expect(seenKeys).toEqual([secret]);
-    expect(result.pass).toBe(true);
-    expect(JSON.stringify(result.assertion)).not.toContain(secret);
-  });
-
-  it('keeps the grader key out of persisted comparison results', async () => {
-    const { grader, seenKeys, suite } = makeSuite();
-    const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
-    await evaluate(suite, record, { maxConcurrency: 1 });
-    const persisted = await record.fetchResultsByTestIdx(0);
-    expect(grader.callApi).toHaveBeenCalledTimes(1);
-    expect(seenKeys).toEqual([secret]);
-    expect(persisted).toHaveLength(2);
-    expect(JSON.stringify(persisted.map((row) => row.gradingResult))).not.toContain(secret);
-    expect(persisted[0].gradingResult?.componentResults?.[0].assertion?.provider).toBeUndefined();
-    expect(persisted[0].gradingResult?.componentResults?.[0].assertion?.config).toBeUndefined();
-  });
-
-  it.each([
-    ['runtime', 'query'],
-    ['runtime', 'quoted query'],
-    ['runtime', 'spaced query'],
-    ['runtime', 'parenthesized query'],
-    ['runtime', 'basic'],
-    ['declarative', 'query'],
-    ['declarative', 'basic'],
-    ['string', 'query'],
-    ['string', 'basic'],
-    ['typed', 'query'],
-  ])('keeps %s HTTP grader %s credentials live and out of saved results', async (kind, auth) => {
-    const { suite, target } = makeSuite();
-    const originalKey = 'fixture-url-original-secret';
-    const rotatedKey = 'fixture-url-rotated-secret';
-    const makeUrl = (key: string, host = 'grader.example') => {
-      const query =
-        auth === 'parenthesized query'
-          ? `${key} (${key})`
-          : auth === 'quoted query'
-            ? `${key}'${key}`
-            : auth === 'spaced query'
-              ? `${key} ${key}`
-              : key;
-      return auth === 'basic'
-        ? `https://fixture-user:${key}@${host}/grade`
-        : `https://${host}/grade?api_key=${query}`;
-    };
-    const provider = (url: string) => {
-      const options = { id: url, config: { method: 'GET' } };
+      let provider: Assertion['provider'];
       if (kind === 'runtime') {
-        return new HttpProvider(url, options);
+        provider = new HttpProvider(id, options);
+      } else if (kind === 'string') {
+        suite.providers = [target, new HttpProvider(id, options)];
+        suite.providerPromptMap = { [id]: [] };
+        provider = id;
+      } else {
+        provider = kind === 'typed' ? { text: options } : options;
       }
-      if (kind === 'string') {
-        suite.providers = [target, new HttpProvider(url, options)];
-        suite.providerPromptMap = { [url]: [] };
-        return url;
-      }
-      return kind === 'typed' ? { text: options } : options;
-    };
-    const setProvider = (url: string) => {
-      (suite.tests![0].assert![0] as Assertion).provider = provider(url);
-    };
-    setProvider(makeUrl(originalKey));
-    const calls: string[] = [];
-    const call = vi.spyOn(HttpProvider.prototype, 'callApi').mockImplementation(async function (
-      this: HttpProvider,
-    ) {
-      calls.push(this.id());
-      return { output: '0' };
+      test.assert = [{ ...assertion, provider }];
+      return id;
+    }
+    send.mockImplementation(async (req) => {
+      const { outputs: order } = await req.json();
+      return Response.json({ verdict: String(order.indexOf('first')) });
     });
-    const directory = await mkdtemp(path.join(tmpdir(), 'comparison-http-'));
-    const outputPath = path.join(directory, 'results.jsonl');
-    const record = await Eval.create({ outputPath }, suite.prompts, { id: randomUUID() });
-    const expectRedacted = async () => {
-      const rows = await record.fetchResultsByTestIdx(0);
-      for (const serialized of [
-        JSON.stringify(rows),
-        JSON.stringify(await record.toResultsFile()),
-        await readFile(outputPath, 'utf8'),
-      ]) {
-        expect(serialized).not.toContain(originalKey);
-        expect(serialized).not.toContain(rotatedKey);
-        expect(serialized).not.toContain('fixture-user');
-      }
-      return rows;
+    const files = await artifacts();
+    setGrader(original);
+    const record = await start({ outputPath: files.stream });
+    const protectedWinner = async () => {
+      expect((await expectWinner(record)).promptIdx).toBe(0);
+      await expectRedacted(record, files, [NONE, ASSERT], secrets);
     };
-
-    try {
-      await evaluate(suite, record, { maxConcurrency: 1 });
-      expect(calls).toEqual([makeUrl(originalKey)]);
-      await expectRedacted();
-
-      setProvider(makeUrl(rotatedKey));
-      await markComparisonPending(record);
-      cliState.resume = true;
-      await evaluate(suite, record, { maxConcurrency: 1 });
-      expect(calls).toEqual([makeUrl(originalKey), makeUrl(rotatedKey)]);
-      await expectRedacted();
-
-      await markComparisonPending(record);
-      for (const url of [
-        makeUrl(rotatedKey, 'different.example'),
-        sanitizeProviderIdForLog(makeUrl(rotatedKey)),
-      ]) {
-        setProvider(url);
-        await evaluate(suite, record, { maxConcurrency: 1 });
-        for (const row of await expectRedacted()) {
-          expect(row.failureReason).toBe(ResultFailureReason.ERROR);
-          expect(row.error).toContain('Supply a grader configuration matching the saved result');
-        }
-        expect(calls).toHaveLength(2);
-      }
-
-      setProvider(makeUrl(rotatedKey));
-      call.mockRejectedValue(
-        new Error(
-          `Request failed for ${makeUrl(rotatedKey)}; retried ${makeUrl(rotatedKey)}\nOther endpoint ${makeUrl(rotatedKey, 'other.example')}`,
-        ),
-      );
-      await evaluate(suite, record, { maxConcurrency: 1 });
-      for (const row of await expectRedacted()) {
-        expect(row.error).toContain('Check the grader configuration and credentials');
-      }
-      expect(target.callApi).toHaveBeenCalledTimes(2);
-    } finally {
-      call.mockRestore();
-      await rm(directory, { recursive: true, force: true });
+    await protectedWinner();
+    setGrader(rotated);
+    await regrade(record);
+    await protectedWinner();
+    expect(
+      send.mock.calls.map(([req]) => {
+        const url = new URL(req.url);
+        expect(url.host + url.pathname).toBe('judge.example/grade');
+        return [req.headers.get('authorization'), url.searchParams.get('api_key')];
+      }),
+    ).toEqual([
+      [original.authorization, original.query],
+      [rotated.authorization, rotated.query],
+    ]);
+    await removeWinnerVerdict(record);
+    for (const change of [
+      () => setGrader(rotated, 'different.example'),
+      () => setGrader({ ...rotated, query: '%5BREDACTED%5D' }),
+      () => setGrader({ ...rotated, authority: '***:***' }),
+    ]) {
+      change();
+      await resume(record);
+      expect(send).toHaveBeenCalledTimes(2);
+      await expectGraderErrors(record, incompatible);
+      await expectRedacted(record, files, [ERROR, ERROR], secrets);
     }
-  });
-
-  it.each([
-    'Prefer answers that replace PII with [REDACTED]',
-    '[REDACTED]',
-    '/path/[REDACTED]',
-    'https://example.com/[REDACTED]',
-  ])('allows literal redaction text in the grader prompt: %s', async (systemPrompt) => {
-    const { grader, seenKeys, suite, target } = makeSuite();
-    grader.config!.custom_system_prompt = systemPrompt;
-    const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
-
-    await evaluate(suite, record, { maxConcurrency: 1 });
-    await markComparisonPending(record);
-    cliState.resume = true;
-    await evaluate(suite, record, { maxConcurrency: 1 });
-
-    expect(grader.callApi).toHaveBeenCalledTimes(2);
-    expect(seenKeys).toEqual([secret, secret]);
+    const id = setGrader(rotated);
+    send.mockResolvedValueOnce(
+      new Response(
+        'Invalid ' +
+          id +
+          '; retried ' +
+          id +
+          ' via ' +
+          id.replace('judge.example', 'other.example'),
+        { status: 401 },
+      ),
+    );
+    await resume(record);
+    expect(send).toHaveBeenCalledTimes(3);
+    await expectGraderErrors(record, failed);
+    await expectRedacted(record, files, [ERROR, ERROR], secrets);
     expect(target.callApi).toHaveBeenCalledTimes(2);
-    for (const row of await record.fetchResultsByTestIdx(0)) {
-      expect(row.failureReason).not.toBe(ResultFailureReason.ERROR);
-      expect((row.testCase.assert![0] as Assertion).provider).toMatchObject({
-        config: { custom_system_prompt: systemPrompt },
-      });
-    }
-  });
+  },
+);
 
-  it.each(['config', 'env', 'headers'])(
-    'rejects credential placeholders in %s while retaining literal prompt markers',
-    async (location) => {
-      const { grader, suite } = makeSuite();
-      const credentials = { apiKey: secret };
-      if (location === 'config') {
-        grader.config = credentials;
-      } else if (location === 'env') {
-        Object.assign(grader, { env: { OPENAI_API_KEY: secret } });
-      } else {
-        grader.config!.headers = { 'x-gateway-auth': secret };
-      }
-      grader.config!.custom_system_prompt = '[REDACTED]';
-      const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
-      await evaluate(suite, record, { maxConcurrency: 1 });
-      if (location === 'config') {
-        credentials.apiKey = '[REDACTED]';
-      } else if (location === 'env') {
-        Object.assign(grader, { env: { OPENAI_API_KEY: '[REDACTED]' } });
-      } else {
-        grader.config!.headers['x-gateway-auth'] = '[REDACTED]';
-      }
-      await markComparisonPending(record);
-      cliState.resume = true;
-      await evaluate(suite, record, { maxConcurrency: 1 });
-      expect(grader.callApi).toHaveBeenCalledTimes(1);
-      for (const row of await record.fetchResultsByTestIdx(0)) {
-        expect(row.failureReason).toBe(ResultFailureReason.ERROR);
-        expect(row.error).toContain('Supply a grader configuration matching the saved result');
-      }
-    },
+it('compares outputs with the test variables even without a target provider', async () => {
+  const provider = createMockProvider({ response: { output: '1' } });
+  const results = await runCompareAssertion(
+    { vars: { topic: 'books' }, options: { provider } },
+    { type: 'select-best', value: 'clearer' },
+    ['first', 'second'],
   );
-
-  it('counts comparison errors for fresh siblings whose hook removed select-best', async () => {
-    const { grader, suite } = makeSuite();
-    vi.mocked(grader.callApi).mockRejectedValueOnce(new Error('grader unavailable'));
-    let column = 0;
-    vi.mocked(runExtensionHook).mockImplementation(async (_extensions, hookName, context) => {
-      if (hookName === 'beforeEach' && 'test' in context && column++ === 1) {
-        return { ...context, test: { ...context.test, assert: [] } };
-      }
-      return context;
-    });
-    const recordEvent = vi.spyOn(telemetry, 'record');
-    const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
-    try {
-      await evaluate(suite, record, { maxConcurrency: 1 });
-      expect(record.getStats()).toMatchObject({ successes: 0, failures: 0, errors: 2 });
-      expect(
-        recordEvent.mock.calls.filter(([event]) => event === 'eval_ran').at(-1)?.[1],
-      ).toMatchObject({
-        numPasses: 0,
-        numFails: 0,
-        numErrors: 2,
-      });
-      await markComparisonPending(record);
-      cliState.resume = true;
-      await evaluate(suite, record, { maxConcurrency: 1 });
-      expect(
-        recordEvent.mock.calls.filter(([event]) => event === 'eval_ran').at(-1)?.[1],
-      ).toMatchObject({
-        numTests: 0,
-        numPasses: 0,
-        numFails: 0,
-        numErrors: 0,
-      });
-    } finally {
-      recordEvent.mockRestore();
-    }
+  const [, context] = provider.callApi.mock.calls[0];
+  expect(context?.originalProvider).toBeUndefined();
+  expect(context?.vars).toMatchObject({
+    topic: 'books',
+    criteria: 'clearer',
+    outputs: ['first', 'second'],
   });
+  expect(results.map((grade) => grade.pass)).toEqual([false, true]);
+});
 
-  it('preserves a comparison error through max-score and recovers it on resume', async () => {
-    const { grader, suite, target } = makeSuite();
-    suite.tests![0].assert = [
-      { type: 'contains', value: 'first' },
-      suite.tests![0].assert![0],
-      { type: 'max-score' },
-    ];
-    suite.tests![0].options = { rubricPrompt: '{{ outputs | dump }}' };
-    vi.mocked(target.callApi).mockImplementation(async (prompt) => ({ output: prompt }));
-    vi.mocked(grader.callApi)
-      .mockImplementation(async (prompt) => ({
-        output: String(JSON.parse(prompt).indexOf('first')),
-      }))
-      .mockRejectedValueOnce(new Error('grader unavailable'));
-    const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+it('can grade with a cyclic client and return a serializable assertion', async () => {
+  const { assertion, test, grader, seenKeys } = comparison();
+  const client: { parent?: unknown } = {};
+  client.parent = client;
+  grader.config!.sdkClient = client;
+  const [winner] = await runCompareAssertion(test, assertion, ['first', 'second']);
+  expect(seenKeys).toEqual([secret]);
+  expect(winner.pass).toBe(true);
+  expect(winner.assertion).toMatchObject({ type: 'select-best', value: 'choose the best' });
+  expect(winner.assertion?.provider).toBeUndefined();
+  expect(winner.assertion?.config).toBeUndefined();
+  expect(JSON.stringify(winner.assertion)).not.toContain(secret);
+  expect(grader.config!.apiKey).toBe(secret);
+});
 
-    await evaluate(suite, record, { maxConcurrency: 1 });
-    for (const row of await record.fetchResultsByTestIdx(0)) {
-      expect(row.success).toBe(false);
-      expect(row.failureReason).toBe(ResultFailureReason.ERROR);
-      expect(row.error).toContain('Check the grader configuration and credentials');
-    }
-    expect(record.getStats()).toMatchObject({ successes: 0, failures: 0, errors: 2 });
-
-    await markComparisonPending(record);
-
-    cliState.resume = true;
-    await evaluate(suite, record, { maxConcurrency: 1 });
-    expect(record.getStats()).toMatchObject({ successes: 1, failures: 1, errors: 0 });
-    const rows = await record.fetchResultsByTestIdx(0);
-    expect(rows.find((row) => row.success)?.error).toBeNull();
-    expect(rows.every((row) => !row.metadata?.__promptfoo?.comparisonError)).toBe(true);
-    expect(target.callApi).toHaveBeenCalledTimes(2);
-    expect(grader.callApi).toHaveBeenCalledTimes(2);
+it('restores the missing verdict to the original winning row without persisting grader settings', async () => {
+  const { grader, test, target, start, resume } = comparison();
+  test.options = { rubricPrompt: outputs };
+  grader.callApi.mockImplementation(voteFor('first'));
+  const record = await start();
+  for (const row of await rows(record)) {
+    const [verdict] = row.gradingResult!.componentResults!;
+    expect(verdict.assertion).toMatchObject({ type: 'select-best' });
+    expect(verdict.assertion?.provider).toBeUndefined();
+    expect(verdict.assertion?.config).toBeUndefined();
+    expect(JSON.stringify(row.gradingResult)).not.toContain(secret);
+  }
+  const id = await removeWinnerVerdict(record);
+  await resume(record);
+  expect(await expectWinner(record)).toMatchObject({
+    id,
+    promptIdx: 0,
+    gradingResult: { pass: true, assertion: { type: 'select-best' } },
   });
+  await resume(record);
+  expect(target.callApi).toHaveBeenCalledTimes(2);
+  expect(grader.callApi).toHaveBeenCalledTimes(2);
+});
 
-  it('redacts a raw grader key when updating an existing result', async () => {
-    const { suite } = makeSuite();
-    const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
-    await evaluate(suite, record, { maxConcurrency: 1 });
-    const [result] = await record.fetchResultsByTestIdx(0);
-    result.gradingResult!.componentResults![0].assertion = {
-      type: 'select-best',
-      value: 'choose the best',
-      provider: { id: 'grader', config: { apiKey: secret } },
-    };
-    await result.save();
-
-    const [persisted] = await record.fetchResultsByTestIdx(0);
-    expect(JSON.stringify(persisted.gradingResult)).not.toContain(secret);
-    expect(persisted.gradingResult?.componentResults?.[0].assertion?.provider).toMatchObject({
-      config: { apiKey: '[REDACTED]' },
-    });
+it.each([0, false])('preserves native %s in the select-best grader prompt', async (output) => {
+  const { grader, target, test, start } = comparison();
+  target.callApi.mockImplementation(async (prompt) => ({
+    output: prompt === 'first' ? output : 'reference',
+  }));
+  test.assert!.unshift({ type: 'javascript', value: 'true' });
+  const fragment = '<Text index="0">\n' + output + '\n</Text>';
+  grader.callApi.mockImplementation(async (prompt) => ({
+    output: JSON.parse(prompt)[0].content.includes(fragment) ? '0' : '1',
+  }));
+  const results = await rows(await start());
+  expect(results.find((r) => r.promptIdx === 0)).toMatchObject({
+    response: { output },
+    success: true,
   });
+  expect(results.find((r) => r.promptIdx === 1)?.success).toBe(false);
+});
 
-  it('redacts grader keys at every JSONL assertion depth without mutating the result', () => {
-    const raw = {
-      gradingResult: {
-        pass: true,
-        score: 1,
-        assertion: {
-          type: 'select-best',
-          value: 'choose the best',
-          provider: { id: 'grader', config: { apiKey: secret } },
-        },
-        componentResults: [
-          {
-            componentResults: [
-              {
-                assertion: {
-                  type: 'select-best',
-                  value: 'choose the best',
-                  provider: { id: 'grader', config: { apiKey: secret } },
-                },
-              },
-            ],
-          },
-        ],
-      },
-    };
-    const artifact = sanitizeResultForJsonlArtifact(raw);
-    expect(JSON.stringify(artifact)).not.toContain(secret);
-    expect(artifact.gradingResult.assertion.provider.config.apiKey).toBe('[REDACTED]');
-    expect(
-      artifact.gradingResult.componentResults[0].componentResults[0].assertion.provider.config
-        .apiKey,
-    ).toBe('[REDACTED]');
-    expect(raw.gradingResult.assertion.provider.config.apiKey).toBe(secret);
-    expect(
-      raw.gradingResult.componentResults[0].componentResults[0].assertion.provider.config.apiKey,
-    ).toBe(secret);
-  });
+it('renders templated comparison criteria with test vars before grading', async () => {
+  const { grader, seenKeys, suite } = comparison();
+  suite.tests![0].vars = { audience: 'children' };
+  (suite.tests![0].assert![0] as Assertion).value =
+    'Choose the response best suited for {{ audience }}';
+  const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
 
-  it('uses the live grader when a resumed comparison row has no pending eval options', async () => {
-    const { grader, seenKeys, suite, target } = makeSuite();
-    const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
-    await evaluate(suite, record, { maxConcurrency: 1 });
-    expect(seenKeys).toEqual([secret]);
-    await markComparisonPending(record);
-    cliState.resume = true;
-    await evaluate(suite, record, { maxConcurrency: 1 });
-    expect(target.callApi).toHaveBeenCalledTimes(2);
-    expect(grader.callApi).toHaveBeenCalledTimes(2);
-    expect(seenKeys).toEqual([secret, secret]);
-  });
+  await evaluate(suite, record, { maxConcurrency: 1 });
+
+  expect(grader.callApi).toHaveBeenCalledTimes(1);
+  expect(seenKeys).toEqual([secret]);
+  const gradingPrompt = vi.mocked(grader.callApi).mock.calls[0][0] as string;
+  expect(gradingPrompt).toContain('Choose the response best suited for children');
+  expect(gradingPrompt).not.toContain('{{ audience }}');
+
+  const rows = await record.fetchResultsByTestIdx(0);
+  expect(rows).toHaveLength(2);
+  for (const row of rows) {
+    const component = row.gradingResult?.componentResults?.[0];
+    expect(component?.assertion?.value).toBe('Choose the response best suited for {{ audience }}');
+    expect(component?.metadata?.renderedAssertionValue).toBe(
+      'Choose the response best suited for children',
+    );
+  }
+});
+
+it('preserves literal Nunjucks delimiters in templated comparison criteria', async () => {
+  const { grader, seenKeys, suite } = comparison();
+  suite.tests![0].vars = { audience: 'children' };
+  (suite.tests![0].assert![0] as Assertion).value =
+    '{% raw %}Choose the response best suited for {{ audience }}{% endraw %}';
+  const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+
+  await evaluate(suite, record, { maxConcurrency: 1 });
+
+  expect(grader.callApi).toHaveBeenCalledTimes(1);
+  expect(seenKeys).toEqual([secret]);
+  const gradingPrompt = vi.mocked(grader.callApi).mock.calls[0][0] as string;
+  expect(gradingPrompt).toContain('Choose the response best suited for {{ audience }}');
+  expect(gradingPrompt).not.toContain('{% raw %}');
+  expect(gradingPrompt).not.toContain('{% endraw %}');
+
+  const rows = await record.fetchResultsByTestIdx(0);
+  expect(rows).toHaveLength(2);
+  for (const row of rows) {
+    const component = row.gradingResult?.componentResults?.[0];
+    expect(component?.assertion?.value).toBe(
+      '{% raw %}Choose the response best suited for {{ audience }}{% endraw %}',
+    );
+    expect(component?.metadata?.renderedAssertionValue).toBe(
+      'Choose the response best suited for {{ audience }}',
+    );
+  }
 });

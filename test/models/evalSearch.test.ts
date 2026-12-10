@@ -38,7 +38,7 @@ describe('table search and filtered metrics', () => {
   ];
 
   async function create(patches: Partial<EvaluateResult>[]) {
-    const eval_ = await EvalFactory.create({ numResults: 0 });
+    const eval_ = await EvalFactory.createEmpty();
     for (const [index, patch] of patches.entries()) {
       await eval_.addResult(
         createEvaluateResult({
@@ -76,6 +76,28 @@ describe('table search and filtered metrics', () => {
     const page = await eval_.getTablePage({ searchQuery: 'needle' });
     expect(page.filteredCount).toBe(1);
     expect(page.body[0].outputs[0].text).toBe(output);
+  });
+
+  it('finds response-only text beyond the SQLite JSON nesting limit', async () => {
+    // More than one batch of readable matches, plus a truncated row and a regular match.
+    const record = await create(
+      Array.from({ length: 19 }, () => ({ response: { output: 'deep-result' } })),
+    );
+    const nested = '['.repeat(1010) + '0' + ']'.repeat(1010);
+    const readable = '{"output":"deep-result","extra":' + nested + '}';
+    const db = await getDb();
+    await db.run(sql`UPDATE eval_results SET response =
+      CASE WHEN test_idx < 17 THEN ${readable} ELSE ${readable.slice(0, -1)} END
+      WHERE eval_id = ${record.id} AND test_idx < 18`);
+
+    const search = { searchQuery: 'deep-result' };
+    const page = await record.getTablePage({ ...search, limit: 1 });
+    expect(page.filteredCount).toBe(18);
+    expect(page.body[0].testIdx).toBe(0);
+    expect(page.body[0].outputs[0].text).toBe('deep-result');
+    const next = await record.getTablePage({ ...search, offset: 16 });
+    expect(next.body.map((row) => row.testIdx)).toEqual([16, 18]);
+    expect((await record.getFilteredMetrics(search))[0].testPassCount).toBe(18);
   });
 
   it.each(fieldCases)(
