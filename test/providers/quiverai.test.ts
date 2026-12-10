@@ -344,3 +344,21 @@ it.each([429, 503])('cancels %i backoff without retrying', async (status) => {
   await rejected;
   expect(fetch).toHaveBeenCalledOnce();
 });
+it('rejects a cancellation that arrives while reading a streaming error body', async () => {
+  const controller = new AbortController();
+  const reason = new Error('cancelled');
+  fetch.mockImplementationOnce(async (input, init) => {
+    const signal = init?.signal ?? (input as Request).signal;
+    const body = new ReadableStream({
+      start(c) {
+        signal.addEventListener('abort', () => c.error(signal.reason), { once: true });
+      },
+    });
+    return new Response(body, { status: 400 });
+  });
+  const pending = generate.callApi('paint', undefined, { abortSignal: controller.signal });
+  const rejected = expect(pending).rejects.toBe(reason);
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+  controller.abort(reason);
+  await rejected;
+});
