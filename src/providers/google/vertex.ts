@@ -32,6 +32,7 @@ import {
   parseMessages,
   resolveClaudeSamplingParams,
 } from '../anthropic/util';
+import { GEMINI_ROBOTICS_STANDARD_MODEL } from '../constants';
 import { resolveProviderEnv } from '../env';
 import {
   getRequestTimeoutMs,
@@ -42,10 +43,10 @@ import {
   waitForPromiseWithAbort,
   withResponseCacheMetadata,
 } from '../shared';
-import { GoogleAuthManager } from './auth';
+import { GoogleAuthManager, usesVertexExpressMode } from './auth';
 import { GoogleGenericProvider, type GoogleProviderOptions } from './base';
 import { getEmbedding2OptionError, isEmbeddingVector, isGeminiEmbedding2 } from './embedding';
-import { getVertexApiHostForRegion } from './shared';
+import { getVertexApiHostForRegion, getVertexGatewayUrl } from './shared';
 import {
   calculateGoogleCost,
   calculateGoogleCostFromUsage,
@@ -367,6 +368,14 @@ export class VertexChatProvider extends GoogleGenericProvider {
     });
   }
 
+  private getApiRoot(apiHost: string): string {
+    // Robotics used Interactions, where an explicit base URL (including any gateway
+    // path) takes priority over apiHost and the environment.
+    return this.modelName === GEMINI_ROBOTICS_STANDARD_MODEL
+      ? getVertexGatewayUrl(this.config.apiBaseUrl || apiHost, 'baseUrl')
+      : `https://${apiHost}`;
+  }
+
   /**
    * Get the Vertex AI API host based on region.
    * Public for use by integrations like Adaline Gateway.
@@ -400,7 +409,8 @@ export class VertexChatProvider extends GoogleGenericProvider {
   getApiEndpoint(action?: string): string {
     // This provides a default endpoint - actual endpoints are model-specific
     const actionSuffix = action ? `:${action}` : '';
-    return `https://${this.getApiHost()}/${this.getApiVersion()}/publishers/${this.getPublisher()}/models/${this.modelName}${actionSuffix}`;
+    const root = this.getApiRoot(this.getApiHost());
+    return `${root}/${this.getApiVersion()}/publishers/${this.getPublisher()}/models/${this.modelName}${actionSuffix}`;
   }
 
   /**
@@ -774,6 +784,9 @@ export class VertexChatProvider extends GoogleGenericProvider {
    * 3. No OAuth/ADC credentials are configured (OAuth takes priority)
    */
   private isExpressMode(): boolean {
+    if (this.modelName === GEMINI_ROBOTICS_STANDARD_MODEL) {
+      return usesVertexExpressMode(this.config, this.env, this.getApiKey());
+    }
     const hasApiKey = Boolean(this.getApiKey());
     const explicitlyDisabled = this.config.expressMode === false;
 
@@ -798,19 +811,19 @@ export class VertexChatProvider extends GoogleGenericProvider {
     }
     const client = await waitForPromiseWithAbort(this.getClientWithCredentials(), signal);
     const project = await waitForPromiseWithAbort(this.getProjectId(), signal);
-    return {
-      headers,
-      oauth: { client, project },
-      scope: {
-        project,
-        account:
-          typeof client.email === 'string' && client.email.includes('@')
-            ? client.email
-            : this.getInteractionCacheNamespace(),
-        subject: client.subject,
-        quotaProject: client.quotaProjectId,
-      },
-    };
+    const account =
+      typeof client.email === 'string' && client.email.includes('@') ? client.email : undefined;
+    // An ADC or injected client without an account can change identities between calls.
+    const scope =
+      !account && this.modelName === GEMINI_ROBOTICS_STANDARD_MODEL
+        ? undefined
+        : {
+            project,
+            account: account ?? this.getInteractionCacheNamespace(),
+            subject: client.subject,
+            quotaProject: client.quotaProjectId,
+          };
+    return { headers, oauth: { client, project }, scope };
   }
 
   async callGeminiApi(
@@ -948,6 +961,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
     }
 
     const apiHost = this.getApiHost();
+    const root = this.getApiRoot(apiHost);
     const region = this.getRegion();
     const interaction = await this.prepareTextInteraction(
       body,
@@ -982,20 +996,31 @@ export class VertexChatProvider extends GoogleGenericProvider {
       )
         ? await getCache()
         : undefined;
-    // Skip caching when the account lookup fails. The request path retries authentication.
+    // Model Armor floor settings require non-streaming GenerateContent by default.
+    const endpoint = config.streaming === true ? 'streamGenerateContent' : 'generateContent';
+    const operation = interaction
+      ? 'interactions'
+      : `publishers/${this.getPublisher()}/models/${this.modelName}:${endpoint}`;
+    const baseUrl = `${root}/${interaction ? 'v1beta1' : this.getApiVersion()}`;
+
+    // Robotics moved from Interactions to GenerateContent. Scope its cache by the
+    // same connection used for dispatch. Never fall back to a body-only cache key.
+    const robotics = this.modelName === GEMINI_ROBOTICS_STANDARD_MODEL;
+    const needsConnection = interaction || robotics;
     const connection =
-      cache && interaction
+      cache && needsConnection
         ? await this.getGeminiConnection(signal).catch(() => undefined)
         : undefined;
     signal?.throwIfAborted();
     const cacheKey =
-      cache && (!interaction || connection)
+      cache && (!needsConnection || connection?.scope)
         ? getVertexBodyCacheKey(
             `vertex:${this.modelName}`,
             connection
               ? {
                   cacheBody,
                   scope: connection.scope,
+                  ...(robotics && { baseUrl, region, operation }),
                   cost: config.cost,
                   inputCost: config.inputCost,
                   outputCost: config.outputCost,
@@ -1028,18 +1053,8 @@ export class VertexChatProvider extends GoogleGenericProvider {
       let responseHeaders: unknown;
       let requestedServiceTier: string | undefined;
       try {
-        // Default to non-streaming (generateContent) since:
-        // 1. Model Armor floor settings only work with non-streaming endpoint
-        // 2. Promptfoo collects full responses for evaluation anyway
-        // Set streaming: true to use streamGenerateContent if needed
-        const endpoint = config.streaming === true ? 'streamGenerateContent' : 'generateContent';
         const { headers, oauth } = connection ?? (await this.getGeminiConnection(signal));
         const requestHeaders = { ...tierHeaders, ...headers, ...interaction?.headers };
-        const version = interaction ? 'v1beta1' : this.getApiVersion();
-        const operation = interaction
-          ? 'interactions'
-          : `publishers/${this.getPublisher()}/models/${this.modelName}:${endpoint}`;
-        const baseUrl = `https://${apiHost}/${version}`;
         requestedServiceTier = Object.entries(requestHeaders).find(
           ([name]) => name.toLowerCase() === 'x-vertex-ai-llm-shared-request-type',
         )?.[1];
