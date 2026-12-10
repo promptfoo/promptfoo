@@ -2707,6 +2707,12 @@ function getInvokeGuardrailMetadata(response: Record<string, unknown>) {
 }
 
 export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider implements ApiProvider {
+  getImageInputFormat(): 'anthropic' | 'openai' {
+    return getHandlerForModel(this.modelName, this.config) === BEDROCK_MODEL.CLAUDE_MESSAGES
+      ? 'anthropic'
+      : 'openai';
+  }
+
   static AWS_BEDROCK_COMPLETION_MODELS = Object.keys(AWS_BEDROCK_MODELS);
 
   async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {

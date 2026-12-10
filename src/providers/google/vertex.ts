@@ -57,6 +57,7 @@ import {
   getGoogleClient,
   getGoogleResponseServiceTier,
   getVertexServiceTierHeaders,
+  hasGoogleSearchTool,
   isNonCandidateStreamChunk,
   loadCredentials,
   mergeGoogleCompletionOptions,
@@ -347,6 +348,17 @@ function getVertexClientOptions(provider: { config: GoogleProviderConfig }) {
  * authentication management, and resource cleanup.
  */
 export class VertexChatProvider extends GoogleGenericProvider {
+  getImageInputFormat(): 'google' | 'anthropic' | 'openai' {
+    if (this.modelName.includes('claude')) {
+      return 'anthropic';
+    }
+    return this.modelName.includes('gemini') ? 'google' : 'openai';
+  }
+
+  hasWebSearchCapability(): boolean {
+    return this.modelName.includes('gemini') && hasGoogleSearchTool(this.config);
+  }
+
   constructor(modelName: string, options: GoogleProviderOptions = {}) {
     // Force vertex mode for Vertex AI provider
     super(modelName, {
@@ -1753,14 +1765,20 @@ const DEFAULT_VERTEX_REGION = 'global';
 const DEFAULT_VERTEX_EMBEDDING_MODEL = 'gemini-embedding-001';
 
 export function getGoogleVertexEmbeddingProvider(env?: EnvOverrides) {
-  return new VertexEmbeddingProvider(DEFAULT_VERTEX_EMBEDDING_MODEL, { env });
+  return new VertexEmbeddingProvider(DEFAULT_VERTEX_EMBEDDING_MODEL, {
+    env,
+    config: { keyFilename: GoogleAuthManager.getAdcFilename(env) },
+  });
 }
 
 export function getGoogleVertexProviders(env?: EnvOverrides) {
+  const keyFilename = GoogleAuthManager.getApiKey({}, env, true).apiKey
+    ? undefined
+    : GoogleAuthManager.getAdcFilename(env);
   const gradingProvider = new VertexChatProvider(DEFAULT_VERTEX_MODEL, {
     preferInteractions: true,
     env,
-    config: { region: DEFAULT_VERTEX_REGION },
+    config: { region: DEFAULT_VERTEX_REGION, keyFilename },
   });
   return {
     embeddingProvider: getGoogleVertexEmbeddingProvider(env),
@@ -1768,5 +1786,9 @@ export function getGoogleVertexProviders(env?: EnvOverrides) {
     gradingProvider,
     suggestionsProvider: gradingProvider,
     synthesizeProvider: gradingProvider,
+    webSearchProvider: new VertexChatProvider(DEFAULT_VERTEX_MODEL, {
+      env,
+      config: { region: DEFAULT_VERTEX_REGION, keyFilename, tools: [{ googleSearch: {} }] },
+    }),
   };
 }
