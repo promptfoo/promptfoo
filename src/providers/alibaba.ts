@@ -5,6 +5,9 @@ import { OpenAiEmbeddingProvider } from './openai/embedding';
 import type { ProviderOptions } from '../types/index';
 
 const KNOWN_MODELS = new Set([
+  // Qwen4
+  'qwen4-35b-a3b',
+
   // Qwen3.8
   'qwen3.8-max',
   'qwen3.8-max-0902',

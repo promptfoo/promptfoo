@@ -30,6 +30,26 @@ it('sends Alibaba chat to the configured gateway and traces the vendor despite a
   expect(spans[0].attributes['gen_ai.provider.name']).toBe('alibaba_cloud');
 });
 
+it('sends the hosted Qwen4 35B A3B ID and leaves room for reasoning', async () => {
+  const apiBaseUrl = 'https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode/v1';
+  const provider = await loadApiProvider('alibaba:qwen4-35b-a3b', {
+    options: {
+      env: { DASHSCOPE_API_KEY: 'scoped' },
+      config: { apiBaseUrl, omitDefaults: true, passthrough: { enable_thinking: true } },
+    },
+  });
+  send.mockResolvedValueOnce(Response.json({ choices: [{ message: { content: 'answer' } }] }));
+  expect((await provider.callApi('hello')).output).toBe('answer');
+  const [request] = send.mock.calls[0];
+  expect(request.url).toBe(apiBaseUrl + '/chat/completions');
+  expect(request.headers.get('authorization')).toBe('Bearer scoped');
+  const body = await request.json();
+  expect(body).toMatchObject({ model: 'qwen4-35b-a3b', enable_thinking: true });
+  expect(body).not.toHaveProperty('max_tokens');
+  expect(body).not.toHaveProperty('max_completion_tokens');
+  expect(logger.warn).not.toHaveBeenCalled();
+});
+
 it('embeds with the current Alibaba model at the configured gateway', async () => {
   const model = 'qwen3.7-text-embedding';
   const provider = await loadApiProvider('alibaba:embedding:' + model, { options });
