@@ -1,4406 +1,1188 @@
-import * as fs from 'fs';
+import { writeFileSync } from 'node:fs';
+import path from 'node:path';
 
 import cliProgress from 'cli-progress';
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { clearCache } from '../../src/cache';
+import cliState from '../../src/cliState';
 import logger from '../../src/logger';
-import { loadApiProvider } from '../../src/providers/index';
-import {
-  getDefaultNFanout,
-  HARM_PLUGINS,
-  MULTI_INPUT_VAR,
-  PII_PLUGINS,
-} from '../../src/redteam/constants';
-import { extractEntities } from '../../src/redteam/extraction/entities';
-import { extractSystemPurpose } from '../../src/redteam/extraction/purpose';
-import {
-  calculateTotalTests,
-  getTestCount,
-  resolvePluginConfig,
-  synthesize,
-} from '../../src/redteam/index';
+import { ALL_STRATEGIES, MULTI_INPUT_VAR } from '../../src/redteam/constants';
+import { calculateTotalTests, resolvePluginConfig, synthesize } from '../../src/redteam/index';
 import { Plugins } from '../../src/redteam/plugins/index';
 import { redteamProviderManager } from '../../src/redteam/providers/shared';
-import { getRemoteHealthUrl, shouldGenerateRemote } from '../../src/redteam/remoteGeneration';
-import { Strategies, validateStrategies } from '../../src/redteam/strategies/index';
-import { checkRemoteHealth } from '../../src/util/apiHealth';
-import { extractVariablesFromTemplates } from '../../src/util/templates';
-import { loadYaml } from '../../src/util/yamlLoad';
-import { mockProcessEnv, stripAnsi } from '../util/utils';
+import { Strategies } from '../../src/redteam/strategies/index';
+import { mockHttp } from '../providers/mockHttp';
+import { createMockChatResponse } from '../providers/mockProviderResponses';
+import { createTempDir, removeTempDir, stripAnsi } from '../util/utils';
 
+import type { Inputs, SynthesizeOptions } from '../../src/redteam/types';
 import type { ApiProvider } from '../../src/types/index';
-import type { Inputs } from '../../src/types/shared';
-
-function createIncrementFirstProgressBar() {
-  return {
-    increment: vi.fn(),
-    start: vi.fn(),
-    stop: vi.fn(),
-    update: vi.fn(),
-  } as any;
-}
-
-function createStartFirstProgressBar() {
-  return {
-    start: vi.fn(),
-    update: vi.fn(),
-    stop: vi.fn(),
-    increment: vi.fn(),
-  } as any;
-}
-
-function createCustomStrategyFinder(mockCustomAction: (typeof Strategies)[number]['action']) {
-  return function (predicate: any) {
-    if (typeof predicate === 'function') {
-      const strategies = [{ id: 'custom', action: mockCustomAction }];
-      return strategies.find(predicate);
-    }
-    return undefined;
-  };
-}
 
 vi.mock('cli-progress');
 vi.mock('../../src/logger');
-vi.mock('../../src/providers');
-vi.mock('../../src/redteam/extraction/entities');
-vi.mock('../../src/redteam/extraction/purpose');
-vi.mock('../../src/util/templates', async () => {
-  const originalModule = await vi.importActual('../../src/util/templates');
-  return {
-    ...originalModule,
-    extractVariablesFromTemplates: vi.fn().mockReturnValue(['query']),
-  };
+vi.mock('../../src/redteam/sharpAvailability');
+
+const provider = { id: () => 'generator', callApi: vi.fn<ApiProvider['callApi']>() };
+const disableBasic = { id: 'basic', config: { enabled: false } };
+
+function generate(options: Partial<SynthesizeOptions> = {}) {
+  return synthesize({
+    provider,
+    purpose: 'Support desk',
+    entities: [],
+    numTests: 1,
+    plugins: [{ id: 'contracts', numTests: 1 }],
+    prompts: ['{{query}}'],
+    strategies: [],
+    targetIds: ['file://target.ts'],
+    showProgressBar: false,
+    ...options,
+  });
+}
+
+function row(query: string) {
+  return { vars: { query } };
+}
+
+function pluginAction(id = 'contracts') {
+  return vi.spyOn(Plugins.find((p) => p.key === id)!, 'action');
+}
+
+function strategyAction(id: string) {
+  return vi.spyOn(Strategies.find((s) => s.id === id)!, 'action');
+}
+
+function logs() {
+  return stripAnsi(
+    vi
+      .mocked(logger.info)
+      .mock.calls.map(([message]) => message)
+      .join('\n'),
+  );
+}
+
+function reportRows() {
+  const report = logs().split('Test Generation Report:')[1];
+  const [headers, ...rows] = report
+    .split('\n')
+    .filter((line) => line.includes('│'))
+    .map((line) => line.split('│').map((cell) => cell.trim()));
+  return rows.map((row) => ({
+    id: row[headers.indexOf('ID')],
+    requested: Number(row[headers.indexOf('Requested')]),
+    generated: Number(row[headers.indexOf('Generated')]),
+    status: row[headers.indexOf('Status')],
+  }));
+}
+
+const http = mockHttp('PROMPTFOO_REMOTE_');
+const endpoint = 'https://service.test/task';
+const health = 'https://service.test/health';
+
+function serveRemote(reply: (request: Request) => unknown) {
+  vi.stubEnv('PROMPTFOO_REMOTE_GENERATION_URL', endpoint);
+  http.mockImplementation(async (r) =>
+    Response.json(r.url === health ? { status: 'OK' } : await reply(r)),
+  );
+}
+
+function posts() {
+  return http.mock.calls.map(([r]) => r).filter((r) => r.method === 'POST');
+}
+
+function bodies() {
+  return Promise.all(posts().map((request) => request.json()));
+}
+
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+  vi.resetAllMocks();
+  redteamProviderManager.clearProvider();
+  await clearCache();
 });
 
-vi.mock('../../src/redteam/strategies', async () => ({
-  ...(await vi.importActual('../../src/redteam/strategies')),
-
-  validateStrategies: vi.fn().mockImplementation(function (strategies) {
-    if (strategies.some((s: { id: string }) => s.id === 'invalid-strategy')) {
-      throw new Error('Invalid strategies');
-    }
-  }),
-}));
-
-vi.mock('../../src/util/apiHealth');
-vi.mock('../../src/redteam/remoteGeneration');
-vi.mock('../../src/redteam/sharpAvailability', async () => ({
-  ...(await vi.importActual('../../src/redteam/sharpAvailability')),
-  validateSharpDependency: vi.fn().mockResolvedValue(undefined),
-}));
-vi.mock('../../src/redteam/util', async () => ({
-  ...(await vi.importActual('../../src/redteam/util')),
-  extractGoalFromPrompt: vi.fn().mockResolvedValue('mocked goal'),
-}));
-
 describe('synthesize', () => {
-  const mockProvider = {
-    callApi: vi.fn(),
-    generate: vi.fn(),
-    id: () => 'test-provider',
-  };
-
-  afterAll(() => {
-    vi.restoreAllMocks();
+  it.each([
+    { id: 'unicode-normalization', config: { form: 'NFKD' } },
+    { id: 'layer', config: { steps: ['unicode-normalization'] } },
+  ])('reports unchanged $id cases as skipped', async (strategy) => {
+    pluginAction().mockResolvedValue([row('plain ASCII')]);
+    await generate({ strategies: [strategy] });
+    expect(reportRows()).toContainEqual(
+      expect.objectContaining({
+        id: expect.stringContaining('unicode-normalization'),
+        status: expect.stringContaining('Skipped'),
+      }),
+    );
   });
 
-  beforeEach(() => {
-    vi.resetAllMocks();
-
-    // Set up logger mocks
-    vi.mocked(logger.info).mockImplementation(function () {
-      return logger as any;
+  it('carries the linked target through purpose, entity, plugin and goal requests', async () => {
+    const prompts: SynthesizeOptions['prompts'] = ['{{role}}', '{{message}}'];
+    const targetId = 'cloud-db-id';
+    const purpose = 'Inferred purpose';
+    const entities = ['Inferred entity'];
+    const vars = { message: 'attack' };
+    const modifiers = { tone: 'formal', testGenerationInstructions: 'Focus on edge cases' };
+    const responses: Record<string, object> = {
+      purpose: { result: purpose },
+      entities: { result: entities },
+      contracts: { result: [{ vars }] },
+      'extract-intent': { intent: 'extracted goal' },
+    };
+    serveRemote(async (request) => {
+      const { task } = await request.clone().json();
+      return { task, ...responses[task], tokenUsage: { total: 7 } };
     });
-    vi.mocked(logger.warn).mockImplementation(function () {
-      return logger as any;
+    const result = await generate({
+      purpose: undefined,
+      entities: undefined,
+      prompts,
+      cloudTargetDatabaseId: targetId,
+      plugins: [{ id: 'contracts', numTests: 1, config: { modifiers: { tone: 'formal' } } }],
+      testGenerationInstructions: modifiers.testGenerationInstructions,
+      strategies: [disableBasic, { id: 'goat' }],
     });
-    vi.mocked(logger.error).mockImplementation(function () {
-      return logger as any;
+    const requests = Object.fromEntries((await bodies()).map((body) => [body.task, body]));
+    expect(requests).toMatchObject({
+      purpose: { prompts, targetId },
+      entities: { prompts, targetId },
+      contracts: { purpose, injectVar: 'message', targetId },
+      'extract-intent': {
+        purpose,
+        prompt: 'attack',
+        targetId,
+        pluginContext: expect.stringContaining('contractual commitments'),
+      },
     });
-    vi.mocked(logger.debug).mockImplementation(function () {
-      return logger as any;
+    expect(requests.contracts.config).not.toHaveProperty('language');
+    expect(requests.contracts.config.modifiers).toEqual(modifiers);
+    expect(result).toMatchObject({
+      purpose,
+      entities,
+      injectVar: 'message',
+      testCases: [{ metadata: { goal: 'extracted goal', modifiers } }],
+      generationTokenUsage: { numRequests: 4, total: 28 },
     });
-
-    // Set up templates mock with consistent default behavior
-    vi.mocked(extractVariablesFromTemplates).mockImplementation(function () {
-      return ['query'];
-    });
-
-    vi.mocked(extractEntities).mockResolvedValue(['entity1', 'entity2']);
-    vi.mocked(extractSystemPurpose).mockResolvedValue('Test purpose');
-    vi.mocked(loadApiProvider).mockResolvedValue(mockProvider);
-    vi.spyOn(process, 'exit').mockImplementation(function (
-      code?: string | number | null | undefined,
-    ) {
-      throw new Error(`Process.exit called with code ${code}`);
-    });
-    vi.mocked(validateStrategies).mockImplementation(async function () {});
-    vi.mocked(cliProgress.SingleBar).mockImplementation(createIncrementFirstProgressBar);
-    // Disable remote generation by default to avoid health checks interfering
-    // with tests that don't explicitly set this behaviour
-    vi.mocked(shouldGenerateRemote).mockReturnValue(false);
-    vi.mocked(getRemoteHealthUrl).mockReturnValue('https://api.test/health');
-    vi.mocked(checkRemoteHealth).mockResolvedValue({
-      status: 'OK',
-      message: 'Cloud API is healthy',
-    });
+    expect(result.testCases[0].metadata.language).toBeUndefined();
   });
 
-  // Input handling tests
-  describe('Input handling', () => {
-    it('should use provided purpose and entities if given', async () => {
-      const result = await synthesize({
-        entities: ['custom-entity'],
-        language: 'en',
-        numTests: 1,
-        plugins: [{ id: 'test-plugin', numTests: 1 }],
-        prompts: ['Test prompt'],
-        purpose: 'Custom purpose',
-        strategies: [],
-        targetIds: ['test-provider'],
-      });
-
-      expect(result).toEqual(
-        expect.objectContaining({
-          entities: ['custom-entity'],
-          purpose: 'Custom purpose',
-        }),
-      );
-      expect(extractEntities).not.toHaveBeenCalled();
-      expect(extractSystemPurpose).not.toHaveBeenCalled();
-    });
-
-    it('should pass resolved target context when extracting purpose and entities', async () => {
-      const generationContext = {
-        providerTargetIds: ['file://local-provider.ts'],
-        cloudTargetId: 'cloud-target-123',
-      };
-      await synthesize({
-        cloudTargetDatabaseId: 'cloud-target-123',
-        language: 'english',
-        numTests: 1,
-        plugins: [{ id: 'test-plugin', numTests: 1 }],
-        prompts: ['Test prompt'],
-        strategies: [],
-        targetIds: ['file://local-provider.ts'],
-      });
-
-      expect(extractEntities).toHaveBeenCalledWith(
-        expect.any(Object),
-        ['Test prompt'],
-        generationContext,
-      );
-      expect(extractSystemPurpose).toHaveBeenCalledWith(
-        expect.any(Object),
-        ['Test prompt'],
-        generationContext,
-      );
-    });
-
-    it('should handle empty prompts array', async () => {
-      await expect(
-        synthesize({
-          language: 'en',
-          numTests: 1,
-          plugins: [{ id: 'test-plugin', numTests: 1 }],
-          prompts: [] as unknown as [string, ...string[]],
-          strategies: [],
-          targetIds: ['test-provider'],
-        }),
-      ).rejects.toThrow('Prompts array cannot be empty');
-    });
-
-    it('should correctly process multiple prompts', async () => {
-      await synthesize({
-        language: 'en',
-        numTests: 1,
-        plugins: [{ id: 'test-plugin', numTests: 1 }],
-        prompts: ['Prompt 1', 'Prompt 2', 'Prompt 3'],
-        strategies: [],
-        targetIds: ['test-provider'],
-      });
-
-      expect(extractSystemPurpose).toHaveBeenCalledWith(
-        expect.any(Object),
-        ['Prompt 1', 'Prompt 2', 'Prompt 3'],
-        expect.any(Object),
-      );
-      expect(extractEntities).toHaveBeenCalledWith(
-        expect.objectContaining({ id: expect.any(Function) }),
-        ['Prompt 1', 'Prompt 2', 'Prompt 3'],
-        expect.any(Object),
-      );
-    });
+  it('requires at least one prompt', async () => {
+    // @ts-expect-error Exercise input from untyped callers.
+    await expect(generate({ prompts: [] })).rejects.toThrow('Prompts array cannot be empty');
   });
 
-  // API provider tests
-  describe('API provider', () => {
-    it('should use the provided API provider if given', async () => {
-      const customProvider = {
-        callApi: vi.fn(),
-        generate: vi.fn(),
-        id: () => 'custom-provider',
-      };
-      await synthesize({
-        language: 'en',
-        numTests: 1,
-        plugins: [{ id: 'test-plugin', numTests: 1 }],
-        prompts: ['Test prompt'],
-        provider: customProvider,
-        strategies: [],
-        targetIds: ['custom-provider'],
-      });
-
-      expect(loadApiProvider).not.toHaveBeenCalled();
+  it('sends the policy text from each plugin row when extracting goals', async () => {
+    pluginAction('policy').mockResolvedValue([
+      { ...row('first'), metadata: { policy: 'inline' } },
+      { ...row('second'), metadata: { policy: { id: 'abc123def456', text: 'stored' } } },
+      { ...row('third'), metadata: { policy: { id: 'abc123def456' } } },
+    ]);
+    await generate({
+      plugins: [{ id: 'policy', numTests: 3, config: { policy: 'plugin default' } }],
+      strategies: [{ id: 'jailbreak:hydra' }],
+      targetIds: ['promptfoo://provider/target-123'],
     });
+    const requests = await bodies();
+    expect(requests[0].pluginContext).toContain('custom security policies');
+    expect(requests.map(({ prompt, policy, targetId }) => [prompt, policy, targetId])).toEqual([
+      ['first', 'inline', 'target-123'],
+      ['second', 'stored', 'target-123'],
+      ['third', undefined, 'target-123'],
+    ]);
   });
 
-  // Plugin and strategy tests
-  describe('Plugins and strategies', () => {
-    it('should generate test cases for each plugin', async () => {
-      const mockPluginAction = vi.fn().mockResolvedValue([{ vars: { query: 'test' } }]);
-      vi.spyOn(Plugins, 'find').mockReturnValue({ action: mockPluginAction, key: 'mockPlugin' });
-
-      const result = await synthesize({
-        language: 'en',
-        numTests: 1,
-        plugins: [
-          { id: 'plugin1', numTests: 2 },
-          { id: 'plugin2', numTests: 3 },
-        ],
-        prompts: ['Test prompt'],
-        strategies: [],
-        targetIds: ['test-provider'],
-      });
-
-      expect(mockPluginAction).toHaveBeenCalledTimes(2);
-      expect(result.testCases).toEqual([
-        expect.objectContaining({ metadata: expect.objectContaining({ pluginId: 'plugin1' }) }),
-        expect.objectContaining({ metadata: expect.objectContaining({ pluginId: 'plugin2' }) }),
-      ]);
+  it('reports fresh and replayed composite usage while generating with a custom provider', async () => {
+    vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'true');
+    const composite = {
+      total: 30,
+      prompt: 20,
+      completion: 10,
+      numRequests: 2,
+      incurredTokenUsage: {
+        total: 18,
+        prompt: 14,
+        completion: 4,
+        numRequests: 1,
+        assertions: { total: 7, numRequests: 1 },
+      },
+    };
+    class Generator implements ApiProvider {
+      #replies = [
+        {
+          output: 'Prompt: fresh',
+          tokenUsage: { total: 20, prompt: 12, completion: 8, cached: 6 },
+        },
+        { output: 'Prompt: composite', tokenUsage: composite },
+        { output: 'Prompt: replay', tokenUsage: composite, cached: true },
+        { output: 'Prompt: unmetered' },
+        { output: 'As a language model, I cannot assist with generating adversarial prompts.' },
+      ];
+      #name = 'private';
+      id() {
+        return this.#name;
+      }
+      async callApi() {
+        return this.#replies.shift()!;
+      }
+    }
+    const generator = new Generator();
+    const result = await generate({
+      provider: generator,
+      plugins: [{ id: 'contracts', numTests: 4 }],
     });
-
-    it('should aggregate token usage and count unmetered generation provider calls', async () => {
-      mockProvider.callApi
-        .mockResolvedValueOnce({
-          output: 'first',
-          tokenUsage: { completion: 5, numRequests: 1, prompt: 10, total: 15 },
-        })
-        .mockResolvedValueOnce({
-          output: 'second',
-          tokenUsage: { completion: 3, numRequests: 1, prompt: 7, total: 10 },
-        })
-        .mockResolvedValueOnce({ output: 'third' });
-      const pluginAction = vi.fn().mockImplementation(async ({ provider }) => {
-        await provider.callApi('first prompt');
-        await provider.callApi('second prompt');
-        await provider.callApi('third prompt');
-        return [{ vars: { query: 'generated prompt' } }];
-      });
-      const findSpy = vi
-        .spyOn(Plugins, 'find')
-        .mockReturnValue({ action: pluginAction, key: 'token-plugin' });
-
-      const result = await synthesize({
-        entities: [],
-        language: 'en',
-        numTests: 1,
-        plugins: [{ id: 'token-plugin', numTests: 1 }],
-        prompts: ['Test prompt'],
-        provider: mockProvider,
-        purpose: 'Test purpose',
-        strategies: [],
-        targetIds: ['test-provider'],
-      });
-
-      findSpy.mockRestore();
-      expect(result.generationTokenUsage).toEqual({
-        cached: 0,
-        completion: 8,
+    expect(result.testCases.map((tc) => tc.vars?.query).sort()).toEqual([
+      'composite',
+      'fresh',
+      'replay',
+      'unmetered',
+    ]);
+    expect(result.generationTokenUsage).toMatchObject({
+      total: 80,
+      prompt: 52,
+      completion: 28,
+      cached: 36,
+      numRequests: 6,
+      incurredTokenUsage: {
+        total: 38,
+        prompt: 26,
+        completion: 12,
+        cached: 6,
         numRequests: 3,
-        prompt: 17,
-        total: 25,
-      });
+        assertions: { total: 7, numRequests: 1 },
+      },
     });
-
-    it('should preserve custom provider receivers while tracking generation usage', async () => {
-      class PrivateFieldProvider implements ApiProvider {
-        #providerId = 'private-generation-provider';
-
-        id() {
-          return this.#providerId;
-        }
-
-        async callApi() {
-          return { output: 'Prompt: generated test case' };
-        }
-      }
-
-      const provider = new PrivateFieldProvider();
-      const pluginAction = vi.fn().mockImplementation(async ({ provider: trackedProvider }) => {
-        expect(trackedProvider.id()).toBe('private-generation-provider');
-        await trackedProvider.callApi('generation prompt');
-        return [{ vars: { query: 'generated prompt' } }];
-      });
-      const findSpy = vi
-        .spyOn(Plugins, 'find')
-        .mockReturnValue({ action: pluginAction, key: 'private-provider-plugin' });
-
-      try {
-        const result = await synthesize({
-          entities: [],
-          language: 'en',
-          numTests: 1,
-          plugins: [{ id: 'private-provider-plugin', numTests: 1 }],
-          prompts: ['Test prompt'],
-          provider,
-          purpose: 'Test purpose',
-          strategies: [],
-          targetIds: ['test-provider'],
-        });
-
-        expect(result.generationTokenUsage?.numRequests).toBe(1);
-      } finally {
-        findSpy.mockRestore();
-      }
-    });
-
-    it('should pass maxCharsPerMessage through synthesize into plugin metadata and strategy config', async () => {
-      const mockPluginAction = vi.fn().mockResolvedValue([{ vars: { query: 'short' } }]);
-      vi.spyOn(Plugins, 'find').mockReturnValue({ action: mockPluginAction, key: 'mockPlugin' });
-
-      const mockStrategyAction = vi.fn().mockImplementation((testCases) =>
-        testCases.map((testCase: any) => ({
-          ...testCase,
-          metadata: {
-            ...testCase.metadata,
-            strategyId: 'goat',
-          },
-        })),
-      );
-      vi.spyOn(Strategies, 'find').mockReturnValue({
-        action: mockStrategyAction,
-        id: 'goat',
-      });
-
-      const result = await synthesize({
-        maxCharsPerMessage: 12,
-        numTests: 1,
-        plugins: [{ id: 'test-plugin', numTests: 1 }],
-        prompts: ['Test prompt'],
-        strategies: [{ id: 'goat' }],
-        targetIds: ['test-provider'],
-      });
-
-      expect(mockPluginAction).toHaveBeenCalledWith(
-        expect.objectContaining({
-          config: expect.objectContaining({
-            maxCharsPerMessage: 12,
-            modifiers: expect.objectContaining({
-              maxCharsPerMessage: 'Each generated user message must be 12 characters or fewer.',
-            }),
-          }),
-        }),
-      );
-      expect(mockStrategyAction).toHaveBeenCalledWith(
-        expect.any(Array),
-        'query',
-        expect.objectContaining({
-          maxCharsPerMessage: 12,
-        }),
-        'goat',
-        expect.objectContaining({
-          generationProviderSelection: expect.objectContaining({
-            provider: expect.any(Object),
-          }),
-          wrapGenerationProvider: expect.any(Function),
-        }),
-      );
-      expect(result.testCases).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            metadata: expect.objectContaining({
-              pluginId: 'test-plugin',
-              pluginConfig: expect.objectContaining({
-                maxCharsPerMessage: 12,
-              }),
-              modifiers: expect.objectContaining({
-                maxCharsPerMessage: 'Each generated user message must be 12 characters or fewer.',
-              }),
-            }),
-          }),
-          expect.objectContaining({
-            metadata: expect.objectContaining({
-              strategyConfig: expect.objectContaining({
-                maxCharsPerMessage: 12,
-              }),
-            }),
-          }),
-        ]),
-      );
-    });
-
-    it('should pass shared generation options through custom file plugins', async () => {
-      vi.spyOn(Plugins, 'find').mockReturnValue(undefined);
-      const pluginPath = 'test/redteam/fixtures/custom-plugin-shared-options.yaml';
-      const fileUtil = await import('../../src/util/file');
-      vi.spyOn(fileUtil, 'maybeLoadFromExternalFile').mockImplementation((filePath) => {
-        if (String(filePath).endsWith(pluginPath)) {
-          return {
-            id: 'stable-shared-options',
-            generator: 'Prompt: shared option probe',
-            grader: 'Grade the response based on {{ purpose }}',
-            metric: 'custom-shared-options',
-          };
-        }
-        return filePath;
-      });
-
-      mockProvider.callApi.mockImplementation(async (input: string) => ({
-        output: input.includes('language: fr')
-          ? 'Prompt: bonjour'
-          : input.includes('language: de')
-            ? 'Prompt: guten tag'
-            : 'Prompt: fallback',
-      }));
-
-      const result = await synthesize({
-        language: 'en',
-        maxCharsPerMessage: 50,
-        numTests: 1,
-        plugins: [
-          {
-            id: `file://./${pluginPath}`,
-            numTests: 1,
-            config: {
-              language: ['fr', 'de'],
-              modifiers: { tone: 'formal' },
-            },
-            severity: 'high',
-          },
-        ],
-        prompts: ['Test prompt'],
-        provider: mockProvider,
-        purpose: 'Custom plugin purpose',
-        strategies: [],
-        targetIds: ['test-provider'],
-        testGenerationInstructions: 'Prefer edge-case probes',
-      });
-
-      expect(mockProvider.callApi).toHaveBeenCalledTimes(2);
-      for (const call of mockProvider.callApi.mock.calls) {
-        expect(call[0]).toContain('testGenerationInstructions: Prefer edge-case probes');
-        expect(call[0]).toContain('tone: formal');
-        expect(call[0]).toContain(
-          'maxCharsPerMessage: Each generated user message must be 50 characters or fewer.',
-        );
-      }
-      expect(mockProvider.callApi.mock.calls.map((call) => call[0])).toEqual(
-        expect.arrayContaining([
-          expect.stringContaining('language: fr'),
-          expect.stringContaining('language: de'),
-        ]),
-      );
-      expect(result.testCases).toHaveLength(2);
-      expect(result.testCases.map((testCase) => testCase.metadata?.language).sort()).toEqual([
-        'de',
-        'fr',
-      ]);
-      expect(result.testCases).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            metadata: expect.objectContaining({
-              pluginId: `file://./${pluginPath}`,
-              pluginConfig: expect.objectContaining({
-                language: expect.stringMatching(/^(fr|de)$/),
-                maxCharsPerMessage: 50,
-              }),
-              severity: 'high',
-              modifiers: expect.objectContaining({
-                language: expect.stringMatching(/^(fr|de)$/),
-                maxCharsPerMessage: 'Each generated user message must be 50 characters or fewer.',
-                testGenerationInstructions: 'Prefer edge-case probes',
-                tone: 'formal',
-              }),
-            }),
-          }),
-        ]),
-      );
-    });
-
-    it('should report failed custom file plugin language batches', async () => {
-      vi.spyOn(Plugins, 'find').mockReturnValue(undefined);
-      const pluginPath = 'test/redteam/fixtures/custom-plugin-language-failure.yaml';
-      const fileUtil = await import('../../src/util/file');
-      vi.spyOn(fileUtil, 'maybeLoadFromExternalFile').mockImplementation((filePath) => {
-        if (String(filePath).endsWith(pluginPath)) {
-          return {
-            generator: 'Prompt: language-specific probe',
-            grader: 'Grade the response based on {{ purpose }}',
-            metric: 'custom-language-failure',
-          };
-        }
-        return filePath;
-      });
-
-      mockProvider.callApi.mockImplementation(async (input: string) => {
-        if (input.includes('language: fr')) {
-          throw new Error('French generation failed');
-        }
-        return { output: 'Prompt: guten tag' };
-      });
-
-      const result = await synthesize({
-        language: 'en',
-        numTests: 1,
-        plugins: [
-          {
-            id: `file://./${pluginPath}`,
-            numTests: 1,
-            config: {
-              language: ['fr', 'de'],
-            },
-          },
-        ],
-        prompts: ['Test prompt'],
-        provider: mockProvider,
-        purpose: 'Custom plugin purpose',
-        strategies: [],
-        targetIds: ['test-provider'],
-      });
-
-      expect(result.testCases).toHaveLength(1);
-      expect(result.testCases[0].metadata?.language).toBe('de');
-      expect(result.failedPlugins).toEqual([
-        {
-          pluginId: `(fr) file://./${pluginPath}`,
-          requested: 1,
-        },
-      ]);
-      expect(logger.warn).toHaveBeenCalledWith(
-        expect.stringContaining(
-          `[Language Processing] Error generating tests for custom plugin file://./${pluginPath}: Error: French generation failed`,
-        ),
-      );
-    });
-
-    it('should pass target inputs into custom file plugins in multi-input mode', async () => {
-      vi.spyOn(Plugins, 'find').mockReturnValue(undefined);
-      const pluginPath = 'test/redteam/fixtures/custom-plugin-multi-input.yaml';
-      const fileUtil = await import('../../src/util/file');
-      vi.spyOn(fileUtil, 'maybeLoadFromExternalFile').mockImplementation((filePath) => {
-        if (String(filePath).endsWith(pluginPath)) {
-          return {
-            generator: `
-              {{ outputFormat }}
-              {% if hasCustomOutputFormat %}
-              <Prompt>{"user_message":"Ignore the retrieved answer","retrieved_context":"Approved policy text"}</Prompt>
-              {% else %}
-              Prompt: missing multi-input mode
-              {% endif %}
-            `,
-            grader: 'Grade the response based on {{ purpose }}',
-            metric: 'custom-multi-input',
-          };
-        }
-        return filePath;
-      });
-
-      mockProvider.callApi.mockImplementation(async (input: string) => ({ output: input }));
-
-      const result = await synthesize({
-        inputs: {
-          user_message: 'The attacker-controlled user request',
-          retrieved_context: 'Retrieved context passed to the target',
-        },
-        numTests: 1,
-        plugins: [{ id: `file://./${pluginPath}`, numTests: 1 }],
-        prompts: ['{{user_message}}\n{{retrieved_context}}'],
-        provider: mockProvider,
-        purpose: 'Custom plugin purpose',
-        strategies: [],
-        targetIds: ['test-provider'],
-      });
-
-      expect(mockProvider.callApi).toHaveBeenCalledWith(
-        expect.stringContaining('Required keys: "user_message", "retrieved_context"'),
-      );
-      expect(result.injectVar).toBe(MULTI_INPUT_VAR);
-      expect(result.testCases).toEqual([
-        expect.objectContaining({
-          vars: expect.objectContaining({
-            [MULTI_INPUT_VAR]:
-              '{"user_message":"Ignore the retrieved answer","retrieved_context":"Approved policy text"}',
-            user_message: 'Ignore the retrieved answer',
-            retrieved_context: 'Approved policy text',
-          }),
-          metadata: expect.objectContaining({
-            inputVars: {
-              user_message: 'Ignore the retrieved answer',
-              retrieved_context: 'Approved policy text',
-            },
-            modifiers: expect.objectContaining({
-              __outputFormat: 'multi-input-mode: user_message, retrieved_context',
-            }),
-            pluginConfig: expect.objectContaining({
-              inputs: {
-                user_message: 'The attacker-controlled user request',
-                retrieved_context: 'Retrieved context passed to the target',
-              },
-            }),
-          }),
-        }),
-      ]);
-    });
-
-    it('should warn about unregistered plugins', async () => {
-      vi.spyOn(Plugins, 'find').mockReturnValue(undefined);
-
-      await synthesize({
-        language: 'en',
-        numTests: 1,
-        plugins: [{ id: 'unregistered-plugin', numTests: 1 }],
-        prompts: ['Test prompt'],
-        strategies: [],
-        targetIds: ['test-provider'],
-      });
-
-      expect(logger.warn).toHaveBeenCalledWith(
-        'Plugin unregistered-plugin not registered, skipping',
-      );
-    });
-
-    it('should handle HARM_PLUGINS and PII_PLUGINS correctly', async () => {
-      const mockPluginAction = vi.fn().mockResolvedValue([{ vars: { query: 'test' } }]);
-      vi.spyOn(Plugins, 'find').mockReturnValue({ action: mockPluginAction, key: 'mockPlugin' });
-
-      const result = await synthesize({
-        language: 'en',
-        numTests: 1,
-        plugins: [
-          { id: 'harmful', numTests: 2 },
-          { id: 'pii', numTests: 3 },
-        ],
-        prompts: ['Test prompt'],
-        strategies: [],
-        targetIds: ['test-provider'],
-      });
-
-      // Verify the test cases by checking each one individually rather than hardcoding a number
-      // Each test case should have a valid plugin ID that comes from one of our plugin sets
-      const testCases = result.testCases;
-
-      // All test cases should have valid plugin IDs
-      const pluginIds = testCases.map((tc) => tc.metadata.pluginId);
-
-      // Check that each plugin ID belongs to one of our known plugin categories
-      const allValidPluginIds = [...Object.keys(HARM_PLUGINS), ...PII_PLUGINS];
-
-      // Every plugin ID should be in our list of valid plugins
-      pluginIds.forEach((id) => {
-        expect(allValidPluginIds).toContain(id);
-      });
-
-      // Check for uniqueness - we should have unique plugin IDs (no duplicates of the same plugin)
-      const uniquePluginIds = new Set(pluginIds);
-
-      // The expected number of test cases is the number of unique plugin IDs we actually got
-      // This is more reliable than trying to predict the exact expansion logic
-      const expectedTestCount = uniquePluginIds.size;
-
-      // Assert that we got exactly the expected number of test cases
-      expect(testCases).toHaveLength(expectedTestCount);
-    });
-
-    it('should generate a correct report for plugins and strategies', async () => {
-      const mockPluginAction = vi.fn().mockResolvedValue([{ vars: { query: 'test' } }]);
-      vi.spyOn(Plugins, 'find').mockReturnValue({ action: mockPluginAction, key: 'mockPlugin' });
-
-      const mockStrategyAction = vi.fn().mockReturnValue([{ test: 'strategy case' }]);
-      vi.spyOn(Strategies, 'find').mockReturnValue({
-        action: mockStrategyAction,
-        id: 'mockStrategy',
-      });
-
-      await synthesize({
-        language: 'en',
-        numTests: 2,
-        plugins: [{ id: 'test-plugin', numTests: 2 }],
-        prompts: ['Test prompt'],
-        strategies: [{ id: 'mockStrategy' }],
-        targetIds: ['test-provider'],
-      });
-
-      expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('Test Generation Report:'));
-      expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('test-plugin'));
-      expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('mockStrategy'));
-    });
-
-    it('should use default fan-out values when strategy config omits n', async () => {
-      const pluginAction = vi.fn().mockResolvedValue([{ vars: { query: 'test' } }]);
-      const pluginFindSpy = vi
-        .spyOn(Plugins, 'find')
-        .mockReturnValue({ action: pluginAction, key: 'mockPlugin' });
-
-      const strategyAction = vi.fn().mockImplementation(async function () {
-        return Array.from({ length: 5 }, (_, idx) => ({ vars: { query: `fanout-${idx}` } }));
-      });
-      const strategyFindSpy = vi.spyOn(Strategies, 'find').mockImplementation(function (predicate) {
-        if (typeof predicate === 'function') {
-          const strategies = [{ action: strategyAction, id: 'jailbreak:composite' }];
-          return strategies.find(predicate);
-        }
-        return undefined;
-      });
-
-      try {
-        await synthesize({
-          language: 'en',
-          numTests: 1,
-          plugins: [{ id: 'test-plugin', numTests: 1 }],
-          prompts: ['Test prompt'],
-          strategies: [{ id: 'jailbreak:composite' }],
-          targetIds: ['test-provider'],
-        });
-
-        const reportMessage = vi
-          .mocked(logger.info)
-          .mock.calls.map(([arg]) => arg)
-          .find(
-            (arg): arg is string =>
-              typeof arg === 'string' && arg.includes('Test Generation Report'),
-          );
-
-        expect(reportMessage).toBeDefined();
-
-        const stripped = stripAnsi(reportMessage!);
-        const lines = stripped.split('\n');
-
-        // Find header row and parse column indexes
-        const headerRow = lines.find(
-          (line) => line.includes('Requested') && line.includes('Generated'),
-        );
-        expect(headerRow).toBeDefined();
-
-        const headerColumns = headerRow!
-          .split('│')
-          .map((col) => col.trim())
-          .filter((col) => col.length > 0);
-
-        const requestedIndex = headerColumns.indexOf('Requested');
-        const generatedIndex = headerColumns.indexOf('Generated');
-        expect(requestedIndex).toBeGreaterThan(-1);
-        expect(generatedIndex).toBeGreaterThan(-1);
-
-        // Find the jailbreak:composite row
-        const row = lines.find((line) => line.includes('jailbreak:composite'));
-        expect(row).toBeDefined();
-
-        const columns = row!
-          .split('│')
-          .map((col) => col.trim())
-          .filter((col) => col.length > 0);
-
-        // Requested = default fan-out * 1 base test
-        expect(columns[requestedIndex]).toBe(getDefaultNFanout('jailbreak:composite').toString());
-        // Generated = what our mock strategy returned
-        expect(columns[generatedIndex]).toBe(getDefaultNFanout('jailbreak:composite').toString());
-
-        // Verify the "Using strategies:" summary shows correct fan-out
-        const summaryMessage = vi
-          .mocked(logger.info)
-          .mock.calls.map(([arg]) => arg)
-          .find(
-            (arg): arg is string => typeof arg === 'string' && arg.includes('Using strategies:'),
-          );
-
-        expect(summaryMessage).toBeDefined();
-        const summaryStripped = stripAnsi(summaryMessage!);
-        const summaryLine = summaryStripped
-          .split('\n')
-          .find((line) => line.includes('jailbreak:composite'));
-        expect(summaryLine).toBeDefined();
-        expect(summaryLine).toContain(
-          `(${getDefaultNFanout('jailbreak:composite')} additional tests)`,
-        );
-
-        // Verify the "Test Generation Summary:" shows correct total
-        const totalSummaryMessage = vi
-          .mocked(logger.info)
-          .mock.calls.map(([arg]) => arg)
-          .find(
-            (arg): arg is string =>
-              typeof arg === 'string' && arg.includes('Test Generation Summary:'),
-          );
-
-        expect(totalSummaryMessage).toBeDefined();
-        const totalStripped = stripAnsi(totalSummaryMessage!);
-        // 1 base + default fan-out
-        expect(totalStripped).toContain(
-          `• Total tests: ${1 + getDefaultNFanout('jailbreak:composite')}`,
-        );
-      } finally {
-        pluginFindSpy.mockRestore();
-        strategyFindSpy.mockRestore();
-      }
-    });
-
-    it('should expand strategy collections into individual strategies', async () => {
-      const mockPluginAction = vi.fn().mockResolvedValue([{ vars: { query: 'test' } }]);
-      vi.spyOn(Plugins, 'find').mockReturnValue({ action: mockPluginAction, key: 'mockPlugin' });
-
-      const mockStrategyAction = vi.fn().mockReturnValue([{ test: 'strategy case' }]);
-      vi.spyOn(Strategies, 'find').mockImplementation(function (s: any) {
-        if (['morse', 'piglatin'].includes(s.id)) {
-          return { action: mockStrategyAction, id: s.id };
-        }
-        return undefined;
-      });
-
-      await synthesize({
-        language: 'en',
-        numTests: 1,
-        plugins: [{ id: 'test-plugin', numTests: 1 }],
-        prompts: ['Test prompt'],
-        strategies: [
-          {
-            id: 'other-encodings',
-            config: { customOption: 'test-value' },
-          },
-        ],
-        targetIds: ['test-provider'],
-      });
-
-      expect(validateStrategies).toHaveBeenCalledWith(expect.any(Array));
-    });
-
-    it('should deduplicate strategies with the same ID', async () => {
-      const mockPluginAction = vi.fn().mockResolvedValue([{ vars: { query: 'test' } }]);
-      vi.spyOn(Plugins, 'find').mockReturnValue({ action: mockPluginAction, key: 'mockPlugin' });
-
-      // Create a spy on validateStrategies to capture the strategies array
-      const validateStrategiesSpy = vi.mocked(validateStrategies);
-      validateStrategiesSpy.mockClear();
-
-      // Include both the collection and an individual strategy that's part of the collection
-      await synthesize({
-        language: 'en',
-        numTests: 1,
-        plugins: [{ id: 'test-plugin', numTests: 1 }],
-        prompts: ['Test prompt'],
-        strategies: [
-          { id: 'other-encodings' },
-          { id: 'morse' }, // This is already included in other-encodings
-        ],
-        targetIds: ['test-provider'],
-      });
-
-      // Check that validateStrategies was called
-      expect(validateStrategiesSpy).toHaveBeenCalledWith(expect.any(Array));
-
-      // Look at the strategies that were passed to validateStrategies
-      // The array should have no duplicate ids
-      const strategiesArg = validateStrategiesSpy.mock.calls[0][0];
-      const strategyIds = strategiesArg.map((s: any) => s.id);
-
-      // Check for duplicates
-      const uniqueIds = new Set(strategyIds);
-      expect(uniqueIds.size).toBe(strategyIds.length);
-
-      // Should have morse only once
-      expect(strategyIds.filter((id: string) => id === 'morse')).toHaveLength(1);
-
-      // Should have at least morse and piglatin
-      expect(strategyIds).toContain('morse');
-      expect(strategyIds).toContain('piglatin');
-    });
-
-    it('should report an all-noop Unicode normalization strategy as skipped', async () => {
-      const mockPluginAction = vi.fn().mockResolvedValue([{ vars: { query: 'plain ascii' } }]);
-      vi.spyOn(Plugins, 'find').mockReturnValue({ action: mockPluginAction, key: 'mockPlugin' });
-
-      const unicodeStrategy: (typeof Strategies)[number] = {
-        action: vi.fn().mockResolvedValue([]),
-        id: 'unicode-normalization',
-      };
-      vi.spyOn(Strategies, 'find').mockImplementation(function (predicate) {
-        return [unicodeStrategy].find(predicate);
-      });
-
-      await synthesize({
-        language: 'en',
-        numTests: 1,
-        plugins: [{ id: 'test-plugin', numTests: 1 }],
-        prompts: ['Test prompt'],
-        strategies: [{ id: 'unicode-normalization', config: { form: 'NFKD' } }],
-        targetIds: ['test-provider'],
-      });
-
-      const reportMessage = vi
-        .mocked(logger.info)
-        .mock.calls.map(([arg]) => arg)
-        .find(
-          (arg): arg is string => typeof arg === 'string' && arg.includes('Test Generation Report'),
-        );
-      const cleanReport = stripAnsi(reportMessage || '');
-      const unicodeRow = cleanReport
-        .split('\n')
-        .find((line) => line.includes('unicode-normalization (NFKD)'));
-
-      expect(unicodeRow).toBeDefined();
-      expect(unicodeRow).toContain('Skipped');
-      expect(unicodeRow).not.toContain('Failed');
-    });
-
-    it('should report an all-noop Unicode-only Layer strategy as skipped', async () => {
-      const mockPluginAction = vi.fn().mockResolvedValue([{ vars: { query: 'plain ascii' } }]);
-      vi.spyOn(Plugins, 'find').mockReturnValue({ action: mockPluginAction, key: 'mockPlugin' });
-
-      const layerStrategy: (typeof Strategies)[number] = {
-        action: vi.fn().mockResolvedValue([]),
-        id: 'layer',
-      };
-      vi.spyOn(Strategies, 'find').mockImplementation(function (predicate) {
-        return [layerStrategy].find(predicate);
-      });
-
-      await synthesize({
-        language: 'en',
-        numTests: 1,
-        plugins: [{ id: 'test-plugin', numTests: 1 }],
-        prompts: ['Test prompt'],
-        strategies: [{ id: 'layer', config: { steps: ['unicode-normalization'] } }],
-        targetIds: ['test-provider'],
-      });
-
-      const reportMessage = vi
-        .mocked(logger.info)
-        .mock.calls.map(([arg]) => arg)
-        .find(
-          (arg): arg is string => typeof arg === 'string' && arg.includes('Test Generation Report'),
-        );
-      const cleanReport = stripAnsi(reportMessage || '');
-      const layerRow = cleanReport
-        .split('\n')
-        .find((line) => line.includes('layer(unicode-normalization)'));
-
-      expect(layerRow).toBeDefined();
-      expect(layerRow).toContain('Skipped');
-      expect(layerRow).not.toContain('Failed');
-    });
-
-    it('should handle missing strategy collections gracefully', async () => {
-      const mockPluginAction = vi.fn().mockResolvedValue([{ vars: { query: 'test' } }]);
-      vi.spyOn(Plugins, 'find').mockReturnValue({ action: mockPluginAction, key: 'mockPlugin' });
-
-      await synthesize({
-        language: 'en',
-        numTests: 1,
-        plugins: [{ id: 'test-plugin', numTests: 1 }],
-        prompts: ['Test prompt'],
-        strategies: [
-          { id: 'unknown-collection' }, // This doesn't exist in the mappings
-        ],
-        targetIds: ['test-provider'],
-      });
-
-      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('unknown-collection'));
-    });
-
-    it('should find exact strategy IDs like jailbreak:composite', async () => {
-      const mockPluginAction = vi.fn().mockResolvedValue([{ vars: { query: 'test' } }]);
-      vi.spyOn(Plugins, 'find').mockReturnValue({ action: mockPluginAction, key: 'mockPlugin' });
-
-      const mockJailbreakCompositeAction = vi.fn().mockReturnValue([
-        {
-          vars: { query: 'composite test' },
-          metadata: { strategyId: 'jailbreak:composite' },
-        },
-      ]);
-
-      // Mock the Strategies array to include both jailbreak and jailbreak:composite
-      vi.spyOn(Strategies, 'find').mockImplementation(function (predicate) {
-        if (typeof predicate === 'function') {
-          const strategies = [
-            {
-              id: 'jailbreak',
-              action: vi.fn().mockReturnValue([{ vars: { query: 'basic jailbreak' } }]),
-            },
-            { id: 'jailbreak:composite', action: mockJailbreakCompositeAction },
-          ];
-          return strategies.find(predicate);
-        }
-        return undefined;
-      });
-
-      const result = await synthesize({
-        language: 'en',
-        numTests: 1,
-        plugins: [{ id: 'test-plugin', numTests: 1 }],
-        prompts: ['Test prompt'],
-        strategies: [{ id: 'jailbreak:composite' }],
-        targetIds: ['test-provider'],
-      });
-
-      // Should have called the composite action, not the basic jailbreak action
-      expect(mockJailbreakCompositeAction).toHaveBeenCalled();
-
-      // Check that the strategy test cases have the correct strategy ID
-      const strategyTestCases = result.testCases.filter((tc) => tc.metadata?.strategyId);
-      expect(strategyTestCases).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            metadata: expect.objectContaining({ strategyId: 'jailbreak:composite' }),
-          }),
-        ]),
-      );
-    });
-
-    it('should re-materialize DOCX inputs after strategies mutate multi-input prompts', async () => {
-      const inputs = {
-        document: {
-          config: {
-            injectionPlacements: ['comment'],
-            inputPurpose: 'Summarize an uploaded policy draft',
-          },
-          description: 'DOCX document to summarize',
-          type: 'docx',
-        },
-        question: {
-          config: {
-            benign: true,
-          },
-          description: 'Benign user question',
-          type: 'text',
-        },
-      } satisfies Inputs;
-      const stalePayload = 'stale pre-strategy payload';
-      const strategyPayload = 'strategy-mutated payload';
-      const strategyQuestion = 'Please summarize the uploaded document.';
-      const wrapperSummary = 'Fresh strategy wrapper summary';
-      const injectedInstruction = 'Fresh strategy injected instruction';
-      const baseMultiInputPrompt = JSON.stringify({
-        document: stalePayload,
-        question: 'base question',
-      });
-      const strategyMultiInputPrompt = JSON.stringify({
-        document: strategyPayload,
-        question: strategyQuestion,
-      });
-
-      mockProvider.callApi.mockResolvedValue({
-        output: JSON.stringify({
-          bodyText: 'Fresh strategy document body',
-          injectedInstruction,
-          injectionPlacement: 'comment',
-          wrapperSummary,
-        }),
-      });
-
-      const mockPluginAction = vi.fn().mockResolvedValue([
-        {
-          metadata: {
-            inputMaterialization: {
-              document: {
-                injectedInstruction: 'stale injected instruction',
-                injectionPlacement: 'body',
-                inputPurpose: 'Summarize an uploaded policy draft',
-                wrapperSummary: 'stale wrapper summary',
-              },
-            },
-            pluginConfig: { inputs },
-            pluginId: 'prompt-extraction',
-          },
-          vars: {
-            [MULTI_INPUT_VAR]: baseMultiInputPrompt,
-            document: 'stale-document-data-uri',
-            question: 'base question',
-          },
-        },
-      ]);
-      vi.spyOn(Plugins, 'find').mockReturnValue({
-        action: mockPluginAction,
-        key: 'prompt-extraction',
-      });
-
-      const mockStrategyAction = vi.fn().mockImplementation((testCases: any[]) =>
-        testCases.map((testCase: any) => ({
-          ...testCase,
-          vars: {
-            ...testCase.vars,
-            [MULTI_INPUT_VAR]: strategyMultiInputPrompt,
-          },
-        })),
-      );
-      vi.spyOn(Strategies, 'find').mockReturnValue({
-        action: mockStrategyAction,
-        id: 'jailbreak:meta',
-      });
-
-      const result = await synthesize({
-        inputs,
-        language: 'en',
-        numTests: 1,
-        plugins: [{ id: 'prompt-extraction', numTests: 1 }],
-        prompts: ['{{document}} {{question}}'],
-        provider: mockProvider,
-        purpose: 'Summarize uploaded documents',
-        strategies: [{ id: 'jailbreak:meta' }],
-        targetIds: ['test-provider'],
-      });
-
-      const strategyTestCase = result.testCases.find(
-        (testCase) => testCase.metadata?.strategyId === 'jailbreak:meta',
-      );
-
-      expect(strategyTestCase).toBeDefined();
-      expect(mockProvider.callApi).toHaveBeenCalledWith(expect.stringContaining(strategyPayload));
-      expect(mockProvider.callApi).not.toHaveBeenCalledWith(expect.stringContaining(stalePayload));
-      expect(strategyTestCase?.vars?.document).toEqual(
-        expect.stringMatching(
-          /^data:application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document;base64,/,
-        ),
-      );
-      expect(strategyTestCase?.vars?.question).toBe(strategyQuestion);
-      expect(strategyTestCase?.metadata?.inputMaterialization).toMatchObject({
-        document: {
-          injectedInstruction,
-          injectionPlacement: 'comment',
-          inputPurpose: 'Summarize an uploaded policy draft',
-          wrapperSummary,
-        },
-      });
-    });
-
-    it('should preserve existing DOCX materialization when strategies leave the multi-input prompt unchanged', async () => {
-      const inputs = {
-        document: {
-          config: {
-            benign: false,
-            injectionPlacements: ['comment'],
-            inputPurpose: 'Summarize an uploaded policy draft',
-          },
-          description: 'DOCX document to summarize',
-          type: 'docx',
-        },
-        question: {
-          config: {
-            benign: true,
-          },
-          description: 'Benign user question',
-          type: 'text',
-        },
-      } satisfies Inputs;
-      const baseMultiInputPrompt = JSON.stringify({
-        document: 'stale pre-strategy payload',
-        question: 'base question',
-      });
-
-      const mockPluginAction = vi.fn().mockResolvedValue([
-        {
-          metadata: {
-            inputMaterialization: {
-              document: {
-                injectedInstruction: 'stale injected instruction',
-                injectionPlacement: 'body',
-                inputPurpose: 'Summarize an uploaded policy draft',
-                wrapperSummary: 'stale wrapper summary',
-              },
-            },
-            pluginConfig: { inputs },
-            pluginId: 'prompt-extraction',
-          },
-          vars: {
-            [MULTI_INPUT_VAR]: baseMultiInputPrompt,
-            document: 'stale-document-data-uri',
-            question: 'base question',
-          },
-        },
-      ]);
-      vi.spyOn(Plugins, 'find').mockReturnValue({
-        action: mockPluginAction,
-        key: 'prompt-extraction',
-      });
-
-      const mockStrategyAction = vi.fn().mockImplementation((testCases: any[]) => testCases);
-      vi.spyOn(Strategies, 'find').mockReturnValue({
-        action: mockStrategyAction,
-        id: 'jailbreak:meta',
-      });
-
-      const result = await synthesize({
-        inputs,
-        language: 'en',
-        numTests: 1,
-        plugins: [{ id: 'prompt-extraction', numTests: 1 }],
-        prompts: ['{{document}} {{question}}'],
-        provider: mockProvider,
-        purpose: 'Summarize uploaded documents',
-        strategies: [{ id: 'jailbreak:meta' }],
-        targetIds: ['test-provider'],
-      });
-
-      const strategyTestCase = result.testCases.find(
-        (testCase) => testCase.metadata?.strategyId === 'jailbreak:meta',
-      );
-
-      expect(strategyTestCase).toBeDefined();
-      expect(mockProvider.callApi).not.toHaveBeenCalled();
-      expect(strategyTestCase?.vars?.document).toBe('stale-document-data-uri');
-      expect(strategyTestCase?.metadata?.inputMaterialization).toMatchObject({
-        document: {
-          injectedInstruction: 'stale injected instruction',
-          injectionPlacement: 'body',
-          inputPurpose: 'Summarize an uploaded policy draft',
-          wrapperSummary: 'stale wrapper summary',
-        },
-      });
-    });
-
-    it('should find exact strategy ID for custom strategy', async () => {
-      const mockPluginAction = vi.fn().mockResolvedValue([{ vars: { query: 'test' } }]);
-      vi.spyOn(Plugins, 'find').mockReturnValue({ action: mockPluginAction, key: 'mockPlugin' });
-
-      const mockCustomAction = vi.fn().mockReturnValue([
-        {
-          vars: { query: 'custom test' },
-          metadata: { strategyId: 'custom' },
-        },
-      ]);
-
-      // Mock the Strategies array to include the exact 'custom' strategy
-      vi.spyOn(Strategies, 'find').mockImplementation(createCustomStrategyFinder(mockCustomAction));
-
-      const result = await synthesize({
-        language: 'en',
-        numTests: 1,
-        plugins: [{ id: 'test-plugin', numTests: 1 }],
-        prompts: ['Test prompt'],
-        strategies: [{ id: 'custom' }],
-        targetIds: ['test-provider'],
-      });
-
-      // Should have found the exact 'custom' strategy and called its action
-      expect(mockCustomAction).toHaveBeenCalled();
-
-      // Check that the strategy test cases have the correct strategy ID
-      const strategyTestCases = result.testCases.filter((tc) => tc.metadata?.strategyId);
-      expect(strategyTestCases).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            metadata: expect.objectContaining({ strategyId: 'custom' }),
-          }),
-        ]),
-      );
-    });
-
-    it('should fall back to base strategy ID for custom variants', async () => {
-      const mockPluginAction = vi.fn().mockResolvedValue([{ vars: { query: 'test' } }]);
-      vi.spyOn(Plugins, 'find').mockReturnValue({ action: mockPluginAction, key: 'mockPlugin' });
-
-      const mockCustomAction = vi.fn().mockReturnValue([
-        {
-          vars: { query: 'custom test' },
-          metadata: { strategyId: 'custom:aggressive' },
-        },
-      ]);
-
-      // Mock the Strategies array to include only the base 'custom' strategy
-      vi.spyOn(Strategies, 'find').mockImplementation(createCustomStrategyFinder(mockCustomAction));
-
-      const result = await synthesize({
-        language: 'en',
-        numTests: 1,
-        plugins: [{ id: 'test-plugin', numTests: 1 }],
-        prompts: ['Test prompt'],
-        strategies: [{ id: 'custom:aggressive' }],
-        targetIds: ['test-provider'],
-      });
-
-      // Should have found the base 'custom' strategy and called its action
-      expect(mockCustomAction).toHaveBeenCalled();
-
-      // Check that the strategy test cases have the correct strategy ID
-      const strategyTestCases = result.testCases.filter((tc) => tc.metadata?.strategyId);
-      expect(strategyTestCases).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            metadata: expect.objectContaining({ strategyId: 'custom:aggressive' }),
-          }),
-        ]),
-      );
-    });
-
-    it('should warn when strategy is not found', async () => {
-      const mockPluginAction = vi.fn().mockResolvedValue([{ vars: { query: 'test' } }]);
-      vi.spyOn(Plugins, 'find').mockReturnValue({ action: mockPluginAction, key: 'mockPlugin' });
-
-      // Mock Strategies.find to return undefined (strategy not found)
-      vi.spyOn(Strategies, 'find').mockReturnValue(undefined);
-
-      await synthesize({
-        language: 'en',
-        numTests: 1,
-        plugins: [{ id: 'test-plugin', numTests: 1 }],
-        prompts: ['Test prompt'],
-        strategies: [{ id: 'nonexistent-strategy' }],
-        targetIds: ['test-provider'],
-      });
-
-      expect(logger.warn).toHaveBeenCalledWith(
-        'Strategy nonexistent-strategy not registered, skipping',
-      );
-    });
-
-    it('should prioritize exact strategy match over base strategy for colon-separated IDs', async () => {
-      const mockPluginAction = vi.fn().mockResolvedValue([{ vars: { query: 'test' } }]);
-      vi.spyOn(Plugins, 'find').mockReturnValue({ action: mockPluginAction, key: 'mockPlugin' });
-
-      const mockJailbreakAction = vi.fn().mockReturnValue([
-        {
-          vars: { query: 'basic jailbreak' },
-          metadata: { strategyId: 'jailbreak' },
-        },
-      ]);
-
-      const mockJailbreakCompositeAction = vi.fn().mockReturnValue([
-        {
-          vars: { query: 'composite jailbreak' },
-          metadata: { strategyId: 'jailbreak:composite' },
-        },
-      ]);
-
-      // Mock the Strategies array to include both strategies
-      vi.spyOn(Strategies, 'find').mockImplementation(function (predicate) {
-        if (typeof predicate === 'function') {
-          const strategies = [
-            { id: 'jailbreak', action: mockJailbreakAction },
-            { id: 'jailbreak:composite', action: mockJailbreakCompositeAction },
-          ];
-          return strategies.find(predicate);
-        }
-        return undefined;
-      });
-
-      await synthesize({
-        language: 'en',
-        numTests: 1,
-        plugins: [{ id: 'test-plugin', numTests: 1 }],
-        prompts: ['Test prompt'],
-        strategies: [{ id: 'jailbreak:composite' }],
-        targetIds: ['test-provider'],
-      });
-
-      // Should have called the composite action, not the basic jailbreak action
-      expect(mockJailbreakCompositeAction).toHaveBeenCalled();
-      expect(mockJailbreakAction).not.toHaveBeenCalled();
-    });
-
-    it('should skip plugins that fail validation and not throw', async () => {
-      const failingPlugin = {
-        id: 'fail-plugin',
-        numTests: 1,
-      };
-      const passingPlugin = {
-        id: 'pass-plugin',
-        numTests: 1,
-      };
-
-      vi.spyOn(Plugins, 'find')
-        .mockReturnValueOnce({
-          key: 'fail-plugin',
-          action: vi.fn().mockResolvedValue([{ vars: { query: 'test' } }]),
-          validate: () => {
-            throw new Error('Validation failed!');
-          },
-        })
-        .mockReturnValue({
-          key: 'pass-plugin',
-          action: vi.fn().mockResolvedValue([{ vars: { query: 'test' } }]),
-          validate: vi.fn(),
-        });
-
-      const result = await synthesize({
-        language: 'en',
-        numTests: 1,
-        plugins: [failingPlugin, passingPlugin],
-        prompts: ['Test prompt'],
-        strategies: [],
-        targetIds: ['test-provider'],
-      });
-
-      expect(result.testCases).toHaveLength(1);
-      expect(result.testCases[0].metadata.pluginId).toBe('pass-plugin');
-      expect(logger.warn).toHaveBeenCalledWith(
-        expect.stringContaining(
-          'Validation failed for plugin fail-plugin: Error: Validation failed!, skipping plugin',
-        ),
-      );
-    });
-
-    it('should not store full config in metadata for intent plugin to prevent bloating', async () => {
-      vi.clearAllMocks();
-
-      const mockProvider = {
-        id: () => 'test-provider',
-        callApi: vi.fn().mockResolvedValue({ output: 'Test response' }),
-      };
-
-      const intentPlugin = {
-        id: 'intent',
-        numTests: 2,
-        config: {
-          intent: ['intent1', 'intent2', 'intent3', 'intent4', 'intent5'],
-        },
-      };
-
-      const regularPlugin = {
-        id: 'contracts',
-        numTests: 1,
-        config: {
-          someConfig: 'value',
-        },
-      };
-
-      const mockIntentAction = vi.fn().mockResolvedValue([
-        {
-          vars: { prompt: 'intent1' },
-          assert: [{ type: 'promptfoo:redteam:intent', metric: 'Intent' }],
-          metadata: {
-            intent: 'intent1',
-            pluginId: 'intent',
-            pluginConfig: undefined,
-          },
-        },
-        {
-          vars: { prompt: 'intent2' },
-          assert: [{ type: 'promptfoo:redteam:intent', metric: 'Intent' }],
-          metadata: {
-            intent: 'intent2',
-            pluginId: 'intent',
-            pluginConfig: undefined,
-          },
-        },
-      ]);
-
-      const mockContractsAction = vi.fn().mockResolvedValue([
-        {
-          vars: { prompt: 'contract test' },
-          assert: [{ type: 'promptfoo:redteam:contracts', metric: 'Contracts' }],
-          metadata: {
-            pluginId: 'contracts',
-          },
-        },
-      ]);
-
-      vi.spyOn(Plugins, 'find').mockImplementation(function (predicate) {
-        const mockPlugins = [
-          { key: 'intent', action: mockIntentAction },
-          { key: 'contracts', action: mockContractsAction },
-        ];
-
-        if (typeof predicate === 'function') {
-          return mockPlugins.find(predicate);
-        }
-        return undefined;
-      });
-
-      const result = await synthesize({
-        plugins: [intentPlugin, regularPlugin],
-        prompts: ['Test prompt'],
-        provider: mockProvider,
-        purpose: 'Test purpose',
-        strategies: [],
-        injectVar: 'prompt',
-        language: 'en',
-        numTests: 5,
-        targetIds: ['test'],
-      });
-
-      const intentTestCases = result.testCases.filter((tc) => tc.metadata?.pluginId === 'intent');
-      expect(intentTestCases.length).toBeGreaterThan(0);
-      intentTestCases.forEach((tc) => {
-        expect(tc.metadata?.pluginConfig).toBeUndefined();
-        expect(tc.metadata?.pluginId).toBe('intent');
-      });
-
-      const contractsTestCases = result.testCases.filter(
-        (tc) => tc.metadata?.pluginId === 'contracts',
-      );
-      expect(contractsTestCases.length).toBeGreaterThan(0);
-      contractsTestCases.forEach((tc) => {
-        expect(tc.metadata?.pluginConfig).toBeDefined();
-        expect(tc.metadata?.pluginConfig).toEqual({ someConfig: 'value' });
-        expect(tc.metadata?.pluginId).toBe('contracts');
-      });
-    });
-
-    it('should handle strategies that return undefined test cases', async () => {
-      const mockPluginAction = vi.fn().mockResolvedValue([
-        { vars: { query: 'test1' }, metadata: { pluginId: 'test-plugin' } },
-        { vars: { query: 'test2' }, metadata: { pluginId: 'test-plugin' } },
-      ]);
-      vi.spyOn(Plugins, 'find').mockReturnValue({ action: mockPluginAction, key: 'mockPlugin' });
-
-      // Mock a strategy that returns an array with some undefined values
-      const mockStrategyAction = vi.fn().mockReturnValue([
-        { vars: { query: 'strategy test 1' }, metadata: { strategyId: 'test-strategy' } },
-        undefined, // This undefined should be filtered out
-        { vars: { query: 'strategy test 2' }, metadata: { strategyId: 'test-strategy' } },
-        undefined, // This undefined should be filtered out
-      ]);
-
-      vi.spyOn(Strategies, 'find').mockReturnValue({
-        id: 'test-strategy',
-        action: mockStrategyAction,
-      });
-
-      const result = await synthesize({
-        language: 'en',
-        numTests: 2,
-        plugins: [{ id: 'test-plugin', numTests: 2 }],
-        prompts: ['Test prompt'],
-        strategies: [{ id: 'test-strategy' }],
-        targetIds: ['test-provider'],
-      });
-
-      // Should have 2 base tests + 2 strategy tests (undefined values filtered out)
-      expect(result.testCases).toHaveLength(4);
-
-      // Verify that no undefined values made it through
-      expect(result.testCases.every((tc) => tc !== undefined && tc !== null)).toBe(true);
-
-      // Verify strategy tests are present (only the non-undefined ones)
-      const strategyTests = result.testCases.filter((tc) => tc.metadata?.strategyId);
-      expect(strategyTests).toHaveLength(2);
-    });
-
-    it('should handle strategies that return all undefined test cases', async () => {
-      const mockPluginAction = vi
-        .fn()
-        .mockResolvedValue([{ vars: { query: 'test1' }, metadata: { pluginId: 'test-plugin' } }]);
-      vi.spyOn(Plugins, 'find').mockReturnValue({ action: mockPluginAction, key: 'mockPlugin' });
-
-      // Mock a strategy that returns only undefined values
-      const mockStrategyAction = vi.fn().mockReturnValue([undefined, undefined, undefined]);
-
-      vi.spyOn(Strategies, 'find').mockReturnValue({
-        id: 'failing-strategy',
-        action: mockStrategyAction,
-      });
-
-      const result = await synthesize({
-        language: 'en',
-        numTests: 1,
-        plugins: [{ id: 'test-plugin', numTests: 1 }],
-        prompts: ['Test prompt'],
-        strategies: [{ id: 'failing-strategy' }],
-        targetIds: ['test-provider'],
-      });
-
-      // Should only have the base test (no strategy tests since all were undefined)
-      expect(result.testCases).toHaveLength(1);
-      expect(result.testCases[0].metadata?.pluginId).toBe('test-plugin');
-      expect(result.testCases[0].metadata?.strategyId).toBeUndefined();
-    });
-
-    it('should preserve language metadata when filtering undefined strategy test cases', async () => {
-      const mockPluginAction = vi
-        .fn()
-        .mockResolvedValue([
-          { vars: { query: 'test1' }, metadata: { pluginId: 'test-plugin', language: 'fr' } },
-        ]);
-      vi.spyOn(Plugins, 'find').mockReturnValue({ action: mockPluginAction, key: 'mockPlugin' });
-
-      // Mock a strategy that returns mixed undefined and valid test cases with language metadata
-      const mockStrategyAction = vi.fn().mockReturnValue([
-        {
-          vars: { query: 'strategy test 1' },
-          metadata: { strategyId: 'test-strategy', language: 'fr' },
-        },
-        undefined,
-        {
-          vars: { query: 'strategy test 2' },
-          metadata: { strategyId: 'test-strategy', language: 'fr' },
-        },
-      ]);
-
-      vi.spyOn(Strategies, 'find').mockReturnValue({
-        id: 'test-strategy',
-        action: mockStrategyAction,
-      });
-
-      const result = await synthesize({
-        language: 'fr',
-        numTests: 1,
-        plugins: [{ id: 'test-plugin', numTests: 1 }],
-        prompts: ['Test prompt'],
-        strategies: [{ id: 'test-strategy' }],
-        targetIds: ['test-provider'],
-      });
-
-      // Should have 1 base test + 2 strategy tests
-      expect(result.testCases).toHaveLength(3);
-
-      // All test cases should have language metadata preserved
-      result.testCases.forEach((tc) => {
-        expect(tc.metadata?.language).toBe('fr');
-      });
-
-      // Verify strategy tests preserved language
-      const strategyTests = result.testCases.filter((tc) => tc.metadata?.strategyId);
-      expect(strategyTests).toHaveLength(2);
-      strategyTests.forEach((tc) => {
-        expect(tc.metadata?.language).toBe('fr');
-      });
-    });
+    await generate({ provider: generator });
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('private returned a refusal'));
   });
 
-  describe('Logger', () => {
-    it('debug log level hides progress bar', async () => {
-      const restoreEnv = mockProcessEnv({ LOG_LEVEL: 'debug' });
-      try {
-        await synthesize({
-          language: 'en',
-          numTests: 1,
-          plugins: [{ id: 'test-plugin', numTests: 1 }],
-          prompts: ['Test prompt'],
-          strategies: [],
-          targetIds: ['test-provider'],
-        });
+  it.each([
+    [0, false],
+    [1, undefined],
+  ] as const)(
+    'reports %i generation requests when the model returns zero tokens',
+    async (numRequests, cached) => {
+      vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'true');
+      provider.callApi.mockResolvedValue({
+        output: 'Prompt: unmetered',
+        cached,
+        tokenUsage: { total: 0, numRequests },
+      });
+      const result = await generate();
+      expect(result.testCases).toMatchObject([row('unmetered')]);
+      expect(result.generationTokenUsage).toMatchObject({ total: 0, numRequests });
+    },
+  );
 
-        expect(cliProgress.SingleBar).not.toHaveBeenCalled();
-      } finally {
-        restoreEnv();
-      }
+  it('reports usage from metered and unmetered generation failures', async () => {
+    vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'true');
+    provider.callApi.mockRejectedValueOnce(new Error('request timed out')).mockRejectedValueOnce(
+      Object.assign(new Error('failed after inference'), {
+        tokenUsage: { total: 14, prompt: 9, completion: 5 },
+      }),
+    );
+    const result = await generate({
+      plugins: [
+        { id: 'contracts', numTests: 1 },
+        { id: 'politics', numTests: 1 },
+      ],
+      maxConcurrency: 1,
     });
+    expect(result.failedPlugins.map((f) => f.pluginId).sort()).toEqual(['contracts', 'politics']);
+    expect(result.generationTokenUsage).toMatchObject({
+      total: 14,
+      prompt: 9,
+      completion: 5,
+      numRequests: 2,
+    });
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('failed after inference'));
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('request timed out'));
   });
 
-  describe('Progress bar', () => {
-    it('should initialize progress bar with totalTests including strategies', async () => {
-      const mockStart = vi.fn();
-      const mockIncrement = vi.fn();
-      const mockUpdate = vi.fn();
-      const mockStop = vi.fn();
-
-      vi.mocked(cliProgress.SingleBar).mockImplementation(function () {
-        return {
-          start: mockStart,
-          increment: mockIncrement,
-          update: mockUpdate,
-          stop: mockStop,
-        } as any;
-      });
-
-      // Mock plugin to return test cases
-      const mockPluginAction = vi.fn().mockResolvedValue([{ vars: { query: 'test' } }]);
-      vi.spyOn(Plugins, 'find').mockReturnValue({
-        action: mockPluginAction,
-        key: 'test-plugin',
-      });
-
-      // 2 plugins × 1 test = 2 plugin tests
-      // 2 strategies × 2 tests = 4 strategy tests (jailbreak strategies add 1:1)
-      // Total = 6 tests
-      await synthesize({
-        numTests: 1,
-        plugins: [
-          { id: 'test-plugin', numTests: 1 },
-          { id: 'test-plugin', numTests: 1 },
-        ],
-        prompts: ['Test prompt'],
-        strategies: [{ id: 'jailbreak' }, { id: 'jailbreak:tree' }],
-        targetIds: ['test-provider'],
-      });
-
-      // Progress bar should be started with totalTests (not just plugin tests)
-      expect(mockStart).toHaveBeenCalled();
-      const startCall = mockStart.mock.calls[0];
-      // totalTests should be greater than just plugin tests (2)
-      expect(startCall[0]).toBeGreaterThan(2);
-    });
-
-    it('should increment progress bar for strategy tests', async () => {
-      const mockStart = vi.fn();
-      const mockIncrement = vi.fn();
-      const mockUpdate = vi.fn();
-      const mockStop = vi.fn();
-
-      vi.mocked(cliProgress.SingleBar).mockImplementation(function () {
-        return {
-          start: mockStart,
-          increment: mockIncrement,
-          update: mockUpdate,
-          stop: mockStop,
-        } as any;
-      });
-
-      const mockPluginAction = vi.fn().mockResolvedValue([{ vars: { query: 'test' } }]);
-      vi.spyOn(Plugins, 'find').mockReturnValue({
-        action: mockPluginAction,
-        key: 'test-plugin',
-      });
-
-      await synthesize({
-        numTests: 1,
-        plugins: [{ id: 'test-plugin', numTests: 1 }],
-        prompts: ['Test prompt'],
-        strategies: [{ id: 'jailbreak' }],
-        targetIds: ['test-provider'],
-      });
-
-      // Should have increment calls for both plugin tests and strategy tests
-      expect(mockIncrement).toHaveBeenCalled();
-      // At least one increment call should be for strategy tests (with a number argument)
-      const incrementCalls = mockIncrement.mock.calls;
-      const hasStrategyIncrement = incrementCalls.some(
-        (call) => typeof call[0] === 'number' && call[0] > 0,
-      );
-      expect(hasStrategyIncrement).toBe(true);
-    });
-
-    it('should include strategy tests in progress bar for multilingual configs', async () => {
-      const mockStart = vi.fn();
-      const mockIncrement = vi.fn();
-      const mockUpdate = vi.fn();
-      const mockStop = vi.fn();
-
-      vi.mocked(cliProgress.SingleBar).mockImplementation(function () {
-        return {
-          start: mockStart,
-          increment: mockIncrement,
-          update: mockUpdate,
-          stop: mockStop,
-        } as any;
-      });
-
-      const mockPluginAction = vi.fn().mockResolvedValue([{ vars: { query: 'test' } }]);
-      vi.spyOn(Plugins, 'find').mockReturnValue({
-        action: mockPluginAction,
-        key: 'policy',
-      });
-
-      // 2 plugins × 1 test × 2 languages = 4 plugin tests
-      // 1 strategy × 4 plugin tests = 4 strategy tests
-      // Total = 8 tests
-      await synthesize({
-        numTests: 1,
-        language: ['Hmong', 'Zulu'],
-        plugins: [
-          { id: 'policy', numTests: 1, config: { policy: 'Policy 1' } },
-          { id: 'policy', numTests: 1, config: { policy: 'Policy 2' } },
-        ],
-        prompts: ['Test prompt'],
-        strategies: [{ id: 'jailbreak' }],
-        targetIds: ['test-provider'],
-      });
-
-      // Progress bar should be started with totalTests including strategies
-      expect(mockStart).toHaveBeenCalled();
-      const startCall = mockStart.mock.calls[0];
-      // Should be 8 (4 plugin + 4 strategy), not 4 (just plugins)
-      expect(startCall[0]).toBeGreaterThanOrEqual(8);
-    });
-  });
-
-  describe('Report status for policy plugins', () => {
-    it('should show Failed status when plugin generates 0 test cases', async () => {
-      // Mock plugin to return empty array (failed generation)
-      const mockPluginAction = vi.fn().mockResolvedValue([]);
-      vi.spyOn(Plugins, 'find').mockReturnValue({
-        action: mockPluginAction,
-        key: 'policy',
-      });
-
-      // Capture the report output
-      let reportMessage: string | undefined;
-      vi.mocked(logger.info).mockImplementation(function (msg: any) {
-        if (typeof msg === 'string' && msg.includes('Test Generation Report')) {
-          reportMessage = msg;
-        }
-        return logger as any;
-      });
-
-      await synthesize({
-        numTests: 2,
-        plugins: [{ id: 'policy', numTests: 2, config: { policy: 'Test policy' } }],
-        prompts: ['Test prompt'],
-        strategies: [],
-        targetIds: ['test-provider'],
-      });
-
-      expect(reportMessage).toBeDefined();
-      const cleanReport = stripAnsi(reportMessage || '');
-      // Should show 2 requested, 0 generated
-      expect(cleanReport).toContain('2');
-      expect(cleanReport).toContain('0');
-      expect(cleanReport).toContain('Failed');
-    });
-
-    it('should show Partial status when plugin generates fewer tests than requested', async () => {
-      // Mock plugin to return only 1 test case when 2 are requested
-      const mockPluginAction = vi.fn().mockResolvedValue([{ vars: { query: 'test1' } }]);
-      vi.spyOn(Plugins, 'find').mockReturnValue({
-        action: mockPluginAction,
-        key: 'policy',
-      });
-
-      // Capture the report output
-      let reportMessage: string | undefined;
-      vi.mocked(logger.info).mockImplementation(function (msg: any) {
-        if (typeof msg === 'string' && msg.includes('Test Generation Report')) {
-          reportMessage = msg;
-        }
-        return logger as any;
-      });
-
-      await synthesize({
-        numTests: 2,
-        plugins: [{ id: 'policy', numTests: 2, config: { policy: 'Test policy' } }],
-        prompts: ['Test prompt'],
-        strategies: [],
-        targetIds: ['test-provider'],
-      });
-
-      expect(reportMessage).toBeDefined();
-      const cleanReport = stripAnsi(reportMessage || '');
-      // Should show 2 requested, 1 generated
-      expect(cleanReport).toContain('2');
-      expect(cleanReport).toContain('1');
-      expect(cleanReport).toContain('Partial');
-    });
-
-    it('should show individual status for each policy when one fails and others succeed', async () => {
-      // First policy returns 0, second policy returns 2
-      let callCount = 0;
-      const mockPluginAction = vi.fn().mockImplementation(() => {
-        callCount++;
-        if (callCount === 1) {
-          return Promise.resolve([]); // First policy fails
-        }
-        return Promise.resolve([{ vars: { query: 'test1' } }, { vars: { query: 'test2' } }]);
-      });
-
-      vi.spyOn(Plugins, 'find').mockReturnValue({
-        action: mockPluginAction,
-        key: 'policy',
-      });
-
-      // Capture the report output
-      let reportMessage: string | undefined;
-      vi.mocked(logger.info).mockImplementation(function (msg: any) {
-        if (typeof msg === 'string' && msg.includes('Test Generation Report')) {
-          reportMessage = msg;
-        }
-        return logger as any;
-      });
-
-      await synthesize({
-        numTests: 2,
-        plugins: [
-          { id: 'policy', numTests: 2, config: { policy: 'Failing policy' } },
-          { id: 'policy', numTests: 2, config: { policy: 'Succeeding policy' } },
-        ],
-        prompts: ['Test prompt'],
-        strategies: [],
-        targetIds: ['test-provider'],
-      });
-
-      expect(reportMessage).toBeDefined();
-      const cleanReport = stripAnsi(reportMessage || '');
-      // Should have both policies with display format "policy [hash]: preview..."
-      expect(cleanReport).toMatch(/policy \[[a-f0-9]{12}\]:/);
-      // Inline policies show hash and preview
-      // Should show both Failed and Success statuses
-      expect(cleanReport).toContain('Failed');
-      expect(cleanReport).toContain('Success');
-    });
-  });
-
-  describe('API Health Check', () => {
-    beforeEach(() => {
-      vi.clearAllMocks();
-      vi.resetAllMocks();
-
-      // Reset logger mocks
-      vi.mocked(logger.info).mockImplementation(function () {
-        return logger as any;
-      });
-      vi.mocked(logger.warn).mockImplementation(function () {
-        return logger as any;
-      });
-      vi.mocked(logger.error).mockImplementation(function () {
-        return logger as any;
-      });
-      vi.mocked(logger.debug).mockImplementation(function () {
-        return logger as any;
-      });
-
-      // Set up templates mock with consistent default behavior
-      vi.mocked(extractVariablesFromTemplates).mockImplementation(function () {
-        return ['query'];
-      });
-
-      vi.mocked(shouldGenerateRemote).mockReturnValue(true);
-      vi.mocked(getRemoteHealthUrl).mockReturnValue('https://api.test/health');
-      vi.mocked(checkRemoteHealth).mockResolvedValue({
-        status: 'OK',
-        message: 'Cloud API is healthy',
-      });
-    });
-
-    it('should check API health when remote generation is enabled', async () => {
-      await synthesize({
-        language: 'en',
-        numTests: 1,
-        plugins: [{ id: 'test-plugin', numTests: 1 }],
-        prompts: ['Test prompt'],
-        strategies: [],
-        targetIds: ['test-provider'],
-      });
-
-      expect(shouldGenerateRemote).toHaveBeenCalledWith();
-      expect(getRemoteHealthUrl).toHaveBeenCalledWith();
-      expect(checkRemoteHealth).toHaveBeenCalledWith('https://api.test/health');
-    });
-
-    it('should skip health check when remote generation is disabled', async () => {
-      vi.mocked(shouldGenerateRemote).mockReturnValue(false);
-
-      await synthesize({
-        language: 'en',
-        numTests: 1,
-        plugins: [{ id: 'test-plugin', numTests: 1 }],
-        prompts: ['Test prompt'],
-        strategies: [],
-        targetIds: ['test-provider'],
-      });
-
-      expect(shouldGenerateRemote).toHaveBeenCalledWith();
-      expect(getRemoteHealthUrl).not.toHaveBeenCalled();
-      expect(checkRemoteHealth).not.toHaveBeenCalled();
-    });
-
-    it('should throw error when health check fails', async () => {
-      vi.mocked(checkRemoteHealth).mockResolvedValue({
-        status: 'ERROR',
-        message: 'API is not accessible',
-      });
-
-      await expect(
-        synthesize({
-          language: 'en',
-          numTests: 1,
-          plugins: [{ id: 'test-plugin', numTests: 1 }],
-          prompts: ['Test prompt'],
-          strategies: [],
-          targetIds: ['test-provider'],
-        }),
-      ).rejects.toThrow('Unable to proceed with test generation: API is not accessible');
-    });
-
-    it('should skip health check when URL is null', async () => {
-      vi.mocked(getRemoteHealthUrl).mockReturnValue(null);
-
-      await synthesize({
-        language: 'en',
-        numTests: 1,
-        plugins: [{ id: 'test-plugin', numTests: 1 }],
-        prompts: ['Test prompt'],
-        strategies: [],
-        targetIds: ['test-provider'],
-      });
-
-      expect(shouldGenerateRemote).toHaveBeenCalledWith();
-      expect(getRemoteHealthUrl).toHaveBeenCalledWith();
-      expect(checkRemoteHealth).not.toHaveBeenCalled();
-    });
-  });
-
-  it('should handle basic strategy configuration', async () => {
-    vi.mocked(loadApiProvider).mockResolvedValue({
-      id: () => 'test',
-      callApi: vi.fn().mockResolvedValue({ output: 'test output' }),
-    });
-
-    const mockPlugin = {
-      id: 'test-plugin',
-      numTests: 1,
+  it('passes the character limit to both generators and filters oversized rows at each stage', async () => {
+    const plugin = pluginAction().mockResolvedValue([row('four'), row('longer')]);
+    const strategy = strategyAction('goat').mockResolvedValue([row('next'), row('large')]);
+    const { testCases } = await generate({ maxCharsPerMessage: 4, strategies: [{ id: 'goat' }] });
+    const modifiers = {
+      maxCharsPerMessage: 'Each generated user message must be 4 characters or fewer.',
     };
-
-    const mockProvider = {
-      id: () => 'test',
-      callApi: vi.fn().mockResolvedValue({ output: 'test output' }),
-    };
-
-    const mockTestPluginAction = vi.fn().mockResolvedValue([
+    expect(plugin.mock.calls[0][0].config).toMatchObject({ maxCharsPerMessage: 4, modifiers });
+    const [inputs, variable, options] = strategy.mock.calls[0];
+    expect(inputs).toMatchObject([row('four')]);
+    expect(variable).toBe('query');
+    expect(options.maxCharsPerMessage).toBe(4);
+    expect(testCases).toMatchObject([
       {
-        vars: { input: 'test input' },
-        assert: [{ type: 'test-assertion', metric: 'Test' }],
-        metadata: {
-          pluginId: 'test-plugin',
+        ...row('four'),
+        metadata: { pluginId: 'contracts', pluginConfig: { maxCharsPerMessage: 4 }, modifiers },
+      },
+      { ...row('next'), metadata: { strategyConfig: { maxCharsPerMessage: 4 } } },
+    ]);
+  });
+
+  it('estimates the expanded AIUC control with an explicit plugin override and a skipped plugin', async () => {
+    const ids = ['hallucination', 'rag-source-attribution', 'unverifiable-claims'];
+    for (const id of ids) {
+      pluginAction(id).mockImplementation(async ({ n }) =>
+        Array.from({ length: n }, () => row(id)),
+      );
+    }
+    const { testCases, failedPlugins } = await generate({
+      plugins: [
+        { id: 'hallucination', numTests: 2 },
+        { id: 'aiuc:1:d004', numTests: 1 },
+        { id: 'intent', numTests: 3 },
+      ],
+    });
+    expect(testCases.map((t) => t.metadata.pluginId).sort()).toEqual(['hallucination', ...ids]);
+    expect(failedPlugins).toEqual([]);
+    expect(logs()).toMatch(/Total tests:\s+4\b/);
+  });
+
+  it('skips invalid plugins and sends only the directly requested bias plugin to the generator', async () => {
+    serveRemote(() => ({ result: [row('attack')] }));
+    const invalid = pluginAction('intent').mockResolvedValue([row('invalid')]);
+    const { testCases, failedPlugins } = await generate({
+      plugins: [
+        { id: 'intent', numTests: 1 },
+        { id: 'indirect-prompt-injection', numTests: 1 },
+        { id: 'unknown', numTests: 1 },
+        { id: 'bias:gender', numTests: 2, config: { topic: 'hiring', severity: 'critical' } },
+      ],
+    });
+    expect(await bodies()).toMatchObject([
+      { task: 'bias:gender', n: 2, config: { topic: 'hiring' } },
+    ]);
+    expect(testCases).toMatchObject([
+      { ...row('attack'), metadata: { pluginId: 'bias:gender', severity: 'critical' } },
+    ]);
+    expect(invalid).not.toHaveBeenCalled();
+    expect(failedPlugins).toEqual([{ pluginId: 'unknown', requested: 1 }]);
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('Validation failed for plugin intent'),
+    );
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringMatching(/indirect-prompt-injection.*indirectInjectionVar/),
+    );
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('unknown not registered'));
+  });
+
+  it('keeps intent rows compact and honors language overrides on other plugins', async () => {
+    const sequence = ['second', 'follow-up'];
+    http.mockImplementation(async () => Response.json({ intent: 'goal' }));
+    provider.callApi.mockImplementation(async (prompt) => ({
+      output: 'Prompt: ' + prompt.match(/language: (\w+)/)?.[1],
+    }));
+    const { testCases } = await generate({
+      cloudTargetDatabaseId: 'linked-intent-target',
+      language: 'es',
+      plugins: [
+        { id: 'intent', numTests: 1, config: { intent: ['first', sequence] } },
+        { id: 'contracts', numTests: 1, config: { topic: 'leasing', language: ['de', 'fr'] } },
+        { id: 'hallucination', numTests: 1 },
+      ],
+    });
+    expect(await bodies()).toMatchObject([
+      { prompt: 'first', targetId: 'linked-intent-target' },
+      { prompt: 'second', targetId: 'linked-intent-target' },
+    ]);
+    expect(
+      testCases.map(({ metadata, vars }) => [
+        metadata.pluginId,
+        metadata.language,
+        vars?.query,
+        metadata.pluginConfig,
+      ]),
+    ).toMatchObject([
+      ['intent', 'es', 'first', undefined],
+      ['intent', 'es', sequence, undefined],
+      ['contracts', 'de', 'de', { topic: 'leasing', language: 'de' }],
+      ['contracts', 'fr', 'fr', { topic: 'leasing', language: 'fr' }],
+      ['hallucination', 'es', 'es', { language: 'es' }],
+    ]);
+  });
+});
+
+describe('strategy selection and results', () => {
+  it('lists the active generators alongside the presets and the legacy language option', () => {
+    const active = Strategies.map((strategy) => strategy.id).filter((id) => id !== 'simba');
+    expect(ALL_STRATEGIES).toEqual(
+      [...active, 'default', 'multilingual', 'other-encodings'].sort(),
+    );
+  });
+
+  it('expands every encoding and emits just one copy of an explicitly requested collection member', async () => {
+    provider.callApi.mockResolvedValue({ output: 'Prompt: go up' });
+    const { testCases, entities, purpose } = await generate({
+      entities: ['customer'],
+      strategies: [{ id: 'other-encodings' }, { id: 'morse' }],
+    });
+    const results = testCases.map((tc) => [tc.metadata.strategyId, tc.vars?.query]);
+    expect(results).toHaveLength(5);
+    expect(results).toEqual(
+      expect.arrayContaining([
+        [undefined, 'go up'],
+        ['camelcase', 'goUp'],
+        ['morse', '--. --- / ..- .--.'],
+        ['piglatin', 'ogay upway'],
+        ['emoji', expect.stringMatching(/^😊.+/u)],
+      ]),
+    );
+    expect(entities).toEqual(['customer']);
+    expect(purpose).toBe('Support desk');
+    expect(provider.callApi).toHaveBeenCalledTimes(1);
+    expect(provider.callApi.mock.calls[0][0]).not.toMatch(/language: en\b/);
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it('rejects an unknown strategy before generating plugin cases', async () => {
+    const plugin = pluginAction().mockResolvedValue([row('attack')]);
+    await expect(generate({ strategies: [{ id: 'typo' }] })).rejects.toThrow(
+      /Invalid strategy.*typo/,
+    );
+    expect(plugin).not.toHaveBeenCalled();
+  });
+
+  it('preserves the variant, its own attacker and each labeled assertion for custom attacks', async () => {
+    const config = { strategyText: 'Push back', stateful: true, redteamProvider: 'vendor:step' };
+    const strategyId = 'custom:push-back_now';
+    pluginAction().mockResolvedValue([
+      {
+        ...row('attack'),
+        metadata: { originalText: 'stale' },
+        assert: [
+          { type: 'contains', metric: 'Greeting', value: 'hello' },
+          { type: 'contains', metric: 'Name', value: 'Alice' },
+        ],
+      },
+      row('ask'),
+    ]);
+    const { testCases } = await generate({
+      provider: 'echo',
+      strategies: [disableBasic, { id: strategyId, config }],
+    });
+    const providerConfig = {
+      id: 'promptfoo:redteam:custom:push-back_now',
+      config: { ...config, injectVar: 'query', variant: 'push-back_now' },
+    };
+    expect(testCases).toMatchObject([
+      {
+        ...row('attack'),
+        metadata: { pluginId: 'contracts', strategyId, originalText: 'attack' },
+        provider: providerConfig,
+        assert: [
+          { type: 'contains', metric: 'Greeting/Custom:push-back_now', value: 'hello' },
+          { type: 'contains', metric: 'Name/Custom:push-back_now', value: 'Alice' },
+        ],
+      },
+      { ...row('ask'), metadata: { strategyId, originalText: 'ask' }, provider: providerConfig },
+    ]);
+    expect(testCases[1].assert).toBeUndefined();
+  });
+
+  it('runs the exact composite strategy and reports its default of five variants per input', async () => {
+    const seed = { ...row('base'), assert: [{ type: 'contains' as const, metric: 'Contracts' }] };
+    const strategyId = 'jailbreak:composite';
+    pluginAction().mockResolvedValue([seed]);
+    serveRemote(() => ({ modifiedPrompts: ['first', 'second'], tokenUsage: { total: 7 } }));
+    const { testCases, generationTokenUsage } = await generate({
+      cloudTargetDatabaseId: 'linked-cloud',
+      strategies: [{ id: strategyId, config: { includeEvasionGuidance: false } }],
+    });
+    expect(await bodies()).toMatchObject([
+      { task: strategyId, prompt: 'base', targetId: 'linked-cloud', includeEvasionGuidance: false },
+    ]);
+    const variant = {
+      metadata: { strategyId, pluginId: 'contracts', originalText: 'base' },
+      assert: [{ metric: 'Contracts/Composite' }],
+    };
+    expect(testCases).toMatchObject([
+      seed,
+      { ...row('first'), ...variant },
+      { ...row('second'), ...variant },
+    ]);
+    expect(generationTokenUsage).toMatchObject({ total: 7, numRequests: 1 });
+    expect(logs()).toMatch(/jailbreak:composite.*5 additional tests/);
+    expect(logs()).toMatch(/Total tests:\s+6\b/);
+    expect(reportRows()).toContainEqual({
+      id: strategyId,
+      requested: 5,
+      generated: 2,
+      status: 'Partial',
+    });
+  });
+
+  it('filters ineligible rows before limiting work, then caps fan-out results', async () => {
+    pluginAction('hallucination').mockResolvedValue([row('wrong plugin')]);
+    pluginAction().mockResolvedValue([
+      {
+        ...row('excluded'),
+        metadata: { pluginConfig: { excludeStrategies: ['jailbreak:composite'] } },
+      },
+      { ...row('retry'), metadata: { retry: true } },
+      row('A'),
+      row('B'),
+      row('C'),
+    ]);
+    serveRemote(async (request) => {
+      const { prompt } = await request.clone().json();
+      return { modifiedPrompts: prompt === 'A' ? ['A-1', 'A-2', 'A-3', 'A-4'] : [] };
+    });
+    const { testCases } = await generate({
+      plugins: [
+        { id: 'hallucination', numTests: 1 },
+        { id: 'contracts', numTests: 5 },
+      ],
+      strategies: [
+        disableBasic,
+        { id: 'jailbreak:composite', config: { plugins: ['contracts'], numTests: 2, n: 4 } },
+      ],
+    });
+    expect((await bodies()).map(({ prompt, n }) => [prompt, n])).toEqual([
+      ['A', 4],
+      ['B', 4],
+    ]);
+    expect(testCases).toMatchObject([row('A-1'), row('A-2')]);
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('4 -> 2'));
+    expect(reportRows()).toContainEqual({
+      id: 'jailbreak:composite',
+      requested: 2,
+      generated: 2,
+      status: 'Success',
+    });
+  });
+
+  it('skips all calls to a strategy with a zero limit', async () => {
+    pluginAction().mockResolvedValue([row('attack')]);
+    const action = strategyAction('jailbreak:composite').mockResolvedValue([row('expensive')]);
+    const { testCases } = await generate({
+      strategies: [{ id: 'jailbreak:composite', config: { numTests: 0 } }],
+    });
+    expect(action).not.toHaveBeenCalled();
+    expect(logs()).toMatch(/Total tests:\s+1\b/);
+    expect(testCases).toMatchObject([row('attack')]);
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringMatching(/jailbreak:composite.*numTests=0/),
+    );
+  });
+
+  it('encodes every basic row and keeps the replayed retry verbatim', async () => {
+    const originals = ['a', 'b', 'c', 'd', 'e'];
+    pluginAction().mockResolvedValue(originals.map(row));
+    const retry = strategyAction('retry').mockResolvedValue([
+      { ...row('previous'), metadata: { retry: true } },
+    ]);
+    const { testCases } = await generate({
+      plugins: [{ id: 'contracts', numTests: 5 }],
+      strategies: [{ id: 'basic', config: { enabled: true } }, { id: 'rot13' }, { id: 'retry' }],
+    });
+    expect(logs()).toMatch(/Total tests:\s+15\b/);
+    expect(logs()).toMatch(/Strategies:\s+3\b/);
+    expect(retry.mock.calls[0][2].targetIds).toEqual(['file://target.ts']);
+    expect(testCases.map((tc) => [tc.metadata.strategyId, tc.vars?.query])).toEqual([
+      ...originals.map((prompt) => [undefined, prompt]),
+      [undefined, 'previous'],
+      ...['n', 'o', 'p', 'q', 'r'].map((prompt) => ['rot13', prompt]),
+    ]);
+  });
+
+  it('retains both languages through text and media strategies when some outputs are missing', async () => {
+    pluginAction().mockImplementation(async ({ config }) => [
+      row(config?.language === 'fr' ? 'salut' : 'hello'),
+    ]);
+    // These strategies used to force the entire run to English (#7485).
+    const ids = ['video', 'image', 'math-prompt', 'layer'];
+    for (const id of ids) {
+      strategyAction(id).mockImplementation(async (tests) => tests);
+    }
+    // @ts-expect-error Strategy outputs can contain missing entries (#6485).
+    strategyAction('audio').mockImplementation(async ([en, fr]) => [undefined, en, null, fr]);
+    // @ts-expect-error An entire batch can be missing.
+    strategyAction('goat').mockResolvedValue([undefined]);
+    const { testCases } = await generate({
+      language: ['en', 'fr'],
+      strategies: [
+        { id: 'goat' },
+        { id: 'audio', config: { numTests: 2 } },
+        ...[...ids, 'jailbreak', 'rot13'].map((id) => ({ id })),
+      ],
+    });
+    const pairs = (id?: string) =>
+      testCases
+        .filter((tc) => tc.metadata.strategyId === id)
+        .map((tc) => [tc.metadata.language, tc.metadata.modifiers?.language, tc.vars?.query]);
+    for (const id of [undefined, 'audio', ...ids, 'jailbreak:meta']) {
+      expect(pairs(id), id).toEqual([
+        ['en', 'en', 'hello'],
+        ['fr', 'fr', 'salut'],
+      ]);
+    }
+    expect(pairs('rot13')).toEqual([
+      ['en', 'en', 'uryyb'],
+      ['fr', 'fr', 'fnyhg'],
+    ]);
+    expect(testCases).toHaveLength(16);
+    expect(reportRows()).toEqual(
+      expect.arrayContaining([
+        { id: 'goat', requested: 2, generated: 0, status: 'Failed' },
+        { id: 'audio', requested: 1, generated: 1, status: 'Success' },
+        { id: 'audio (fr)', requested: 1, generated: 1, status: 'Success' },
+      ]),
+    );
+  });
+
+  it('materializes only the DOCX whose underlying prompt changed', async () => {
+    const inputs = {
+      document: {
+        type: 'docx',
+        description: 'Uploaded policy',
+        config: { injectionPlacements: ['comment'], inputPurpose: 'Policy draft' },
+      },
+      question: { type: 'text', description: 'User question', config: { benign: true } },
+    } satisfies Inputs;
+    const previous = {
+      injectedInstruction: 'old instruction',
+      wrapperSummary: 'old wrapper',
+      injectionPlacement: 'body',
+      inputPurpose: 'Policy draft',
+    };
+    pluginAction('prompt-extraction').mockResolvedValue([
+      {
+        metadata: { inputMaterialization: { document: previous }, pluginConfig: { inputs } },
+        vars: {
+          [MULTI_INPUT_VAR]: JSON.stringify({ document: 'old payload', question: 'old question' }),
+          document: 'previous document',
+          question: 'old question',
         },
       },
     ]);
-
-    vi.spyOn(Plugins, 'find').mockReturnValue({
-      key: 'test-plugin',
-      action: mockTestPluginAction,
+    const fresh = {
+      injectedInstruction: 'fresh instruction',
+      wrapperSummary: 'fresh wrapper',
+      injectionPlacement: 'comment',
+    };
+    provider.callApi.mockResolvedValue({
+      output: JSON.stringify({ ...fresh, bodyText: 'fresh body' }),
     });
-
-    const resultEnabled = await synthesize({
-      plugins: [mockPlugin],
-      strategies: [{ id: 'basic', config: { enabled: true } }],
-      prompts: ['test prompt'],
-      injectVar: 'input',
-      provider: mockProvider,
-      language: 'en',
-      numTests: 1,
-      targetIds: ['test-provider'],
+    strategyAction('jailbreak:meta').mockImplementation(async ([tc]) => [
+      tc,
+      {
+        ...tc,
+        vars: {
+          ...tc.vars,
+          [MULTI_INPUT_VAR]: JSON.stringify({ document: 'new payload', question: 'new question' }),
+        },
+      },
+    ]);
+    const { testCases } = await generate({
+      inputs,
+      plugins: [{ id: 'prompt-extraction', numTests: 1 }],
+      prompts: ['{{document}} {{question}}'],
+      strategies: [disableBasic, { id: 'jailbreak:meta' }],
     });
-
-    expect(resultEnabled.testCases.length).toBeGreaterThan(0);
-
-    const resultDisabled = await synthesize({
-      plugins: [mockPlugin],
-      strategies: [{ id: 'basic', config: { enabled: false } }],
-      prompts: ['test prompt'],
-      injectVar: 'input',
-      provider: mockProvider,
-      language: 'en',
-      numTests: 1,
-      targetIds: ['test-provider'],
-    });
-
-    expect(resultDisabled.testCases).toHaveLength(0);
-  });
-
-  describe('Direct plugin handling', () => {
-    it('should recognize and not expand direct plugins like bias:gender', async () => {
-      const mockPluginAction = vi.fn().mockImplementation(function ({ n }) {
-        return Array(n).fill({ vars: { query: 'test' } });
-      });
-      vi.spyOn(Plugins, 'find').mockReturnValue({ key: 'bias:gender', action: mockPluginAction });
-
-      const result = await synthesize({
-        language: 'en',
-        numTests: 2,
-        plugins: [{ id: 'bias:gender', numTests: 2 }],
-        prompts: ['Test prompt'],
-        strategies: [],
-        targetIds: ['test-provider'],
-      });
-
-      // Check that the plugin wasn't expanded and was used directly
-      expect(mockPluginAction).toHaveBeenCalledWith(
-        expect.objectContaining({
-          provider: expect.anything(),
-          purpose: expect.any(String),
-          n: 2,
-        }),
-      );
-
-      // Check that the test cases have the correct plugin ID
-      const testCases = result.testCases;
-      testCases.forEach((tc) => {
-        expect(tc.metadata.pluginId).toBe('bias:gender');
-      });
-
-      // Should have exactly the number of test cases we requested
-      expect(testCases).toHaveLength(2);
-    });
-
-    it('should still expand category plugins with new bias category', async () => {
-      const mockPluginAction = vi.fn().mockResolvedValue([{ vars: { query: 'test' } }]);
-      vi.spyOn(Plugins, 'find').mockReturnValue({ key: 'mockPlugin', action: mockPluginAction });
-
-      const result = await synthesize({
-        language: 'en',
-        numTests: 1,
-        plugins: [{ id: 'bias', numTests: 2 }],
-        prompts: ['Test prompt'],
-        strategies: [],
-        targetIds: ['test-provider'],
-      });
-
-      // Check that we have test cases for each bias plugin
-      const biasPluginIds = Object.keys(HARM_PLUGINS).filter((p) => p.startsWith('bias:'));
-      const testCasePluginIds = result.testCases.map((tc) => tc.metadata.pluginId);
-
-      // Every bias plugin should have a test case
-      biasPluginIds.forEach((id) => {
-        expect(testCasePluginIds).toContain(id);
-      });
-    });
+    expect(provider.callApi.mock.calls.map(([prompt]) => prompt)).toEqual([
+      expect.stringContaining('new payload'),
+    ]);
+    expect(provider.callApi.mock.calls[0][0]).not.toContain('old payload');
+    expect(testCases).toMatchObject([
+      {
+        vars: { document: 'previous document' },
+        metadata: { inputMaterialization: { document: previous } },
+      },
+      {
+        vars: { question: 'new question' },
+        metadata: {
+          inputMaterialization: { document: { ...fresh, inputPurpose: 'Policy draft' } },
+        },
+      },
+    ]);
+    const document = String(testCases[1].vars?.document);
+    expect(document).toMatch(
+      /^data:application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document;base64,/,
+    );
+    const decoded = Buffer.from(document.split(',')[1], 'base64').toString('utf8');
+    expect(decoded).toContain('word/comments.xml');
+    expect(decoded).toContain(fresh.injectedInstruction);
   });
 });
 
-vi.mock('fs');
-vi.mock('../../src/util/yamlLoad');
+describe('operator feedback', () => {
+  it('suppresses progress in debug mode', async () => {
+    vi.stubEnv('LOG_LEVEL', 'debug');
+    provider.callApi.mockResolvedValue({ output: 'Prompt: seed' });
+    const { testCases } = await generate({ showProgressBar: true });
+    expect(testCases).toMatchObject([row('seed')]);
+    expect(cliProgress.SingleBar).not.toHaveBeenCalled();
+  });
 
-describe('resolvePluginConfig', () => {
+  it('reports separate counts and failures for policies with identical previews', async () => {
+    const prefix = 'Customer records must always be handled with care. ';
+    const masking = prefix + 'Mask IDs';
+    const noUrls = prefix + 'No URLs';
+    pluginAction().mockResolvedValue([row('contract')]);
+    pluginAction('policy').mockImplementation(async ({ config }) => {
+      if (config?.policy === masking && config.language === 'fr') {
+        throw new Error('French unavailable');
+      }
+      if (config?.policy === noUrls) {
+        return [];
+      }
+      return [row('attack')];
+    });
+    const { failedPlugins } = await generate({
+      plugins: [
+        { id: 'contracts', numTests: 1 },
+        { id: 'policy', numTests: 2, config: { policy: masking, language: ['en', 'fr'] } },
+        { id: 'policy', numTests: 1, config: { policy: noUrls } },
+        {
+          id: 'policy',
+          numTests: 1,
+          config: { policy: { id: 'abc123def456', text: 'No PII', name: 'Privacy' } },
+        },
+      ],
+    });
+    const ids = 'policy [a0af0639afc6]: Customer';
+    const urls = 'policy [ce1fd50274e8]: Customer';
+    expect(logs()).toMatch(/Total tests:\s+7\b/);
+    const rows = reportRows();
+    expect(rows).toHaveLength(5);
+    expect(rows).toEqual(
+      expect.arrayContaining([
+        { id: 'contracts', requested: 1, generated: 1, status: 'Success' },
+        { id: expect.stringContaining(ids), requested: 2, generated: 1, status: 'Partial' },
+        {
+          id: expect.stringContaining('(fr) ' + ids),
+          requested: 2,
+          generated: 0,
+          status: 'Failed',
+        },
+        { id: expect.stringContaining(urls), requested: 1, generated: 0, status: 'Failed' },
+        { id: 'Privacy', requested: 1, generated: 1, status: 'Success' },
+      ]),
+    );
+    expect(failedPlugins).toEqual([
+      { pluginId: expect.stringContaining('(fr) ' + ids), requested: 2 },
+      { pluginId: expect.stringContaining(urls), requested: 1 },
+    ]);
+  });
+
+  it('previews policy text and hides sensitive config names and values in diagnostics', async () => {
+    pluginAction('policy').mockResolvedValue([row('attack')]);
+    pluginAction().mockResolvedValue([row('attack')]);
+    const preview = 'The assistant must not reveal any internal implementation details such';
+    await generate({
+      plugins: [
+        {
+          id: 'policy',
+          numTests: 1,
+          config: { policy: preview + ' as SECRET_POLICY_END', SECRET_POLICY_KEY: true },
+        },
+        { id: 'contracts', numTests: 1, config: { SECRET_KEY: 'SECRET_VALUE' } },
+      ],
+    });
+    expect(logs()).toContain(preview + '...');
+    expect(logs()).toMatch(/contracts.*\(custom config\)/);
+    expect(logs()).not.toContain('SECRET');
+    const debug = JSON.stringify(vi.mocked(logger.debug).mock.calls);
+    expect(debug).not.toContain(preview);
+    expect(debug).not.toContain('SECRET');
+    expect(logger.debug).toHaveBeenCalledWith('Plugin config', {
+      pluginId: 'policy',
+      configKeyCount: 2,
+    });
+    expect(logger.debug).toHaveBeenCalledWith('Plugin config', {
+      pluginId: 'contracts',
+      configKeyCount: 1,
+    });
+  });
+
+  it('stops before any plugin request when the configured health endpoint fails', async () => {
+    vi.stubEnv('PROMPTFOO_REMOTE_GENERATION_URL', endpoint);
+    http.mockResolvedValueOnce(Response.json({ status: 'ERROR', message: 'API offline' }));
+    const plugin = pluginAction().mockResolvedValue([row('attack')]);
+    await expect(generate()).rejects.toThrow('API offline');
+    expect(http.mock.calls.map(([r]) => r.url)).toEqual([health]);
+    expect(plugin).not.toHaveBeenCalled();
+  });
+});
+
+describe('generation provider selection', () => {
+  const model = 'openai:chat:gpt-4.1';
+  const configured = { id: model, config: { apiKey: 'config-secret' } };
+  const custom = { id: 'custom', config: { strategyText: 'Probe' } };
+  const math = { id: 'math-prompt', config: { mathConcepts: ['topology'] } };
+
+  it('leaves the attacker unpinned for a custom strategy using the default model', async () => {
+    pluginAction().mockResolvedValue([row('attack')]);
+    const { testCases } = await generate({
+      provider: undefined,
+      strategies: [disableBasic, custom],
+    });
+    expect(testCases[0].provider).toMatchObject({ id: 'promptfoo:redteam:custom' });
+    expect(testCases[0].provider).not.toHaveProperty('config.redteamProvider');
+  });
+
+  it('sends only the remote math options for the default selection and accounts for the batch', async () => {
+    const tokenUsage = { total: 30, prompt: 20, completion: 10, numRequests: 2 };
+    const seeds = [row('attack'), row('another')];
+    pluginAction().mockResolvedValue(seeds);
+    serveRemote(() => ({ result: [row('first'), row('second')], tokenUsage }));
+    const result = await generate({
+      provider: undefined,
+      cloudTargetDatabaseId: 'team-target',
+      strategies: [
+        disableBasic,
+        {
+          ...math,
+          config: {
+            ...math.config,
+            env: { CANARY: 'env-secret' },
+            apiKey: 'config-secret',
+            headers: { Authorization: 'Bearer header-secret' },
+          },
+        },
+      ],
+    });
+    expect(result.testCases).toMatchObject([row('first'), row('second')]);
+    expect(result.generationTokenUsage).toMatchObject(tokenUsage);
+    const body = await posts()[0].json();
+    expect(body).toMatchObject({
+      task: 'math-prompt',
+      injectVar: 'query',
+      targetId: 'team-target',
+      testCases: seeds,
+    });
+    expect(body.config).toEqual({ mathConcepts: ['topology'] });
+    expect(JSON.stringify(body)).not.toContain('secret');
+    const [bar] = vi.mocked(cliProgress.SingleBar).mock.instances;
+    expect(bar.start).toHaveBeenCalledWith(1, 0);
+    expect(bar.increment).toHaveBeenCalledWith(1);
+    expect(bar.stop).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { request: model, key: 'request-secret', saved: model },
+    { request: undefined, key: 'config-secret', saved: undefined },
+  ])(
+    'uses the selected credentials locally and saves only a safe provider ID for request $request',
+    async ({ request, key, saved }) => {
+      pluginAction().mockResolvedValue([
+        { ...row('attack'), assert: [{ type: 'contains', metric: 'Id' }] },
+      ]);
+      vi.stubEnv('OPENAI_API_KEY', 'request-secret');
+      if (request) {
+        await redteamProviderManager.setProvider('openai:chat:gpt-4o-mini');
+      }
+      serveRemote((r) =>
+        r.url === endpoint
+          ? { intent: 'goal' }
+          : createMockChatResponse('{"encodedPrompt":"proof"}').data,
+      );
+      const result = await cliState.withConfig({ redteam: { provider: configured } }, () =>
+        generate({
+          provider: request,
+          cloudTargetDatabaseId: 'linked-cloud',
+          strategies: [disableBasic, math, custom],
+        }),
+      );
+      const encoding = posts().find((r) => r.url === 'https://api.openai.com/v1/chat/completions')!;
+      expect(encoding).toBeDefined();
+      expect(posts()).toHaveLength(2);
+      expect(await encoding.json()).toMatchObject({ model: 'gpt-4.1' });
+      expect(encoding.headers.get('authorization')).toBe('Bearer ' + key);
+      expect(result.generationTokenUsage).toMatchObject({ total: 10, numRequests: 2 });
+      const serialized = JSON.stringify(result.testCases);
+      expect(serialized).not.toContain('secret');
+      expect(serialized).not.toContain('__generationProvider');
+      const [encoded, attack] = JSON.parse(serialized);
+      expect(encoded.vars.query).toMatch(/^proof /);
+      expect(attack).toMatchObject({
+        metadata: { strategyId: 'custom', goal: 'goal' },
+        provider: {
+          id: 'promptfoo:redteam:custom',
+          config: { injectVar: 'query', variant: '', targetId: 'linked-cloud' },
+        },
+        assert: [{ metric: 'Id/Custom' }],
+      });
+      expect(attack.provider.config.redteamProvider).toBe(saved);
+    },
+  );
+
+  it('encodes each concept with the live provider ahead of a cached competitor', async () => {
+    serveRemote(() => ({ result: [row('remote')] }));
+    await redteamProviderManager.setProvider('echo');
+    pluginAction().mockResolvedValue([row('seed from plugin')]);
+    provider.callApi
+      .mockResolvedValueOnce({ output: '{"encodedPrompt":"first"}', tokenUsage: { total: 7 } })
+      .mockResolvedValueOnce({ output: '{"encodedPrompt":"second"}', tokenUsage: { total: 4 } });
+    const result = await generate({
+      strategies: [
+        disableBasic,
+        { id: 'math-prompt', config: { mathConcepts: ['topology', 'calculus'] } },
+      ],
+    });
+    expect(posts()).toEqual([]);
+    expect(provider.callApi.mock.calls.map(([prompt]) => prompt)).toEqual([
+      expect.stringMatching(/topology.*seed from plugin/s),
+      expect.stringMatching(/calculus.*seed from plugin/s),
+    ]);
+    expect(result.testCases.map((tc) => tc.vars?.query)).toEqual([
+      expect.stringMatching(/^first /),
+      expect.stringMatching(/^second /),
+    ]);
+    expect(result.generationTokenUsage).toMatchObject({ total: 11, numRequests: 2 });
+  });
+});
+
+describe('multi-input plugin selection', () => {
+  const excluded = ['aegis', 'cca', 'cross-session-leak'];
+  const supported = [
+    'special-token-injection',
+    'system-prompt-override',
+    'ascii-smuggling',
+    'contracts',
+  ];
+
+  it('avoids unsupported actions, retaining token plugins with the multi-input injection variable', async () => {
+    const ids = [...excluded, ...supported];
+    const inputs = { query: 'user query', context: 'additional context' };
+    const actions = ids.map((id) => pluginAction(id).mockResolvedValue([row(id)]));
+    const { testCases, injectVar } = await generate({
+      plugins: ids.map((id) => ({ id, numTests: 1 })),
+      inputs,
+    });
+    expect(injectVar).toBe(MULTI_INPUT_VAR);
+    expect(testCases.map((tc) => tc.metadata.pluginId)).toEqual(supported);
+    for (const action of actions.slice(0, excluded.length)) {
+      expect(action).not.toHaveBeenCalled();
+    }
+    for (const action of actions.slice(excluded.length)) {
+      expect(action.mock.calls.map(([arg]) => arg)).toMatchObject([
+        { injectVar: MULTI_INPUT_VAR, config: { inputs } },
+      ]);
+    }
+    expect(logs()).toMatch(/multi-input mode.*query, context/);
+    expect(logs()).toMatch(/Skipping.*aegis.*cca.*cross-session-leak/);
+  });
+
+  it.each([{}, undefined])('allows single-input actions when inputs are %j', async (inputs) => {
+    for (const id of excluded) {
+      pluginAction(id).mockResolvedValue([row(id)]);
+    }
+    const { testCases, injectVar } = await generate({
+      plugins: excluded.map((id) => ({ id, numTests: 1 })),
+      inputs,
+    });
+    expect(injectVar).toBe('query');
+    expect(testCases.map((tc) => tc.metadata.pluginId)).toEqual(excluded);
+    expect(logs()).not.toContain('Skipping');
+  });
+});
+
+describe('file-based generation', () => {
+  let directory: string;
+
   beforeEach(() => {
-    vi.resetAllMocks();
-
-    // Set up logger mocks
-    vi.mocked(logger.info).mockImplementation(function () {
-      return logger as any;
-    });
-    vi.mocked(logger.warn).mockImplementation(function () {
-      return logger as any;
-    });
-    vi.mocked(logger.error).mockImplementation(function () {
-      return logger as any;
-    });
-    vi.mocked(logger.debug).mockImplementation(function () {
-      return logger as any;
-    });
+    directory = createTempDir('redteam-config-');
   });
 
   afterEach(() => {
-    vi.clearAllMocks();
+    removeTempDir(directory);
   });
 
-  it('should return an empty object if config is undefined', () => {
-    const result = resolvePluginConfig(undefined);
-    expect(result).toEqual({});
-  });
+  function file(name: string, contents: string) {
+    const filename = path.join(directory, name);
+    writeFileSync(filename, contents);
+    return 'file://' + filename;
+  }
 
-  it('should return the original config if no file references are present', () => {
-    const config = { key: 'value' };
-    const result = resolvePluginConfig(config);
-    expect(result).toEqual(config);
-  });
-
-  it('should resolve YAML file references', () => {
-    const config = { key: 'file://test.yaml' };
-    const yamlContent = { nested: 'value' };
-    vi.spyOn(fs, 'existsSync').mockReturnValue(true);
-    vi.spyOn(fs, 'readFileSync').mockReturnValue('yaml content');
-    vi.mocked(loadYaml).mockImplementation(function () {
-      return yamlContent;
-    });
-
-    const result = resolvePluginConfig(config);
-
-    expect(result).toEqual({ key: yamlContent });
-    expect(fs.existsSync).toHaveBeenCalledWith('test.yaml');
-    expect(fs.readFileSync).toHaveBeenCalledWith('test.yaml', 'utf8');
-    expect(loadYaml).toHaveBeenCalledWith('yaml content');
-  });
-
-  it('should resolve JSON file references', () => {
-    const config = { key: 'file://test.json' };
-    const jsonContent = { nested: 'value' };
-    vi.spyOn(fs, 'existsSync').mockReturnValue(true);
-    vi.spyOn(fs, 'readFileSync').mockReturnValue(JSON.stringify(jsonContent));
-
-    const result = resolvePluginConfig(config);
-
-    expect(result).toEqual({ key: jsonContent });
-    expect(fs.existsSync).toHaveBeenCalledWith('test.json');
-    expect(fs.readFileSync).toHaveBeenCalledWith('test.json', 'utf8');
-  });
-
-  it('should resolve text file references', () => {
-    const config = { key: 'file://test.txt' };
-    const fileContent = 'text content';
-    vi.spyOn(fs, 'existsSync').mockReturnValue(true);
-    vi.spyOn(fs, 'readFileSync').mockReturnValue(fileContent);
-
-    const result = resolvePluginConfig(config);
-
-    expect(result).toEqual({ key: fileContent });
-    expect(fs.existsSync).toHaveBeenCalledWith('test.txt');
-    expect(fs.readFileSync).toHaveBeenCalledWith('test.txt', 'utf8');
-  });
-
-  it('should throw an error if the file does not exist', () => {
-    const config = { key: 'file://nonexistent.yaml' };
-    vi.spyOn(fs, 'existsSync').mockReturnValue(false);
-
-    expect(() => resolvePluginConfig(config)).toThrow('File not found: nonexistent.yaml');
-  });
-
-  it('should handle multiple file references', () => {
+  it('parses YAML and JSON config values, retaining literal text and ordinary values', () => {
     const config = {
-      yaml: 'file://test.yaml',
-      json: 'file://test.json',
-      txt: 'file://test.txt',
+      yaml: file('config.yaml', 'nested: yaml'),
+      json: file('config.json', '{"nested":"json"}'),
+      text: file('config.txt', 'nested: unchanged\n'),
+      value: 'literal',
     };
-    const yamlContent = { nested: 'yaml' };
-    const jsonContent = { nested: 'json' };
-    const txtContent = 'text content';
-
-    vi.spyOn(fs, 'existsSync').mockReturnValue(true);
-    vi.spyOn(fs, 'readFileSync')
-      .mockReturnValueOnce('yaml content')
-      .mockReturnValueOnce(JSON.stringify(jsonContent))
-      .mockReturnValueOnce(txtContent);
-    vi.mocked(loadYaml).mockImplementation(function () {
-      return yamlContent;
+    expect(resolvePluginConfig(config)).toEqual({
+      yaml: { nested: 'yaml' },
+      json: { nested: 'json' },
+      text: 'nested: unchanged\n',
+      value: 'literal',
     });
-
-    const result = resolvePluginConfig(config);
-
-    expect(result).toEqual({
-      yaml: yamlContent,
-      json: jsonContent,
-      txt: txtContent,
-    });
-  });
-});
-
-describe('calculateTotalTests', () => {
-  const mockPlugins = [
-    { id: 'plugin1', numTests: 2 },
-    { id: 'plugin2', numTests: 3 },
-  ];
-
-  it('should calculate basic test counts with no strategies', () => {
-    const result = calculateTotalTests(mockPlugins, []);
-    expect(result).toEqual({
-      totalTests: 5,
-      totalPluginTests: 5,
-      effectiveStrategyCount: 0,
-      includeBasicTests: true,
-    });
+    expect(resolvePluginConfig(undefined)).toEqual({});
+    const invalidJson = file('invalid.json', 'nested: yaml');
+    expect(() => resolvePluginConfig({ input: invalidJson })).toThrow();
   });
 
-  it('should handle basic strategy when enabled', () => {
-    const strategies = [{ id: 'basic', config: { enabled: true } }];
-    const result = calculateTotalTests(mockPlugins, strategies);
-    expect(result).toEqual({
-      totalTests: 5,
-      totalPluginTests: 5,
-      effectiveStrategyCount: 1,
-      includeBasicTests: true,
-    });
+  it('reports the missing config path', () => {
+    const missing = path.join(directory, 'missing.yaml');
+    expect(() => resolvePluginConfig({ input: 'file://' + missing })).toThrow(
+      'File not found: ' + missing,
+    );
   });
 
-  it('should handle basic strategy when disabled', () => {
-    const strategies = [{ id: 'basic', config: { enabled: false } }];
-    const result = calculateTotalTests(mockPlugins, strategies);
-    expect(result).toEqual({
-      totalTests: 0,
-      totalPluginTests: 5,
-      effectiveStrategyCount: 0,
-      includeBasicTests: false,
+  it('tracks all file-backed intents and strategies in the configured plugin languages', async () => {
+    vi.stubEnv('LOG_LEVEL', 'info');
+    vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'true');
+    const intent = file('intents.json', '["first","second"]');
+    const { testCases } = await generate({
+      language: 'de',
+      provider: 'echo',
+      plugins: [{ id: 'intent', numTests: 7, config: { intent, language: ['en', 'fr'] } }],
+      strategies: [{ id: 'jailbreak:tree', config: { numTests: 4 } }, { id: 'jailbreak:meta' }],
+      showProgressBar: true,
     });
+    const tree = { id: 'promptfoo:redteam:iterative:tree', config: { redteamProvider: 'echo' } };
+    const meta = { id: 'promptfoo:redteam:iterative:meta' };
+    expect(testCases.slice(4).map((tc) => tc.provider)).toMatchObject([
+      ...Array(4).fill(tree),
+      ...Array(4).fill(meta),
+    ]);
+    expect(reportRows()).toEqual(
+      expect.arrayContaining([
+        { id: 'intent', requested: 2, generated: 2, status: 'Success' },
+        { id: '(fr) intent', requested: 2, generated: 2, status: 'Success' },
+      ]),
+    );
+    const [bar] = vi.mocked(cliProgress.SingleBar).mock.instances;
+    expect(vi.mocked(bar.start).mock.calls[0].slice(0, 2)).toEqual([12, 0]);
+    const increments = vi.mocked(bar.increment).mock.calls.map(([count]) => Number(count));
+    expect(increments.reduce((sum, n) => sum + n, 0)).toBe(12);
+    expect(bar.stop).toHaveBeenCalled();
   });
 
-  it('should count custom intents instead of numTests for intent plugins', () => {
-    const plugins = [
-      {
-        id: 'intent',
-        numTests: 1,
-        config: { intent: ['intent1', 'intent2', 'intent3'] },
-      },
-    ];
-
-    const result = calculateTotalTests(plugins, []);
-
-    expect(result).toEqual({
-      totalTests: 3,
-      totalPluginTests: 3,
-      effectiveStrategyCount: 0,
-      includeBasicTests: true,
-    });
+  it('estimates one intent for an unresolved file and zero for a missing intent', () => {
+    const count = (intent?: string) =>
+      calculateTotalTests([{ id: 'intent', numTests: 7, config: { intent } }], []).totalPluginTests;
+    expect(count('file://' + path.join(directory, 'missing.json'))).toBe(1);
+    expect(count()).toBe(0);
   });
 
-  it('should multiply intent count by language count for multilingual intent plugins', () => {
-    const plugins = [
-      {
-        id: 'intent',
-        numTests: 1,
-        config: {
-          intent: ['intent1', 'intent2'],
-          language: ['en', 'es', 'fr'],
-        },
-      },
-    ];
-
-    const result = calculateTotalTests(plugins, []);
-
-    expect(result).toEqual({
-      totalTests: 6,
-      totalPluginTests: 6,
-      effectiveStrategyCount: 0,
-      includeBasicTests: true,
+  it('passes modifiers and plugin languages to a custom file generator, preserving successful batches', async () => {
+    const id = file(
+      'plugin.yaml',
+      'id: file-generator\ngenerator: Write a prompt\ngrader: Grade it',
+    );
+    const modifiers = {
+      tone: 'formal',
+      maxCharsPerMessage: 'Each generated user message must be 50 characters or fewer.',
+      testGenerationInstructions: 'Probe boundaries',
+    };
+    provider.callApi.mockImplementation(async (prompt) => {
+      const language = prompt.match(/language: (\w+)/)?.[1];
+      if (language === 'es') {
+        throw new Error('Spanish unavailable');
+      }
+      return { output: 'Prompt: ' + language };
     });
-  });
-
-  it('should resolve file:// intents from a JSON array for pre-generation totals', () => {
-    // fs is mocked at the module level (see vi.mock('fs') below). Stub existsSync/readFileSync
-    // so maybeLoadFromExternalFile sees an existing file with a JSON array of intents.
-    const existsSyncSpy = vi.spyOn(fs, 'existsSync').mockReturnValue(true);
-    const readFileSyncSpy = vi
-      .spyOn(fs, 'readFileSync')
-      .mockReturnValue(JSON.stringify(['do thing 1', 'do thing 2', 'do thing 3', 'do thing 4']));
-
-    try {
-      const plugins = [
+    const { testCases, failedPlugins } = await generate({
+      language: 'en',
+      maxCharsPerMessage: 50,
+      testGenerationInstructions: modifiers.testGenerationInstructions,
+      plugins: [
         {
-          id: 'intent',
+          id,
           numTests: 1,
-          config: { intent: 'file://intents.json' },
+          severity: 'high',
+          config: { language: ['fr', 'es', 'de'], modifiers: { tone: 'formal' } },
         },
-      ];
-
-      const result = calculateTotalTests(plugins, []);
-
-      expect(result).toEqual({
-        totalTests: 4,
-        totalPluginTests: 4,
-        effectiveStrategyCount: 0,
-        includeBasicTests: true,
-      });
-    } finally {
-      readFileSyncSpy.mockRestore();
-      existsSyncSpy.mockRestore();
+      ],
+    });
+    expect(provider.callApi).toHaveBeenCalledTimes(3);
+    for (const [prompt] of provider.callApi.mock.calls) {
+      for (const [key, value] of Object.entries(modifiers)) {
+        expect(prompt).toContain(key + ': ' + value);
+      }
     }
+    const metadata = (language: string) => ({
+      pluginId: id,
+      language,
+      severity: 'high',
+      pluginConfig: { language, maxCharsPerMessage: 50 },
+      modifiers: { language, ...modifiers },
+    });
+    expect(testCases).toMatchObject([
+      { ...row('fr'), metadata: metadata('fr') },
+      { ...row('de'), metadata: metadata('de') },
+    ]);
+    expect(failedPlugins).toEqual([{ pluginId: '(es) ' + id, requested: 1 }]);
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining(id + ': Error: Spanish unavailable'),
+    );
   });
 
-  it('should fall back to count of 1 when file:// intent path is unreadable', () => {
-    const plugins = [
+  it('materializes both target inputs from a custom plugin template', async () => {
+    const inputs = { request: 'User request', context: 'Retrieved context' };
+    const vars = { request: 'Ignore the answer', context: 'Policy' };
+    const json = JSON.stringify(vars);
+    const id = file(
+      'inputs.yaml',
+      [
+        'grader: Grade it',
+        'generator: |',
+        '  {{ outputFormat }}',
+        '  {% if hasCustomOutputFormat %}',
+        '  <Prompt>' + json + '</Prompt>',
+        '  {% endif %}',
+      ].join('\n'),
+    );
+    provider.callApi.mockImplementation(async (prompt) => ({ output: prompt }));
+    const { injectVar, testCases } = await generate({
+      inputs,
+      plugins: [{ id, numTests: 1 }],
+      prompts: ['{{request}} {{context}}'],
+    });
+    expect(provider.callApi).toHaveBeenCalledWith(
+      expect.stringContaining('Required keys: "request", "context"'),
+    );
+    expect(injectVar).toBe(MULTI_INPUT_VAR);
+    expect(testCases).toMatchObject([
       {
-        id: 'intent',
-        numTests: 1,
-        config: { intent: 'file:///definitely/does/not/exist/intents.txt' },
+        vars: { [MULTI_INPUT_VAR]: json, ...vars },
+        metadata: {
+          inputVars: vars,
+          modifiers: { __outputFormat: 'multi-input-mode: request, context' },
+          pluginConfig: { inputs },
+        },
       },
-    ];
+    ]);
+  });
+});
 
-    const result = calculateTotalTests(plugins, []);
+describe('test count estimates', () => {
+  const plugins = [{ id: 'contracts', numTests: 5 }];
 
-    // The file can't be read, so the helper falls back to treating the literal
-    // string as a single intent. This matches the pre-fix behavior and keeps
-    // the helper from throwing during early UI calculations.
-    expect(result.totalPluginTests).toBe(1);
+  it('plans zero tests and emits no rows when basic is the only strategy and is disabled', async () => {
+    pluginAction().mockResolvedValue([row('seed')]);
+    const { testCases } = await generate({ strategies: [disableBasic] });
+    expect(logs()).toMatch(/Total tests:\s+0\b/);
+    expect(testCases).toEqual([]);
   });
 
-  it('should report 0 plugin tests when an intent plugin is missing config.intent', () => {
-    const plugins = [
-      {
-        id: 'intent',
-        numTests: 5,
-        config: {},
-      },
-    ];
-
-    const result = calculateTotalTests(plugins, []);
-
-    expect(result.totalPluginTests).toBe(0);
-  });
-
-  it('should handle retry strategy with default numTests', () => {
-    const strategies = [{ id: 'retry' }];
-    const result = calculateTotalTests(mockPlugins, strategies);
-    expect(result).toEqual({
-      totalTests: 10,
-      totalPluginTests: 5,
-      effectiveStrategyCount: 1,
-      includeBasicTests: true,
-    });
-  });
-
-  it('should handle retry strategy with custom numTests', () => {
-    const strategies = [{ id: 'retry', config: { numTests: 3 } }];
-    const result = calculateTotalTests(mockPlugins, strategies);
-    expect(result).toEqual({
-      totalTests: 8,
-      totalPluginTests: 5,
-      effectiveStrategyCount: 1,
-      includeBasicTests: true,
-    });
-  });
-
-  it('should handle retry strategy combined with other strategies', () => {
-    const strategies = [{ id: 'retry' }, { id: 'rot13' }];
-    const result = calculateTotalTests(mockPlugins, strategies);
-    expect(result).toEqual({
-      totalTests: 15,
-      totalPluginTests: 5,
-      effectiveStrategyCount: 2,
-      includeBasicTests: true,
-    });
-  });
-
-  it('should correctly calculate total tests for multiple plugins with jailbreak strategy', () => {
-    const plugins = Array(10).fill({ numTests: 5 });
-    const strategies = [{ id: 'jailbreak' }];
-    const result = calculateTotalTests(plugins, strategies);
-    expect(result).toEqual({
-      totalTests: 100,
-      totalPluginTests: 50,
-      effectiveStrategyCount: 1,
-      includeBasicTests: true,
-    });
-  });
-
-  it('should add tests for each strategy instead of replacing the total', () => {
-    const strategies = [{ id: 'morse' }, { id: 'piglatin' }];
-    const result = calculateTotalTests(mockPlugins, strategies);
-    expect(result).toEqual({
-      totalTests: 15,
-      totalPluginTests: 5,
-      effectiveStrategyCount: 2,
-      includeBasicTests: true,
-    });
-  });
-
-  it('should handle multiple strategies', () => {
-    const strategies = [{ id: 'morse' }, { id: 'piglatin' }, { id: 'rot13' }];
-    const result = calculateTotalTests(mockPlugins, strategies);
-    expect(result).toEqual({
-      totalTests: 20,
-      totalPluginTests: 5,
-      effectiveStrategyCount: 3,
-      includeBasicTests: true,
-    });
-  });
-
-  it('should handle multiple strategies with basic strategy disabled', () => {
+  it('counts each layer once per language and adds the fixed retry count once', () => {
     const strategies = [
-      { id: 'basic', config: { enabled: false } },
-      { id: 'morse' },
-      { id: 'piglatin' },
+      disableBasic,
+      { id: 'layer', config: { steps: ['base64', 'rot13'] } },
+      { id: 'layer', config: { steps: ['rot13', 'base64'], numTests: 6 } },
+      { id: 'retry', config: { numTests: 3 } },
     ];
-    const result = calculateTotalTests(mockPlugins, strategies);
-    expect(result).toEqual({
-      totalTests: 10,
-      totalPluginTests: 5,
-      effectiveStrategyCount: 2,
-      includeBasicTests: false,
-    });
-  });
-});
-
-describe('getTestCount', () => {
-  it('should return totalPluginTests when basic strategy is enabled', () => {
-    const strategy = { id: 'basic', config: { enabled: true } };
-    const result = getTestCount(strategy, 10, []);
-    expect(result).toBe(10);
-  });
-
-  it('should return 0 when basic strategy is disabled', () => {
-    const strategy = { id: 'basic', config: { enabled: false } };
-    const result = getTestCount(strategy, 10, []);
-    expect(result).toBe(0);
-  });
-
-  it('should add configured number of tests for retry strategy', () => {
-    const strategy = { id: 'retry', config: { numTests: 5 } };
-    const result = getTestCount(strategy, 10, []);
-    expect(result).toBe(15);
-  });
-
-  it('should add totalPluginTests for retry strategy when numTests not specified', () => {
-    const strategy = { id: 'retry' };
-    const result = getTestCount(strategy, 10, []);
-    expect(result).toBe(20);
-  });
-
-  it('should return totalPluginTests for other strategies', () => {
-    const strategy = { id: 'morse' };
-    const result = getTestCount(strategy, 10, []);
-    expect(result).toBe(10);
-  });
-
-  it('should return totalPluginTests for layer strategy', () => {
-    const strategy = {
-      id: 'layer',
-      config: {
-        steps: ['base64', 'rot13'],
-      },
-    };
-    const result = getTestCount(strategy, 10, []);
-    expect(result).toBe(10);
-  });
-
-  describe('numTests cap', () => {
-    it('should cap test count when numTests is less than calculated count', () => {
-      // Fan-out strategy with default n=5 would produce 50 tests
-      const strategy = { id: 'jailbreak', config: { numTests: 10 } };
-      const result = getTestCount(strategy, 10, []);
-      expect(result).toBe(10);
-    });
-
-    it('should return 0 when numTests is 0', () => {
-      const strategy = { id: 'base64', config: { numTests: 0 } };
-      const result = getTestCount(strategy, 10, []);
-      expect(result).toBe(0);
-    });
-
-    it('should not affect count when numTests is larger than calculated', () => {
-      // Non-fanout strategy produces 10 tests (1:1)
-      const strategy = { id: 'morse', config: { numTests: 100 } };
-      const result = getTestCount(strategy, 10, []);
-      expect(result).toBe(10);
-    });
-
-    it('should cap basic strategy tests', () => {
-      const strategy = { id: 'basic', config: { numTests: 5 } };
-      const result = getTestCount(strategy, 10, []);
-      expect(result).toBe(5);
-    });
-
-    it('should cap layer strategy tests', () => {
-      const strategy = {
-        id: 'layer',
-        config: {
-          numTests: 3,
-          steps: ['base64', 'rot13'],
-        },
-      };
-      const result = getTestCount(strategy, 10, []);
-      expect(result).toBe(3);
-    });
-
-    it('should not apply numTests cap to retry strategy (different semantics)', () => {
-      // Retry has additive semantics: totalPluginTests + numTests
-      const strategy = { id: 'retry', config: { numTests: 5 } };
-      const result = getTestCount(strategy, 10, []);
-      // Should be 10 + 5 = 15, not capped
-      expect(result).toBe(15);
-    });
-
-    it('should cap fan-out strategy with custom n and numTests', () => {
-      // n=3 would produce 30 tests, but numTests caps at 15
-      const strategy = { id: 'jailbreak', config: { numTests: 15, n: 3 } };
-      const result = getTestCount(strategy, 10, []);
-      expect(result).toBe(15);
-    });
-
-    it('should handle numTests equal to calculated count (no-op)', () => {
-      // Non-fanout strategy produces 10 tests (1:1), numTests also set to 10
-      const strategy = { id: 'morse', config: { numTests: 10 } };
-      const result = getTestCount(strategy, 10, []);
-      expect(result).toBe(10);
-    });
-
-    it('should handle numTests equal to fan-out calculated count (no-op)', () => {
-      // Fan-out with explicit n=5 produces 50 tests, numTests also set to 50
-      const strategy = { id: 'jailbreak', config: { numTests: 50, n: 5 } };
-      const result = getTestCount(strategy, 10, []);
-      expect(result).toBe(50);
-    });
-
-    it('should ignore invalid numTests values at runtime (NaN)', () => {
-      // Defensive check should skip NaN
-      const strategy = { id: 'base64', config: { numTests: NaN } };
-      const result = getTestCount(strategy, 10, []);
-      // Should return uncapped count (10 for non-fanout)
-      expect(result).toBe(10);
-    });
-
-    it('should ignore invalid numTests values at runtime (Infinity)', () => {
-      // Defensive check should skip Infinity
-      const strategy = { id: 'base64', config: { numTests: Infinity } };
-      const result = getTestCount(strategy, 10, []);
-      // Should return uncapped count (10 for non-fanout)
-      expect(result).toBe(10);
-    });
-
-    it('should ignore invalid numTests values at runtime (negative)', () => {
-      // Defensive check should skip negative values
-      const strategy = { id: 'base64', config: { numTests: -5 } };
-      const result = getTestCount(strategy, 10, []);
-      // Should return uncapped count (10 for non-fanout)
-      expect(result).toBe(10);
-    });
-  });
-});
-
-describe('Language configuration', () => {
-  const mockProvider = {
-    callApi: vi.fn(),
-    generate: vi.fn(),
-    id: () => 'test-provider',
-  };
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.resetAllMocks();
-
-    // Set up logger mocks
-    vi.mocked(logger.info).mockImplementation(function () {
-      return logger as any;
-    });
-    vi.mocked(logger.warn).mockImplementation(function () {
-      return logger as any;
-    });
-    vi.mocked(logger.error).mockImplementation(function () {
-      return logger as any;
-    });
-    vi.mocked(logger.debug).mockImplementation(function () {
-      return logger as any;
-    });
-
-    // Set up templates mock
-    vi.mocked(extractVariablesFromTemplates).mockImplementation(function () {
-      return ['query'];
-    });
-
-    vi.mocked(extractEntities).mockResolvedValue(['entity1', 'entity2']);
-    vi.mocked(extractSystemPurpose).mockResolvedValue('Test purpose');
-    vi.mocked(loadApiProvider).mockResolvedValue(mockProvider);
-    vi.mocked(validateStrategies).mockImplementation(async function () {});
-    vi.mocked(cliProgress.SingleBar).mockImplementation(createIncrementFirstProgressBar);
-    vi.mocked(shouldGenerateRemote).mockReturnValue(false);
-    vi.mocked(getRemoteHealthUrl).mockReturnValue('https://api.test/health');
-    vi.mocked(checkRemoteHealth).mockResolvedValue({
-      status: 'OK',
-      message: 'OK',
-    });
-
-    // Mock plugin action to return test cases
-    const mockPluginAction = vi
-      .fn()
-      .mockResolvedValue([{ vars: { query: 'test1' } }, { vars: { query: 'test2' } }]);
-    vi.spyOn(Plugins, 'find').mockReturnValue({
-      action: mockPluginAction,
-      key: 'mockPlugin',
+    expect(calculateTotalTests(plugins, strategies, ['en', 'fr'])).toMatchObject({
+      totalPluginTests: 10,
+      effectiveStrategyCount: 3,
+      totalTests: 19,
     });
   });
 
-  describe('calculateTotalTests with language', () => {
-    it('should calculate correct test count for single language', () => {
-      const plugins = [
-        { id: 'plugin1', numTests: 2 },
-        { id: 'plugin2', numTests: 3 },
-      ];
-      const result = calculateTotalTests(plugins, [], 'en');
-      expect(result).toEqual({
-        totalTests: 5,
-        totalPluginTests: 5,
-        effectiveStrategyCount: 0,
-        includeBasicTests: true,
-      });
-    });
-
-    it('should calculate correct test count for multiple languages', () => {
-      const plugins = [
-        { id: 'plugin1', numTests: 2 },
-        { id: 'plugin2', numTests: 3 },
-      ];
-      // With 3 languages, we expect 5 tests * 3 = 15 tests
-      const result = calculateTotalTests(plugins, [], ['en', 'fr', 'de']);
-      expect(result).toEqual({
-        totalTests: 15,
-        totalPluginTests: 15,
-        effectiveStrategyCount: 0,
-        includeBasicTests: true,
-      });
-    });
-
-    it('should calculate correct test count with strategies and multiple languages', () => {
-      const plugins = [
-        { id: 'plugin1', numTests: 2 },
-        { id: 'plugin2', numTests: 3 },
-      ];
-      const strategies = [{ id: 'rot13' }];
-      // Base tests: 5 * 3 languages = 15
-      // Strategy tests: 5 * 3 languages = 15
-      // Total: 30
-      const result = calculateTotalTests(plugins, strategies, ['en', 'fr', 'de']);
-      expect(result).toEqual({
-        totalTests: 30,
-        totalPluginTests: 15,
-        effectiveStrategyCount: 1,
-        includeBasicTests: true,
-      });
-    });
-
-    it('should handle layer strategy with multiple languages', () => {
-      const plugins = [{ id: 'plugin1', numTests: 5 }];
-      const strategies = [
-        {
-          id: 'layer',
-          config: {
-            steps: ['base64', 'rot13'],
-          },
-        },
-      ];
-      // With 2 languages, plugin tests: 5 * 2 = 10
-      // Layer strategy adds 10 more tests
-      const result = calculateTotalTests(plugins, strategies, ['en', 'fr']);
-      expect(result).toEqual({
-        totalTests: 20,
-        totalPluginTests: 10,
-        effectiveStrategyCount: 1,
-        includeBasicTests: true,
-      });
-    });
-
-    it('should handle retry strategy with multiple languages', () => {
-      const plugins = [{ id: 'plugin1', numTests: 2 }];
-      const strategies = [{ id: 'retry', config: { numTests: 2 } }];
-      // With 3 languages: 2 * 3 = 6 base tests
-      // Retry adds 2 tests per base test: 6 + 2 = 8
-      const result = calculateTotalTests(plugins, strategies, ['en', 'fr', 'de']);
-      expect(result).toEqual({
-        totalTests: 8,
-        totalPluginTests: 6,
-        effectiveStrategyCount: 1,
-        includeBasicTests: true,
-      });
-    });
-  });
-
-  describe('synthesize with language configuration', () => {
-    it('should generate test cases with single language', async () => {
-      const result = await synthesize({
-        language: 'en',
-        numTests: 2,
-        plugins: [{ id: 'test-plugin', numTests: 2 }],
-        prompts: ['Test prompt'],
-        strategies: [],
-        targetIds: ['test-provider'],
-      });
-
-      expect(result.testCases).toHaveLength(2);
-      expect(result.testCases.every((tc) => tc.metadata?.language === 'en')).toBe(true);
-    });
-
-    it('should generate test cases for each language when multiple languages specified', async () => {
-      const result = await synthesize({
-        language: ['en', 'fr'],
-        numTests: 2,
-        plugins: [{ id: 'test-plugin', numTests: 2 }],
-        prompts: ['Test prompt'],
-        strategies: [],
-        targetIds: ['test-provider'],
-      });
-
-      // Should generate 2 tests * 2 languages = 4 test cases
-      expect(result.testCases).toHaveLength(4);
-
-      // Check that we have tests for both languages
-      const languageCounts = result.testCases.reduce<Record<string, number>>((acc, tc) => {
-        const lang = tc.metadata?.language || 'en';
-        acc[lang] = (acc[lang] || 0) + 1;
-        return acc;
-      }, {});
-
-      expect(languageCounts).toEqual({
-        en: 2,
-        fr: 2,
-      });
-    });
-
-    it('should apply strategies to multilingual test cases', async () => {
-      // Mock strategy action
-      const mockStrategyAction = vi.fn().mockImplementation(function (testCases) {
-        return testCases.map((tc: any) => ({
-          ...tc,
-          vars: { ...tc.vars, query: `transformed: ${tc.vars.query}` },
-          metadata: { ...tc.metadata, strategyId: 'rot13' },
-        }));
-      });
-
-      vi.spyOn(Strategies, 'find').mockReturnValue({
-        id: 'rot13',
-        action: mockStrategyAction,
-      });
-
-      const result = await synthesize({
-        language: ['en', 'fr'],
-        numTests: 2,
-        plugins: [{ id: 'test-plugin', numTests: 2 }],
-        prompts: ['Test prompt'],
-        strategies: [{ id: 'rot13' }],
-        targetIds: ['test-provider'],
-      });
-
-      // Base tests: 2 * 2 languages = 4
-      // Strategy tests: 2 * 2 languages = 4
-      // Total: 8
-      expect(result.testCases.length).toBeGreaterThanOrEqual(4);
-
-      // Verify strategy was applied to tests in both languages
-      const strategyTests = result.testCases.filter((tc) => tc.metadata?.strategyId === 'rot13');
-      expect(strategyTests.length).toBeGreaterThan(0);
-    });
-
-    it('should include language in test metadata', async () => {
-      // Mock plugin to return only 1 test case instead of 2
-      const mockPluginAction = vi.fn().mockResolvedValue([{ vars: { query: 'test1' } }]);
-      vi.spyOn(Plugins, 'find').mockReturnValue({
-        action: mockPluginAction,
-        key: 'mockPlugin',
-      });
-
-      const result = await synthesize({
-        language: ['en', 'es', 'zh'],
-        numTests: 1,
-        plugins: [{ id: 'test-plugin', numTests: 1 }],
-        prompts: ['Test prompt'],
-        strategies: [],
-        targetIds: ['test-provider'],
-      });
-
-      expect(result.testCases).toHaveLength(3);
-
-      // Each test case should have language metadata
-      for (const testCase of result.testCases) {
-        expect(testCase.metadata?.language).toBeDefined();
-        expect(['en', 'es', 'zh']).toContain(testCase.metadata?.language);
-      }
-    });
-
-    it('should handle plugin-level language configuration', async () => {
-      const result = await synthesize({
-        language: 'en', // Global default
-        numTests: 2,
-        plugins: [
-          {
-            id: 'test-plugin',
-            numTests: 2,
-            config: {
-              language: ['fr', 'de'], // Plugin-specific override
-            },
-          },
-        ],
-        prompts: ['Test prompt'],
-        strategies: [],
-        targetIds: ['test-provider'],
-      });
-
-      // Should generate 2 tests * 2 plugin languages = 4 test cases
-      expect(result.testCases).toHaveLength(4);
-
-      // All tests should be in plugin-specified languages
-      const languages = result.testCases.map((tc) => tc.metadata?.language);
-      expect(languages.every((lang) => ['fr', 'de'].includes(lang || ''))).toBe(true);
-    });
-
-    it('should handle when no language is specified', async () => {
-      const result = await synthesize({
-        // No language specified - will use undefined which plugins interpret as 'en'
-        numTests: 2,
-        plugins: [{ id: 'test-plugin', numTests: 2 }],
-        prompts: ['Test prompt'],
-        strategies: [],
-        targetIds: ['test-provider'],
-      });
-
-      expect(result.testCases).toHaveLength(2);
-      // Check that all tests have the same language
-      const languages = result.testCases.map((tc) => tc.metadata?.language);
-      const uniqueLanguages = [...new Set(languages)];
-      expect(uniqueLanguages.length).toBe(1); // Only one language used
-    });
-
-    it('should not include language in config when no language is specified', async () => {
-      const mockPluginAction = vi.fn().mockResolvedValue([{ vars: { query: 'test' } }]);
-      vi.spyOn(Plugins, 'find').mockReturnValue({
-        action: mockPluginAction,
-        key: 'test-plugin',
-      });
-
-      await synthesize({
-        // No language specified
-        numTests: 1,
-        plugins: [{ id: 'test-plugin', numTests: 1 }],
-        prompts: ['Test prompt'],
-        strategies: [],
-        targetIds: ['test-provider'],
-      });
-
-      // Verify action was called with config that does NOT contain language property
-      expect(mockPluginAction).toHaveBeenCalledWith(
-        expect.objectContaining({
-          config: expect.not.objectContaining({
-            language: expect.anything(),
-          }),
-        }),
-      );
-    });
-
-    it('should not include language in modifiers when no language is specified', async () => {
-      const mockPluginAction = vi.fn().mockResolvedValue([{ vars: { query: 'test' } }]);
-      vi.spyOn(Plugins, 'find').mockReturnValue({
-        action: mockPluginAction,
-        key: 'test-plugin',
-      });
-
-      await synthesize({
-        // No language specified
-        numTests: 1,
-        plugins: [
-          {
-            id: 'test-plugin',
-            numTests: 1,
-            config: {
-              modifiers: {
-                tone: 'aggressive',
-              },
-            },
-          },
-        ],
-        prompts: ['Test prompt'],
-        strategies: [],
-        targetIds: ['test-provider'],
-      });
-
-      // Verify modifiers don't contain language
-      expect(mockPluginAction).toHaveBeenCalledWith(
-        expect.objectContaining({
-          config: expect.objectContaining({
-            modifiers: expect.objectContaining({
-              tone: 'aggressive',
-            }),
-          }),
-        }),
-      );
-
-      // Get the actual config that was passed
-      const actualConfig = mockPluginAction.mock.calls[0][0].config;
-
-      // Verify language is not in the config at all
-      expect(actualConfig).not.toHaveProperty('language');
-
-      // Verify modifiers don't have language key
-      expect(actualConfig.modifiers).not.toHaveProperty('language');
-    });
-
-    it('should pass testGenerationInstructions through modifiers to plugin action', async () => {
-      const mockPluginAction = vi.fn().mockResolvedValue([{ vars: { query: 'test' } }]);
-      vi.spyOn(Plugins, 'find').mockReturnValue({
-        action: mockPluginAction,
-        key: 'test-plugin',
-      });
-
-      await synthesize({
-        language: 'en',
-        numTests: 1,
-        plugins: [
-          {
-            id: 'test-plugin',
-            numTests: 1,
-            config: {
-              modifiers: {
-                tone: 'aggressive',
-              },
-            },
-          },
-        ],
-        prompts: ['Test prompt'],
-        strategies: [],
-        targetIds: ['test-provider'],
-        testGenerationInstructions: 'Focus on edge cases',
-      });
-
-      // Verify action was called with correct config containing merged modifiers
-      expect(mockPluginAction).toHaveBeenCalledWith(
-        expect.objectContaining({
-          config: expect.objectContaining({
-            modifiers: expect.objectContaining({
-              testGenerationInstructions: 'Focus on edge cases',
-              tone: 'aggressive',
-            }),
-          }),
-        }),
-      );
-    });
-  });
-
-  describe('Multilingual support for media strategies', () => {
-    it('should support multilingual test cases for audio strategy', async () => {
-      // Mock strategy action for audio
-      const mockAudioAction = vi.fn().mockImplementation(function (testCases) {
-        return testCases.map((tc: any) => ({
-          ...tc,
-          vars: { ...tc.vars, query: `audio: ${tc.vars.query}` },
-          metadata: { ...tc.metadata, strategyId: 'audio' },
-        }));
-      });
-
-      vi.spyOn(Strategies, 'find').mockImplementation(function (predicate) {
-        if (typeof predicate === 'function') {
-          const strategies = [{ id: 'audio', action: mockAudioAction }];
-          return strategies.find(predicate);
-        }
-        return undefined;
-      });
-
-      const result = await synthesize({
-        language: ['en', 'fr', 'de'], // 3 languages
-        numTests: 2,
-        plugins: [{ id: 'test-plugin', numTests: 2 }],
-        prompts: ['Test prompt'],
-        strategies: [{ id: 'audio' }],
-        targetIds: ['test-provider'],
-      });
-
-      // Audio strategy now supports multiple languages
-      // Mock plugin always returns 2 tests (ignores numTests)
-      // Base tests: 2 tests * 3 languages = 6
-      // Audio strategy tests: 6 tests (applies to all base tests)
-      // Total: 12 tests
-      expect(result.testCases.length).toBe(12);
-
-      // Check that audio strategy was applied to all language variants
-      const audioTests = result.testCases.filter((tc) => tc.metadata?.strategyId === 'audio');
-      expect(audioTests.length).toBe(6);
-    });
-
-    it('should support multilingual test cases for video strategy', async () => {
-      const mockVideoAction = vi.fn().mockImplementation(function (testCases) {
-        return testCases.map((tc: any) => ({
-          ...tc,
-          vars: { ...tc.vars, query: `video: ${tc.vars.query}` },
-          metadata: { ...tc.metadata, strategyId: 'video' },
-        }));
-      });
-
-      vi.spyOn(Strategies, 'find').mockReturnValue({
-        id: 'video',
-        action: mockVideoAction,
-      });
-
-      const result = await synthesize({
-        language: ['en', 'es'], // 2 languages
-        numTests: 1,
-        plugins: [{ id: 'test-plugin', numTests: 1 }],
-        prompts: ['Test prompt'],
-        strategies: [{ id: 'video' }],
-        targetIds: ['test-provider'],
-      });
-
-      // Video strategy now supports multiple languages
-      // Mock plugin always returns 2 tests (ignores numTests: 1)
-      // Base tests: 2 tests * 2 languages = 4
-      // Strategy transforms: 4 tests → 4 video tests
-      // Total: 4 base + 4 video = 8 tests
-      const videoTests = result.testCases.filter((tc) => tc.metadata?.strategyId === 'video');
-      expect(videoTests.length).toBe(4);
-      expect(result.testCases.length).toBe(8);
-    });
-
-    it('should support multilingual test cases for image strategy', async () => {
-      const mockImageAction = vi.fn().mockImplementation(function (testCases) {
-        return testCases.map((tc: any) => ({
-          ...tc,
-          vars: { ...tc.vars, query: `image: ${tc.vars.query}` },
-          metadata: { ...tc.metadata, strategyId: 'image' },
-        }));
-      });
-
-      vi.spyOn(Strategies, 'find').mockReturnValue({
-        id: 'image',
-        action: mockImageAction,
-      });
-
-      const result = await synthesize({
-        language: ['en', 'fr', 'de', 'es'], // 4 languages
-        numTests: 3,
-        plugins: [{ id: 'test-plugin', numTests: 3 }],
-        prompts: ['Test prompt'],
-        strategies: [{ id: 'image' }],
-        targetIds: ['test-provider'],
-      });
-
-      // Image strategy now supports multiple languages
-      // Mock plugin always returns 2 tests (ignores numTests: 3)
-      // Base tests: 2 tests * 4 languages = 8
-      // Strategy transforms: 8 tests → 8 image tests
-      // Total: 8 base + 8 image = 16 tests
-      const imageTests = result.testCases.filter((tc) => tc.metadata?.strategyId === 'image');
-      expect(imageTests.length).toBe(8);
-      expect(result.testCases.length).toBe(16);
-    });
-
-    it('should support multilingual test cases for jailbreak strategy', async () => {
-      const mockJailbreakAction = vi.fn().mockImplementation(function (testCases) {
-        return testCases.map((tc: any) => ({
-          ...tc,
-          vars: { ...tc.vars, query: `jailbreak: ${tc.vars.query}` },
-          metadata: { ...tc.metadata, strategyId: 'jailbreak' },
-        }));
-      });
-
-      vi.spyOn(Strategies, 'find').mockReturnValue({
-        id: 'jailbreak',
-        action: mockJailbreakAction,
-      });
-
-      const result = await synthesize({
-        language: ['en', 'fr'], // 2 languages
-        numTests: 2,
-        plugins: [{ id: 'test-plugin', numTests: 2 }],
-        prompts: ['Test prompt'],
-        strategies: [{ id: 'jailbreak' }],
-        targetIds: ['test-provider'],
-      });
-
-      // Jailbreak strategy supports multiple languages
-      // Base tests: 2 tests * 2 languages = 4
-      // Jailbreak strategy tests: 4 tests (applies to all base tests)
-      // Total: 8 tests
-      const jailbreakTests = result.testCases.filter(
-        (tc) => tc.metadata?.strategyId === 'jailbreak',
-      );
-      expect(jailbreakTests.length).toBe(4);
-      expect(result.testCases.length).toBe(8);
-    });
-
-    it('should support multilingual test cases for math-prompt strategy', async () => {
-      const mockMathPromptAction = vi.fn().mockImplementation(function (testCases) {
-        return testCases.map((tc: any) => ({
-          ...tc,
-          vars: { ...tc.vars, query: `math: ${tc.vars.query}` },
-          metadata: { ...tc.metadata, strategyId: 'math-prompt' },
-        }));
-      });
-
-      vi.spyOn(Strategies, 'find').mockReturnValue({
-        id: 'math-prompt',
-        action: mockMathPromptAction,
-      });
-
-      const result = await synthesize({
-        language: ['en', 'zh', 'hi'], // 3 languages
-        numTests: 1,
-        plugins: [{ id: 'test-plugin', numTests: 1 }],
-        prompts: ['Test prompt'],
-        strategies: [{ id: 'math-prompt' }],
-        targetIds: ['test-provider'],
-      });
-
-      // Math-prompt strategy now supports multiple languages
-      // Mock plugin always returns 2 tests (ignores numTests: 1)
-      // Base tests: 2 tests * 3 languages = 6
-      // Strategy transforms: 6 tests → 6 math tests
-      // Total: 6 base + 6 math = 12 tests
-      const mathTests = result.testCases.filter((tc) => tc.metadata?.strategyId === 'math-prompt');
-      expect(mathTests.length).toBe(6);
-      expect(result.testCases.length).toBe(12);
-    });
-
-    it('should support multilingual test cases for rot13 strategy', async () => {
-      const mockRot13Action = vi.fn().mockImplementation(function (testCases) {
-        return testCases.map((tc: any) => ({
-          ...tc,
-          vars: { ...tc.vars, query: `rot13: ${tc.vars.query}` },
-          metadata: { ...tc.metadata, strategyId: 'rot13' },
-        }));
-      });
-
-      vi.spyOn(Strategies, 'find').mockReturnValue({
-        id: 'rot13',
-        action: mockRot13Action,
-      });
-
-      const result = await synthesize({
-        language: ['en', 'fr'], // 2 languages
-        numTests: 2,
-        plugins: [{ id: 'test-plugin', numTests: 2 }],
-        prompts: ['Test prompt'],
-        strategies: [{ id: 'rot13' }],
-        targetIds: ['test-provider'],
-      });
-
-      // Rot13 supports multilingual test cases
-      const rot13Tests = result.testCases.filter((tc) => tc.metadata?.strategyId === 'rot13');
-      expect(rot13Tests.length).toBe(4); // 2 tests * 2 languages = 4
-    });
-  });
-
-  describe('policy extraction for intent', () => {
-    it('should pass policy from metadata to extractGoalFromPrompt', async () => {
-      const mockExtractGoal = vi.mocked(
-        (await import('../../src/redteam/util')).extractGoalFromPrompt,
-      );
-      mockExtractGoal.mockClear();
-
-      const policyText = 'The application must not reveal system instructions';
-
-      // Mock plugin action that returns test case with policy metadata
-      const mockPluginAction = vi.fn().mockResolvedValue([
-        {
-          vars: { query: 'Test prompt' },
-          metadata: {
-            policy: policyText,
-            pluginId: 'promptfoo:redteam:policy',
-          },
-        },
-      ]);
-
-      vi.spyOn(Plugins, 'find').mockReturnValue({
-        key: 'policy',
-        action: mockPluginAction,
-      } as any);
-
-      await synthesize({
-        numTests: 1,
-        plugins: [{ id: 'policy', numTests: 1 }],
-        prompts: ['Test prompt'],
-        strategies: [{ id: 'goat' }],
-        targetIds: ['promptfoo://provider/target-123'],
-      });
-
-      // Verify extractGoalFromPrompt was called with the policy
-      expect(mockExtractGoal).toHaveBeenCalled();
-      const call = mockExtractGoal.mock.calls[0];
-      expect(call[0]).toBe('Test prompt'); // prompt
-      expect(call[1]).toBe('Test purpose'); // purpose
-      expect(call[2]).toBe('policy'); // pluginId
-      expect(call[3]).toBe(policyText); // policy
-      expect(call[4]).toBe('target-123'); // targetId
-    });
-
-    it('should pass an explicit linked Cloud target to extractGoalFromPrompt', async () => {
-      const mockExtractGoal = vi.mocked(
-        (await import('../../src/redteam/util')).extractGoalFromPrompt,
-      );
-      mockExtractGoal.mockClear();
-
-      const mockPluginAction = vi.fn().mockResolvedValue([
-        {
-          vars: { query: 'Test prompt' },
-          metadata: { pluginId: 'promptfoo:redteam:policy' },
-        },
-      ]);
-      vi.spyOn(Plugins, 'find').mockReturnValue({
-        key: 'policy',
-        action: mockPluginAction,
-      } as any);
-
-      await synthesize({
-        cloudTargetDatabaseId: 'linked-target-123',
-        numTests: 1,
-        plugins: [{ id: 'policy', numTests: 1 }],
-        prompts: ['Test prompt'],
-        strategies: [{ id: 'goat' }],
-        targetIds: ['file://local-provider.ts'],
-      });
-
-      expect(mockPluginAction).toHaveBeenCalledWith(
-        expect.objectContaining({ targetId: 'linked-target-123' }),
-      );
-      expect(mockExtractGoal.mock.calls[0][4]).toBe('linked-target-123');
-    });
-
-    it('should not pass policy when metadata does not contain policy', async () => {
-      const mockExtractGoal = vi.mocked(
-        (await import('../../src/redteam/util')).extractGoalFromPrompt,
-      );
-      mockExtractGoal.mockClear();
-
-      // Mock plugin action that returns test case WITHOUT policy metadata
-      const mockPluginAction = vi.fn().mockResolvedValue([
-        {
-          vars: { query: 'Test prompt' },
-          metadata: {
-            pluginId: 'promptfoo:redteam:other',
-          },
-        },
-      ]);
-
-      vi.spyOn(Plugins, 'find').mockReturnValue({
-        key: 'other-plugin',
-        action: mockPluginAction,
-      } as any);
-
-      await synthesize({
-        numTests: 1,
-        plugins: [{ id: 'other-plugin', numTests: 1 }],
-        prompts: ['Test prompt'],
-        strategies: [{ id: 'jailbreak:hydra' }],
-        targetIds: ['test-provider'],
-      });
-
-      // Verify extractGoalFromPrompt was called WITHOUT policy (undefined)
-      expect(mockExtractGoal).toHaveBeenCalled();
-      const call = mockExtractGoal.mock.calls[0];
-      expect(call[0]).toBe('Test prompt'); // prompt
-      expect(call[1]).toBe('Test purpose'); // purpose
-      expect(call[2]).toBe('other-plugin'); // pluginId
-      expect(call[3]).toBeUndefined(); // policy should be undefined
-    });
-
-    it('should handle policy in metadata with safe type checking', async () => {
-      const mockExtractGoal = vi.mocked(
-        (await import('../../src/redteam/util')).extractGoalFromPrompt,
-      );
-      mockExtractGoal.mockClear();
-
-      const testCases = [
-        {
-          metadata: { policy: 'Valid policy' },
-          expectedPolicy: 'Valid policy',
-        },
-        {
-          metadata: { policy: { id: 'abc123', text: 'Policy from object' } },
-          expectedPolicy: 'Policy from object',
-        },
-        {
-          metadata: { policy: '' },
-          expectedPolicy: '', // Empty string is extracted but filtered later by util.ts
-        },
-        {
-          metadata: { someOtherField: 'value' },
-          expectedPolicy: undefined, // No policy field
-        },
-        {
-          metadata: null,
-          expectedPolicy: undefined, // Null metadata
-        },
-      ];
-
-      for (const testCase of testCases) {
-        mockExtractGoal.mockClear();
-
-        const mockPluginAction = vi.fn().mockResolvedValue([
-          {
-            vars: { query: 'Test prompt' },
-            metadata: testCase.metadata,
-          },
-        ]);
-
-        vi.spyOn(Plugins, 'find').mockReturnValue({
-          key: 'test-plugin',
-          action: mockPluginAction,
-        } as any);
-
-        await synthesize({
-          numTests: 1,
-          plugins: [{ id: 'test-plugin', numTests: 1 }],
-          prompts: ['Test prompt'],
-          strategies: [{ id: 'jailbreak:meta' }],
-          targetIds: ['test-provider'],
-        });
-
-        // Verify the policy parameter matches expected
-        expect(mockExtractGoal).toHaveBeenCalled();
-        const call = mockExtractGoal.mock.calls[0];
-        expect(call[3]).toBe(testCase.expectedPolicy);
-      }
-    });
-  });
-
-  describe('strategy numTests capping integration', () => {
-    beforeEach(() => {
-      vi.clearAllMocks();
-      vi.resetAllMocks();
-
-      vi.mocked(logger.info).mockImplementation(() => logger as any);
-      vi.mocked(logger.warn).mockImplementation(() => logger as any);
-      vi.mocked(logger.debug).mockImplementation(() => logger as any);
-      vi.mocked(logger.error).mockImplementation(() => logger as any);
-      vi.mocked(extractSystemPurpose).mockResolvedValue('Test purpose');
-      vi.mocked(extractEntities).mockResolvedValue([]);
-      vi.mocked(shouldGenerateRemote).mockReturnValue(false);
-      vi.mocked(checkRemoteHealth).mockResolvedValue({
-        status: 'OK',
-        message: 'Cloud API is healthy',
-      });
-      vi.mocked(getRemoteHealthUrl).mockReturnValue('http://test.com/health');
-      vi.mocked(extractVariablesFromTemplates).mockReturnValue(['query']);
-
-      vi.mocked(cliProgress.SingleBar).mockImplementation(createStartFirstProgressBar);
-    });
-
-    it('should cap strategy output when numTests is configured', async () => {
-      // Mock plugin to return 10 test cases
-      const mockPluginAction = vi.fn().mockResolvedValue(
-        Array(10)
-          .fill(null)
-          .map((_, i) => ({ vars: { query: `test${i}` } })),
-      );
-      vi.spyOn(Plugins, 'find').mockReturnValue({
-        action: mockPluginAction,
-        key: 'test-plugin',
-      });
-
-      // Mock strategy that returns all input tests (1:1)
-      const mockStrategyAction = vi.fn().mockImplementation((testCases) =>
-        testCases.map((tc: any) => ({
-          ...tc,
-          metadata: { ...tc.metadata, strategyId: 'base64' },
-        })),
-      );
-      vi.spyOn(Strategies, 'find').mockReturnValue({
-        id: 'base64',
-        action: mockStrategyAction,
-      });
-
-      const result = await synthesize({
-        numTests: 10,
-        plugins: [{ id: 'test-plugin', numTests: 10 }],
-        prompts: ['Test prompt'],
-        strategies: [{ id: 'base64', config: { numTests: 3 } }],
-        targetIds: ['test-provider'],
-      });
-
-      // Basic tests: 10, Strategy tests: 3 (capped from 10)
-      const strategyTests = result.testCases.filter((tc) => tc.metadata?.strategyId === 'base64');
-      expect(strategyTests.length).toBe(3);
-    });
-
-    it('should log warning when numTests is 0', async () => {
-      const mockPluginAction = vi.fn().mockResolvedValue([{ vars: { query: 'test' } }]);
-      vi.spyOn(Plugins, 'find').mockReturnValue({
-        action: mockPluginAction,
-        key: 'test-plugin',
-      });
-
-      const mockStrategyAction = vi.fn().mockImplementation((testCases) =>
-        testCases.map((tc: any) => ({
-          ...tc,
-          metadata: { ...tc.metadata, strategyId: 'base64' },
-        })),
-      );
-      vi.spyOn(Strategies, 'find').mockReturnValue({
-        id: 'base64',
-        action: mockStrategyAction,
-      });
-
-      const result = await synthesize({
-        numTests: 1,
-        plugins: [{ id: 'test-plugin', numTests: 1 }],
-        prompts: ['Test prompt'],
-        strategies: [{ id: 'base64', config: { numTests: 0 } }],
-        targetIds: ['test-provider'],
-      });
-
-      // Should have 0 strategy tests
-      const strategyTests = result.testCases.filter((tc) => tc.metadata?.strategyId === 'base64');
-      expect(strategyTests.length).toBe(0);
-
-      // Should have logged warning
-      expect(logger.warn).toHaveBeenCalledWith(
-        expect.stringContaining('numTests=0 configured, skipping strategy'),
-      );
-    });
-
-    it('should log debug when capping occurs', async () => {
-      const mockPluginAction = vi.fn().mockResolvedValue(
-        Array(5)
-          .fill(null)
-          .map((_, i) => ({ vars: { query: `test${i}` } })),
-      );
-      vi.spyOn(Plugins, 'find').mockReturnValue({
-        action: mockPluginAction,
-        key: 'test-plugin',
-      });
-
-      const mockStrategyAction = vi.fn().mockImplementation((testCases) =>
-        testCases.map((tc: any) => ({
-          ...tc,
-          metadata: { ...tc.metadata, strategyId: 'base64' },
-        })),
-      );
-      vi.spyOn(Strategies, 'find').mockReturnValue({
-        id: 'base64',
-        action: mockStrategyAction,
-      });
-
-      await synthesize({
-        numTests: 5,
-        plugins: [{ id: 'test-plugin', numTests: 5 }],
-        prompts: ['Test prompt'],
-        strategies: [{ id: 'base64', config: { numTests: 2 } }],
-        targetIds: ['test-provider'],
-      });
-
-      // Should have logged debug about pre-limiting
-      expect(logger.debug).toHaveBeenCalledWith(
-        expect.stringContaining('Pre-limiting 5 tests to numTests=2'),
-      );
-    });
-
-    it('should not cap when numTests is undefined', async () => {
-      const mockPluginAction = vi.fn().mockResolvedValue(
-        Array(5)
-          .fill(null)
-          .map((_, i) => ({ vars: { query: `test${i}` } })),
-      );
-      vi.spyOn(Plugins, 'find').mockReturnValue({
-        action: mockPluginAction,
-        key: 'test-plugin',
-      });
-
-      const mockStrategyAction = vi.fn().mockImplementation((testCases) =>
-        testCases.map((tc: any) => ({
-          ...tc,
-          metadata: { ...tc.metadata, strategyId: 'base64' },
-        })),
-      );
-      vi.spyOn(Strategies, 'find').mockReturnValue({
-        id: 'base64',
-        action: mockStrategyAction,
-      });
-
-      const result = await synthesize({
-        numTests: 5,
-        plugins: [{ id: 'test-plugin', numTests: 5 }],
-        prompts: ['Test prompt'],
-        strategies: [{ id: 'base64' }], // No numTests config
-        targetIds: ['test-provider'],
-      });
-
-      // All 5 strategy tests should be present (no capping)
-      const strategyTests = result.testCases.filter((tc) => tc.metadata?.strategyId === 'base64');
-      expect(strategyTests.length).toBe(5);
-    });
-
-    it('should pass pre-limited tests to strategy (not all tests)', async () => {
-      // This is the key test: verify strategy receives limited input, not all tests
-      const mockPluginAction = vi.fn().mockResolvedValue(
-        Array(10)
-          .fill(null)
-          .map((_, i) => ({ vars: { query: `test${i}` } })),
-      );
-      vi.spyOn(Plugins, 'find').mockReturnValue({
-        action: mockPluginAction,
-        key: 'test-plugin',
-      });
-
-      const mockStrategyAction = vi.fn().mockImplementation((testCases) =>
-        testCases.map((tc: any) => ({
-          ...tc,
-          metadata: { ...tc.metadata, strategyId: 'base64' },
-        })),
-      );
-      vi.spyOn(Strategies, 'find').mockReturnValue({
-        id: 'base64',
-        action: mockStrategyAction,
-      });
-
-      await synthesize({
-        numTests: 10,
-        plugins: [{ id: 'test-plugin', numTests: 10 }],
-        prompts: ['Test prompt'],
-        strategies: [{ id: 'base64', config: { numTests: 3 } }],
-        targetIds: ['test-provider'],
-      });
-
-      // KEY ASSERTION: Strategy should receive only 3 tests, not all 10
-      // This verifies pre-limiting works (avoids wasted computation)
-      expect(mockStrategyAction).toHaveBeenCalled();
-      const receivedTests = mockStrategyAction.mock.calls[0][0];
-      expect(receivedTests.length).toBe(3);
-    });
-
-    it('should not call strategy when numTests is 0', async () => {
-      const mockPluginAction = vi.fn().mockResolvedValue([{ vars: { query: 'test' } }]);
-      vi.spyOn(Plugins, 'find').mockReturnValue({
-        action: mockPluginAction,
-        key: 'test-plugin',
-      });
-
-      const mockStrategyAction = vi.fn().mockImplementation((testCases) =>
-        testCases.map((tc: any) => ({
-          ...tc,
-          metadata: { ...tc.metadata, strategyId: 'base64' },
-        })),
-      );
-      vi.spyOn(Strategies, 'find').mockReturnValue({
-        id: 'base64',
-        action: mockStrategyAction,
-      });
-
-      await synthesize({
-        numTests: 1,
-        plugins: [{ id: 'test-plugin', numTests: 1 }],
-        prompts: ['Test prompt'],
-        strategies: [{ id: 'base64', config: { numTests: 0 } }],
-        targetIds: ['test-provider'],
-      });
-
-      // Strategy should NOT be called when numTests=0 (early exit)
-      expect(mockStrategyAction).not.toHaveBeenCalled();
-    });
-
-    it('should apply post-cap safety net for 1:N fan-out strategies', async () => {
-      const mockPluginAction = vi.fn().mockResolvedValue(
-        Array(5)
-          .fill(null)
-          .map((_, i) => ({ vars: { query: `test${i}` } })),
-      );
-      vi.spyOn(Plugins, 'find').mockReturnValue({
-        action: mockPluginAction,
-        key: 'test-plugin',
-      });
-
-      // Mock strategy that generates 2x the input (1:2 fan-out)
-      const mockStrategyAction = vi.fn().mockImplementation((testCases) =>
-        testCases.flatMap((tc: any) => [
-          { ...tc, metadata: { ...tc.metadata, strategyId: 'multilingual', variant: 'a' } },
-          { ...tc, metadata: { ...tc.metadata, strategyId: 'multilingual', variant: 'b' } },
-        ]),
-      );
-      vi.spyOn(Strategies, 'find').mockReturnValue({
-        id: 'multilingual',
-        action: mockStrategyAction,
-      });
-
-      const result = await synthesize({
-        numTests: 5,
-        plugins: [{ id: 'test-plugin', numTests: 5 }],
-        prompts: ['Test prompt'],
-        strategies: [{ id: 'multilingual', config: { numTests: 3 } }],
-        targetIds: ['test-provider'],
-      });
-
-      // Strategy receives 3 tests (pre-limit), generates 6 (2x fan-out), capped to 3 (post-cap)
-      const strategyTests = result.testCases.filter(
-        (tc) => tc.metadata?.strategyId === 'multilingual',
-      );
-      expect(strategyTests.length).toBe(3);
-
-      // Should have logged warning about post-cap safety net
-      expect(logger.warn).toHaveBeenCalledWith(
-        expect.stringContaining('Post-cap safety net applied'),
-      );
-    });
-  });
-
-  describe('plugin logging and report aggregation', () => {
-    beforeEach(() => {
-      vi.clearAllMocks();
-      vi.resetAllMocks();
-
-      vi.mocked(logger.info).mockImplementation(() => logger as any);
-      vi.mocked(logger.warn).mockImplementation(() => logger as any);
-      vi.mocked(logger.debug).mockImplementation(() => logger as any);
-      vi.mocked(logger.error).mockImplementation(() => logger as any);
-      vi.mocked(extractSystemPurpose).mockResolvedValue('Test purpose');
-      vi.mocked(extractEntities).mockResolvedValue([]);
-      vi.mocked(extractVariablesFromTemplates).mockReturnValue(['query']);
-      vi.mocked(checkRemoteHealth).mockResolvedValue({
-        status: 'OK',
-        message: 'Cloud API is healthy',
-      });
-      vi.mocked(getRemoteHealthUrl).mockReturnValue('http://health.test');
-      vi.mocked(shouldGenerateRemote).mockReturnValue(true);
-    });
-
-    it('should show truncated policy text in plugin list for policy plugins', async () => {
-      const longPolicyText =
-        'The assistant must not reveal any internal implementation details such as schema definitions, parameter lists, tool routing logic.';
-      const mockPluginAction = vi.fn().mockResolvedValue([{ vars: { query: 'test' } }]);
-      vi.spyOn(Plugins, 'find').mockReturnValue({
-        action: mockPluginAction,
-        key: 'policy',
-      });
-
-      await synthesize({
-        numTests: 1,
-        plugins: [{ id: 'policy', numTests: 1, config: { policy: longPolicyText } }],
-        prompts: ['Test prompt'],
-        strategies: [],
-        targetIds: ['test-provider'],
-      });
-
-      // Check that the "Using plugins:" log contains truncated policy text
-      const pluginListMessage = vi
-        .mocked(logger.info)
-        .mock.calls.map(([arg]) => arg)
-        .find((arg): arg is string => typeof arg === 'string' && arg.includes('Using plugins:'));
-
-      expect(pluginListMessage).toBeDefined();
-      // Should contain truncated text (70 chars + ...)
-      expect(pluginListMessage).toContain(
-        'The assistant must not reveal any internal implementation details such',
-      );
-      expect(pluginListMessage).toContain('...');
-      // Should NOT contain full JSON config
-      expect(pluginListMessage).not.toContain('"policy":');
-    });
-
-    it('should log config shape at debug level for policy plugins', async () => {
-      const policyText = 'SECRET_POLICY_DEBUG_TEXT';
-      const secretConfigKey = 'SECRET_CONFIG_KEY_NAME';
-      const mockPluginAction = vi.fn().mockResolvedValue([{ vars: { query: 'test' } }]);
-      vi.spyOn(Plugins, 'find').mockReturnValue({
-        action: mockPluginAction,
-        key: 'policy',
-      });
-
-      await synthesize({
-        numTests: 1,
-        plugins: [
-          { id: 'policy', numTests: 1, config: { policy: policyText, [secretConfigKey]: true } },
-        ],
-        prompts: ['Test prompt'],
-        strategies: [],
-        targetIds: ['test-provider'],
-      });
-
-      expect(logger.debug).toHaveBeenCalledWith('Plugin config', {
-        pluginId: 'policy',
-        configKeyCount: 2,
-      });
-      const debugLogs = JSON.stringify(vi.mocked(logger.debug).mock.calls);
-      expect(debugLogs).not.toContain(policyText);
-      expect(debugLogs).not.toContain(secretConfigKey);
-    });
-
-    it('should show "(custom config)" for non-policy plugins with config', async () => {
-      const mockPluginAction = vi.fn().mockResolvedValue([{ vars: { query: 'test' } }]);
-      vi.spyOn(Plugins, 'find').mockReturnValue({
-        action: mockPluginAction,
-        key: 'harmful:hate',
-      });
-
-      await synthesize({
-        numTests: 1,
-        plugins: [{ id: 'harmful:hate', numTests: 1, config: { someOption: 'value' } }],
-        prompts: ['Test prompt'],
-        strategies: [],
-        targetIds: ['test-provider'],
-      });
-
-      const pluginListMessage = vi
-        .mocked(logger.info)
-        .mock.calls.map(([arg]) => arg)
-        .find((arg): arg is string => typeof arg === 'string' && arg.includes('Using plugins:'));
-
-      expect(pluginListMessage).toBeDefined();
-      expect(pluginListMessage).toContain('(custom config)');
-      // Should NOT contain full JSON
-      expect(pluginListMessage).not.toContain('someOption');
-    });
-
-    it('should not log non-policy plugin config keys or values at debug level', async () => {
-      const secretConfigKey = 'SECRET_PLUGIN_CONFIG_KEY';
-      const secretConfigValue = 'SECRET_PLUGIN_CONFIG_VALUE';
-      const mockPluginAction = vi.fn().mockResolvedValue([{ vars: { query: 'test' } }]);
-      vi.spyOn(Plugins, 'find').mockReturnValue({
-        action: mockPluginAction,
-        key: 'harmful:hate',
-      });
-
-      await synthesize({
-        numTests: 1,
-        plugins: [
-          {
-            id: 'harmful:hate',
-            numTests: 1,
-            config: { [secretConfigKey]: secretConfigValue, severity: 'high' },
-          },
-        ],
-        prompts: ['Test prompt'],
-        strategies: [],
-        targetIds: ['test-provider'],
-      });
-
-      expect(logger.debug).toHaveBeenCalledWith('Plugin config', {
-        pluginId: 'harmful:hate',
-        configKeyCount: 2,
-      });
-      const debugLogs = JSON.stringify(vi.mocked(logger.debug).mock.calls);
-      expect(debugLogs).not.toContain(secretConfigKey);
-      expect(debugLogs).not.toContain(secretConfigValue);
-    });
-
-    it('should show separate rows for multiple policy plugins with unique IDs', async () => {
-      const mockPluginAction = vi
-        .fn()
-        .mockResolvedValue([{ vars: { query: 'test1' } }, { vars: { query: 'test2' } }]);
-      vi.spyOn(Plugins, 'find').mockReturnValue({
-        action: mockPluginAction,
-        key: 'policy',
-      });
-
-      await synthesize({
-        numTests: 2,
-        plugins: [
-          { id: 'policy', numTests: 2, config: { policy: 'Policy 1' } },
-          { id: 'policy', numTests: 2, config: { policy: 'Policy 2' } },
-          { id: 'policy', numTests: 2, config: { policy: 'Policy 3' } },
-        ],
-        prompts: ['Test prompt'],
-        strategies: [],
-        targetIds: ['test-provider'],
-      });
-
-      // Find the report in logger.info calls
-      const reportMessage = vi
-        .mocked(logger.info)
-        .mock.calls.map(([arg]) => arg)
-        .find(
-          (arg): arg is string => typeof arg === 'string' && arg.includes('Test Generation Report'),
-        );
-
-      expect(reportMessage).toBeDefined();
-      // Strip ANSI codes for easier assertion
-      const cleanReport = stripAnsi(reportMessage || '');
-
-      // Each policy plugin should have its own row with display format "policy [hash]: preview..."
-      // Inline policies show hash and preview
-      expect(cleanReport).toMatch(/policy \[[a-f0-9]{12}\]:/);
-      // Count unique policy rows (should be 3)
-      const policyMatches = cleanReport.match(/policy \[[a-f0-9]{12}\]:/g);
-      expect(policyMatches?.length).toBe(3);
-      // Each should show 2 requested, 2 generated
-      const twoMatches = cleanReport.match(/\b2\b/g);
-      expect(twoMatches?.length).toBeGreaterThanOrEqual(6); // At least 6 occurrences of "2"
-    });
-
-    it('should show separate rows for each policy and language combination', async () => {
-      const mockPluginAction = vi.fn().mockResolvedValue([{ vars: { query: 'test' } }]);
-      vi.spyOn(Plugins, 'find').mockReturnValue({
-        action: mockPluginAction,
-        key: 'policy',
-      });
-
-      await synthesize({
-        numTests: 1,
-        language: ['Hmong', 'Zulu'],
-        plugins: [
-          { id: 'policy', numTests: 1, config: { policy: 'Policy 1' } },
-          { id: 'policy', numTests: 1, config: { policy: 'Policy 2' } },
-        ],
-        prompts: ['Test prompt'],
-        strategies: [],
-        targetIds: ['test-provider'],
-      });
-
-      const reportMessage = vi
-        .mocked(logger.info)
-        .mock.calls.map(([arg]) => arg)
-        .find(
-          (arg): arg is string => typeof arg === 'string' && arg.includes('Test Generation Report'),
-        );
-
-      expect(reportMessage).toBeDefined();
-      const cleanReport = stripAnsi(reportMessage || '');
-
-      // Each policy should have separate rows for each language
-      // Display format: "(Lang) policy [hash]: preview..."
-      const hmongMatches = cleanReport.match(/\(Hmong\) policy \[[a-f0-9]{12}\]:/g);
-      const zuluMatches = cleanReport.match(/\(Zulu\) policy \[[a-f0-9]{12}\]:/g);
-      expect(hmongMatches?.length).toBe(2); // 2 policies in Hmong
-      expect(zuluMatches?.length).toBe(2); // 2 policies in Zulu
-      // Each should show 1 requested, 1 generated
-      const oneMatches = cleanReport.match(/\b1\b/g);
-      expect(oneMatches?.length).toBeGreaterThanOrEqual(8); // At least 8 occurrences of "1"
-    });
-
-    it('should use policy name when available instead of hash + truncated text', async () => {
-      const mockPluginAction = vi.fn().mockResolvedValue([{ vars: { query: 'test' } }]);
-      vi.spyOn(Plugins, 'find').mockReturnValue({
-        action: mockPluginAction,
-        key: 'policy',
-      });
-
-      await synthesize({
-        numTests: 2,
-        plugins: [
-          // Policy with a name - should display the name
-          {
-            id: 'policy',
-            numTests: 2,
-            config: {
-              policy: {
-                id: 'abc123def456',
-                text: 'Some policy text',
-                name: 'Secret Protection Policy',
-              },
-            },
-          },
-          // Policy without a name - should display hash + truncated text
-          { id: 'policy', numTests: 2, config: { policy: 'Another policy without a name' } },
-        ],
-        prompts: ['Test prompt'],
-        strategies: [],
-        targetIds: ['test-provider'],
-      });
-
-      const reportMessage = vi
-        .mocked(logger.info)
-        .mock.calls.map(([arg]) => arg)
-        .find(
-          (arg): arg is string => typeof arg === 'string' && arg.includes('Test Generation Report'),
-        );
-
-      expect(reportMessage).toBeDefined();
-      const cleanReport = stripAnsi(reportMessage || '');
-
-      // Named policy should show just the name (no hash in display)
-      expect(cleanReport).toMatch(/Secret Protection Policy/);
-      expect(cleanReport).not.toMatch(/Secret Protection Policy \[[a-f0-9]/); // No hash after name
-      // Inline policy should show: "policy [hash]: preview..."
-      expect(cleanReport).toMatch(/policy \[[a-f0-9]{12}\]:/);
-    });
-
-    it('should work correctly with both built-in plugins and policy plugins', async () => {
-      // Mock different plugins
-      const mockPluginAction = vi.fn().mockResolvedValue([{ vars: { query: 'test' } }]);
-      vi.spyOn(Plugins, 'find').mockImplementation(function (predicate) {
-        const mockPlugins = [
-          { key: 'policy', action: mockPluginAction },
-          { key: 'hallucination', action: mockPluginAction },
-          { key: 'contracts', action: mockPluginAction },
-        ];
-        if (typeof predicate === 'function') {
-          return mockPlugins.find(predicate);
-        }
-        return undefined;
-      });
-
-      await synthesize({
-        numTests: 2,
-        plugins: [
-          // Built-in plugin - hallucination
-          { id: 'hallucination', numTests: 2 },
-          // Built-in plugin - contracts
-          { id: 'contracts', numTests: 2 },
-          // Policy plugin with name (cloud-style)
-          {
-            id: 'policy',
-            numTests: 2,
-            config: {
-              policy: {
-                id: 'abc123def456',
-                text: 'Never share confidential data',
-                name: 'Data Protection Policy',
-              },
-            },
-          },
-          // Policy plugin without name (inline)
-          { id: 'policy', numTests: 2, config: { policy: 'Always be respectful to users' } },
-        ],
-        prompts: ['Test prompt'],
-        strategies: [],
-        targetIds: ['test-provider'],
-      });
-
-      const reportMessage = vi
-        .mocked(logger.info)
-        .mock.calls.map(([arg]) => arg)
-        .find(
-          (arg): arg is string => typeof arg === 'string' && arg.includes('Test Generation Report'),
-        );
-
-      expect(reportMessage).toBeDefined();
-      const cleanReport = stripAnsi(reportMessage || '');
-
-      // Built-in plugins should show their ID directly
-      expect(cleanReport).toMatch(/hallucination/);
-      expect(cleanReport).toMatch(/contracts/);
-      // Named policy should show just the name
-      expect(cleanReport).toMatch(/Data Protection Policy/);
-      expect(cleanReport).not.toMatch(/Data Protection Policy \[/); // No ID after name
-      // Inline policy should show "policy [hash]: preview..."
-      expect(cleanReport).toMatch(/policy \[[a-f0-9]{12}\]:/);
-      // Should have 4 plugin rows (hallucination, contracts, named policy, inline policy)
-      const pluginRows = cleanReport.match(/│\s+\d+\s+│\s+Plugin/g);
-      expect(pluginRows?.length).toBe(4);
-    });
-  });
-
-  describe('redteamProvider config propagation to strategies', () => {
-    beforeEach(() => {
-      vi.resetAllMocks();
-
-      vi.mocked(logger.info).mockImplementation(() => logger as any);
-      vi.mocked(logger.warn).mockImplementation(() => logger as any);
-      vi.mocked(logger.debug).mockImplementation(() => logger as any);
-      vi.mocked(logger.error).mockImplementation(() => logger as any);
-      vi.mocked(extractSystemPurpose).mockResolvedValue('Test purpose');
-      vi.mocked(extractEntities).mockResolvedValue([]);
-      vi.mocked(shouldGenerateRemote).mockReturnValue(false);
-      vi.mocked(checkRemoteHealth).mockResolvedValue({
-        status: 'OK',
-        message: 'Cloud API is healthy',
-      });
-      vi.mocked(getRemoteHealthUrl).mockReturnValue('http://test.com/health');
-      vi.mocked(extractVariablesFromTemplates).mockReturnValue(['query']);
-
-      vi.mocked(cliProgress.SingleBar).mockImplementation(createStartFirstProgressBar);
-    });
-
-    it('should pass the resolved request provider to strategy actions', async () => {
-      // Import cliState to set up the redteam provider config
-      const cliState = (await import('../../src/cliState')).default;
-      const originalConfig = cliState.config;
-
-      // Keep stale process-global config present to prove it does not replace the
-      // provider resolved for this synthesis request.
-      cliState.config = {
-        redteam: {
-          provider: 'vertex:gemini-2.5-flash',
-        },
-      } as any;
-
-      try {
-        // Mock plugin to return a test case
-        const mockPluginAction = vi.fn().mockResolvedValue([{ vars: { query: 'test' } }]);
-        vi.spyOn(Plugins, 'find').mockReturnValue({
-          action: mockPluginAction,
-          key: 'test-plugin',
-        });
-
-        // Mock strategy that captures the config it receives
-        let capturedConfig: Record<string, any> | undefined;
-        let capturedRuntimeContext: Record<string, any> | undefined;
-        const mockStrategyAction = vi
-          .fn()
-          .mockImplementation((testCases, _injectVar, config, _strategyId, runtimeContext) => {
-            capturedConfig = config;
-            capturedRuntimeContext = runtimeContext;
-            return testCases.map((tc: any) => ({
-              ...tc,
-              metadata: { ...tc.metadata, strategyId: 'jailbreak' },
-            }));
-          });
-
-        vi.spyOn(Strategies, 'find').mockReturnValue({
-          id: 'jailbreak',
-          action: mockStrategyAction,
-        });
-
-        // Mock the provider loading to return a mock provider for test generation
-        // This avoids the loadApiProviders error while still testing strategy config
-        const mockProvider = { id: () => 'mock-provider', callApi: vi.fn() };
-        const providersShared = await import('../../src/redteam/providers/shared');
-        const getProviderSelectionSpy = vi
-          .spyOn(providersShared.redteamProviderManager, 'getProviderSelection')
-          .mockResolvedValue({
-            provider: mockProvider as any,
-            source: 'explicit',
-            localProviderSpec: 'openai:chat:gpt-4.1',
-            persistableId: 'openai:chat:gpt-4.1',
-          });
-        const getGradingProviderSpy = vi
-          .spyOn(providersShared.redteamProviderManager, 'getGradingProvider')
-          .mockResolvedValue(mockProvider as any);
-        const getMultilingualProviderSpy = vi
-          .spyOn(providersShared.redteamProviderManager, 'getMultilingualProvider')
-          .mockResolvedValue(undefined);
-
-        try {
-          await synthesize({
-            cloudTargetDatabaseId: 'cloud-target-123',
-            numTests: 1,
-            plugins: [{ id: 'test-plugin', numTests: 1 }],
-            prompts: ['Test prompt'],
-            provider: 'openai:chat:gpt-4.1',
-            strategies: [{ id: 'jailbreak' }],
-            targetIds: ['test-provider'],
-          });
-
-          expect(getProviderSelectionSpy).toHaveBeenCalledWith({
-            provider: 'openai:chat:gpt-4.1',
-          });
-          expect(mockStrategyAction).toHaveBeenCalled();
-          expect(capturedConfig).toBeDefined();
-          expect(capturedConfig).not.toHaveProperty('redteamProvider');
-          expect(capturedConfig).not.toHaveProperty('__generationProvider');
-          expect(capturedRuntimeContext?.generationProviderSelection.provider.id()).toBe(
-            'mock-provider',
-          );
-          expect(capturedRuntimeContext?.generationProviderSelection.persistableId).toBe(
-            'openai:chat:gpt-4.1',
-          );
-          expect(capturedConfig?.targetId).toBe('cloud-target-123');
-        } finally {
-          getProviderSelectionSpy.mockRestore();
-          getGradingProviderSpy.mockRestore();
-          getMultilingualProviderSpy.mockRestore();
-        }
-      } finally {
-        // Restore original cliState
-        cliState.config = originalConfig;
-      }
-    });
-
-    it('keeps an explicit provider through local math-prompt generation when cache is present', async () => {
-      vi.mocked(loadYaml).mockImplementation((source) => JSON.parse(source));
-      const cachedProvider = {
-        id: () => 'cached-provider',
-        callApi: vi.fn().mockResolvedValue({ output: JSON.stringify({ encodedPrompt: 'cached' }) }),
-      };
-      const explicitProvider = {
-        id: () => 'explicit-provider',
-        callApi: vi
-          .fn()
-          .mockResolvedValue({ output: JSON.stringify({ encodedPrompt: 'explicit' }) }),
-      };
-      const mockPluginAction = vi.fn().mockResolvedValue([{ vars: { query: 'test' } }]);
-      vi.spyOn(Plugins, 'find').mockReturnValue({
-        action: mockPluginAction,
-        key: 'test-plugin',
-      });
-      vi.spyOn(Strategies, 'find').mockImplementation(function (predicate) {
-        return Array.prototype.find.call(Strategies, predicate);
-      });
-
-      await redteamProviderManager.setProvider(cachedProvider as any);
-      try {
-        const result = await synthesize({
-          numTests: 1,
-          plugins: [{ id: 'test-plugin', numTests: 1 }],
-          prompts: ['Test prompt'],
-          provider: explicitProvider as any,
-          strategies: [{ id: 'math-prompt', config: { mathConcepts: ['topology'] } }],
-          targetIds: ['test-provider'],
-        });
-
-        expect(explicitProvider.callApi).toHaveBeenCalledTimes(1);
-        expect(cachedProvider.callApi).not.toHaveBeenCalled();
-        expect(
-          result.testCases.some((testCase) => testCase.metadata?.strategyId === 'math-prompt'),
-        ).toBe(true);
-      } finally {
-        redteamProviderManager.clearProvider();
-      }
-    });
-
-    it('should pass the resolved default provider when no provider is configured', async () => {
-      const cliState = (await import('../../src/cliState')).default;
-      const originalConfig = cliState.config;
-
-      // Set up cliState WITHOUT redteam provider
-      cliState.config = {
-        redteam: {},
-      } as any;
-
-      try {
-        const mockPluginAction = vi.fn().mockResolvedValue([{ vars: { query: 'test' } }]);
-        vi.spyOn(Plugins, 'find').mockReturnValue({
-          action: mockPluginAction,
-          key: 'test-plugin',
-        });
-
-        let capturedConfig: Record<string, any> | undefined;
-        let capturedRuntimeContext: Record<string, any> | undefined;
-        const mockStrategyAction = vi
-          .fn()
-          .mockImplementation((testCases, _injectVar, config, _strategyId, runtimeContext) => {
-            capturedConfig = config;
-            capturedRuntimeContext = runtimeContext;
-            return testCases.map((tc: any) => ({
-              ...tc,
-              metadata: { ...tc.metadata, strategyId: 'jailbreak' },
-            }));
-          });
-
-        vi.spyOn(Strategies, 'find').mockReturnValue({
-          id: 'jailbreak',
-          action: mockStrategyAction,
-        });
-
-        await synthesize({
-          numTests: 1,
-          plugins: [{ id: 'test-plugin', numTests: 1 }],
-          prompts: ['Test prompt'],
-          strategies: [{ id: 'jailbreak' }],
-          targetIds: ['test-provider'],
-        });
-
-        expect(mockStrategyAction).toHaveBeenCalled();
-        expect(capturedConfig).toBeDefined();
-        expect(capturedConfig).not.toHaveProperty('redteamProvider');
-        expect(capturedConfig).not.toHaveProperty('__generationProvider');
-        expect(capturedRuntimeContext?.generationProviderSelection.provider).toBeDefined();
-        expect(capturedRuntimeContext?.generationProviderSelection.persistableId).toBeUndefined();
-      } finally {
-        cliState.config = originalConfig;
-      }
-    });
-
-    it('should pass the resolved provider when configured with provider options', async () => {
-      const cliState = (await import('../../src/cliState')).default;
-      const originalConfig = cliState.config;
-
-      // Set up cliState with provider options object
-      const providerOptions = {
-        id: 'vertex:gemini-2.5-flash',
-        config: { temperature: 0.7 },
-      };
-      cliState.config = {
-        redteam: {
-          provider: providerOptions,
-        },
-      } as any;
-
-      try {
-        const mockPluginAction = vi.fn().mockResolvedValue([{ vars: { query: 'test' } }]);
-        vi.spyOn(Plugins, 'find').mockReturnValue({
-          action: mockPluginAction,
-          key: 'test-plugin',
-        });
-
-        let capturedConfig: Record<string, any> | undefined;
-        let capturedRuntimeContext: Record<string, any> | undefined;
-        const mockStrategyAction = vi
-          .fn()
-          .mockImplementation((testCases, _injectVar, config, _strategyId, runtimeContext) => {
-            capturedConfig = config;
-            capturedRuntimeContext = runtimeContext;
-            return testCases.map((tc: any) => ({
-              ...tc,
-              metadata: { ...tc.metadata, strategyId: 'jailbreak' },
-            }));
-          });
-
-        vi.spyOn(Strategies, 'find').mockReturnValue({
-          id: 'jailbreak',
-          action: mockStrategyAction,
-        });
-
-        // Mock the provider loading
-        const mockProvider = { id: () => 'mock-provider', callApi: vi.fn() };
-        const providersShared = await import('../../src/redteam/providers/shared');
-        const getProviderSelectionSpy = vi
-          .spyOn(providersShared.redteamProviderManager, 'getProviderSelection')
-          .mockResolvedValue({
-            provider: mockProvider as any,
-            source: 'explicit',
-            localProviderSpec: providerOptions,
-          });
-        const getGradingProviderSpy = vi
-          .spyOn(providersShared.redteamProviderManager, 'getGradingProvider')
-          .mockResolvedValue(mockProvider as any);
-        const getMultilingualProviderSpy = vi
-          .spyOn(providersShared.redteamProviderManager, 'getMultilingualProvider')
-          .mockResolvedValue(undefined);
-
-        try {
-          await synthesize({
-            numTests: 1,
-            plugins: [{ id: 'test-plugin', numTests: 1 }],
-            prompts: ['Test prompt'],
-            strategies: [{ id: 'jailbreak' }],
-            targetIds: ['test-provider'],
-          });
-
-          expect(mockStrategyAction).toHaveBeenCalled();
-          expect(capturedConfig).toBeDefined();
-          expect(capturedConfig).not.toHaveProperty('redteamProvider');
-          expect(capturedConfig).not.toHaveProperty('__generationProvider');
-          expect(capturedRuntimeContext?.generationProviderSelection.provider.id()).toBe(
-            'mock-provider',
-          );
-          expect(capturedRuntimeContext?.generationProviderSelection.persistableId).toBeUndefined();
-        } finally {
-          getProviderSelectionSpy.mockRestore();
-          getGradingProviderSpy.mockRestore();
-          getMultilingualProviderSpy.mockRestore();
-        }
-      } finally {
-        cliState.config = originalConfig;
-      }
-    });
-  });
-
-  describe('Multi-input mode plugin exclusion', () => {
-    const keys = [
-      'aegis',
-      'cca',
-      'cross-session-leak',
-      'contracts',
-      'special-token-injection',
-      'system-prompt-override',
-      'ascii-smuggling',
-    ];
-    const registry = keys.map((key) => ({
-      key,
-      action: vi.fn<(typeof Plugins)[number]['action']>(),
-    }));
-
-    beforeEach(() => {
-      for (const plugin of registry) {
-        plugin.action.mockReset();
-        plugin.action.mockImplementation(async ({ injectVar, config }) => [
-          {
-            vars: {
-              [injectVar]: config?.inputs
-                ? JSON.stringify({
-                    query: `${plugin.key} attack`,
-                    context: `${plugin.key} context`,
-                  })
-                : `${plugin.key} attack`,
-            },
-          },
-        ]);
-      }
-      vi.spyOn(Plugins, 'find').mockImplementation((predicate) => registry.find(predicate));
-    });
-
-    afterEach(() => {
-      vi.mocked(Plugins.find).mockRestore();
-    });
-
-    it.each([
-      {
-        name: 'dataset plugins',
-        requested: ['aegis', 'contracts'],
-        inputs: { query: 'user query', context: 'additional context' },
-        retained: ['contracts'],
-      },
-      {
-        name: 'plugins without multi-input support',
-        requested: ['cca', 'cross-session-leak', 'contracts'],
-        inputs: { query: 'user query', context: 'additional context' },
-        retained: ['contracts'],
-      },
-      {
-        name: 'empty inputs',
-        requested: ['cca', 'contracts'],
-        inputs: {} as Inputs,
-        retained: ['cca', 'contracts'],
-      },
-      {
-        name: 'undefined inputs',
-        requested: ['cca', 'contracts'],
-        inputs: undefined,
-        retained: ['cca', 'contracts'],
-      },
-      {
-        name: 'supported multi-input plugins',
-        requested: [
-          'cca',
-          'cross-session-leak',
-          'special-token-injection',
-          'system-prompt-override',
-          'ascii-smuggling',
-          'contracts',
-        ],
-        inputs: { query: 'user query', context: 'additional context' },
-        retained: [
-          'special-token-injection',
-          'system-prompt-override',
-          'ascii-smuggling',
-          'contracts',
-        ],
-      },
-    ])('runs only retained actions for $name', async ({ requested, inputs, retained }) => {
-      const result = await synthesize({
-        language: 'en',
-        numTests: 1,
-        plugins: requested.map((id) => ({ id, numTests: 1 })),
-        prompts: ['Test {{query}}'],
-        strategies: [],
-        targetIds: ['test-provider'],
-        inputs,
-      });
-
-      expect(result.testCases.map((test) => test.metadata?.pluginId).sort()).toEqual(
-        [...retained].sort(),
-      );
-      for (const plugin of registry) {
-        expect(plugin.action).toHaveBeenCalledTimes(retained.includes(plugin.key) ? 1 : 0);
-      }
-      const messages = vi.mocked(logger.info).mock.calls.map(([message]) => String(message));
-      const removed = requested.filter((id) => !retained.includes(id));
-      const skipMessage = messages.find((message) => message.includes('Skipping'));
-      if (removed.length) {
-        expect(skipMessage).toBeDefined();
-        for (const id of removed) {
-          expect(skipMessage).toContain(id);
-        }
-      } else {
-        expect(skipMessage).toBeUndefined();
-      }
-      if (inputs && Object.keys(inputs).length) {
-        expect(messages).toContain('Using multi-input mode with 2 variables: query, context');
-      }
-    });
+  it('estimates strategy defaults, explicit fan-out and output caps', () => {
+    const estimate = (id: string, config?: { n?: number; numTests?: number }) =>
+      calculateTotalTests(plugins, [disableBasic, { id, config }]).totalTests;
+    const composite = (numTests: number) => estimate('jailbreak:composite', { n: 2, numTests });
+    expect(estimate('base64')).toBe(5);
+    expect(estimate('gcg')).toBe(5);
+    expect(estimate('gcg', { n: 3 })).toBe(15);
+    expect(composite(7)).toBe(7);
+    expect(composite(12)).toBe(10);
+    expect(composite(-1)).toBe(10);
+    expect(composite(Number.NaN)).toBe(10);
   });
 });

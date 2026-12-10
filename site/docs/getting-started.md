@@ -10,7 +10,7 @@ import TabItem from '@theme/TabItem';
 
 # Getting started
 
-This guide will walk you through creating a working eval that tests prompts across multiple models and opens a web view for comparing outputs.
+Create an eval that tests prompts across models, then compare their outputs in the web viewer.
 
 After [installing](/docs/installation) promptfoo, you can set up your first config file in a few ways:
 
@@ -48,6 +48,8 @@ Most providers need authentication. For OpenAI:
 ```sh
 export OPENAI_API_KEY=sk-abc123
 ```
+
+This sets the key for the current shell session. In a new terminal, export it again or [load it from a `.env` file](/docs/usage/command-line/#multiple-environment-files). Keep API keys and `.env` files out of version control.
 
 Then navigate to the example directory, run the eval, and view results:
 
@@ -97,6 +99,8 @@ To start from scratch, run `promptfoo init` to create a config through an intera
   </TabItem>
 </Tabs>
 
+For Gemini, choose **Google AI Studio** if you have a Gemini API key or **Google Vertex AI** if you use Google Cloud credentials or a Vertex Express Mode key. The wizard writes setup instructions for your choice in `README.md`. [AI Studio setup](./providers/google.md#authentication) · [Vertex AI setup](./providers/vertex.md#setup-and-authentication)
+
 ## Set up via the Web UI
 
 If you prefer a visual interface, run `promptfoo eval setup` to configure your first eval through the web UI:
@@ -121,7 +125,7 @@ If you prefer a visual interface, run `promptfoo eval setup` to configure your f
 
 This opens a browser-based setup flow that walks you through creating prompts, choosing providers, and adding test cases.
 
-<div style={{ textAlign: 'center' }}>   
+<div style={{ textAlign: 'center' }}>
   <img src="/img/docs/eval-setup.png" alt="Promptfoo eval setup Web UI" style={{ width: '80%' }} />
 </div>
 
