@@ -1,6 +1,7 @@
 import type { RedteamUITarget } from '../types';
 
 export const DEFAULT_OPENAI_TARGET_ID = 'openai:gpt-6-sol';
+export const DEFAULT_AZURE_TARGET_ID = 'azure:responses:your-deployment-name';
 export const DEFAULT_BEDROCK_TARGET_ID = 'bedrock:responses:openai.gpt-5.6-sol';
 export const OPENAI_TARGET_PLACEHOLDER =
   'openai:gpt-6.2-sol, openai:gpt-6-luna, openai:gpt-6.2-astra';

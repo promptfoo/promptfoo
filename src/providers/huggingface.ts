@@ -3,7 +3,7 @@ import logger from '../logger';
 import { type GenAISpanContext, type GenAISpanResult, withGenAISpan } from '../tracing/genaiTracer';
 import { resolveProviderApiKey } from './credentials';
 import { OpenAiChatCompletionProvider } from './openai/chat';
-import { getRequestTimeoutMs, throwIfAborted } from './shared';
+import { getRequestTimeoutMs, throwIfAborted, withResponseCacheMetadata } from './shared';
 
 import type { EnvOverrides } from '../contracts/env';
 import type {
@@ -29,6 +29,7 @@ function classificationResponse(ret: ProviderClassificationResponse): ProviderRe
   return {
     error: ret.error,
     output: JSON.stringify(ret.classification),
+    cached: ret.cached,
   };
 }
 
@@ -64,8 +65,6 @@ const HuggingFaceTextGenerationKeys = new Set<keyof HuggingfaceTextGenerationOpt
   'return_full_text',
   'num_return_sequences',
   'do_sample',
-  'use_cache',
-  'wait_for_model',
 ]);
 
 /**
@@ -238,7 +237,7 @@ export class HuggingfaceTextGenerationProvider implements ApiProvider {
 
     return withGenAISpan(
       spanContext,
-      () => this.callInferenceApi(prompt, options),
+      () => this.callInferenceApi(prompt, options?.abortSignal),
       resultExtractor,
     );
   }
@@ -247,20 +246,25 @@ export class HuggingfaceTextGenerationProvider implements ApiProvider {
     await this.chatProvider?.cleanup();
   }
 
-  private async callInferenceApi(
-    prompt: string,
-    options?: CallApiOptionsParams,
-  ): Promise<ProviderResponse> {
+  private async callInferenceApi(prompt: string, signal?: AbortSignal): Promise<ProviderResponse> {
     const url = this.config.apiEndpoint
       ? this.config.apiEndpoint
       : `${HF_INFERENCE_API_URL}/models/${this.modelName}`;
 
+    // The Inference API reads use_cache and wait_for_model from `options`, not `parameters`.
+    const options = {
+      ...(this.config.use_cache !== undefined && { use_cache: this.config.use_cache }),
+      ...(this.config.wait_for_model !== undefined && {
+        wait_for_model: this.config.wait_for_model,
+      }),
+    };
     const params = {
       inputs: prompt,
       parameters: {
         return_full_text: this.config.return_full_text ?? false,
         ...this.getConfig(),
       },
+      ...(Object.keys(options).length > 0 && { options }),
     };
 
     logger.debug(`Huggingface Inference API request: ${url}`, { params });
@@ -283,7 +287,7 @@ export class HuggingfaceTextGenerationProvider implements ApiProvider {
             ...(this.getApiKey() ? { Authorization: `Bearer ${this.getApiKey()}` } : {}),
           },
           body: JSON.stringify(params),
-          ...(options?.abortSignal && { signal: options.abortSignal }),
+          ...(signal && { signal }),
         },
         getRequestTimeoutMs(),
       );
@@ -303,10 +307,10 @@ export class HuggingfaceTextGenerationProvider implements ApiProvider {
         };
       }
 
-      throwIfAborted(options?.abortSignal);
+      throwIfAborted(signal);
       return { output };
     } catch (err) {
-      throwIfAborted(options?.abortSignal);
+      throwIfAborted(signal);
       return {
         error: `API call error: ${String(err)}. Output:\n${response?.data}`,
       };
@@ -402,6 +406,7 @@ export class HuggingfaceTextClassificationProvider implements ApiProvider {
 
       return {
         classification: scores,
+        cached: response.cached,
       };
     } catch (err) {
       return {
@@ -507,9 +512,7 @@ export class HuggingfaceFeatureExtractionProvider implements ApiProvider {
         };
       }
 
-      return {
-        embedding,
-      };
+      return withResponseCacheMetadata({ embedding }, response.cached);
     } catch (err) {
       options?.abortSignal?.throwIfAborted();
       return {
@@ -609,6 +612,7 @@ export class HuggingfaceSentenceSimilarityProvider implements ApiSimilarityProvi
 
       return {
         similarity: response.data[0],
+        cached: response.cached,
       };
     } catch (err) {
       return {
@@ -708,7 +712,7 @@ export class HuggingfaceTokenExtractionProvider implements ApiProvider {
         }
         scores.set(label, Math.max(scores.get(label) ?? -Infinity, item.score));
       }
-      return { classification: Object.fromEntries(scores) };
+      return { classification: Object.fromEntries(scores), cached: response.cached };
     } catch (err) {
       return {
         error: `API call error: ${String(err)}. Output:\n${response?.data}`,

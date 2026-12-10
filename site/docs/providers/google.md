@@ -9,9 +9,31 @@ The `google` provider calls Gemini and hosted Gemma models through Google AI Stu
 
 If you are using Vertex AI instead of Google AI Studio, see the [`vertex` provider](/docs/providers/vertex).
 
+## Choosing a Gemini text API
+
+Start with `google:<model>` for Gemini text evals. For `gemini-3.8-flash`, `gemini-4-hydrogen`, and `gemini-4-argon`, promptfoo selects an API for each rendered request on Google's endpoint. This applies to text graders too. The `palm:` prefix accepts the same selectors. [Google's Interactions guide](https://aistudio.google.com/docs/interactions-overview)
+
+| Provider ID                            | API selection                                                                                           |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `google:gemini-3.8-flash`              | Interactions for compatible text and inline media. GenerateContent for requests that need its features. |
+| `google:chat:gemini-3.8-flash`         | GenerateContent for every request.                                                                      |
+| `google:interactions:gemini-3.8-flash` | Synchronous Interactions for every request.                                                             |
+
+**Interactions** supports system instructions, conversations, inline images, audio, video, PDFs, `maxOutputTokens`, stop sequences, and thinking levels. For example, promptfoo loads a `file://` system instruction as text before selecting the API. [Gemini and Gemma arithmetic example](https://github.com/promptfoo/promptfoo/tree/main/examples/google-aistudio-gemini)
+
+**GenerateContent** handles tools, grounding, MCP, streaming, safety settings, guardrails assertions, response schemas, media references such as `fileData.fileUri`, custom headers, and gateways on the shorthand route. [Function calling example](https://github.com/promptfoo/promptfoo/tree/main/examples/google-aistudio-tools)
+
+The explicit Interactions selector also supports `gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-pro-preview`, `gemini-3.1-flash-lite`, and `gemini-3-flash-preview`.
+
+### Stored conversations
+
+On shorthand, independent Interactions requests send `store: false`. The explicit `:interactions:` selector uses Google's storage default when you omit `store`. Set `store: false` for independent evals on that selector. [Google's storage policy](https://aistudio.google.com/docs/interactions-overview#data-storage-retention)
+
+To continue a conversation, set `store: true` on the first request and pass the returned `metadata.interactionId` as `previousInteractionId` on the follow-up. Stored turns bypass promptfoo's local cache. Promptfoo reports an error before submission if a stored turn also requires GenerateContent.
+
 ## Authentication
 
-To use the Google AI Studio API, you need to authenticate using an API key. Follow these steps:
+Run `promptfoo init` and choose **Google AI Studio** to generate a Gemini comparison. The targets and the rubric grader use `google:` IDs and share your AI Studio key.
 
 ### 1. Get an API Key
 
@@ -28,17 +50,17 @@ You have three options for providing your API key:
 
 #### Option 1: Environment Variable (Recommended)
 
-Set the `GOOGLE_API_KEY` environment variable:
+The starter uses `GEMINI_API_KEY`. Promptfoo also accepts `GOOGLE_API_KEY` and prefers it when both are set in the same environment.
 
 ```bash
 # Using export (Linux/macOS)
-export GOOGLE_API_KEY="your_api_key_here"
+export GEMINI_API_KEY="your_api_key_here"
 
 # Using set (Windows Command Prompt)
-set GOOGLE_API_KEY=your_api_key_here
+set GEMINI_API_KEY=your_api_key_here
 
 # Using $env (Windows PowerShell)
-$env:GOOGLE_API_KEY="your_api_key_here"
+$env:GEMINI_API_KEY="your_api_key_here"
 ```
 
 #### Option 2: .env File (Recommended for Development)
@@ -47,7 +69,7 @@ Create a `.env` file in your project root:
 
 ```bash
 # .env
-GOOGLE_API_KEY=your_api_key_here
+GEMINI_API_KEY=your_api_key_here
 ```
 
 Promptfoo automatically loads environment variables from `.env` files in your project directory. Make sure to add `.env` to your `.gitignore` file.
@@ -63,7 +85,7 @@ providers:
       apiKey: your_api_key_here
 ```
 
-**Note:** Avoid hardcoding API keys in configuration files that might be committed to version control. The API key is automatically detected from the `GOOGLE_API_KEY` environment variable, so you typically don't need to specify it in the config.
+For AI Studio text and embeddings, Promptfoo detects `GOOGLE_API_KEY`, `GEMINI_API_KEY`, and the legacy `PALM_API_KEY` in that order within each environment scope. Use an environment variable to keep your key out of version control.
 
 If you need to explicitly reference an environment variable in your config, use Nunjucks template syntax:
 
@@ -90,14 +112,14 @@ In addition to authentication, you can configure:
 - `GOOGLE_API_HOST` - Override the Google API host (defaults to `generativelanguage.googleapis.com`)
 - `GOOGLE_API_BASE_URL` - Override the Google API base URL (defaults to `https://generativelanguage.googleapis.com`; a trailing slash is optional)
 
-Example with custom host:
+For a custom AI Studio endpoint, set `config.apiBaseUrl` to the base URL. If you also set `config.apiHost`, the hostname takes precedence. Editing **API Base URL** in the target editor replaces both settings with `config.apiBaseUrl`. The editor saves **Max Tokens** as `config.maxOutputTokens` for new Gemini targets.
 
 ```yaml
 providers:
   - id: google:gemini-3.8-flash
     config:
-      apiHost: custom.googleapis.com
       apiBaseUrl: https://custom.googleapis.com
+      maxOutputTokens: 1024
 ```
 
 For promptfoo's built-in cost estimates, Google providers also support `config.cost`,
@@ -288,7 +310,7 @@ A model ID selects a provider route; it does not enable every operation offered 
 | `generateContent`                                             | Chat, multimodal input, structured output, thinking, tools, and [speech output](https://ai.google.dev/gemini-api/docs/generate-content/speech-generation) |
 | `embedContent`                                                | Text strings through `google:embedding:`; multimodal embedding inputs are not exposed                                                                     |
 | Live WebSocket API                                            | Finite text/audio eval sessions, transcripts, and function callbacks through `google:live:`                                                               |
-| Interactions API                                              | File transcription, Gemini 4 Argon and Hydrogen, Gemini Omni video, and Gemini Robotics ER                                                                |
+| Interactions API                                              | [Gemini text models](#choosing-a-gemini-text-api), file transcription, Gemini Omni video, and Gemini Robotics ER                                          |
 | [Decisions API](#gemini-decisions-api)                        | Yes/no probabilities, classifications, and ordered scores through `google:decisions:gemini-decision-1`                                                    |
 | Video generation                                              | Gemini Omni uses Interactions (`google:gemini-omni-1.1-flash`). For Veo, use the Vertex long-running prediction API (`vertex:video:`).                    |
 | Native Gemini images                                          | Model-specific image provider; the legacy `google:image:` prefix instead selects Imagen's prediction format                                               |
@@ -483,7 +505,7 @@ Gemini 4 models ignore `temperature`, `topP`, and `topK`, and the Gemini API rej
 
 `maxOutputTokens` limits thinking and the answer together, so a low limit can end a response with `MAX_TOKENS` before any answer text is produced. For Argon, Google recommends raising limits below 32,768 to at least 32,768 and a client timeout of at least 15 minutes for `HIGH` thinking, which you can set with `REQUEST_TIMEOUT_MS=900000`.
 
-Gemini 4 models support implicit caching only, so do not set `cachedContent`. They do not support the Live API or audio and image output. To call them through the Interactions API, use `google:interactions:gemini-4-argon` or `google:interactions:gemini-4-hydrogen`. Promptfoo sends synchronous Interactions requests, so background execution and long decoding beyond 65,536 output tokens are not available.
+Gemini 4 models support implicit caching only, so do not set `cachedContent`. They do not support the Live API or audio and image output. Promptfoo sends synchronous Interactions requests, so background execution and long decoding beyond 65,536 output tokens are not available. See [Gemini text API selection](#choosing-a-gemini-text-api).
 
 For Vertex AI, including the allowlisted Argon Cyber Permissive variant, see [Vertex Gemini models](/docs/providers/vertex#gemini-models).
 
@@ -601,8 +623,10 @@ capabilities:
 | `google:gemini-robotics-er-2-preview`                | Interactions | Text   | Caching, batch, code execution, file search, Maps/Search grounding, JSON, URL context |
 | `google:live:gemini-robotics-er-2-streaming-preview` | Live         | Text   | Real-time streaming, function calling, Search grounding, thinking                     |
 
-Promptfoo automatically routes the standard ID to the Interactions API. Managed Interactions-native
-tools can be supplied through `passthrough.tools`:
+The standard `google:` ID uses the Gemini Developer API's Interactions endpoint.
+For a Google Cloud project, use `vertex:gemini-robotics-er-2-preview` with global GenerateContent. [Vertex Robotics setup](./vertex.md#gemini-robotics-er-2)
+
+Supply managed Interactions tools through `passthrough.tools`.
 
 ```yaml
 providers:
@@ -976,7 +1000,7 @@ providers:
 
 ### Overriding Providers
 
-Set the text grader and similarity embedding provider under `defaultTest.options.provider`. Choose a text model that supports chat-formatted prompts.
+When AI Studio supplies the default text grader, similarity assertions use `google:embedding:gemini-embedding-001` with the same API key. Set the text grader and embedding model under `defaultTest.options.provider` to override them.
 
 ```yaml
 defaultTest:

@@ -413,6 +413,19 @@ describe('sanitizeObject', () => {
     });
   });
 
+  it('sanitizes frozen cycles, shared objects and nested errors without modifying the input', () => {
+    const shared: Record<string, unknown> = { password: 'private', error: new Error('failed') };
+    shared.self = shared;
+    Object.freeze(shared);
+    const sanitized = {
+      password: '[REDACTED]',
+      error: { name: 'Error', message: 'failed' },
+      self: '[Circular]',
+    };
+    expect(sanitizeObject([shared, shared])).toEqual([sanitized, sanitized]);
+    expect(shared.self).toBe(shared);
+  });
+
   it('redacts credentials at the depth limit and truncates deeper objects', () => {
     const leaf = { token: 'outer', child: { name: 'public', token: 'inner' } };
     const input = { a: { b: { c: { d: leaf } } } };
@@ -431,14 +444,11 @@ describe('sanitizeObject', () => {
     const input = {
       password: 'private',
       get broken() {
-        throw new Error('Getter failed');
+        throw new Error('Getter failed with private credentials');
       },
     };
     expect(sanitizeObject(input, { context: 'provider config' })).toBe('[REDACTED]');
-    expect(consoleErrorSpy).toHaveBeenCalledWith(
-      expect.stringContaining('provider config'),
-      expect.any(Error),
-    );
+    expect(consoleErrorSpy).toHaveBeenCalledWith('Error sanitizing provider config');
     expect(() => sanitizeObject(input, { throwOnError: true })).toThrow('Getter failed');
   });
 
@@ -531,6 +541,16 @@ describe('sanitizeObject', () => {
         'curl -H "Authorization: Bearer abc" https://example.test?api_key=sk-xyz user@example.com';
 
       expect(sanitizeObject(command)).toBe(command);
+    });
+
+    // ElevenLabs streaming TTS sends the key as an `xi_api_key` field in the WebSocket
+    // init message, which is debug-logged. `sk_…` keys shorter than 64 characters are not
+    // caught by looksLikeSecret, so only the field name can catch them.
+    it.each(['xi_api_key', 'xi-api-key'])('should redact %s', (field) => {
+      const apiKey = `sk_${'0123456789abcdef'.repeat(3)}`;
+      const output = sanitizeObject({ text: ' ', [field]: apiKey });
+      expect(output).toEqual({ text: ' ', [field]: '[REDACTED]' });
+      expect(JSON.stringify(output)).not.toContain(apiKey);
     });
   });
 });
