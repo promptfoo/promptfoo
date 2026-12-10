@@ -10,6 +10,7 @@ import {
   isCloudProvider,
   validateLinkedTargetId,
 } from '../util/cloud';
+import { providerDeclarations } from '../util/gradingProvider';
 import invariant from '../util/invariant';
 import { safeJsonStringify } from '../util/json';
 import {
@@ -17,7 +18,6 @@ import {
   loadProviderConfigsFromFile,
   normalizeProviderRef,
   readProviderConfigFile,
-  registerProviderDeclaration,
 } from '../util/providerRef';
 import { renderEnvOnlyInObject } from '../util/render';
 import {
@@ -27,6 +27,7 @@ import {
   REDACTED,
   sanitizeObject,
 } from '../util/sanitizer';
+import { getProviderEnvLayers, resolveProviderEnv } from './env';
 import { getProviderFactories, mergeProviderEnv } from './registry';
 
 import type { EnvOverrides } from '../types/env';
@@ -110,6 +111,53 @@ export async function loadApiProvider(
       ),
     ),
   );
+}
+
+function registerProviderDeclaration(
+  provider: ApiProvider,
+  ids: string[],
+  config?: Record<string, unknown>,
+  env?: ProviderOptions['env'],
+): void {
+  if (config) {
+    // Snapshot only defaults that the same adapter can reconstruct. The live
+    // config (including its nested headers) can change after loading.
+    const selector = provider.config?.apiKeyEnvar;
+    const defaultApiKeyEnvar =
+      typeof selector === 'string' && !Object.prototype.hasOwnProperty.call(config, 'apiKeyEnvar')
+        ? selector
+        : undefined;
+    const scopedApiKey =
+      defaultApiKeyEnvar &&
+      getProviderEnvLayers(env).some((layer) => layer?.[defaultApiKeyEnvar] !== undefined)
+        ? defaultApiKeyEnvar
+        : undefined;
+    const defaultKey = defaultApiKeyEnvar
+      ? resolveProviderEnv(env, [defaultApiKeyEnvar])?.value
+      : undefined;
+    const authoredHeaders = new Set(
+      Object.keys(config.headers ?? {}).map((name) => name.toLowerCase()),
+    );
+    const defaultHeaders = new Map<string, string>();
+    for (const [name, value] of Object.entries(provider.config?.headers ?? {})) {
+      if (
+        typeof value === 'string' &&
+        !authoredHeaders.has(name.toLowerCase()) &&
+        (!isCredentialHeader(name, value) || value === defaultKey)
+      ) {
+        defaultHeaders.set(name, value);
+      }
+    }
+    providerDeclarations.set(provider, {
+      ids,
+      defaultApiKeyEnvar,
+      defaultHeaders,
+      scopedApiKey,
+    });
+  } else {
+    // Cloud resolution already registered the underlying adapter.
+    providerDeclarations.get(provider)?.ids.push(...ids);
+  }
 }
 
 // Preloaded providers are replayed from sanitized snapshots. Only a new
