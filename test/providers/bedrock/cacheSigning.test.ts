@@ -5,7 +5,6 @@ import {
   createCacheableBedrockClient,
   prepareClientForCache,
 } from '../../../src/providers/bedrock/cacheIdentity';
-import { createBedrockTestCache } from '../../factories/moduleMocks';
 import { mockProcessEnv } from '../../util/utils';
 import type { AwsCredentialIdentity, AwsCredentialIdentityProvider } from '@smithy/types';
 
@@ -17,6 +16,16 @@ const response = (statusCode: number) => ({
     body: Buffer.from('{}'),
   },
 });
+
+function createBedrockTestCache() {
+  const entries = new Map<string, string>();
+  return {
+    entries,
+    get: vi.fn(async (key: string) => entries.get(key)),
+    set: vi.fn(async (key: string, value: string) => entries.set(key, value)),
+    keysWithPrefix: (prefix: string) => [...entries.keys()].filter((key) => key.startsWith(prefix)),
+  };
+}
 
 const INDEX_PREFIX = 'bedrock:identity-index:v1:';
 let store: ReturnType<typeof createBedrockTestCache>;

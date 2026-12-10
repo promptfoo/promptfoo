@@ -37,7 +37,12 @@ import {
 import { MCPClient } from '../mcp/client';
 import { getMcpErrorMessage, isMcpErrorResult, normalizeMcpToolContent } from '../mcp/util';
 import { providerRegistry } from '../providerRegistry';
-import { isOpenAIToolChoice, type OpenAIToolChoice, openaiToolChoiceToBedrock } from '../shared';
+import {
+  isOpenAIToolChoice,
+  type OpenAIToolChoice,
+  openaiToolChoiceToBedrock,
+  shouldBustProviderCache,
+} from '../shared';
 import { AwsBedrockGenericProvider, type BedrockOptions, createBedrockCacheKeyHash } from './base';
 import { prepareClientForCache } from './cacheIdentity';
 import {
@@ -227,7 +232,7 @@ function transformMCPToolsToBedrockConverse(tools: MCPTool[]): BedrockConverseTo
     result.push({
       toolSpec: {
         name: tool.name,
-        description: tool.description,
+        ...(tool.description?.trim() ? { description: tool.description } : {}),
         inputSchema: {
           json: {
             type: 'object',
@@ -700,6 +705,12 @@ function extractTextFromContentBlocks(
   return parts.join('\n\n');
 }
 
+function getConverseGuardrailMetadata(stopReason?: string) {
+  return stopReason === 'guardrail_intervened'
+    ? { guardrails: { flagged: true, reason: stopReason } }
+    : {};
+}
+
 /**
  * AWS Bedrock Converse API Provider
  */
@@ -1015,16 +1026,16 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
   /**
    * Build the guardrail configuration
    */
-  private buildGuardrailConfig(): GuardrailConfiguration | undefined {
-    if (!this.config.guardrailIdentifier) {
+  private buildGuardrailConfig(overrides?: BedrockOptions): GuardrailConfiguration | undefined {
+    const { guardrailIdentifier, guardrailVersion, trace } = this.getGuardrailSettings(overrides);
+    if (!guardrailIdentifier) {
       return undefined;
     }
 
     return {
-      // YAML can deserialize unquoted guardrail values as numbers despite their TypeScript types.
-      guardrailIdentifier: String(this.config.guardrailIdentifier as unknown),
-      guardrailVersion: String((this.config.guardrailVersion || 'DRAFT') as unknown),
-      ...(this.config.trace ? { trace: this.config.trace as GuardrailTrace } : {}),
+      guardrailIdentifier,
+      guardrailVersion: guardrailVersion ?? 'DRAFT',
+      ...(trace ? { trace: trace.toLowerCase() as GuardrailTrace } : {}),
     };
   }
 
@@ -1190,7 +1201,7 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       context?.prompt?.config as Partial<BedrockConverseOptions> | undefined,
     );
     const toolsDisabled = this.isRequestToolsDisabled(context);
-    const guardrailConfig = this.buildGuardrailConfig();
+    const guardrailConfig = this.buildGuardrailConfig(context?.prompt?.config);
     const additionalModelRequestFields = this.buildAdditionalModelRequestFields();
     const betweenToolsThinking =
       (additionalModelRequestFields as { thinking?: { type?: string } } | undefined)?.thinking
@@ -1221,7 +1232,9 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       hasThinking: !!this.config.thinking,
     });
 
-    const store = isCacheEnabled() ? await getCache() : undefined;
+    // Check cache
+    const store =
+      isCacheEnabled() && !shouldBustProviderCache(context) ? await getCache() : undefined;
     const region = this.getRegion();
     let prepared;
     try {
@@ -1497,12 +1510,6 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       metadata.trace = response.trace;
     }
 
-    // Check for guardrail intervention
-    const guardrails =
-      response.stopReason === 'guardrail_intervened'
-        ? { flagged: true, reason: 'guardrail_intervened' }
-        : undefined;
-
     // Check for malformed output stop reasons (added in AWS SDK 3.943.0)
     let malformedError: string | undefined;
     if (response.stopReason === 'malformed_model_output') {
@@ -1622,7 +1629,7 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
         tokenUsage,
         ...(cost === undefined ? {} : { cost }),
         ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
-        ...(guardrails ? { guardrails } : {}),
+        ...getConverseGuardrailMetadata(response.stopReason),
         ...(error ? { error } : {}),
       };
     }
@@ -1636,7 +1643,7 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       tokenUsage,
       ...(cost === undefined ? {} : { cost }),
       ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
-      ...(guardrails ? { guardrails } : {}),
+      ...getConverseGuardrailMetadata(response.stopReason),
       ...(malformedError ? { error: malformedError } : {}),
     };
   }
@@ -1676,7 +1683,7 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       context?.prompt?.config as Partial<BedrockConverseOptions> | undefined,
     );
     const toolsDisabled = this.isRequestToolsDisabled(context);
-    const guardrailConfig = this.buildGuardrailConfig();
+    const guardrailConfig = this.buildGuardrailConfig(context?.prompt?.config);
     const additionalModelRequestFields = this.buildAdditionalModelRequestFields();
     const performanceConfig = this.buildPerformanceConfig();
     const serviceTier = this.buildServiceTier();
@@ -1837,6 +1844,7 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       return {
         output: finalOutput,
         tokenUsage,
+        ...getConverseGuardrailMetadata(stopReason),
         ...(cost === undefined ? {} : { cost }),
         ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
         ...(error ? { error } : {}),

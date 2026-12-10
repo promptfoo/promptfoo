@@ -24,6 +24,7 @@ import type { BedrockAgentRuntimeClient } from '@aws-sdk/client-bedrock-agent-ru
 import type {
   BedrockRuntime,
   BedrockRuntimeClientConfig,
+  GuardrailTrace,
   Trace,
 } from '@aws-sdk/client-bedrock-runtime';
 import type { AwsCredentialIdentity, AwsCredentialIdentityProvider } from '@smithy/types';
@@ -37,9 +38,9 @@ export interface BedrockOptions {
   region?: string;
   secretAccessKey?: string;
   sessionToken?: string;
-  guardrailIdentifier?: string;
-  guardrailVersion?: string;
-  trace?: Trace;
+  guardrailIdentifier?: string | number;
+  guardrailVersion?: string | number;
+  trace?: Trace | GuardrailTrace;
   showThinking?: boolean;
   endpoint?: string;
 }
@@ -84,7 +85,11 @@ function readEnvironmentCredentials(
   };
 }
 
-export function createBedrockCacheKeyHash(request: { params: unknown; region: string }) {
+export function createBedrockCacheKeyHash(request: {
+  params: unknown;
+  region: string;
+  guardrailHeaders?: Pick<BedrockOptions, 'guardrailIdentifier' | 'guardrailVersion' | 'trace'>;
+}) {
   return createHmac('sha256', 'promptfoo:bedrock:cache-key:v1')
     .update(JSON.stringify(request))
     .digest('hex');
@@ -126,6 +131,20 @@ export abstract class AwsBedrockGenericProvider {
 
   requiresApiKey(): boolean {
     return false;
+  }
+
+  protected getGuardrailSettings(overrides?: BedrockOptions) {
+    // An omitted or empty prompt setting inherits the provider's guardrail.
+    const id =
+      overrides?.guardrailIdentifier?.toString() || this.config.guardrailIdentifier?.toString();
+    const version =
+      overrides?.guardrailVersion?.toString() || this.config.guardrailVersion?.toString();
+    const trace = overrides?.trace || this.config.trace;
+    return {
+      ...(id ? { guardrailIdentifier: id } : {}),
+      ...(version ? { guardrailVersion: version } : {}),
+      ...(trace ? { trace: String(trace).toUpperCase() as Trace } : {}),
+    };
   }
 
   protected checkAgentRuntimeCacheIdentity(): void {
