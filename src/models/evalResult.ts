@@ -436,7 +436,7 @@ export default class EvalResult {
     invalidateEvaluationCache(this.evalId);
   }
 
-  toEvaluateResult(stripFlags = getStripFlags()): EvaluateResult {
+  toEvaluateResult(stripFlags = getStripFlags(), { forExport = false } = {}): EvaluateResult {
     const {
       shouldStripPromptText,
       shouldStripResponseOutput,
@@ -445,7 +445,10 @@ export default class EvalResult {
       shouldStripMetadata,
     } = stripFlags;
 
-    const response = projectProviderResponse(this.response, {
+    // In-memory results bypass DB redaction. Keep original headers for runtime hooks,
+    // but redact the response and its metadata copies together before projecting output.
+    const fields = forExport && !this.persisted ? redactSensitiveResultFieldsForDb(this) : this;
+    const response = projectProviderResponse(fields.response, {
       stripMetadata: shouldStripMetadata,
       stripOutput: shouldStripResponseOutput,
     });
@@ -480,7 +483,7 @@ export default class EvalResult {
       error: this.error || undefined,
       gradingResult: shouldStripGradingResult
         ? null
-        : projectGradingResult(this.gradingResult, shouldStripPromptText),
+        : projectGradingResult(fields.gradingResult, shouldStripPromptText),
       id: this.id,
       latencyMs: this.latencyMs,
       namedScores: this.namedScores,
@@ -504,9 +507,9 @@ export default class EvalResult {
       metadata: shouldStripMetadata
         ? {}
         : projectOutputMetadata(
-            this.metadata,
+            fields.metadata,
             shouldStripResponseOutput,
-            this.response?.metadata,
+            fields.response?.metadata,
             this.testCase.metadata,
           ),
       failureReason: this.failureReason,

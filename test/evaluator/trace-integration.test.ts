@@ -3,6 +3,7 @@ import request from 'supertest';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
 import { evaluate, runEval } from '../../src/evaluator';
+import logger from '../../src/logger';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import { nodeEvaluatorRuntime } from '../../src/node/evaluatorRuntime';
@@ -134,6 +135,55 @@ it('ingests a child of the active target over OTLP HTTP, grades it, persists its
   expect(cliState.activeOtlpReceiver).toBeUndefined();
   expect(sdk.isOtelInitialized()).toBe(false);
   await reservePort(port);
+});
+
+it('keeps no-write traces available for grading and export without writing or pruning SQLite', async () => {
+  const secret = 'private-test-variable';
+  const errors = vi.spyOn(logger, 'error');
+  const prune = vi.spyOn(store, 'deleteOldTraces');
+  const record = new Eval({ env: { PROMPTFOO_STRIP_TEST_VARS: 'true' } });
+  const provider = createMockProvider({
+    async callApi(_, ctx) {
+      const [, traceId, parentSpanId] = ctx!.traceparent!.split('-');
+      await store.addSpans(traceId, [
+        {
+          name: 'catalog.lookup',
+          startTime: 1,
+          spanId,
+          parentSpanId,
+          attributes: { catalog: 'books', authorization: 'private-attribute' },
+        },
+      ]);
+      return { output: 'book found' };
+    },
+  });
+  await evaluate(
+    {
+      ...suite(provider),
+      tests: [{ vars: { internal: secret }, assert: [assertSpan] }],
+      tracing: {
+        enabled: true,
+        storage: { retentionDays: 30 },
+        otlp: { http: { enabled: false } },
+      } as TestSuite['tracing'],
+    },
+    record,
+    { cache: false },
+  );
+
+  expect(JSON.stringify(errors.mock.calls)).not.toContain(secret);
+  expect(prune).not.toHaveBeenCalled();
+  const saved = await record.toResultsFile();
+  const [row] = saved.results.results;
+  expect(row).toMatchObject({ success: true, score: 1, evaluationId: record.id });
+  expect(saved.traces).toHaveLength(1);
+  expect(saved.traces?.[0]).toMatchObject({ traceId: row.traceId, evaluationId: record.id });
+  expect(saved.traces?.[0].spans.map((span) => span.name)).toEqual(
+    expect.arrayContaining(['catalog.lookup', 'promptfoo.test_case']),
+  );
+  expect(JSON.stringify(saved)).not.toContain('private-');
+  expect(await store.getTrace(row.traceId!)).toBeNull();
+  expect(await store.getTracesByEvaluation(record.id)).toEqual([]);
 });
 
 it('leaves rows unlinked and assertions without trace data when tracing is disabled', async () => {

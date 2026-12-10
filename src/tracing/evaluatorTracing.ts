@@ -66,7 +66,12 @@ export function isOtlpReceiverStarted(): boolean {
   return otlpReceiverStarted;
 }
 
-async function pruneTraceStoreIfNeeded(testSuite: TestSuite): Promise<void> {
+export async function beginInMemoryTracing(evaluation: { id: string }): Promise<() => void> {
+  const { getTraceStore } = await import('./store');
+  return getTraceStore().beginInMemoryEvaluation(evaluation);
+}
+
+async function pruneTraceStoreIfNeeded(testSuite: TestSuite, evaluationId?: string): Promise<void> {
   // Default retention is only materialized on parsed configs. Keep ad-hoc suites
   // opt-in so tests and programmatic callers do not prune unexpectedly.
   const retentionDays = testSuite.tracing?.storage?.retentionDays;
@@ -76,7 +81,11 @@ async function pruneTraceStoreIfNeeded(testSuite: TestSuite): Promise<void> {
 
   try {
     const { getTraceStore } = await import('./store');
-    await getTraceStore().deleteOldTraces(retentionDays);
+    const store = getTraceStore();
+    if (evaluationId && store.isInMemoryEvaluation(evaluationId)) {
+      return;
+    }
+    await store.deleteOldTraces(retentionDays);
     logger.debug(`[EvaluatorTracing] Pruned trace store entries older than ${retentionDays} days`);
   } catch (pruneError) {
     logger.warn(
@@ -125,7 +134,7 @@ export async function startOtlpReceiverIfNeeded(
       testSuite.defaultTest?.metadata?.tracingEnabled === true) ||
     testSuite.tests?.some((test) => test.metadata?.tracingEnabled === true) === true;
   if (tracingEnabled) {
-    await pruneTraceStoreIfNeeded(testSuite);
+    await pruneTraceStoreIfNeeded(testSuite, evaluationId);
   }
 
   if (tracingEnabled && httpTracing?.enabled) {
@@ -337,7 +346,6 @@ export async function generateTraceContextIfNeeded(
 
   if (tracingEnabled) {
     logger.debug('[EvaluatorTracing] Tracing enabled for test case');
-    logger.debug(`[EvaluatorTracing] Test metadata: ${JSON.stringify(test.metadata)}`);
   }
 
   if (!tracingEnabled) {
@@ -412,8 +420,8 @@ export async function generateTraceContextIfNeeded(
       },
     });
     logger.debug('[EvaluatorTracing] Trace record created successfully');
-  } catch (error) {
-    logger.error(`[EvaluatorTracing] Failed to create trace: ${error}`);
+  } catch {
+    logger.error(`[EvaluatorTracing] Failed to create trace ${traceId}`);
   }
 
   logger.debug(

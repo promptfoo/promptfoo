@@ -37,6 +37,7 @@ import { type ProviderCallQueue, ProviderGroupedCallQueue } from '../scheduler/p
 import { generatePrompts } from '../suggestions';
 import telemetry from '../telemetry';
 import {
+  beginInMemoryTracing,
   isOtlpReceiverStarted,
   startOtlpReceiverIfNeeded,
   stopOtlpReceiverIfNeeded,
@@ -4238,6 +4239,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       (typeof this.testSuite.defaultTest === 'object' &&
         this.testSuite.defaultTest?.metadata?.tracingEnabled === true) ||
       this.testSuite.tests?.some((t) => t.metadata?.tracingEnabled === true);
+    let endInMemoryTracing: (() => void) | undefined;
     let otelInitialized = false;
     let otlpReceiverAcquired = false;
 
@@ -4248,6 +4250,9 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
           providerRegistry.useProvider(provider, deadline.providerAbortSignal),
         ),
       );
+      if (tracingEnabled && !this.store.persisted) {
+        endInMemoryTracing = await beginInMemoryTracing(this.store.evaluation);
+      }
       otlpReceiverAcquired = await this.acquireOtlpReceiver(deadline.providerAbortSignal);
       deadline.providerAbortSignal?.throwIfAborted();
       if (tracingEnabled) {
@@ -4320,6 +4325,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         cleanupError = error;
         throw error;
       } finally {
+        endInMemoryTracing?.();
         if (writerCloseErrors.length > 0) {
           logger.error('[Evaluator] Error closing JSONL output', { errors: writerCloseErrors });
           // Only surface a writer-close failure when nothing else failed, so the original
