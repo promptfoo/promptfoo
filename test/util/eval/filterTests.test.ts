@@ -189,3 +189,13 @@ describe('count filters', () => {
     expect(await sample(42)).not.toEqual(original);
   });
 });
+
+it('skips nulls while matching literal null and falsy metadata', async () => {
+  const tests = [null, [null], 'null', 0, [null, 0], [null, false], true].map((id) => ({
+    metadata: { id },
+  }));
+  expect(await filterTests({ ...suite, tests }, { metadata: ['id=null'] })).toEqual([tests[2]]);
+  expect(await filterTests({ ...suite, tests }, { metadata: ['id=0,false'] })).toEqual(
+    tests.slice(3, 6),
+  );
+});
