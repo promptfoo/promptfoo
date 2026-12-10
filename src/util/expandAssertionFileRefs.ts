@@ -104,7 +104,7 @@ function loadAssertionFile(resolvedPath: string): unknown {
   }
   if (resolvedPath.toLowerCase().endsWith('.json')) {
     try {
-      return JSON.parse(contents);
+      return JSON.parse(contents.replace(/^\uFEFF/, ''));
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       throw new Error(`Failed to parse JSON assertion file ${resolvedPath}: ${message}`);

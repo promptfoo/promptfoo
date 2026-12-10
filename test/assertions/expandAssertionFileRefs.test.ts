@@ -55,7 +55,7 @@ describe('expandAssertionFileRefs', () => {
 
   it('renders scoped environment paths in nested assertion includes', async () => {
     writeFixture('outer.yaml', '- value: file://{{ env.CHECKS_DIR }}/inner.json');
-    writeFixture('checks/inner.json', '[{"type":"contains","value":"expected"}]');
+    writeFixture('checks/inner.json', '\uFEFF[{"type":"contains","value":"expected"}]');
     const input = [{ value: 'file://outer.yaml' }] as AssertionOrSet[];
     const result = await cliState.withEnv({ CHECKS_DIR: 'checks' }, () =>
       expandAssertionFileRefs(input),
