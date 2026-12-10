@@ -4,15 +4,13 @@ import path from 'node:path';
 import { beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { clearCache } from '../../../src/cache';
 import { cloudConfig } from '../../../src/globalConfig/cloud';
-import { getAvailableProviders } from '../../../src/server/config/serverConfig';
+import * as catalog from '../../../src/server/config/serverConfig';
 import { createApp } from '../../../src/server/server';
-import { createConfigItem } from '../../factories/literalFixtures';
 import { readWordParts } from '../../util/inputMedia';
 import { setupTestServer } from '../../util/testServer';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
 
 vi.mock('../../../src/telemetry');
-vi.mock('../../../src/server/config/serverConfig', { spy: true });
 
 const api = setupTestServer(createApp);
 const prefix = '/api/providers/';
@@ -113,16 +111,23 @@ beforeEach(async () => {
 const count = (dest: string) => calls.filter((c) => c.url === dest).length;
 const bodies = () => calls.filter((c) => c.url === url).map((c) => c.body);
 
-it.each([false, true])('reports the presence of custom targets (%s)', async (hasCustomConfig) => {
-  vi.mocked(getAvailableProviders).mockReturnValueOnce(
-    hasCustomConfig ? [createConfigItem('echo')] : [],
+it('loads valid targets from ui-providers.yml without returning credentials in config status', async () => {
+  const dir = createTempDir();
+  onTestFinished(() => removeTempDir(dir));
+  onTestFinished(mockProcessEnv({ PROMPTFOO_CONFIG_DIR: dir }));
+  const local = { id: 'http', config: { apiKey: 'config-canary' } };
+  fs.writeFileSync(
+    path.join(dir, 'ui-providers.yml'),
+    `providers: [{}, { id: bad, delay: slow }, echo, ${JSON.stringify(local)}]`,
   );
-  const res = await api.get(prefix + 'config-status').expect(200);
-  expect(res.body).toEqual({ success: true, data: { hasCustomConfig } });
+  await api
+    .get(prefix + 'config-status')
+    .expect(200, { success: true, data: { hasCustomConfig: true } });
+  expect(catalog.getAvailableProviders()).toEqual([{ id: 'echo' }, local]);
 });
 
 it('returns a public error when loading custom targets fails', async () => {
-  vi.mocked(getAvailableProviders).mockImplementationOnce(() => {
+  vi.spyOn(catalog, 'getAvailableProviders').mockImplementationOnce(() => {
     throw new Error('private path');
   });
   const res = await api.get(prefix + 'config-status').expect(500);

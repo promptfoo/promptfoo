@@ -1021,3 +1021,17 @@ it('toggles the verdict, full prompt and inference details independently for a l
   expect(target().queryByText('120ms')).not.toBeInTheDocument();
   expect(target().queryByText('FAIL')).not.toBeInTheDocument();
 });
+
+it.each([
+  'golden-047-brushless-dc-motor-assemblies-for-appliances-description-a45abef4',
+  'ThisIsAnOrdinaryLongTestDescriptionWithoutWhitespaceOrHyphens1234567890',
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ',
+  'promptfoo://blob/abc123def456789012345678901234567890',
+])('renders description %s as text', (description) => {
+  renderTable(
+    { head, body: [{ ...row, test: { ...row.test, description } }] },
+    { maxTextLength: 1000 },
+  );
+  expect(screen.getByText(description)).toBeInTheDocument();
+  expect(screen.queryByRole('img', { name: 'Base64 encoded image' })).toBeNull();
+});
