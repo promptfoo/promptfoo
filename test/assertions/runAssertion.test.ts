@@ -192,6 +192,53 @@ describe('runAssertion', () => {
         },
       );
     });
+
+    const perplexityTypes = [
+      'perplexity',
+      'not-perplexity',
+      'perplexity-score',
+      'not-perplexity-score',
+    ] as const;
+    const invalidLogProbs = [
+      ['NaN', [NaN]],
+      ['positive infinity', [Infinity]],
+      ['a positive value', [-2, 0.5]],
+      ['null', [null]],
+      ['a numeric string', ['-2']],
+      ['a missing token', new Array<number>(3).fill(-2, 1)],
+    ] as const;
+    it.each(
+      perplexityTypes.flatMap((type) =>
+        invalidLogProbs.flatMap(([label, logProbs]) =>
+          [undefined, 0.5].map((threshold) => [type, label, threshold, logProbs] as const),
+        ),
+      ),
+    )('%s rejects %s with threshold %s', async (type, _label, threshold, logProbs) => {
+      await expect(
+        measure({ type, threshold }, { logProbs: logProbs as unknown as number[] }),
+      ).rejects.toThrow('logProbs must contain only non-positive numbers');
+    });
+
+    it.each(perplexityTypes)('%s rejects empty log probabilities', async (type) => {
+      await expect(measure({ type, threshold: 0.5 }, { logProbs: [] })).rejects.toThrow(
+        'do not return logProbs',
+      );
+    });
+
+    it.each([
+      ['perplexity', 5, false, 0],
+      ['not-perplexity', 5, true, 1],
+      ['perplexity-score', 0.5, false, 0],
+      ['not-perplexity-score', 0.5, true, 1],
+    ] as const)(
+      '%s accepts negative infinity for a zero-probability token',
+      async (type, threshold, pass, score) => {
+        expect(await measure({ type, threshold }, { logProbs: [-2, -Infinity] })).toMatchObject({
+          pass,
+          score,
+        });
+      },
+    );
   });
 
   describe('similarity scoring', () => {
