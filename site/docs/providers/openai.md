@@ -339,6 +339,16 @@ providers:
 
 Use the model ID exactly as listed by your gateway after `openai:chat:`. `apiBaseUrl` includes the API prefix, such as `/v1`, but not `/chat/completions` or `/responses`. Promptfoo appends the endpoint path and preserves base URL query parameters.
 
+Use these values with the Chat Completions configuration above. Choose a key for the service receiving the prompt.
+
+| Model                                                                    | Provider ID                   | `apiBaseUrl`                   | `apiKeyEnvar`  |
+| ------------------------------------------------------------------------ | ----------------------------- | ------------------------------ | -------------- |
+| [Z.AI GLM](https://docs.z.ai/api-reference/llm/chat-completion)          | `openai:chat:glm-5.4`         | `https://api.z.ai/api/paas/v4` | `ZAI_API_KEY`  |
+| [StepFun Step](https://platform.stepfun.ai/docs/en/guides/models/step-5) | `openai:chat:step-5`          | `https://api.stepfun.ai/v1`    | `STEP_API_KEY` |
+| [SubQ Savant](https://docs.subq.ai/endpoints/chat-completions-api/)      | `openai:chat:subq-savant-1.4` | `https://api.subq.ai/v1`       | `SUBQ_API_KEY` |
+
+For [Recursive Flint](https://huggingface.co/RecursiveSI/flint-v1.1#getting-started) served locally by SGLang as `flint`, use `openai:chat:flint` with `apiBaseUrl: http://127.0.0.1:30000/v1`. If the server requires no key, replace `apiKeyEnvar` with `apiKeyRequired: false` and `useDefaultApiKey: false` to keep your OpenAI key off the request.
+
 For a gateway's `/completions` endpoint, use `openai:completion:<model>` with the same `apiBaseUrl`. Set `config.passthrough.logprobs: 0` to return sampled-token log probabilities for the [`perplexity` and `perplexity-score` assertions](/docs/configuration/expected-outputs/deterministic/#perplexity).
 
 The gateway settings under `providers` do not configure the grader for model-graded assertions such as `llm-rubric`. [Set the grader](/docs/configuration/expected-outputs/model-graded/#overriding-the-llm-grader) in `defaultTest.options.provider` to use a model your gateway supports:
@@ -365,8 +375,6 @@ defaultTest:
 The FedRAMP host (`gov.api.openai.com`) and OpenAI regional hosts (`us`, `eu`, `au`, `ca`, `jp`, `in`, `sg`, `kr`, `gb`, and `ae` under `*.api.openai.com`) receive the same lifecycle, endpoint compatibility, and service-tier handling as `api.openai.com`.
 
 Provider `env` overrides take precedence over the corresponding process environment variables. For [Azure OpenAI](/docs/providers/azure/), use the Azure provider and its deployment-specific configuration.
-
-To call Z.AI GLM-5.4, StepFun Step 5, SubQ Savant 1.4, or a local Recursive Flint 1.1 server directly, see the [Chat Completions comparison](https://github.com/promptfoo/promptfoo/tree/main/examples/compare-chat-endpoints). Use `--filter-providers step-5` to run just Step 5 with `STEP_API_KEY`.
 
 For a runnable starting point, see the [`openai-compatible-gateway`](https://github.com/promptfoo/promptfoo/tree/main/examples/openai-compatible-gateway) example. [vLLM](/docs/providers/vllm/), [Llamafile](/docs/providers/llamafile/), and [LiteLLM](/docs/providers/litellm/) document setups for those servers.
 

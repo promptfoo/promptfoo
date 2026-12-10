@@ -20,8 +20,6 @@ providers:
         thinking:
           type: enabled
           clear_thinking: false
-  - id: openai:chat:glm-5.4
-    config: *zai
   - id: openai:chat:glm-5.3-flash
     config:
       <<: *zai
