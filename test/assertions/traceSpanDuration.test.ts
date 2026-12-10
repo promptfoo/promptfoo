@@ -39,6 +39,43 @@ describe('trace-span-duration', () => {
     expect(result.reason).not.toContain('db.query');
   });
 
+  it.each([undefined, 50])(
+    'keeps trace order at tied durations with percentile %s',
+    async (percentile) => {
+      const tied = createTrace([
+        { name: 'first', endTime: 100 },
+        { name: 'faster', endTime: 5 },
+        { name: 'second', endTime: 100 },
+        { name: 'slowest', endTime: 200 },
+        { name: 'third', endTime: 100 },
+      ]);
+      const result = await runTraceAssertion({ type, value: { max: 10, percentile } }, tied);
+      expect(result.pass).toBe(false);
+      expect(result.reason).toContain('slowest (200ms), first (100ms), second (100ms)');
+      expect(result.reason).not.toContain('third');
+      if (percentile === undefined) {
+        expect(result.reason).toContain('4 span(s)');
+      }
+      expect(tied.spans.map((span) => span.name)).toEqual([
+        'first',
+        'faster',
+        'second',
+        'slowest',
+        'third',
+      ]);
+    },
+  );
+
+  it('retains later slow spans without losing the total violation count', async () => {
+    const result = await runTraceAssertion(
+      { type, value: { max: 0 } },
+      createTrace(Array.from({ length: 20 }, (_, i) => ({ name: `span-${i}`, endTime: i + 1 }))),
+    );
+    expect(result.reason).toBe(
+      '20 span(s) exceed duration threshold 0ms. Slowest: span-19 (20ms), span-18 (19ms), span-17 (18ms)',
+    );
+  });
+
   it.each([
     [0, 5, true],
     [50, 500, true],
