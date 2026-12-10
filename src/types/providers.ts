@@ -159,6 +159,10 @@ export interface ApiProvider extends MinimalApiProvider {
    */
   handlesOwnRetries?: boolean;
   getSessionId?: () => string;
+  /** Image content format accepted by this adapter for multimodal prompts. */
+  getImageInputFormat?: () => 'openai' | 'responses' | 'anthropic' | 'google';
+  /** Whether this adapter's current configuration enables web search for grading. */
+  hasWebSearchCapability?: () => boolean;
   /** Native audio input content format accepted by this provider and its configured model. */
   getAudioInputFormat?: () => 'openai' | 'google' | undefined;
   inputs?: Inputs;

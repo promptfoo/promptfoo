@@ -9,8 +9,8 @@ import {
 } from '../../util/packageImportErrors';
 import { getPackageVersion } from '../../util/packageVersion';
 
-const supportedVersions = '^0.14.1 || ^0.21.0';
-const installCommand = 'npm install promptfoo @openai/agents@^0.21.0';
+const supportedVersions = '^0.14.1 || ^0.21.0 || ^0.22.0';
+const installCommand = 'npm install promptfoo @openai/agents@^0.22.0';
 
 /** Check Promptfoo's SDK before loading either the provider or its redteam tool loader. */
 export async function loadOpenAiAgentsModule<T>(load: () => Promise<T>): Promise<T> {
