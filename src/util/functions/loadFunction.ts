@@ -109,12 +109,11 @@ export function localFilePath(reference: string): string {
 /**
  * Extracts the file path and optional function name from a `file://` URL.
  *
- * Splits at the **last** `:` rather than the first so Windows drive-letter
- * prefixes (`C:`, `D:`, ...) are preserved in `filePath`. The `lastColonIndex
- * > 1` guard prevents splitting at a leading drive-letter colon (`file://C:`
- * with no function name) or at the empty-path edge case (`file://:fn`). Only
- * JavaScript and Python callback files support the named-export suffix, so
- * colons in other valid POSIX paths remain part of the path.
+ * Splits at the first `:` that follows a script file extension so namespaced
+ * Ruby methods (`Validators::Format.check`) survive, while the colon in a
+ * Windows drive-letter prefix (`C:`) stays part of the path. Colons in other
+ * valid POSIX paths remain part of the path. Only JavaScript, Python and Ruby
+ * callback files support the named-export suffix.
  *
  * Examples:
  *   `file://callbacks.js`             → `{ filePath: 'callbacks.js' }`
@@ -131,7 +130,7 @@ export function parseFileUrl(fileUrl: string): { filePath: string; functionName?
   if (!fileUrl.startsWith('file://')) {
     throw new Error('URL must start with file://');
   }
-  return splitScriptReference(localFilePath(fileUrl), ['.py']);
+  return splitScriptReference(localFilePath(fileUrl), ['.py', '.rb']);
 }
 
 /** Prompts and script providers can also select functions in Go and Ruby files. */
@@ -140,15 +139,24 @@ export function parsePromptScriptPath(filePath: string) {
 }
 
 function splitScriptReference(reference: string, extensions: readonly string[]) {
-  const separator = reference.lastIndexOf(':');
-  if (separator > 1) {
-    // Colons can be part of a POSIX path. Split only after a supported script extension.
-    const filePath = reference.slice(0, separator);
+  // A :functionName suffix belongs to the first colon that follows a supported
+  // script extension. Scanning from the left keeps namespaced Ruby methods
+  // (Validators::Format.check) intact and skips the colon in a Windows drive.
+  // Colons in other file names stay part of the path.
+  for (
+    let colonIndex = reference.indexOf(':');
+    colonIndex !== -1;
+    colonIndex = reference.indexOf(':', colonIndex + 1)
+  ) {
+    if (colonIndex <= 1) {
+      continue;
+    }
+    const filePath = reference.slice(0, colonIndex);
     if (
       isJavascriptFile(filePath) ||
       extensions.some((extension) => filePath.endsWith(extension))
     ) {
-      return { filePath, functionName: reference.slice(separator + 1) };
+      return { filePath, functionName: reference.slice(colonIndex + 1) };
     }
   }
   return { filePath: reference };

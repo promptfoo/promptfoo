@@ -253,6 +253,36 @@ describe('maybeLoadConfigFromExternalFile', () => {
     expect(result['__proto__']).toEqual({ injected: true });
     expect(Object.getPrototypeOf(result)).toBe(Object.prototype);
   });
+
+  it('preserves script references in assertion values of any assertion type', () => {
+    write('assert.js', 'module.exports = () => true;');
+    const result = maybeLoadConfigFromExternalFile({
+      tests: [
+        {
+          assert: [
+            {
+              type: 'contains',
+              value: 'file://assert.js',
+            },
+          ],
+        },
+      ],
+    });
+    expect(result.tests[0].assert[0].value).toBe('file://assert.js');
+  });
+
+  it('preserves namespaced Ruby script references in assertions', () => {
+    write('assert.rb', 'def get_assert(output, context); true; end');
+    const result = maybeLoadConfigFromExternalFile({
+      assert: [
+        {
+          type: 'ruby',
+          value: 'file://assert.rb:Validators::Format.check_length',
+        },
+      ],
+    });
+    expect(result.assert[0].value).toBe('file://assert.rb:Validators::Format.check_length');
+  });
 });
 
 it('rebases only relative paths from cloud configs against the working directory', () => {
