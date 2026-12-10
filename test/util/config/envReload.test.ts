@@ -1741,7 +1741,8 @@ describe('suite environment loading', () => {
       {
         'nested/cases.json': '[' + row + ']',
         'nested/cases.jsonl': row,
-        'nested/cases.cjs': 'module.exports = () => [' + row + '];',
+        'nested/cases.cjs':
+          "module.exports = () => [{ vars: {}, provider: 'python:provider.py:custom_call' }];",
       },
     );
     const { testSuite } = await load(configPath);
