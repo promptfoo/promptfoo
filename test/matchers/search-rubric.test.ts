@@ -1,74 +1,39 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { matchesSearchRubric } from '../../src/matchers/search';
+import { getDefaultWebSearchProvider } from '../../src/providers/defaults';
+import { loadApiProvider } from '../../src/providers/index';
 
-import type { ApiProvider, ProviderResponse } from '../../src/types/index';
+import type { ApiProvider } from '../../src/types/index';
 
-const mocks = vi.hoisted(() => {
-  const configuredProvider: ApiProvider = {
-    id: () => 'openai:gpt-4o',
-    config: {},
-    callApi: vi.fn(async (): Promise<ProviderResponse> => ({ output: 'should not be used' })),
-  };
-  const webSearchProvider = {
-    id: () => 'openai:gpt-5.5-2026-04-23',
-    constructor: { name: 'OpenAiResponsesProvider' },
-    config: {
-      tools: [{ type: 'web_search_preview' }],
-    },
-    callApi: vi.fn(
-      async (): Promise<ProviderResponse> => ({
-        output: JSON.stringify({ pass: true, score: 1, reason: 'web search ok' }),
-        tokenUsage: { total: 5, prompt: 3, completion: 2 },
-      }),
-    ),
-  } as unknown as ApiProvider;
-
-  return {
-    configuredProvider,
-    loadApiProvider: vi.fn(),
-    getDefaultProviders: vi.fn(),
-    webSearchProvider,
-  };
-});
-
-vi.mock('../../src/providers/index', () => ({
-  loadApiProvider: mocks.loadApiProvider,
-}));
-
-vi.mock('../../src/providers/defaults', () => ({
-  getDefaultProviders: mocks.getDefaultProviders,
-}));
+vi.mock('../../src/providers/index', () => ({ loadApiProvider: vi.fn() }));
+vi.mock('../../src/providers/defaults', () => ({ getDefaultWebSearchProvider: vi.fn() }));
 
 describe('matchesSearchRubric', () => {
+  const textGrader = { id: () => 'openai:gpt-4o', callApi: vi.fn<ApiProvider['callApi']>() };
+  const searchGrader = {
+    id: () => 'openai:gpt-5.5-2026-04-23',
+    hasWebSearchCapability: () => true,
+    callApi: vi.fn<ApiProvider['callApi']>(),
+  };
+
   beforeEach(() => {
     vi.resetAllMocks();
-    mocks.configuredProvider.callApi = vi.fn(
-      async (): Promise<ProviderResponse> => ({ output: 'should not be used' }),
-    ) as ApiProvider['callApi'];
-    mocks.webSearchProvider.callApi = vi.fn(
-      async (): Promise<ProviderResponse> => ({
-        output: JSON.stringify({ pass: true, score: 1, reason: 'web search ok' }),
-        tokenUsage: { total: 5, prompt: 3, completion: 2 },
-      }),
-    ) as ApiProvider['callApi'];
-    mocks.loadApiProvider.mockResolvedValue(mocks.configuredProvider);
-    mocks.getDefaultProviders.mockResolvedValue({
-      webSearchProvider: mocks.webSearchProvider,
-      llmRubricProvider: null,
-      gradingProvider: null,
+    searchGrader.callApi.mockResolvedValue({
+      output: JSON.stringify({ pass: true, score: 1, reason: 'web search ok' }),
+      tokenUsage: { total: 5, prompt: 3, completion: 2 },
     });
+    vi.mocked(loadApiProvider).mockResolvedValue(textGrader);
+    vi.mocked(getDefaultWebSearchProvider).mockResolvedValue(searchGrader);
   });
 
   it('resolves string grading providers before checking web search capability', async () => {
-    const { matchesSearchRubric } = await import('../../src/matchers/search');
-
     const result = await matchesSearchRubric('Confirm current facts', 'output', {
       provider: 'openai:responses:gpt-5.5-2026-04-23',
     });
 
-    expect(mocks.loadApiProvider).toHaveBeenCalled();
-    expect(mocks.loadApiProvider.mock.calls[0][0]).toBe('openai:responses:gpt-5.5-2026-04-23');
-    expect(mocks.configuredProvider.callApi).not.toHaveBeenCalled();
-    expect(mocks.webSearchProvider.callApi).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(loadApiProvider).mock.calls[0][0]).toBe('openai:responses:gpt-5.5-2026-04-23');
+    expect(textGrader.callApi).not.toHaveBeenCalled();
+    expect(searchGrader.callApi).toHaveBeenCalledTimes(1);
     expect(result).toEqual(
       expect.objectContaining({
         pass: true,
@@ -79,8 +44,7 @@ describe('matchesSearchRubric', () => {
   });
 
   it('keeps reserved output and rubric vars ahead of user vars', async () => {
-    const { matchesSearchRubric } = await import('../../src/matchers/search');
-    mocks.loadApiProvider.mockResolvedValue(mocks.webSearchProvider);
+    vi.mocked(loadApiProvider).mockResolvedValue(searchGrader);
 
     await matchesSearchRubric(
       'rubric from assertion',
@@ -96,7 +60,7 @@ describe('matchesSearchRubric', () => {
       },
     );
 
-    const callApiMock = vi.mocked(mocks.webSearchProvider.callApi);
+    const callApiMock = searchGrader.callApi;
     const [prompt, callApiContext] = callApiMock.mock.calls[0];
     expect(prompt).toContain('output=output from provider');
     expect(prompt).toContain('rubric=rubric from assertion');
@@ -111,35 +75,33 @@ describe('matchesSearchRubric', () => {
   });
 
   it('throws when grading config is missing', async () => {
-    const { matchesSearchRubric } = await import('../../src/matchers/search');
-
     await expect(matchesSearchRubric('Confirm current facts', 'output')).rejects.toThrow(
       'Cannot grade output without grading config',
     );
   });
 
   it('uses configured providers that already support web search', async () => {
-    const { matchesSearchRubric } = await import('../../src/matchers/search');
-    mocks.loadApiProvider.mockResolvedValue(mocks.webSearchProvider);
+    vi.mocked(loadApiProvider).mockResolvedValue(searchGrader);
+    searchGrader.callApi.mockResolvedValue({
+      output: { pass: true, score: 1, reason: 'verified', searchResults: ['source'] },
+    });
 
     const result = await matchesSearchRubric('Confirm current facts', 'output', {
       provider: 'openai:responses:gpt-5.5-2026-04-23',
     });
 
-    expect(mocks.webSearchProvider.callApi).toHaveBeenCalledTimes(1);
+    expect(getDefaultWebSearchProvider).not.toHaveBeenCalled();
+    expect(searchGrader.callApi).toHaveBeenCalledTimes(1);
     expect(result.metadata).toEqual({
       searchProvider: 'openai:gpt-5.5-2026-04-23',
-      searchResults: [],
+      searchResults: ['source'],
     });
   });
 
   it('applies assertion thresholds to parsed search results', async () => {
-    const { matchesSearchRubric } = await import('../../src/matchers/search');
-    mocks.webSearchProvider.callApi = vi.fn(
-      async (): Promise<ProviderResponse> => ({
-        output: JSON.stringify({ pass: true, score: 0.4, reason: 'too weak' }),
-      }),
-    ) as ApiProvider['callApi'];
+    searchGrader.callApi.mockResolvedValue({
+      output: JSON.stringify({ pass: true, score: 0.4, reason: 'too weak' }),
+    });
 
     await expect(
       matchesSearchRubric(
@@ -159,12 +121,9 @@ describe('matchesSearchRubric', () => {
   });
 
   it('returns a failure when the search provider returns no output', async () => {
-    const { matchesSearchRubric } = await import('../../src/matchers/search');
-    mocks.webSearchProvider.callApi = vi.fn(
-      async (): Promise<ProviderResponse> => ({
-        error: 'search unavailable',
-      }),
-    ) as ApiProvider['callApi'];
+    searchGrader.callApi.mockResolvedValue({
+      error: 'search unavailable',
+    });
 
     await expect(matchesSearchRubric('Confirm current facts', 'output', {})).resolves.toEqual(
       expect.objectContaining({
@@ -173,7 +132,7 @@ describe('matchesSearchRubric', () => {
         reason: 'Search rubric evaluation failed: search unavailable',
         // Tagged so inverse-aware callers propagate the failure verbatim
         // instead of flipping a transport error into a spurious pass.
-        metadata: { graderError: true },
+        metadata: { graderError: true, searchProvider: searchGrader.id() },
       }),
     );
   });
@@ -186,13 +145,10 @@ describe('matchesSearchRubric', () => {
     '{"pass": "false"}',
     '{"pass": null}',
   ])('tags an unusable search verdict as a grader failure: %s', async (output) => {
-    const { matchesSearchRubric } = await import('../../src/matchers/search');
-    mocks.webSearchProvider.callApi = vi.fn(
-      async (): Promise<ProviderResponse> => ({
-        output,
-        tokenUsage: { total: 5, prompt: 3, completion: 2 },
-      }),
-    ) as ApiProvider['callApi'];
+    searchGrader.callApi.mockResolvedValue({
+      output,
+      tokenUsage: { total: 5, prompt: 3, completion: 2 },
+    });
 
     await expect(matchesSearchRubric('Confirm current facts', 'output', {})).resolves.toEqual(
       expect.objectContaining({
@@ -200,15 +156,14 @@ describe('matchesSearchRubric', () => {
         score: 0,
         reason:
           'Search rubric evaluation failed: Expected a JSON object with a boolean "pass" field',
-        metadata: { graderError: true },
+        metadata: { graderError: true, searchProvider: searchGrader.id() },
         tokensUsed: { total: 5, prompt: 3, completion: 2 },
       }),
     );
   });
 
   it('accepts a valid negative verdict inside surrounding text', async () => {
-    const { matchesSearchRubric } = await import('../../src/matchers/search');
-    vi.mocked(mocks.webSearchProvider.callApi).mockResolvedValue({
+    searchGrader.callApi.mockResolvedValue({
       output: 'Search complete.\n```json\n{"pass": false, "reason": "Fact is incorrect"}\n```',
     });
 
@@ -217,22 +172,16 @@ describe('matchesSearchRubric', () => {
         pass: false,
         score: 0,
         reason: 'Fact is incorrect',
-        metadata: { searchResults: [], searchProvider: mocks.webSearchProvider.id() },
+        metadata: { searchResults: [], searchProvider: searchGrader.id() },
       }),
     );
   });
 
   it('throws when no web search provider can be resolved', async () => {
-    const { matchesSearchRubric } = await import('../../src/matchers/search');
-    mocks.getDefaultProviders.mockResolvedValue({
-      webSearchProvider: null,
-      llmRubricProvider: null,
-      gradingProvider: mocks.configuredProvider,
-    });
-    mocks.loadApiProvider.mockResolvedValue(null);
+    vi.mocked(getDefaultWebSearchProvider).mockResolvedValue(undefined);
 
     await expect(matchesSearchRubric('Confirm current facts', 'output', {})).rejects.toThrow(
-      'anthropic:messages:claude-sonnet-5',
+      'search-rubric requires a search-enabled grader',
     );
   });
 });
