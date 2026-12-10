@@ -120,6 +120,12 @@ describe('METEOR matching', () => {
 
     expect(result.score).toBe(0.5);
     expect(result.pass).toBe(!inverse);
+    // An inverse failure means the score reached the threshold, not that it missed it.
+    expect(result.reason).toBe(
+      inverse
+        ? 'METEOR score 0.5000 is greater than or equal to threshold 0.5'
+        : 'METEOR assertion passed',
+    );
   });
 
   it.each([{ value: 42 }, { value: ['cat', 42] }])(
