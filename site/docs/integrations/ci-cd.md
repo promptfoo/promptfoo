@@ -123,7 +123,7 @@ if (( $(echo "$PASS_RATE < 95" | bc -l) )); then
 fi
 ```
 
-See [assertions and metrics](/docs/configuration/expected-outputs) for available checks.
+See [assertions and metrics](/docs/configuration/expected-outputs) for the checks available in an eval.
 
 ## Platform-Specific Guides
 

@@ -13,7 +13,9 @@ cd eval-bert-score
 pip install -r requirements.txt
 ```
 
-Note: First run will download the BERT model (~1.4GB).
+Use Python 3.10 or later. The first evaluation downloads the English model,
+`roberta-large` (about 1.4 GB), from Hugging Face. Only use trusted model
+weights and keep the model cache private.
 
 ## Usage
 
