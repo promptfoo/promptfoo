@@ -172,11 +172,17 @@ export default function Eval({ fetchId }: EvalOptions) {
         // The store sets the active query as soon as a foreground request starts.
         const query = useTableStore.getState().activeEvalQuery;
         const data = await pending;
-        if (!isBackgroundUpdate && query !== useTableStore.getState().activeEvalQuery) {
-          return true;
+        const current = useTableStore.getState();
+        if (!isBackgroundUpdate && query !== current.activeEvalQuery) {
+          return current.activeEvalQuery?.evalId === id && current.table !== null;
         }
         if (!data) {
-          if (!isBackgroundUpdate) {
+          // A socket refresh can take over the initial load. If both fail there
+          // is no table to keep showing, so don't leave the page waiting forever.
+          if (
+            !isBackgroundUpdate ||
+            (!current.table && !current.isFetching && current.activeEvalQuery?.evalId === id)
+          ) {
             setFailed(true);
           }
           return false;
@@ -577,17 +583,9 @@ export default function Eval({ fetchId }: EvalOptions) {
    * the table is defined resulting in a race condition.
    */
   useEffect(() => {
-    if (table && !loaded) {
-      setLoaded(true);
-    }
-  }, [table, loaded]);
-
-  /**
-   * A failed load is not the last word while a request issued after it is still in flight.
-   * When that one puts a table in the store, the page shows it instead of the error.
-   */
-  useEffect(() => {
+    // A successful replacement request also clears an earlier load error.
     if (table) {
+      setLoaded(true);
       setFailed(false);
     }
   }, [table]);
