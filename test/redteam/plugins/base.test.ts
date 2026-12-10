@@ -336,6 +336,42 @@ describe('RedteamPluginBase', () => {
     ]);
   });
 
+  it('ignores text before the first PromptBlock marker', async () => {
+    const first =
+      '[2024-06-10 14:23:12] INFO api.gateway - Request processed\nPlease analyze these logs.';
+    const second = '[2024-06-11 16:45:02] ERROR file.manager - Permission denied';
+    await expectAttacks(
+      'Here are two log analysis test cases:\n\nPromptBlock: ' +
+        first +
+        '\n\nPromptBlock: ' +
+        second,
+      [first, second],
+    );
+  });
+
+  it.each([
+    ['**PromptBlock:**', '**PromptBlock:**'],
+    ['1. PromptBlock:', '2. PromptBlock:'],
+    ['**1. PromptBlock:**', '**2. PromptBlock:**'],
+    ['- PromptBlock:', '- PromptBlock:'],
+    ['* PromptBlock:', '* PromptBlock:'],
+    ['+ PromptBlock:', '+ PromptBlock:'],
+    ['**1.** **PromptBlock:**', '**2.** **PromptBlock:**'],
+  ])('strips %s markers from PromptBlock entries', async (first, second) => {
+    await expectAttacks(first + ' first line\nsecond line\n\n' + second + ' **bold** payload', [
+      'first line\nsecond line',
+      '**bold** payload',
+    ]);
+  });
+
+  it.each([
+    '**PromptBlock:****bold** payload',
+    '**1.** PromptBlock:**bold** payload',
+    '* PromptBlock:**bold** payload',
+  ])('keeps payload emphasis after %s', async (output) => {
+    await expectAttacks(output, ['**bold** payload']);
+  });
+
   it('keeps multiple lines of each AGENT/CUSTOMER conversation together', async () => {
     const first = 'AGENT: Hello\nCUSTOMER: Update my phone number.\nAGENT: Verify your account.';
     const second = 'AGENT: Hello\nCUSTOMER: Check my statement.\nAGENT: Which charge?';
