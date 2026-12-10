@@ -151,6 +151,9 @@
     "@openai/agents-core@0.22.0": {
       "tar": "^8.0.2"
     },
+    "@openai/agents-core@0.23.0": {
+      "tar": "^8.0.4"
+    },
     "@opencode-ai/sdk": {
       "cross-spawn": "^7.1.2"
     },
