@@ -7,6 +7,7 @@ import $RefParser from '@apidevtools/json-schema-ref-parser';
 import { parse as parseCsv } from 'csv-parse/sync';
 import dedent from 'dedent';
 import { escape as escapeGlob, globSync, hasMagic } from 'glob/raw';
+import { minimatch } from 'minimatch';
 import cliState from '../cliState';
 import { testCaseFromCsvRow } from '../csv';
 import { getEnvBool, getEnvString } from '../envars';
@@ -918,7 +919,11 @@ function hasGlobMagic(reference: string): boolean {
  * watching a pattern's parent directory instead would rerun the evaluation on every
  * unrelated edit beneath it, including the run's own output file.
  */
-function resolveTestsFileReference(reference: string, basePath: string): string[] {
+function resolveTestsFileReference(
+  reference: string,
+  basePath: string,
+  watched?: ReadonlySet<string>,
+): string[] {
   reference = renderEnvOnlyInObject(reference);
   const withoutScheme = reference.replace(/^file:\/\//, '');
   if (isRemoteTestsReference(withoutScheme)) {
@@ -927,13 +932,22 @@ function resolveTestsFileReference(reference: string, basePath: string): string[
 
   const resolved = path.resolve(basePath, withoutScheme);
   if (hasGlobMagic(withoutScheme)) {
-    const matches = globSync(
-      path.resolve(
-        escapeGlob(path.resolve(basePath), { windowsPathsNoEscape: true }),
-        path.relative(path.resolve(basePath), resolved),
-      ),
-      { windowsPathsNoEscape: true },
+    const options = {
+      windowsPathsNoEscape: true,
+      nocase: process.platform === 'win32' || process.platform === 'darwin',
+    };
+    const pattern = path.resolve(
+      escapeGlob(path.resolve(basePath), options),
+      path.relative(path.resolve(basePath), resolved),
     );
+    const matches = globSync(pattern, options);
+    // A deleted glob member needs its subscription until the source changes,
+    // otherwise recreating it cannot trigger another eval.
+    for (const file of watched ?? []) {
+      if (!fs.existsSync(file) && minimatch(file, pattern, options)) {
+        matches.push(file);
+      }
+    }
     if (matches.length > 0) {
       return matches.map((match) => getExcelWorkbookPath(match) ?? match);
     }
@@ -960,6 +974,7 @@ function collectNestedFileReferences(
   testsFile: string,
   basePath: string,
   varsBasePath: string,
+  watched?: ReadonlySet<string>,
 ): string[] {
   const ext = parsePath(testsFile).ext.slice(1).toLowerCase();
   if (!['yaml', 'yml', 'json', 'jsonl'].includes(ext)) {
@@ -976,7 +991,7 @@ function collectNestedFileReferences(
     const rows = Array.isArray(parsed) ? parsed : [parsed];
     const varsFiles = rows.flatMap((row) =>
       row && (typeof row.vars === 'string' || Array.isArray(row.vars))
-        ? resolveTestsWatchPaths([{ vars: row.vars }], varsBasePath)
+        ? resolveTestsWatchPaths([{ vars: row.vars }], varsBasePath, watched)
         : [],
     );
     // Script providers use the row's directory; provider config files and inline
@@ -997,7 +1012,7 @@ function collectNestedFileReferences(
         provider: typeof provider === 'string' ? resolvedId : { ...provider, id: resolvedId },
       };
     });
-    return [...collectConfigFileReferences(scopedRows, basePath), ...varsFiles];
+    return [...collectConfigFileReferences(scopedRows, basePath, watched), ...varsFiles];
   } catch {
     return [];
   }
@@ -1013,10 +1028,11 @@ function collectNestedFileReferences(
 function collectConfigFileReferences(
   value: unknown,
   basePath: string,
+  watched?: ReadonlySet<string>,
   seen: WeakSet<object> = new WeakSet(),
 ): string[] {
   if (typeof value === 'string') {
-    return value.startsWith('file://') ? resolveTestsFileReference(value, basePath) : [];
+    return value.startsWith('file://') ? resolveTestsFileReference(value, basePath, watched) : [];
   }
   if (typeof value !== 'object' || value === null) {
     return [];
@@ -1028,7 +1044,7 @@ function collectConfigFileReferences(
   }
   seen.add(value);
   const children = Array.isArray(value) ? value : Object.values(value);
-  return children.flatMap((item) => collectConfigFileReferences(item, basePath, seen));
+  return children.flatMap((item) => collectConfigFileReferences(item, basePath, watched, seen));
 }
 
 /**
@@ -1044,6 +1060,7 @@ function collectConfigFileReferences(
 export function resolveTestsWatchPaths(
   tests: TestSuiteConfig['tests'],
   basePath: string = cliState.basePath || '',
+  watched?: ReadonlySet<string>,
 ): string[] {
   if (tests == null) {
     return [];
@@ -1061,12 +1078,13 @@ export function resolveTestsWatchPaths(
         source.endsWith('yaml') ||
         source.endsWith('yml') ||
         (hasGlobMagic(source) && !fs.existsSync(path.resolve(basePath, source)));
-      return resolveTestsFileReference(entry, basePath).flatMap((file) => [
+      return resolveTestsFileReference(entry, basePath, watched).flatMap((file) => [
         file,
         ...collectNestedFileReferences(
           file,
           basePath,
           useSourceDirectory ? path.dirname(file) : basePath,
+          watched,
         ),
       ]);
     }
@@ -1075,8 +1093,8 @@ export function resolveTestsWatchPaths(
     }
     if ('path' in entry && typeof entry.path === 'string') {
       return [
-        ...resolveTestsFileReference(entry.path, basePath),
-        ...collectConfigFileReferences((entry as { config?: unknown }).config, basePath),
+        ...resolveTestsFileReference(entry.path, basePath, watched),
+        ...collectConfigFileReferences((entry as { config?: unknown }).config, basePath, watched),
       ];
     }
     if ('vars' in entry && entry.vars) {
@@ -1086,13 +1104,13 @@ export function resolveTestsWatchPaths(
       if (typeof entry.vars === 'string' || Array.isArray(entry.vars)) {
         const references = Array.isArray(entry.vars) ? entry.vars : [entry.vars];
         return references.flatMap((value) =>
-          typeof value === 'string' ? resolveTestsFileReference(value, basePath) : [],
+          typeof value === 'string' ? resolveTestsFileReference(value, basePath, watched) : [],
         );
       }
       // A mapping: only file:// values are file references, the rest are literal vars.
       return Object.values(entry.vars).flatMap((value) =>
         typeof value === 'string' && value.startsWith('file://')
-          ? resolveTestsFileReference(value, basePath)
+          ? resolveTestsFileReference(value, basePath, watched)
           : [],
       );
     }

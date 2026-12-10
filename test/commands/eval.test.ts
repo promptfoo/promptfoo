@@ -571,7 +571,11 @@ describe('config sources', () => {
 
 // Await the callback registered by doEval so a change finishes before assertions run.
 function observeWatch() {
-  const watcher = Object.assign(new EventEmitter(), { close: vi.fn(async () => {}) });
+  const watcher = Object.assign(new EventEmitter(), {
+    close: vi.fn(async () => {}),
+    add: vi.fn(),
+    unwatch: vi.fn(async () => {}),
+  });
   const ready = createDeferred<void>();
   const watch = vi.spyOn(chokidar, 'watch').mockImplementation(() => {
     ready.resolve();
@@ -581,8 +585,9 @@ function observeWatch() {
     watcher,
     ready: ready.promise,
     paths: () => watch.mock.lastCall![0],
-    change: async (filename: string) => {
-      for (const listener of watcher.listeners('change')) {
+    change: async (filename: string, event = 'change') => {
+      expect(watcher.listenerCount(event)).toBeGreaterThan(0);
+      for (const listener of watcher.listeners(event)) {
         await listener(filename);
       }
     },
@@ -604,6 +609,112 @@ function newListeners(signal: 'SIGINT' | 'SIGTERM') {
 }
 
 describe('watch mode', () => {
+  it('adds new sources without dropping the config when a file alias is removed', async () => {
+    const { watcher, paths, change } = observeWatch();
+    const a = file('a.yaml', [{ vars: { file: 'file://config.yaml' } }]);
+    const b = file('b.yaml', [{ vars: { value: 'ok' } }]);
+    const config = file('config.yaml', { ...base, tests: 'file://a.yaml' });
+    await run({ watch: true, config: [path.relative(process.cwd(), config)] });
+    expect(paths()).toEqual(expect.arrayContaining([config, a]));
+    file('config.yaml', { ...base, tests: 'file://b.yaml' });
+    await change(config);
+    await change(b);
+    expect(watcher.add).toHaveBeenCalledExactlyOnceWith([b]);
+    expect(watcher.unwatch).toHaveBeenCalledExactlyOnceWith([a]);
+  });
+
+  it('keeps a nested file live after dropping its parent and ignores obsolete siblings', async () => {
+    const { watcher, change } = observeWatch();
+    const child = file('prompts/keep.txt', 'first');
+    const config = file('config.yaml', {
+      ...base,
+      prompts: ['file://prompts/', 'file://prompts/keep.txt'],
+    });
+    await run({ watch: true, config: [config] });
+    file('config.yaml', { ...base, prompts: ['file://prompts/keep.txt'] });
+    await change(config);
+    expect(watcher.unwatch).not.toHaveBeenCalled();
+    const evaluate = vi.spyOn(evaluator, 'evaluate');
+    await change(file('prompts/other.txt', 'irrelevant'), 'add');
+    expect(evaluate).not.toHaveBeenCalled();
+    await change(child);
+    expect(evaluate).toHaveBeenCalledOnce();
+    file('config.yaml', { ...base, prompts: ['file://prompts/'] });
+    await change(config);
+    expect(watcher.unwatch).not.toHaveBeenCalled();
+    file('config.yaml', base);
+    await change(config);
+    expect(watcher.unwatch).toHaveBeenCalledWith(expect.arrayContaining([path.dirname(child)]));
+  });
+
+  it('keeps temporarily missing glob members and generator dependencies subscribed', async () => {
+    const { watcher, paths, change } = observeWatch();
+    const data = file('data.txt', 'first');
+    file('gen.cjs', 'module.exports = () => [{vars:{text:"file://data.txt"}}]');
+    file('cases/a.yaml', [{ vars: { value: 'ok' } }]);
+    const b = file('cases/b.yaml', [{ vars: { value: 'ok' } }]);
+    const config = file('config.yaml', {
+      ...base,
+      tests: ['file://gen.cjs', 'file://cases/*.yaml'],
+    });
+    await run({ watch: true, config: [config] });
+    expect(paths()).toEqual(expect.arrayContaining([data, b]));
+    unlinkSync(b);
+    await change(b, 'unlink');
+    expect(watcher.unwatch).not.toHaveBeenCalled();
+  });
+
+  it('adds a missing file before reload and recovers when it appears', async () => {
+    const { watcher, change } = observeWatch();
+    const a = file('a.yaml', [{ vars: { value: 'ok' } }]);
+    const config = file('config.yaml', { ...base, tests: 'file://a.yaml' });
+    await run({ watch: true, config: [config] });
+    file('config.yaml', { ...base, tests: 'file://new.yaml' });
+    await change(config);
+    const next = file('new.yaml', [{ vars: { value: 'ok' } }]);
+    expect(watcher.add).toHaveBeenCalledWith([next]);
+    expect(watcher.unwatch).not.toHaveBeenCalled();
+    await change(next, 'add');
+    expect(watcher.unwatch).toHaveBeenCalledWith([a]);
+    const error = vi.spyOn(logger, 'error');
+    unlinkSync(next);
+    await change(next, 'unlink');
+    expect(error).toHaveBeenCalled();
+    file('new.yaml', [{ vars: { value: 'recovered' } }]);
+    const evaluate = vi.spyOn(evaluator, 'evaluate');
+    await change(next, 'add');
+    expect(evaluate).toHaveBeenCalledOnce();
+  });
+
+  it('does not let a slow earlier evaluation restore obsolete subscriptions', async () => {
+    const { watcher, change } = observeWatch();
+    file('a.yaml', [{ vars: { value: 'ok' } }]);
+    const b = file('b.yaml', [{ vars: { value: 'ok' } }]);
+    const c = file('c.yaml', [{ vars: { value: 'ok' } }]);
+    const config = file('config.yaml', { ...base, tests: 'file://a.yaml' });
+    await run({ watch: true, cache: false, config: [config] });
+    const started = createDeferred<void>();
+    const finish = createDeferred<void>();
+    vi.spyOn(EchoProvider.prototype, 'callApi').mockImplementationOnce(async () => {
+      started.resolve();
+      await finish.promise;
+      return { output: 'done' };
+    });
+    file('config.yaml', { ...base, tests: 'file://b.yaml' });
+    const slow = change(config);
+    try {
+      await reached(started.promise, slow);
+      expect(watcher.add).toHaveBeenCalledWith([b]);
+      file('config.yaml', { ...base, tests: 'file://c.yaml' });
+      await change(config);
+    } finally {
+      finish.resolve();
+      await slow;
+    }
+    expect(watcher.add).toHaveBeenLastCalledWith([c]);
+    expect(watcher.unwatch).toHaveBeenLastCalledWith(expect.arrayContaining([b]));
+  });
+
   it('evaluates and watches row files under every globbed and explicit config', async () => {
     const { paths } = observeWatch();
     const names = ['group-a', 'group-b', 'literal'];
