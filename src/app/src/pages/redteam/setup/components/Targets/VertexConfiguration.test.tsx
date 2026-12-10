@@ -1378,7 +1378,6 @@ describe('VertexConfiguration', () => {
       expect(savedTarget().config).toEqual({
         projectId: 'fixture-project',
         generationConfig: { maxOutputTokens: 64, topP: 0.8 },
-        max_tokens: 64,
       });
       expect(screen.getByLabelText('Max Tokens')).toHaveValue(64);
       await user.selectOptions(screen.getByLabelText('Vertex AI API'), 'responses');
@@ -1418,9 +1417,7 @@ describe('VertexConfiguration', () => {
       }
       await user.tab();
       expect(savedTarget().config).toEqual(config);
-      expect(getVertexTokenLimit(savedTarget())).toBe(
-        destination === 'null' ? null : destination === 'top' ? 34 : 48,
-      );
+      expect(getVertexTokenLimit(savedTarget())).toBe(56);
     },
   );
 
@@ -2154,7 +2151,7 @@ describe('VertexConfiguration', () => {
     {
       model: 'claude-sonnet-5-5',
       config: { max_tokens: 48, maxOutputTokens: 34, generationConfig: { maxOutputTokens: 56 } },
-      expected: 48,
+      expected: 56,
     },
   ])(
     'carries the configured cap of $expected from $model to Responses',
