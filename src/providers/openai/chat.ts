@@ -14,6 +14,7 @@ import {
 } from '../../util/fetch/responseHeadersObserver';
 import { FINISH_REASON_MAP, normalizeFinishReason } from '../../util/finishReason';
 import { renderVarsInObject } from '../../util/index';
+import { getChatFinishFields } from '../finishReason';
 import {
   executeProviderFunctionCallback,
   loadProviderCallbackFromFileUrl,
@@ -21,12 +22,15 @@ import {
 import { MCPClient } from '../mcp/client';
 import { transformMCPToolsToOpenAi } from '../mcp/transform';
 import { getMcpErrorMessage, isMcpErrorResult, normalizeMcpToolContent } from '../mcp/util';
+import { isChatSearchModel } from '../nativeSearch';
 import {
   calculateOpenRouterResponseCost,
   getOpenRouterBillingMetadata,
   isOpenRouterEndpoint,
 } from '../openrouterBilling';
 import {
+  getOpenAIDefaultMaxTokens,
+  getOpenAIDefaultTemperature,
   getRequestTimeoutMs,
   parseChatPrompt,
   throwIfAborted,
@@ -43,16 +47,20 @@ import { calculateOpenAIUsageCost, usesAzureOpenAiBilling } from './billing';
 import {
   applyGpt6RequestRules,
   getGpt6ChatReasoningEffort,
+  getShorthandReasoning,
   isGpt6Model,
   resolveGpt6ChatOutputCap,
 } from './gpt6';
+import { OPENAI_SHORTHAND_TOKEN_LIMIT_FIELDS, resolveShorthandOutputLimit } from './outputLimit';
 import {
+  getChatRequestAttributes,
   isOpenAiJsonSchemaFormat,
   prepareOpenAiFunctions,
   prepareOpenAiReasoning,
   prepareOpenAiResponseFormat,
   prepareOpenAiTools,
 } from './prepare';
+import { assertChatHasNoResponseHistory } from './routing';
 import {
   appendOpenAiApiPath,
   assertOpenAiApiModel,
@@ -66,6 +74,7 @@ import {
   getTokenUsage,
   isCustomOpenAiEndpoint,
   isOpenAiErrorOnlyResponse,
+  isOpenAiFirstPartyApiUrl,
   normalizeOpenAiBillingModelName,
   normalizeOpenAiServiceTierForWire,
   OPENAI_CHAT_MODELS,
@@ -82,7 +91,6 @@ import type {
 import type { ProviderOptions } from '../../types/providers';
 import type { MCPToolResult, McpToolCallEntry } from '../mcp/types';
 import type { OpenAiBillingConfig, OpenAiChatConfig, OpenAiRequestBody } from './config';
-import type { ReasoningEffort } from './types';
 
 export type OpenAiChatCompletionCostData = Partial<
   Pick<OpenAI.Chat.Completions.ChatCompletion, 'created' | 'service_tier' | 'usage'>
@@ -309,6 +317,14 @@ function reconcileOpenRouterReasoning(
 }
 
 export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
+  getImageInputFormat(): 'openai' {
+    return 'openai';
+  }
+
+  hasWebSearchCapability(): boolean {
+    return isChatSearchModel(this.modelName, this.config.passthrough);
+  }
+
   private usesOpenRouter(): boolean {
     const system = this.getGenAISystem();
     return (
@@ -337,6 +353,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
 
   config: OpenAiChatConfig;
   private readonly bridgesGpt62ChatTools: boolean;
+  private readonly shorthand: boolean;
   private mcpClient: MCPClient | null = null;
   private initializationPromise: Promise<void> | null = null;
   private initializationPending = false;
@@ -348,6 +365,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
     modelName: string,
     options: Pick<ProviderOptions<OpenAiChatConfig>, 'config' | 'id' | 'env'> & {
       bridgesGpt62ChatTools?: boolean;
+      shorthand?: boolean;
     } = {},
   ) {
     if (!OpenAiChatCompletionProvider.OPENAI_CHAT_MODEL_NAMES.includes(modelName)) {
@@ -355,6 +373,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
     }
     super(modelName, options);
     this.bridgesGpt62ChatTools = options.bridgesGpt62ChatTools ?? false;
+    this.shorthand = options.shorthand ?? false;
     this.config = options.config ? { ...options.config } : {};
 
     if (this.config.mcp?.enabled) {
@@ -470,12 +489,12 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       ? { ...mergedConfig.passthrough }
       : undefined;
     const config = { ...mergedConfig, passthrough };
+    const overrides = { ...passthrough };
     const effectiveServiceTier = getOpenAiEffectiveServiceTier(this.config, promptConfig);
 
     const messages = parseChatPrompt(prompt, [{ role: 'user', content: prompt }]);
 
-    const passthroughModel =
-      typeof config.passthrough?.model === 'string' ? config.passthrough.model : undefined;
+    const passthroughModel = typeof overrides.model === 'string' ? overrides.model : undefined;
     const capabilityModelName = this.normalizeCapabilityModelName(
       passthroughModel ?? this.getCapabilityModelName(),
     ).replace(/(^|\/)ft:/, '$1');
@@ -497,34 +516,56 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
     const isReasoningModel = usesConfiguredCapabilities
       ? this.isReasoningModel()
       : this.isReasoningCapabilityModel(capabilityModelName);
-    const maxCompletionTokens = isReasoningModel
-      ? (config.max_completion_tokens ?? getEnvInt('OPENAI_MAX_COMPLETION_TOKENS'))
+    const nativeShorthand = this.shorthand && isOpenAiFirstPartyApiUrl(this.getApiUrl());
+    if (nativeShorthand) {
+      assertChatHasNoResponseHistory(config, 'openai');
+    }
+    const translateShorthand = nativeShorthand && !isGPT6Model;
+    const limitField = isReasoningModel || isGPT5Model ? 'max_completion_tokens' : 'max_tokens';
+    let outputLimit = translateShorthand
+      ? resolveShorthandOutputLimit(this.config, promptConfig)
       : undefined;
-    const maxTokensDefault = config.omitDefaults
-      ? getEnvString('OPENAI_MAX_TOKENS') === undefined
-        ? undefined
-        : getEnvInt('OPENAI_MAX_TOKENS')
-      : getEnvInt('OPENAI_MAX_TOKENS', 1024);
-    const maxTokens =
-      isReasoningModel || isGPT5Model ? undefined : (config.max_tokens ?? maxTokensDefault);
+    if (outputLimit === undefined) {
+      if (isReasoningModel) {
+        outputLimit = config.max_completion_tokens ?? getEnvInt('OPENAI_MAX_COMPLETION_TOKENS');
+      } else if (!isGPT5Model) {
+        outputLimit = config.max_tokens ?? getOpenAIDefaultMaxTokens(config.omitDefaults);
+      }
+    }
+    if (translateShorthand) {
+      for (const key of OPENAI_SHORTHAND_TOKEN_LIMIT_FIELDS) {
+        delete overrides[key];
+      }
+    }
 
-    const temperatureDefault = config.omitDefaults
-      ? getEnvString('OPENAI_TEMPERATURE') === undefined
-        ? undefined
-        : getEnvFloat('OPENAI_TEMPERATURE')
-      : getEnvFloat('OPENAI_TEMPERATURE', 0);
     const supportsTemperature =
       isGPT6Model ||
       (usesConfiguredCapabilities
         ? this.supportsTemperature()
         : this.supportsTemperatureForCapabilityModel(capabilityModelName));
     const temperature = supportsTemperature
-      ? (config.temperature ?? temperatureDefault)
+      ? (config.temperature ?? getOpenAIDefaultTemperature(config.omitDefaults))
       : undefined;
-    const reasoningEffort =
-      isReasoningModel && !isGPT6Model
-        ? (renderVarsInObject(config.reasoning_effort, context?.vars ?? {}) as ReasoningEffort)
-        : undefined;
+    if (translateShorthand && isReasoningModel) {
+      const reasoning = getShorthandReasoning(this.config, promptConfig, (value) =>
+        renderVarsInObject(value, context?.vars ?? {}),
+      );
+      delete overrides.reasoning;
+      if (reasoning?.effort) {
+        overrides.reasoning_effort = reasoning.effort;
+      } else {
+        delete overrides.reasoning_effort;
+      }
+    } else if (
+      !isGPT6Model &&
+      config.reasoning_effort &&
+      (isReasoningModel || capabilityModelName.includes('gpt-oss'))
+    ) {
+      overrides.reasoning_effort = renderVarsInObject(config.reasoning_effort, context?.vars ?? {});
+    }
+    if (!translateShorthand && config.reasoning && isOSeriesModel) {
+      overrides.reasoning = prepareOpenAiReasoning(config.reasoning, context?.vars);
+    }
 
     // --- MCP tool injection logic ---
     const mcpTools = this.mcpClient ? transformMCPToolsToOpenAi(this.mcpClient.getAllTools()) : [];
@@ -541,9 +582,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       model: this.modelName,
       messages,
       seed: config.seed,
-      ...(maxTokens === undefined ? {} : { max_tokens: maxTokens }),
-      ...(maxCompletionTokens === undefined ? {} : { max_completion_tokens: maxCompletionTokens }),
-      ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
+      ...(outputLimit == null ? {} : { [limitField]: outputLimit }),
       ...(temperature === undefined ? {} : { temperature }),
       ...(config.top_p !== undefined || getEnvString('OPENAI_TOP_P')
         ? { top_p: config.top_p ?? getEnvFloat('OPENAI_TOP_P', 1) }
@@ -589,7 +628,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       ...(config.prompt_cache_retention === undefined
         ? {}
         : { prompt_cache_retention: config.prompt_cache_retention }),
-      ...(config.passthrough || {}),
+      ...overrides,
       ...(effectiveServiceTier === undefined
         ? {}
         : {
@@ -606,33 +645,11 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
     const body: OpenAiRequestBody<typeof bodyFields> = bodyFields;
     assertOpenAiApiModel(body.model, this.getApiUrl());
 
-    // Handle reasoning_effort and reasoning parameters for reasoning models
-    if (
-      !isGPT6Model &&
-      config.reasoning_effort &&
-      (isReasoningModel || capabilityModelName.includes('gpt-oss'))
-    ) {
-      body.reasoning_effort = renderVarsInObject(config.reasoning_effort, context?.vars ?? {});
-    }
-
-    if (config.reasoning && isOSeriesModel) {
-      body.reasoning = prepareOpenAiReasoning(config.reasoning, context?.vars);
-    }
-
-    // Add other basic parameters
-    if (config.user) {
-      body.user = config.user;
-    }
-    if (config.metadata) {
-      body.metadata = config.metadata;
-    }
-    if (config.store !== undefined) {
-      body.store = config.store;
-    }
+    Object.assign(body, getChatRequestAttributes(config));
 
     // Sanitize body for models that reject max_tokens (e.g. GPT-5, reasoning models).
     // This catches max_tokens introduced via passthrough or YAML anchors that bypass
-    // the normal maxTokens variable logic above.
+    // the normal token-limit selection above.
     if ((isReasoningModel || isGPT5Model) && 'max_tokens' in body) {
       delete body.max_tokens;
     }
@@ -1290,7 +1307,9 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
         throwIfAborted(callApiOptions?.abortSignal);
       }
       const message = data.choices[0].message;
-      const finishReason = normalizeFinishReason(data.choices[0].finish_reason);
+      const { emptyLengthError } = this.getResponseProcessingOptions(body.model, data);
+      const finishFields = getChatFinishFields(data.choices[0], emptyLengthError);
+      const { finishReason } = finishFields;
       const cost = this.calculateResponseCostWithHeaders(data, config, cached, responseHeaders);
       const providerMetadata = this.getProviderResponseMetadata(data);
       completedModelAccounting = {
@@ -1595,7 +1614,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
         cached,
         latencyMs,
         logProbs,
-        ...(finishReason && { finishReason }),
+        ...finishFields,
         cost,
         guardrails: { flagged: contentFiltered },
         metadata: {

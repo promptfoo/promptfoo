@@ -140,7 +140,7 @@ export class SequenceProvider implements ApiProvider {
       });
     };
     const callSequence = async () => {
-      const nunjucks = getNunjucksEngine();
+      const nunjucks = getNunjucksEngine(context.filters);
       const responses: string[] = [];
       const accumulatedTokenUsage = createEmptyTokenUsage();
       const completedChildScopes: object[] = [];

@@ -57,7 +57,7 @@ describe('Vertex Responses', () => {
     vi.resetAllMocks();
   });
 
-  it.each(['vertex:responses', 'vertex:responses:gpt-6-luna'])(
+  it.each(['vertex:responses', 'vertex:responses:gpt-6-luna', 'vertex:gpt-6-luna'])(
     'sends the selected model for %s',
     async (id) => {
       const model = 'gpt-6-luna';
@@ -324,7 +324,6 @@ describe('Vertex Responses', () => {
       expect.any(Number),
       'json',
       true,
-      undefined,
       undefined,
     );
   });

@@ -6,7 +6,7 @@ import { fetchWithTimeout } from '../../util/fetch/index';
 import { getCallerAbortError, isCallerAbortError } from '../../util/fetch/requestSignal';
 import { safeJsonStringify } from '../../util/json';
 import { getNunjucksEngine } from '../../util/templates';
-import { sleep } from '../../util/time';
+import { sleep, sleepWithAbort } from '../../util/time';
 import { normalizeRenderedAuth } from '../mcp/auth';
 import {
   applyQueryParams,
@@ -469,7 +469,9 @@ function mergeArtifactUpdate(
   event: NonNullable<A2AStreamResponse['artifactUpdate']>,
   currentTask?: A2ATask,
 ): A2ATask {
-  const existingTask = currentTask ?? { id: event.taskId };
+  const baseTask = currentTask ?? { id: event.taskId };
+  const contextId = nonEmptyString(baseTask.contextId) ?? nonEmptyString(event.contextId);
+  const existingTask = contextId ? { ...baseTask, contextId } : baseTask;
   const artifact = event.artifact;
   if (!artifact) {
     return existingTask;
@@ -934,10 +936,17 @@ export class A2AProvider implements ApiProvider {
     context?: CallApiContextParams,
     options?: CallApiOptionsParams,
   ): Promise<A2ATask> {
-    const startedAt = Date.now();
+    const deadline = Date.now() + this.config.polling.timeoutMs;
+    const signal = options?.abortSignal;
     let lastTask: A2ATask | undefined;
-    while (Date.now() - startedAt <= this.config.polling.timeoutMs) {
+    while (Date.now() < deadline) {
+      signal?.throwIfAborted();
       const auth = await this.requestAuth(vars, context, endpoint.url);
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) {
+        break;
+      }
+      signal?.throwIfAborted();
       const response = await fetchWithTimeout(
         this.requestUrl(
           endpoint,
@@ -952,14 +961,24 @@ export class A2AProvider implements ApiProvider {
           method: 'GET',
           signal: options?.abortSignal,
         },
-        this.getTimeoutMs(),
+        Math.min(this.getTimeoutMs(), remainingMs),
       );
       lastTask = A2ATaskSchema.parse(await parseJsonResponse(response));
       if (isTerminalTask(lastTask) || needsCallerAction(lastTask)) {
         this.throwForTaskState(lastTask);
         return lastTask;
       }
-      await sleep(this.config.polling.intervalMs);
+      const waitMs = Math.min(this.config.polling.intervalMs, Math.max(0, deadline - Date.now()));
+      if (signal) {
+        try {
+          await sleepWithAbort(waitMs, signal);
+        } catch (error) {
+          signal.throwIfAborted();
+          throw error;
+        }
+      } else {
+        await sleep(waitMs);
+      }
     }
     throw new Error(
       `Timed out waiting for A2A task ${taskId} after ${this.config.polling.timeoutMs}ms. Last state: ${
@@ -976,6 +995,10 @@ export class A2AProvider implements ApiProvider {
     options?: CallApiOptionsParams,
   ): Promise<A2AFinalResponse> {
     const auth = await this.requestAuth(vars, context, endpoint.url);
+    const streamController = new AbortController();
+    const signal = options?.abortSignal
+      ? AbortSignal.any([options.abortSignal, streamController.signal])
+      : streamController.signal;
     const response = await fetchWithTimeout(
       this.requestUrl(endpoint, '/message:stream', auth),
       {
@@ -984,7 +1007,7 @@ export class A2AProvider implements ApiProvider {
           Accept: 'text/event-stream',
         }),
         method: 'POST',
-        signal: options?.abortSignal,
+        signal,
       },
       this.getTimeoutMs(),
     );
@@ -1001,10 +1024,12 @@ export class A2AProvider implements ApiProvider {
     let buffer = '';
     const decoder = new TextDecoder();
     const reader = response.body.getReader();
+    let streamDone = false;
     try {
       while (true) {
         const { done, value } = await reader.read();
         if (done) {
+          streamDone = true;
           break;
         }
         buffer += decoder.decode(value, { stream: true });
@@ -1032,6 +1057,16 @@ export class A2AProvider implements ApiProvider {
         }
       }
     } finally {
+      if (!streamDone) {
+        // The fetch logger clones the body. Abort the owned transport as well,
+        // otherwise cancelling only this tee branch leaves its sibling active.
+        streamController.abort();
+        // Stop the response body on early return or parse failure. Cleanup must not
+        // delay or replace the selected result if the transport stalls or rejects.
+        void reader.cancel().catch((error) => {
+          logger.debug(`[A2A Provider] Stream cleanup failed: ${String(error)}`);
+        });
+      }
       reader.releaseLock();
     }
 
@@ -1043,6 +1078,9 @@ export class A2AProvider implements ApiProvider {
         events.push(eventPayload);
         current = mergeStreamEvent(event, current);
       }
+    }
+    if (events.length === 0) {
+      throw new Error('A2A stream ended without any events.');
     }
     if (
       current.task?.id &&

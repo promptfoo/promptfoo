@@ -34,14 +34,15 @@ When using browser automation:
 
 ## Prerequisites
 
-Browser automation is an optional feature. Install Promptfoo, Playwright, and the stealth plugin together in your project, then install the matching Chromium binary:
+Browser automation is optional. From your project's root directory, create a `package.json` with `npm init -y` if needed. Set the profile cleanup override, install the browser packages, then download the matching Chromium binary.
 
 ```bash
+npm pkg set "overrides[puppeteer-extra-plugin-user-preferences@2.4.1].puppeteer-extra-plugin-user-data-dir=2.3.3"
 npm install promptfoo "playwright@^1.63.0" "playwright-extra@^4.3.6" "puppeteer-extra-plugin-stealth@^2.11.2"
 npx playwright install chromium
 ```
 
-For a global CLI, install the same packages with `npm install -g` and run `playwright install chromium`.
+Run the local CLI with `npx promptfoo`. npm applies overrides only from the project's root manifest, so a global installation won't pick up this protection. The override keeps the stealth plugin's temporary profile cleanup on Node's built-in file removal API and avoids [a vulnerable version of glob](https://github.com/advisories/GHSA-c6wh-w8c3-cv3g). Playwright manages its active Chromium profile separately.
 
 Playwright 1.63 and later no longer support Ubuntu 20.04. Check [Playwright's system requirements](https://playwright.dev/docs/intro#system-requirements) before installing the browser on Linux.
 
@@ -456,7 +457,7 @@ providers:
 Get detailed information about each action:
 
 ```bash
-npx promptfoo@latest eval --verbose
+npx promptfoo eval --verbose
 ```
 
 #### 3. Take Screenshots
