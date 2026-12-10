@@ -1,3 +1,5 @@
+import { getVertexResponsesModel } from '../../contracts/providerConfig/vertexResponsesModel';
+
 import type { ProviderFactory } from '../registryTypes';
 
 const GEMINI_DECISION_MODEL = 'gemini-decision-1';
@@ -24,7 +26,7 @@ function validateGoogleModelRoute(
 ): void {
   if (serviceType === 'responses' || (serviceType === undefined && modelName === 'responses')) {
     throw new Error(
-      'OpenAI Responses on Google Cloud requires vertex:responses:<model> and Google OAuth credentials.',
+      'For OpenAI on Google Cloud, use a supported ID such as vertex:gpt-6-luna or vertex:responses:<model> with Google OAuth credentials.',
     );
   }
   if (modelName === GEMINI_DECISION_MODEL) {
@@ -61,18 +63,18 @@ export const googleProviderFactories: ProviderFactory[] = [
   {
     test: (providerPath: string) => providerPath.startsWith('vertex:'),
     create: async (providerPath, providerOptions, context) => {
-      const splits = providerPath.split(':');
-      const firstPart = splits[1];
-      if (firstPart === 'responses') {
-        const modelName =
-          splits.length === 2 ? providerOptions.config?.model : splits.slice(2).join(':');
+      const openAiModel = getVertexResponsesModel(providerPath, providerOptions.config?.model);
+      if (openAiModel !== undefined) {
+        const id = providerOptions.id ?? providerPath;
         const { VertexResponsesProvider } = await import('../google/responses');
-        return new VertexResponsesProvider(modelName, {
+        return new VertexResponsesProvider(openAiModel, {
           ...providerOptions,
           // A bare route is not a unique runtime identity. Preserve explicit aliases.
-          id: providerOptions.id === 'vertex:responses' ? undefined : providerOptions.id,
+          id: id === 'vertex:responses' ? undefined : id,
         });
       }
+      const splits = providerPath.split(':');
+      const firstPart = splits[1];
       if (firstPart === 'decisions') {
         throw new Error(
           `The Gemini Decisions API requires the native Gemini API. Use google:decisions:${GEMINI_DECISION_MODEL}.`,
