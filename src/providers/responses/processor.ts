@@ -1,5 +1,5 @@
 import logger from '../../logger';
-import { normalizeFinishReason } from '../../util/finishReason';
+import { getFinishFields } from '../finishReason';
 import { formatOpenAiError, getOpenAICompletionTokenDetails } from '../openai/util';
 import { isRootFinalAnswer } from './stream';
 import type { ChatCompletionMessageToolCall } from 'openai/resources/chat/completions';
@@ -121,10 +121,8 @@ export class ResponsesProcessor {
     }
 
     // Keep usable partial output while exposing why generation stopped.
-    let finishReason =
-      data.status === 'incomplete'
-        ? normalizeFinishReason(data.incomplete_details?.reason)
-        : undefined;
+    const reason = data.status === 'incomplete' ? data.incomplete_details?.reason : undefined;
+    let { finishReason } = getFinishFields(reason);
 
     try {
       const context: ProcessorContext = {
@@ -188,6 +186,12 @@ export class ResponsesProcessor {
       }
 
       result.output = finalOutput;
+      if (options.emptyLengthError) {
+        Object.assign(
+          result,
+          getFinishFields(reason, options.emptyLengthError, processedOutput.result),
+        );
+      }
 
       // Add annotations if present (for deep research citations)
       // This maintains backwards compatibility for code reading result.raw.annotations
@@ -204,7 +208,12 @@ export class ResponsesProcessor {
           cached,
           raw: data,
           metadata: extractMetadata(data),
-          ...(finishReason && { finishReason }),
+          ...getFinishFields(
+            reason,
+            Array.isArray(data.output) && !data.output.length
+              ? options.emptyLengthError
+              : undefined,
+          ),
         }),
       };
     }
@@ -313,6 +322,9 @@ export class ResponsesProcessor {
       }
 
       case 'web_search_call': {
+        if (context.suppressWebSearchOutput) {
+          return {};
+        }
         let content = '';
         const action = item.action;
 

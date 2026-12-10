@@ -13,6 +13,7 @@ import {
 } from '../../util/fetch/responseHeadersObserver';
 import { FINISH_REASON_MAP, normalizeFinishReason } from '../../util/finishReason';
 import { renderVarsInObject } from '../../util/index';
+import { getChatFinishFields } from '../finishReason';
 import {
   executeProviderFunctionCallback,
   loadProviderCallbackFromFileUrl,
@@ -1218,7 +1219,9 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       }
       throwIfAborted(callApiOptions?.abortSignal);
       const message = data.choices[0].message;
-      const finishReason = normalizeFinishReason(data.choices[0].finish_reason);
+      const { emptyLengthError } = this.getResponseProcessingOptions(body.model, data);
+      const finishFields = getChatFinishFields(data.choices[0], emptyLengthError);
+      const { finishReason } = finishFields;
       const cost = this.calculateResponseCost(data, config, cached);
       const providerMetadata = this.getProviderResponseMetadata(data);
       completedModelAccounting = {
@@ -1487,7 +1490,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
         cached,
         latencyMs,
         logProbs,
-        ...(finishReason && { finishReason }),
+        ...finishFields,
         cost,
         guardrails: { flagged: contentFiltered },
         metadata: {

@@ -6,7 +6,7 @@ import { Label } from '@app/components/ui/label';
 import { NumberInput } from '@app/components/ui/number-input';
 import {
   type BedrockApiMode,
-  getBedrockRuntimeModelError,
+  getBedrockModelRouteError,
   getBedrockTextRoute,
   isBedrockAnthropicMessagesModel,
   isBedrockGptOssResponsesModel,
@@ -154,7 +154,7 @@ const BEDROCK_API_HELP: Record<BedrockApiMode, string> = {
   'runtime-chat':
     'Uses OpenAI-compatible Chat Completions on Bedrock Runtime with Runtime model IDs.',
   'runtime-responses':
-    'Uses OpenAI-compatible Responses on Bedrock Runtime. Background inference and server-side tools are unavailable.',
+    'Uses OpenAI-compatible Responses on Bedrock Runtime. For background inference, choose Mantle Responses.',
 };
 
 interface MCPServerConfig {
@@ -197,11 +197,9 @@ const getBedrockApiError = (apiMode: BedrockApiMode, modelId: string): string | 
   if (!modelId) {
     return 'Enter a model ID.';
   }
-  if (apiMode === 'runtime-chat' || apiMode === 'runtime-responses') {
-    const error = getBedrockRuntimeModelError(apiMode, modelId);
-    if (error) {
-      return error;
-    }
+  const modelError = getBedrockModelRouteError(apiMode, modelId);
+  if (modelError) {
+    return modelError;
   }
   if (apiMode !== 'chat' && isRejectedPrefixedMythosId(modelId)) {
     return 'Mythos 5 requires the bare anthropic.claude-mythos-5 ID and Anthropic Messages API.';
@@ -794,9 +792,9 @@ const FoundationModelConfiguration = ({
             <p id="bedrock-model-help" className="text-sm text-muted-foreground">
               {bedrockApiMode === 'runtime-responses' || bedrockApiMode === 'runtime-chat' ? (
                 <>
-                  Closed OpenAI GPT models require a system inference profile, such as{' '}
-                  <code>us.openai.gpt-5.6-sol</code> or <code>global.openai.gpt-5.6-sol</code>.
-                  Other models use their Runtime model IDs.
+                  Enter a Runtime model ID or system inference profile. Amazon Ergo and closed
+                  OpenAI GPT models require a profile such as <code>us.amazon.ergo-1.0</code> or{' '}
+                  <code>global.openai.gpt-5.6-sol</code>.
                 </>
               ) : (
                 <>

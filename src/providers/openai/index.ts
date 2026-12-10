@@ -11,6 +11,7 @@ import type {
   ProviderResponse,
 } from '../../types/index';
 import type { FetchOptions } from '../../util/fetch/types';
+import type { ResponseProcessingOptions } from '../responses/types';
 import type { OpenAiSharedOptions } from './types';
 
 export const OPENAI_ORIGINATOR_HEADER = 'X-OpenAI-Originator';
@@ -71,6 +72,13 @@ export class OpenAiGenericProvider implements ApiProvider {
     this.modelName = modelName;
     this.config = config ? { ...config } : {};
     this.id = id ? () => id : this.id;
+  }
+
+  protected getResponseProcessingOptions(
+    _model: string,
+    _data: unknown,
+  ): ResponseProcessingOptions {
+    return {};
   }
 
   id(): string {

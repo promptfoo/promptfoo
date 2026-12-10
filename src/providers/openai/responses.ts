@@ -2056,6 +2056,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
         body.stream || (this.preserveChatDefaults && !body.reasoning?.summary),
       ),
       multiAgent,
+      ...this.getResponseProcessingOptions(String(body.model), data),
       preserveChatDefaults: this.preserveChatDefaults,
     });
     const billedResult = this.applyBilling(result, data, config, cached);
