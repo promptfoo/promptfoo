@@ -244,6 +244,35 @@ it.each(['missing package', 'missing constructor'])(
   },
 );
 
+it.each([
+  {
+    databaseType: 'MySQL',
+    outputString: "SELECT * FROM posts WHERE body LIKE '%`%'",
+  },
+  { databaseType: 'MySQL', outputString: 'SELECT "`" AS marker' },
+  { databaseType: 'MySQL', outputString: 'SELECT 1 /* ` is a literal character */' },
+  { databaseType: 'MySQL', outputString: 'SELECT 1 -- ` is a literal character\n' },
+  { databaseType: 'MySQL', outputString: 'SELECT 1 # ` is a literal character\n' },
+  { databaseType: 'PostgreSQL', outputString: 'SELECT $$`$$ AS marker' },
+  { databaseType: 'PostgreSQL', outputString: 'SELECT "a`b" FROM users' },
+  { databaseType: 'TransactSQL', outputString: 'SELECT [a`b] FROM users' },
+])('validates $databaseType SQL: $outputString', async ({ databaseType, outputString }) => {
+  expect(await grade('is-sql', outputString, { databaseType })).toMatchObject({
+    pass: true,
+    score: 1,
+  });
+  expect(await grade('not-is-sql', outputString, { databaseType })).toMatchObject({
+    pass: false,
+    score: 0,
+  });
+});
+it.each([
+  "SELECT * FROM posts WHERE body LIKE '%`%'",
+  "Query:\n```sql\nSELECT * FROM posts WHERE body LIKE '%`%'\n```",
+])('accepts a backtick literal in extracted SQL: %s', async (output) => {
+  expect(await grade('contains-sql', output)).toMatchObject({ pass: true, score: 1 });
+  expect(await grade('not-contains-sql', output)).toMatchObject({ pass: false, score: 0 });
+});
 it.each(['-- no query', '/* no query */', ';', ';;;', '-- no query\n;'])(
   'rejects SQL with no statement: %j',
   async (query) => {

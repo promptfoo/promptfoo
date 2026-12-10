@@ -32,7 +32,7 @@ const check = vi.mocked(checkModelAuditInstalled);
 const filename = 'package.json';
 const absolute = path.resolve(filename);
 const absent = 'missing-model-asset.pkl';
-const scan = (options?: object) => api.post(root + 'scan').send({ paths: [filename], options });
+const scan = (body: object = {}) => api.post(root + 'scan').send({ paths: [filename], ...body });
 const clean = {
   total_checks: 5,
   passed_checks: 5,
@@ -160,10 +160,7 @@ describe('scanning', () => {
     const save = vi
       .spyOn(ModelAudit, 'create')
       .mockRejectedValueOnce(new Error('storage unavailable'));
-    const response = await api
-      .post(root + 'scan')
-      .send({ paths: [absolute] })
-      .expect(200);
+    const response = await scan({ paths: [absolute] }).expect(200);
     expect(save).toHaveBeenCalledWith(expect.objectContaining({ modelPath: absolute }));
     expect(response.body).toMatchObject({ ...clean, rawOutput: output, persisted: false });
     expect(response.body).not.toHaveProperty('auditId');
@@ -176,13 +173,10 @@ describe('scanning', () => {
       excludeScanner: ['weight_distribution'],
     };
     const paths = [' ', filename];
-    const response = await api
-      .post(root + 'scan')
-      .send({
-        paths,
-        options: { ...selected, maxFileSize: '500MB', timeout: 0 },
-      })
-      .expect(200);
+    const response = await scan({
+      paths,
+      options: { ...selected, maxFileSize: '500MB', timeout: 0 },
+    }).expect(200);
     expect(spawn).toHaveBeenCalledWith('modelaudit', expect.any(Array), delegated);
     expect(modelAuditInvocation(vi.mocked(spawn).mock.calls[0][1])).toMatchObject({
       command: 'scan',
@@ -204,33 +198,59 @@ describe('scanning', () => {
   });
 
   it('rejects unsupported options and invalid paths before starting a scan', async () => {
-    const removed = await scan({ maxTotalSize: '2GB' }).expect(400);
+    const removed = await scan({ options: { maxTotalSize: '2GB' } }).expect(400);
     expect(removed.body.error).toContain('maxTotalSize is no longer supported');
-    await scan({ timeout: -1 }).expect(400);
-    await scan({ format: 'xml' }).expect(400);
+    await scan({ options: { timeout: -1 } }).expect(400);
+    await scan({ options: { format: 'xml' } }).expect(400);
     for (const paths of [[], 'invalid', [' ', '\n']]) {
-      await api
-        .post(root + 'scan')
-        .send({ paths })
-        .expect(400);
+      await scan({ paths }).expect(400);
     }
-    const noFile = await api
-      .post(root + 'scan')
-      .send({ paths: [filename, absent] })
-      .expect(400);
+    const noFile = await scan({ paths: [filename, absent] }).expect(400);
     expect(noFile.body.error).toContain('Path does not exist: ' + absent);
     expect(spawn).not.toHaveBeenCalled();
   });
 
   it.each([
     ['incomplete JSON', { stdoutData: '{}' }, 'Failed to parse scan results'],
+    ['empty output', { stdoutData: ' ' }, 'No output'],
     ['signal with valid output', terminated, 'terminated by signal SIGTERM'],
+    ['absent exit status', { exitCode: null }, 'without an exit code'],
+    ['unknown scanner error', { exitCode: 2, stderrData: 'private-marker' }, 'exit code 2'],
   ] as const)('never persists a clean scan after %s', async (_reason, options, message) => {
     child(options);
     const res = await scan().expect(500);
     expect(res.body.error).toContain(message);
+    expect(res.text).not.toContain('private-marker');
     expect(await ModelAudit.count()).toBe(0);
   });
+
+  it.each([
+    ['Access denied', 'permission_error', /permission/i],
+    ['No such file or directory', 'file_not_found', /not found/i],
+    ['MemoryError', 'memory_error', /memory/i],
+    ['Timed out', 'timeout_error', /timed out/i],
+    ['Malformed pickle', 'invalid_model', /malformed/i],
+    ['Unsupported format', 'unsupported_format', /unsupported/i],
+    ['Connection reset', 'network_error', /network/i],
+    ['No space left on device', 'disk_space_error', /disk space/i],
+    ['Wrong Python version', 'python_version_error', /python version/i],
+    ['Usage: scan. Try --help. No such option', 'invalid_option_error', /option/i],
+    ['Usage: scan. Try --help', 'usage_error', /syntax/i],
+  ] as const)(
+    'reports %s without exposing scanner stderr or saving its clean stdout',
+    async (stderr, type, message) => {
+      child({ exitCode: 2, stderrData: stderr + ' private-marker' });
+      const res = await scan().expect(500);
+      expect(res.body).toMatchObject({
+        type,
+        error: expect.stringMatching(message),
+        suggestion: expect.stringMatching(/\S/),
+      });
+      expect(res.text).not.toContain('private-marker');
+      expect(res.text).not.toContain(clean.content_hash);
+      expect(await ModelAudit.count()).toBe(0);
+    },
+  );
 
   it('decodes findings split across UTF-8 chunks on exit 1 and respects persist=false', async () => {
     const message = 'cafe\u0301';
@@ -245,7 +265,7 @@ describe('scanning', () => {
     const bytes = Buffer.from(JSON.stringify(findings));
     const split = bytes.indexOf(Buffer.from('\u0301')) + 1;
     child({ exitCode: 1, stdoutData: [bytes.subarray(0, split), bytes.subarray(split)] });
-    const response = await scan({ persist: false }).expect(200);
+    const response = await scan({ options: { persist: false } }).expect(200);
     expect(response.body).toMatchObject({
       persisted: false,
       issues: [{ message }],
@@ -270,7 +290,7 @@ describe('scanning', () => {
     vi.spyOn(ModelAuditSchemas.Scan.Response, 'parse').mockImplementationOnce(() => {
       throw new Error('bad scan response DTO');
     });
-    await scan({ persist: false })
+    await scan({ options: { persist: false } })
       .timeout({ deadline: 1000 })
       .expect(500, { error: 'Error processing scan results' });
   });
