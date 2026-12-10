@@ -146,6 +146,8 @@ gateway reports an `AUTH_TOKEN_MISMATCH`.
 Invokes a specific tool directly via `POST /tools/invoke`. Useful for testing stable built-in tools
 in isolation. The prompt is parsed as JSON for tool arguments.
 
+`timeoutMs` covers the whole request, including the response body. Cancelling a request stops the local wait. The gateway may still complete a tool operation it has already accepted.
+
 :::note
 If the tool isn't allowlisted by OpenClaw policy, the gateway returns a 404 error. Start with a
 stable built-in tool such as `sessions_list` or `session_status`. Tools like `bash` may be renamed,
@@ -174,7 +176,7 @@ includes:
 - `gateway.tls.enabled` for `https://` / `wss://`
 - `gateway.mode=remote` via `gateway.remote.url`
 
-```yaml title="promptfooconfig.yaml"
+```yaml
 providers:
   - openclaw
 ```
@@ -183,7 +185,7 @@ providers:
 
 Override auto-detection with explicit config:
 
-```yaml title="promptfooconfig.yaml"
+```yaml
 providers:
   - id: openclaw:main
     config:
@@ -209,7 +211,7 @@ export OPENCLAW_GATEWAY_TOKEN=your-token-here
 # export OPENCLAW_GATEWAY_PASSWORD=your-password-here
 ```
 
-```yaml title="promptfooconfig.yaml"
+```yaml
 providers:
   - openclaw
 ```
@@ -246,6 +248,7 @@ providers:
 ### Basic Usage
 
 ```yaml title="promptfooconfig.yaml"
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 prompts:
   - 'What is the capital of {{country}}?'
 
@@ -267,6 +270,7 @@ tests:
 the upstream provider/model combination.
 
 ```yaml title="promptfooconfig.yaml"
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 prompts:
   - 'Analyze the pros and cons of {{topic}}'
 
@@ -285,6 +289,7 @@ tests:
 ### Using Responses API
 
 ```yaml title="promptfooconfig.yaml"
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 prompts:
   - 'Summarize: {{text}}'
 
@@ -299,17 +304,22 @@ tests:
 ### Using Embeddings
 
 ```yaml title="promptfooconfig.yaml"
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 prompts:
-  - '{{text}}'
+  - 'Promptfoo routes this through OpenClaw.'
 
 providers:
-  - id: openclaw:embedding:main
-    config:
-      backend_model: openai/text-embedding-3-small
+  - echo
 
 tests:
-  - vars:
-      text: Promptfoo routes this through OpenClaw.
+  - assert:
+      - type: similar
+        value: 'Promptfoo routes this through OpenClaw.'
+        threshold: 0.9
+        provider:
+          id: openclaw:embedding:main
+          config:
+            backend_model: openai/text-embedding-3-small
 ```
 
 ### Backend Model Override
@@ -317,7 +327,7 @@ tests:
 Use `backend_model` when you want the selected OpenClaw agent to run a specific provider/model for
 this eval without changing the agent's normal default model.
 
-```yaml title="promptfooconfig.yaml"
+```yaml
 providers:
   - id: openclaw
     config:
@@ -342,6 +352,7 @@ For WS, `unknown` requires an explicit agent and becomes `agent:<agent-id>:unkno
 With bare `openclaw:agent`, use another key or omit `session_key` instead of using `unknown`.
 
 ```yaml title="promptfooconfig.yaml"
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 prompts:
   - '{{task}}'
 
@@ -359,6 +370,7 @@ tests:
 ### Tool Invoke
 
 ```yaml title="promptfooconfig.yaml"
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 prompts:
   - '{}'
 
@@ -374,6 +386,7 @@ tests:
 If a tool exposes sub-actions, add `config.action`:
 
 ```yaml title="promptfooconfig.yaml"
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 prompts:
   - '{}'
 

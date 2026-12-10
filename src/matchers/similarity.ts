@@ -3,6 +3,7 @@ import { getDefaultProviders } from '../providers/defaults';
 import { doRemoteGrading } from '../remoteGrading';
 import { accumulateTokenUsage } from '../util/tokenUsageUtils';
 import {
+  callEmbeddingProvider,
   callGradingProvider,
   getAndCheckProvider,
   getRemoteGradingContext,
@@ -19,12 +20,26 @@ import {
 import type {
   ApiEmbeddingProvider,
   ApiSimilarityProvider,
+  CallApiContextParams,
   GradingConfig,
   GradingResult,
   TokenUsage,
 } from '../types/index';
 
 type SimilarityMetric = 'cosine' | 'dot_product' | 'euclidean';
+
+function isValidEmbedding(value: unknown): value is number[] {
+  if (!Array.isArray(value) || value.length === 0) {
+    return false;
+  }
+  // Iteration visits sparse slots as undefined, unlike Array#every.
+  for (const element of value) {
+    if (!Number.isFinite(element)) {
+      return false;
+    }
+  }
+  return true;
+}
 
 function calculateSimilarityScore(
   expectedEmbedding: number[],
@@ -53,6 +68,10 @@ function buildSimilarityResult(
   metric: SimilarityMetric,
   tokensUsed: TokenUsage,
 ): Omit<GradingResult, 'assertion'> {
+  if (!Number.isFinite(similarity)) {
+    return fail(`Invalid similarity score: ${similarity}`, tokensUsed);
+  }
+
   if (metric === 'euclidean') {
     // For distance metrics: lower is better, threshold is maximum distance
     const distance = similarity;
@@ -107,10 +126,14 @@ async function calculateProviderSimilarity(
   output: string,
   metric: SimilarityMetric,
   tokensUsed: TokenUsage,
+  callContext?: CallApiContextParams,
 ): Promise<number | Omit<GradingResult, 'assertion'>> {
   if (metric === 'cosine' && 'callSimilarityApi' in finalProvider) {
-    const similarityResp = await callGradingProvider(finalProvider, 'similarity', () =>
-      finalProvider.callSimilarityApi(expected, output),
+    const similarityResp = await callGradingProvider(
+      finalProvider,
+      'similarity',
+      () => finalProvider.callSimilarityApi(expected, output),
+      { callContext },
     );
     accumulateTokenUsage(tokensUsed, similarityResp.tokenUsage);
     if (similarityResp.error) {
@@ -141,14 +164,14 @@ async function calculateProviderSimilarity(
     callGradingProvider(
       finalProvider,
       'similarity.embedding',
-      () => callEmbeddingApi.call(finalProvider, expected),
-      { operationName: 'embeddings' },
+      (context) => callEmbeddingProvider(finalProvider, expected, context),
+      { operationName: 'embeddings', callContext },
     ),
     callGradingProvider(
       finalProvider,
       'similarity.embedding',
-      () => callEmbeddingApi.call(finalProvider, output),
-      { operationName: 'embeddings' },
+      (context) => callEmbeddingProvider(finalProvider, output, context),
+      { operationName: 'embeddings', callContext },
     ),
   ]);
 
@@ -168,6 +191,13 @@ async function calculateProviderSimilarity(
     return fail('Embedding not found', tokensUsed);
   }
 
+  if (
+    !isValidEmbedding(expectedEmbedding.embedding) ||
+    !isValidEmbedding(outputEmbedding.embedding)
+  ) {
+    return fail('Invalid embedding: expected a non-empty vector of finite numbers', tokensUsed);
+  }
+
   return calculateSimilarityScore(
     expectedEmbedding.embedding,
     outputEmbedding.embedding,
@@ -183,6 +213,7 @@ export async function matchesSimilarity(
   inverse: boolean = false,
   grading?: GradingConfig,
   metric: SimilarityMetric = 'cosine',
+  callContext?: CallApiContextParams,
 ): Promise<Omit<GradingResult, 'assertion'>> {
   if (
     metric === 'cosine' &&
@@ -203,7 +234,7 @@ export async function matchesSimilarity(
     }
   }
 
-  const defaults = await getDefaultProviders();
+  const defaults = await getDefaultProviders(undefined, { needsEmbeddings: true });
   const finalProvider = (await getAndCheckProvider(
     'embedding',
     grading?.provider,
@@ -218,6 +249,7 @@ export async function matchesSimilarity(
     output,
     metric,
     tokensUsed,
+    callContext,
   );
 
   if (typeof similarity !== 'number') {

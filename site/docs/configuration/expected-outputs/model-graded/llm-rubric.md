@@ -7,7 +7,7 @@ description: 'Create flexible custom rubrics using natural language to evaluate 
 
 `llm-rubric` is promptfoo's general-purpose grader for "LLM as a judge" evaluation.
 
-It is similar to OpenAI's [model-graded-closedqa](/docs/configuration/expected-outputs) prompt, but can be more effective and robust in certain cases.
+See also [model-graded-closedqa](/docs/configuration/expected-outputs/model-graded/model-graded-closedqa), which uses a different grading prompt.
 
 ## How to use it
 
@@ -24,20 +24,7 @@ This assertion will use a language model to grade the output based on the specif
 
 ## How it works
 
-Under the hood, `llm-rubric` uses a model to evaluate the output based on the criteria you provide. By default, it uses different models depending on which API keys are available:
-
-- **OpenAI API key**: `gpt-5`
-- **Codex/ChatGPT login**: `openai:codex-sdk` when the Codex SDK package is installed, Codex is signed in, and no higher-priority API credentials are set
-- **Anthropic API key**: `claude-sonnet-5`
-- **Google AI Studio API key**: `gemini-2.5-pro` (GEMINI_API_KEY, GOOGLE_API_KEY, or PALM_API_KEY)
-- **Google Vertex credentials**: `gemini-2.5-pro` (service account credentials)
-- **Mistral API key**: `mistral-large-latest`
-- **GitHub token**: `openai/gpt-5`
-- **Azure credentials**: Your configured Azure GPT deployment
-
-You can override this by setting the `provider` option (see below).
-
-Codex/ChatGPT login fallback is text-only. Assertions that need embeddings or moderation still require an API-key-backed provider override.
+`llm-rubric` sends your criteria and the output to the selected text grader. Promptfoo chooses the default grader based on the available credentials. [Grader selection order and models](./index.md#overriding-the-llm-grader)
 
 When a judge needs to inspect files or use coding-agent tools as part of grading, use [`agent-rubric`](/docs/configuration/expected-outputs/model-graded/agent-rubric). Although an agent provider can also be supplied to `llm-rubric`, `agent-rubric` makes the capability intentional, validates that the grader is an agent runtime, and uses an agent-oriented safety prompt.
 
@@ -64,6 +51,19 @@ assert:
 
       Anything funny enough to be on SNL should pass, otherwise fail.
 ```
+
+## Image output
+
+When the target returns images in `response.images`, Promptfoo attaches them to the rubric in the grader's native format. Supply inline base64 data or a data URI and select a vision-capable grader. The grader's display label can be any name. [Custom grader formats](/docs/providers/custom-api#using-a-custom-provider-as-a-grader)
+
+```yaml
+assert:
+  - type: llm-rubric
+    value: The generated chart shows both a labeled horizontal axis and a legend.
+    provider: google:gemini-3.8-flash
+```
+
+If you set an assertion `transform`, the grader evaluates the transformed output. To include a separate reference image in the grading prompt, use `rubricPrompt`. [Reference image example](./index.md#image-based-rubric-prompts)
 
 ## Audio output
 
@@ -106,9 +106,24 @@ tests:
       question: How many planets are in our solar system?
 ```
 
+Rubrics loaded from text files are also rendered with test variables:
+
+```yaml
+tests:
+  - vars:
+      topic: capybaras
+    assert:
+      - type: llm-rubric
+        value: file://rubric.txt
+```
+
+```txt title="rubric.txt"
+The response mentions {{topic}}.
+```
+
 ## Overriding the LLM grader
 
-By default, `llm-rubric` uses `gpt-5` for grading. You can override this in several ways:
+To use a particular judge across environments, pin the grader for a run, suite, test, or assertion.
 
 1. Using the `--grader` CLI option:
 
@@ -145,7 +160,7 @@ By default, `llm-rubric` uses `gpt-5` for grading. You can override this in seve
 
 ### Setting grader parameters (temperature, etc.)
 
-To pin `temperature`, `max_tokens`, or other provider-specific parameters on the grader, expand the `provider` shorthand into an object with `id` and `config`. This is the supported way to push grading toward reproducibility when swapping in a custom judge:
+The built-in OpenAI grader uses GPT-6 Sol through the Responses API with reasoning enabled. To set `temperature`, `max_output_tokens`, or other grader parameters, expand `provider` into an object with `id` and `config`. GPT-6 Sol accepts `temperature` when reasoning effort is `none`.
 
 ```yaml
 assert:
@@ -153,8 +168,9 @@ assert:
     value: Is not apologetic and provides a clear, concise answer
     // highlight-start
     provider:
-      id: openai:gpt-5-mini
+      id: openai:gpt-6-sol
       config:
+        reasoning: { effort: none }
         temperature: 0
     // highlight-end
 ```
@@ -163,12 +179,8 @@ The same shape works under `defaultTest.options.provider` and `test.options.prov
 
 Provider precedence is exact: `assertion.provider` overrides `test.options.provider`, which
 overrides `defaultTest.options.provider`. If your default grader is a full object with `config`, do
-not add a shorthand `provider: openai:chat:...` on the assertion unless you also repeat the full
+not add a shorthand `provider: openai:gpt-6-sol` on the assertion unless you also repeat the full
 object there.
-
-:::note
-The built-in OpenAI grader already defaults to `temperature=0`, so this override is only needed when you're pointing at a different model or provider whose default differs. GPT-5 series reasoning models ignore `temperature` and do not need it set.
-:::
 
 Custom `llm-rubric` providers can also return a `metadata` object in their `ProviderResponse`. promptfoo copies those keys onto the assertion's `GradingResult.metadata` alongside `renderedGradingPrompt`, which makes per-assertion fields such as upload IDs or trace IDs available in hooks like `afterEach`.
 
@@ -329,28 +341,25 @@ The threshold is applied to the score returned by the LLM (which ranges from 0.0
 ## Pass vs. Score Semantics
 
 - PASS is determined by the LLM's boolean `pass` field unless you set a `threshold`.
-- If the model omits `pass`, promptfoo assumes `pass: true` by default.
-- `score` is a numeric metric that does not affect PASS/FAIL unless you set `threshold`.
+- If the model omits `pass`, a finite numeric `score` determines the verdict: it must be greater than zero, or greater than or equal to your configured `threshold`. Numeric strings are also accepted.
+- If the model omits both fields, or supplies only an invalid score, grading fails. Negating the assertion does not turn a grader error into a pass.
+- With an explicit `pass`, `score` is a numeric metric that does not affect PASS/FAIL unless you set `threshold`.
 - When `threshold` is set, both must be true for the assertion to pass:
   - `pass === true`
   - `score >= threshold`
 
 This means that without a `threshold`, a result like `{ pass: true, score: 0 }` will pass. If you want the numeric score (e.g., 0/1 rubric) to drive PASS/FAIL, set a `threshold` accordingly or have the model return explicit `pass`.
 
-:::caution
-If the model omits `pass` and you don't set `threshold`, the assertion passes even with `score: 0`.
-:::
-
 ### Common misconfiguration
 
 ```yaml
-# ❌ Problem: Returns 0/1 scores but no threshold set
+# Problem: Partial credit passes without a threshold
 assert:
   - type: llm-rubric
     value: |
-      Return 0 if the response is incorrect
-      Return 1 if the response is correct
-    # Missing threshold - always passes due to pass defaulting to true
+      Return a JSON object with a score between 0 and 1.
+      Award partial credit for a partly correct response.
+    # Any positive score passes when pass and threshold are omitted.
 ```
 
 **Fixes:**
@@ -360,8 +369,8 @@ assert:
 assert:
   - type: llm-rubric
     value: |
-      Return 0 if the response is incorrect
-      Return 1 if the response is correct
+      Return a JSON object with a score between 0 and 1.
+      Award partial credit for a partly correct response.
     threshold: 1
 
 # ✅ Option B: Control pass explicitly

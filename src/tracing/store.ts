@@ -1,5 +1,5 @@
 import { asc, eq, sql } from 'drizzle-orm';
-import { getDb } from '../database/index';
+import { getDb, getDbIfExists } from '../database/index';
 import { spansTable, tracesTable } from '../database/tables';
 import logger from '../logger';
 import { sanitizeTraceAttributes } from './sanitizeAttributes';
@@ -50,79 +50,23 @@ export interface AddSpansOptions {
 function serializeSpan(
   span: typeof spansTable.$inferSelect,
   shouldSanitizeAttributes = true,
+  rawAttributes = span.attributes || undefined,
 ): SpanData {
-  const rawAttributes = span.attributes ?? undefined;
-
   return {
     spanId: span.spanId,
     parentSpanId: span.parentSpanId ?? undefined,
     name: span.name,
     startTime: span.startTime,
     endTime: span.endTime ?? undefined,
-    attributes: rawAttributes
-      ? shouldSanitizeAttributes
-        ? sanitizeTraceAttributes(rawAttributes)
-        : rawAttributes
-      : undefined,
+    attributes:
+      rawAttributes === undefined
+        ? undefined
+        : shouldSanitizeAttributes
+          ? sanitizeTraceAttributes(rawAttributes)
+          : rawAttributes,
     statusCode: span.statusCode ?? undefined,
     statusMessage: span.statusMessage ?? undefined,
   };
-}
-
-function isGraderOwnedSpan(
-  span: typeof spansTable.$inferSelect,
-  spansById: ReadonlyMap<string, typeof spansTable.$inferSelect>,
-  ownershipCache: Map<string, boolean>,
-): boolean {
-  let ancestor: typeof spansTable.$inferSelect | undefined = span;
-  const visitedSpanIds = new Set<string>();
-  let belongsToGrader = false;
-
-  while (ancestor && !visitedSpanIds.has(ancestor.spanId)) {
-    const cached = ownershipCache.get(ancestor.spanId);
-    if (cached !== undefined) {
-      belongsToGrader = cached;
-      break;
-    }
-
-    visitedSpanIds.add(ancestor.spanId);
-    if (ancestor.attributes?.[SPAN_ROLE_ATTRIBUTE] === 'grader') {
-      belongsToGrader = true;
-      break;
-    }
-
-    ancestor = ancestor.parentSpanId ? spansById.get(ancestor.parentSpanId) : undefined;
-  }
-
-  for (const spanId of visitedSpanIds) {
-    ownershipCache.set(spanId, belongsToGrader);
-  }
-
-  return belongsToGrader;
-}
-
-function sqliteTimestampFromMs(timestampMs: number): string {
-  return new Date(timestampMs).toISOString().slice(0, 19).replace('T', ' ');
-}
-
-function traceCreatedBefore(cutoffTime: number) {
-  const sqliteTimestampCutoff = sqliteTimestampFromMs(cutoffTime);
-  return sql`(
-    (
-      typeof(${tracesTable.createdAt}) in ('integer', 'real')
-      and ${tracesTable.createdAt} < ${cutoffTime}
-    )
-    or (
-      typeof(${tracesTable.createdAt}) = 'text'
-      and (
-        (
-          cast(${tracesTable.createdAt} as integer) > 1000000000000
-          and cast(${tracesTable.createdAt} as integer) < ${cutoffTime}
-        )
-        or datetime(${tracesTable.createdAt}) < datetime(${sqliteTimestampCutoff})
-      )
-    )
-  )`;
 }
 
 function computeDepth(
@@ -130,19 +74,26 @@ function computeDepth(
   spanMap: Map<string, SpanData>,
   depthCache: Map<string, number>,
 ): number {
-  if (depthCache.has(span.spanId)) {
-    return depthCache.get(span.spanId)!;
+  const ancestors: string[] = [];
+  let current: SpanData | undefined = span;
+  let depth = -1;
+
+  while (current) {
+    const cachedDepth = depthCache.get(current.spanId);
+    if (cachedDepth !== undefined) {
+      depth = cachedDepth;
+      break;
+    }
+    // Revisiting a span before unwinding means this path has no finite root depth.
+    depthCache.set(current.spanId, Infinity);
+    ancestors.push(current.spanId);
+    current = current.parentSpanId ? spanMap.get(current.parentSpanId) : undefined;
   }
 
-  if (!span.parentSpanId || !spanMap.has(span.parentSpanId)) {
-    depthCache.set(span.spanId, 0);
-    return 0;
+  for (let i = ancestors.length - 1; i >= 0; i--) {
+    depthCache.set(ancestors[i], ++depth);
   }
-
-  const parentDepth = computeDepth(spanMap.get(span.parentSpanId)!, spanMap, depthCache);
-  const currentDepth = parentDepth + 1;
-  depthCache.set(span.spanId, currentDepth);
-  return currentDepth;
+  return depth;
 }
 
 export class TraceStore {
@@ -161,8 +112,7 @@ export class TraceStore {
       logger.debug(
         `[TraceStore] Creating trace ${trace.traceId} for evaluation ${trace.evaluationId}`,
       );
-      const db = await this.getDatabase();
-      await db
+      await (await this.getDatabase())
         .insert(tracesTable)
         .values({
           id: crypto.randomUUID(),
@@ -235,11 +185,24 @@ export class TraceStore {
         return { stored: true };
       }
 
-      await db
-        .insert(spansTable)
-        .values(spanRecords)
-        .onConflictDoNothing({ target: [spansTable.traceId, spansTable.spanId] })
-        .run();
+      // Ten parameters per span must fit SQLite's portable limit of 999 per statement.
+      const batchSize = 90;
+      const insert = (offset: number) =>
+        db
+          .insert(spansTable)
+          .values(spanRecords.slice(offset, offset + batchSize))
+          .onConflictDoNothing({ target: [spansTable.traceId, spansTable.spanId] });
+
+      if (spanRecords.length <= batchSize) {
+        await insert(0).run();
+      } else {
+        // libSQL batches are atomic and retain the connection's lock retry policy.
+        const rest = [];
+        for (let offset = batchSize; offset < spanRecords.length; offset += batchSize) {
+          rest.push(insert(offset));
+        }
+        await db.batch([insert(0), ...rest]);
+      }
       logger.debug(
         `[TraceStore] Successfully added ${spanRecords.length} spans to trace ${traceId}`,
       );
@@ -258,7 +221,10 @@ export class TraceStore {
 
     try {
       logger.debug(`[TraceStore] Fetching traces for evaluation ${evaluationId}`);
-      const db = await this.getDatabase();
+      const db = (this.db ??= await getDbIfExists());
+      if (!db) {
+        return [];
+      }
 
       // Get all traces for the evaluation
       const traces = await db
@@ -337,8 +303,7 @@ export class TraceStore {
   async getTraceMetadata(traceId: string): Promise<Record<string, any> | undefined> {
     try {
       logger.debug(`[TraceStore] Fetching metadata for trace ${traceId}`);
-      const db = await this.getDatabase();
-      const traces = await db
+      const traces = await (await this.getDatabase())
         .select({ metadata: tracesTable.metadata })
         .from(tracesTable)
         .where(eq(tracesTable.traceId, traceId))
@@ -356,7 +321,22 @@ export class TraceStore {
       logger.debug(`[TraceStore] Deleting traces older than ${retentionDays} days`);
       const db = await this.getDatabase();
       const cutoffTime = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
-      const cutoffCondition = traceCreatedBefore(cutoffTime);
+      const cutoffCondition = sql`(
+    (
+      typeof(${tracesTable.createdAt}) in ('integer', 'real')
+      and ${tracesTable.createdAt} < ${cutoffTime}
+    )
+    or (
+      typeof(${tracesTable.createdAt}) = 'text'
+      and (
+        (
+          cast(${tracesTable.createdAt} as integer) > 1000000000000
+          and cast(${tracesTable.createdAt} as integer) < ${cutoffTime}
+        )
+        or datetime(${tracesTable.createdAt}) < datetime(${new Date(cutoffTime).toISOString().slice(0, 19).replace('T', ' ')})
+      )
+    )
+  )`;
 
       // `spans.trace_id` is FK-enforced without ON DELETE CASCADE.
       await db.transaction(async (tx) => {
@@ -393,9 +373,7 @@ export class TraceStore {
 
     try {
       logger.debug(`[TraceStore] Fetching spans for trace ${traceId}`);
-      const db = await this.getDatabase();
-
-      const rows = await db
+      const rows = await (await this.getDatabase())
         .select()
         .from(spansTable)
         .where(eq(spansTable.traceId, traceId))
@@ -413,20 +391,37 @@ export class TraceStore {
 
         const rawAttributes = row.attributes ?? {};
 
-        if (!includeInternalSpans && isGraderOwnedSpan(row, rowsBySpanId, graderOwnedSpanIds)) {
-          continue;
+        if (!includeInternalSpans) {
+          let ancestor: typeof spansTable.$inferSelect | undefined = row;
+          const visitedSpanIds = new Set<string>();
+          let belongsToGrader = false;
+
+          while (ancestor && !visitedSpanIds.has(ancestor.spanId)) {
+            const cached = graderOwnedSpanIds.get(ancestor.spanId);
+            if (cached !== undefined) {
+              belongsToGrader = cached;
+              break;
+            }
+
+            visitedSpanIds.add(ancestor.spanId);
+            if (ancestor.attributes?.[SPAN_ROLE_ATTRIBUTE] === 'grader') {
+              belongsToGrader = true;
+              break;
+            }
+
+            ancestor = ancestor.parentSpanId ? rowsBySpanId.get(ancestor.parentSpanId) : undefined;
+          }
+
+          for (const spanId of visitedSpanIds) {
+            graderOwnedSpanIds.set(spanId, belongsToGrader);
+          }
+
+          if (belongsToGrader) {
+            continue;
+          }
         }
 
-        const spanData: SpanData = {
-          spanId: row.spanId,
-          parentSpanId: row.parentSpanId ?? undefined,
-          name: row.name,
-          startTime: row.startTime,
-          endTime: row.endTime ?? undefined,
-          attributes: shouldSanitize ? sanitizeTraceAttributes(rawAttributes) : rawAttributes,
-          statusCode: row.statusCode ?? undefined,
-          statusMessage: row.statusMessage ?? undefined,
-        };
+        const spanData = serializeSpan(row, shouldSanitize, rawAttributes);
 
         const hasExplicitFilter = Boolean(spanFilter?.length);
 
@@ -473,11 +468,4 @@ export function getTraceStore(): TraceStore {
     traceStore = new TraceStore();
   }
   return traceStore;
-}
-
-export async function getTraceSpans(
-  traceId: string,
-  options: TraceSpanQueryOptions = {},
-): Promise<SpanData[]> {
-  return getTraceStore().getSpans(traceId, options);
 }

@@ -1,5 +1,6 @@
 import { Tooltip, TooltipContent, TooltipTrigger } from '@app/components/ui/tooltip';
 import { HIDDEN_METADATA_KEYS } from '@app/constants';
+import { isValidUrl } from '@app/utils/isValidUrl';
 import {
   determinePolicyTypeFromId,
   makeCustomPolicyCloudUrl,
@@ -8,15 +9,6 @@ import { Check, Copy, ExternalLink, SlidersHorizontal } from 'lucide-react';
 import { ellipsize } from '../../../../../util/text';
 
 import type { CloudConfigData } from '../../../hooks/useCloudConfig';
-
-const isValidUrl = (str: string): boolean => {
-  try {
-    new URL(str);
-    return true;
-  } catch {
-    return false;
-  }
-};
 
 export interface ExpandedMetadataState {
   [key: string]: {
@@ -28,7 +20,7 @@ export interface ExpandedMetadataState {
 interface MetadataPanelProps {
   metadata?: Record<string, unknown>;
   expandedMetadata: ExpandedMetadataState;
-  copiedFields: Record<string, boolean>;
+  isCopied: (key: string, text: string) => boolean;
   onMetadataClick: (key: string) => void;
   onCopy: (key: string, text: string) => void;
   onApplyFilter: (field: string, value: string, operator?: 'equals' | 'contains') => void;
@@ -38,7 +30,7 @@ interface MetadataPanelProps {
 export function MetadataPanel({
   metadata,
   expandedMetadata,
-  copiedFields,
+  isCopied,
   onMetadataClick,
   onCopy,
   onApplyFilter,
@@ -143,7 +135,7 @@ export function MetadataPanel({
                           className="p-1 text-muted-foreground/50 hover:text-muted-foreground transition-colors"
                           aria-label={`Copy metadata value for ${key}`}
                         >
-                          {copiedFields[key] ? (
+                          {isCopied(key, stringValue) ? (
                             <Check className="size-4" />
                           ) : (
                             <Copy className="size-4" />

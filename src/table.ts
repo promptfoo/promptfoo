@@ -4,16 +4,32 @@ import { TERMINAL_MAX_WIDTH } from './constants';
 import { type EvaluateTable, type GradingResult, ResultFailureReason } from './types/index';
 import { ellipsize } from './util/text';
 
-function formatAssertionGroups(result: GradingResult | null | undefined): string {
+function formatAssertionGroups(
+  result: GradingResult | null | undefined,
+  varNames: string[],
+  values: string[],
+): string {
   const groups = (result?.componentResults ?? []).filter(
     (component) => component?.metadata?.assertionSet?.type === 'assert-set',
   );
 
+  function metricLabel(metric?: string) {
+    if (typeof metric !== 'string' || !metric.includes('{{')) {
+      return metric;
+    }
+    // Match simple substitutions against recorded scores without evaluating
+    // templates from saved results a second time.
+    const label = metric.replace(
+      /\{\{\s*([\w-]+)\s*\}\}/g,
+      (token, key: string) => values[varNames.indexOf(key)] ?? token,
+    );
+    return Object.hasOwn(result?.namedScores ?? {}, label) ? label : metric;
+  }
+
   function format(component: GradingResult, depth: number): string {
     const set = component.metadata?.assertionSet;
     const label =
-      set?.metric ||
-      component.assertion?.metric ||
+      metricLabel(set?.metric || component.assertion?.metric) ||
       set?.type ||
       component.assertion?.type ||
       'assertion';
@@ -21,12 +37,13 @@ function formatAssertionGroups(result: GradingResult | null | undefined): string
     const hasScore = typeof component.score === 'number' && Number.isFinite(component.score);
     let detail = hasScore ? `score ${component.score.toFixed(2)}` : 'score unavailable';
     if (set?.type === 'assert-set') {
-      detail +=
-        typeof threshold === 'number' && Number.isFinite(threshold)
-          ? hasScore
-            ? ` ${component.score >= threshold ? '>=' : '<'} ${threshold}`
-            : `; threshold ${threshold}`
-          : '; all assertions must pass';
+      if (!Number.isFinite(threshold)) {
+        detail += '; all assertions must pass';
+      } else if (hasScore) {
+        detail += ` ${component.score >= threshold ? '>=' : '<'} ${threshold}`;
+      } else {
+        detail += `; threshold ${threshold}`;
+      }
     }
     return `${'  '.repeat(depth)}[${component.pass ? 'PASS' : 'FAIL'}] ${label} (${detail})`;
   }
@@ -63,7 +80,7 @@ export function generateTable(
     table.push([
       ...row.vars.map((v) => ellipsize(v, tableCellMaxLength)),
       ...row.outputs.map(({ pass, text, gradingResult, failureReason: failureType }) => {
-        const groups = formatAssertionGroups(gradingResult);
+        const groups = formatAssertionGroups(gradingResult, head.vars, row.vars);
         text = ellipsize(groups ? `\n${groups}\n---\n${text}` : text, tableCellMaxLength);
         if (pass) {
           return chalk.green('[PASS] ') + text;

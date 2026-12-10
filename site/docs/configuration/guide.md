@@ -397,6 +397,10 @@ assertionTemplates:
 // highlight-end
 ```
 
+HTTP(S) `$ref` downloads are limited to 50 MiB per response, including decompressed content. Private and loopback network destinations are blocked. Use a local reference or split larger documents if a remote reference exceeds this limit.
+
+A document downloaded over HTTP(S) cannot use `$ref` to read local files, including files already loaded by another reference. Changing `$id` does not grant filesystem access; references to resources embedded in that document still work.
+
 :::info
 `tools` and `functions` values in providers config are _not_ dereferenced. This is because they are standalone JSON schemas that may contain their own internal references.
 :::
@@ -643,27 +647,7 @@ For test transforms specifically:
 
 Note that only one transform is applied at the test case level - either from `defaultTest` or the individual test case, not both.
 
-The `TestCase.options.transform` field is a Javascript snippet that modifies the LLM output before it is run through the test assertions.
-
-It is a function that takes a string output and a context object:
-
-```typescript
-transformFn: (output: string, context: {
-  prompt: {
-    // ID of the prompt, if assigned
-    id?: string;
-    // Raw prompt as provided in the test case, without {{variable}} substitution.
-    raw?: string;
-    // Prompt as sent to the LLM API and assertions.
-    display?: string;
-  };
-  vars?: Record<string, any>;
-  // Metadata returned in the provider response.
-  metadata?: Record<string, any>;
-}) => void;
-```
-
-This is useful if you need to somehow transform or clean LLM output before running an eval.
+Use `options.transform` to change the provider output before assertions run. The transform receives the output (for example, a string or object) and a context with `vars`, `prompt`, and optional provider `metadata`. Return the value to pass to assertions, either directly or as a promise. Returning `null` or `undefined` causes an error.
 
 For example:
 
@@ -711,7 +695,7 @@ tests:
 ```
 
 :::tip
-Use `defaultTest` apply a transform option to every test case in your test suite.
+Use `defaultTest` to apply a transform option to every test case in your test suite.
 :::
 
 :::tip
@@ -878,6 +862,21 @@ or
 
 ```
 promptfoo eval -c config1.yaml -c config2.yaml -c config3.yaml
+```
+
+To give each config its own eval ID and JSON report, run `promptfoo eval` once per file. This Bash script continues after failures and exits with a nonzero status if any eval fails or no YAML files match.
+
+```bash
+mkdir -p results || exit 1
+status=0
+found=0
+for config in my_configs/*.yaml; do
+  [[ -f "$config" ]] || continue
+  found=1
+  name=${config##*/}
+  promptfoo eval -c "$config" -o "results/${name%.yaml}.json" || status=1
+done
+(( found && status == 0 ))
 ```
 
 ## Loading tests from CSV

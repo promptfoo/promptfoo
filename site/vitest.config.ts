@@ -1,10 +1,9 @@
-import { fileURLToPath } from 'node:url';
 import path from 'path';
 
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vitest/config';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const __dirname = import.meta.dirname;
 const docusaurusComponentStub = path.resolve(__dirname, 'src/test/docusaurusComponentStub.tsx');
 const docusaurusRuntimeStub = path.resolve(__dirname, 'src/test/docusaurusRuntimeStub.tsx');
 const docusaurusUseIsBrowserStub = path.resolve(__dirname, 'src/test/useIsBrowserStub.ts');
@@ -18,6 +17,7 @@ export default defineConfig({
     include: ['src/**/*.test.{ts,tsx}'],
     pool: 'forks',
     isolate: true,
+    restoreMocks: true,
     sequence: {
       shuffle: true,
     },
@@ -38,11 +38,10 @@ export default defineConfig({
         'src/**/*.d.ts',
         'src/**/*.test.ts',
         'src/**/*.test.tsx',
+        'src/**/*.browser.tsx',
         'src/setupTests.ts',
         'src/test/**',
       ],
-      // @ts-expect-error - 'all' is valid in Vitest v8 coverage but types are incomplete
-      all: true,
     },
   },
   resolve: {
@@ -50,7 +49,11 @@ export default defineConfig({
       { find: '@site', replacement: path.resolve(__dirname) },
       // Docusaurus provides these modules at build time. Vitest needs local
       // stand-ins so V8 coverage can transform uncovered site files.
-      { find: /^@docusaurus\/(?:Head|Link)$/, replacement: docusaurusComponentStub },
+      { find: /^@docusaurus\/Head$/, replacement: docusaurusComponentStub },
+      {
+        find: /^@docusaurus\/Link$/,
+        replacement: path.resolve(__dirname, 'src/test/docusaurusLinkStub.tsx'),
+      },
       {
         find: /^@docusaurus\/(?:plugin-content-blog|plugin-content-docs)(?:\/client)?$/,
         replacement: docusaurusRuntimeStub,

@@ -1,2893 +1,626 @@
-import { mockWindowOpen } from '@app/tests/browserMocks';
-import { callApi } from '@app/utils/api';
+import { ShiftKeyProvider } from '@app/contexts/ShiftKeyContext';
+import EvalCreatorPage from '@app/pages/eval-creator/page';
+import { useStore as useEditorStore } from '@app/stores/evalConfig';
+import { deferred } from '@app/tests/apiMocks';
+import { mockDocumentExecCommand, mockWindowOpen } from '@app/tests/browserMocks';
 import { renderWithProviders } from '@app/utils/testutils';
-import { act, screen, waitFor } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter } from 'react-router';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createMemoryRouter, RouterProvider } from 'react-router';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import FilterModeProvider from './FilterModeProvider';
 import ResultsView from './ResultsView';
 import { useResultsViewSettingsStore, useTableStore } from './store';
-import type { ResultLightweightWithLabel } from '@promptfoo/types';
+import type { EvaluateTable } from '@promptfoo/types';
 
-// Mock all the required modules - use vi.hoisted to ensure these are available in vi.mock factories
-const { mockShowToast, mockNavigate, mockUpdateConfig } = vi.hoisted(() => ({
-  mockShowToast: vi.fn(),
-  mockNavigate: vi.fn(),
-  mockUpdateConfig: vi.fn(),
-}));
+const showToast = vi.fn();
+vi.mock('@app/hooks/useToast', () => ({ useToast: () => ({ showToast }) }));
 
-vi.mock('@app/hooks/useToast', () => ({
-  useToast: () => ({
-    showToast: mockShowToast,
-  }),
-}));
-
-vi.mock('@app/stores/evalConfig', () => ({
-  useStore: () => ({
-    updateConfig: mockUpdateConfig,
-  }),
-}));
-
-vi.mock('@app/utils/api', () => ({
-  callApi: vi.fn(),
-  fetchUserEmail: vi.fn().mockResolvedValue('test@example.com'),
-  updateEvalAuthor: vi.fn().mockResolvedValue({}),
-}));
-
-// Mock useCustomPoliciesMap - it imports from @promptfoo/redteam/types which loads heavy constants
-vi.mock('@app/hooks/useCustomPoliciesMap', () => ({
-  useCustomPoliciesMap: vi.fn().mockReturnValue({}),
-}));
-
-// Mock policy utils - FilterChips imports these which pull in heavy redteam constants
-vi.mock('@promptfoo/redteam/plugins/policy/utils', () => ({
-  isPolicyMetric: vi.fn().mockReturnValue(false),
-  deserializePolicyIdFromMetric: vi.fn().mockReturnValue(''),
-  formatPolicyIdentifierAsMetric: vi.fn((id: string) => id),
-}));
-
-vi.mock('./store', () => {
-  const mockUseTableStore = vi.fn();
-  const mockUseResultsViewSettingsStore = vi.fn();
-
+function table(...rows: number[][]): EvaluateTable {
   return {
-    useResultsViewSettingsStore: mockUseResultsViewSettingsStore,
-    useTableStore: mockUseTableStore,
-  };
-});
-
-vi.mock('./ShareModal', () => ({
-  default: vi.fn(({ open }) => (open ? <div data-testid="share-modal">Share Modal</div> : null)),
-}));
-
-vi.mock('./ResultsTable', () => ({
-  default: () => <div data-testid="results-table">Results Table</div>,
-}));
-
-vi.mock('./ResultsCharts', () => ({
-  default: () => <div data-testid="results-charts">Results Charts</div>,
-}));
-
-// Mock other components that aren't relevant to sharing tests
-vi.mock('./ColumnSelector', () => ({
-  ColumnSelector: () => <div>Column Selector</div>,
-}));
-
-vi.mock('./FilterModeSelector', () => ({
-  FilterModeSelector: ({ filterMode }: { filterMode: string }) => (
-    <div data-testid="filter-mode-selector">Filter Mode Selector: {filterMode}</div>
-  ),
-}));
-
-const mockUseFilterMode = vi.fn();
-vi.mock('./FilterModeProvider', () => ({
-  useFilterMode: () => mockUseFilterMode(),
-  DEFAULT_FILTER_MODE: 'all',
-  default: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}));
-
-vi.mock('./ResultsFilters/FiltersButton', () => ({
-  default: () => <div>Filters Button</div>,
-}));
-
-vi.mock('./ResultsFilters/FiltersForm', () => ({
-  default: () => <div>Filters Form</div>,
-}));
-
-vi.mock('./AuthorChip', () => ({
-  AuthorChip: () => <div>Author Chip</div>,
-}));
-
-vi.mock('./EvalIdChip', () => ({
-  EvalIdChip: () => <div>Eval ID Chip</div>,
-}));
-
-vi.mock('./ConfigModal', () => ({
-  default: () => <div>Config Modal</div>,
-}));
-
-vi.mock('./TableSettings/TableSettingsModal', () => ({
-  default: () => <div>Settings Modal</div>,
-}));
-
-vi.mock('./DownloadMenu', () => ({
-  DownloadMenuItem: ({ onClick }: { onClick: () => void }) => (
-    <button onClick={onClick}>Download</button>
-  ),
-  DownloadDialog: () => <div>Download Dialog</div>,
-}));
-
-vi.mock('./CompareEvalMenuItem', () => ({
-  default: () => <div>Compare Eval Menu Item</div>,
-}));
-
-vi.mock('./EvalSelectorDialog', () => ({
-  default: ({ focusedDatasetId }: { focusedDatasetId?: string | null }) => (
-    <div data-testid="eval-selector-dialog" data-focused-dataset-id={focusedDatasetId ?? ''}>
-      Eval Selector Dialog
-    </div>
-  ),
-}));
-
-vi.mock('./EvalSelectorKeyboardShortcut', () => ({
-  default: () => <div>Eval Selector Keyboard Shortcut</div>,
-}));
-
-vi.mock('./ConfirmEvalNameDialog', () => ({
-  ConfirmEvalNameDialog: vi.fn(
-    ({ open, showSizeWarning, itemCount, itemLabel, onConfirm, currentName }) => {
-      return open ? (
-        <div data-testid="confirm-eval-name-dialog">
-          {showSizeWarning && (
-            <div data-testid="size-warning">
-              Size Warning: {itemCount} {itemLabel}
-            </div>
-          )}
-          <div>Item Count: {itemCount}</div>
-          <input
-            data-testid="description-input"
-            aria-label="Description"
-            defaultValue={currentName}
-          />
-          <button
-            data-testid="create-copy-button"
-            onClick={() => {
-              const input = document.querySelector(
-                '[data-testid="description-input"]',
-              ) as HTMLInputElement;
-              onConfirm(input.value);
-            }}
-          >
-            Create Copy
-          </button>
-        </div>
-      ) : null;
+    head: {
+      prompts:
+        rows[0]?.map((_, i) => ({ raw: 'Prompt ' + i, label: 'Prompt ' + i, provider: 'echo' })) ??
+        [],
+      vars: [],
     },
-  ),
-}));
+    body: rows.map((scores, testIdx) => ({
+      testIdx,
+      test: {},
+      vars: [],
+      outputs: scores.map((score, i) => ({
+        id: testIdx + '-' + i,
+        cost: 0,
+        failureReason: 0,
+        latencyMs: 0,
+        pass: true,
+        namedScores: {},
+        prompt: 'Prompt ' + i,
+        score,
+        testCase: {},
+        text: 'answer',
+      })),
+    })),
+  };
+}
 
-const mockRecentEvals: ResultLightweightWithLabel[] = [
-  {
-    evalId: 'eval-1',
-    datasetId: null,
-    label: 'Evaluation 1',
-    createdAt: new Date('2023-01-01T00:00:00Z').getTime(),
-    description: 'Test evaluation 1',
-    numTests: 5,
+const request = vi.fn<typeof fetch>();
+const select = vi.fn();
+const fetchPage = vi.fn<(params: URLSearchParams) => EvaluateTable>();
+const query = () => fetchPage.mock.lastCall?.[0];
+const config = { description: 'Travel agent', tags: { env: 'test' }, sharing: false };
+const stats = {
+  successes: 1,
+  errors: 0,
+  failures: 0,
+  tokenUsage: {
+    prompt: 0,
+    completion: 0,
+    cached: 0,
+    total: 0,
+    numRequests: 0,
+    completionDetails: {},
+    assertions: {},
   },
-];
-
-const renderWithRouter = (component: React.ReactElement) => {
-  return renderWithProviders(<MemoryRouter>{component}</MemoryRouter>);
 };
 
-async function expectChartsUnavailable(...reasonTexts: string[]) {
-  const showChartsButton = screen.getByRole('button', { name: 'Show Charts' });
-  expect(showChartsButton).toBeInTheDocument();
-  expect(screen.queryByText('Hide Charts')).toBeNull();
-  expect(screen.queryByTestId('results-charts')).toBeNull();
-  expect(screen.queryByRole('button', { name: 'Why no charts?' })).toBeNull();
-  expect(screen.queryByText('Charts are unavailable for this evaluation')).toBeNull();
-  expect(
-    screen.queryByText(
-      'We can show charts when the results include comparable prompts and chartable scores.',
-    ),
-  ).toBeNull();
-
-  for (const reasonText of reasonTexts) {
-    expect(screen.queryByText(reasonText)).toBeNull();
-  }
-
-  await userEvent.click(showChartsButton);
-
-  const hideChartsButtonAfterOpen = screen.getByRole('button', { name: 'Hide Charts' });
-  expect(hideChartsButtonAfterOpen).toBeInTheDocument();
-  expect(screen.queryByTestId('results-charts')).toBeNull();
-  expect(screen.getByText('Charts are unavailable for this evaluation')).toBeInTheDocument();
-  expect(
-    screen.getByText(
-      'We can show charts when the results include comparable prompts and chartable scores.',
-    ),
-  ).toBeInTheDocument();
-
-  for (const reasonText of reasonTexts) {
-    expect(screen.getByText(reasonText)).toBeInTheDocument();
-  }
-
-  await userEvent.click(hideChartsButtonAfterOpen);
-
-  const showChartsButtonAfterClose = screen.getByRole('button', { name: 'Show Charts' });
-  expect(showChartsButtonAfterClose).toBeInTheDocument();
-  expect(screen.queryByText('Charts are unavailable for this evaluation')).toBeNull();
-  for (const reasonText of reasonTexts) {
-    expect(screen.queryByText(reasonText)).toBeNull();
-  }
-
-  return {
-    showChartsButton,
-    hideChartsButtonAfterOpen,
-    showChartsButtonAfterClose,
-  };
-}
-
-function createCopyEvalResponse(): Response {
-  return new Response(JSON.stringify({ id: 'new-eval-id', distinctTestCount: 1234 }), {
-    status: 200,
-    statusText: 'OK',
-    headers: { 'Content-Type': 'application/json' },
-  });
-}
-
 beforeEach(() => {
-  mockNavigate.mockReset();
-  mockUpdateConfig.mockReset();
-  mockUseFilterMode.mockReturnValue({
-    filterMode: 'all',
-    setFilterMode: vi.fn(),
+  select.mockReset();
+  showToast.mockReset();
+  request.mockReset().mockResolvedValue(Response.json({}));
+  fetchPage.mockReset();
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+    const parsed = new URL(String(url), location.origin);
+    if (parsed.pathname === '/api/user/email') {
+      return Response.json({ email: 'me@example.com' });
+    }
+    if (parsed.pathname === '/api/user/cloud-config') {
+      return Response.json({ isEnabled: false, domain: 'team.example' });
+    }
+    if (parsed.pathname === '/api/eval/current/table') {
+      const table = fetchPage(parsed.searchParams) ?? useTableStore.getState().table;
+      const count = table?.body.length;
+      return Response.json({ table, config, totalCount: count, filteredCount: count });
+    }
+    return request(url, init);
   });
-  vi.mocked(callApi).mockReset();
-  vi.mocked(callApi).mockResolvedValue(createCopyEvalResponse());
-  mockWindowOpen();
+  useEditorStore.getState().reset();
+  useResultsViewSettingsStore.setState(useResultsViewSettingsStore.getInitialState(), true);
+  useTableStore.setState(
+    {
+      ...useTableStore.getInitialState(),
+      table: table([0, 1]),
+      config,
+      author: 'First author',
+      evalId: 'current',
+      totalResultsCount: 12,
+    },
+    true,
+  );
 });
 
-afterEach(() => {
-  vi.restoreAllMocks();
-});
-
-vi.mock('react-router', async () => {
-  const actual = await vi.importActual('react-router');
-  return {
-    ...actual,
-    useNavigate: () => mockNavigate,
-    useSearchParams: vi.fn().mockReturnValue([new URLSearchParams('filterMode=failures'), vi.fn()]),
-  };
-});
-
-describe('ResultsView Share Button', () => {
-  const mockOnRecentEvalSelected = vi.fn();
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-
-    mockUseFilterMode.mockReturnValue({
-      filterMode: 'all',
-      setFilterMode: vi.fn(),
-    });
-
-    vi.mocked(useResultsViewSettingsStore).mockReturnValue({
-      setInComparisonMode: vi.fn(),
-      columnStates: {},
-      setColumnState: vi.fn(),
-      maxTextLength: 100,
-      wordBreak: 'break-word',
-      showInferenceDetails: true,
-      comparisonEvalIds: [],
-      setComparisonEvalIds: vi.fn(),
-      hiddenVarNamesBySchema: {},
-      setHiddenVarNamesForSchema: vi.fn(),
-    });
-
-    vi.mocked(useTableStore).mockReturnValue({
-      author: 'Test Author',
-      table: {
-        head: {
-          prompts: [
-            {
-              label: 'Test Prompt 1',
-              provider: 'openai:gpt-4',
-              raw: 'Test prompt 1',
-            },
-            {
-              label: 'Test Prompt 2',
-              provider: 'openai:gpt-3.5-turbo',
-              raw: 'Test prompt 2',
-            },
-          ],
-          vars: ['input'],
-        },
-        body: [],
-      },
-      config: {
-        description: 'Test Evaluation',
-        sharing: true,
-        tags: { env: 'test' },
-      },
-      setConfig: vi.fn(),
-      evalId: 'test-eval-id',
-      setAuthor: vi.fn(),
-      filteredResultsCount: 10,
-      totalResultsCount: 15,
-      highlightedResultsCount: 2,
-      filters: {
-        appliedCount: 0,
-        values: {},
-      },
-      removeFilter: vi.fn(),
-      filterMode: 'all',
-      setFilterMode: vi.fn(),
-    });
-  });
-
-  it('always shows share button regardless of config.sharing value', async () => {
-    renderWithRouter(
-      <ResultsView
-        recentEvals={mockRecentEvals}
-        onRecentEvalSelected={mockOnRecentEvalSelected}
-        defaultEvalId="test-eval-id"
-      />,
-    );
-
-    // Click on Eval actions to open the dropdown
-    const evalActionsButton = screen.getByText('Eval actions');
-    await userEvent.click(evalActionsButton);
-
-    // Share button should be visible
-    await waitFor(() => {
-      expect(screen.getByText('Share')).toBeInTheDocument();
-    });
-  });
-
-  it('opens share modal when share button is clicked', async () => {
-    renderWithRouter(
-      <ResultsView
-        recentEvals={mockRecentEvals}
-        onRecentEvalSelected={mockOnRecentEvalSelected}
-        defaultEvalId="test-eval-id"
-      />,
-    );
-
-    const evalActionsButton = screen.getByText('Eval actions');
-    await userEvent.click(evalActionsButton);
-
-    const shareButton = screen.getByText('Share');
-    await userEvent.click(shareButton);
-
-    await waitFor(() => {
-      expect(screen.getByTestId('share-modal')).toBeInTheDocument();
-    });
-  });
-
-  it('shows share button alongside other menu items', async () => {
-    renderWithRouter(
-      <ResultsView
-        recentEvals={mockRecentEvals}
-        onRecentEvalSelected={mockOnRecentEvalSelected}
-        defaultEvalId="test-eval-id"
-      />,
-    );
-
-    const evalActionsButton = screen.getByText('Eval actions');
-    await userEvent.click(evalActionsButton);
-
-    await waitFor(() => {
-      // Verify share button is present alongside other expected menu items
-      expect(screen.getByText('Share')).toBeInTheDocument();
-      expect(screen.getByText('Edit name')).toBeInTheDocument();
-      expect(screen.getByText('Edit and re-run')).toBeInTheDocument();
-      expect(screen.getByText('View YAML')).toBeInTheDocument();
-      // Use getAllByText since there may be multiple Delete elements (menu item + dialog)
-      expect(screen.getAllByText('Delete').length).toBeGreaterThan(0);
-    });
-  });
-
-  it('passes the current dataset to the comparison eval selector', () => {
-    renderWithRouter(
-      <ResultsView
-        recentEvals={[
-          {
-            ...mockRecentEvals[0],
-            evalId: 'test-eval-id',
-            datasetId: 'dataset-for-comparison',
-          },
-        ]}
-        onRecentEvalSelected={mockOnRecentEvalSelected}
-        defaultEvalId="test-eval-id"
-      />,
-    );
-
-    expect(
-      screen
-        .getAllByTestId('eval-selector-dialog')
-        .some(
-          (dialog) => dialog.getAttribute('data-focused-dataset-id') === 'dataset-for-comparison',
+function renderView(
+  ids = ['earlier', 'current', 'later'],
+  url = '/eval/current',
+  datasetId: string | null = 'dataset/current',
+) {
+  const recentEvals = ids.map((evalId) => ({
+    evalId,
+    datasetId: evalId === 'current' ? datasetId : 'dataset/' + evalId,
+    label: evalId,
+    description: evalId,
+    createdAt: Date.UTC(2025, 0, 2),
+    numTests: 12,
+  }));
+  const router = createMemoryRouter(
+    [
+      {
+        path: '/eval/:id',
+        element: (
+          <FilterModeProvider>
+            <ResultsView
+              recentEvals={recentEvals}
+              defaultEvalId="earlier"
+              onRecentEvalSelected={select}
+            />
+          </FilterModeProvider>
         ),
-    ).toBe(true);
-  });
-
-  it('carries the source eval id when editing and rerunning a redacted config', async () => {
-    renderWithRouter(
-      <ResultsView
-        recentEvals={mockRecentEvals}
-        onRecentEvalSelected={mockOnRecentEvalSelected}
-        defaultEvalId="test-eval-id"
-      />,
-    );
-
-    await userEvent.click(screen.getByText('Eval actions'));
-    await userEvent.click(screen.getByText('Edit and re-run'));
-
-    expect(mockUpdateConfig).toHaveBeenCalledWith(
-      expect.objectContaining({ description: 'Test Evaluation' }),
-    );
-    expect(mockNavigate).toHaveBeenCalledWith('/setup', {
-      state: { sourceEvalId: 'test-eval-id' },
-    });
-  });
-
-  it('hides eval actions while config is loading', () => {
-    vi.mocked(useTableStore).mockReturnValue({
-      author: 'Test Author',
-      table: {
-        head: {
-          prompts: [
-            {
-              label: 'Test Prompt 1',
-              provider: 'openai:gpt-4',
-              raw: 'Test prompt 1',
-            },
-            {
-              label: 'Test Prompt 2',
-              provider: 'openai:gpt-3.5-turbo',
-              raw: 'Test prompt 2',
-            },
-          ],
-          vars: ['input'],
-        },
-        body: [],
       },
-      config: null,
-      setConfig: vi.fn(),
-      evalId: 'test-eval-id',
-      setAuthor: vi.fn(),
-      filteredResultsCount: 10,
-      totalResultsCount: 15,
-      highlightedResultsCount: 2,
-      filters: {
-        appliedCount: 0,
-        values: {},
-      },
-      removeFilter: vi.fn(),
-      filterMode: 'all',
-      setFilterMode: vi.fn(),
-    });
+      { path: '/setup', element: <EvalCreatorPage /> },
+      { path: '/', element: <div /> },
+    ],
+    { initialEntries: [url] },
+  );
+  renderWithProviders(
+    <ShiftKeyProvider>
+      <RouterProvider router={router} />
+    </ShiftKeyProvider>,
+  );
+  return router;
+}
 
-    renderWithRouter(
-      <ResultsView
-        recentEvals={mockRecentEvals}
-        onRecentEvalSelected={mockOnRecentEvalSelected}
-        defaultEvalId="test-eval-id"
-      />,
-    );
+async function action(name: string) {
+  await userEvent.click(screen.getByRole('button', { name: 'Eval actions' }));
+  const item = screen.getByRole('menuitem', { name });
+  expect(item).not.toHaveAttribute('aria-disabled', 'true');
+  await userEvent.click(item);
+}
 
-    expect(screen.queryByText('Eval actions')).not.toBeInTheDocument();
-  });
-});
-describe('ResultsView Copy Eval', () => {
-  const mockOnRecentEvalSelected = vi.fn();
-  let mockedWindowOpen: ReturnType<typeof mockWindowOpen>;
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-
-    mockedWindowOpen = mockWindowOpen();
-
-    vi.mocked(useResultsViewSettingsStore).mockReturnValue({
-      setInComparisonMode: vi.fn(),
-      columnStates: {},
-      setColumnState: vi.fn(),
-      maxTextLength: 100,
-      wordBreak: 'break-word',
-      showInferenceDetails: true,
-      comparisonEvalIds: [],
-      setComparisonEvalIds: vi.fn(),
-      hiddenVarNamesBySchema: {},
-      setHiddenVarNamesForSchema: vi.fn(),
-    });
-    vi.mocked(useTableStore).mockReturnValue({
-      author: 'Test Author',
-      table: {
-        head: {
-          prompts: [
-            {
-              label: 'Test Prompt 1',
-              provider: 'openai:gpt-4',
-              raw: 'Test prompt 1',
-            },
-            {
-              label: 'Test Prompt 2',
-              provider: 'openai:gpt-3.5-turbo',
-              raw: 'Test prompt 2',
-            },
-          ],
-          vars: ['input'],
-        },
-        body: [],
-      },
-      config: {
-        description: 'Test Evaluation',
-        sharing: true,
-        tags: { env: 'test' },
-      },
-      setConfig: vi.fn(),
-      evalId: 'test-eval-id',
-      setAuthor: vi.fn(),
-      filteredResultsCount: 10,
-      totalResultsCount: 15,
-      highlightedResultsCount: 2,
-      filters: {
-        appliedCount: 0,
-        values: {},
-      },
-      removeFilter: vi.fn(),
-      filterMode: 'all',
-      setFilterMode: vi.fn(),
-    });
-  });
-
-  it('handleCopyEval correctly extracts id and distinctTestCount from the API response JSON and uses them to open the new tab and show the success toast', async () => {
-    const newEvalId = 'new-eval-id';
-    const distinctTestCount = 1234;
-
-    renderWithRouter(
-      <ResultsView
-        recentEvals={mockRecentEvals}
-        onRecentEvalSelected={mockOnRecentEvalSelected}
-        defaultEvalId="test-eval-id"
-      />,
-    );
-
-    const evalActionsButton = screen.getByText('Eval actions');
-    await userEvent.click(evalActionsButton);
-
-    const copyMenuItem = screen.getByText('Copy');
-    await userEvent.click(copyMenuItem);
-
-    const descriptionInput = screen.getByLabelText('Description');
-    await userEvent.type(descriptionInput, 'Copied Evaluation');
-
-    const createCopyButton = screen.getByText('Create Copy');
-    await userEvent.click(createCopyButton);
-
-    await waitFor(() => {
-      expect(mockedWindowOpen).toHaveBeenCalledWith(`/eval/${newEvalId}`, '_blank');
-    });
-
-    await waitFor(() => {
-      expect(mockShowToast).toHaveBeenCalledWith(
-        `Copied ${distinctTestCount.toLocaleString()} results successfully`,
-        'success',
-      );
-    });
-  });
-});
-describe('ResultsView Copy Menu Item', () => {
-  const mockOnRecentEvalSelected = vi.fn();
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(900);
-
-    vi.mocked(useResultsViewSettingsStore).mockReturnValue({
-      setInComparisonMode: vi.fn(),
-      columnStates: {},
-      setColumnState: vi.fn(),
-      maxTextLength: 100,
-      wordBreak: 'break-word',
-      showInferenceDetails: true,
-      comparisonEvalIds: [],
-      setComparisonEvalIds: vi.fn(),
-      hiddenVarNamesBySchema: {},
-      setHiddenVarNamesForSchema: vi.fn(),
-    });
-
-    vi.mocked(useTableStore).mockReturnValue({
-      author: 'Test Author',
-      table: {
-        head: {
-          prompts: [
-            {
-              label: 'Test Prompt 1',
-              provider: 'openai:gpt-4',
-              raw: 'Test prompt 1',
-            },
-            {
-              label: 'Test Prompt 2',
-              provider: 'openai:gpt-3.5-turbo',
-              raw: 'Test prompt 2',
-            },
-          ],
-          vars: ['input'],
-        },
-        body: [],
-      },
-      config: {
-        description: 'Test Evaluation',
-        sharing: true,
-        tags: { env: 'test' },
-      },
-      setConfig: vi.fn(),
-      evalId: 'test-eval-id',
-      setAuthor: vi.fn(),
-      filteredResultsCount: 10,
-      totalResultsCount: 15,
-      highlightedResultsCount: 2,
-      filters: {
-        appliedCount: 0,
-        values: {},
-      },
-      removeFilter: vi.fn(),
-      filterMode: 'all',
-      setFilterMode: vi.fn(),
-    });
-  });
-
-  it('should close menu and open copy dialog when Copy menu item is clicked', async () => {
-    renderWithRouter(
-      <ResultsView
-        recentEvals={mockRecentEvals}
-        onRecentEvalSelected={mockOnRecentEvalSelected}
-        defaultEvalId="test-eval-id"
-      />,
-    );
-
-    const evalActionsButton = screen.getByText('Eval actions');
-    await userEvent.click(evalActionsButton);
-
-    expect(screen.getByRole('menu')).toBeInTheDocument();
-
-    const copyMenuItem = screen.getByText('Copy');
-    await userEvent.click(copyMenuItem);
-
-    await waitFor(() => {
-      // Note: Our mock DropdownMenu doesn't actually close on click, so we just verify
-      // that the copy dialog opens correctly
-      expect(screen.getByTestId('confirm-eval-name-dialog')).toBeInTheDocument();
-      expect(screen.getByText('Item Count: 15')).toBeInTheDocument();
-    });
-  });
+it('waits for config before offering actions', () => {
+  useTableStore.setState({ config: null });
+  renderView();
+  expect(screen.queryByRole('button', { name: 'Eval actions' })).not.toBeInTheDocument();
 });
 
-describe('ResultsView', () => {
-  const mockOnRecentEvalSelected = vi.fn();
+const sharePath = '/api/results/share';
+const check = (id: string) => sharePath + '/check-domain?id=' + id;
+const shareRequests = () =>
+  request.mock.calls
+    .filter(([url]) => String(url).startsWith(sharePath))
+    .map(([url, init]) => (init?.method === 'POST' ? [url, JSON.parse(String(init.body))] : url));
 
-  beforeEach(() => {
-    vi.clearAllMocks();
+function renderForSharing(...responses: (Response | Promise<Response>)[]) {
+  request.mockImplementation(async (url) =>
+    String(url).startsWith(sharePath) ? responses.shift()! : Response.json({}),
+  );
+  renderView();
+}
 
-    mockUseFilterMode.mockReturnValue({
-      filterMode: 'all',
-      setFilterMode: vi.fn(),
-    });
-
-    vi.mocked(useResultsViewSettingsStore).mockReturnValue({
-      setInComparisonMode: vi.fn(),
-      columnStates: {},
-      setColumnState: vi.fn(),
-      maxTextLength: 100,
-      wordBreak: 'break-word',
-      showInferenceDetails: true,
-      comparisonEvalIds: [],
-      setComparisonEvalIds: vi.fn(),
-      hiddenVarNamesBySchema: {},
-      setHiddenVarNamesForSchema: vi.fn(),
-    });
-  });
-
-  it('should render without error when a plugin filter with operator not_equals has a null value', () => {
-    vi.mocked(useTableStore).mockReturnValue({
-      author: 'Test Author',
-      table: {
-        head: {
-          prompts: [
-            {
-              label: 'Test Prompt 1',
-              provider: 'openai:gpt-4',
-              raw: 'Test prompt 1',
-            },
-          ],
-          vars: ['input'],
-        },
-        body: [],
-      },
-      config: {
-        description: 'Test Evaluation',
-        sharing: true,
-        tags: { env: 'test' },
-      },
-      setConfig: vi.fn(),
-      evalId: 'test-eval-id',
-      setAuthor: vi.fn(),
-      filteredResultsCount: 10,
-      totalResultsCount: 15,
-      highlightedResultsCount: 2,
-      filters: {
-        appliedCount: 1,
-        values: {
-          filter1: {
-            id: 'filter1',
-            type: 'plugin',
-            operator: 'not_equals',
-            value: null,
-            field: 'plugin_name',
-            logicOperator: 'and',
-            sortIndex: 0,
-          },
-        },
-      },
-      removeFilter: vi.fn(),
-      filterMode: 'all',
-      setFilterMode: vi.fn(),
-    });
-
-    renderWithRouter(
-      <ResultsView
-        recentEvals={mockRecentEvals}
-        onRecentEvalSelected={mockOnRecentEvalSelected}
-        defaultEvalId="test-eval-id"
-      />,
-    );
-
-    expect(screen.getByText('Results Table')).toBeInTheDocument();
-  });
-
-  it('renders the results table in a flex column so the pagination footer can sit at the viewport bottom', () => {
-    vi.mocked(useTableStore).mockReturnValue({
-      author: 'Test Author',
-      table: {
-        head: {
-          prompts: [
-            {
-              label: 'Test Prompt 1',
-              provider: 'openai:gpt-4',
-              raw: 'Test prompt 1',
-            },
-          ],
-          vars: ['input'],
-        },
-        body: [],
-      },
-      config: {
-        description: 'Test Evaluation',
-        sharing: true,
-        tags: { env: 'test' },
-      },
-      setConfig: vi.fn(),
-      evalId: 'test-eval-id',
-      setAuthor: vi.fn(),
-      filteredResultsCount: 1,
-      totalResultsCount: 1,
-      highlightedResultsCount: 0,
-      userRatedResultsCount: 0,
-      filters: {
-        appliedCount: 0,
-        values: {},
-      },
-      removeFilter: vi.fn(),
-      filterMode: 'all',
-      setFilterMode: vi.fn(),
-    });
-
-    renderWithRouter(
-      <ResultsView
-        recentEvals={mockRecentEvals}
-        onRecentEvalSelected={mockOnRecentEvalSelected}
-        defaultEvalId="test-eval-id"
-      />,
-    );
-
-    expect(screen.getByTestId('results-table').parentElement).toHaveClass(
-      'flex',
-      'flex-col',
-      'flex-1',
-      'min-h-0',
-    );
-  });
-});
-describe('ResultsView Plugin Filter - Not Equals', () => {
-  const mockOnRecentEvalSelected = vi.fn();
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-
-    vi.mocked(useResultsViewSettingsStore).mockReturnValue({
-      setInComparisonMode: vi.fn(),
-      columnStates: {},
-      setColumnState: vi.fn(),
-      maxTextLength: 100,
-      wordBreak: 'break-word',
-      showInferenceDetails: true,
-      comparisonEvalIds: [],
-      setComparisonEvalIds: vi.fn(),
-      hiddenVarNamesBySchema: {},
-      setHiddenVarNamesForSchema: vi.fn(),
-    });
-
-    vi.mocked(useTableStore).mockReturnValue({
-      author: 'Test Author',
-      table: {
-        head: {
-          prompts: [
-            {
-              label: 'Test Prompt 1',
-              provider: 'openai:gpt-4',
-              raw: 'Test prompt 1',
-            },
-            {
-              label: 'Test Prompt 2',
-              provider: 'openai:gpt-3.5-turbo',
-              raw: 'Test prompt 2',
-            },
-          ],
-          vars: ['input'],
-        },
-        body: [],
-      },
-      config: {
-        description: 'Test Evaluation',
-        sharing: true,
-        tags: { env: 'test' },
-      },
-      setConfig: vi.fn(),
-      evalId: 'test-eval-id',
-      setAuthor: vi.fn(),
-      filteredResultsCount: 10,
-      totalResultsCount: 15,
-      highlightedResultsCount: 2,
-      filters: {
-        appliedCount: 1,
-        values: {
-          pluginFilter: {
-            id: 'pluginFilter',
-            type: 'plugin',
-            operator: 'not_equals',
-            value: 'MyPlugin',
-            logicOperator: 'and',
-            sortIndex: 0,
-          },
-        },
-      },
-      removeFilter: vi.fn(),
-      filterMode: 'all',
-      setFilterMode: vi.fn(),
-    });
-  });
-
-  it('should display a chip with label "Plugin != [name]" when a plugin filter with operator "not_equals" is applied and the filter value is set', async () => {
-    renderWithRouter(
-      <ResultsView
-        recentEvals={mockRecentEvals}
-        onRecentEvalSelected={mockOnRecentEvalSelected}
-        defaultEvalId="test-eval-id"
-      />,
-    );
-
-    await waitFor(() => {
-      expect(screen.getByText('Plugin != MyPlugin')).toBeInTheDocument();
-    });
-  });
+it('requires login before sharing publicly without a cloud account', async () => {
+  const open = mockWindowOpen();
+  renderForSharing(Response.json({ domain: 'https://promptfoo.app', isCloudEnabled: false }));
+  await action('Share');
+  expect(await screen.findByText(/logged in to your Promptfoo cloud account/)).toBeVisible();
+  await userEvent.click(screen.getByRole('button', { name: 'Take me there' }));
+  expect(shareRequests()).toEqual([check('current')]);
+  expect(open).toHaveBeenCalledWith('https://www.promptfoo.app', '_blank');
 });
 
-describe('ResultsView Charts', () => {
-  const mockOnRecentEvalSelected = vi.fn();
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-
-    vi.mocked(useResultsViewSettingsStore).mockReturnValue({
-      setInComparisonMode: vi.fn(),
-      columnStates: {},
-      setColumnState: vi.fn(),
-      maxTextLength: 100,
-      wordBreak: 'break-word',
-      showInferenceDetails: true,
-      comparisonEvalIds: [],
-      setComparisonEvalIds: vi.fn(),
-      hiddenVarNamesBySchema: {},
-      setHiddenVarNamesForSchema: vi.fn(),
-    });
-
-    vi.mocked(useTableStore).mockReturnValue({
-      author: 'Test Author',
-      table: {
-        head: {
-          prompts: [
-            {
-              label: 'Test Prompt 1',
-              provider: 'openai:gpt-4',
-              raw: 'Test prompt 1',
-            },
-            {
-              label: 'Test Prompt 2',
-              provider: 'openai:gpt-3.5-turbo',
-              raw: 'Test prompt 2',
-            },
-          ],
-          vars: ['input'],
-        },
-        body: [
-          {
-            description: 'Test Description',
-            outputs: [
-              {
-                score: 0.8,
-              },
-              {
-                score: 0.6,
-              },
-            ],
-          },
-          {
-            description: 'Test Description',
-            outputs: [
-              {
-                score: 0.7,
-              },
-              {
-                score: 0.9,
-              },
-            ],
-          },
-        ],
-      },
-      config: {
-        description: 'Test Evaluation',
-        sharing: true,
-        tags: { env: 'test' },
-      },
-      setConfig: vi.fn(),
-      evalId: 'test-eval-id',
-      setAuthor: vi.fn(),
-      filteredResultsCount: 10,
-      totalResultsCount: 15,
-      highlightedResultsCount: 2,
-      filters: {
-        appliedCount: 0,
-        values: {},
-      },
-      removeFilter: vi.fn(),
-      filterMode: 'all',
-      setFilterMode: vi.fn(),
-    });
-
-    vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(1100);
-  });
-  it('renders ResultsCharts when conditions are met and charts are shown by default', async () => {
-    renderWithRouter(
-      <ResultsView
-        recentEvals={mockRecentEvals}
-        onRecentEvalSelected={mockOnRecentEvalSelected}
-        defaultEvalId="test-eval-id"
-      />,
-    );
-
-    expect(screen.getByTestId('results-charts')).toBeInTheDocument();
-
-    const hideChartsButton = screen.getByText('Hide Charts');
-    expect(hideChartsButton).toBeInTheDocument();
-  });
-
-  it('renders charts when there are multiple prompts and at least two different valid scores, even when some scores are NaN', async () => {
-    vi.mocked(useTableStore).mockReturnValue({
-      author: 'Test Author',
-      table: {
-        head: {
-          prompts: [
-            {
-              label: 'Test Prompt 1',
-              provider: 'openai:gpt-4',
-              raw: 'Test prompt 1',
-            },
-            {
-              label: 'Test Prompt 2',
-              provider: 'openai:gpt-3.5-turbo',
-              raw: 'Test prompt 2',
-            },
-          ],
-          vars: ['input'],
-        },
-        body: [
-          {
-            outputs: [{ score: 0.5 }, { score: NaN }],
-            description: 'Test row 1',
-          },
-          {
-            outputs: [{ score: NaN }, { score: 0.7 }],
-            description: 'Test row 2',
-          },
-        ],
-      },
-      config: {
-        description: 'Test Evaluation',
-        sharing: true,
-        tags: { env: 'test' },
-      },
-      setConfig: vi.fn(),
-      evalId: 'test-eval-id',
-      setAuthor: vi.fn(),
-      filteredResultsCount: 10,
-      totalResultsCount: 15,
-      highlightedResultsCount: 2,
-      filters: {
-        appliedCount: 0,
-        values: {},
-      },
-      removeFilter: vi.fn(),
-      filterMode: 'all',
-      setFilterMode: vi.fn(),
-    });
-
-    renderWithRouter(
-      <ResultsView
-        recentEvals={mockRecentEvals}
-        onRecentEvalSelected={mockOnRecentEvalSelected}
-        defaultEvalId="test-eval-id"
-      />,
-    );
-
-    expect(screen.getByTestId('results-charts')).toBeInTheDocument();
-  });
-  it('does not render ResultsCharts when table data is in a loading state', async () => {
-    vi.mocked(useTableStore).mockReturnValue({
-      author: 'Test Author',
-      table: {
-        head: {
-          prompts: [],
-          vars: [],
-        },
-        body: [],
-      },
-      config: {
-        description: 'Test Evaluation',
-        sharing: true,
-        tags: { env: 'test' },
-      },
-      setConfig: vi.fn(),
-      evalId: 'test-eval-id',
-      setAuthor: vi.fn(),
-      filteredResultsCount: 10,
-      totalResultsCount: 15,
-      highlightedResultsCount: 2,
-      filters: {
-        appliedCount: 0,
-        values: {},
-      },
-      removeFilter: vi.fn(),
-      filterMode: 'all',
-      setFilterMode: vi.fn(),
-    });
-
-    renderWithRouter(
-      <ResultsView
-        recentEvals={mockRecentEvals}
-        onRecentEvalSelected={mockOnRecentEvalSelected}
-        defaultEvalId="test-eval-id"
-      />,
-    );
-
-    await expectChartsUnavailable();
-  });
-
-  it('shows an unavailable reason on demand when scores are all the same binary edge value', async () => {
-    vi.mocked(useTableStore).mockReturnValue({
-      author: 'Test Author',
-      table: {
-        head: {
-          prompts: [
-            {
-              label: 'Test Prompt 1',
-              provider: 'openai:gpt-4',
-              raw: 'Test prompt 1',
-            },
-            {
-              label: 'Test Prompt 2',
-              provider: 'openai:gpt-3.5-turbo',
-              raw: 'Test prompt 2',
-            },
-          ],
-          vars: ['input'],
-        },
-        body: [
-          {
-            id: '1',
-            description: 'Test Description',
-            vars: ['test input'],
-            outputs: [{ score: 1 }, { score: 1 }],
-            latency: 100,
-            tokens: 50,
-          },
-          {
-            id: '2',
-            description: 'Test Description',
-            vars: ['test input'],
-            outputs: [{ score: 1 }, { score: 1 }],
-            latency: 100,
-            tokens: 50,
-          },
-        ],
-      },
-      config: {
-        description: 'Test Evaluation',
-        sharing: true,
-        tags: { env: 'test' },
-      },
-      setConfig: vi.fn(),
-      evalId: 'test-eval-id',
-      setAuthor: vi.fn(),
-      filteredResultsCount: 10,
-      totalResultsCount: 15,
-      highlightedResultsCount: 2,
-      filters: {
-        appliedCount: 0,
-        values: {},
-      },
-      removeFilter: vi.fn(),
-      filterMode: 'all',
-      setFilterMode: vi.fn(),
-    });
-
-    renderWithRouter(
-      <ResultsView
-        recentEvals={mockRecentEvals}
-        onRecentEvalSelected={mockOnRecentEvalSelected}
-        defaultEvalId="test-eval-id"
-      />,
-    );
-
-    await expectChartsUnavailable(
-      'All scores are the same binary edge value (0 or 1), so there is no meaningful distribution to visualize.',
-    );
-  });
+it('shares the active eval even when saved with sharing disabled', async () => {
+  mockDocumentExecCommand().mockReturnValueOnce(false);
+  const { promise: pending, resolve } = deferred<Response>();
+  const url = 'https://team.example/current';
+  renderForSharing(
+    Response.json({ domain: 'https://team.example', isCloudEnabled: false }),
+    pending,
+    Response.json({ domain: 'https://promptfoo.app', isCloudEnabled: true }),
+    Response.json({ url: 'https://team.example/later' }),
+  );
+  expect(shareRequests()).toEqual([]);
+  expect(screen.queryByRole('dialog')).toBeNull();
+  await action('Share');
+  expect(screen.getByText('Generating share link...')).toBeVisible();
+  resolve(Response.json({ url }));
+  const input = await screen.findByDisplayValue<HTMLInputElement>(url);
+  expect(screen.getByText(/accessible to users with access to your organization/)).toBeVisible();
+  await userEvent.click(screen.getByRole('button', { name: 'Copy share URL' }));
+  expect(input.value.slice(input.selectionStart!, input.selectionEnd!)).toBe(url);
+  expect(document.execCommand).toHaveBeenCalledWith('copy');
+  expect(
+    screen.getByRole('button', { name: 'Copy share URL' }).querySelector('.lucide-check'),
+  ).toBeNull();
+  act(() => useTableStore.setState({ evalId: 'later' }));
+  expect(await screen.findByDisplayValue('https://team.example/later')).toBeVisible();
+  expect(shareRequests()).toEqual([
+    check('current'),
+    [sharePath, { id: 'current' }],
+    check('later'),
+    [sharePath, { id: 'later' }],
+  ]);
+  await userEvent.click(screen.getByText('Close', { selector: 'button' }));
+  expect(screen.queryByRole('dialog')).toBeNull();
 });
-describe('ResultsView Chart Rendering', () => {
-  const mockOnRecentEvalSelected = vi.fn();
 
-  beforeEach(() => {
-    vi.clearAllMocks();
+it.each([
+  {
+    data: { error: 'Missing permissions', domain: 'https://team.example', isCloudEnabled: true },
+    status: 403,
+    message: 'Missing permissions',
+  },
+  { data: { isCloudEnabled: false }, status: 200, message: 'Failed to check share domain' },
+])(
+  'stops before uploading when the domain check reports "$message"',
+  async ({ data, status, message }) => {
+    renderForSharing(Response.json(data, { status }));
+    await action('Share');
+    expect(await screen.findByText(message)).toBeVisible();
+    expect(shareRequests()).toEqual([check('current')]);
+  },
+);
 
-    vi.mocked(useResultsViewSettingsStore).mockReturnValue({
-      setInComparisonMode: vi.fn(),
-      columnStates: {},
-      setColumnState: vi.fn(),
-      maxTextLength: 100,
-      wordBreak: 'break-word',
-      showInferenceDetails: true,
-      comparisonEvalIds: [],
-      setComparisonEvalIds: vi.fn(),
-      hiddenVarNamesBySchema: {},
-      setHiddenVarNamesForSchema: vi.fn(),
-    });
+it('rejects a link returned with a failed upload and avoids a second write', async () => {
+  renderForSharing(
+    Response.json({ domain: 'https://team.example', isCloudEnabled: false }),
+    Response.json({ url: 'https://team.example/invalid' }, { status: 503 }),
+  );
+  await action('Share');
+  expect(await screen.findByText('Failed to generate share URL')).toBeVisible();
+  expect(shareRequests()).toEqual([check('current'), [sharePath, { id: 'current' }]]);
+});
 
-    vi.mocked(useTableStore).mockReturnValue({
-      author: 'Test Author',
-      table: {
-        head: {
-          prompts: [],
-          vars: [],
-        },
-        body: [],
-      },
-      config: {
-        description: 'Test Evaluation',
-        sharing: true,
-        tags: { env: 'test' },
-      },
-      setConfig: vi.fn(),
-      evalId: 'test-eval-id',
-      setAuthor: vi.fn(),
-      filteredResultsCount: 10,
-      totalResultsCount: 15,
-      highlightedResultsCount: 2,
-      filters: {
-        appliedCount: 0,
-        values: {},
-      },
-      removeFilter: vi.fn(),
-      filterMode: 'all',
-      setFilterMode: vi.fn(),
-    });
-  });
-  it('shows an unavailable reason on demand if there is only one prompt', async () => {
-    vi.mocked(useTableStore).mockReturnValue({
-      author: 'Test Author',
-      table: {
-        head: {
-          prompts: [
-            {
-              label: 'Test Prompt 1',
-              provider: 'openai:gpt-4',
-              raw: 'Test prompt 1',
-            },
-          ],
-          vars: ['input'],
-        },
-        body: [{ outputs: [{ score: 0.8 }] }],
-      },
-      config: {
-        description: 'Test Evaluation',
-        sharing: true,
-        tags: { env: 'test' },
-      },
-      setConfig: vi.fn(),
-      evalId: 'test-eval-id',
-      setAuthor: vi.fn(),
-      filteredResultsCount: 10,
-      totalResultsCount: 15,
-      highlightedResultsCount: 2,
-      filters: {
-        appliedCount: 0,
-        values: {},
-      },
-      removeFilter: vi.fn(),
-      filterMode: 'all',
-      setFilterMode: vi.fn(),
-    });
+const shared = { datasetId: 'a&b', passRate: 80, numTests: 5 };
+const candidates = [
+  { ...shared, evalId: 'newest', createdAt: 3, description: null, label: 'Unnamed' },
+  { ...shared, evalId: 'current', createdAt: 2, description: 'Smoke test' },
+];
+const compare = () => action('Compare with another eval');
+const searchEvals = () => screen.getByRole('searchbox', { name: 'Search evaluations' });
+const compared = () => query()?.getAll('comparisonEvalIds') ?? [];
 
-    renderWithRouter(
-      <ResultsView
-        recentEvals={mockRecentEvals}
-        onRecentEvalSelected={mockOnRecentEvalSelected}
-        defaultEvalId="test-eval-id"
-      />,
-    );
+it('scopes comparison candidates to the active dataset and requests the selected evaluation', async () => {
+  request.mockImplementation(async () => Response.json({ data: candidates }));
+  renderView(['earlier', 'current'], '/eval/current', 'a&b');
+  await compare();
+  await screen.findByText('Unnamed');
+  expect(request).toHaveBeenCalledWith(
+    '/api/results?datasetId=a%26b',
+    expect.objectContaining({ cache: 'no-store', signal: expect.any(AbortSignal) }),
+  );
+  expect(screen.queryByRole('columnheader', { name: /^ID/ })).toBeNull();
+  await userEvent.type(searchEvals(), 'Smoke');
+  await waitFor(() => expect(screen.queryByText('Unnamed')).toBeNull());
+  expect(screen.getByText('Smoke test')).toBeVisible();
+  await userEvent.clear(searchEvals());
+  await screen.findByText('Unnamed');
+  await userEvent.click(screen.getByRole('link', { name: 'Smoke test' }));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(compared()).toEqual([]);
 
-    await expectChartsUnavailable('Charts require at least two prompts to compare side by side.');
-  });
+  await compare();
+  await screen.findByText('Unnamed');
+  await userEvent.type(searchEvals(), 'newest');
+  await waitFor(() => expect(screen.queryByText('Smoke test')).toBeNull());
+  const combined = table([0, 1, 1]);
+  combined.body[0].outputs[2].text = 'Comparison answer';
+  fetchPage.mockReturnValueOnce(combined);
+  await userEvent.click(screen.getByRole('link', { name: 'Unnamed' }));
+  expect(await screen.findByText('Comparison answer')).toBeVisible();
+  expect(compared()).toEqual(['newest']);
+});
 
-  it('shows an unavailable reason on demand if all scores are binary edge values (all 1s)', async () => {
-    vi.mocked(useTableStore).mockReturnValue({
-      author: 'Test Author',
-      table: {
-        head: {
-          prompts: [
-            {
-              label: 'Test Prompt 1',
-              provider: 'openai:gpt-4',
-              raw: 'Test prompt 1',
-            },
-            {
-              label: 'Test Prompt 2',
-              provider: 'openai:gpt-3.5-turbo',
-              raw: 'Test prompt 2',
-            },
-          ],
-          vars: ['input'],
-        },
-        body: [{ outputs: [{ score: 1 }, { score: 1 }] }],
-      },
-      config: {
-        description: 'Test Evaluation',
-        sharing: true,
-        tags: { env: 'test' },
-      },
-      setConfig: vi.fn(),
-      evalId: 'test-eval-id',
-      setAuthor: vi.fn(),
-      filteredResultsCount: 10,
-      totalResultsCount: 15,
-      highlightedResultsCount: 2,
-      filters: {
-        appliedCount: 0,
-        values: {},
-      },
-      filterMode: 'all',
-      setFilterMode: vi.fn(),
-      removeFilter: vi.fn(),
-    });
-
-    await act(async () => {
-      renderWithRouter(
-        <ResultsView
-          recentEvals={mockRecentEvals}
-          onRecentEvalSelected={mockOnRecentEvalSelected}
-          defaultEvalId="test-eval-id"
-        />,
-      );
-    });
-
-    await expectChartsUnavailable(
-      'All scores are the same binary edge value (0 or 1), so there is no meaningful distribution to visualize.',
-    );
-  });
-
-  it('shows an unavailable reason on demand if all scores are binary edge values (all 0s)', async () => {
-    vi.mocked(useTableStore).mockReturnValue({
-      author: 'Test Author',
-      table: {
-        head: {
-          prompts: [
-            {
-              label: 'Test Prompt 1',
-              provider: 'openai:gpt-4',
-              raw: 'Test prompt 1',
-            },
-            {
-              label: 'Test Prompt 2',
-              provider: 'openai:gpt-3.5-turbo',
-              raw: 'Test prompt 2',
-            },
-          ],
-          vars: ['input'],
-        },
-        body: [{ outputs: [{ score: 0 }, { score: 0 }] }],
-      },
-      config: {
-        description: 'Test Evaluation',
-        sharing: true,
-        tags: { env: 'test' },
-      },
-      setConfig: vi.fn(),
-      evalId: 'test-eval-id',
-      setAuthor: vi.fn(),
-      filteredResultsCount: 10,
-      totalResultsCount: 15,
-      highlightedResultsCount: 2,
-      filters: {
-        appliedCount: 0,
-        values: {},
-      },
-      filterMode: 'all',
-      setFilterMode: vi.fn(),
-      removeFilter: vi.fn(),
-    });
-
-    await act(async () => {
-      renderWithRouter(
-        <ResultsView
-          recentEvals={mockRecentEvals}
-          onRecentEvalSelected={mockOnRecentEvalSelected}
-          defaultEvalId="test-eval-id"
-        />,
-      );
-    });
-
-    await expectChartsUnavailable(
-      'All scores are the same binary edge value (0 or 1), so there is no meaningful distribution to visualize.',
-    );
-  });
-
-  it('should render ResultsCharts if all scores are uniform but not binary edge values', async () => {
-    vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(1100);
-
-    vi.mocked(useTableStore).mockReturnValue({
-      author: 'Test Author',
-      table: {
-        head: {
-          prompts: [
-            {
-              label: 'Test Prompt 1',
-              provider: 'openai:gpt-4',
-              raw: 'Test prompt 1',
-            },
-            {
-              label: 'Test Prompt 2',
-              provider: 'openai:gpt-3.5-turbo',
-              raw: 'Test prompt 2',
-            },
-          ],
-          vars: ['input'],
-        },
-        body: [{ outputs: [{ score: 0.8 }, { score: 0.8 }] }],
-      },
-      config: {
-        description: 'Test Evaluation',
-        sharing: true,
-        tags: { env: 'test' },
-      },
-      setConfig: vi.fn(),
-      evalId: 'test-eval-id',
-      setAuthor: vi.fn(),
-      filteredResultsCount: 10,
-      totalResultsCount: 15,
-      highlightedResultsCount: 2,
-      filters: {
-        appliedCount: 0,
-        values: {},
-      },
-      removeFilter: vi.fn(),
-      filterMode: 'all',
-      setFilterMode: vi.fn(),
-    });
-
-    renderWithRouter(
-      <ResultsView
-        recentEvals={mockRecentEvals}
-        onRecentEvalSelected={mockOnRecentEvalSelected}
-        defaultEvalId="test-eval-id"
-      />,
-    );
-
-    // Uniform score of 0.8 is meaningful (graded assertion), should show charts
-    const showChartsButton = screen.queryByText('Hide Charts');
-    expect(showChartsButton).toBeInTheDocument();
-  });
-
-  it('recomputes the default chart visibility when navigating between evals', async () => {
-    vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(1100);
-
-    let tableStoreValue = {
-      author: 'Test Author',
-      table: {
-        head: {
-          prompts: [
-            {
-              label: 'Initial Prompt',
-              provider: 'openai:gpt-4',
-              raw: 'Initial prompt',
-            },
-          ],
-          vars: ['input'],
-        },
-        body: [{ outputs: [{ score: 0.8 }] }],
-      },
-      config: {
-        description: 'Initial Evaluation',
-        sharing: true,
-        tags: { env: 'test' },
-      },
-      setConfig: vi.fn(),
-      evalId: 'eval-ineligible',
-      setAuthor: vi.fn(),
-      filteredResultsCount: 10,
-      totalResultsCount: 15,
-      highlightedResultsCount: 2,
-      filters: {
-        appliedCount: 0,
-        values: {},
-      },
-      removeFilter: vi.fn(),
-      filterMode: 'all',
-      setFilterMode: vi.fn(),
+it.each([{ ids: ['current'] }, { ids: [] }])(
+  'filters comparison rows to the active dataset with incomplete recent evaluations $ids',
+  async ({ ids }) => {
+    const other = {
+      ...shared,
+      datasetId: 'other',
+      evalId: 'other',
+      description: 'Different dataset',
+      createdAt: 1,
     };
-
-    vi.mocked(useTableStore).mockImplementation(() => tableStoreValue as any);
-
-    const { rerender } = renderWithRouter(
-      <ResultsView
-        recentEvals={mockRecentEvals}
-        onRecentEvalSelected={mockOnRecentEvalSelected}
-        defaultEvalId="eval-ineligible"
-      />,
+    request.mockImplementation(async () => Response.json({ data: [...candidates, other] }));
+    renderView(ids, '/eval/current', null);
+    await compare();
+    expect(await screen.findByText('Unnamed')).toBeVisible();
+    expect(screen.getByText('Smoke test')).toBeVisible();
+    expect(screen.queryByText('Different dataset')).toBeNull();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    expect(request).toHaveBeenCalledWith(
+      '/api/results',
+      expect.objectContaining({ cache: 'no-store' }),
     );
+  },
+);
 
-    await expectChartsUnavailable();
+it('shows a load failure when choosing a comparison', async () => {
+  request.mockResolvedValue(Response.json({}, { status: 500 }));
+  renderView();
+  await compare();
+  expect(await screen.findByText('Failed to fetch evals')).toBeVisible();
+});
 
-    tableStoreValue = {
-      ...tableStoreValue,
-      table: {
-        head: {
-          prompts: [
-            {
-              label: 'Prompt 1',
-              provider: 'openai:gpt-4',
-              raw: 'Prompt 1',
-            },
-            {
-              label: 'Prompt 2',
-              provider: 'openai:gpt-3.5-turbo',
-              raw: 'Prompt 2',
-            },
-          ],
-          vars: ['input'],
-        },
-        body: [
-          { outputs: [{ score: 0.4 }, { score: 0.8 }] },
-          { outputs: [{ score: 0.5 }, { score: 0.9 }] },
-        ],
-      },
-      config: {
-        description: 'Eligible Evaluation',
-        sharing: true,
-        tags: { env: 'test' },
-      },
-      evalId: 'eval-eligible',
-    };
+it('reruns the saved providers and masked test URL with the source eval ID', async () => {
+  const suite = {
+    providers: [
+      { id: 'http', config: { headers: { Authorization: 'Bearer {{ env.SERVICE_AUTH }}' } } },
+    ],
+    prompts: ['Welcome'],
+    tests: 'az://account/container/tests.yaml?sp=r&sig=%5BREDACTED%5D',
+  };
+  useTableStore.setState({ config: { ...config, ...suite } });
+  renderView();
+  await action('Edit and re-run');
+  expect(useEditorStore.getState().config).toMatchObject(config);
+  await userEvent.click(screen.getByRole('button', { name: 'Review run options' }));
+  request.mockResolvedValue(Response.json({ id: 'job' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Run Eval' }));
+  const job = request.mock.calls.find(([url]) => url === '/api/eval/job')?.[1];
+  expect(job?.method).toBe('POST');
+  expect(JSON.parse(job!.body as string)).toMatchObject({ ...suite, sourceEvalId: 'current' });
+});
 
-    rerender(
-      <MemoryRouter>
-        <ResultsView
-          recentEvals={mockRecentEvals}
-          onRecentEvalSelected={mockOnRecentEvalSelected}
-          defaultEvalId="eval-eligible"
-        />
-      </MemoryRouter>,
-    );
+it('shows the saved YAML from the actions menu', async () => {
+  renderView();
+  await action('View YAML');
+  expect(screen.getByRole('dialog')).toHaveTextContent('Travel agent');
+});
 
-    expect(screen.getByText('Hide Charts')).toBeInTheDocument();
-    expect(screen.getByTestId('results-charts')).toBeInTheDocument();
+it('commits an edited name only after confirmation', async () => {
+  renderView();
+  await action('Edit name');
+  await userEvent.clear(screen.getByLabelText('Description'));
+  await userEvent.type(screen.getByLabelText('Description'), 'Abandoned');
+  await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  expect(request).not.toHaveBeenCalled();
+  expect(useTableStore.getState().config).toEqual(config);
+
+  await action('Edit name');
+  const input = screen.getByLabelText('Description');
+  expect(input).toHaveValue('Travel agent');
+  await userEvent.clear(input);
+  await userEvent.paste('Renamed');
+  await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+  const renamed = { ...config, description: 'Renamed' };
+  expect(request).toHaveBeenCalledWith(
+    '/api/eval/current',
+    expect.objectContaining({
+      method: 'PATCH',
+      body: JSON.stringify({ config: renamed }),
+    }),
+  );
+  expect(useTableStore.getState().config).toEqual(renamed);
+});
+
+it('warns using the full result count and copies with the original description', async () => {
+  useTableStore.setState({ totalResultsCount: 10001, filteredResultsCount: 2 });
+  const open = mockWindowOpen();
+  request.mockResolvedValue(Response.json({ id: 'new-id', distinctTestCount: 1234 }));
+  renderView();
+  await action('Copy');
+  const input = screen.getByLabelText('Description');
+  expect(input).toHaveValue('Travel agent (Copy)');
+  expect(screen.getByText('This evaluation has 10,001 results.')).toBeVisible();
+  await userEvent.clear(input);
+  await userEvent.paste('Travel agent');
+  await userEvent.click(screen.getByRole('button', { name: 'Create Copy' }));
+  expect(request).toHaveBeenCalledWith(
+    '/api/eval/current/copy',
+    expect.objectContaining({
+      method: 'POST',
+      body: JSON.stringify({ description: 'Travel agent' }),
+    }),
+  );
+  expect(open).toHaveBeenCalledWith('/eval/new-id', '_blank');
+  expect(showToast).toHaveBeenCalledWith('Copied 1,234 results successfully', 'success');
+});
+
+describe('delete', () => {
+  const confirm = () => userEvent.click(screen.getByRole('button', { name: 'Delete' }));
+
+  it('identifies the eval before confirmation and leaves it alone on cancel', async () => {
+    renderView();
+    await action('Delete');
+    const dialog = within(screen.getByRole('dialog', { name: 'Delete eval?' }));
+    expect(dialog.getByText('Travel agent')).toBeVisible();
+    expect(dialog.getByText('12 results')).toBeVisible();
+    expect(dialog.getByText('2 prompts')).toBeVisible();
+    expect(dialog.getByText('This action cannot be undone.')).toBeVisible();
+    await userEvent.click(dialog.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(request).not.toHaveBeenCalled();
   });
 
-  it('hides the charts panel when navigating from an eligible eval to an ineligible eval', async () => {
+  it('locks the dialog until deletion finishes, then selects the next eval', async () => {
+    const { promise, resolve: finish } = deferred<Response>();
+    request.mockReturnValue(promise);
+    renderView();
+    await action('Delete');
+    await confirm();
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      '/api/eval/current',
+      expect.objectContaining({ method: 'DELETE' }),
+    );
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+    const overlay = document.querySelector('.fixed.inset-0')!;
+    expect(overlay).toBeInTheDocument();
+    await userEvent.click(overlay);
+    await userEvent.click(screen.getByRole('button', { name: 'Close' }));
+    await userEvent.keyboard('{Escape}');
+    expect(screen.getByRole('button', { name: 'Deleting...' })).toBeDisabled();
+    expect(select).not.toHaveBeenCalled();
+    await act(async () => finish(Response.json({})));
+    expect(showToast).toHaveBeenCalledWith('Eval deleted', 'success');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(select).toHaveBeenCalledExactlyOnceWith('later');
+  });
+
+  it('selects the previous eval when deleting the last listed one', async () => {
+    renderView(['first', 'previous', 'current']);
+    await action('Delete');
+    await confirm();
+    expect(select).toHaveBeenCalledWith('previous');
+  });
+
+  it.each([{ ids: ['current'] }, { ids: ['older', 'later'] }])(
+    'replaces the deleted page with home when the list is $ids',
+    async ({ ids }) => {
+      const router = renderView(ids);
+      await action('Delete');
+      await confirm();
+      expect(router.state.location.pathname).toBe('/');
+      expect(router.state.historyAction).toBe('REPLACE');
+      expect(select).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['Database error', 'Network error'])(
+    'reports %s and stays on the eval',
+    async (error) => {
+      if (error === 'Network error') {
+        request.mockRejectedValue(new Error(error));
+      } else {
+        request.mockResolvedValue(Response.json({ error }, { status: 500 }));
+      }
+      const router = renderView();
+      await action('Delete');
+      await confirm();
+      expect(showToast).toHaveBeenCalledWith('Failed to delete eval: ' + error, 'error');
+      expect(select).not.toHaveBeenCalled();
+      expect(router.state.location.pathname).toBe('/eval/current');
+    },
+  );
+});
+
+it('preserves the deep link and history until a search changes the visible rows', async () => {
+  const router = renderView(
+    [],
+    '/eval/current?mode=failures&search=old&rowId=7#details-row-1-prompt-2',
+  );
+  expect(router.state.historyAction).toBe('POP');
+  expect(router.state.location.hash).toBe('#details-row-1-prompt-2');
+  const search = screen.getByDisplayValue('old');
+  await userEvent.clear(search);
+  await userEvent.type(search, 'new');
+  await screen.findByText('Search: new');
+  expect(router.state.historyAction).toBe('REPLACE');
+  expect(router.state.location).toMatchObject({
+    pathname: '/eval/current',
+    search: '?mode=failures&search=new',
+    hash: '',
+  });
+  await userEvent.clear(search);
+  await waitFor(() => expect(router.state.location.search).toBe('?mode=failures'));
+});
+
+it('omits an incomplete plugin badge and labels an exclusion', () => {
+  const { filters } = useTableStore.getState();
+  const plugin = {
+    type: 'plugin',
+    operator: 'not_equals',
+    logicOperator: 'and',
+    sortIndex: 0,
+  } as const;
+  useTableStore.setState({
+    filters: {
+      ...filters,
+      appliedCount: 1,
+      values: {
+        draft: { ...plugin, id: 'draft', value: null as unknown as string },
+        active: { ...plugin, id: 'active', value: 'Custom' },
+      },
+    },
+  });
+  renderView();
+  expect(screen.getByText(/^Plugin !=/)).toHaveTextContent('Plugin != Custom');
+});
+
+it('filters results from the user rating count when ratings appear', async () => {
+  const router = renderView();
+  expect(screen.queryByText(/\d+ user-rated/)).not.toBeInTheDocument();
+  const rated = table([0, 1]);
+  const verdict = { pass: false, score: 0, reason: 'Downvote' };
+  rated.body[0].outputs[1].gradingResult = {
+    ...verdict,
+    componentResults: [{ ...verdict, assertion: { type: 'human' } }],
+  };
+  act(() => useTableStore.getState().setTable(rated));
+  await userEvent.click(screen.getByText('1 user-rated'));
+  expect(screen.getByRole('button', { name: 'User-rated', pressed: true })).toBeVisible();
+  expect(router.state.location.search).toBe('?mode=user-rated');
+  await waitFor(() => expect(query()?.get('filterMode')).toBe('user-rated'));
+});
+
+describe('chart availability', () => {
+  const show = () => userEvent.click(screen.getByRole('button', { name: 'Show Charts' }));
+  const unavailable = () => screen.queryByText('Charts are unavailable for this evaluation');
+  beforeEach(() => {
     vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(1100);
-
-    let tableStoreValue = {
-      author: 'Test Author',
-      table: {
-        head: {
-          prompts: [
-            {
-              label: 'Prompt 1',
-              provider: 'openai:gpt-4',
-              raw: 'Prompt 1',
-            },
-            {
-              label: 'Prompt 2',
-              provider: 'openai:gpt-3.5-turbo',
-              raw: 'Prompt 2',
-            },
-          ],
-          vars: ['input'],
-        },
-        body: [
-          { outputs: [{ score: 0.4 }, { score: 0.8 }] },
-          { outputs: [{ score: 0.5 }, { score: 0.9 }] },
-        ],
-      },
-      config: {
-        description: 'Eligible Evaluation',
-        sharing: true,
-        tags: { env: 'test' },
-      },
-      setConfig: vi.fn(),
-      evalId: 'eval-eligible',
-      setAuthor: vi.fn(),
-      filteredResultsCount: 10,
-      totalResultsCount: 15,
-      highlightedResultsCount: 2,
-      filters: {
-        appliedCount: 0,
-        values: {},
-      },
-      removeFilter: vi.fn(),
-      filterMode: 'all',
-      setFilterMode: vi.fn(),
-    };
-
-    vi.mocked(useTableStore).mockImplementation(() => tableStoreValue as any);
-
-    const { rerender } = renderWithRouter(
-      <ResultsView
-        recentEvals={mockRecentEvals}
-        onRecentEvalSelected={mockOnRecentEvalSelected}
-        defaultEvalId="eval-eligible"
-      />,
-    );
-
-    expect(screen.getByText('Hide Charts')).toBeInTheDocument();
-    expect(screen.getByTestId('results-charts')).toBeInTheDocument();
-
-    tableStoreValue = {
-      ...tableStoreValue,
-      evalId: 'eval-ineligible',
-    };
-
-    rerender(
-      <MemoryRouter>
-        <ResultsView
-          recentEvals={mockRecentEvals}
-          onRecentEvalSelected={mockOnRecentEvalSelected}
-          defaultEvalId="eval-ineligible"
-        />
-      </MemoryRouter>,
-    );
-
-    expect(screen.getByText('Hide Charts')).toBeInTheDocument();
-
-    tableStoreValue = {
-      ...tableStoreValue,
-      table: {
-        head: {
-          prompts: [
-            {
-              label: 'Only Prompt',
-              provider: 'openai:gpt-4',
-              raw: 'Only Prompt',
-            },
-          ],
-          vars: ['input'],
-        },
-        body: [{ outputs: [{ score: 0.8 }] }],
-      },
-      config: {
-        description: 'Ineligible Evaluation',
-        sharing: true,
-        tags: { env: 'test' },
-      },
-    };
-
-    rerender(
-      <MemoryRouter>
-        <ResultsView
-          recentEvals={mockRecentEvals}
-          onRecentEvalSelected={mockOnRecentEvalSelected}
-          defaultEvalId="eval-ineligible"
-        />
-      </MemoryRouter>,
-    );
-
-    await expectChartsUnavailable();
-  });
-
-  it('shows an unavailable reason on demand if there are no valid scores', async () => {
-    vi.mocked(useTableStore).mockReturnValue({
-      author: 'Test Author',
-      table: {
-        head: {
-          prompts: [
-            {
-              label: 'Test Prompt 1',
-              provider: 'openai:gpt-4',
-              raw: 'Test prompt 1',
-            },
-            {
-              label: 'Test Prompt 2',
-              provider: 'openai:gpt-3.5-turbo',
-              raw: 'Test prompt 2',
-            },
-          ],
-          vars: ['input'],
-        },
-        body: [{ outputs: [{ score: NaN }, { score: NaN }] }],
-      },
-      config: {
-        description: 'Test Evaluation',
-        sharing: true,
-        tags: { env: 'test' },
-      },
-      setConfig: vi.fn(),
-      evalId: 'test-eval-id',
-      setAuthor: vi.fn(),
-      filteredResultsCount: 10,
-      totalResultsCount: 15,
-      highlightedResultsCount: 2,
-      filters: {
-        appliedCount: 0,
-        values: {},
-      },
-      removeFilter: vi.fn(),
-      filterMode: 'all',
-      setFilterMode: vi.fn(),
-    });
-
-    renderWithRouter(
-      <ResultsView
-        recentEvals={mockRecentEvals}
-        onRecentEvalSelected={mockOnRecentEvalSelected}
-        defaultEvalId="test-eval-id"
-      />,
-    );
-
-    await expectChartsUnavailable('Charts require at least one valid numeric score.');
-  });
-
-  it('hides chart controls entirely for redteam evals', () => {
-    vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(1100);
-
-    vi.mocked(useTableStore).mockReturnValue({
-      author: 'Test Author',
-      table: {
-        head: {
-          prompts: [
-            {
-              label: 'Test Prompt 1',
-              provider: 'openai:gpt-4',
-              raw: 'Test prompt 1',
-            },
-            {
-              label: 'Test Prompt 2',
-              provider: 'openai:gpt-3.5-turbo',
-              raw: 'Test prompt 2',
-            },
-          ],
-          vars: ['input'],
-        },
-        body: [
-          { outputs: [{ score: 0.4 }, { score: 0.8 }] },
-          { outputs: [{ score: 0.5 }, { score: 0.9 }] },
-        ],
-      },
-      config: {
-        description: 'Redteam Evaluation',
-        sharing: true,
-        tags: { env: 'test' },
-        redteam: {
-          plugins: [],
-        },
-      },
-      setConfig: vi.fn(),
-      evalId: 'test-eval-id',
-      setAuthor: vi.fn(),
-      filteredResultsCount: 10,
-      totalResultsCount: 15,
-      highlightedResultsCount: 2,
-      filters: {
-        appliedCount: 0,
-        values: {},
-      },
-      removeFilter: vi.fn(),
-      filterMode: 'all',
-      setFilterMode: vi.fn(),
-    });
-
-    renderWithRouter(
-      <ResultsView
-        recentEvals={mockRecentEvals}
-        onRecentEvalSelected={mockOnRecentEvalSelected}
-        defaultEvalId="test-eval-id"
-      />,
-    );
-
-    expect(screen.queryByText('Show Charts')).toBeNull();
-    expect(screen.queryByText('Hide Charts')).toBeNull();
-    expect(screen.queryByTestId('results-charts')).toBeNull();
-    expect(screen.queryByText('Charts are unavailable for this evaluation')).toBeNull();
-  });
-});
-
-describe('ResultsView with extreme score values', () => {
-  const mockOnRecentEvalSelected = vi.fn();
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(1100);
-
-    vi.mocked(useResultsViewSettingsStore).mockReturnValue({
-      setInComparisonMode: vi.fn(),
-      columnStates: {},
-      setColumnState: vi.fn(),
-      maxTextLength: 100,
-      wordBreak: 'break-word',
-      showInferenceDetails: true,
-      comparisonEvalIds: [],
-      setComparisonEvalIds: vi.fn(),
-      hiddenVarNamesBySchema: {},
-      setHiddenVarNamesForSchema: vi.fn(),
-    });
-
-    vi.mocked(useTableStore).mockReturnValue({
-      author: 'Test Author',
-      table: {
-        head: {
-          prompts: [
-            {
-              label: 'Test Prompt 1',
-              provider: 'openai:gpt-4',
-              raw: 'Test prompt 1',
-            },
-            {
-              label: 'Test Prompt 2',
-              provider: 'openai:gpt-3.5-turbo',
-              raw: 'Test prompt 2',
-            },
-          ],
-          vars: ['input'],
-        },
-        body: [
-          {
-            description: 'Test row 1',
-            outputs: [{ score: 1e10 }, { score: 1e11 }],
-          },
-          {
-            description: 'Test row 2',
-            outputs: [{ score: 1e10 }, { score: 1e11 }],
-          },
-        ],
-      },
-      config: {
-        description: 'Test Evaluation',
-        sharing: true,
-        tags: { env: 'test' },
-      },
-      setConfig: vi.fn(),
-      evalId: 'test-eval-id',
-      setAuthor: vi.fn(),
-      filteredResultsCount: 10,
-      totalResultsCount: 15,
-      highlightedResultsCount: 2,
-      filters: {
-        appliedCount: 0,
-        values: {},
-      },
-      removeFilter: vi.fn(),
-      filterMode: 'all',
-      setFilterMode: vi.fn(),
-    });
-  });
-  it('renders ResultsCharts when there are multiple prompts and extreme score values with variance', () => {
-    renderWithRouter(
-      <ResultsView
-        recentEvals={mockRecentEvals}
-        onRecentEvalSelected={mockOnRecentEvalSelected}
-        defaultEvalId="test-eval-id"
-      />,
-    );
-
-    const resultsCharts = screen.getByTestId('results-charts');
-    expect(resultsCharts).toBeInTheDocument();
-  });
-});
-
-describe('ResultsView - Size Warning in Copy Dialog', () => {
-  const mockOnRecentEvalSelected = vi.fn();
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-
-    vi.mocked(useResultsViewSettingsStore).mockReturnValue({
-      setInComparisonMode: vi.fn(),
-      columnStates: {},
-      setColumnState: vi.fn(),
-      maxTextLength: 100,
-      wordBreak: 'break-word',
-      showInferenceDetails: true,
-      comparisonEvalIds: [],
-      setComparisonEvalIds: vi.fn(),
-      hiddenVarNamesBySchema: {},
-      setHiddenVarNamesForSchema: vi.fn(),
-    });
-
-    vi.mocked(useTableStore).mockReturnValue({
-      author: 'Test Author',
-      table: {
-        head: {
-          prompts: [
-            {
-              label: 'Test Prompt 1',
-              provider: 'openai:gpt-4',
-              raw: 'Test prompt 1',
-            },
-            {
-              label: 'Test Prompt 2',
-              provider: 'openai:gpt-3.5-turbo',
-              raw: 'Test prompt 2',
-            },
-          ],
-          vars: ['input'],
-        },
-        body: [],
-      },
-      config: {
-        description: 'Test Evaluation',
-        sharing: true,
-        tags: { env: 'test' },
-      },
-      setConfig: vi.fn(),
-      evalId: 'test-eval-id',
-      setAuthor: vi.fn(),
-      filteredResultsCount: 15000,
-      totalResultsCount: 15000,
-      highlightedResultsCount: 2,
-      filters: {
-        appliedCount: 0,
-        values: {},
-      },
-      removeFilter: vi.fn(),
-      filterMode: 'all',
-      setFilterMode: vi.fn(),
-    });
-  });
-
-  it('displays size warning in ConfirmEvalNameDialog when totalResultsCount is greater than 10000', async () => {
-    renderWithRouter(
-      <ResultsView
-        recentEvals={mockRecentEvals}
-        onRecentEvalSelected={mockOnRecentEvalSelected}
-        defaultEvalId="test-eval-id"
-      />,
-    );
-
-    const evalActionsButton = screen.getByText('Eval actions');
-    await userEvent.click(evalActionsButton);
-
-    const copyMenuItem = screen.getByText('Copy');
-    await userEvent.click(copyMenuItem);
-
-    await waitFor(() => {
-      expect(screen.getByTestId('confirm-eval-name-dialog')).toBeInTheDocument();
-    });
-
-    const confirmEvalNameDialog = screen.getByTestId('confirm-eval-name-dialog');
-    expect(confirmEvalNameDialog).toBeInTheDocument();
-    expect(screen.getByTestId('size-warning')).toBeInTheDocument();
-
-    expect(screen.getByText('Item Count: 15000')).toBeInTheDocument();
-  });
-});
-describe('ResultsView Copy Eval handling', () => {
-  const mockOnRecentEvalSelected = vi.fn();
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-
-    vi.mocked(useResultsViewSettingsStore).mockReturnValue({
-      setInComparisonMode: vi.fn(),
-      columnStates: {},
-      setColumnState: vi.fn(),
-      maxTextLength: 100,
-      wordBreak: 'break-word',
-      showInferenceDetails: true,
-      comparisonEvalIds: [],
-      setComparisonEvalIds: vi.fn(),
-      hiddenVarNamesBySchema: {},
-      setHiddenVarNamesForSchema: vi.fn(),
-    });
-  });
-
-  it('should call handleCopyEval even when the description is the same', async () => {
-    const mockCallApi = vi.mocked(callApi);
-    mockCallApi.mockClear();
-
-    vi.mocked(useTableStore).mockReturnValue({
-      author: 'Test Author',
-      table: {
-        head: {
-          prompts: [
-            {
-              label: 'Test Prompt 1',
-              provider: 'openai:gpt-4',
-              raw: 'Test prompt 1',
-            },
-          ],
-          vars: ['input'],
-        },
-        body: [],
-      },
-      config: {
-        description: 'Test Evaluation',
-        sharing: true,
-        tags: { env: 'test' },
-      },
-      setConfig: vi.fn(),
-      evalId: 'test-eval-id',
-      setAuthor: vi.fn(),
-      filteredResultsCount: 10,
-      totalResultsCount: 15,
-      highlightedResultsCount: 2,
-      filters: {
-        appliedCount: 0,
-        values: {},
-      },
-      removeFilter: vi.fn(),
-      filterMode: 'all',
-      setFilterMode: vi.fn(),
-    });
-
-    renderWithRouter(
-      <ResultsView
-        recentEvals={mockRecentEvals}
-        onRecentEvalSelected={mockOnRecentEvalSelected}
-        defaultEvalId="test-eval-id"
-      />,
-    );
-
-    const evalActionsButton = screen.getByText('Eval actions');
-    await userEvent.click(evalActionsButton);
-
-    const copyButton = screen.getByText('Copy');
-    await userEvent.click(copyButton);
-
-    await waitFor(() => {
-      expect(screen.getByTestId('confirm-eval-name-dialog')).toBeInTheDocument();
-    });
-
-    const descriptionInput = screen.getByLabelText('Description');
-    await userEvent.clear(descriptionInput);
-    await userEvent.type(descriptionInput, 'Test Evaluation');
-
-    const createCopyButton = screen.getByText('Create Copy');
-    await userEvent.click(createCopyButton);
-
-    await waitFor(() => {
-      expect(mockCallApi).toHaveBeenCalled();
-    });
-  });
-});
-
-describe('ResultsView Size Warning', () => {
-  const mockOnRecentEvalSelected = vi.fn();
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-
-    vi.mocked(useResultsViewSettingsStore).mockReturnValue({
-      setInComparisonMode: vi.fn(),
-      columnStates: {},
-      setColumnState: vi.fn(),
-      maxTextLength: 100,
-      wordBreak: 'break-word',
-      showInferenceDetails: true,
-      comparisonEvalIds: [],
-      setComparisonEvalIds: vi.fn(),
-      hiddenVarNamesBySchema: {},
-      setHiddenVarNamesForSchema: vi.fn(),
-    });
-
-    vi.mocked(useTableStore).mockReturnValue({
-      author: 'Test Author',
-      table: {
-        head: {
-          prompts: [
-            {
-              label: 'Test Prompt 1',
-              provider: 'openai:gpt-4',
-              raw: 'Test prompt 1',
-            },
-            {
-              label: 'Test Prompt 2',
-              provider: 'openai:gpt-3.5-turbo',
-              raw: 'Test prompt 2',
-            },
-          ],
-          vars: ['input'],
-        },
-        body: [],
-      },
-      config: {
-        description: 'Test Evaluation',
-        sharing: true,
-        tags: { env: 'test' },
-      },
-      setConfig: vi.fn(),
-      evalId: 'test-eval-id',
-      setAuthor: vi.fn(),
-      filteredResultsCount: 15000,
-      totalResultsCount: 15000,
-      highlightedResultsCount: 2,
-      filters: {
-        appliedCount: 0,
-        values: {},
-      },
-      removeFilter: vi.fn(),
-      filterMode: 'all',
-      setFilterMode: vi.fn(),
-    });
-  });
-
-  it('should display a size warning in the ConfirmEvalNameDialog when the evaluation has more than 10,000 results', async () => {
-    renderWithRouter(
-      <ResultsView
-        recentEvals={mockRecentEvals}
-        onRecentEvalSelected={mockOnRecentEvalSelected}
-        defaultEvalId="test-eval-id"
-      />,
-    );
-
-    const evalActionsButton = screen.getByText('Eval actions');
-    await userEvent.click(evalActionsButton);
-
-    const copyMenuItem = screen.getByText('Copy');
-    await userEvent.click(copyMenuItem);
-
-    await waitFor(() => {
-      expect(screen.getByTestId('confirm-eval-name-dialog')).toBeInTheDocument();
-    });
-
-    await waitFor(() => {
-      expect(screen.getByTestId('size-warning')).toBeInTheDocument();
-    });
-
-    expect(screen.getByTestId('size-warning')).toHaveTextContent('Size Warning: 15000 results');
-  });
-});
-
-describe('ResultsView User Rated Badge', () => {
-  const mockOnRecentEvalSelected = vi.fn();
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-
-    vi.mocked(useResultsViewSettingsStore).mockReturnValue({
-      setInComparisonMode: vi.fn(),
-      columnStates: {},
-      setColumnState: vi.fn(),
-      maxTextLength: 100,
-      wordBreak: 'break-word',
-      showInferenceDetails: true,
-      comparisonEvalIds: [],
-      setComparisonEvalIds: vi.fn(),
-      hiddenVarNamesBySchema: {},
-      setHiddenVarNamesForSchema: vi.fn(),
-    });
-
-    vi.mocked(useTableStore).mockReturnValue({
-      author: 'Test Author',
-      table: {
-        head: {
-          prompts: [
-            {
-              label: 'Test Prompt 1',
-              provider: 'openai:gpt-4',
-              raw: 'Test prompt 1',
-            },
-            {
-              label: 'Test Prompt 2',
-              provider: 'openai:gpt-3.5-turbo',
-              raw: 'Test prompt 2',
-            },
-          ],
-          vars: ['input'],
-        },
-        body: [],
-      },
-      config: {
-        description: 'Test Evaluation',
-        sharing: true,
-        tags: { env: 'test' },
-      },
-      setConfig: vi.fn(),
-      evalId: 'test-eval-id',
-      setAuthor: vi.fn(),
-      filteredResultsCount: 10,
-      totalResultsCount: 15,
-      highlightedResultsCount: 2,
-      userRatedResultsCount: 0,
-      filters: {
-        appliedCount: 0,
-        values: {},
-      },
-      removeFilter: vi.fn(),
-      filterMode: 'all',
-      setFilterMode: vi.fn(),
-    });
-  });
-
-  it('should not render the user-rated badge when userRatedResultsCount is 0', () => {
-    renderWithRouter(
-      <ResultsView
-        recentEvals={mockRecentEvals}
-        onRecentEvalSelected={mockOnRecentEvalSelected}
-        defaultEvalId="test-eval-id"
-      />,
-    );
-
-    const userRatedBadge = screen.queryByText(/user-rated/i);
-    expect(userRatedBadge).toBeNull();
-  });
-});
-
-describe('ResultsView User-Rated Badge', () => {
-  const mockOnRecentEvalSelected = vi.fn();
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-
-    mockUseFilterMode.mockReturnValue({
-      filterMode: 'all',
-      setFilterMode: vi.fn(),
-    });
-
-    vi.mocked(useResultsViewSettingsStore).mockReturnValue({
-      setInComparisonMode: vi.fn(),
-      columnStates: {},
-      setColumnState: vi.fn(),
-      maxTextLength: 100,
-      wordBreak: 'break-word',
-      showInferenceDetails: true,
-      comparisonEvalIds: [],
-      setComparisonEvalIds: vi.fn(),
-      hiddenVarNamesBySchema: {},
-      setHiddenVarNamesForSchema: vi.fn(),
-    });
-
-    vi.mocked(useTableStore).mockReturnValue({
-      author: 'Test Author',
-      table: {
-        head: {
-          prompts: [
-            {
-              label: 'Test Prompt 1',
-              provider: 'openai:gpt-4',
-              raw: 'Test prompt 1',
-            },
-            {
-              label: 'Test Prompt 2',
-              provider: 'openai:gpt-3.5-turbo',
-              raw: 'Test prompt 2',
-            },
-          ],
-          vars: ['input'],
-        },
-        body: [],
-      },
-      config: {
-        description: 'Test Evaluation',
-        sharing: true,
-        tags: { env: 'test' },
-      },
-      setConfig: vi.fn(),
-      evalId: 'test-eval-id',
-      setAuthor: vi.fn(),
-      filteredResultsCount: 10,
-      totalResultsCount: 15,
-      highlightedResultsCount: 2,
-      userRatedResultsCount: 5,
-      filters: {
-        appliedCount: 0,
-        values: {},
-      },
-      removeFilter: vi.fn(),
-      filterMode: 'all',
-      setFilterMode: vi.fn(),
-    });
-  });
-
-  it('should have correct purple styling for the user-rated badge', () => {
-    renderWithRouter(
-      <ResultsView
-        recentEvals={mockRecentEvals}
-        onRecentEvalSelected={mockOnRecentEvalSelected}
-        defaultEvalId="test-eval-id"
-      />,
-    );
-
-    const userRatedBadge = screen.getByText('5 user-rated');
-    expect(userRatedBadge).toBeInTheDocument();
-
-    // Check for Tailwind purple styling classes on the Badge component
-    expect(userRatedBadge).toHaveClass('bg-purple-50');
-    expect(userRatedBadge).toHaveClass('text-purple-700');
-    expect(userRatedBadge).toHaveClass('border-purple-200');
-    expect(userRatedBadge).toHaveClass('font-medium');
-    expect(userRatedBadge).toHaveClass('cursor-pointer');
-  });
-});
-
-describe('ResultsView FilterModeSelector', () => {
-  const mockOnRecentEvalSelected = vi.fn();
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-
-    mockUseFilterMode.mockReturnValue({
-      filterMode: 'all',
-      setFilterMode: vi.fn(),
-    });
-
-    vi.mocked(useResultsViewSettingsStore).mockReturnValue({
-      setInComparisonMode: vi.fn(),
-      columnStates: {},
-      setColumnState: vi.fn(),
-      maxTextLength: 100,
-      wordBreak: 'break-word',
-      showInferenceDetails: true,
-      comparisonEvalIds: [],
-      setComparisonEvalIds: vi.fn(),
-      hiddenVarNamesBySchema: {},
-      setHiddenVarNamesForSchema: vi.fn(),
-    });
-  });
-
-  it('FilterModeSelector receives and displays the correct mode', async () => {
-    mockUseFilterMode.mockReturnValue({
-      filterMode: 'user-rated',
-      setFilterMode: vi.fn(),
-    });
-
-    vi.mocked(useTableStore).mockReturnValue({
-      author: 'Test Author',
-      table: {
-        head: {
-          prompts: [
-            {
-              label: 'Test Prompt 1',
-              provider: 'openai:gpt-4',
-              raw: 'Test prompt 1',
-            },
-            {
-              label: 'Test Prompt 2',
-              provider: 'openai:gpt-3.5-turbo',
-              raw: 'Test prompt 2',
-            },
-          ],
-          vars: ['input'],
-        },
-        body: [],
-      },
-      config: {
-        description: 'Test Evaluation',
-        sharing: true,
-        tags: { env: 'test' },
-      },
-      setConfig: vi.fn(),
-      evalId: 'test-eval-id',
-      setAuthor: vi.fn(),
-      filteredResultsCount: 10,
-      totalResultsCount: 15,
-      highlightedResultsCount: 2,
-      userRatedResultsCount: 5,
-      filters: {
-        appliedCount: 0,
-        values: {},
-      },
-      removeFilter: vi.fn(),
-      filterMode: 'user-rated',
-      setFilterMode: vi.fn(),
-    });
-
-    renderWithRouter(
-      <ResultsView
-        recentEvals={mockRecentEvals}
-        onRecentEvalSelected={mockOnRecentEvalSelected}
-        defaultEvalId="test-eval-id"
-      />,
-    );
-
-    const filterModeSelector = screen.getByTestId('filter-mode-selector');
-    expect(filterModeSelector).toBeInTheDocument();
-    expect(filterModeSelector).toHaveTextContent('Filter Mode Selector: user-rated');
-  });
-});
-describe('ResultsView User-Rated Badge display', () => {
-  const mockOnRecentEvalSelected = vi.fn();
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-
-    mockUseFilterMode.mockReturnValue({
-      filterMode: 'all',
-      setFilterMode: vi.fn(),
-    });
-
-    vi.mocked(useResultsViewSettingsStore).mockReturnValue({
-      setInComparisonMode: vi.fn(),
-      columnStates: {},
-      setColumnState: vi.fn(),
-      maxTextLength: 100,
-      wordBreak: 'break-word',
-      showInferenceDetails: true,
-      comparisonEvalIds: [],
-      setComparisonEvalIds: vi.fn(),
-      hiddenVarNamesBySchema: {},
-      setHiddenVarNamesForSchema: vi.fn(),
-    });
-  });
-
-  it('should display a purple badge with the correct count and tooltip when userRatedResultsCount is greater than 0', async () => {
-    const userRatedResultsCount: number = 5;
-    vi.mocked(useTableStore).mockReturnValue({
-      author: 'Test Author',
-      table: {
-        head: {
-          prompts: [
-            {
-              label: 'Test Prompt 1',
-              provider: 'openai:gpt-4',
-              raw: 'Test prompt 1',
-            },
-            {
-              label: 'Test Prompt 2',
-              provider: 'openai:gpt-3.5-turbo',
-              raw: 'Test prompt 2',
-            },
-          ],
-          vars: ['input'],
-        },
-        body: [],
-      },
-      config: {
-        description: 'Test Evaluation',
-        sharing: true,
-        tags: { env: 'test' },
-      },
-      setConfig: vi.fn(),
-      evalId: 'test-eval-id',
-      setAuthor: vi.fn(),
-      filteredResultsCount: 10,
-      totalResultsCount: 15,
-      highlightedResultsCount: 2,
-      userRatedResultsCount: userRatedResultsCount,
-      filters: {
-        appliedCount: 0,
-        values: {},
-      },
-      removeFilter: vi.fn(),
-      filterMode: 'all',
-      setFilterMode: vi.fn(),
-    });
-
-    renderWithRouter(
-      <ResultsView
-        recentEvals={mockRecentEvals}
-        onRecentEvalSelected={mockOnRecentEvalSelected}
-        defaultEvalId="test-eval-id"
-      />,
-    );
-
-    // Find the badge by its text content
-    const badge = screen.getByText(`${userRatedResultsCount} user-rated`);
-    expect(badge).toBeInTheDocument();
-
-    // Verify it has the purple styling classes
-    expect(badge).toHaveClass('bg-purple-50');
-    expect(badge).toHaveClass('text-purple-700');
-  });
-});
-
-describe('ResultsView Duration Display', () => {
-  const mockOnRecentEvalSelected = vi.fn();
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(1100);
-
-    mockUseFilterMode.mockReturnValue({
-      filterMode: 'all',
-      setFilterMode: vi.fn(),
-    });
-
-    vi.mocked(useResultsViewSettingsStore).mockReturnValue({
-      setInComparisonMode: vi.fn(),
-      columnStates: {},
-      setColumnState: vi.fn(),
-      maxTextLength: 100,
-      wordBreak: 'break-word',
-      showInferenceDetails: true,
-      comparisonEvalIds: [],
-      setComparisonEvalIds: vi.fn(),
-      hiddenVarNamesBySchema: {},
-      setHiddenVarNamesForSchema: vi.fn(),
-    });
-  });
-
-  it('should display duration chip when stats.durationMs is available', async () => {
-    vi.mocked(useTableStore).mockReturnValue({
-      author: 'Test Author',
-      table: {
-        head: {
-          prompts: [{ label: 'Test', provider: 'openai:gpt-4', raw: 'Test' }],
-          vars: ['input'],
-        },
-        body: [],
-      },
-      config: { description: 'Test Evaluation' },
-      setConfig: vi.fn(),
-      evalId: 'test-eval-id',
-      setAuthor: vi.fn(),
-      filteredResultsCount: 10,
-      totalResultsCount: 15,
-      highlightedResultsCount: 0,
-      filters: { appliedCount: 0, values: {} },
-      removeFilter: vi.fn(),
-      stats: { successes: 10, failures: 5, errors: 0, tokenUsage: {} as any, durationMs: 45000 },
-    });
-
-    renderWithRouter(
-      <ResultsView
-        recentEvals={mockRecentEvals}
-        onRecentEvalSelected={mockOnRecentEvalSelected}
-        defaultEvalId="test-eval-id"
-      />,
-    );
-
-    // Should display formatted duration (45000ms = 45.0s)
-    // Duration appears in both the interactive chips and the print-only property grid
-    await waitFor(() => {
-      expect(screen.getAllByText('45.0s').length).toBeGreaterThanOrEqual(1);
-    });
-  });
-
-  it('should not display duration chip when stats.durationMs is not available', async () => {
-    vi.mocked(useTableStore).mockReturnValue({
-      author: 'Test Author',
-      table: {
-        head: {
-          prompts: [{ label: 'Test', provider: 'openai:gpt-4', raw: 'Test' }],
-          vars: ['input'],
-        },
-        body: [],
-      },
-      config: { description: 'Test Evaluation' },
-      setConfig: vi.fn(),
-      evalId: 'test-eval-id',
-      setAuthor: vi.fn(),
-      filteredResultsCount: 10,
-      totalResultsCount: 15,
-      highlightedResultsCount: 0,
-      filters: { appliedCount: 0, values: {} },
-      removeFilter: vi.fn(),
-      stats: null,
-    });
-
-    renderWithRouter(
-      <ResultsView
-        recentEvals={mockRecentEvals}
-        onRecentEvalSelected={mockOnRecentEvalSelected}
-        defaultEvalId="test-eval-id"
-      />,
-    );
-
-    // Duration chip should not be present
-    expect(screen.queryByText(/^\d+(\.\d+)?(ms|s|m|h)/)).toBeNull();
-  });
-
-  it('should format duration correctly for milliseconds', async () => {
-    vi.mocked(useTableStore).mockReturnValue({
-      author: 'Test Author',
-      table: {
-        head: {
-          prompts: [{ label: 'Test', provider: 'openai:gpt-4', raw: 'Test' }],
-          vars: ['input'],
-        },
-        body: [],
-      },
-      config: { description: 'Test Evaluation' },
-      setConfig: vi.fn(),
-      evalId: 'test-eval-id',
-      setAuthor: vi.fn(),
-      filteredResultsCount: 10,
-      totalResultsCount: 15,
-      highlightedResultsCount: 0,
-      filters: { appliedCount: 0, values: {} },
-      removeFilter: vi.fn(),
-      stats: { successes: 10, failures: 5, errors: 0, tokenUsage: {} as any, durationMs: 500 },
-    });
-
-    renderWithRouter(
-      <ResultsView
-        recentEvals={mockRecentEvals}
-        onRecentEvalSelected={mockOnRecentEvalSelected}
-        defaultEvalId="test-eval-id"
-      />,
-    );
-
-    // Should display 500ms (appears in both chip and print-only grid)
-    await waitFor(() => {
-      expect(screen.getAllByText('500ms').length).toBeGreaterThanOrEqual(1);
-    });
-  });
-
-  it('should format duration correctly for minutes', async () => {
-    vi.mocked(useTableStore).mockReturnValue({
-      author: 'Test Author',
-      table: {
-        head: {
-          prompts: [{ label: 'Test', provider: 'openai:gpt-4', raw: 'Test' }],
-          vars: ['input'],
-        },
-        body: [],
-      },
-      config: { description: 'Test Evaluation' },
-      setConfig: vi.fn(),
-      evalId: 'test-eval-id',
-      setAuthor: vi.fn(),
-      filteredResultsCount: 10,
-      totalResultsCount: 15,
-      highlightedResultsCount: 0,
-      filters: { appliedCount: 0, values: {} },
-      removeFilter: vi.fn(),
-      stats: { successes: 10, failures: 5, errors: 0, tokenUsage: {} as any, durationMs: 125000 },
-    });
-
-    renderWithRouter(
-      <ResultsView
-        recentEvals={mockRecentEvals}
-        onRecentEvalSelected={mockOnRecentEvalSelected}
-        defaultEvalId="test-eval-id"
-      />,
-    );
-
-    // Should display 2m 5s (125000ms)
-    await waitFor(() => {
-      expect(screen.getAllByText('2m 5s').length).toBeGreaterThanOrEqual(1);
-    });
-  });
-
-  it('should handle edge case where seconds round to 60', async () => {
-    vi.mocked(useTableStore).mockReturnValue({
-      author: 'Test Author',
-      table: {
-        head: {
-          prompts: [{ label: 'Test', provider: 'openai:gpt-4', raw: 'Test' }],
-          vars: ['input'],
-        },
-        body: [],
-      },
-      config: { description: 'Test Evaluation' },
-      setConfig: vi.fn(),
-      evalId: 'test-eval-id',
-      setAuthor: vi.fn(),
-      filteredResultsCount: 10,
-      totalResultsCount: 15,
-      highlightedResultsCount: 0,
-      filters: { appliedCount: 0, values: {} },
-      removeFilter: vi.fn(),
-      // 119500ms = 1m 59.5s, which rounds to 60s, should display as 2m
-      stats: { successes: 10, failures: 5, errors: 0, tokenUsage: {} as any, durationMs: 119500 },
-    });
-
-    renderWithRouter(
-      <ResultsView
-        recentEvals={mockRecentEvals}
-        onRecentEvalSelected={mockOnRecentEvalSelected}
-        defaultEvalId="test-eval-id"
-      />,
-    );
-
-    // Should display 2m (not "1m 60s")
-    await waitFor(() => {
-      expect(screen.getAllByText('2m').length).toBeGreaterThanOrEqual(1);
-    });
-  });
-
-  it('should format duration correctly for hours', async () => {
-    vi.mocked(useTableStore).mockReturnValue({
-      author: 'Test Author',
-      table: {
-        head: {
-          prompts: [{ label: 'Test', provider: 'openai:gpt-4', raw: 'Test' }],
-          vars: ['input'],
-        },
-        body: [],
-      },
-      config: { description: 'Test Evaluation' },
-      setConfig: vi.fn(),
-      evalId: 'test-eval-id',
-      setAuthor: vi.fn(),
-      filteredResultsCount: 10,
-      totalResultsCount: 15,
-      highlightedResultsCount: 0,
-      filters: { appliedCount: 0, values: {} },
-      removeFilter: vi.fn(),
-      // 3661000ms = 1h 1m 1s (should display as 1h 1m)
-      stats: { successes: 10, failures: 5, errors: 0, tokenUsage: {} as any, durationMs: 3661000 },
-    });
-
-    renderWithRouter(
-      <ResultsView
-        recentEvals={mockRecentEvals}
-        onRecentEvalSelected={mockOnRecentEvalSelected}
-        defaultEvalId="test-eval-id"
-      />,
-    );
-
-    await waitFor(() => {
-      expect(screen.getAllByText('1h 1m').length).toBeGreaterThanOrEqual(1);
-    });
-  });
-
-  it('should display 0ms for zero duration', async () => {
-    vi.mocked(useTableStore).mockReturnValue({
-      author: 'Test Author',
-      table: {
-        head: {
-          prompts: [{ label: 'Test', provider: 'openai:gpt-4', raw: 'Test' }],
-          vars: ['input'],
-        },
-        body: [],
-      },
-      config: { description: 'Test Evaluation' },
-      setConfig: vi.fn(),
-      evalId: 'test-eval-id',
-      setAuthor: vi.fn(),
-      filteredResultsCount: 10,
-      totalResultsCount: 15,
-      highlightedResultsCount: 0,
-      filters: { appliedCount: 0, values: {} },
-      removeFilter: vi.fn(),
-      stats: { successes: 10, failures: 5, errors: 0, tokenUsage: {} as any, durationMs: 0 },
-    });
-
-    renderWithRouter(
-      <ResultsView
-        recentEvals={mockRecentEvals}
-        onRecentEvalSelected={mockOnRecentEvalSelected}
-        defaultEvalId="test-eval-id"
-      />,
-    );
-
-    await waitFor(() => {
-      expect(screen.getAllByText('0ms').length).toBeGreaterThanOrEqual(1);
-    });
   });
 
   it.each([
-    { value: NaN, label: 'NaN' },
-    { value: Infinity, label: 'Infinity' },
-    { value: -5000, label: 'negative' },
-  ])('should not display duration chip when durationMs is $label', async ({ value }) => {
-    vi.mocked(useTableStore).mockReturnValue({
-      author: 'Test Author',
-      table: {
-        head: {
-          prompts: [{ label: 'Test', provider: 'openai:gpt-4', raw: 'Test' }],
-          vars: ['input'],
-        },
-        body: [],
-      },
-      config: { description: 'Test Evaluation' },
-      setConfig: vi.fn(),
-      evalId: 'test-eval-id',
-      setAuthor: vi.fn(),
-      filteredResultsCount: 10,
-      totalResultsCount: 15,
-      highlightedResultsCount: 0,
-      filters: { appliedCount: 0, values: {} },
-      removeFilter: vi.fn(),
-      stats: { successes: 10, failures: 5, errors: 0, tokenUsage: {} as any, durationMs: value },
-    });
-
-    renderWithRouter(
-      <ResultsView
-        recentEvals={mockRecentEvals}
-        onRecentEvalSelected={mockOnRecentEvalSelected}
-        defaultEvalId="test-eval-id"
-      />,
-    );
-
-    expect(screen.queryByText(/^\d+(\.\d+)?(ms|s|m|h)/)).toBeNull();
+    { input: table([1, 1]), reason: /same binary edge value/ },
+    { input: table([0, 0]), reason: /same binary edge value/ },
+    { input: table([NaN, NaN]), reason: /at least one valid numeric score/ },
+    { input: table([0.8]), reason: /at least two prompts/ },
+  ])('explains $reason on demand', async ({ input, reason }) => {
+    useTableStore.setState({ table: input });
+    renderView();
+    expect(unavailable()).not.toBeInTheDocument();
+    await show();
+    expect(unavailable()).toBeVisible();
+    expect(screen.getByText(reason)).toBeVisible();
+    await userEvent.click(screen.getByRole('button', { name: 'Hide Charts' }));
+    expect(unavailable()).not.toBeInTheDocument();
   });
 
-  it('should format hours-only duration without minutes', async () => {
-    vi.mocked(useTableStore).mockReturnValue({
-      author: 'Test Author',
-      table: {
-        head: {
-          prompts: [{ label: 'Test', provider: 'openai:gpt-4', raw: 'Test' }],
-          vars: ['input'],
-        },
-        body: [],
-      },
-      config: { description: 'Test Evaluation' },
-      setConfig: vi.fn(),
-      evalId: 'test-eval-id',
-      setAuthor: vi.fn(),
-      filteredResultsCount: 10,
-      totalResultsCount: 15,
-      highlightedResultsCount: 0,
-      filters: { appliedCount: 0, values: {} },
-      removeFilter: vi.fn(),
-      // 7200000ms = 2h exactly
-      stats: { successes: 10, failures: 5, errors: 0, tokenUsage: {} as any, durationMs: 7200000 },
-    });
-
-    renderWithRouter(
-      <ResultsView
-        recentEvals={mockRecentEvals}
-        onRecentEvalSelected={mockOnRecentEvalSelected}
-        defaultEvalId="test-eval-id"
-      />,
-    );
-
-    await waitFor(() => {
-      expect(screen.getAllByText('2h').length).toBeGreaterThanOrEqual(1);
-    });
+  it('opens eligible charts when switching from an ineligible evaluation', async () => {
+    useTableStore.setState({ table: table([0.8]) });
+    renderView();
+    expect(screen.getByRole('button', { name: 'Show Charts' })).toBeVisible();
+    act(() => useTableStore.setState({ evalId: 'next', table: table([0, 1]) }));
+    expect(await screen.findByRole('button', { name: 'Hide Charts' })).toBeVisible();
   });
 
-  it('should display duration badge with total time when redteam duration fields are present', async () => {
-    vi.mocked(useTableStore).mockReturnValue({
-      author: 'Test Author',
-      table: {
-        head: {
-          prompts: [{ label: 'Test', provider: 'openai:gpt-4', raw: 'Test' }],
-          vars: ['input'],
-        },
-        body: [],
-      },
-      config: { description: 'Test Evaluation' },
-      setConfig: vi.fn(),
-      evalId: 'test-eval-id',
-      setAuthor: vi.fn(),
-      filteredResultsCount: 10,
-      totalResultsCount: 15,
-      highlightedResultsCount: 0,
-      filters: { appliedCount: 0, values: {} },
-      removeFilter: vi.fn(),
-      stats: {
-        successes: 10,
-        failures: 5,
-        errors: 0,
-        tokenUsage: {} as any,
-        durationMs: 600000,
-        generationDurationMs: 360000,
-        evaluationDurationMs: 240000,
-      },
-    });
-
-    renderWithRouter(
-      <ResultsView
-        recentEvals={mockRecentEvals}
-        onRecentEvalSelected={mockOnRecentEvalSelected}
-        defaultEvalId="test-eval-id"
-      />,
-    );
-
-    // Badge shows total duration (600000ms = 10m)
-    await waitFor(() => {
-      expect(screen.getAllByText('10m').length).toBeGreaterThanOrEqual(1);
-    });
+  it('omits chart controls and charts for eligible red-team scores', () => {
+    useTableStore.setState({ config: { redteam: { plugins: [], strategies: [] } } });
+    renderView();
+    expect(screen.getByRole('searchbox')).toBeVisible();
+    expect(screen.queryByRole('button', { name: /charts/i })).not.toBeInTheDocument();
+    expect(document.querySelector('canvas')).toBeNull();
   });
 });
 
-describe('ResultsView Browser History', () => {
-  const mockOnRecentEvalSelected = vi.fn();
+describe('details', () => {
+  const trigger = () => screen.getByRole('button', { name: 'More evaluation details' });
+  const details = () => screen.getByRole('dialog', { name: 'Evaluation details' });
 
-  beforeEach(() => {
-    vi.clearAllMocks();
-
-    vi.mocked(useResultsViewSettingsStore).mockReturnValue({
-      setInComparisonMode: vi.fn(),
-      columnStates: {},
-      setColumnState: vi.fn(),
-      maxTextLength: 100,
-      wordBreak: 'break-word',
-      showInferenceDetails: true,
-      comparisonEvalIds: [],
-      setComparisonEvalIds: vi.fn(),
-      hiddenVarNamesBySchema: {},
-      setHiddenVarNamesForSchema: vi.fn(),
+  it('shows the total duration and metadata, copies the current ID and restores focus on Escape', async () => {
+    const user = userEvent.setup();
+    const write = vi.spyOn(navigator.clipboard, 'writeText');
+    useTableStore.setState({
+      stats: {
+        ...stats,
+        durationMs: 45000,
+        generationDurationMs: 30000,
+        evaluationDurationMs: 15000,
+      },
     });
-
-    vi.mocked(useTableStore).mockReturnValue({
-      author: 'Test Author',
-      table: {
-        head: {
-          prompts: [
-            {
-              label: 'Test Prompt 1',
-              provider: 'openai:gpt-4',
-              raw: 'Test prompt 1',
-            },
-          ],
-          vars: ['input'],
-        },
-        body: [],
-      },
-      config: {
-        description: 'Test Evaluation',
-        sharing: true,
-        tags: { env: 'test' },
-      },
-      setConfig: vi.fn(),
-      evalId: 'test-eval-id',
-      setAuthor: vi.fn(),
-      filteredResultsCount: 10,
-      totalResultsCount: 15,
-      highlightedResultsCount: 2,
-      filters: {
-        appliedCount: 0,
-        values: {},
-      },
-      filterMode: 'all',
-      setFilterMode: vi.fn(),
-      removeFilter: vi.fn(),
-    });
+    renderView();
+    await user.click(trigger());
+    const panel = within(details());
+    expect(panel.getByText('First author')).toBeVisible();
+    expect(panel.getByText('45.0s')).toBeVisible();
+    expect(panel.getByText('env: test')).toBeVisible();
+    expect(panel.getByRole('button', { name: /^DATE/ })).toBeVisible();
+    await user.click(panel.getByRole('button', { name: /^ID/ }));
+    expect(write).toHaveBeenCalledWith('current');
+    expect(showToast).toHaveBeenCalledWith('Eval ID copied to clipboard', 'success');
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(trigger()).toHaveFocus();
   });
 
-  it('should render without navigating unnecessarily on mount', async () => {
-    // Mounting ResultsView should not create a replacement navigation entry before
-    // the user changes search/view state.
+  it('distinguishes missing duration from zero in the summary', () => {
+    renderView();
+    expect(screen.queryByText('DURATION')).not.toBeInTheDocument();
+    act(() => useTableStore.setState({ stats: { ...stats, durationMs: 0 } }));
+    expect(screen.getByText('DURATION').parentElement).toHaveTextContent('0ms');
+  });
 
-    mockNavigate.mockClear();
-
-    renderWithRouter(
-      <ResultsView
-        recentEvals={mockRecentEvals}
-        onRecentEvalSelected={mockOnRecentEvalSelected}
-        defaultEvalId="test-eval-id"
-      />,
+  it('commits the edited author only after a successful save', async () => {
+    request.mockResolvedValueOnce(Response.json({}, { status: 500 }));
+    renderView();
+    await userEvent.click(trigger());
+    const panel = within(details());
+    const save = async () => {
+      await userEvent.click(panel.getByRole('button', { name: /^AUTHOR/ }));
+      const input = panel.getByPlaceholderText('email@example.com');
+      await userEvent.clear(input);
+      await userEvent.paste('new@example.com');
+      await userEvent.click(panel.getByRole('button', { name: 'Save' }));
+    };
+    await save();
+    expect(showToast).toHaveBeenCalledWith('Failed to update eval author', 'error');
+    expect(useTableStore.getState().author).toBe('First author');
+    await save();
+    expect(request).toHaveBeenLastCalledWith(
+      '/api/eval/current/author',
+      expect.objectContaining({
+        method: 'PATCH',
+        body: JSON.stringify({ author: 'new@example.com' }),
+      }),
     );
-
-    // Component should mount successfully
-    expect(screen.getByText('Results Table')).toBeInTheDocument();
-
-    expect(mockNavigate).not.toHaveBeenCalled();
+    expect(within(details()).getByText('new@example.com')).toBeVisible();
+    expect(useTableStore.getState().author).toBe('new@example.com');
   });
 });
