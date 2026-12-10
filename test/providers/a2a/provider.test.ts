@@ -614,3 +614,28 @@ describe('A2A transforms', () => {
     expect((await provider({ transformResponse }).callApi('hi')).error).toContain(error);
   });
 });
+
+it.each([false, true])(
+  'retains the first artifact context with preceding task %s',
+  async (precedingTask) => {
+    const update = (contextId: string, text: string, append: boolean) => ({
+      artifactUpdate: {
+        contextId,
+        taskId: 'task-1',
+        append,
+        artifact: { artifactId: 'answer', parts: [{ text }] },
+      },
+    });
+    stream(
+      ...(precedingTask ? [{ task: workingTask }] : []),
+      update('first', 'hello ', false),
+      update('later', 'world', true),
+      { statusUpdate: { taskId: 'task-1', status: completedTask.status, final: true } },
+    );
+    expect(await provider({ mode: 'stream' }).callApi('hi')).toMatchObject({
+      output: 'hello world',
+      sessionId: 'first',
+      metadata: { a2a: { contextId: 'first' } },
+    });
+  },
+);
