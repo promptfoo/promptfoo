@@ -89,6 +89,21 @@ describe.each([
     expect((await ask()).output).toBe('reply 2');
   });
 
+  it.each(['1', '0'])(
+    'writes a labeled reply with the configured TTL of %s seconds',
+    async (ttl) => {
+      mockProcessEnv({ PROMPTFOO_CACHE_TTL: ttl });
+      const set = vi.spyOn(getCache(), 'set');
+      const provider = new Provider(model, { label: 'tenant' });
+      expect((await provider.callApi(prompt)).output).toBe('reply 1');
+      if (ttl === '1') {
+        expect(set).toHaveBeenCalledWith(expect.any(String), expect.any(String), 1000);
+      } else {
+        expect(set).toHaveBeenCalledWith(expect.any(String), expect.any(String));
+      }
+    },
+  );
+
   it('expires an unlabeled reply after one second and keeps the replacement indefinitely at TTL zero', async () => {
     const now = vi.spyOn(Date, 'now').mockReturnValue(1000);
     mockProcessEnv({ PROMPTFOO_CACHE_TTL: '1' });

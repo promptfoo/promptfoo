@@ -119,7 +119,7 @@ describe('Azure chat requests', () => {
       'extensions/chat',
       { apiBaseUrl: 'https://models.example/', apiHost: 'ignored' },
     ],
-    ['data_sources', 'chat', { apiHost: 'https://models.example/' }],
+    ['data_sources', 'extensions/chat', { apiHost: 'https://models.example/' }],
   ] as const)(
     'routes %s searches and returns the assistant choice',
     async (field, path, endpoint) => {
@@ -147,6 +147,22 @@ describe('Azure chat requests', () => {
       expect(result).toMatchObject({ output: 'answer', logProbs: [-0.3] });
     },
   );
+
+  it.each([
+    ['writer', 'v1'],
+    ['gpt-6.2-astra', undefined],
+  ] as const)('keeps modern data sources on the v1 route for %s', async (modelName, apiVersion) => {
+    const sources = [{ type: 'azure_search' }];
+    reply({ role: 'assistant', content: 'answer' });
+    const result = await chat('writer', { modelName, apiVersion }).callApi('hello', {
+      prompt: { ...prompt, config: { data_sources: sources } },
+      vars: {},
+    });
+    const [request] = http.mock.calls[0];
+    expect(request.url).toBe('https://models.example/openai/v1/chat/completions');
+    expect((await request.json()).data_sources).toEqual(sources);
+    expect(result.output).toBe('answer');
+  });
 
   it.each(['writer', 'o1-preview'])(
     'omits unset generation parameters for %s with omitDefaults',

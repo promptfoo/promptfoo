@@ -80,6 +80,18 @@ describe('Azure embeddings', () => {
       cachedUsage: { cached: 10, total: 10 },
     },
     { name: 'without usage', missing: { data: [{}] }, freshUsage: {}, cachedUsage: {} },
+    {
+      name: 'with an empty embedding',
+      missing: { data: [{ embedding: [] }], usage: { prompt_tokens: 7, total_tokens: 7 } },
+      freshUsage: { prompt: 7, total: 7 },
+      cachedUsage: { cached: 7, total: 7 },
+    },
+    {
+      name: 'with a string embedding',
+      missing: { data: [{ embedding: 'invalid' }] },
+      freshUsage: {},
+      cachedUsage: {},
+    },
   ])(
     'reports a missing vector $name and evicts the malformed reply on replay',
     async ({ missing, freshUsage, cachedUsage }) => {

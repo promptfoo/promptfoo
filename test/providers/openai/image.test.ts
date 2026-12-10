@@ -224,6 +224,19 @@ describe('generated images, dimensions and prices', () => {
     },
   );
 
+  it('skips malformed and empty image fields among valid images', async () => {
+    fetchImage.mockResolvedValue(
+      Response.json({
+        data: [{ b64_json: 'AA==' }, { b64_json: 123 }, null, { url: 123 }, { url: '' }, { url }],
+      }),
+    );
+    const result = await create('chatgpt-image-latest').callApi(prompt);
+    expect(result.images).toEqual([
+      { data: 'data:image/png;base64,AA==', mimeType: 'image/png' },
+      { data: url, mimeType: 'image/png' },
+    ]);
+  });
+
   it('uses the latest alias token rates and returns JPEG assets', async () => {
     fetchImage.mockResolvedValue(
       Response.json({

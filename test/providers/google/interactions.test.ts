@@ -5,7 +5,7 @@ import { GoogleAuth, JWT } from 'google-auth-library';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { setBlobStorageProvider } from '../../../src/blobs';
 import { FilesystemBlobStorageProvider } from '../../../src/blobs/filesystemProvider';
-import { getCache, withCacheEnabled } from '../../../src/cache';
+import * as cache from '../../../src/cache';
 import cliState from '../../../src/cliState';
 import { loadApiProvider } from '../../../src/providers';
 import { GoogleInteractionsProvider } from '../../../src/providers/google/interactions';
@@ -964,6 +964,20 @@ describe('Robotics generation controls', () => {
 });
 
 describe('managed tools', () => {
+  it('ignores an output error before the latest managed tool and preserves the final output', async () => {
+    reply(
+      complete(
+        { type: 'model_output', error: { message: 'stale output error' } },
+        { type: 'tool_call' },
+        { type: 'tool_result' },
+        output(text('successful response')),
+      ),
+    );
+    const result = await robot({ passthrough: { tools: search } }).callApi('Edit');
+    expect(result.error).toBeUndefined();
+    expect(result.output).toBe('successful response');
+  });
+
   const configured = { tools: [{ googleSearch: {} }] };
   const mcp = { mcp: { enabled: true } };
   const managed = { passthrough: { tools: search } };
@@ -1439,11 +1453,28 @@ describe('authentication and endpoint ownership', () => {
 });
 
 describe('polling and cache policy', () => {
+  it('does not charge for a completed poll reported as cached by the transport', async () => {
+    const fetch = cache.fetchWithCache;
+    vi.spyOn(cache, 'fetchWithCache')
+      .mockImplementationOnce(fetch)
+      .mockImplementationOnce(async (...args) => ({ ...(await fetch(...args)), cached: true }));
+    reply(pending);
+    reply({
+      ...complete(output(video, text('cached answer'))),
+      usage: { total_input_tokens: 10, total_output_tokens: 20 },
+    });
+    const result = await omni({ timeoutMs: 5000, cost: 0.01 }).callApi('Edit');
+    expect(result).toMatchObject({ output: 'cached answer', cached: true });
+    expect(result.cost).toBeUndefined();
+  });
+
   it('submits and polls afresh even when identical requests could be cached', async () => {
-    const write = vi.spyOn(getCache(), 'set');
+    const write = vi.spyOn(cache.getCache(), 'set');
     const target = omni({ timeoutMs: 5000, cost: 0.02, passthrough: { model: 'deployment' } });
     const run = () =>
-      withCacheEnabled(true, () => target.callApi('Edit', context({ cost: 0, outputCost: 0.01 })));
+      cache.withCacheEnabled(true, () =>
+        target.callApi('Edit', context({ cost: 0, outputCost: 0.01 })),
+      );
     const result = (caption: string) => ({
       ...complete(output(video, text(caption))),
       usage: { total_input_tokens: 10, total_output_tokens: 20 },

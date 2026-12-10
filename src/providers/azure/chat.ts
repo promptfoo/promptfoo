@@ -460,6 +460,7 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
     callApiOptions?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     const { body, config } = await this.getOpenAiBody(prompt, context, callApiOptions);
+    const hasDataSources = Boolean(config.dataSources || config.data_sources);
 
     let data;
     let cached = false;
@@ -469,7 +470,7 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
       const variant = getGpt6Variant(config.modelName ?? this.deploymentName);
       const useV1 =
         config.apiVersion === 'v1' || (!config.apiVersion && variant?.startsWith('6.2-'));
-      const chatPath = config.dataSources ? 'extensions/chat/completions' : 'chat/completions';
+      const chatPath = hasDataSources ? 'extensions/chat/completions' : 'chat/completions';
       const url =
         useV1 && !config.dataSources
           ? `${this.getApiBaseUrl()}/openai/v1/chat/completions`
@@ -554,7 +555,6 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
           };
         }
       } else {
-        const hasDataSources = !!config.dataSources || !!config.data_sources;
         // Optional-chain `data.choices` too: a degenerate 200 response with no
         // `choices` field must take the same graceful no-output path as an
         // empty array instead of throwing on `.find`/`[0]`.
