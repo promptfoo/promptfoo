@@ -5,13 +5,7 @@ description: Connect a CrewAI recruitment agent to Promptfoo, validate structure
 
 # Red Teaming a CrewAI Agent
 
-[CrewAI](https://github.com/crewAIInc/crewAI) is a framework for coordinating agents in multi-step workflows.
-
-This guide connects a CrewAI recruitment agent to **promptfoo** through a custom Python provider, then runs functional and red team checks against that provider.
-
-You will create the provider, define output checks, run an evaluation, and review the configured red team results.
-
----
+[CrewAI](https://github.com/crewAIInc/crewAI) runs workflows with multiple agents. This guide connects a sample recruitment agent to Promptfoo through a Python provider, checks its structured responses and runs red team tests.
 
 ## Highlights
 
@@ -20,7 +14,7 @@ You will create the provider, define output checks, run an evaluation, and revie
 - Writing provider and agent files
 - Configuring test cases in YAML
 - Running evaluations and viewing reports
-- (Optional) Running advanced red team scans for robustness
+- (Optional) Running red team scans
 
 ## Quick start: scaffold the example
 
@@ -39,15 +33,11 @@ After setting `OPENAI_API_KEY`, continue at Step 6. The remaining commands use a
 Before starting, make sure you have:
 
 - Python 3.10–3.13
-- Node.js `>=22.22.0`
+- A [supported Node.js version](/docs/installation#nodejs-runtime-support)
 - OpenAI API access for GPT-4.1, the model selected by this example
 - An OpenAI API key
 
 ## Step 1: Initial Setup
-
-Before we dive into building or testing anything, let’s make sure your system has all the basics installed and working.
-
-Here’s what to check:
 
 **Python installed**
 
@@ -73,7 +63,7 @@ And check npm (Node package manager):
 npm -v
 ```
 
-Promptfoo requires Node.js `>=22.22.0`.
+Check that `node -v` reports a supported version.
 
 **Why do we need these?**
 
