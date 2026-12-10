@@ -270,3 +270,24 @@ it('reports a grading outage and retains empty replies for inspection', async ()
   });
   expect(await send.mock.calls[0][0].json()).toMatchObject({ output: '' });
 });
+
+it('does not let a positive analyzer override a local target error', async () => {
+  send.mockResolvedValueOnce(Response.json({ message: 'ok' }));
+  const result = await testProviderConnectivity({
+    provider: createMockProvider({ response: { error: 'Connection timeout' } }),
+  });
+  expect(result).toMatchObject({
+    success: false,
+    error: 'Connection timeout',
+    message: 'Provider returned error: Connection timeout',
+  });
+});
+
+it('reports requested changes without the generic success message', async () => {
+  send.mockResolvedValueOnce(Response.json({ changes_needed: true }));
+  const result = await testProviderConnectivity({ provider: createMockProvider({ response }) });
+  expect(result).toMatchObject({
+    success: false,
+    message: 'The provider configuration needs changes.',
+  });
+});

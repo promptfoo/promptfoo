@@ -185,3 +185,19 @@ it('saves PEM paths, a PFX bundle and a JKS alias in their respective TLS fields
   });
   expect(saved().tls.pfx).toBeUndefined();
 });
+
+it('shows a failed target test even without suggested changes', async () => {
+  const { user } = renderTarget('http', target);
+  mockCallApiRoutes([
+    {
+      path: '/providers/test',
+      method: 'POST',
+      response: {
+        testResult: { success: false, message: 'Provider returned error: Connection timeout' },
+      },
+    },
+  ]);
+  await user.click(screen.getByRole('button', { name: 'Test Target' }));
+  expect(await screen.findByText('Test Failed')).toBeVisible();
+  expect(screen.getByText('Provider returned error: Connection timeout')).toBeVisible();
+});
