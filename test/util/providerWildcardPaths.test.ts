@@ -99,13 +99,7 @@ describe('wildcards for basename script provider IDs', () => {
       // The CLI filters raw declarations before constructing providers.
       for (const id of [`${prefix}:./model.${extension}`, `file://./model.${extension}`]) {
         const excluded: { id: string; label?: string; basePath?: string }[] = [];
-        filterProviderConfigs(
-          [{ id, config: { basePath, apiKey: 'fake' } }],
-          'other',
-          excluded,
-          directory,
-        );
-        expect(excluded).toEqual([{ id, basePath }]);
+        filterProviderConfigs([id], 'other', excluded, basePath);
         const remaining = [other];
         excludedProviderIdentities.set(remaining, excluded);
         const match = createTestProviderFilter(remaining, true);
@@ -115,6 +109,31 @@ describe('wildcards for basename script provider IDs', () => {
       const selected = filterProviders(all, '^other$');
       expect(selected).toEqual([other]);
       expect(createTestProviderFilter(selected, true)(other, refs)).toBe(false);
+    });
+
+    it('keeps aliases selectable when a different script has an explicit ID', () => {
+      const basePath = path.join(directory, 'first');
+      const id = `${prefix}:./model.${extension}`;
+      const owner = new Provider(`./model.${extension}`, { id, config: { basePath } });
+      const alias = `${prefix}:model.${extension}`;
+      const other = createMockProvider({ id: 'other' });
+      providerDeclarations.set(other, { ids: [alias], defaultHeaders: new Map() });
+      const all = [owner, other];
+      expect(createTestProviderFilter(all, true)(other, [alias])).toBe(true);
+      expect(createTestProviderFilter(filterProviders(all, '^other$'), true)(other, [alias])).toBe(
+        true,
+      );
+      const excluded: { id: string; label?: string; basePath?: string }[] = [];
+      filterProviderConfigs(
+        [{ id, config: { basePath, apiKey: 'fake' } }],
+        'other',
+        excluded,
+        directory,
+      );
+      expect(excluded).toEqual([{ id, basePath }]);
+      const remaining = [other];
+      excludedProviderIdentities.set(remaining, excluded);
+      expect(createTestProviderFilter(remaining, true)(other, [alias])).toBe(true);
     });
 
     it.each(['forward-slashes', 'dot-segment', 'forward-dot'])(

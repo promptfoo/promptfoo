@@ -212,9 +212,13 @@ export function createTestProviderFilter(
       );
       if (
         !selected.size &&
-        !excluded?.some(({ id, label, basePath }) => {
+        !excluded?.some(({ id, label, basePath, implicitId }) => {
           if (matchesIdentity(id, label, basePath)) {
             return true;
+          }
+          // Object declarations and instantiated providers already have an ID.
+          if (!implicitId) {
+            return false;
           }
           const script = excludedScriptId(id, typeof basePath === 'string' ? basePath : undefined);
           return script !== undefined && matchesIdentity(script, undefined, basePath);
