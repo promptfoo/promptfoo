@@ -13,6 +13,7 @@ import { ReplicateProvider } from '../../src/providers/replicate';
 import { WatsonXProvider } from '../../src/providers/watsonx';
 import { GenAIAttributes, PromptfooAttributes } from '../../src/tracing/genaiTracer';
 import { registerTracerProvider } from '../../src/tracing/tracerProvider';
+import { mockHttp } from '../providers/mockHttp';
 
 import type { CallApiContextParams, ProviderResponse } from '../../src/types';
 
@@ -165,3 +166,35 @@ for (const testCase of cases) {
     });
   });
 }
+
+describe('Cohere v2 generation status', () => {
+  const fetch = mockHttp('COHERE_');
+
+  it.each([
+    ['MAX_TOKENS', 'length', SpanStatusCode.OK],
+    ['ERROR', 'error', SpanStatusCode.ERROR],
+    ['TIMEOUT', 'timeout', SpanStatusCode.ERROR],
+  ] as const)('traces %s without partial response text', async (reason, normalized, code) => {
+    fetch.mockResolvedValueOnce(
+      Response.json({
+        finish_reason: reason,
+        message: { role: 'assistant', content: [{ type: 'text', text: 'private diagnostic' }] },
+        usage: { tokens: { input_tokens: 5, output_tokens: 2 } },
+      }),
+    );
+    const provider = new CohereChatCompletionProvider('command-a-plus-05-2026', {
+      config: { apiKey: 'fixture' },
+    });
+    const response = await provider.callApi('Hello', callContext);
+    expect(response.finishReason).toBe(normalized);
+    const spans = exporter.getFinishedSpans();
+    expect(spans).toHaveLength(1);
+    expect(spans[0].status.code).toBe(code);
+    expect(spans[0].attributes).toMatchObject({
+      [GenAIAttributes.RESPONSE_FINISH_REASONS]: [normalized],
+      [GenAIAttributes.USAGE_INPUT_TOKENS]: 5,
+      [GenAIAttributes.USAGE_OUTPUT_TOKENS]: 2,
+    });
+    expect(JSON.stringify(spans[0].attributes)).not.toContain('private diagnostic');
+  });
+});

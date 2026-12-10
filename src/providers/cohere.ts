@@ -2,8 +2,7 @@ import { fetchWithCache } from '../cache';
 import { getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
 import { extractGenAIResponse, type GenAISpanContext, withGenAISpan } from '../tracing/genaiTracer';
-import { normalizeFinishReason } from '../util/finishReason';
-import { getRequestTimeoutMs } from './shared';
+import { getRequestTimeoutMs, rethrowCallerAbort, throwIfAborted } from './shared';
 
 import type { EnvOverrides } from '../types/env';
 import type {
@@ -362,6 +361,24 @@ function getV2TextContent(data: any): string | undefined {
     .join('');
 }
 
+function getV2FinishReason(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') {
+    return undefined;
+  }
+  const reason = raw.trim().toLowerCase();
+  switch (reason) {
+    case 'complete':
+    case 'stop_sequence':
+      return 'stop';
+    case 'max_tokens':
+      return 'length';
+    case 'tool_call':
+      return 'tool_calls';
+    default:
+      return reason || undefined;
+  }
+}
+
 function getV2Output(data: any): unknown | undefined {
   const message = data?.message;
   const content = getV2TextContent(data);
@@ -579,7 +596,12 @@ export class CohereChatCompletionProvider implements ApiProvider {
     return true;
   }
 
-  async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
+  async callApi(
+    prompt: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
+    throwIfAborted(options?.abortSignal);
     // Authentication and transport settings are provider-level only. Prompt config can override
     // request options, but it must not redirect provider credentials to another endpoint.
     const promptConfig = context?.prompt?.config as CohereChatOptions | undefined;
@@ -620,7 +642,7 @@ export class CohereChatCompletionProvider implements ApiProvider {
 
     return withGenAISpan(
       spanContext,
-      () => this.callApiInternal(prompt, config),
+      () => this.callApiInternal(prompt, config, options?.abortSignal),
       (response) => extractGenAIResponse(response, true),
     );
   }
@@ -628,13 +650,14 @@ export class CohereChatCompletionProvider implements ApiProvider {
   private async callApiInternal(
     prompt: string,
     config: CohereChatOptions,
+    signal?: AbortSignal,
   ): Promise<ProviderResponse> {
     if (!this.apiKey) {
       return { error: 'Cohere API key is not set. Please provide a valid apiKey.' };
     }
 
     if (COHERE_V2_CHAT_MODELS.has(this.modelName)) {
-      return this.callV2ChatApi(prompt, config);
+      return this.callV2ChatApi(prompt, config, signal);
     }
 
     const defaultParams = {
@@ -683,6 +706,7 @@ export class CohereChatCompletionProvider implements ApiProvider {
         getCohereChatApiUrl(this.apiBaseUrl, 'v1'),
         {
           method: 'POST',
+          ...(signal && { signal }),
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${this.apiKey}`,
@@ -722,6 +746,7 @@ export class CohereChatCompletionProvider implements ApiProvider {
       if (errorMessage) {
         return { error: errorMessage };
       }
+      throwIfAborted(signal);
 
       const tokenUsage: TokenUsage = {
         cached: cached ? data.token_count?.total_tokens || 0 : 0,
@@ -752,6 +777,7 @@ export class CohereChatCompletionProvider implements ApiProvider {
         tokenUsage,
       };
     } catch (error) {
+      rethrowCallerAbort(error, signal);
       logger.error(`API call error: ${error}`);
       return { error: `API call error: ${error}` };
     }
@@ -760,6 +786,7 @@ export class CohereChatCompletionProvider implements ApiProvider {
   private async callV2ChatApi(
     prompt: string,
     config: CohereChatOptions,
+    signal?: AbortSignal,
   ): Promise<ProviderResponse> {
     const defaultParams = {
       temperature: 0.3,
@@ -816,6 +843,7 @@ export class CohereChatCompletionProvider implements ApiProvider {
         getCohereChatApiUrl(this.apiBaseUrl, 'v2'),
         {
           method: 'POST',
+          ...(signal && { signal }),
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${this.apiKey}`,
@@ -861,6 +889,7 @@ export class CohereChatCompletionProvider implements ApiProvider {
       if (errorMessage) {
         return { error: errorMessage };
       }
+      throwIfAborted(signal);
 
       const usage = data?.usage?.tokens ?? data?.usage?.billed_units ?? {};
       const promptTokens = usage.input_tokens || 0;
@@ -875,16 +904,10 @@ export class CohereChatCompletionProvider implements ApiProvider {
         completion: completionTokens,
         numRequests: 1,
       };
-      const normalizedReason = normalizeFinishReason(data?.finish_reason);
-      const finishReason =
-        normalizedReason === 'complete'
-          ? 'stop'
-          : normalizedReason === 'tool_call'
-            ? 'tool_calls'
-            : normalizedReason;
+      const finishReason = getV2FinishReason(data?.finish_reason);
       const output = getV2Output(data);
       if (finishReason === 'error' || finishReason === 'timeout') {
-        // Cohere can report failed generation in an HTTP 200 response with partial content.
+        // A 200 response can contain a failed generation. Partial text is diagnostic only.
         return {
           error: `Cohere v2 Chat API generation failed with finish_reason ${finishReason.toUpperCase()}.`,
           cached,
@@ -897,7 +920,6 @@ export class CohereChatCompletionProvider implements ApiProvider {
         return { error: 'Cohere v2 Chat API response did not contain text content.' };
       }
       const metadata = getV2ResponseMetadata(data);
-
       return {
         cached,
         output: appendV2Documents(output, data, Boolean(params.showDocuments)),
@@ -906,6 +928,7 @@ export class CohereChatCompletionProvider implements ApiProvider {
         ...(metadata ? { metadata } : {}),
       };
     } catch (error) {
+      rethrowCallerAbort(error, signal);
       logger.error(`API call error: ${error}`);
       return { error: `API call error: ${error}` };
     }

@@ -76,6 +76,11 @@ export const FINISH_REASON_MAP: Record<string, string> = {
  * ```
  */
 export function normalizeFinishReason(raw?: string | null): string | undefined {
+  if (raw == null) {
+    return undefined;
+  }
+
+  // Handle edge cases
   if (typeof raw !== 'string') {
     return undefined;
   }
@@ -85,7 +90,6 @@ export function normalizeFinishReason(raw?: string | null): string | undefined {
     return undefined;
   }
 
-  // Normalize to lowercase for consistent mapping
   const key = trimmed.toLowerCase();
   return Object.prototype.hasOwnProperty.call(FINISH_REASON_MAP, key)
     ? FINISH_REASON_MAP[key]
