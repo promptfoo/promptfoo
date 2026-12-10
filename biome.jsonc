@@ -1,5 +1,5 @@
 {
-  "$schema": "https://biomejs.dev/schemas/2.6.7/schema.json",
+  "$schema": "https://biomejs.dev/schemas/2.6.9/schema.json",
   "vcs": {
     "enabled": true,
     "clientKind": "git",
@@ -239,6 +239,11 @@
     }
   },
   "overrides": [
+    {
+      // Match Release Please's JSON output.
+      "includes": ["plugins/promptfoo/.*-plugin/plugin.json"],
+      "json": { "formatter": { "expand": "always" } }
+    },
     {
       "includes": [
         "examples/config-multi-turn/prompt.json",

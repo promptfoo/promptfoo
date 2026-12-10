@@ -678,7 +678,7 @@ export class TransformersTextGenerationProvider implements ApiProvider {
       } else if (Array.isArray(rawOutput)) {
         // Get the last message content (the assistant's response)
         const lastMessage = rawOutput[rawOutput.length - 1];
-        output = lastMessage?.content || JSON.stringify(rawOutput);
+        output = lastMessage?.content ?? JSON.stringify(rawOutput);
       } else {
         output = JSON.stringify(rawOutput);
       }
