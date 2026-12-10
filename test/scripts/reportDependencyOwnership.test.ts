@@ -1220,9 +1220,15 @@ ${call}('external');`,
     ]);
   });
 
-  it.each(['cjs', 'cts'])(
-    'keeps CommonJS wrapper loaders after bare var redeclarations in .%s',
-    (extension) => {
+  it.each([
+    ['cjs', 'module'],
+    ['cts', 'module'],
+    ['js', 'commonjs'],
+    ['js', undefined],
+  ] as const)(
+    'keeps CommonJS wrapper loaders after bare var redeclarations in .%s with package type %s',
+    (extension, type) => {
+      json('packages/contracts/package.json', { name: '@promptfoo/contracts', type });
       write(
         `packages/contracts/src/index.${extension}`,
         `require('driver');
@@ -1243,6 +1249,14 @@ ${call}('external');`,
       ]);
     },
   );
+
+  it('treats bare var declarations as local in ES modules', () => {
+    const source = "var require; require('local'); var module; module.require('also-local');";
+    write('src/index.js', source);
+    write('packages/contracts/src/index.mjs', source);
+    write('packages/contracts/src/esm.js', 'export {}; ' + source);
+    expect(reportDependencyOwnership(root, config).undeclaredUsages).toEqual([]);
+  });
 
   it('still treats assigned CommonJS wrapper variables as local loaders', () => {
     write(

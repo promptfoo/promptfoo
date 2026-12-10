@@ -27,6 +27,7 @@ type Section = (typeof sections)[number];
 type Scope = 'source' | 'build' | 'test' | 'declaration';
 interface PackageJson extends Partial<Record<Section, Record<string, string>>> {
   name?: string;
+  type?: 'module' | 'commonjs';
   workspaces?: string[] | { packages: string[] };
   peerDependenciesMeta?: Record<string, { optional?: boolean }>;
 }
@@ -314,7 +315,7 @@ function discoverManifests(repoRoot: string): string[] {
     ? root.workspaces
     : (root.workspaces?.packages ?? []);
   const patterns: string[] = [];
-  const exclusions: string[] = [];
+  let exclusions: string[] = [];
   // Match npm's workspace negation handling: exclusions apply across the list,
   // but a later positive pattern matching an exclusion removes that exclusion.
   for (const workspace of workspaces) {
@@ -323,12 +324,16 @@ function discoverManifests(repoRoot: string): string[] {
     if (bangs % 2 === 1) {
       exclusions.push(pattern);
     } else {
-      // Preserve npm's forward-splice behavior for overlapping exclusions.
-      for (let index = 0; index < exclusions.length; index++) {
-        if (minimatch(pattern, exclusions[index])) {
-          exclusions.splice(index, 1);
+      // npm's @npmcli/map-workspaces keeps the exclusion directly after a
+      // removed match. Make that behavior explicit without mutating the list.
+      let retainIndex = -1;
+      exclusions = exclusions.filter((excluded, index) => {
+        if (index === retainIndex || !minimatch(pattern, excluded)) {
+          return true;
         }
-      }
+        retainIndex = index + 1;
+        return false;
+      });
       patterns.push(pattern);
     }
   }
@@ -846,7 +851,13 @@ export function reportDependencyOwnership(
           node.type === 'TSImportEqualsDeclaration' &&
           node.moduleReference.type === 'TSExternalModuleReference',
       );
-    const hasCommonJsWrapper = /\.c[jt]s$/.test(file);
+    // .js inherits its nearest package's module type. In untyped packages Node
+    // can still select ESM when the file contains module syntax.
+    const packageType = packages.get(manifest)?.type;
+    const hasCommonJsWrapper =
+      /\.c[jt]s$/.test(file) ||
+      (file.endsWith('.js') &&
+        (packageType === 'commonjs' || (packageType === undefined && !externalModule)));
     const requireShadowRanges = getShadowRanges(result.program, 'require', hasCommonJsWrapper);
     const moduleShadowRanges = getShadowRanges(result.program, 'module', hasCommonJsWrapper);
     const isRequireShadowed = (offset: number) =>
