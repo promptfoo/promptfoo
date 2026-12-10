@@ -7,7 +7,7 @@ import { createPlaceholderInputValue } from '../redteam/inputVariables';
 import { neverGenerateRemote } from '../redteam/remoteGeneration';
 import { doRemoteGrading } from '../remoteGrading';
 import { fetchWithProxy } from '../util/fetch/index';
-import { isCredentialHeader, sanitizeObject } from '../util/sanitizer';
+import { isCredentialHeader, REDACTED, sanitizeObject } from '../util/sanitizer';
 import {
   determineEffectiveSessionSource,
   formatConfigBody,
@@ -185,7 +185,18 @@ export async function testProviderConnectivity({
 
       // A failed request can echo credentials in its error text or raw body.
       // Preserve the full local result and send only a failure indication.
-      const failed = Boolean(result.error || result.response?.error);
+      const status = result.response?.metadata?.http?.status;
+      const httpError = typeof status === 'number' && status >= 400 ? `HTTP ${status}` : undefined;
+      const failure = result.error || result.response?.error || httpError;
+      const providerResponse = failure
+        ? undefined
+        : sanitizeObject(result.response?.raw, { sanitizeUrls: true });
+      // A transform can extract a secret from the raw response and lose the
+      // field name that identified it as sensitive.
+      const parsedResponse =
+        failure || JSON.stringify(providerResponse)?.includes(REDACTED)
+          ? undefined
+          : sanitizeObject(result.response?.output, { sanitizeUrls: true });
       const testAnalyzerResponse = await fetchWithProxy(`${HOST}/api/v1/providers/test`, {
         method: 'POST',
         headers: {
@@ -194,14 +205,10 @@ export async function testProviderConnectivity({
         },
         body: JSON.stringify({
           config: analysisConfig(provider.config),
-          providerResponse: failed
-            ? undefined
-            : sanitizeObject(result.response?.raw, { sanitizeUrls: true }),
-          parsedResponse: failed
-            ? undefined
-            : sanitizeObject(result.response?.output, { sanitizeUrls: true }),
-          error: failed ? 'Provider request failed' : undefined,
-          headers: analysisHeaders(result.response?.metadata?.http?.headers),
+          providerResponse,
+          parsedResponse,
+          error: failure ? 'Provider request failed' : undefined,
+          headers: failure ? undefined : analysisHeaders(result.response?.metadata?.http?.headers),
         }),
       });
 
@@ -223,11 +230,11 @@ export async function testProviderConnectivity({
 
       const testAnalyzerResponseObj = await testAnalyzerResponse.json();
 
-      const errorMsg = result.error ?? result.response?.error ?? testAnalyzerResponseObj.error;
+      const errorMsg = failure ?? testAnalyzerResponseObj.error;
 
       return {
         success:
-          !failed && !testAnalyzerResponseObj.error && !testAnalyzerResponseObj.changes_needed,
+          !failure && !testAnalyzerResponseObj.error && !testAnalyzerResponseObj.changes_needed,
         message:
           testAnalyzerResponseObj.message ||
           testAnalyzerResponseObj.error ||

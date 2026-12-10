@@ -466,7 +466,7 @@ it('redacts transport credentials in no-write reports while keeping live results
     'Set-Cookie': 'session=private-answer-cookie',
     'content-type': 'application/json',
   };
-  const metadata = { headers, http: { status: 200, headers } };
+  const metadata = { headers, http: { status: 200, statusText: 'OK', headers } };
   await add(record, {
     response: { output: 'answer body', metadata },
     metadata,

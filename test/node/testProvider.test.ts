@@ -63,10 +63,14 @@ it('keeps resolved provider credentials local when requesting connectivity analy
   const provider = createMockProvider({
     config,
     response: {
-      output: 'parsed',
+      output: 'private-token',
       raw: { message: 'hello', access_token: 'private-token' },
       metadata: {
-        http: { headers: { 'x-request-id': 'r7', 'set-cookie': 'private-cookie' } },
+        http: {
+          status: 200,
+          statusText: 'OK',
+          headers: { 'x-request-id': 'r7', 'set-cookie': 'private-cookie' },
+        },
       },
     },
   });
@@ -75,14 +79,27 @@ it('keeps resolved provider credentials local when requesting connectivity analy
   const body = await send.mock.calls[0][0].json();
   expect(body).toMatchObject({
     config: { model: 'sample' },
-    parsedResponse: 'parsed',
     providerResponse: { message: 'hello' },
     headers: { 'x-request-id': 'r7' },
   });
   expect(body.config).toEqual({ model: 'sample', url: 'https://example.test' });
+  expect(body).not.toHaveProperty('parsedResponse');
   expect(JSON.stringify(body)).not.toMatch(/selected-key-value|private-/);
   expect(provider.config?.apiKey).toBe('selected-key-value');
   expect(result.providerResponse).toMatchObject({ raw: { access_token: 'private-token' } });
+});
+
+it('keeps accepted HTTP error bodies out of remote analysis', async () => {
+  send.mockResolvedValueOnce(Response.json({}));
+  const raw = 'Invalid API key: private-key';
+  const provider = createMockProvider({
+    response: { raw, output: raw, metadata: { http: { status: 403, statusText: 'Forbidden' } } },
+  });
+  const result = await testProviderConnectivity({ provider });
+  expect(result).toMatchObject({ success: false, error: 'HTTP 403', providerResponse: { raw } });
+  const body = await send.mock.calls[0][0].json();
+  expect(body.error).toBe('Provider request failed');
+  expect(JSON.stringify(body)).not.toContain('private-key');
 });
 
 it('returns the server session ID and transformed request locally without sending analysis', async () => {

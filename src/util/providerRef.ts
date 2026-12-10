@@ -21,7 +21,9 @@ export function registerProviderDeclaration(
     // config (including its nested headers) can change after loading.
     const selector = provider.config?.apiKeyEnvar;
     const defaultApiKeyEnvar =
-      typeof selector === 'string' && !Object.hasOwn(config, 'apiKeyEnvar') ? selector : undefined;
+      typeof selector === 'string' && !Object.prototype.hasOwnProperty.call(config, 'apiKeyEnvar')
+        ? selector
+        : undefined;
     const scopedApiKey =
       defaultApiKeyEnvar &&
       getProviderEnvLayers(env).some((layer) => layer?.[defaultApiKeyEnvar] !== undefined)
