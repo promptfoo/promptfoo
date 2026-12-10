@@ -16,6 +16,7 @@ export interface SlotQueueOptions {
 }
 
 const DEFAULT_QUEUE_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
 /**
  * Manages concurrency slots with FIFO queue for waiting requests.
@@ -284,9 +285,11 @@ export class SlotQueue {
 
     const nextResetAt = this.getNextQuotaResetAt();
     if (nextResetAt && this.waiting.length > 0) {
-      const delay = Math.max(0, nextResetAt - Date.now());
+      const delay = Math.min(MAX_TIMER_DELAY_MS, Math.max(0, nextResetAt - Date.now()));
       this.resetTimer = setTimeout(() => {
         this.resetTimer = null;
+        // Recheck the absolute deadline: long windows need multiple timer chunks,
+        // and a system-clock adjustment can leave the original deadline ahead.
         this.processQueue();
       }, delay);
     }
@@ -345,8 +348,10 @@ export class SlotQueue {
    * Returns ratio of remaining/limit, or null if unknown.
    */
   getRemainingRatio(): { requests: number | null; tokens: number | null } {
-    let requestRatio: number | null = null;
-    let tokenRatio: number | null = null;
+    // A request-wide throttle blocks unknown budgets without erasing known quotas.
+    const blocked = this.rateLimitedUntil !== null && this.rateLimitedUntil > Date.now();
+    let requestRatio: number | null = blocked && this.requestLimit ? 0 : null;
+    let tokenRatio: number | null = blocked && this.tokenLimit ? 0 : null;
 
     if (this.remainingRequests !== null && this.requestLimit !== null && this.requestLimit > 0) {
       requestRatio = this.remainingRequests / this.requestLimit;

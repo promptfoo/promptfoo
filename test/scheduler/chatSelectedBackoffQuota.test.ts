@@ -1,624 +1,582 @@
+import { randomUUID } from 'node:crypto';
 import { getEventListeners } from 'node:events';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { withCacheEnabled } from '../../src/cache';
-import { loadApiProvider } from '../../src/providers';
-import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { fetchWithCache, withCacheEnabled, withCacheNamespace } from '../../src/cache';
+import { matchesLlmRubric } from '../../src/matchers/llmGrading';
+import { withProviderCallExecutionContext } from '../../src/scheduler/providerCallExecutionContext';
 import { wrapProviderWithRateLimiting } from '../../src/scheduler/providerWrapper';
 import { RateLimitRegistry } from '../../src/scheduler/rateLimitRegistry';
-import { SlotQueue } from '../../src/scheduler/slotQueue';
-import { createDeferred, mockProcessEnv } from '../util/utils';
+import { fetchWithRetries } from '../../src/util/fetch/index';
+import { loadChat } from '../providers/chatFixture';
+import { mockHttp } from '../providers/mockHttp';
+import { createDeferred } from '../util/utils';
 
-import type { ApiProvider, ProviderResponse } from '../../src/types/providers';
+import type { ApiProvider } from '../../src/types/providers';
 
-const variants = ['429 Retry-After', '200 exhausted requests'] as const;
-const headers = { 'content-type': 'application/json' };
-const usage = { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5 };
-const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
+const apiBaseUrl = 'https://chat.fixture.test/v1';
+const headers = {
+  'content-type': 'application/json',
+  'retry-after': '2',
+  'ratelimit-limit': '10',
+  'ratelimit-remaining': '0',
+};
+const reason = Object.freeze(new DOMException('cancel A', 'AbortError'));
+const stopped = Object.freeze(Object.assign(new Error('caller stopped'), { name: 'AbortError' }));
+const start = Date.UTC(2025, 0, 1);
+const http = mockHttp('OPENAI_');
+type Dispatch = [ms: number, prompt: string];
+let sent: Dispatch[];
+let responses: Array<Response | Promise<Response>>;
+let owner: AbortController;
+let namespace: string;
 
-function success(caller: string) {
-  return new Response(
-    JSON.stringify({
-      choices: [
-        { message: { role: 'assistant', content: `${caller} output` }, finish_reason: 'stop' },
-      ],
-      usage,
-    }),
-    { status: 200, statusText: 'OK', headers },
+function success(output: string, headers?: Record<string, string>) {
+  return Response.json(
+    { choices: [{ message: { role: 'assistant', content: output } }] },
+    { headers },
   );
 }
 
-function limited(variant: (typeof variants)[number], code = 'rate_limit_exceeded') {
-  if (variant === '429 Retry-After') {
-    return new Response(JSON.stringify({ error: { code, message: 'fixture quota diagnostic' } }), {
-      status: 429,
-      statusText: 'Too Many Requests',
-      headers: { ...headers, 'retry-after': '2' },
-    });
-  }
-  return new Response(
-    JSON.stringify({
-      choices: [
-        { message: { role: 'assistant', content: 'soft limited output' }, finish_reason: 'stop' },
-      ],
-      usage,
-    }),
-    {
-      status: 200,
-      statusText: 'OK',
-      headers: {
-        ...headers,
-        'x-ratelimit-remaining-requests': '0',
-        'x-ratelimit-reset-requests': '2s',
-      },
-    },
+function limited(responseHeaders: Record<string, string> = headers, code = 'rate_limit_exceeded') {
+  return Response.json(
+    { error: { code, message: 'throttled' } },
+    { status: 429, statusText: 'Too Many Requests', headers: responseHeaders },
   );
 }
 
-describe('loaded Chat selected fetch backoff and same-key quota', () => {
-  const providers: ApiProvider[] = [];
-  const registries: RateLimitRegistry[] = [];
-  const controllers: AbortController[] = [];
-  const pending: Promise<void>[] = [];
-  const releaseWork: (() => void)[] = [];
-  let restoreEnvironment: () => void;
-
-  function caller() {
-    const controller = new AbortController();
-    controllers.push(controller);
-    return controller;
-  }
-
-  async function createTarget(config: Record<string, unknown> = {}, maxConcurrency = 1) {
-    const target = await loadApiProvider('openai:chat:gpt-4o-mini', {
-      options: {
-        config: {
-          apiBaseUrl: 'https://selected-backoff.fixture.test/v1',
-          apiKey: 'fixture-key',
-          maxRetries: 1,
-          ...config,
-        },
-      },
-    });
-    providers.push(target);
-    expect(target).toBeInstanceOf(OpenAiChatCompletionProvider);
-    const registry = new RateLimitRegistry({ maxConcurrency });
-    registries.push(registry);
-    return { target, registry, wrapped: wrapProviderWithRateLimiting(target, registry) };
-  }
-
-  function start(target: ApiProvider, prompt: string, controller: AbortController) {
-    const state: { settled: boolean; value?: ProviderResponse; error?: unknown } = {
-      settled: false,
-    };
-    const done = withCacheEnabled(false, () =>
-      target.callApi(prompt, undefined, {
-        abortSignal: controller.signal,
-      }),
-    ).then(
-      (value) => {
-        state.settled = true;
-        state.value = value;
-      },
-      (error: unknown) => {
-        state.settled = true;
-        state.error = error;
-      },
-    );
-    pending.push(done);
-    return { state, done };
-  }
-
-  function observeSelectedWait(expectedWaitMs = 2500) {
-    const entered = createDeferred<{ at: number; waitMs: number }>();
-    const waits: { at: number; waitMs: number }[] = [];
-    const realSetTimeout = globalThis.setTimeout;
-    vi.spyOn(globalThis, 'setTimeout').mockImplementation((callback, delay, ...args) => {
-      const timer = realSetTimeout(callback, delay, ...args);
-      // The real lower wait includes deterministic 500 ms jitter.
-      // Request/queue timeouts use different durations. Return the real timer.
-      if (delay === expectedWaitMs) {
-        const wait = { at: Date.now(), waitMs: delay };
-        waits.push(wait);
-        entered.resolve(wait);
-      }
-      return timer;
-    });
-    return { entered: entered.promise, waits };
-  }
-
-  function staticTransport(first: Response) {
-    const dispatches: { caller: string; at: number }[] = [];
-    vi.mocked(globalThis.fetch).mockImplementation(async (_url, options) => {
-      const caller = JSON.parse(String(options?.body)).messages[0].content as string;
-      dispatches.push({ caller, at: Date.now() });
-      return dispatches.length === 1 ? first : success(caller);
-    });
-    return dispatches;
-  }
-
-  beforeEach(() => {
-    restoreEnvironment = mockProcessEnv({
-      OPENAI_API_KEY: 'fixture-key',
-      PROMPTFOO_DISABLE_ADAPTIVE_SCHEDULER: 'false',
-      PROMPTFOO_DISABLE_REMOTE_GENERATION: 'true',
-      PROMPTFOO_RETRY_5XX: 'false',
-    });
-    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
-    vi.setSystemTime(new Date('2026-09-10T00:00:00.000Z'));
-    vi.spyOn(Math, 'random').mockReturnValue(0.5);
-    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected fixture request'));
+function softLimit() {
+  return success('limited', {
+    'x-ratelimit-remaining-requests': '0',
+    'x-ratelimit-reset-requests': '2s',
   });
+}
 
-  afterEach(async () => {
-    for (const controller of controllers.splice(0)) {
-      controller.abort();
-    }
-    for (const release of releaseWork.splice(0)) {
-      release();
-    }
-    await vi.advanceTimersByTimeAsync(0);
-    await Promise.all(pending.splice(0));
-    for (const registry of registries.splice(0)) {
-      registry.dispose();
-    }
-    for (const provider of providers.splice(0)) {
-      await provider.cleanup?.();
-    }
-    vi.restoreAllMocks();
-    restoreEnvironment();
-    vi.useRealTimers();
+beforeEach(() => {
+  vi.stubEnv('PROMPTFOO_DISABLE_ADAPTIVE_SCHEDULER', 'false');
+  vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'true');
+  owner = new AbortController();
+  namespace = randomUUID();
+  vi.useFakeTimers({ now: start });
+  // Make the fetch retry's jitter 500ms longer than the pool's hold.
+  vi.spyOn(Math, 'random').mockReturnValue(0.5);
+  sent = [];
+  responses = [];
+  http.mockImplementation(async (request) => {
+    const at = Date.now() - start;
+    const response = responses.shift();
+    const prompt =
+      request.method === 'GET' ? request.url : (await request.json()).messages[0].content;
+    sent.push([at, prompt]);
+    return response ?? success('answer ' + prompt);
   });
+});
 
-  it.each(variants)(
-    'keeps B queued until the known reset after A cancels its selected %s wait',
-    async (variant) => {
-      const { registry, wrapped } = await createTarget();
-      const firstController = caller();
-      const secondController = caller();
-      const reason = Object.freeze(
-        Object.assign(new Error('stop only A'), {
-          name: 'AbortError',
-          cause: Object.freeze(new Error('original caller cause')),
-        }),
-      );
-      const originalReasonKeys = Reflect.ownKeys(reason);
-      const selected = observeSelectedWait();
-      const dispatches = staticTransport(limited(variant));
-      const releases: { at: number; resetAt: number | null }[] = [];
-      const realRelease = SlotQueue.prototype.release;
-      vi.spyOn(SlotQueue.prototype, 'release').mockImplementation(function (this: SlotQueue) {
-        releases.push({ at: Date.now(), resetAt: this.getResetAt() });
-        return realRelease.call(this);
-      });
-      const retrying = vi.fn();
-      registry.on('request:retrying', retrying);
-      const first = start(wrapped, 'A', firstController);
-      const wait = await selected.entered;
-      const quotaResetAt = wait.at + 2000;
-      expect(wait.waitMs).toBe(2500);
-      await vi.advanceTimersByTimeAsync(500);
-      const second = start(wrapped, 'B', secondController);
-      expect(Object.values(registry.getMetrics())[0]).toMatchObject({
-        activeRequests: 1,
-        queueDepth: 1,
-        totalRequests: 2,
-      });
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+});
 
-      firstController.abort(reason);
-      await vi.advanceTimersByTimeAsync(0);
-      // Capture and assert before any cleanup or advancement to the reset.
-      expect(first.state).toMatchObject({ settled: true, error: reason });
-      expect(first.state.error).toBe(reason);
-      expect(secondController.signal.aborted).toBe(false);
-      expect(dispatches).toEqual([{ caller: 'A', at: wait.at }]);
-      expect(second.state.settled).toBe(false);
-      expect(releases).toEqual([{ at: wait.at + 500, resetAt: quotaResetAt }]);
-      expect(Object.values(registry.getMetrics())[0]).toMatchObject({
-        activeRequests: 0,
-        queueDepth: 1,
-        failedRequests: 1,
-        retriedRequests: 0,
-      });
-      expect(getEventListeners(firstController.signal, 'abort')).toHaveLength(0);
-      expect(Reflect.ownKeys(reason)).toEqual(originalReasonKeys);
+function createRegistry(maxConcurrency = 1) {
+  const registry = new RateLimitRegistry({ maxConcurrency });
+  onTestFinished(() => registry.dispose());
+  return registry;
+}
 
-      await vi.advanceTimersByTimeAsync(quotaResetAt - Date.now() - 1);
-      expect(dispatches).toHaveLength(1);
-      expect(second.state.settled).toBe(false);
-      await vi.advanceTimersByTimeAsync(1);
-      await second.done;
-      expect(second.state.value).toMatchObject({ output: 'B output' });
-      expect(second.state.error).toBeUndefined();
-      expect(dispatches).toEqual([
-        { caller: 'A', at: wait.at },
-        { caller: 'B', at: quotaResetAt },
-      ]);
-      expect(releases).toHaveLength(2);
-      expect(retrying).not.toHaveBeenCalled();
-      expect(selected.waits).toHaveLength(1);
-      expect(Object.values(registry.getMetrics())[0]).toMatchObject({
-        activeRequests: 0,
-        queueDepth: 0,
-        completedRequests: 1,
-        failedRequests: 1,
-        retriedRequests: 0,
-      });
-      // Passing the cancelled lower timer's jitter deadline cannot retry A.
-      await vi.advanceTimersByTimeAsync(1000);
-      expect(dispatches).toHaveLength(2);
-      expect(releases).toHaveLength(2);
-      expect(vi.getTimerCount()).toBe(0);
-    },
-  );
+function load(config: Record<string, unknown> = {}) {
+  return loadChat({ apiBaseUrl, apiKey: 'fixture', maxRetries: 1, ...config });
+}
 
-  it.each(variants)(
-    'keeps one live lower retry for %s within its positive retry budget',
-    async (variant) => {
-      const { registry, wrapped } = await createTarget();
-      const selected = observeSelectedWait();
-      const dispatches = staticTransport(limited(variant));
-      const release = vi.spyOn(SlotQueue.prototype, 'release');
-      const first = start(wrapped, 'A', caller());
-      const wait = await selected.entered;
-      await vi.advanceTimersByTimeAsync(500);
-      const second = start(wrapped, 'B', caller());
-      await vi.advanceTimersByTimeAsync(wait.waitMs - 501);
-      expect(dispatches).toEqual([{ caller: 'A', at: wait.at }]);
-      expect(release).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(1);
-      await Promise.all([first.done, second.done]);
-      expect(first.state.value).toMatchObject({ output: 'A output' });
-      expect(second.state.value).toMatchObject({ output: 'B output' });
-      expect(dispatches).toEqual([
-        { caller: 'A', at: wait.at },
-        { caller: 'A', at: wait.at + wait.waitMs },
-        { caller: 'B', at: wait.at + wait.waitMs },
-      ]);
-      expect(selected.waits).toHaveLength(1);
-      expect(release).toHaveBeenCalledTimes(2);
-      expect(Object.values(registry.getMetrics())[0]).toMatchObject({
-        activeRequests: 0,
-        queueDepth: 0,
-        totalRequests: 2,
-        completedRequests: 2,
-        failedRequests: 0,
-        retriedRequests: 0,
-      });
-    },
-  );
+function bypass(provider: ApiProvider, registry = createRegistry()) {
+  const wrapped = wrapProviderWithRateLimiting(provider, registry);
+  const call = (prompt: string, abortSignal?: AbortSignal) =>
+    withCacheEnabled(false, () => wrapped.callApi(prompt, undefined, { abortSignal }));
+  return { call, registry };
+}
 
-  it.each(variants)(
-    'does not select a lower backoff or retry with maxRetries zero (%s)',
-    async (variant) => {
-      const { wrapped } = await createTarget({ maxRetries: 0 });
-      const selected = observeSelectedWait();
-      const dispatches = staticTransport(limited(variant));
-      const release = vi.spyOn(SlotQueue.prototype, 'release');
-      const first = start(wrapped, 'A', caller());
-      await first.done;
-      expect(first.state.error).toBeUndefined();
-      expect(first.state.value?.error).toMatch(/Rate limit(?:ed| exceeded)/);
-      expect(dispatches).toHaveLength(1);
-      expect(selected.waits).toHaveLength(0);
-      expect(release).toHaveBeenCalledOnce();
-    },
-  );
-
-  it.each([
-    { recoveryHint: false, kind: 'quota', prefix: 'Quota exceeded:' },
-    { recoveryHint: true, kind: 'rate_limit', prefix: 'Rate limit exceeded:' },
-  ] as const)(
-    'classifies a quota response with retries disabled (recoveryHint=$recoveryHint)',
-    async ({ recoveryHint, kind, prefix }) => {
-      const { target, registry } = await createTarget({ maxRetries: 0 });
-      const selected = observeSelectedWait();
-      const responseHeaders = recoveryHint ? { ...headers, 'retry-after': '2' } : headers;
-      const dispatches = staticTransport(
-        new Response(
-          JSON.stringify({
-            error: { code: 'insufficient_quota', message: 'fixture quota diagnostic' },
-          }),
-          {
-            status: 429,
-            statusText: 'Too Many Requests',
-            headers: responseHeaders,
-          },
-        ),
-      );
-      const release = vi.spyOn(SlotQueue.prototype, 'release');
-      // With no retries available, the error still distinguishes recoverable
-      // throttling from an exhausted account using the server's recovery hint.
-      const first = start(target, 'A', caller());
-      await first.done;
-      expect(first.state.error).toBeUndefined();
-      expect(first.state.value).toMatchObject({
-        error: expect.stringContaining(prefix),
-        metadata: {
-          rateLimitKind: kind,
-          http: { status: 429, headers: responseHeaders },
-        },
-      });
-      expect(dispatches).toHaveLength(1);
-      expect(selected.waits).toHaveLength(0);
-      expect(release).not.toHaveBeenCalled();
-      expect(registry.getMetrics()).toEqual({});
-    },
-  );
-
-  it('releases a held callback without imposing quota when its response has none', async () => {
-    const started = createDeferred<void>();
-    const held = createDeferred<string>();
-    releaseWork.push(() => held.resolve('late callback result'));
-    const { registry, wrapped } = await createTarget({
-      functionToolCallbacks: {
-        held: () => {
-          started.resolve();
-          return held.promise;
-        },
-      },
-    });
-    const selected = observeSelectedWait();
-    const dispatches = staticTransport(
-      new Response(
-        JSON.stringify({
-          choices: [
-            {
-              message: {
-                role: 'assistant',
-                content: null,
-                tool_calls: [
-                  {
-                    id: 'call-held',
-                    type: 'function',
-                    function: { name: 'held', arguments: '{}' },
-                  },
-                ],
-              },
-              finish_reason: 'tool_calls',
-            },
-          ],
-          usage,
-        }),
-        { status: 200, headers },
+function consumer(provider: ApiProvider, { maxConcurrency = 1, cache = true } = {}) {
+  const registry = createRegistry(maxConcurrency);
+  const wrapped = wrapProviderWithRateLimiting(provider, registry);
+  const observed = vi.fn();
+  const learned = vi.fn();
+  registry.on('ratelimit:learned', learned);
+  const call = (prompt: string, abortSignal?: AbortSignal) =>
+    withCacheNamespace(namespace, () =>
+      withCacheEnabled(cache, () =>
+        wrapped.callApi(prompt, undefined, { abortSignal, onResponseHeaders: observed }),
       ),
     );
-    const firstController = caller();
-    const first = start(wrapped, 'A', firstController);
-    await started.promise;
-    const second = start(wrapped, 'B', caller());
-    const abortAt = Date.now();
-    firstController.abort('custom caller reason');
-    await vi.advanceTimersByTimeAsync(0);
-    expect(first.state.error).toMatchObject({
-      name: 'AbortError',
-      cause: 'custom caller reason',
-      message: 'custom caller reason',
-    });
-    expect(second.state.value).toMatchObject({ output: 'B output' });
-    expect(dispatches).toEqual([
-      { caller: 'A', at: abortAt },
-      { caller: 'B', at: abortAt },
-    ]);
-    expect(selected.waits).toHaveLength(0);
-    expect(Object.values(registry.getMetrics())[0]).toMatchObject({
-      activeRequests: 0,
-      queueDepth: 0,
-    });
-  });
+  return { call, registry, observed, learned };
+}
 
-  it('does not publish selected-backoff quota while the 429 body is still incomplete', async () => {
-    const { registry, wrapped } = await createTarget();
-    const selected = observeSelectedWait();
-    const requested = createDeferred<void>();
-    let body!: ReadableStreamDefaultController<Uint8Array>;
-    const response = new Response(
-      new ReadableStream<Uint8Array>({
-        start(controller) {
-          body = controller;
-          controller.enqueue(new TextEncoder().encode('{"error":'));
-        },
-      }),
-      { status: 429, statusText: 'Too Many Requests', headers: { ...headers, 'retry-after': '2' } },
-    );
-    const dispatches: string[] = [];
-    vi.mocked(globalThis.fetch).mockImplementation(async (_url, options) => {
-      const prompt = JSON.parse(String(options?.body)).messages[0].content as string;
-      dispatches.push(prompt);
-      if (prompt === 'A') {
-        const signal = options!.signal!;
-        signal.addEventListener('abort', () => body.error(signal.reason), { once: true });
-        requested.resolve();
-        return response;
-      }
-      return success(prompt);
-    });
-    const firstController = caller();
-    const reason = Object.assign(new Error('stop incomplete body'), { name: 'AbortError' });
-    const first = start(wrapped, 'A', firstController);
-    await requested.promise;
-    await nextTurn();
-    const second = start(wrapped, 'B', caller());
-    expect(Object.values(registry.getMetrics())[0]).toMatchObject({
-      activeRequests: 1,
-      queueDepth: 1,
-    });
-    expect(selected.waits).toHaveLength(0);
-    firstController.abort(reason);
-    await vi.advanceTimersByTimeAsync(0);
-    await Promise.all([first.done, second.done]);
-    expect(first.state.error).toBe(reason);
-    expect(second.state.value).toMatchObject({ output: 'B output' });
-    expect(dispatches).toEqual(['A', 'B']);
-    expect(selected.waits).toHaveLength(0);
-    expect(Object.values(registry.getMetrics())[0]).toMatchObject({
-      activeRequests: 0,
-      queueDepth: 0,
-      retriedRequests: 0,
-    });
-  });
+function expectSent(...expected: Dispatch[]) {
+  expect(sent).toEqual(expected);
+}
 
-  it.each([
-    { existingSeconds: 60, selectedSeconds: 2, cancel: true },
-    { existingSeconds: 60, selectedSeconds: 2, cancel: false },
-    { existingSeconds: 2, selectedSeconds: 60, cancel: true },
-    { existingSeconds: 2, selectedSeconds: 1, cancel: true, availableDimension: 'requests' },
-    { existingSeconds: 2, selectedSeconds: 1, cancel: true, availableDimension: 'tokens' },
-  ])(
-    'retains the later pool deadline across existing $existingSeconds s and selected $selectedSeconds s (cancel=$cancel, available=$availableDimension)',
-    async ({ existingSeconds, selectedSeconds, cancel, availableDimension }) => {
-      const { registry, wrapped } = await createTarget({}, 2);
-      const selected = observeSelectedWait(selectedSeconds * 1000 + 500);
-      const held = createDeferred<Response>();
-      releaseWork.push(() => held.resolve(success('A')));
-      const dispatches: { caller: string; at: number }[] = [];
-      vi.mocked(globalThis.fetch).mockImplementation(async (_url, options) => {
-        const prompt = JSON.parse(String(options?.body)).messages[0].content as string;
-        dispatches.push({ caller: prompt, at: Date.now() });
-        if (prompt === 'A' && dispatches.filter((entry) => entry.caller === 'A').length === 1) {
-          return held.promise;
-        }
-        if (prompt === 'C') {
-          const response = success('C');
-          // Generic successful-response quota is learned by the scheduler, but
-          // does not itself cause the lower fetch layer to select a backoff.
-          if (availableDimension) {
-            for (const dimension of ['requests', 'tokens']) {
-              const available = dimension === availableDimension;
-              // Gateway quota headers are learned by the scheduler without
-              // selecting a transport retry for this successful response.
-              response.headers.set(
-                `anthropic-ratelimit-${dimension}-remaining`,
-                available ? '100' : '0',
-              );
-              response.headers.set(
-                `anthropic-ratelimit-${dimension}-reset`,
-                available ? '60s' : `${existingSeconds}s`,
-              );
-            }
-          } else {
-            response.headers.set('ratelimit-remaining', '0');
-            response.headers.set('ratelimit-reset', `${existingSeconds}s`);
-          }
-          return response;
-        }
-        return success(prompt);
-      });
-      const releases: { at: number; resetAt: number | null }[] = [];
-      const originalRelease = SlotQueue.prototype.release;
-      vi.spyOn(SlotQueue.prototype, 'release').mockImplementation(function (this: SlotQueue) {
-        releases.push({ at: Date.now(), resetAt: this.getResetAt() });
-        originalRelease.call(this);
-      });
-      const reason = Object.freeze(
-        Object.assign(new Error('stop selected A'), { name: 'AbortError' }),
-      );
-      const firstController = caller();
-      const startedAt = Date.now();
-      const first = start(wrapped, 'A', firstController);
-      const companion = start(wrapped, 'C', caller());
-      await companion.done;
-      expect(companion.state.value).toMatchObject({ output: 'C output' });
-      expect(dispatches).toEqual([
-        { caller: 'A', at: startedAt },
-        { caller: 'C', at: startedAt },
-      ]);
-      expect(releases).toEqual([{ at: startedAt, resetAt: startedAt + existingSeconds * 1000 }]);
-      const queued = start(wrapped, 'B', caller());
-      await nextTurn();
-      expect(Object.values(registry.getMetrics())[0]).toMatchObject({
-        activeRequests: 1,
-        queueDepth: 1,
-      });
-      held.resolve(
-        new Response(
-          JSON.stringify({ error: { code: 'rate_limit_exceeded', message: 'retry A' } }),
-          {
-            status: 429,
-            statusText: 'Too Many Requests',
-            headers: { ...headers, 'retry-after': String(selectedSeconds) },
-          },
-        ),
-      );
-      const wait = await selected.entered;
-      const expectedResetAt = startedAt + Math.max(existingSeconds, selectedSeconds) * 1000;
-      if (cancel) {
-        await vi.advanceTimersByTimeAsync(500);
-        firstController.abort(reason);
-        await first.done;
-        expect(first.state.error).toBe(reason);
-        expect(first.state.value).toBeUndefined();
-      } else {
-        await vi.advanceTimersByTimeAsync(wait.waitMs);
-        await first.done;
-        expect(first.state.error).toBeUndefined();
-        expect(first.state.value).toMatchObject({ output: 'A output' });
-      }
-      expect.soft(releases[1]).toEqual({ at: Date.now(), resetAt: expectedResetAt });
-      // A's own shorter wait must not permit B to forget C's still-live quota.
-      await vi.advanceTimersByTimeAsync(expectedResetAt - Date.now() - 1);
-      expect.soft(queued.state.settled).toBe(false);
-      expect.soft(dispatches.filter((entry) => entry.caller === 'B')).toEqual([]);
-      await vi.advanceTimersByTimeAsync(1);
-      await queued.done;
-      expect(queued.state.value).toMatchObject({ output: 'B output' });
-      expect
-        .soft(dispatches.filter((entry) => entry.caller === 'B'))
-        .toEqual([{ caller: 'B', at: expectedResetAt }]);
-      expect(dispatches.filter((entry) => entry.caller === 'A')).toHaveLength(cancel ? 1 : 2);
-      expect(releases).toHaveLength(3);
-      expect(Object.values(registry.getMetrics())[0]).toMatchObject({
-        activeRequests: 0,
-        queueDepth: 0,
-        completedRequests: cancel ? 2 : 3,
-        failedRequests: cancel ? 1 : 0,
-        retriedRequests: 0,
-      });
-      await vi.advanceTimersByTimeAsync(1000);
-      expect(dispatches).toHaveLength(cancel ? 3 : 4);
-      expect(vi.getTimerCount()).toBe(0);
+function advanceTo(ms: number) {
+  return vi.advanceTimersByTimeAsync(start + ms - Date.now());
+}
+
+async function cancel(reason: Error, ...pending: Promise<unknown>[]) {
+  owner.abort(reason);
+  await Promise.all(pending.map((call) => expect(call).rejects.toBe(reason)));
+  expect(getEventListeners(owner.signal, 'abort')).toHaveLength(0);
+}
+
+function expectPool(registry: RateLimitRegistry, metrics: object) {
+  expect(Object.values(registry.getMetrics())).toMatchObject([metrics]);
+}
+
+function expectIdle(registry: RateLimitRegistry, completed: number, failed: number) {
+  expectPool(registry, {
+    activeRequests: 0,
+    queueDepth: 0,
+    totalRequests: completed + failed,
+    retriedRequests: 0,
+    completedRequests: completed,
+    failedRequests: failed,
+  });
+  expect(vi.getTimerCount()).toBe(0);
+}
+
+describe('Chat fetch backoff and queued requests', () => {
+  const variants = [
+    { name: '429 Retry-After', response: () => limited({ 'retry-after': '2' }) },
+    { name: '200 exhausted requests', response: softLimit },
+  ];
+
+  it.each(variants)(
+    'dispatches B at the server deadline when A cancels during $name',
+    async ({ response }) => {
+      const { call, registry } = bypass(await load());
+      responses.push(response());
+      const first = call('A', owner.signal);
+      await advanceTo(500);
+      const second = call('B');
+      expectPool(registry, { activeRequests: 1, queueDepth: 1 });
+      await cancel(reason, first);
+      expectPool(registry, { activeRequests: 0, queueDepth: 1 });
+      await advanceTo(2000);
+      expectSent([0, 'A'], [2000, 'B']);
+      await expect(second).resolves.toMatchObject({ output: 'answer B' });
+      expectIdle(registry, 1, 1);
     },
   );
 
-  it('lets fresh successful quota replace an older exhausted deadline', async () => {
-    const { registry, wrapped } = await createTarget({}, 2);
-    const held = createDeferred<Response>();
-    releaseWork.push(() => held.resolve(success('A')));
-    const dispatches: string[] = [];
-    vi.mocked(globalThis.fetch).mockImplementation(async (_url, options) => {
-      const prompt = JSON.parse(String(options?.body)).messages[0].content as string;
-      dispatches.push(prompt);
-      if (prompt === 'A') {
-        return held.promise;
+  it.each(variants)('keeps A in its slot through a live $name retry', async ({ response }) => {
+    const { call, registry } = bypass(await load());
+    const retry = createDeferred<Response>();
+    responses.push(response(), retry.promise);
+    const first = call('A', owner.signal);
+    const second = call('B');
+    await advanceTo(3000);
+    expectPool(registry, { activeRequests: 1, queueDepth: 1 });
+    retry.resolve(success('first'));
+    await advanceTo(3000);
+    expectSent([0, 'A'], [2500, 'A'], [3000, 'B']);
+    await expect(first).resolves.toMatchObject({ output: 'first' });
+    await expect(second).resolves.toMatchObject({ output: 'answer B' });
+    expectIdle(registry, 2, 0);
+  });
+
+  it('never retries soft exhaustion with maxRetries zero', async () => {
+    const { call } = bypass(await load({ maxRetries: 0 }));
+    responses.push(softLimit());
+    const callA = call('A');
+    await advanceTo(2500);
+    expectSent([0, 'A']);
+    await expect(callA).resolves.toMatchObject({ error: expect.stringContaining('Rate limited') });
+  });
+
+  it.each([
+    { hint: false, kind: 'quota', prefix: 'Quota exceeded:' },
+    { hint: true, kind: 'rate_limit', prefix: 'Rate limit exceeded:' },
+  ])(
+    'classifies insufficient_quota with maxRetries zero (recovery hint=$hint)',
+    async ({ hint, kind, prefix }) => {
+      const provider = await load({ maxRetries: 0 });
+      const headers: Record<string, string> = { 'content-type': 'application/json' };
+      if (hint) {
+        headers['retry-after'] = '2';
       }
-      const response = success(prompt);
-      if (prompt === 'C') {
-        response.headers.set('ratelimit-remaining', '0');
-        response.headers.set('ratelimit-reset', '60s');
-      }
-      return response;
+      responses.push(limited(headers, 'insufficient_quota'));
+      // Direct Chat owns its retry ceiling.
+      const direct = withCacheEnabled(false, () => provider.callApi('A'));
+      await advanceTo(2500);
+      expectSent([0, 'A']);
+      await expect(direct).resolves.toMatchObject({
+        error: expect.stringContaining(prefix),
+        metadata: { rateLimitKind: kind, http: { status: 429, headers } },
+      });
+    },
+  );
+
+  it('dispatches B immediately if A cancels before its 429 body is complete', async () => {
+    const { call, registry } = bypass(await load());
+    const reading = createDeferred<ReadableStreamDefaultController>();
+    const body = new ReadableStream(
+      {
+        start(stream) {
+          stream.enqueue(Buffer.from('{"error":'));
+        },
+        pull(stream) {
+          reading.resolve(stream);
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    responses.push(new Response(body, { status: 429, headers: { 'retry-after': '2' } }));
+    const first = call('A', owner.signal);
+    const stream = await reading.promise;
+    const { signal } = http.mock.calls[0][0];
+    signal.addEventListener('abort', () => stream.error(reason), { once: true });
+    const second = call('B');
+    expectPool(registry, { activeRequests: 1, queueDepth: 1 });
+    await cancel(reason, first);
+    expect(signal.aborted).toBe(true);
+    await advanceTo(0);
+    expectSent([0, 'A'], [0, 'B']);
+    await expect(second).resolves.toMatchObject({ output: 'answer B' });
+    expectIdle(registry, 1, 1);
+  });
+
+  it('preserves terminal 429 diagnostics and quota for the same endpoint on cancellation at EOF', async () => {
+    const { call, registry } = bypass(await load({ maxRetries: 0 }));
+    const otherUrl = 'https://unrelated.fixture.test/v1';
+    const other = bypass(await load({ maxRetries: 0, apiBaseUrl: otherUrl }), registry);
+    const headers = {
+      'retry-after': '5',
+      'x-ratelimit-remaining-requests': '0',
+      'x-ratelimit-reset-requests': '5s',
+      'x-request-id': 'terminal429',
+    };
+    const body = new ReadableStream(
+      {
+        start(stream) {
+          stream.enqueue(Buffer.from('{"error":{"code":"rate_limit_exceeded"}}'));
+        },
+        pull(stream) {
+          stream.close();
+          owner.abort(reason);
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    responses.push(new Response(body, { status: 429, statusText: 'Too Many Requests', headers }));
+    const first = call('A', owner.signal);
+    const second = call('B');
+    await expect(first).resolves.toEqual({
+      error:
+        'Rate limit exceeded: HTTP 429 Too Many Requests (code: rate_limit_exceeded) [retry after 5s]',
+      metadata: {
+        rateLimitKind: 'rate_limit',
+        http: { status: 429, statusText: 'Too Many Requests', headers },
+      },
     });
-    const first = start(wrapped, 'A', caller());
-    const companion = start(wrapped, 'C', caller());
-    await companion.done;
-    const queued = start(wrapped, 'B', caller());
-    await nextTurn();
-    expect(dispatches).toEqual(['A', 'C']);
-    const fresh = success('A');
-    fresh.headers.set('ratelimit-remaining', '5');
-    fresh.headers.set('ratelimit-reset', '2s');
-    held.resolve(fresh);
-    await Promise.all([first.done, queued.done]);
-    expect(first.state.value).toMatchObject({ output: 'A output' });
-    expect(queued.state.value).toMatchObject({ output: 'B output' });
-    expect(dispatches).toEqual(['A', 'C', 'B']);
-    expect(Object.values(registry.getMetrics())[0]).toMatchObject({
-      activeRequests: 0,
-      queueDepth: 0,
-      completedRequests: 3,
-      failedRequests: 0,
-      retriedRequests: 0,
-    });
+    expect(owner.signal.aborted).toBe(true);
+    const unrelated = other.call('C');
+    await advanceTo(5000);
+    expectSent([0, 'A'], [0, 'C'], [5000, 'B']);
+    expect(http.mock.calls[1][0].url).toBe(otherUrl + '/chat/completions');
+    await expect(unrelated).resolves.toMatchObject({ output: 'answer C' });
+    await expect(second).resolves.toMatchObject({ output: 'answer B' });
+    const pools = Object.values(registry.getMetrics());
+    expect(pools.map((pool) => pool.totalRequests).sort()).toEqual([1, 2]);
+    for (const pool of pools) {
+      expect(pool).toMatchObject({ activeRequests: 0, queueDepth: 0, retriedRequests: 0 });
+    }
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  async function queueBehindCompanion(reset: string) {
+    const { call, registry } = bypass(await load(), createRegistry(2));
+    const transport = createDeferred<Response>();
+    responses.push(
+      transport.promise,
+      success('companion', { 'ratelimit-remaining': '0', 'ratelimit-reset': reset }),
+    );
+    const first = call('A', owner.signal);
+    await advanceTo(0);
+    await expect(call('C')).resolves.toMatchObject({ output: 'companion' });
+    const queued = call('B');
+    expectPool(registry, { activeRequests: 1, queueDepth: 1 });
+    return { first, queued, transport, registry };
+  }
+
+  it.each([
+    { companion: '60s', retry: '2', cancel: true },
+    { companion: '60s', retry: '2', cancel: false },
+    { companion: '2s', retry: '60', cancel: true },
+  ])(
+    'keeps the later reset from companion ($companion) and selected retry ($retry s, cancel=$cancel)',
+    async ({ companion, retry, cancel: stop }) => {
+      const { first, queued, transport, registry } = await queueBehindCompanion(companion);
+      transport.resolve(limited({ 'retry-after': retry }));
+      if (stop) {
+        await advanceTo(500);
+        await cancel(reason, first);
+      }
+      await advanceTo(60000);
+      const retries: Dispatch[] = stop ? [] : [[2500, 'A']];
+      expectSent([0, 'A'], [0, 'C'], ...retries, [60000, 'B']);
+      if (!stop) {
+        await expect(first).resolves.toMatchObject({ output: 'answer A' });
+      }
+      await expect(queued).resolves.toMatchObject({ output: 'answer B' });
+      expectIdle(registry, stop ? 2 : 3, stop ? 1 : 0);
+    },
+  );
+
+  it('lets fresh available quota replace a companion’s exhausted window', async () => {
+    const { first, queued, transport, registry } = await queueBehindCompanion('60s');
+    transport.resolve(success('first', { 'ratelimit-remaining': '5', 'ratelimit-reset': '2s' }));
+    await advanceTo(0);
+    expectSent([0, 'A'], [0, 'C'], [0, 'B']);
+    await expect(first).resolves.toMatchObject({ output: 'first' });
+    await expect(queued).resolves.toMatchObject({ output: 'answer B' });
+    expectIdle(registry, 3, 0);
+  });
+
+  it.each([
+    { reset: 'zero', reduction: 'proactive' },
+    { reset: 'zero', reduction: 'ratelimit' },
+    { reset: 'past', reduction: 'proactive' },
+  ])(
+    'dispatches queued B as soon as capacity returns after $reset reset and $reduction reduction',
+    async ({ reset, reduction }) => {
+      const { call, registry } = bypass(await load(), createRegistry(2));
+      const held = createDeferred<Response>();
+      const initial = createDeferred<Response>();
+      const hit = vi.fn();
+      const decreased = vi.fn();
+      registry.on('ratelimit:hit', hit);
+      registry.on('concurrency:decreased', decreased);
+      responses.push(initial.promise, held.promise);
+      const first = call('A', owner.signal);
+      await advanceTo(0);
+      const companion = call('C');
+      const queued = call('B');
+      await advanceTo(0);
+      expectPool(registry, { activeRequests: 2, queueDepth: 1 });
+      initial.resolve(
+        limited({
+          'x-ratelimit-remaining-requests': '0',
+          ...(reduction === 'proactive' && { 'x-ratelimit-limit-requests': '100' }),
+          ...(reset === 'past'
+            ? { 'x-ratelimit-reset-requests': new Date(start - 1000).toISOString() }
+            : { 'retry-after': '0' }),
+        }),
+      );
+      await advanceTo(499);
+      expect(hit).toHaveBeenCalledOnce();
+      expect(hit.mock.calls[0][0].resetAt ?? start).toBe(start);
+      expect(decreased).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ previous: 2, current: 1, reason: reduction }),
+      );
+      expectPool(registry, {
+        activeRequests: 2,
+        maxConcurrency: 1,
+        queueDepth: 1,
+        rateLimitHits: 1,
+      });
+      await advanceTo(600);
+      expectPool(registry, { activeRequests: 1, queueDepth: 1 });
+      held.resolve(success('companion'));
+      await advanceTo(600);
+      expectSent([0, 'A'], [0, 'C'], [500, 'A'], [600, 'B']);
+      await expect(first).resolves.toMatchObject({ output: 'answer A' });
+      await expect(companion).resolves.toMatchObject({ output: 'companion' });
+      await expect(queued).resolves.toMatchObject({ output: 'answer B' });
+      expectIdle(registry, 3, 0);
+      expectPool(registry, { rateLimitHits: 1, maxConcurrency: 1 });
+    },
+  );
+});
+
+describe('ownership of a Chat retry deadline', () => {
+  it('releases queued calls at the same deadline in registries that joined before and during a shared backoff', async () => {
+    const target = await load();
+    const consumers = [consumer(target), consumer(target), consumer(target)];
+    const transport = createDeferred<Response>();
+    responses.push(transport.promise);
+    const first = consumers.slice(0, 2).map(({ call }) => call('A', owner.signal));
+    await advanceTo(1000);
+    transport.resolve(limited());
+    await advanceTo(1500);
+    // An evaluator and its nested call can both enter the same repeat namespace.
+    first.push(withCacheNamespace(namespace, () => consumers[2].call('A', owner.signal)));
+    await advanceTo(1500);
+    expectSent([0, 'A']);
+    for (const { observed, learned } of consumers) {
+      expect(observed).toHaveBeenCalledExactlyOnceWith(headers, {
+        status: 429,
+        headers,
+        resetAt: start + 3000,
+      });
+      expect(learned).toHaveBeenCalledOnce();
+    }
+    const queued = consumers.map(({ call }, i) => call('B' + i));
+    await cancel(stopped, ...first);
+    for (const { registry } of consumers) {
+      expectPool(registry, { activeRequests: 0, queueDepth: 1 });
+    }
+    await advanceTo(3000);
+    expect(sent.map(([at]) => at)).toEqual([0, 3000, 3000, 3000]);
+    await expect(Promise.all(queued)).resolves.toMatchObject([
+      { output: 'answer B0' },
+      { output: 'answer B1' },
+      { output: 'answer B2' },
+    ]);
+    for (const { registry, learned } of consumers) {
+      expect(learned).toHaveBeenCalledOnce();
+      expectIdle(registry, 1, 1);
+    }
+  });
+
+  it('lets a registry joining at an elapsed reset spend its spare slot until the next shared 429', async () => {
+    const target = await load({ maxRetries: 2 });
+    const early = consumer(target);
+    const late = consumer(target, { maxConcurrency: 2 });
+    responses.push(limited());
+    const first = early.call('A', owner.signal);
+    // The server's window ends while the shared retry still has 500ms of jitter.
+    await advanceTo(2000);
+    const joined = late.call('A', owner.signal);
+    await advanceTo(2000);
+    const independent = late.call('B');
+    await advanceTo(2000);
+    expectSent([0, 'A'], [2000, 'B']);
+    await expect(independent).resolves.toMatchObject({ output: 'answer B' });
+    expect(late.learned).not.toHaveBeenCalled();
+
+    const nextHeaders = { ...headers, 'retry-after': '3' };
+    responses.push(limited(nextHeaders));
+    await advanceTo(2500);
+    expect(late.observed).toHaveBeenLastCalledWith(nextHeaders, {
+      status: 429,
+      headers: nextHeaders,
+      resetAt: start + 5500,
+    });
+    const queued = late.call('C');
+    const sibling = early.call('D');
+    await cancel(stopped, first, joined);
+    await advanceTo(5500);
+    expect(sent.map(([at]) => at)).toEqual([0, 2000, 2500, 5500, 5500]);
+    expect(sent[2]).toEqual([2500, 'A']);
+    await expect(queued).resolves.toMatchObject({ output: 'answer C' });
+    await expect(sibling).resolves.toMatchObject({ output: 'answer D' });
+    expectIdle(early.registry, 1, 1);
+    expectIdle(late.registry, 2, 1);
+  });
+
+  it.each(['signal', 'authorization', 'cache mode'])(
+    'isolates quota when an identical prompt has a different %s',
+    async (boundary) => {
+      const a = consumer(await load());
+      const apiKey = boundary === 'authorization' ? 'other' : 'fixture';
+      const b = consumer(await load({ apiKey }), { cache: boundary !== 'cache mode' });
+      const signal = boundary === 'signal' ? new AbortController().signal : owner.signal;
+      const limitedPost = createDeferred<Response>();
+      const independentPost = createDeferred<Response>();
+      responses.push(limitedPost.promise, independentPost.promise);
+      const first = a.call('same', owner.signal);
+      await advanceTo(0);
+      const second = b.call('same', signal);
+      await advanceTo(0);
+      expectSent([0, 'same'], [0, 'same']);
+      expect(http.mock.calls.map(([request]) => request.headers.get('authorization'))).toEqual([
+        'Bearer fixture',
+        'Bearer ' + apiKey,
+      ]);
+
+      limitedPost.resolve(limited());
+      await advanceTo(500);
+      expect(a.learned).toHaveBeenCalledOnce();
+      expect(b.observed).not.toHaveBeenCalled();
+      independentPost.resolve(success('independent'));
+      await expect(second).resolves.toMatchObject({ output: 'independent' });
+      await cancel(stopped, first);
+      const next = b.call('next');
+      await advanceTo(500);
+      expectSent([0, 'same'], [0, 'same'], [500, 'next']);
+      await expect(next).resolves.toMatchObject({ output: 'answer next' });
+      expect(b.learned).not.toHaveBeenCalled();
+      expectIdle(a.registry, 0, 1);
+      expectIdle(b.registry, 2, 0);
+    },
+  );
+
+  it.each(['fetchWithCache', 'fetchWithRetries'])(
+    'keeps an auxiliary %s retry independent of the cancelled model call',
+    async (transport) => {
+      const auxUrl = 'https://aux.fixture.test/';
+      const options = { signal: new AbortController().signal };
+      async function readAuxiliary() {
+        if (transport === 'fetchWithCache') {
+          const response = await fetchWithCache<string>(auxUrl, options, 10000, 'json');
+          return response.data;
+        }
+        return (await fetchWithRetries(auxUrl, options, 10000, 1)).json();
+      }
+      const callback = vi.fn(readAuxiliary);
+      const { call, registry, learned, observed } = consumer(
+        await load({ functionToolCallbacks: { aux: callback } }),
+      );
+      const tool = { id: 'lookup', type: 'function', function: { name: 'aux', arguments: '{}' } };
+      responses.push(
+        Response.json({
+          choices: [
+            { message: { role: 'assistant', tool_calls: [tool] }, finish_reason: 'tool_calls' },
+          ],
+        }),
+        limited(),
+      );
+      const first = call('A', owner.signal);
+      await advanceTo(500);
+      expect(callback).toHaveBeenCalledOnce();
+      const second = call('B');
+      await cancel(stopped, first);
+      await advanceTo(500);
+      expectSent([0, 'A'], [0, auxUrl], [500, 'B']);
+      await expect(second).resolves.toMatchObject({ output: 'answer B' });
+      const metrics = registry.getMetrics();
+      responses.push(Response.json('aux result'));
+      await advanceTo(2500);
+      expectSent([0, 'A'], [0, auxUrl], [500, 'B'], [2500, auxUrl]);
+      const chat = apiBaseUrl + '/chat/completions';
+      expect(http.mock.calls.map(([request]) => request.url)).toEqual([chat, auxUrl, chat, auxUrl]);
+      await expect(callback.mock.results[0].value).resolves.toBe('aux result');
+      expect(learned).not.toHaveBeenCalled();
+      expect(observed).toHaveBeenCalledTimes(2);
+      expect(registry.getMetrics()).toEqual(metrics);
+      expectIdle(registry, 1, 1);
+    },
+  );
+
+  it('applies the grader’s fetch retry deadline to queued rubric grades', async () => {
+    const provider = await load();
+    const registry = createRegistry();
+    const grade = (output: string, abortSignal?: AbortSignal) =>
+      withCacheEnabled(false, () =>
+        withProviderCallExecutionContext({ rateLimitRegistry: registry, abortSignal }, () =>
+          matchesLlmRubric('must pass', output, { provider, rubricPrompt: 'Grade {{output}}' }),
+        ),
+      );
+    const result = { pass: true, score: 1, reason: 'accepted' };
+    responses.push(limited(), success(JSON.stringify(result)));
+    const first = grade('A', owner.signal);
+    await advanceTo(500);
+    const second = grade('B');
+    await advanceTo(500);
+    expectPool(registry, { activeRequests: 1, queueDepth: 1 });
+    await cancel(stopped, first);
+    await advanceTo(2000);
+    expectSent([0, 'Grade A'], [2000, 'Grade B']);
+    await expect(second).resolves.toMatchObject({
+      ...result,
+      metadata: { renderedGradingPrompt: 'Grade B' },
+    });
+    expectIdle(registry, 1, 1);
   });
 });
