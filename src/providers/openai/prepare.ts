@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { maybeLoadFromExternalFile, maybeLoadToolsFromExternalFile } from '../../util/file';
 import { renderVarsInObject } from '../../util/render';
 import { parseResponsesPrompt } from '../responses/input';
+import { resolveResponseSchemaStrict } from '../responses/strict';
 import { waitForPromiseWithAbort } from '../shared';
 import { OpenAiChatOnlyRequestError } from './routing';
 
@@ -149,6 +150,7 @@ export function prepareOpenAiResponseFormat(value: unknown, vars: Record<string,
 export function getResponsesTextFormat(
   format: PreparedOpenAiResponseFormat | undefined,
   fromChat = false,
+  renderEnv?: (value: string) => string,
 ) {
   if (format?.type !== 'json_schema') {
     return { type: format?.type === 'json_object' ? 'json_object' : 'text' };
@@ -158,7 +160,11 @@ export function getResponsesTextFormat(
     type: 'json_schema',
     name: nested?.name || format.name || 'response_schema',
     schema: format.schema || nested?.schema,
-    strict: fromChat && nested ? (nested.strict ?? false) : true,
+    strict: resolveResponseSchemaStrict(
+      nested?.strict,
+      format.strict ?? !(fromChat && nested),
+      renderEnv,
+    ),
     ...(fromChat && nested?.description !== undefined && { description: nested.description }),
   };
 }
