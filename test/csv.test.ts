@@ -116,6 +116,14 @@ describe('CSV expectation syntax', () => {
     expect(parseExpectation('file://check.py:grade')?.type).toBe('python');
   });
 
+  it.each(['ends-with', 'not-ends-with'])(
+    'keeps the literal suffix of %s without a default threshold',
+    (type) => {
+      expect(parseExpectation(type + ': END ')).toEqual({ type, value: ' END ' });
+      expect(parseExpectation(type + '(0.5):\n')).toEqual({ type, value: '\n', threshold: 0.5 });
+    },
+  );
+
   it('uses the configured default for thresholded assertions', () => {
     for (const type of [
       'answer-relevance',
