@@ -20,23 +20,23 @@ TTS cost estimates include the [published promotional credits](https://cloud.goo
 
 ### OpenAI Models (Private Preview)
 
-Use `vertex:responses` with `config.model` for [OpenAI models on Google Cloud](https://openai.com/index/openai-models-google-cloud/). Access requires an approved Google Cloud project and a model enabled for that project; the announcement does not grant preview access.
+Use `vertex:<model>` for `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6-luna`, or `gpt-6-astra`. These IDs use the Responses API by default. Access requires an approved project with the selected model enabled for the [OpenAI private preview on Google Cloud](https://developers.openai.com/api/docs/guides/google-cloud).
 
 Authenticate with [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials), for example `gcloud auth application-default login`, then configure:
 
 ```yaml
 providers:
-  - id: vertex:responses
+  - id: vertex:gpt-6-luna
     config:
-      model: gpt-6-luna
       projectId: your-google-cloud-project
+      region: global
       max_output_tokens: 1024
       reasoning:
         effort: low
       store: false
 ```
 
-Replace `gpt-6-luna` with the exact model ID enabled for your preview. The existing `vertex:responses:<model>` form still works without `config.model`. If you specify the model more than once, the values must match. Neither prompt overrides nor `passthrough.model` can switch models.
+To select Responses explicitly, use `vertex:responses:<model>` or `vertex:responses` with `config.model`. Use one of these forms if your project has a preview model ID outside the list above. Any model specified in `config.model`, prompt overrides, or `passthrough.model` must match the selected model.
 
 The provider uses the global OpenAI publisher Responses endpoint and resolves Google OAuth headers for each HTTP attempt, refreshing credentials when needed. `GOOGLE_CLOUD_PROJECT`, `GOOGLE_PROJECT_ID`, and `VERTEX_PROJECT_ID` are alternatives to `config.projectId`. A non-global `region`, `VERTEX_REGION`, or `GOOGLE_CLOUD_LOCATION` is rejected; set `config.region: global` for this preview. For an endpoint supplied during onboarding or a customer gateway, set `config.apiBaseUrl` to the base URL before `/responses`.
 
@@ -44,9 +44,9 @@ Explicit credentials in `credentials`, `keyFilename`, or `googleAuthOptions` tak
 
 Use [Responses API options](./openai.md#responses-api) such as `max_output_tokens`, `reasoning`, `tools`, and `response_format`; availability of individual features depends on your preview endpoint. Responses are not cached locally because a Google Cloud project can contain multiple principals. Token usage is reported, but cost estimates require explicit `inputCost` / `outputCost` or `cost` values in dollars per token, since Google Cloud pricing and discounts can differ from OpenAI pricing. Estimates cover token costs only and exclude hosted-tool fees.
 
-To validate a serializable provider configuration, use `VertexResponsesProviderOptionsInputSchema` or `VertexResponsesProviderOptionsInputJsonSchema` from `promptfoo/contracts`. Both validate the two forms. Only Zod and the runtime can compare model names for equality. These contracts check configuration shape, not Google credentials, model enablement, or endpoint reachability.
+To validate the shape of a serializable provider configuration, use `VertexResponsesProviderOptionsInputSchema` or `VertexResponsesProviderOptionsInputJsonSchema` from `promptfoo/contracts`. Both support shorthand and explicit Responses IDs. Only Zod and the runtime can compare model names for equality.
 
-See the [Google Cloud OpenAI example](https://github.com/promptfoo/promptfoo/tree/main/examples/google-cloud-openai).
+Run `npx promptfoo@latest init --example google-cloud-openai` to start with a project-scoped eval. [Google Cloud OpenAI example](https://github.com/promptfoo/promptfoo/tree/main/examples/google-cloud-openai).
 
 ### Gemini Models
 
@@ -141,6 +141,10 @@ Google's [Vertex model lifecycle](https://docs.cloud.google.com/gemini-enterpris
 
 Use Gemini 3.8 Flash or a supported Flash-Lite model for new configurations. Migrate both targets and explicitly configured graders, and re-run your evals before switching. These dates apply to Vertex; the [Gemini API lifecycle](https://ai.google.dev/gemini-api/docs/deprecations) is separate. Check the linked schedule when changing a deployment because Google can extend retirement dates.
 :::
+
+### Gemini Robotics ER 2
+
+`vertex:gemini-robotics-er-2-preview` uses GenerateContent and defaults to the global endpoint. If your environment sets a region, set `config.region: global` on this provider. The explicit `vertex:chat:` form selects the same API. [Vertex model card](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/robotics-er-2) · [Robotics on the Gemini Developer API](./google.md#gemini-robotics-er)
 
 ### Claude Models
 
@@ -814,6 +818,8 @@ defaultTest:
 
 ### Configuration Reference
 
+For a new Vertex Gemini target, the editor saves **Max Tokens** as `config.maxOutputTokens`. A nested `generationConfig.maxOutputTokens` overrides it. For a custom GenerateContent endpoint, enter the hostname in **API Host** (`config.apiHost`). Promptfoo appends the API path. Explicit Interactions targets accept a full `config.apiBaseUrl`.
+
 | Option                             | Description                                                        | Default                        |
 | ---------------------------------- | ------------------------------------------------------------------ | ------------------------------ |
 | `apiKey`                           | Express mode API key                                               | None                           |
@@ -1437,6 +1443,7 @@ Feature support depends on the model. Gemini uses `generateContent` / `streamGen
 
 | Feature                  | Supported | Notes                                                                                     |
 | ------------------------ | --------- | ----------------------------------------------------------------------------------------- |
+| OpenAI Responses         | ✅        | `vertex:gpt-6-luna` with [preview access](#openai-models-private-preview)                 |
 | Chat completions         | ✅        | Gemini, Claude, and Llama; model-specific request formats                                 |
 | Embeddings               | ✅        | Text embeddings via `vertex:embedding:`                                                   |
 | Function calling / Tools | ✅        | Including MCP tools                                                                       |

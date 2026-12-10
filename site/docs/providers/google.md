@@ -112,14 +112,14 @@ In addition to authentication, you can configure:
 - `GOOGLE_API_HOST` - Override the Google API host (defaults to `generativelanguage.googleapis.com`)
 - `GOOGLE_API_BASE_URL` - Override the Google API base URL (defaults to `https://generativelanguage.googleapis.com`; a trailing slash is optional)
 
-Example with custom host:
+For a custom AI Studio endpoint, set `config.apiBaseUrl` to the base URL. If you also set `config.apiHost`, the hostname takes precedence. Editing **API Base URL** in the target editor replaces both settings with `config.apiBaseUrl`. The editor saves **Max Tokens** as `config.maxOutputTokens` for new Gemini targets.
 
 ```yaml
 providers:
   - id: google:gemini-3.8-flash
     config:
-      apiHost: custom.googleapis.com
       apiBaseUrl: https://custom.googleapis.com
+      maxOutputTokens: 1024
 ```
 
 For promptfoo's built-in cost estimates, Google providers also support `config.cost`,
@@ -623,8 +623,10 @@ capabilities:
 | `google:gemini-robotics-er-2-preview`                | Interactions | Text   | Caching, batch, code execution, file search, Maps/Search grounding, JSON, URL context |
 | `google:live:gemini-robotics-er-2-streaming-preview` | Live         | Text   | Real-time streaming, function calling, Search grounding, thinking                     |
 
-Promptfoo automatically routes the standard ID to the Interactions API. Managed Interactions-native
-tools can be supplied through `passthrough.tools`:
+The standard `google:` ID uses the Gemini Developer API's Interactions endpoint.
+For a Google Cloud project, use `vertex:gemini-robotics-er-2-preview` with global GenerateContent. [Vertex Robotics setup](./vertex.md#gemini-robotics-er-2)
+
+Supply managed Interactions tools through `passthrough.tools`.
 
 ```yaml
 providers:

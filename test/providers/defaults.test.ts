@@ -1,8 +1,10 @@
 import { tmpdir } from 'node:os';
 
-import { afterEach, aroundEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
+import { AzureChatCompletionProvider } from '../../src/providers/azure/chat';
 import { AzureEmbeddingProvider } from '../../src/providers/azure/embedding';
+import { AzureResponsesProvider } from '../../src/providers/azure/responses';
 import {
   getDefaultProviders,
   getDefaultWebSearchProvider,
@@ -20,7 +22,7 @@ import {
   hasCodexDefaultCredentials,
 } from '../../src/providers/openai/codexDefaults';
 import { providerRegistry } from '../../src/providers/providerRegistry';
-import { createResponseMessage } from '../factories/literalFixtures';
+import { createCompletedResponse, createResponseMessage } from '../factories/literalFixtures';
 import { createMockProvider } from '../factories/provider';
 import { mockProcessEnv } from '../util/utils';
 import { mockHttp } from './mockHttp';
@@ -91,6 +93,12 @@ function defaults(source: 'process' | 'scoped', env: EnvOverrides) {
     return getDefaultProviders();
   }
   return getDefaultProviders(env);
+}
+async function responses(provider: ApiProvider) {
+  send.mockResolvedValueOnce(Response.json(createCompletedResponse('{"answer":"ok"}')));
+  const result = await provider.callApi('Question');
+  expect(result.output, result.error).toBe('{"answer":"ok"}');
+  return request().json();
 }
 async function chat(provider: ApiProvider) {
   send.mockResolvedValueOnce(Response.json(chatReply));
@@ -316,21 +324,22 @@ it.each(['GEMINI_API_KEY', 'MISTRAL_API_KEY', 'Codex'])(
     const p = await getDefaultProviders();
     for (const role of roles) {
       mockProcessEnv({ OPENAI_MAX_COMPLETION_TOKENS: undefined });
-      const body = await chat(p[role]);
-      expect(request().url).toBe(openai + 'chat/completions');
+      const body = await responses(p[role]);
+      expect(request().url).toBe(openai + 'responses');
       expect(request().headers.get('authorization')).toBe('Bearer openai-key');
       expect(body.model).toBe('gpt-6-sol');
-      expect(body.response_format).toEqual(
+      expect(body.store).toBe(false);
+      expect(body.text?.format).toEqual(
         role === 'gradingJsonProvider' || role === 'synthesizeProvider'
           ? { type: 'json_object' }
-          : undefined,
+          : { type: 'text' },
       );
       expect(body).not.toHaveProperty('temperature');
       expect(body).not.toHaveProperty('max_tokens');
       expect(body).not.toHaveProperty('max_completion_tokens');
       mockProcessEnv({ OPENAI_MAX_COMPLETION_TOKENS: '4000' });
-      const capped = await chat(p[role]);
-      expect(capped.max_completion_tokens).toBe(4000);
+      const capped = await responses(p[role]);
+      expect(capped.max_output_tokens).toBe(4000);
       expect(capped).not.toHaveProperty('max_tokens');
     }
     expect(p.embeddingProvider.id()).toBe(embedding);
@@ -445,11 +454,12 @@ it.each(['process', 'scoped'] as const)(
     mockProcessEnv({ OPENAI_API_KEY: 'ambient', XAI_API_KEY: 'ambient' });
     const p = await defaults(source, { XAI_API_KEY: 'xai-key', OPENAI_API_KEY: '' });
     for (const role of roles) {
-      expect((await chat(p[role])).model).toBe('grok-4.3');
-      expect(request().url).toBe(xai + 'chat/completions');
+      expect((await responses(p[role])).model).toBe('grok-4.3');
+      expect(request().url).toBe(xai + 'responses');
       expect(request().headers.get('authorization')).toBe('Bearer xai-key');
     }
     expect(p.webSearchProvider?.id()).toBe('xai:responses:grok-4.3');
+    expect(p.webSearchProvider?.config?.store).toBe(false);
     expect(p.embeddingProvider.id()).toBe(embedding);
     expect(
       (await (p.embeddingProvider as ApiEmbeddingProvider).callEmbeddingApi('doc')).error,
@@ -574,3 +584,137 @@ it.each([undefined, 'tenant-vectors'])(
     expect(adc).not.toHaveBeenCalled();
   },
 );
+
+describe('Azure text defaults', () => {
+  const getAzureProviders = (overrides: EnvOverrides = {}) =>
+    getDefaultProviders({
+      AZURE_API_HOST: 'fixture.openai.azure.com',
+      AZURE_OPENAI_API_KEY: 'fixture-key',
+      AZURE_DEPLOYMENT_NAME: 'enabled',
+      AZURE_OPENAI_DEPLOYMENT_NAME: 'gpt-4.1-mini',
+      AZURE_OPENAI_EMBEDDING_DEPLOYMENT_NAME: 'vectors',
+      ...overrides,
+    });
+
+  it.each([
+    ['gpt-4.1-mini', 'fixture.openai.azure.com', AzureResponsesProvider],
+    ['gpt-6.2-sol-2026-11-17', 'fixture.services.ai.azure.com', AzureResponsesProvider],
+    ['o3', 'fixture.openai.azure.com', AzureResponsesProvider],
+    ['gpt-4.1-mini-2025-09-01', 'fixture.openai.azure.com', AzureChatCompletionProvider],
+    ['production-gpt-5', 'fixture.openai.azure.com', AzureChatCompletionProvider],
+    ['gpt-4o-audio-preview', 'fixture.openai.azure.com', AzureChatCompletionProvider],
+    ['gpt-4.1-mini', 'fixture.openai.azure.com.example', AzureChatCompletionProvider],
+    ['gpt-4.1-mini', 'fixture.openai.azure.com/proxy', AzureChatCompletionProvider],
+  ])('selects the default API for %s on %s', async (deployment, host, providerType) => {
+    const providers = await getAzureProviders({
+      AZURE_API_HOST: host,
+      AZURE_OPENAI_DEPLOYMENT_NAME: deployment,
+    });
+    expect(providers.gradingProvider).toBeInstanceOf(providerType);
+    expect(providers.gradingProvider.id()).toBe(`azure:${deployment}`);
+    expect(providers.gradingJsonProvider).toBe(providers.gradingProvider);
+    expect(providers.suggestionsProvider).toBe(providers.gradingProvider);
+    expect(providers.synthesizeProvider).toBe(providers.gradingProvider);
+    expect(providers.embeddingProvider).toBeInstanceOf(AzureEmbeddingProvider);
+    expect(providers.embeddingProvider.id()).toContain('vectors');
+  });
+
+  it('accepts a scoped API override for an opaque deployment and keeps the model ID', async () => {
+    mockProcessEnv({ AZURE_OPENAI_DEFAULT_API: 'chat' });
+    expect((await getAzureProviders()).gradingProvider).toBeInstanceOf(AzureChatCompletionProvider);
+    const { gradingProvider } = await getAzureProviders({
+      AZURE_OPENAI_API_BASE_URL: 'https://proxy.example',
+      AZURE_OPENAI_DEPLOYMENT_NAME: 'production',
+      AZURE_OPENAI_DEFAULT_API: 'responses',
+    });
+    expect(gradingProvider).toBeInstanceOf(AzureResponsesProvider);
+    const body = await (gradingProvider as AzureResponsesProvider).getAzureResponsesBody('Hello');
+    expect(body).toMatchObject({ model: 'production', store: false });
+    expect(body.temperature).toBeUndefined();
+  });
+
+  it.each([
+    ['gpt-5.2', 'medium', 1024],
+    ['gpt-6-astra', 'medium', 1024],
+    ['gpt-6-sol', undefined, undefined],
+    ['gpt-chat-latest', undefined, 1024],
+  ])('preserves the grading budget for %s', async (deployment, effort, cap) => {
+    const { gradingProvider } = await getAzureProviders({
+      AZURE_OPENAI_DEPLOYMENT_NAME: deployment,
+    });
+    const body = await (gradingProvider as AzureResponsesProvider).getAzureResponsesBody('Hello');
+    expect(body.reasoning?.effort).toBe(effort);
+    expect(body.max_output_tokens).toBe(cap);
+  });
+
+  it.each([{ max_tokens: 64 }, { passthrough: { max_completion_tokens: 64 } }])(
+    'resolves prompt token limits before provider defaults for %j',
+    async (config) => {
+      const { gradingProvider } = await getAzureProviders();
+      const provider = gradingProvider as AzureResponsesProvider;
+      provider.config.max_output_tokens = 128;
+      const body = await provider.getAzureResponsesBody('Hello', {
+        prompt: { raw: 'Hello', label: 'test', config },
+        vars: {},
+      });
+      expect(body.max_output_tokens).toBe(64);
+      expect(body).not.toHaveProperty('max_completion_tokens');
+    },
+  );
+
+  it('validates the API override when Azure is selected', async () => {
+    const badConfig = { AZURE_OPENAI_DEFAULT_API: 'invalid' };
+    await expect(getAzureProviders(badConfig)).rejects.toThrow('AZURE_OPENAI_DEFAULT_API');
+    const openAi = await getAzureProviders({ ...badConfig, OPENAI_API_KEY: 'fixture-key' });
+    expect(openAi.gradingProvider.id()).toMatch(/^openai:/);
+  });
+
+  it.each([{ OPENAI_MAX_TOKENS: '8' }, { OPENAI_PRESENCE_PENALTY: '1' }])(
+    'uses Chat for incompatible request defaults %o',
+    async (settings) => {
+      mockProcessEnv(settings);
+      expect((await getAzureProviders()).gradingProvider).toBeInstanceOf(
+        AzureChatCompletionProvider,
+      );
+    },
+  );
+
+  it('sends a stateless v1 grading request and exposes the verdict and usage', async () => {
+    const verdict = { pass: true, score: 1, reason: 'Matches the rubric' };
+    const content = [{ type: 'output_text', text: JSON.stringify(verdict) }];
+    const data = {
+      status: 'completed',
+      output: [
+        { type: 'reasoning', summary: [{ text: '{"pass":false}' }] },
+        { type: 'message', role: 'assistant', content },
+      ],
+      usage: { input_tokens: 50, output_tokens: 15, total_tokens: 65 },
+    };
+    send.mockResolvedValueOnce(Response.json(data));
+    const { gradingJsonProvider } = await getAzureProviders({
+      AZURE_OPENAI_BASE_URL: 'https://resource.services.ai.azure.com/openai/v1/',
+    });
+    const response = await gradingJsonProvider.callApi(
+      '- role: user\n  content:\n    - type: text\n      text: Grade as JSON',
+      {
+        prompt: { raw: '', label: '', config: { response_format: { type: 'json_object' } } },
+        vars: {},
+      },
+    );
+
+    expect(request().url).toBe('https://resource.services.ai.azure.com/openai/v1/responses');
+    expect(request().headers.get('api-key')).toBe('fixture-key');
+    expect(await request().json()).toMatchObject({
+      model: 'gpt-4.1-mini',
+      input: [{ role: 'user', content: [{ type: 'input_text', text: 'Grade as JSON' }] }],
+      store: false,
+      text: { format: { type: 'json_object' } },
+    });
+    expect(response).toMatchObject({
+      output: verdict,
+      raw: data,
+      finishReason: 'stop',
+      tokenUsage: { prompt: 50, completion: 15, total: 65 },
+    });
+  });
+});
