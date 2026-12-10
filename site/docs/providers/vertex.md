@@ -818,6 +818,8 @@ defaultTest:
 
 ### Configuration Reference
 
+For a new Vertex Gemini target, the editor saves **Max Tokens** as `config.maxOutputTokens`. A nested `generationConfig.maxOutputTokens` overrides it. For a custom GenerateContent endpoint, enter the hostname in **API Host** (`config.apiHost`). Promptfoo appends the API path. Explicit Interactions targets accept a full `config.apiBaseUrl`.
+
 | Option                             | Description                                                        | Default                        |
 | ---------------------------------- | ------------------------------------------------------------------ | ------------------------------ |
 | `apiKey`                           | Express mode API key                                               | None                           |
