@@ -121,6 +121,10 @@ describe('CSV expectation syntax', () => {
 
   it.each([
     'file://checks.json:checkOutput',
+    'file://fixtures:one/grader.cjs:expected.txt',
+    'file://grader.js:expected.json',
+    'file://grader.ts:expected.yml',
+    'file://grader.py:expected.yaml',
     'file://checks.js/data.txt:checkOutput',
     'file://checks.jsx',
     'checks.js:checkOutput',

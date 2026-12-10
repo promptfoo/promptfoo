@@ -1,7 +1,7 @@
 // Helpers for parsing CSV eval files, shared by frontend and backend. Cannot import native modules.
 import logger from './logger';
 import { BaseAssertionTypesSchema } from './types/index';
-import { isJavascriptFile } from './util/fileExtensions';
+import { isAssertionDataFile, isJavascriptFile } from './util/fileExtensions';
 import invariant from './util/invariant';
 import { parseCommaSeparatedValues } from './validation/parseCommaSeparatedValues';
 
@@ -53,6 +53,10 @@ function isJavascriptFileReference(value: string): boolean {
 }
 
 export function assertionFromString(expected: string): Assertion {
+  if (expected.startsWith('file://') && isAssertionDataFile(expected)) {
+    return { type: 'equals', value: expected };
+  }
+
   // Legacy options
   if (
     expected.startsWith('javascript:') ||
