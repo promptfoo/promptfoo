@@ -236,6 +236,8 @@ describe('Converse billing', () => {
     ['qwen.qwen3-coder-30b-a3b-v1:0', 0.15, 0.6],
     ['writer.palmyra-vision-7b', 0.15, 0.6],
     ['us.writer.palmyra-x5-v1:0', 0.6, 6],
+    ['deepseek.v3.2', 0.62, 1.85],
+    ['deepseek.v3-v1:0', 0.58, 1.68],
     // Regional meters from the same AWS Price List. Model-specific prices differ by region.
     ['zai.glm-4.7', 0.62, 2.27, 'ap-southeast-2'],
     ['zai.glm-4.7-flash', 0.07, 0.41, 'ap-southeast-2'],
@@ -249,6 +251,10 @@ describe('Converse billing', () => {
     ['minimax.minimax-m2', 0.36, 1.44, 'eu-central-1'],
     ['google.gemma-3-12b-it', 0.108, 0.348, 'eu-central-1'],
     ['openai.gpt-oss-120b-1:0', 0.23, 0.93, 'eu-west-2'],
+    ['deepseek.v3.2', 0.64, 1.91, 'ap-southeast-2'],
+    ['deepseek.v3.2', 0.961, 2.8675, 'eu-west-2'],
+    ['deepseek.v3-v1:0', 0.701666, 2.032411, 'ap-northeast-1'],
+    ['deepseek.v3-v1:0', 0.696, 2.016, 'eu-central-1'],
     ['nvidia.nemotron-super-3-120b', 0.18, 0.78, 'us-gov-west-1'],
     ['us-gov.anthropic.claude-opus-4-8', 6, 30, 'us-gov-west-1'],
 
@@ -298,6 +304,7 @@ describe('Converse billing', () => {
 
   it.each([
     ['openai.gpt-oss-120b-1:0', usage, { region: 'ca-central-1' }],
+    ['deepseek.v3.2', usage, { region: 'ca-central-1' }],
     ['global.xai.grok-4.6', tokens(800, 500, 200, 100), {}],
     [grok, tokens(800, 500, 200), { serviceTier: { type: 'priority' } }],
     [grok, tokens(800, 500, 200), { serviceTier: { type: 'flex' } }],
