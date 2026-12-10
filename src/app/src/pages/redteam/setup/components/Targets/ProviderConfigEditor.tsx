@@ -20,6 +20,7 @@ import FoundationModelConfiguration from './FoundationModelConfiguration';
 import HttpEndpointConfiguration from './HttpEndpointConfiguration';
 import {
   getFoundationOpenAiTokenLimitField,
+  getVertexEndpointField,
   getVertexHostFromBaseUrl,
   getVertexTokenLimit,
   getVertexTokenRoute,
@@ -30,7 +31,6 @@ import {
   isVertexTextTarget,
   usesNativeGoogleTokenLimit,
   usesResponsesTokenLimit,
-  usesVertexHostField,
   withLocalProviderType,
 } from './helpers';
 import { getProviderEditorKind, getVertexResponsesModelIdError } from './providerCatalog';
@@ -242,7 +242,7 @@ function ProviderConfigEditor({
       if (
         apiBaseUrl &&
         !apiHost &&
-        usesVertexHostField(updatedTarget.id, updatedTarget.config) &&
+        getVertexEndpointField(updatedTarget.id, updatedTarget.config) === 'host' &&
         getVertexTokenRoute(updatedTarget.id, updatedTarget.config) !== 'other'
       ) {
         const host = getVertexHostFromBaseUrl(apiBaseUrl);
@@ -478,10 +478,13 @@ function ProviderConfigEditor({
       ) {
         errors.push('Temperature must be between 0 and 2');
       }
-      if (
-        structuredProvider.config.apiBaseUrl &&
-        usesVertexHostField(provider.id, structuredProvider.config)
-      ) {
+      const endpointField = getVertexEndpointField(provider.id, structuredProvider.config);
+      const { apiHost, apiBaseUrl } = structuredProvider.config;
+      if (endpointField === 'fixed' && (apiHost || apiBaseUrl)) {
+        errors.push(
+          'This Vertex model does not support custom endpoints. Remove the endpoint under Advanced Configuration or choose a different model.',
+        );
+      } else if (endpointField === 'host' && apiBaseUrl) {
         errors.push(
           'This Vertex model requires an API Host. Set the destination under Advanced Configuration before continuing.',
         );

@@ -110,16 +110,26 @@ export function isVertexTextTarget(id = '') {
 }
 
 /** Choose the endpoint field from the current ID, including in-place provider changes. */
-export function usesVertexHostField(id = '', config?: VertexConfig): boolean {
+export function getVertexEndpointField(
+  id = '',
+  config?: VertexConfig,
+  editingHostId?: string,
+): 'host' | 'baseUrl' | 'fixed' {
   if (!id.startsWith('vertex:')) {
-    return false;
+    return 'baseUrl';
+  }
+  if (/^vertex:(?:live|video)(?::|$)/.test(id)) {
+    return 'fixed';
   }
   const route = getVertexTokenRoute(id, config);
   if (route === 'responses') {
     // A Responses base URL already includes the publisher path. A bare host does not.
-    return Boolean(config?.apiHost && !config?.apiBaseUrl);
+    // Keep the host input mounted while the user clears and retypes its value.
+    return (config?.apiHost || editingHostId === id) && !config?.apiBaseUrl ? 'host' : 'baseUrl';
   }
-  return route !== 'interactions' && getNativeModelId(id) !== GEMINI_ROBOTICS_STANDARD_MODEL;
+  return route === 'interactions' || getNativeModelId(id) === GEMINI_ROBOTICS_STANDARD_MODEL
+    ? 'baseUrl'
+    : 'host';
 }
 
 /** Only an HTTPS origin can be moved to apiHost without changing its meaning. */

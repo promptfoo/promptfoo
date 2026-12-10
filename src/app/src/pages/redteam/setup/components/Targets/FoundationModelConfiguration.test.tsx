@@ -443,6 +443,54 @@ it.each(['vertex:gemini-2.5-flash', 'vertex:gpt-6.2-sol'])(
   },
 );
 
+it('keeps the Vertex Responses host focused while replacing it and allows removing it', async () => {
+  const { user, replace } = renderTarget('google', {
+    id: 'google:gemini-2.5-flash',
+    config: { apiHost: 'original.example' },
+  });
+  await user.click(button(/Advanced Configuration/));
+  await replace(model(), 'vertex:gpt-6.2-sol');
+  const host = field('API Host');
+  await user.clear(host);
+  expect(host).toHaveFocus();
+  await user.keyboard('https://next.example/');
+  await user.tab();
+  expect(saved().config).toEqual({ apiHost: 'next.example' });
+
+  await user.clear(host);
+  await user.tab();
+  expect(saved().config).toEqual({});
+  expect(field('API Base URL')).toHaveValue('');
+});
+
+it.each([
+  ['vertex:live:gemini-live-2.5-flash-native-audio', { apiBaseUrl: 'https://proxy.example' }],
+  ['vertex:video:veo-3.1-generate-001', { apiBaseUrl: 'https://proxy.example' }],
+  ['vertex:live:gemini-live-2.5-flash-native-audio', { apiHost: 'proxy.example' }],
+] as const)(
+  'requires explicit removal before using the fixed endpoint for %s with %j',
+  async (id, endpoint) => {
+    const config = { ...endpoint, projectId: 'my-project' };
+    const { user, replace, onNext } = renderTarget('google', {
+      id: 'google:gemini-2.5-flash',
+      config,
+    });
+    await replace(model(), id);
+    expect(saved().config).toEqual(config);
+    await user.click(button(/Next/));
+    expect(onNext).not.toHaveBeenCalled();
+    expect(screen.getByText(/does not support custom endpoints/)).toBeVisible();
+
+    await user.click(button(/Advanced Configuration/));
+    expect(screen.queryByLabelText('API Host')).toBeNull();
+    expect(screen.queryByLabelText('API Base URL')).toBeNull();
+    await user.click(button(/Remove custom endpoint/));
+    expect(saved().config).toEqual({ projectId: 'my-project' });
+    await user.click(button(/Next/));
+    expect(onNext).toHaveBeenCalledOnce();
+  },
+);
+
 it('keeps a gateway origin when switching from Google to native Vertex', async () => {
   const { replace } = renderTarget('google', {
     id: 'google:gemini-2.5-flash',
