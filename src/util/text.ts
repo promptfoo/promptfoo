@@ -1,14 +1,17 @@
-/** Truncate to maxLen UTF-16 code units, reserving room for `...` when it fits. */
+/**
+ * Truncates a string to a maximum length, adding an ellipsis (...) if truncated.
+ * @param str The string to truncate
+ * @param maxLen The maximum length in UTF-16 code units, including the ellipsis
+ * @returns The truncated string, with ellipsis if necessary
+ */
 export function ellipsize(str: string, maxLen: number): string {
   if (str.length > maxLen) {
     const suffix = maxLen < 3 ? '' : '...';
-    let end = Math.max(0, Math.trunc(maxLen) - suffix.length);
-    const last = str.charCodeAt(end - 1);
-    // A trailing high surrogate would leave half a character in the displayed prefix.
-    if (last >= 0xd800 && last <= 0xdbff) {
-      end--;
-    }
-    return str.slice(0, end) + suffix;
+    const end = Math.max(0, Math.trunc(maxLen - suffix.length));
+    // Back up when the cutoff falls inside a surrogate pair.
+    const codePoint = str.codePointAt(end - 1) ?? 0;
+    const safeEnd = codePoint > 0xffff ? end - 1 : end;
+    return str.slice(0, safeEnd) + suffix;
   }
   return str;
 }

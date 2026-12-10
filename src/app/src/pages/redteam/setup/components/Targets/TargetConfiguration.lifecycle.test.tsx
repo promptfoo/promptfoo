@@ -1,7 +1,14 @@
+import { ToastProvider } from '@app/contexts/ToastContext';
+import { useStore as useEvalConfig } from '@app/stores/evalConfig';
 import * as api from '@app/utils/api';
+import { renderWithProviders } from '@app/utils/testutils';
 import { act, screen, waitFor } from '@testing-library/react';
-import { beforeEach, expect, it, vi } from 'vitest';
+import userEvent from '@testing-library/user-event';
+import { load } from 'js-yaml';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useRedTeamConfig } from '../../hooks/useRedTeamConfig';
+import { generateOrderedYaml } from '../../utils/yamlHelpers';
+import ProviderConfigEditor from './ProviderConfigEditor';
 import {
   details,
   editor,
@@ -272,4 +279,74 @@ it('keeps an unsafe stored target blocked through whitespace and Format when onl
   expect(target()).toEqual(unsafe);
   await replace(editor(), JSON.stringify(safe.config));
   expect(next()).toBeEnabled();
+});
+
+describe('shared signature passwords', () => {
+  const signatureAuth = {
+    enabled: true,
+    certificateType: 'pfx',
+    type: 'pfx',
+    pfxPath: 'example.pfx',
+    pfxPassword: 'previous',
+    certificatePassword: 'legacy',
+  };
+  const target = { id: 'http', config: { url: 'https://example.invalid', signatureAuth } };
+  function sibling(root: string) {
+    return {
+      id: 'http',
+      config: {
+        tls: { passphrase: { $ref: `#/${root}/0/config/signatureAuth/certificatePassword` } },
+      },
+    };
+  }
+
+  beforeEach(() => {
+    useEvalConfig.setState(useEvalConfig.getInitialState());
+  });
+
+  it('preserves a sibling provider reference in exported YAML on a type switch', async () => {
+    const provider = sibling('targets');
+    useRedTeamConfig.getState().setFullConfig({
+      ...useRedTeamConfig.getState().config,
+      target,
+      provider,
+    });
+    const { user } = wizard('config');
+    await user.click(screen.getByRole('tab', { name: /Authorization/i }));
+    await user.click(screen.getByRole('combobox', { name: 'Certificate Type' }));
+    await user.click(screen.getByRole('option', { name: 'JKS' }));
+    expect(load(generateOrderedYaml(useRedTeamConfig.getState().config))).toMatchObject({
+      targets: [{ config: { signatureAuth: { type: 'jks', certificatePassword: 'legacy' } } }],
+      redteam: { provider },
+    });
+  });
+
+  it.each([true, false])(
+    'checks only the active eval config when clearing a password (shared = %s)',
+    async (shared) => {
+      const user = userEvent.setup();
+      const setProvider = vi.fn();
+      useRedTeamConfig.getState().updateConfig('provider', sibling('targets'));
+      useEvalConfig
+        .getState()
+        .setConfig({ providers: shared ? [target, sibling('providers')] : [target] });
+      renderWithProviders(
+        <ToastProvider>
+          <ProviderConfigEditor
+            mode="eval"
+            providerType="http"
+            provider={target}
+            setProvider={setProvider}
+          />
+        </ToastProvider>,
+      );
+      await user.click(screen.getByRole('tab', { name: /Authorization/i }));
+      await user.clear(screen.getByLabelText('PFX Password'));
+      expect(setProvider.mock.lastCall?.[0].config.signatureAuth).toEqual({
+        ...signatureAuth,
+        pfxPassword: undefined,
+        certificatePassword: shared ? 'legacy' : undefined,
+      });
+    },
+  );
 });

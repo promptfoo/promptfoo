@@ -42,6 +42,18 @@ it.each([
   expect(settings().config.target).toEqual({ id, label: 'Assistant', config: {} });
 });
 
+it('starts new Azure targets with stateless v1 Responses', async () => {
+  importTarget({ id: 'openai:private-model', label: 'Assistant', config: { temperature: 0.2 } });
+  const { user } = wizard();
+  await user.click(card(/^Azure OpenAI/));
+  expect(settings().providerType).toBe('azure');
+  expect(settings().config.target).toEqual({
+    id: 'azure:responses:your-deployment-name',
+    label: 'Assistant',
+    config: { apiVersion: 'v1', omitDefaults: true, store: false },
+  });
+});
+
 it('offers links to provider guides without switching the configured target', async () => {
   const target = { id: 'openai:private-model', label: 'Private', config: { temperature: 0.2 } };
   importTarget(target);
