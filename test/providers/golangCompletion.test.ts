@@ -8,6 +8,7 @@ import type { ExecFileOptions } from 'child_process';
 import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getCache, withCacheEnabled, withCacheNamespace } from '../../src/cache';
 import cliState from '../../src/cliState';
+import logger from '../../src/logger';
 import { GolangProvider } from '../../src/providers/golangCompletion';
 import * as files from '../../src/util/file';
 import { createTempDir, removeTempDir } from '../util/utils';
@@ -110,6 +111,33 @@ describe('GolangProvider', () => {
       named.callApi(prompt, context),
     );
     expect(result).toEqual({ output: 'answer' });
+  });
+
+  it('keeps script arguments out of logs and execution errors', async () => {
+    const logs = (['debug', 'info', 'warn', 'error'] as const).map((level) =>
+      vi.spyOn(logger, level),
+    );
+    const secret = 'fake-config-marker';
+    const chat = new GolangProvider(path.join(directory, 'main.go'), {
+      config: { opaque: secret },
+    });
+    expect((await chat.callApi('hello')).output).toBe('answer');
+    execute.mockImplementation(async (file, args) => {
+      if (args[0] === 'list') {
+        return packageInfo;
+      }
+      if (args[0] === 'build') {
+        return { stdout: '' };
+      }
+      const cmd = [file, ...args].join(' ');
+      throw Object.assign(new Error(`Command failed: ${cmd}\nprovider panic`), { cmd });
+    });
+    const failed = chat.callApi('fail');
+    await expect(failed).rejects.toThrow('provider panic');
+    await expect(failed).rejects.not.toThrow(secret);
+    for (const log of logs) {
+      expect(JSON.stringify(log.mock.calls)).not.toContain(secret);
+    }
   });
 
   it('requires an enclosing go.mod', async () => {
