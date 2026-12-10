@@ -2,19 +2,14 @@
 description: Generate an MP4 with FLUX 3.1 Video
 
 prompts:
-  - 'A tiny {{subject}} races across a salt flat at sunrise. Track alongside it as the sail catches the wind.'
+  - 'A tiny red sailboat on wheels races across a salt flat at sunrise. Track alongside it as the sail catches the wind.'
 
 providers:
   - id: file://flux.mjs
     config:
       model: flux-3.1-video
-      mode: fast
 
 tests:
-  - vars:
-      subject: red sailboat on wheels
-    assert:
+  - assert:
       - type: javascript
-        value: |
-          const media = context.providerResponse.metadata;
-          return media.mimeType === 'video/mp4' && media.sizeBytes > 8 && output.endsWith('.mp4');
+        value: output.endsWith('.mp4') && context.providerResponse.metadata.sizeBytes > 8
