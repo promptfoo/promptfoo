@@ -161,4 +161,38 @@ describe('running evaluations over MCP', () => {
     expect(results.pagination).toMatchObject({ limit: 100, hasMore: true });
     expect(results.results).toHaveLength(100);
   });
+
+  it('preserves assertion types and metrics in flattened assertion sets', async () => {
+    save({
+      tests: [
+        {
+          vars: { topic: 'answer' },
+          assert: [
+            {
+              type: 'assert-set',
+              metric: 'quality',
+              assert: [
+                { type: 'equals', value: 'expected', metric: 'exact_match' },
+                { type: 'regex', value: '^answer$' },
+              ],
+            },
+            { type: 'contains', value: 'answer', metric: 'coverage' },
+            {
+              type: 'assert-set',
+              metric: 'format',
+              assert: [{ type: 'starts-with', value: 'answer' }],
+            },
+          ],
+        },
+      ],
+    });
+    const { results } = await run();
+    expect(results.results[0].assertions?.componentResults).toMatchObject([
+      { index: 0, type: 'assert-set', metric: 'quality', pass: false },
+      { index: 1, type: 'equals', metric: 'exact_match', pass: false },
+      { index: 2, type: 'regex', pass: true },
+      { index: 3, type: 'contains', metric: 'coverage', pass: true },
+      { index: 4, type: 'assert-set', metric: 'format', pass: true },
+    ]);
+  });
 });
