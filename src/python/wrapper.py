@@ -25,8 +25,14 @@ def call_method(script_path, method_name, *args):
         method_to_call = getattr(script_module, method_name)
     if inspect.iscoroutinefunction(method_to_call):
         return asyncio.run(method_to_call(*args))
-    else:
-        return method_to_call(*args)
+    result = method_to_call(*args)
+    if inspect.isawaitable(result):
+
+        async def resolve_result():
+            return await result
+
+        return asyncio.run(resolve_result())
+    return result
 
 
 def _json_default(value):
