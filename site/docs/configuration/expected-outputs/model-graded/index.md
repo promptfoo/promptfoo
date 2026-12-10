@@ -237,11 +237,22 @@ tests:
 
 ## Overriding the LLM grader
 
-By default, model-graded asserts use promptfoo's built-in grading provider. Promptfoo chooses that
-provider from the credentials available in the environment; for example, OpenAI, Anthropic, Gemini,
-Mistral, Azure OpenAI, and Codex login credentials can each activate a different
-default. If you do not have access to the selected default or prefer a different judge, you can
-override the grader. There are several ways to do this, depending on your preferred workflow:
+For local model-graded assertions such as `llm-rubric`, Promptfoo selects the first text grader whose credentials are configured. This order applies when multiple services are available.
+
+| Priority | Service          | Credentials for automatic selection                                                                   | Grader                 |
+| -------- | ---------------- | ----------------------------------------------------------------------------------------------------- | ---------------------- |
+| 1        | OpenAI           | `OPENAI_API_KEY`                                                                                      | `gpt-6-sol`            |
+| 2        | Azure OpenAI     | API key or service principal and both [deployment settings](/docs/providers/azure#default-deployment) | Your deployment        |
+| 3        | Anthropic        | `ANTHROPIC_API_KEY`                                                                                   | `claude-sonnet-5`      |
+| 4        | Google AI Studio | `GOOGLE_API_KEY`, `GEMINI_API_KEY`, or `PALM_API_KEY`                                                 | `gemini-3.8-flash`     |
+| 5        | Google Vertex AI | `VERTEX_API_KEY` or Google Cloud Application Default Credentials                                      | `gemini-3.8-flash`     |
+| 6        | Mistral          | `MISTRAL_API_KEY`                                                                                     | `mistral-large-latest` |
+| 7        | xAI              | `XAI_API_KEY`                                                                                         | `grok-4.3`             |
+| 8        | Codex SDK        | Installed SDK with `CODEX_API_KEY` or a Codex login                                                   | `openai:codex-sdk`     |
+
+If none of these credentials is configured, the local text grader falls back to OpenAI and requires its API key. For assertions that also compare vectors, Promptfoo selects an embedding provider separately. [Embedding selection](../similar.md)
+
+Pin the grader to use the same model across environments.
 
 1. Using the `--grader` CLI option:
 
@@ -454,7 +465,9 @@ See the [full example](https://github.com/promptfoo/promptfoo/blob/main/examples
 
 ### Image-based rubric prompts
 
-`llm-rubric` can also grade responses that reference images. Provide a `rubricPrompt` in OpenAI chat format that includes an image and use a vision-capable provider such as `openai:gpt-6-sol`.
+When the target generates an image, `llm-rubric` attaches it to the grading request automatically. [Grading image output](./llm-rubric.md#image-output)
+
+To check a response against a separate reference image, provide a `rubricPrompt` in OpenAI chat format and use a vision-capable provider such as `openai:gpt-6-sol`.
 
 ```yaml
 defaultTest:

@@ -363,6 +363,30 @@ describe('grading images with matchesLlmRubric', () => {
       return send.mock.calls[0][0].json();
     }
 
+    it.each([
+      ['azure:responses:my-deployment', 'input_image'],
+      ['bedrock:responses:openai.gpt-5.5', 'input_image'],
+      ['openai:responses:gpt-5.5', 'input_image'],
+      ['google:gemini-3.8-flash', 'inlineData'],
+      ['palm:gemini-3.8-flash', 'inlineData'],
+      ['google:interactions:gemini-4-argon', 'inlineData'],
+      ['vertex:chat:claude-sonnet-4-5', 'image'],
+      ['bedrock:messages:anthropic.claude-haiku-4-5', 'image'],
+      ['anthropic:claude-sonnet-5', 'image'],
+      ['openai:chat:gpt-4o', 'image_url'],
+    ] as const)('uses the adapter image format for %s with a display alias', async (id, format) => {
+      const provider = await loadApiProvider(id, { options: { id: 'grader' } });
+      const call = vi.spyOn(provider, 'callApi').mockResolvedValue({ output });
+      await gradeImages(provider, images);
+      const [message] = JSON.parse(call.mock.calls[0][0]);
+      const image = (message.content ?? message.parts).at(-1);
+      if (format === 'inlineData') {
+        expect(image).toEqual(googleImage);
+      } else {
+        expect(image.type).toBe(format);
+      }
+    });
+
     it('applies the grading model, credentials and temperature to a YAML chat rubric with an image', async () => {
       send.mockResolvedValueOnce(Response.json(chatReply));
       const model = 'gpt-4o-mini';

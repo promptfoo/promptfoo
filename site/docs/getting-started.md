@@ -99,6 +99,8 @@ To start from scratch, run `promptfoo init` to create a config through an intera
   </TabItem>
 </Tabs>
 
+For Gemini, choose **Google AI Studio** if you have a Gemini API key or **Google Vertex AI** if you use Google Cloud credentials or a Vertex Express Mode key. The wizard writes setup instructions for your choice in `README.md`. [AI Studio setup](./providers/google.md#authentication) · [Vertex AI setup](./providers/vertex.md#setup-and-authentication)
+
 ## Set up via the Web UI
 
 If you prefer a visual interface, run `promptfoo eval setup` to configure your first eval through the web UI:

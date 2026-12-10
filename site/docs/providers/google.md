@@ -33,7 +33,7 @@ To continue a conversation, set `store: true` on the first request and pass the 
 
 ## Authentication
 
-To use the Google AI Studio API, you need to authenticate using an API key. Follow these steps:
+Run `promptfoo init` and choose **Google AI Studio** to generate a Gemini comparison. The targets and the rubric grader use `google:` IDs and share your AI Studio key.
 
 ### 1. Get an API Key
 
@@ -50,17 +50,17 @@ You have three options for providing your API key:
 
 #### Option 1: Environment Variable (Recommended)
 
-Set the `GOOGLE_API_KEY` environment variable:
+The starter uses `GEMINI_API_KEY`. Promptfoo also accepts `GOOGLE_API_KEY` and prefers it when both are set in the same environment.
 
 ```bash
 # Using export (Linux/macOS)
-export GOOGLE_API_KEY="your_api_key_here"
+export GEMINI_API_KEY="your_api_key_here"
 
 # Using set (Windows Command Prompt)
-set GOOGLE_API_KEY=your_api_key_here
+set GEMINI_API_KEY=your_api_key_here
 
 # Using $env (Windows PowerShell)
-$env:GOOGLE_API_KEY="your_api_key_here"
+$env:GEMINI_API_KEY="your_api_key_here"
 ```
 
 #### Option 2: .env File (Recommended for Development)
@@ -69,7 +69,7 @@ Create a `.env` file in your project root:
 
 ```bash
 # .env
-GOOGLE_API_KEY=your_api_key_here
+GEMINI_API_KEY=your_api_key_here
 ```
 
 Promptfoo automatically loads environment variables from `.env` files in your project directory. Make sure to add `.env` to your `.gitignore` file.
@@ -85,7 +85,7 @@ providers:
       apiKey: your_api_key_here
 ```
 
-**Note:** Avoid hardcoding API keys in configuration files that might be committed to version control. The API key is automatically detected from the `GOOGLE_API_KEY` environment variable, so you typically don't need to specify it in the config.
+For AI Studio text and embeddings, Promptfoo detects `GOOGLE_API_KEY`, `GEMINI_API_KEY`, and the legacy `PALM_API_KEY` in that order within each environment scope. Use an environment variable to keep your key out of version control.
 
 If you need to explicitly reference an environment variable in your config, use Nunjucks template syntax:
 
@@ -998,7 +998,7 @@ providers:
 
 ### Overriding Providers
 
-Set the text grader and similarity embedding provider under `defaultTest.options.provider`. Choose a text model that supports chat-formatted prompts.
+When AI Studio supplies the default text grader, similarity assertions use `google:embedding:gemini-embedding-001` with the same API key. Set the text grader and embedding model under `defaultTest.options.provider` to override them.
 
 ```yaml
 defaultTest:
