@@ -6,8 +6,8 @@ import logger from '../logger';
 import { runRuby } from '../ruby/rubyUtils';
 import { sha256 } from '../util/createHash';
 import { processConfigFileReferences } from '../util/fileReference';
-import { parsePathOrGlob } from '../util/index';
 import { safeJsonStringify } from '../util/json';
+import { parseProviderScript } from './scriptBasedProvider';
 import { sanitizeScriptContext } from './scriptContext';
 import {
   applyCachedCallApiMetadata,
@@ -67,11 +67,11 @@ export class RubyProvider implements ApiProvider {
     runPath: string,
     private options?: ProviderOptions,
   ) {
-    const { filePath: providerPath, functionName } = parsePathOrGlob(
+    const { scriptPath, functionName } = parseProviderScript(
       options?.config.basePath || '',
       runPath,
     );
-    this.scriptPath = path.relative(options?.config.basePath || '', providerPath);
+    this.scriptPath = scriptPath;
     this.functionName = functionName || null;
     this.label = options?.label;
     this.config = options?.config ?? {};
@@ -134,7 +134,7 @@ export class RubyProvider implements ApiProvider {
     }
 
     abortSignal?.throwIfAborted();
-    const absPath = path.resolve(path.join(this.options?.config.basePath || '', this.scriptPath));
+    const absPath = path.resolve(this.options?.config.basePath || '', this.scriptPath);
     logger.debug(`Computing file hash for script ${absPath}`);
     const fileHash = sha256(await fs.readFile(absPath, 'utf-8'));
 
@@ -142,7 +142,6 @@ export class RubyProvider implements ApiProvider {
     const cacheKey = `ruby:${this.scriptPath}:${this.functionName || 'default'}:${apiType}:${fileHash}:${prompt}:${safeJsonStringify(
       this.options,
     )}:${safeJsonStringify(context?.vars)}`;
-    logger.debug(`RubyProvider cache key: ${cacheKey}`);
 
     const cache = await getCache();
     let cachedResult;
@@ -179,9 +178,7 @@ export class RubyProvider implements ApiProvider {
 
       const args = buildScriptArgs(apiType, prompt, optionsWithProcessedConfig, sanitizedContext);
 
-      logger.debug(
-        `Running ruby script ${absPath} with scriptPath ${this.scriptPath} and args: ${safeJsonStringify(args)}`,
-      );
+      logger.debug(`Running ruby script ${absPath} with scriptPath ${this.scriptPath}`);
 
       const functionName = this.functionName || apiType;
       const result = await runRuby(absPath, functionName, args, {
@@ -196,7 +193,7 @@ export class RubyProvider implements ApiProvider {
       const hasError = hasScriptResultError(result);
 
       if (isCacheEnabled() && !hasError) {
-        logger.debug(`RubyProvider caching result: ${cacheKey}`);
+        logger.debug('RubyProvider caching result');
         await cache.set(cacheKey, JSON.stringify(result));
       } else {
         logger.debug(
