@@ -195,6 +195,14 @@ export function evalCommand(
         if (command.getOptionValueSource('cache') !== 'cli') {
           delete optsWithAliases.cache;
         }
+        // Resolve the write default from the active config on each fresh run, including watch reruns.
+        if (
+          !optsWithAliases.resume &&
+          !optsWithAliases.retryErrors &&
+          command.getOptionValueSource('write') !== 'cli'
+        ) {
+          delete optsWithAliases.write;
+        }
         validatedOpts = EvalCommandSchema.parse(optsWithAliases);
         // The shared schema supplies zero, so recover omission for config and env fallback.
         if (ordinaryEval && opts.delay === undefined) {
