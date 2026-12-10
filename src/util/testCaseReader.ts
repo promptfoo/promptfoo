@@ -199,21 +199,20 @@ function getAzureBlobTestFileExtension(varsPath: string): AzureBlobTestFileExten
   return undefined;
 }
 
-// Preserve literal YAML files and generators when the workbook is absent.
+// Preserve literal YAML and JavaScript files when the workbook is absent.
 // An existing workbook takes precedence over a sibling file named like a selector.
 function getLocalTestWorkbookPath(reference: string): string | undefined {
   const workbook = getExcelWorkbookPath(reference);
-  if (!workbook || workbook === reference) {
+  if (!workbook || workbook === reference || fs.existsSync(workbook)) {
     return workbook;
   }
 
   const script = stripFunctionSuffix(reference);
-  const literal = isJavascriptFile(script)
-    ? script
-    : reference.endsWith('.yaml') || reference.endsWith('.yml')
-      ? reference
-      : undefined;
-  return literal && !fs.existsSync(workbook) && fs.existsSync(literal) ? undefined : workbook;
+  if (isJavascriptFile(script)) {
+    return fs.existsSync(script) ? undefined : workbook;
+  }
+  const isYaml = reference.endsWith('.yaml') || reference.endsWith('.yml');
+  return isYaml && fs.existsSync(reference) ? undefined : workbook;
 }
 
 async function readLocalStandaloneTestsFile(
@@ -355,6 +354,7 @@ function parseLocalCsv(fileContent: string, delimiter: string, relaxQuotes: bool
     bom: true,
     delimiter,
     relax_quotes: relaxQuotes,
+    skip_empty_lines: true,
   });
 }
 
@@ -428,7 +428,10 @@ function parseJsonOrThrow(text: string, context: string): unknown {
 /** Parse the non-empty lines of a JSONL file into raw test cases. */
 function parseJsonlLines(fileContent: string, filePath: string): TestCase[] {
   const rows: TestCase[] = [];
-  for (const [lineIndex, line] of fileContent.split('\n').entries()) {
+  for (const [lineIndex, line] of fileContent
+    .replace(/^\uFEFF/, '')
+    .split('\n')
+    .entries()) {
     if (!line.trim()) {
       continue;
     }
@@ -722,7 +725,7 @@ async function loadTestsFromGlobWithEnv(
     } else if (testFile.endsWith('.json')) {
       const fileContent = await fsPromises.readFile(testFile, 'utf8');
       const rawContent = parseJsonOrThrow(
-        fileContent,
+        fileContent.replace(/^\uFEFF/, ''),
         `Failed to parse JSON test file ${testFile}`,
       );
       testCases = maybeLoadConfigFromExternalFile(rawContent) as TestCase[];
@@ -990,7 +993,7 @@ function collectNestedFileReferences(
     const raw = fs.readFileSync(testsFile, 'utf-8');
     const parsed =
       ext === 'json'
-        ? JSON.parse(raw)
+        ? JSON.parse(raw.replace(/^\uFEFF/, ''))
         : ext === 'jsonl'
           ? parseJsonlLines(raw, testsFile)
           : loadYaml(raw);
