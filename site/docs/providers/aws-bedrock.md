@@ -1881,6 +1881,10 @@ defaultTest:
 
 For InvokeModel and Converse, set `guardrailIdentifier` and `guardrailVersion` in the provider config. A prompt function can also return these fields and `trace` in its `config` to choose settings for a specific prompt. Empty or omitted fields inherit the provider settings. [Prompt functions with configuration](/docs/configuration/prompts#function-with-configuration)
 
+Bedrock's Messages, Chat Completions, and Responses adapters reject these SDK settings and `endpoint`. For a compatible HTTP proxy, use `apiBaseUrl`. To keep native guardrails and a Runtime endpoint, choose a Runtime model ID such as `bedrock:global.anthropic.claude-haiku-4-5-20251001-v1:0` or `bedrock:openai.gpt-oss-20b-1:0`.
+
+The bare Haiku 4.5 and GPT OSS 20B and 120B IDs require an explicit HTTP route or `apiBaseUrl` when the SDK uses `AWS_ENDPOINT_URL_BEDROCK_RUNTIME`, `AWS_ENDPOINT_URL`, or a shared AWS profile’s `endpoint_url`. If a shared AWS configuration or credentials file exists, install `@aws-sdk/client-bedrock-runtime` to check those settings or select the HTTP route explicitly.
+
 For example:
 
 ```yaml
@@ -1911,7 +1915,7 @@ tests:
       - type: guardrails
 ```
 
-An intervention can block, replace, or mask content. If the policy requires a hard block, also assert on the returned content or native assessment. Clean built-in Bedrock responses may omit `guardrails`, so a benign `guardrails` assertion can pass through the default-unflagged fallback without proving the configured guardrail ran.
+An intervention can block, replace, or mask content. If the policy requires a hard block, also assert on the returned content or native assessment. With a configured guardrail, InvokeModel requires an action of `INTERVENED` or `NONE`. Converse and ConverseStream require a stop reason. A missing result produces a provider error. An ordinary Converse stop can omit `guardrails` and needs no trace.
 
 Use `--no-cache` after editing a `DRAFT` guardrail, since its version string stays the same. Before relying on the assertion in CI, export a known intervention with `--no-cache -o output.json` and verify `response.guardrails`. See [Testing AWS Bedrock Guardrails](/docs/guides/testing-guardrails#testing-aws-bedrock-guardrails) for direct ApplyGuardrail testing and response semantics.
 
