@@ -126,7 +126,7 @@ describe('CSV expectation syntax', () => {
     expect(parseExpectation('file://check.py:grade')?.type).toBe('python');
   });
 
-  it('uses the configured default for thresholded assertions', () => {
+  it('leaves a bare assertion without a threshold so its handler default applies', () => {
     for (const type of [
       'answer-relevance',
       'classifier',
@@ -146,13 +146,11 @@ describe('CSV expectation syntax', () => {
       expect(parseExpectation(type + ':answer')).toEqual({
         type,
         value: 'answer',
-        threshold: 0.75,
       });
     }
     expect(parseExpectation('similar:cosine similarity text')).toEqual({
       type: 'similar',
       value: 'cosine similarity text',
-      threshold: 0.8,
     });
     expect(parseExpectation('bleu:answer')).not.toHaveProperty('threshold');
   });
