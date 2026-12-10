@@ -2,7 +2,7 @@
 title: MiniMax Provider
 sidebar_label: MiniMax
 sidebar_position: 50
-description: Compare MiniMax chat models in Promptfoo, choose a thinking depth, and track token costs with and without prompt caching.
+description: Configure MiniMax chat models, choose a reasoning effort, and track token costs with and without prompt caching in Promptfoo.
 ---
 
 # MiniMax
@@ -25,9 +25,6 @@ providers:
       max_completion_tokens: 2048
       apiKey: YOUR_MINIMAX_API_KEY
 
-  - id: minimax:MiniMax-M4
-    config:
-      reasoning_effort: low
   - id: minimax:MiniMax-M3.1-Flash
     config:
       reasoning_effort: medium
@@ -36,16 +33,16 @@ providers:
 
 ### Configuration Options
 
-- `temperature` - Accepted, but M4, M3 and M3.1 Flash ignore it and always sample at `1`
+- `temperature` - Accepted, but M3, M3.1 Flash and M4 always sample at `1`
 - `max_completion_tokens` - Maximum completion tokens, including thinking tokens. A low limit can end with `finish_reason: length` and empty content. Legacy `max_tokens` config is translated to this field for compatibility. Limits depend on the model; see the [MiniMax API reference](https://platform.minimax.io/docs/api-reference/text-openai-api).
-- `reasoning_effort` - Thinking depth for M4 and M3.1 Flash: `low`, `medium`, `high`, `xhigh`, or `max` (the vendor default). Set it to `null` on a prompt to clear an inherited value. M3 ignores this field.
+- `reasoning_effort` - Thinking depth for M3.1 Flash and M4. Choose `low`, `medium`, `high`, `xhigh`, or `max` (the vendor default). Set it to `null` on a prompt to clear an inherited value. M3 ignores this field.
 - `apiBaseUrl` - Optional custom MiniMax-compatible proxy endpoint
-- `top_p` - Must be within `(0, 1]`; M4, M3 and M3.1 Flash ignore it and use `0.95`
+- `top_p` - Must be within `(0, 1]`. M3, M3.1 Flash and M4 use `0.95`
 - `tools` and `tool_choice` - Use these for tool calling. MiniMax rejects the deprecated `function_call` parameter.
 
 When MiniMax reports prompt-cache reads, promptfoo calculates cost using the returned cached token count and the model's cache-read rate.
 
-M4, M3 and M3.1 Flash return thinking in `reasoning_content`, which promptfoo prepends to the output as `Thinking: ...`. Set `showThinking: false` to return only the final answer.
+M3, M3.1 Flash and M4 return thinking in `reasoning_content`, which promptfoo prepends to the output as `Thinking: ...`. Set `showThinking: false` to return only the final answer.
 
 ## Available Models
 
@@ -63,16 +60,18 @@ M3 is the default. Compare the [current API prices](https://platform.minimax.io/
 
 :::
 
-### MiniMax-M4 and MiniMax-M3.1-Flash
+### MiniMax-M4
 
-Both models have a 1M-token context window and accept text, images, and video. They always think. Use a lower `reasoning_effort` to reduce latency. The [MiniMax API](https://platform.minimax.io/docs/api-reference/text-openai-api) rejects `thinking: { type: disabled }` and `reasoning_effort: none` on these models.
+Use `minimax:MiniMax-M4` for text, image, or video input. M4 always reasons. Set `reasoning_effort: low` for a smaller reasoning budget. Promptfoo omits `service_tier` and applies the [standard token rates](https://platform.minimax.io/docs/pricing/overview) at every context length, including the discount for cached input.
 
-Promptfoo omits `service_tier` for both models, even when a prompt switches the model from M3. It uses the following [rates](https://platform.minimax.io/docs/pricing/overview) in USD per million tokens at all context lengths.
+### MiniMax-M3.1-Flash
 
-| Model                | Cached input | Uncached input | Output |
-| -------------------- | ------------ | -------------- | ------ |
-| `MiniMax-M4`         | $0.05        | $0.80          | $3.10  |
-| `MiniMax-M3.1-Flash` | $0.015       | $0.15          | $0.60  |
+- Lower-cost model for agentic tasks, coding, computer use, and cybersecurity
+- 1,000,000 token context window
+- Multimodal: supports text, image, and video input
+- Always thinks: `thinking: { type: disabled }` and `reasoning_effort: none` return a 400 error. Lower `reasoning_effort` to reduce thinking tokens and latency.
+- Flat pricing: $0.015/1M cached input, $0.15/1M uncached input, and $0.60/1M output
+- Promptfoo omits `service_tier` for Flash, even when a prompt switches the model from M3.
 
 MiniMax has retired M2.5 and M2.7; see the [MiniMax model list](https://platform.minimax.io/docs/faq/models).
 

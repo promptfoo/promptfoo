@@ -3,9 +3,8 @@ description: Compare MiniMax chat models on concise factual answering
 prompts:
   - 'Answer in one sentence: {{question}}'
 providers:
-  - id: minimax:MiniMax-M4
+  - id: minimax:MiniMax-M3
     config:
-      reasoning_effort: low
       max_completion_tokens: 2048
   - id: minimax:MiniMax-M3.1-Flash
     config:

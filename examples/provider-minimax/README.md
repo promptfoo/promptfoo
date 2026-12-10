@@ -19,4 +19,4 @@ cd provider-minimax
 promptfoo eval
 ```
 
-The included config compares M4 with M3.1 Flash on a simple factual prompt. Both models think before answering, and thinking tokens count toward `max_completion_tokens`.
+The included config compares M3 with the lower-cost M3.1 Flash on a simple factual prompt. Both models think before answering, and thinking tokens count toward `max_completion_tokens`.
