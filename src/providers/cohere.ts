@@ -17,6 +17,7 @@ import type {
   CallApiContextParams,
   CallApiOptionsParams,
   ProviderEmbeddingResponse,
+  ProviderOptions,
   ProviderResponse,
   TokenUsage,
 } from '../types/index';
@@ -1066,14 +1067,11 @@ export class CohereTranscriptionProvider implements ApiProvider {
   readonly config: CohereTranscriptionOptions;
   private readonly env?: EnvOverrides;
   private readonly apiBaseUrl: string;
-  private readonly modelName: string;
 
   constructor(
-    modelName: string,
-    options: { config?: CohereTranscriptionOptions; env?: EnvOverrides; id?: string } = {},
+    readonly modelName: string,
+    { config = {}, env, id }: ProviderOptions<CohereTranscriptionOptions> = {},
   ) {
-    const { config = {}, env, id } = options;
-    this.modelName = modelName;
     this.config = config;
     this.env = env;
     this.apiBaseUrl =
@@ -1091,10 +1089,6 @@ export class CohereTranscriptionProvider implements ApiProvider {
 
   getApiKey() {
     return resolveProviderApiKey(this.config, this.env, ['COHERE_API_KEY']);
-  }
-
-  requiresApiKey() {
-    return true;
   }
 
   async callApi(
@@ -1132,30 +1126,26 @@ export class CohereTranscriptionProvider implements ApiProvider {
         error: `Invalid Cohere transcription setting "${settings.error.issues[0].path.join('.')}".`,
       };
     }
-    const { language, transcript_mode, temperature, response_format, timestamp_granularities } =
-      settings.data;
-    if (timestamp_granularities && response_format === 'json') {
-      return { error: 'Word timestamps require response_format verbose_json.' };
-    }
-
+    const { timestamp_granularities, ...fields } = settings.data;
     const body = new FormData();
     body.set('model', this.modelName);
-    body.set('language', language);
-    if (temperature !== undefined) {
-      body.set('temperature', String(temperature));
-    }
-    if (transcript_mode) {
-      body.set('transcript_mode', transcript_mode);
-    }
     if (timestamp_granularities) {
-      body.set('response_format', 'verbose_json');
+      if (fields.response_format === 'json') {
+        return { error: 'Word timestamps require response_format verbose_json.' };
+      }
+      fields.response_format = 'verbose_json';
       body.set('timestamp_granularities[]', 'word');
-    } else if (response_format) {
-      body.set('response_format', response_format);
+    }
+    // The schema strips all fields outside the transcription API, including credentials.
+    for (const [name, value] of Object.entries(fields)) {
+      if (value !== undefined) {
+        body.set(name, String(value));
+      }
     }
 
     try {
       const file = await lstat(filePath);
+      throwIfAborted(signal);
       if (!file.isFile() || file.size === 0 || file.size > 25 * 1024 * 1024) {
         return {
           error: 'Cohere transcription requires a nonempty regular audio file up to 25 MB.',
@@ -1163,6 +1153,7 @@ export class CohereTranscriptionProvider implements ApiProvider {
       }
       body.set('file', await openAsBlob(filePath, { type }), path.basename(filePath));
     } catch {
+      throwIfAborted(signal);
       return { error: 'Could not open audio file. Check the local path and file permissions.' };
     }
 
@@ -1190,23 +1181,20 @@ export class CohereTranscriptionProvider implements ApiProvider {
         },
         getRequestTimeoutMs(),
         'json',
-        // The default cache key includes credentials and cannot distinguish multipart bodies.
+        // Bypass the cache for authenticated multipart uploads.
         true,
       );
+      throwIfAborted(signal);
       if (status < 200 || status >= 300) {
         return { error: `Cohere transcription failed (HTTP ${status}).` };
       }
       if (typeof data?.text !== 'string') {
         return { error: 'Cohere transcription response is missing text.' };
       }
-      throwIfAborted(signal);
       const { text, duration, language, words } = data;
-      return {
-        output: text,
-        metadata: { duration, language, words },
-      };
+      return { output: text, metadata: { duration, language, words } };
     } catch (error) {
-      rethrowCallerAbort(error, signal);
+      throwIfAborted(signal);
       if (error instanceof Error && /timeout|timed out/i.test(error.message)) {
         return { error: 'Cohere transcription timed out.' };
       }

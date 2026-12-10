@@ -1,8 +1,7 @@
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { clearCache, getCache } from '../../src/cache';
 import logger from '../../src/logger';
 import {
@@ -12,6 +11,7 @@ import {
 } from '../../src/providers/cohere';
 import { loadApiProvider } from '../../src/providers/index';
 import { fetchWithRetries } from '../../src/util/fetch/index';
+import { createTempDir, removeTempDir } from '../util/utils';
 
 vi.mock('../../src/util/fetch/index', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/util/fetch/index')>()),
@@ -833,16 +833,13 @@ describe('Cohere transcription', () => {
   );
 
   it('rejects oversized files before upload', async () => {
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cohere-audio-'));
-    try {
-      const file = path.join(dir, 'oversized.wav');
-      await fs.writeFile(file, '');
-      await fs.truncate(file, 25 * 1024 * 1024 + 1);
-      expect((await provider.callApi(file)).error).toContain('25 MB');
-      expect(fetch).not.toHaveBeenCalled();
-    } finally {
-      await fs.rm(dir, { recursive: true, force: true });
-    }
+    const dir = createTempDir();
+    onTestFinished(() => removeTempDir(dir));
+    const file = path.join(dir, 'oversized.wav');
+    await fs.writeFile(file, '');
+    await fs.truncate(file, 25 * 1024 * 1024 + 1);
+    expect((await provider.callApi(file)).error).toContain('25 MB');
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -876,22 +873,28 @@ describe('Cohere transcription', () => {
     expect((await provider.callApi(audio)).error).toContain('timed out');
   });
 
-  it.each(['before', 'during', 'late'])('propagates cancellation %s transport', async (stage) => {
-    const controller = new AbortController();
-    if (stage === 'before') {
-      controller.abort(new Error('stop Cohere'));
-    }
-    fetch.mockImplementationOnce(async (_url, options) => {
-      expect(options?.signal).toBe(controller.signal);
-      controller.abort(new Error('stop Cohere'));
-      if (stage === 'during') {
-        throw controller.signal.reason;
+  it.each(['before', 'during', 'late', 'after HTTP error'])(
+    'propagates cancellation %s transport',
+    async (stage) => {
+      const controller = new AbortController();
+      if (stage === 'before') {
+        controller.abort(new Error('stop Cohere'));
       }
-      return Response.json({ text: 'late' });
-    });
-    await expect(
-      provider.callApi(audio, undefined, { abortSignal: controller.signal }),
-    ).rejects.toMatchObject({ name: 'AbortError', message: 'stop Cohere' });
-    expect(fetch).toHaveBeenCalledTimes(stage === 'before' ? 0 : 1);
-  });
+      fetch.mockImplementationOnce(async (_url, options) => {
+        expect(options?.signal).toBe(controller.signal);
+        controller.abort(new Error('stop Cohere'));
+        if (stage === 'during') {
+          throw controller.signal.reason;
+        }
+        return Response.json(
+          { text: 'late' },
+          { status: stage === 'after HTTP error' ? 400 : 200 },
+        );
+      });
+      await expect(
+        provider.callApi(audio, undefined, { abortSignal: controller.signal }),
+      ).rejects.toMatchObject({ name: 'AbortError', message: 'stop Cohere' });
+      expect(fetch).toHaveBeenCalledTimes(stage === 'before' ? 0 : 1);
+    },
+  );
 });
