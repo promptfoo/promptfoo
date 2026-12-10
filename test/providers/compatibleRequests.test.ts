@@ -600,3 +600,41 @@ describe('compatible chat endpoint overrides', () => {
     expect(result.error).toContain('Invalid request');
   });
 });
+
+it.each(['nscale:chat:fixture', 'nscale:fixture', 'cerebras:fixture'])(
+  '%s resolves chat tools and response format before sending',
+  async (id) => {
+    send.mockResolvedValueOnce(Response.json(chat.reply));
+    const provider = await loadApiProvider(id, {
+      options: {
+        config: {
+          apiKey: 'vendor',
+          tools: [{ type: 'function', function: { name: '{{ toolName }}' } }],
+          response_format: { type: 'json_schema', json_schema: { name: '{{ schemaName }}' } },
+          temperature: 0.4,
+        },
+      },
+    });
+    const result = await provider.callApi('hello', {
+      prompt: { raw: 'hello', label: 'fixture' },
+      vars: { toolName: 'get_weather', schemaName: 'weather' },
+    });
+    expect(result.error).toBeUndefined();
+    const req = send.mock.lastCall![0];
+    expect(req.headers.get('authorization')).toBe('Bearer vendor');
+    expect(await req.json()).toMatchObject({
+      tools: [{ type: 'function', function: { name: 'get_weather' } }],
+      response_format: { type: 'json_schema', json_schema: { name: 'weather' } },
+      temperature: 0.4,
+    });
+  },
+);
+
+it('retains raw response_format for Nscale completions', async () => {
+  send.mockResolvedValueOnce(Response.json(completion.reply));
+  const provider = await loadApiProvider('nscale:completion:fixture', {
+    options: { config: { apiKey: 'vendor', response_format: { type: 'json_object' } } },
+  });
+  expect((await provider.callApi('hello')).error).toBeUndefined();
+  expect((await send.mock.lastCall![0].json()).response_format).toEqual({ type: 'json_object' });
+});
