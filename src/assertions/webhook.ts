@@ -1,5 +1,6 @@
 import { getEnvInt } from '../envars';
 import { fetchWithRetries } from '../util/fetch/index';
+import { readWithResponseDeadline } from '../util/fetch/responseDeadline';
 import invariant from '../util/invariant';
 
 import type { AssertionParams, GradingResult } from '../types/index';
@@ -35,7 +36,7 @@ export async function handleWebhook({
       throw new Error(`Webhook response status: ${response.status}`);
     }
 
-    const jsonResponse = await response.json();
+    const jsonResponse = await readWithResponseDeadline(response, () => response.json());
     invariant(
       typeof jsonResponse?.pass === 'boolean',
       'Webhook response must be a JSON object with a boolean "pass" property',
