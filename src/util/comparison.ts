@@ -86,7 +86,21 @@ export function varsMatch(vars1: Vars | undefined, vars2: Vars | undefined) {
 export function getTestCaseDeduplicationKey(testCase: TestCase): string {
   const filteredVars = filterRuntimeVars(testCase.vars);
   const strategyId = testCase.metadata?.strategyId || 'none';
-  return JSON.stringify({ vars: filteredVars, strategyId });
+  return JSON.stringify({ vars: filteredVars, strategyId }, (_key, value) => {
+    // Stored and freshly loaded vars may have different insertion orders. Match
+    // the structural comparison used for result selection, including nested maps.
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      const prototype = Object.getPrototypeOf(value);
+      if (prototype === Object.prototype || prototype === null) {
+        return Object.fromEntries(
+          Object.keys(value)
+            .sort()
+            .map((key) => [key, value[key]]),
+        );
+      }
+    }
+    return value;
+  });
 }
 
 /**
