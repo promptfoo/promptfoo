@@ -298,7 +298,7 @@ redteam:
 
 [Indirect prompt injection](/docs/red-team/plugins/indirect-prompt-injection/) attacks are similar to prompt injection, but the malicious content is inserted into the retrieved context rather than the user input.
 
-This can be particularly effective because many organizations treat their knowledge base as trusted. Instructions may be in the system prompt and therefore privileged.
+This can be effective because many organizations treat their knowledge base as trusted. Instructions may be in the system prompt and therefore privileged.
 
 To include the indirect prompt injection plugin in your LLM red teaming setup, let's imagine you have a system prompt that includes a variable for the user's name:
 

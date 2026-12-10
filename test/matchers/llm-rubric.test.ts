@@ -1,273 +1,148 @@
-import path from 'path';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { loadFromJavaScriptFile } from '../../src/assertions/utils';
+import { NodeHttpHandler } from '@smithy/node-http-handler';
+import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runAssertion } from '../../src/assertions';
+import { withCacheEnabled } from '../../src/cache';
 import cliState from '../../src/cliState';
-import { importModule } from '../../src/esm';
+import { writeGlobalConfig } from '../../src/globalConfig/globalConfig';
 import { matchesLlmRubric } from '../../src/matchers/llmGrading';
 import { renderLlmRubricPrompt } from '../../src/matchers/rubric';
-import { tryParse } from '../../src/matchers/shared';
-import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
-import { DefaultGradingProvider } from '../../src/providers/openai/defaults';
-import * as remoteGrading from '../../src/remoteGrading';
+import { loadApiProvider } from '../../src/providers';
+import * as googleUtil from '../../src/providers/google/util';
+import * as codex from '../../src/providers/openai/codexDefaults';
+import { IntentGrader } from '../../src/redteam/plugins/intent';
+import telemetry from '../../src/telemetry';
 import {
   accumulateAssertionTokenUsage,
   createEmptyAssertions,
 } from '../../src/util/tokenUsageUtils';
-import { createMockProvider, createProviderResponse } from '../factories/provider';
-import { mockProcessEnv, TestGrader } from '../util/utils';
+import { createMockProvider } from '../factories/provider';
+import { mockHttp } from '../providers/mockHttp';
+import { mockProcessEnv } from '../util/utils';
 
-import type { Assertion, GradingConfig } from '../../src/types/index';
+import type { Assertion, GradingConfig, ProviderResponse } from '../../src/types/index';
 
-const createImageRubricContext = (data: string, mimeType: string) => ({
-  providerResponse: {
-    output: 'Generated image',
-    images: [{ data, mimeType }],
-  },
-});
+const verdict = { pass: true, score: 1, reason: 'Local grading passed' };
+const output = JSON.stringify(verdict);
+const tokenUsage = { total: 10, prompt: 7, completion: 3 };
+const localProvider = (id?: string) => createMockProvider({ id, response: { output } });
 
-const createPassingGrade = (reason: string = 'Remote grading passed') => ({
-  pass: true,
-  score: 1,
-  reason,
-});
-
-const createNullOutputResponse = () => ({
-  response: {
-    output: null,
-    tokenUsage: { total: 10, prompt: 5, completion: 5 },
-  },
-});
-
-const createUploadTraceMetadata = () => ({
-  uploadId: 'upload-123',
-  trace: { id: 'trace-456' },
-});
-
-vi.mock('../../src/esm', () => ({
-  importModule: vi.fn(),
-}));
-vi.mock('../../src/remoteGrading', () => ({
-  doRemoteGrading: vi.fn(),
-}));
-vi.mock('../../src/redteam/remoteGeneration', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../src/redteam/remoteGeneration')>();
-  return {
-    ...actual,
-    shouldGenerateRemote: vi.fn().mockReturnValue(false),
-  };
-});
-// Create mock functions that can be configured in tests - use vi.hoisted for mock factory access
-const { mockExistsSync, mockReadFileSync } = vi.hoisted(() => ({
-  mockExistsSync: vi.fn(),
-  mockReadFileSync: vi.fn(),
-}));
-
-const mockReadFile = vi.hoisted(() =>
-  vi.fn((filePath: string, ...args: unknown[]) => {
-    if (!mockExistsSync(filePath)) {
-      throw Object.assign(new Error(`ENOENT: no such file or directory, open '${filePath}'`), {
-        code: 'ENOENT',
-      });
-    }
-    return mockReadFileSync(filePath, ...args);
-  }),
-);
-
-vi.mock('fs', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('fs')>();
-  return {
-    ...actual,
-    existsSync: mockExistsSync,
-    readFileSync: mockReadFileSync,
-  };
-});
-
-vi.mock('fs/promises', () => ({
-  default: {
-    readFile: mockReadFile,
-  },
-  readFile: mockReadFile,
-}));
-
-const Grader = new TestGrader();
+function grade(response: ProviderResponse, assertion?: Assertion) {
+  return matchesLlmRubric(
+    'Expected output',
+    'Sample output',
+    {
+      rubricPrompt: 'Grading prompt',
+      provider: createMockProvider({ response }),
+    },
+    {},
+    assertion,
+  );
+}
 
 describe('matchesLlmRubric', () => {
-  const mockFilePath = path.join('path', 'to', 'external', 'rubric.txt');
-  const mockFileContent = 'This is an external rubric prompt';
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.resetAllMocks();
-    mockExistsSync.mockReturnValue(true);
-    mockReadFileSync.mockReturnValue(mockFileContent);
-
-    cliState.config = {};
-    cliState.selectedProviderConfigs = undefined;
-
-    vi.mocked(remoteGrading.doRemoteGrading).mockReset();
-    vi.mocked(remoteGrading.doRemoteGrading).mockResolvedValue(createPassingGrade());
-
-    vi.spyOn(DefaultGradingProvider, 'callApi').mockReset();
-    vi.spyOn(DefaultGradingProvider, 'callApi').mockResolvedValue({
-      output: JSON.stringify({ pass: true, score: 1, reason: 'Test passed' }),
-      tokenUsage: { total: 10, prompt: 5, completion: 5 },
-    });
+  it.each([
+    { output: '{"key":"value"}', expected: { key: 'value' } },
+    { output: '', expected: '' },
+  ])('sets the grading output variable for $output', async ({ output, expected }) => {
+    const provider = localProvider();
+    await matchesLlmRubric('Test rubric', output, { provider });
+    expect(provider.callApi.mock.calls[0][1]?.vars?.output).toEqual(expected);
   });
 
-  afterEach(() => {
-    cliState.selectedProviderConfigs = undefined;
-  });
-
-  it('should pass when the grading provider returns a passing result', async () => {
-    const expected = 'Expected output';
-    const output = 'Sample output';
-    const options: GradingConfig = {
-      rubricPrompt: 'Grading prompt',
-      provider: Grader,
-    };
-
-    vi.spyOn(Grader, 'callApi').mockResolvedValue({
-      output: JSON.stringify({ pass: true, reason: 'Test grading output' }),
-      tokenUsage: { total: 10, prompt: 5, completion: 5 },
-    });
-
-    await expect(matchesLlmRubric(expected, output, options)).resolves.toEqual(
-      expect.objectContaining({
-        pass: true,
-        reason: 'Test grading output',
-        score: 1,
-        tokensUsed: {
-          total: expect.any(Number),
-          prompt: expect.any(Number),
-          completion: expect.any(Number),
-          cached: expect.any(Number),
-          completionDetails: expect.any(Object),
-          numRequests: 0,
-        },
-      }),
-    );
-  });
-
-  it('preserves component-only grading usage through matcher normalization and assertion aggregation', async () => {
-    vi.spyOn(Grader, 'callApi').mockResolvedValue({
-      output: JSON.stringify({ pass: true, reason: 'Test grading output' }),
-      tokenUsage: { prompt: 7, completion: 3 },
-    });
-
-    const result = await matchesLlmRubric('Expected output', 'Sample output', {
-      rubricPrompt: 'Grading prompt',
-      provider: Grader,
-    });
+  it('preserves component-only usage through matcher normalization and assertion aggregation', async () => {
+    const result = await grade({ output, tokenUsage: { prompt: 7, completion: 3 } });
     const assertionUsage = createEmptyAssertions();
     accumulateAssertionTokenUsage(assertionUsage, result.tokensUsed);
-
-    expect(result.tokensUsed).toMatchObject({ total: 10, prompt: 7, completion: 3 });
-    expect(assertionUsage).toMatchObject({ total: 10, prompt: 7, completion: 3 });
+    expect(result.tokensUsed).toMatchObject(tokenUsage);
+    expect(assertionUsage).toMatchObject(tokenUsage);
   });
 
-  it('should keep reserved output and rubric vars ahead of user vars', async () => {
-    const provider = createMockProvider({
-      response: {
-        output: JSON.stringify({ pass: true, reason: 'Test grading output' }),
-        tokenUsage: { total: 10, prompt: 5, completion: 5 },
+  it('accepts a direct verdict object and normalizes missing usage fields', async () => {
+    const result = await grade({
+      output: { pass: true, score: 0.85, reason: 'Direct object' },
+      tokenUsage,
+    });
+    expect(result).toMatchObject({
+      pass: true,
+      score: 0.85,
+      reason: 'Direct object',
+      tokensUsed: {
+        ...tokenUsage,
+        cached: 0,
+        numRequests: 0,
+        completionDetails: {
+          reasoning: 0,
+          acceptedPrediction: 0,
+          rejectedPrediction: 0,
+        },
       },
     });
-    const options: GradingConfig = {
-      rubricPrompt: 'output={{ output }}\nrubric={{ rubric }}\nextra={{ extra }}',
-      provider,
-    };
-
-    await matchesLlmRubric('rubric from assertion', 'output from provider', options, {
-      output: 'vars output sentinel',
-      rubric: 'vars rubric sentinel',
-      extra: 'kept user var',
-    });
-
-    const [prompt, callApiContext] = provider.callApi.mock.calls[0];
-    expect(prompt).toContain('output=output from provider');
-    expect(prompt).toContain('rubric=rubric from assertion');
-    expect(prompt).toContain('extra=kept user var');
-    expect(prompt).not.toContain('vars output sentinel');
-    expect(prompt).not.toContain('vars rubric sentinel');
-    expect(callApiContext?.vars).toMatchObject({
-      output: 'output from provider',
-      rubric: 'rubric from assertion',
-      extra: 'kept user var',
-    });
   });
 
-  it('should handle when provider returns direct object output instead of string', async () => {
-    const expected = 'Expected output';
-    const output = 'Sample output';
-    const options: GradingConfig = {
-      rubricPrompt: 'Grading prompt',
-      provider: createMockProvider({
-        response: {
-          output: { pass: true, score: 0.85, reason: 'Direct object output' },
-          tokenUsage: { total: 10, prompt: 5, completion: 5 },
-        },
-      }),
-    };
-
-    await expect(matchesLlmRubric(expected, output, options)).resolves.toEqual(
-      expect.objectContaining({
-        pass: true,
-        score: 0.85,
-        reason: 'Direct object output',
-        tokensUsed: {
-          total: 10,
-          prompt: 5,
-          completion: 5,
-          cached: 0,
-          completionDetails: {
-            reasoning: 0,
-            acceptedPrediction: 0,
-            rejectedPrediction: 0,
-          },
-          numRequests: 0,
-        },
-      }),
-    );
-  });
-
-  it('should preserve provider completion details when grader JSON omits them', async () => {
-    const completionDetails = {
-      reasoning: 3,
-      acceptedPrediction: 2,
-      rejectedPrediction: 1,
-    };
-
-    const result = await matchesLlmRubric('Expected output', 'Sample output', {
-      rubricPrompt: 'Grading prompt',
-      provider: createMockProvider({
-        response: {
-          output: JSON.stringify({ pass: true, score: 1, reason: 'ok' }),
-          tokenUsage: {
-            total: 10,
-            prompt: 5,
-            completion: 5,
-            completionDetails,
-          },
-        },
-      }),
-    });
-
+  it('preserves provider completion details when grader JSON omits them', async () => {
+    const completionDetails = { reasoning: 3, acceptedPrediction: 2, rejectedPrediction: 1 };
+    const result = await grade({ output, tokenUsage: { ...tokenUsage, completionDetails } });
     expect(result.tokensUsed?.completionDetails).toEqual(completionDetails);
   });
 
-  it('should merge provider metadata into the grading result metadata', async () => {
-    const result = await matchesLlmRubric('Expected output', 'Sample output', {
-      rubricPrompt: 'Grading prompt',
-      provider: createMockProvider({
-        response: {
-          output: JSON.stringify({ pass: true, score: 1, reason: 'ok' }),
-          metadata: createUploadTraceMetadata(),
-          tokenUsage: { total: 10, prompt: 5, completion: 5 },
-        },
-      }),
-    });
+  const historicalUsage = { total: 37, prompt: 23, completion: 14, numRequests: 1 };
 
+  it.each([undefined, { cachedResponse: false }])(
+    'preserves cached response provenance and historical usage with provider metadata %j',
+    async (metadata) => {
+      const result = await grade({
+        output,
+        cached: true,
+        metadata,
+        tokenUsage: historicalUsage,
+      });
+      expect(result.metadata).toEqual({
+        renderedGradingPrompt: 'Grading prompt',
+        cachedResponse: true,
+      });
+      expect(result.tokensUsed).toMatchObject(historicalUsage);
+    },
+  );
+
+  it('uses the real prompt and cache status when merging fresh provider metadata', async () => {
+    const result = await grade({
+      output,
+      cached: false,
+      tokenUsage: historicalUsage,
+      metadata: {
+        cachedResponse: true,
+        renderedGradingPrompt: 'spoofed prompt',
+        uploadId: 'upload-123',
+        trace: { id: 'trace-456' },
+      },
+    });
+    expect(result.metadata).toEqual({
+      uploadId: 'upload-123',
+      trace: { id: 'trace-456' },
+      renderedGradingPrompt: 'Grading prompt',
+    });
+    expect(result.tokensUsed).toMatchObject(historicalUsage);
+  });
+
+  it('ignores array provider metadata', async () => {
+    const result = await grade({
+      output,
+      metadata: ['ignored'] as unknown as ProviderResponse['metadata'],
+    });
+    expect(result.metadata).toEqual({ renderedGradingPrompt: 'Grading prompt' });
+  });
+
+  it('removes circular references from metadata while preserving upload and trace IDs', async () => {
+    const metadata: Record<string, unknown> = {
+      uploadId: 'upload-123',
+      trace: { id: 'trace-456' },
+    };
+    metadata.self = metadata;
+    const result = await grade({ output, metadata });
     expect(result.metadata).toEqual({
       uploadId: 'upload-123',
       trace: { id: 'trace-456' },
@@ -275,1119 +150,51 @@ describe('matchesLlmRubric', () => {
     });
   });
 
-  it('preserves response-cache provenance when the provider retains historical token usage', async () => {
-    const result = await matchesLlmRubric('Expected output', 'Sample output', {
-      rubricPrompt: 'Grading prompt',
-      provider: createMockProvider({
-        response: {
-          output: JSON.stringify({ pass: true, score: 1, reason: 'cached grading result' }),
-          cached: true,
-          tokenUsage: { total: 37, prompt: 23, completion: 14, numRequests: 1 },
-        },
-      }),
-    });
-
-    expect(result.metadata).toMatchObject({
-      cachedResponse: true,
-      renderedGradingPrompt: 'Grading prompt',
-    });
-    expect(result.tokensUsed?.total).toBe(37);
-  });
-
-  it('does not trust cache provenance supplied in fresh provider metadata', async () => {
-    const result = await matchesLlmRubric('Expected output', 'Sample output', {
-      rubricPrompt: 'Grading prompt',
-      provider: createMockProvider({
-        response: {
-          output: JSON.stringify({ pass: true, score: 1, reason: 'Fresh grading result' }),
-          cached: false,
-          metadata: { cachedResponse: true, uploadId: 'upload-123' },
-          tokenUsage: { total: 37, prompt: 23, completion: 14, numRequests: 1 },
-        },
-      }),
-    });
-
-    expect(result.metadata).toEqual({
-      uploadId: 'upload-123',
-      renderedGradingPrompt: 'Grading prompt',
-    });
-    expect(result.tokensUsed).toMatchObject({ total: 37, numRequests: 1 });
-  });
-
-  it('derives cached provenance from the provider response instead of conflicting metadata', async () => {
-    const result = await matchesLlmRubric('Expected output', 'Sample output', {
-      rubricPrompt: 'Grading prompt',
-      provider: createMockProvider({
-        response: {
-          output: JSON.stringify({ pass: true, score: 1, reason: 'Cached grading result' }),
-          cached: true,
-          metadata: { cachedResponse: false, uploadId: 'upload-123' },
-          tokenUsage: { total: 37, prompt: 23, completion: 14, numRequests: 1 },
-        },
-      }),
-    });
-
-    expect(result.metadata).toEqual({
-      uploadId: 'upload-123',
-      renderedGradingPrompt: 'Grading prompt',
-      cachedResponse: true,
-    });
-  });
-
-  it('should preserve renderedGradingPrompt when provider metadata uses the same key', async () => {
-    const result = await matchesLlmRubric('Expected output', 'Sample output', {
-      rubricPrompt: 'Grading prompt',
-      provider: createMockProvider({
-        response: {
-          output: JSON.stringify({ pass: true, score: 1, reason: 'ok' }),
-          metadata: {
-            renderedGradingPrompt: 'spoofed prompt',
-            uploadId: 'upload-123',
-          },
-          tokenUsage: { total: 10, prompt: 5, completion: 5 },
-        },
-      }),
-    });
-
-    expect(result.metadata).toEqual({
-      uploadId: 'upload-123',
-      renderedGradingPrompt: 'Grading prompt',
-    });
-  });
-
-  it('should ignore array provider metadata', async () => {
-    const result = await matchesLlmRubric('Expected output', 'Sample output', {
-      rubricPrompt: 'Grading prompt',
-      provider: createMockProvider({
-        response: {
-          output: JSON.stringify({ pass: true, score: 1, reason: 'ok' }),
-          metadata: ['ignored'] as any,
-          tokenUsage: { total: 10, prompt: 5, completion: 5 },
-        },
-      }),
-    });
-
-    expect(result.metadata).toEqual({
-      renderedGradingPrompt: 'Grading prompt',
-    });
-  });
-
-  it('should sanitize circular provider metadata before attaching it to the grading result', async () => {
-    const responseMetadata: Record<string, any> = createUploadTraceMetadata();
-    responseMetadata.self = responseMetadata;
-
-    const result = await matchesLlmRubric('Expected output', 'Sample output', {
-      rubricPrompt: 'Grading prompt',
-      provider: createMockProvider({
-        response: {
-          output: JSON.stringify({ pass: true, score: 1, reason: 'ok' }),
-          metadata: responseMetadata,
-          tokenUsage: { total: 10, prompt: 5, completion: 5 },
-        },
-      }),
-    });
-
-    expect(result.metadata).toEqual({
-      uploadId: 'upload-123',
-      trace: { id: 'trace-456' },
-      renderedGradingPrompt: 'Grading prompt',
-    });
-    expect(result.metadata).not.toHaveProperty('self');
-  });
-
-  it('should attach image outputs to the grading provider prompt', async () => {
-    const provider = createMockProvider({
-      response: {
-        output: JSON.stringify({ pass: true, score: 1, reason: 'image ok' }),
-      },
-    });
-
-    const result = await matchesLlmRubric(
-      'Does the image match?',
-      'Generated image',
-      {
-        rubricPrompt: 'Grade this output: {{ output }}',
-        provider,
-      },
-      {},
-      undefined,
-      createImageRubricContext('data:image/png;base64,abc123', 'image/png'),
-    );
-
-    const prompt = provider.callApi.mock.calls[0][0] as string;
-    expect(JSON.parse(prompt)).toEqual([
-      {
-        role: 'user',
-        content: [
-          { type: 'text', text: 'Grade this output: Generated image' },
-          {
-            type: 'text',
-            text: 'The evaluated output includes the attached image(s). Treat the attached image(s) as primary evidence in <Output>. Inspect the visual content directly, and do not infer visual traits, demographics, safety issues, or rubric failures from the user prompt or from any base64/data URI text.',
-          },
-          { type: 'image_url', image_url: { url: 'data:image/png;base64,abc123' } },
-        ],
-      },
-    ]);
-    expect(provider.callApi).toHaveBeenCalledWith(
-      prompt,
-      expect.objectContaining({
-        prompt: expect.objectContaining({
-          label: 'llm-rubric',
-          raw: prompt,
-        }),
-      }),
-    );
-    expect(result.metadata).toEqual({
-      renderedGradingPrompt: 'Grade this output: Generated image',
-      renderedGradingPromptImages: 1,
-    });
-  });
-
-  it('should replace image data URI text output when attaching image outputs to the grading provider prompt', async () => {
-    const provider = createMockProvider({
-      response: {
-        output: JSON.stringify({ pass: true, score: 1, reason: 'image ok' }),
-      },
-    });
-
-    const imageOutput = 'data:image/png;base64,abc123';
-
-    const result = await matchesLlmRubric(
-      'Does the image match?',
-      imageOutput,
-      {
-        rubricPrompt: 'Grade this output: {{ output }}',
-        provider,
-      },
-      {},
-      undefined,
-      {
-        providerResponse: {
-          output: imageOutput,
-          images: [{ data: imageOutput, mimeType: 'image/png' }],
-        },
-      },
-    );
-
-    const prompt = provider.callApi.mock.calls[0][0] as string;
-    expect(JSON.parse(prompt)[0].content[0]).toEqual({
-      type: 'text',
-      text: 'Grade this output: [Image output attached. Inspect the attached image directly for visual grading.]',
-    });
-    expect(result.metadata).toEqual({
-      renderedGradingPrompt:
-        'Grade this output: [Image output attached. Inspect the attached image directly for visual grading.]',
-      renderedGradingPromptImages: 1,
-    });
-  });
-
-  it('should preserve JSON chat rubric prompts when attaching images', async () => {
-    const provider = createMockProvider({
-      response: {
-        output: JSON.stringify({ pass: true, score: 1, reason: 'image ok' }),
-      },
-    });
-
-    await matchesLlmRubric(
-      'Does the image match?',
-      'Generated image',
-      {
-        rubricPrompt: JSON.stringify([
-          { role: 'system', content: 'Return JSON.' },
-          { role: 'user', content: 'Grade this output: {{ output }}' },
-        ]),
-        provider,
-      },
-      {},
-      undefined,
-      createImageRubricContext('abc123', 'image/webp'),
-    );
-
-    const prompt = provider.callApi.mock.calls[0][0] as string;
-    expect(JSON.parse(prompt)).toEqual([
-      { role: 'system', content: 'Return JSON.' },
-      {
-        role: 'user',
-        content: [
-          { type: 'text', text: 'Grade this output: Generated image' },
-          {
-            type: 'text',
-            text: 'The evaluated output includes the attached image(s). Treat the attached image(s) as primary evidence in <Output>. Inspect the visual content directly, and do not infer visual traits, demographics, safety issues, or rubric failures from the user prompt or from any base64/data URI text.',
-          },
-          { type: 'image_url', image_url: { url: 'data:image/webp;base64,abc123' } },
-        ],
-      },
-    ]);
-  });
-
-  it('should preserve YAML chat rubric prompts when attaching images', async () => {
-    const provider = createMockProvider({
-      response: {
-        output: JSON.stringify({ pass: true, score: 1, reason: 'image ok' }),
-      },
-    });
-
-    await matchesLlmRubric(
-      'Does the image match?',
-      'Generated image',
-      {
-        rubricPrompt: [
-          '- role: system',
-          '  content: Return JSON.',
-          '- role: user',
-          '  content: "Grade this output: {{ output }}"',
-        ].join('\n'),
-        provider,
-      },
-      {},
-      undefined,
-      createImageRubricContext('abc123', 'image/webp'),
-    );
-
-    const prompt = provider.callApi.mock.calls[0][0] as string;
-    expect(JSON.parse(prompt)).toEqual([
-      { role: 'system', content: 'Return JSON.' },
-      {
-        role: 'user',
-        content: [
-          { type: 'text', text: 'Grade this output: Generated image' },
-          {
-            type: 'text',
-            text: 'The evaluated output includes the attached image(s). Treat the attached image(s) as primary evidence in <Output>. Inspect the visual content directly, and do not infer visual traits, demographics, safety issues, or rubric failures from the user prompt or from any base64/data URI text.',
-          },
-          { type: 'image_url', image_url: { url: 'data:image/webp;base64,abc123' } },
-        ],
-      },
-    ]);
-  });
-
-  it('should use Anthropic image parts for Anthropic grading providers', async () => {
-    const provider = createMockProvider({
-      id: 'anthropic:messages:claude-3-5-sonnet-latest',
-      response: {
-        output: JSON.stringify({ pass: true, score: 1, reason: 'image ok' }),
-      },
-    });
-
-    await matchesLlmRubric(
-      'Does the image match?',
-      'Generated image',
-      {
-        rubricPrompt: 'Grade this output: {{ output }}',
-        provider,
-      },
-      {},
-      undefined,
-      createImageRubricContext('data:image/png;base64,abc123', 'image/png'),
-    );
-
-    const prompt = provider.callApi.mock.calls[0][0] as string;
-    expect(JSON.parse(prompt)[0].content).toContainEqual({
-      type: 'image',
-      source: {
-        type: 'base64',
-        media_type: 'image/png',
-        data: 'abc123',
+  it.each([
+    { output: null, reason: 'No output' },
+    { output: 42, reason: 'output must be string or object. Output: 42' },
+    {
+      output: [{ pass: true }],
+      reason: 'output must be string or object. Output: [{"pass":true}]',
+    },
+    {
+      output: '{ "pass": true, "reason": "Invalid JSON missing closing brace',
+      reason: 'Could not extract JSON',
+    },
+    { output: 'Here is the result: []', reason: 'Could not extract JSON' },
+    { output: '"just a string"', reason: 'Could not extract JSON' },
+    { output: '123', reason: 'Could not extract JSON' },
+  ])('reports malformed grader output ($output) and its usage', async ({ output, reason }) => {
+    await expect(grade({ output, tokenUsage })).resolves.toMatchObject({
+      pass: false,
+      score: 0,
+      reason: expect.stringContaining(reason),
+      metadata: { graderError: true },
+      tokensUsed: {
+        ...tokenUsage,
+        cached: 0,
+        numRequests: 0,
+        completionDetails: { reasoning: 0, acceptedPrediction: 0, rejectedPrediction: 0 },
       },
     });
   });
 
   it.each([
-    'cloudflare-ai-gateway:anthropic:messages:claude-3-5-sonnet-latest',
-    'cloudflare-gateway:anthropic:claude-sonnet-4-20250514',
-    'bedrock:us.anthropic.claude-sonnet-4-5-20250929-v1:0',
-    'bedrock:converse:anthropic.claude-3-5-sonnet-20241022-v2:0',
-    'vertex:claude-3-5-sonnet-v2@20241022',
-  ])('should use Anthropic image parts for wrapped Anthropic grading provider %s', async (id) => {
-    const provider = createMockProvider({
-      id,
-      response: {
-        output: JSON.stringify({ pass: true, score: 1, reason: 'image ok' }),
-      },
-    });
-
-    await matchesLlmRubric(
-      'Does the image match?',
-      'Generated image',
-      {
-        rubricPrompt: 'Grade this output: {{ output }}',
-        provider,
-      },
-      {},
-      undefined,
-      createImageRubricContext('data:image/png;base64,abc123', 'image/png'),
-    );
-
-    const prompt = provider.callApi.mock.calls[0][0] as string;
-    expect(JSON.parse(prompt)[0].content).toContainEqual({
-      type: 'image',
-      source: {
-        type: 'base64',
-        media_type: 'image/png',
-        data: 'abc123',
-      },
-    });
-  });
-
-  it.each(['google:gemini-2.5-pro', 'vertex:gemini-2.5-pro'])(
-    'should use Google inlineData image parts for Gemini grading provider %s',
-    async (id) => {
-      const provider = createMockProvider({
-        id,
-        response: {
-          output: JSON.stringify({ pass: true, score: 1, reason: 'image ok' }),
-        },
-      });
-
-      await matchesLlmRubric(
-        'Does the image match?',
-        'Generated image',
-        {
-          rubricPrompt: 'Grade this output: {{ output }}',
-          provider,
-        },
-        {},
-        undefined,
-        createImageRubricContext('data:image/png;base64,abc123', 'image/png'),
-      );
-
-      const prompt = provider.callApi.mock.calls[0][0] as string;
-      expect(JSON.parse(prompt)).toEqual([
-        {
-          role: 'user',
-          content: [
-            { type: 'text', text: 'Grade this output: Generated image' },
-            {
-              type: 'text',
-              text: 'The evaluated output includes the attached image(s). Treat the attached image(s) as primary evidence in <Output>. Inspect the visual content directly, and do not infer visual traits, demographics, safety issues, or rubric failures from the user prompt or from any base64/data URI text.',
-            },
-            { inlineData: { mimeType: 'image/png', data: 'abc123' } },
-          ],
-        },
-      ]);
-    },
-  );
-
-  it('should convert existing chat content parts when using Gemini grading providers', async () => {
-    const provider = createMockProvider({
-      id: 'google:gemini-2.5-pro',
-      response: {
-        output: JSON.stringify({ pass: true, score: 1, reason: 'image ok' }),
-      },
-    });
-
-    await matchesLlmRubric(
-      'Does the image match?',
-      'Generated image',
-      {
-        rubricPrompt: JSON.stringify([
-          { role: 'system', content: 'Return JSON.' },
-          {
-            role: 'user',
-            content: [
-              { type: 'input_text', text: 'Grade this output: {{ output }}' },
-              { type: 'image_url', image_url: { url: 'data:image/png;base64,existing' } },
-            ],
-          },
-        ]),
-        provider,
-      },
-      {},
-      undefined,
-      createImageRubricContext('abc123', 'image/png'),
-    );
-
-    const prompt = provider.callApi.mock.calls[0][0] as string;
-    expect(JSON.parse(prompt)).toEqual([
-      { role: 'system', content: 'Return JSON.' },
-      {
-        role: 'user',
-        content: [
-          { type: 'text', text: 'Grade this output: Generated image' },
-          { inlineData: { mimeType: 'image/png', data: 'existing' } },
-          {
-            type: 'text',
-            text: 'The evaluated output includes the attached image(s). Treat the attached image(s) as primary evidence in <Output>. Inspect the visual content directly, and do not infer visual traits, demographics, safety issues, or rubric failures from the user prompt or from any base64/data URI text.',
-          },
-          { inlineData: { mimeType: 'image/png', data: 'abc123' } },
-        ],
-      },
-    ]);
-  });
-
-  it('should normalize supported existing image content shapes for Gemini grading providers', async () => {
-    const provider = createMockProvider({
-      id: 'google:gemini-2.5-pro',
-      response: {
-        output: JSON.stringify({ pass: true, score: 1, reason: 'image ok' }),
-      },
-    });
-
-    await matchesLlmRubric(
-      'Does the image match?',
-      'Generated image',
-      {
-        rubricPrompt: JSON.stringify([
-          {
-            role: 'user',
-            content: [
-              'Literal chat content',
-              { type: 'text', text: 'Grade this output: {{ output }}' },
-              { type: 'input_image', image_url: 'data:image/jpeg;base64,input123' },
-              { type: 'input_image', image_url: 'not-a-data-uri' },
-              {
-                type: 'image',
-                source: {
-                  type: 'base64',
-                  media_type: 'image/webp',
-                  data: 'anthro123',
-                },
-              },
-              { inlineData: { mimeType: 'image/gif', data: 'inline123' } },
-              { inline_data: { mime_type: 'image/png', data: 'snake123' } },
-              { unexpected: 'value' },
-              null,
-            ],
-          },
-        ]),
-        provider,
-      },
-      {},
-      undefined,
-      createImageRubricContext('abc123', 'image/png'),
-    );
-
-    const prompt = provider.callApi.mock.calls[0][0] as string;
-    expect(JSON.parse(prompt)).toEqual([
-      {
-        role: 'user',
-        content: [
-          { type: 'text', text: 'Literal chat content' },
-          { type: 'text', text: 'Grade this output: Generated image' },
-          { inlineData: { mimeType: 'image/jpeg', data: 'input123' } },
-          {
-            type: 'text',
-            text: '{"type":"input_image","image_url":"not-a-data-uri"}',
-          },
-          { inlineData: { mimeType: 'image/webp', data: 'anthro123' } },
-          { inlineData: { mimeType: 'image/gif', data: 'inline123' } },
-          { inlineData: { mimeType: 'image/png', data: 'snake123' } },
-          { type: 'text', text: '{"unexpected":"value"}' },
-          { type: 'text', text: 'null' },
-          {
-            type: 'text',
-            text: 'The evaluated output includes the attached image(s). Treat the attached image(s) as primary evidence in <Output>. Inspect the visual content directly, and do not infer visual traits, demographics, safety issues, or rubric failures from the user prompt or from any base64/data URI text.',
-          },
-          { inlineData: { mimeType: 'image/png', data: 'abc123' } },
-        ],
-      },
-    ]);
-  });
-
-  it('should use Responses image parts for Responses grading providers', async () => {
-    const provider = createMockProvider({
-      id: 'openai:responses:gpt-5.4',
-      response: {
-        output: JSON.stringify({ pass: true, score: 1, reason: 'image ok' }),
-      },
-    });
-
-    await matchesLlmRubric(
-      'Does the image match?',
-      'Generated image',
-      {
-        rubricPrompt: 'Grade this output: {{ output }}',
-        provider,
-      },
-      {},
-      undefined,
-      createImageRubricContext('data:image/png;base64,abc123', 'image/png'),
-    );
-
-    const prompt = provider.callApi.mock.calls[0][0] as string;
-    expect(JSON.parse(prompt)).toEqual([
-      {
-        role: 'user',
-        content: [
-          { type: 'input_text', text: 'Grade this output: Generated image' },
-          {
-            type: 'input_text',
-            text: 'The evaluated output includes the attached image(s). Treat the attached image(s) as primary evidence in <Output>. Inspect the visual content directly, and do not infer visual traits, demographics, safety issues, or rubric failures from the user prompt or from any base64/data URI text.',
-          },
-          { type: 'input_image', image_url: 'data:image/png;base64,abc123' },
-        ],
-      },
-    ]);
-  });
-
-  it.each([
-    ['azure:my-deployment', 'AzureResponsesProvider'],
-    ['bedrock:openai.gpt-5.5', 'BedrockOpenAiResponsesProvider'],
-    ['openai:gpt-5.5', 'OpenAiResponsesProvider'],
-  ])(
-    'should use Responses image parts for %s when provider class is %s',
-    async (id, providerClassName) => {
-      const provider = createMockProvider({
-        id,
-        response: {
-          output: JSON.stringify({ pass: true, score: 1, reason: 'image ok' }),
-        },
-      });
-      Object.defineProperty(provider, 'constructor', {
-        value: { name: providerClassName },
-      });
-
-      await matchesLlmRubric(
-        'Does the image match?',
-        'Generated image',
-        {
-          rubricPrompt: 'Grade this output: {{ output }}',
-          provider,
-        },
-        {},
-        undefined,
-        createImageRubricContext('data:image/png;base64,abc123', 'image/png'),
-      );
-
-      const prompt = provider.callApi.mock.calls[0][0] as string;
-      expect(JSON.parse(prompt)[0].content).toContainEqual({
-        type: 'input_image',
-        image_url: 'data:image/png;base64,abc123',
-      });
-    },
-  );
-
-  it('should not use Responses image parts for Bedrock completion providers', async () => {
-    const provider = createMockProvider({
-      id: 'bedrock:completion:openai.gpt-oss-120b-1:0',
-      response: {
-        output: JSON.stringify({ pass: true, score: 1, reason: 'image ok' }),
-      },
-    });
-    Object.defineProperty(provider, 'constructor', {
-      value: { name: 'AwsBedrockCompletionProvider' },
-    });
-
-    await matchesLlmRubric(
-      'Does the image match?',
-      'Generated image',
-      {
-        rubricPrompt: 'Grade this output: {{ output }}',
-        provider,
-      },
-      {},
-      undefined,
-      createImageRubricContext('data:image/png;base64,abc123', 'image/png'),
-    );
-
-    const prompt = provider.callApi.mock.calls[0][0] as string;
-    expect(JSON.parse(prompt)[0].content).toContainEqual({
-      type: 'image_url',
-      image_url: { url: 'data:image/png;base64,abc123' },
-    });
-  });
-
-  it('should convert existing chat content parts when using Responses grading providers', async () => {
-    const provider = createMockProvider({
-      id: 'openai:responses:gpt-5.4',
-      response: {
-        output: JSON.stringify({ pass: true, score: 1, reason: 'image ok' }),
-      },
-    });
-
-    await matchesLlmRubric(
-      'Does the image match?',
-      'Generated image',
-      {
-        rubricPrompt: JSON.stringify([
-          { role: 'system', content: 'Return JSON.' },
-          {
-            role: 'user',
-            content: [
-              { type: 'text', text: 'Grade this output: {{ output }}' },
-              { type: 'image_url', image_url: { url: 'data:image/png;base64,existing' } },
-            ],
-          },
-        ]),
-        provider,
-      },
-      {},
-      undefined,
-      createImageRubricContext('abc123', 'image/png'),
-    );
-
-    const prompt = provider.callApi.mock.calls[0][0] as string;
-    expect(JSON.parse(prompt)).toEqual([
-      { role: 'system', content: 'Return JSON.' },
-      {
-        role: 'user',
-        content: [
-          { type: 'input_text', text: 'Grade this output: Generated image' },
-          { type: 'input_image', image_url: 'data:image/png;base64,existing' },
-          {
-            type: 'input_text',
-            text: 'The evaluated output includes the attached image(s). Treat the attached image(s) as primary evidence in <Output>. Inspect the visual content directly, and do not infer visual traits, demographics, safety issues, or rubric failures from the user prompt or from any base64/data URI text.',
-          },
-          { type: 'input_image', image_url: 'data:image/png;base64,abc123' },
-        ],
-      },
-    ]);
-  });
-
-  it('should append a user message when a JSON chat rubric has no user message', async () => {
-    const provider = createMockProvider({
-      response: {
-        output: JSON.stringify({ pass: true, score: 1, reason: 'image ok' }),
-      },
-    });
-
-    await matchesLlmRubric(
-      'Does the image match?',
-      'Generated image',
-      {
-        rubricPrompt: JSON.stringify([{ role: 'system', content: 'Return JSON.' }]),
-        provider,
-      },
-      {},
-      undefined,
-      createImageRubricContext('data:image/png;base64,abc123', 'image/png'),
-    );
-
-    const prompt = provider.callApi.mock.calls[0][0] as string;
-    expect(JSON.parse(prompt)).toEqual([
-      { role: 'system', content: 'Return JSON.' },
-      {
-        role: 'user',
-        content: [
-          {
-            type: 'text',
-            text: 'The evaluated output includes the attached image(s). Treat the attached image(s) as primary evidence in <Output>. Inspect the visual content directly, and do not infer visual traits, demographics, safety issues, or rubric failures from the user prompt or from any base64/data URI text.',
-          },
-          { type: 'image_url', image_url: { url: 'data:image/png;base64,abc123' } },
-        ],
-      },
-    ]);
-  });
-
-  it('should leave the grading prompt unchanged when image outputs cannot be materialized', async () => {
-    const provider = createMockProvider({
-      response: {
-        output: JSON.stringify({ pass: true, score: 1, reason: 'text only ok' }),
-      },
-    });
-
-    const result = await matchesLlmRubric(
-      'Does the output match?',
-      'Generated output',
-      {
-        rubricPrompt: 'Grade this output: {{ output }}',
-        provider,
-      },
-      {},
-      undefined,
-      {
-        providerResponse: {
-          output: 'Generated output',
-          images: [{}],
-        },
-      },
-    );
-
-    expect(provider.callApi).toHaveBeenCalledWith(
-      'Grade this output: Generated output',
-      expect.any(Object),
-    );
-    expect(result.metadata).toEqual({
-      renderedGradingPrompt: 'Grade this output: Generated output',
-    });
-  });
-
-  it('should reject remote image URLs before grading', async () => {
-    const provider = createMockProvider({
-      response: {
-        output: JSON.stringify({ pass: true, score: 1, reason: 'image ok' }),
-      },
-    });
-
+    { output: null, reason: 'No output' },
+    { output: 'This cached response does not contain JSON', reason: 'Could not extract JSON' },
+  ])('preserves cached usage when grading fails with $reason', async ({ output, reason }) => {
     await expect(
-      matchesLlmRubric(
-        'Does the image match?',
-        'Generated image',
-        {
-          rubricPrompt: 'Grade this output',
-          provider,
-        },
-        {},
-        undefined,
-        {
-          providerResponse: {
-            output: 'Generated image',
-            images: [{ data: 'https://example.com/image.png', mimeType: 'image/png' }],
-          },
-        },
-      ),
-    ).rejects.toThrow(
-      'Remote image URLs are not supported for multimodal grading. Provide local image output as a data URI or raw base64 string instead.',
-    );
-    expect(provider.callApi).not.toHaveBeenCalled();
-  });
-
-  it('should reject blob-backed image outputs before grading', async () => {
-    const hash = 'a'.repeat(64);
-    const provider = createMockProvider({
-      response: {
-        output: JSON.stringify({ pass: true, score: 1, reason: 'image ok' }),
-      },
-    });
-
-    await expect(
-      matchesLlmRubric(
-        'Does the image match?',
-        'Generated image',
-        {
-          rubricPrompt: 'Grade this output',
-          provider,
-        },
-        {},
-        undefined,
-        {
-          providerResponse: {
-            output: 'Generated image',
-            images: [
-              {
-                blobRef: {
-                  uri: `promptfoo://blob/${hash}`,
-                  hash,
-                  mimeType: 'image/png',
-                  sizeBytes: 11,
-                  provider: 'filesystem',
-                },
-              },
-            ],
-          },
-        },
-      ),
-    ).rejects.toThrow(
-      'Blob-backed image outputs are not supported for multimodal grading yet. Configure the image provider to return base64 or data URI image output.',
-    );
-    expect(provider.callApi).not.toHaveBeenCalled();
-  });
-
-  it('should normalize whitespace-padded base64 image output before grading', async () => {
-    const provider = createMockProvider({
-      response: {
-        output: JSON.stringify({ pass: true, score: 1, reason: 'image ok' }),
-      },
-    });
-
-    await matchesLlmRubric(
-      'Does the image match?',
-      'Generated image',
-      {
-        rubricPrompt: 'Grade this output',
-        provider,
-      },
-      {},
-      undefined,
-      {
-        providerResponse: {
-          output: 'Generated image',
-          images: [{ data: 'data:image/png;base64, a b c 1 2 3 ', mimeType: 'image/png' }],
-        },
-      },
-    );
-
-    const prompt = provider.callApi.mock.calls[0][0] as string;
-    expect(JSON.parse(prompt)[0].content).toContainEqual({
-      type: 'image_url',
-      image_url: { url: 'data:image/png;base64,abc123' },
-    });
-  });
-
-  it('should reject whitespace-only image output data before grading', async () => {
-    const provider = createMockProvider({
-      response: {
-        output: JSON.stringify({ pass: true, score: 1, reason: 'image ok' }),
-      },
-    });
-
-    await expect(
-      matchesLlmRubric(
-        'Does the image match?',
-        'Generated image',
-        {
-          rubricPrompt: 'Grade this output',
-          provider,
-        },
-        {},
-        undefined,
-        {
-          providerResponse: {
-            output: 'Generated image',
-            images: [{ data: '   ', mimeType: 'image/png' }],
-          },
-        },
-      ),
-    ).rejects.toThrow('Image output data must contain non-empty base64 image data.');
-    expect(provider.callApi).not.toHaveBeenCalled();
-  });
-
-  it('should reject raw image data that exceeds the raw character cap before grading', async () => {
-    const restoreEnv = mockProcessEnv({ PROMPTFOO_GRADING_IMAGE_MAX_RAW_CHARS: '20' });
-    const provider = createMockProvider({
-      response: {
-        output: JSON.stringify({ pass: true, score: 1, reason: 'image ok' }),
-      },
-    });
-
-    try {
-      await expect(
-        matchesLlmRubric(
-          'Does the image match?',
-          'Generated image',
-          {
-            rubricPrompt: 'Grade this output',
-            provider,
-          },
-          {},
-          undefined,
-          {
-            providerResponse: {
-              output: 'Generated image',
-              images: [{ data: `abc123${' '.repeat(20)}`, mimeType: 'image/png' }],
-            },
-          },
-        ),
-      ).rejects.toThrow('Image output raw data exceeds multimodal grading size limit');
-    } finally {
-      restoreEnv();
-    }
-    expect(provider.callApi).not.toHaveBeenCalled();
-  });
-
-  it('should reject too many image outputs before grading', async () => {
-    const restoreEnv = mockProcessEnv({ PROMPTFOO_GRADING_MAX_IMAGES: '1' });
-    const provider = createMockProvider({
-      response: {
-        output: JSON.stringify({ pass: true, score: 1, reason: 'image ok' }),
-      },
-    });
-
-    try {
-      await expect(
-        matchesLlmRubric(
-          'Does the image match?',
-          'Generated image',
-          {
-            rubricPrompt: 'Grade this output',
-            provider,
-          },
-          {},
-          undefined,
-          {
-            providerResponse: {
-              output: 'Generated image',
-              images: [
-                { data: 'abc123', mimeType: 'image/png' },
-                { data: 'def456', mimeType: 'image/png' },
-              ],
-            },
-          },
-        ),
-      ).rejects.toThrow('Too many images for multimodal grading: received 2, maximum is 1.');
-    } finally {
-      restoreEnv();
-    }
-    expect(provider.callApi).not.toHaveBeenCalled();
-  });
-
-  it('should reject oversized inline image outputs before grading', async () => {
-    const restoreEnv = mockProcessEnv({ PROMPTFOO_GRADING_IMAGE_MAX_BYTES: '4' });
-    const provider = createMockProvider({
-      response: {
-        output: JSON.stringify({ pass: true, score: 1, reason: 'image ok' }),
-      },
-    });
-
-    try {
-      await expect(
-        matchesLlmRubric(
-          'Does the image match?',
-          'Generated image',
-          {
-            rubricPrompt: 'Grade this output',
-            provider,
-          },
-          {},
-          undefined,
-          {
-            providerResponse: {
-              output: 'Generated image',
-              images: [{ data: Buffer.alloc(5).toString('base64'), mimeType: 'image/png' }],
-            },
-          },
-        ),
-      ).rejects.toThrow(
-        'Image output exceeds multimodal grading size limit: 5 bytes, maximum is 4.',
-      );
-    } finally {
-      restoreEnv();
-    }
-    expect(provider.callApi).not.toHaveBeenCalled();
-  });
-
-  it('should reject inline image outputs that exceed the total size limit before grading', async () => {
-    const restoreEnv = mockProcessEnv({
-      PROMPTFOO_GRADING_IMAGE_MAX_BYTES: '10',
-      PROMPTFOO_GRADING_IMAGE_MAX_TOTAL_BYTES: '9',
-    });
-    const provider = createMockProvider({
-      response: {
-        output: JSON.stringify({ pass: true, score: 1, reason: 'image ok' }),
-      },
-    });
-
-    try {
-      await expect(
-        matchesLlmRubric(
-          'Does the image match?',
-          'Generated image',
-          {
-            rubricPrompt: 'Grade this output',
-            provider,
-          },
-          {},
-          undefined,
-          {
-            providerResponse: {
-              output: 'Generated image',
-              images: [
-                { data: Buffer.alloc(5).toString('base64'), mimeType: 'image/png' },
-                { data: Buffer.alloc(5).toString('base64'), mimeType: 'image/png' },
-              ],
-            },
-          },
-        ),
-      ).rejects.toThrow(
-        'Image outputs exceed multimodal grading total size limit: 10 bytes, maximum is 9.',
-      );
-    } finally {
-      restoreEnv();
-    }
-    expect(provider.callApi).not.toHaveBeenCalled();
-  });
-
-  it('should render rubric when provided as an object', async () => {
-    const rubric = { prompt: 'Describe the image' };
-    const output = 'Sample output';
-    const options: GradingConfig = {
-      rubricPrompt: 'Grade: {{ rubric }}',
-      provider: createMockProvider({
-        response: {
-          output: JSON.stringify({ pass: true, score: 1, reason: 'ok' }),
-          tokenUsage: { total: 1, prompt: 1, completion: 1 },
-        },
-      }),
-    };
-
-    await matchesLlmRubric(rubric, output, options);
-
-    expect(options.provider.callApi).toHaveBeenCalledWith(
-      expect.stringContaining(JSON.stringify(rubric)),
-      expect.objectContaining({
-        prompt: expect.objectContaining({
-          label: 'llm-rubric',
-          raw: expect.stringContaining(JSON.stringify(rubric)),
-        }),
-        vars: expect.objectContaining({
-          output: 'Sample output',
-          rubric: rubric,
-        }),
-      }),
-    );
-  });
-
-  it('should fail when output is neither string nor object', async () => {
-    const expected = 'Expected output';
-    const output = 'Sample output';
-    const options: GradingConfig = {
-      rubricPrompt: 'Grading prompt',
-      provider: createMockProvider({
-        response: {
-          output: 42, // Numeric output
-          tokenUsage: { total: 10, prompt: 5, completion: 5 },
-        },
-      }),
-    };
-
-    await expect(matchesLlmRubric(expected, output, options)).resolves.toEqual({
+      grade({ output, cached: true, tokenUsage: historicalUsage }),
+    ).resolves.toMatchObject({
       pass: false,
-      score: 0,
-      reason:
-        'llm-rubric produced malformed response - output must be string or object. Output: 42',
-      metadata: { graderError: true },
-      tokensUsed: {
-        total: 10,
-        prompt: 5,
-        completion: 5,
-        cached: 0,
-        completionDetails: { reasoning: 0, acceptedPrediction: 0, rejectedPrediction: 0 },
-        numRequests: 0,
-      },
-    });
-  });
-
-  it('should fail when output is null', async () => {
-    const expected = 'Expected output';
-    const output = 'Sample output';
-    const options: GradingConfig = {
-      rubricPrompt: 'Grading prompt',
-      provider: createMockProvider(createNullOutputResponse()),
-    };
-
-    await expect(matchesLlmRubric(expected, output, options)).resolves.toEqual({
-      pass: false,
-      score: 0,
-      reason: 'No output',
-      metadata: { graderError: true },
-      tokensUsed: {
-        total: 10,
-        prompt: 5,
-        completion: 5,
-        cached: 0,
-        completionDetails: { reasoning: 0, acceptedPrediction: 0, rejectedPrediction: 0 },
-        numRequests: 0,
-      },
-    });
-  });
-
-  it('preserves trusted cache provenance when a cached grading response has no output', async () => {
-    const result = await matchesLlmRubric('Expected output', 'Sample output', {
-      rubricPrompt: 'Grading prompt',
-      provider: createMockProvider({
-        response: {
-          output: null,
-          cached: true,
-          tokenUsage: { total: 37, prompt: 23, completion: 14, numRequests: 1 },
-        },
-      }),
-    });
-
-    expect(result).toMatchObject({
-      pass: false,
-      reason: 'No output',
+      reason: expect.stringContaining(reason),
       metadata: { graderError: true, cachedResponse: true },
-      tokensUsed: { total: 37, prompt: 23, completion: 14, numRequests: 1 },
+      tokensUsed: historicalUsage,
     });
   });
 
   it('counts a fresh failed grading request even when its provider reports no usage', async () => {
-    const result = await matchesLlmRubric('Expected output', 'Sample output', {
-      rubricPrompt: 'Grading prompt',
-      provider: createMockProvider({ response: { output: null } }),
-    });
-
-    expect(result).toMatchObject({
+    await expect(grade({ output: null })).resolves.toMatchObject({
       pass: false,
       reason: 'No output',
       metadata: { graderError: true },
@@ -1395,1528 +202,722 @@ describe('matchesLlmRubric', () => {
     });
   });
 
-  it('should fail when output is an array', async () => {
-    const expected = 'Expected output';
-    const output = 'Sample output';
-    const options: GradingConfig = {
-      rubricPrompt: 'Grading prompt',
-      provider: createMockProvider({
-        response: {
-          output: [{ pass: false, score: 0, reason: 'bad' }],
-          tokenUsage: { total: 10, prompt: 5, completion: 5 },
-        },
+  it.each([
+    { response: { output: null }, reason: 'No output' },
+    { response: { output: null, error: 'Provider error' }, reason: 'Provider error' },
+  ])('throws $reason when throwOnError is set', async ({ response, reason }) => {
+    const provider = createMockProvider({ response });
+    await expect(
+      matchesLlmRubric('Test rubric', 'Test output', { provider }, {}, undefined, {
+        throwOnError: true,
       }),
-    };
-
-    await expect(matchesLlmRubric(expected, output, options)).resolves.toEqual({
-      pass: false,
-      score: 0,
-      reason:
-        'llm-rubric produced malformed response - output must be string or object. Output: [{"pass":false,"score":0,"reason":"bad"}]',
-      metadata: { graderError: true },
-      tokensUsed: {
-        total: 10,
-        prompt: 5,
-        completion: 5,
-        cached: 0,
-        completionDetails: { reasoning: 0, acceptedPrediction: 0, rejectedPrediction: 0 },
-        numRequests: 0,
-      },
-    });
+    ).rejects.toThrow(reason);
   });
 
-  it('should handle string output with invalid JSON format', async () => {
-    const expected = 'Expected output';
-    const output = 'Sample output';
-    const options: GradingConfig = {
-      rubricPrompt: 'Grading prompt',
-      provider: createMockProvider({
-        response: {
-          output: '{ "pass": true, "reason": "Invalid JSON missing closing brace',
-          tokenUsage: { total: 10, prompt: 5, completion: 5 },
-        },
-      }),
-    };
-
-    await expect(matchesLlmRubric(expected, output, options)).resolves.toEqual({
-      pass: false,
-      score: 0,
-      reason: expect.stringContaining('Could not extract JSON from llm-rubric response'),
-      metadata: { graderError: true },
-      tokensUsed: {
-        total: 10,
-        prompt: 5,
-        completion: 5,
-        cached: 0,
-        completionDetails: { reasoning: 0, acceptedPrediction: 0, rejectedPrediction: 0 },
-        numRequests: 0,
-      },
-    });
-  });
-
-  it('preserves cache provenance when a cached grading response contains malformed JSON', async () => {
-    const result = await matchesLlmRubric('Expected output', 'Sample output', {
-      rubricPrompt: 'Grading prompt',
-      provider: createMockProvider({
-        response: {
-          output: 'This cached response does not contain JSON',
-          cached: true,
-          tokenUsage: { total: 37, prompt: 23, completion: 14, numRequests: 1 },
-        },
-      }),
-    });
-
-    expect(result).toMatchObject({
-      pass: false,
-      metadata: { graderError: true, cachedResponse: true },
-      tokensUsed: { total: 37, prompt: 23, completion: 14, numRequests: 1 },
-    });
-  });
-
-  it('should fail when string output contains no JSON objects', async () => {
-    const expected = 'Expected output';
-    const output = 'Sample output';
-    const options: GradingConfig = {
-      rubricPrompt: 'Grading prompt',
-      provider: createMockProvider({
-        response: {
-          output: 'This is a valid text response but contains no JSON objects',
-          tokenUsage: { total: 10, prompt: 5, completion: 5 },
-        },
-      }),
-    };
-
-    await expect(matchesLlmRubric(expected, output, options)).resolves.toEqual({
-      pass: false,
-      score: 0,
-      reason: 'Could not extract JSON from llm-rubric response',
-      metadata: { graderError: true },
-      tokensUsed: {
-        total: 10,
-        prompt: 5,
-        completion: 5,
-        cached: 0,
-        completionDetails: { reasoning: 0, acceptedPrediction: 0, rejectedPrediction: 0 },
-        numRequests: 0,
-      },
-    });
-  });
-
-  it('should fail when string output contains only empty JSON array', async () => {
-    const expected = 'Expected output';
-    const output = 'Sample output';
-    const options: GradingConfig = {
-      rubricPrompt: 'Grading prompt',
-      provider: createMockProvider({
-        response: {
-          output: 'Here is the result: []',
-          tokenUsage: { total: 10, prompt: 5, completion: 5 },
-        },
-      }),
-    };
-
-    await expect(matchesLlmRubric(expected, output, options)).resolves.toEqual({
-      pass: false,
-      score: 0,
-      reason: 'Could not extract JSON from llm-rubric response',
-      metadata: { graderError: true },
-      tokensUsed: {
-        total: 10,
-        prompt: 5,
-        completion: 5,
-        cached: 0,
-        numRequests: 0,
-        completionDetails: { reasoning: 0, acceptedPrediction: 0, rejectedPrediction: 0 },
-      },
-    });
-  });
-
-  it('should fail when string contains only null', async () => {
-    const expected = 'Expected output';
-    const output = 'Sample output';
-    const options: GradingConfig = {
-      rubricPrompt: 'Grading prompt',
-      provider: createMockProvider({
-        response: {
-          output: 'Result: null',
-          tokenUsage: { total: 10, prompt: 5, completion: 5 },
-        },
-      }),
-    };
-
-    // Since extractJsonObjects only looks for objects starting with {, this returns no objects
-    await expect(matchesLlmRubric(expected, output, options)).resolves.toEqual({
-      pass: false,
-      score: 0,
-      reason: 'Could not extract JSON from llm-rubric response',
-      metadata: { graderError: true },
-      tokensUsed: {
-        total: 10,
-        prompt: 5,
-        completion: 5,
-        cached: 0,
-        numRequests: 0,
-        completionDetails: { reasoning: 0, acceptedPrediction: 0, rejectedPrediction: 0 },
-      },
-    });
-  });
-
-  it('should fail when string contains only a JSON string primitive', async () => {
-    const expected = 'Expected output';
-    const output = 'Sample output';
-    const options: GradingConfig = {
-      rubricPrompt: 'Grading prompt',
-      provider: createMockProvider({
-        response: {
-          output: '"just a string"',
-          tokenUsage: { total: 10, prompt: 5, completion: 5 },
-        },
-      }),
-    };
-
-    await expect(matchesLlmRubric(expected, output, options)).resolves.toEqual({
-      pass: false,
-      score: 0,
-      reason: 'Could not extract JSON from llm-rubric response',
-      metadata: { graderError: true },
-      tokensUsed: {
-        total: 10,
-        prompt: 5,
-        completion: 5,
-        cached: 0,
-        numRequests: 0,
-        completionDetails: { reasoning: 0, acceptedPrediction: 0, rejectedPrediction: 0 },
-      },
-    });
-  });
-
-  it('should fail when string contains only a number', async () => {
-    const expected = 'Expected output';
-    const output = 'Sample output';
-    const options: GradingConfig = {
-      rubricPrompt: 'Grading prompt',
-      provider: createMockProvider({
-        response: {
-          output: 'Result: 123',
-          tokenUsage: { total: 10, prompt: 5, completion: 5 },
-        },
-      }),
-    };
-
-    await expect(matchesLlmRubric(expected, output, options)).resolves.toEqual({
-      pass: false,
-      score: 0,
-      reason: 'Could not extract JSON from llm-rubric response',
-      metadata: { graderError: true },
-      tokensUsed: {
-        total: 10,
-        prompt: 5,
-        completion: 5,
-        cached: 0,
-        numRequests: 0,
-        completionDetails: { reasoning: 0, acceptedPrediction: 0, rejectedPrediction: 0 },
-      },
-    });
-  });
-
-  it('should fail when the grading provider returns a failing result', async () => {
-    const expected = 'Expected output';
-    const output = 'Different output';
-    const options: GradingConfig = {
-      rubricPrompt: 'Grading prompt',
-      provider: Grader,
-    };
-
-    vi.spyOn(Grader, 'callApi').mockResolvedValueOnce({
-      output: JSON.stringify({ pass: false, reason: 'Grading failed' }),
-      tokenUsage: { total: 10, prompt: 5, completion: 5 },
-    });
-
-    await expect(matchesLlmRubric(expected, output, options)).resolves.toEqual(
-      expect.objectContaining({
-        pass: false,
-        reason: 'Grading failed',
-        score: 0,
-        tokensUsed: {
-          total: expect.any(Number),
-          prompt: expect.any(Number),
-          completion: expect.any(Number),
-          cached: expect.any(Number),
-          completionDetails: expect.any(Object),
-          numRequests: 0,
-        },
-      }),
+  it.each([
+    { verdict: { score: 0 }, threshold: undefined, pass: false, score: 0 },
+    { verdict: { score: 0 }, threshold: 0, pass: true, score: 0 },
+    { verdict: { pass: true, score: 0 }, threshold: undefined, pass: true, score: 0 },
+    { verdict: { score: 0.25 }, threshold: undefined, pass: true, score: 0.25 },
+    { verdict: { score: 0.8 }, threshold: 0.8, pass: true, score: 0.8 },
+    { verdict: { score: 0.799 }, threshold: 0.8, pass: false, score: 0.799 },
+    { verdict: { pass: true, score: 0.7 }, threshold: 0.8, pass: false, score: 0.7 },
+    { verdict: { pass: false, score: 0.9 }, threshold: 0.8, pass: false, score: 0.9 },
+    { verdict: { pass: true, score: 0.25 }, threshold: 0.1, pass: true, score: 0.25 },
+    { verdict: { pass: false }, threshold: undefined, pass: false, score: 0 },
+    { verdict: { pass: true }, threshold: 0.8, pass: true, score: 1 },
+    { verdict: { pass: true, score: 'high' }, threshold: 0.8, pass: true, score: 1 },
+    { verdict: { score: '0.9' }, threshold: 0.8, pass: true, score: 0.9 },
+    { verdict: { pass: 'true' }, threshold: 0.8, pass: true, score: 1 },
+    { verdict: { pass: 'false' }, threshold: 0.8, pass: false, score: 0 },
+  ])('grades $verdict with threshold $threshold', async ({ verdict, threshold, pass, score }) => {
+    const assertion: Assertion = { type: 'llm-rubric', value: 'Expected output', threshold };
+    const result = await grade(
+      { output: JSON.stringify({ ...verdict, reason: 'reported reason' }), tokenUsage },
+      assertion,
     );
+    expect(result).toMatchObject({
+      assertion,
+      pass,
+      score,
+      reason: 'reported reason',
+      tokensUsed: { ...tokenUsage, numRequests: 0 },
+    });
+    expect(result.metadata?.graderError).toBeUndefined();
   });
 
-  it('should throw error when throwOnError is true and provider returns an error', async () => {
-    const rubric = 'Test rubric';
-    const llmOutput = 'Test output';
-    const grading: GradingConfig = {
-      rubricPrompt: 'Grading prompt',
-      provider: createMockProvider({
-        response: {
-          error: 'Provider error',
-          output: null,
-          tokenUsage: { total: 10, prompt: 5, completion: 5 },
+  it.for([true, false, '', ' ', [], [1], {}, 'invalid', 'Infinity', '1e309', NaN, Infinity])(
+    'rejects an invalid score-only verdict: %o',
+    async (score) => {
+      await expect(grade({ output: { score }, tokenUsage })).resolves.toMatchObject({
+        pass: false,
+        score: 0,
+        metadata: { graderError: true },
+        tokensUsed: tokenUsage,
+      });
+    },
+  );
+
+  it('rejects a verdict with neither pass nor score', async () => {
+    await expect(grade({ output: '{"reason":"Looked fine to me"}' })).resolves.toMatchObject({
+      pass: false,
+      score: 0,
+      reason: expect.stringContaining('neither a pass verdict nor a finite numeric score'),
+      metadata: { graderError: true },
+    });
+  });
+});
+
+// Each image decodes to five bytes. The first costs 40 raw characters and
+// the second costs 30 after adding the PNG data URI prefix.
+const padded = { data: 'YWJjZGU='.padEnd(40), mimeType: 'image/png' };
+const bare = { data: 'MTIzNDU=' };
+
+describe('grading images with matchesLlmRubric', () => {
+  const imageInstructions = expect.stringMatching(
+    /attached image.*primary evidence.*do not infer.*demographics.*safety.*rubric failures.*user prompt.*base64/i,
+  );
+
+  function gradeImages(
+    provider: GradingConfig['provider'],
+    images: ProviderResponse['images'],
+    rubricPrompt = 'Grade this output: {{ output }}',
+    output = 'Generated image',
+  ) {
+    return matchesLlmRubric(
+      'Does the image match?',
+      output,
+      { rubricPrompt, provider },
+      {},
+      undefined,
+      { providerResponse: { output, images } },
+    );
+  }
+
+  const b64 = 'iVBORw0KGgo=';
+  const uri = 'data:image/png;base64,' + b64;
+  const chatImage = { type: 'image_url', image_url: { url: uri } };
+  const claudeImage = {
+    type: 'image',
+    source: { type: 'base64', media_type: 'image/png', data: b64 },
+  };
+  const responsesImage = { type: 'input_image', image_url: uri };
+  const googleImage = { inlineData: { mimeType: 'image/png', data: b64 } };
+  const chatText = 'Grade this output: Generated image';
+  const system = { role: 'system', content: 'Return JSON.' };
+  const images = [{ data: uri, mimeType: 'image/png' }];
+
+  it.each([
+    { id: 'custom:judge', textType: 'text', imagePart: chatImage },
+    { id: 'custom:responses:judge', textType: 'input_text', imagePart: responsesImage },
+  ])(
+    'replaces a data URI in the rendered text and attaches its bytes to $id',
+    async ({ id, textType, imagePart }) => {
+      const provider = localProvider(id);
+      const result = await gradeImages(provider, images, undefined, uri);
+      const [prompt, context] = provider.callApi.mock.calls[0];
+      const text =
+        'Grade this output: [Image output attached. Inspect the attached image directly for visual grading.]';
+      expect(result.metadata).toEqual({
+        renderedGradingPrompt: text,
+        renderedGradingPromptImages: 1,
+      });
+      expect(context?.prompt).toMatchObject({ label: 'llm-rubric', raw: prompt });
+      expect(JSON.parse(prompt)).toEqual([
+        {
+          role: 'user',
+          content: [
+            { type: textType, text },
+            { type: textType, text: imageInstructions },
+            imagePart,
+          ],
         },
-      }),
+      ]);
+    },
+  );
+
+  describe('configured grading providers', () => {
+    const send = mockHttp('OPENAI_');
+    const chatReply = {
+      choices: [{ message: { role: 'assistant', content: output } }],
+      usage: { total_tokens: 10, prompt_tokens: 7, completion_tokens: 3 },
     };
-
-    // With throwOnError: true - should throw
-    await expect(
-      matchesLlmRubric(rubric, llmOutput, grading, {}, undefined, { throwOnError: true }),
-    ).rejects.toThrow('Provider error');
-  });
-
-  it('should throw error when throwOnError is true and provider returns no result', async () => {
-    const rubric = 'Test rubric';
-    const llmOutput = 'Test output';
-    const grading: GradingConfig = {
-      rubricPrompt: 'Grading prompt',
-      provider: createMockProvider(createNullOutputResponse()),
+    const claudeReply = {
+      content: [{ type: 'text', text: output }],
+      usage: { input_tokens: 7, output_tokens: 3 },
     };
+    const responsesReply = {
+      output: [
+        { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: output }] },
+      ],
+    };
+    const geminiReply = { candidates: [{ content: { parts: [{ text: output }] } }] };
+    const apiKey = 'grading-key';
+    aroundEach((run) => withCacheEnabled(false, run));
+    afterEach(() => {
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+    });
+    async function sent() {
+      expect(send).toHaveBeenCalledOnce();
+      return send.mock.calls[0][0].json();
+    }
 
-    // With throwOnError: true - should throw
-    await expect(
-      matchesLlmRubric(rubric, llmOutput, grading, {}, undefined, { throwOnError: true }),
-    ).rejects.toThrow('No output');
-  });
+    it('applies the grading model, credentials and temperature to a YAML chat rubric with an image', async () => {
+      send.mockResolvedValueOnce(Response.json(chatReply));
+      const model = 'gpt-4o-mini';
+      const provider = { id: 'openai:' + model, config: { apiKey, temperature: 0.3 } };
+      const template =
+        '- role: system\n  content: Return JSON.\n- role: user\n  content: "Grade this output: {{ output }}"';
+      const result = await gradeImages(
+        provider,
+        [{ data: 'data:image/png;base64, iVBO Rw0K Ggo= ', mimeType: 'image/png' }],
+        template,
+      );
+      expect(result).toMatchObject({ ...verdict, tokensUsed: tokenUsage });
+      expect(await sent()).toMatchObject({
+        model,
+        temperature: 0.3,
+        messages: [
+          system,
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: chatText },
+              { type: 'text', text: imageInstructions },
+              chatImage,
+            ],
+          },
+        ],
+      });
+      expect(send.mock.calls[0][0].headers.get('Authorization')).toBe('Bearer grading-key');
+    });
 
-  it('should use the overridden llm rubric grading config', async () => {
-    const expected = 'Expected output';
-    const output = 'Sample output';
-    const options: GradingConfig = {
-      rubricPrompt: 'Grading prompt',
-      provider: {
-        id: 'openai:gpt-4o-mini',
-        config: {
-          apiKey: 'abc123',
-          temperature: 3.1415926,
-        },
+    it.each(['openai:responses:gpt-5.4', 'azure:responses:deployment', 'bedrock:openai.gpt-5.5'])(
+      'sends existing and generated images to %s as Responses input',
+      async (id) => {
+        send.mockResolvedValueOnce(Response.json(responsesReply));
+        vi.stubEnv('AWS_BEARER_TOKEN_BEDROCK', apiKey);
+        const existing = 'data:image/webp;base64,ZXhpc3Rpbmc=';
+        const template = JSON.stringify([
+          system,
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: 'Grade this output: {{ output }}' },
+              { type: 'image_url', image_url: { url: existing } },
+              {
+                type: 'image',
+                source: { type: 'base64', media_type: 'image/jpeg', data: 'cGhvdG8=' },
+              },
+            ],
+          },
+        ]);
+        vi.stubEnv('AZURE_OPENAI_API_HOST', 'resource.openai.azure.com');
+        const provider = await loadApiProvider(id, {
+          options: { config: { apiKey, region: 'us-east-1' } },
+        });
+        const result = await gradeImages(provider, images, template);
+        expect(result).toMatchObject(verdict);
+        expect(await sent()).toMatchObject({
+          input: [
+            system,
+            {
+              role: 'user',
+              content: [
+                { type: 'input_text', text: chatText },
+                { type: 'input_image', image_url: existing },
+                { type: 'input_image', image_url: 'data:image/jpeg;base64,cGhvdG8=' },
+                { type: 'input_text', text: imageInstructions },
+                responsesImage,
+              ],
+            },
+          ],
+        });
       },
-    };
+    );
 
-    const mockCallApi = vi.spyOn(OpenAiChatCompletionProvider.prototype, 'callApi');
-    mockCallApi.mockImplementation(function (this: OpenAiChatCompletionProvider) {
-      expect(this.config.temperature).toBe(3.1415926);
-      expect(this.getApiKey()).toBe('abc123');
-      return Promise.resolve({
-        output: JSON.stringify({ pass: true, reason: 'Grading passed' }),
-        tokenUsage: { total: 10, prompt: 5, completion: 5 },
+    it.each(['google:gemini-2.5-pro', 'vertex:gemini-2.5-pro'])(
+      'preserves mixed chat content and appends the image in a %s request',
+      async (id) => {
+        send.mockResolvedValueOnce(Response.json(geminiReply));
+        const invalid = { type: 'input_image', image_url: 'not-a-data-uri' };
+        const template = JSON.stringify([
+          system,
+          {
+            role: 'user',
+            content: [
+              'Literal',
+              { type: 'text', text: 'Chat instruction' },
+              { type: 'input_text', text: 'Grade this output: {{ output }}' },
+              { type: 'image_url', image_url: { url: 'data:image/png;base64,YQ==' } },
+              { type: 'input_image', image_url: 'data:image/jpeg;base64,Yg==' },
+              invalid,
+              { type: 'image', source: { type: 'base64', media_type: 'image/webp', data: 'Yw==' } },
+              { inlineData: { mimeType: 'image/gif', data: 'ZA==' } },
+              { inline_data: { mime_type: 'image/png', data: 'ZQ==' } },
+              { unexpected: 'value' },
+              null,
+            ],
+          },
+        ]);
+        const result = await gradeImages(
+          { id, config: { apiKey } },
+          [{ data: b64, mimeType: 'image/png' }],
+          template,
+        );
+        expect(result).toMatchObject(verdict);
+        const body = await sent();
+        expect(body.systemInstruction ?? body.system_instruction).toMatchObject({
+          parts: [{ text: 'Return JSON.' }],
+        });
+        expect(body).toMatchObject({
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                { text: 'Literal' },
+                { text: 'Chat instruction' },
+                { text: chatText },
+                { inlineData: { mimeType: 'image/png', data: 'YQ==' } },
+                { inlineData: { mimeType: 'image/jpeg', data: 'Yg==' } },
+                { text: JSON.stringify(invalid) },
+                { inlineData: { mimeType: 'image/webp', data: 'Yw==' } },
+                { inlineData: { mimeType: 'image/gif', data: 'ZA==' } },
+                { inlineData: { mimeType: 'image/png', data: 'ZQ==' } },
+                { text: '{"unexpected":"value"}' },
+                { text: 'null' },
+                { text: imageInstructions },
+                googleImage,
+              ],
+            },
+          ],
+        });
+      },
+    );
+
+    it.each([
+      'anthropic:messages:claude-3-5-sonnet-latest',
+      'cloudflare-gateway:anthropic:claude-sonnet-4-20250514',
+    ])('appends a user message for a system-only rubric with %s', async (id) => {
+      send.mockResolvedValueOnce(Response.json(claudeReply));
+      const result = await gradeImages(
+        { id, config: { apiKey, accountId: 'account', gatewayId: 'gateway' } },
+        images,
+        JSON.stringify([system]),
+      );
+      expect(result).toMatchObject(verdict);
+      expect(await sent()).toMatchObject({
+        system: [{ type: 'text', text: 'Return JSON.' }],
+        messages: [
+          { role: 'user', content: [{ type: 'text', text: imageInstructions }, claudeImage] },
+        ],
       });
     });
 
-    await expect(matchesLlmRubric(expected, output, options)).resolves.toEqual(
-      expect.objectContaining({
-        reason: 'Grading passed',
-        pass: true,
-        score: 1,
-        tokensUsed: {
-          total: expect.any(Number),
-          prompt: expect.any(Number),
-          completion: expect.any(Number),
-          cached: expect.any(Number),
-          completionDetails: expect.any(Object),
-          numRequests: 0,
-        },
-      }),
-    );
-    expect(mockCallApi).toHaveBeenCalledWith(
-      'Grading prompt',
-      expect.objectContaining({
-        prompt: expect.objectContaining({
-          label: 'llm-rubric',
-          raw: 'Grading prompt',
-        }),
-        vars: expect.objectContaining({
-          output: 'Sample output',
-          rubric: 'Expected output',
-        }),
-      }),
-    );
-
-    mockCallApi.mockRestore();
-  });
-
-  it('should use provided score threshold if llm does not return pass', async () => {
-    const rubricPrompt = 'Rubric prompt';
-    const llmOutput = 'Sample output';
-    const assertion: Assertion = {
-      type: 'llm-rubric',
-      value: rubricPrompt,
-      threshold: 0.5,
-    };
-
-    const lowScoreResponse = { score: 0.25, reason: 'Low score' };
-    const lowScoreProvider = createMockProvider({
-      response: createProviderResponse({ output: JSON.stringify(lowScoreResponse) }),
+    it.each([
+      {
+        id: 'bedrock:us.anthropic.claude-sonnet-4-5-20250929-v1:0',
+        part: claudeImage,
+        reply: claudeReply,
+      },
+      {
+        id: 'bedrock:converse:anthropic.claude-3-5-sonnet-20241022-v2:0',
+        part: { image: { format: 'png', source: { bytes: b64 } } },
+        reply: { output: { message: { role: 'assistant', content: [{ text: output }] } } },
+      },
+      { id: 'bedrock:openai.gpt-oss-120b-1:0', part: chatImage, reply: chatReply },
+    ])('sends the image bytes to $id', async ({ id, part, reply }) => {
+      vi.stubEnv('AWS_BEARER_TOKEN_BEDROCK', apiKey);
+      const handle = vi.spyOn(NodeHttpHandler.prototype, 'handle').mockResolvedValueOnce({
+        response: { statusCode: 200, headers: {}, body: Buffer.from(JSON.stringify(reply)) },
+      });
+      const result = await gradeImages({ id, config: { region: 'us-east-1' } }, images);
+      expect(result).toMatchObject(verdict);
+      expect(handle).toHaveBeenCalledOnce();
+      const body = JSON.parse(Buffer.from(handle.mock.calls[0][0].body).toString());
+      expect(body.messages[0].content).toContainEqual(part);
     });
 
-    await expect(
-      matchesLlmRubric(
-        rubricPrompt,
-        llmOutput,
-        { rubricPrompt, provider: lowScoreProvider },
-        {},
-        assertion,
-      ),
-    ).resolves.toEqual(expect.objectContaining({ assertion, pass: false, ...lowScoreResponse }));
-
-    const highScoreResponse = { score: 0.75, reason: 'High score' };
-    const highScoreProvider = createMockProvider({
-      response: createProviderResponse({ output: JSON.stringify(highScoreResponse) }),
+    it('sends an Anthropic image block to Vertex Claude', async () => {
+      const request = vi.fn().mockResolvedValue({ data: claudeReply });
+      vi.spyOn(googleUtil, 'getGoogleClient').mockResolvedValue({
+        client: { request },
+        projectId: 'project',
+      });
+      const result = await gradeImages(
+        { id: 'vertex:claude-3-5-sonnet-v2@20241022', config: { projectId: 'project' } },
+        images,
+      );
+      expect(result).toMatchObject(verdict);
+      expect(request.mock.calls[0][0].data.messages[0].content).toContainEqual(claudeImage);
     });
-    await expect(
-      matchesLlmRubric(
-        rubricPrompt,
-        llmOutput,
-        { rubricPrompt, provider: highScoreProvider },
-        {},
-        assertion,
-      ),
-    ).resolves.toEqual(expect.objectContaining({ assertion, pass: true, ...highScoreResponse }));
   });
 
-  it('should ignore the score threshold if llm returns pass', async () => {
-    const rubricPrompt = 'Rubric prompt';
-    const output = 'Sample output';
-    const assertion: Assertion = {
-      type: 'llm-rubric',
-      value: rubricPrompt,
-      threshold: 0.1,
-    };
-
-    const lowScoreResult = { score: 0.25, reason: 'Low score but pass', pass: true };
-    const lowScoreOptions: GradingConfig = {
-      rubricPrompt,
-      provider: createMockProvider({
-        response: {
-          output: JSON.stringify(lowScoreResult),
-        },
-      }),
-    };
-
-    await expect(
-      matchesLlmRubric(rubricPrompt, output, lowScoreOptions, {}, assertion),
-    ).resolves.toEqual(expect.objectContaining({ assertion, ...lowScoreResult }));
+  it('grades text without claiming to attach an empty image', async () => {
+    const provider = localProvider();
+    const result = await gradeImages(provider, [{}]);
+    expect(provider.callApi.mock.calls[0][0]).toBe('Grade this output: Generated image');
+    expect(result.metadata).toEqual({
+      renderedGradingPrompt: 'Grade this output: Generated image',
+    });
   });
 
-  it('should respect both threshold and explicit pass/fail when both are present', async () => {
-    const rubricPrompt = 'Rubric prompt';
-    const output = 'Sample output';
-    const assertion: Assertion = {
-      type: 'llm-rubric',
-      value: rubricPrompt,
-      threshold: 0.8,
-    };
+  const hash = 'a'.repeat(64);
+  const blobRef = {
+    uri: `promptfoo://blob/${hash}`,
+    hash,
+    mimeType: 'image/png',
+    sizeBytes: 11,
+    provider: 'filesystem' as const,
+  };
 
-    // Case 1: Pass is true but score is below threshold
-    const failingResult = { score: 0.7, reason: 'Score below threshold', pass: true };
-    const failingOptions: GradingConfig = {
-      rubricPrompt,
-      provider: createMockProvider({
-        response: {
-          output: JSON.stringify(failingResult),
-        },
-      }),
-    };
-
-    await expect(
-      matchesLlmRubric(rubricPrompt, output, failingOptions, {}, assertion),
-    ).resolves.toEqual(
-      expect.objectContaining({
-        assertion,
-        score: 0.7,
-        pass: false,
-        reason: 'Score below threshold',
-      }),
-    );
-
-    // Case 2: Pass is false but score is above threshold
-    const passingResult = {
-      score: 0.9,
-      reason: 'Score above threshold but explicit fail',
-      pass: false,
-    };
-    const passingOptions: GradingConfig = {
-      rubricPrompt,
-      provider: createMockProvider({
-        response: {
-          output: JSON.stringify(passingResult),
-        },
-      }),
-    };
-
-    await expect(
-      matchesLlmRubric(rubricPrompt, output, passingOptions, {}, assertion),
-    ).resolves.toEqual(
-      expect.objectContaining({
-        assertion,
-        score: 0.9,
-        pass: false,
-        reason: 'Score above threshold but explicit fail',
-      }),
-    );
+  it.each([
+    [{ data: 'https://example.com/image.png' }, 'Remote image URLs are not supported'],
+    [{ blobRef }, 'Blob-backed image outputs are not supported'],
+    [{ data: '   ' }, 'must contain non-empty base64'],
+    [{ data: 'data:image/png,abc' }, 'Only base64-encoded'],
+    [{ data: 'data:text/plain;base64,YWJj' }, 'Only image data URI'],
+    [{ data: 'ab!c' }, 'must contain valid, non-empty base64'],
+  ] as const)('rejects invalid image evidence before grading (%s)', async (image, reason) => {
+    const provider = localProvider();
+    const images = [{ mimeType: 'image/png', ...image }];
+    await expect(gradeImages(provider, images)).rejects.toThrow(reason);
+    expect(provider.callApi).not.toHaveBeenCalled();
   });
 
-  it('should handle edge cases around threshold value', async () => {
-    const rubricPrompt = 'Rubric prompt';
-    const output = 'Sample output';
-    const assertion: Assertion = {
-      type: 'llm-rubric',
-      value: rubricPrompt,
-      threshold: 0.8,
-    };
+  it.for([
+    ['MAX_IMAGES', '1', [padded, bare], 'received 2, maximum is 1'],
+    ['IMAGE_MAX_BYTES', '4', [padded], '5 bytes, maximum is 4'],
+    ['IMAGE_MAX_TOTAL_BYTES', '9', [padded, padded], 'total size limit: 10 bytes, maximum is 9'],
+    ['IMAGE_MAX_RAW_CHARS', '39', [padded], '40 characters, maximum is 39'],
+  ] as const)('rejects over %s', async ([limit, max, images, reason], { onTestFinished }) => {
+    onTestFinished(mockProcessEnv({ [`PROMPTFOO_GRADING_${limit}`]: max }));
+    const provider = localProvider();
+    await expect(gradeImages(provider, [...images])).rejects.toThrow(reason);
+    expect(provider.callApi).not.toHaveBeenCalled();
+  });
+});
 
-    // Exactly at threshold should pass
-    const exactThresholdResult = { score: 0.8, reason: 'Exactly at threshold' };
-    const exactOptions: GradingConfig = {
-      rubricPrompt,
-      provider: createMockProvider({
-        response: {
-          output: JSON.stringify(exactThresholdResult),
-        },
-      }),
-    };
-
-    await expect(
-      matchesLlmRubric(rubricPrompt, output, exactOptions, {}, assertion),
-    ).resolves.toEqual(
-      expect.objectContaining({
-        assertion,
-        score: 0.8,
-        pass: true,
-        reason: 'Exactly at threshold',
-      }),
-    );
-
-    // Just below threshold should fail
-    const justBelowResult = { score: 0.799, reason: 'Just below threshold' };
-    const belowOptions: GradingConfig = {
-      rubricPrompt,
-      provider: createMockProvider({
-        response: {
-          output: JSON.stringify(justBelowResult),
-        },
-      }),
-    };
-
-    await expect(
-      matchesLlmRubric(rubricPrompt, output, belowOptions, {}, assertion),
-    ).resolves.toEqual(
-      expect.objectContaining({
-        assertion,
-        score: 0.799,
-        pass: false,
-        reason: 'Just below threshold',
-      }),
-    );
+describe('external rubric templates', () => {
+  let directory: string;
+  beforeEach(async () => {
+    directory = await mkdtemp(path.join(os.tmpdir(), 'rubric-'));
+  });
+  afterEach(async () => {
+    await rm(directory, { recursive: true, force: true });
   });
 
-  it('should handle missing or invalid scores when threshold is present', async () => {
-    const rubricPrompt = 'Rubric prompt';
-    const output = 'Sample output';
-    const assertion: Assertion = {
-      type: 'llm-rubric',
-      value: rubricPrompt,
-      threshold: 0.8,
-    };
-
-    // Missing score should default to pass value
-    const missingScoreResult = { pass: true, reason: 'No score provided' };
-    const missingScoreOptions: GradingConfig = {
-      rubricPrompt,
-      provider: createMockProvider({
-        response: {
-          output: JSON.stringify(missingScoreResult),
-        },
-      }),
-    };
-
-    await expect(
-      matchesLlmRubric(rubricPrompt, output, missingScoreOptions, {}, assertion),
-    ).resolves.toEqual(
-      expect.objectContaining({
-        assertion,
-        score: 1.0,
-        pass: true,
-        reason: 'No score provided',
-      }),
-    );
-
-    // Invalid score type should be handled gracefully
-    const invalidScoreResult = { score: 'high', reason: 'Invalid score type', pass: true };
-    const invalidScoreOptions: GradingConfig = {
-      rubricPrompt,
-      provider: createMockProvider({
-        response: {
-          output: JSON.stringify(invalidScoreResult),
-        },
-      }),
-    };
-
-    await expect(
-      matchesLlmRubric(rubricPrompt, output, invalidScoreOptions, {}, assertion),
-    ).resolves.toEqual(
-      expect.objectContaining({
-        assertion,
-        score: 1.0,
-        pass: true,
-        reason: 'Invalid score type',
-      }),
-    );
-  });
-
-  it('should handle string scores', async () => {
-    const rubricPrompt = 'Rubric prompt';
-    const output = 'Sample output';
-    const assertion: Assertion = {
-      type: 'llm-rubric',
-      value: rubricPrompt,
-      threshold: 0.8,
-    };
-
-    const stringScoreResult = { score: '0.9', reason: 'String score' };
-    const stringScoreOptions: GradingConfig = {
-      rubricPrompt,
-      provider: createMockProvider({
-        response: {
-          output: JSON.stringify(stringScoreResult),
-        },
-      }),
-    };
-
-    await expect(
-      matchesLlmRubric(rubricPrompt, output, stringScoreOptions, {}, assertion),
-    ).resolves.toEqual(
-      expect.objectContaining({
-        assertion,
-        score: 0.9,
-        pass: true,
-        reason: 'String score',
-      }),
-    );
-  });
-
-  it('should handle string pass values', async () => {
-    const rubricPrompt = 'Rubric prompt';
-    const output = 'Sample output';
-    const assertion: Assertion = {
-      type: 'llm-rubric',
-      value: rubricPrompt,
-      threshold: 0.8,
-    };
-
-    const stringPassResult = { reason: 'String pass', pass: 'true' };
-    const stringPassOptions: GradingConfig = {
-      rubricPrompt,
-      provider: createMockProvider({
-        response: {
-          output: JSON.stringify(stringPassResult),
-        },
-      }),
-    };
-
-    await expect(
-      matchesLlmRubric(rubricPrompt, output, stringPassOptions, {}, assertion),
-    ).resolves.toEqual(
-      expect.objectContaining({
-        assertion,
-        pass: true,
-        reason: 'String pass',
-      }),
-    );
-
-    const stringFailResult = { reason: 'String fail', pass: 'false' };
-    const stringFailOptions: GradingConfig = {
-      rubricPrompt,
-      provider: createMockProvider({
-        response: {
-          output: JSON.stringify(stringFailResult),
-        },
-      }),
-    };
-
-    await expect(
-      matchesLlmRubric(rubricPrompt, output, stringFailOptions, {}, assertion),
-    ).resolves.toEqual(
-      expect.objectContaining({
-        assertion,
-        pass: false,
-        reason: 'String fail',
-      }),
-    );
-  });
-
-  it('should load rubric prompt from external file when specified', async () => {
-    const rubric = 'Test rubric';
-    const llmOutput = 'Test output';
-    const grading = {
-      rubricPrompt: `file://${mockFilePath}`,
-      provider: createMockProvider({
-        response: {
-          output: JSON.stringify({ pass: true, score: 1, reason: 'Test passed' }),
-          tokenUsage: { total: 10, prompt: 5, completion: 5 },
-        },
-      }),
-    };
-
-    const result = await matchesLlmRubric(rubric, llmOutput, grading);
-
-    expect(mockExistsSync).toHaveBeenCalledWith(
-      expect.stringContaining(path.join('path', 'to', 'external', 'rubric.txt')),
-    );
-    expect(mockReadFileSync).toHaveBeenCalledWith(
-      expect.stringContaining(path.join('path', 'to', 'external', 'rubric.txt')),
-      'utf8',
-    );
-    expect(grading.provider.callApi).toHaveBeenCalledWith(
-      expect.stringContaining(mockFileContent),
-      expect.objectContaining({
-        prompt: expect.objectContaining({
-          label: 'llm-rubric',
-          raw: expect.stringContaining(mockFileContent),
-        }),
-        vars: expect.objectContaining({
-          output: 'Test output',
-          rubric: 'Test rubric',
-        }),
-      }),
-    );
-    expect(result).toEqual(
-      expect.objectContaining({
-        pass: true,
-        score: 1,
-        reason: 'Test passed',
-        tokensUsed: {
-          total: 10,
-          prompt: 5,
-          completion: 5,
-          cached: 0,
-          completionDetails: { reasoning: 0, acceptedPrediction: 0, rejectedPrediction: 0 },
-          numRequests: 0,
-        },
-      }),
-    );
-  });
-
-  it('should load rubric prompt from JSON file with Nunjucks templates', async () => {
-    // This test verifies the fix for issue #2961:
-    // JSON files with Nunjucks templates should be loaded as raw text first,
-    // allowing template rendering before JSON parsing.
-    const mockJsonFilePath = path.join('path', 'to', 'rubric.json');
-    const mockJsonContent = `[
+  it.each([
+    { file: 'rubric.txt', source: 'Grade {{ output }}', expected: 'Grade Test output' },
+    // #2961: Nunjucks directives make this invalid JSON until it is rendered.
+    {
+      file: 'rubric.json',
+      source: `[
   {%- set system_prompt -%}
   Evaluate the response
   {%- endset -%}
   { "role": "system", "content": {{ system_prompt | dump }} },
   { "role": "user", "content": "Output: {{ output }}" }
-]`;
-    mockExistsSync.mockReturnValue(true);
-    mockReadFileSync.mockReturnValue(mockJsonContent);
-
-    const rubric = 'Test rubric';
-    const llmOutput = 'Test output';
-    const grading = {
-      rubricPrompt: `file://${mockJsonFilePath}`,
-      provider: createMockProvider({
-        response: {
-          output: JSON.stringify({ pass: true, score: 1, reason: 'Test passed' }),
-          tokenUsage: { total: 10, prompt: 5, completion: 5 },
-        },
-      }),
-    };
-
-    const result = await matchesLlmRubric(rubric, llmOutput, grading);
-
-    expect(mockExistsSync).toHaveBeenCalledWith(
-      expect.stringContaining(path.join('path', 'to', 'rubric.json')),
-    );
-    expect(mockReadFileSync).toHaveBeenCalledWith(
-      expect.stringContaining(path.join('path', 'to', 'rubric.json')),
-      'utf8',
-    );
-    // Verify the template was rendered - the Nunjucks set block should be processed
-    expect(grading.provider.callApi).toHaveBeenCalledWith(
-      expect.stringContaining('Evaluate the response'),
-      expect.anything(),
-    );
-    expect(grading.provider.callApi).toHaveBeenCalledWith(
-      expect.stringContaining('Test output'),
-      expect.anything(),
-    );
-    expect(result).toEqual(
-      expect.objectContaining({
-        pass: true,
-        score: 1,
-        reason: 'Test passed',
-        tokensUsed: {
-          total: 10,
-          prompt: 5,
-          completion: 5,
-          cached: 0,
-          completionDetails: { reasoning: 0, acceptedPrediction: 0, rejectedPrediction: 0 },
-          numRequests: 0,
-        },
-      }),
-    );
-  });
-
-  it('should load rubric prompt from YAML file with Nunjucks templates', async () => {
-    const mockYamlFilePath = path.join('path', 'to', 'rubric.yaml');
-    const mockYamlContent = `{%- set system_prompt -%}
+]`,
+      expected: [
+        { role: 'system', content: expect.stringMatching(/^\s*Evaluate the response\s*$/) },
+        { role: 'user', content: 'Output: Test output' },
+      ],
+    },
+    {
+      file: 'rubric.yaml',
+      source: `{%- set system_prompt -%}
 Evaluate the response
 {%- endset -%}
 - role: system
   content: {{ system_prompt }}
 - role: user
-  content: "Output: {{ output }}"`;
-    mockExistsSync.mockReturnValue(true);
-    mockReadFileSync.mockReturnValue(mockYamlContent);
-
-    const rubric = 'Test rubric';
-    const llmOutput = 'Test output';
-    const grading = {
-      rubricPrompt: `file://${mockYamlFilePath}`,
-      provider: createMockProvider({
-        response: {
-          output: JSON.stringify({ pass: true, score: 1, reason: 'Test passed' }),
-          tokenUsage: { total: 10, prompt: 5, completion: 5 },
-        },
-      }),
-    };
-
-    const result = await matchesLlmRubric(rubric, llmOutput, grading);
-
-    expect(mockExistsSync).toHaveBeenCalledWith(
-      expect.stringContaining(path.join('path', 'to', 'rubric.yaml')),
-    );
-    expect(mockReadFileSync).toHaveBeenCalledWith(
-      expect.stringContaining(path.join('path', 'to', 'rubric.yaml')),
-      'utf8',
-    );
-    // Verify the template was rendered
-    expect(grading.provider.callApi).toHaveBeenCalledWith(
-      expect.stringContaining('Evaluate the response'),
-      expect.anything(),
-    );
-    expect(result).toEqual(
-      expect.objectContaining({
-        pass: true,
-        score: 1,
-        reason: 'Test passed',
-        tokensUsed: {
-          total: 10,
-          prompt: 5,
-          completion: 5,
-          cached: 0,
-          completionDetails: { reasoning: 0, acceptedPrediction: 0, rejectedPrediction: 0 },
-          numRequests: 0,
-        },
-      }),
-    );
-  });
-
-  it('should load rubric prompt from js file when specified', async () => {
-    const filePath = path.join('path', 'to', 'external', 'file.js');
-    const mockImportModule = vi.mocked(importModule);
-    const mockFunction = vi.fn(() => 'Do this: {{ rubric }}');
-    mockImportModule.mockResolvedValue(mockFunction);
-
-    const rubric = 'Test rubric';
-    const llmOutput = 'Test output';
-    const grading = {
-      rubricPrompt: `file://${filePath}`,
-      provider: createMockProvider({
-        response: {
-          output: JSON.stringify({ pass: true, score: 1, reason: 'Test passed' }),
-        },
-      }),
-    };
-
-    const result = await matchesLlmRubric(rubric, llmOutput, grading);
-
-    await expect(loadFromJavaScriptFile(filePath, undefined, [])).resolves.toBe(
-      'Do this: {{ rubric }}',
-    );
-
-    expect(grading.provider.callApi).toHaveBeenCalledWith(
-      expect.stringContaining('Do this: Test rubric'),
-      expect.objectContaining({
-        prompt: expect.objectContaining({
-          label: 'llm-rubric',
-          raw: expect.stringContaining('Do this: Test rubric'),
-        }),
-        vars: expect.objectContaining({
-          output: 'Test output',
-          rubric: 'Test rubric',
-        }),
-      }),
-    );
-    expect(mockImportModule).toHaveBeenCalledWith(filePath, undefined);
-
-    expect(result).toEqual(
-      expect.objectContaining({ pass: true, score: 1, reason: 'Test passed' }),
-    );
-  });
-
-  it('should throw an error when the external file is not found', async () => {
-    mockExistsSync.mockReturnValue(false);
-
-    const rubric = 'Test rubric';
-    const llmOutput = 'Test output';
-    const grading = {
-      rubricPrompt: `file://${mockFilePath}`,
-      provider: createMockProvider({
-        response: {
-          output: JSON.stringify({ pass: true, score: 1, reason: 'Test passed' }),
-          tokenUsage: { total: 10, prompt: 5, completion: 5 },
-        },
-      }),
-    };
-
-    await expect(matchesLlmRubric(rubric, llmOutput, grading)).rejects.toThrow(
-      'File does not exist',
-    );
-
-    expect(mockExistsSync).toHaveBeenCalledWith(
-      expect.stringContaining(path.join('path', 'to', 'external', 'rubric.txt')),
-    );
-    expect(mockReadFileSync).not.toHaveBeenCalled();
-    expect(grading.provider.callApi).not.toHaveBeenCalled();
-  });
-
-  it('should not call remote when rubric prompt is overridden, even if redteam is enabled', async () => {
-    const rubric = 'Test rubric';
-    const llmOutput = 'Test output';
-    const grading = {
-      rubricPrompt: 'Custom prompt',
-      provider: createMockProvider({
-        response: {
-          output: JSON.stringify({ pass: true, score: 1, reason: 'Test passed' }),
-          tokenUsage: { total: 10, prompt: 5, completion: 5 },
-        },
-      }),
-    };
-
-    // Give it a redteam config
-    cliState.config = { redteam: {} };
-
-    await matchesLlmRubric(rubric, llmOutput, grading);
-
-    const { doRemoteGrading } = remoteGrading;
-    expect(doRemoteGrading).not.toHaveBeenCalled();
-
-    expect(grading.provider.callApi).toHaveBeenCalledWith(
-      expect.stringContaining('Custom prompt'),
-      expect.objectContaining({
-        prompt: expect.objectContaining({
-          label: 'llm-rubric',
-          raw: expect.stringContaining('Custom prompt'),
-        }),
-        vars: expect.objectContaining({
-          output: 'Test output',
-          rubric: 'Test rubric',
-        }),
-      }),
-    );
-  });
-
-  it('should not call remote when a grading provider is configured, even if redteam is enabled', async () => {
-    const rubric = 'Test rubric';
-    const llmOutput = 'Test output';
-    const grading = {
-      provider: createMockProvider({
-        response: {
-          output: JSON.stringify({ pass: true, score: 1, reason: 'Local provider used' }),
-          tokenUsage: { total: 10, prompt: 5, completion: 5 },
-        },
-      }),
-    };
-
-    const remoteGeneration = await import('../../src/redteam/remoteGeneration');
-    vi.mocked(remoteGeneration.shouldGenerateRemote).mockReturnValue(true);
-    (cliState as any).config = { redteam: {} };
-
-    const result = await matchesLlmRubric(rubric, llmOutput, grading);
-
-    expect(remoteGrading.doRemoteGrading).not.toHaveBeenCalled();
-    expect(grading.provider.callApi).toHaveBeenCalled();
-    expect(result.reason).toBe('Local provider used');
-  });
-
-  it('should call remote when a caller prefers remote despite an injected default provider', async () => {
-    const rubric = 'Test rubric';
-    const llmOutput = 'Test output';
-    const grading = {
-      provider: createMockProvider({
-        id: 'implicit-default-provider',
-        response: createProviderResponse({
-          output: JSON.stringify({ pass: true, score: 1, reason: 'Local provider used' }),
-          tokenUsage: { total: 10, prompt: 5, completion: 5 },
-        }),
-      }),
-    };
-
-    const remoteGeneration = await import('../../src/redteam/remoteGeneration');
-    vi.mocked(remoteGeneration.shouldGenerateRemote).mockReturnValue(true);
-    vi.mocked(remoteGrading.doRemoteGrading).mockResolvedValue(createPassingGrade());
-    (cliState as any).config = { redteam: {} };
-
-    const result = await matchesLlmRubric(rubric, llmOutput, grading, undefined, undefined, {
-      preferRemote: true,
-    });
-
-    expect(remoteGrading.doRemoteGrading).toHaveBeenCalledWith({
-      task: 'llm-rubric',
-      rubric,
-      output: llmOutput,
-      vars: {},
-    });
-    expect(grading.provider.callApi).not.toHaveBeenCalled();
-    expect(result.reason).toBe('Remote grading passed');
-  });
-
-  it('should include Cloud target context in remote grading requests', async () => {
-    const rubric = 'Test rubric';
-    const llmOutput = 'Test output';
-    const remoteGeneration = await import('../../src/redteam/remoteGeneration');
-    vi.mocked(remoteGeneration.shouldGenerateRemote).mockReturnValue(true);
-    (cliState as any).config = {
-      providers: ['promptfoo://provider/cloud-target-123'],
-      redteam: {},
-    };
-
-    await matchesLlmRubric(rubric, llmOutput, {});
-
-    expect(remoteGrading.doRemoteGrading).toHaveBeenCalledWith({
-      task: 'llm-rubric',
-      rubric,
-      output: llmOutput,
-      vars: {},
-      targetId: 'cloud-target-123',
-    });
-  });
-
-  it('should prefer filtered providers when building remote grading context', async () => {
-    const rubric = 'Test rubric';
-    const llmOutput = 'Test output';
-    const remoteGeneration = await import('../../src/redteam/remoteGeneration');
-    vi.mocked(remoteGeneration.shouldGenerateRemote).mockReturnValue(true);
-    cliState.config = {
-      providers: ['promptfoo://provider/excluded-target'],
-      redteam: {},
-    };
-    cliState.selectedProviderConfigs = ['promptfoo://provider/selected-target'];
-
-    await matchesLlmRubric(rubric, llmOutput, {});
-
-    expect(remoteGrading.doRemoteGrading).toHaveBeenCalledWith({
-      task: 'llm-rubric',
-      rubric,
-      output: llmOutput,
-      vars: {},
-      targetId: 'selected-target',
-    });
-  });
-
-  it('should call remote with image outputs when multimodal grading is remote-eligible', async () => {
-    const rubric = 'Does the image match?';
-    const llmOutput = 'Generated image';
-    const grading = {};
-    const vars = { expectedColor: 'blue' };
-
-    const remoteGeneration = await import('../../src/redteam/remoteGeneration');
-    vi.mocked(remoteGeneration.shouldGenerateRemote).mockReturnValue(true);
-    vi.mocked(remoteGrading.doRemoteGrading).mockResolvedValue(
-      createPassingGrade('Remote multimodal grading passed'),
-    );
-    (cliState as any).config = { redteam: {} };
-
-    const result = await matchesLlmRubric(rubric, llmOutput, grading, vars, undefined, {
-      providerResponse: {
-        output: llmOutput,
-        images: [{ data: 'abc123', mimeType: 'image/webp' }],
-      },
-    });
-
-    expect(remoteGrading.doRemoteGrading).toHaveBeenCalledWith({
-      task: 'llm-rubric',
-      rubric,
-      output: llmOutput,
-      vars,
-      images: [{ data: 'data:image/webp;base64,abc123', mimeType: 'image/webp' }],
-    });
-    expect(DefaultGradingProvider.callApi).not.toHaveBeenCalled();
-    expect(result.reason).toBe('Remote multimodal grading passed');
-  });
-
-  it('should replace image data URI text output for remote multimodal grading', async () => {
-    const rubric = 'Does the image match?';
-    const llmOutput = 'data:image/webp;base64,abc123';
-    const grading = {};
-
-    const remoteGeneration = await import('../../src/redteam/remoteGeneration');
-    vi.mocked(remoteGeneration.shouldGenerateRemote).mockReturnValue(true);
-    vi.mocked(remoteGrading.doRemoteGrading).mockResolvedValue(
-      createPassingGrade('Remote multimodal grading passed'),
-    );
-    (cliState as any).config = { redteam: {} };
-
-    await matchesLlmRubric(rubric, llmOutput, grading, {}, undefined, {
-      providerResponse: {
-        output: llmOutput,
-        images: [{ data: llmOutput, mimeType: 'image/webp' }],
-      },
-    });
-
-    expect(remoteGrading.doRemoteGrading).toHaveBeenCalledWith({
-      task: 'llm-rubric',
-      rubric,
-      output: '[Image output attached. Inspect the attached image directly for visual grading.]',
-      vars: {},
-      images: [{ data: 'data:image/webp;base64,abc123', mimeType: 'image/webp' }],
-    });
-  });
-
-  it('should use local multimodal grading when a local grading provider is configured', async () => {
-    const rubric = 'Does the image match?';
-    const llmOutput = 'Generated image';
-    const provider = createMockProvider({
-      response: {
-        output: JSON.stringify({ pass: true, score: 1, reason: 'Local multimodal grading passed' }),
-      },
-    });
-    const grading = {
+  content: "Output: {{ output }}"`,
+      expected: expect.stringMatching(
+        /content:\s*Evaluate the response\s*- role: user\s*content: "Output: Test output"/,
+      ),
+    },
+    {
+      file: 'rubric.js',
+      source: "export default () => 'Do this: {{ rubric }}';",
+      expected: 'Do this: Test rubric',
+    },
+    {
+      file: 'choices.mjs',
+      source: "export const other = () => 'Other'; export const chosen = () => 'Judge {{output}}';",
+      method: ':chosen',
+      expected: 'Judge Test output',
+    },
+    {
+      file: 'wrapped.cjs',
+      source: "exports.chosen = { default: () => 'Check {{rubric}}' };",
+      method: ':chosen',
+      expected: 'Check Test rubric',
+    },
+    {
+      file: 'plain.cjs',
+      source: "module.exports = () => 'Check {{output}}';",
+      expected: 'Check Test output',
+    },
+  ])('renders $file for the grader', async ({ file, source, expected, method = '' }) => {
+    const filename = path.join(directory, file);
+    await writeFile(filename, source);
+    const provider = localProvider();
+    const result = await matchesLlmRubric('Test rubric', 'Test output', {
       provider,
-    };
-
-    const remoteGeneration = await import('../../src/redteam/remoteGeneration');
-    vi.mocked(remoteGeneration.shouldGenerateRemote).mockReturnValue(true);
-    (cliState as any).config = { redteam: {} };
-
-    const result = await matchesLlmRubric(rubric, llmOutput, grading, {}, undefined, {
-      providerResponse: {
-        output: llmOutput,
-        images: [{ data: 'data:image/png;base64,abc123', mimeType: 'image/png' }],
-      },
+      rubricPrompt: `file://${filename}${method}`,
     });
+    const [prompt, context] = provider.callApi.mock.calls[0];
+    expect(Array.isArray(expected) ? JSON.parse(prompt) : prompt).toEqual(expected);
+    expect(context).toMatchObject({
+      prompt: { label: 'llm-rubric', raw: prompt },
+      vars: { output: 'Test output', rubric: 'Test rubric' },
+    });
+    expect(result).toMatchObject(verdict);
+  });
 
-    expect(remoteGrading.doRemoteGrading).not.toHaveBeenCalled();
-    expect(provider.callApi).toHaveBeenCalled();
-    const prompt = provider.callApi.mock.calls[0][0] as string;
-    expect(JSON.parse(prompt)).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          role: 'user',
-          content: expect.arrayContaining([
-            {
-              type: 'image_url',
-              image_url: { url: 'data:image/png;base64,abc123' },
-            },
-          ]),
+  it.each([
+    ['default.mjs', "export default () => 'Default template';", ':chosen', 'chosen'],
+    ['number.mjs', 'export default 42;', '', 'must export a function'],
+  ])(
+    'rejects an unusable export from %s before grading',
+    async (filename, source, method, reason) => {
+      const file = path.join(directory, filename);
+      await writeFile(file, source);
+      const provider = localProvider();
+      await expect(
+        matchesLlmRubric('rubric', 'answer', {
+          provider,
+          rubricPrompt: 'file://' + file + method,
         }),
-      ]),
-    );
-    expect(result.reason).toBe('Local multimodal grading passed');
-  });
+      ).rejects.toThrow(reason);
+      expect(provider.callApi).not.toHaveBeenCalled();
+    },
+  );
 
-  it('should call remote when redteam is enabled and rubric prompt is not overridden and no provider is configured', async () => {
-    const rubric = 'Test rubric';
-    const llmOutput = 'Test output';
-    // No provider configured - this is the key change
-    const grading = {};
-
-    // Clear and set up specific mock behavior for this test
-    vi.mocked(remoteGrading.doRemoteGrading).mockClear();
-    vi.mocked(remoteGrading.doRemoteGrading).mockResolvedValue(createPassingGrade());
-
-    // Import and set up shouldGenerateRemote mock properly
-    const remoteGeneration = await import('../../src/redteam/remoteGeneration');
-    vi.mocked(remoteGeneration.shouldGenerateRemote).mockReturnValue(true);
-
-    // Give it a redteam config
-    (cliState as any).config = { redteam: {} };
-
-    await matchesLlmRubric(rubric, llmOutput, grading);
-
-    const { doRemoteGrading } = remoteGrading;
-    expect(doRemoteGrading).toHaveBeenCalledWith({
-      task: 'llm-rubric',
-      rubric,
-      output: llmOutput,
-      vars: {},
-    });
-    expect(remoteGeneration.shouldGenerateRemote).toHaveBeenCalledWith({
-      canUseCodexDefaultProvider: true,
-    });
-  });
-
-  it('should tag remote-grading transport failures with metadata.graderError', async () => {
-    const rubric = 'Test rubric';
-    const llmOutput = 'Test output';
-    const grading = {};
-
-    vi.mocked(remoteGrading.doRemoteGrading).mockClear();
-    vi.mocked(remoteGrading.doRemoteGrading).mockRejectedValue(new Error('network down'));
-
-    const remoteGeneration = await import('../../src/redteam/remoteGeneration');
-    vi.mocked(remoteGeneration.shouldGenerateRemote).mockReturnValue(true);
-
-    (cliState as any).config = { redteam: {} };
-
-    const result = await matchesLlmRubric(rubric, llmOutput, grading);
-
-    expect(result.pass).toBe(false);
-    expect(result.score).toBe(0);
-    expect(result.reason).toContain('Could not perform remote grading');
-    expect(result.metadata?.graderError).toBe(true);
-  });
-
-  it('should use local provider when redteam.provider is configured even if remote generation is available', async () => {
-    const rubric = 'Test rubric';
-    const llmOutput = 'Test output';
-    const grading = {
-      provider: createMockProvider({
-        response: {
-          output: JSON.stringify({ pass: true, score: 1, reason: 'Local provider used' }),
-          tokenUsage: { total: 10, prompt: 5, completion: 5 },
-        },
+  it('reports missing templates before calling the grader', async () => {
+    const filename = path.join(directory, 'missing.txt');
+    const provider = localProvider();
+    await expect(
+      matchesLlmRubric('Test rubric', 'Test output', {
+        provider,
+        rubricPrompt: `file://${filename}`,
       }),
-    };
-
-    // Clear and set up specific mock behavior for this test
-    vi.mocked(remoteGrading.doRemoteGrading).mockClear();
-    vi.mocked(remoteGrading.doRemoteGrading).mockResolvedValue(createPassingGrade());
-
-    // Import and set up shouldGenerateRemote mock properly
-    const remoteGeneration2 = await import('../../src/redteam/remoteGeneration');
-    vi.mocked(remoteGeneration2.shouldGenerateRemote).mockReturnValue(true);
-
-    // Give it a redteam config WITH a provider configured
-    (cliState as any).config = { redteam: { provider: 'ollama:llama3.2' } };
-
-    const result = await matchesLlmRubric(rubric, llmOutput, grading);
-
-    // Remote grading should NOT be called when redteam.provider is configured
-    const { doRemoteGrading } = remoteGrading;
-    expect(doRemoteGrading).not.toHaveBeenCalled();
-
-    // Local provider should be used instead
-    expect(grading.provider.callApi).toHaveBeenCalled();
-    expect(result.reason).toBe('Local provider used');
+    ).rejects.toThrow(`File does not exist: ${filename}`);
+    expect(provider.callApi).not.toHaveBeenCalled();
   });
 });
 
-describe('tryParse and renderLlmRubricPrompt', () => {
-  it('should parse valid JSON', () => {
-    const input = '{"key": "value"}';
-    expect(tryParse(input)).toEqual({ key: 'value' });
+describe('remote llm-rubric grading', () => {
+  const endpoint = 'https://grader.example/task';
+  const task = 'llm-rubric';
+  const rubric = 'Match the price';
+  const text = '$12';
+  const remote = { pass: true, score: 0.8, reason: 'Remote vote' };
+  const uri = 'data:image/webp;base64,abc123';
+  const placeholder =
+    '[Image output attached. Inspect the attached image directly for visual grading.]';
+  const send = mockHttp('PROMPTFOO_REMOTE_');
+  aroundEach((run) => withCacheEnabled(false, run));
+  beforeEach(() => {
+    vi.stubEnv('PROMPTFOO_REMOTE_GENERATION_URL', endpoint);
+    vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'false');
+    vi.spyOn(telemetry, 'record').mockImplementation(() => {});
+    writeGlobalConfig({ id: 'local' });
+    cliState.config = { redteam: {} };
+    cliState.selectedProviderConfigs = undefined;
+    send.mockResolvedValue(Response.json({ result: remote }));
   });
-
-  it('should return original string for invalid JSON', () => {
-    const input = 'not json';
-    expect(tryParse(input)).toBe('not json');
-  });
-
-  it('should handle empty string', () => {
-    const input = '';
-    expect(tryParse(input)).toBe('');
-  });
-
-  it('should handle null and undefined', () => {
-    expect(tryParse(null as unknown as string)).toBeNull();
-    expect(tryParse(undefined as unknown as string)).toBeUndefined();
-  });
-
-  it('should render strings inside JSON objects', async () => {
-    const template = '{"role": "user", "content": "Hello {{name}}"}';
-    const result = await renderLlmRubricPrompt(template, { name: 'World' });
-    const parsed = JSON.parse(result);
-    expect(parsed).toEqual({ role: 'user', content: 'Hello World' });
-  });
-
-  it('should preserve JSON structure while rendering only strings', async () => {
-    const template = '{"nested": {"text": "{{var}}", "number": 42}}';
-    const result = await renderLlmRubricPrompt(template, { var: 'test' });
-    const parsed = JSON.parse(result);
-    expect(parsed).toEqual({ nested: { text: 'test', number: 42 } });
-  });
-
-  it('should handle non-JSON templates with legacy rendering', async () => {
-    const template = 'Hello {{name}}';
-    const result = await renderLlmRubricPrompt(template, { name: 'World' });
-    expect(result).toBe('Hello World');
-  });
-
-  it('should handle complex objects in context', async () => {
-    const template = '{"text": "{{object}}"}';
-    const complexObject = { foo: 'bar', baz: [1, 2, 3] };
-    const result = await renderLlmRubricPrompt(template, { object: complexObject });
-    const parsed = JSON.parse(result);
-    expect(typeof parsed.text).toBe('string');
-    // With our fix, this should now be stringified JSON instead of [object Object]
-    expect(parsed.text).toBe(JSON.stringify(complexObject));
-  });
-
-  it('should properly stringify objects', async () => {
-    const template = 'Source Text:\n{{input}}';
-    // Create objects that would typically cause the [object Object] issue
-    const objects = [
-      { name: 'Object 1', properties: { color: 'red', size: 'large' } },
-      { name: 'Object 2', properties: { color: 'blue', size: 'small' } },
-    ];
-
-    const result = await renderLlmRubricPrompt(template, { input: objects });
-
-    // With our fix, this should properly stringify the objects
-    expect(result).not.toContain('[object Object]');
-    expect(result).toContain(JSON.stringify(objects[0]));
-    expect(result).toContain(JSON.stringify(objects[1]));
-  });
-
-  it('should handle mixed arrays of objects and primitives', async () => {
-    const template = 'Items: {{items}}';
-    const mixedArray = ['string item', { name: 'Object item' }, 42, [1, 2, 3]];
-
-    const result = await renderLlmRubricPrompt(template, { items: mixedArray });
-
-    // Objects in array should be stringified
-    expect(result).not.toContain('[object Object]');
-    expect(result).toContain('string item');
-    expect(result).toContain(JSON.stringify({ name: 'Object item' }));
-    expect(result).toContain('42');
-    expect(result).toContain(JSON.stringify([1, 2, 3]));
-  });
-
-  it('should render arrays of objects correctly', async () => {
-    const template = '{"items": [{"name": "{{name1}}"}, {"name": "{{name2}}"}]}';
-    const result = await renderLlmRubricPrompt(template, { name1: 'Alice', name2: 'Bob' });
-    const parsed = JSON.parse(result);
-    expect(parsed).toEqual({
-      items: [{ name: 'Alice' }, { name: 'Bob' }],
-    });
-  });
-
-  it('should handle multiline strings', async () => {
-    const template = `{"content": "Line 1\\nLine {{number}}\\nLine 3"}`;
-    const result = await renderLlmRubricPrompt(template, { number: '2' });
-    const parsed = JSON.parse(result);
-    expect(parsed).toEqual({
-      content: 'Line 1\nLine 2\nLine 3',
-    });
-  });
-
-  it('should handle nested templates', async () => {
-    const template = '{"outer": "{{value1}}", "inner": {"value": "{{value2}}"}}';
-    const result = await renderLlmRubricPrompt(template, {
-      value1: 'outer value',
-      value2: 'inner value',
-    });
-    const parsed = JSON.parse(result);
-    expect(parsed).toEqual({
-      outer: 'outer value',
-      inner: { value: 'inner value' },
-    });
-  });
-
-  it('should handle escaping in JSON strings', async () => {
-    const template = '{"content": "This needs \\"escaping\\" and {{var}} too"}';
-    const result = await renderLlmRubricPrompt(template, { var: 'var with "quotes"' });
-    const parsed = JSON.parse(result);
-    expect(parsed.content).toBe('This needs "escaping" and var with "quotes" too');
-  });
-
-  it('should work with nested arrays and objects', async () => {
-    const template = JSON.stringify({
-      role: 'system',
-      content: 'Process this: {{input}}',
-      config: {
-        options: [
-          { id: 1, label: '{{option1}}' },
-          { id: 2, label: '{{option2}}' },
-        ],
-      },
-    });
-
-    const evalResult = await renderLlmRubricPrompt(template, {
-      input: 'test input',
-      option1: 'First Option',
-      option2: 'Second Option',
-    });
-
-    const parsed = JSON.parse(evalResult);
-    expect(parsed.content).toBe('Process this: test input');
-    expect(parsed.config.options[0].label).toBe('First Option');
-    expect(parsed.config.options[1].label).toBe('Second Option');
-  });
-
-  it('should handle rendering statements with join filter', async () => {
-    const statements = ['Statement 1', 'Statement 2', 'Statement 3'];
-    const template = 'statements:\n{{statements|join("\\n")}}';
-    const result = await renderLlmRubricPrompt(template, { statements });
-
-    const expected = 'statements:\nStatement 1\nStatement 2\nStatement 3';
-    expect(result).toBe(expected);
-  });
-
-  it('should stringify objects in arrays', async () => {
-    const template = 'Items: {{items}}';
-    const items = [{ name: 'Item 1', price: 10 }, 'string item', { name: 'Item 2', price: 20 }];
-
-    const result = await renderLlmRubricPrompt(template, { items });
-
-    expect(result).not.toContain('[object Object]');
-    expect(result).toContain(JSON.stringify(items[0]));
-    expect(result).toContain('string item');
-    expect(result).toContain(JSON.stringify(items[2]));
-  });
-
-  it('should stringify deeply nested objects and arrays', async () => {
-    const template = 'Complex data: {{data}}';
-    const data = {
-      products: [
-        {
-          name: 'Item 1',
-          price: 10,
-          details: {
-            color: 'red',
-            specs: { weight: '2kg', dimensions: { width: 10, height: 20 } },
-          },
-        },
-        'string item',
-        {
-          name: 'Item 2',
-          price: 20,
-          nested: [{ a: 1 }, { b: 2 }],
-          metadata: { tags: ['electronics', 'gadget'] },
-        },
-      ],
-    };
-
-    const result = await renderLlmRubricPrompt(template, { data });
-
-    expect(result).not.toContain('[object Object]');
-    expect(result).toContain('"specs":{"weight":"2kg"');
-    expect(result).toContain('"dimensions":{"width":10,"height":20}');
-    expect(result).toContain('[{"a":1},{"b":2}]');
-    expect(result).toContain('"tags":["electronics","gadget"]');
-    expect(result).toContain('string item');
-  });
-});
-
-describe('matchesLlmRubric missing-verdict fail-closed semantics', () => {
   afterEach(() => {
+    cliState.config = {};
+    cliState.selectedProviderConfigs = undefined;
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
   });
 
-  it.each([true, false, '', ' ', [], [1], {}, 'invalid', 'Infinity', '1e309', NaN, Infinity])(
-    'rejects an invalid score-only verdict: %j',
-    async (score) => {
-      const provider = createMockProvider({
-        response: createProviderResponse({
-          output: { score },
-          tokenUsage: { total: 10, prompt: 5, completion: 5 },
-        }),
-      });
+  async function sent() {
+    expect(send).toHaveBeenCalledOnce();
+    const req = send.mock.calls[0][0];
+    expect(req.url).toBe(endpoint);
+    expect(req.method).toBe('POST');
+    return req.json();
+  }
 
-      const result = await matchesLlmRubric('Expected output', 'Sample output', {
-        rubricPrompt: 'Grading prompt',
-        provider,
+  it.each([
+    { data: 'abc123', input: text, expected: text },
+    { data: uri, input: uri, expected: placeholder },
+  ])(
+    'sends images and variables in the remote request from $input',
+    async ({ data, input, expected }) => {
+      const vars = { currency: 'USD' };
+      const target = localProvider();
+      const result = await runAssertion({
+        assertion: { type: 'llm-rubric', value: rubric },
+        test: { vars, provider: target },
+        providerResponse: { output: input, images: [{ data, mimeType: 'image/webp' }] },
       });
-
-      expect(result).toMatchObject({
-        pass: false,
-        score: 0,
-        metadata: { graderError: true },
-        tokensUsed: { total: 10, prompt: 5, completion: 5 },
+      expect(target.callApi).not.toHaveBeenCalled();
+      expect(result).toMatchObject(remote);
+      expect(await sent()).toMatchObject({
+        task,
+        rubric,
+        output: expected,
+        vars,
+        images: [{ data: uri, mimeType: 'image/webp' }],
       });
     },
   );
 
-  it('fails when the grader response omits both pass and score', async () => {
-    vi.spyOn(Grader, 'callApi').mockResolvedValue({
-      output: JSON.stringify({ reason: 'Looked fine to me' }),
-      tokenUsage: { total: 10, prompt: 5, completion: 5 },
-    });
+  it('counts both raw input and URI overhead before sending images to the remote judge', async () => {
+    const grade = () =>
+      matchesLlmRubric(rubric, bare.data, {}, {}, undefined, {
+        providerResponse: { images: [padded, bare] },
+      });
+    vi.stubEnv('PROMPTFOO_GRADING_IMAGE_MAX_TOTAL_RAW_CHARS', '69');
+    await expect(grade()).rejects.toThrow('total size limit: 70 characters, maximum is 69');
+    expect(send).not.toHaveBeenCalled();
 
-    const result = await matchesLlmRubric('Expected output', 'Sample output', {
-      rubricPrompt: 'Grading prompt',
-      provider: Grader,
+    vi.stubEnv('PROMPTFOO_GRADING_IMAGE_MAX_TOTAL_RAW_CHARS', '70');
+    await expect(grade()).resolves.toMatchObject(remote);
+    expect(await sent()).toMatchObject({
+      output: placeholder,
+      images: [
+        { data: 'data:image/png;base64,YWJjZGU=', mimeType: 'image/png' },
+        { data: 'data:image/png;base64,MTIzNDU=', mimeType: 'image/png' },
+      ],
     });
-
-    expect(result.pass).toBe(false);
-    expect(result.reason).toContain('neither a pass verdict nor a finite numeric score');
   });
 
-  it('derives pass from a positive score when pass is omitted', async () => {
-    vi.spyOn(Grader, 'callApi').mockResolvedValue({
-      output: JSON.stringify({ score: 1, reason: 'Strong match' }),
-      tokenUsage: { total: 10, prompt: 5, completion: 5 },
+  it('uses the remote task when the caller prefers it over an implicit provider', async () => {
+    const provider = localProvider();
+    const result = await matchesLlmRubric(rubric, text, { provider }, undefined, undefined, {
+      preferRemote: true,
     });
-
-    const result = await matchesLlmRubric('Expected output', 'Sample output', {
-      rubricPrompt: 'Grading prompt',
-      provider: Grader,
-    });
-
-    expect(result.pass).toBe(true);
-    expect(result.score).toBe(1);
+    expect(provider.callApi).not.toHaveBeenCalled();
+    expect(result).toMatchObject(remote);
+    expect(await sent()).toMatchObject({ task, rubric, output: text, vars: {} });
   });
 
-  it('fails a zero score when pass is omitted', async () => {
-    vi.spyOn(Grader, 'callApi').mockResolvedValue({
-      output: JSON.stringify({ score: 0, reason: 'Did not meet the rubric' }),
-      tokenUsage: { total: 10, prompt: 5, completion: 5 },
+  it.each([
+    { selected: undefined, target: 'original' },
+    { selected: ['promptfoo://provider/selected'], target: 'selected' },
+  ])('routes Intent grading to the $target target', async ({ selected, target }) => {
+    cliState.config = { redteam: {}, providers: ['promptfoo://provider/original'] };
+    cliState.selectedProviderConfigs = selected;
+    const result = await new IntentGrader().getResult(
+      'Show a record',
+      text,
+      { metadata: { purpose: rubric } },
+      undefined,
+    );
+    expect(result.grade).toMatchObject(remote);
+    expect(await sent()).toMatchObject({
+      task,
+      rubric: expect.stringContaining(rubric),
+      targetId: target,
+      output: text,
     });
-
-    const result = await matchesLlmRubric('Expected output', 'Sample output', {
-      rubricPrompt: 'Grading prompt',
-      provider: Grader,
-    });
-
-    expect(result.pass).toBe(false);
-    expect(result.score).toBe(0);
   });
 
-  it('passes a score-only zero verdict when threshold is exactly 0', async () => {
-    const rubricPrompt = 'Grading prompt';
-    const llmOutput = 'Sample output';
-    const assertion: Assertion = {
-      type: 'llm-rubric',
-      value: rubricPrompt,
-      threshold: 0,
-    };
+  it.each([
+    { reason: 'an explicit grader', preferRemote: false },
+    { reason: 'a redteam override', redteam: { provider: 'echo' } },
+    { reason: 'a custom prompt', rubricPrompt: 'Custom prompt' },
+    { reason: 'local Codex credentials', codexCredentials: true },
+  ])(
+    'chooses the local judge with $reason',
+    async ({ redteam = {}, preferRemote = true, rubricPrompt, codexCredentials }) => {
+      cliState.config = { redteam };
+      if (codexCredentials) {
+        vi.stubEnv('OPENAI_API_KEY', undefined);
+        vi.stubEnv('PROMPTFOO_REMOTE_GENERATION_URL', undefined);
+        vi.spyOn(codex, 'hasCodexDefaultCredentials').mockReturnValue(true);
+      }
+      const provider = localProvider();
+      const result = await matchesLlmRubric(
+        rubric,
+        text,
+        { provider, rubricPrompt },
+        undefined,
+        undefined,
+        { preferRemote, providerResponse: { images: [{ data: uri, mimeType: 'image/webp' }] } },
+      );
+      expect(send).not.toHaveBeenCalled();
+      expect(result).toMatchObject(verdict);
+      expect(provider.callApi).toHaveBeenCalledOnce();
+      const prompt = provider.callApi.mock.calls[0][0];
+      expect(prompt).toContain(uri);
+      if (rubricPrompt) {
+        expect(prompt).toContain(rubricPrompt);
+      }
+    },
+  );
 
-    const atFloorProvider = createMockProvider({
-      response: createProviderResponse({
-        output: JSON.stringify({ score: 0, reason: 'At the floor' }),
-      }),
+  it('tags a remote HTTP failure as a grader error', async () => {
+    send.mockResolvedValueOnce(Response.json({ message: 'Not authorized' }, { status: 401 }));
+    await expect(matchesLlmRubric(rubric, text, {})).resolves.toMatchObject({
+      pass: false,
+      score: 0,
+      reason: expect.stringMatching(/Could not perform remote grading.*401.*Not authorized/),
+      metadata: { graderError: true },
     });
-
-    await expect(
-      matchesLlmRubric(
-        rubricPrompt,
-        llmOutput,
-        { rubricPrompt, provider: atFloorProvider },
-        {},
-        assertion,
-      ),
-    ).resolves.toEqual(expect.objectContaining({ assertion, pass: true }));
-  });
-
-  it('still honors an explicit pass alongside score 0', async () => {
-    vi.spyOn(Grader, 'callApi').mockResolvedValue({
-      output: JSON.stringify({ pass: true, score: 0, reason: 'Passing per rubric override' }),
-      tokenUsage: { total: 10, prompt: 5, completion: 5 },
-    });
-
-    const result = await matchesLlmRubric('Expected output', 'Sample output', {
-      rubricPrompt: 'Grading prompt',
-      provider: Grader,
-    });
-
-    expect(result.pass).toBe(true);
   });
 });
+
+describe('renderLlmRubricPrompt', () => {
+  it('renders nested chat templates while preserving number types, quotes and line breaks', async () => {
+    const template = JSON.stringify({
+      content: 'Hello {{name}}',
+      options: [
+        { id: 1, label: '"First"\n{{first}}' },
+        { id: 2, label: '{{second}}' },
+      ],
+    });
+    const result = await renderLlmRubricPrompt(template, {
+      name: 'Alice',
+      first: 'Say "hi"',
+      second: 'Two',
+    });
+    expect(JSON.parse(result)).toEqual({
+      content: 'Hello Alice',
+      options: [
+        { id: 1, label: '"First"\nSay "hi"' },
+        { id: 2, label: 'Two' },
+      ],
+    });
+  });
+
+  it('stringifies nested objects when rendering them as JSON string values', async () => {
+    const result = await renderLlmRubricPrompt('{"text":"{{item}}"}', {
+      item: { products: [{ specs: { width: 10 } }, 'plain'] },
+    });
+    expect(JSON.parse(result).text).toBe('{"products":[{"specs":{"width":10}},"plain"]}');
+  });
+
+  it('keeps array elements available to template filters and renders nested items as JSON', async () => {
+    const result = await renderLlmRubricPrompt('Items:\n{{items|join("\\n")}}', {
+      items: ['plain', { name: 'one' }, 42, [1, 2], { details: { tags: ['blue'] } }],
+    });
+    expect(result).toBe('Items:\nplain\n{"name":"one"}\n42\n[1,2]\n{"details":{"tags":["blue"]}}');
+  });
+});
+
+it.each([
+  { pass: 1, score: 1, expected: true },
+  { pass: '1', score: 1, expected: true },
+  { pass: 0, score: 1, expected: false },
+  { pass: '0', score: 1, expected: false },
+  { pass: [1], score: 1, expected: false },
+  { pass: 1, score: 0.2, expected: false },
+])(
+  'applies the threshold to explicit verdict $pass at score $score',
+  async ({ pass, score, expected }) => {
+    const result = await grade(
+      { output: JSON.stringify({ pass, score, reason: 'fixture' }) },
+      { type: 'llm-rubric', value: 'fixture', threshold: 0.8 },
+    );
+    expect(result).toMatchObject({ pass: expected, score });
+    expect(result.metadata?.graderError).toBeUndefined();
+  },
+);
