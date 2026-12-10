@@ -1,6 +1,8 @@
-import { act, screen } from '@testing-library/react';
-import { expect, it } from 'vitest';
+import { act, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useRedTeamConfig } from '../../hooks/useRedTeamConfig';
+import FoundationModelConfiguration from './FoundationModelConfiguration';
 import { renderTarget, savedConfig } from './testutils';
 
 import type { ProviderOptions } from '../../types';
@@ -444,4 +446,111 @@ it('refreshes the guide and model examples when a different provider is loaded',
     'https://www.promptfoo.dev/docs/providers/google',
   );
   expect(screen.queryByRole('link', { name: /OpenAI documentation/ })).toBeNull();
+});
+
+describe('FoundationModelConfiguration', () => {
+  let mockUpdateCustomTarget: (field: string, value: unknown) => void;
+
+  beforeEach(() => {
+    mockUpdateCustomTarget = vi.fn();
+  });
+
+  it('preserves Vertex Claude’s effective nested cap when switching to Gemini', async () => {
+    const user = userEvent.setup();
+    render(
+      <FoundationModelConfiguration
+        selectedTarget={{
+          id: 'vertex:claude-sonnet-5-5',
+          config: { max_tokens: 24, generationConfig: { maxOutputTokens: 48, seed: 5 } },
+        }}
+        updateCustomTarget={mockUpdateCustomTarget}
+        providerType="vertex"
+      />,
+    );
+    await user.click(screen.getByLabelText(/Model ID/));
+    await user.keyboard('{Control>}a{/Control}');
+    await user.paste('vertex:gemini-3.8-flash');
+    expect(mockUpdateCustomTarget).toHaveBeenCalledWith('config', {
+      generationConfig: { maxOutputTokens: 48, seed: 5 },
+    });
+  });
+
+  it('edits a Vertex Claude cap without leaving its nested cap in control', async () => {
+    const user = userEvent.setup();
+    render(
+      <FoundationModelConfiguration
+        selectedTarget={{
+          id: 'vertex:claude-sonnet-5-5',
+          config: { max_tokens: 24, generationConfig: { maxOutputTokens: 48, seed: 5 } },
+        }}
+        updateCustomTarget={mockUpdateCustomTarget}
+        providerType="vertex"
+      />,
+    );
+    await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
+    const cap = screen.getByLabelText('Max Tokens');
+    expect(cap).toHaveValue(48);
+    await user.tripleClick(cap);
+    await user.paste('96');
+    expect(mockUpdateCustomTarget).toHaveBeenLastCalledWith('config', {
+      max_tokens: 96,
+      generationConfig: { seed: 5 },
+    });
+  });
+
+  it('shows the effective Vertex endpoint for a Google Interactions target', async () => {
+    const user = userEvent.setup();
+    render(
+      <FoundationModelConfiguration
+        selectedTarget={{
+          id: 'google:interactions:gemini-omni-flash-preview',
+          config: {
+            vertexai: true,
+            apiHost: 'ignored.example',
+            apiBaseUrl: 'https://effective.example/v1',
+          },
+        }}
+        updateCustomTarget={mockUpdateCustomTarget}
+        providerType="google"
+      />,
+    );
+    await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
+    const endpoint = screen.getByLabelText('API Base URL');
+    expect(endpoint).toHaveValue('https://effective.example/v1');
+    await user.click(endpoint);
+    await user.keyboard('{Control>}a{/Control}');
+    await user.paste('https://new.example/v1');
+    expect(mockUpdateCustomTarget).toHaveBeenLastCalledWith('apiBaseUrl', 'https://new.example/v1');
+  });
+
+  it.each([
+    ['vertex:claude-sonnet-5-5', 'max_tokens'],
+    ['vertex:meta/llama-4-scout-17b-16e-instruct-maas', 'maxOutputTokens'],
+  ])(
+    'moves the effective nested Gemini cap to %s without mutating the imported config',
+    async (id, field) => {
+      const user = userEvent.setup();
+      const config = {
+        generationConfig: { maxOutputTokens: 24, seed: 5 },
+        passthrough: { generationConfig: { maxOutputTokens: 48, seed: 7 } },
+      };
+      render(
+        <FoundationModelConfiguration
+          selectedTarget={{ id: 'vertex:gemini-3.8-flash', config }}
+          updateCustomTarget={mockUpdateCustomTarget}
+          providerType="vertex"
+        />,
+      );
+      await user.click(screen.getByLabelText(/Model ID/));
+      await user.keyboard('{Control>}a{/Control}');
+      await user.paste(id);
+      expect(mockUpdateCustomTarget).toHaveBeenCalledWith('config', {
+        [field]: 48,
+        generationConfig: { seed: 5 },
+        passthrough: { generationConfig: { seed: 7 } },
+      });
+      expect(config.generationConfig.maxOutputTokens).toBe(24);
+      expect(config.passthrough.generationConfig.maxOutputTokens).toBe(48);
+    },
+  );
 });
