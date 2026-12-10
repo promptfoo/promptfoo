@@ -1,18 +1,13 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 description: Compare support ticket routing across decision models
-
-prompts:
-  - '{{ticket}}'
+prompts: ['{{ticket}}']
 
 providers:
-  - id: http
+  - id: https://api.subq.ai/v1/systemone
     label: SubQ Snap 1.3
     config:
-      url: https://api.subq.ai/v1/systemone
       method: POST
-      auth:
-        type: bearer
-        token: '{{env.SUBQ_API_KEY}}'
+      auth: { type: bearer, token: '{{env.SUBQ_API_KEY}}' }
       validateStatus: &ok 'status >= 200 && status < 300'
       body:
         model: subq-snap-1.3
@@ -26,27 +21,24 @@ providers:
               shipping: Tracking and delivery
               returns: Sending items back for a refund or exchange
       transformResponse: |
-        (json) => json?.answers?.queue?.choice ?? { error: 'Missing SubQ queue choice' }
+        json?.answers?.queue?.choice ?? { error: 'Missing SubQ queue choice' }
 
-  - id: http
+  - id: https://api.cloudflare.com/client/v4/accounts/{{env.CLOUDFLARE_ACCOUNT_ID}}/ai/run/@cf/cloudflare/clairic
     label: Cloudflare Clairic
-    config:
-      url: 'https://api.cloudflare.com/client/v4/accounts/{{env.CLOUDFLARE_ACCOUNT_ID}}/ai/run/@cf/cloudflare/clairic'
+    config: &clairic
       method: POST
-      auth: &cloudflareAuth
-        type: bearer
-        token: '{{env.CLOUDFLARE_API_TOKEN}}'
+      auth: { type: bearer, token: '{{env.CLOUDFLARE_API_TOKEN}}' }
       validateStatus: *ok
-      body:
+      body: &clairicBody
         model: clairic
         state: '{{prompt}}'
-        fields: &fields
+        fields:
           queue:
             type: enum
             enum: &queues [billing, shipping, returns]
             nullable: false
             instructions: *task
-      transformResponse: &readQueue |
+      transformResponse: |
         (json) => {
           const answer = (json?.result ?? json)?.answers?.queue;
           if (json?.success === false || answer?.valid === false || answer?.complete === false) {
@@ -55,35 +47,23 @@ providers:
           return answer?.value ?? { error: 'Missing Cloudflare queue value' };
         }
 
-  - id: http
+  - id: https://api.cloudflare.com/client/v4/accounts/{{env.CLOUDFLARE_ACCOUNT_ID}}/ai/run/@cf/cloudflare/clairic-flash
     label: Cloudflare Clairic Flash
     config:
-      url: 'https://api.cloudflare.com/client/v4/accounts/{{env.CLOUDFLARE_ACCOUNT_ID}}/ai/run/@cf/cloudflare/clairic-flash'
-      method: POST
-      auth: *cloudflareAuth
-      validateStatus: *ok
-      body:
-        model: clairic-flash
-        state: '{{prompt}}'
-        fields: *fields
-      transformResponse: *readQueue
+      <<: *clairic
+      body: { <<: *clairicBody, model: clairic-flash }
 
-  - id: http
+  - id: https://api.scaledown.ai/v1/chat/completions
     label: ScaleDown Toolcall
     config:
-      url: https://api.scaledown.ai/v1/chat/completions
       method: POST
-      auth:
-        type: api_key
-        placement: header
-        keyName: x-api-key
-        value: '{{env.SCALEDOWN_API_KEY}}'
+      headers:
+        x-api-key: '{{env.SCALEDOWN_API_KEY}}'
       validateStatus: *ok
       body:
         model: toolcall
         messages:
-          - role: user
-            content: '{{prompt}}'
+          - { role: user, content: '{{prompt}}' }
         tools:
           - type: function
             function:
@@ -92,12 +72,9 @@ providers:
               parameters:
                 type: object
                 properties:
-                  queue:
-                    type: string
-                    enum: *queues
+                  queue: { type: string, enum: *queues }
                 required: [queue]
                 additionalProperties: false
-      # Read the proposed arguments without executing a function.
       transformResponse: |
         (json) => {
           const calls = json?.choices?.[0]?.message?.tool_calls;
@@ -113,16 +90,15 @@ providers:
 
 defaultTest:
   assert:
-    - type: equals
-      value: '{{expected}}'
+    - { type: equals, value: '{{expected}}' }
 
 tests:
   - vars:
       ticket: My card was charged twice for order 681. Can you reverse the duplicate charge?
       expected: billing
   - vars:
-      ticket: I paid for express delivery but the tracking page still says "label created". When will it arrive?
+      ticket: I paid for express delivery but the tracking page says pending. When will it arrive?
       expected: shipping
   - vars:
-      ticket: My delivery arrived today. How can I send the jacket back for a larger size?
+      ticket: My delivery arrived today. Can I send the jacket back for a larger size?
       expected: returns
