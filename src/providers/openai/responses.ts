@@ -75,6 +75,7 @@ import {
   prepareOpenAiResponsesInput,
   prepareOpenAiTools,
 } from './prepare';
+import { OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS } from './routing';
 import {
   isOpenAiShortOutputLimit,
   OpenAiChatOnlyRequestError,
@@ -858,18 +859,16 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     'gpt-5-nano-2025-08-07',
     'gpt-5-mini',
     'gpt-5-mini-2025-08-07',
-    'gpt-5-pro',
-    'gpt-5-pro-2025-10-06',
+    ...OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS.gpt5Pro,
     // GPT-5.1 models
     'gpt-5.1',
     'gpt-5.1-2025-11-13',
     // GPT-5.2 models
     'gpt-5.2',
     'gpt-5.2-2025-12-11',
-    'gpt-5.2-pro',
-    'gpt-5.2-pro-2025-12-11',
+    ...OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS.gpt52Pro,
     // GPT-5.3 models
-    'gpt-5.3-codex',
+    ...OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS.gpt53Codex,
     // GPT-6 models
     'gpt-6-astra',
     'gpt-6-sol',
@@ -887,8 +886,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     // GPT-5.5 models
     'gpt-5.5',
     'gpt-5.5-2026-04-23',
-    'gpt-5.5-pro',
-    'gpt-5.5-pro-2026-04-23',
+    ...OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS.gpt55Pro,
     // GPT-5.4 models
     'gpt-5.4',
     'gpt-5.4-2026-03-05',
@@ -896,22 +894,19 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     'gpt-5.4-mini-2026-03-17',
     'gpt-5.4-nano',
     'gpt-5.4-nano-2026-03-17',
-    'gpt-5.4-pro',
-    'gpt-5.4-pro-2026-03-05',
+    ...OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS.gpt54Pro,
     // Reasoning models
     'o1',
     'o1-2024-12-17',
-    'o1-pro',
-    'o1-pro-2025-03-19',
-    'o3-pro',
-    'o3-pro-2025-06-10',
+    ...OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS.o1Pro,
+    ...OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS.o3Pro,
     'o3',
     'o3-2025-04-16',
     'o4-mini',
     'o4-mini-2025-04-16',
     'o3-mini',
     'o3-mini-2025-01-31',
-    'gpt-5-codex-mini',
+    ...OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS.gpt5CodexMini,
   ].filter((model) => !RETIRED_OPENAI_MODEL_IDS.has(model));
 
   config: OpenAiResponsesConfig;
@@ -2061,6 +2056,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
         body.stream || (this.preserveChatDefaults && !body.reasoning?.summary),
       ),
       multiAgent,
+      ...this.getResponseProcessingOptions(String(body.model), data),
       preserveChatDefaults: this.preserveChatDefaults,
     });
     const billedResult = this.applyBilling(result, data, config, cached);

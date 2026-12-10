@@ -565,7 +565,12 @@ it('scans future packages and configured roots without dependencies or generated
       ['packages/contracts/src/ignored.ts'],
       ['internal/shared', 'src/core'],
     ),
-  ).toEqual(['internal/shared/index.cts', 'packages/contracts/src/index.mts', 'src/core/a.ts', index]);
+  ).toEqual([
+    'internal/shared/index.cts',
+    'packages/contracts/src/index.mts',
+    'src/core/a.ts',
+    index,
+  ]);
 });
 
 it('requires new package files to be classified and enforces leaf imports across roots', () => {
@@ -723,7 +728,7 @@ it('treats ignored roots as literal files and directories', () => {
 it.each(['internal/tool.cjs', 'internal/tool'])(
   'enforces single-file layer boundaries for %s',
   (specifier) => {
-      write('src/runtime.ts', `import '${specifier}';`);
+    write('src/runtime.ts', `import '${specifier}';`);
     write('internal/tool.cts');
     const config: LayerConfig = {
       publicFacade: 'src/index.ts',
@@ -743,7 +748,6 @@ it.each(['internal/tool.cjs', 'internal/tool'])(
     ]);
   },
 );
-
 
 it('keeps Node builtins external even in a repository-wide layer', () => {
   write('fs.ts');
