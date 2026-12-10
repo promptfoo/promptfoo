@@ -83,6 +83,7 @@ const MAX_VERSION_LENGTH = 256;
 const SUBPROCESS_ENV_EXCLUSIONS = [
   'ACTIONS_ID_TOKEN_REQUEST_TOKEN',
   'ACTIONS_ID_TOKEN_REQUEST_URL',
+  'ACTIONS_RUNTIME_TOKEN',
   'GH_TOKEN',
   'GITHUB_OIDC_TOKEN',
   'GITHUB_TOKEN',
@@ -111,6 +112,20 @@ function createSubprocessEnv(): Record<string, string> {
     delete env[key];
   }
 
+  return env;
+}
+
+// Git fetch and the public registry install need neither scanner nor private npm credentials.
+function createSetupEnv(): Record<string, string> {
+  const env = createSubprocessEnv();
+  delete env.NODE_AUTH_TOKEN;
+  delete env.NPM_TOKEN;
+  delete env.PROMPTFOO_API_KEY;
+  for (const key of Object.keys(env)) {
+    if (key.toLowerCase().startsWith('npm_config_')) {
+      delete env[key];
+    }
+  }
   return env;
 }
 
@@ -211,16 +226,7 @@ async function installPromptfooCli(promptfooVersion: string, installDir: string)
   // Isolate npm configuration from the checkout and runner. Separate empty user
   // and global config paths prevent npm from reading either config file.
   // Keep workflow npm settings available to the scanner's nested npx calls.
-  const env = createSubprocessEnv();
-  // The isolated install always uses the public registry; inherited private-registry
-  // credentials are unnecessary here but remain available to the scanner's nested npx.
-  delete env.NODE_AUTH_TOKEN;
-  delete env.NPM_TOKEN;
-  for (const key of Object.keys(env)) {
-    if (key.toLowerCase().startsWith('npm_config_')) {
-      delete env[key];
-    }
-  }
+  const env = createSetupEnv();
   const npmCliPath = resolveNpmCliPath();
 
   core.info(`📦 Installing promptfoo@${promptfooVersion}...`);
@@ -517,7 +523,10 @@ async function fetchBaseBranch(baseBranch: string): Promise<void> {
   core.info(`📥 Fetching base branch: ${baseBranch}...`);
 
   try {
-    await exec.exec('git', ['fetch', 'origin', `${baseBranch}:${baseBranch}`]);
+    const ref = `refs/heads/${baseBranch}`;
+    await exec.exec('git', ['-c', 'core.hooksPath=/dev/null', 'fetch', 'origin', `${ref}:${ref}`], {
+      env: createSetupEnv(),
+    });
     core.info(`✅ Base branch ${baseBranch} fetched successfully`);
   } catch (error) {
     core.warning(`Failed to fetch base branch ${baseBranch}: ${formatError(error)}`);

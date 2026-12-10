@@ -864,6 +864,21 @@ or
 promptfoo eval -c config1.yaml -c config2.yaml -c config3.yaml
 ```
 
+To give each config its own eval ID and JSON report, run `promptfoo eval` once per file. This Bash script continues after failures and exits with a nonzero status if any eval fails or no YAML files match.
+
+```bash
+mkdir -p results || exit 1
+status=0
+found=0
+for config in my_configs/*.yaml; do
+  [[ -f "$config" ]] || continue
+  found=1
+  name=${config##*/}
+  promptfoo eval -c "$config" -o "results/${name%.yaml}.json" || status=1
+done
+(( found && status == 0 ))
+```
+
 ## Loading tests from CSV
 
 YAML is nice, but some organizations maintain their LLM tests in spreadsheets for ease of collaboration. promptfoo supports a special [CSV file format](/docs/configuration/test-cases#csv-format).
