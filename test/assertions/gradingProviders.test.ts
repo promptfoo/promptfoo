@@ -1,3 +1,7 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
 import { afterEach, expect, it, vi } from 'vitest';
 import { runAssertion } from '../../src/assertions';
 import { withCacheEnabled } from '../../src/cache';
@@ -156,4 +160,170 @@ it('uses implicit alternatives for moderation and similarity but diagnoses an un
       '/v1/embeddings',
     ]);
   });
+});
+
+it('selects non-text graders from defaultTest.options.provider when text is a simulated user', async () => {
+  vi.stubEnv('OPENAI_API_KEY', 'fallback-key');
+  const classifier = createMockProvider({
+    id: 'custom-classifier',
+    callClassificationApi: vi.fn().mockResolvedValue({ classification: { positive: 0.95 } }),
+  });
+
+  await cliState.withConfig(
+    {
+      defaultTest: {
+        options: {
+          provider: {
+            text: simulated,
+            embedding: {
+              id: 'azureopenai:embedding:custom-emb',
+              config: { apiHost: 'tenant.openai.azure.com', apiKey: 'emb-key' },
+            },
+            moderation: {
+              id: 'openai:moderation:omni-moderation-latest',
+              config: { apiBaseUrl: 'https://custom-mod.example/v1', apiKey: 'mod-key' },
+            },
+            classification: classifier,
+          },
+        },
+      },
+    },
+    async () => {
+      send.mockImplementation(async (request) => {
+        if (request.url.includes('/embeddings')) {
+          return Response.json({ data: [{ embedding: [1, 0] }] });
+        }
+        if (request.url.endsWith('/moderations')) {
+          return Response.json({ results: [{ flagged: false, categories: {} }] });
+        }
+        return reply();
+      });
+
+      expect(await grade({ type: 'similar', value: 'Expected' })).toMatchObject({ pass: true });
+      const embeddingReq = send.mock.calls[0][0];
+      expect(embeddingReq.url).toContain(
+        'https://tenant.openai.azure.com/openai/deployments/custom-emb/embeddings',
+      );
+      expect(embeddingReq.headers.get('api-key')).toBe('emb-key');
+
+      expect(await grade({ type: 'moderation', value: undefined })).toMatchObject({ pass: true });
+      const moderationReq = send.mock.calls[2][0];
+      expect(moderationReq.url).toBe('https://custom-mod.example/v1/moderations');
+      expect(moderationReq.headers.get('Authorization')).toBe('Bearer mod-key');
+
+      expect(await grade({ type: 'classifier', value: 'positive', threshold: 0.8 })).toMatchObject({
+        pass: true,
+        score: 0.95,
+      });
+      expect(classifier.callClassificationApi).toHaveBeenCalledTimes(1);
+
+      expect((await grade()).reason).toBe('remote judge');
+      const rubricReq = send.mock.calls[3][0];
+      expect(new URL(rubricReq.url).pathname).toBe('/v1/chat/completions');
+      expect(rubricReq.headers.get('Authorization')).toBe('Bearer fallback-key');
+    },
+  );
+});
+
+it('falls back to the default grader when defaultTest.options.provider omits the requested type', async () => {
+  vi.stubEnv('OPENAI_API_KEY', 'fallback-key');
+
+  await cliState.withConfig(
+    {
+      defaultTest: {
+        options: {
+          provider: {
+            embedding: {
+              id: 'openai:embedding:text-embedding-3-small',
+              config: { apiKey: 'emb-key' },
+            },
+          },
+        },
+      },
+    },
+    async () => {
+      send.mockResolvedValueOnce(reply());
+      expect((await grade()).reason).toBe('remote judge');
+      const rubricReq = send.mock.calls[0][0];
+      expect(new URL(rubricReq.url).pathname).toBe('/v1/chat/completions');
+      expect(rubricReq.headers.get('Authorization')).toBe('Bearer fallback-key');
+    },
+  );
+
+  await cliState.withConfig(
+    {
+      defaultTest: {
+        options: {
+          provider: {
+            text: {
+              id: 'openai:chat:gpt-4o',
+              config: { apiKey: 'text-key' },
+            },
+          },
+        },
+      },
+    },
+    async () => {
+      send.mockImplementation(async () => Response.json({ data: [{ embedding: [1, 0] }] }));
+      expect(await grade({ type: 'similar', value: 'Expected' })).toMatchObject({ pass: true });
+      expect(
+        send.mock.calls
+          .slice(1)
+          .map(([r]) => [new URL(r.url).pathname, r.headers.get('Authorization')]),
+      ).toEqual([
+        ['/v1/embeddings', 'Bearer fallback-key'],
+        ['/v1/embeddings', 'Bearer fallback-key'],
+      ]);
+    },
+  );
+});
+
+it('preserves evaluation env overrides over file defaults for typed defaultTest fallbacks', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-typed-fallback-'));
+  const filePath = path.join(tempDir, 'grader.yaml');
+  fs.writeFileSync(
+    filePath,
+    [
+      'id: openai:embedding:{{env.EMBED_MODEL}}',
+      'env:',
+      '  OPENAI_API_KEY: file-default-key',
+      '  EMBED_MODEL: file-default-model',
+    ].join('\n'),
+  );
+
+  try {
+    send.mockImplementation(async () => Response.json({ data: [{ embedding: [1, 0] }] }));
+
+    await cliState.withConfig(
+      {
+        defaultTest: {
+          options: {
+            provider: {
+              embedding: `file://${filePath}`,
+            },
+          },
+        },
+      },
+      () =>
+        cliState.withEnv(
+          {
+            OPENAI_API_KEY: 'eval-override-key',
+            EMBED_MODEL: 'eval-override-model',
+          },
+          async () => {
+            expect(await grade({ type: 'similar', value: 'Expected' })).toMatchObject({
+              pass: true,
+            });
+          },
+        ),
+    );
+
+    expect(send).toHaveBeenCalledTimes(2);
+    for (const [request] of send.mock.calls) {
+      expect(request.headers.get('Authorization')).toBe('Bearer eval-override-key');
+      expect((await request.json()).model).toBe('eval-override-model');
+    }
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
 });
