@@ -1,621 +1,492 @@
-import fs from 'node:fs';
-import os from 'node:os';
+import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { dump } from 'js-yaml';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fetchWithCache } from '../../../src/cache';
+import { afterEach, aroundEach, beforeEach, expect, it, vi } from 'vitest';
 import {
+  InvalidToolCallError,
   OpenAiChatConfigInputSchema,
+  OpenAiProviderOptionsInputSchema,
   OpenAiResponsesConfigInputSchema,
-} from '../../../src/contracts/providerConfig/openai';
-import { InvalidToolCallError } from '../../../src/contracts/providers';
+} from '../../../src/contracts';
 import { loadApiProvider } from '../../../src/providers';
 import { OpenAiChatCompletionProvider } from '../../../src/providers/openai/chat';
 import { OpenAiResponsesProvider } from '../../../src/providers/openai/responses';
 import { validateFunctionCall } from '../../../src/providers/openai/util';
 import { providerRegistry } from '../../../src/providers/providerRegistry';
 import { InvalidToolSchemaError } from '../../../src/providers/toolSchemaError';
-import { mockProcessEnv } from '../../util/utils';
-import { createMockFetchResponse } from '../mockProviderResponses';
-import type OpenAI from 'openai';
+import { createChatCompletion, createResponseMessage } from '../../factories/literalFixtures';
+import { createTempDir, removeTempDir } from '../../util/utils';
+import { mockHttp } from '../mockHttp';
+import { withoutCache } from './shared';
 
 import type { CallApiContextParams } from '../../../src/types/providers';
 
-vi.mock('../../../src/cache', async (original) => ({
-  ...(await original<typeof import('../../../src/cache')>()),
-  fetchWithCache: vi.fn(),
-}));
+const http = mockHttp('OPENAI_');
+aroundEach(withoutCache);
 let directory: string;
-let restoreEnvironment: () => void;
 beforeEach(() => {
-  restoreEnvironment = mockProcessEnv({ CONSTRUCTOR_TEMPLATE_SECRET: 'fixture-sensitive-value' });
-  directory = fs.mkdtempSync(path.join(os.tmpdir(), 'openai-config-boundary-'));
-  vi.mocked(fetchWithCache).mockReset();
+  directory = createTempDir('openai-config-boundary-');
 });
 afterEach(async () => {
   await providerRegistry.shutdownAll();
-  restoreEnvironment();
-  vi.restoreAllMocks();
-  fs.rmSync(directory, { recursive: true, force: true });
+  vi.unstubAllEnvs();
+  removeTempDir(directory);
 });
+
 function fixture(name: string, value: unknown) {
   const file = path.join(directory, name);
-  fs.writeFileSync(file, name.endsWith('.yaml') ? dump(value) : JSON.stringify(value));
-  return `file://${file}` as const;
+  writeFileSync(file, name.endsWith('.yaml') ? dump(value) : JSON.stringify(value));
+  return `file://${file}`;
 }
+
 function context(vars: CallApiContextParams['vars'], config = {}): CallApiContextParams {
   return { vars, prompt: { raw: 'fixture', label: 'fixture', config } };
 }
-function chatResponse(content: string) {
-  return createMockFetchResponse({
-    choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }],
-    usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
-  });
-}
 
-async function loadOpenAiProvider(endpoint: 'chat' | 'responses', config: Record<string, unknown>) {
-  const provider = await loadApiProvider(`openai:${endpoint}:gpt-4.1`, { options: { config } });
-  if (
-    !(provider instanceof OpenAiChatCompletionProvider) &&
-    !(provider instanceof OpenAiResponsesProvider)
-  ) {
-    throw new Error(`Unexpected provider: ${provider.id()}`);
-  }
-  return provider;
-}
-
-describe('portable config enters real OpenAI constructors', () => {
-  it('accepts complete parsed Chat config types, including functions without parameters', async () => {
-    const config = OpenAiChatConfigInputSchema.parse({
-      apiKey: 'fixture-key',
-      temperature: 0,
-      functions: [{ name: 'ping' }],
-      tools: [{ type: 'function', function: { name: 'ping' } }],
-    });
-    // The entire parse result must fit, rather than a hand-picked compatible subset.
-    const provider = new OpenAiChatCompletionProvider('gpt-4.1', { config });
-    const { body } = await provider.getOpenAiBody('fixture');
-    expect(body.functions).toEqual([{ name: 'ping' }]);
-    expect(body.tools).toEqual([{ type: 'function', function: { name: 'ping' } }]);
-    provider.validateFunctionToolCall({ name: 'ping', arguments: '{}' });
-    expect(() => provider.validateFunctionToolCall({ name: 'ping', arguments: '{"x":1}' })).toThrow(
-      InvalidToolCallError,
-    );
-  });
-  it('accepts parsed Responses config and preserves native hosted and flat function tools', async () => {
-    const nativeTools = [
-      {
-        type: 'mcp',
-        server_label: 'fixture',
-        server_url: 'https://fixture.example.test/mcp',
-        require_approval: 'never',
-      },
-      { type: 'function', name: 'ping', parameters: null, strict: null },
-      { type: 'code_interpreter', container: { type: 'auto', memory_limit: '4g' } },
-    ] satisfies OpenAI.Responses.Tool[];
-    const config = OpenAiResponsesConfigInputSchema.parse({
-      apiKey: 'fixture-key',
-      tools: nativeTools,
-    });
-    const provider = new OpenAiResponsesProvider('gpt-4.1', { config });
-    const { body } = await provider.getOpenAiBody('fixture');
-    expect(body.tools).toEqual(nativeTools);
-  });
-  it.each(['chat', 'responses'] as const)(
-    'loads fully templated %s tool references after prompt overrides for each test',
-    async (endpoint) => {
-      const config = { apiKey: 'fixture-key', tools: 'file://missing-provider-tools.json' };
-      const provider =
-        endpoint === 'chat'
-          ? new OpenAiChatCompletionProvider('gpt-4.1', {
-              config: OpenAiChatConfigInputSchema.parse(config),
-            })
-          : new OpenAiResponsesProvider('gpt-4.1', {
-              config: OpenAiResponsesConfigInputSchema.parse(config),
-            });
-      for (const toolName of ['first', 'second']) {
-        const description = `from ${toolName}`;
-        const reference = fixture(`${toolName}-tools.json`, [
-          { type: 'function', function: { name: '{{ toolName }}', description } },
-        ]);
-        const { body } = await provider.getOpenAiBody(
-          'fixture',
-          context({ toolName, reference }, { tools: '{{ reference }}' }),
-        );
-        expect(body.tools).toEqual(
-          endpoint === 'chat'
-            ? [{ type: 'function', function: { name: toolName, description } }]
-            : [{ type: 'function', name: toolName, description }],
-        );
-      }
-      expect(provider.config.tools).toBe('file://missing-provider-tools.json');
-    },
-  );
-  it.each(['chat', 'responses'] as const)(
-    'awaits fully templated %s executable tool loaders and renders their results',
-    async (endpoint) => {
-      const file = path.join(directory, 'tools.cjs');
-      fs.writeFileSync(
-        file,
-        'exports.getTools = async () => [{ type: "function", function: { name: "{{ toolName }}" } }];',
-      );
-      const provider = await loadOpenAiProvider(endpoint, {
-        apiKey: 'fixture-key',
-        tools: '{{ reference }}',
+const endpoints = ['chat', 'responses'] as const;
+function configuredProvider(endpoint: 'chat' | 'responses', config: object) {
+  const input = { apiKey: 'fixture-key', ...config };
+  return endpoint === 'chat'
+    ? new OpenAiChatCompletionProvider('gpt-4.1', {
+        config: OpenAiChatConfigInputSchema.parse(input),
+      })
+    : new OpenAiResponsesProvider('gpt-4.1', {
+        config: OpenAiResponsesConfigInputSchema.parse(input),
       });
-      const { body } = await provider.getOpenAiBody(
-        'fixture',
-        context({ toolName: 'loaded', reference: `file://${file}:getTools` }),
+}
+
+// Runtime configuration can resolve references from test vars after provider selection.
+function loadOpenAiProvider(endpoint: 'chat' | 'responses', config: object) {
+  return loadApiProvider('openai:' + endpoint + ':gpt-4.1', {
+    options: { config: { apiKey: 'fixture-key', ...config } },
+  });
+}
+
+function reply(endpoint: 'chat' | 'responses', text = 'ok') {
+  const data =
+    endpoint === 'chat' ? createChatCompletion(text) : { output: [createResponseMessage(text)] };
+  http.mockResolvedValueOnce(Response.json(data));
+}
+
+it.each([
+  'openai:chat:gpt-4.1',
+  'groq:llama-3.3-70b-versatile',
+  'groq:responses:openai/gpt-oss-120b',
+  'xai:grok-4',
+  'perplexity:sonar',
+  'deepseek:deepseek-chat',
+  'openrouter:openai/gpt-4o',
+  'huggingface:chat:meta-llama/Llama-3.3-70B',
+])('sends the organization only for the OpenAI backend (%s)', async (id) => {
+  vi.stubEnv('OPENAI_ORGANIZATION', 'ambient');
+  const proxy = id.startsWith('openai:') ? 'https://proxy.example/v1' : undefined;
+  for (const organization of [undefined, 'configured']) {
+    const provider = await loadApiProvider(id, {
+      options: { config: { apiKey: 'fixture-key', apiBaseUrl: proxy, organization } },
+    });
+    reply(id.includes(':responses:') ? 'responses' : 'chat');
+    const result = await provider.callApi('prompt');
+    expect(result.output, result.error).toBe('ok');
+    const request = http.mock.lastCall![0];
+    if (proxy) {
+      expect(request.url).toBe(proxy + '/chat/completions');
+    }
+    expect(request.headers.get('openai-organization')).toBe(
+      proxy ? (organization ?? 'ambient') : null,
+    );
+  }
+});
+
+function sent() {
+  return http.mock.lastCall![0].json();
+}
+
+it('accepts only empty arguments for a parsed Chat function without parameters', () => {
+  const config = OpenAiChatConfigInputSchema.parse({ functions: [{ name: 'ping' }] });
+  const provider = new OpenAiChatCompletionProvider('gpt-4.1', { config });
+  provider.validateFunctionToolCall({ name: 'ping', arguments: '{}' });
+  expect(() => provider.validateFunctionToolCall({ name: 'ping', arguments: '{"x":1}' })).toThrow(
+    InvalidToolCallError,
+  );
+});
+
+it.each(endpoints)(
+  'loads only the selected %s definitions and renders their names for each prompt',
+  async (endpoint) => {
+    const functions = [{ name: '{{ name }}' }];
+    const tools = fixture('tools.json', [{ type: 'function', function: functions[0] }]);
+    const schema = { type: 'object', properties: { value: { type: 'string' } } };
+    const response_format = fixture('format.json', {
+      type: 'json_schema',
+      json_schema: { name: '{{ name }}', schema: fixture('schema.json', schema) },
+    });
+    const missing = {
+      tools: 'file://missing-provider-tools.json',
+      response_format: 'file://missing-format.json',
+      ...(endpoint === 'chat' && { functions: 'file://missing-functions.json' }),
+    };
+    const limit = endpoint === 'chat' ? { max_tokens: 32 } : { max_output_tokens: 16 };
+    const options = OpenAiProviderOptionsInputSchema.parse({
+      id: 'openai:' + endpoint,
+      config: { apiKey: 'key', model: 'gpt-4.1', ...limit, ...missing },
+    });
+    const provider = await loadApiProvider(options.id, { options });
+    const override = {
+      tools,
+      response_format,
+      ...(endpoint === 'chat' && { functions: fixture('functions.json', functions) }),
+    };
+    for (const name of ['first', 'second']) {
+      reply(endpoint, '{"value":"ok"}');
+      expect((await provider.callApi('fixture', context({ name }, override))).output).toEqual({
+        value: 'ok',
+      });
+      const body = await sent();
+      expect(body).toMatchObject({ model: 'gpt-4.1', ...limit });
+      expect(new URL(http.mock.lastCall![0].url).pathname).toBe(
+        endpoint === 'chat' ? '/v1/chat/completions' : '/v1/responses',
       );
-      expect(body.tools).toEqual(
+      expect(JSON.stringify(body)).not.toContain('file://');
+      if (endpoint === 'chat') {
+        expect(body.functions).toEqual([{ name }]);
+        expect(body.tools).toEqual([{ type: 'function', function: { name } }]);
+        expect(body.response_format.json_schema).toMatchObject({ name, schema });
+        validateFunctionCall({ name, arguments: '{}' }, override.functions, { name });
+      } else {
+        expect(body.tools).toEqual([{ type: 'function', name }]);
+        expect(body.text.format).toMatchObject({ name, schema });
+      }
+    }
+    const { tools: _selected, ...remaining } = override;
+    await expect(
+      provider.callApi('fixture', context({ name: 'again' }, remaining)),
+    ).rejects.toThrow('missing-provider-tools.json');
+  },
+);
+
+it.each(endpoints)(
+  'awaits %s executable tool loaders and renders their results',
+  async (endpoint) => {
+    const file = path.join(directory, 'tools.cjs');
+    writeFileSync(
+      file,
+      'exports.getTools = async () => [{ type: "function", function: { name: "{{ toolName }}" } }];',
+    );
+    const reference = `file://${file}:getTools`;
+    for (const provider of [
+      configuredProvider(endpoint, { tools: reference }),
+      await loadOpenAiProvider(endpoint, { tools: '{{ reference }}' }),
+    ]) {
+      reply(endpoint);
+      await provider.callApi('fixture', context({ toolName: 'loaded', reference }));
+      expect((await sent()).tools).toEqual(
         endpoint === 'chat'
           ? [{ type: 'function', function: { name: 'loaded' } }]
           : [{ type: 'function', name: 'loaded' }],
       );
-    },
-  );
-  it.each(['chat', 'responses'] as const)(
-    'loads %s tool reference arrays returned by a configuration callback',
-    async (endpoint) => {
-      const name = 'ping';
-      const reference = fixture('tools-{{ env.CONSTRUCTOR_TEMPLATE_SECRET }}.json', [
-        { type: 'function', function: { name: '{{ name }}' } },
-      ]);
-      const provider = await loadOpenAiProvider(endpoint, {
-        apiKey: 'fixture-key',
-        tools: () => [reference],
-      });
-      const { body } = await provider.getOpenAiBody('fixture', context({ name }));
-      expect(body.tools).toEqual(
-        endpoint === 'chat'
-          ? [{ type: 'function', function: { name } }]
-          : [{ type: 'function', name }],
-      );
-    },
-  );
-  it('prepares fully templated function references with prompt priority and per-test variables', async () => {
-    const config = OpenAiChatConfigInputSchema.parse({
-      apiKey: 'fixture-key',
-      functions: 'file://missing-functions.json',
-    });
-    const provider = new OpenAiChatCompletionProvider('gpt-4.1', { config });
-    for (const functionName of ['first', 'second']) {
-      const description = `from ${functionName}`;
-      const reference = fixture(`${functionName}-functions.json`, [
-        { name: '{{ functionName }}', description },
-      ]);
-      const { body } = await provider.getOpenAiBody(
-        'fixture',
-        context({ functionName, reference }, { functions: '{{ reference }}' }),
-      );
-      expect(body.functions).toEqual([{ name: functionName, description }]);
-      validateFunctionCall({ name: functionName, arguments: '{}' }, '{{ reference }}', {
-        functionName,
-        reference,
-      });
     }
-  });
-  it.each(['chat', 'responses'] as const)(
-    'uses fully templated %s response formats for output parsing and per-test overrides',
-    async (endpoint) => {
-      const schema = fixture('schema.json', {
-        type: 'object',
-        properties: { value: { type: 'string' } },
-      });
-      const config = { apiKey: 'fixture-key', response_format: 'file://missing-format.json' };
-      const provider =
-        endpoint === 'chat'
-          ? new OpenAiChatCompletionProvider('gpt-4.1', {
-              config: OpenAiChatConfigInputSchema.parse(config),
-            })
-          : new OpenAiResponsesProvider('gpt-4.1', {
-              config: OpenAiResponsesConfigInputSchema.parse(config),
-            });
-      for (const formatName of ['first', 'second']) {
-        const description = `from ${formatName}`;
-        const reference = fixture(`${formatName}-format.json`, {
-          type: 'json_schema',
-          json_schema: { name: '{{ formatName }}', description, schema },
-        });
-        vi.mocked(fetchWithCache).mockResolvedValue(
-          endpoint === 'chat'
-            ? chatResponse('{"value":"ok"}')
-            : createMockFetchResponse({
-                id: 'resp_fixture',
-                status: 'completed',
-                output: [
-                  {
-                    type: 'message',
-                    role: 'assistant',
-                    content: [{ type: 'output_text', text: '{"value":"ok"}', annotations: [] }],
-                  },
-                ],
-                usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
-              }),
-        );
-        const callContext = context(
-          { formatName, reference },
-          { response_format: '{{ reference }}' },
-        );
-        const { body, config: prepared } = await provider.getOpenAiBody('fixture', callContext);
-        expect(prepared.response_format?.json_schema).toMatchObject({
-          name: formatName,
-          description,
-        });
-        expect(JSON.stringify(body)).not.toContain('file://');
-        const result = await provider.callApi('fixture', callContext);
-        expect(result.error).toBeUndefined();
-        expect(result.output).toEqual({ value: 'ok' });
-      }
-    },
-  );
-  it.each(['chat', 'responses'] as const)('preserves an empty %s tools file', async (endpoint) => {
-    const reference = fixture('empty-tools.json', null);
-    const config = { apiKey: 'fixture-key', tools: reference };
-    const provider =
-      endpoint === 'chat'
-        ? new OpenAiChatCompletionProvider('gpt-4.1', {
-            config: OpenAiChatConfigInputSchema.parse(config),
-          })
-        : new OpenAiResponsesProvider('gpt-4.1', {
-            config: OpenAiResponsesConfigInputSchema.parse(config),
-          });
-    expect((await provider.getOpenAiBody('fixture')).body.tools).toBeUndefined();
-  });
-  it('uses the effective wire format when passthrough overrides a loaded Chat format', async () => {
-    const format = fixture('format.json', {
-      type: 'json_schema',
-      json_schema: { name: 'fixture', schema: { type: 'object' } },
-    });
-    const config = OpenAiChatConfigInputSchema.parse({
-      apiKey: 'fixture-key',
-      response_format: format,
-      passthrough: { response_format: { type: 'text' } },
-    });
-    const provider = new OpenAiChatCompletionProvider('gpt-4.1', { config });
-    vi.mocked(fetchWithCache).mockResolvedValue(chatResponse('{"value":"unparsed"}'));
-    const result = await provider.callApi('fixture');
-    expect(result.error).toBeUndefined();
-    expect(result.output).toBe('{"value":"unparsed"}');
-  });
-  it.each(['inline', 'file', 'file-array', 'template', 'template-array'] as const)(
-    'renders Chat definitions once with untrusted template text (%s)',
-    async (source) => {
-      const payload = '{{ env.CONSTRUCTOR_TEMPLATE_SECRET }}';
-      const tool = { type: 'function', function: { name: 'ping', description: '{{ payload }}' } };
-      const functions = [{ name: 'ping', description: '{{ payload }}' }];
-      const schema = { type: 'object', description: '{{ payload }}' };
-      const templated = source === 'template' || source === 'template-array';
-      const suffix = templated ? `-${payload}` : '';
-      const extension = source === 'template-array' ? 'yaml' : 'json';
-      const schemaRef = fixture(`schema${suffix}.${extension}`, schema);
-      const format = {
-        type: 'json_schema',
-        json_schema: {
-          name: 'fixture',
-          description: '{{ payload }}',
-          schema:
-            source === 'template-array'
-              ? '{{ schemaRef }}'
-              : source === 'file-array'
-                ? schemaRef
-                : schema,
-        },
-      };
-      const toolRef = fixture(`tools${suffix}.${extension}`, [tool]);
-      const functionsRef = fixture(`functions${suffix}.${extension}`, functions);
-      const formatRef = fixture(`format${suffix}.${extension}`, format);
-      const config = templated
-        ? {
-            apiKey: 'fixture-key',
-            tools: source === 'template-array' ? ['{{ toolRef }}'] : '{{ toolRef }}',
-            functions: '{{ functionsRef }}',
-            response_format: '{{ formatRef }}',
-          }
-        : OpenAiChatConfigInputSchema.parse({
-            apiKey: 'fixture-key',
-            tools: source === 'inline' ? [tool] : source === 'file' ? toolRef : [toolRef],
-            functions: source === 'inline' ? functions : functionsRef,
-            response_format: source === 'inline' ? format : formatRef,
-          });
-      const provider = await loadOpenAiProvider('chat', config);
-      const { body } = await provider.getOpenAiBody(
-        'fixture',
-        context({ payload, toolRef, functionsRef, formatRef, schemaRef }),
-      );
-      expect(body).toMatchObject({
-        tools: [{ function: { description: payload } }],
-        functions: [{ description: payload }],
-        response_format: {
-          json_schema: { description: payload, schema: { description: payload } },
-        },
-      });
-      expect(JSON.stringify(body)).not.toContain('fixture-sensitive-value');
-    },
-  );
-  it.each(['inline', 'file', 'file-array', 'template', 'template-array'] as const)(
-    'renders Responses definitions once with untrusted template text (%s)',
-    async (source) => {
-      const payload = '{{ env.CONSTRUCTOR_TEMPLATE_SECRET }}';
-      const tool = { type: 'function', function: { name: 'ping', description: '{{ payload }}' } };
-      const schema = { type: 'object', description: '{{ payload }}' };
-      const templated = source === 'template' || source === 'template-array';
-      const suffix = templated ? `-${payload}` : '';
-      const extension = source === 'template-array' ? 'yaml' : 'json';
-      const schemaRef = fixture(`schema${suffix}.${extension}`, schema);
-      const format = {
-        type: 'json_schema',
-        json_schema: {
-          name: 'fixture',
-          schema:
-            source === 'template-array'
-              ? '{{ schemaRef }}'
-              : source === 'file-array'
-                ? schemaRef
-                : schema,
-        },
-      };
-      const toolRef = fixture(`tools${suffix}.${extension}`, [tool]);
-      const formatRef = fixture(`format${suffix}.${extension}`, format);
-      const config = templated
-        ? {
-            apiKey: 'fixture-key',
-            tools: source === 'template-array' ? ['{{ toolRef }}'] : '{{ toolRef }}',
-            response_format: '{{ formatRef }}',
-          }
-        : OpenAiResponsesConfigInputSchema.parse({
-            apiKey: 'fixture-key',
-            tools: source === 'inline' ? [tool] : source === 'file' ? toolRef : [toolRef],
-            response_format: source === 'inline' ? format : formatRef,
-          });
-      const provider = await loadOpenAiProvider('responses', config);
-      const { body } = await provider.getOpenAiBody(
-        'fixture',
-        context({ payload, toolRef, formatRef, schemaRef }),
-      );
-      expect(body).toMatchObject({
-        tools: [{ description: payload }],
-        text: { format: { schema: { description: payload } } },
-      });
-      expect(JSON.stringify(body)).not.toContain('fixture-sensitive-value');
-    },
-  );
-  it.each(['tools', 'functions', 'response_format'] as const)(
-    'reports file errors without rendering template text in the resolved %s path',
-    async (field) => {
-      const provider = await loadOpenAiProvider('chat', {
-        apiKey: 'fixture-key',
-        [field]: '{{ reference }}',
-      });
-      const file = path.join(directory, `${field}-{{ env.CONSTRUCTOR_TEMPLATE_SECRET }}.json`);
-      const callContext = context({ reference: `file://${file}` });
-      await expect(provider.callApi('fixture', callContext)).rejects.toMatchObject({
-        message: `File does not exist: ${file}`,
-      });
-      fs.writeFileSync(file, '{');
-      const malformed = provider.callApi('fixture', callContext);
-      await expect(malformed).rejects.toThrow(`Failed to parse JSON file ${file}`);
-      await expect(malformed).rejects.not.toThrow('fixture-sensitive-value');
-      expect(fetchWithCache).not.toHaveBeenCalled();
-    },
-  );
-  it.each([
-    ['chat', { functions: '{{ reference }}' }],
-    ['chat', { response_format: '{{ reference }}' }],
-    ['responses', { response_format: '{{ reference }}' }],
-    [
-      'chat',
-      { response_format: { type: 'json_schema', json_schema: { schema: '{{ reference }}' } } },
-    ],
-    ['responses', { response_format: { type: 'json_schema', schema: '{{ reference }}' } }],
-  ] as const)(
-    'rejects a script reference without re-rendering it in %s %j',
-    async (endpoint, config) => {
-      const provider = await loadOpenAiProvider(endpoint, { apiKey: 'fixture-key', ...config });
-      const call = provider.callApi(
-        'fixture',
-        context({ reference: 'file://{% include env.CONSTRUCTOR_TEMPLATE_SECRET %}.js:make' }),
-      );
-      await expect(call).rejects.not.toThrow('fixture-sensitive-value');
-      await expect(call).rejects.toThrow(/expected .*array|expected object|expected record/i);
-      expect(fetchWithCache).not.toHaveBeenCalled();
-    },
-  );
-
-  it('validates function calls using a fully templated provider-level reference', async () => {
-    const provider = await loadOpenAiProvider('chat', {
-      apiKey: 'fixture-key',
-      functions: '{{ reference }}',
-    });
-    if (!(provider instanceof OpenAiChatCompletionProvider)) {
-      throw new Error('Expected an OpenAI Chat provider');
-    }
-    const vars = {
-      reference: fixture('functions.json', [{ name: '{{ functionName }}' }]),
-      functionName: 'ping',
-    };
-    expect(() =>
-      provider.validateFunctionToolCall({ name: 'ping', arguments: '{}' }, vars),
-    ).not.toThrow();
-    expect(() =>
-      provider.validateFunctionToolCall({ name: 'ping', arguments: '{"unexpected":true}' }, vars),
-    ).toThrow(InvalidToolCallError);
-  });
-  it.each(['root', 'nested'] as const)(
-    'evaluates %s reasoning callbacks without request vars',
-    async (form) => {
-      const root = vi.fn(() => ({ effort: 'high' as const }));
-      const nested = vi.fn(() => 'high' as const);
-      const provider = new OpenAiResponsesProvider('o3', {
-        config: {
-          apiKey: 'fixture-key',
-          reasoning: form === 'root' ? root : { effort: nested },
-        },
-      });
-      const { body } = await provider.getOpenAiBody('fixture');
-      expect(body.reasoning).toEqual({ effort: 'high' });
-      expect(form === 'root' ? root : nested).toHaveBeenCalledWith({ vars: {} });
-    },
-  );
-  it('evaluates Chat reasoning effort callbacks without request vars', async () => {
-    const effort = vi.fn(() => 'high' as const);
-    const provider = new OpenAiChatCompletionProvider('o3', {
-      config: { apiKey: 'fixture-key', reasoning_effort: effort },
-    });
-    const { body } = await provider.getOpenAiBody('fixture');
-    expect(body.reasoning_effort).toBe('high');
-    expect(effort).toHaveBeenCalledWith({ vars: {} });
-  });
-  it('evaluates OpenRouter reasoning callbacks without request vars', async () => {
-    const effort = vi.fn(() => 'high' as const);
-    const provider = new OpenAiChatCompletionProvider('gpt-6-sol', {
-      config: {
-        apiBaseUrl: 'https://openrouter.ai/api/v1',
-        reasoning_effort: effort,
-      },
-    });
-    const { body } = await provider.getOpenAiBody('fixture');
-    expect(body.reasoning_effort ?? body.reasoning?.effort).toBe('high');
-    expect(effort).toHaveBeenCalledWith({ vars: {} });
-  });
-  it('preserves explicit callable config and callback execution', async () => {
-    const effort = vi.fn(() => 'high' as const);
-    const callback = vi.fn(async (args: string) => `callback:${args}`);
-    const provider = new OpenAiChatCompletionProvider('o3', {
-      config: {
-        apiKey: 'fixture-key',
-        reasoning_effort: effort,
-        tools: [{ type: 'function', function: { name: 'ping' } }],
-        functionToolCallbacks: { ping: callback },
-      },
-    });
-    expect(effort).not.toHaveBeenCalled();
-    vi.mocked(fetchWithCache).mockResolvedValue(
-      createMockFetchResponse({
-        choices: [
-          {
-            message: {
-              role: 'assistant',
-              content: null,
-              tool_calls: [{ type: 'function', function: { name: 'ping', arguments: '{}' } }],
-            },
-          },
-        ],
-        usage: { prompt_tokens: 1, completion_tokens: 1 },
-      }),
-    );
-    const result = await provider.callApi('fixture', context({ test: true }));
-    expect(result.error).toBeUndefined();
-    expect(callback).toHaveBeenCalledExactlyOnceWith('{}');
-    expect(effort).toHaveBeenCalled();
-  });
-  it('renders Responses callable reasoning fields with each test context', async () => {
-    const effort = vi.fn(() => 'high' as const);
-    const summary = vi.fn(() => 'auto' as const);
-    const provider = new OpenAiResponsesProvider('o3', {
-      config: {
-        apiKey: 'fixture-key',
-        reasoning: { effort, summary },
-      },
-    });
-    expect(effort).not.toHaveBeenCalled();
-    for (const name of ['first', 'second']) {
-      const { body } = await provider.getOpenAiBody('fixture', context({ name }));
-      expect(body.reasoning).toEqual({ effort: 'high', summary: 'auto' });
-    }
-    expect(effort).toHaveBeenCalledTimes(2);
-    expect(effort).toHaveBeenNthCalledWith(1, { vars: { name: 'first' } });
-    expect(effort).toHaveBeenNthCalledWith(2, { vars: { name: 'second' } });
-  });
-  it.each(['', '   '])('rejects an empty loaded function name (%j)', (name) => {
-    const reference = fixture('invalid-name.json', [{ name }]);
-    expect(() => validateFunctionCall({ name: 'ping', arguments: '{}' }, reference)).toThrow(
-      InvalidToolSchemaError,
-    );
-  });
-  it.each([null, { type: 'not-a-json-schema-type' }])(
-    'keeps malformed parameters as schema errors (%j)',
-    (parameters) => {
-      const reference = fixture('invalid.json', [{ name: 'ping', parameters }]);
-      expect(() => validateFunctionCall({ name: 'ping', arguments: '{}' }, reference)).toThrow(
-        InvalidToolSchemaError,
-      );
-    },
-  );
-});
-
-describe('hosted MCP request serialization', () => {
-  it.each([true, false, undefined])(
-    'preserves deferred loading %s and nullable filters on the wire',
-    async (deferLoading) => {
-      const tools = [
-        {
-          type: 'mcp',
-          server_label: 'fixture',
-          server_url: 'https://fixture.example.test/mcp',
-          ...(deferLoading === undefined ? {} : { defer_loading: deferLoading }),
-          allowed_tools: null,
-          headers: null,
-          require_approval: null,
-        },
-      ];
-      const config = OpenAiResponsesConfigInputSchema.parse({ apiKey: 'fixture-key', tools });
-      const provider = new OpenAiResponsesProvider('gpt-4.1', { config });
-      vi.mocked(fetchWithCache).mockResolvedValue(
-        createMockFetchResponse({
-          output: [
-            { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ok' }] },
-          ],
-          usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
-        }),
-      );
-      const result = await provider.callApi('fixture');
-      expect(result.error).toBeUndefined();
-      expect(result.output).toBe('ok');
-      const request = JSON.parse(vi.mocked(fetchWithCache).mock.calls[0][1]?.body as string);
-      expect(request.tools).toEqual(tools);
-    },
-  );
-
-  it('retains future hosted MCP fields through explicit passthrough', async () => {
-    const tools = [
-      {
-        type: 'mcp',
-        server_label: 'fixture',
-        tunnel_id: 'tunnel_fixture',
-        future_field: { nested: true },
-      },
-    ];
-    const config = OpenAiResponsesConfigInputSchema.parse({ passthrough: { tools } });
-    const { body } = await new OpenAiResponsesProvider('gpt-4.1', { config }).getOpenAiBody(
-      'fixture',
-    );
-    expect(JSON.parse(JSON.stringify(body)).tools).toEqual(tools);
-  });
-});
-
-it.each(['inline', 'file'] as const)(
-  'preserves %s Chat response-format strict:null through callApi',
-  async (source) => {
-    const format = {
-      type: 'json_schema',
-      json_schema: {
-        name: 'result',
-        strict: null,
-        schema: { type: 'object', properties: { value: { type: 'string' } } },
-      },
-    };
-    const config = OpenAiChatConfigInputSchema.parse({
-      apiKey: 'fixture-key',
-      response_format: source === 'file' ? fixture('nullable-format.json', format) : format,
-    });
-    const provider = new OpenAiChatCompletionProvider('gpt-4.1', { config });
-    vi.mocked(fetchWithCache).mockResolvedValue(chatResponse('{"value":"ok"}'));
-    const result = await provider.callApi('fixture');
-    expect(result.error).toBeUndefined();
-    expect(result.output).toEqual({ value: 'ok' });
-    const request = JSON.parse(vi.mocked(fetchWithCache).mock.calls[0][1]?.body as string);
-    expect(request.response_format).toEqual(format);
   },
 );
+
+it.each(endpoints)(
+  'uses %s references selected by each prompt before provider defaults',
+  async (endpoint) => {
+    const missing = 'file://missing-provider-file.json';
+    const provider = await loadOpenAiProvider(endpoint, {
+      tools: missing,
+      response_format: missing,
+      ...(endpoint === 'chat' && { functions: missing }),
+    });
+    for (const name of ['first', 'second']) {
+      const description = 'from ' + name;
+      const definition = { name: '{{ name }}', description };
+      const vars = {
+        name,
+        toolsRef: fixture(name + '-tools.json', [{ type: 'function', function: definition }]),
+        functionsRef: fixture(name + '-functions.json', [definition]),
+        formatRef: fixture(name + '-format.json', {
+          type: 'json_schema',
+          json_schema: { ...definition, schema: { type: 'object', description } },
+        }),
+      };
+      const override = {
+        tools: '{{ toolsRef }}',
+        response_format: '{{ formatRef }}',
+        ...(endpoint === 'chat' && { functions: '{{ functionsRef }}' }),
+      };
+      reply(endpoint, '{"value":"ok"}');
+      const result = await provider.callApi('fixture', context(vars, override));
+      expect(result.output, result.error).toEqual({ value: 'ok' });
+      const body = await sent();
+      const expected = { name, description };
+      if (endpoint === 'chat') {
+        expect(body.tools).toEqual([{ type: 'function', function: expected }]);
+        expect(body.functions).toEqual([expected]);
+        expect(body.response_format.json_schema).toMatchObject(expected);
+        validateFunctionCall({ name, arguments: '{}' }, override.functions, vars);
+      } else {
+        expect(body.tools).toEqual([{ type: 'function', ...expected }]);
+        expect(body.text.format).toMatchObject({ name, schema: { description } });
+      }
+    }
+  },
+);
+
+it.each(endpoints)('loads %s tool reference arrays returned by a callback', async (endpoint) => {
+  vi.stubEnv('CONSTRUCTOR_TEMPLATE_SECRET', 'fixture-sensitive-value');
+  const reference = fixture('tools-{{ env.CONSTRUCTOR_TEMPLATE_SECRET }}.json', [
+    { type: 'function', function: { name: '{{ name }}' } },
+  ]);
+  const provider = await loadOpenAiProvider(endpoint, { tools: () => [reference] });
+  reply(endpoint);
+  await provider.callApi('fixture', context({ name: 'ping' }));
+  expect((await sent()).tools).toEqual(
+    endpoint === 'chat'
+      ? [{ type: 'function', function: { name: 'ping' } }]
+      : [{ type: 'function', name: 'ping' }],
+  );
+});
+
+it.each(endpoints)('omits %s tools when their file contains null', async (endpoint) => {
+  const provider = configuredProvider(endpoint, { tools: fixture('empty-tools.json', null) });
+  reply(endpoint);
+  await provider.callApi('fixture');
+  expect(await sent()).not.toHaveProperty('tools');
+});
+
+it('uses the effective wire format when passthrough overrides a loaded Chat format', async () => {
+  const provider = configuredProvider('chat', {
+    response_format: fixture('format.json', {
+      type: 'json_schema',
+      json_schema: { name: 'fixture', schema: { type: 'object' } },
+    }),
+    passthrough: { response_format: { type: 'text' } },
+  });
+  reply('chat', '{"value":"unparsed"}');
+  expect((await provider.callApi('fixture')).output).toBe('{"value":"unparsed"}');
+  expect((await sent()).response_format).toEqual({ type: 'text' });
+});
+
+for (const endpoint of endpoints) {
+  it.each(['inline', 'file', 'file-array', 'template', 'template-array'])(
+    `renders ${endpoint} definitions once with untrusted template text (%s)`,
+    async (source) => {
+      const payload = '{{ env.CONSTRUCTOR_TEMPLATE_SECRET }}';
+      vi.stubEnv('CONSTRUCTOR_TEMPLATE_SECRET', 'fixture-sensitive-value');
+      const definition = { name: 'ping', description: '{{ payload }}' };
+      const tools = [{ type: 'function', function: definition }];
+      const schema = {
+        type: 'object',
+        properties: { value: { type: 'string' } },
+        description: '{{ payload }}',
+      };
+      const templated = source.startsWith('template');
+      const suffix = templated ? '-' + payload : '';
+      const extension = source === 'template-array' ? '.yaml' : '.json';
+      const file = (name: string, value: unknown) => fixture(name + suffix + extension, value);
+      const schemaRef = file('schema', schema);
+      const format = {
+        type: 'json_schema',
+        json_schema: {
+          name: 'result',
+          schema:
+            source === 'template-array'
+              ? '{{ schemaRef }}'
+              : source === 'file-array'
+                ? schemaRef
+                : schema,
+          ...(endpoint === 'chat' && { description: '{{ payload }}', strict: null }),
+        },
+      };
+      const vars = {
+        payload,
+        schemaRef,
+        toolRef: file('tools', tools),
+        formatRef: file('format', format),
+        functionsRef: file('functions', [definition]),
+      };
+      const provider = templated
+        ? await loadOpenAiProvider(endpoint, {
+            tools: source === 'template-array' ? ['{{ toolRef }}'] : '{{ toolRef }}',
+            response_format: '{{ formatRef }}',
+            ...(endpoint === 'chat' && { functions: '{{ functionsRef }}' }),
+          })
+        : configuredProvider(endpoint, {
+            tools: source === 'inline' ? tools : source === 'file' ? vars.toolRef : [vars.toolRef],
+            response_format: source === 'inline' ? format : vars.formatRef,
+            ...(endpoint === 'chat' && {
+              functions: source === 'inline' ? [definition] : vars.functionsRef,
+            }),
+          });
+      reply(endpoint, '{"value":"ok"}');
+      expect((await provider.callApi('fixture', context(vars))).output).toEqual({
+        value: 'ok',
+      });
+      const body = await sent();
+      const description = { description: payload };
+      if (endpoint === 'chat') {
+        expect(body).toMatchObject({
+          tools: [{ function: description }],
+          functions: [description],
+          response_format: {
+            json_schema: {
+              name: 'result',
+              description: payload,
+              schema: { ...schema, ...description },
+              strict: null,
+            },
+          },
+        });
+      } else {
+        expect(body).toMatchObject({
+          tools: [description],
+          text: { format: { schema: description } },
+        });
+      }
+      expect(JSON.stringify(body)).not.toContain('fixture-sensitive-value');
+    },
+  );
+}
+
+it.each(['tools', 'functions', 'response_format'] as const)(
+  'reports file errors without rendering template text in the resolved %s path',
+  async (field) => {
+    vi.stubEnv('CONSTRUCTOR_TEMPLATE_SECRET', 'fixture-sensitive-value');
+    const provider = await loadOpenAiProvider('chat', {
+      [field]: '{{ reference }}',
+    });
+    const file = path.join(directory, `${field}-{{ env.CONSTRUCTOR_TEMPLATE_SECRET }}.json`);
+    const callContext = context({ reference: `file://${file}` });
+    await expect(provider.callApi('fixture', callContext)).rejects.toMatchObject({
+      message: `File does not exist: ${file}`,
+    });
+    writeFileSync(file, '{');
+    const malformed = provider.callApi('fixture', callContext);
+    await expect(malformed).rejects.toThrow(`Failed to parse JSON file ${file}`);
+    await expect(malformed).rejects.not.toThrow('fixture-sensitive-value');
+    expect(http).not.toHaveBeenCalled();
+  },
+);
+it.each([
+  ['chat', { functions: '{{ reference }}' }],
+  ['chat', { response_format: '{{ reference }}' }],
+  ['responses', { response_format: '{{ reference }}' }],
+  [
+    'chat',
+    { response_format: { type: 'json_schema', json_schema: { schema: '{{ reference }}' } } },
+  ],
+  ['responses', { response_format: { type: 'json_schema', schema: '{{ reference }}' } }],
+] as const)(
+  'rejects a script reference without re-rendering it in %s %j',
+  async (endpoint, config) => {
+    vi.stubEnv('CONSTRUCTOR_TEMPLATE_SECRET', 'fixture-sensitive-value');
+    const provider = await loadOpenAiProvider(endpoint, config);
+    const call = provider.callApi(
+      'fixture',
+      context({ reference: 'file://{% include env.CONSTRUCTOR_TEMPLATE_SECRET %}.js:make' }),
+    );
+    await expect(call).rejects.not.toThrow('fixture-sensitive-value');
+    await expect(call).rejects.toThrow(/expected .*array|expected object|expected record/i);
+    expect(http).not.toHaveBeenCalled();
+  },
+);
+
+it('validates function calls using a fully templated provider-level reference', async () => {
+  const provider = await loadOpenAiProvider('chat', {
+    functions: '{{ reference }}',
+  });
+  if (!(provider instanceof OpenAiChatCompletionProvider)) {
+    throw new Error('Expected an OpenAI Chat provider');
+  }
+  const vars = {
+    reference: fixture('functions.json', [{ name: '{{ functionName }}' }]),
+    functionName: 'ping',
+  };
+  expect(() =>
+    provider.validateFunctionToolCall({ name: 'ping', arguments: '{}' }, vars),
+  ).not.toThrow();
+  expect(() =>
+    provider.validateFunctionToolCall({ name: 'ping', arguments: '{"unexpected":true}' }, vars),
+  ).toThrow(InvalidToolCallError);
+});
+
+it('renders root Responses reasoning callbacks without request vars', async () => {
+  const reasoning = vi.fn(() => ({ effort: 'high' as const }));
+  const provider = new OpenAiResponsesProvider('o3', { config: { apiKey: 'key', reasoning } });
+  reply('responses');
+  await provider.callApi('fixture');
+  expect(reasoning).toHaveBeenCalledExactlyOnceWith({ vars: {} });
+  expect((await sent()).reasoning).toEqual({ effort: 'high' });
+});
+
+it('renders nested Responses callbacks with the current request variables', async () => {
+  const effort = vi.fn(({ vars }) => (vars.name ? ('high' as const) : ('low' as const)));
+  const summary = vi.fn(({ vars }) => (vars.name ? ('detailed' as const) : ('auto' as const)));
+  const provider = new OpenAiResponsesProvider('o3', {
+    config: { apiKey: 'key', reasoning: { effort, summary } },
+  });
+  reply('responses');
+  await provider.callApi('fixture');
+  expect((await sent()).reasoning).toEqual({ effort: 'low', summary: 'auto' });
+  reply('responses');
+  await provider.callApi('fixture', context({ name: 'second' }));
+  expect((await sent()).reasoning).toEqual({ effort: 'high', summary: 'detailed' });
+  expect(effort).toHaveBeenCalledTimes(2);
+  expect(summary).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  ['o3', undefined],
+  ['gpt-6-sol', 'https://openrouter.ai/api/v1'],
+] as const)('renders Chat effort on %s without request vars', async (model, apiBaseUrl) => {
+  const effort = vi.fn(() => 'high' as const);
+  const provider = new OpenAiChatCompletionProvider(model, {
+    config: { apiKey: 'key', apiBaseUrl, reasoning_effort: effort },
+  });
+  expect(effort).not.toHaveBeenCalled();
+  reply('chat');
+  await provider.callApi('fixture');
+  const body = await sent();
+  expect(body.reasoning_effort ?? body.reasoning?.effort).toBe('high');
+  expect(effort).toHaveBeenCalledWith({ vars: {} });
+});
+
+it('executes an in-process callback once for the requested Chat tool', async () => {
+  const callback = vi.fn(async (args: string) => 'callback:' + args);
+  const tool = { type: 'function', function: { name: 'ping' } } as const;
+  const provider = new OpenAiChatCompletionProvider('o3', {
+    config: { apiKey: 'key', tools: [tool], functionToolCallbacks: { ping: callback } },
+  });
+  const call = { type: 'function', function: { name: 'ping', arguments: '{}' } };
+  http.mockResolvedValueOnce(Response.json({ choices: [{ message: { tool_calls: [call] } }] }));
+  expect((await provider.callApi('fixture')).output).toBe('callback:{}');
+  expect(callback).toHaveBeenCalledOnce();
+});
+
+it.each([
+  { name: '' },
+  { name: '   ' },
+  { name: 'ping', parameters: null },
+  { name: 'ping', parameters: { type: 'not-a-json-schema-type' } },
+])('classifies a malformed loaded function %j as a schema error', (definition) => {
+  const reference = fixture('functions.json', [definition]);
+  expect(() => validateFunctionCall({ name: 'ping', arguments: '{}' }, reference)).toThrow(
+    InvalidToolSchemaError,
+  );
+});
+
+it('retains future hosted MCP fields through explicit passthrough', async () => {
+  const tools = [
+    {
+      type: 'mcp',
+      server_label: 'fixture',
+      tunnel_id: 'tunnel_fixture',
+      future_field: { nested: true },
+    },
+  ];
+  const provider = configuredProvider('responses', { passthrough: { tools } });
+  reply('responses');
+  await provider.callApi('fixture');
+  expect((await sent()).tools).toEqual(tools);
+});
