@@ -544,6 +544,7 @@ describe('Vertex Gemini', () => {
     'gemini-4-hydrogen',
     'gemini-flash-latest',
     'gemini-flash-lite-latest',
+    'gemini-robotics-er-2-preview',
   ])('uses the global endpoint for %s even with a key configured', async (model) => {
     provider = new VertexChatProvider(model, { config: { apiKey: 'key', expressMode: false } });
     await provider.callApi('question');

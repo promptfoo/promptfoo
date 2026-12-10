@@ -685,6 +685,92 @@ describe('Converse inference parameters', () => {
     });
   });
 
+  describe('Nova 2 Lite reasoning settings', () => {
+    const model = 'us.amazon.nova-2-lite-v1:0';
+    const arn = 'arn:aws:bedrock:us-east-1:123456789012:';
+    const applicationProfile = arn + 'application-inference-profile/abcdefgh1234';
+    const systemProfile = arn + 'inference-profile/' + model;
+    const high = { type: 'enabled', maxReasoningEffort: 'high' } as const;
+    const sampling = { temperature: 0, topP: 0.9, maxTokens: 40000 };
+    const stop = { stopSequences: ['END'] };
+
+    async function getRequest(modelName: string, config: BedrockConverseOptions) {
+      const client = new AwsBedrockConverseProvider(modelName, { config });
+      const result = await client.callApi('Test');
+      expect(result.error).toBeUndefined();
+      return sentBody();
+    }
+
+    it.each([
+      ['low', model],
+      ['medium', applicationProfile],
+    ] as const)('honors typed %s effort over raw settings for %s', async (effort, modelName) => {
+      const reasoningConfig = { type: 'enabled', maxReasoningEffort: effort } as const;
+      const request = await getRequest(modelName, {
+        ...sampling,
+        reasoningConfig,
+        additionalModelRequestFields: {
+          reasoningConfig: high,
+          inferenceConfig: { topK: 32, reasoningConfig: high },
+        },
+      });
+      expect(request?.inferenceConfig).toEqual(sampling);
+      expect(request?.additionalModelRequestFields).toEqual({
+        reasoningConfig,
+        inferenceConfig: { topK: 32 },
+      });
+    });
+
+    it.each([
+      [
+        model,
+        {
+          reasoningConfig: high,
+          inferenceConfig: { topK: 32, reasoningConfig: { type: 'disabled' } },
+        },
+        {},
+      ],
+      [
+        systemProfile,
+        { inferenceConfig: { topK: 32, reasoningConfig: high, ...stop } },
+        { inferenceConfig: stop },
+      ],
+    ] as const)(
+      'applies high-effort constraints to raw fields for %s',
+      async (modelName, fields, remaining) => {
+        const additionalModelRequestFields = { topK: 64, ...fields };
+        const original = structuredClone(additionalModelRequestFields);
+        const request = await getRequest(modelName, {
+          ...sampling,
+          ...stop,
+          additionalModelRequestFields,
+        });
+        expect(request?.inferenceConfig).toEqual(stop);
+        expect(request?.additionalModelRequestFields).toEqual({
+          reasoningConfig: high,
+          ...remaining,
+        });
+        expect(additionalModelRequestFields).toEqual(original);
+      },
+    );
+
+    it.each(['amazon.nova-lite-1-5-v1:0', applicationProfile])(
+      'preserves raw settings when the model cannot be identified as Nova 2 Lite (%s)',
+      async (modelName) => {
+        const additionalModelRequestFields = {
+          reasoningConfig: high,
+          inferenceConfig: { topK: 32 },
+        };
+        const request = await getRequest(modelName, {
+          ...sampling,
+          additionalModelRequestFields,
+        });
+        expect(request?.inferenceConfig).toEqual(sampling);
+        expect(request?.additionalModelRequestFields).toEqual(additionalModelRequestFields);
+      },
+    );
+  });
+
   it('traces and sends only settings compatible with high-effort Nova reasoning', async () => {
     const span = vi.spyOn(genaiTracer, 'withGenAISpan');
     const reasoningConfig = { type: 'enabled', maxReasoningEffort: 'high' } as const;
