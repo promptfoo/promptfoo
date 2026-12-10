@@ -1022,7 +1022,9 @@ it.each([
   'preserves a dormant native cap when the $source source returns by $method',
   async ({ source, method }) => {
     const config = {
-      generationConfig: { maxOutputTokens: 64, topP: 0.8 },
+      // Claude honors generationConfig directly. Only Gemini reads its
+      // GenerateContent passthrough, so this cap stays dormant until the return.
+      passthrough: { generationConfig: { maxOutputTokens: 64, topP: 0.8 } },
       temperature: 0.2,
       ...(source === 'null' ? { max_tokens: null, max_output_tokens: null } : {}),
     };
