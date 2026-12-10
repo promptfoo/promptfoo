@@ -789,7 +789,7 @@ export async function streamEvalCsv(eval_: Eval, options: StreamCsvOptions): Pro
   });
   await write(csvStringify(escapeCsvRowsForFormulaInjection([headers], env)));
 
-  for await (const batchResults of eval_.fetchResultsBatched()) {
+  for await (const batchResults of eval_.fetchResultsBatched(100, { groupByTest: true })) {
     const rows = batchToStreamRows(batchResults, varNames, numPrompts);
     const csvRows = rows.map((row) =>
       tableRowToCsvValues(row as unknown as EvaluateTableRow, {
