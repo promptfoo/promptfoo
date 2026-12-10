@@ -1883,7 +1883,7 @@ For InvokeModel and Converse, set `guardrailIdentifier` and `guardrailVersion` i
 
 Bedrock's Messages, Chat Completions, and Responses adapters reject these SDK settings and `endpoint`. For a compatible HTTP proxy, use `apiBaseUrl`. To keep native guardrails and a Runtime endpoint, choose a Runtime model ID such as `bedrock:global.anthropic.claude-haiku-4-5-20251001-v1:0` or `bedrock:openai.gpt-oss-20b-1:0`.
 
-The bare Haiku 4.5 and GPT OSS 20B and 120B IDs require an explicit HTTP route or `apiBaseUrl` when `AWS_ENDPOINT_URL_BEDROCK_RUNTIME` or `AWS_ENDPOINT_URL` is active. This prevents automatic Mantle routing from bypassing an SDK endpoint.
+The bare Haiku 4.5 and GPT OSS 20B and 120B IDs require an explicit HTTP route or `apiBaseUrl` when the SDK uses `AWS_ENDPOINT_URL_BEDROCK_RUNTIME`, `AWS_ENDPOINT_URL`, or a shared AWS profile’s `endpoint_url`. If a shared AWS configuration or credentials file exists, install `@aws-sdk/client-bedrock-runtime` to check those settings or select the HTTP route explicitly.
 
 For example:
 
