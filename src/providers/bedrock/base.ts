@@ -26,8 +26,8 @@ export interface BedrockOptions {
   region?: string;
   secretAccessKey?: string;
   sessionToken?: string;
-  guardrailIdentifier?: string;
-  guardrailVersion?: string;
+  guardrailIdentifier?: string | number;
+  guardrailVersion?: string | number;
   trace?: Trace;
   showThinking?: boolean;
   endpoint?: string;
