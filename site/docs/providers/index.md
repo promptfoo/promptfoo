@@ -149,7 +149,7 @@ Providers are specified using various syntax options:
    ```yaml
    - id: openai:gpt-5
      config:
-       max_completion_tokens: 150
+       max_output_tokens: 2048
    ```
 
 3. File-based configuration:
@@ -157,7 +157,7 @@ Providers are specified using various syntax options:
    Load a single provider:
 
    ```yaml title="provider.yaml"
-   id: openai:chat:gpt-5
+   id: openai:gpt-5
    ```
 
    Or multiple providers:
@@ -165,7 +165,7 @@ Providers are specified using various syntax options:
    ```yaml title="providers.yaml"
    - id: openai:gpt-5
      config:
-       temperature: 0.7
+       reasoning: { effort: low }
    - id: anthropic:messages:claude-opus-5
      config:
        max_tokens: 1000
@@ -276,23 +276,21 @@ Many providers support these common configuration options:
 
 - `temperature`: Controls randomness (0.0 to 1.0)
 - `max_tokens`: Maximum number of tokens to generate
-- `max_completion_tokens`: Output token cap for OpenAI reasoning models such as GPT-5
+- `max_output_tokens` limits output tokens, including reasoning tokens, for the OpenAI Responses API
+- `max_completion_tokens` limits output tokens for OpenAI Chat Completions
 - `top_p`: Nucleus sampling parameter
 - `frequency_penalty`: Penalizes frequent tokens
 - `presence_penalty`: Penalizes new tokens based on presence in text
 - `stop`: Sequences where the API will stop generating further tokens
 
-Example:
+On OpenAI, `openai:gpt-5` uses the [Responses API](./openai.md#responses-api) by default. To evaluate Chat Completions, specify `openai:chat:gpt-5`.
 
 ```yaml
 providers:
   - id: openai:gpt-5
     config:
-      max_completion_tokens: 150
-      top_p: 0.9
-      frequency_penalty: 0.5
-      presence_penalty: 0.5
-      stop: ["\n", 'Human:', 'AI:']
+      max_output_tokens: 2048
+      reasoning: { effort: low }
 ```
 
 ## Model Context Protocol (MCP)
@@ -305,7 +303,7 @@ Enable MCP for a provider by adding the `mcp` block to your provider's configura
 
 ```yaml
 providers:
-  - id: openai:gpt-5
+  - id: openai:chat:gpt-5
     config:
       mcp:
         enabled: true
@@ -321,7 +319,7 @@ You can connect a single provider to multiple MCP servers:
 
 ```yaml
 providers:
-  - id: openai:gpt-5
+  - id: openai:chat:gpt-5
     config:
       mcp:
         enabled: true

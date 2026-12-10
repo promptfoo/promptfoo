@@ -320,6 +320,10 @@ export class BedrockRuntimeChatProvider extends BedrockMantleChatProvider {
 
 /** OpenAI-compatible Responses on Runtime; Mantle routing and tier restrictions do not apply. */
 export class BedrockRuntimeResponsesProvider extends BedrockOpenAiResponsesProvider {
+  hasWebSearchCapability(): boolean {
+    return false;
+  }
+
   constructor(modelName: string, options: RuntimeOptions<OpenAiResponsesConfig> = {}) {
     super(modelName, runtimeOptions(options));
   }

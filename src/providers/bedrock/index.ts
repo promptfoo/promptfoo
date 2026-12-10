@@ -19,8 +19,9 @@ import {
   parseMessages,
   resolveClaudeSamplingParams,
 } from '../anthropic/util';
-import { parseChatPrompt } from '../shared';
+import { parseChatPrompt, shouldBustProviderCache } from '../shared';
 import { AwsBedrockGenericProvider, type BedrockOptions, createBedrockCacheKeyHash } from './base';
+import { prepareClientForCache } from './cacheIdentity';
 import {
   calculateBedrockInvokeModelCost,
   getBedrockRuntimeBillingRegion,
@@ -43,6 +44,12 @@ import type { ClaudeEffort, ClaudeThinkingConfig } from '../anthropic/types';
 // Utility function to coerce string values to numbers
 export const coerceStrToNum = (value: string | number | undefined): number | undefined =>
   value === undefined ? undefined : typeof value === 'string' ? Number(value) : value;
+
+function invokeModelError(err: unknown) {
+  return {
+    error: `Bedrock API invoke model error: ${String(err)}`,
+  };
+}
 
 function getNovaTokenUsage(responseJson: any): TokenUsage {
   const usage = responseJson?.usage;
@@ -2667,8 +2674,8 @@ export function getHandlerForModel(
     }
     throw new Error(
       `Amazon Bedrock model "${modelName}" looks like the Bedrock Mantle id for an open-weight ` +
-        `gpt-oss model. promptfoo's bedrock: provider calls the InvokeModel (bedrock-runtime) ` +
-        `API, which uses the versioned runtime id — e.g. "bedrock:openai.gpt-oss-120b-1:0". See ` +
+        `gpt-oss model. Use a versioned runtime id such as "bedrock:openai.gpt-oss-120b-1:0" ` +
+        `for InvokeModel, or a bare id such as "bedrock:openai.gpt-oss-120b" for Mantle Responses. See ` +
         `https://www.promptfoo.dev/docs/providers/aws-bedrock/#openai-models`,
     );
   }
@@ -2701,7 +2708,18 @@ export function getHandlerForModel(
   throw new Error(`Unknown Amazon Bedrock model: ${modelName}`);
 }
 
+function getInvokeGuardrailMetadata(response: Record<string, unknown>) {
+  const action = response?.['amazon-bedrock-guardrailAction'];
+  return action ? { guardrails: { flagged: action === 'INTERVENED' } } : {};
+}
+
 export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider implements ApiProvider {
+  getImageInputFormat(): 'anthropic' | 'openai' {
+    return getHandlerForModel(this.modelName, this.config) === BEDROCK_MODEL.CLAUDE_MESSAGES
+      ? 'anthropic'
+      : 'openai';
+  }
+
   static AWS_BEDROCK_COMPLETION_MODELS = Object.keys(AWS_BEDROCK_MODELS);
 
   async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
@@ -2741,75 +2759,56 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
 
     logger.debug('Calling Amazon Bedrock API', { params });
 
-    const cache = await getCache();
+    // Include the empty header set too: older entries may have used any guardrail.
+    const guardrailHeaders = this.getGuardrailSettings(mergedConfig);
+    const store =
+      isCacheEnabled() && !shouldBustProviderCache(context) ? await getCache() : undefined;
     const region = this.getRegion();
+    let prepared;
+    try {
+      prepared = await prepareClientForCache(await this.getBedrockInstance(), store);
+    } catch (err) {
+      return invokeModelError(err);
+    }
+    const { client, cache } = prepared;
     const cacheKey = `bedrock:${this.modelName}:${region}:${createBedrockCacheKeyHash({
-      config: this.config,
       params,
       region,
+      guardrailHeaders,
     })}`;
 
-    if (isCacheEnabled()) {
-      // Try to get the cached response
-      const cachedResponse = await cache.get(cacheKey);
-      if (cachedResponse) {
-        logger.debug(`Returning cached response for ${prompt}: ${cachedResponse}`);
-        const data = JSON.parse(cachedResponse as string);
+    const cachedResponse = await cache?.get(cacheKey);
+    if (cachedResponse) {
+      try {
+        const output = JSON.parse(cachedResponse as string);
         return {
-          output: model.output(mergedConfig, data),
-          ...(model === BEDROCK_MODEL.CLAUDE_MESSAGES && getRefusalDetails(data)),
+          output: model.output(mergedConfig, output),
           tokenUsage: createEmptyTokenUsage(),
           cached: true,
+          ...getInvokeGuardrailMetadata(output),
+          ...(model === BEDROCK_MODEL.CLAUDE_MESSAGES && getRefusalDetails(output)),
         };
+      } catch {
+        logger.warn('Ignoring unreadable Bedrock InvokeModel cache entry');
       }
     }
 
     let response;
     try {
-      const bedrockInstance = await this.getBedrockInstance();
-
-      try {
-        const testCredentials = await bedrockInstance.config.credentials?.();
-        logger.debug(
-          `Actual credentials being used: ${
-            testCredentials?.accessKeyId
-              ? `accessKeyId starts with: ${testCredentials.accessKeyId.substring(0, 4)}...`
-              : 'no explicit credentials (using instance metadata)'
-          }`,
-        );
-      } catch (credErr) {
-        logger.debug(`Error getting credentials: ${credErr}`);
-      }
-
-      response = await bedrockInstance.invokeModel({
+      response = await client.invokeModel({
         modelId: this.modelName,
-        ...(this.config.guardrailIdentifier
-          ? { guardrailIdentifier: String(this.config.guardrailIdentifier) }
-          : {}),
-        ...(this.config.guardrailVersion
-          ? { guardrailVersion: String(this.config.guardrailVersion) }
-          : {}),
-        ...(this.config.trace ? { trace: this.config.trace } : {}),
+        ...guardrailHeaders,
         accept: 'application/json',
         contentType: 'application/json',
         body: JSON.stringify(params),
       });
     } catch (err) {
-      return {
-        error: `Bedrock API invoke model error: ${String(err)}`,
-      };
+      return invokeModelError(err);
     }
 
-    logger.debug(`Amazon Bedrock API response: ${response.body.transformToString()}`);
-    if (isCacheEnabled()) {
-      try {
-        await cache.set(cacheKey, new TextDecoder().decode(response.body));
-      } catch (err) {
-        logger.error(`Failed to cache response: ${String(err)}`);
-      }
-    }
     try {
-      const output = JSON.parse(new TextDecoder().decode(response.body));
+      const body = await response.body.transformToString();
+      const output = JSON.parse(body);
 
       let tokenUsage: Partial<TokenUsage> = {};
       if (model.tokenUsage) {
@@ -2899,19 +2898,21 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
           : undefined,
       );
 
-      return {
+      const result = {
         output: model.output(mergedConfig, output),
         tokenUsage,
         cost,
-        ...(output['amazon-bedrock-guardrailAction']
-          ? {
-              guardrails: {
-                flagged: output['amazon-bedrock-guardrailAction'] === 'INTERVENED',
-              },
-            }
-          : {}),
+        ...getInvokeGuardrailMetadata(output),
         ...(model === BEDROCK_MODEL.CLAUDE_MESSAGES && getRefusalDetails(output)),
       };
+      if (cache && isCacheEnabled() && result.output != null) {
+        try {
+          await cache.set(cacheKey, body);
+        } catch (err) {
+          logger.error(`Failed to cache response: ${String(err)}`);
+        }
+      }
+      return result;
     } catch (err) {
       logger.error('Bedrock API response error', { error: String(err), response });
       return {

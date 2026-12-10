@@ -66,6 +66,8 @@ export function getGoogleProviderRoute(providerPath: string) {
   return { api, modelName, explicitService: false } as const;
 }
 
+export { OPENAI_SHORTHAND_TOKEN_LIMIT_FIELDS } from './openai/outputLimit';
+
 const NON_BASE_MODEL_PROVIDERS = ['http', 'ws', 'mcp', 'n8n', 'https', 'webhook', 'file', 'exec'];
 
 export const isFoundationModelProvider = (providerId: string) => {

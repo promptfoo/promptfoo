@@ -237,6 +237,18 @@ it.each([
   expect(saved()).toEqual({ label: 'Target', id, config: { max_output_tokens: 512 } });
 });
 
+it.each([
+  ['openai:gpt-4.1-mini', 'max_output_tokens'],
+  ['openai:gpt-5.4', 'max_completion_tokens'],
+])('edits an imported %s cap using its configured %s field', async (id, key) => {
+  const { user, replace } = renderTarget('openai', { id, config: { [key]: 256, max_tokens: 128 } });
+  await user.click(button(/Advanced Configuration/));
+  const cap = field(/Max (Output )?Tokens/);
+  expect(cap).toHaveValue(256);
+  await replace(cap, '512');
+  expect(saved()).toEqual({ label: 'Target', id, config: { [key]: 512 } });
+});
+
 it('keeps the deployment ID when editing its Azure model hint', async () => {
   const id = 'azure:chat:my-production-deployment';
   const { user, replace } = renderTarget('azure', { id, config: {} });

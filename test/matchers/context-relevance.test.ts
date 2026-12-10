@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { matchesContextRelevance } from '../../src/matchers/rag';
+import { createCompletedResponse } from '../factories/literalFixtures';
 import { createMockProvider } from '../factories/provider';
 import { mockHttp } from '../providers/mockHttp';
-import { createMockChatResponse } from '../providers/mockProviderResponses';
 import { mockProcessEnv } from '../util/utils';
 
 function grade(context: string | string[], output: string, threshold = 0.5) {
@@ -17,13 +17,13 @@ describe('matchesContextRelevance', () => {
   it('counts multiple quoted sentences in prose, even with a trailing newline (#9734)', async () => {
     const output = 'Paris is the capital. France is in Europe.';
     mockProcessEnv({ OPENAI_API_KEY: 'test-key' });
-    send.mockResolvedValueOnce(Response.json(createMockChatResponse(output).data));
+    send.mockResolvedValueOnce(Response.json(createCompletedResponse(output)));
     const result = await matchesContextRelevance('Where is Paris?', output + ' It rains.\n', 0.6);
 
     const request = await send.mock.calls[0][0].json();
-    expect(request.response_format?.type ?? 'text').toBe('text');
-    expect(JSON.stringify(request.messages)).toContain('Where is Paris?');
-    expect(JSON.stringify(request.messages)).toContain('It rains.');
+    expect(request.text?.format?.type ?? 'text').toBe('text');
+    expect(JSON.stringify(request.input)).toContain('Where is Paris?');
+    expect(JSON.stringify(request.input)).toContain('It rains.');
     expect(result).toMatchObject({
       pass: true,
       score: expect.closeTo(2 / 3, 6),

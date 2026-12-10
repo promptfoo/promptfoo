@@ -303,6 +303,20 @@ describe('Bedrock InvokeModel', () => {
     expect(send).toHaveBeenCalledOnce();
   });
 
+  it('retrieves a fresh InvokeModel response after an unreadable cache entry or response', async () => {
+    const memory = useCache();
+    vi.spyOn(memory, 'get').mockResolvedValueOnce('{');
+    const write = vi.spyOn(memory, 'set');
+    const malformed = reply({});
+    malformed.response.body = Buffer.from('{');
+    send.mockResolvedValueOnce(malformed);
+    const client = provider();
+    expect((await client.callApi('Hi')).error).toContain('API response error');
+    expect(write).not.toHaveBeenCalled();
+    expect((await client.callApi('Hi')).output).toBe('Hello');
+    expect(write).toHaveBeenCalledOnce();
+  });
+
   it('reads a stored raw model response before sending an API request', async () => {
     const memory = useCache();
     vi.spyOn(memory, 'get').mockResolvedValueOnce('{"content":[{"type":"text","text":"saved"}]}');
@@ -357,15 +371,17 @@ describe('Bedrock InvokeModel', () => {
     }
   });
 
-  it('replays a signed reply after reloading the provider', async () => {
+  it('uses a fresh signed request when reloading the process-local cache namespace', async () => {
     const memory = useCache();
     expect((await provider(credentials).callApi('Hi')).output).toBe('Hello');
     vi.resetModules();
     const { AwsBedrockCompletionProvider } = await import('../../../src/providers/bedrock/index');
     useCache(memory, await import('../../../src/cache'));
     const reloaded = new AwsBedrockCompletionProvider(claude, { config: credentials });
-    expect(await reloaded.callApi('Hi')).toMatchObject({ output: 'Hello', cached: true });
-    expect(send).toHaveBeenCalledTimes(1);
+    send.mockResolvedValueOnce(reply({ content: [{ type: 'text', text: 'Fresh' }] }));
+    expect((await reloaded.callApi('Hi')).output).toBe('Fresh');
+    expect(await reloaded.callApi('Hi')).toMatchObject({ output: 'Fresh', cached: true });
+    expect(send).toHaveBeenCalledTimes(2);
   });
 
   const claudeResponse = (usage: unknown) => ({ content: [{ type: 'text', text: 'ok' }], usage });
@@ -1577,6 +1593,7 @@ describe('native model selectors', () => {
       [],
       [
         'completion:openai.gpt-oss-120b-1:0',
+        'openai.gpt-oss-120b-1:0',
         'openai.gpt-oss-20b-1:0',
         'openai.gpt-oss-safeguard-120b',
         'openai.gpt-oss-safeguard-20b',
@@ -1676,8 +1693,8 @@ describe('native model selectors', () => {
     ['anthropic.claude-fable-5-2', 'requires a cross-region inference profile'],
     ['anthropic.claude-mythos-5-2', 'requires a cross-region inference profile'],
     ['xai.other-model', 'bedrock:converse:us.xai.grok-4.6'],
-    ['openai.gpt-oss-120b', 'bedrock:openai.gpt-oss-120b-1:0'],
-    ['openai.gpt-oss-20b', 'Mantle id'],
+    ['completion:openai.gpt-oss-120b', 'bedrock:openai.gpt-oss-120b-1:0'],
+    ['completion:openai.gpt-oss-20b', 'Mantle id'],
   ])('suggests a supported selector for %s', async (model, reason) => {
     const client = await loadApiProvider('bedrock:' + model);
     await expect(client.callApi('Hi')).rejects.toThrow(reason);

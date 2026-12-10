@@ -1,3 +1,5 @@
+import type { ChatCompletionMessageToolCall } from 'openai/resources/chat/completions';
+
 import type { FunctionCallbackHandler } from '../functionCallbackUtils';
 
 export interface ProcessorConfig {
@@ -21,6 +23,7 @@ export interface ProcessorContext extends ResponseProcessingOptions {
 export interface ResponseProcessingOptions {
   multiAgent?: boolean;
   suppressReasoningOutput?: boolean;
+  preserveChatDefaults?: boolean;
 }
 
 export interface ResponseOutputItem {
@@ -30,6 +33,7 @@ export interface ResponseOutputItem {
 
 export interface ProcessedOutput {
   result: string;
+  toolCalls?: ChatCompletionMessageToolCall[];
   refusal: string;
   isRefusal: boolean;
   annotations?: any[];

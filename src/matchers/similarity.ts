@@ -234,7 +234,7 @@ export async function matchesSimilarity(
     }
   }
 
-  const defaults = await getDefaultProviders();
+  const defaults = await getDefaultProviders(undefined, { needsEmbeddings: true });
   const finalProvider = (await getAndCheckProvider(
     'embedding',
     grading?.provider,

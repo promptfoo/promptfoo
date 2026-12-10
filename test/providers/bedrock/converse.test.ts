@@ -469,7 +469,7 @@ describe('Bedrock Converse', () => {
     expect(result.cost).toBeCloseTo(0.00555, 8);
   });
 
-  it('reads cached raw Converse responses written by earlier versions', async () => {
+  it('ignores older Converse responses without an identity namespace', async () => {
     const memory = createCache();
     vi.spyOn(cache, 'getCache').mockReturnValue(memory);
     vi.spyOn(cache, 'isCacheEnabled').mockReturnValue(true);
@@ -478,12 +478,16 @@ describe('Bedrock Converse', () => {
       'bedrock:converse:anthropic.claude-3-5-sonnet-20241022-v2:0:us-east-1:402851d39e4bc251199633f376ad775314df8c17bb1fbd927e86070cb256ffb9:3dddc7043d2172c93897520bdb91a0f6a9825401da79e21ff624157ea43cfa6a',
       '{"output":{"message":{"role":"assistant","content":[{"text":"Saved answer"}]}},"stopReason":"end_turn","usage":{"inputTokens":20,"outputTokens":7,"totalTokens":27},"$metadata":{"httpStatusCode":200,"attempts":1,"totalRetryDelay":0}}',
     );
+    send.mockResolvedValueOnce(response([{ text: 'Fresh answer' }], { usage }));
+    const fresh = await provider().callApi('Question');
+    expect(fresh.output).toBe('Fresh answer');
+    expect(fresh.cached).not.toBe(true);
     expect(await provider().callApi('Question')).toMatchObject({
       cached: true,
-      output: 'Saved answer',
-      tokenUsage: { prompt: 20, completion: 7, total: 27 },
+      output: 'Fresh answer',
+      tokenUsage: { prompt: 100, completion: 50, total: 150 },
     });
-    expect(send).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledOnce();
   });
 
   it('replays the response and usage only for the same request and keeps sensitive inputs out of keys', async () => {
@@ -1265,6 +1269,17 @@ describe('Converse streaming', () => {
   });
   const toolStop = { messageStop: { stopReason: 'tool_use' } } as const;
   const resourceStart = start(1, 'r', 'list_resources');
+
+  it('applies a prompt guardrail and reports the streamed intervention', async () => {
+    const guardrailConfig = { guardrailIdentifier: 'guard', guardrailVersion: '2' };
+    stream({ messageStop: { stopReason: 'guardrail_intervened' } });
+    const result = await provider().callApiStreaming('Test', {
+      prompt: { raw: 'Test', label: 'Test', config: guardrailConfig },
+      vars: {},
+    });
+    expect(sentBody().guardrailConfig).toEqual(guardrailConfig);
+    expect(result.guardrails).toEqual({ flagged: true, reason: 'guardrail_intervened' });
+  });
 
   it('posts to ConverseStream, joins deltas, and bills mixed TTL usage from the final event', async () => {
     stream(

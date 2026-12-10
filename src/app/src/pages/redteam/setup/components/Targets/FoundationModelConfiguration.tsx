@@ -18,6 +18,10 @@ import {
   requiresBedrockAnthropicMessagesModel,
 } from '@promptfoo/providers/bedrock/routing';
 import {
+  getOpenAiTokenLimitField,
+  OPENAI_SHORTHAND_TOKEN_LIMIT_FIELDS,
+} from '@promptfoo/providers/constants';
+import {
   DEFAULT_BEDROCK_TARGET_ID,
   DEFAULT_GOOGLE_TARGET_ID,
   DEFAULT_OPENAI_TARGET_ID,
@@ -82,6 +86,7 @@ function resolveTokenLimit(
   modelId = '',
   config?: ProviderOptions['config'],
   ownsNative = false,
+  operation: 'edit' | 'switch' = 'edit',
 ) {
   const isVertexResponses = !mode && isVertexResponsesId(modelId);
   const isNative =
@@ -94,6 +99,15 @@ function resolveTokenLimit(
       ? 'max_tokens'
       : 'maxOutputTokens'
     : getFoundationOpenAiTokenLimitField(route);
+  const openAiField = mode ? undefined : getOpenAiTokenLimitField(modelId, config);
+  if (!mode && !openAiField && modelId !== 'openai:chat' && /^openai:(?:ft:|[^:]+$)/.test(modelId)) {
+    // The server selects the endpoint for these IDs. Preserve imported caps when editing
+    // and use the portable max_tokens alias when switching from another model.
+    const fields = OPENAI_SHORTHAND_TOKEN_LIMIT_FIELDS;
+    const source = fields.find((field) => config?.[field] !== undefined) ?? 'max_tokens';
+    const key = operation === 'switch' ? 'max_tokens' : source;
+    return { key, fields: [...fields], value: config?.[source], native: false };
+  }
   const key =
     providerField ??
     (mode === 'responses' || mode === 'runtime-responses'
@@ -402,6 +416,7 @@ const FoundationModelConfiguration = ({
       getBedrockModelFromId(id),
       selectedTarget.config,
       ownsNative,
+      'switch',
     );
     const destinationRoute = getVertexTokenRoute(id, selectedTarget.config);
     const destinationIsKnown = destinationRoute !== undefined || isAzureChatProviderId(id);

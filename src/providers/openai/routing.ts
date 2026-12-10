@@ -1,4 +1,5 @@
 import { isGpt6Model } from './gpt6';
+import { resolveShorthandOutputLimit } from './outputLimit';
 
 // These groups occupy their original positions in the Responses catalog. Unlike
 // the shared Chat/Responses models, their implicit provider IDs select Responses.
@@ -53,5 +54,74 @@ export function isOpenAiReasoningModel(modelName: string, isGpt5 = isOpenAiGpt5M
     model === 'gpt-rosalind-research' ||
     isGpt5(model) ||
     isGpt6Model(model)
+  );
+}
+
+/** Settings that need the Chat adapter to retain their behavior. */
+export const sharedChatOnlyOptions = [
+  'functions',
+  'function_call',
+  'functionToolCallbacks',
+  'tool_resources',
+  'showThinking',
+  'seed',
+  'audio',
+  'modalities',
+  'n',
+  'logit_bias',
+  'logprobs',
+  'prediction',
+  'stream_options',
+  'messages',
+];
+
+const chatOnlyOptions = [
+  ...sharedChatOnlyOptions,
+  'stop',
+  'frequency_penalty',
+  'presence_penalty',
+  'web_search_options',
+];
+
+// These fields have translations in provider config, but passthrough is the raw API body.
+const chatOnlyPassthrough = [
+  ...chatOnlyOptions,
+  'response_format',
+  'reasoning_effort',
+  'verbosity',
+];
+
+export class OpenAiChatOnlyRequestError extends Error {
+  constructor() {
+    super('This request requires Chat Completions. Use openai:chat:<model>.');
+  }
+}
+
+/** Response IDs and server-side conversations cannot be replayed as a Chat prompt. */
+export function assertChatHasNoResponseHistory(config: { passthrough?: object }, provider: string) {
+  const fields: Record<string, unknown> = { ...config, ...config.passthrough };
+  if (fields.previous_response_id || fields.conversation) {
+    throw new Error(
+      `previous_response_id and conversation require Responses. Remove Chat-only options or select ${provider}:responses:<model> with supported options.`,
+    );
+  }
+}
+
+/** Responses requires at least 16 output tokens. Chat allows shorter answers. */
+export function isOpenAiShortOutputLimit(limit: unknown): boolean {
+  return typeof limit === 'number' && limit < 16;
+}
+
+export function requiresOpenAiChat(config?: object, modelName?: string): boolean {
+  const fields = config as Record<string, unknown> | undefined;
+  const passthrough = fields?.passthrough as Record<string, unknown> | undefined;
+  const model = passthrough?.model ?? modelName;
+  const mcp = fields?.mcp as { enabled?: boolean } | undefined;
+  return (
+    (typeof model === 'string' && /^(?:ft:)?(?:gpt-audio|gpt-5-search-api)(?:-|:|$)/.test(model)) ||
+    Boolean(mcp?.enabled) ||
+    chatOnlyOptions.some((name) => fields?.[name] !== undefined) ||
+    chatOnlyPassthrough.some((name) => passthrough?.[name] !== undefined) ||
+    isOpenAiShortOutputLimit(resolveShorthandOutputLimit(config))
   );
 }
