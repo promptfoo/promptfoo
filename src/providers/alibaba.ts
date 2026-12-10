@@ -3,7 +3,6 @@ import { OpenAiChatCompletionProvider } from './openai/chat';
 import { OpenAiEmbeddingProvider } from './openai/embedding';
 
 import type { CallApiContextParams, CallApiOptionsParams, ProviderOptions } from '../types/index';
-import type { OpenAiCompletionOptions } from './openai/types';
 
 const KNOWN_MODELS = new Set([
   // Qwen4
@@ -296,8 +295,7 @@ function getAlibabaProviderOptions(modelName: string, options: ProviderOptions) 
 }
 
 /**
- * Models whose max_tokens covers the reasoning and the answer together, so it is
- * equivalent to max_completion_tokens. Qwen4 models (qwen4*) follow the same rule.
+ * Models that count reasoning toward max_tokens by default, like Qwen4.
  * https://www.alibabacloud.com/help/en/model-studio/api-compatibility-upgrade-notice
  * https://www.alibabacloud.com/help/en/model-studio/qwen-api-via-openai-chat-completions
  */
@@ -307,21 +305,27 @@ const SHARED_OUTPUT_LIMIT_MODELS = new Set([
   'deepseek-v4-pro-0813',
   'deepseek-v4-flash-0731',
   'glm-5.3',
+  'glm-5.2',
 ]);
 
-/**
- * glm-5.2's max_tokens also covers the reasoning, unless the request sets
- * thinking_budget. The budget then limits the reasoning, and max_tokens limits
- * only the answer.
- */
-const THINKING_BUDGET_SPLIT_LIMIT_MODELS = new Set(['glm-5.2']);
-
 function countsReasoningInMaxTokens(modelName: string): boolean {
-  return (
-    /^qwen4(?:[.-]|$)/.test(modelName) ||
-    SHARED_OUTPUT_LIMIT_MODELS.has(modelName) ||
-    THINKING_BUDGET_SPLIT_LIMIT_MODELS.has(modelName)
-  );
+  return /^qwen4(?:[.-]|$)/.test(modelName) || SHARED_OUTPUT_LIMIT_MODELS.has(modelName);
+}
+
+// The aliases compete across layers. An explicit null clears an inherited limit.
+function requestedTokenLimit(...layers: unknown[]) {
+  for (const layer of layers) {
+    if (!layer || typeof layer !== 'object') {
+      continue;
+    }
+    for (const field of ['max_completion_tokens', 'max_tokens'] as const) {
+      const value = (layer as Record<string, unknown>)[field];
+      if (value !== undefined) {
+        return { field, value };
+      }
+    }
+  }
+  return undefined;
 }
 
 export class AlibabaChatCompletionProvider extends OpenAiChatCompletionProvider {
@@ -367,44 +371,24 @@ export class AlibabaChatCompletionProvider extends OpenAiChatCompletionProvider 
       return result;
     }
 
-    // The base provider drops max_tokens for reasoning models. A prompt-level
-    // limit wins over a provider-level one; passthrough wins within each layer.
-    const promptConfig = (context?.prompt?.config ?? {}) as OpenAiCompletionOptions;
-    const promptPassthrough = promptConfig.passthrough as
-      | { max_completion_tokens?: unknown; max_tokens?: unknown }
-      | undefined;
-
-    // With thinking_budget set, glm-5.2's max_tokens limits only the answer, so
-    // send it unchanged.
-    if (
-      THINKING_BUDGET_SPLIT_LIMIT_MODELS.has(body.model) &&
-      body.thinking_budget !== undefined &&
-      body.thinking_budget !== null
-    ) {
-      const maxTokens =
-        promptPassthrough?.max_tokens ??
-        promptConfig.max_tokens ??
-        config.passthrough?.max_tokens ??
-        config.max_tokens;
-      if (maxTokens !== undefined) {
-        body.max_tokens = maxTokens;
-      }
+    const promptConfig = context?.prompt?.config;
+    const limit = requestedTokenLimit(
+      promptConfig?.passthrough,
+      promptConfig,
+      config.passthrough,
+      config,
+    );
+    if (!limit) {
       return result;
     }
 
-    // Otherwise max_tokens means max_completion_tokens, so send an explicit
-    // limit under that name.
-    const maxCompletionTokens =
-      promptPassthrough?.max_completion_tokens ??
-      promptPassthrough?.max_tokens ??
-      promptConfig.max_completion_tokens ??
-      promptConfig.max_tokens ??
-      config.passthrough?.max_completion_tokens ??
-      config.passthrough?.max_tokens ??
-      config.max_completion_tokens ??
-      config.max_tokens;
-    if (maxCompletionTokens !== undefined) {
-      body.max_completion_tokens = maxCompletionTokens;
+    // With a separate thinking budget, GLM-5.2's max_tokens caps only the answer.
+    const answerOnly =
+      body.model === 'glm-5.2' && body.thinking_budget != null && limit.field === 'max_tokens';
+    delete body.max_tokens;
+    delete body.max_completion_tokens;
+    if (limit.value !== null) {
+      body[answerOnly ? 'max_tokens' : 'max_completion_tokens'] = limit.value;
     }
     return result;
   }

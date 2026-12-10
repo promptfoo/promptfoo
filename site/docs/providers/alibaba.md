@@ -232,7 +232,11 @@ providers:
       max_completion_tokens: 8192 # Reasoning and answer combined
 ```
 
-Supported `reasoning_effort` values vary by model; see [Alibaba's Chat Completions reference](https://www.alibabacloud.com/help/en/model-studio/qwen-api-via-openai-chat-completions). To limit Qwen4 reasoning by tokens instead, set `passthrough.thinking_budget` and leave `reasoning_effort` unset. Qwen4 does not accept both in one request. When a `glm-5.2` request sets `passthrough.thinking_budget`, its `max_tokens` limits only the answer, so promptfoo sends it unchanged. Set `passthrough.enable_thinking: false` to turn thinking off on models that support both modes; `glm-5.3` always thinks.
+A prompt limit overrides the provider limit. Within either configuration, `passthrough` takes precedence. Set the limit to `null` to clear an inherited cap, including one from `OPENAI_MAX_COMPLETION_TOKENS`.
+
+With `glm-5.2`, setting `passthrough.thinking_budget` makes `max_tokens` an answer-only limit. Use `max_completion_tokens` to cap the combined total instead.
+
+Supported `reasoning_effort` values vary by model; see [Alibaba's Chat Completions reference](https://www.alibabacloud.com/help/en/model-studio/qwen-api-via-openai-chat-completions). Qwen4 accepts either `passthrough.thinking_budget` or `reasoning_effort`, not both. Set `passthrough.enable_thinking: false` to turn thinking off on models that support both modes; `glm-5.3` always thinks.
 
 Standard [OpenAI parameters](/docs/providers/openai/#configuring-parameters) (temperature, max_tokens) are supported. Base URL: `https://dashscope-intl.aliyuncs.com/compatible-mode/v1` (or `https://dashscope.aliyuncs.com/compatible-mode/v1` for the Beijing region).
 

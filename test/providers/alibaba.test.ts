@@ -1,267 +1,106 @@
-const { createErrorFirstLoggerModule } = await vi.hoisted(
-  async () => import('../factories/logger'),
-);
-
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearCache } from '../../src/cache';
+import { aroundEach, beforeEach, expect, it, vi } from 'vitest';
 import logger from '../../src/logger';
-import {
-  AlibabaChatCompletionProvider,
-  AlibabaEmbeddingProvider,
-} from '../../src/providers/alibaba';
-import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
-import { OpenAiEmbeddingProvider } from '../../src/providers/openai/embedding';
+import { loadApiProvider } from '../../src/providers';
+import { mockHttp } from './mockHttp';
+import { withoutCache } from './openai/shared';
+import { installTracerSpy } from './openai/tracing';
 
-import type { ProviderOptions } from '../../src/types/index';
-
-vi.mock('../../src/logger', () => createErrorFirstLoggerModule());
-vi.mock('../../src/providers/openai/chat', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    OpenAiChatCompletionProvider: vi.fn(),
-  };
+const send = mockHttp('OPENAI_');
+aroundEach(withoutCache);
+beforeEach(() => {
+  const warnings = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+  return () => warnings.mockRestore();
 });
-vi.mock('../../src/providers/openai/completion', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    OpenAiCompletionProvider: vi.fn(),
-  };
+const base = 'https://gateway.invalid/v1';
+const options = {
+  id: 'custom:customer-label',
+  env: { DASHSCOPE_API_KEY: 'scoped' },
+  config: { apiBaseUrl: base },
+};
+
+it('sends Alibaba chat to the configured gateway and traces the vendor despite a custom ID', async () => {
+  const spans = installTracerSpy();
+  const provider = await loadApiProvider('alibaba:qwen-max', { options });
+  send.mockResolvedValueOnce(Response.json({ choices: [{ message: { content: 'answer' } }] }));
+  expect((await provider.callApi('hello')).output).toBe('answer');
+  const [request] = send.mock.calls[0];
+  expect(request.url).toBe(base + '/chat/completions');
+  expect(request.headers.get('authorization')).toBe('Bearer scoped');
+  expect((await request.json()).model).toBe('qwen-max');
+  expect(spans[0].attributes['gen_ai.provider.name']).toBe('alibaba_cloud');
 });
-vi.mock('../../src/providers/openai/embedding', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    OpenAiEmbeddingProvider: vi.fn(),
-  };
+
+it('embeds with the current Alibaba model at the configured gateway', async () => {
+  const model = 'qwen3.7-text-embedding';
+  const provider = await loadApiProvider('alibaba:embedding:' + model, { options });
+  send.mockResolvedValueOnce(Response.json({ data: [{ embedding: [0.5] }] }));
+  expect((await provider.callEmbeddingApi!('hello')).embedding).toEqual([0.5]);
+  const [request] = send.mock.calls[0];
+  expect(request.url).toBe(base + '/embeddings');
+  expect(request.headers.get('authorization')).toBe('Bearer scoped');
+  expect(await request.json()).toMatchObject({ input: 'hello', model });
+  expect(logger.warn).not.toHaveBeenCalled();
 });
 
-describe('Alibaba Cloud Provider', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
+it('requires an Alibaba model name and warns on an unrecognized model', async () => {
+  await expect(loadApiProvider('alibaba:')).rejects.toThrow('Alibaba modelName is required');
+  await loadApiProvider('alibaba:unknown-model');
+  expect(logger.warn).toHaveBeenCalledWith(
+    expect.stringContaining('Unknown Alibaba Cloud model: unknown-model.'),
+  );
+});
 
-  afterEach(async () => {
-    await clearCache();
-  });
+it.each([
+  'qwen4-max',
+  'qwen3.8-max',
+  'qwen3.8-max-0902',
+  'qwen3.8-max-2026-09-02',
+  'qwen3.8-flash',
+  'qwen3.8-omni-flash',
+  'qwen3.8-2.4t-a95b',
+  'qwen3.8-27b',
+  'qwen3.7-max-2026-06-08',
+  'qwen3.7-plus',
+  'qwen3.7-plus-2026-05-26',
+  'qwen3.7-flash',
+  'qwen3.7-flash-2026-07-15',
+  'qwen3.6-plus',
+  'qwen3.6-27b',
+  'qwen3.5-plus-2026-04-20',
+  'qwen3.5-flash',
+  'qwen3.5-omni-plus',
+  'qwen3.5-omni-flash-2026-03-15',
+  'qwen-vl-ocr-2025-11-20',
+  'qwen3.5-ocr',
+  'qwen3-coder-next',
+  'qwen-mt-flash',
+  'qwen-mt-lite',
+  'qwen-plus-character',
+  'qwen2-vl-72b-instruct',
+  'deepseek-v4.1-flash-1017',
+  'deepseek-v4.1-flash',
+  'deepseek-v4-flash-0731',
+  'deepseek-v4-pro-0813',
+  'deepseek-v3.2',
+  'kimi-k3.1-pro',
+  'kimi-k3',
+  'kimi/kimi-k3',
+  'kimi-k2.7-code',
+  'kimi-k2.5',
+  'glm-5.3',
+  'glm-5.3-prime',
+  'ZHIPU/GLM-5.3',
+  'glm-5.2',
+  'glm-5.2-fast-preview',
+  'ZHIPU/GLM-5.2',
+  'glm-5.1',
+  'glm-5',
+  'MiniMax-M2.5',
+  'mindlab/macaron-v1.1-venti-pro',
+  'mindlab/macaron-v1-tall',
+])('loads the recognized model %s without a warning', async (modelName) => {
+  const provider = await loadApiProvider('alibaba:' + modelName);
+  expect(provider.id()).toBe(modelName);
 
-  describe('AlibabaChatCompletionProvider', () => {
-    it('should create provider for flagship models', () => {
-      const provider = new AlibabaChatCompletionProvider('qwen-max', {});
-
-      expect(provider).toBeInstanceOf(OpenAiChatCompletionProvider);
-      expect(OpenAiChatCompletionProvider).toHaveBeenCalledWith(
-        'qwen-max',
-        expect.objectContaining({
-          config: expect.objectContaining({
-            apiBaseUrl: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
-            apiKeyEnvar: 'DASHSCOPE_API_KEY',
-          }),
-        }),
-      );
-    });
-
-    it('uses Alibaba as its telemetry provider independently of the configured provider ID', () => {
-      const provider = new AlibabaChatCompletionProvider('qwen-max', {
-        id: 'custom:customer-label',
-      } as ProviderOptions);
-
-      expect((provider as any).getGenAISystem()).toBe('alibaba');
-    });
-
-    it('should create provider for visual language models', () => {
-      const provider = new AlibabaChatCompletionProvider('qwen-vl-max', {});
-
-      expect(provider).toBeInstanceOf(OpenAiChatCompletionProvider);
-      expect(OpenAiChatCompletionProvider).toHaveBeenCalledWith(
-        'qwen-vl-max',
-        expect.objectContaining({
-          config: expect.objectContaining({
-            apiBaseUrl: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
-            apiKeyEnvar: 'DASHSCOPE_API_KEY',
-          }),
-        }),
-      );
-    });
-
-    it.each([
-      'qwen4-max',
-      'qwen3.8-max',
-      'qwen3.8-max-0902',
-      'qwen3.8-max-2026-09-02',
-      'qwen3.8-flash',
-      'qwen3.8-omni-flash',
-      'qwen3.8-27b',
-      'qwen3.8-2.4t-a95b',
-      'qwen3.6-27b',
-      'qwen3.5-plus-2026-04-20',
-      'qwen3.5-omni-plus',
-      'qwen3.5-omni-flash-2026-03-15',
-      'qwen3.5-ocr',
-      'qwen-vl-ocr-2025-11-20',
-      'qwen-mt-flash',
-      'qwen-mt-lite',
-      'qwen-plus-character',
-      'qwen2-vl-72b-instruct',
-      'qwen3.7-max-2026-06-08',
-      'qwen3.7-plus',
-      'qwen3.7-plus-2026-05-26',
-      'qwen3.7-flash',
-      'qwen3.7-flash-2026-07-15',
-      'qwen3.6-plus',
-      'qwen3.5-flash',
-      'qwen3-coder-next',
-      'deepseek-v4.1-flash',
-      'deepseek-v4.1-flash-1017',
-      'deepseek-v4-pro-0813',
-      'deepseek-v4-flash-0731',
-      'deepseek-v3.2',
-      'kimi-k3.1-pro',
-      'kimi-k3',
-      'kimi/kimi-k3',
-      'kimi-k2.7-code',
-      'kimi-k2.5',
-      'glm-5.3',
-      'glm-5.3-prime',
-      'glm-5.2',
-      'glm-5.2-fast-preview',
-      'glm-5.1',
-      'glm-5',
-      'ZHIPU/GLM-5.3',
-      'ZHIPU/GLM-5.2',
-      'MiniMax-M2.5',
-      'mindlab/macaron-v1.1-venti-pro',
-      'mindlab/macaron-v1-tall',
-    ])('should recognize refreshed model id %s', (modelName) => {
-      new AlibabaChatCompletionProvider(modelName, {});
-
-      expect(logger.warn).not.toHaveBeenCalled();
-    });
-
-    it('should throw error when no model specified', () => {
-      expect(() => new AlibabaChatCompletionProvider('')).toThrow('Alibaba modelName is required');
-    });
-
-    it('should warn but not throw for unknown model', () => {
-      // Unknown models now only warn, they don't throw errors
-      const provider = new AlibabaChatCompletionProvider('unknown-model', {});
-      expect(provider).toBeInstanceOf(OpenAiChatCompletionProvider);
-      expect(logger.warn).toHaveBeenCalledWith(
-        expect.stringContaining('Unknown Alibaba Cloud model: unknown-model.'),
-      );
-    });
-
-    it('should pass through environment variables', () => {
-      const provider = new AlibabaChatCompletionProvider('qwen-max', {
-        env: {
-          DASHSCOPE_API_KEY: 'test-key',
-        },
-      } as ProviderOptions);
-
-      expect(provider).toBeInstanceOf(OpenAiChatCompletionProvider);
-      expect(OpenAiChatCompletionProvider).toHaveBeenCalledWith(
-        'qwen-max',
-        expect.objectContaining({
-          env: expect.objectContaining({
-            DASHSCOPE_API_KEY: 'test-key',
-          }),
-        }),
-      );
-    });
-
-    it('should allow custom API base URL', () => {
-      const customBaseUrl = 'https://dashscope.aliyuncs.com/api/v1';
-      const provider = new AlibabaChatCompletionProvider('qwen-max', {
-        config: {
-          apiBaseUrl: customBaseUrl,
-        },
-      });
-
-      expect(provider).toBeInstanceOf(OpenAiChatCompletionProvider);
-      expect(OpenAiChatCompletionProvider).toHaveBeenCalledWith(
-        'qwen-max',
-        expect.objectContaining({
-          config: expect.objectContaining({
-            apiBaseUrl: customBaseUrl,
-          }),
-        }),
-      );
-    });
-  });
-
-  describe('AlibabaEmbeddingProvider', () => {
-    it('recognizes the Qwen3.7 text embedding model', () => {
-      new AlibabaEmbeddingProvider('qwen3.7-text-embedding');
-      expect(logger.warn).not.toHaveBeenCalled();
-      expect(OpenAiEmbeddingProvider).toHaveBeenCalledWith(
-        'qwen3.7-text-embedding',
-        expect.objectContaining({
-          config: expect.objectContaining({ apiKeyEnvar: 'DASHSCOPE_API_KEY' }),
-        }),
-      );
-    });
-
-    it('should create provider for embedding models', () => {
-      const provider = new AlibabaEmbeddingProvider('text-embedding-v3', {});
-
-      expect(provider).toBeInstanceOf(OpenAiEmbeddingProvider);
-      expect(OpenAiEmbeddingProvider).toHaveBeenCalledWith(
-        'text-embedding-v3',
-        expect.objectContaining({
-          config: expect.objectContaining({
-            apiBaseUrl: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
-            apiKeyEnvar: 'DASHSCOPE_API_KEY',
-          }),
-        }),
-      );
-    });
-
-    it('should throw error when no model specified', () => {
-      expect(() => new AlibabaEmbeddingProvider('')).toThrow('Alibaba modelName is required');
-    });
-
-    it('should warn but not throw for unknown model', () => {
-      // Unknown models now only warn, they don't throw errors
-      const provider = new AlibabaEmbeddingProvider('unknown-model', {});
-      expect(provider).toBeInstanceOf(OpenAiEmbeddingProvider);
-      expect(logger.warn).toHaveBeenCalledWith(
-        expect.stringContaining('Unknown Alibaba Cloud model: unknown-model.'),
-      );
-    });
-
-    it('should pass through environment variables', () => {
-      const provider = new AlibabaEmbeddingProvider('text-embedding-v3', {
-        env: {
-          DASHSCOPE_API_KEY: 'test-key',
-        },
-      } as ProviderOptions);
-
-      expect(provider).toBeInstanceOf(OpenAiEmbeddingProvider);
-      expect(OpenAiEmbeddingProvider).toHaveBeenCalledWith(
-        'text-embedding-v3',
-        expect.objectContaining({
-          env: expect.objectContaining({
-            DASHSCOPE_API_KEY: 'test-key',
-          }),
-        }),
-      );
-    });
-
-    it('should allow custom API base URL', () => {
-      const customBaseUrl = 'https://dashscope.aliyuncs.com/api/v1';
-      const provider = new AlibabaEmbeddingProvider('text-embedding-v3', {
-        config: {
-          apiBaseUrl: customBaseUrl,
-        },
-      });
-
-      expect(provider).toBeInstanceOf(OpenAiEmbeddingProvider);
-      expect(OpenAiEmbeddingProvider).toHaveBeenCalledWith(
-        'text-embedding-v3',
-        expect.objectContaining({
-          config: expect.objectContaining({
-            apiBaseUrl: customBaseUrl,
-          }),
-        }),
-      );
-    });
-  });
+  expect(logger.warn).not.toHaveBeenCalled();
 });

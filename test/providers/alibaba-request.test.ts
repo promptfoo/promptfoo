@@ -1,33 +1,22 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fetchWithCache } from '../../src/cache';
+import { aroundEach, describe, expect, it, onTestFinished } from 'vitest';
 import { AlibabaChatCompletionProvider } from '../../src/providers/alibaba';
 import { mockProcessEnv } from '../util/utils';
+import { mockHttp } from './mockHttp';
+import { withoutCache } from './openai/shared';
 
 import type { OpenAiCompletionOptions } from '../../src/providers/openai/types';
 import type { CallApiContextParams } from '../../src/types/index';
 
-vi.mock('../../src/cache', async (importOriginal) => ({
-  ...(await importOriginal()),
-  fetchWithCache: vi.fn(),
-}));
-
-let restoreEnv: () => void;
-beforeEach(() => {
-  vi.resetAllMocks();
-  restoreEnv = mockProcessEnv({
-    DASHSCOPE_API_KEY: undefined,
-    OPENAI_MAX_TOKENS: undefined,
-    OPENAI_MAX_COMPLETION_TOKENS: undefined,
-    OPENAI_TEMPERATURE: undefined,
-  });
-});
-afterEach(() => restoreEnv());
+const send = mockHttp('OPENAI_');
+aroundEach(withoutCache);
 
 function makeProvider(modelName: string, config: OpenAiCompletionOptions = {}) {
   return new AlibabaChatCompletionProvider(modelName, { config: { apiKey: 'fixture', ...config } });
 }
 
-function promptContext(config: OpenAiCompletionOptions): CallApiContextParams {
+function promptContext(
+  config: NonNullable<CallApiContextParams['prompt']>['config'],
+): CallApiContextParams {
   return { vars: {}, prompt: { raw: 'Hello', label: 'fixture', config } };
 }
 
@@ -61,6 +50,12 @@ describe('Alibaba Qwen4 request body', () => {
 
   it.each([
     [{ max_tokens: 4096 }, {}, 4096],
+    [{ max_tokens: 4096 }, { max_tokens: 0 }, 0],
+    [
+      { max_completion_tokens: 2048 },
+      { max_completion_tokens: 1024, passthrough: { max_tokens: 512 } },
+      512,
+    ],
     [{ passthrough: { max_tokens: 2048 } }, {}, 2048],
     [{ max_tokens: 4096, passthrough: { max_completion_tokens: 900 } }, {}, 900],
     [{ max_completion_tokens: 8192 }, { max_tokens: 512 }, 512],
@@ -79,13 +74,45 @@ describe('Alibaba Qwen4 request body', () => {
   );
 
   it('uses OPENAI_MAX_COMPLETION_TOKENS but not OPENAI_MAX_TOKENS', async () => {
-    restoreEnv();
-    restoreEnv = mockProcessEnv({ OPENAI_MAX_TOKENS: '12', OPENAI_MAX_COMPLETION_TOKENS: '3000' });
+    onTestFinished(
+      mockProcessEnv({ OPENAI_MAX_TOKENS: '12', OPENAI_MAX_COMPLETION_TOKENS: '3000' }),
+    );
 
     const { body } = await makeProvider('qwen4-max').getOpenAiBody('Hello');
 
     expect(body.max_completion_tokens).toBe(3000);
     expect(body).not.toHaveProperty('max_tokens');
+  });
+
+  it.each([
+    ['qwen4-max', { max_tokens: null }],
+    ['qwen4-max', { max_completion_tokens: null }],
+    ['qwen4-max', { passthrough: { max_tokens: null } }],
+    ['qwen4-max', { max_tokens: 512, passthrough: { max_completion_tokens: null } }],
+    ['glm-5.2', { max_tokens: null }],
+    ['glm-5.2', { passthrough: { thinking_budget: 2048, max_tokens: null } }],
+    ['glm-5.2', { passthrough: { thinking_budget: 2048, max_completion_tokens: null } }],
+  ] as const)('clears inherited and environment limits for %s with %j', async (model, prompt) => {
+    onTestFinished(mockProcessEnv({ OPENAI_MAX_COMPLETION_TOKENS: '3000' }));
+    const config = { max_tokens: 1024, passthrough: { thinking_budget: 2048 } };
+    const { body } = await makeProvider(model, config).getOpenAiBody(
+      'Hello',
+      promptContext(prompt),
+    );
+    expect(body).not.toHaveProperty('max_completion_tokens');
+    expect(body).not.toHaveProperty('max_tokens');
+  });
+
+  it('uses only the answer cap when the prompt overrides a GLM total limit', async () => {
+    const client = makeProvider('glm-5.2', { max_completion_tokens: 6000 });
+    const { body } = await client.getOpenAiBody(
+      'Hello',
+      promptContext({
+        passthrough: { thinking_budget: 2048, max_tokens: 512 },
+      }),
+    );
+    expect(body).toMatchObject({ thinking_budget: 2048, max_tokens: 512 });
+    expect(body).not.toHaveProperty('max_completion_tokens');
   });
 
   it('applies Qwen4 rules when passthrough selects a Qwen4 model', async () => {
@@ -180,8 +207,8 @@ describe('Alibaba-hosted models whose max_tokens includes reasoning', () => {
 
 describe('Alibaba Qwen4 responses', () => {
   it('returns reasoning, answer, token usage and configured cost', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValueOnce({
-      data: {
+    send.mockResolvedValueOnce(
+      Response.json({
         id: 'chatcmpl-fixture',
         object: 'chat.completion',
         model: 'qwen4-max',
@@ -203,11 +230,8 @@ describe('Alibaba Qwen4 responses', () => {
           prompt_tokens_details: { cached_tokens: 1000, text_tokens: 1234 },
           completion_tokens_details: { reasoning_tokens: 1500, text_tokens: 1700 },
         },
-      },
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-    });
+      }),
+    );
 
     const result = await makeProvider('qwen4-max', {
       inputCost: 1.5 / 1e6,
@@ -224,26 +248,28 @@ describe('Alibaba Qwen4 responses', () => {
     });
     expect(result.cost).toBeCloseTo((1234 * 1.5 + 1700 * 4.5) / 1e6, 12);
 
-    const [url, request] = vi.mocked(fetchWithCache).mock.calls[0];
-    expect(url).toBe('https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions');
-    const sentBody = JSON.parse(String((request as RequestInit).body));
+    const [request] = send.mock.calls[0];
+    expect(request.url).toBe(
+      'https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions',
+    );
+    const sentBody = await request.json();
     expect(sentBody).toMatchObject({ model: 'qwen4-max', temperature: 0 });
     expect(sentBody).not.toHaveProperty('max_tokens');
   });
 
   it('surfaces DashScope errors without a cost', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValueOnce({
-      data: {
-        error: {
-          message: 'Setting both reasoning_effort and thinking_budget is not supported.',
-          type: 'invalid_request_error',
-          code: 'invalid_parameter_error',
+    send.mockResolvedValueOnce(
+      Response.json(
+        {
+          error: {
+            message: 'Setting both reasoning_effort and thinking_budget is not supported.',
+            type: 'invalid_request_error',
+            code: 'invalid_parameter_error',
+          },
         },
-      },
-      cached: false,
-      status: 400,
-      statusText: 'Bad Request',
-    });
+        { status: 400, statusText: 'Bad Request' },
+      ),
+    );
 
     const result = await makeProvider('qwen4-max', {
       reasoning_effort: 'high',
