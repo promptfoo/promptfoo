@@ -13,7 +13,7 @@ afterEach(() => {
 it('generates assertions that grade structured JSON in safe mode', async () => {
   vi.useFakeTimers();
   onTestFinished(mockProcessEnv({ PROMPTFOO_SAFE_MODE: 'true' }));
-  vi.spyOn(synthesis, 'synthesizeFromTestSuite').mockResolvedValue([{ item: 'fixture' }]);
+  vi.spyOn(synthesis, 'synthesizeFromTestSuite').mockResolvedValueOnce([{ item: 'fixture' }]);
   const tool = vi.fn();
   registerGenerateTestCasesTool({ tool } as unknown as McpServer);
 
