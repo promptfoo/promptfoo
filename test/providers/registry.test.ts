@@ -41,12 +41,26 @@ describe('Bedrock Runtime OpenAI API routing', () => {
   it.each([
     ['chat', 'BedrockRuntimeChatProvider', 'openai.gpt-oss-120b-1:0'],
     ['responses', 'BedrockRuntimeResponsesProvider', 'us.openai.gpt-5.6-sol'],
+    ['chat', 'BedrockRuntimeChatProvider', 'global.amazon.ergo-1.0'],
+    ['responses', 'BedrockRuntimeResponsesProvider', 'us.amazon.ergo-1.0'],
   ])('routes runtime:%s with supported model IDs', async (api, name, model) => {
     const provider = await loadApiProvider(`bedrock:runtime:${api}:${model}`, {
       options: { config: { region: 'us-east-1', apiKey: 'fixture' } },
     });
     expect(provider.constructor.name).toBe(name);
     expect(provider.id()).toBe(`bedrock:runtime:${api}:${model}`);
+  });
+
+  it.each([
+    ['bedrock:amazon.ergo-1.0', 'cross-region inference profile'],
+    ['bedrock:converse:eu.amazon.ergo-1.0', 'cross-region inference profile'],
+    ['bedrock:mantle:us.amazon.ergo-1.0', 'bedrock:runtime:chat:us.amazon.ergo-1.0'],
+    [
+      'bedrock:responses:global.amazon.ergo-1.0',
+      'bedrock:runtime:responses:global.amazon.ergo-1.0',
+    ],
+  ])('suggests a Runtime profile for %s', async (id, message) => {
+    await expect(loadApiProvider(id)).rejects.toThrow(message);
   });
 
   it.each([

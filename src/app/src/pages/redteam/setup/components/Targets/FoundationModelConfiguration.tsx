@@ -6,7 +6,7 @@ import { Label } from '@app/components/ui/label';
 import { NumberInput } from '@app/components/ui/number-input';
 import {
   type BedrockApiMode,
-  getBedrockRuntimeModelError,
+  getBedrockModelRouteError,
   getBedrockTextRoute,
   isBedrockAnthropicMessagesModel,
   isBedrockGptOssResponsesModel,
@@ -154,7 +154,7 @@ const BEDROCK_API_HELP: Record<BedrockApiMode, string> = {
   'runtime-chat':
     'Uses OpenAI-compatible Chat Completions on Bedrock Runtime with Runtime model IDs.',
   'runtime-responses':
-    'Uses OpenAI-compatible Responses on Bedrock Runtime. Background inference and server-side tools are unavailable.',
+    'Uses OpenAI-compatible Responses on Bedrock Runtime. For background inference, choose Mantle Responses.',
 };
 
 interface MCPServerConfig {
@@ -197,11 +197,9 @@ const getBedrockApiError = (apiMode: BedrockApiMode, modelId: string): string | 
   if (!modelId) {
     return 'Enter a model ID.';
   }
-  if (apiMode === 'runtime-chat' || apiMode === 'runtime-responses') {
-    const error = getBedrockRuntimeModelError(apiMode, modelId);
-    if (error) {
-      return error;
-    }
+  const modelError = getBedrockModelRouteError(apiMode, modelId);
+  if (modelError) {
+    return modelError;
   }
   if (apiMode !== 'chat' && isRejectedPrefixedMythosId(modelId)) {
     return 'Mythos 5 requires the bare anthropic.claude-mythos-5 ID and Anthropic Messages API.';
@@ -310,6 +308,17 @@ const FoundationModelConfiguration = ({
   const hasAlternateTokenLimit = tokenLimitFields.some(
     (field) => field !== tokenLimitKey && selectedTarget.config?.[field] !== undefined,
   );
+  const tokenRoute = getVertexTokenRoute(selectedTarget.id, selectedTarget.config);
+  const useVertexHost = providerType === 'vertex' && tokenRoute !== 'interactions';
+  const { apiHost, apiBaseUrl } = selectedTarget.config ?? {};
+  const usesVertexEndpoint =
+    providerType === 'vertex' || (tokenRoute === 'interactions' && selectedTarget.config?.vertexai);
+  const usesHostAlias =
+    usesNativeGoogleTokenLimit(selectedTarget.id) || isVertexTextTarget(selectedTarget.id)
+      ? apiHost && (!usesVertexEndpoint || !apiBaseUrl)
+      : false;
+  const hostUrl = /^https?:\/\//i.test(apiHost) ? apiHost : `https://${apiHost}`;
+  const baseUrl = usesHostAlias ? hostUrl : apiBaseUrl;
   const lastEditedTarget = useRef<{ id: string; providerType: string } | undefined>(undefined);
   const isBedrockHttpApi =
     bedrockApiMode === 'responses' ||
@@ -456,6 +465,27 @@ const FoundationModelConfiguration = ({
       destination.value === undefined &&
       tokenLimit != null &&
       destinationRoute !== getVertexTokenRoute(sourceId, selectedTarget.config);
+    // A Gemini passthrough may shadow a different nested cap that would
+    // otherwise take precedence on the new Vertex adapter.
+    if (
+      ownsNative &&
+      providerType === 'vertex' &&
+      sourceIsNative &&
+      destination.native &&
+      getVertexTokenRoute(sourceId) === 'gemini' &&
+      (destinationRoute === 'claude' || destinationRoute === 'llama') &&
+      tokenLimit != null &&
+      selectedTarget.config?.passthrough?.generationConfig
+    ) {
+      const config = withVertexTokenLimit(sourceTarget, undefined);
+      updateCustomTarget(
+        'config',
+        withVertexTokenLimit({ ...selectedTarget, id, config }, tokenLimit),
+      );
+      lastEditedTarget.current = { id, providerType };
+      updateCustomTarget('id', id);
+      return;
+    }
     // An uncapped source must not erase existing native destination settings.
     if (
       (tokenLimitKey !== destination.key || hasCompetingLimit || fillsMissingNativeLimit) &&
@@ -762,9 +792,9 @@ const FoundationModelConfiguration = ({
             <p id="bedrock-model-help" className="text-sm text-muted-foreground">
               {bedrockApiMode === 'runtime-responses' || bedrockApiMode === 'runtime-chat' ? (
                 <>
-                  Closed OpenAI GPT models require a system inference profile, such as{' '}
-                  <code>us.openai.gpt-5.6-sol</code> or <code>global.openai.gpt-5.6-sol</code>.
-                  Other models use their Runtime model IDs.
+                  Enter a Runtime model ID or system inference profile. Amazon Ergo and closed
+                  OpenAI GPT models require a profile such as <code>us.amazon.ergo-1.0</code> or{' '}
+                  <code>global.openai.gpt-5.6-sol</code>.
                 </>
               ) : (
                 <>
@@ -1008,7 +1038,9 @@ const FoundationModelConfiguration = ({
                 min={isBedrock ? 0 : 1}
                 value={tokenLimit}
                 onChange={(value) => {
-                  if (providerType === 'vertex' && value === undefined) {
+                  if (tokenRoute === 'claude') {
+                    updateCustomTarget('config', withVertexTokenLimit(selectedTarget, value));
+                  } else if (providerType === 'vertex' && value === undefined) {
                     updateCustomTarget('config', withVertexTokenLimit(selectedTarget, undefined));
                   } else if (value === undefined && !isBedrock) {
                     // A saved provider can reopen without its original Vertex editor context.
@@ -1058,13 +1090,37 @@ const FoundationModelConfiguration = ({
               </div>
             )}
 
-            {(!isBedrock || isBedrockHttpApi) && (
+            {useVertexHost && (
+              <div className="space-y-2">
+                <Label htmlFor="vertex-api-host">API Host</Label>
+                <Input
+                  id="vertex-api-host"
+                  value={selectedTarget.config?.apiHost ?? ''}
+                  onChange={(event) => {
+                    const host = event.target.value
+                      .trim()
+                      .replace(/^https:\/\//i, '')
+                      .replace(/([^:])\/+$/, '$1');
+                    const { apiBaseUrl: _legacyUrl, ...config } = selectedTarget.config;
+                    updateCustomTarget('config', { ...config, apiHost: host || undefined });
+                  }}
+                  placeholder="aiplatform.googleapis.com"
+                  aria-describedby="vertex-api-host-help"
+                />
+                <p id="vertex-api-host-help" className="text-sm text-muted-foreground">
+                  {selectedTarget.config?.apiBaseUrl && !selectedTarget.config?.apiHost
+                    ? 'Enter the host from your saved API Base URL here to use it with Vertex AI.'
+                    : 'Enter a hostname for a custom Vertex AI endpoint. Promptfoo connects over HTTPS and appends the API path.'}
+                </p>
+              </div>
+            )}
+            {!useVertexHost && (!isBedrock || isBedrockHttpApi) && (
               <div className="space-y-2">
                 <Label htmlFor="api-base-url">API Base URL</Label>
                 <Input
                   id="api-base-url"
                   type="url"
-                  value={selectedTarget.config?.apiBaseUrl ?? ''}
+                  value={baseUrl ?? ''}
                   onChange={(e) => updateCustomTarget('apiBaseUrl', e.target.value || undefined)}
                   placeholder={providerInfo.endpointPlaceholder}
                 />
