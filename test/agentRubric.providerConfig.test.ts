@@ -8,6 +8,7 @@ import { getEnvString } from '../src/envars';
 import { matchesAgentRubric } from '../src/matchers/agent';
 import { evaluate } from '../src/node/evaluate';
 import * as cloudUtils from '../src/util/cloud';
+import { renderGradingProviderConfig } from '../src/util/render';
 import { mockProcessEnv } from './util/utils';
 
 import type { EvaluateTestSuite, ProviderOptions } from '../src/types/index';
@@ -490,4 +491,32 @@ describe('agent-rubric per-case provider config', () => {
     expect(row.error).not.toContain('must-not-appear');
     expect(configs).toHaveLength(0);
   });
+});
+
+it('retains inherited defaults when rendering a grader workspace', () => {
+  const config = Object.assign(Object.create({ sandbox_mode: 'read-only' }), {
+    working_dir: './evidence/{{trace_id}}',
+  });
+  expect(renderGradingProviderConfig(config, { trace_id: 'abc' })).toEqual({
+    sandbox_mode: 'read-only',
+    working_dir: './evidence/abc',
+  });
+});
+
+it('reuses a configured grader referenced by its cloud ID', async () => {
+  const id = 'promptfoo://provider/12345678-1234-1234-1234-123456789abc';
+  const cloud = vi
+    .spyOn(cloudUtils, 'getProviderFromCloud')
+    .mockRejectedValue(new Error('unexpected lookup'));
+  const callApi = vi.fn(async () => ({
+    output: JSON.stringify({ pass: true, score: 1, reason: 'local' }),
+  }));
+  const suite = makeSuite('assertion');
+  suite.providers = [{ id: () => graderId, label: id, callApi }];
+  const tests = suite.tests as Array<{ assert: Array<{ provider: unknown }> }>;
+  tests[0].assert[0].provider = id;
+  const result = await evaluate(suite, { cache: false });
+  expect(cloud).not.toHaveBeenCalled();
+  expect(callApi).toHaveBeenCalledTimes(4);
+  expect((await result.toEvaluateSummary()).results.every((row) => row.success)).toBe(true);
 });

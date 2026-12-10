@@ -43,7 +43,12 @@ import {
   openaiToolChoiceToBedrock,
   shouldBustProviderCache,
 } from '../shared';
-import { AwsBedrockGenericProvider, type BedrockOptions, createBedrockCacheKeyHash } from './base';
+import {
+  AwsBedrockGenericProvider,
+  type BedrockOptions,
+  createBedrockCacheKeyHash,
+  missingGuardrailResult,
+} from './base';
 import { prepareClientForCache } from './cacheIdentity';
 import {
   applyNovaConverseReasoning,
@@ -1270,6 +1275,9 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       if (cachedResponse) {
         logger.debug('Returning cached response');
         const parsed = JSON.parse(cachedResponse as string) as ConverseCommandOutput;
+        if (converseInput.guardrailConfig && !parsed.stopReason) {
+          return { ...missingGuardrailResult('stopReason'), cached: true };
+        }
         const result = await this.parseResponse(parsed, toolsDisabled, betweenToolsThinking);
         return { ...result, cached: true };
       }
@@ -1283,6 +1291,20 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       response = await client.send(command);
     } catch (err) {
       return converseError(err);
+    }
+
+    // Bedrock signals intervention through stopReason. A normal stop needs no trace.
+    // Reject incomplete guarded responses before caching or executing tools.
+    if (converseInput.guardrailConfig && !response.stopReason) {
+      return {
+        ...missingGuardrailResult('stopReason'),
+        ...this.getBilling(
+          response.usage,
+          response.serviceTier?.type
+            ? { type: response.serviceTier.type }
+            : this.config.serviceTier,
+        ),
+      };
     }
 
     // Cache the response
@@ -1796,6 +1818,10 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
             }
           }
         }
+      }
+
+      if (converseInput.guardrailConfig && !stopReason) {
+        return { ...missingGuardrailResult('stopReason'), ...this.getBilling(usage, billedTier) };
       }
 
       // Format tool use blocks for output (same as non-streaming)

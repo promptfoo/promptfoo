@@ -105,6 +105,26 @@ export function getVertexApiHostForRegion(region: string): string {
   return `${region}-aiplatform.googleapis.com`;
 }
 
+/** Validate provider-owned destinations before requesting credentials or attaching headers. */
+export function getVertexGatewayUrl(value: string, kind: 'host' | 'baseUrl'): string {
+  const input = /^https?:\/\//i.test(value) ? value : `https://${value}`;
+  const url = URL.parse(input);
+  if (
+    !url ||
+    !/^https?:\/\/[^/]/i.test(input) ||
+    /[?#\\\s]/.test(value) ||
+    url.username ||
+    url.password ||
+    (kind === 'host' && (url.protocol !== 'https:' || url.pathname.replace(/\/+$/, ''))) ||
+    (value.includes('://') && !/^https?:\/\//i.test(value))
+  ) {
+    throw new Error(
+      'Invalid Vertex endpoint. Use apiHost for a hostname or apiBaseUrl for a gateway URL without credentials, query or fragment.',
+    );
+  }
+  return url.href.replace(/\/+$/, '');
+}
+
 const GEMINI_4_ARGON_COST = {
   input: 4.0 / 1e6,
   output: 20.0 / 1e6,

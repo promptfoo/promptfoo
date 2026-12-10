@@ -212,6 +212,12 @@ async function resolveGradingProvider(
   deferConfigTemplates = false,
 ): Promise<GradingConfig['provider']> {
   if (deferConfigTemplates && !isApiProvider(provider) && !isProviderTypeMap(provider)) {
+    if (typeof provider === 'string') {
+      const configured = resolveConfiguredProviderReference(provider, providerMap);
+      if (isApiProvider(configured)) {
+        return configured;
+      }
+    }
     const ref = normalizeProviderRef(provider);
     if ('loadProviderPath' in ref) {
       const options = 'loadOptions' in ref ? ref.loadOptions : { id: ref.loadProviderPath };
@@ -397,7 +403,14 @@ async function evaluateWithEnv(testSuite: EvaluateTestSuite, options: InternalEv
   );
   const author = getAuthor(suiteAuthor);
   const evalRecord = testSuiteConfig.writeLatestResults
-    ? await Eval.create(unifiedConfig, constructedTestSuite.prompts, { author })
+    ? await Eval.create(unifiedConfig, constructedTestSuite.prompts, {
+        author,
+        runtimeOptions: {
+          providerSelectorMode: 'runtime-first',
+          repeat: options.repeat,
+          filterRange: options.filterRange,
+        },
+      })
     : new Eval(unifiedConfig, { author });
 
   const ret = await cache.withCacheEnabled(options.cache === false ? false : undefined, () =>

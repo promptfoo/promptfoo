@@ -212,8 +212,7 @@ export function renderGradingProviderConfig(
     ...vars,
     env: { ...engine.getGlobal('env'), ...env },
   };
-  const renderedConfig = { ...config };
-  for (const [key, value] of Object.entries(config)) {
+  return mapObjectValues(config, (key, value) => {
     if (typeof value === 'string') {
       let rendered: string;
       try {
@@ -230,11 +229,8 @@ export function renderGradingProviderConfig(
           `Invalid agent-rubric provider config in "${key}": the rendered value contains template syntax that a provider could interpret again.`,
         );
       }
-      renderedConfig[key] = rendered;
-    } else {
-      // Preserve the loader's existing env-only behavior for nested objects/arrays.
-      renderedConfig[key] = renderEnvOnlyInObject(value, env);
+      return rendered;
     }
-  }
-  return renderedConfig;
+    return renderEnvOnlyInObject(value, env);
+  });
 }
