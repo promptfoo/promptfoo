@@ -144,25 +144,21 @@ export default function VerticalSuiteCard({
       className={cn(
         'overflow-hidden rounded-lg border-2 transition-all',
         isLocked
-          ? 'border-amber-500/30 hover:border-amber-500/50'
+          ? 'border-border'
           : allSelected
             ? 'border-primary hover:border-primary'
             : someSelected
               ? 'border-primary/30 hover:border-primary/50'
               : 'border-border hover:border-primary/20',
-        isLocked ? 'bg-gradient-to-br from-amber-500/[0.03] to-transparent' : 'bg-background',
-        isLocked
-          ? 'hover:shadow-amber-500/15'
-          : allSelected
-            ? 'hover:shadow-primary/15'
-            : 'hover:shadow-sm',
+        'bg-background',
+        isLocked ? 'shadow-none' : allSelected ? 'hover:shadow-primary/15' : 'hover:shadow-sm',
       )}
     >
       {/* Header */}
       <div
         className={cn(
           'p-6',
-          isLocked ? 'bg-amber-500/[0.04]' : 'bg-primary/[0.02]',
+          !isLocked && 'bg-primary/[0.02]',
           expanded && 'border-b border-border',
         )}
       >
@@ -179,9 +175,9 @@ export default function VerticalSuiteCard({
               {isLocked && (
                 <Tooltip>
                   <TooltipTrigger asChild>
-                    <Badge className="h-6 gap-1 bg-gradient-to-r from-amber-500 to-amber-600 text-[0.65rem] font-bold tracking-wider text-white shadow-md">
+                    <Badge variant="outline" className="gap-1 text-muted-foreground">
                       <Lock className="size-3" />
-                      ENTERPRISE
+                      Enterprise
                     </Badge>
                   </TooltipTrigger>
                   <TooltipContent>
@@ -291,10 +287,7 @@ export default function VerticalSuiteCard({
                 <>
                   <Tooltip>
                     <TooltipTrigger asChild>
-                      <Button
-                        onClick={handleUpgradeClick}
-                        className="gap-2 bg-gradient-to-r from-amber-500 to-amber-600 px-4 py-2 font-semibold text-white shadow-md hover:from-amber-600 hover:to-amber-700 hover:shadow-lg"
-                      >
+                      <Button onClick={handleUpgradeClick} variant="outline" className="gap-2">
                         <Lock className="size-4" />
                         Upgrade to Enterprise
                       </Button>
@@ -381,7 +374,6 @@ export default function VerticalSuiteCard({
                                 ? 'border-destructive bg-destructive/[0.04] hover:bg-destructive/[0.06]'
                                 : 'border-primary bg-primary/[0.04] hover:bg-primary/[0.06]'
                               : 'border-border',
-                            isLocked && 'hover:border-amber-500/20 hover:bg-amber-500/[0.04]',
                           )}
                         >
                           <div className="flex items-center gap-2">
