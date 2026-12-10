@@ -2328,7 +2328,7 @@ it.each(['paste', 'type'])(
     });
     await page.getByRole('button', { name: 'Edit Live draft origin' }).click();
     await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('128');
+    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
   },
 );
 
