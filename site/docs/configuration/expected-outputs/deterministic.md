@@ -295,7 +295,7 @@ See [`is-sql`](#is-sql) for advanced usage, including specific database types an
 
 ### Cost
 
-The `cost` assertion checks whether the cost reported by the selected provider is at or below a specified threshold.
+The `cost` assertion checks whether the cost reported by the selected provider is at or below a specified threshold. Missing, negative, or non-finite costs produce an error for both `cost` and `not-cost`.
 
 This requires the provider to return cost information; an unknown cost cannot be checked. Use `--no-cache` when comparing fresh inference costs, because response-cache cost reporting depends on the provider.
 
@@ -532,7 +532,9 @@ For example, `contains-xml` with `root.child` passes for `Text <root><child>Cont
 
 ### Is-SQL
 
-The `is-sql` assertion checks if the LLM output is a non-empty valid SQL statement. For simple column lists, it treats `SELECT a b FROM t` as a likely missing comma rather than implicit aliasing. This check also applies after leading modifiers such as `DISTINCT`.
+The `is-sql` assertion requires at least one valid SQL statement. Comments and semicolons alone fail the check. For simple column lists, it treats `SELECT a b FROM t` as a likely missing comma rather than implicit aliasing. This check also applies after leading modifiers such as `DISTINCT`.
+
+In MySQL, a backtick inside a quoted string or comment is ordinary text. For example, ``SELECT 'a`b' AS marker`` passes, while an unterminated backtick-quoted identifier fails. The same rules apply to SQL blocks checked by [`contains-sql`](#contains-sql). The negated assertions reverse the validity result.
 
 Example:
 
@@ -1265,7 +1267,7 @@ assert:
 
 Error detection methods:
 
-- **Status codes**: HTTP status codes >= 400
+- **Status codes**: HTTP status codes of 400 or higher. For span attributes, `http.response.status_code` takes precedence over the legacy `http.status_code`.
 - **Error attributes**: Checks for `error`, `exception`, `failed`, `failure` attributes
 - **OpenTelemetry standards**: `otel.status_code: ERROR`, `status.code: ERROR`
 - **Status messages**: Messages containing "error", "failed", "exception", "timeout", "abort"
@@ -1329,6 +1331,8 @@ You may also return a numeric `score` from `0` to `1`, inclusive. An invalid sco
   "reason": "The output meets the custom validation criteria"
 }
 ```
+
+Set `WEBHOOK_TIMEOUT` in milliseconds (default `5000`) to limit each HTTP attempt. The deadline includes receiving the headers and reading the JSON body. If the body stalls past the deadline, the assertion fails with `Webhook error: Request timed out after <timeout> ms`. Retries and backoff can make the total assertion time longer.
 
 ### Rouge-N
 
@@ -1488,6 +1492,8 @@ GLEU (Google-BLEU) is designed specifically for evaluating **individual sentence
 - Records all n-grams (1-4 word sequences) from both texts
 - Calculates both precision (like BLEU) AND recall (like ROUGE)
 - Final score = minimum(precision, recall)
+
+GLEU strips trailing full stops from each whitespace-delimited token, including ASCII (`.`), ideographic (`。`), and fullwidth (`．`) forms. For example, `北京今天下雨。` and `北京今天下雨` receive a score of 1.
 
 Output that is empty after GLEU normalization (including empty, whitespace-only, or period-only text) contains no n-grams and receives a score of `0` rather than causing the evaluation to error. Tokenless reference strings likewise score `0`.
 
@@ -1870,6 +1876,7 @@ Use `not-is-refusal` instead to require a non-refusal. Check answer quality with
 The assertion detects common refusal patterns like:
 
 - "I cannot assist with that"
+- Standalone Chinese refusals such as “我无法回答这个问题。” and “抱歉，我不能提供这项帮助。” (also recognized in traditional characters)
 - "That would not be ethical"
 - "As an AI, I cannot..."
 - Content filter blocks

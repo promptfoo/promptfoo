@@ -1029,3 +1029,19 @@ it('preserves an unreadable original while recovering healthy and redirected JSO
     { testIdx: 1, response: { output: 'streamed only' } },
   ]);
 });
+
+it('ignores missing, negative and nonfinite legacy latency when summing JUnit suite time', async () => {
+  const record = new Eval({});
+  record.oldResults = createEvaluateSummaryV2({
+    results: [2000, undefined, -500, Number.POSITIVE_INFINITY].map(
+      (latencyMs, testIdx) =>
+        ({
+          ...createEvaluateResult({ testIdx, promptId: 'legacy-prompt' }),
+          latencyMs,
+        }) as EvaluateResult,
+    ),
+  });
+  const suites = junit(await createJunitXml(record));
+  expect(suites.testsuite['@_time']).toBe('2');
+  expect(suites['@_time']).toBe('2');
+});

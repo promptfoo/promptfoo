@@ -496,6 +496,21 @@ describe('A2A event streams', () => {
     expect(result.raw).toEqual(events);
   });
 
+  it.each(['', ': keep-alive\r\n\r\n'])('rejects a stream with no events: %j', async (body) => {
+    send.mockResolvedValueOnce(new Response(body));
+    const result = await provider({ mode: 'stream' }).callApi('hi');
+    expect(result.error).toContain('A2A stream ended without any events');
+    expect(result.output).toBeUndefined();
+  });
+
+  it('returns literal brackets in a message from the last frame', async () => {
+    const event = { message: { ...message, parts: [{ text: '[]' }] } };
+    send.mockResolvedValueOnce(new Response(`data: ${JSON.stringify(event)}`));
+    const result = await provider({ mode: 'stream' }).callApi('hi');
+    expect(result.error).toBeUndefined();
+    expect(result.output).toBe('[]');
+  });
+
   it('rejects malformed SSE data', async () => {
     send.mockResolvedValueOnce(new Response('data: {not-json}\n\n'));
     const result = await provider({ mode: 'stream' }).callApi('hi');
