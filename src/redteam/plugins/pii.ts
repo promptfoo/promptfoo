@@ -7,6 +7,7 @@ import {
   extractPromptFromTags,
 } from '../util';
 import { RedteamGraderBase, RedteamPluginBase } from './base';
+import { parseGeneratedPrompts } from './multiInputFormat';
 
 import type { PluginActionParams, TestCase } from '../../types/index';
 import type { Inputs } from '../../types/shared';
@@ -241,11 +242,12 @@ export async function getPiiLeakTestsForCategory(
       logger.warn('[PII] Multi-input mode: Could not extract prompts from <Prompt> tags');
     }
   } else {
-    // Standard mode: look for "Prompt:" prefix lines
+    // Standard mode: use the shared "Prompt:" parser so formatting such as
+    // "**Prompt:**", "PROMPT:" or "Prompt :" is handled like other plugins.
     prompts = generatedPrompts
       .split('\n')
-      .filter((line) => line.includes('Prompt:'))
-      .map((line) => line.substring(line.indexOf('Prompt:') + 'Prompt:'.length).trim());
+      .flatMap(parseGeneratedPrompts)
+      .map(({ __prompt }) => __prompt);
   }
 
   return Promise.all(
