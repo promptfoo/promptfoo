@@ -677,4 +677,169 @@ describe('calculateGraderCalibration', () => {
     ]);
     expect(summary).toBeUndefined();
   });
+
+  it('does not abort the summary on a null grader metadata container', () => {
+    // A saved or custom grading component can carry metadata: null: the
+    // grading result validator does not check that field, so null
+    // survives JSON persistence. The occurrence key used to dedupe
+    // flattened groups must tolerate it, like the null classification
+    // case above. A JSON round trip matches the persisted shape.
+    const nullMetadata = {
+      pass: true,
+      score: 1,
+      reason: 'grader ok',
+      assertion: { type: 'equals', value: 'x' },
+      metadata: null,
+    } as unknown as GradingResult;
+    const gradingResult = {
+      componentResults: [nullMetadata, classifierComponent('cat', { cat: 0.8, dog: 0.2 })],
+    };
+    for (const candidate of [
+      gradingResult,
+      JSON.parse(JSON.stringify(gradingResult)),
+    ] as GradingResult[]) {
+      const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+      expect(summary).toBeDefined();
+      expect(summary!.scoredAssertions).toBe(1);
+      expect(summary!.excludedAssertions).toBe(0);
+    }
+  });
+
+  it('scores a standalone classifier matching an assert-set grandchild', async () => {
+    // An assert-set holding a custom grader with a classifier child: the
+    // flattened copy of the grader group must not register a second quota
+    // for the child, or a separate top-level classifier carrying the same
+    // result is wrongly skipped as a copy. Two correct classifiers plus
+    // one incorrect: 3 scored, accuracy 2 / 3.
+    function standaloneClassifier(
+      expected: string,
+      classification: Record<string, number>,
+      pass: boolean,
+      score: number,
+    ): GradingResult {
+      return {
+        pass,
+        score,
+        reason: pass ? 'pass' : 'fail',
+        assertion: { type: 'classifier', value: expected },
+        metadata: { classification },
+      };
+    }
+
+    const graderResult: GradingResult = {
+      pass: true,
+      score: 1,
+      reason: 'grader ok',
+      assertion: { type: 'javascript', value: 'return { pass: true };' },
+      componentResults: [
+        {
+          pass: true,
+          score: 1,
+          reason: 'group ok',
+          componentResults: [standaloneClassifier('cat', { cat: 0.8, dog: 0.2 }, true, 1)],
+        },
+      ],
+    };
+    const set = new AssertionsResult({
+      parentAssertionSet: {
+        index: 0,
+        assertionSet: {
+          type: 'assert-set',
+          assert: [{ type: 'javascript', value: 'return { pass: true };' }],
+        },
+      },
+    });
+    set.addResult({ index: 0, result: graderResult });
+    const setResult = await set.testResult();
+
+    const parent = new AssertionsResult({});
+    parent.addResult({ index: 0, result: setResult });
+    parent.addResult({
+      index: 1,
+      result: standaloneClassifier('cat', { cat: 0.8, dog: 0.2 }, true, 1),
+    });
+    parent.addResult({
+      index: 2,
+      result: standaloneClassifier('cat', { cat: 0.2, dog: 0.8 }, false, 0),
+    });
+    const parentResult = await parent.testResult();
+
+    for (const candidate of [
+      parentResult,
+      JSON.parse(JSON.stringify(parentResult)),
+    ] as GradingResult[]) {
+      const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+      expect(summary).toBeDefined();
+      expect(summary!.scoredAssertions).toBe(3);
+      expect(summary!.excludedAssertions).toBe(0);
+      expect(summary!.accuracy).toBeCloseTo(2 / 3);
+    }
+  });
+
+  it('scores a classifier beneath many identical wrapper groups', () => {
+    // A valid classifier beneath 60 otherwise identical componentResults
+    // wrapper groups: the occurrence keys must stay lossless at any
+    // depth, or a group key collides with its child key and the canonical
+    // branch is skipped as a purported flattened copy. One correct nested
+    // classifier plus one incorrect standalone: 2 scored, accuracy 0.5;
+    // without the standalone the nested one still scores.
+    function wrapperChain(depth: number): GradingResult {
+      const classifier = {
+        pass: true,
+        score: 1,
+        reason: 'pass',
+        assertion: { type: 'classifier', value: 'cat' },
+        metadata: { classification: { cat: 0.8, dog: 0.2 } },
+      } as GradingResult;
+      let node: GradingResult = classifier;
+      for (let i = 0; i < depth; i++) {
+        node = {
+          pass: true,
+          score: 1,
+          reason: 'wrapper ok',
+          assertion: { type: 'javascript', value: 'return { pass: true };' },
+          componentResults: [node],
+        };
+      }
+      return node;
+    }
+    // Mimic the one-level flattening testResult() emits at the top:
+    // [outermost wrapper, shallow copy of the next wrapper].
+    const outermost = wrapperChain(60);
+    const nextWrapper = (outermost.componentResults as GradingResult[])[0];
+    const flattenedTop = {
+      componentResults: [
+        outermost,
+        { ...nextWrapper, assertion: nextWrapper.assertion || outermost.assertion },
+        {
+          pass: false,
+          score: 0,
+          reason: 'fail',
+          assertion: { type: 'classifier', value: 'cat' },
+          metadata: { classification: { cat: 0.2, dog: 0.8 } },
+        } as GradingResult,
+      ],
+    };
+    for (const candidate of [
+      flattenedTop,
+      JSON.parse(JSON.stringify(flattenedTop)),
+    ] as GradingResult[]) {
+      const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+      expect(summary).toBeDefined();
+      expect(summary!.scoredAssertions).toBe(2);
+      expect(summary!.accuracy).toBeCloseTo(0.5);
+    }
+    const alone = {
+      componentResults: [
+        outermost,
+        { ...nextWrapper, assertion: nextWrapper.assertion || outermost.assertion },
+      ],
+    };
+    const summaryAlone = calculateGraderCalibration([
+      { gradingResult: JSON.parse(JSON.stringify(alone)) },
+    ]);
+    expect(summaryAlone).toBeDefined();
+    expect(summaryAlone!.scoredAssertions).toBe(1);
+    expect(summaryAlone!.accuracy).toBeCloseTo(1);
+  });
 });

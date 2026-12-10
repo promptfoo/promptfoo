@@ -59,9 +59,9 @@ interface GraderCalibrationSummary {
 interface GraderCalibrationGradingResult {
   assertion?: { type?: string; value?: unknown };
   metadata?: {
-    classification?: Record<string, number>;
+    classification?: Record<string, number> | null;
     renderedAssertionValue?: string;
-  };
+  } | null;
   componentResults?: GraderCalibrationGradingResult[] | null;
   pass?: boolean;
   score?: number;
@@ -74,36 +74,69 @@ interface GraderCalibrationGradingResult {
 // sorted so the result does not depend on property order, which object
 // spreads and JSON round-trips do not guarantee. Cycles (which JSON
 // storage would reject anyway) serialize as a marker instead of recursing.
-// Depth is capped so a deeply nested value serializes as a marker instead
-// of overflowing the call stack: persisted results can carry arbitrary
-// grader metadata nested far deeper than the recursion limit, and the
-// occurrence key must never abort the summary that uses it.
-const STABLE_STRINGIFY_MAX_DEPTH = 100;
-
-function stableStringify(value: unknown, seen = new Set<object>(), depth = 0): string {
-  if (value === undefined) {
-    return 'undefined';
-  }
-  if (value === null || typeof value !== 'object') {
-    return JSON.stringify(value) ?? 'undefined';
-  }
-  if (seen.has(value)) {
-    return '"[Circular]"';
-  }
-  if (depth > STABLE_STRINGIFY_MAX_DEPTH) {
-    return '"[Truncated]"';
-  }
-  seen.add(value);
-  try {
-    if (Array.isArray(value)) {
-      return `[${value.map((item) => stableStringify(item, seen, depth + 1)).join(',')}]`;
+// The traversal is iterative, so the key stays lossless at any depth:
+// a recursive serializer capped the depth with a marker, and two
+// subtrees differing only below that cap then shared a key, which made
+// a canonical branch look like a flattened copy of its own child.
+function stableStringify(value: unknown): string {
+  const parts: string[] = [];
+  const seen = new Set<object>();
+  type Task =
+    | { kind: 'value'; value: unknown }
+    | { kind: 'text'; text: string }
+    | { kind: 'exit'; object: object };
+  const stack: Task[] = [{ kind: 'value', value }];
+  while (stack.length > 0) {
+    const task = stack.pop()!;
+    if (task.kind === 'text') {
+      parts.push(task.text);
+      continue;
     }
-    const record = value as Record<string, unknown>;
+    if (task.kind === 'exit') {
+      seen.delete(task.object);
+      continue;
+    }
+    const current = task.value;
+    if (current === undefined) {
+      parts.push('undefined');
+      continue;
+    }
+    if (current === null || typeof current !== 'object') {
+      parts.push(JSON.stringify(current) ?? 'undefined');
+      continue;
+    }
+    if (seen.has(current)) {
+      parts.push('"[Circular]"');
+      continue;
+    }
+    seen.add(current);
+    if (Array.isArray(current)) {
+      stack.push({ kind: 'exit', object: current });
+      stack.push({ kind: 'text', text: ']' });
+      for (let i = current.length - 1; i >= 0; i--) {
+        stack.push({ kind: 'value', value: current[i] });
+        if (i > 0) {
+          stack.push({ kind: 'text', text: ',' });
+        }
+      }
+      stack.push({ kind: 'text', text: '[' });
+      continue;
+    }
+    const record = current as Record<string, unknown>;
     const keys = Object.keys(record).sort();
-    return `{${keys.map((key) => `${JSON.stringify(key)}:${stableStringify(record[key], seen, depth + 1)}`).join(',')}}`;
-  } finally {
-    seen.delete(value);
+    stack.push({ kind: 'exit', object: current });
+    stack.push({ kind: 'text', text: '}' });
+    for (let i = keys.length - 1; i >= 0; i--) {
+      const key = keys[i];
+      stack.push({ kind: 'value', value: record[key] });
+      stack.push({ kind: 'text', text: `${JSON.stringify(key)}:` });
+      if (i > 0) {
+        stack.push({ kind: 'text', text: ',' });
+      }
+    }
+    stack.push({ kind: 'text', text: '{' });
   }
+  return parts.join('');
 }
 
 // A content key for one component result, built from the node's own
@@ -124,7 +157,10 @@ function stableStringify(value: unknown, seen = new Set<object>(), depth = 0): s
 // share a key. A classification that is not a record is left as it is:
 // null passes the grading result validator and survives JSON
 // persistence, and scoreComponent() already counts it as excluded, so
-// expanding it here would throw and abort the whole summary.
+// expanding it here would throw and abort the whole summary. The same
+// holds for the metadata container itself: a null metadata passes the
+// grading result validator too, so it is treated as absent rather than
+// dereferenced.
 // Only the calibration-relevant metadata fields enter the key: the
 // classification distribution and the rendered assertion value. A saved
 // custom grader component can carry arbitrary JSON in metadata, nested
@@ -135,7 +171,7 @@ function stableStringify(value: unknown, seen = new Set<object>(), depth = 0): s
 function componentOccurrenceKey(component: GraderCalibrationGradingResult): string {
   const classification = component.metadata?.classification;
   const metadata =
-    component.metadata === undefined
+    component.metadata === undefined || component.metadata === null
       ? undefined
       : {
           ...(classification !== undefined &&
@@ -343,8 +379,34 @@ export class GraderCalibrationCalculator {
     // occurrences and both are scored. The key covers the whole subtree,
     // so a skipped occurrence is always replaced by a copy scoring the
     // same subtree.
+    // Quotas are registered only from canonical groups, in list order.
+    // testResult() emits a nested result followed by its flattened
+    // copies, so a copy is recognized here by a quota an earlier group
+    // already registered for it, and it registers nothing from its own
+    // children: only one leaf copy was emitted at this level, so a quota
+    // from the copy would wrongly skip a separate genuine assertion
+    // carrying the same result.
     const flattenedCopies = new Map<string, number>();
+    const flattenedCopyComponents = new Set<GraderCalibrationGradingResult>();
     for (const component of components) {
+      if (!component || typeof component !== 'object') {
+        continue;
+      }
+      // The key must use the assertion the node is scored with, so an
+      // unannotated child matches the flattened copy testResult()
+      // emitted for it.
+      const key = componentOccurrenceKey({
+        ...component,
+        assertion: component.assertion ?? inheritedAssertion,
+      });
+      const copies = flattenedCopies.get(key) ?? 0;
+      if (copies > 0) {
+        // This occurrence is itself a flattened copy of an earlier group:
+        // consume one quota, remember it, and register nothing from it.
+        flattenedCopies.set(key, copies - 1);
+        flattenedCopyComponents.add(component);
+        continue;
+      }
       const children = component?.componentResults;
       if (!Array.isArray(children)) {
         continue;
@@ -360,12 +422,16 @@ export class GraderCalibrationCalculator {
           ...child,
           assertion: child.assertion || parentAssertion,
         };
-        const key = componentOccurrenceKey(copy);
-        flattenedCopies.set(key, (flattenedCopies.get(key) ?? 0) + 1);
+        const copyKey = componentOccurrenceKey(copy);
+        flattenedCopies.set(copyKey, (flattenedCopies.get(copyKey) ?? 0) + 1);
       }
     }
     for (const component of components) {
       if (!component || typeof component !== 'object' || visited.has(component)) {
+        continue;
+      }
+      if (flattenedCopyComponents.has(component)) {
+        visited.add(component);
         continue;
       }
       // The key must use the assertion the node is scored with, so an
