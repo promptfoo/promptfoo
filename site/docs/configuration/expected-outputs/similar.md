@@ -11,10 +11,13 @@ using a configurable similarity or distance metric with a threshold.
 
 Thresholds use the raw metric value. For cosine similarity and dot product, the assertion score is that value, or `1 - similarity` for `not-similar`. Negative scores and scores above 1 are preserved.
 
-A non-finite result (`NaN` or infinity) fails the assertion with score 0.
+Embeddings must be non-empty arrays of finite numbers. Invalid embeddings or a non-finite result (`NaN` or infinity) fail the assertion with score 0, including for `not-similar`.
 
-The default embedding provider follows the [configured credentials](/docs/configuration/expected-outputs/model-graded/#multiple-graders).
-OpenAI's `text-embedding-3-large` takes precedence when an OpenAI API key is available.
+Promptfoo uses the same embedding model for the expected and actual text. It selects a model from your [configured credentials](/docs/configuration/expected-outputs/model-graded/#multiple-graders), independently of the text grader. For example, with Anthropic and Voyage keys, Claude grades text and Voyage computes similarity.
+
+An OpenAI key selects `text-embedding-3-large`. With a Gemini key and no higher-priority embedding provider, Promptfoo uses `google:embedding:gemini-embedding-001`.
+
+For Vertex embeddings, set `GOOGLE_APPLICATION_CREDENTIALS` in the suite's `env` to select a credential file. Promptfoo checks that file when choosing the default and uses its account for both vectors. [Vertex authentication](/docs/providers/vertex#setup-and-authentication)
 
 Example:
 
@@ -106,7 +109,7 @@ The named metric retains the signed cosine value. Use [custom assertion scoring]
 
 ## Overriding the provider
 
-To keep the embedding model fixed across environments, set an explicit provider:
+Pin the embedding model when comparing scores across runs or using stored vectors. You can set it for the test suite, a test, or an assertion.
 
 1. Use `test.options` or `defaultTest.options` to override the provider across the entire test suite. For example:
 

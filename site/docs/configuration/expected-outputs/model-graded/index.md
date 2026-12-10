@@ -195,6 +195,19 @@ tests:
         value: choose the tweet that contains the most facts
 ```
 
+The `select-best` criteria are rendered with test `vars` before grading, so they can change per test case:
+
+```yaml
+tests:
+  - vars:
+      audience: children
+    assert:
+      - type: select-best
+        value: 'choose the response best suited for {{ audience }}'
+```
+
+To pass Nunjucks delimiters to the grader literally, wrap them in a `{% raw %}` block. The resolved criteria are stored as `metadata.renderedAssertionValue` while the original template stays in the assertion value.
+
 The `max-score` assertion type is used to objectively select the output with the highest score from other assertions:
 
 ```yaml
@@ -224,11 +237,22 @@ tests:
 
 ## Overriding the LLM grader
 
-By default, model-graded asserts use promptfoo's built-in grading provider. Promptfoo chooses that
-provider from the credentials available in the environment; for example, OpenAI, Anthropic, Gemini,
-Mistral, Azure OpenAI, and Codex login credentials can each activate a different
-default. If you do not have access to the selected default or prefer a different judge, you can
-override the grader. There are several ways to do this, depending on your preferred workflow:
+For local model-graded assertions such as `llm-rubric`, Promptfoo selects the first text grader whose credentials are configured. This order applies when multiple services are available.
+
+| Priority | Service          | Credentials for automatic selection                                                                   | Grader                 |
+| -------- | ---------------- | ----------------------------------------------------------------------------------------------------- | ---------------------- |
+| 1        | OpenAI           | `OPENAI_API_KEY`                                                                                      | `gpt-6-sol`            |
+| 2        | Azure OpenAI     | API key or service principal and both [deployment settings](/docs/providers/azure#default-deployment) | Your deployment        |
+| 3        | Anthropic        | `ANTHROPIC_API_KEY`                                                                                   | `claude-sonnet-5`      |
+| 4        | Google AI Studio | `GOOGLE_API_KEY`, `GEMINI_API_KEY`, or `PALM_API_KEY`                                                 | `gemini-3.8-flash`     |
+| 5        | Google Vertex AI | `VERTEX_API_KEY` or Google Cloud Application Default Credentials                                      | `gemini-3.8-flash`     |
+| 6        | Mistral          | `MISTRAL_API_KEY`                                                                                     | `mistral-large-latest` |
+| 7        | xAI              | `XAI_API_KEY`                                                                                         | `grok-4.3`             |
+| 8        | Codex SDK        | Installed SDK with `CODEX_API_KEY` or a Codex login                                                   | `openai:codex-sdk`     |
+
+If none of these credentials is configured, the local text grader falls back to OpenAI and requires its API key. For assertions that also compare vectors, Promptfoo selects an embedding provider separately. [Embedding selection](../similar.md)
+
+Pin the grader to use the same model across environments.
 
 1. Using the `--grader` CLI option:
 
@@ -328,13 +352,13 @@ tests:
 This works at every level where a grader can be set — per-assertion (`assertion.provider`), per-test (`test.options.provider`), and globally (`defaultTest.options.provider`).
 
 If you configure a full provider object globally, do not also add a shorthand
-`provider: openai:chat:...` to the assertion. Assertion-level providers take precedence, so the
+`provider: openai:gpt-6-sol` to the assertion. Assertion-level providers take precedence, so the
 global provider object's `config` values such as `apiBaseUrl`, `apiKey`, `temperature`, or
 `showThinking` will not be inherited. Either remove the assertion-level provider or repeat the full
 provider object there.
 
 :::note
-The built-in OpenAI grader uses GPT-6 Sol with reasoning enabled, so it does not send `temperature`. To control sampling, configure a custom grader with `reasoning.effort: none` and `temperature`, as above.
+On OpenAI, the built-in grader uses GPT-6 Sol through the Responses API with reasoning enabled. To control sampling, configure a custom grader with `reasoning.effort: none` and `temperature`, as above. To use Chat Completions for grading, specify `provider: openai:chat:<model>`.
 
 The built-in OpenAI grader may spend hidden reasoning tokens internally, but promptfoo receives the
 final grader output without private reasoning text prepended to the output string. The
@@ -382,24 +406,26 @@ complete Qwen, GPT-OSS, and GLM examples.
 Some assertions, such as `answer-relevance`, use both text and embedding providers.
 Promptfoo selects embeddings independently of the text grader, using configured credentials in this order:
 OpenAI, Azure with an explicit embedding deployment, Google AI Studio, Mistral, Voyage, then Google Vertex
-with Application Default Credentials. Set `AZURE_OPENAI_EMBEDDING_DEPLOYMENT_NAME` for Azure embeddings, including Azure CLI authentication. Select Bedrock and GitHub embedding providers explicitly.
+with Application Default Credentials. Set `AZURE_OPENAI_EMBEDDING_DEPLOYMENT_NAME` for Azure embeddings, including Azure CLI authentication.
+If none is available, assertions that need embeddings return a configuration error.
 
-If no supported embedding credentials are available, embedding assertions return a configuration error.
-For providers outside this list, configure an embedding override explicitly.
-To choose providers explicitly, set separate `text` and `embedding` overrides:
+For other embedding providers, including Bedrock and GitHub, set an explicit override. You can choose separate `text` and `embedding` providers:
 
 ```yaml
 defaultTest:
   options:
     provider:
       text:
-        id: azureopenai:chat:gpt-4-deployment
+        id: azure:responses:my-grader-deployment
         config:
-          apiHost: xxx.openai.azure.com
+          apiHost: my-resource.openai.azure.com
+          apiVersion: v1
+          store: false
+          omitDefaults: true
       embedding:
-        id: azureopenai:embeddings:text-embedding-ada-002-deployment
+        id: azure:embedding:my-embedding-deployment
         config:
-          apiHost: xxx.openai.azure.com
+          apiHost: my-resource.openai.azure.com
 ```
 
 If you are implementing a custom provider, `text` providers require a `callApi` function that returns a [`ProviderResponse`](/docs/configuration/reference/#providerresponse), whereas embedding providers require a `callEmbeddingApi` function that returns a [`ProviderEmbeddingResponse`](/docs/configuration/reference/#providerembeddingresponse).
@@ -448,7 +474,9 @@ See the [full example](https://github.com/promptfoo/promptfoo/blob/main/examples
 
 ### Image-based rubric prompts
 
-`llm-rubric` can also grade responses that reference images. Provide a `rubricPrompt` in OpenAI chat format that includes an image and use a vision-capable provider such as `openai:gpt-6-sol`.
+When the target generates an image, `llm-rubric` attaches it to the grading request automatically. [Grading image output](./llm-rubric.md#image-output)
+
+To check a response against a separate reference image, provide a `rubricPrompt` in OpenAI chat format and use a vision-capable provider such as `openai:gpt-6-sol`.
 
 ```yaml
 defaultTest:

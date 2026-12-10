@@ -139,6 +139,31 @@ describe('automatic embedding requests', () => {
     expect(providers.embeddingProvider.id()).toBe(id);
   });
 
+  it('uses a configured Azure key ahead of Gemini even with a cleared identity field', async () => {
+    const { embeddingProvider, gradingProvider } = await getDefaultProviders({
+      AZURE_OPENAI_EMBEDDING_DEPLOYMENT_NAME: 'vectors',
+      AZURE_OPENAI_API_KEY: 'fixture-vectors',
+      AZURE_CLIENT_SECRET: '',
+      GEMINI_API_KEY: 'fixture-grader',
+    });
+    expect(gradingProvider.id()).toMatch(/^google:/);
+    expect(embeddingProvider).toBeInstanceOf(AzureEmbeddingProvider);
+    expect(embeddingProvider.id()).toBe('azure:vectors');
+  });
+
+  it('selects Mistral vectors even when Vertex supplies the grader', async () => {
+    vi.mocked(hasGoogleDefaultCredentials).mockResolvedValue(true);
+    const { embeddingProvider, gradingProvider } = await getDefaultProviders(
+      {
+        MISTRAL_API_KEY: 'fixture-vectors',
+      },
+      { needsEmbeddings: true },
+    );
+    expect(gradingProvider.id()).toMatch(/^vertex:/);
+    expect(embeddingProvider.id()).toBe('mistral:embedding:mistral-embed');
+    expect(hasGoogleDefaultCredentials).toHaveBeenCalledOnce();
+  });
+
   it('keeps an explicit Azure embedding deployment eligible for Azure CLI authentication', async () => {
     const initialize = vi.spyOn(AzureEmbeddingProvider.prototype, 'initialize').mockResolvedValue();
     try {
