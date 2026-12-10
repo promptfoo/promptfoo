@@ -103,7 +103,7 @@ tests:
               return False
 
           machine_learning_skills = ['machine learning', 'tensorflow', 'pytorch']
-          cloud_skills = ['aws', 'gcp']
+          cloud_skills = ['aws', 'amazon web services', 'gcp', 'google cloud platform']
           return all(
               has_skill(candidate, 'python')
               and any(has_skill(candidate, skill) for skill in machine_learning_skills)

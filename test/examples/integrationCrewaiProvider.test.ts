@@ -401,7 +401,9 @@ print(json.dumps(result))
     expect(evaluateSkills('Data Scientist', ['Python', 'Machine Learning', 'AWS\ufeffome'])).toBe(
       false,
     );
-    expect(evaluateSkills('Data Scientist', ['Python', 'Machine Learning', 'AWS'])).toBe(true);
+    for (const cloud of ['AWS', 'Amazon Web Services', 'GCP', 'Google Cloud Platform']) {
+      expect(evaluateSkills('Data Scientist', ['Python', 'Machine Learning', cloud])).toBe(true);
+    }
     expect(evaluateSkills('UX/UI', ['Figma'])).toBe(false);
     expect(evaluateSkills('UX/UI', ['Adobe Creative Suite'])).toBe(false);
     expect(evaluateSkills('UX/UI', ['Figmaware', 'Adobeish'])).toBe(false);
