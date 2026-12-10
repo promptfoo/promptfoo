@@ -1169,6 +1169,7 @@ async function resolveLoadedConfig(
     cliFilteredProviderConfigs,
     filterOption,
     excluded,
+    basePath,
   );
 
   if (

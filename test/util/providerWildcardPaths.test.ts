@@ -5,7 +5,13 @@ import path from 'path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { GolangProvider } from '../../src/providers/golangCompletion';
 import { PythonProvider } from '../../src/providers/pythonCompletion';
-import { doesProviderRefMatch, isProviderAllowed } from '../../src/util/provider';
+import { filterProviderConfigs, filterProviders } from '../../src/util/eval/filterProviders';
+import { providerDeclarations } from '../../src/util/gradingProvider';
+import {
+  createTestProviderFilter,
+  doesProviderRefMatch,
+  isProviderAllowed,
+} from '../../src/util/provider';
 import { canonicalizeProviderId } from '../../src/util/providerRef';
 import { validateTestProviderReferences } from '../../src/util/validateTestProviderReferences';
 import { createMockProvider } from '../factories/provider';
@@ -71,6 +77,32 @@ describe('wildcards for basename script provider IDs', () => {
       );
       expect(doesProviderRefMatch(`${prefix}:../first/model*`, first)).toBe(true);
       expect(doesProviderRefMatch(`${prefix}:../first/model*`, second)).toBe(false);
+    });
+
+    it('never redirects a script selector to a declared alias when its owner is filtered out', () => {
+      const basePath = path.join(directory, 'first');
+      const owner = new Provider(`./model.${extension}`, { config: { basePath } });
+      const other = createMockProvider({ id: 'other' });
+      providerDeclarations.set(other, {
+        ids: [`${prefix}:${path.join(basePath, 'model-alt.' + extension)}`],
+        defaultHeaders: new Map(),
+      });
+      const refs = [`${prefix}:${path.join(basePath, 'model*')}`];
+      const all = [owner, other];
+      const matches = createTestProviderFilter(all, true);
+      expect(matches(owner, refs)).toBe(true);
+      expect(matches(other, refs)).toBe(false);
+      const excluded: { id: string; label?: string; basePath?: string }[] = [];
+      filterProviderConfigs(
+        [{ id: owner.id(), config: { basePath, apiKey: 'fake' } }],
+        'other',
+        excluded,
+        directory,
+      );
+      expect(excluded).toEqual([{ id: owner.id(), basePath }]);
+      const selected = filterProviders(all, '^other$');
+      expect(selected).toEqual([other]);
+      expect(createTestProviderFilter(selected, true)(other, refs)).toBe(false);
     });
 
     it.each(['forward-slashes', 'dot-segment', 'forward-dot'])(
