@@ -7,8 +7,6 @@ import { loadDefaultConfig } from '../../../util/config/default';
 import { createToolResponse, DEFAULT_TOOL_TIMEOUT_MS, withTimeout } from '../lib/utils';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
-import type { RedteamRunOptions } from '../../../redteam/types';
-
 /**
  * Run a redteam scan to test AI systems for vulnerabilities
  *
@@ -121,7 +119,7 @@ export function registerRedteamRunTool(server: McpServer) {
         }
 
         // Prepare redteam options
-        const options: RedteamRunOptions = {
+        const options: Parameters<typeof doRedteamRun>[0] = {
           config: configPath,
           output,
           force,

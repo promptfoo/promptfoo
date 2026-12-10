@@ -212,6 +212,10 @@ function getFetchUrlString(url: RequestInfo): string | undefined {
   return undefined;
 }
 
+export function getRequestTimeoutSignal(): AbortSignal {
+  return AbortSignal.timeout(getRequestTimeoutMs());
+}
+
 export async function fetchWithProxy(
   url: RequestInfo,
   options: FetchOptions = {},
