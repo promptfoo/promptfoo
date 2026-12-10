@@ -273,8 +273,12 @@ export function withVertexTokenLimit(target: ProviderOptions, value: VertexCap) 
   const { generationConfig, passthrough } = config;
   const route = getVertexTokenRoute(target.id, config);
   if (route === 'claude') {
-    delete generationConfig?.maxOutputTokens;
-    delete config.maxOutputTokens;
+    // An imported null permits Claude's configured fallback. Only a user edit
+    // or an explicit clear should remove it.
+    if (value !== null) {
+      delete generationConfig?.maxOutputTokens;
+      delete config.maxOutputTokens;
+    }
     if (value !== undefined) {
       config.max_tokens = value;
       return config;
