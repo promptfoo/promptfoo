@@ -223,6 +223,7 @@ checkContract(
     { tools: [lookup] },
     { tool_choice: lookup },
     { response_format: flat },
+    { background_options: { completion_window: '2h' } },
     { max_output_tokens: 20 },
   ],
 );
@@ -244,6 +245,12 @@ checkContract(
     {},
     shared,
     conversation,
+    ...['soonest', '2h', '8h', '{{ window }}'].map((completion_window) => ({
+      background: true,
+      background_options: { completion_window },
+    })),
+    { background: true, background_options: { continuation_id: '{{ workflow_id }}' } },
+    { background_options: { completion_window: '8h' } },
     { prompt_cache_options: { mode: 'explicit', ttl: '12h' } },
     {
       service_tier: 'scale',
@@ -369,6 +376,8 @@ checkContract(
     { response_format: { ...flat, description: 'ignored' } },
     { tools: [{ type: 'code_interpreter' }] },
     { tools: [{ type: 'code_interpreter', container: {} }] },
+    { background_options: { completion_window: '4h' } },
+    { background_options: { continuation_id: 123 } },
     { max_output_tokens: '20' },
     ...[0, 15, 16.5].map((max_output_tokens) => ({ max_output_tokens })),
     { response_format: { ...flat, schema: true } },
@@ -437,6 +446,7 @@ checkContract(
     },
     { id: 'openai:completion' },
     { id: 'openai:completion:model', config: { best_of: 2 } },
+    { id: 'openai:responses', config: { background_options: { completion_window: '8h' } } },
     { id: 'openai:responses' },
     { id: 'openai:responses:model', config: { max_output_tokens: 16 } },
     { id: 'openai:embedding' },

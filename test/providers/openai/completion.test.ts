@@ -75,6 +75,84 @@ describe('legacy Completions', () => {
     });
   });
 
+  it('requests numeric logprobs when enabled', async () => {
+    reply();
+    await provider().callApi('Hello', undefined, { includeLogProbs: true });
+    expect(await sent().json()).toHaveProperty('logprobs', 0);
+  });
+
+  it.each([undefined, false])(
+    'omits logprobs when includeLogProbs is %s',
+    async (includeLogProbs) => {
+      reply();
+      await provider().callApi('Hello', undefined, { includeLogProbs });
+      expect(await sent().json()).not.toHaveProperty('logprobs');
+    },
+  );
+
+  it('replays token log probabilities from the first choice', async () => {
+    await withCompletedCache(async () => {
+      reply({
+        ...response,
+        choices: [
+          { text: 'Completed', logprobs: { token_logprobs: [-0.2, -0.3] } },
+          { text: 'Other output', logprobs: { token_logprobs: [-5] } },
+        ],
+      });
+      const target = provider();
+      for (const cached of [false, true]) {
+        expect(await target.callApi('Hello')).toMatchObject({
+          output: 'Completed',
+          logProbs: [-0.2, -0.3],
+          cached,
+        });
+      }
+      expect(http).toHaveBeenCalledOnce();
+    });
+  });
+
+  it.each([undefined, null, {}, { token_logprobs: '-0.5' }])(
+    'ignores missing or malformed token log probabilities: %j',
+    async (logprobs) => {
+      reply({ choices: [{ text: 'Completed', logprobs }] });
+      const result = await provider().callApi('Hello');
+      expect(result.output).toBe('Completed');
+      expect(result.logProbs).toBeUndefined();
+      expect(result.error).toBeUndefined();
+    },
+  );
+
+  it.each([
+    { mode: 'disabled', run: withoutCache, hits: [false] },
+    { mode: 'enabled', run: withCompletedCache, hits: [false, true] },
+  ])('rejects a nonfinite token probability with caching $mode', async ({ run, hits }) => {
+    await run(async () => {
+      // Response.json would already have converted the overflowing exponent to null.
+      http.mockResolvedValueOnce(
+        new Response(
+          '{"choices":[{"text":"Completed","logprobs":{"token_logprobs":[-0.2,1e999]}}]}',
+          { headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+      const target = provider();
+      for (const cached of hits) {
+        const result = await target.callApi('Hello');
+        expect(result).toMatchObject({ output: 'Completed', cached });
+        expect(result.logProbs).toBeUndefined();
+        expect(result.error).toBeUndefined();
+      }
+      expect(http).toHaveBeenCalledOnce();
+    });
+  });
+
+  it('skips the null probability of the first echoed token', async () => {
+    reply({
+      choices: [{ text: 'Hello Completed', logprobs: { token_logprobs: [null, -0.2, -0.3] } }],
+    });
+    const target = provider({ passthrough: { echo: true, logprobs: 0 } });
+    expect((await target.callApi('Hello')).logProbs).toEqual([-0.2, -0.3]);
+  });
+
   it('traces the effective passthrough settings, converting a string stop to a list for telemetry', async () => {
     const spans = installTracerSpy();
     const passthrough = {
@@ -94,7 +172,7 @@ describe('legacy Completions', () => {
       presence_penalty: 0.1,
       frequency_penalty: 0.2,
       passthrough,
-    }).callApi('Hello');
+    }).callApi('Hello', undefined, { includeLogProbs: true });
     expect(await sent().json()).toMatchObject(passthrough);
     expect(spans[0].attributes).toMatchObject({
       'gen_ai.request.max_tokens': 120,
@@ -294,4 +372,24 @@ describe('Completion errors', () => {
     expect(result.error).toContain('Malformed response data');
     expect(result.error).not.toContain('TypeError');
   });
+});
+
+it.each(['before', 'during', 'late'])('cancels a legacy completion %s transport', async (stage) => {
+  const controller = new AbortController();
+  const stop = () => controller.abort(new Error('stop completion'));
+  http.mockImplementationOnce(async (request) => {
+    stop();
+    expect(request.signal.aborted).toBe(true);
+    if (stage === 'during') {
+      throw controller.signal.reason;
+    }
+    return Response.json(response);
+  });
+  if (stage === 'before') {
+    stop();
+  }
+  await expect(
+    provider().callApi('prompt', undefined, { abortSignal: controller.signal }),
+  ).rejects.toMatchObject({ name: 'AbortError', message: 'stop completion' });
+  expect(http).toHaveBeenCalledTimes(stage === 'before' ? 0 : 1);
 });
