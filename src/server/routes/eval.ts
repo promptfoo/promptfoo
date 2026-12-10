@@ -249,7 +249,11 @@ evalRouter.patch('/:id', async (req: Request, res: Response): Promise<void> => {
 
   try {
     // Double-cast needed: Zod's .passthrough() adds index signature that doesn't overlap with EvaluateTable
-    await updateResult(id, config, table as unknown as EvaluateTable | undefined);
+    const updated = await updateResult(id, config, table as unknown as EvaluateTable | undefined);
+    if (!updated) {
+      res.status(404).json({ error: 'Eval not found' });
+      return;
+    }
     res.json(EvalSchemas.Update.Response.parse({ message: 'Eval updated successfully' }));
   } catch (error) {
     logger.error('[PATCH /api/eval/:id] Failed to update eval', { id, error });
@@ -714,7 +718,20 @@ evalRouter.post(
       return;
     }
 
-    const bodyResult = EvalSchemas.SubmitRating.Request.safeParse(req.body);
+    let bodyResult = EvalSchemas.SubmitRating.Request.safeParse(req.body);
+    let echoedComponents: unknown;
+    // Older clients send the entire grade to edit a comment, including legacy
+    // verdicts. Never write these unvalidated values: compare them to the saved
+    // components inside the transaction and use only the server's copy.
+    if (
+      !bodyResult.success &&
+      typeof req.body?.comment === 'string' &&
+      Array.isArray(req.body.componentResults)
+    ) {
+      const { componentResults, ...annotation } = req.body;
+      echoedComponents = componentResults;
+      bodyResult = EvalSchemas.SubmitRating.Request.safeParse(annotation);
+    }
     if (!bodyResult.success) {
       replyValidationError(res, bodyResult.error);
       return;
@@ -726,8 +743,11 @@ evalRouter.post(
         evalId,
         id,
         bodyResult.data as unknown as GradingResult,
+        echoedComponents,
       );
-      if (result === 'missing-result') {
+      if (result === 'invalid-components') {
+        res.status(400).json({ error: 'Invalid componentResults for this rating' });
+      } else if (result === 'missing-result') {
         res.status(404).json({ error: 'Result not found' });
       } else if (result === 'missing-metrics') {
         res.status(400).json({ error: 'Prompt metrics not found' });

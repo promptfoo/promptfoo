@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import { and, eq, gte, inArray, lt, ne } from 'drizzle-orm';
 import { extractAndStoreBinaryData, isBlobStorageEnabled } from '../blobs/extractor';
 import { HUMAN_ASSERTION_TYPE } from '../constants';
@@ -40,6 +42,30 @@ import {
 } from '../util/tokenUsageUtils';
 import { invalidateEvaluationCache, notifyEvaluationChanged } from './evalMutation';
 import { clearCountCache } from './evalPerformance';
+
+function resolveRatingComponents(
+  update: GradingResult,
+  previous: NonNullable<GradingResult['componentResults']>,
+  ratingChanged: boolean,
+) {
+  if (update.componentResults !== undefined) {
+    return update.componentResults;
+  }
+  if (!ratingChanged) {
+    return previous;
+  }
+
+  // A score or verdict edit without components should also update an existing human rating.
+  const reason =
+    typeof update.reason === 'string'
+      ? update.reason
+      : 'Manual result (overrides all other grading results)';
+  return previous.map((component) =>
+    component.assertion?.type === HUMAN_ASSERTION_TYPE
+      ? { ...component, pass: update.pass, score: update.score, reason }
+      : component,
+  );
+}
 
 export default class EvalResult {
   static async createFromEvaluateResult(
@@ -188,7 +214,12 @@ export default class EvalResult {
   }
 
   /** Commit a manual rating and its prompt totals together, then refresh cached views. */
-  static async updateRating(evalId: string, id: string, update: GradingResult) {
+  static async updateRating(
+    evalId: string,
+    id: string,
+    update: GradingResult,
+    echoedComponents?: unknown,
+  ) {
     const db = await getDb();
     const saved = await db.transaction(async (tx) => {
       const [row] = await tx
@@ -211,20 +242,19 @@ export default class EvalResult {
       const previous = Array.isArray(stored)
         ? stored.filter((component) => component !== null && typeof component === 'object')
         : [];
-      const { componentResults = previous } = update;
-      const gradingResult = { ...update, componentResults };
-      if (update.componentResults === undefined && (passChange || scoreChange)) {
-        const reason =
-          typeof update.reason === 'string'
-            ? update.reason
-            : 'Manual result (overrides all other grading results)';
-        gradingResult.componentResults = previous.map((component) =>
-          component.assertion?.type === HUMAN_ASSERTION_TYPE
-            ? { ...component, pass: update.pass, score: update.score, reason }
-            : component,
-        );
+      if (
+        echoedComponents !== undefined &&
+        (passChange !== 0 || scoreChange !== 0 || !isDeepStrictEqual(echoedComponents, previous))
+      ) {
+        return 'invalid-components' as const;
       }
-      const updated = gradingResult.componentResults ?? [];
+      const componentResults = resolveRatingComponents(
+        update,
+        previous,
+        passChange !== 0 || scoreChange !== 0,
+      );
+      const gradingResult = { ...update, componentResults };
+      const updated = componentResults ?? [];
       // Historical counters used truthiness, even for non-boolean legacy verdicts.
       const assertPassChange =
         updated.filter((component) => component.pass).length -
@@ -310,6 +340,22 @@ export default class EvalResult {
       );
 
     return results.map((result) => new EvalResult({ ...result, persisted: true }));
+  }
+
+  /** Only the identifiers needed to scope retries and clean up replaced errors. */
+  static async getErrorIndexRows(evalId: string) {
+    const db = await getDb();
+    const { id, testIdx, promptIdx } = evalResultsTable;
+    return db
+      .select({ id, testIdx, promptIdx })
+      .from(evalResultsTable)
+      .where(
+        and(
+          eq(evalResultsTable.evalId, evalId),
+          eq(evalResultsTable.failureReason, ResultFailureReason.ERROR),
+        ),
+      )
+      .all();
   }
 
   /**
@@ -505,7 +551,7 @@ export default class EvalResult {
     invalidateEvaluationCache(this.evalId);
   }
 
-  toEvaluateResult(stripFlags = getStripFlags()): EvaluateResult {
+  toEvaluateResult(stripFlags = getStripFlags(), { forExport = false } = {}): EvaluateResult {
     const {
       shouldStripPromptText,
       shouldStripResponseOutput,
@@ -514,7 +560,10 @@ export default class EvalResult {
       shouldStripMetadata,
     } = stripFlags;
 
-    const response = projectProviderResponse(this.response, {
+    // In-memory results bypass DB redaction. Keep original headers for runtime hooks,
+    // but redact the response and its metadata copies together before projecting output.
+    const fields = forExport && !this.persisted ? redactSensitiveResultFieldsForDb(this) : this;
+    const response = projectProviderResponse(fields.response, {
       stripMetadata: shouldStripMetadata,
       stripOutput: shouldStripResponseOutput,
     });
@@ -549,7 +598,7 @@ export default class EvalResult {
       error: this.error || undefined,
       gradingResult: shouldStripGradingResult
         ? null
-        : projectGradingResult(this.gradingResult, shouldStripPromptText),
+        : projectGradingResult(fields.gradingResult, shouldStripPromptText),
       id: this.id,
       latencyMs: this.latencyMs,
       namedScores: this.namedScores,
@@ -573,9 +622,9 @@ export default class EvalResult {
       metadata: shouldStripMetadata
         ? {}
         : projectOutputMetadata(
-            this.metadata,
+            fields.metadata,
             shouldStripResponseOutput,
-            this.response?.metadata,
+            fields.response?.metadata,
             this.testCase.metadata,
           ),
       failureReason: this.failureReason,
