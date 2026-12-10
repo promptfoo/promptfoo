@@ -824,7 +824,11 @@ export function calculateImageCost(
   n: number = 1,
 ): number | undefined {
   const costPerImage = getPerImageCost(model, size, quality);
-  return typeof costPerImage === 'number' ? costPerImage * n : undefined;
+  if (typeof costPerImage !== 'number') {
+    logger.debug('[OpenAI Image] No per-image rate, reporting no cost', { model, size, quality });
+    return undefined;
+  }
+  return costPerImage * n;
 }
 
 function getImageTokenUsage(data: any, cached: boolean): TokenUsage | undefined {
