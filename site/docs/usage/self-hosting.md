@@ -51,7 +51,7 @@ Get started quickly using a pre-built image.
 
 ### 1. Pull the Image
 
-Pin a release so you can check the image and its permissions before an upgrade.
+Pin a release so you can check the image and its permissions before an upgrade. The examples use `0.126.0`; substitute the same release throughout.
 
 ```bash
 docker pull ghcr.io/promptfoo/promptfoo:0.126.0
@@ -146,85 +146,38 @@ docker compose down
 
 ## Method 3: Using Kubernetes with Helm
 
-:::warning
-Helm support is currently experimental. Please report any issues you encounter.
-:::
+:::warning Check the rendered Ingress
 
-Deploy promptfoo to Kubernetes using the provided Helm chart located within the main promptfoo repository.
+The experimental chart (version `0.2.0`) always renders a Traefik Ingress, even with `service.type: ClusterIP` and `ingress.enabled: false`. The server has no built-in authentication. For a private installation, use the loopback-only Docker or Compose examples above instead. Do not deploy the chart as-is for private access.
 
-:::info
-Keep `replicaCount: 1` (the default) as the self-hosted server uses a local SQLite database and in-memory job queue that cannot be shared across multiple replicas.
 :::
 
 ### Prerequisites
 
-- A Kubernetes cluster (e.g., Minikube, K3s, GKE, EKS, AKS)
-- Helm 3 or 4 installed (`brew install helm` or see [Helm docs](https://helm.sh/docs/intro/install/))
-- `kubectl` configured to connect to your cluster
-- Git installed
+To inspect the chart locally, use Git and [Helm](https://helm.sh/docs/intro/install/). You don't need a cluster.
 
 ### Installation
 
-1. **Clone the promptfoo Repository:**
-   If you haven't already, clone the main promptfoo repository:
+Before considering an installation, render the manifests from the repository root. These commands don't deploy anything:
 
-   ```bash
-   git clone https://github.com/promptfoo/promptfoo.git
-   cd promptfoo
-   ```
+```bash
+git clone https://github.com/promptfoo/promptfoo.git
+cd promptfoo
+helm show chart ./helm/chart/promptfoo
+helm template my-promptfoo ./helm/chart/promptfoo
+```
 
-2. Check the chart version in the repository root.
-
-   ```bash
-   helm show chart ./helm/chart/promptfoo
-   ```
-
-:::warning Check for public routes
-
-Chart 0.1.0 always creates a Traefik Ingress, even with `service.type: ClusterIP` and `ingress.enabled: false`. Use Docker or Compose if you only have this chart. For a private Kubernetes install, use a chart that supports disabling Ingress and inspect the rendered resources before installing.
-
-:::
+Check the Ingress, Service, and Deployment in the output. Keep `replicaCount: 1` because the local SQLite database and in-memory job queue cannot be shared across replicas.
 
 ### Configuration
 
-For a new installation, save the following values in `my-values.yaml`. Check the image's user and group IDs as [shown above](#2-run-the-container). If they differ, adjust `securityContext.runAsUser`, `securityContext.runAsGroup` and `podSecurityContext.fsGroup` for that image.
-
-```yaml title="my-values.yaml"
-replicaCount: 1
-image:
-  tag: '0.126.0'
-podSecurityContext:
-  fsGroup: 101
-persistentVolumesClaims:
-  - name: promptfoo
-    size: 10Gi
-    accessModes: [ReadWriteOnce]
-service:
-  type: ClusterIP
-ingress:
-  enabled: false
-```
-
-Preview the resources.
-
-```bash
-helm template my-promptfoo ./helm/chart/promptfoo -f my-values.yaml
-```
-
-Check that the Service is a ClusterIP, the Deployment has one replica and the output contains no Ingress. Then install and forward the service to `http://localhost:3000`.
-
-```bash
-helm install my-promptfoo ./helm/chart/promptfoo -f my-values.yaml
-kubectl port-forward service/my-promptfoo 3000:3000
-```
-
-ClusterIP still permits in-cluster access. Limit access with a network policy and require authentication and TLS before exposing the server. For an upgrade, review your existing route before disabling Ingress.
-
-Refer to the [chart's `values.yaml`](https://github.com/promptfoo/promptfoo/blob/main/helm/chart/promptfoo/values.yaml) for all available options.
+The [chart values](https://github.com/promptfoo/promptfoo/blob/main/helm/chart/promptfoo/values.yaml) pin the image by digest. Setting `image.tag` replaces the entire pin for both the server and the Helm test. Use `<tag>@sha256:<digest>` to pin another image.
 
 ### Persistence Considerations
 
-Ensure your Kubernetes cluster has a default StorageClass configured, or explicitly specify a `storageClassName` in your values that supports `ReadWriteOnce` access mode for the PVC.
+The chart uses `persistentVolumesClaims` to request a `1Gi` volume named `promptfoo` from the StorageClass named `default`. If you override that list, specify the full entry, including `accessModes: [ReadWriteOnce]` and a `storageClassName` available in your cluster. Keep the claim name in sync with `volumes`.
+
+The chart sets `podSecurityContext.fsGroup: 101`. Check the [group ID of your image](#2-run-the-container) and verify that your volume driver supports group ownership.
 
 ## Alternative: Building from Source
 
@@ -245,6 +198,14 @@ docker build -t promptfoo:custom .
 
 # Or build for a specific platform like linux/amd64
 # docker build --platform linux/amd64 -t promptfoo:custom .
+```
+
+The default runtime image includes Node.js, Python, and pip. It omits npm, npx, Yarn, Corepack, curl, and setuptools. Run the installed CLI as `promptfoo` or `pf`.
+
+If a custom provider or MCP server launches through `npx`, build with npm and npx included. This also restores npm's bundled dependencies. Only launch trusted packages.
+
+```sh
+docker build --build-arg INCLUDE_NPM=true -t promptfoo:with-npm .
 ```
 
 Images built from this Dockerfile are marked as custom containers. To apply a Promptfoo update,
@@ -359,7 +320,7 @@ By default, promptfoo externalizes large binary outputs (for example, images/aud
 
 You can override the default internal configuration directory (`/home/promptfoo/.promptfoo`) using the `PROMPTFOO_CONFIG_DIR` environment variable. If set, promptfoo uses this path _inside the container_ for both configuration files and the `promptfoo.db` database. You still need to map this custom path to a persistent volume.
 
-To use `/app/data`, prepare a new `./my_custom_data` directory using the [bind mount instructions](#2-run-the-container) for your host.
+To use `/app/data`, follow the [bind mount instructions](#2-run-the-container) for your host, replacing `./promptfoo_data` with `./my_custom_data`.
 
 ```bash
 docker run -d --name promptfoo_container -p 127.0.0.1:3000:3000 \
@@ -402,7 +363,7 @@ providers:
 
 **Docker deployment:**
 
-For a rootful Linux bind mount, use the user and group IDs from the [directory setup](#2-run-the-container). Install the file before starting the container and export `INTERNAL_API_KEY` in your shell.
+For a rootful Linux bind mount, first [create the data directory](#2-run-the-container) and keep the same shell open to reuse `uid` and `gid`. Install the file before starting the container and export `INTERNAL_API_KEY` in your shell.
 
 ```bash
 sudo install -o "${uid:?}" -g "${gid:?}" -m 600 ui-providers.yaml ./promptfoo_data/ui-providers.yaml
@@ -415,7 +376,14 @@ docker run -d \
   ghcr.io/promptfoo/promptfoo:0.126.0
 ```
 
-On Docker Desktop for Mac, copy the file with `cp ui-providers.yaml ./promptfoo_data/`. If the container is already running, restart it after replacing the configuration file.
+On Docker Desktop for Mac, create the directory before copying the file:
+
+```bash
+mkdir -p ./promptfoo_data
+cp ui-providers.yaml ./promptfoo_data/
+```
+
+If the container is already running, restart it after replacing the configuration file.
 
 **Kubernetes ConfigMap:**
 
@@ -503,7 +471,7 @@ providers:
 - **OpenAI:** `openai:gpt-5.1`, `openai:gpt-5.4-mini`
 - **Anthropic:** `anthropic:messages:claude-sonnet-5`
 - **AWS Bedrock:** `bedrock:us.anthropic.claude-sonnet-5`
-- **Azure OpenAI:** `azureopenai:chat:deployment-name`
+- **Azure OpenAI:** `azure:responses:deployment-name`, `azure:chat:deployment-name`
 - **Custom HTTP:** `http://your-api.com/v1` or `https://...`
 
 See [Provider Documentation](/docs/providers/) for complete list.
