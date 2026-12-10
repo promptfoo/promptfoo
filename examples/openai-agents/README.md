@@ -57,7 +57,7 @@ Open any result and inspect the **Trace Timeline** tab. You should see agent, ha
 To include a provider-level Python OpenTelemetry span alongside the SDK spans, use this eval command instead:
 
 ```bash
-python -m pip install 'opentelemetry-api>=1.44,<2' 'opentelemetry-sdk>=1.44,<2' 'opentelemetry-exporter-otlp-proto-http>=1.44,<2'
+python -m pip install 'opentelemetry-api>=1.45.2,<2' 'opentelemetry-sdk>=1.45.2,<2' 'opentelemetry-exporter-otlp-proto-http>=1.45.2,<2'
 PROMPTFOO_ENABLE_OTEL=true npx promptfoo@latest eval -c promptfooconfig.yaml --no-cache
 ```
 

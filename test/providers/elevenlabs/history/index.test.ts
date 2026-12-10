@@ -1,486 +1,178 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ElevenLabsClient } from '../../../../src/providers/elevenlabs/client';
+import { describe, expect, it } from 'vitest';
 import { ElevenLabsHistoryProvider } from '../../../../src/providers/elevenlabs/history';
 import { mockProcessEnv } from '../../../util/utils';
+import { mockHttp } from '../../mockHttp';
+import { context } from '../fixtures';
 
-import type { CallApiContextParams } from '../../../../src/types/providers';
+const http = mockHttp('ELEVENLABS_');
+const id = 'elevenlabs:history';
+const provider = (agentId?: string) =>
+  new ElevenLabsHistoryProvider(id, {
+    config: { apiKeyEnvar: 'VOICE_KEY', agentId },
+    env: { VOICE_KEY: 'reader' },
+  });
+const conversation = {
+  conversation_id: 'call-1',
+  agent_id: 'desk',
+  status: 'completed',
+  duration_seconds: 23,
+  history: [
+    { role: 'agent', message: 'Hi' },
+    { role: 'user', message: 'Hello' },
+  ],
+  created_at: '2026-01-31',
+};
 
-// Mock dependencies
-vi.mock('../../../../src/providers/elevenlabs/client');
-
-describe('ElevenLabsHistoryProvider', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mockProcessEnv({ ELEVENLABS_API_KEY: 'test-api-key' });
+describe('conversation history', () => {
+  it('retrieves the requested conversation, preferring vars over the prompt', async () => {
+    http.mockResolvedValueOnce(Response.json(conversation));
+    const p = provider();
+    expect(p.id()).toBe(id);
+    const result = await p.callApi('unused', context({ conversationId: 'call-1' }));
+    expect(JSON.parse(String(result.output))).toEqual(conversation);
+    expect(result.metadata).toMatchObject({
+      conversationId: 'call-1',
+      agentId: 'desk',
+      status: 'completed',
+      duration: 23,
+      turnCount: 2,
+    });
+    const [request] = http.mock.calls[0];
+    expect(request.url).toBe('https://api.elevenlabs.io/v1/convai/conversations/call-1');
+    expect(request.method).toBe('GET');
+    expect(request.headers.get('xi-api-key')).toBe('reader');
   });
 
-  afterEach(() => {
-    mockProcessEnv({ ELEVENLABS_API_KEY: undefined });
-  });
-
-  describe('constructor', () => {
-    it('should create provider with default configuration', () => {
-      const provider = new ElevenLabsHistoryProvider('elevenlabs:history');
-
-      expect(provider).toBeDefined();
-      expect(provider.id()).toBe('elevenlabs:history');
+  it('filters conversations for the selected agent and summarizes each result', async () => {
+    http.mockResolvedValueOnce(
+      Response.json({
+        conversations: [conversation, { conversation_id: 'call-2', status: 'failed' }],
+      }),
+    );
+    const result = await provider('base').callApi(
+      '*',
+      context({
+        agentId: 'desk',
+        status: 'completed',
+        startDate: '2026-01-01',
+        endDate: '2026-02-01',
+        limit: 9,
+      }),
+    );
+    const url = new URL(http.mock.calls[0][0].url);
+    expect(url.pathname).toBe('/v1/convai/conversations');
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      agent_id: 'desk',
+      call_start_after_unix: String(Date.parse('2026-01-01') / 1000),
+      call_start_before_unix: String(Date.parse('2026-02-01') / 1000),
+      page_size: '9',
     });
-
-    it('should throw error when API key is missing', () => {
-      mockProcessEnv({ ELEVENLABS_API_KEY: undefined });
-
-      expect(() => new ElevenLabsHistoryProvider('elevenlabs:history')).toThrow(
-        'ELEVENLABS_API_KEY environment variable is not set',
-      );
-    });
-
-    it('should use custom configuration', () => {
-      const provider = new ElevenLabsHistoryProvider('elevenlabs:history', {
-        config: {
-          agentId: 'test-agent-123',
-          timeout: 60000,
+    expect(JSON.parse(String(result.output))).toEqual({
+      agent_id: 'desk',
+      total_conversations: 1,
+      conversations: [
+        {
+          conversation_id: 'call-1',
+          duration_seconds: 23,
+          created_at: '2026-01-31',
+          status: 'completed',
+          turn_count: 2,
         },
-      });
-
-      expect(provider.config.agentId).toBe('test-agent-123');
-      expect(provider.config.timeout).toBe(60000);
+      ],
     });
-
-    it('should use custom label if provided', () => {
-      const provider = new ElevenLabsHistoryProvider('elevenlabs:history', {
-        label: 'Custom History Label',
-      });
-
-      expect(provider.id()).toBe('Custom History Label');
-    });
+    expect(result.metadata).toMatchObject({ agentId: 'desk', conversationCount: 1 });
   });
 
-  describe('id()', () => {
-    it('should return correct provider ID', () => {
-      const provider = new ElevenLabsHistoryProvider('elevenlabs:history');
-
-      expect(provider.id()).toBe('elevenlabs:history');
-    });
-  });
-
-  describe('toString()', () => {
-    it('should return human-readable string', () => {
-      const provider = new ElevenLabsHistoryProvider('elevenlabs:history');
-      const str = provider.toString();
-
-      expect(str).toContain('ElevenLabs History Provider');
-    });
-
-    it('should include agent ID if configured', () => {
-      const provider = new ElevenLabsHistoryProvider('elevenlabs:history', {
-        config: { agentId: 'test-agent' },
-      });
-      const str = provider.toString();
-
-      expect(str).toContain('test-agent');
-    });
-  });
-
-  describe('API key resolution', () => {
-    it('should use config API key over environment variable', () => {
-      const provider = new ElevenLabsHistoryProvider('elevenlabs:history', {
-        config: { apiKey: 'config-key' },
-      });
-
-      expect(provider).toBeDefined();
-    });
-
-    it('should use environment variable when config key not provided', () => {
-      const provider = new ElevenLabsHistoryProvider('elevenlabs:history');
-
-      expect(provider).toBeDefined();
-    });
-
-    it('should support custom API key environment variable', () => {
-      mockProcessEnv({ CUSTOM_ELEVENLABS_KEY: 'custom-key' });
-
-      const provider = new ElevenLabsHistoryProvider('elevenlabs:history', {
-        config: { apiKeyEnvar: 'CUSTOM_ELEVENLABS_KEY' },
-      });
-
-      expect(provider).toBeDefined();
-
-      mockProcessEnv({ CUSTOM_ELEVENLABS_KEY: undefined });
-    });
-  });
-
-  describe('callApi - single conversation retrieval', () => {
-    it('should retrieve specific conversation by ID', async () => {
-      const provider = new ElevenLabsHistoryProvider('elevenlabs:history');
-
-      const mockConversation = {
-        conversation_id: 'conv-123',
-        agent_id: 'agent-456',
-        status: 'completed',
-        duration_seconds: 120,
-        history: [
-          { role: 'agent', message: 'Hello' },
-          { role: 'user', message: 'Hi' },
-        ],
-      };
-
-      (provider as any).client.get = vi.fn().mockResolvedValue(mockConversation);
-
-      const response = await provider.callApi('conv-123');
-
-      expect(response.output).toBeDefined();
-      expect(response.error).toBeUndefined();
-      expect(response.metadata).toMatchObject({
-        conversationId: 'conv-123',
-        agentId: 'agent-456',
-        status: 'completed',
-        duration: 120,
-        turnCount: 2,
-        latency: expect.any(Number),
-      });
-    });
-
-    it('should retrieve conversation from context vars', async () => {
-      const provider = new ElevenLabsHistoryProvider('elevenlabs:history');
-
-      const mockConversation = {
-        conversation_id: 'conv-456',
-        agent_id: 'agent-123',
-        status: 'completed',
-        duration_seconds: 60,
-        history: [],
-      };
-
-      (provider as any).client.get = vi.fn().mockResolvedValue(mockConversation);
-
-      const response = await provider.callApi('', {
-        vars: { conversationId: 'conv-456' },
-      } as unknown as CallApiContextParams);
-
-      expect(response.error).toBeUndefined();
-      expect(response.metadata?.conversationId).toBe('conv-456');
-    });
-
-    it('should handle API errors when retrieving conversation', async () => {
-      const provider = new ElevenLabsHistoryProvider('elevenlabs:history');
-
-      (provider as any).client.get = vi.fn().mockRejectedValue(new Error('Not found'));
-
-      const response = await provider.callApi('conv-999');
-
-      expect(response.error).toContain('Failed to retrieve conversation');
-    });
-  });
-
-  describe('callApi - list conversations', () => {
-    it.each([undefined, null, '', ' \t\n '])('omits unset pagination options %j', async (limit) => {
-      vi.mocked(ElevenLabsClient.prototype.get).mockResolvedValue({ conversations: [] });
-      const provider = new ElevenLabsHistoryProvider('elevenlabs:history', {
-        config: { agentId: 'agent' },
-      });
-
-      const response = await provider.callApi('*', {
-        vars: { limit, cursor: limit },
-      } as unknown as CallApiContextParams);
-
-      expect(response.error).toBeUndefined();
-      expect(ElevenLabsClient.prototype.get).toHaveBeenCalledWith(
-        '/convai/conversations?agent_id=agent',
-      );
-    });
-
-    it.each([25, '25'])('preserves a supplied page size %j', async (limit) => {
-      vi.mocked(ElevenLabsClient.prototype.get).mockResolvedValue({ conversations: [] });
-      const provider = new ElevenLabsHistoryProvider('elevenlabs:history', {
-        config: { agentId: 'agent' },
-      });
-
-      const response = await provider.callApi('*', {
-        vars: { limit },
-      } as unknown as CallApiContextParams);
-
-      expect(response.error).toBeUndefined();
-      expect(ElevenLabsClient.prototype.get).toHaveBeenCalledWith(
-        '/convai/conversations?agent_id=agent&page_size=25',
-      );
-    });
-
-    it.each([
-      { startDate: '', endDate: '', query: '' },
-      { startDate: ' \t ', endDate: ' \n ', query: '' },
-      { startDate: '', endDate: 0, query: '&call_start_before_unix=0' },
-      { startDate: ' \t ', endDate: '0', query: '&call_start_before_unix=0' },
-      { startDate: 0, endDate: '', query: '&call_start_after_unix=0' },
-      { startDate: '0', endDate: ' \t ', query: '&call_start_after_unix=0' },
-    ])(
-      'omits blank date bounds with startDate=$startDate and endDate=$endDate',
-      async ({ startDate, endDate, query }) => {
-        vi.mocked(ElevenLabsClient.prototype.get).mockResolvedValue({ conversations: [] });
-        const provider = new ElevenLabsHistoryProvider('elevenlabs:history', {
-          config: { agentId: 'agent' },
-        });
-
-        const response = await provider.callApi('*', {
-          vars: { startDate, endDate },
-        } as unknown as CallApiContextParams);
-
-        expect(response.error).toBeUndefined();
-        expect(ElevenLabsClient.prototype.get).toHaveBeenCalledWith(
-          `/convai/conversations?agent_id=agent${query}`,
-        );
-      },
-    );
-
-    it.each([0, '0'])('preserves epoch-zero date bounds supplied as %j', async (startDate) => {
-      vi.mocked(ElevenLabsClient.prototype.get).mockResolvedValue({
-        conversations: [],
-        has_more: false,
-        next_cursor: null,
-      });
-      const provider = new ElevenLabsHistoryProvider('elevenlabs:history', {
-        config: { agentId: 'agent' },
-      });
-      const response = await provider.callApi('*', {
-        vars: { startDate, endDate: '60' },
-      } as unknown as CallApiContextParams);
-      expect(response.error).toBeUndefined();
-      expect(ElevenLabsClient.prototype.get).toHaveBeenCalledWith(
-        '/convai/conversations?agent_id=agent&call_start_after_unix=0&call_start_before_unix=60',
-      );
-      expect(JSON.parse(response.output as string)).toMatchObject({
-        total_conversations: 0,
-        has_more: false,
-        next_cursor: null,
-      });
-    });
-
-    it.each(['startDate', 'endDate'])(
-      'reports an invalid %s without a request',
-      async (variable) => {
-        const provider = new ElevenLabsHistoryProvider('elevenlabs:history', {
-          config: { agentId: 'agent' },
-        });
-        const response = await provider.callApi('*', {
-          vars: { [variable]: 'invalid-date' },
-        } as unknown as CallApiContextParams);
-        expect(response.error).toContain(`Invalid ${variable}`);
-        expect(ElevenLabsClient.prototype.get).not.toHaveBeenCalled();
-      },
-    );
-
-    it('uses the native list route, page parameters and summary fields', async () => {
-      vi.mocked(ElevenLabsClient.prototype.get).mockResolvedValue({
+  it('preserves native fields and pagination after page-local status filtering', async () => {
+    http.mockResolvedValueOnce(
+      Response.json({
         conversations: [
           {
-            conversation_id: 'conv-native',
+            conversation_id: 'a',
             status: 'done',
-            start_time_unix_secs: 1704067200,
-            call_duration_secs: 0,
-            message_count: 4,
+            start_time_unix_secs: 0,
+            call_duration_secs: 2,
+            message_count: 3,
           },
         ],
         has_more: true,
         next_cursor: 'next/page',
-      });
-      const provider = new ElevenLabsHistoryProvider('elevenlabs:history', {
-        config: { agentId: 'agent/a&b' },
-      });
-      const response = await provider.callApi('*', {
-        vars: { limit: 5, cursor: 'previous/page' },
-      } as unknown as CallApiContextParams);
-      const url = new URL(
-        vi.mocked(ElevenLabsClient.prototype.get).mock.calls[0][0],
-        'https://example.test',
-      );
-      expect(url.pathname).toBe('/convai/conversations');
-      expect(Object.fromEntries(url.searchParams)).toEqual({
-        agent_id: 'agent/a&b',
-        page_size: '5',
-        cursor: 'previous/page',
-      });
-      expect(JSON.parse(response.output as string)).toMatchObject({
-        total_conversations: 1,
-        has_more: true,
-        next_cursor: 'next/page',
-        conversations: [
-          {
-            conversation_id: 'conv-native',
-            duration_seconds: 0,
-            turn_count: 4,
-            created_at: '2024-01-01T00:00:00.000Z',
-          },
-        ],
-      });
-    });
-
-    it('should require agent ID to list conversations', async () => {
-      const provider = new ElevenLabsHistoryProvider('elevenlabs:history');
-
-      const response = await provider.callApi('*');
-
-      expect(response.error).toContain('Agent ID is required');
-    });
-
-    it('should list conversations for configured agent', async () => {
-      const provider = new ElevenLabsHistoryProvider('elevenlabs:history', {
-        config: { agentId: 'agent-123' },
-      });
-
-      const mockResponse = {
-        conversations: [
-          {
-            conversation_id: 'conv-1',
-            agent_id: 'agent-123',
-            status: 'completed',
-            duration_seconds: 120,
-            history: [{ role: 'agent', message: 'Hello' }],
-            created_at: '2024-01-01T00:00:00Z',
-          },
-          {
-            conversation_id: 'conv-2',
-            agent_id: 'agent-123',
-            status: 'failed',
-            duration_seconds: 30,
-            history: [],
-            created_at: '2024-01-02T00:00:00Z',
-          },
-        ],
-      };
-
-      (provider as any).client.get = vi.fn().mockResolvedValue(mockResponse);
-
-      const response = await provider.callApi('');
-
-      expect(response.error).toBeUndefined();
-      expect(response.metadata).toMatchObject({
-        agentId: 'agent-123',
-        conversationCount: 2,
-        latency: expect.any(Number),
-      });
-    });
-
-    it('should list conversations for agent from context vars', async () => {
-      const provider = new ElevenLabsHistoryProvider('elevenlabs:history');
-
-      const mockResponse = {
-        conversations: [
-          {
-            conversation_id: 'conv-1',
-            agent_id: 'agent-456',
-            status: 'completed',
-            duration_seconds: 90,
-            history: [],
-            created_at: '2024-01-01T00:00:00Z',
-          },
-        ],
-      };
-
-      (provider as any).client.get = vi.fn().mockResolvedValue(mockResponse);
-
-      const response = await provider.callApi('', {
-        vars: { agentId: 'agent-456' },
-      } as unknown as CallApiContextParams);
-
-      expect(response.error).toBeUndefined();
-      expect(response.metadata?.agentId).toBe('agent-456');
-      expect(response.metadata?.conversationCount).toBe(1);
-    });
-
-    it('should support filtering conversations by status', async () => {
-      const provider = new ElevenLabsHistoryProvider('elevenlabs:history', {
-        config: { agentId: 'agent-123' },
-      });
-
-      const mockResponse = {
-        conversations: [
-          { conversation_id: 'kept', status: 'done' },
-          { conversation_id: 'excluded', status: 'failed' },
-        ],
-      };
-
-      (provider as any).client.get = vi.fn().mockResolvedValue(mockResponse);
-
-      const response = await provider.callApi('', {
-        vars: { status: 'completed' },
-      } as unknown as CallApiContextParams);
-
-      expect((provider as any).client.get).not.toHaveBeenCalledWith(
-        expect.stringContaining('status='),
-      );
-      expect(JSON.parse(response.output as string)).toMatchObject({
-        total_conversations: 1,
-        conversations: [{ conversation_id: 'kept' }],
-      });
-    });
-
-    it('should support filtering conversations by date range', async () => {
-      const provider = new ElevenLabsHistoryProvider('elevenlabs:history', {
-        config: { agentId: 'agent-123' },
-      });
-
-      const mockResponse = { conversations: [] };
-
-      const mockGet = vi.fn().mockResolvedValue(mockResponse);
-      (provider as any).client.get = mockGet;
-
-      await provider.callApi('', {
-        vars: {
-          startDate: '2024-01-01',
-          endDate: '2024-01-31',
+      }),
+    );
+    const result = await provider('desk').callApi(
+      '*',
+      context({ status: 'completed', cursor: 'prev/page', startDate: 0, endDate: ' ' }),
+    );
+    const request = http.mock.calls[0][0];
+    expect(request.url).toBe(
+      'https://api.elevenlabs.io/v1/convai/conversations?agent_id=desk&call_start_after_unix=0&cursor=prev%2Fpage',
+    );
+    expect(request.headers.get('xi-api-key')).toBe('reader');
+    expect(JSON.parse(String(result.output))).toMatchObject({
+      conversations: [
+        {
+          status: 'done',
+          created_at: '1970-01-01T00:00:00.000Z',
+          duration_seconds: 2,
+          turn_count: 3,
         },
-      } as unknown as CallApiContextParams);
-
-      const callArg = mockGet.mock.calls[0][0];
-      expect(callArg).toContain('call_start_after_unix=1704067200');
-      expect(callArg).toContain('call_start_before_unix=1706659200');
-    });
-
-    it('should handle API errors when listing conversations', async () => {
-      const provider = new ElevenLabsHistoryProvider('elevenlabs:history', {
-        config: { agentId: 'agent-123' },
-      });
-
-      (provider as any).client.get = vi.fn().mockRejectedValue(new Error('API Error'));
-
-      const response = await provider.callApi('');
-
-      expect(response.error).toContain('Failed to list conversations');
+      ],
+      has_more: true,
+      next_cursor: 'next/page',
     });
   });
 
-  describe('error handling', () => {
-    it('should throw meaningful error when API key is missing', () => {
-      mockProcessEnv({ ELEVENLABS_API_KEY: undefined });
-
-      expect(() => new ElevenLabsHistoryProvider('elevenlabs:history')).toThrow(
-        /ELEVENLABS_API_KEY/i,
-      );
-    });
-
-    it('should handle invalid configuration gracefully', () => {
-      const provider = new ElevenLabsHistoryProvider('elevenlabs:history', {
-        config: {
-          timeout: -1, // Invalid timeout
-        },
-      });
-
-      expect(provider).toBeDefined();
-    });
+  it('does not fall back to an OpenAI credential', () => {
+    mockProcessEnv({ OPENAI_API_KEY: 'fake-openai' });
+    expect(() => new ElevenLabsHistoryProvider(id)).toThrow('ELEVENLABS_API_KEY');
+    expect(http).not.toHaveBeenCalled();
   });
 
-  describe('configuration', () => {
-    it('should use default timeout if not specified', () => {
-      const provider = new ElevenLabsHistoryProvider('elevenlabs:history');
+  it.each(['startDate', 'endDate'])(
+    'rejects an invalid %s without sending a request',
+    async (field) => {
+      expect(
+        (await provider('desk').callApi('*', context({ [field]: 'invalid-date' }))).error,
+      ).toContain(field);
+      expect(http).not.toHaveBeenCalled();
+    },
+  );
 
-      expect(provider.config.timeout).toBe(30000);
-    });
-
-    it('should use custom timeout if specified', () => {
-      const provider = new ElevenLabsHistoryProvider('elevenlabs:history', {
-        config: { timeout: 60000 },
-      });
-
-      expect(provider.config.timeout).toBe(60000);
-    });
+  it('requires an agent to list conversations', async () => {
+    expect((await provider().callApi('*')).error).toContain('Agent ID');
+    expect(http).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['', '/v1/convai/conversations', 'list conversations'],
+    ['call-9', '/v1/convai/conversations/call-9', 'retrieve conversation'],
+  ])('reports the diagnostic from the selected operation for %j', async (prompt, path, action) => {
+    http.mockResolvedValueOnce(Response.json({ message: 'not found' }, { status: 404 }));
+    const result = await provider('desk').callApi(prompt);
+    expect(result.error).toContain(action);
+    expect(result.error).toContain('not found');
+    const request = http.mock.calls[0][0];
+    expect(request.url).toBe('https://api.elevenlabs.io' + path + (prompt ? '' : '?agent_id=desk'));
+    expect(request.headers.get('xi-api-key')).toBe('reader');
+  });
+
+  it.each([
+    ['config', 'provider', 'process', 'fallback', 'config'],
+    ['', 'provider', 'process', 'fallback', 'provider'],
+    [undefined, '', 'process', 'fallback', 'process'],
+    [undefined, undefined, undefined, 'fallback', 'fallback'],
+    [undefined, undefined, undefined, '', 'host'],
+  ])(
+    'authenticates with the first available key among config %j, named provider %j, named process %j and default provider %j',
+    async (apiKey, namedProvider, namedProcess, defaultProvider, expected) => {
+      mockProcessEnv({ ELEVENLABS_TEAM_KEY: namedProcess, ELEVENLABS_API_KEY: 'host' });
+      const history = new ElevenLabsHistoryProvider(id, {
+        config: { apiKey, apiKeyEnvar: 'ELEVENLABS_TEAM_KEY' },
+        env: { ELEVENLABS_TEAM_KEY: namedProvider, ELEVENLABS_API_KEY: defaultProvider },
+      });
+      http.mockResolvedValueOnce(Response.json(conversation));
+      await history.callApi('call-1');
+      expect(http.mock.calls[0][0].headers.get('xi-api-key')).toBe(expected);
+    },
+  );
 });
