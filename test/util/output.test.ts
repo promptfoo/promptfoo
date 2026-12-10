@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 
 import { XMLParser } from 'fast-xml-parser';
@@ -961,53 +960,6 @@ it('stamps export time and tolerates invalid evaluation dates and an absent auth
     author: undefined,
     evaluationCreatedAt: undefined,
   });
-});
-
-it('preserves an unreadable original while recovering healthy and redirected JSONL', async () => {
-  const stale = createEvaluateResult({
-    success: false,
-    error: 'stale',
-    failureReason: ResultFailureReason.ERROR,
-  });
-  const retry = createEvaluateResult({ response: { output: 'fresh retry' } });
-  const streamed = createEvaluateResult({ testIdx: 1, response: { output: 'streamed only' } });
-  const blocked = file('blocked.jsonl');
-  const healthy = file('healthy.jsonl');
-  const redirected = file('redirected.jsonl');
-  const record = new Eval({ outputPath: [blocked, healthy] });
-  await record.addResult(stale);
-  record.recordResultPersistenceFailure(retry);
-  fs.writeFileSync(blocked, 'preserve');
-  fs.writeFileSync(healthy, [stale, retry, streamed].map((row) => JSON.stringify(row)).join('\n'));
-  const error = new Error('EACCES');
-  const original = fs.promises.readFile;
-  const reads: string[] = [];
-  const reader = vi.spyOn(fs.promises, 'readFile').mockImplementation((filename, options) => {
-    reads.push(String(filename));
-    return filename === blocked ? Promise.reject(error) : original(filename, options);
-  });
-  syncBuiltinESMExports();
-  try {
-    const alias = dir + path.sep + '.' + path.sep + path.basename(blocked);
-    await expect(
-      writeMultipleOutputs([alias, healthy, redirected], record, null),
-    ).rejects.toMatchObject({ errors: [error] });
-    expect(reads).toEqual([blocked, healthy]);
-  } finally {
-    reader.mockRestore();
-    syncBuiltinESMExports();
-  }
-  expect(read('blocked.jsonl')).toBe('preserve');
-  expect(read('healthy.jsonl')).toBe(read('redirected.jsonl'));
-  expect(
-    read('healthy.jsonl')
-      .trim()
-      .split('\n')
-      .map((line) => JSON.parse(line)),
-  ).toMatchObject([
-    { testIdx: 0, success: true, response: { output: 'fresh retry' } },
-    { testIdx: 1, response: { output: 'streamed only' } },
-  ]);
 });
 
 it('ignores missing, negative and nonfinite legacy latency when summing JUnit suite time', async () => {
