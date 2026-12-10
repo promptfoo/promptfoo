@@ -369,6 +369,28 @@ describe('ProviderRateLimitState', () => {
     },
   );
 
+  it('keeps a fresh generic deadline despite a cached positive quota clock', async () => {
+    await state.executeWithRetry('positive', async () => 'ready', {
+      getHeaders: () => ({
+        'x-ratelimit-remaining-requests': '1',
+        'x-ratelimit-reset-requests': '60s',
+      }),
+    });
+    await state
+      .executeWithRetry('limited', async () => ({ error: 'HTTP 429' }), {
+        getHeaders: () => ({ 'ratelimit-reset': '3m' }),
+        isRateLimited: () => true,
+        maxRetriesOverride: 0,
+      })
+      .catch(() => undefined);
+    const call = vi.fn(async () => 'ready');
+    const next = state.executeWithRetry('next', call, {});
+    await vi.advanceTimersByTimeAsync(179999);
+    expect(call).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(next).resolves.toBe('ready');
+  });
+
   it('releases the quota hold after concurrent recovery and the retry floor', async () => {
     const started = createDeferred<void>();
     const restore = createDeferred<void>();

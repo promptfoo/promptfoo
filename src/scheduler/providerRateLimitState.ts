@@ -222,8 +222,7 @@ export class ProviderRateLimitState extends EventEmitter {
           if (isRateLimited) {
             this.handleRateLimit(
               retryAfterMs,
-              // Future quota clocks stay in the queue so a fresh response can restore quota.
-              observedResetAt === undefined || observedResetAt > Date.now()
+              observedResetAt === undefined
                 ? undefined
                 : Math.max(observedResetAt, Date.now() + (retryAfterMs ?? 0)),
             );
@@ -389,12 +388,16 @@ export class ProviderRateLimitState extends EventEmitter {
     ].filter(
       ({ at, remaining }) => at !== undefined && (remaining === undefined || remaining <= 0),
     );
+    const dimensionReset =
+      specificResets.length > 0 ? Math.max(...specificResets.map(({ at }) => at!)) : undefined;
+    // A response-wide clock is an explicit backoff even if older quota clocks
+    // are cached. Future dimension clocks remain replaceable by fresh quota.
     const observedResetAt =
-      parsed.resetAtRequests !== undefined || parsed.resetAtTokens !== undefined
-        ? specificResets.length > 0
-          ? Math.max(...specificResets.map(({ at }) => at!))
-          : undefined
-        : parsed.resetAt;
+      parsed.resetAtRequests === undefined && parsed.resetAtTokens === undefined
+        ? parsed.resetAt
+        : dimensionReset !== undefined && dimensionReset <= Date.now()
+          ? dimensionReset
+          : undefined;
     if (selectedResetAt !== undefined) {
       const existingResetAt = this.slotQueue.getResetAt();
       // A selected backoff must not shorten quota learned by a concurrent call.
