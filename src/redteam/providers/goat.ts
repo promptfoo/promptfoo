@@ -16,6 +16,7 @@ import { getNunjucksEngine } from '../../util/templates';
 import { sleep } from '../../util/time';
 import {
   accumulateAttackerTokenUsage,
+  accumulateGradingTokenUsage,
   accumulateResponseTokenUsage,
   createEmptyTokenUsage,
 } from '../../util/tokenUsageUtils';
@@ -891,6 +892,10 @@ export default class GoatProvider implements ApiProvider {
     }
 
     const finalPrompt = getLastMessageContent(messages, 'user') || '';
+    // An error skips the evaluator's normal accounting for the stored grade.
+    if (lengthError && !flaggedTurn && storedGraderResult?.tokensUsed) {
+      accumulateGradingTokenUsage(totalTokenUsage, storedGraderResult.tokensUsed);
+    }
     const reported = flaggedTurn ?? {
       output: getLastMessageContent(messages, 'assistant') || '',
       prompt: finalPrompt,
