@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import * as nodePath from 'node:path';
 import type { Stats, WriteStream } from 'node:fs';
 
-import { afterAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 type FileSystemMocks = ReturnType<typeof createMockFileSystem>;
 type MockWriteStream = EventEmitter & {
@@ -149,7 +149,7 @@ async function loadJsonlModules(fileSystem: FileSystemMocks) {
   return { ...pathModule, JsonlFileWriter: writerModule.JsonlFileWriter };
 }
 
-afterAll(() => {
+afterEach(() => {
   vi.doUnmock('path');
   vi.doUnmock('fs');
   vi.doUnmock('fs/promises');

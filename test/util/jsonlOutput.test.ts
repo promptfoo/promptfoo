@@ -33,7 +33,7 @@ beforeEach(async () => {
   onTestFinished(() => {
     vi.restoreAllMocks();
   });
-  dir = createTempDir();
+  dir = fs.realpathSync.native(createTempDir());
   filename = path.join(dir, 'out.jsonl');
   onTestFinished(() => removeTempDir(dir));
   record = new Eval({});
@@ -243,14 +243,15 @@ it.each([true, false])(
   async (canRestore) => {
     fs.writeFileSync(filename, original);
     denySidecar();
+    const physical = await files.realpath(filename);
     const copy = files.copyFile;
     let backup = '';
     vi.spyOn(files, 'copyFile').mockImplementation(async (src, dst, mode) => {
-      if (src === filename) {
+      if (src === physical) {
         backup = String(dst);
         onTestFinished(() => removeTempDir(path.dirname(backup)));
       }
-      if (dst === filename) {
+      if (dst === physical) {
         if (src !== backup) {
           fs.writeFileSync(filename, 'partial');
           throw new Error('write failed');
