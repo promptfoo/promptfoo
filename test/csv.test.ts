@@ -121,6 +121,27 @@ describe('CSV expectation syntax', () => {
     expect(parseExpectation(input)).toEqual({ type, value });
   });
 
+  it.each(['js', 'cjs', 'mjs', 'ts', 'cts', 'mts'])(
+    'should parse a JavaScript file reference with a named export (%s)',
+    (extension) => {
+      const value = `file://assertions/check.${extension}:checkOutput`;
+      expect(parseExpectation(value)).toEqual({ type: 'javascript', value });
+    },
+  );
+
+  it.each([
+    'file://checks.json:checkOutput',
+    'file://fixtures:one/grader.cjs:expected.txt',
+    'file://grader.js:expected.json',
+    'file://grader.ts:expected.yml',
+    'file://grader.py:expected.yaml',
+    'file://checks.js/data.txt:checkOutput',
+    'file://checks.jsx',
+    'checks.js:checkOutput',
+  ])('should keep non-JavaScript file references as equality values: %s', (value) => {
+    expect(parseExpectation(value)).toEqual({ type: 'equals', value });
+  });
+
   it('recognizes Python file references with and without an entry point', () => {
     expect(parseExpectation('file://check.py')?.type).toBe('python');
     expect(parseExpectation('file://check.py:grade')?.type).toBe('python');

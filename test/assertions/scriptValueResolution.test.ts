@@ -3,6 +3,7 @@ import path from 'path';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { runAssertion, runAssertions } from '../../src/assertions/index';
+import { resolveAssertionFileUrl } from '../../src/assertions/utils';
 import cliState from '../../src/cliState';
 import { createMockProvider } from '../factories/provider';
 import { createTempDir, removeTempDir } from '../util/utils';
@@ -13,6 +14,30 @@ const fixtures = path.resolve(__dirname, '../fixtures/file-script-assertions');
 const script = 'file://rubric-generator.cjs';
 
 describe('a file script as the expected value', () => {
+  it.each(['group:one/checks.cjs', 'C:/fixtures/checks.cjs'])(
+    'preserves the path and named export when the path contains a colon: %s',
+    (scriptPath) => {
+      expect(resolveAssertionFileUrl(`file://${scriptPath}:checkOutput`)).toEqual({
+        filePath: path.resolve(cliState.basePath || '', scriptPath),
+        functionName: 'checkOutput',
+      });
+    },
+  );
+
+  it('loads the named export through a path containing a colon', async () => {
+    const result = await cliState.withBasePath(fixtures, () =>
+      runAssertion({
+        assertion: {
+          type: 'javascript',
+          value: 'file://group:one/../rubric-generator.cjs:reference',
+        },
+        test: { vars: { reference: true } },
+        providerResponse: { output: 'ok' },
+      }),
+    );
+    expect(result.pass).toBe(true);
+  });
+
   function compare(
     type: Assertion['type'],
     reference: VarValue,

@@ -6,6 +6,11 @@ export function isJavascriptFile(filePath: string): boolean {
   return new RegExp(`\\.(${JAVASCRIPT_EXTENSIONS.join('|')})$`, 'i').test(filePath);
 }
 
+/** Literal files supported by processFileReference can contain colons on POSIX. */
+export function isAssertionDataFile(filePath: string): boolean {
+  return /\.(?:txt|json|ya?ml)$/.test(filePath);
+}
+
 /** Recognizes a non-exhaustive set of image extensions. */
 export function isImageFile(filePath: string): boolean {
   const imageExtensions = [

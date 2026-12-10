@@ -5,7 +5,7 @@ import cliState from '../../cliState';
 import { importModule } from '../../esm';
 import logger from '../../logger';
 import { runPython } from '../../python/pythonUtils';
-import { isJavascriptFile, JAVASCRIPT_EXTENSIONS } from '../fileExtensions';
+import { isAssertionDataFile, isJavascriptFile, JAVASCRIPT_EXTENSIONS } from '../fileExtensions';
 
 export const functionCache: Record<string, Function> = {};
 
@@ -152,6 +152,29 @@ function splitScriptReference(reference: string, extensions: readonly string[]) 
     }
   }
   return { filePath: reference };
+}
+
+/**
+ * Assertion scripts also support Ruby methods and export names that contain colons.
+ * Keep these legacy name suffixes intact after parsing ordinary callback URLs.
+ */
+export function parseAssertionFileUrl(fileUrl: string) {
+  if (fileUrl.startsWith('file://') && isAssertionDataFile(fileUrl)) {
+    return { filePath: localFilePath(fileUrl), functionName: undefined, isJavascript: false };
+  }
+  const { filePath, functionName } = parseFileUrl(fileUrl);
+  if (functionName === undefined) {
+    // Skip the drive colon on Windows before looking for a legacy selector.
+    const separator = filePath.indexOf(':', path.parse(filePath).root.length);
+    if (separator > 1) {
+      const scriptPath = filePath.slice(0, separator);
+      const isJavascript = isJavascriptFile(scriptPath);
+      if (isJavascript || scriptPath.endsWith('.py') || scriptPath.endsWith('.rb')) {
+        return { filePath: scriptPath, functionName: filePath.slice(separator + 1), isJavascript };
+      }
+    }
+  }
+  return { filePath, functionName, isJavascript: isJavascriptFile(filePath) };
 }
 
 /**
