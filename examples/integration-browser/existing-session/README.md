@@ -68,10 +68,7 @@ providers:
 
 ## Prerequisites
 
-```bash
-npm install promptfoo "playwright@^1.63.0" "playwright-extra@^4.3.6" "puppeteer-extra-plugin-stealth@^2.11.2"
-npx playwright install chromium
-```
+Follow the [browser provider setup](https://www.promptfoo.dev/docs/providers/browser/#prerequisites) to install Promptfoo, the browser packages, and Chromium with the profile cleanup override.
 
 ## Files
 

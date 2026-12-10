@@ -94,20 +94,11 @@ export class ElevenLabsAlignmentProvider implements ApiProvider {
     });
 
     try {
-      // Read audio file
       const audioBuffer = await fs.readFile(path.resolve(this.config.basePath || '.', audioFile));
-      const filename = path.basename(audioFile) || 'audio.mp3';
-
-      logger.debug('[ElevenLabs Alignment] Uploading audio for alignment', {
-        filename,
-        sizeBytes: audioBuffer.length,
-      });
-
-      // Upload and process alignment
       const response = await this.client.upload<AlignmentResponse>(
         '/forced-alignment',
         audioBuffer,
-        filename,
+        path.basename(audioFile) || 'audio.mp3',
         {
           text: transcript,
           include_character_alignments: context?.vars?.includeCharacterAlignments || false,
@@ -285,9 +276,9 @@ export class ElevenLabsAlignmentProvider implements ApiProvider {
     const { config } = options;
 
     return {
+      basePath: config?.basePath,
       apiKey: config?.apiKey,
       apiKeyEnvar: config?.apiKeyEnvar || 'ELEVENLABS_API_KEY',
-      basePath: config?.basePath,
       baseUrl: config?.baseUrl,
       timeout: config?.timeout || 120000,
       label: options.label || config?.label || options.id,
