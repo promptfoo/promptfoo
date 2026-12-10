@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, type Stats, statSync, writeFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 
 import { Command } from 'commander';
@@ -320,12 +321,42 @@ it.each([
     expect(await scan(filename)).toBe(1);
     const args = delegatedArgs();
     expect(args.options.format).toBe('json');
-    const file = args.options.output as string;
-    expect(file).toBeDefined();
-    expect(existsSync(path.dirname(file))).toBe(false);
+    expect(existsSync(path.dirname(args.options.output as string))).toBe(false);
     expect(await ModelAudit.getMany()).toMatchObject([{ hasErrors: true, results }]);
   },
 );
+
+it('cleans up separate private directories when concurrent scans produce no report', async () => {
+  installed.mockResolvedValue('1.2');
+  const directories = new Map<string, Stats>();
+  vi.mocked(spawn).mockImplementation((_command, args) => {
+    const dir = path.dirname(modelAuditInvocation(args).options.output as string);
+    directories.set(dir, statSync(dir));
+    return createMockChildProcess();
+  });
+  expect(await Promise.all([scan('one.pkl'), scan('two.pkl')])).toEqual([1, 1]);
+  expect(directories.size).toBe(2);
+  for (const [dir, stat] of directories) {
+    expect(path.dirname(dir)).toBe(os.tmpdir());
+    expect(stat.isDirectory()).toBe(true);
+    if (process.platform !== 'win32') {
+      expect(stat.mode & 0o077).toBe(0);
+    }
+    expect(existsSync(dir)).toBe(false);
+  }
+  const missing = expect.stringContaining('Failed to read scan results');
+  expect(vi.mocked(logger.error).mock.calls).toEqual([[missing], [missing]]);
+  expect(await ModelAudit.count()).toBe(0);
+});
+
+it('retains the stdout audit if writing the requested report fails', async () => {
+  installed.mockResolvedValue('unknown');
+  scanner({ output: clean });
+  expect(await scan(filename, '-o', os.tmpdir())).toBe(1);
+  expect(invocation().options.output).toBeUndefined();
+  expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('Failed to save results'));
+  expect(await ModelAudit.getMany()).toMatchObject([{ results: clean }]);
+});
 
 it.each([
   ['not JSON', 'Failed to parse'],
@@ -355,7 +386,7 @@ it('writes the requested report and keeps informational results clean when tempo
   expect(JSON.parse(await fs.readFile(report, 'utf8'))).toEqual(results);
   expect(logger.error).not.toHaveBeenCalled();
   const file = delegatedArgs().options.output as string;
-  expect(file).toBeDefined();
+  expect(path.extname(file)).toBe('.json');
   expect(existsSync(path.dirname(file))).toBe(false);
   expect(await ModelAudit.getMany()).toMatchObject([{ hasErrors: false, results }]);
 });
