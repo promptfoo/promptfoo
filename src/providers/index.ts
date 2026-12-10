@@ -541,6 +541,7 @@ function getProviderIdsFromFile(providerPath: string): string[] {
 export function getProviderSelectionIds(
   provider: unknown,
   index: number,
+  runtimeEnv?: EnvOverrides,
 ): { id: string; label?: string; runtimeId?: string } {
   const ref = normalizeProviderRef(provider, { index });
   const { id, label } = ref;
@@ -550,8 +551,18 @@ export function getProviderSelectionIds(
     ref.loadProviderPath === 'vertex:responses' &&
     id === ref.loadProviderPath
   ) {
-    const model = ref.loadOptions.config?.model;
-    if (typeof model === 'string' && model) {
+    const rawModel = ref.loadOptions.config?.model;
+    if (typeof rawModel === 'string' && rawModel) {
+      // External provider files are expanded after suite-level template rendering.
+      let model = rawModel;
+      if (rawModel.includes('{{')) {
+        const templateEnv = mergeProviderEnv(
+          { id, preserveAliases: true },
+          runtimeEnv,
+          ref.loadOptions.env,
+        );
+        model = cliState.withEnv(templateEnv, () => renderEnvOnlyInObject(rawModel, templateEnv));
+      }
       return { id, label, runtimeId: vertexResponsesId(model) };
     }
   }

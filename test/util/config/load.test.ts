@@ -631,6 +631,52 @@ tests:
     const config = { model: 'example-model', projectId: 'first', store: false };
     const target = { id: 'vertex:responses', config };
 
+    const env = {
+      EXAMPLE_MODEL: 'example-model',
+      VERTEX_PROJECT_ID: 'ambient',
+      VERTEX_REGION: 'global',
+    };
+    const external = {
+      id: 'vertex:responses',
+      label: 'green',
+      config: { ...config, model: '{{ env.EXAMPLE_MODEL }}', max_output_tokens: 17 },
+    };
+
+    it('keeps the file target when its model is rendered at load time', async () => {
+      file('targets.json', external);
+      const filename = file('config.json', { ...basic, env, providers: ['file://targets.json'] });
+      const result = await resolve({ config: [filename], providers: [id] }, {});
+      expect(result.selectedProviderConfigs).toEqual([external]);
+      expect(result.testSuite.providers[0].id()).toBe(id);
+      expect(result.testSuite.providers[0].config).toMatchObject({
+        ...config,
+        max_output_tokens: 17,
+      });
+    });
+
+    it('requires a label when a file template resolves to the inline model', async () => {
+      file('targets.json', external);
+      const blue = { ...target, label: 'blue', config: { ...config, projectId: 'second' } };
+      const filename = file('config.json', {
+        ...basic,
+        env,
+        providers: ['file://targets.json', blue],
+      });
+      await expect(resolve({ config: [filename], providers: [id] }, {})).rejects.toThrow(
+        /unique label/i,
+      );
+      const picked = await resolve({ config: [filename], providers: ['green'] }, {});
+      expect(picked.selectedProviderConfigs).toEqual([external]);
+    });
+
+    it('uses the provider environment over suite defaults without changing the config', () => {
+      const local = { ...external, env: { ...env, EXAMPLE_MODEL: 'other-model' } };
+      const override = 'vertex:responses:other-model';
+      expect(resolveCliProvidersWithConfig([override], [local], env)).toEqual([local]);
+      expect(resolveCliProvidersWithConfig([id], [local], env)).toEqual([id]);
+      expect(local.config.model).toBe('{{ env.EXAMPLE_MODEL }}');
+    });
+
     it('preserves the configured target in both provider syntaxes', () => {
       const map = { 'vertex:responses': { config, prompts: ['A'] } };
       expect(resolveCliProvidersWithConfig([id], [target])).toEqual([target]);

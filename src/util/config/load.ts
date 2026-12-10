@@ -156,6 +156,7 @@ function firstTargetHasInputs(providers: UnifiedConfig['providers'] | undefined)
 export function resolveCliProvidersWithConfig(
   cliProviders: string[],
   configProviders: UnifiedConfig['providers'],
+  runtimeEnv?: TestSuite['env'],
 ): UnifiedConfig['providers'] {
   if (!configProviders || !Array.isArray(configProviders)) {
     return cliProviders;
@@ -163,7 +164,7 @@ export function resolveCliProvidersWithConfig(
 
   const indexed = configProviders.map((provider, index) => ({
     provider,
-    ...getProviderSelectionIds(provider, index),
+    ...getProviderSelectionIds(provider, index, runtimeEnv),
   }));
 
   return cliProviders.map((cliProvider) => {
@@ -1163,7 +1164,7 @@ async function resolveLoadedConfig(
   // (after file:// expansion) so that file-based provider configs are also matched.
   const cliFilteredProviderConfigs =
     (cmdObj.providers
-      ? resolveCliProvidersWithConfig(cmdObj.providers, resolvedProviderConfigs)
+      ? resolveCliProvidersWithConfig(cmdObj.providers, resolvedProviderConfigs, runtimeEnv)
       : resolvedProviderConfigs) ?? [];
 
   // Filter providers BEFORE instantiation to avoid loading providers that won't be used.
