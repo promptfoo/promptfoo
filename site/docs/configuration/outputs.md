@@ -444,14 +444,10 @@ Creates a shareable link with:
 
 ### Large Output Files
 
-For extensive evaluations:
+For large evals, use JSONL to process results one row at a time. If you only need scores and assertion verdicts in a JSON export, set `PROMPTFOO_STRIP_RESPONSE_OUTPUT=true` when running the eval:
 
-```yaml
-# Limit output size
-outputPath: results.json
-sharing:
-  # Exclude raw outputs from file
-  includeRawOutputs: false
+```bash
+PROMPTFOO_STRIP_RESPONSE_OUTPUT=true promptfoo eval --output results.json
 ```
 
 ### Encoding Issues
