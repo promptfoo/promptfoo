@@ -128,6 +128,8 @@ tests:
 For completions models, use `openai:completion:<served-model-name>` instead of
 `openai:chat:<served-model-name>`.
 
+For [Inkling Small](https://recipes.vllm.ai/thinkingmachines/Inkling-Small) and [Muse Glimmer 30B](https://recipes.vllm.ai/meta-models/Muse-Glimmer-30B), use the `inkling` and `muse_glimmer` reasoning parsers respectively. Match the name after `openai:chat:` to the ID in `/v1/models`. The [vLLM example](https://github.com/promptfoo/promptfoo/tree/main/examples/openai-compatible-gateway#self-hosted-inkling-small-and-muse-glimmer) grades each model's final answer on a local server.
+
 You can also put the endpoint in an environment variable:
 
 ```bash

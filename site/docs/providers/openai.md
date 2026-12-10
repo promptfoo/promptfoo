@@ -368,6 +368,8 @@ Provider `env` overrides take precedence over the corresponding process environm
 
 For a runnable starting point, see the [`openai-compatible-gateway`](https://github.com/promptfoo/promptfoo/tree/main/examples/openai-compatible-gateway) example. [vLLM](/docs/providers/vllm/), [Llamafile](/docs/providers/llamafile/), and [LiteLLM](/docs/providers/litellm/) document setups for those servers.
 
+To compare Inkling 2 Small and Mini on [Tinker Serving](https://tinker-docs.thinkingmachines.ai/tinker/serving/quickstart/), use the [Tinker config](https://github.com/promptfoo/promptfoo/blob/main/examples/openai-compatible-gateway/promptfooconfig.tinker.yaml). It sets `apiKeyEnvar: TINKER_API_KEY` and passes the complete serving ID after `openai:chat:`.
+
 <details>
 <summary>Base URL precedence and attribution headers</summary>
 

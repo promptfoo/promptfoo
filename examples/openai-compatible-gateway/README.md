@@ -27,6 +27,27 @@ Point Promptfoo's built-in OpenAI provider at any OpenAI-compatible Chat Complet
    npx promptfoo@latest eval
    ```
 
+## Self-hosted Inkling Small and Muse Glimmer
+
+Use the vLLM recipes for [Inkling Small](https://recipes.vllm.ai/thinkingmachines/Inkling-Small) and [Muse Glimmer 30B](https://recipes.vllm.ai/meta-models/Muse-Glimmer-30B) to choose a checkpoint and launch flags for your hardware. Bind to `127.0.0.1` and use port 8000 for Inkling or 8001 for Glimmer. Keep the recipes' reasoning parsers so `showThinking: false` grades the final answer.
+
+Check each server's `/v1/models` response. The name after `openai:chat:` must match the served ID, including any quantization suffix such as `thinkingmachines/Inkling-Small-NVFP4`. The local config assumes unauthenticated servers and disables the default OpenAI key. For a protected server, replace the two key settings with `apiKeyEnvar: VLLM_API_KEY` and set that variable.
+
+Run the eval for a single server or omit the filter to compare both.
+
+```bash
+npx promptfoo@latest eval -c promptfooconfig.vllm.yaml --filter-providers Inkling
+npx promptfoo@latest eval -c promptfooconfig.vllm.yaml --filter-providers Glimmer
+```
+
+## Hosted Inkling 2 Small and Mini
+
+Follow the [Tinker Serving quickstart](https://tinker-docs.thinkingmachines.ai/tinker/serving/quickstart/) to set up access and export `TINKER_API_KEY`. This config sends the prompt to both base models using their full [serving IDs](https://tinker-docs.thinkingmachines.ai/tinker/models/models_and_pricing/#serving-beta), including the `:peft:262144:serving` suffix. Both calls are billable.
+
+```bash
+npx promptfoo@latest eval -c promptfooconfig.tinker.yaml
+```
+
 ## What this example covers
 
 - Using `openai:chat:<model>` against a custom OpenAI-compatible `apiBaseUrl`
