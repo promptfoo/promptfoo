@@ -432,3 +432,18 @@ it('saves the Groq token limit as a number from the advanced model editor', asyn
     { id: 'groq:openai/gpt-oss-120b', config: { max_tokens: 100 } },
   ]);
 });
+
+it.each(['openai:codex:gpt-6-sol', 'openai:codex-sdk:gpt-6-sol'])(
+  'preserves imported %s on edit and submit',
+  async (id) => {
+    const provider = { id, label: 'Agent', config: { sandbox_mode: 'read-only' } };
+    const { setConfig, click, edit, run } = await creator(provider);
+    const config = { ...provider.config, working_dir: './project' };
+    await setConfig(config);
+    await click('Save Changes');
+    await edit();
+    expect(targetId()).toHaveValue(id);
+    await click('Save Changes');
+    expect((await run()).providers).toEqual([{ ...provider, config }]);
+  },
+);

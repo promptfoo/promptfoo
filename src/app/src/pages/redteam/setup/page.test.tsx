@@ -365,7 +365,7 @@ it('saves a colon-qualified Vertex Responses model imported from YAML', async ()
 
 it.each([
   ['openai:responses:gpt-6.2-astra', 'openai'],
-  ['openai:codex-sdk:gpt-6.2-sol', 'openai'],
+  ['openai:codex-sdk:gpt-6.2-sol', 'codex-sdk'],
   ['litellm:openai/gpt-6.2-sol', 'litellm'],
   ['openrouter:openai/gpt-6.2-astra', 'openrouter'],
   ['vercel:openai/gpt-6.2-sol', 'vercel'],

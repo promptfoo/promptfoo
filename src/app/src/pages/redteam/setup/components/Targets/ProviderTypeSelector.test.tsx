@@ -99,3 +99,21 @@ it('selects Codex Security by keyboard after a security search and replaces stal
     provider_tag: 'agents',
   });
 });
+
+it('selects the read-only Codex SDK and links its own guide', async () => {
+  importTarget({ id: 'openai:private-model', label: 'App', config: {} });
+  const { user } = wizard();
+  await user.type(search(), 'codex');
+  const option = card(/^OpenAI Codex SDK/);
+  expect(within(option).getByRole('link')).toHaveAttribute(
+    'href',
+    'https://www.promptfoo.dev/docs/providers/openai-codex-sdk',
+  );
+  await user.click(option);
+  expect(settings().providerType).toBe('codex-sdk');
+  expect(settings().config.target).toEqual({
+    id: 'openai:codex-sdk',
+    label: 'App',
+    config: { sandbox_mode: 'read-only' },
+  });
+});
