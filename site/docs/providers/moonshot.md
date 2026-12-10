@@ -5,7 +5,7 @@ description: Configure Moonshot AI's OpenAI-compatible API to evaluate Kimi K3 a
 
 # Moonshot (Kimi)
 
-[Moonshot AI](https://platform.kimi.ai/) provides an OpenAI-compatible API for its Kimi models — the Kimi K3 and K2 thinking models and the Moonshot v1 generation models. The Moonshot provider extends the [OpenAI provider](/docs/providers/openai/), so all of its options are supported.
+[Moonshot AI](https://platform.kimi.ai/) provides an OpenAI-compatible API for its Kimi models. Promptfoo uses the [OpenAI chat provider](/docs/providers/openai/) with Kimi-specific defaults for sampling and reasoning.
 
 ## Setup
 
@@ -41,7 +41,7 @@ providers:
 
 ### Configuration Options
 
-The provider accepts every option the [OpenAI provider](/docs/providers/openai/) supports. Commonly used:
+Supported options vary by model. Commonly used settings include:
 
 - `temperature`, `max_tokens`, `top_p`, `presence_penalty`, `frequency_penalty`
 - `stream`
@@ -65,15 +65,13 @@ providers:
       outputCost: 0.000015 # $15.00 per 1M tokens divided by 1,000,000
 ```
 
-The K3 series bills cache writes separately. At the default `5m` cache TTL a write costs the same as uncached input, so `inputCost` covers it. Writes at the `1h` TTL (`prompt_cache_options.ttl: 1h`) cost twice the input rate, but promptfoo prices every cache write at `inputCost`, so reported cost is low for `1h` writes.
-
-Any other parameter supported by the OpenAI provider is forwarded as-is.
+These examples assume Moonshot's [default cache lifetime](https://platform.kimi.ai/docs/pricing/chat) of five minutes. Promptfoo charges cache writes at `inputCost` and reads at `cacheReadCost` (or `inputCost` if omitted). The estimate does not cover higher write rates for extended caching.
 
 ## Kimi thinking models
 
 The K3 series and `kimi-k2.x` models are reasoning models and behave differently from the `moonshot-v1` family:
 
-- **Fixed sampling parameters.** Kimi pins `temperature` (`1.0` with thinking on), `top_p`, `n`, and the penalties to fixed values and returns a `400` ("invalid temperature: only 1 is allowed for this model") for any other value. The provider therefore does **not** send promptfoo's default `temperature`/`max_tokens` for `kimi-*` models — leave them unset (recommended) or set `temperature: 1`. The `moonshot-v1` models accept arbitrary sampling values.
+- **Fixed sampling parameters.** Kimi pins `temperature` (`1.0` with thinking on), `top_p`, `n`, and the penalties to fixed values and returns a `400` ("invalid temperature: only 1 is allowed for this model") for any other value. The provider therefore does **not** send promptfoo's default `temperature`/`max_tokens` for `kimi-*` models — leave them unset (recommended) or set `temperature: 1`.
 - **Reasoning output.** Kimi returns a separate `reasoning_content` stream that promptfoo surfaces with a `Thinking: …` prefix. Set `showThinking: false` when you assert on structured output (for example `is-json`) so the reasoning doesn't contaminate the parsed result.
 - **Token budget.** Reasoning tokens count against the output budget. When you leave the token limit unset the provider lets Moonshot apply its server default (32k for K2.x, 131k for K3); if you set one, leave generous headroom for the answer. Moonshot's canonical field is `max_completion_tokens` (`max_tokens` is a deprecated alias) — the provider sends `max_completion_tokens` for `kimi-*` models whichever of the two you configure.
 - **Controlling thinking.** The two generations use different, mutually exclusive controls:
