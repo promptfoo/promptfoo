@@ -6,7 +6,7 @@ import path from 'path';
 
 import httpZ from 'http-z';
 import { LRUCache } from 'lru-cache';
-import { Agent, type Dispatcher, interceptors } from 'undici';
+import { Agent, type Dispatcher } from 'undici';
 import { z } from 'zod';
 import { fetchWithCache } from '../cache';
 import cliState from '../cliState';
@@ -21,7 +21,7 @@ import { HttpTlsFieldsSchema } from '../contracts/providerConfig/httpTls';
 import { getEnvString } from '../envars';
 import { importModule } from '../esm';
 import logger from '../logger';
-import { stripDecompressionHeaders } from '../util/fetch/stripDecompressionHeaders';
+import { createDecompressionInterceptor } from '../util/fetch/decompress';
 import {
   maybeLoadConfigFromExternalFile,
   maybeLoadFromExternalFile,
@@ -32,7 +32,9 @@ import { renderVarsInObject } from '../util/index';
 import invariant from '../util/invariant';
 import { safeJsonStringify } from '../util/json';
 import { TOKEN_REFRESH_BUFFER_MS } from '../util/oauth';
+import { optionalPackageInstallHint } from '../util/packageImportErrors';
 import { safeResolve } from '../util/pathUtils';
+import { readPfxPrivateKey } from '../util/pfx';
 import {
   isSecretField,
   looksLikeSecret,
@@ -321,27 +323,30 @@ export function urlEncodeRawRequestPath(rawRequest: string) {
     // Use the built-in URL class to parse and encode the URL
     const parsedUrl = new URL(url, 'http://placeholder-base.com');
 
-    // Replace the original URL in the first line
-    rawRequest = rawRequest.replace(
+    // A callback preserves literal dollar patterns in the URL.
+    return rawRequest.replace(
       firstLine,
-      `${method} ${parsedUrl.pathname}${parsedUrl.search}${protocol ? ' ' + protocol : ''}`,
+      () => `${method} ${parsedUrl.pathname}${parsedUrl.search}${protocol ? ' ' + protocol : ''}`,
     );
   } catch (err) {
     logger.error(`[Http Provider] Error parsing URL in HTTP request: ${String(err)}`);
     throw new Error(`[Http Provider] Error parsing URL in HTTP request: ${String(err)}`);
   }
-
-  return rawRequest;
 }
 
-/**
- * Detects if a string is likely base64-encoded
- */
-function isBase64(str: string): boolean {
-  // Check for common base64 patterns
-  // Must be divisible by 4, only contain valid base64 chars, and optionally end with padding
-  const base64Regex = /^[A-Za-z0-9+/]*={0,2}$/;
-  return str.length % 4 === 0 && base64Regex.test(str) && str.length > 100;
+function decodeInlinePfx(pfx: string | Buffer): string | Buffer {
+  if (typeof pfx !== 'string') {
+    return pfx;
+  }
+  let binary: string;
+  try {
+    // atob accepts line breaks and omitted padding, and rejects stray characters.
+    binary = atob(pfx);
+  } catch {
+    // Leave raw strings for the TLS implementation to parse.
+    return pfx;
+  }
+  return Buffer.from(binary, 'latin1');
 }
 
 /**
@@ -447,7 +452,7 @@ export async function generateSignature(
         // Use eval to avoid TypeScript static analysis of the dynamic import
         const jksModule = await import('jks-js').catch(() => {
           throw new Error(
-            'JKS certificate support requires the "jks-js" package. Install it with: npm install jks-js',
+            `JKS certificate support requires the "jks-js" package. ${optionalPackageInstallHint('npm install promptfoo jks-js@^1.1.5')}`,
           );
         });
 
@@ -523,90 +528,21 @@ export async function generateSignature(
             );
           }
 
-          try {
-            // Use eval to avoid TypeScript static analysis of the dynamic import
-            const pemModule = await import('pem').catch(() => {
-              throw new Error(
-                'PFX certificate support requires the "pem" package. Install it with: npm install pem',
-              );
-            });
-
-            const pem = pemModule.default as any;
-
-            let result: { key: string; cert: string };
-
-            if (signatureAuth.pfxContent || signatureAuth.certificateContent) {
-              // Use base64 encoded content from database
-              const content = signatureAuth.pfxContent || signatureAuth.certificateContent;
-              logger.debug(`[Signature Auth] Loading PFX from base64 content`);
-              const pfxBuffer = Buffer.from(content, 'base64');
-
-              logger.debug(
-                `[Signature Auth][PFX] Base64 content length: ${content.length}, decoded bytes: ${pfxBuffer.byteLength}`,
-              );
-
-              result = await new Promise<{ key: string; cert: string }>((resolve, reject) => {
-                pem.readPkcs12(pfxBuffer, { p12Password: pfxPassword }, (err: any, data: any) => {
-                  if (err) {
-                    reject(err);
-                  } else {
-                    resolve(data);
-                  }
-                });
-              });
-            } else {
-              // Use file path (existing behavior)
-              const resolvedPath = safeResolve(cliState.basePath || '', signatureAuth.pfxPath);
-              logger.debug(`[Signature Auth] Loading PFX file: ${resolvedPath}`);
-              try {
-                const stat = await fs.stat(resolvedPath);
-                logger.debug(`[Signature Auth][PFX] PFX file size: ${stat.size} bytes`);
-              } catch (e) {
-                logger.debug(`[Signature Auth][PFX] Could not stat PFX file: ${String(e)}`);
-              }
-
-              result = await new Promise<{ key: string; cert: string }>((resolve, reject) => {
-                pem.readPkcs12(
-                  resolvedPath,
-                  { p12Password: pfxPassword },
-                  (err: any, data: any) => {
-                    if (err) {
-                      reject(err);
-                    } else {
-                      resolve(data);
-                    }
-                  },
-                );
-              });
-            }
-
-            if (!result.key) {
-              logger.error('[Signature Auth][PFX] No private key extracted from PFX');
-              throw new Error('No private key found in PFX file');
-            }
-
-            privateKey = result.key;
-            keySource =
-              signatureAuth.pfxContent || signatureAuth.certificateContent
-                ? 'pfxContent'
-                : `pfxPath ${safeResolve(cliState.basePath || '', signatureAuth.pfxPath)}`;
-            logger.debug(
-              `[Signature Auth] Successfully extracted private key from PFX using pem library`,
+          const openssl = getEnvString('OPENSSL_BIN') || 'openssl';
+          if (hasPfxContent) {
+            keySource = 'pfxContent';
+            privateKey = await readPfxPrivateKey(
+              Buffer.from(hasPfxContent, 'base64'),
+              pfxPassword,
+              openssl,
             );
-          } catch (err) {
-            if (err instanceof Error) {
-              if (err.message.includes('ENOENT') && signatureAuth.pfxPath) {
-                const resolvedPath = safeResolve(cliState.basePath || '', signatureAuth.pfxPath);
-                throw new Error(`PFX file not found: ${resolvedPath}`);
-              }
-              if (err.message.includes('invalid') || err.message.includes('decrypt')) {
-                throw new Error(`Invalid PFX file format or wrong password: ${err.message}`);
-              }
+          } else {
+            const resolvedPath = safeResolve(cliState.basePath || '', signatureAuth.pfxPath);
+            if (!(await pathExists(resolvedPath))) {
+              throw new Error(`PFX file not found: ${resolvedPath}`);
             }
-            logger.error(`Error loading PFX certificate: ${String(err)}`);
-            throw new Error(
-              `Failed to load PFX certificate. Make sure the ${signatureAuth.pfxContent || signatureAuth.certificateContent ? 'content is valid' : 'file exists'} and the password is correct: ${String(err)}`,
-            );
+            keySource = `pfxPath ${resolvedPath}`;
+            privateKey = await readPfxPrivateKey(resolvedPath, pfxPassword, openssl);
           }
         } else if (hasCertAndKey) {
           try {
@@ -1599,7 +1535,7 @@ async function createHttpsAgent(
     try {
       const jksModule = await import('jks-js').catch(() => {
         throw new Error(
-          'JKS certificate support requires the "jks-js" package. Install it with: npm install jks-js',
+          `JKS certificate support requires the "jks-js" package. ${optionalPackageInstallHint('npm install promptfoo jks-js@^1.1.5')}`,
         );
       });
       const jks = jksModule as any;
@@ -1685,22 +1621,8 @@ async function createHttpsAgent(
 
   // Load PFX certificate
   if (tlsConfig.pfx) {
-    // Handle inline PFX content
-    if (typeof tlsConfig.pfx === 'string') {
-      // Check if it's base64-encoded (common for embedding binary data in config files)
-      if (isBase64(tlsConfig.pfx)) {
-        tlsOptions.pfx = Buffer.from(tlsConfig.pfx, 'base64');
-        logger.debug(`[HTTP Provider] Using base64-encoded inline PFX certificate`);
-      } else {
-        // Assume it's already in the correct format
-        tlsOptions.pfx = tlsConfig.pfx;
-        logger.debug(`[HTTP Provider] Using inline PFX certificate`);
-      }
-    } else {
-      // It's already a Buffer
-      tlsOptions.pfx = tlsConfig.pfx;
-      logger.debug(`[HTTP Provider] Using inline PFX certificate buffer`);
-    }
+    tlsOptions.pfx = decodeInlinePfx(tlsConfig.pfx);
+    logger.debug(`[HTTP Provider] Using inline PFX certificate`);
   } else if (pfxResult) {
     tlsOptions.pfx = pfxResult.contents;
     logger.debug(`[HTTP Provider] Loaded PFX certificate from ${pfxResult.resolved}`);
@@ -1734,14 +1656,9 @@ async function createHttpsAgent(
 
   logger.debug(`[HTTP Provider] Creating HTTPS agent with TLS configuration`);
 
-  // Compose the decompress interceptor like the shared pooled agents do — on
-  // Node 26 undici no longer auto-decompresses, so without this a gzip/br
-  // response body comes back to callers as raw compressed bytes.
   return new Agent({
     connect: tlsOptions,
-  })
-    .compose(interceptors.decompress({ skipErrorResponses: false }))
-    .compose(stripDecompressionHeaders());
+  }).compose(createDecompressionInterceptor());
 }
 
 export class HttpProvider implements ApiProvider {
@@ -1804,13 +1721,6 @@ export class HttpProvider implements ApiProvider {
 
     if (this.config.request) {
       this.config.request = maybeLoadFromExternalFile(this.config.request) as string;
-    } else {
-      invariant(
-        this.config.body || this.config.multipart || this.config.method === 'GET',
-        `Expected HTTP provider ${this.url} to have a config containing {body}, but instead got ${safeJsonStringify(
-          this.config,
-        )}`,
-      );
     }
 
     // Process body to resolve file:// references
@@ -2378,7 +2288,7 @@ export class HttpProvider implements ApiProvider {
         }
       } catch {
         logger.warn(
-          `[HTTP Provider] Content-Type is application/json, but body is a string. This is likely to cause unexpected results. It should be an object or array. Body: ${body} headers: ${safeJsonStringify(headers)}`,
+          '[HTTP Provider] Content-Type is application/json, but body is a string. This is likely to cause unexpected results. It should be an object or array.',
         );
       }
     }
@@ -2540,7 +2450,8 @@ export class HttpProvider implements ApiProvider {
       return this.callApiWithRawRequest(vars, context, options);
     }
 
-    const defaultHeaders = this.getDefaultHeaders(this.config.body);
+    const body = this.config.body === '' ? undefined : this.config.body;
+    const defaultHeaders = this.getDefaultHeaders(body);
     const headers = await this.getHeaders(defaultHeaders, vars);
 
     // Add W3C Trace Context headers if provided
@@ -2555,7 +2466,7 @@ export class HttpProvider implements ApiProvider {
     if (this.config.multipart) {
       removeMultipartContentType(headers);
     } else {
-      this.validateContentTypeAndBody(headers, this.config.body);
+      this.validateContentTypeAndBody(headers, body);
     }
 
     // Transform prompt using request transform
@@ -2569,14 +2480,10 @@ export class HttpProvider implements ApiProvider {
         vars,
       ),
       headers,
-      body: this.config.multipart
-        ? undefined
-        : determineRequestBody(
-            contentTypeIsJson(headers),
-            transformedPrompt,
-            this.config.body,
-            vars,
-          ),
+      body:
+        body === undefined
+          ? undefined
+          : determineRequestBody(contentTypeIsJson(headers), transformedPrompt, body, vars),
       queryParams: (() => {
         const baseQueryParams = this.config.queryParams
           ? Object.fromEntries(
@@ -3030,19 +2937,6 @@ export class HttpProvider implements ApiProvider {
   }
 
   /**
-   * Extracts completion text from parsed output with fallback to raw text
-   */
-  private getCompletionText(parsedOutput: any, rawText: string): string {
-    if (typeof parsedOutput === 'string') {
-      return parsedOutput;
-    }
-    if (parsedOutput?.output && typeof parsedOutput.output === 'string') {
-      return parsedOutput.output;
-    }
-    return rawText;
-  }
-
-  /**
    * Processes response and adds token estimation if enabled
    */
   private async processResponseWithTokenEstimation(
@@ -3061,15 +2955,16 @@ export class HttpProvider implements ApiProvider {
       typeof originalResponse.tokenUsage === 'object'
         ? (originalResponse.tokenUsage as Partial<TokenUsage>)
         : undefined;
+    const normalizedOutput = normalizeResponseTransformResult(parsedOutput);
     // Estimate tokens if enabled
     let estimatedTokenUsage: Partial<TokenUsage> | undefined;
     if (this.config.tokenEstimation?.enabled) {
       const promptText = typeof transformedPrompt === 'string' ? transformedPrompt : prompt;
-      const completionText = this.getCompletionText(parsedOutput, rawText);
+      const completionText =
+        typeof normalizedOutput.output === 'string' ? normalizedOutput.output : rawText;
       estimatedTokenUsage = await this.estimateTokenUsage(promptText, completionText);
     }
 
-    const normalizedOutput = normalizeResponseTransformResult(parsedOutput);
     const result = {
       ...ret,
       ...normalizedOutput,

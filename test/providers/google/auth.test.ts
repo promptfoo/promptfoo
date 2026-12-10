@@ -1,854 +1,389 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { copyFileSync } from 'node:fs';
+
+import { GoogleAuth } from 'google-auth-library';
+import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import logger from '../../../src/logger';
+import { AIStudioChatProvider } from '../../../src/providers/google/ai.studio';
 import { GoogleAuthManager } from '../../../src/providers/google/auth';
-import { mockProcessEnv } from '../../util/utils';
+import { GeminiImageProvider } from '../../../src/providers/google/gemini-image';
+import { clearCachedAuth, hasGoogleDefaultCredentials } from '../../../src/providers/google/util';
+import { VertexChatProvider } from '../../../src/providers/google/vertex';
+import { checkProviderApiKeys } from '../../../src/util/provider';
+import { createDeferred, mockProcessEnv } from '../../util/utils';
+import { withoutCache } from '../openai/shared';
+import { mockGoogleMedia, serviceAccount } from './mediaFixtures';
 
-// Mock dependencies
-vi.mock('../../../src/envars', () => ({
-  getEnvString: vi.fn(),
-}));
-
-vi.mock('../../../src/logger', () => ({
-  default: {
-    debug: vi.fn(),
-    warn: vi.fn(),
-    error: vi.fn(),
-  },
-}));
-
-vi.mock('../../../src/util/file', () => ({
-  maybeLoadFromExternalFile: vi.fn(),
-}));
-
-const mockGoogleAuthInstance = {
-  getClient: vi.fn().mockResolvedValue({}),
-  getProjectId: vi.fn().mockResolvedValue('detected-project'),
-  fromJSON: vi.fn().mockResolvedValue({}),
-};
-
-vi.mock('google-auth-library', () => {
-  const MockGoogleAuth = vi.fn().mockImplementation(() => mockGoogleAuthInstance);
-  return {
-    GoogleAuth: MockGoogleAuth,
-    default: { GoogleAuth: MockGoogleAuth },
-  };
+const { http: send, file, reply, grant } = mockGoogleMedia();
+const answer = { candidates: [{ content: { parts: [{ text: 'answer' }] } }] };
+const model = 'gemini-2.5-flash';
+aroundEach(withoutCache);
+beforeEach(() => {
+  vi.spyOn(logger, 'warn');
+  vi.spyOn(logger, 'debug');
+  return mockProcessEnv({ GOOGLE_APPLICATION_CREDENTIALS: undefined });
+});
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
-import { getEnvString } from '../../../src/envars';
-import logger from '../../../src/logger';
-import { maybeLoadFromExternalFile } from '../../../src/util/file';
-
-describe('GoogleAuthManager', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    GoogleAuthManager.clearCache();
-    // Reset mock instance methods
-    mockGoogleAuthInstance.getClient.mockClear().mockResolvedValue({});
-    mockGoogleAuthInstance.getProjectId.mockClear().mockResolvedValue('detected-project');
-    mockGoogleAuthInstance.fromJSON.mockClear().mockResolvedValue({});
-    // Clear environment variables
-    mockProcessEnv({ GOOGLE_API_KEY: undefined });
-    mockProcessEnv({ GEMINI_API_KEY: undefined });
-    mockProcessEnv({ VERTEX_API_KEY: undefined });
-    mockProcessEnv({ PALM_API_KEY: undefined });
-    mockProcessEnv({ GOOGLE_GENAI_USE_VERTEXAI: undefined });
-    mockProcessEnv({ GOOGLE_CLOUD_PROJECT: undefined });
-    mockProcessEnv({ GOOGLE_CLOUD_LOCATION: undefined });
+describe('Google API key selection', () => {
+  it('asks for a Studio key and permits Vertex ADC under conflicting mode flags', () => {
+    const studio = new AIStudioChatProvider(model, { config: { vertexai: true } });
+    const vertex = new VertexChatProvider(model, { config: { vertexai: false } });
+    expect(checkProviderApiKeys([studio, vertex])).toEqual(
+      new Map([['GOOGLE_API_KEY', ['google:gemini-2.5-flash']]]),
+    );
+    expect(vertex.id()).toBe('vertex:gemini-2.5-flash');
+    expect(new AIStudioChatProvider(model, { id: 'mine' }).id()).toBe('mine');
   });
 
-  // Captured once during collection so afterEach can guarantee no test leaks a patched
-  // process.emitWarning into the next one (the suppression helper swaps it process-globally).
-  const realEmitWarning = process.emitWarning;
+  const keys = {
+    VERTEX_API_KEY: 'vertex',
+    GOOGLE_API_KEY: 'google',
+    GEMINI_API_KEY: 'gemini',
+    PALM_API_KEY: 'palm',
+  };
+  it.each([
+    ['vertex', keys, {}, {}, 'vertex'],
+    ['vertex', { GOOGLE_API_KEY: 'google', GEMINI_API_KEY: 'gemini' }, {}, {}, 'google'],
+    ['studio', keys, { GEMINI_API_KEY: 'scoped' }, { apiKey: 'explicit' }, 'explicit'],
+    ['studio', keys, { GEMINI_API_KEY: 'scoped' }, {}, 'scoped'],
+    ['studio', keys, {}, {}, 'google'],
+    ['studio', { ...keys, GEMINI_API_KEY: 'google' }, {}, {}, 'google'],
+    ['studio', { GEMINI_API_KEY: 'gemini', PALM_API_KEY: 'palm' }, {}, {}, 'gemini'],
+    ['studio', { PALM_API_KEY: 'palm' }, {}, {}, 'palm'],
+  ] as const)(
+    'authenticates %s with ambient=%j, scoped=%j, configured=%j',
+    async (service, ambient, env, config, expected) => {
+      mockProcessEnv(ambient);
+      const Provider = service === 'vertex' ? VertexChatProvider : AIStudioChatProvider;
+      const provider = new Provider(model, { config, env });
+      reply(answer);
+      expect((await provider.callApi('question')).output).toBe('answer');
+      const { url, headers } = send.mock.lastCall![0];
+      expect(headers.get('x-goog-api-key')).toBe(expected);
+      expect(new URL(url).host).toBe(
+        service === 'vertex'
+          ? 'us-central1-aiplatform.googleapis.com'
+          : 'generativelanguage.googleapis.com',
+      );
+      if (service === 'studio' && expected === 'google') {
+        expect(logger.debug).toHaveBeenCalledWith(expect.stringContaining('Using GOOGLE_API_KEY'));
+      }
+    },
+  );
 
-  afterEach(() => {
-    vi.clearAllMocks();
-    if (process.emitWarning !== realEmitWarning) {
-      process.emitWarning = realEmitWarning;
+  it('rejects a Vertex-only key in Studio before dispatch', async () => {
+    mockProcessEnv({ VERTEX_API_KEY: 'vertex' });
+    await expect(new AIStudioChatProvider(model).callApi('question')).rejects.toThrow(
+      'Google API key is not set',
+    );
+    expect(send).not.toHaveBeenCalled();
+  });
+});
+
+it.each([
+  [{ VERTEX_PROJECT_ID: 'ambient' }, {}],
+  [{ GOOGLE_CLOUD_PROJECT: 'ambient' }, {}],
+  [{}, { credentials: 'file://account.json' }],
+] as const)(
+  'recognizes Vertex authentication at image preflight with ambient=%j and config=%j',
+  (ambient, config) => {
+    mockProcessEnv(ambient);
+    const image = new GeminiImageProvider('gemini-3.1-flash-image', { config });
+    expect(image.requiresApiKey()).toBe(false);
+  },
+);
+
+describe('authentication diagnostics', () => {
+  const missingProject = expect.stringContaining('no projectId, credentials, or ADC detected');
+  it.each([undefined, ''])('preserves the provider ADC diagnostic mask %j', (adc) => {
+    mockProcessEnv({ GOOGLE_APPLICATION_CREDENTIALS: 'ambient.json' });
+    new VertexChatProvider(model, { env: { GOOGLE_APPLICATION_CREDENTIALS: adc } });
+    if (adc === '') {
+      expect(logger.debug).toHaveBeenCalledWith(missingProject);
+    } else {
+      expect(logger.debug).not.toHaveBeenCalledWith(missingProject);
     }
   });
 
-  describe('getApiKey', () => {
-    it('should prioritize config.apiKey over all env vars', () => {
-      vi.mocked(getEnvString).mockImplementation((key: string, defaultValue?: string) => {
-        if (key === 'GOOGLE_API_KEY') {
-          return 'google-key';
-        }
-        if (key === 'GEMINI_API_KEY') {
-          return 'gemini-key';
-        }
-        return defaultValue as string;
-      });
-
-      const result = GoogleAuthManager.getApiKey({ apiKey: 'config-key' });
-
-      expect(result.apiKey).toBe('config-key');
-      expect(result.source).toBe('config');
-    });
-
-    it('should prioritize VERTEX_API_KEY in vertex mode', () => {
-      vi.mocked(getEnvString).mockImplementation((key: string, defaultValue?: string) => {
-        if (key === 'VERTEX_API_KEY') {
-          return 'vertex-key';
-        }
-        if (key === 'GOOGLE_API_KEY') {
-          return 'google-key';
-        }
-        if (key === 'GEMINI_API_KEY') {
-          return 'gemini-key';
-        }
-        return defaultValue as string;
-      });
-
-      const result = GoogleAuthManager.getApiKey({}, undefined, true);
-
-      expect(result.apiKey).toBe('vertex-key');
-      expect(result.source).toBe('VERTEX_API_KEY');
-    });
-
-    it('should not use VERTEX_API_KEY in non-vertex mode', () => {
-      vi.mocked(getEnvString).mockImplementation((key: string, defaultValue?: string) => {
-        if (key === 'VERTEX_API_KEY') {
-          return 'vertex-key';
-        }
-        if (key === 'GOOGLE_API_KEY') {
-          return 'google-key';
-        }
-        return defaultValue as string;
-      });
-
-      const result = GoogleAuthManager.getApiKey({}, undefined, false);
-
-      expect(result.apiKey).toBe('google-key');
-      expect(result.source).toBe('GOOGLE_API_KEY');
-    });
-
-    it('should prioritize GOOGLE_API_KEY over GEMINI_API_KEY (Python SDK alignment)', () => {
-      vi.mocked(getEnvString).mockImplementation((key: string, defaultValue?: string) => {
-        if (key === 'GOOGLE_API_KEY') {
-          return 'google-key';
-        }
-        if (key === 'GEMINI_API_KEY') {
-          return 'gemini-key';
-        }
-        return defaultValue as string;
-      });
-
-      const result = GoogleAuthManager.getApiKey({});
-
-      expect(result.apiKey).toBe('google-key');
-      expect(result.source).toBe('GOOGLE_API_KEY');
-    });
-
-    it('should fall back to GEMINI_API_KEY when GOOGLE_API_KEY is not set', () => {
-      vi.mocked(getEnvString).mockImplementation((key: string, defaultValue?: string) => {
-        if (key === 'GEMINI_API_KEY') {
-          return 'gemini-key';
-        }
-        return defaultValue as string;
-      });
-
-      const result = GoogleAuthManager.getApiKey({});
-
-      expect(result.apiKey).toBe('gemini-key');
-      expect(result.source).toBe('GEMINI_API_KEY');
-    });
-
-    it('should fall back to PALM_API_KEY in non-vertex mode', () => {
-      vi.mocked(getEnvString).mockImplementation((key: string, defaultValue?: string) => {
-        if (key === 'PALM_API_KEY') {
-          return 'palm-key';
-        }
-        return defaultValue as string;
-      });
-
-      const result = GoogleAuthManager.getApiKey({}, undefined, false);
-
-      expect(result.apiKey).toBe('palm-key');
-      expect(result.source).toBe('PALM_API_KEY');
-    });
-
-    it('should not use PALM_API_KEY in vertex mode', () => {
-      vi.mocked(getEnvString).mockImplementation((key: string, defaultValue?: string) => {
-        if (key === 'PALM_API_KEY') {
-          return 'palm-key';
-        }
-        return defaultValue as string;
-      });
-
-      const result = GoogleAuthManager.getApiKey({}, undefined, true);
-
-      expect(result.apiKey).toBeUndefined();
-      expect(result.source).toBe('none');
-    });
-
-    it('should not use GEMINI_API_KEY in vertex mode', () => {
-      vi.mocked(getEnvString).mockImplementation((key: string, defaultValue?: string) => {
-        if (key === 'GEMINI_API_KEY') {
-          return 'gemini-key';
-        }
-        return defaultValue as string;
-      });
-
-      const result = GoogleAuthManager.getApiKey({}, undefined, true);
-
-      expect(result.apiKey).toBeUndefined();
-      expect(result.source).toBe('none');
-    });
-
-    it('should log debug when both GOOGLE_API_KEY and GEMINI_API_KEY are set (SDK aligned)', () => {
-      vi.mocked(getEnvString).mockImplementation((key: string, defaultValue?: string) => {
-        if (key === 'GOOGLE_API_KEY') {
-          return 'google-key';
-        }
-        if (key === 'GEMINI_API_KEY') {
-          return 'gemini-key';
-        }
-        return defaultValue as string;
-      });
-
-      GoogleAuthManager.getApiKey({});
-
-      // This is not an error condition - GOOGLE_API_KEY correctly takes precedence
-      expect(logger.debug).toHaveBeenCalledWith(
-        '[Google] Both GOOGLE_API_KEY and GEMINI_API_KEY are set. Using GOOGLE_API_KEY.',
-      );
-    });
-
-    it('should log debug even when both keys have the same value (SDK aligned)', () => {
-      vi.mocked(getEnvString).mockImplementation((key: string, defaultValue?: string) => {
-        if (key === 'GOOGLE_API_KEY') {
-          return 'same-key';
-        }
-        if (key === 'GEMINI_API_KEY') {
-          return 'same-key';
-        }
-        return defaultValue as string;
-      });
-
-      GoogleAuthManager.getApiKey({});
-
-      // This is not an error condition - just informational
-      expect(logger.debug).toHaveBeenCalledWith(
-        '[Google] Both GOOGLE_API_KEY and GEMINI_API_KEY are set. Using GOOGLE_API_KEY.',
-      );
-    });
-
-    it('should use env overrides over process.env', () => {
-      vi.mocked(getEnvString).mockReturnValue(undefined as unknown as string);
-
-      const result = GoogleAuthManager.getApiKey({}, { GOOGLE_API_KEY: 'override-key' });
-
-      expect(result.apiKey).toBe('override-key');
-      expect(result.source).toBe('GOOGLE_API_KEY');
-    });
-
-    it('should return none when no API key is available', () => {
-      vi.mocked(getEnvString).mockReturnValue(undefined as unknown as string);
-
-      const result = GoogleAuthManager.getApiKey({});
-
-      expect(result.apiKey).toBeUndefined();
-      expect(result.source).toBe('none');
-    });
+  it('reports a process Vertex flag overridden by explicit configuration', () => {
+    mockProcessEnv({ GOOGLE_GENAI_USE_VERTEXAI: 'true' });
+    new AIStudioChatProvider(model);
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('GOOGLE_GENAI_USE_VERTEXAI is set but vertexai: false'),
+    );
   });
 
-  describe('determineVertexMode', () => {
-    it('should use explicit vertexai config flag', () => {
-      expect(GoogleAuthManager.determineVertexMode({ vertexai: true })).toBe(true);
-      expect(GoogleAuthManager.determineVertexMode({ vertexai: false })).toBe(false);
-    });
-
-    it('should check GOOGLE_GENAI_USE_VERTEXAI env var', () => {
-      vi.mocked(getEnvString).mockImplementation((key: string, defaultValue?: string) => {
-        if (key === 'GOOGLE_GENAI_USE_VERTEXAI') {
-          return 'true';
-        }
-        return defaultValue as string;
+  it.each([
+    [undefined, 'process', true],
+    ['configured', 'process', false],
+    ['provider', 'configured', true],
+    ['', 'process', false],
+  ] as const)(
+    'compares configured project with provider=%s and process=%s',
+    (provider, ambient, warns) => {
+      mockProcessEnv({ GOOGLE_CLOUD_PROJECT: ambient });
+      new VertexChatProvider(model, {
+        config: { projectId: 'configured' },
+        env: { GOOGLE_CLOUD_PROJECT: provider },
       });
+      const conflict = expect.stringContaining('Both GOOGLE_CLOUD_PROJECT and config.projectId');
+      if (warns) {
+        expect(logger.warn).toHaveBeenCalledWith(conflict);
+      } else {
+        expect(logger.warn).not.toHaveBeenCalledWith(conflict);
+      }
+    },
+  );
 
-      expect(GoogleAuthManager.determineVertexMode({})).toBe(true);
-      expect(logger.debug).toHaveBeenCalledWith(
-        expect.stringContaining('Vertex AI mode enabled via GOOGLE_GENAI_USE_VERTEXAI'),
-      );
-    });
+  it.each(['VERTEX_PROJECT_ID', 'GOOGLE_PROJECT_ID', 'GOOGLE_CLOUD_PROJECT'])(
+    'recognizes scoped %s in missing-project diagnostics',
+    (key) => {
+      new VertexChatProvider(model, { env: { [key]: 'provider' } });
+      expect(logger.debug).not.toHaveBeenCalledWith(missingProject);
+    },
+  );
 
-    it('should handle GOOGLE_GENAI_USE_VERTEXAI=1', () => {
-      vi.mocked(getEnvString).mockImplementation((key: string, defaultValue?: string) => {
-        if (key === 'GOOGLE_GENAI_USE_VERTEXAI') {
-          return '1';
-        }
-        return defaultValue as string;
-      });
-
-      expect(GoogleAuthManager.determineVertexMode({})).toBe(true);
-    });
-
-    it('should handle GOOGLE_GENAI_USE_VERTEXAI=false', () => {
-      vi.mocked(getEnvString).mockImplementation((key: string, defaultValue?: string) => {
-        if (key === 'GOOGLE_GENAI_USE_VERTEXAI') {
-          return 'false';
-        }
-        return defaultValue as string;
-      });
-
-      expect(GoogleAuthManager.determineVertexMode({})).toBe(false);
-    });
-
-    it('should auto-detect vertex mode from projectId', () => {
-      vi.mocked(getEnvString).mockImplementation((key: string, defaultValue?: string) => {
-        if (key === 'VERTEX_PROJECT_ID') {
-          return 'my-project';
-        }
-        return defaultValue as string;
-      });
-
-      expect(GoogleAuthManager.determineVertexMode({})).toBe(true);
-      expect(logger.debug).toHaveBeenCalledWith(
-        expect.stringContaining('Auto-detected Vertex AI mode'),
-      );
-    });
-
-    it('should auto-detect vertex mode from GOOGLE_CLOUD_PROJECT', () => {
-      vi.mocked(getEnvString).mockImplementation((key: string, defaultValue?: string) => {
-        if (key === 'GOOGLE_CLOUD_PROJECT') {
-          return 'my-project';
-        }
-        return defaultValue as string;
-      });
-
-      expect(GoogleAuthManager.determineVertexMode({})).toBe(true);
-    });
-
-    it('should auto-detect vertex mode from credentials config', () => {
-      vi.mocked(getEnvString).mockReturnValue(undefined as unknown as string);
-
-      expect(GoogleAuthManager.determineVertexMode({ credentials: '{}' })).toBe(true);
-    });
-
-    it('should default to Google AI Studio mode', () => {
-      vi.mocked(getEnvString).mockReturnValue(undefined as unknown as string);
-
-      expect(GoogleAuthManager.determineVertexMode({})).toBe(false);
-    });
-
-    it('should prefer explicit config over env var', () => {
-      vi.mocked(getEnvString).mockImplementation((key: string, defaultValue?: string) => {
-        if (key === 'GOOGLE_GENAI_USE_VERTEXAI') {
-          return 'true';
-        }
-        return defaultValue as string;
-      });
-
-      expect(GoogleAuthManager.determineVertexMode({ vertexai: false })).toBe(false);
-    });
+  it('diagnoses simultaneous API key and credentials', () => {
+    new VertexChatProvider(model, { config: { apiKey: 'key', credentials: '{}' } });
+    expect(logger.debug).toHaveBeenCalledWith(
+      expect.stringContaining('Both apiKey and credentials are set'),
+    );
   });
 
-  describe('validateAndWarn', () => {
-    it('should warn when GOOGLE_GENAI_USE_VERTEXAI conflicts with config', () => {
-      vi.mocked(getEnvString).mockImplementation((key: string, defaultValue?: string) => {
-        if (key === 'GOOGLE_GENAI_USE_VERTEXAI') {
-          return 'true';
-        }
-        return defaultValue as string;
-      });
-
-      GoogleAuthManager.validateAndWarn({ vertexai: false });
-
-      expect(logger.warn).toHaveBeenCalledWith(
-        expect.stringContaining('GOOGLE_GENAI_USE_VERTEXAI is set but vertexai: false'),
-      );
-    });
-
-    it('should warn when GOOGLE_CLOUD_PROJECT conflicts with config.projectId', () => {
-      vi.mocked(getEnvString).mockImplementation((key: string, defaultValue?: string) => {
-        if (key === 'GOOGLE_CLOUD_PROJECT') {
-          return 'env-project';
-        }
-        return defaultValue as string;
-      });
-
-      GoogleAuthManager.validateAndWarn({ projectId: 'config-project' });
-
-      expect(logger.warn).toHaveBeenCalledWith(
-        expect.stringContaining('Both GOOGLE_CLOUD_PROJECT and config.projectId are set'),
-      );
-    });
-
-    it('should log debug when both apiKey and credentials are set', () => {
-      // When both are set, API key takes precedence (express mode is automatic)
-      GoogleAuthManager.validateAndWarn({ apiKey: 'key', credentials: '{}' });
-
-      expect(logger.debug).toHaveBeenCalledWith(
-        expect.stringContaining('Both apiKey and credentials are set'),
-      );
-    });
-
-    describe('mutual exclusivity (strictMutualExclusivity)', () => {
-      it('should warn by default when both apiKey and projectId are set', () => {
-        vi.mocked(getEnvString).mockReturnValue(undefined as unknown as string);
-
-        // Should not throw by default (permissive mode)
-        expect(() => {
-          GoogleAuthManager.validateAndWarn({ apiKey: 'key', projectId: 'project' });
-        }).not.toThrow();
-
-        expect(logger.warn).toHaveBeenCalledWith(
-          expect.stringContaining('Project/location and API key are mutually exclusive'),
-        );
-      });
-
-      it('should warn by default when both apiKey and region are set', () => {
-        vi.mocked(getEnvString).mockReturnValue(undefined as unknown as string);
-
-        // Should not throw by default (permissive mode)
-        expect(() => {
-          GoogleAuthManager.validateAndWarn({ apiKey: 'key', region: 'us-central1' });
-        }).not.toThrow();
-
-        expect(logger.warn).toHaveBeenCalledWith(
-          expect.stringContaining('Project/location and API key are mutually exclusive'),
-        );
-      });
-
-      it('should throw error when strictMutualExclusivity is true', () => {
-        vi.mocked(getEnvString).mockReturnValue(undefined as unknown as string);
-
-        expect(() => {
-          GoogleAuthManager.validateAndWarn({
-            apiKey: 'key',
-            projectId: 'project',
-            strictMutualExclusivity: true,
-          });
-        }).toThrow('Project/location and API key are mutually exclusive');
-      });
-
-      it('should only warn when strictMutualExclusivity is false', () => {
-        vi.mocked(getEnvString).mockReturnValue(undefined as unknown as string);
-
-        // Should not throw
-        expect(() => {
-          GoogleAuthManager.validateAndWarn({
-            apiKey: 'key',
-            projectId: 'project',
-            strictMutualExclusivity: false,
-          });
-        }).not.toThrow();
-
-        expect(logger.warn).toHaveBeenCalledWith(
-          expect.stringContaining('Project/location and API key are mutually exclusive'),
-        );
-      });
-
-      it('should not throw when only apiKey is set', () => {
-        vi.mocked(getEnvString).mockReturnValue(undefined as unknown as string);
-
-        expect(() => {
-          GoogleAuthManager.validateAndWarn({ apiKey: 'key' });
-        }).not.toThrow();
-      });
-
-      it('should not throw when only projectId is set', () => {
-        vi.mocked(getEnvString).mockReturnValue(undefined as unknown as string);
-
-        expect(() => {
-          GoogleAuthManager.validateAndWarn({ projectId: 'project' });
-        }).not.toThrow();
-      });
-    });
-  });
-
-  describe('resolveRegion', () => {
-    it('should prioritize config.region', () => {
-      vi.mocked(getEnvString).mockImplementation((key: string, defaultValue?: string) => {
-        if (key === 'VERTEX_REGION') {
-          return 'env-region';
-        }
-        return defaultValue as string;
-      });
-
-      expect(GoogleAuthManager.resolveRegion({ region: 'config-region' })).toBe('config-region');
-    });
-
-    it('should use VERTEX_REGION env var', () => {
-      vi.mocked(getEnvString).mockImplementation((key: string, defaultValue?: string) => {
-        if (key === 'VERTEX_REGION') {
-          return 'env-region';
-        }
-        return defaultValue as string;
-      });
-
-      expect(GoogleAuthManager.resolveRegion({})).toBe('env-region');
-    });
-
-    it('should use GOOGLE_CLOUD_LOCATION env var (Python SDK)', () => {
-      vi.mocked(getEnvString).mockImplementation((key: string, defaultValue?: string) => {
-        if (key === 'GOOGLE_CLOUD_LOCATION') {
-          return 'cloud-location';
-        }
-        return defaultValue as string;
-      });
-
-      expect(GoogleAuthManager.resolveRegion({})).toBe('cloud-location');
-    });
-
-    it('should default to us-central1 when hasApiKey is undefined', () => {
-      vi.mocked(getEnvString).mockReturnValue(undefined as unknown as string);
-
-      expect(GoogleAuthManager.resolveRegion({})).toBe('us-central1');
-    });
-
-    it('should default to us-central1 when hasApiKey is true (API key mode)', () => {
-      vi.mocked(getEnvString).mockReturnValue(undefined as unknown as string);
-
-      expect(GoogleAuthManager.resolveRegion({}, undefined, true)).toBe('us-central1');
-    });
-
-    it('should default to global when hasApiKey is false (OAuth mode - SDK aligned)', () => {
-      vi.mocked(getEnvString).mockReturnValue(undefined as unknown as string);
-
-      expect(GoogleAuthManager.resolveRegion({}, undefined, false)).toBe('global');
-    });
-
-    it('should use env overrides', () => {
-      vi.mocked(getEnvString).mockReturnValue(undefined as unknown as string);
-
-      expect(GoogleAuthManager.resolveRegion({}, { VERTEX_REGION: 'override-region' })).toBe(
-        'override-region',
-      );
-    });
-
-    it('should prioritize config.region over hasApiKey default', () => {
-      vi.mocked(getEnvString).mockReturnValue(undefined as unknown as string);
-
-      // Even with hasApiKey: false, explicit config should win
-      expect(GoogleAuthManager.resolveRegion({ region: 'explicit-region' }, undefined, false)).toBe(
-        'explicit-region',
-      );
-    });
-  });
-
-  describe('hasDefaultCredentials', () => {
-    it('should cache successful default credential probes', async () => {
-      const getOAuthClientSpy = vi
-        .spyOn(GoogleAuthManager, 'getOAuthClient')
-        .mockResolvedValue({ client: {}, projectId: 'detected-project' });
-
-      await expect(GoogleAuthManager.hasDefaultCredentials()).resolves.toBe(true);
-      await expect(GoogleAuthManager.hasDefaultCredentials()).resolves.toBe(true);
-
-      expect(getOAuthClientSpy).toHaveBeenCalledTimes(1);
-      getOAuthClientSpy.mockRestore();
-    });
-
-    it('should cache failed default credential probes', async () => {
-      const getOAuthClientSpy = vi
-        .spyOn(GoogleAuthManager, 'getOAuthClient')
-        .mockRejectedValue(new Error('no default credentials'));
-
-      await expect(GoogleAuthManager.hasDefaultCredentials()).resolves.toBe(false);
-      await expect(GoogleAuthManager.hasDefaultCredentials()).resolves.toBe(false);
-
-      expect(getOAuthClientSpy).toHaveBeenCalledTimes(1);
-      getOAuthClientSpy.mockRestore();
-    });
-
-    it('should suppress expected metadata lookup warnings during optional probes', async () => {
-      const emitWarningSpy = vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
-      const getOAuthClientSpy = vi
-        .spyOn(GoogleAuthManager, 'getOAuthClient')
-        .mockImplementation(async () => {
-          process.emitWarning(
-            'received unexpected error = All promises were rejected code = UNKNOWN',
-            'MetadataLookupWarning',
-          );
-          throw new Error('no default credentials');
-        });
-
-      try {
-        await expect(GoogleAuthManager.hasDefaultCredentials()).resolves.toBe(false);
-        expect(emitWarningSpy).not.toHaveBeenCalled();
-      } finally {
-        getOAuthClientSpy.mockRestore();
-        emitWarningSpy.mockRestore();
-      }
-    });
-
-    it('should suppress metadata lookup warnings for any unreachable-host error code', async () => {
-      // gcp-metadata interpolates the underlying error + code into the message, so the suffix
-      // varies by failure mode (the codeless `All promises were rejected`/`UNKNOWN` aggregate,
-      // plus non-allowlisted codes like ETIMEDOUT or EAI_AGAIN). All are the same optional probe
-      // failing to reach metadata, so the stable prefix must suppress every variant — and tolerate
-      // a dependency reword of the interpolated suffix.
-      const emitWarningSpy = vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
-      const getOAuthClientSpy = vi
-        .spyOn(GoogleAuthManager, 'getOAuthClient')
-        .mockImplementation(async () => {
-          process.emitWarning(
-            'received unexpected error = connect ETIMEDOUT 169.254.169.254:80 code = ETIMEDOUT',
-            'MetadataLookupWarning',
-          );
-          throw new Error('no default credentials');
-        });
-
-      try {
-        await expect(GoogleAuthManager.hasDefaultCredentials()).resolves.toBe(false);
-        expect(emitWarningSpy).not.toHaveBeenCalled();
-      } finally {
-        getOAuthClientSpy.mockRestore();
-        emitWarningSpy.mockRestore();
-      }
-    });
-
-    it('should forward unrelated warnings during optional probes', async () => {
-      const emitWarningSpy = vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
-      const getOAuthClientSpy = vi
-        .spyOn(GoogleAuthManager, 'getOAuthClient')
-        .mockImplementation(async () => {
-          process.emitWarning('different warning', 'MetadataLookupWarning');
-          throw new Error('no default credentials');
-        });
-
-      try {
-        await expect(GoogleAuthManager.hasDefaultCredentials()).resolves.toBe(false);
-        expect(emitWarningSpy).toHaveBeenCalledWith('different warning', 'MetadataLookupWarning');
-      } finally {
-        getOAuthClientSpy.mockRestore();
-        emitWarningSpy.mockRestore();
-      }
-    });
-
-    it('should forward matching metadata warning messages with a different warning type', async () => {
-      const emitWarningSpy = vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
-      const getOAuthClientSpy = vi
-        .spyOn(GoogleAuthManager, 'getOAuthClient')
-        .mockImplementation(async () => {
-          process.emitWarning(
-            'received unexpected error = All promises were rejected code = UNKNOWN',
-            'DeprecationWarning',
-          );
-          throw new Error('no default credentials');
-        });
-
-      try {
-        await expect(GoogleAuthManager.hasDefaultCredentials()).resolves.toBe(false);
-        expect(emitWarningSpy).toHaveBeenCalledWith(
-          'received unexpected error = All promises were rejected code = UNKNOWN',
-          'DeprecationWarning',
-        );
-      } finally {
-        getOAuthClientSpy.mockRestore();
-        emitWarningSpy.mockRestore();
-      }
-    });
-
-    it('should forward Error instance warnings during optional probes', async () => {
-      const emitWarningSpy = vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
-      const warning = new Error('different warning');
-      warning.name = 'MetadataLookupWarning';
-      const getOAuthClientSpy = vi
-        .spyOn(GoogleAuthManager, 'getOAuthClient')
-        .mockImplementation(async () => {
-          process.emitWarning(warning);
-          throw new Error('no default credentials');
-        });
-
-      try {
-        await expect(GoogleAuthManager.hasDefaultCredentials()).resolves.toBe(false);
-        expect(emitWarningSpy).toHaveBeenCalledWith(warning);
-      } finally {
-        getOAuthClientSpy.mockRestore();
-        emitWarningSpy.mockRestore();
-      }
-    });
-
-    it('should restore process.emitWarning after an optional probe', async () => {
-      const originalEmitWarning = process.emitWarning;
-      const getOAuthClientSpy = vi
-        .spyOn(GoogleAuthManager, 'getOAuthClient')
-        .mockRejectedValue(new Error('no default credentials'));
-
-      try {
-        await expect(GoogleAuthManager.hasDefaultCredentials()).resolves.toBe(false);
-        expect(process.emitWarning).toBe(originalEmitWarning);
-      } finally {
-        getOAuthClientSpy.mockRestore();
-      }
-    });
-
-    it('should preserve a newer process.emitWarning owner after an optional probe', async () => {
-      const originalEmitWarning = process.emitWarning;
-      const replacementEmitWarning = vi.fn() as typeof process.emitWarning;
-      const getOAuthClientSpy = vi
-        .spyOn(GoogleAuthManager, 'getOAuthClient')
-        .mockImplementation(async () => {
-          process.emitWarning = replacementEmitWarning;
-          throw new Error('no default credentials');
-        });
-
-      try {
-        await expect(GoogleAuthManager.hasDefaultCredentials()).resolves.toBe(false);
-        expect(process.emitWarning).toBe(replacementEmitWarning);
-      } finally {
-        process.emitWarning = originalEmitWarning;
-        getOAuthClientSpy.mockRestore();
-      }
-    });
-
-    it('should restore process.emitWarning after overlapping probes settle out of order', async () => {
-      const originalEmitWarning = process.emitWarning;
-      let rejectFirstProbe!: (reason?: unknown) => void;
-      let rejectSecondProbe!: (reason?: unknown) => void;
-      const firstProbeAuthCall = new Promise((_, reject) => {
-        rejectFirstProbe = reject;
-      });
-      const secondProbeAuthCall = new Promise((_, reject) => {
-        rejectSecondProbe = reject;
-      });
-      const getOAuthClientSpy = vi.spyOn(GoogleAuthManager, 'getOAuthClient');
-      getOAuthClientSpy
-        .mockImplementationOnce(() => firstProbeAuthCall as Promise<any>)
-        .mockImplementationOnce(() => secondProbeAuthCall as Promise<any>);
-
-      const firstProbe = GoogleAuthManager.hasDefaultCredentials();
-      GoogleAuthManager.clearCache();
-      const secondProbe = GoogleAuthManager.hasDefaultCredentials();
-
-      try {
-        rejectFirstProbe(new Error('first probe failed'));
-        await expect(firstProbe).resolves.toBe(false);
-        expect(process.emitWarning).not.toBe(originalEmitWarning);
-
-        rejectSecondProbe(new Error('second probe failed'));
-        await expect(secondProbe).resolves.toBe(false);
-        expect(process.emitWarning).toBe(originalEmitWarning);
-      } finally {
-        rejectFirstProbe(new Error('cleanup'));
-        rejectSecondProbe(new Error('cleanup'));
-        await Promise.allSettled([firstProbe, secondProbe]);
-        process.emitWarning = originalEmitWarning;
-        getOAuthClientSpy.mockRestore();
-      }
-    });
-
-    it('should clear cached default credential probe results', async () => {
-      const getOAuthClientSpy = vi
-        .spyOn(GoogleAuthManager, 'getOAuthClient')
-        .mockRejectedValue(new Error('no default credentials'));
-
-      await expect(GoogleAuthManager.hasDefaultCredentials()).resolves.toBe(false);
-      GoogleAuthManager.clearCache();
-      await expect(GoogleAuthManager.hasDefaultCredentials()).resolves.toBe(false);
-
-      expect(getOAuthClientSpy).toHaveBeenCalledTimes(2);
-      getOAuthClientSpy.mockRestore();
-    });
-
-    it('should deduplicate concurrent default credential probes', async () => {
-      const getOAuthClientSpy = vi.spyOn(GoogleAuthManager, 'getOAuthClient').mockImplementation(
+  const exclusivity = 'Project/location and API key are mutually exclusive';
+  it.each([{ projectId: 'project' }, { region: 'us-east5', strictMutualExclusivity: false }])(
+    'warns for a key with %j and rejects it when strict mode is enabled',
+    (location) => {
+      const config = { apiKey: 'key', ...location };
+      new VertexChatProvider(model, { config });
+      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining(exclusivity));
+      expect(
         () =>
-          new Promise((resolve) => {
-            setTimeout(() => resolve({ client: {}, projectId: 'detected-project' }), 0);
-          }),
-      );
+          new VertexChatProvider(model, { config: { ...config, strictMutualExclusivity: true } }),
+      ).toThrow(exclusivity);
+    },
+  );
 
-      const firstProbe = GoogleAuthManager.hasDefaultCredentials();
-      const secondProbe = GoogleAuthManager.hasDefaultCredentials();
-      const [firstResult, secondResult] = await Promise.all([firstProbe, secondProbe]);
-
-      expect(firstResult).toBe(true);
-      expect(secondResult).toBe(true);
-      expect(getOAuthClientSpy).toHaveBeenCalledTimes(1);
-      getOAuthClientSpy.mockRestore();
-    });
-
-    it('should not allow a stale probe to overwrite cache after clearCache', async () => {
-      let rejectFirstProbe!: (reason?: unknown) => void;
-      const firstProbeAuthCall = new Promise((_, reject) => {
-        rejectFirstProbe = reject;
+  it.each([{ apiKey: 'key' }, { projectId: 'project' }])(
+    'allows %j with an environment project in strict mode',
+    (auth) => {
+      new VertexChatProvider(model, {
+        config: { ...auth, strictMutualExclusivity: true },
+        env: { GOOGLE_CLOUD_PROJECT: 'provider' },
       });
+      expect(logger.warn).not.toHaveBeenCalledWith(expect.stringContaining(exclusivity));
+    },
+  );
+});
 
-      const getOAuthClientSpy = vi.spyOn(GoogleAuthManager, 'getOAuthClient');
-      getOAuthClientSpy
-        .mockImplementationOnce(() => firstProbeAuthCall as Promise<any>)
-        .mockResolvedValueOnce({ client: {}, projectId: 'detected-project' });
+describe('Vertex destination', () => {
+  it.each([
+    'gemini-3.6-flash',
+    'gemini-3.5-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-3.1-pro-preview',
+    'gemini-3.1-pro-preview-customtools',
+    'gemini-3.1-flash-lite',
+    'gemini-3-flash-preview',
+  ])('sends the key to the global Express endpoint for %s', async (name) => {
+    reply(answer);
+    const provider = new VertexChatProvider(name, { config: { apiKey: 'key' } });
+    expect((await provider.callApi('hi')).output).toBe('answer');
+    const [request] = send.mock.calls[0];
+    expect(request.url).toBe(
+      'https://aiplatform.googleapis.com/v1/publishers/google/models/' + name + ':generateContent',
+    );
+    expect(request.headers.get('x-goog-api-key')).toBe('key');
+  });
 
-      const firstProbe = GoogleAuthManager.hasDefaultCredentials();
+  it('resolves project and region aliases together ahead of process options without probing ADC', async () => {
+    const getClient = vi
+      .spyOn(GoogleAuth.prototype, 'getClient')
+      .mockRejectedValue(new Error('account unavailable'));
+    mockProcessEnv({
+      VERTEX_PROJECT_ID: 'ambient',
+      GOOGLE_PROJECT_ID: 'ambient-google',
+      GOOGLE_CLOUD_PROJECT: 'ambient-cloud',
+      VERTEX_REGION: 'us-east1',
+      GOOGLE_CLOUD_LOCATION: 'us-west1',
+    });
+    const cloud = { GOOGLE_CLOUD_PROJECT: 'cloud', GOOGLE_CLOUD_LOCATION: 'europe-west1' };
+    const env = { ...cloud, VERTEX_PROJECT_ID: 'scoped', VERTEX_REGION: 'us-east5' };
+    const config = { credentials: 'invalid', projectId: 'target', region: 'us-central1' };
+    for (const [options, project, region] of [
+      [{ config, env }, 'target', 'us-central1'],
+      [{ env }, 'scoped', 'us-east5'],
+      [{ env: cloud }, 'cloud', 'europe-west1'],
+      [{}, 'ambient', 'us-east1'],
+    ] as const) {
+      const provider = new VertexChatProvider(model, options);
+      expect(await provider.getProjectId()).toBe(project);
+      expect(provider.getApiHost()).toBe(region + '-aiplatform.googleapis.com');
+    }
+    mockProcessEnv({ VERTEX_REGION: undefined });
+    expect(new VertexChatProvider(model).getRegion()).toBe('us-west1');
+    expect(getClient).not.toHaveBeenCalled();
+  });
+});
+
+describe('optional ADC probes', () => {
+  const originalWarn = process.emitWarning;
+  const noCredentials = new Error('No ADC');
+  const probe = hasGoogleDefaultCredentials;
+  const getClient = vi.fn();
+  beforeEach(() => {
+    GoogleAuthManager.clearCache();
+    getClient.mockReset();
+    vi.spyOn(GoogleAuth.prototype, 'getClient').mockImplementation(getClient);
+    vi.spyOn(GoogleAuth.prototype, 'getProjectId').mockImplementation(async () => 'test-project');
+  });
+  afterEach(() => {
+    GoogleAuthManager.clearCache();
+    process.emitWarning = originalWarn;
+  });
+
+  it('reuses positive and negative discoveries across callers until the cached account is cleared', async () => {
+    getClient
+      .mockResolvedValueOnce({})
+      .mockRejectedValueOnce(noCredentials)
+      .mockResolvedValueOnce({});
+    expect(await Promise.all([probe(), probe()])).toEqual([true, true]);
+    expect(await probe()).toBe(true);
+    clearCachedAuth();
+    expect(await probe()).toBe(false);
+    expect(await probe()).toBe(false);
+    GoogleAuthManager.clearCache();
+    expect(await probe()).toBe(true);
+    expect(getClient).toHaveBeenCalledTimes(3);
+  });
+
+  it('filters unreachable metadata warnings only during the probe', async () => {
+    const emit = vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
+    const type = 'MetadataLookupWarning';
+    const unknown = 'received unexpected error = All promises were rejected code = UNKNOWN';
+    const timeout =
+      'received unexpected error = connect ETIMEDOUT 169.254.169.254:80 code = ETIMEDOUT';
+    const unrelated = Object.assign(new Error('different warning'), { name: type });
+    getClient.mockImplementation(() => {
+      process.emitWarning(unknown, type);
+      process.emitWarning(timeout, type);
+      process.emitWarning('different warning', type);
+      process.emitWarning(unknown, 'DeprecationWarning');
+      process.emitWarning(unrelated);
+      throw noCredentials;
+    });
+    expect(await probe()).toBe(false);
+    expect(emit.mock.calls).toEqual([
+      ['different warning', type],
+      [unknown, 'DeprecationWarning'],
+      [unrelated],
+    ]);
+    expect(process.emitWarning).toBe(emit);
+  });
+
+  it('preserves a replacement warning handler installed during discovery', async () => {
+    const replacement = vi.fn();
+    getClient.mockImplementation(() => {
+      process.emitWarning = replacement;
+      throw noCredentials;
+    });
+    expect(await probe()).toBe(false);
+    expect(process.emitWarning).toBe(replacement);
+  });
+
+  it.each(['older first', 'newer first'])(
+    'keeps the newer result and restores warnings after both probes finish (%s)',
+    async (order) => {
+      const started = createDeferred<void>();
+      const older = createDeferred<void>();
+      const newer = createDeferred<object>();
+      getClient
+        .mockImplementationOnce(async () => {
+          started.resolve();
+          await older.promise;
+          throw noCredentials;
+        })
+        .mockReturnValueOnce(newer.promise);
+
+      const first = probe();
+      await started.promise;
       GoogleAuthManager.clearCache();
+      const second = probe();
+      try {
+        if (order === 'older first') {
+          older.resolve();
+          expect(await first).toBe(false);
+          expect(process.emitWarning).not.toBe(originalWarn);
+          newer.resolve({});
+          expect(await second).toBe(true);
+        } else {
+          newer.resolve({});
+          expect(await second).toBe(true);
+          expect(process.emitWarning).not.toBe(originalWarn);
+          older.resolve();
+          expect(await first).toBe(false);
+        }
+        expect(process.emitWarning).toBe(originalWarn);
+        expect(await probe()).toBe(true);
+        expect(getClient).toHaveBeenCalledTimes(2);
+      } finally {
+        older.resolve();
+        newer.resolve({});
+        await Promise.allSettled([first, second]);
+      }
+    },
+  );
+});
 
-      await expect(GoogleAuthManager.hasDefaultCredentials()).resolves.toBe(true);
-
-      rejectFirstProbe(new Error('first probe failed'));
-      await expect(firstProbe).resolves.toBe(false);
-
-      await expect(GoogleAuthManager.hasDefaultCredentials()).resolves.toBe(true);
-      expect(getOAuthClientSpy).toHaveBeenCalledTimes(2);
-      getOAuthClientSpy.mockRestore();
+describe('OAuth account selection', () => {
+  it('authenticates with each selected account and falls back to the SDK project for Studio-only keys', async () => {
+    mockProcessEnv({
+      GOOGLE_APPLICATION_CREDENTIALS: file('detected'),
+      GEMINI_API_KEY: 'gemini',
+      PALM_API_KEY: 'palm',
     });
-  });
-
-  describe('loadCredentials', () => {
-    it('should return undefined for undefined input', () => {
-      expect(GoogleAuthManager.loadCredentials(undefined)).toBeUndefined();
-    });
-
-    it('should return raw credentials string as-is', () => {
-      const creds = '{"type":"service_account"}';
-      expect(GoogleAuthManager.loadCredentials(creds)).toBe(creds);
-    });
-
-    it('should load credentials from file:// path', () => {
-      const fileCreds = '{"type":"service_account","project_id":"test"}';
-      vi.mocked(maybeLoadFromExternalFile).mockReturnValue(fileCreds);
-
-      const result = GoogleAuthManager.loadCredentials('file:///path/to/creds.json');
-
-      expect(maybeLoadFromExternalFile).toHaveBeenCalledWith('file:///path/to/creds.json');
-      expect(result).toBe(fileCreds);
-    });
-
-    it('should throw error when file loading fails', () => {
-      vi.mocked(maybeLoadFromExternalFile).mockImplementation(() => {
-        throw new Error('File not found');
-      });
-
-      expect(() => GoogleAuthManager.loadCredentials('file:///bad/path.json')).toThrow(
-        'Failed to load credentials from file',
+    const inline = serviceAccount('inline');
+    const textFile = file('owner') + '.txt';
+    copyFileSync(file('owner'), textFile);
+    for (const [config, project, account] of [
+      [{}, 'detected', 'detected'],
+      [{ keyFilename: file('owner') }, 'owner', 'owner'],
+      [{ projectId: 'target', credentials: JSON.stringify(inline) }, 'target', 'inline'],
+      [{ projectId: 'target', credentials: 'file://' + file('owner') }, 'target', 'owner'],
+      [{ projectId: 'target', credentials: 'file://' + textFile }, 'target', 'owner'],
+      [{ projectId: 'target', credentials: inline as unknown as string }, 'target', 'inline'],
+    ] as const) {
+      reply(answer);
+      const provider = new VertexChatProvider(model, { config });
+      expect((await provider.callApi('question')).output).toBe('answer');
+      const request = send.mock.lastCall![0];
+      const email = account + '@fixture.invalid';
+      expect(request.url).toContain(
+        'https://aiplatform.googleapis.com/v1/projects/' + project + '/locations/global/',
       );
-    });
-
-    it('should handle pre-parsed object credentials (from config loading pipeline)', () => {
-      // When config loading processes file:// paths to JSON files, it may return
-      // parsed objects instead of strings. The fix handles this case.
-      const parsedCreds = { type: 'service_account', project_id: 'test-project' };
-
-      const result = GoogleAuthManager.loadCredentials(parsedCreds as unknown as string);
-
-      expect(result).toBe(JSON.stringify(parsedCreds));
-    });
-
-    it('should handle maybeLoadFromExternalFile returning parsed object for JSON files', () => {
-      // maybeLoadFromExternalFile parses JSON files and returns objects, not strings
-      const parsedCreds = { type: 'service_account', project_id: 'test-project' };
-      vi.mocked(maybeLoadFromExternalFile).mockReturnValue(parsedCreds);
-
-      const result = GoogleAuthManager.loadCredentials('file:///path/to/creds.json');
-
-      expect(maybeLoadFromExternalFile).toHaveBeenCalledWith('file:///path/to/creds.json');
-      expect(result).toBe(JSON.stringify(parsedCreds));
-    });
+      expect(request.headers.get('authorization')).toBe('Bearer ' + email);
+      expect(request.headers.has('x-goog-api-key')).toBe(false);
+      expect(grant.mock.lastCall![0].iss).toBe(email);
+    }
   });
 
-  // Note: getOAuthClient, resolveProjectId (OAuth path), and clearCache tests require
-  // the google-auth-library package and use dynamic imports that are difficult to mock.
-  // These are tested in integration tests with the actual library.
-  // See: test/providers/google/vertex.test.ts for integration coverage
+  it('returns the legacy inline client even when project identification fails', async () => {
+    vi.spyOn(GoogleAuth.prototype, 'getProjectId').mockRejectedValue(new Error('no project'));
+    const credentials = JSON.stringify(serviceAccount('inline'));
+    const { client } = await GoogleAuthManager.getOAuthClient(credentials);
+    expect(client.email).toBe('inline@fixture.invalid');
+    expect(await new VertexChatProvider(model, { config: { credentials } }).getProjectId()).toBe(
+      '',
+    );
+  });
 
-  // Note: getOAuthClient and resolveProjectId tests require the google-auth-library
-  // package with proper constructor mocking. These are tested in integration tests.
-  // See: test/providers/google/vertex.test.ts for integration coverage
-
-  describe('clearCache', () => {
-    it('should clear internal credential detection caches', () => {
-      expect(() => GoogleAuthManager.clearCache()).not.toThrow();
-    });
+  it('identifies a missing credential file before obtaining a token', async () => {
+    const credentials = 'file://' + file('owner') + '.missing';
+    await expect(GoogleAuthManager.getOAuthClient(credentials)).rejects.toThrow(
+      /Failed to load credentials from file.*owner\.json\.missing/,
+    );
+    expect(grant).not.toHaveBeenCalled();
   });
 });

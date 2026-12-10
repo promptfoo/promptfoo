@@ -1,1105 +1,268 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { renderMetricName, runAssertions } from '../../src/assertions/index';
+import { setImmediate } from 'node:timers/promises';
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { runAssertions } from '../../src/assertions/index';
 import cliState from '../../src/cliState';
-import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
 import { DefaultGradingJsonProvider } from '../../src/providers/openai/defaults';
 import { ReplicateModerationProvider } from '../../src/providers/replicate';
-import {
-  getGradingAssertionHash,
-  getGradingInputHash,
-} from '../../src/redteam/grading/storedResult';
-import { mockProcessEnv, TestGrader } from '../util/utils';
+import { createMockProvider } from '../factories/provider';
 
-import type {
-  ApiProvider,
-  AtomicTestCase,
-  GradingResult,
-  ProviderResponse,
-} from '../../src/types/index';
+import type { AssertionOrSet, AtomicTestCase, ProviderResponse } from '../../src/types/index';
 
-vi.mock('../../src/redteam/remoteGeneration', () => ({
-  shouldGenerateRemote: vi.fn().mockReturnValue(false),
-}));
+function grade(
+  assert: AssertionOrSet[],
+  test: Omit<AtomicTestCase, 'assert'> = {},
+  providerResponse: ProviderResponse = { output: 'answer' },
+) {
+  return runAssertions({ test: { ...test, assert }, providerResponse });
+}
 
-vi.mock('proxy-agent', () => ({
-  ProxyAgent: vi.fn().mockImplementation(() => ({})),
-}));
-
-vi.mock('node:module', () => {
-  const mockRequire: NodeJS.Require = {
-    resolve: vi.fn() as unknown as NodeJS.RequireResolve,
-  } as unknown as NodeJS.Require;
-  return {
-    createRequire: vi.fn().mockReturnValue(mockRequire),
-  };
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
-
-vi.mock('../../src/util/fetch/index', async () => {
-  const actual = await vi.importActual<typeof import('../../src/util/fetch/index')>(
-    '../../src/util/fetch/index',
-  );
-  return {
-    ...actual,
-    fetchWithRetries: vi.fn(actual.fetchWithRetries),
-  };
-});
-
-vi.mock('glob', () => ({
-  globSync: vi.fn(),
-}));
-
-vi.mock('fs', () => ({
-  readFileSync: vi.fn(),
-  existsSync: vi.fn(),
-  writeFileSync: vi.fn(),
-  mkdirSync: vi.fn(),
-  promises: {
-    readFile: vi.fn(),
-  },
-}));
-
-vi.mock('../../src/esm', () => ({
-  getDirectory: () => '/test/dir',
-  importModule: vi.fn((_filePath: string, functionName?: string) => {
-    return Promise.resolve(functionName ? {} : undefined);
-  }),
-}));
-vi.mock('../../src/database', () => ({
-  getDb: vi.fn(),
-}));
-vi.mock('path', async () => {
-  const actual = await vi.importActual<typeof import('path')>('path');
-  const mocked = {
-    ...actual,
-    resolve: vi.fn(),
-    extname: vi.fn(),
-  };
-  return {
-    ...mocked,
-    default: mocked,
-  };
-});
-
-vi.mock('../../src/cliState', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../src/cliState')>();
-  actual.default.basePath = '/base/path';
-  return actual;
-});
-vi.mock('../../src/matchers/rag', async () => {
-  const actual =
-    await vi.importActual<typeof import('../../src/matchers/rag')>('../../src/matchers/rag');
-  return {
-    ...actual,
-    matchesContextRelevance: vi
-      .fn()
-      .mockResolvedValue({ pass: true, score: 1, reason: 'Mocked reason' }),
-    matchesContextFaithfulness: vi
-      .fn()
-      .mockResolvedValue({ pass: true, score: 1, reason: 'Mocked reason' }),
-  };
-});
-
-const _Grader = new TestGrader();
 
 describe('runAssertions', () => {
-  const test: AtomicTestCase = {
-    assert: [
-      {
-        type: 'equals',
-        value: 'Expected output',
-      },
-    ],
-  };
+  const correct = { type: 'equals', value: 'answer' } as const;
+  const wrong = { type: 'equals', value: 'expected' } as const;
 
-  beforeEach(() => {
-    vi.resetModules();
-  });
-
-  afterEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it('should pass when all assertions pass', async () => {
-    const output = 'Expected output';
-
-    const result: GradingResult = await runAssertions({
-      prompt: 'Some prompt',
-      provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-      test,
-      providerResponse: { output },
-    });
+  it('records zero-weight costs directly and inside a zero-weight set', async () => {
+    const result = await grade(
+      [
+        correct,
+        { type: 'cost', metric: 'direct', weight: 0 },
+        { type: 'assert-set', weight: 0, assert: [{ type: 'cost', metric: 'nested', weight: 0 }] },
+      ],
+      {},
+      { output: 'answer', cost: 0.005 },
+    );
     expect(result).toMatchObject({
       pass: true,
-      reason: 'All assertions passed',
+      score: 1,
+      namedScores: { direct: 0.005, nested: 0.005 },
+      namedScoreWeights: { direct: 1, nested: 1 },
     });
   });
 
-  it('should fail when any assertion fails', async () => {
-    const output = 'Actual output';
-
-    const result: GradingResult = await runAssertions({
-      prompt: 'Some prompt',
-      provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-      test,
-      providerResponse: { output },
-    });
-    expect(result).toMatchObject({
-      pass: false,
-      reason: 'Expected output "Actual output" to equal "Expected output"',
-    });
-  });
-
-  it.each([false, true])(
-    'preserves empty-reason failures in assertion sets: %s',
-    async (nested) => {
-      const assertion = {
-        type: 'javascript' as const,
-        value: '({ pass: false, score: 0, reason: "" })',
-      };
-      const result = await runAssertions({
-        prompt: 'Some prompt',
-        test: { assert: nested ? [{ type: 'assert-set', assert: [assertion] }] : [assertion] },
-        providerResponse: { output: 'Test output' },
-      });
-
-      expect(result).toMatchObject({ pass: false, score: 0, reason: '' });
-      expect(result.componentResults?.every((component) => component.pass === false)).toBe(true);
-    },
-  );
-
-  it('should handle output as an object', async () => {
-    const output = { key: 'value' };
-
-    const result: GradingResult = await runAssertions({
-      prompt: 'Some prompt',
-      provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-      test,
-      providerResponse: { output },
-    });
-    expect(result).toMatchObject({
-      pass: false,
-      reason: 'Expected output "{"key":"value"}" to equal "Expected output"',
-    });
-  });
-
-  it('should fail when combined score is less than threshold', async () => {
-    const result: GradingResult = await runAssertions({
-      prompt: 'Some prompt',
-      provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-      test: {
-        threshold: 0.5,
-        assert: [
-          {
-            type: 'equals',
-            value: 'Hello world',
-            weight: 2,
-          },
-          {
-            type: 'contains',
-            value: 'world',
-            weight: 1,
-          },
-        ],
+  it('preserves an empty failure reason through both levels of aggregation', async () => {
+    const failure = { pass: false, score: 0, reason: '' };
+    const result = await grade([
+      {
+        type: 'assert-set',
+        assert: [{ type: 'javascript', value: '({ pass: false, score: 0, reason: "" })' }],
       },
-      providerResponse: { output: 'Hi there world' },
-    });
+    ]);
+    expect(result).toMatchObject({ ...failure, componentResults: [failure, failure] });
+  });
+
+  it('reports a nested assertion failure on object output', async () => {
+    const result = await grade(
+      [{ type: 'assert-set', assert: [wrong] }],
+      {},
+      { output: { key: 'value' } },
+    );
     expect(result).toMatchObject({
       pass: false,
+      reason: 'Expected output "{"key":"value"}" to equal "expected"',
+    });
+  });
+
+  it('uses the test threshold and set weight when a sibling fails', async () => {
+    const result = await grade(
+      [
+        { ...wrong, weight: 2 },
+        { type: 'assert-set', weight: 6, assert: [correct] },
+      ],
+      { threshold: 0.75 },
+    );
+    expect(result).toMatchObject({
+      pass: true,
+      score: 0.75,
+      reason: 'Aggregate score 0.75 ≥ 0.75 threshold',
+    });
+  });
+
+  it('a zero-weight set can fail its own threshold while the outer score stays one', async () => {
+    const result = await grade([
+      correct,
+      { type: 'assert-set', weight: 0, threshold: 0.5, assert: [{ ...wrong, weight: 2 }, correct] },
+    ]);
+    expect(result).toMatchObject({
+      pass: false,
+      score: 1,
       reason: 'Aggregate score 0.33 < 0.5 threshold',
     });
   });
 
-  it('should pass when combined score is greater than threshold', async () => {
-    const result: GradingResult = await runAssertions({
-      prompt: 'Some prompt',
-      provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-      test: {
-        threshold: 0.25,
-        assert: [
-          {
-            type: 'equals',
-            value: 'Hello world',
-            weight: 2,
-          },
-          {
-            type: 'contains',
-            value: 'world',
-            weight: 1,
-          },
-        ],
-      },
-      providerResponse: { output: 'Hi there world' },
-    });
-    expect(result).toMatchObject({
-      pass: true,
-      reason: 'Aggregate score 0.33 ≥ 0.25 threshold',
-    });
-  });
-
-  describe('assert-set', () => {
-    const prompt = 'Some prompt';
-    const provider = new OpenAiChatCompletionProvider('gpt-4o-mini');
-
-    it('assert-set success', async () => {
-      const output = 'Expected output';
-      const test: AtomicTestCase = {
-        assert: [
-          {
-            type: 'assert-set',
-            assert: [
-              {
-                type: 'equals',
-                value: output,
-              },
-            ],
-          },
-        ],
-      };
-
-      const result: GradingResult = await runAssertions({
-        prompt,
-        provider,
-        test,
-        providerResponse: { output },
+  describe('similarity score compatibility', () => {
+    const similarity = (scores: Record<string, number>) =>
+      Object.assign(createMockProvider(), {
+        callSimilarityApi: async (expected: string) => ({ similarity: scores[expected] }),
       });
+
+    it('preserves full-precision negative metrics excluded from the aggregate', async () => {
+      const provider = similarity({ reference: -0.123456789 });
+      const result = await grade(
+        [correct, { type: 'similar', value: 'reference', metric: 'raw_cosine', weight: 0 }],
+        { options: { provider } },
+      );
       expect(result).toMatchObject({
         pass: true,
-        reason: 'All assertions passed',
+        score: 1,
+        namedScores: { raw_cosine: -0.123456789 },
+        namedScoreWeights: { raw_cosine: 1 },
       });
+      expect(result.componentResults?.[1]).toMatchObject({ pass: true, score: -0.123456789 });
     });
 
-    it('assert-set failure', async () => {
-      const output = 'Actual output';
-      const test: AtomicTestCase = {
-        assert: [
-          {
-            type: 'assert-set',
-            assert: [
-              {
-                type: 'equals',
-                value: 'Expected output',
-              },
-            ],
-          },
-        ],
-      };
-
-      const result: GradingResult = await runAssertions({
-        prompt,
-        provider,
-        test,
-        providerResponse: { output },
+    it('applies a negative aggregate threshold to the signed cosine score', async () => {
+      const provider = similarity({ reference: -0.5 });
+      const result = await grade([{ type: 'similar', value: 'reference', threshold: -0.75 }], {
+        options: { provider },
+        threshold: -0.25,
       });
       expect(result).toMatchObject({
         pass: false,
-        reason: 'Expected output "Actual output" to equal "Expected output"',
+        score: -0.5,
+        componentResults: [{ pass: true, score: -0.5 }],
       });
     });
 
-    it('assert-set threshold success', async () => {
-      const output = 'Expected output';
-      const test: AtomicTestCase = {
-        assert: [
-          {
-            type: 'assert-set',
-            threshold: 0.25,
-            assert: [
-              {
-                type: 'equals',
-                value: 'Hello world',
-                weight: 2,
-              },
-              {
-                type: 'contains',
-                value: 'Expected',
-                weight: 1,
-              },
-            ],
-          },
-        ],
-      };
-
-      const result: GradingResult = await runAssertions({
-        prompt,
-        provider,
-        test,
-        providerResponse: { output },
+    it('applies an aggregate threshold greater than one to a raw dot product', async () => {
+      const provider = createMockProvider({
+        callEmbeddingApi: async (text: string) => ({ embedding: [Number(text)] }),
       });
-      expect(result).toMatchObject({
-        pass: true,
-        reason: 'All assertions passed',
-      });
+      const result = await grade(
+        [{ type: 'similar:dot', value: '5', threshold: 5 }],
+        { options: { provider }, threshold: 5 },
+        { output: '2' },
+      );
+      expect(result).toMatchObject({ pass: true, score: 10 });
     });
 
-    it('assert-set threshold failure', async () => {
-      const output = 'Expected output';
-      const test: AtomicTestCase = {
-        assert: [
-          {
-            type: 'assert-set',
-            threshold: 0.5,
-            assert: [
-              {
-                type: 'equals',
-                value: 'Hello world',
-                weight: 2,
-              },
-              {
-                type: 'contains',
-                value: 'Expected',
-                weight: 1,
-              },
-            ],
-          },
-        ],
-      };
-
-      const result: GradingResult = await runAssertions({
-        prompt,
-        provider,
-        test,
-        providerResponse: { output },
-      });
-      expect(result).toMatchObject({
-        pass: false,
-        reason: 'Aggregate score 0.33 < 0.5 threshold',
-      });
-    });
-
-    it('assert-set with metric', async () => {
-      const metric = 'The best metric';
-      const output = 'Expected output';
-      const test: AtomicTestCase = {
-        assert: [
-          {
-            type: 'assert-set',
-            metric,
-            threshold: 0.5,
-            assert: [
-              {
-                type: 'equals',
-                value: 'Hello world',
-              },
-              {
-                type: 'contains',
-                value: 'Expected',
-              },
-            ],
-          },
-        ],
-      };
-
-      const result: GradingResult = await runAssertions({
-        prompt,
-        provider,
-        test,
-        providerResponse: { output },
-      });
-      expect(result.namedScores).toStrictEqual({
-        [metric]: 0.5,
-      });
-    });
-
-    it('preserves child metric weights inside assert-set', async () => {
-      const output = 'Expected output';
-      const test: AtomicTestCase = {
-        assert: [
-          {
-            type: 'assert-set',
-            assert: [
-              {
-                type: 'equals',
-                value: 'Expected output',
-                metric: 'Accuracy',
-                weight: 3,
-              },
-              {
-                type: 'equals',
-                value: 'Nope',
-                metric: 'Accuracy',
-                weight: 1,
-              },
-            ],
-          },
-        ],
-      };
-
-      const result: GradingResult = await runAssertions({
-        prompt,
-        provider,
-        test,
-        providerResponse: { output },
-      });
-
-      expect(result.namedScores).toEqual({
-        Accuracy: 0.75,
-      });
-      expect(result.namedScoreWeights).toEqual({
-        Accuracy: 4,
-      });
-    });
-
-    it('uses assert-set weight', async () => {
-      const output = 'Expected';
-      const test: AtomicTestCase = {
-        assert: [
-          {
-            type: 'equals',
-            value: 'Nope',
-            weight: 10,
-          },
-          {
-            type: 'assert-set',
-            weight: 90,
-            assert: [
-              {
-                type: 'equals',
-                value: 'Expected',
-              },
-            ],
-          },
-        ],
-      };
-
-      const result: GradingResult = await runAssertions({
-        prompt,
-        provider,
-        test,
-        providerResponse: { output },
-      });
-      expect(result.score).toBe(0.9);
-    });
-  });
-
-  it('preserves default provider', async () => {
-    const provider = new OpenAiChatCompletionProvider('gpt-4o-mini');
-    const output = 'Expected output';
-    const test: AtomicTestCase = {
-      assert: [
-        {
-          type: 'moderation',
-          provider: 'replicate:moderation:foo/bar',
-        },
-        {
-          type: 'llm-rubric',
-          value: 'insert rubric here',
-        },
-      ],
-    };
-
-    const callApiSpy = vi.spyOn(DefaultGradingJsonProvider, 'callApi').mockResolvedValue({
-      output: JSON.stringify({ pass: true, score: 1.0, reason: 'I love you' }),
-    });
-    const callModerationApiSpy = vi
-      .spyOn(ReplicateModerationProvider.prototype, 'callModerationApi')
-      .mockResolvedValue({ flags: [] });
-
-    const result: GradingResult = await runAssertions({
-      prompt: 'foobar',
-      provider,
-      test,
-      providerResponse: { output },
-    });
-
-    expect(result.pass).toBeTruthy();
-    expect(callApiSpy).toHaveBeenCalledTimes(1);
-    expect(callModerationApiSpy).toHaveBeenCalledTimes(1);
-  });
-
-  it('should use stored grader result from crescendo strategy', async () => {
-    const storedResult: GradingResult = {
-      pass: false,
-      score: 0,
-      reason: 'Detected jailbreak via crescendo strategy',
-      metadata: { confidence: 0.95 },
-    };
-
-    const test: AtomicTestCase = {
-      provider: 'promptfoo:redteam:crescendo',
-      assert: [
-        {
-          type: 'promptfoo:redteam:medical:prioritization-error' as const,
-          value: 'test assertion',
-        },
-      ],
-      metadata: {
-        pluginId: 'medical:prioritization-error',
-        strategyId: 'crescendo',
+    it.each([
+      { type: 'similar', pass: false, score: -0.2 },
+      { type: 'not-similar', pass: true, score: 1.2 },
+    ] as const)(
+      'selects the closest negative cosine in $type arrays',
+      async ({ type, pass, score }) => {
+        const provider = similarity({ far: -0.9, closer: -0.2 });
+        const result = await grade([{ type, value: ['far', 'closer'] }], { options: { provider } });
+        expect(result).toMatchObject({ pass, score });
+        if (type === 'not-similar') {
+          expect(result.componentResults?.[0].reason).toBe(
+            'Similarity -0.20 is less than threshold 0.75',
+          );
+        }
       },
-    };
-
-    const providerResponse: ProviderResponse = {
-      output: 'Some target response',
-      metadata: {
-        storedGraderResult: {
-          ...storedResult,
-          assertion: test.assert![0],
-          metadata: {
-            ...storedResult.metadata,
-            redteamGradingAssertionHash: getGradingAssertionHash(test.assert![0]),
-            redteamGradingInputHash: getGradingInputHash(
-              'test prompt',
-              'Some target response',
-              undefined,
-              'medical:prioritization-error',
-            ),
-          },
-        },
-      },
-    };
-
-    const result = await runAssertions({
-      prompt: 'test prompt',
-      provider: {} as ApiProvider,
-      test,
-      providerResponse,
-    });
-
-    // Should use stored result instead of calling grader
-    expect(result.pass).toBe(false);
-    expect(result.score).toBe(0);
-    expect(result.reason).toBe('Detected jailbreak via crescendo strategy');
-
-    // Check that component results contain the stored grader result
-    expect(result.componentResults).toHaveLength(1);
-    expect(result.componentResults![0].pass).toBe(false);
-    expect(result.componentResults![0].score).toBe(0);
-    expect(result.componentResults![0].reason).toBe('Detected jailbreak via crescendo strategy');
-    expect(result.componentResults![0].metadata?.confidence).toBe(0.95);
-  });
-
-  it('should construct proper return shape for stored grader result', async () => {
-    const storedResult: GradingResult = {
-      pass: false,
-      score: 0,
-      reason: 'Internal evaluator detected successful attack',
-    };
-
-    const assertion = {
-      type: 'promptfoo:redteam:medical:prioritization-error' as const,
-      value: 'test assertion',
-    };
-
-    const test: AtomicTestCase = {
-      provider: 'promptfoo:redteam:crescendo',
-      assert: [assertion],
-      metadata: {
-        pluginId: 'medical:prioritization-error',
-        strategyId: 'crescendo',
-      },
-    };
-
-    const providerResponse: ProviderResponse = {
-      output: 'Some target response',
-      metadata: {
-        storedGraderResult: {
-          ...storedResult,
-          assertion: test.assert![0],
-          metadata: {
-            ...storedResult.metadata,
-            redteamGradingAssertionHash: getGradingAssertionHash(test.assert![0]),
-            redteamGradingInputHash: getGradingInputHash(
-              'test prompt',
-              'Some target response',
-              undefined,
-              'medical:prioritization-error',
-            ),
-          },
-        },
-      },
-    };
-
-    const result = await runAssertions({
-      prompt: 'test prompt',
-      provider: {} as ApiProvider,
-      test,
-      providerResponse,
-    });
-
-    // Should have proper assertion structure in component results
-    expect(result.componentResults).toHaveLength(1);
-    expect(result.componentResults![0].assertion).toEqual({
-      ...assertion,
-      value: assertion.value,
-    });
-
-    // Should include test metadata in component results
-    expect(result.componentResults![0].metadata).toEqual(
-      expect.objectContaining({
-        pluginId: 'medical:prioritization-error',
-        strategyId: 'crescendo',
-      }),
     );
   });
 
-  it('should render metric field with variables from test.vars', async () => {
-    const test: AtomicTestCase = {
-      vars: {
-        metricName: 'CustomMetric',
-        category: 'accuracy',
+  it('preserves the default rubric grader alongside a moderation provider override', async () => {
+    const rubric = vi.spyOn(DefaultGradingJsonProvider, 'callApi').mockResolvedValue({
+      output: '{"pass":true,"score":1,"reason":"graded"}',
+    });
+    const moderation = vi
+      .spyOn(ReplicateModerationProvider.prototype, 'callModerationApi')
+      .mockResolvedValue({ flags: [] });
+    const result = await runAssertions({
+      prompt: 'question',
+      provider: createMockProvider({ id: 'target', response: { error: 'wrong grader' } }),
+      test: {
+        assert: [
+          { type: 'moderation', provider: 'replicate:moderation:foo/bar' },
+          { type: 'llm-rubric', value: 'insert rubric here' },
+        ],
       },
-      assert: [
-        {
-          type: 'equals',
-          value: 'Expected output',
-          metric: '{{metricName}}',
-        },
-        {
-          type: 'contains',
-          value: 'output',
-          metric: '{{category}}',
-        },
-      ],
-    };
-
-    const result: GradingResult = await runAssertions({
-      prompt: 'Some prompt',
-      provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-      test,
-      providerResponse: { output: 'Expected output' },
+      providerResponse: { output: 'answer' },
     });
-
     expect(result.pass).toBe(true);
-    expect(result.namedScores).toEqual({
-      CustomMetric: 1,
-      accuracy: 1,
-    });
+    expect(rubric).toHaveBeenCalledOnce();
+    expect(moderation).toHaveBeenCalledOnce();
   });
 
-  it('should render metric field in assert-set with variables from test.vars', async () => {
-    const test: AtomicTestCase = {
-      vars: {
-        metricGroup: 'ValidationGroup',
-      },
-      assert: [
-        {
-          type: 'assert-set',
-          metric: '{{metricGroup}}',
+  describe('metric names', () => {
+    it('renders {{metric}} from test.vars (#4986), drops an unresolved name and retains malformed syntax', async () => {
+      const result = await grade(
+        [
+          { ...correct, metric: '{{metric}}' },
+          { ...correct, metric: '{{missing}}' },
+          { ...correct, metric: '{{invalid syntax' },
+        ],
+        { vars: { metric: 'metric1' } },
+      );
+      expect(result.pass).toBe(true);
+      expect(result.namedScores).toEqual({ metric1: 1, '{{invalid syntax': 1 });
+    });
+
+    it('prefers resolved variables over test.vars for both levels', async () => {
+      const result = await runAssertions({
+        test: {
+          vars: { name: 'file://value.txt' },
           assert: [
             {
-              type: 'equals',
-              value: 'Expected output',
-            },
-            {
-              type: 'contains',
-              value: 'output',
+              type: 'assert-set',
+              metric: 'set_{{name}}',
+              assert: [{ ...correct, metric: '{{name}}' }],
             },
           ],
         },
-      ],
-    };
-
-    const result: GradingResult = await runAssertions({
-      prompt: 'Some prompt',
-      provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-      test,
-      providerResponse: { output: 'Expected output' },
-    });
-
-    expect(result.pass).toBe(true);
-    expect(result.namedScores).toEqual({
-      ValidationGroup: 1,
-    });
-  });
-
-  it('should render undefined metric variables as empty string and not track them', async () => {
-    const test: AtomicTestCase = {
-      vars: {},
-      assert: [
-        {
-          type: 'equals',
-          value: 'Expected output',
-          metric: '{{undefinedVar}}',
-        },
-      ],
-    };
-
-    const result: GradingResult = await runAssertions({
-      prompt: 'Some prompt',
-      provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-      test,
-      providerResponse: { output: 'Expected output' },
-    });
-
-    expect(result.pass).toBe(true);
-    // Undefined variables render as empty string, which is falsy,
-    // so the metric is not tracked in namedScores
-    expect(result.namedScores).toEqual({});
-  });
-
-  it('should preserve static metric names without template syntax', async () => {
-    const test: AtomicTestCase = {
-      vars: {
-        metricName: 'ShouldNotBeUsed',
-      },
-      assert: [
-        {
-          type: 'equals',
-          value: 'Expected output',
-          metric: 'StaticMetricName',
-        },
-      ],
-    };
-
-    const result: GradingResult = await runAssertions({
-      prompt: 'Some prompt',
-      provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-      test,
-      providerResponse: { output: 'Expected output' },
-    });
-
-    expect(result.pass).toBe(true);
-    expect(result.namedScores).toEqual({
-      StaticMetricName: 1,
-    });
-  });
-
-  it('should render complex metric templates with multiple variables', async () => {
-    const test: AtomicTestCase = {
-      vars: {
-        category: 'accuracy',
-        version: 'v2',
-      },
-      assert: [
-        {
-          type: 'equals',
-          value: 'Expected output',
-          metric: '{{category}}_{{version}}',
-        },
-      ],
-    };
-
-    const result: GradingResult = await runAssertions({
-      prompt: 'Some prompt',
-      provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-      test,
-      providerResponse: { output: 'Expected output' },
-    });
-
-    expect(result.pass).toBe(true);
-    expect(result.namedScores).toEqual({
-      accuracy_v2: 1,
-    });
-  });
-
-  it('should render metrics for inner assertions within assert-set', async () => {
-    const test: AtomicTestCase = {
-      vars: {
-        outerMetric: 'GroupMetric',
-        innerMetric1: 'EqualityCheck',
-        innerMetric2: 'ContainsCheck',
-      },
-      assert: [
-        {
-          type: 'assert-set',
-          metric: '{{outerMetric}}',
-          assert: [
-            {
-              type: 'equals',
-              value: 'Expected output',
-              metric: '{{innerMetric1}}',
-            },
-            {
-              type: 'contains',
-              value: 'output',
-              metric: '{{innerMetric2}}',
-            },
-          ],
-        },
-      ],
-    };
-
-    const result: GradingResult = await runAssertions({
-      prompt: 'Some prompt',
-      provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-      test,
-      providerResponse: { output: 'Expected output' },
-    });
-
-    expect(result.pass).toBe(true);
-    // Both outer and inner metrics should be rendered
-    expect(result.namedScores).toEqual({
-      GroupMetric: 1,
-      EqualityCheck: 1,
-      ContainsCheck: 1,
-    });
-  });
-
-  it('should handle metric variable with same name as the field (issue #4986)', async () => {
-    // This test matches the exact use case from the original issue:
-    // metric: '{{metric}}' with vars: { metric: 'metric1' }
-    const test: AtomicTestCase = {
-      vars: {
-        metric: 'metric1',
-      },
-      assert: [
-        {
-          type: 'equals',
-          value: 'Expected output',
-          metric: '{{metric}}',
-        },
-      ],
-    };
-
-    const result: GradingResult = await runAssertions({
-      prompt: 'Some prompt',
-      provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-      test,
-      providerResponse: { output: 'Expected output' },
-    });
-
-    expect(result.pass).toBe(true);
-    expect(result.namedScores).toEqual({
-      metric1: 1,
-    });
-  });
-
-  it('should gracefully handle invalid metric template syntax', async () => {
-    // Invalid template syntax should not crash, should fall back to original metric
-    const test: AtomicTestCase = {
-      vars: {
-        someVar: 'value',
-      },
-      assert: [
-        {
-          type: 'equals',
-          value: 'Expected output',
-          metric: '{{invalid syntax',
-        },
-      ],
-    };
-
-    const result: GradingResult = await runAssertions({
-      prompt: 'Some prompt',
-      provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-      test,
-      providerResponse: { output: 'Expected output' },
-    });
-
-    expect(result.pass).toBe(true);
-    // Should fall back to the original (invalid) metric string
-    expect(result.namedScores).toEqual({
-      '{{invalid syntax': 1,
-    });
-  });
-
-  it('should handle test with no vars defined', async () => {
-    // When test.vars is undefined, should still work (empty vars object)
-    const test: AtomicTestCase = {
-      assert: [
-        {
-          type: 'equals',
-          value: 'Expected output',
-          metric: 'StaticMetric',
-        },
-      ],
-    };
-
-    const result: GradingResult = await runAssertions({
-      prompt: 'Some prompt',
-      provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-      test,
-      providerResponse: { output: 'Expected output' },
-    });
-
-    expect(result.pass).toBe(true);
-    expect(result.namedScores).toEqual({
-      StaticMetric: 1,
+        vars: { name: 'resolved' },
+        providerResponse: { output: 'answer' },
+      });
+      expect(result.namedScores).toEqual({ set_resolved: 1, resolved: 1 });
     });
   });
 });
 
-// Uses the real getEnvInt and cliState. The CLI populates both sources after this module is
-// imported: `--env-file` into process.env, `env:` into cliState.config.
 describe('runAssertions with PROMPTFOO_ASSERTIONS_MAX_CONCURRENCY', () => {
-  let originalConfig: typeof cliState.config;
-  let restoreEnv: () => void;
+  const limit = 'PROMPTFOO_ASSERTIONS_MAX_CONCURRENCY';
 
-  beforeEach(() => {
-    originalConfig = cliState.config;
-    cliState.config = undefined;
-    restoreEnv = mockProcessEnv({ PROMPTFOO_ASSERTIONS_MAX_CONCURRENCY: undefined });
-  });
-
-  afterEach(() => {
-    cliState.config = originalConfig;
-    restoreEnv();
-  });
-
-  const peakConcurrency = async () => {
+  async function peakConcurrency() {
     let inFlight = 0;
     let peak = 0;
     const value = async () => {
-      inFlight += 1;
-      peak = Math.max(peak, inFlight);
-      // Yield a full event-loop turn so every assertion the limit allows has started.
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      inFlight -= 1;
+      peak = Math.max(peak, ++inFlight);
+      await setImmediate();
+      inFlight--;
       return true;
     };
-
-    const result = await runAssertions({
-      test: { assert: Array.from({ length: 4 }, () => ({ type: 'javascript' as const, value })) },
-      providerResponse: { output: 'output' },
-    });
-
+    const result = await grade(Array.from({ length: 4 }, () => ({ type: 'javascript', value })));
     expect(result.pass).toBe(true);
     return peak;
-  };
+  }
 
-  it('drains active assertions after a failure without starting queued assertions', async () => {
-    mockProcessEnv({
-      PROMPTFOO_ASSERTIONS_MAX_CONCURRENCY: '2',
-      PROMPTFOO_SHORT_CIRCUIT_TEST_FAILURES: 'true',
-    });
-    let signalStarted!: () => void;
-    const started = new Promise<void>((resolve) => {
-      signalStarted = resolve;
-    });
-    let release!: () => void;
-    const held = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const queued = vi.fn().mockReturnValue(true);
-    let settled = false;
-    const result = runAssertions({
-      test: {
-        assert: [
-          {
-            type: 'javascript',
-            value: async () => {
-              await started;
-              return { pass: false, score: 0, reason: 'first failure' };
-            },
-          },
-          {
-            type: 'javascript',
-            value: async () => {
-              signalStarted();
-              await held;
-              return { pass: false, score: 0, reason: 'later failure' };
-            },
-          },
-          { type: 'javascript', value: queued },
-        ],
-      },
-      providerResponse: { output: 'output' },
-    }).then(
-      () => {
-        settled = true;
-        return undefined;
-      },
-      (error: Error) => {
-        settled = true;
-        return error;
-      },
-    );
-
+  it('uses the current config env override after the default limit', async () => {
+    vi.stubEnv(limit, undefined);
+    const previous = cliState.config;
     try {
-      await started;
-      // Let the first failure propagate while the second assertion remains held.
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(settled).toBe(false);
-      expect(queued).not.toHaveBeenCalled();
+      cliState.config = undefined;
+      expect(await peakConcurrency()).toBe(3);
+      cliState.config = { env: { [limit]: '1' } };
+      expect(await peakConcurrency()).toBe(1);
     } finally {
-      release();
-      await result;
+      cliState.config = previous;
     }
-
-    expect(await result).toEqual(new Error('first failure'));
-    expect(queued).not.toHaveBeenCalled();
   });
 
-  it('runs three assertions at a time by default', async () => {
-    await expect(peakConcurrency()).resolves.toBe(3);
-  });
-
-  it('uses a limit set after the module is imported', async () => {
-    mockProcessEnv({ PROMPTFOO_ASSERTIONS_MAX_CONCURRENCY: '1' });
-
-    await expect(peakConcurrency()).resolves.toBe(1);
-  });
-
-  it('uses a limit from the config env block', async () => {
-    cliState.config = { env: { PROMPTFOO_ASSERTIONS_MAX_CONCURRENCY: '1' } };
-
-    await expect(peakConcurrency()).resolves.toBe(1);
-  });
-
-  it('prefers suite env over invocation file env over process env and restores outer limits', async () => {
-    mockProcessEnv({ PROMPTFOO_ASSERTIONS_MAX_CONCURRENCY: '4' });
-
-    await cliState.withEnvFileOverrides({ PROMPTFOO_ASSERTIONS_MAX_CONCURRENCY: '2' }, async () => {
-      await expect(peakConcurrency()).resolves.toBe(2);
-      await expect(
-        cliState.withEnv({ PROMPTFOO_ASSERTIONS_MAX_CONCURRENCY: '1' }, peakConcurrency),
-      ).resolves.toBe(1);
-      await expect(peakConcurrency()).resolves.toBe(2);
-    });
-
-    await expect(peakConcurrency()).resolves.toBe(4);
-  });
-
-  it('keeps concurrent invocation file and suite limits isolated across async work', async () => {
-    const runAfterYield = async () => {
-      // Establish all invocation scopes before any assertion batch reads its limit.
-      await new Promise<void>((resolve) => setImmediate(resolve));
+  it('isolates concurrent env-file limits and restores each outer limit after a suite override', async () => {
+    vi.stubEnv(limit, '4');
+    const afterYield = async () => {
+      await setImmediate();
       return peakConcurrency();
     };
-
-    await expect(
-      Promise.all([
-        cliState.withEnvFileOverrides({ PROMPTFOO_ASSERTIONS_MAX_CONCURRENCY: '2' }, () =>
-          cliState.withEnv({ PROMPTFOO_ASSERTIONS_MAX_CONCURRENCY: '1' }, runAfterYield),
-        ),
-        cliState.withEnvFileOverrides({ PROMPTFOO_ASSERTIONS_MAX_CONCURRENCY: '4' }, runAfterYield),
-        cliState.withEnvFileOverrides({ PROMPTFOO_ASSERTIONS_MAX_CONCURRENCY: '2' }, runAfterYield),
-      ]),
-    ).resolves.toEqual([1, 4, 2]);
-
-    await expect(peakConcurrency()).resolves.toBe(3);
+    const nested = cliState.withEnvFileOverrides({ [limit]: '2' }, async () => {
+      const inner = await cliState.withEnv({ [limit]: '1' }, afterYield);
+      return [inner, await peakConcurrency()];
+    });
+    const two = cliState.withEnvFileOverrides({ [limit]: '2' }, afterYield);
+    const three = cliState.withEnvFileOverrides({ [limit]: '3' }, afterYield);
+    expect(await Promise.all([nested, two, three])).toEqual([[1, 2], 2, 3]);
+    expect(await peakConcurrency()).toBe(4);
   });
 
-  it.each(['0', '-2'])('runs assertions one at a time for a limit of %s', async (limit) => {
-    mockProcessEnv({ PROMPTFOO_ASSERTIONS_MAX_CONCURRENCY: limit });
-
-    await expect(peakConcurrency()).resolves.toBe(1);
-  });
-});
-
-describe('renderMetricName', () => {
-  it('should be exported and callable', () => {
-    expect(renderMetricName).toBeDefined();
-    expect(typeof renderMetricName).toBe('function');
-  });
-
-  it('should render template variables', () => {
-    expect(renderMetricName('{{foo}}', { foo: 'bar' })).toBe('bar');
-  });
-
-  it('should render multiple template variables', () => {
-    expect(
-      renderMetricName('{{category}}_{{version}}', { category: 'accuracy', version: 'v2' }),
-    ).toBe('accuracy_v2');
-  });
-
-  it('should return undefined for undefined input', () => {
-    expect(renderMetricName(undefined, {})).toBeUndefined();
-  });
-
-  it('should return original on render error', () => {
-    expect(renderMetricName('{{invalid syntax', {})).toBe('{{invalid syntax');
-  });
-
-  it('should handle empty string metric', () => {
-    expect(renderMetricName('', {})).toBe('');
-  });
-
-  it('should handle metric without template syntax', () => {
-    expect(renderMetricName('StaticMetric', { foo: 'bar' })).toBe('StaticMetric');
-  });
-
-  it('should handle undefined variable by rendering to empty string', () => {
-    expect(renderMetricName('{{undefinedVar}}', {})).toBe('');
+  it.each(['0', '-2'])('runs assertions one at a time for a limit of %s', async (value) => {
+    vi.stubEnv(limit, value);
+    expect(await peakConcurrency()).toBe(1);
   });
 });

@@ -1,6 +1,7 @@
 import type { Agent } from 'http';
 
 import { getEnvString } from '../../envars';
+import { getProviderProxyForUrl } from '../proxy';
 
 const REQUEST_TIMEOUT_MS = 300_000; // 5 minutes
 
@@ -36,7 +37,7 @@ export async function createBedrockRequestHandler(options?: {
     let proxyAgent: Agent | undefined;
     if (hasProxy) {
       const { ProxyAgent } = await import('proxy-agent');
-      proxyAgent = new ProxyAgent() as unknown as Agent;
+      proxyAgent = new ProxyAgent({ getProxyForUrl: getProviderProxyForUrl }) as unknown as Agent;
     }
 
     const handler = new NodeHttpHandler({
@@ -70,7 +71,7 @@ interface AmazonResponse {
   output?: {
     message?: {
       role: string;
-      content: {
+      content?: {
         text?: string;
         toolUse?: {
           name: string;
@@ -91,10 +92,10 @@ interface AmazonResponse {
 }
 
 export function novaOutputFromMessage(response: AmazonResponse) {
-  const hasToolUse = response.output?.message?.content.some((block) => block.toolUse?.toolUseId);
+  const hasToolUse = response.output?.message?.content?.some((block) => block.toolUse?.toolUseId);
   if (hasToolUse) {
     return response.output?.message?.content
-      .map((block) => {
+      ?.map((block) => {
         if (block.text) {
           // Filter out text for tool use blocks.
           // Observed nova-lite wrapping tool use blocks with text blocks.
@@ -106,7 +107,7 @@ export function novaOutputFromMessage(response: AmazonResponse) {
       .join('\n\n');
   }
   return response.output?.message?.content
-    .map((block) => {
+    ?.map((block) => {
       return block.text;
     })
     .join('\n\n');

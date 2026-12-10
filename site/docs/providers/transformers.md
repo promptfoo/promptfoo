@@ -32,6 +32,8 @@ Popular models: `Xenova/all-MiniLM-L6-v2` (384d), `onnx-community/all-MiniLM-L6-
 
 ### Text Generation
 
+When the pipeline returns chat messages, Promptfoo returns the last message's content, even if it's an empty string.
+
 ```yaml
 providers:
   - transformers:text-generation:Xenova/gpt2
@@ -133,7 +135,7 @@ assert:
 
 - **Caching:** Pipelines are cached after first load. Initial model download may take time, but subsequent runs are fast.
 - **Quantization:** Use `dtype: q4` or `dtype: q8` for faster inference and lower memory. Use `dtype: q4f16` for WebGPU-optimized quantization.
-- **WebGPU:** v4 includes a new WebGPU runtime written in C++ with significantly improved performance. Use `device: webgpu` on supported systems.
+- **WebGPU:** v4 includes a WebGPU runtime written in C++ with improved performance. Use `device: webgpu` on supported systems.
 - **Concurrency:** For limited RAM, use `promptfoo eval -j 1` to run serially.
 
 ## Troubleshooting

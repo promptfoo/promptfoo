@@ -3,7 +3,7 @@ import cliState from '../cliState';
 import logger from '../logger';
 import { getDefaultProviders } from '../providers/defaults';
 import { loadApiProvider } from '../providers/index';
-import { sampleArray } from '../util/generation';
+import { sampleArray, withGenerationProgress } from '../util/generation';
 import invariant from '../util/invariant';
 import { extractJsonObjects } from '../util/json';
 import type { SingleBar } from 'cli-progress';
@@ -422,31 +422,20 @@ export function convertQuestionToPythonPrompt(prompts: string[], question: strin
 interface GeneratedQuestion {
   label: string;
   question: string;
-  question_source: string;
-  question_type: string;
 }
 
-export async function synthesize({
-  prompts,
-  instructions,
-  numQuestions = 5,
-  tests,
-  provider,
-  type = 'pi',
-}: SynthesizeOptions): Promise<Assertion[]> {
-  if (prompts.length < 1) {
+export async function synthesize(options: SynthesizeOptions) {
+  if (options.prompts.length < 1) {
     throw new Error('Assertion synthesis requires at least one prompt.');
   }
+  return withGenerationProgress((progressBar) => generateAssertions(options, progressBar));
+}
 
-  let progressBar: SingleBar | undefined;
-  if (logger.level !== 'debug') {
-    const cliProgress = await import('cli-progress');
-    progressBar = new cliProgress.SingleBar(
-      { gracefulExit: true },
-      cliProgress.Presets.shades_classic,
-    );
-    progressBar.start(1 + numQuestions, 0);
-  }
+async function generateAssertions(
+  { prompts, instructions, numQuestions = 5, tests, provider, type = 'pi' }: SynthesizeOptions,
+  progressBar?: SingleBar,
+): Promise<Assertion[]> {
+  progressBar?.start(1 + numQuestions, 0);
 
   logger.debug(`Starting assertion synthesis. We'll begin by generating a set of questions`);
 
@@ -474,7 +463,25 @@ export async function synthesize({
     respObjects.length >= 1,
     `Expected at least one JSON object in the response for questions, got ${respObjects.length}`,
   );
-  const questionsWrapper = respObjects[0] as { questions: GeneratedQuestion[] };
+  const questionsWrapper = respObjects.find((obj): obj is { questions: GeneratedQuestion[] } => {
+    const questions = (obj as { questions?: unknown }).questions;
+    return (
+      Array.isArray(questions) &&
+      questions.every(
+        (question) =>
+          question !== null &&
+          typeof question === 'object' &&
+          typeof question.label === 'string' &&
+          typeof question.question === 'string',
+      )
+    );
+  });
+  invariant(
+    questionsWrapper,
+    () =>
+      `Expected a JSON object of the form {questions: [...]} in the questions response, but the provider returned a different shape. ` +
+      `Check the provider's transformResponse and that it returns the model's text content.`,
+  );
   const questions = sampleArray(questionsWrapper.questions, numQuestions);
 
   logger.debug(
@@ -509,9 +516,6 @@ export async function synthesize({
     }),
   );
   logger.debug(`Generated ${assertions.length} new assertions`);
-  if (progressBar) {
-    progressBar.stop();
-  }
   return assertions;
 }
 

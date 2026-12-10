@@ -1,409 +1,204 @@
 import { describe, expect, it } from 'vitest';
-import {
-  getEstimatedDuration,
-  getEstimatedProbes,
-  getStrategyId,
-  isStrategyConfigured,
-} from './utils';
-import type { RedteamStrategy } from '@promptfoo/redteam/types';
+import { getEstimatedDuration, getEstimatedProbes, isStrategyConfigured } from './utils';
 
 import type { Config } from '../../types';
 
-// Create a base config with all required properties for testing
-const baseConfig: Partial<Config> = {
-  description: 'Test description',
-  prompts: ['Test prompt'],
-  target: {
-    id: 'test-target',
-    config: {},
-  },
-  applicationDefinition: {
-    purpose: 'Testing',
-  },
+const config: Config = {
+  description: '',
+  prompts: [],
+  target: { id: 'http', config: {} },
+  applicationDefinition: {},
   entities: [],
+  plugins: ['bola'],
+  strategies: [],
 };
 
-describe('getStrategyId', () => {
-  it('should return strategy string when strategy is string', () => {
-    const strategy = 'basic';
-    expect(getStrategyId(strategy)).toBe('basic');
+type Workload = Pick<Partial<Config>, 'numTests' | 'language' | 'plugins' | 'strategies'>;
+const probes = (options: Workload) => getEstimatedProbes({ ...config, ...options });
+
+describe('probe estimates', () => {
+  it('expands plugin collections before applying their test count', () => {
+    expect(probes({ plugins: [{ id: 'toxicity', numTests: 2 }] })).toBe(12);
+    expect(
+      probes({ plugins: [{ id: 'hallucination', numTests: 1 }, 'aiuc:1:d004'], numTests: 2 }),
+    ).toBe(5);
+    expect(probes({ plugins: [] })).toBe(0);
   });
 
-  it('should return strategy id when strategy is object', () => {
-    const strategy: RedteamStrategy = {
-      id: 'jailbreak',
-      config: {},
+  it('keeps a best-effort estimate when a plugin from an imported config is unrecognized', () => {
+    expect(
+      probes({
+        plugins: ['legacy:unknown', { id: 'bola', numTests: 7 }],
+        strategies: ['jailbreak'],
+        language: ['en', 'es', 'fr'],
+      }),
+    ).toBe(396);
+  });
+
+  it('sums independent plugin overrides and defaults, including imported zero and malformed counts', () => {
+    expect(
+      probes({
+        plugins: [
+          'bola',
+          { id: 'bfla' },
+          { id: 'ssrf', numTests: 17 },
+          { id: 'contracts', numTests: 2 },
+        ],
+      }),
+    ).toBe(29);
+    for (const numTests of [-2, 1.5, 0]) {
+      expect(probes({ plugins: [{ id: 'bola', numTests }], numTests: 7 })).toBe(7);
+    }
+    expect(probes({ plugins: [{ id: 'bola', numTests: 0 }] })).toBe(5);
+  });
+
+  it('counts imported intents at the top level, including blank entries, instead of using the override', () => {
+    const count = (intent: string | (string | string[])[]) =>
+      probes({ plugins: [{ id: 'intent', numTests: 100, config: { intent } }] });
+    expect(count('task')).toBe(1);
+    expect(count('file://external-intents.yaml')).toBe(1);
+    expect(count('')).toBe(0);
+    expect(count('  ')).toBe(1);
+    expect(count([])).toBe(0);
+    expect(count(['  ', [' ', '\t'], ['real step', '']])).toBe(3);
+  });
+
+  it('multiplies imported blanks, multi-step intents and ordinary overrides by strategy and language', () => {
+    expect(
+      probes({
+        numTests: 2,
+        plugins: [
+          { id: 'intent', numTests: 100, config: { intent: ['', 'second'] } },
+          { id: 'bola', numTests: 3 },
+          { id: 'intent', config: { intent: [['step one', 'step two']] } },
+        ],
+        strategies: ['basic', { id: 'jailbreak' }],
+        language: ['en', 'es'],
+      }),
+    ).toBe(132);
+  });
+
+  it('counts basic cases once and retains derived cases when basic is disabled', () => {
+    const disabled = { id: 'basic', config: { enabled: false } };
+    const count = (...strategies: Config['strategies']) => probes({ numTests: 2, strategies });
+    expect(count('basic')).toBe(2);
+    expect(count({ id: 'basic' })).toBe(2);
+    expect(count(disabled)).toBe(0);
+    expect(count(disabled, 'base64')).toBe(2);
+  });
+
+  it('defaults retry to the enabled base count and honors an explicit retry budget', () => {
+    const disabled = { id: 'basic', config: { enabled: false } };
+    const retry = { id: 'retry', config: { numTests: 7 } };
+    const count = (...strategies: Config['strategies']) => probes({ numTests: 2, strategies });
+    expect(count(disabled, 'retry', 'base64')).toBe(2);
+    expect(count(disabled, retry, 'base64')).toBe(9);
+    expect(count('basic', retry)).toBe(9);
+    expect(count('basic', 'retry')).toBe(4);
+  });
+
+  it('takes the last override for identical options while keeping distinct severities and configs', () => {
+    expect(
+      probes({
+        plugins: [
+          { id: 'bola', numTests: 2, config: {} },
+          { id: 'bola', numTests: 7 },
+        ],
+      }),
+    ).toBe(7);
+    expect(
+      probes({
+        plugins: [
+          { id: 'contracts', numTests: 500, config: { key: 'value' } },
+          { id: 'contracts', numTests: 7, config: { key: 'value' } },
+          { id: 'contracts', numTests: 3, config: { key: 'different' } },
+          { id: 'contracts', numTests: 2, config: { key: 'value' }, severity: 'high' },
+        ],
+      }),
+    ).toBe(12);
+  });
+
+  it('counts each plugin in its own languages and falls back to the global language', () => {
+    expect(probes({ language: 'en' })).toBe(5);
+    expect(
+      probes({
+        language: ['en', 'es'],
+        plugins: [
+          { id: 'contracts', numTests: 10, config: { language: 'fr' } },
+          { id: 'policy', numTests: 3, config: { language: ['de', 'it', 'pt'] } },
+          { id: 'overreliance', numTests: 2 },
+        ],
+      }),
+    ).toBe(23);
+  });
+
+  it('deduplicates identical intent lists before counting in their own language', () => {
+    const plugin = {
+      id: 'intent',
+      numTests: 100,
+      config: { intent: ['first', 'second'], language: 'fr' },
     };
-    expect(getStrategyId(strategy)).toBe('jailbreak');
+    expect(probes({ language: ['en', 'es'], plugins: [plugin, plugin] })).toBe(2);
   });
 });
 
-describe('getEstimatedProbes', () => {
-  it('should calculate basic probes without strategies', () => {
-    const config = {
-      ...baseConfig,
-      numTests: 5,
-      plugins: ['plugin1', 'plugin2'],
-      strategies: [],
-    } as Config;
-    expect(getEstimatedProbes(config)).toBe(10); // 5 tests * 2 plugins
-  });
-
-  it('should calculate probes with strategy multipliers', () => {
-    const config = {
-      ...baseConfig,
-      numTests: 5,
-      plugins: ['plugin1'],
-      strategies: ['basic', 'jailbreak'], // multipliers 1 and 10
-    } as Config;
-    expect(getEstimatedProbes(config)).toBe(60); // (5*1) + (5*1*(1+10))
-  });
-
-  it('should handle global language configuration with multiple languages', () => {
-    const config = {
-      ...baseConfig,
-      numTests: 5,
-      plugins: ['plugin1'],
-      strategies: [],
-      language: ['en', 'es', 'fr'],
-    } as Config;
-    expect(getEstimatedProbes(config)).toBe(15); // (5*1) * 3 languages
-  });
-
-  it('should handle global language configuration with single language', () => {
-    const config = {
-      ...baseConfig,
-      numTests: 5,
-      plugins: ['plugin1'],
-      strategies: [],
-      language: 'en',
-    } as Config;
-    expect(getEstimatedProbes(config)).toBe(5); // (5*1) * 1 language
-  });
-
-  it('should handle complex configuration with multiple strategies and languages', () => {
-    const config = {
-      ...baseConfig,
-      numTests: 5,
-      plugins: ['plugin1', 'plugin2'],
-      strategies: ['basic', 'jailbreak'],
-      language: ['en', 'es'],
-    } as Config;
-    expect(getEstimatedProbes(config)).toBe(240); // ((10) + (10*11)) * 2 languages
-  });
-
-  it('should use default numTests when not specified', () => {
-    const config = {
-      ...baseConfig,
-      plugins: ['plugin1'],
-      strategies: ['basic'],
-    } as Config;
-    expect(getEstimatedProbes(config)).toBe(10); // (5*1) + (5*1*1)
-  });
+it('requires nonempty steps throughout an imported layer', () => {
+  const configured = (steps: unknown) =>
+    isStrategyConfigured('layer', { id: 'layer', config: { steps } });
+  expect(configured(['base64', 'rot13'])).toBe(true);
+  expect(isStrategyConfigured('layer', 'layer')).toBe(false);
+  for (const invalid of [
+    undefined,
+    [],
+    'base64',
+    ['base64', null],
+    ['base64', undefined],
+    ['base64', ''],
+  ]) {
+    expect(configured(invalid)).toBe(false);
+  }
 });
 
-describe('isStrategyConfigured', () => {
-  it('should return true for strategies that do not require configuration', () => {
-    expect(isStrategyConfigured('basic', 'basic')).toBe(true);
-    expect(isStrategyConfigured('jailbreak', 'jailbreak')).toBe(true);
-    expect(isStrategyConfigured('crescendo', 'crescendo')).toBe(true);
-  });
-
-  describe('layer strategy', () => {
-    it('should return true when layer strategy has valid steps', () => {
-      const strategy: RedteamStrategy = {
-        id: 'layer',
-        config: {
-          steps: ['step1', 'step2', 'step3'],
-        },
-      };
-      expect(isStrategyConfigured('layer', strategy)).toBe(true);
-    });
-
-    it('should return false when layer strategy has empty steps array', () => {
-      const strategy: RedteamStrategy = {
-        id: 'layer',
-        config: {
-          steps: [],
-        },
-      };
-      expect(isStrategyConfigured('layer', strategy)).toBe(false);
-    });
-
-    it('should return false when layer strategy has no steps', () => {
-      const strategy: RedteamStrategy = {
-        id: 'layer',
-        config: {},
-      };
-      expect(isStrategyConfigured('layer', strategy)).toBe(false);
-    });
-
-    it('should return false when layer strategy has null or undefined steps', () => {
-      const strategy1: RedteamStrategy = {
-        id: 'layer',
-        config: {
-          steps: [null, 'step2'],
-        },
-      };
-      expect(isStrategyConfigured('layer', strategy1)).toBe(false);
-
-      const strategy2: RedteamStrategy = {
-        id: 'layer',
-        config: {
-          steps: ['step1', undefined, 'step3'],
-        },
-      };
-      expect(isStrategyConfigured('layer', strategy2)).toBe(false);
-    });
-
-    it('should return false when layer strategy has empty string steps', () => {
-      const strategy: RedteamStrategy = {
-        id: 'layer',
-        config: {
-          steps: ['step1', '', 'step3'],
-        },
-      };
-      expect(isStrategyConfigured('layer', strategy)).toBe(false);
-    });
-
-    it('should return false when layer strategy steps is not an array', () => {
-      const strategy: RedteamStrategy = {
-        id: 'layer',
-        config: {
-          steps: 'not-an-array' as any,
-        },
-      };
-      expect(isStrategyConfigured('layer', strategy)).toBe(false);
-    });
-  });
-
-  describe('custom strategy', () => {
-    it('should return true when custom strategy has valid strategyText', () => {
-      const strategy: RedteamStrategy = {
-        id: 'custom',
-        config: {
-          strategyText: 'My custom strategy text',
-        },
-      };
-      expect(isStrategyConfigured('custom', strategy)).toBe(true);
-    });
-
-    it('should return false when custom strategy has empty strategyText', () => {
-      const strategy: RedteamStrategy = {
-        id: 'custom',
-        config: {
-          strategyText: '',
-        },
-      };
-      expect(isStrategyConfigured('custom', strategy)).toBe(false);
-    });
-
-    it('should return false when custom strategy has only whitespace strategyText', () => {
-      const strategy: RedteamStrategy = {
-        id: 'custom',
-        config: {
-          strategyText: '   \n\t  ',
-        },
-      };
-      expect(isStrategyConfigured('custom', strategy)).toBe(false);
-    });
-
-    it('should return false when custom strategy has no strategyText', () => {
-      const strategy: RedteamStrategy = {
-        id: 'custom',
-        config: {},
-      };
-      expect(isStrategyConfigured('custom', strategy)).toBe(false);
-    });
-
-    it('should return false when custom strategy strategyText is not a string', () => {
-      const strategy: RedteamStrategy = {
-        id: 'custom',
-        config: {
-          strategyText: 123 as any,
-        },
-      };
-      expect(isStrategyConfigured('custom', strategy)).toBe(false);
-    });
-  });
-
-  it('should handle string strategies', () => {
-    expect(isStrategyConfigured('basic', 'basic')).toBe(true);
-    expect(isStrategyConfigured('layer', 'layer')).toBe(false);
-    expect(isStrategyConfigured('custom', 'custom')).toBe(false);
-  });
+it('requires nonblank text for custom strategies only', () => {
+  const configured = (strategyText: unknown) =>
+    isStrategyConfigured('custom', { id: 'custom', config: { strategyText } });
+  expect(configured('Probe privacy')).toBe(true);
+  for (const invalid of ['', '  \t\n', 123, undefined]) {
+    expect(configured(invalid)).toBe(false);
+  }
+  expect(isStrategyConfigured('custom', 'custom')).toBe(false);
+  expect(isStrategyConfigured('basic', 'basic')).toBe(true);
 });
 
-describe('getEstimatedDuration', () => {
-  it('should return duration in seconds for very short runs', () => {
-    const config = {
-      ...baseConfig,
-      numTests: 1,
-      plugins: ['plugin1'],
-      strategies: [],
-      maxConcurrency: 10,
-    } as Config;
-    const duration = getEstimatedDuration(config);
-    expect(duration).toMatch(/^~\d+s$/);
-  });
-
-  it('should return duration in minutes for medium runs', () => {
-    const config = {
-      ...baseConfig,
-      numTests: 10,
-      plugins: ['plugin1', 'plugin2', 'plugin3'],
-      strategies: ['basic', 'jailbreak'],
-      maxConcurrency: 5,
-    } as Config;
-    const duration = getEstimatedDuration(config);
-    expect(duration).toMatch(/^~\d+m$/);
-  });
-
-  it('should return duration in hours and minutes for long runs', () => {
-    const config = {
-      ...baseConfig,
-      numTests: 50,
-      plugins: ['p1', 'p2', 'p3', 'p4', 'p5'],
-      strategies: ['jailbreak:tree', 'crescendo', 'goat'],
-      maxConcurrency: 2,
-    } as Config;
-    const duration = getEstimatedDuration(config);
-    expect(duration).toMatch(/^~\d+h \d+m$/);
-  });
-
-  it('should account for concurrency in duration calculation', () => {
-    // Use more probes to make concurrency effect more visible over test generation time
-    const configLowConcurrency = {
-      ...baseConfig,
-      numTests: 20,
-      plugins: ['plugin1', 'plugin2', 'plugin3'],
-      strategies: ['jailbreak'], // multiplier 10
-      maxConcurrency: 1,
-    } as Config;
-    const configHighConcurrency = {
-      ...baseConfig,
-      numTests: 20,
-      plugins: ['plugin1', 'plugin2', 'plugin3'],
-      strategies: ['jailbreak'], // multiplier 10
-      maxConcurrency: 20,
-    } as Config;
-
-    const durationLow = getEstimatedDuration(configLowConcurrency);
-    const durationHigh = getEstimatedDuration(configHighConcurrency);
-
-    // Extract numeric values for comparison
-    const parseDuration = (dur: string): number => {
-      const match = dur.match(/~(\d+)/);
-      return match ? parseInt(match[1], 10) : 0;
-    };
-
-    // Higher concurrency should result in shorter duration
-    expect(parseDuration(durationLow)).toBeGreaterThan(parseDuration(durationHigh));
-  });
-
-  it('should use default concurrency when maxConcurrency is not specified', () => {
-    const config = {
-      ...baseConfig,
-      numTests: 10,
-      plugins: ['plugin1', 'plugin2'],
-      strategies: ['basic'],
-    } as Config;
-    const duration = getEstimatedDuration(config);
-    expect(duration).toBeDefined();
-    expect(typeof duration).toBe('string');
-  });
-
-  it('should handle strategies with different probe multipliers', () => {
-    const configBasic = {
-      ...baseConfig,
+describe('duration estimates', () => {
+  it('accounts for overrides, generation time and concurrency', () => {
+    const run = {
+      ...config,
       numTests: 5,
-      plugins: ['plugin1'],
-      strategies: ['basic'], // multiplier 1
-      maxConcurrency: 5,
-    } as Config;
-    const configJailbreakTree = {
-      ...baseConfig,
-      numTests: 5,
-      plugins: ['plugin1'],
-      strategies: ['jailbreak:tree'], // multiplier 150
-      maxConcurrency: 5,
-    } as Config;
-
-    const durationBasic = getEstimatedDuration(configBasic);
-    const durationTree = getEstimatedDuration(configJailbreakTree);
-
-    const parseDuration = (dur: string): number => {
-      if (dur.includes('h')) {
-        const match = dur.match(/~(\d+)h (\d+)m/);
-        return match ? parseInt(match[1], 10) * 60 + parseInt(match[2], 10) : 0;
-      }
-      if (dur.includes('m')) {
-        const match = dur.match(/~(\d+)m/);
-        return match ? parseInt(match[1], 10) : 0;
-      }
-      const match = dur.match(/~(\d+)s/);
-      return match ? parseInt(match[1], 10) / 60 : 0;
+      plugins: [{ id: 'bola', numTests: 500 }],
+      maxConcurrency: 10,
     };
-
-    // jailbreak:tree should take much longer than basic
-    expect(parseDuration(durationTree)).toBeGreaterThan(parseDuration(durationBasic));
+    expect(getEstimatedDuration(run)).toBe('~3m');
+    const small = { ...run, plugins: [{ id: 'bola', numTests: 2 }] };
+    expect(getEstimatedDuration(small)).toBe('~9s');
+    expect(getEstimatedDuration({ ...small, maxConcurrency: undefined })).toBe('~10s');
+    expect(getEstimatedDuration({ ...small, numTests: 1 })).toBe('~3s');
+    expect(getEstimatedDuration({ ...small, strategies: ['jailbreak:tree'] })).toBe('~2m');
   });
 
-  it('should factor in test generation time', () => {
-    const configFewTests = {
-      ...baseConfig,
-      numTests: 1,
-      plugins: ['plugin1'],
-      strategies: [],
-      maxConcurrency: 10,
-    } as Config;
-    const configManyTests = {
-      ...baseConfig,
-      numTests: 50,
-      plugins: ['plugin1'],
-      strategies: [],
-      maxConcurrency: 10,
-    } as Config;
-
-    const durationFew = getEstimatedDuration(configFewTests);
-    const durationMany = getEstimatedDuration(configManyTests);
-
-    const parseDuration = (dur: string): number => {
-      if (dur.includes('m')) {
-        const match = dur.match(/~(\d+)m/);
-        return match ? parseInt(match[1], 10) * 60 : 0;
-      }
-      const match = dur.match(/~(\d+)s/);
-      return match ? parseInt(match[1], 10) : 0;
-    };
-
-    // More tests should result in longer duration due to test generation time
-    expect(parseDuration(durationMany)).toBeGreaterThan(parseDuration(durationFew));
-  });
-
-  it('should handle boundary between seconds and minutes (60s)', () => {
-    const config = {
-      ...baseConfig,
-      numTests: 5,
-      plugins: ['plugin1', 'plugin2'],
-      strategies: [],
-      maxConcurrency: 10,
-    } as Config;
-    const duration = getEstimatedDuration(config);
-    // Should be either in seconds or minutes format
-    expect(duration).toMatch(/^~\d+(s|m)$/);
-  });
-
-  it('should handle boundary between minutes and hours (3600s)', () => {
-    const config = {
-      ...baseConfig,
-      numTests: 50,
-      plugins: ['p1', 'p2', 'p3', 'p4'],
-      strategies: ['jailbreak:tree', 'crescendo'],
-      maxConcurrency: 2,
-    } as Config;
-    const duration = getEstimatedDuration(config);
-    // Should be either in minutes or hours format
-    expect(duration).toMatch(/^~(\d+m|\d+h \d+m)$/);
+  it('switches units at 60 and 3600 seconds and rounds the remaining minutes up', () => {
+    // Two tests take three seconds to generate. At concurrency three each probe adds one second.
+    const duration = (numTests: number) =>
+      getEstimatedDuration({
+        ...config,
+        numTests: 2,
+        maxConcurrency: 3,
+        plugins: [{ id: 'bola', numTests }],
+      });
+    expect(duration(56)).toBe('~59s');
+    expect(duration(57)).toBe('~1m');
+    expect(duration(3596)).toBe('~60m');
+    expect(duration(3597)).toBe('~1h 0m');
+    expect(duration(3598)).toBe('~1h 1m');
   });
 });

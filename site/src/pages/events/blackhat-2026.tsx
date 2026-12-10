@@ -2,9 +2,11 @@ import React from 'react';
 
 import Head from '@docusaurus/Head';
 import Link from '@docusaurus/Link';
+import { CalendarIcon, LocationIcon } from '@site/src/components/Events/EventIcons';
 import { useForcedTheme } from '@site/src/hooks/useForcedTheme';
 import Layout from '@theme/Layout';
 import { SITE_CONSTANTS } from '../../constants';
+import { scrollToEventSectionWithReducedMotion as handleSmoothScroll } from '../../utils/eventScroll';
 import styles from './blackhat-2026.module.css';
 
 const BOOTH = 'Booth #2967';
@@ -138,46 +140,6 @@ const STATS: Stat[] = [
   { value: `${SITE_CONSTANTS.CONTRIBUTOR_COUNT}`, label: 'Contributors' },
 ];
 
-const CalendarIcon = () => (
-  <svg
-    className={styles.detailIcon}
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    aria-hidden="true"
-  >
-    <path
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      strokeWidth={2}
-      d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"
-    />
-  </svg>
-);
-
-const PinIcon = () => (
-  <svg
-    className={styles.detailIcon}
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    aria-hidden="true"
-  >
-    <path
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      strokeWidth={2}
-      d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"
-    />
-    <path
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      strokeWidth={2}
-      d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"
-    />
-  </svg>
-);
-
 const BoothIcon = () => (
   <svg
     className={styles.detailIcon}
@@ -214,19 +176,6 @@ const FloorPlanIcon = () => (
 
 export default function BlackHat2026(): React.ReactElement {
   useForcedTheme('dark');
-
-  const handleSmoothScroll = (e: React.MouseEvent<HTMLAnchorElement>, targetId: string) => {
-    e.preventDefault();
-    const element = document.querySelector(targetId);
-    if (!element) {
-      return;
-    }
-    const offset = 80; // Offset for fixed header
-    const offsetPosition = element.getBoundingClientRect().top + window.scrollY - offset;
-    const prefersReducedMotion =
-      window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false;
-    window.scrollTo({ top: offsetPosition, behavior: prefersReducedMotion ? 'auto' : 'smooth' });
-  };
 
   return (
     <Layout title="Promptfoo at Black Hat USA 2026" description={DESCRIPTION}>
@@ -267,10 +216,6 @@ export default function BlackHat2026(): React.ReactElement {
         <section className={styles.hero}>
           <div className={styles.container}>
             <div className={styles.heroContent}>
-              <p className={styles.eyebrow}>
-                <span className={styles.eyebrowDot} aria-hidden="true" />
-                Black Hat USA 2026 // Past event
-              </p>
               <p className={styles.identity}>Promptfoo at OpenAI booth #2967</p>
               <h1 className={styles.heroTitle}>
                 Break the agent.
@@ -296,11 +241,11 @@ export default function BlackHat2026(): React.ReactElement {
               </div>
               <ul className={styles.eventDetails}>
                 <li className={styles.detail}>
-                  <CalendarIcon />
+                  <CalendarIcon className={styles.detailIcon} aria-hidden="true" />
                   <span>Conference: August 1-6, 2026</span>
                 </li>
                 <li className={styles.detail}>
-                  <PinIcon />
+                  <LocationIcon className={styles.detailIcon} aria-hidden="true" />
                   <span>Mandalay Bay, Las Vegas</span>
                 </li>
                 <li className={styles.detail}>
@@ -320,7 +265,6 @@ export default function BlackHat2026(): React.ReactElement {
         <section className={styles.findSection} id="find-us">
           <div className={styles.container}>
             <div className={styles.sectionHeader}>
-              <p className={styles.sectionEyebrow}>// Black Hat 2026</p>
               <h2 className={styles.sectionTitle}>Event recap</h2>
               <p className={styles.sectionSubtitle}>
                 Thanks to everyone who visited us in Las Vegas. The conference ended on August 6.
@@ -328,7 +272,6 @@ export default function BlackHat2026(): React.ReactElement {
             </div>
             <div className={styles.findGrid}>
               <div className={`${styles.findCard} ${styles.findCardBooth}`}>
-                <p className={styles.findLabel}>01 / At the booth</p>
                 <h3 className={styles.boothNumber}>{BOOTH}</h3>
                 <p className={styles.findBody}>
                   We demonstrated prompt injection, jailbreaks, and unsafe agent actions at OpenAI
@@ -336,7 +279,6 @@ export default function BlackHat2026(): React.ReactElement {
                 </p>
               </div>
               <div className={styles.findCard}>
-                <p className={styles.findLabel}>02 / Conference dates</p>
                 <h3 className={styles.findTitle}>Business Hall, Aug 4-6</h3>
                 <p className={styles.findBody}>
                   Black Hat USA 2026 ran August 1-6. The Business Hall was open August 4-6,
@@ -344,7 +286,6 @@ export default function BlackHat2026(): React.ReactElement {
                 </p>
               </div>
               <div className={styles.findCard}>
-                <p className={styles.findLabel}>03 / Follow up</p>
                 <h3 className={styles.findTitle}>Want to talk through your stack?</h3>
                 <p className={styles.findBody}>
                   Request a demo to discuss your application, threat model, and where to start
@@ -365,7 +306,6 @@ export default function BlackHat2026(): React.ReactElement {
         <section className={styles.demoSection}>
           <div className={styles.container}>
             <div className={styles.sectionHeader}>
-              <p className={styles.sectionEyebrow}>// Demos</p>
               <h2 className={styles.sectionTitle}>What we demoed</h2>
               <p className={styles.sectionSubtitle}>
                 See what an attack does, then inspect the evidence it leaves behind.
@@ -398,7 +338,6 @@ export default function BlackHat2026(): React.ReactElement {
         <section className={styles.pipelineSection}>
           <div className={styles.container}>
             <div className={styles.sectionHeader}>
-              <p className={styles.sectionEyebrow}>// Pipeline</p>
               <h2 className={styles.sectionTitle}>The red-team pipeline</h2>
               <p className={styles.sectionSubtitle}>
                 The same five steps, whether you run them once before launch or on every pull
@@ -425,7 +364,6 @@ export default function BlackHat2026(): React.ReactElement {
         <section className={styles.lineupSection}>
           <div className={styles.container}>
             <div className={styles.sectionHeader}>
-              <p className={styles.sectionEyebrow}>// OpenAI security</p>
               <h2 className={styles.sectionTitle}>The rest of the lineup</h2>
               <p className={styles.sectionSubtitle}>
                 Daybreak is OpenAI's broader cyber-defense initiative. Codex Security checks your
@@ -480,7 +418,6 @@ export default function BlackHat2026(): React.ReactElement {
           <div className={styles.container}>
             <div className={styles.runCard}>
               <div className={styles.runHeader}>
-                <p className={styles.sectionEyebrow}>// Black Hat + DEF CON</p>
                 <h2 className={styles.runTitle}>The Vegas run</h2>
                 <p className={styles.runIntro}>
                   We were at OpenAI booth #2967 at Black Hat, Aug 4-6, and OpenAI booth #1412 at DEF
@@ -526,7 +463,7 @@ export default function BlackHat2026(): React.ReactElement {
               <Link to="/contact/" className={styles.primaryButton}>
                 Request a demo
               </Link>
-              <Link to="https://discord.gg/promptfoo" className={styles.secondaryButton}>
+              <Link to="https://discord.gg/gHPS9jjfbs" className={styles.secondaryButton}>
                 Join our Discord
               </Link>
             </div>

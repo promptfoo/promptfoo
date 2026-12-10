@@ -5,11 +5,11 @@ description: 'Test ElevenLabs AI audio capabilities: Text-to-Speech, Speech-to-T
 
 # ElevenLabs
 
-The ElevenLabs provider integrates multiple AI audio capabilities for comprehensive voice AI testing and evaluation.
+The ElevenLabs provider integrates multiple AI audio capabilities for voice AI testing and evaluation.
 
 :::tip
 
-For a comprehensive step-by-step tutorial, see the [Evaluating ElevenLabs voice AI guide](/docs/guides/evaluate-elevenlabs/).
+For a step-by-step tutorial, see the [Evaluating ElevenLabs voice AI guide](/docs/guides/evaluate-elevenlabs/).
 
 :::
 
@@ -26,7 +26,8 @@ Get started with ElevenLabs in 3 steps:
 
 2. **Create a config file** (`promptfooconfig.yaml`):
 
-   ```yaml
+   ```yaml title="promptfooconfig.yaml"
+   # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
    prompts:
      - 'Welcome to our customer service. How can I help you today?'
 
@@ -187,18 +188,19 @@ All providers support these common parameters:
 
 ### TTS-Specific Parameters
 
-| Parameter                   | Description                                                                                  |
-| --------------------------- | -------------------------------------------------------------------------------------------- |
-| `modelId`                   | TTS model (e.g., `eleven_flash_v2_5`)                                                        |
-| `voiceId`                   | Voice ID (e.g., `21m00Tcm4TlvDq8ikWAM`)                                                      |
-| `voiceSettings`             | Voice customization (stability, similarity, style, speed)                                    |
-| `outputFormat`              | Audio format (e.g., `mp3_44100_128`, `pcm_44100`)                                            |
-| `seed`                      | Best-effort repeatability for HTTP and WebSocket TTS; deterministic output is not guaranteed |
-| `streaming`                 | Enable WebSocket streaming for low latency                                                   |
-| `pronunciationRules`        | Custom pronunciation rules (creates a dictionary at init)                                    |
-| `pronunciationDictionaryId` | Apply an existing pronunciation dictionary by ID                                             |
-| `voiceDesign`               | Generate voice from text description                                                         |
-| `voiceRemix`                | Modify voice characteristics (gender, accent, age)                                           |
+| Parameter                          | Description                                                                                  |
+| ---------------------------------- | -------------------------------------------------------------------------------------------- |
+| `modelId`                          | TTS model (e.g., `eleven_flash_v2_5`)                                                        |
+| `voiceId`                          | Voice ID (e.g., `21m00Tcm4TlvDq8ikWAM`)                                                      |
+| `voiceSettings`                    | Voice customization (stability, similarity, style, speed)                                    |
+| `outputFormat`                     | Audio format (e.g., `mp3_44100_128`, `pcm_44100`)                                            |
+| `seed`                             | Best-effort repeatability for HTTP and WebSocket TTS; deterministic output is not guaranteed |
+| `streaming`                        | Enable WebSocket streaming for low latency                                                   |
+| `pronunciationRules`               | Custom pronunciation rules (creates a dictionary at init)                                    |
+| `pronunciationDictionaryId`        | Apply an existing pronunciation dictionary by ID                                             |
+| `pronunciationDictionaryVersionId` | Pin a dictionary version. If omitted, uncached requests use the latest version.              |
+| `voiceDesign`                      | Generate voice from text description                                                         |
+| `voiceRemix`                       | Modify voice characteristics (gender, accent, age)                                           |
 
 `ulaw_8000` returns raw 8 kHz μ-law audio with media type `audio/basic`. Saved files use the `.ulaw` extension.
 
@@ -213,6 +215,8 @@ All providers support these common parameters:
 | `audioFormat` | Input audio format                         |
 
 ### Agent-Specific Parameters
+
+Without `agentId`, the provider creates a temporary agent and deletes it after its last evaluation finishes. Reusing the provider after cleanup creates a new agent. Temporary agent IDs are not cached. If you set `agentId`, cleanup leaves that agent in place.
 
 | Parameter            | Description                               |
 | -------------------- | ----------------------------------------- |
@@ -233,7 +237,8 @@ All providers support these common parameters:
 
 ### Text-to-Speech: Voice Comparison
 
-```yaml
+```yaml title="promptfooconfig.yaml"
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 prompts:
   - 'Welcome to ElevenLabs. Our AI voice technology delivers natural-sounding speech.'
 
@@ -263,7 +268,8 @@ Use the [transcription accuracy guide](/docs/guides/evaluate-elevenlabs/#part-3-
 
 The provider returns a text summary in `output` and structured evaluation results in `context.providerResponse.metadata.evaluationResults`. Use explicit criterion IDs to check that every required result is present and passed.
 
-```yaml
+```yaml title="promptfooconfig.yaml"
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 prompts:
   - |
     User: I need help with my order
@@ -310,7 +316,7 @@ Run each stage as a separate eval and pass the saved results to the next stage:
 
 ### Pronunciation Dictionaries
 
-Customize pronunciation for technical terms:
+Customize pronunciation for technical terms. Rules are uploaded as a PLS XML lexicon, and the generated dictionary version is applied to HTTP and streaming requests:
 
 ```yaml
 providers:
@@ -428,7 +434,8 @@ Common voice IDs and names:
 
 Compare voice quality across models and voices:
 
-```yaml
+```yaml title="promptfooconfig.yaml"
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 prompts:
   - 'The quick brown fox jumps over the lazy dog. This sentence contains every letter of the alphabet.'
 
@@ -463,7 +470,8 @@ Generate and save speech in a TTS eval, then pass the saved audio file path and 
 
 Ensure agent improvements don't degrade performance:
 
-```yaml
+```yaml title="promptfooconfig.yaml"
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 prompts:
   - |
     User: I need to cancel my subscription
@@ -694,7 +702,7 @@ Solution: Ensure your API key is properly set:
 
 ```sh
 # Check if key is set
-echo $ELEVENLABS_API_KEY
+node -p "process.env.ELEVENLABS_API_KEY ? 'ELEVENLABS_API_KEY is set' : 'ELEVENLABS_API_KEY is missing'"
 
 # Set it if missing
 export ELEVENLABS_API_KEY=your_key_here

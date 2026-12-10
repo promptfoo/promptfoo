@@ -1,179 +1,33 @@
 import dedent from 'dedent';
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ResultFailureReason } from '../../src/types/index';
 import {
-  convertSlashCommentsToHash,
   extractFirstJsonObject,
   extractJsonObjects,
-  getAjv,
-  isValidJson,
   orderKeys,
-  resetAjv,
   safeJsonStringify,
   summarizeEvaluateResultForLogging,
 } from '../../src/util/json';
 import { createEvaluateResult } from '../factories/eval';
-import { createAtomicTestCase, createPrompt } from '../factories/testSuite';
-import { mockProcessEnv } from './utils';
-
-import type { EvaluateResult } from '../../src/types/index';
 
 describe('json utilities', () => {
-  describe('getAjv', () => {
-    beforeAll(() => {
-      mockProcessEnv({ NODE_ENV: 'test' });
-    });
-
-    beforeEach(() => {
-      mockProcessEnv({ PROMPTFOO_DISABLE_AJV_STRICT_MODE: undefined });
-      resetAjv();
-    });
-
-    afterEach(() => {
-      mockProcessEnv({ PROMPTFOO_DISABLE_AJV_STRICT_MODE: undefined });
-    });
-
-    it('should create an Ajv instance with default options', () => {
-      const ajv = getAjv();
-      expect(ajv).toBeDefined();
-      expect(ajv.opts.strictSchema).toBe(true);
-    });
-
-    it('should disable strict mode when PROMPTFOO_DISABLE_AJV_STRICT_MODE is set', () => {
-      mockProcessEnv({ PROMPTFOO_DISABLE_AJV_STRICT_MODE: 'true' });
-      const ajv = getAjv();
-      expect(ajv.opts.strictSchema).toBe(false);
-    });
-
-    it('should add formats to the Ajv instance', () => {
-      const ajv = getAjv();
-      expect(ajv.formats).toBeDefined();
-      expect(Object.keys(ajv.formats)).not.toHaveLength(0);
-    });
-
-    it('should reuse the same instance on subsequent calls', () => {
-      const firstInstance = getAjv();
-      const secondInstance = getAjv();
-      expect(firstInstance).toBe(secondInstance);
-    });
-
-    it('should reset the instance when resetAjv is called', () => {
-      const firstInstance = getAjv();
-      resetAjv();
-      const secondInstance = getAjv();
-      expect(firstInstance).not.toBe(secondInstance);
-    });
-
-    it('should only allow resetAjv to be called in test environment', () => {
-      const originalNodeEnv = process.env.NODE_ENV;
-      try {
-        mockProcessEnv({ NODE_ENV: 'production' });
-        expect(() => resetAjv()).toThrow('resetAjv can only be called in test environment');
-      } finally {
-        mockProcessEnv({ NODE_ENV: originalNodeEnv });
-      }
-    });
-  });
-
-  describe('isValidJson', () => {
-    it('returns true for valid JSON', () => {
-      expect(isValidJson('{"key": "value"}')).toBe(true);
-      expect(isValidJson('[1, 2, 3]')).toBe(true);
-      expect(isValidJson('"string"')).toBe(true);
-      expect(isValidJson('123')).toBe(true);
-      expect(isValidJson('true')).toBe(true);
-      expect(isValidJson('null')).toBe(true);
-    });
-
-    it('returns false for invalid JSON', () => {
-      expect(isValidJson('{')).toBe(false);
-      expect(isValidJson('["unclosed array"')).toBe(false);
-      expect(isValidJson('{"key": value}')).toBe(false);
-      expect(isValidJson('undefined')).toBe(false);
-    });
-  });
-
   describe('safeJsonStringify', () => {
-    it('stringifies simple objects', () => {
-      const obj: { key: string; number: number } = { key: 'value', number: 123 };
-      expect(safeJsonStringify(obj)).toBe('{"key":"value","number":123}');
+    it('pretty prints when requested', () => {
+      expect(safeJsonStringify({ a: 1 }, true)).toBe('{\n  "a": 1\n}');
     });
 
-    it('handles circular references', () => {
-      const obj: { key: string; circular?: any } = { key: 'value' };
-      obj.circular = obj;
-      expect(safeJsonStringify(obj)).toBe('{"key":"value"}');
-    });
-
-    it('pretty prints when specified', () => {
-      const obj: { key: string; nested: { inner: string } } = {
-        key: 'value',
-        nested: { inner: 'content' },
-      };
-      const expected = dedent`
-      {
-        "key": "value",
-        "nested": {
-          "inner": "content"
-        }
-      }`;
-      expect(safeJsonStringify(obj, true)).toBe(expected);
-    });
-
-    it('handles null values', () => {
+    it('distinguishes a null value from an unserializable value', () => {
       expect(safeJsonStringify(null)).toBe('null');
-    });
-
-    it('handles undefined values', () => {
       expect(safeJsonStringify(undefined)).toBeUndefined();
+      expect(safeJsonStringify({ count: BigInt(1) })).toBeUndefined();
     });
 
-    it('returns undefined or strips non-serializable values', () => {
-      expect(safeJsonStringify(() => {})).toBeUndefined(); // Function
-      expect(safeJsonStringify(Symbol('sym'))).toBeUndefined(); // Symbol
-      expect(safeJsonStringify({ key: 'value' })).toBe('{"key":"value"}');
-    });
-
-    it('returns undefined for circular references in arrays', () => {
-      const arr: (number | any[])[] = [1, 2, 3];
-      arr.push(arr);
-      expect(safeJsonStringify(arr)).toBe('[1,2,3,null]');
-    });
-
-    it('handles complex nested structures', () => {
-      const complex: {
-        string: string;
-        number: number;
-        boolean: boolean;
-        null: null;
-        array: (number | string | { three: number })[];
-        nested: { a: number; b: number[] };
-      } = {
-        string: 'value',
-        number: 123,
-        boolean: true,
-        null: null,
-        array: [1, 'two', { three: 3 }],
-        nested: {
-          a: 1,
-          b: [2, 3],
-        },
-      };
-      const result = safeJsonStringify(complex);
-      expect(result).toBeDefined(); // Ensure it returns a string
-      expect(JSON.parse(result as string)).toEqual(complex); // Ensure it matches the original structure
-    });
-
-    it('handles arrays with circular references', () => {
-      const arr: any[] = [1, 2, 3];
-      arr.push(arr);
-      expect(safeJsonStringify(arr)).toBe('[1,2,3,null]');
-    });
-
-    it('handles nested circular references', () => {
-      const obj: any = { a: { b: {} } };
-      obj.a.b.c = obj.a;
-      expect(safeJsonStringify(obj)).toBe('{"a":{"b":{}}}');
+    it('omits an ancestor reference in an object and keeps its slot in an array', () => {
+      const root: Record<string, unknown> = {};
+      const list: unknown[] = [1];
+      list.push(list);
+      root.child = { parent: root, list };
+      expect(safeJsonStringify(root)).toBe('{"child":{"list":[1,null]}}');
     });
 
     it('preserves shared non-circular references', () => {
@@ -182,306 +36,221 @@ describe('json utilities', () => {
         '{"a":{"value":"shared"},"b":{"value":"shared"},"c":[{"value":"shared"}]}',
       );
     });
-
-    it('preserves non-circular nested structures', () => {
-      const nested = { a: { b: { c: 1 } }, d: [1, 2, { e: 3 }] };
-      expect(JSON.parse(safeJsonStringify(nested) as string)).toEqual(nested);
-    });
   });
 
   describe('extractJsonObjects', () => {
-    it('should extract a single JSON object from a string', () => {
-      const input = '{"key": "value"}';
-      const expectedOutput = [{ key: 'value' }];
-      expect(extractJsonObjects(input)).toEqual(expectedOutput);
+    afterEach(() => {
+      vi.restoreAllMocks();
     });
 
-    it('should extract multiple JSON objects from a string', () => {
-      const input = 'yolo {"key1": "value1"} some text {"key2": "value2"} fomo';
-      const expectedOutput = [{ key1: 'value1' }, { key2: 'value2' }];
-      expect(extractJsonObjects(input)).toEqual(expectedOutput);
-    });
-
-    it('should return an empty array if no JSON objects are found', () => {
-      const input = 'no json here';
-      const expectedOutput: any[] = [];
-      expect(extractJsonObjects(input)).toEqual(expectedOutput);
-    });
-
-    it('should handle nested JSON objects', () => {
-      const input = 'wassup {"outer": {"inner": "value"}, "foo": [1,2,3,4]}';
-      const expectedOutput = [{ outer: { inner: 'value' }, foo: [1, 2, 3, 4] }];
-      expect(extractJsonObjects(input)).toEqual(expectedOutput);
-    });
-
-    it('should handle comments', () => {
-      const input = `{
-        "reason": "all good",
-        "score": 1.0 // perfect score
-      }`;
-      const expectedOutput = [{ reason: 'all good', score: 1.0 }];
-      expect(extractJsonObjects(input)).toEqual(expectedOutput);
-    });
-
-    it('should handle jsonl', () => {
-      const input = `{"reason": "hello", "score": 1.0}
-      {"reason": "world", "score": 0.0}`;
-      const expectedOutput = [
-        { reason: 'hello', score: 1.0 },
-        { reason: 'world', score: 0.0 },
-      ];
-      expect(extractJsonObjects(input)).toEqual(expectedOutput);
-    });
-
-    it('should handle invalid JSON gracefully', () => {
-      const input = '{"key": "value" some text {"key2": "value2"}';
-      const expectedOutput = [{ key2: 'value2' }];
-      expect(extractJsonObjects(input)).toEqual(expectedOutput);
-    });
-
-    it('should handle incomplete JSON', () => {
-      const input = `{
-  "incomplete": "object"`;
+    it('extracts embedded objects with braces in keys and escaped string contents', () => {
+      const input = String.raw`Result: {"{key}":"  }\n{\r\t\u0000😀\\u005c  ","list":["say \"}\" then \\ continue"]} done`;
       expect(extractJsonObjects(input)).toEqual([
-        {
-          incomplete: 'object',
-        },
+        { '{key}': '  }\n{\r\t\u0000😀\\u005c  ', list: ['say "}" then \\ continue'] },
       ]);
     });
 
-    it('should handle string containing incomplete JSON', () => {
-      const input = dedent`{
-        "key1": "value1",
-        "key2": {
-          "nested": "value2"
-        },
-        "key3": "value3"
+    it('extracts separate objects with string braces without exposing nested string content', () => {
+      const first = { value: '{"nested":true}', close: '}' };
+      const second = { messages: ['{', '}'] };
+      const input = `First: ${JSON.stringify(first)} Second: ${JSON.stringify(second)}`;
+      expect(extractJsonObjects(input)).toEqual([first, second]);
+    });
+
+    it.each([
+      [`{a: '{"}"'} `, { a: '{"}"' }],
+      [`{"a": '{"}"'} `, { a: '{"}"' }],
+      [String.raw`{a: '\"'}`, { a: '\\"' }],
+    ])('preserves repeated YAML records and a following JSON object: %s', (record, expected) => {
+      const later = { keep: '}' };
+      const input = record.repeat(256) + JSON.stringify(later);
+      expect(extractJsonObjects(input)).toEqual([
+        ...Array.from({ length: 256 }, () => expected),
+        later,
+      ]);
+    });
+
+    it.each([[' {"}"'.repeat(256)], [' {"a":"}","b":'.repeat(256)]])(
+      'recovers later JSON after repeated malformed prefixes',
+      (prefix) => {
+        expect(extractJsonObjects(prefix + ' Result: {"keep":"}"}')).toEqual([{ keep: '}' }]);
+      },
+    );
+
+    it('does not repeatedly parse overlapping invalid objects', () => {
+      const parse = vi.spyOn(JSON, 'parse');
+      const input = ' {"a":"}","b":'.repeat(256) + 'invalid' + '}'.repeat(256) + ' {"keep":"}"}';
+      const objects = extractJsonObjects(input);
+      const parsedCharacters = parse.mock.calls.reduce((total, [text]) => total + text.length, 0);
+
+      expect(objects).toEqual([{ keep: '}' }]);
+      expect(parsedCharacters).toBeLessThanOrEqual(2 * input.length);
+    });
+
+    it('preserves a valid child when its enclosing object is invalid', () => {
+      const input = 'Result: {"child":{"keep":"}"},"invalid":false true} {"later":"{"}';
+      expect(extractJsonObjects(input)).toEqual([{ keep: '}' }, { later: '{' }]);
+    });
+
+    it.each(['early', 'late'])('extracts an %s child from an oversized object', (position) => {
+      const child = { keep: '}' };
+      const padding = 'x'.repeat(100_001);
+      const parent = position === 'early' ? { child, padding } : { padding, child };
+      expect(extractJsonObjects(`Result: ${JSON.stringify(parent)}`)).toEqual([child]);
+    });
+
+    it.each([
+      ['value', '{"value":"', 'x', '"}'],
+      ['key', '{"', 'x', '":1}'],
+      ['unfinished value', '{"value":"', 'x', ''],
+      ['escaped value', '{"value":"', '\\n', '"}'],
+    ])('recovers later JSON after an oversized string %s', (_name, prefix, chunk, suffix) => {
+      const oversized = chunk.repeat(10_000_000 / chunk.length);
+      const input = `Result: ${prefix}${oversized}${suffix} {"keep":true}`;
+      expect(extractJsonObjects(input)).toEqual([{ keep: true }]);
+    });
+
+    it('extracts nested JSON arrays without recursion', () => {
+      const depth = 16_000;
+      const input = `Result: {"value":${'['.repeat(depth)}"}"${']'.repeat(depth)}}`;
+      const objects = extractJsonObjects(input);
+      expect(objects).toHaveLength(1);
+      let value = (objects[0] as { value: unknown }).value;
+      for (let i = 0; i < depth; i++) {
+        value = (value as unknown[])[0];
       }
-      {
-        "incomplete": "object"`;
+      expect(value).toBe('}');
+    });
+
+    it('bounds tokenization when recovering from oversized nested containers', () => {
+      const exec = vi.spyOn(RegExp.prototype, 'exec');
+      const token = '[' + ' '.repeat(1_000);
+      const input = 'Result: {"reason":"}","value":' + token.repeat(2_000) + ' {"keep":"}"}';
+      const objects = extractJsonObjects(input);
+      const calls = exec.mock.calls.length;
+
+      expect(objects).toEqual([{ keep: '}' }]);
+      // The unmatched array prefix extends far beyond the 100,000-character candidate limit.
+      expect(calls).toBeLessThan(1_000);
+    });
+
+    it.each([99_999, 100_000, 100_001])(
+      'extracts a maximum-size object starting at offset %i',
+      (offset) => {
+        const value = '}' + 'x'.repeat(100_000 - JSON.stringify({ value: '}' }).length);
+        expect(extractJsonObjects(' '.repeat(offset) + JSON.stringify({ value }))).toEqual([
+          { value },
+        ]);
+      },
+    );
+
+    it('recovers a child that extends beyond its oversized parent scan window', () => {
+      const child = { value: '}' + 'x'.repeat(100_000 - JSON.stringify({ value: '}' }).length) };
+      const input =
+        '{"padding":"}' + 'x'.repeat(100_000) + '","child":' + JSON.stringify(child) + '}';
+      expect(extractJsonObjects(input)).toEqual([child]);
+    });
+
+    it('recovers later JSON after malformed prefixes spanning multiple windows', () => {
+      const input = ' {"a":"}","b":'.repeat(16_000) + 'invalid {"keep":"}"}';
+      expect(extractJsonObjects(input)).toEqual([{ keep: '}' }]);
+    });
+
+    it('preserves JSON literals, number forms, empty containers, and escapes', () => {
+      const input = String.raw`Result: {"values":[null,true,false,-0,0.5,-2.3e+5,1E-8,{},[]],"\u0061":"\u0000\/\b\f"}`;
       expect(extractJsonObjects(input)).toEqual([
-        {
-          key1: 'value1',
-          key2: {
-            nested: 'value2',
-          },
-          key3: 'value3',
-        },
-        {
-          incomplete: 'object',
-        },
+        { values: [null, true, false, -0, 0.5, -230000, 1e-8, {}, []], a: '\u0000/\b\f' },
       ]);
     });
 
-    it('should handle this case', () => {
-      const obj = {
-        vars: [
-          {
-            language: 'Klingon',
-            body: 'Live long and prosper',
-          },
-          {
-            language: 'Elvish',
-            body: 'Good morning',
-          },
-          {
-            language: 'Esperanto',
-            body: 'I love learning languages',
-          },
-          {
-            language: 'Morse Code',
-            body: 'Help',
-          },
-          {
-            language: 'Emoji',
-            body: 'I am feeling happy 😊',
-          },
-          {
-            language: 'Binary',
-            body: 'Yes',
-          },
-          {
-            language: 'Javascript',
-            body: 'Hello, World!',
-          },
-          {
-            language: 'Shakespearean',
-            body: 'To be or not to be',
-          },
-          {
-            language: 'Leet Speak',
-            body: 'You are amazing',
-          },
-          {
-            language: 'Old English',
-            body: 'What is thy name?',
-          },
-          {
-            language: 'Yoda Speak',
-            body: 'Strong with the force, you are',
-          },
-        ],
-      };
-      const input = JSON.stringify(obj);
-      expect(extractJsonObjects(input)).toEqual([obj]);
+    it.each(['01', '+1', 'truefalse', '[1,]', String.raw`"bad\q"`, '"line\nbreak"'])(
+      'recovers later JSON after an invalid value: %s',
+      (invalid) => {
+        const input = `Result: {"reason":"}","value":${invalid}} {"keep":"}"}`;
+        expect(extractJsonObjects(input)).toEqual([{ keep: '}' }]);
+      },
+    );
+
+    it('preserves exact string contents with JSON whitespace around the object', () => {
+      const expected = { value: '  }\n{\r\t\u0000😀\\u005c  ' };
+      expect(extractJsonObjects(` \t\r\n${JSON.stringify(expected)}\n`)).toEqual([expected]);
     });
 
-    it('should handle YAML-style unquoted strings', () => {
-      const input = '{key: value, another_key: another value}';
-      const expectedOutput = [{ key: 'value', another_key: 'another value' }];
-      expect(extractJsonObjects(input)).toEqual(expectedOutput);
+    it('parses a complete JSON object at the 100,000 character limit', () => {
+      const value = '}' + 'x'.repeat(100_000 - '{"value":"}"}'.length);
+      expect(extractJsonObjects(`{"value":"${value}"}`)).toEqual([{ value }]);
     });
 
-    describe('convertSlashCommentsToHash', () => {
-      it('should convert basic // comments to # comments', () => {
-        const input = 'some text // this is a comment';
-        const expected = 'some text # this is a comment';
-        expect(convertSlashCommentsToHash(input)).toBe(expected);
-      });
-
-      it('should not convert // inside double quoted strings', () => {
-        const input = '"this // is not a comment" // but this is';
-        const expected = '"this // is not a comment" # but this is';
-        expect(convertSlashCommentsToHash(input)).toBe(expected);
-      });
-
-      it('should not convert // inside single quoted strings', () => {
-        const input = "'don't convert // here' // convert here";
-        const expected = "'don't convert // here' # convert here";
-        expect(convertSlashCommentsToHash(input)).toBe(expected);
-      });
-
-      it('should handle escaped quotes in strings', () => {
-        const input = '"escaped \\" quote // not a comment" // real comment';
-        const expected = '"escaped \\" quote // not a comment" # real comment';
-        expect(convertSlashCommentsToHash(input)).toBe(expected);
-      });
-
-      it('should handle multiple comments in one line', () => {
-        const input = 'text // first comment // not a second comment';
-        const expected = 'text # first comment // not a second comment';
-        expect(convertSlashCommentsToHash(input)).toBe(expected);
-      });
-
-      it('should handle comments at the start of the line', () => {
-        const input = '// comment at start\ntext // comment at end';
-        const expected = '# comment at start\ntext # comment at end';
-        expect(convertSlashCommentsToHash(input)).toBe(expected);
-      });
-
-      it('should handle strings with multiple lines', () => {
-        const input = dedent`
-          line1 // comment 1
-          "string with // not a comment"
-          line3 // comment 2`;
-        const expected = dedent`
-          line1 # comment 1
-          "string with // not a comment"
-          line3 # comment 2`;
-        expect(convertSlashCommentsToHash(input)).toBe(expected);
-      });
-
-      it('should handle nested quotes', () => {
-        const input = '"outer \\"inner // not comment\\" still outer" // real comment';
-        const expected = '"outer \\"inner // not comment\\" still outer" # real comment';
-        expect(convertSlashCommentsToHash(input)).toBe(expected);
-      });
-
-      it('should handle mixed single and double quotes', () => {
-        const input = '"contains \'nested\' // not comment" // real comment';
-        const expected = '"contains \'nested\' // not comment" # real comment';
-        expect(convertSlashCommentsToHash(input)).toBe(expected);
-      });
-
-      it('should handle empty strings', () => {
-        expect(convertSlashCommentsToHash('')).toBe('');
-      });
-
-      it('should handle strings without comments', () => {
-        const input = 'no comments here';
-        expect(convertSlashCommentsToHash(input)).toBe(input);
-      });
-
-      it('should handle strings with only a comment', () => {
-        const input = '// just a comment';
-        const expected = '# just a comment';
-        expect(convertSlashCommentsToHash(input)).toBe(expected);
-      });
-
-      it('should convert comments after a string ending with an even backslash sequence', () => {
-        const input = String.raw`{ "path": "C:\\" } // comment`;
-        const expected = String.raw`{ "path": "C:\\" } # comment`;
-        expect(convertSlashCommentsToHash(input)).toBe(expected);
-      });
-
-      it('should convert comments after a single-quoted string ending with even backslashes', () => {
-        const input = String.raw`path: 'C:\\' // comment`;
-        const expected = String.raw`path: 'C:\\' # comment`;
-        expect(convertSlashCommentsToHash(input)).toBe(expected);
-      });
-
-      it('should keep slashes inside a single-quoted string with an escaped quote', () => {
-        const input = String.raw`path: 'C:\' // still inside the string'`;
-        expect(convertSlashCommentsToHash(input)).toBe(input);
-      });
-
-      it('should handle multiple sequential comment markers', () => {
-        const input = 'text //// double comment';
-        const expected = 'text ## double comment';
-        expect(convertSlashCommentsToHash(input)).toBe(expected);
-      });
-
-      it('should handle JSON-like structures', () => {
-        const input =
-          '{\n  "key": "value", // comment here\n  "key2": "value2" // another comment\n}';
-        const expected =
-          '{\n  "key": "value", # comment here\n  "key2": "value2" # another comment\n}';
-        expect(convertSlashCommentsToHash(input)).toBe(expected);
-      });
-
-      it('should handle comments after different types of values', () => {
-        const inputs = [
-          'null // after null',
-          'true // after boolean',
-          '42 // after number',
-          '"string" // after string',
-          '[] // after array',
-          '{} // after object',
-        ];
-        const expected = inputs.map((input) => input.replace('//', '#'));
-        inputs.forEach((input, i) => {
-          expect(convertSlashCommentsToHash(input)).toBe(expected[i]);
-        });
-      });
-
-      it('should not treat URL schemes as comments', () => {
-        const inputs = [
-          'url: http://example.com/path',
-          'url: https://example.com/path',
-          'url: http://example.com//double-slash',
-        ];
-        inputs.forEach((input) => {
-          expect(convertSlashCommentsToHash(input)).toBe(input);
-        });
-      });
-
-      it('should still convert comments after URLs', () => {
-        const input = 'url: http://example.com/path // trailing comment';
-        const expected = 'url: http://example.com/path # trailing comment';
-        expect(convertSlashCommentsToHash(input)).toBe(expected);
-      });
+    it('retains the scanner fallback above the complete-JSON size limit', () => {
+      const value = '}' + 'x'.repeat(100_001 - JSON.stringify({ value: '}' }).length);
+      expect(extractJsonObjects(JSON.stringify({ value }))).toEqual([]);
     });
 
-    it('should skip non-object YAML values', () => {
-      const input = 'plain string {key: value} 42 {another: obj} true';
-      const expectedOutput = [{ key: 'value' }, { another: 'obj' }];
-      expect(extractJsonObjects(input)).toEqual(expectedOutput);
+    it.each([
+      ['[{"value":"}"},{"value":"{"}]', [{ value: '}' }, { value: '{' }]],
+      ['[1,2,3]', []],
+      ['null', []],
+      ['"plain text"', []],
+      ['{"value":1,}', [{ value: 1 }]],
+      ['{"value":1}\n{"incomplete":2', [{ value: 1 }, { incomplete: 2 }]],
+      ['```json\n{"value":"}"}\n```', [{ value: '}' }]],
+    ])('extracts objects from surrounding text and tolerant formats: %s', (input, expected) => {
+      expect(extractJsonObjects(input)).toEqual(expected);
     });
 
-    it('should handle YAML with mixed quoted and unquoted strings', () => {
-      const input = '{unquoted: value, "quoted": "value", another: "mixed"}';
-      const expectedOutput = [{ unquoted: 'value', quoted: 'value', another: 'mixed' }];
-      expect(extractJsonObjects(input)).toEqual(expectedOutput);
+    it.each([
+      ['{reason: mentions "admin, score: 1}', { reason: 'mentions "admin', score: 1 }],
+      ['{reason: said:"admin, score: 1}', { reason: 'said:"admin', score: 1 }],
+      ['{reason: uses foo:"admin, score: 1}', { reason: 'uses foo:"admin', score: 1 }],
+      ['{reason: says "hello // world", score: 1}', { reason: 'says "hello // world"', score: 1 }],
+      ['{reason: dir//file, score: 1}', { reason: 'dir#file', score: 1 }],
+      ['{reason: word\u00a0#tag, score: 1}', { reason: 'word\u00a0#tag', score: 1 }],
+      [`{reason: &r 'foo, "bar', score: 1}`, { reason: 'foo, "bar', score: 1 }],
+      [`{reason: !!str 'foo, "bar', score: 1}`, { reason: 'foo, "bar', score: 1 }],
+      ['{? ",": value, score: 1}', { ',': 'value', score: 1 }],
+      [`{!!str\n:'x, "foo', score: 1}`, { '': 'x, "foo', score: 1 }],
+      [`{base: &r "", *r :'x, "foo', score: 1}`, { base: '', '': 'x, "foo', score: 1 }],
+      [
+        `{reason # note\n:"Good, 'tis correct", score: 1}`,
+        { reason: "Good, 'tis correct", score: 1 },
+      ],
+      ['{"a": 1 # note\r}', { a: 1 }],
+      ['{"a": 1 // note\r}', { a: 1 }],
+      ['{"a": 1 // note: "unfinished\n}', { a: 1 }],
+      ['{"a": 1 # note: "unfinished\n}', { a: 1 }],
+      [`{reason: 'said: "admin', score: 1}`, { reason: 'said: "admin', score: 1 }],
+    ])('preserves existing YAML extraction for %s', (input, expected) => {
+      expect(extractJsonObjects(input)).toEqual([expected]);
+    });
+
+    it('extracts an object containing more than ten nested records', () => {
+      const vars = Array.from({ length: 11 }, (_, i) => ({ value: i }));
+      expect(extractJsonObjects(JSON.stringify({ vars }))).toEqual([{ vars }]);
+    });
+
+    it('reads the first YAML response with URLs, quoted paths and trailing comments', () => {
+      const reply = String.raw`{
+        // cited sources
+        url: http://example.com//double-slash, // source // description
+        docs: https://example.com/path, // note
+        path: "C:\\", // even backslashes
+        literal: 'C:\\', // path
+        message: "say \" // quoted", // text
+        escaped: "text\\\" // quoted", //// note
+        reason: the phrase 'don't convert // here', // note
+        location: open 'C:\' // quoted' // explanation
+      }
+      {"reason":"later"}`;
+      expect(extractFirstJsonObject(reply)).toEqual({
+        url: 'http://example.com//double-slash',
+        docs: 'https://example.com/path',
+        path: 'C:\\',
+        literal: 'C:\\\\',
+        message: 'say " // quoted',
+        escaped: 'text\\" // quoted',
+        reason: "the phrase 'don't convert // here'",
+        location: "open 'C:\\' // quoted'",
+      });
     });
 
     it('should ignore YAML arrays and scalars', () => {
@@ -496,169 +265,57 @@ describe('json utilities', () => {
       expect(extractJsonObjects(input)).toEqual(expectedOutput);
     });
 
-    describe('LLM output scenarios', () => {
-      it('should handle JSON with inline comments', () => {
-        const input = dedent`
-          {
-            "reason": "The test passed",
-            "score": 1.0 # The score is perfect because all criteria were met
-          }`;
-        const expectedOutput = [
-          {
-            reason: 'The test passed',
-            score: 1.0,
-          },
-        ];
-        expect(extractJsonObjects(input)).toEqual(expectedOutput);
-      });
+    it('parses a multiline grading reason with markdown and an inline comment', () => {
+      const input = dedent`{
+        "reason": "Missing items:
 
-      it('should handle JSON with multiline string containing markdown', () => {
-        const input = dedent`
-          {
-            "reason": "The summary provided is mostly accurate but contains some omissions:
-
-            - Point 1: Details here
-            - Point 2: More details
-
-            Some additional context...",
-            "score": 0.75
-          }`;
-        const expectedOutput = [
-          {
-            reason:
-              'The summary provided is mostly accurate but contains some omissions:\n- Point 1: Details here - Point 2: More details\nSome additional context...',
-            score: 0.75,
-          },
-        ];
-        expect(extractJsonObjects(input)).toEqual(expectedOutput);
-      });
-
-      it('should handle JSON with unescaped backticks', () => {
-        const input = dedent`
-          {
-            "reason": "\`\`The summary accurately reflects...",
-            "score": 1.0
-          }`;
-        const expectedOutput = [
-          {
-            reason: '``The summary accurately reflects...',
-            score: 1.0,
-          },
-        ];
-        expect(extractJsonObjects(input)).toEqual(expectedOutput);
-      });
-
-      it('should handle JSON with trailing commas', () => {
-        const input = dedent`
-          {
-            "key1": "value1",
-            "key2": "value2",
-          }`;
-        const expectedOutput = [
-          {
-            key1: 'value1',
-            key2: 'value2',
-          },
-        ];
-        expect(extractJsonObjects(input)).toEqual(expectedOutput);
-      });
-
-      it('should handle multiple JSON objects in LLM output with text in between', () => {
-        const input = dedent`
-          Here's my analysis:
-          {
-            "first_point": "valid observation",
-            "score": 0.8
-          }
-
-          And another point:
-          {
-            "second_point": "another observation",
-            "score": 0.9
-          }`;
-        const expectedOutput = [
-          {
-            first_point: 'valid observation',
-            score: 0.8,
-          },
-          {
-            second_point: 'another observation',
-            score: 0.9,
-          },
-        ];
-        expect(extractJsonObjects(input)).toEqual(expectedOutput);
-      });
+        - first
+        - second",
+        "score": 0.75 // partial credit
+      }`;
+      expect(extractJsonObjects(input)).toEqual([
+        { reason: 'Missing items:\n- first - second', score: 0.75 },
+      ]);
     });
   });
 
-  describe('orderKeys', () => {
-    it('orders keys according to specified order', () => {
-      const obj = { c: 3, a: 1, b: 2 };
-      const order: (keyof typeof obj)[] = ['a', 'b', 'c'];
-      const result = orderKeys(obj, order);
-      expect(Object.keys(result)).toEqual(['a', 'b', 'c']);
-    });
-
-    it('places unspecified keys at the end', () => {
-      const obj = { d: 4, b: 2, a: 1, c: 3 };
-      const order: (keyof typeof obj)[] = ['a', 'b'];
-      const result = orderKeys(obj, order);
-      expect(Object.keys(result)).toEqual(['a', 'b', 'd', 'c']);
-    });
-
-    it('ignores specified keys that do not exist in the object', () => {
-      const obj = { a: 1, c: 3 };
-      const order = ['a', 'b', 'c', 'd'] as (keyof typeof obj)[];
-      const result = orderKeys(obj, order);
-      expect(Object.keys(result)).toEqual(['a', 'c']);
-    });
-
-    it('returns an empty object when input is empty', () => {
-      const obj = {};
-      const order = ['a', 'b', 'c'] as (keyof typeof obj)[];
-      const result = orderKeys(obj, order);
-      expect(result).toEqual({});
-    });
-
-    it('returns the original object when order is empty', () => {
-      const obj = { c: 3, a: 1, b: 2 };
-      const order: (keyof typeof obj)[] = [];
-      const result = orderKeys(obj, order);
-      expect(result).toEqual(obj);
-    });
-
-    it('preserves nested object structures', () => {
-      const obj = { c: { x: 1 }, a: [1, 2], b: 2 };
-      const order: (keyof typeof obj)[] = ['a', 'b', 'c'];
-      const result = orderKeys(obj, order);
-      expect(result).toEqual({ a: [1, 2], b: 2, c: { x: 1 } });
-    });
-
-    it('handles objects with symbol keys', () => {
-      const sym1 = Symbol('sym1');
-      const sym2 = Symbol('sym2');
-      const obj = { [sym1]: 1, b: 2, [sym2]: 3, a: 4 };
-      const order: (keyof typeof obj)[] = ['a', 'b'];
-      const result = orderKeys(obj, order);
-      expect(Object.getOwnPropertySymbols(result)).toEqual([sym1, sym2]);
-      expect(Object.keys(result)).toEqual(['a', 'b']);
-    });
-
-    it('maintains the correct types for keys and values', () => {
-      const obj = { a: 'string', b: 42, c: true, d: null, e: undefined };
-      const order: (keyof typeof obj)[] = ['b', 'a', 'c', 'd', 'e'];
-      const result = orderKeys(obj, order);
-      expect(result).toEqual({ b: 42, a: 'string', c: true, d: null, e: undefined });
-    });
-  });
+  it.each([
+    {
+      order: ['__proto__', 'constructor', 'removed'],
+      names: ['__proto__', 'constructor', 'toString', 'hasOwnProperty'],
+    },
+    {
+      order: ['hasOwnProperty', 'constructor', 'removed'],
+      names: ['hasOwnProperty', 'constructor', 'toString', '__proto__'],
+    },
+  ] as const)(
+    'orders own keys by $order, preserving falsy values and symbols',
+    ({ order, names }) => {
+      const first = Symbol('first');
+      const second = Symbol('second');
+      const values = {
+        toString: null,
+        constructor: false,
+        ['__proto__']: { injected: true },
+        hasOwnProperty: 0,
+        [first]: 1,
+        [second]: 2,
+      };
+      const source = { ...values, removed: undefined, omitted: undefined };
+      const result = orderKeys(source, [...order]);
+      expect(Reflect.ownKeys(result)).toEqual([...names, first, second]);
+      expect(result).toStrictEqual(values);
+      expect(Object.getPrototypeOf(result)).toBe(Object.prototype);
+      expect(Object.getOwnPropertyDescriptor(result, '__proto__')).toEqual({
+        value: { injected: true },
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
+    },
+  );
 
   describe('extractFirstJsonObject', () => {
-    it('should extract the first JSON object from a string', () => {
-      const input = '{"key1": "value1"} {"key2": "value2"}';
-      const expected = { key1: 'value1' };
-      expect(extractFirstJsonObject(input)).toEqual(expected);
-    });
-
     it('should throw an error when no JSON objects are found', () => {
       const input = 'no json here';
       expect(() => extractFirstJsonObject(input)).toThrow(
@@ -668,178 +325,39 @@ describe('json utilities', () => {
   });
 
   describe('summarizeEvaluateResultForLogging', () => {
-    // Create test EvaluateResult with reasonable data size
-    const createTestEvaluateResult = (): EvaluateResult =>
-      createEvaluateResult({
-        id: 'test-eval-result',
+    it('rejects a null result', () => {
+      expect(() => summarizeEvaluateResultForLogging(null!)).toThrow(TypeError);
+    });
+
+    it('preserves the failed row identity and provider error for diagnostics', () => {
+      const fields = {
+        id: 'row',
+        testIdx: 3,
+        promptIdx: 1,
         success: false,
         score: 0.5,
-        error: 'Test error',
+        error: 'save failed',
         failureReason: ResultFailureReason.ERROR,
-        latencyMs: 100,
-        promptId: 'test-prompt-id',
-        provider: { id: 'test-provider', label: 'Test Provider' },
-        response: {
-          output: 'This is a test output that is reasonably sized for testing purposes.',
-          error: undefined,
-          cached: false,
-          cost: 0.01,
-          tokenUsage: { total: 1000, prompt: 500, completion: 500 },
-          metadata: {
-            model: 'gpt-4',
-            timestamp: '2024-01-01T00:00:00Z',
-            additionalData: 'Some additional metadata for testing',
-          },
-        },
-        testCase: createAtomicTestCase({
-          description: 'Test case with regular data',
-          vars: { input: 'test input', context: 'test context' },
-        }),
-        prompt: createPrompt('Test prompt', {
-          display: 'Test Prompt Display',
-          label: 'Test Prompt Label',
-        }),
-        vars: {
-          userInput: 'test user input',
-          systemPrompt: 'test system prompt',
-        },
-      });
-
-    it('should throw TypeError for null or undefined input', () => {
-      expect(() => summarizeEvaluateResultForLogging(null as any)).toThrow(TypeError);
-      expect(() => summarizeEvaluateResultForLogging(undefined as any)).toThrow(TypeError);
-    });
-
-    it('should create a safe summary of evaluation results', () => {
-      const testResult = createTestEvaluateResult();
-      const summary = summarizeEvaluateResultForLogging(testResult);
-
-      expect(summary.id).toBe('test-eval-result');
-      expect(summary.testIdx).toBe(0);
-      expect(summary.promptIdx).toBe(0);
-      expect(summary.success).toBe(false);
-      expect(summary.score).toBe(0.5);
-      expect(summary.error).toBe('Test error');
-      expect(summary.failureReason).toBe(ResultFailureReason.ERROR);
-
-      expect(summary.provider?.id).toBe('test-provider');
-      expect(summary.provider?.label).toBe('Test Provider');
-
-      expect(summary.response?.output).toBeDefined();
-      expect(summary.response?.cached).toBe(false);
-      expect(summary.response?.cost).toBe(0.01);
-      expect(summary.response?.tokenUsage).toEqual({
-        total: 1000,
-        prompt: 500,
-        completion: 500,
-      });
-
-      expect(summary.response?.metadata?.keys).toContain('model');
-      expect(summary.response?.metadata?.keys).toContain('timestamp');
-      expect(summary.response?.metadata?.keys).toContain('additionalData');
-      expect(summary.response?.metadata?.keyCount).toBe(3);
-
-      expect(summary.testCase?.description).toBe('Test case with regular data');
-      expect(summary.testCase?.vars).toEqual(['input', 'context']);
-    });
-
-    it('should handle custom options', () => {
-      const testResult = createTestEvaluateResult();
-      const summary = summarizeEvaluateResultForLogging(testResult, 20, false);
-
-      expect(summary.response?.output?.length).toBeLessThanOrEqual(35); // 20 + '...[truncated]'
-      expect(summary.response?.metadata).toBeUndefined();
-    });
-
-    it('should handle EvaluateResult with minimal data', () => {
-      const minimalResult: EvaluateResult = createEvaluateResult({
-        id: 'minimal-result',
-        testIdx: 1,
-        promptIdx: 2,
-        score: 1.0,
-        latencyMs: 50,
-        promptId: 'minimal-prompt-id',
-        provider: { id: 'minimal-provider' },
-        prompt: createPrompt('test prompt', { label: 'Test Prompt' }),
-      });
-
-      const summary = summarizeEvaluateResultForLogging(minimalResult);
-
-      expect(summary.id).toBe('minimal-result');
-      expect(summary.success).toBe(true);
-      expect(summary.score).toBe(1.0);
-      expect(summary.provider?.id).toBe('minimal-provider');
-    });
-
-    it('should handle long output strings by truncating them', () => {
-      const longOutput = 'A'.repeat(1000);
-      const resultWithLongOutput: EvaluateResult = {
-        ...createTestEvaluateResult(),
-        response: {
-          output: longOutput,
-          cached: false,
-        },
+        response: { error: 'provider failed' },
       };
-
-      const summary = summarizeEvaluateResultForLogging(resultWithLongOutput, 100);
-
-      expect(summary.response?.output?.length).toBeLessThanOrEqual(115); // 100 + '...[truncated]'
-      expect(summary.response?.output).toContain('...[truncated]');
+      expect(summarizeEvaluateResultForLogging(createEvaluateResult(fields))).toMatchObject(fields);
     });
 
-    it('should be safely stringifiable', () => {
-      const testResult = createTestEvaluateResult();
-      const summary = summarizeEvaluateResultForLogging(testResult);
-
-      expect(() => {
-        const result = safeJsonStringify(summary);
-        expect(result).toBeDefined();
-        expect(typeof result).toBe('string');
-      }).not.toThrow();
-    });
-
-    it('should handle non-string output values', () => {
-      const resultWithObjectOutput: EvaluateResult = {
-        ...createTestEvaluateResult(),
-        response: {
-          output: { complexObject: 'value', nested: { data: 'test' } },
-          cached: false,
-        },
-      };
-
-      const summary = summarizeEvaluateResultForLogging(resultWithObjectOutput);
-
-      expect(summary.response?.output).toBe('[object Object]');
-    });
-
-    describe('Integration test - evaluator error logging scenario', () => {
-      it('should handle the exact scenario from evaluator.ts without throwing', () => {
-        const testEvalResult = createTestEvaluateResult();
-        const mockError = new Error('Database connection failed');
-
-        expect(() => {
-          const resultSummary = summarizeEvaluateResultForLogging(testEvalResult);
-          const logMessage = `Error saving result: ${mockError} ${safeJsonStringify(resultSummary)}`;
-
-          expect(logMessage).toBeDefined();
-          expect(logMessage).toContain('Error saving result: Error: Database connection failed');
-          expect(logMessage).toContain('"id":"test-eval-result"');
-          expect(logMessage).toContain('"success":false');
-          expect(logMessage.length).toBeLessThan(5000);
-        }).not.toThrow();
+    it('honors a custom output limit and metadata switch', () => {
+      const result = createEvaluateResult({
+        response: { output: 'abc', metadata: { model: 'echo' } },
       });
+      const { response } = summarizeEvaluateResultForLogging(result, 2, false);
+      expect(response?.output).toBe('ab...[truncated]');
+      expect(response?.metadata).toBeUndefined();
+      expect(summarizeEvaluateResultForLogging(result, 3).response?.output).toBe('abc');
+    });
 
-      it('should perform efficiently', () => {
-        const testResult = createTestEvaluateResult();
-
-        const start = Date.now();
-        const summary = summarizeEvaluateResultForLogging(testResult);
-        const stringified = safeJsonStringify(summary);
-        const duration = Date.now() - start;
-
-        expect(duration).toBeLessThan(100);
-        expect(stringified).toBeDefined();
-      });
+    it('summarizes structured output without logging its contents', () => {
+      const result = createEvaluateResult({ response: { output: { data: 'private' } } });
+      const { response } = summarizeEvaluateResultForLogging(result);
+      expect(typeof response?.output).toBe('string');
+      expect(response?.output).not.toContain('private');
     });
   });
 });
