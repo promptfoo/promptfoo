@@ -3901,6 +3901,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     if (recovery) {
       testSuite = { ...testSuite, prompts: recovery.hookPrompts };
     }
+    const originalProviders = testSuite.providers;
     testSuite = await runBeforeAllExtensions(testSuite);
     const derivedMetrics = prepareDerivedMetrics(testSuite.derivedMetrics);
     if (
@@ -3920,6 +3921,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         !this.store.persisted ||
         cliState.retryMode === true ||
         this.store.evaluation.runtimeOptions?.providerSelectorMode === 'runtime-first',
+      originalProviders,
     );
     const { prompts, columnsByProvider } = buildCompletedPrompts(
       testSuite,
