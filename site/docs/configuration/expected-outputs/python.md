@@ -1,7 +1,7 @@
 ---
 sidebar_position: 51
 sidebar_label: Python
-description: Create advanced Python validation scripts with complex logic, external APIs, and ML libraries for sophisticated output grading
+description: Write Python assertions to grade LLM outputs using custom logic, external APIs, or Python libraries. Return pass/fail results and scores from eval scripts.
 ---
 
 # Python assertions
@@ -24,12 +24,12 @@ assert:
     value: output[5:10] == 'Hello'
 ```
 
-You may also return a number, which will be treated as a score:
+You may also return a number as the score. This example scales the score up to 1.0 at 20 characters.
 
 ```yaml
 assert:
   - type: python
-    value: math.log10(len(output)) * 10
+    value: min(len(output) / 20, 1.0)
 ```
 
 ## Multiline functions
