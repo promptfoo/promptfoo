@@ -11,6 +11,7 @@ import {
 import { SetupSection } from '../SetupSection';
 import FoundationModelConfiguration from './FoundationModelConfiguration';
 import {
+  getVertexResponsesTarget,
   getVertexTokenLimit,
   getVertexTokenRoute,
   isAzureChatProviderId,
@@ -18,6 +19,7 @@ import {
   isVertexResponsesId,
   isVertexTextTarget,
   normalizeTokenLimitForTransfer,
+  parseVertexResponsesInput,
   transferVertexTokenLimit,
   usesResponsesTokenLimit,
   withVertexTokenLimit,
@@ -88,7 +90,8 @@ export default function VertexConfiguration({
   updateCustomTarget,
 }: VertexConfigurationProps) {
   const { id, config } = selectedTarget;
-  const isResponses = isVertexResponsesId(id);
+  const responses = getVertexResponsesTarget(selectedTarget);
+  const isResponses = !!responses;
   const [isAdvancedOpen, setIsAdvancedOpen] = useState(false);
   const modelEditLimit = useRef<{ value: ReturnType<typeof getVertexTokenLimit> } | undefined>(
     undefined,
@@ -338,26 +341,19 @@ export default function VertexConfiguration({
           </Label>
           <Input
             id="model-id"
-            value={
-              id === VERTEX_RESPONSES_ID
-                ? (config?.model ?? '')
-                : id.slice(VERTEX_RESPONSES_PREFIX.length)
-            }
+            value={responses.model}
             placeholder="gpt-6-luna"
             aria-invalid={Boolean(modelError)}
             aria-describedby={modelError ? 'vertex-model-error' : 'vertex-responses-model-help'}
             onChange={(event) => {
-              const value = event.target.value.trim();
-              const model = value.startsWith(VERTEX_RESPONSES_PREFIX)
-                ? value.slice(VERTEX_RESPONSES_PREFIX.length)
-                : value;
+              const input = parseVertexResponsesInput(event.target.value);
               if (id === VERTEX_RESPONSES_ID) {
-                updateCustomTarget('model', model);
+                updateCustomTarget('model', input.model);
               } else {
                 if (config?.model !== undefined) {
                   updateCustomTarget('model', undefined);
                 }
-                updateCustomTarget('id', VERTEX_RESPONSES_PREFIX + model);
+                updateCustomTarget('id', input.id);
               }
             }}
           />

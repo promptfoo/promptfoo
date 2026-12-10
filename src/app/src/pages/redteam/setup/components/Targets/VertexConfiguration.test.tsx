@@ -2955,7 +2955,7 @@ describe('VertexConfiguration', () => {
     },
   );
 
-  it('keeps native IDs on the existing route and switches on a full Responses ID', async () => {
+  it.each(['vertex:responses:gpt-6-luna', 'vertex:gpt-6-luna'])('switches to %s', async (id) => {
     const user = userEvent.setup();
     render(<Editor initial={{ id: 'vertex:gemini-3.8-flash', config: {} }} />);
 
@@ -2964,11 +2964,11 @@ describe('VertexConfiguration', () => {
     expect(screen.getByLabelText('Vertex AI API')).toHaveValue('vertex');
     expect(savedTarget()).toEqual({ id: 'vertex:claude-sonnet-5-5', config: {} });
 
-    await replaceText(user, model, 'vertex:responses:gpt-6-luna');
+    await replaceText(user, model, id);
     expect(screen.getByLabelText('Vertex AI API')).toHaveValue('responses');
     expect(screen.getByLabelText(/Model ID/)).toHaveValue('gpt-6-luna');
     expect(savedTarget()).toEqual({
-      id: 'vertex:responses:gpt-6-luna',
+      id,
       config: { region: 'global', store: false },
     });
   });
@@ -2988,6 +2988,9 @@ describe('VertexConfiguration', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('passthrough.model');
     await replaceText(user, model, 'openai:responses:gpt-6-luna');
     expect(screen.getByRole('alert')).toHaveTextContent('Enter a bare OpenAI model ID');
+    await replaceText(user, model, 'vertex:gpt-6.2-sol');
+    expect(model).toHaveValue('gpt-6.2-sol');
+    expect(screen.getByRole('alert')).toHaveTextContent('passthrough.model');
     await replaceText(user, model, 'vertex:responses:model:v1');
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(savedTarget()).toEqual({
@@ -3019,7 +3022,8 @@ describe('VertexConfiguration', () => {
       const model = screen.getByLabelText(/Model ID/);
       await replaceText(user, model, 'vertex:gemini-3.8-flash');
       expect(model).toHaveAttribute('aria-invalid', 'true');
-      await replaceText(user, model, ' vertex:responses:model:v1 ');
+      await user.clear(model);
+      await user.type(model, ' vertex:responses:model:v1 ');
       expect(model).toHaveValue('model:v1');
       expect(model).toHaveAttribute('aria-invalid', 'false');
 

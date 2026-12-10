@@ -1,3 +1,4 @@
+import { getVertexResponsesModel, vertexResponsesModelError } from '@promptfoo/contracts';
 import {
   getAzureChatTokenRoute,
   getGoogleProviderRoute,
@@ -5,11 +6,7 @@ import {
   getOpenAiTokenLimitField,
   isOpenRouterEndpointConfig,
 } from '@promptfoo/providers/constants';
-import {
-  DEFAULT_OPENAI_TARGET_ID,
-  VERTEX_RESPONSES_ID,
-  VERTEX_RESPONSES_PREFIX,
-} from '../constants';
+import { DEFAULT_OPENAI_TARGET_ID, VERTEX_RESPONSES_PREFIX } from '../constants';
 
 import type { ProviderOptions } from '../../types';
 
@@ -384,7 +381,20 @@ export function transferVertexTokenLimit(source: ProviderOptions, id: string, va
 }
 
 export function isVertexResponsesId(id?: string): boolean {
-  return id === VERTEX_RESPONSES_ID || !!id?.startsWith(VERTEX_RESPONSES_PREFIX);
+  return getVertexResponsesModel(id) !== undefined;
+}
+
+export function getVertexResponsesTarget(target?: ProviderOptions | null) {
+  const model = getVertexResponsesModel(target?.id, target?.config?.model);
+  return model === undefined
+    ? undefined
+    : { model, error: vertexResponsesModelError(model, target?.config) };
+}
+
+export function parseVertexResponsesInput(input: string) {
+  const value = input.trim();
+  const model = getVertexResponsesModel(value, value) ?? value;
+  return { model, id: model === value ? VERTEX_RESPONSES_PREFIX + model : value };
 }
 
 type LocalOpenAiProviderType = 'llamafile' | 'vllm' | 'text-generation-webui';

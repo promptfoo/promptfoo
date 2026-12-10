@@ -10,7 +10,7 @@ import Link from '@docusaurus/Link';
 
 Use Promptfoo to compare OpenAI models, test prompts, and check your application's outputs. Start with the Responses API for new text and image-input evals, following [OpenAI's recommendation](https://developers.openai.com/api/docs/guides/migrate-to-responses). Use Chat Completions when that is the API your application calls.
 
-For OpenAI models hosted on Google Cloud, use [`vertex:responses:<model>`](./vertex.md#openai-models-private-preview) with Google Application Default Credentials (ADC). The Vertex guide covers project setup and preview access.
+For OpenAI models hosted on Google Cloud, use a provider ID such as `vertex:gpt-6-luna` with Google Application Default Credentials (ADC). See the [Vertex guide for supported model IDs and preview access](./vertex.md#openai-models-private-preview).
 
 ## Quickstart
 
