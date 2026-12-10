@@ -1,9 +1,11 @@
 import fs from 'fs';
 import path from 'path';
 
+import { getProviderEnvLayers, resolveProviderEnv } from '../providers/env';
 import { maybeLoadConfigFromExternalFile } from './file';
 import { providerDeclarations } from './gradingProvider';
 import invariant from './invariant';
+import { isCredentialHeader } from './sanitizer';
 import { loadYaml } from './yamlLoad';
 
 import type { ApiProvider, ProviderOptions, ProviderOptionsMap } from '../types/providers';
@@ -12,9 +14,41 @@ export function registerProviderDeclaration(
   provider: ApiProvider,
   ids: string[],
   config?: Record<string, unknown>,
+  env?: ProviderOptions['env'],
 ): void {
   if (config) {
-    providerDeclarations.set(provider, { ids, config });
+    // Snapshot only defaults that the same adapter can reconstruct. The live
+    // config (including its nested headers) can change after loading.
+    const selector = provider.config?.apiKeyEnvar;
+    const defaultApiKeyEnvar =
+      typeof selector === 'string' && !Object.hasOwn(config, 'apiKeyEnvar') ? selector : undefined;
+    const scopedApiKey =
+      defaultApiKeyEnvar &&
+      getProviderEnvLayers(env).some((layer) => layer?.[defaultApiKeyEnvar] !== undefined)
+        ? defaultApiKeyEnvar
+        : undefined;
+    const defaultKey = defaultApiKeyEnvar
+      ? resolveProviderEnv(env, [defaultApiKeyEnvar])?.value
+      : undefined;
+    const authoredHeaders = new Set(
+      Object.keys(config.headers ?? {}).map((name) => name.toLowerCase()),
+    );
+    const defaultHeaders = new Map<string, string>();
+    for (const [name, value] of Object.entries(provider.config?.headers ?? {})) {
+      if (
+        typeof value === 'string' &&
+        !authoredHeaders.has(name.toLowerCase()) &&
+        (!isCredentialHeader(name, value) || value === defaultKey)
+      ) {
+        defaultHeaders.set(name, value);
+      }
+    }
+    providerDeclarations.set(provider, {
+      ids,
+      defaultApiKeyEnvar,
+      defaultHeaders,
+      scopedApiKey,
+    });
   } else {
     // Cloud resolution already registered the underlying adapter.
     providerDeclarations.get(provider)?.ids.push(...ids);
