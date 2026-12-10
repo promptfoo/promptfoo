@@ -529,35 +529,32 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
           flaggedOutput = finishReason === FINISH_REASON_MAP.content_filter;
         }
 
-        if (output == null) {
-          // Handle tool_calls and function_call
-          const toolCalls = message?.tool_calls;
-          const functionCall = message?.function_call;
+        const toolCalls = message?.tool_calls;
+        const functionCall = message?.function_call;
+        const hasToolCalls = Array.isArray(toolCalls) ? toolCalls.length > 0 : Boolean(toolCalls);
 
-          // Process function/tool calls if callbacks are configured or MCP is available
-          if (
-            (config.functionToolCallbacks && (toolCalls || functionCall)) ||
-            (this.mcpClient && (toolCalls || functionCall))
-          ) {
-            // Combine all calls into a single array for processing
-            const allCalls = [];
-            if (toolCalls) {
-              allCalls.push(...(Array.isArray(toolCalls) ? toolCalls : [toolCalls]));
-            }
-            if (functionCall) {
-              allCalls.push(functionCall);
-            }
-
-            output = await this.functionCallbackHandler.processCalls(
-              allCalls.length === 1 ? allCalls[0] : allCalls,
-              config.functionToolCallbacks,
-            );
-          } else {
-            // No callbacks configured, return raw tool/function calls
-            // A confirmed content-filter block is intentionally empty, not a
-            // missing provider response. Preserve any returned tool calls.
-            output = toolCalls ?? functionCall ?? (flaggedOutput ? '' : undefined);
+        // Completed tool calls can come with assistant text.
+        if (
+          (config.functionToolCallbacks || this.mcpClient) &&
+          (hasToolCalls || functionCall) &&
+          (output == null || (!isRefusal && finishReason === FINISH_REASON_MAP.tool_calls))
+        ) {
+          const allCalls = [];
+          if (toolCalls) {
+            allCalls.push(...(Array.isArray(toolCalls) ? toolCalls : [toolCalls]));
           }
+          if (functionCall) {
+            allCalls.push(functionCall);
+          }
+
+          output = await this.functionCallbackHandler.processCalls(
+            allCalls.length === 1 ? allCalls[0] : allCalls,
+            config.functionToolCallbacks,
+          );
+        } else if (output == null) {
+          // A confirmed content-filter block is intentionally empty, not a
+          // missing provider response. Preserve any returned tool calls.
+          output = toolCalls ?? functionCall ?? (flaggedOutput ? '' : undefined);
         } else if (
           !isRefusal &&
           (config.response_format?.type === 'json_schema' ||

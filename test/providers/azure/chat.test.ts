@@ -585,6 +585,23 @@ describe('Azure function calls', () => {
     },
   };
 
+  it.each([
+    ['tool_calls', 'Working…', '11'],
+    ['function_call', 'Working…', '11'],
+    ['tool_calls', '', '11'],
+    ['length', 'Partial', 'Partial'],
+    ['content_filter', 'Partial', 'Partial'],
+  ] as const)('handles %s with assistant text %j', async (reason, content, expected) => {
+    const callback = vi.fn(functionToolCallbacks.sum);
+    const calls =
+      reason === 'function_call' ? { function_call: sum } : { tool_calls: [tool_calls[0]] };
+    reply({ content, ...calls }, reason);
+    const result = await chat('writer', { functionToolCallbacks: { sum: callback } }).callApi(
+      'hello',
+    );
+    expect(result.output).toBe(expected);
+    expect(callback).toHaveBeenCalledTimes(expected === '11' ? 1 : 0);
+  });
   it('returns unhandled tool calls intact', async () => {
     reply({ tool_calls }, 'tool_calls');
     expect((await chat().callApi('hello')).output).toEqual(tool_calls);
