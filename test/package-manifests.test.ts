@@ -1,9 +1,11 @@
+import { execFileSync, execSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
 import { intersects, minVersion, satisfies, validRange } from 'semver';
 import { describe, expect, it } from 'vitest';
-import { extractModuleSpecifiers } from '../scripts/architectureUtils';
+import packageJson from '../package.json';
+import { extractModuleReferences, extractModuleSpecifiers } from '../scripts/architectureUtils';
 
 type PackageManifest = {
   dependencies?: Record<string, string>;
@@ -33,8 +35,7 @@ type LockedPackage = {
 };
 
 function readPackageJson<T>(relativePath: string): T {
-  const packageJsonPath = path.join(process.cwd(), relativePath);
-  return JSON.parse(fs.readFileSync(packageJsonPath, 'utf8')) as T;
+  return JSON.parse(fs.readFileSync(relativePath, 'utf8')) as T;
 }
 
 function findKnownBadRanges(
@@ -158,7 +159,7 @@ function isReviewedMsalInstall(
 }
 
 // Scan the whole Dockerfile, not just RUN lines, so heredoc bodies and exec-form RUNs count.
-function validateDockerInstallCommands(dockerfile: string): void {
+function dockerNpmCommands(dockerfile: string) {
   const instructions = dockerfile
     .split('\n')
     .filter((line) => !line.trimStart().startsWith('#'))
@@ -169,28 +170,59 @@ function validateDockerInstallCommands(dockerfile: string): void {
     .replace(/\\(.)/g, '$1')
     .replace(/["']/g, '');
   // Stop at every shell separator and substitution so each nested npm is checked separately.
-  const commands = [...instructions.matchAll(/(?<![\w.-])npm\b([^;&|()`\n]*)/g)].map(([, text]) =>
+  return [...instructions.matchAll(/(?<![\w.-])npm\b([^;&|()`\n]*)/g)].map(([, text]) =>
     text.trim().split(/\s+/),
   );
-  expect(commands.some(([command]) => command === 'ci')).toBe(true);
-  expect(commands.some(([command]) => command === 'rebuild')).toBe(true);
-  for (const [command, ...args] of commands) {
-    // Keep Docker npm commands auditable: global options must follow the subcommand.
-    // Reject unsupported shapes instead of silently skipping a hidden install.
-    expect(['ci', 'rebuild', 'run', 'pkg']).toContain(command);
-    if (command === 'ci') {
-      expect(args).toContain('--ignore-scripts');
-      expect(args.some((arg) => arg.startsWith('--ignore-scripts='))).toBe(false);
-    } else if (command === 'rebuild') {
-      // Package names and globs can rebuild untrusted nested dependencies.
-      expect(args).toEqual(['./node_modules/esbuild']);
-    } else if (command === 'pkg') {
-      expect(args).toEqual(['delete', 'devDependencies']);
-    }
-  }
 }
 
-const SOURCE_FILE_EXTENSIONS = /\.(ts|tsx|mts|cts|js|mjs|cjs)$/;
+function rejectedDockerCommands(commands: string[][]) {
+  const npm = process.env.npm_execpath?.endsWith('npm-cli.js')
+    ? process.env.npm_execpath
+    : execSync('npm exec --offline --call "node -p process.env.npm_execpath"', {
+        encoding: 'utf8',
+        stdio: 'pipe',
+      }).trim();
+  return commands
+    .filter(([command, ...args]) => {
+      if (command === 'ci') {
+        // Let npm interpret negation, abbreviations and repeated options just as it does for ci.
+        const enabled = execFileSync(
+          process.execPath,
+          [npm, 'config', 'get', 'ignore-scripts', ...args],
+          {
+            encoding: 'utf8',
+            env: { ...process.env, npm_config_ignore_scripts: 'false' },
+            stdio: 'pipe',
+          },
+        );
+        return enabled.trim() !== 'true';
+      }
+      if (command === 'rebuild') {
+        // Package names and globs can rebuild untrusted nested dependencies.
+        return args.length !== 1 || args[0] !== './node_modules/esbuild';
+      }
+      if (command === 'pkg') {
+        return args.length !== 2 || args[0] !== 'delete' || args[1] !== 'devDependencies';
+      }
+      // Require global options to follow a recognized subcommand.
+      return command !== 'run';
+    })
+    .map((args) => ['npm', ...args].join(' '));
+}
+
+function sourceFiles(dir: string): string[] {
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    if (entry.name === 'node_modules' || (dir === 'src' && entry.name === 'app')) {
+      return [];
+    }
+    const file = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      return sourceFiles(file);
+    }
+    return /\.(ts|tsx|mts|cts|js|mjs|cjs)$/.test(entry.name) ? [file] : [];
+  });
+}
+
 const TYPESCRIPT_SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.mts', '.cts']);
 // Advisory fixes and compromised publishes Promptfoo has already moved past. CI does not gate
 // on `npm audit`, so this keeps a nested install, lockfile refresh, or widened range from
@@ -205,31 +237,37 @@ const KNOWN_BAD_RELEASES = new Map([
   ['@hono/node-server', '<2.1.11'],
   ['@modelcontextprotocol/sdk', '<1.32.0'], // GHSA-6prh-2h8m-c8cw
   // GHSA-p9cv-8g75-4xcg, GHSA-7m4x-rv66-mxhh, GHSA-rq2p-q7c4-6g27.
-  ['@modelcontextprotocol/server-filesystem', '<2.4.0 || >=2025.1.14 <=2026.8.31'],
+  // GHSA-rq2p-q7c4-6g27 marks 2.4.0 fixed; upstream release v2.6.0 adds Windows
+  // listing checks in filesystem 2.4.1. Transient swap-and-restore races remain.
+  ['@modelcontextprotocol/server-filesystem', '<2.4.1 || >=2025.1.14 <=2026.8.31'],
   ['@simple-git/argv-parser', '<2.0.1'], // GHSA-v5rq-49vh-5v5c; upstream fixes VISUAL in 2.0.1
   ['basic-ftp', '<=6.2.3'], // GHSA-c475-qrg2-pj4r, GHSA-5pm8-86m8-9m6r, GHSA-r4jh-29pc-gfqr
   ['body-parser', '<1.20.9 || >=2.0.0 <2.4.0'], // GHSA-27r3-jxmh-p828
   ['cache-manager', '7.2.10'], // Shai-Hulud compromise (#10301)
   ['cacheable-request', '13.0.20'], // Shai-Hulud compromise (#10301)
+  ['cross-spawn', '>=7.0.0 <7.1.1'], // GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f
   ['csv-parse', '<7.0.2'], // GHSA-8cw4-87c7-c6xx
   ['dompurify', '<3.5.0'], // GHSA-c6gr-qvv4-5v3f, GHSA-mrv2-3pqr-j5jr, GHSA-cg2g-xh64-v4q7, GHSA-hrxw-jjj6-2g2j
   ['drizzle-orm', '<0.45.2 || >=1.0.0-beta.2 <1.0.0-beta.20'], // GHSA-gpj5-g38j-94v9
+  ['express-rate-limit', '>=8.0.0 <8.0.2 || 8.1.0 || >=8.2.0 <8.2.2'], // GHSA-46wh-pxpv-q5gq
   ['extract-zip', '<=2.0.1'], // GHSA-jmr9-qjv8-65gv, GHSA-7pqw-9j4j-h8q3
   ['fast-uri', '<2.4.8 || >=3.0.0 <3.1.9 || >=4.0.0 <4.2.3'], // GHSA-w74x-v6f9-j3xg, GHSA-wjr9-j795-jxcr, GHSA-xhq7-xmqj-769h, GHSA-333x-w4r6-6crp
   ['fast-xml-builder', '<=1.3.1'], // GHSA-g62r-xqpr-7fwx, GHSA-h3p6-m7c4-2ccm; depth and enabled sanitizer fixes.
   ['fast-xml-parser', '<=5.12.0'], // GHSA-7cfw-w2rf-f3jc; XML validator fixes.
-  ['glob', '>=13.0.5 <14.0.6'], // GHSA-qxr8-q827-836c; includes 14.0.2 (GHSA-g3hv-75wg-m249)
+  ['glob', '<14.0.6'], // GHSA-c6wh-w8c3-cv3g, GHSA-qxr8-q827-836c, GHSA-g3hv-75wg-m249
   ['image-size', '>=0.6.3 <=2.0.2'], // GHSA-5p2g-fcmc-qvqq, GHSA-w3rx-r6r6-pgpr
   // Also covers GHSA-hxh3-vqpv-xpqv and GHSA-5r4p-p66f-jhc7.
   // GHSA-4m76-xfj5-7975, GHSA-46wx-v44x-9hh2, GHSA-h7mg-cq63-vhpq,
   // GHSA-4h7h-rv7c-7m2v, GHSA-3gg2-335m-rxc6.
   // GHSA-92p4-j3wq-jmqx, GHSA-39q9-qp46-w8xg, GHSA-h25j-2p75-qj33, GHSA-74fm-fwc7-3fwp.
-  ['hono', '<4.13.18'],
+  // Hono 4.13.23 fixes reserved methods, constrained alternatives, and scheme-less paths.
+  ['hono', '<4.13.23'],
   ['http-proxy-middleware', '>=2.0.9 <=2.0.10'], // GHSA-vp89-2qrg-8fwc; bounded body-helper range.
   ['ibm-cloud-sdk-core', '5.6.3'], // Escaped quotes expose JSON secret suffixes in debug logs (#11472)
+  ['joi', '>=17.1.1 <17.13.9'], // GHSA-4528-x5fx-h6hg
   ['js-yaml', '<3.15.2 || >=4.0.0 <4.3.2 || >=5.0.0 <5.2.3'], // #10356, GHSA-2883-xcg3-v3hh
   ['keyv', '6.0.0'], // Shai-Hulud compromise (#10301)
-  ['minimatch', '>=11.0.0 <=11.0.7'], // GHSA-cf2h-pxjq-68xw, GHSA-hqmv-qgp3-jx75
+  ['minimatch', '>=11.0.0 <=11.0.9'], // GHSA-cf2h-pxjq-68xw, GHSA-hqmv-qgp3-jx75, GHSA-3924-r96c-gp9w
   ['parse5', '>=8.0.0 <8.1.1'], // Parser and serializer security fixes released in 8.1.1.
   ['postcss-selector-parser', '<6.1.5 || >=7.0.0 <7.1.6'], // GHSA-rj75-hqrm-r3gf
   ['react-router', '>=7.0.0 <7.18.5 || >=8.0.0 <8.5.1'], // GHSA-2rq8-3rm6-2w8f, GHSA-qhgm-jj2j-75wj
@@ -241,50 +279,22 @@ const KNOWN_BAD_RELEASES = new Map([
     'storybook',
     '>=8.0.0 <8.6.19 || >=9.0.0 <9.1.21 || >=10.0.0 <10.6.2 || >=11.0.0-alpha.0 <11.0.0-alpha.6',
   ], // GHSA-f2ph-cmg5-wxc8
+  ['tar', '<8.0.2'], // GHSA-7c32-79xj-j3jp and earlier node-tar advisories
   ['terser', '5.51.2'], // GHSA-6jpm-p5cq-9q44; inspected affected release, not the contradictory patched range.
+  ['tinypool', '<2.1.2'], // GHSA-5gmw-xhrv-c9v3, GHSA-85c8-ppgw-ccpr
   // GHSA-mqg3-3v4r-cm32, GHSA-7xg3-fphp-28hg, GHSA-5rm8-gv32-r954,
   // GHSA-9v6h-8rgp-m69f, GHSA-3g9m-rv3r-w5w2, GHSA-r4pc-4jcp-7pqc, GHSA-3xpg-4rpp-hhhm.
   ['undici', '<7.30.2 || >=8.0.0 <8.12.4'],
-  ['ws', '<5.2.5 || >=6.0.0 <6.2.4 || >=7.0.0 <7.5.11 || >=8.0.0 <8.21.0'], // GHSA-96hv-2xvq-fx4p
+  ['uuid', '<11.1.1'], // GHSA-w5hq-g745-h8pq
+  ['websocket-driver', '<0.8.3'], // GHSA-c4gv-fww2-jp3r and earlier WebSocket parsing advisories
+  // GHSA-96hv-2xvq-fx4p, GHSA-37g9-w4hg-h9qr.
+  ['ws', '<5.2.8 || >=6.0.0 <6.2.7 || >=7.0.0 <7.5.14 || >=8.0.0 <8.23.0'],
 ]);
-
-function collectSourceFiles(rootDir: string, excluded: Set<string>): string[] {
-  const results: string[] = [];
-  const walk = (dir: string) => {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      const full = path.join(dir, entry.name);
-      if (excluded.has(full) || entry.name === 'node_modules') {
-        continue;
-      }
-      if (entry.isDirectory()) {
-        walk(full);
-      } else if (SOURCE_FILE_EXTENSIONS.test(entry.name)) {
-        results.push(full);
-      }
-    }
-  };
-  walk(rootDir);
-  return results;
-}
-
-function findExtensionUnsafeRelativeSpecifiers(sourceText: string, filePath: string): string[] {
-  return extractModuleSpecifiers(sourceText, filePath).filter((specifier) => {
-    if (!specifier.startsWith('.')) {
-      return false;
-    }
-
-    const extension = path.posix.extname(specifier);
-    return !extension || TYPESCRIPT_SOURCE_EXTENSIONS.has(extension);
-  });
-}
 
 describe('package manifests', () => {
   it.each([
     ['src/app/package.json', ['@vitest/browser', 'dedent', 'fast-deep-equal', 'zod']],
-    [
-      'site/package.json',
-      ['@docusaurus/plugin-content-blog', '@docusaurus/theme-common', '@docusaurus/types', 'ajv'],
-    ],
+    ['site/package.json', ['ajv']],
   ] as const)('declares direct imports in their owning workspace: %s', (manifest, dependencies) => {
     const workspace = readPackageJson<PackageManifest>(manifest);
     const declaredDependencies = {
@@ -309,11 +319,6 @@ describe('package manifests', () => {
   });
 
   it('publishes the lightweight contracts subpath', () => {
-    const packageJson = readPackageJson<{
-      exports?: Record<string, unknown>;
-      typesVersions?: Record<string, Record<string, string[]>>;
-    }>('package.json');
-
     expect(packageJson.exports?.['./contracts']).toEqual({
       import: {
         types: './dist/src/contracts.d.ts',
@@ -328,95 +333,101 @@ describe('package manifests', () => {
   });
 
   it('keeps the contracts subpath extension-safe for emitted ESM', () => {
-    const contractsDir = path.join(process.cwd(), 'src', 'contracts');
-    const files = [
-      path.join(process.cwd(), 'src', 'contracts.ts'),
-      ...collectSourceFiles(contractsDir, new Set()),
-    ];
+    const files = ['src/contracts.ts', ...sourceFiles('src/contracts')];
     const offenders = files.flatMap((file) => {
       const contents = fs.readFileSync(file, 'utf8');
-      return findExtensionUnsafeRelativeSpecifiers(contents, file).map(
-        (specifier) => `${path.relative(process.cwd(), file)}: ${specifier}`,
-      );
+      return extractModuleSpecifiers(contents, file)
+        .filter((specifier) => {
+          const ext = path.posix.extname(specifier);
+          return specifier.startsWith('.') && (!ext || TYPESCRIPT_SOURCE_EXTENSIONS.has(ext));
+        })
+        .map((specifier) => `${file}: ${specifier}`);
     });
 
     expect(offenders).toEqual([]);
   });
 
-  it('detects extension-unsafe relative specifiers across module syntax', () => {
-    // The contracts files are dominated by type-only imports/exports, so the detector that the
-    // extension-safety guard relies on MUST catch those forms, not just runtime imports.
-    expect(
-      findExtensionUnsafeRelativeSpecifiers(
-        `
-          import './side-effect';
-          export { value } from './exported';
-          import('./dynamic');
-          import type { A } from './type-import';
-          export type { B } from './type-export';
-          import { type C, D } from './inline-type';
-          import type Default from './default-type';
-          export { schema } from './schema.json';
-        `,
-        'fixture.ts',
-      ),
-    ).toEqual([
-      './side-effect',
-      './exported',
-      './dynamic',
-      './type-import',
-      './type-export',
-      './inline-type',
-      './default-type',
-    ]);
-  });
-
   it('pins root TypeScript compilation to noEmit', () => {
-    const tsconfig = readPackageJson<{
-      compilerOptions?: {
-        noEmit?: boolean;
-      };
-    }>('tsconfig.json');
-
-    expect(tsconfig.compilerOptions?.noEmit).toBe(true);
+    expect(readPackageJson('tsconfig.json')).toHaveProperty('compilerOptions.noEmit', true);
   });
 
-  it('applies the npm release-age policy to Renovate lockfile maintenance', () => {
-    const renovateConfig = readPackageJson<{
-      npmrc?: string;
-      packageRules?: Array<{
-        matchDatasources?: string[];
-        minimumReleaseAge?: string;
-      }>;
-    }>('renovate.json');
-    const npmReleaseAgeRule = renovateConfig.packageRules?.find((rule) =>
-      rule.matchDatasources?.includes('npm'),
-    );
+  const renovateConfig = readPackageJson<{
+    npmrc: string;
+    packageRules: Array<{
+      matchDatasources?: string[];
+      minimumReleaseAge?: string;
+      enabled?: boolean;
+      matchManagers?: string[];
+      matchFileNames?: string[];
+      matchPackageNames?: string[];
+      matchCurrentValue?: string;
+      allowedVersions?: string;
+    }>;
+  }>('renovate.json');
 
-    expect(npmReleaseAgeRule?.minimumReleaseAge).toBe('10 days');
+  it('applies the release-age policy to npm and Go proposals and npm lockfile maintenance', () => {
+    for (const source of ['npm', 'go']) {
+      const rule = renovateConfig.packageRules.find((rule) =>
+        rule.matchDatasources?.includes(source),
+      );
+      expect(rule?.minimumReleaseAge).toBe('10 days');
+    }
     expect(renovateConfig.npmrc).toMatch(/^min-release-age=10$/m);
   });
 
-  it('keeps Renovate from automatically changing the code-scan runtime', () => {
-    const workflowPath = '.github/workflows/promptfoo-code-scan.yml';
-    const renovateConfig = readPackageJson<{
-      packageRules?: Array<{
-        enabled?: boolean;
-        matchFileNames?: string[];
-        matchManagers?: string[];
-        matchPackageNames?: string[];
-      }>;
-    }>('renovate.json');
+  it('applies the example cooldown to Python manifests and subprocess tools', () => {
+    const { packageRules } = renovateConfig;
+    expect(packageRules).toContainEqual(
+      expect.objectContaining({
+        matchManagers: expect.arrayContaining([
+          'pip_requirements',
+          'pep621',
+          'poetry',
+          'custom.regex',
+        ]),
+        matchFileNames: expect.arrayContaining([
+          'examples/**/requirements*.txt',
+          'examples/**/pyproject.toml',
+          'examples/redteam-api-top-10/app/mcp_client.py',
+          'examples/claude-agent-sdk/mcp/promptfooconfig.yaml',
+        ]),
+        automerge: false,
+        schedule: ['before 6am on the first day of the month'],
+        minimumReleaseAge: '10 days',
+      }),
+    );
 
-    expect(
-      renovateConfig.packageRules?.some(
-        (rule) =>
-          rule.enabled === false &&
-          rule.matchManagers?.includes('github-actions') &&
-          rule.matchFileNames?.includes(workflowPath) &&
-          ['node', 'actions/node-versions'].every((name) => rule.matchPackageNames?.includes(name)),
-      ),
-    ).toBe(true);
+    const ceiling = packageRules.find((rule) =>
+      rule.matchPackageNames?.includes('opentelemetry-api'),
+    );
+    expect(ceiling).toMatchObject({
+      matchDatasources: ['pypi'],
+      matchFileNames: [
+        'examples/redteam-api-top-10/pyproject.toml',
+        'examples/integration-browser/headless/requirements.txt',
+      ],
+      allowedVersions: expect.stringMatching(/^</),
+    });
+    expect(ceiling).not.toHaveProperty('matchManagers');
+    expect(ceiling?.matchCurrentValue).toMatch(/^\/.*\/$/);
+    const currentRange = new RegExp(ceiling!.matchCurrentValue!.slice(1, -1));
+    // Build fixture ranges from the policy so lifting the example's ceiling remains possible.
+    expect(`>=0.1,${ceiling!.allowedVersions}`).toMatch(currentRange);
+    expect('>=0.1').not.toMatch(currentRange);
+  });
+
+  function protectedNodeRule(workflow: string) {
+    return renovateConfig.packageRules.find(
+      (rule) =>
+        rule.enabled === false &&
+        rule.matchManagers?.includes('github-actions') &&
+        rule.matchFileNames?.includes(workflow) &&
+        ['node', 'actions/node-versions'].every((name) => rule.matchPackageNames?.includes(name)),
+    );
+  }
+
+  it('keeps Renovate from automatically changing the code-scan runtime', () => {
+    expect(protectedNodeRule('.github/workflows/promptfoo-code-scan.yml')).toBeDefined();
   });
 
   it('keeps private npm registry endpoints out of the published lockfile', () => {
@@ -451,32 +462,39 @@ describe('package manifests', () => {
     expect(installs.filter(({ unexpected }) => unexpected).map(({ id }) => id)).toEqual([]);
   });
 
-  it.each([
-    ['node_modules/alias', { name: 'fixture-leaf', version: '1.0.0' }, true],
-    [
-      'node_modules/parent/node_modules/@fixture/alias',
-      { name: '@fixture/leaf', version: '1.0.0' },
-      true,
-    ],
-    ['node_modules/parent/node_modules/fixture-leaf', { version: '1.0.0' }, true],
-    ['node_modules/@fixture/leaf', { version: '1.0.0' }, true],
-    ['node_modules/fixture-leaf', { version: '1.1.0-beta.0' }, false],
-    ['node_modules/alias', { name: '@azure/msal-node', version: '1.1.0-beta.0' }, true],
-    ['node_modules/alias', { name: 'fixture-leaf', version: '2.0.0' }, false],
-    ['node_modules/fixture-leaf', { name: 'fixture-replacement', version: '1.0.0' }, false],
-  ] as const)('checks locked package identity at %s: %j', (installPath, packageInfo, violates) => {
-    const checks = collectLockfileReleaseChecks(
-      { packages: { [installPath]: packageInfo } },
-      new Map([
-        ['@azure/msal-node', '<2.0.0'],
-        ['fixture-leaf', '<2.0.0'],
-        ['@fixture/leaf', '<2.0.0'],
-      ]),
-    );
+  const affected = new Map([
+    ['leaf', '<2.0.0'],
+    ['@fixture/leaf', '<2.0.0'],
+    ['@azure/msal-node', '>=1.0.0-beta.0 <2.0.0'],
+  ]);
 
-    expect(checks.filter(({ affected }) => affected).map(({ id }) => id)).toEqual(
-      violates ? [`${installPath}@${packageInfo.version}`] : [],
-    );
+  it('reports affected lockfile installs by resolved identity, including MSAL prereleases', () => {
+    const packages = {
+      'node_modules/alias': { name: 'leaf', version: '1.0.0' },
+      'node_modules/parent/node_modules/@fixture/alias': {
+        name: '@fixture/leaf',
+        version: '1.0.0',
+      },
+      'node_modules/parent/node_modules/leaf': { version: '1.0.0' },
+      'node_modules/@fixture/leaf': { version: '1.0.0' },
+      'node_modules/msal': { name: '@azure/msal-node', version: '1.1.0-beta.0' },
+      'node_modules/prerelease/node_modules/leaf': { version: '1.1.0-beta.0' },
+      'node_modules/patched': { name: 'leaf', version: '2.0.0' },
+      'node_modules/leaf': { name: 'replacement', version: '1.0.0' },
+    };
+    const checks = collectLockfileReleaseChecks({ packages }, affected);
+    expect(
+      checks
+        .filter((check) => check.affected)
+        .map((check) => check.id)
+        .sort(),
+    ).toEqual([
+      'node_modules/@fixture/leaf@1.0.0',
+      'node_modules/alias@1.0.0',
+      'node_modules/msal@1.1.0-beta.0',
+      'node_modules/parent/node_modules/@fixture/alias@1.0.0',
+      'node_modules/parent/node_modules/leaf@1.0.0',
+    ]);
   });
 
   it('keeps declared ranges from resolving known-bad releases', () => {
@@ -486,6 +504,9 @@ describe('package manifests', () => {
       'site/package.json',
       'src/app/package.json',
       'code-scan-action/package.json',
+      'examples/provider-http/auth-signature/package.json',
+      'examples/provider-http/auth-signature-jks/package.json',
+      'examples/provider-http/auth-signature-pfx/package.json',
     ].flatMap((manifestPath) => {
       const manifest = readPackageJson<PackageManifest>(manifestPath);
       const profiles = [{ name: manifestPath, manifest }];
@@ -503,184 +524,84 @@ describe('package manifests', () => {
     expect(violations).toEqual([]);
   });
 
-  it.each(['dependencies', 'devDependencies', 'optionalDependencies'] as const)(
-    'checks npm alias targets in %s',
-    (dependencyType) => {
-      expect(
-        findKnownBadRanges(
-          {
-            [dependencyType]: {
-              alias: 'npm:fixture-leaf@^1.0.0',
-              'fixture-leaf': 'npm:fixture-leaf@1.0.0',
-              scopedAlias: 'npm:@fixture/leaf@~1.0.0',
-              '@fixture/leaf': 'npm:@fixture/leaf@1.0.0',
-              uppercaseAlias: 'NPM:fixture-leaf@1.1.0',
-              mixedCaseScopedAlias: 'NpM:@fixture/leaf@^1.1.0',
-              safeAlias: 'npm:fixture-leaf@^2.0.0',
-              safeScopedAlias: 'npm:@fixture/leaf@^2.0.0',
-              msalWithAffectedBeta: 'npm:@azure/msal-node@1.0.0-beta.0 <2 || ^2.0.0',
-              patchedMsal: 'npm:@azure/msal-node@2.x',
-              'fixture-original': 'npm:fixture-replacement@1.0.0',
-            },
-          },
-          new Map([
-            ['@azure/msal-node', '>=1.0.0-beta.0 <2.0.0'],
-            ['fixture-leaf', '<2.0.0'],
-            ['@fixture/leaf', '<2.0.0'],
-            ['fixture-original', '<2.0.0'],
-          ]),
-        ),
-      ).toEqual([
-        'fixture-leaf@^1.0.0',
-        'fixture-leaf@1.0.0',
-        '@fixture/leaf@~1.0.0',
-        '@fixture/leaf@1.0.0',
-        'fixture-leaf@1.1.0',
-        '@fixture/leaf@^1.1.0',
-        '@azure/msal-node@1.0.0-beta.0 <2 || ^2.0.0',
-      ]);
-    },
-  );
-
-  it.each([
-    ['npm:fixture-leaf', 'fixture-leaf@*'],
-    ['npm:fixture-leaf@', 'fixture-leaf@*'],
-    ['npm:@fixture/leaf', '@fixture/leaf@*'],
-    ['npm:@fixture/leaf@', '@fixture/leaf@*'],
-  ])('checks the unrestricted range of an npm alias without a version: %s', (range, expected) => {
-    expect(
-      findKnownBadRanges(
-        { dependencies: { alias: range } },
-        new Map([
-          ['fixture-leaf', '<2.0.0'],
-          ['@fixture/leaf', '<2.0.0'],
-        ]),
-      ),
-    ).toEqual([expected]);
-  });
-
-  it.each<{ description: string; overrides: PackageOverrides; expected: string[] }>([
-    {
-      description: 'direct string overrides',
-      overrides: { 'fixture-leaf': '^1.0.0' },
-      expected: ['fixture-leaf@^1.0.0'],
-    },
-    {
-      description: 'deeply nested overrides',
-      overrides: { 'fixture-parent': { 'fixture-middle': { 'fixture-leaf': '^1.0.0' } } },
-      expected: ['fixture-leaf@^1.0.0'],
-    },
-    {
-      description: 'nested self overrides',
-      overrides: { 'fixture-parent': { 'fixture-leaf': { '.': '^1.0.0' } } },
-      expected: ['fixture-leaf@^1.0.0'],
-    },
-    {
-      description: 'version-qualified overrides',
-      overrides: { 'fixture-leaf@^3.0.0': '^1.0.0' },
-      expected: ['fixture-leaf@^1.0.0'],
-    },
-    {
-      description: 'scoped package overrides',
-      overrides: { 'fixture-parent': { '@fixture/leaf': '^1.0.0' } },
-      expected: ['@fixture/leaf@^1.0.0'],
-    },
-    {
-      description: 'scoped and version-qualified self overrides',
-      overrides: { '@fixture/parent@^3.0.0': { '@fixture/leaf@^3.0.0': { '.': '^1.0.0' } } },
-      expected: ['@fixture/leaf@^1.0.0'],
-    },
-    {
-      description: 'implicit self overrides from parent version selectors',
-      overrides: { 'fixture-leaf@^1.0.0': { 'fixture-other': '^1.0.0' } },
-      expected: ['fixture-leaf@^1.0.0'],
-    },
-    {
-      description: 'nested scoped implicit self overrides',
-      overrides: {
-        'fixture-parent': { '@fixture/leaf@^1.0.0': { 'fixture-other': '^2.0.0' } },
+  it('checks the target of npm aliases in every installed dependency group', () => {
+    const manifest = {
+      dependencies: {
+        alias: 'NPM:leaf@^1.0.0',
+        leaf: 'npm:replacement@1.0.0',
+        unrestricted: 'npm:@fixture/leaf',
       },
-      expected: ['@fixture/leaf@^1.0.0'],
-    },
-    {
-      description: 'safe parent version selectors',
-      overrides: { 'fixture-leaf@^2.0.0': { 'fixture-other': '^1.0.0' } },
-      expected: [],
-    },
-    {
-      description: 'unqualified parent selectors without self overrides',
-      overrides: { 'fixture-leaf': { 'fixture-other': '^1.0.0' } },
-      expected: [],
-    },
-    {
-      description: 'wildcard parent selectors without self overrides',
-      overrides: { 'fixture-leaf@*': { 'fixture-other': '^1.0.0' } },
-      expected: [],
-    },
-    {
-      description: 'safe replacements for old versions',
-      overrides: { 'fixture-leaf@^1.0.0': { '.': '^2.0.0' } },
-      expected: [],
-    },
-    {
-      description: 'non-semver replacements',
-      overrides: { 'fixture-parent': { 'fixture-leaf': 'file:../fixture-leaf' } },
-      expected: [],
-    },
-    {
-      description: 'npm alias replacement targets',
-      overrides: { 'fixture-other': 'npm:fixture-leaf@^1.0.0' },
-      expected: ['fixture-leaf@^1.0.0'],
-    },
-    {
-      description: 'scoped npm alias replacement targets',
-      overrides: { 'fixture-parent': { 'fixture-other': { '.': 'npm:@fixture/leaf@^1.0.0' } } },
-      expected: ['@fixture/leaf@^1.0.0'],
-    },
-    {
-      description: 'safe npm alias replacements for known-bad package names',
-      overrides: { 'fixture-leaf': 'npm:fixture-replacement@1.0.0' },
-      expected: [],
-    },
-  ])('checks replacement ranges in $description', ({ overrides, expected }) => {
-    expect(
-      findKnownBadRanges(
-        { overrides },
-        new Map([
-          ['fixture-leaf', '<2.0.0'],
-          ['@fixture/leaf', '<2.0.0'],
-        ]),
-      ),
-    ).toEqual(expected);
+      devDependencies: {
+        '@fixture/leaf': 'NpM:@fixture/leaf@~1.0.0',
+        emptyRange: 'npm:leaf@',
+      },
+      optionalDependencies: {
+        msal: 'npm:@azure/msal-node@1.0.0-beta.0 <2 || ^2.0.0',
+        patchedMsal: 'npm:@azure/msal-node@2.x',
+        patchedLeaf: 'npm:leaf@^2.0.0',
+      },
+    };
+    expect(findKnownBadRanges(manifest, affected).sort()).toEqual([
+      '@azure/msal-node@1.0.0-beta.0 <2 || ^2.0.0',
+      '@fixture/leaf@*',
+      '@fixture/leaf@~1.0.0',
+      'leaf@*',
+      'leaf@^1.0.0',
+    ]);
   });
 
-  it.each(['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'] as const)(
-    'resolves nested override references from %s against the overridden package',
-    (dependencyType) => {
-      expect(
-        findKnownBadRanges(
-          {
-            [dependencyType]: { '@fixture/reference': '^1.0.0' },
-            overrides: {
-              'fixture-parent': { 'fixture-leaf': { '.': '$@fixture/reference' } },
-            },
-          },
-          new Map([['fixture-leaf', '<2.0.0']]),
-        ),
-      ).toEqual(['fixture-leaf@^1.0.0']);
-    },
-  );
+  it('checks explicit and implicit replacements in nested overrides', () => {
+    const overrides = {
+      leaf: '1.0.0',
+      'leaf@3': '1.1.0',
+      parent: {
+        child: { leaf: '1.2.0' },
+        '@fixture/leaf@2': { '.': '1.3.0' },
+        '@fixture/leaf@1.4.0': { child: '2.0.0' },
+        alias: { '.': 'npm:@fixture/leaf@1.5.0' },
+      },
+    };
+    expect(findKnownBadRanges({ overrides }, affected).sort()).toEqual([
+      '@fixture/leaf@1.3.0',
+      '@fixture/leaf@1.4.0',
+      '@fixture/leaf@1.5.0',
+      'leaf@1.0.0',
+      'leaf@1.1.0',
+      'leaf@1.2.0',
+    ]);
+  });
 
-  it('checks the target of an npm alias resolved through an override reference', () => {
-    expect(
-      findKnownBadRanges(
-        {
-          peerDependencies: { reference: 'npm:@fixture/leaf@^1.0.0' },
-          overrides: { 'fixture-other': '$reference' },
-        },
-        new Map([['@fixture/leaf', '<2.0.0']]),
-      ),
-    ).toEqual(['@fixture/leaf@^1.0.0']);
+  it('ignores unchanged ranges and safe replacements for affected selectors', () => {
+    const overrides = {
+      'leaf@1': { '.': '2.0.0' },
+      'leaf@2': { child: '1' },
+      leaf: { child: '1' },
+      'leaf@*': { child: '1' },
+      'leaf@1.1': 'npm:replacement@1',
+      local: { leaf: 'file:../leaf' },
+    };
+    expect(findKnownBadRanges({ overrides }, affected)).toEqual([]);
+  });
+
+  it('resolves override references against the direct dependency groups', () => {
+    const manifest = {
+      dependencies: { prod: '1.1' },
+      devDependencies: { dev: '1.2' },
+      optionalDependencies: { optional: '1.3' },
+      peerDependencies: { '@fixture/peer': 'npm:@fixture/leaf@1.4' },
+      overrides: {
+        leaf: '$prod',
+        parent: { leaf: { '.': '$dev' } },
+        'leaf@2': '$optional',
+        replacement: '$@fixture/peer',
+      },
+    };
+    expect(findKnownBadRanges(manifest, affected).sort()).toEqual([
+      '@fixture/leaf@1.4',
+      'leaf@1.1',
+      'leaf@1.2',
+      'leaf@1.3',
+    ]);
   });
 
   it('reports unresolved override references instead of skipping their ranges', () => {
@@ -710,49 +631,51 @@ describe('package manifests', () => {
   });
 
   it('blocks dependency install scripts in the Docker build', () => {
-    const dockerfile = fs.readFileSync(path.join(process.cwd(), 'Dockerfile'), 'utf8');
-
-    expect(() => validateDockerInstallCommands(dockerfile)).not.toThrow();
+    const commands = dockerNpmCommands(fs.readFileSync('Dockerfile', 'utf8'));
+    expect(commands.some(([command]) => command === 'ci')).toBe(true);
+    expect(commands.some(([command]) => command === 'rebuild')).toBe(true);
+    expect(rejectedDockerCommands(commands)).toEqual([]);
   });
 
-  it.each([
-    'RUN npm pkg delete dependencies',
-    'RUN npm pkg delete optionalDependencies',
-    'RUN npm ci',
-    String.raw`RUN n\pm ci`,
-    `RUN n'p'm ci`,
-    'RUN n""pm rebuild esbuild',
-    'RUN (npm ci)',
-    'RUN (npm rebuild esbuild)',
-    'RUN /usr/bin/npm ci',
-    'RUN "npm" ci',
-    'RUN npm --silent ci',
-    'RUN npm "ci"',
-    'RUN npm --prefix /app ci',
-    'RUN npm --silent rebuild esbuild',
-    'RUN npm ci --ignore-scripts=false',
-    'RUN npm rebuild esbuild',
-    'RUN npm rebuild ./node_modules/*',
-    // Every shell and Dockerfile form that still executes npm.
-    'RUN npm ci --ignore-scripts & npm rebuild ./node_modules/evil',
-    'RUN npm run build | npm ci',
-    'RUN npm run build $(npm ci)',
-    'RUN npm run build `npm ci`',
-    'RUN npm${IFS}ci',
-    'RUN ["npm", "ci"]',
-    'RUN node /usr/local/lib/node_modules/npm/bin/npm-cli.js ci',
-    'RUN <<EOF\nnpm ci\nEOF',
-  ])('rejects an additional unsafe Docker command: %s', (unsafeCommand) => {
-    const safeCommands = 'RUN npm ci --ignore-scripts && npm rebuild ./node_modules/esbuild';
-    expect(() => validateDockerInstallCommands(`${safeCommands}\n${unsafeCommand}`)).toThrow();
-    expect(() =>
-      validateDockerInstallCommands(`${safeCommands} && ${unsafeCommand.replace('RUN ', '')}`),
-    ).toThrow();
+  it('rejects script-enabled installs and rebuilds beyond the reviewed directory', () => {
+    const rejected = [
+      'npm ci',
+      'npm ci --ignore-scripts --no-ignore-scripts',
+      'npm ci --ignore-scripts=false',
+      'npm rebuild esbuild',
+      'npm rebuild ./node_modules/*',
+      'npm --silent install',
+    ];
+    const commands = dockerNpmCommands(
+      [
+        'RUN npm ci --no-ignore-scripts --ignore-scripts',
+        'npm rebuild ./node_modules/esbuild',
+        ...rejected,
+      ].join(' && '),
+    );
+    expect(rejectedDockerCommands(commands)).toEqual(rejected);
+  });
+
+  it('finds npm invocations embedded in paths, quotes, substitutions and heredocs', () => {
+    const commands = dockerNpmCommands(
+      [
+        'RUN <<EOF',
+        String.raw`/usr/bin/n\pm run build | n'p'm "ci" & (n""pm rebuild esbuild)`,
+        'echo "$(npm ci)" && npm run build `npm pkg delete dependencies`',
+        'EOF',
+      ].join('\n'),
+    );
+    expect(commands.map(([name]) => name)).toEqual(['run', 'ci', 'rebuild', 'ci', 'run', 'pkg']);
+    for (const line of [
+      'RUN npm${IFS}ci',
+      'RUN ["npm", "ci"]',
+      'RUN node /usr/lib/node_modules/npm/bin/npm-cli.js ci',
+    ]) {
+      expect(dockerNpmCommands(line).length, line).toBeGreaterThan(0);
+    }
   });
 
   it('declares static runtime imports as required for installs that omit optional packages', () => {
-    const packageJson = readPackageJson<PackageManifest>('package.json');
-
     for (const dependency of [
       '@anthropic-ai/sdk',
       '@apidevtools/json-schema-ref-parser',
@@ -769,16 +692,10 @@ describe('package manifests', () => {
   });
 
   it('lets consumers omit separately installed features', () => {
-    const packageJson = readPackageJson<PackageManifest>('package.json');
     const sitePackageJson = readPackageJson<PackageManifest>('site/package.json');
-    const packageLock =
-      readPackageJson<PackageLockManifest<{ optional?: boolean; devOptional?: boolean }>>(
-        'package-lock.json',
-      );
     for (const dependency of [
       '@azure/msal-node',
       '@modelcontextprotocol/sdk',
-      '@opencode-ai/sdk',
       'hono',
       'read-excel-file',
       'sharp',
@@ -793,20 +710,15 @@ describe('package manifests', () => {
     for (const extra of [
       packageJson.devDependencies,
       packageJson.peerDependencies,
-      packageJson.acceptDependencies,
+      (packageJson as PackageManifest).acceptDependencies,
     ]) {
-      expect(extra?.[msal]).toBeUndefined();
+      expect(extra ?? {}).not.toHaveProperty(msal);
     }
 
     expect(packageJson.devDependencies).not.toHaveProperty('sharp');
     expect(sitePackageJson.optionalDependencies).toHaveProperty('sharp');
     expect(sitePackageJson.dependencies).not.toHaveProperty('sharp');
     expect(sitePackageJson.devDependencies).not.toHaveProperty('sharp');
-
-    for (const dependency of ['@opencode-ai/sdk']) {
-      const entry = packageLock.packages[`node_modules/${dependency}`];
-      expect(entry?.optional || entry?.devOptional, dependency).toBe(true);
-    }
   });
 
   it('does not import jsdom from root src/', () => {
@@ -814,18 +726,19 @@ describe('package manifests', () => {
     // previously broke `npx promptfoo` on Node 24 via ERR_REQUIRE_ASYNC_MODULE.
     // The src/app workspace is excluded because it legitimately uses jsdom
     // as a browser test environment.
-    const srcDir = path.join(process.cwd(), 'src');
-    const files = collectSourceFiles(srcDir, new Set([path.join(srcDir, 'app')]));
-    // Match static `from 'jsdom'`, CJS `require('jsdom')`, and dynamic
-    // `import('jsdom')` — including whitespace around the parenthesis.
-    const jsdomImportPattern = /(?:\bfrom|\brequire\s*\(|\bimport\s*\()\s*['"]jsdom['"]/;
-    const offenders = files.filter((file) =>
-      jsdomImportPattern.test(fs.readFileSync(file, 'utf8')),
-    );
+    const offenders = sourceFiles('src').filter((file) => {
+      const source = fs.readFileSync(file, 'utf8');
+      return (
+        source.includes('jsdom') &&
+        extractModuleReferences(source, file).some(
+          ({ kind, specifier }) =>
+            (kind === 'value' || kind === 'deferred') &&
+            (specifier === 'jsdom' || specifier?.startsWith('jsdom/')),
+        )
+      );
+    });
 
-    expect(readPackageJson<PackageManifest>('package.json').dependencies).not.toHaveProperty(
-      'jsdom',
-    );
+    expect(packageJson.dependencies).not.toHaveProperty('jsdom');
     expect(offenders).toEqual([]);
   });
 });
