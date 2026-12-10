@@ -62,7 +62,7 @@ Use `GET /api/v1/webhooks/event-types` to list the events supported by your inst
 
 ### Webhook Payload Structure
 
-Each JSON payload contains `event`, `timestamp`, and `data`. Issue events include the issue's current state. They can also include `userId` and event-specific `eventData`. This example omits issue history and other metadata.
+Each JSON payload contains `event`, `timestamp`, and `data`. For issue events, use `data.issue` to see the current state. When present, `data.eventData` can describe what changed and `data.userId` identifies who made the change. This example omits issue history and other metadata.
 
 ```json
 {
