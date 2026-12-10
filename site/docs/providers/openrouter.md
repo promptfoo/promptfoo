@@ -5,7 +5,7 @@ description: "Access 300+ models through OpenRouter's unified API gateway with c
 
 # OpenRouter
 
-[OpenRouter](https://openrouter.ai/) provides a unified interface for accessing various LLM APIs, including models from OpenAI, Meta, Perplexity, and others. It follows the OpenAI API format - see our [OpenAI provider documentation](/docs/providers/openai/) for base API details.
+[OpenRouter](https://openrouter.ai/) provides a unified interface for accessing LLM APIs, including models from OpenAI, Meta, Perplexity, and others. It follows the OpenAI API format - see our [OpenAI provider documentation](/docs/providers/openai/) for base API details.
 
 ## Setup
 
