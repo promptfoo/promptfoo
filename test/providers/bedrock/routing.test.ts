@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  getBedrockRuntimeModelError,
+  getBedrockModelRouteError,
   getBedrockTextRoute,
 } from '../../../src/providers/bedrock/routing';
 
@@ -18,12 +18,12 @@ describe.each(['runtime-chat', 'runtime-responses'] as const)('%s profile valida
         id,
         `arn:aws:bedrock:us-east-1:123456789012:inference-profile/${id}`,
       ]) {
-        expect(getBedrockRuntimeModelError(mode, selector)).toContain('a system inference profile');
+        expect(getBedrockModelRouteError(mode, selector)).toContain('a system inference profile');
       }
     }
     for (const id of [model, `us.${model}`]) {
       expect(
-        getBedrockRuntimeModelError(mode, `arn:aws:bedrock:us-east-1::foundation-model/${id}`),
+        getBedrockModelRouteError(mode, `arn:aws:bedrock:us-east-1::foundation-model/${id}`),
       ).toContain('a system inference profile');
     }
   });
@@ -34,11 +34,11 @@ describe.each(['runtime-chat', 'runtime-responses'] as const)('%s profile valida
     'openai.gpt-daybreak-blue-5.6-sol',
     'arn:aws:bedrock:us-east-1:123456789012:inference-profile/global.openai.gpt-daybreak-blue-5.6-sol',
   ])('redirects the Mantle-only ID %s', (model) => {
-    expect(getBedrockRuntimeModelError(mode, model)).toContain('Mantle provider');
+    expect(getBedrockModelRouteError(mode, model)).toContain('Mantle provider');
   });
 
   it.each(['us-gov', 'in'])('rejects the %s profile for a model without one', (prefix) => {
-    expect(getBedrockRuntimeModelError(mode, prefix + '.openai.gpt-5.6-sol')).toContain(
+    expect(getBedrockModelRouteError(mode, prefix + '.openai.gpt-5.6-sol')).toContain(
       'a system inference profile',
     );
   });
@@ -61,9 +61,9 @@ describe.each(['runtime-chat', 'runtime-responses'] as const)('%s profile valida
     'global.xai.grok-4.7',
   ])('accepts supported profile %s and its system ARN', (model) => {
     const region = model.startsWith('in.') ? 'ap-south-1' : 'us-east-1';
-    expect(getBedrockRuntimeModelError(mode, model)).toBeUndefined();
+    expect(getBedrockModelRouteError(mode, model)).toBeUndefined();
     expect(
-      getBedrockRuntimeModelError(
+      getBedrockModelRouteError(
         mode,
         `arn:aws:bedrock:${region}:123456789012:inference-profile/${model}`,
       ),
@@ -83,7 +83,7 @@ describe.each(['runtime-chat', 'runtime-responses'] as const)('%s profile valida
     'arn:aws:bedrock:us-east-1:123456789012:custom-model/my.eu.moonshotai.kimi-k3',
     'arn:aws:bedrock:us-east-1:123456789012:custom-model/my.eu.xai.grok-4.7',
   ])('leaves unknown or opaque model %s to the service', (model) => {
-    expect(getBedrockRuntimeModelError(mode, model)).toBeUndefined();
+    expect(getBedrockModelRouteError(mode, model)).toBeUndefined();
   });
 });
 

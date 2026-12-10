@@ -3,6 +3,7 @@ import { createHash } from 'crypto';
 import { fetchWithCache } from '../../cache';
 import logger from '../../logger';
 import { getNunjucksEngine } from '../../util/templates';
+import { usesGenerateContentApi } from '../constants';
 import { resolveProviderEnv } from '../env';
 import {
   getRequestTimeoutMs,
@@ -53,11 +54,6 @@ import type { CompletionOptions, GoogleProviderConfig } from './types';
 import type { GeminiResponseData } from './util';
 
 const DEFAULT_API_HOST = 'generativelanguage.googleapis.com';
-const GENERATE_CONTENT_MODEL_PREFIXES = ['gemini', 'gemma', 'codegemma', 'paligemma'];
-
-function usesGenerateContentApi(modelName: string): boolean {
-  return GENERATE_CONTENT_MODEL_PREFIXES.some((prefix) => modelName.startsWith(prefix));
-}
 
 /**
  * Google AI Studio provider for Gemini models.

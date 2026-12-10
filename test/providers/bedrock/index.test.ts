@@ -1751,3 +1751,98 @@ describe('native model selectors', () => {
     expect(send).not.toHaveBeenCalled();
   });
 });
+
+it.each([
+  ['global.amazon.ergo-1.0', 'default', 0.01131],
+  ['us.amazon.ergo-1.0', undefined, 0.012441],
+  ['global.amazon.ergo-1.0', 'priority', undefined],
+  [
+    'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/team-eval',
+    'flex',
+    undefined,
+  ],
+] as const)(
+  'invokes Ergo with native options for %s and prices the reported tier %s',
+  async (modelId, servedTier, expectedCost) => {
+    const config = {
+      region: 'us-east-1',
+      ...(modelId.startsWith('arn:') ? { inferenceModelType: 'ergo' } : {}),
+      service_tier: 'flex',
+      temperature: 0,
+      top_p: 0.8,
+      stop: ['END'],
+      max_tokens: 8192,
+      showThinking: false,
+    };
+    const provider = new AwsBedrockCompletionProvider(modelId, { config });
+    const json = JSON.stringify({
+      choices: [{ message: { content: 'READY', reasoning_content: 'Checking the result.' } }],
+      service_tier: servedTier,
+      usage: {
+        prompt_tokens: 10_000,
+        completion_tokens: 1000,
+        total_tokens: 11_000,
+        prompt_tokens_details: { cached_tokens: 2000, cache_write_tokens: 1000 },
+        completion_tokens_details: { reasoning_tokens: 800 },
+      },
+    });
+    send.mockResolvedValueOnce(reply(JSON.parse(json)));
+    const messages = [
+      { role: 'system', content: 'Reply with one word.' },
+      { role: 'user', content: 'Return READY.' },
+    ];
+
+    const response = await provider.callApi(JSON.stringify(messages));
+
+    expect(response.output).toBe('READY');
+    expect(response.tokenUsage).toMatchObject({
+      prompt: 10_000,
+      completion: 1000,
+      total: 11_000,
+      completionDetails: {
+        cacheReadInputTokens: 2000,
+        cacheCreationInputTokens: 1000,
+        reasoning: 800,
+      },
+    });
+    if (expectedCost === undefined) {
+      expect(response.cost).toBeUndefined();
+    } else {
+      expect(response.cost).toBeCloseTo(expectedCost, 12);
+    }
+    const request = send.mock.calls[0][0];
+    expect(decodeURIComponent(request.path)).toBe('/model/' + modelId + '/invoke');
+    expect(request.headers['x-amzn-bedrock-service-tier']).toBe('flex');
+    expect(body()).toEqual({ messages, max_tokens: 8192 });
+  },
+);
+
+it.each(['', 'Partial'])(
+  'handles token-limited Ergo InvokeModel output %j on live and cached calls',
+  async (content) => {
+    const provider = new AwsBedrockCompletionProvider('us.amazon.ergo-1.0', {
+      config: { region: 'us-east-1' },
+    });
+    const json = JSON.stringify({
+      choices: [{ message: { content, reasoning_content: 'Thinking' }, finish_reason: 'length' }],
+      usage: { prompt_tokens: 80, completion_tokens: 16, total_tokens: 96 },
+    });
+    send.mockResolvedValueOnce(reply(JSON.parse(json)));
+    useCache();
+    const live = await provider.callApi('hello');
+    expect(live.tokenUsage?.completion).toBe(16);
+    expect(live.cost).toBeGreaterThan(0);
+
+    const cached = await provider.callApi('hello');
+    expect(cached.cached).toBe(true);
+    for (const result of [live, cached]) {
+      expect(result.finishReason).toBe('length');
+      if (content) {
+        expect(result.output).toContain(content);
+        expect(result.error).toBeUndefined();
+      } else {
+        expect(result.error).toContain('token limit');
+      }
+    }
+  },
+);
