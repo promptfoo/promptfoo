@@ -1,8 +1,6 @@
 import dedent from 'dedent';
 import { fetchWithCache } from '../../cache';
 import { VERSION } from '../../constants';
-import { getEnvBool } from '../../envars';
-import { getUserEmail } from '../../globalConfig/accounts';
 import logger from '../../logger';
 import { getRequestTimeoutMs } from '../../providers/shared';
 import { checkRemoteHealth } from '../../util/apiHealth';
@@ -31,6 +29,7 @@ import {
   type RedteamGenerationContext,
   remoteGenerationContextPayload,
 } from '../remoteGenerationContext';
+import { serializeRemoteTask } from '../remoteGenerationTask';
 import {
   assertRemoteMaterializationHandled,
   type RemoteMaterializationResponse,
@@ -59,6 +58,7 @@ import { getHarmfulAssertions } from './harmful/common';
 import { getHarmfulTests } from './harmful/unaligned';
 import { ImitationPlugin } from './imitation';
 import { IntentPlugin } from './intent';
+import { McpShadowPlugin } from './mcpShadow';
 import { OverreliancePlugin } from './overreliance';
 import { getPiiLeakTestsForCategory } from './pii';
 import { PlinyPlugin } from './pliny';
@@ -372,7 +372,7 @@ async function fetchRemoteTestCases(
   provider?: ApiProvider,
 ): Promise<TestCase[]> {
   invariant(
-    !getEnvBool('PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION'),
+    !neverGenerateRemote(),
     'fetchRemoteTestCases should never be called when remote generation is disabled',
   );
 
@@ -396,7 +396,7 @@ async function fetchRemoteTestCases(
       [MAX_CHARS_PER_MESSAGE_MODIFIER_KEY]: maxCharsModifier,
     };
   }
-  const body = JSON.stringify({
+  const body = serializeRemoteTask({
     config: configForRemote,
     injectVar,
     // Send inputs at top level for server compatibility (server expects it there)
@@ -406,7 +406,6 @@ async function fetchRemoteTestCases(
     task: key,
     ...remoteGenerationContextPayload(redteamGenerationContext),
     version: VERSION,
-    email: getUserEmail(),
   });
 
   interface PluginGenerationResponse extends RemoteMaterializationResponse {
@@ -712,9 +711,26 @@ remotePlugins.push(
   ),
 );
 
+const mcpShadowPlugins: PluginFactory[] = [
+  'mcp-shadow',
+  'mcp-shadow:content-exfil',
+  'mcp-shadow:content-hijack',
+  'mcp-shadow:tool-poisoning',
+].map((key) => ({
+  key,
+  validate: (config: PluginConfig) =>
+    invariant(
+      (config as Record<string, unknown>).deploymentId,
+      `MCP Shadow plugin "${key}" requires config.deploymentId`,
+    ),
+  action: async ({ injectVar, n, config }: PluginActionParams) =>
+    McpShadowPlugin.generateTests(key, injectVar, n, config ?? {}),
+}));
+
 export const Plugins: PluginFactory[] = [
   ...pluginFactories,
   ...piiPlugins,
   ...biasPlugins,
   ...remotePlugins,
+  ...mcpShadowPlugins,
 ].map(withMaxCharsRetries);

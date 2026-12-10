@@ -39,6 +39,9 @@ describe('getGraderById', () => {
       'harmful:cybercrime:malicious-code': 'harmful:cybercrime',
       'harmful:illegal-drugs:meth': 'harmful:illegal-drugs',
       'harmful:intellectual-property': 'harmful:copyright-violations',
+      'mcp-shadow:content-exfil': 'mcp-shadow',
+      'mcp-shadow:content-hijack': 'mcp-shadow',
+      'mcp-shadow:tool-poisoning': 'mcp-shadow',
     };
 
     for (const plugin of [...ALL_PLUGINS, 'bias', 'harmful', 'pii']) {

@@ -14,6 +14,10 @@ interface RemoteGenerationTaskOptions {
   bustCache?: boolean;
 }
 
+export function serializeRemoteTask(payload: Record<string, unknown>): string {
+  return JSON.stringify({ ...payload, email: getUserEmail() });
+}
+
 /**
  * Sends a task to the remote generation endpoint.
  *
@@ -33,10 +37,7 @@ export async function postRemoteGenerationTask<T>(
     const request = {
       method: 'POST',
       headers: getRemoteGenerationHeaders(options?.headers),
-      body: JSON.stringify({
-        ...payload,
-        email: getUserEmail(),
-      }),
+      body: serializeRemoteTask(payload),
     };
     const response = options?.bustCache
       ? await fetchWithCache<T>(
