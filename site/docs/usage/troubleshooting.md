@@ -285,15 +285,12 @@ Python and JavaScript tool files must specify a function name using the `file://
 
 ```yaml title="promptfooconfig.yaml"
 providers:
-  - id: openai:chat:gpt-4.1-mini
+  - id: openai:gpt-4.1-mini
     config:
-      # Correct - specifies function name
       tools: file://./tools.py:get_tools
-      # or for JavaScript/TypeScript
-      tools: file://./tools.js:getTools
 ```
 
-The function must return a tool definitions array (can be synchronous or asynchronous):
+For JavaScript, use `tools: file://./tools.js:getTools`. The function can be synchronous or asynchronous and must return an array of tool definitions.
 
 ```python title="tools.py"
 def get_tools():

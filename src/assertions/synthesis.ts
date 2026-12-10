@@ -3,7 +3,7 @@ import cliState from '../cliState';
 import logger from '../logger';
 import { getDefaultProviders } from '../providers/defaults';
 import { loadApiProvider } from '../providers/index';
-import { sampleArray } from '../util/generation';
+import { sampleArray, withGenerationProgress } from '../util/generation';
 import invariant from '../util/invariant';
 import { extractJsonObjects } from '../util/json';
 import type { SingleBar } from 'cli-progress';
@@ -424,27 +424,18 @@ interface GeneratedQuestion {
   question: string;
 }
 
-export async function synthesize({
-  prompts,
-  instructions,
-  numQuestions = 5,
-  tests,
-  provider,
-  type = 'pi',
-}: SynthesizeOptions): Promise<Assertion[]> {
-  if (prompts.length < 1) {
+export async function synthesize(options: SynthesizeOptions) {
+  if (options.prompts.length < 1) {
     throw new Error('Assertion synthesis requires at least one prompt.');
   }
+  return withGenerationProgress((progressBar) => generateAssertions(options, progressBar));
+}
 
-  let progressBar: SingleBar | undefined;
-  if (logger.level !== 'debug') {
-    const cliProgress = await import('cli-progress');
-    progressBar = new cliProgress.SingleBar(
-      { gracefulExit: true },
-      cliProgress.Presets.shades_classic,
-    );
-    progressBar.start(1 + numQuestions, 0);
-  }
+async function generateAssertions(
+  { prompts, instructions, numQuestions = 5, tests, provider, type = 'pi' }: SynthesizeOptions,
+  progressBar?: SingleBar,
+): Promise<Assertion[]> {
+  progressBar?.start(1 + numQuestions, 0);
 
   logger.debug(`Starting assertion synthesis. We'll begin by generating a set of questions`);
 
@@ -535,9 +526,6 @@ export async function synthesize({
     }),
   );
   logger.debug(`Generated ${assertions.length} new assertions`);
-  if (progressBar) {
-    progressBar.stop();
-  }
   return assertions;
 }
 

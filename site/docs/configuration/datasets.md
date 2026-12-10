@@ -120,7 +120,7 @@ You can customize the dataset generation process by providing additional options
 | `-w, --write`              | Write the generated test cases directly to the configuration file.      |
 | `--numPersonas`            | Number of personas to generate for the dataset.                         |
 | `--numTestCasesPerPersona` | Number of test cases to generate per persona.                           |
-| `--provider`               | Provider to use for the dataset generation. Eg: openai:chat:gpt-5       |
+| `--provider`               | Provider to use for the dataset generation. Eg: openai:gpt-5            |
 
 For example:
 
@@ -150,7 +150,7 @@ Promptfoo selects this Azure default when `OPENAI_API_KEY` is unset. See [Azure 
 Alternatively, use the `--provider` flag with any supported provider:
 
 ```bash
-promptfoo generate dataset --provider openai:chat:gpt-5-mini
+promptfoo generate dataset --provider openai:gpt-5-mini
 ```
 
 For more control, create a provider config file:

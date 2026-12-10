@@ -1,5 +1,9 @@
 import { getEnvBool, getEnvFloat, getEnvInt } from '../envars';
-import { getCallerAbortError } from '../util/fetch/requestSignal';
+import {
+  getCallerAbortError,
+  isCallerAbortError,
+  waitForPromiseWithAbort,
+} from '../util/fetch/requestSignal';
 import { loadYaml } from '../util/yamlLoad';
 
 import type {
@@ -55,35 +59,13 @@ export function throwIfAborted(signal?: AbortSignal | null): void {
   }
 }
 
-/** Stop only this caller's wait; shared work keeps running and its rejection is observed. */
-export function waitForPromiseWithAbort<T>(
-  promise: PromiseLike<T>,
-  signal?: AbortSignal | null,
-): Promise<T> {
-  if (!signal) {
-    return Promise.resolve(promise);
+export function rethrowCallerAbort(error: unknown, signal?: AbortSignal | null): void {
+  if (isCallerAbortError(error, signal)) {
+    throwIfAborted(signal);
   }
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => {
-      signal.removeEventListener('abort', onAbort);
-      reject(getCallerAbortError(signal));
-    };
-    signal.addEventListener('abort', onAbort, { once: true });
-    Promise.resolve(promise).then(
-      (value) => {
-        signal.removeEventListener('abort', onAbort);
-        resolve(value);
-      },
-      (error: unknown) => {
-        signal.removeEventListener('abort', onAbort);
-        reject(error);
-      },
-    );
-    if (signal.aborted) {
-      onAbort();
-    }
-  });
 }
+
+export { waitForPromiseWithAbort };
 
 /** Returns the complete model suffix after the given number of provider/type segments. */
 export function modelNameFromProviderPath(providerPath: string, segments: number): string {
@@ -398,6 +380,12 @@ export function openaiToolChoiceToGoogle(
  * If the input is not in OpenAI format, it's returned as-is (native passthrough).
  */
 export function transformToolChoice(toolChoice: unknown, format: ToolChoiceFormat): unknown {
+  // Claude takes a named function in the Chat Completions or the Responses API shape.
+  const namedFunction = format === 'anthropic' ? getOpenAIFunction(toolChoice) : undefined;
+  if (namedFunction) {
+    return { type: 'tool', name: namedFunction.name };
+  }
+
   // If not OpenAI format, pass through as-is (native provider format)
   if (!isOpenAIToolChoice(toolChoice)) {
     return toolChoice;
@@ -444,6 +432,7 @@ export interface AnthropicTool {
   name: string;
   description?: string;
   input_schema: Record<string, unknown>;
+  strict?: boolean;
 }
 
 /**
@@ -492,14 +481,47 @@ export function isOpenAIToolArray(tools: unknown): tools is OpenAITool[] {
 }
 
 /**
- * Transforms OpenAI-format tools to Anthropic format.
+ * Returns the function of an OpenAI function tool or tool choice. Chat Completions nests it under
+ * `function`; the Responses API puts its fields at the top level.
  */
-export function openaiToolsToAnthropic(tools: OpenAITool[]): AnthropicTool[] {
-  return tools.map((tool) => ({
-    name: tool.function.name,
-    ...(tool.function.description ? { description: tool.function.description } : {}),
-    input_schema: tool.function.parameters || { type: 'object', properties: {} },
-  }));
+function getOpenAIFunction(value: unknown): OpenAITool['function'] | undefined {
+  if (typeof value !== 'object' || value === null) {
+    return undefined;
+  }
+  const candidate = value as Record<string, unknown>;
+  if (candidate.type !== 'function') {
+    return undefined;
+  }
+  const fn =
+    typeof candidate.function === 'object' && candidate.function !== null
+      ? (candidate.function as Record<string, unknown>)
+      : candidate;
+  return typeof fn.name === 'string' ? (fn as unknown as OpenAITool['function']) : undefined;
+}
+
+/**
+ * Transforms OpenAI function tools, in the Chat Completions or the Responses API shape, to Anthropic
+ * format. Claude takes a mix of tool kinds, so any other tool passes through unchanged.
+ */
+export function openaiToolsToAnthropic<T>(tools: T[]): (T | AnthropicTool)[] {
+  return tools.map((tool) => {
+    const fn = getOpenAIFunction(tool);
+    if (!fn) {
+      return tool;
+    }
+    const strict = fn.strict === true;
+    return {
+      name: fn.name,
+      ...(fn.description ? { description: fn.description } : {}),
+      // Claude requires a strict tool's object schemas to be closed, the default one included.
+      input_schema: fn.parameters || {
+        type: 'object',
+        properties: {},
+        ...(strict ? { additionalProperties: false } : {}),
+      },
+      ...(strict ? { strict } : {}),
+    };
+  });
 }
 
 /**
@@ -597,6 +619,11 @@ export type ToolFormat = 'openai' | 'anthropic' | 'bedrock' | 'google';
  * If the input is not in OpenAI format, it's returned as-is.
  */
 export function transformTools(tools: unknown, format: ToolFormat): unknown {
+  // Claude's conversion checks each tool, so it handles mixed lists.
+  if (format === 'anthropic') {
+    return Array.isArray(tools) ? openaiToolsToAnthropic(tools) : tools;
+  }
+
   // If not OpenAI format, pass through as-is
   if (!isOpenAIToolArray(tools)) {
     return tools;
@@ -605,8 +632,6 @@ export function transformTools(tools: unknown, format: ToolFormat): unknown {
   switch (format) {
     case 'openai':
       return tools; // Already in OpenAI format
-    case 'anthropic':
-      return openaiToolsToAnthropic(tools);
     case 'bedrock':
       return openaiToolsToBedrock(tools);
     case 'google':

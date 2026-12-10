@@ -17,7 +17,10 @@ import {
   isRejectedPrefixedMythosId,
   requiresBedrockAnthropicMessagesModel,
 } from '@promptfoo/providers/bedrock/routing';
-import { getOpenAiTokenLimitField } from '@promptfoo/providers/constants';
+import {
+  getOpenAiTokenLimitField,
+  OPENAI_SHORTHAND_TOKEN_LIMIT_FIELDS,
+} from '@promptfoo/providers/constants';
 import {
   DEFAULT_AZURE_TARGET_ID,
   DEFAULT_BEDROCK_TARGET_ID,
@@ -65,8 +68,17 @@ function resolveTokenLimit(
   mode?: BedrockApiMode,
   modelId = '',
   config?: ProviderOptions['config'],
+  operation: 'edit' | 'switch' = 'edit',
 ) {
   const openAiField = mode ? undefined : getOpenAiTokenLimitField(modelId, config);
+  if (!openAiField && modelId !== 'openai:chat' && /^openai:(?:ft:|[^:]+$)/.test(modelId)) {
+    // The server selects the endpoint for these IDs. Preserve imported caps when editing
+    // and use the portable max_tokens alias when switching from another model.
+    const fields = OPENAI_SHORTHAND_TOKEN_LIMIT_FIELDS;
+    const source = fields.find((field) => config?.[field] !== undefined) ?? 'max_tokens';
+    const key = operation === 'switch' ? 'max_tokens' : source;
+    return { key, fields, value: config?.[source] };
+  }
   const key =
     openAiField ??
     (mode === 'responses' || mode === 'runtime-responses'
@@ -292,6 +304,7 @@ const FoundationModelConfiguration = ({
       apiMode,
       getBedrockModelFromId(id),
       selectedTarget.config,
+      'switch',
     );
     const hasCompetingLimit = [...tokenLimitFields, ...destination.fields].some(
       (field) => field !== destination.key && selectedTarget.config?.[field] !== undefined,

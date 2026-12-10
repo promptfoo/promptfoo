@@ -200,13 +200,11 @@ Keep `replicaCount: 1` (the default) as the self-hosted server uses a local SQLi
 The Helm chart uses PersistentVolumeClaims (PVCs) for data persistence. By default, it creates a PVC named `promptfoo` requesting 1Gi of storage using the default StorageClass.
 
 Customize the installation using a `values.yaml` file or `--set` flags.
+The chart pins the image by digest. Setting `image.tag` replaces the entire pin for both the server and the Helm test. Use `<tag>@sha256:<digest>` to pin another image.
 
 **Example (`my-values.yaml`):**
 
 ```yaml title="my-values.yaml"
-image:
-  tag: v0.54.0 # Pin to a specific version
-
 persistentVolumeClaims:
   - name: promptfoo
     size: 10Gi # Increase storage size
@@ -243,7 +241,6 @@ Or use `--set` for quick changes:
 ```bash
 # Ensure you are in the root of the cloned promptfoo repository
 helm install my-promptfoo ./helm/chart/promptfoo \
-  --set image.tag=0.109.1 \
   --set service.type=NodePort
 ```
 
@@ -272,6 +269,14 @@ docker build -t promptfoo:custom .
 
 # Or build for a specific platform like linux/amd64
 # docker build --platform linux/amd64 -t promptfoo:custom .
+```
+
+The default runtime image includes Node.js, Python, and pip. It omits npm, npx, Yarn, Corepack, curl, and setuptools. Run the installed CLI as `promptfoo` or `pf`.
+
+If a custom provider or MCP server launches through `npx`, build with npm and npx included. This also restores npm's bundled dependencies. Only launch trusted packages.
+
+```sh
+docker build --build-arg INCLUDE_NPM=true -t promptfoo:with-npm .
 ```
 
 Images built from this Dockerfile are marked as custom containers. To apply a Promptfoo update,

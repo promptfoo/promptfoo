@@ -8,6 +8,7 @@ import {
 } from '../../util/index';
 import invariant from '../../util/invariant';
 import { FunctionCallbackHandler } from '../functionCallbackUtils';
+import { hasResponsesSearchTool } from '../nativeSearch';
 import { hasUnpricedAzureResponsesToolUsage } from '../openai/billing';
 import { getOpenAiRateLimitResponse } from '../openai/chat';
 import {
@@ -79,6 +80,14 @@ function formatAzureResult(
 }
 
 export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesOptions> {
+  getImageInputFormat(): 'responses' {
+    return 'responses';
+  }
+
+  hasWebSearchCapability(): boolean {
+    return hasResponsesSearchTool(this.config);
+  }
+
   declare config: AzureResponsesOptions;
 
   private functionCallbackHandler = new FunctionCallbackHandler();
