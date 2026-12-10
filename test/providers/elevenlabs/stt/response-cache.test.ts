@@ -45,6 +45,12 @@ describe('ElevenLabs transcript cache', () => {
     expect(send).toHaveBeenCalledTimes(3);
   });
 
+  it('omits WER when no reference is supplied', async () => {
+    const result = await transcribe({ calculateWER: true });
+    expect(result.output).toBe(text);
+    expect(result.metadata?.wer).toBeUndefined();
+  });
+
   it('transcribes a replacement file after its mtime changes', async () => {
     expect((await transcribe()).output).toBe(text);
     writeFileSync(file, 'new speech');
@@ -64,22 +70,37 @@ describe('ElevenLabs transcript cache', () => {
       legacy: { requestVersion: 2, modelId: 'scribe_v2', language: 'en', diarization: false },
       config: { language: 'en', calculateWER: true, referenceText },
     },
-  ])('bypasses stale v$version transcripts and cached zero costs', async ({ legacy, config }) => {
-    const hash = (input: string) => createHash('sha256').update(input).digest('hex').slice(0, 16);
-    const key =
-      'elevenlabs:stt:' +
-      hash(JSON.stringify(legacy)) +
-      ':' +
-      hash(file + ':' + statSync(file).mtime.getTime());
-    const cache = await getCache();
-    await cache.set(key, { output: 'old transcript', cost: 0, metadata: { wer: { wer: 0 } } });
-    const result = await transcribe(config);
-    expect(result).toMatchObject({ output: text, cached: false });
-    expect(result).not.toHaveProperty('cost');
-    if (config.calculateWER) {
-      expect(result.metadata?.wer).toMatchObject({ wer: 0.5 });
-    }
-    expect(await transcribe(config)).toEqual({ ...result, cached: true });
-    expect(send).toHaveBeenCalledOnce();
-  });
+    ...['', '   ', '...'].map((referenceText) => ({
+      version: 3,
+      legacy: {
+        requestVersion: 3,
+        modelId: 'scribe_v2',
+        language: 'en',
+        diarization: false,
+        calculateWER: true,
+        referenceText,
+      },
+      config: { language: 'en', calculateWER: true, referenceText },
+    })),
+  ])(
+    'bypasses stale v$version transcripts and cached zero costs',
+    async ({ version, legacy, config }) => {
+      const hash = (input: string) => createHash('sha256').update(input).digest('hex').slice(0, 16);
+      const key =
+        'elevenlabs:stt:' +
+        hash(JSON.stringify(legacy)) +
+        ':' +
+        hash(file + ':' + statSync(file).mtime.getTime());
+      const cache = await getCache();
+      await cache.set(key, { output: 'old transcript', cost: 0, metadata: { wer: { wer: 0 } } });
+      const result = await transcribe(config);
+      expect(result).toMatchObject({ output: text, cached: false });
+      expect(result).not.toHaveProperty('cost');
+      if (config.calculateWER) {
+        expect(result.metadata?.wer).toMatchObject({ wer: version === 3 ? 2 : 0.5 });
+      }
+      expect(await transcribe(config)).toEqual({ ...result, cached: true });
+      expect(send).toHaveBeenCalledOnce();
+    },
+  );
 });
