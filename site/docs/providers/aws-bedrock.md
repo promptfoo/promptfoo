@@ -623,7 +623,7 @@ Different models may support different configuration options. Here are some mode
 
 Amazon Nova models (e.g., `amazon.nova-lite-v1:0`, `amazon.nova-pro-v1:0`, `amazon.nova-micro-v1:0`) support advanced features like tool use and structured outputs. You can configure them with the following options:
 
-For native Nova 1 calls, `interfaceConfig` also accepts the legacy aliases `max_new_tokens`, `top_p`, and `top_k`. The canonical `maxTokens`, `topP`, and `topK` options take precedence when both names are set.
+For Nova 1 and Nova 2 Lite calls through InvokeModel, `interfaceConfig` also accepts the legacy aliases `max_new_tokens`, `top_p`, and `top_k`. The canonical `maxTokens`, `topP`, and `topK` options take precedence when both names are set.
 
 ```yaml
 providers:
@@ -669,7 +669,7 @@ providers:
   - id: bedrock:us.amazon.nova-2-lite-v1:0
     config:
       interfaceConfig:
-        max_new_tokens: 4096
+        maxTokens: 4096
       reasoningConfig:
         type: enabled # Enable extended thinking
         maxReasoningEffort: medium # low, medium, or high
@@ -680,16 +680,11 @@ providers:
 - `type`: Set to `enabled` to activate extended thinking, or `disabled` for fast responses (default)
 - `maxReasoningEffort`: Controls thinking depth - `low`, `medium`, or `high`
 
-When extended thinking is enabled, the model's reasoning process is captured in the response output with `<thinking>` tags, similar to other reasoning models.
+Nova 2 Lite returns `[REDACTED]` for the reasoning text and bills reasoning tokens as output. Promptfoo wraps that text in `<thinking>` tags by default. Set `config.showThinking: false` to grade just the answer. [AWS extended thinking guide](https://docs.aws.amazon.com/nova/latest/nova2-userguide/extended-thinking.html)
 
-:::warning
+With `low` or `medium` effort on InvokeModel, set `maxTokens`, `temperature`, `topP`, and `topK` under `config.interfaceConfig` as needed. With `high` effort, Nova 2 Lite manages its own token budget and sampling, so Promptfoo omits all four fields from the request. [AWS Nova 2 migration guide](https://aws.amazon.com/blogs/machine-learning/migrate-from-amazon-nova-1-to-amazon-nova-2-on-amazon-bedrock/)
 
-When using `reasoningConfig` with `type: enabled`:
-
-- **For all reasoning modes**: Do not set `temperature`, `top_p`, or `top_k` - these are incompatible with reasoning mode
-- **For `maxReasoningEffort: high`**: Also do not set `max_new_tokens` - the model manages output length automatically
-
-:::
+On both APIs, `config.reasoningConfig` takes precedence over nested reasoning settings. When calling Nova 2 Lite through a Converse application inference profile, use `config.reasoningConfig` so Promptfoo can apply the effort constraints to the opaque profile ID.
 
 **Regional Model IDs:**
 
@@ -714,7 +709,7 @@ providers:
         maxReasoningEffort: medium
 ```
 
-The same parameter constraints apply when using the Converse API.
+On Converse, set `maxTokens`, `temperature`, and `topP` directly under `config` for `low` or `medium` effort. To set `topK`, use `config.additionalModelRequestFields.inferenceConfig.topK`. Promptfoo omits all four fields with `high` effort. [Nova 2 Converse examples](https://docs.aws.amazon.com/nova/latest/nova2-userguide/code-library.html)
 
 ### Amazon Nova Sonic Model
 
