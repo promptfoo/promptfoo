@@ -14,7 +14,7 @@ For an overview of all Python integrations (providers, assertions, test generato
 
 :::
 
-A variable named `output` is injected into the context. The function should return `true` if the output passes the assertion, and `false` otherwise. If the function returns a number, it will be treated as a score.
+A variable named `output` is injected into the context. The function should return `true` if the output passes the assertion, and `false` otherwise. If the function returns a number, it will be treated as a score. Scores must be finite. A string score must contain a complete decimal number, such as `0.75` or `7.5e-1`. Values like `0.75 points` and `Infinity` fail the assertion.
 
 Example:
 
