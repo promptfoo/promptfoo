@@ -46,6 +46,7 @@ export {
   AzureSharedConfigInputSchema,
 } from './providerConfig/azure.js';
 export * from './providerConfig/bedrock.js';
+export * from './providerConfig/customCode.js';
 export * from './providerConfig/google.js';
 export {
   type HttpProviderConfigInput,
@@ -115,6 +116,7 @@ export {
   VertexResponsesProviderOptionsInputSchema,
 } from './providerConfig/vertexResponses.js';
 export { vertexResponsesModelError } from './providerConfig/vertexResponsesModel.js';
+export * from './providerConfig/websocket.js';
 export * from './providers.js';
 export * from './shared.js';
 export * from './transform.js';

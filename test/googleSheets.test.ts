@@ -1,519 +1,270 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { GoogleAuth, OAuth2Client } from 'google-auth-library';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
-  checkGoogleSheetAccess,
   fetchCsvFromGoogleSheet,
   fetchCsvFromGoogleSheetAuthenticated,
-  fetchCsvFromGoogleSheetUnauthenticated,
   writeCsvToGoogleSheet,
 } from '../src/googleSheets';
-import logger from '../src/logger';
-import { fetchWithProxy } from '../src/util/fetch/index';
-import { createMockResponse, mockProcessEnv } from './util/utils';
+import { readTests } from '../src/util/testCaseReader';
 
-import type { CsvRow } from '../src/types/index';
-
-vi.mock('../src/util/fetch/index', () => ({ fetchWithProxy: vi.fn() }));
-
-const request = vi.fn();
-const getUniverseDomain = vi.fn();
-const mockGoogleAuth = vi.fn(function GoogleAuthMock() {
-  return { request, getUniverseDomain };
+const sheets = 'https://docs.google.com/spreadsheets/d/';
+const root = sheets + 'workbook';
+const edit = root + '/edit';
+const api = 'https://sheets.googleapis.com/v4/spreadsheets/workbook';
+const fetch = vi.fn<typeof globalThis.fetch>();
+const metadata = {
+  sheets: [
+    { properties: { sheetId: 51, title: 'First' } },
+    { properties: { sheetId: 0, title: 'Selected' } },
+  ],
+};
+let client: OAuth2Client;
+beforeEach(() => {
+  vi.stubEnv('GOOGLE_CLOUD_UNIVERSE_DOMAIN', undefined);
+  fetch.mockReset().mockRejectedValue(new Error('Unexpected request'));
+  vi.stubGlobal('fetch', fetch);
+  client = new OAuth2Client({ transporterOptions: { fetchImplementation: fetch } });
+  client.setCredentials({ access_token: 'test' });
+  vi.spyOn(GoogleAuth.prototype, 'getClient').mockResolvedValue(client);
 });
-vi.mock('google-auth-library', () => ({ GoogleAuth: mockGoogleAuth }));
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
+function reply(...data: unknown[]) {
+  for (const item of data) {
+    fetch.mockResolvedValueOnce(Response.json(item));
+  }
+}
+function request(index: number) {
+  const [u, opts] = fetch.mock.calls[index];
+  const url = new URL(String(u));
+  const headers = new Headers(opts?.headers);
+  expect(headers.get('authorization')).toBe('Bearer test');
+  if (opts?.method === 'GET') {
+    expect(headers.get('accept-encoding')).toBe('gzip');
+    expect(headers.get('user-agent')).toContain('(gzip)');
+  }
+  return {
+    href: url.href,
+    path: url.origin + decodeURIComponent(url.pathname),
+    method: opts?.method,
+    query: url.searchParams,
+    body: opts?.body && JSON.parse(String(opts.body)),
+  };
+}
 
-const expectedGet = { method: 'GET', retry: true, headers: expect.any(Object) };
-const spreadsheetUrl = 'https://sheets.googleapis.com/v4/spreadsheets/1234567890';
+// Both forms are valid A1 notation for these simple titles.
+function expectRange(path: string, sheet: string, cells = '') {
+  expect([`${api}/values/${sheet}${cells}`, `${api}/values/'${sheet}'${cells}`]).toContain(path);
+}
 
-describe('Google Sheets Integration', () => {
-  const TEST_SHEET_URL = 'https://docs.google.com/spreadsheets/d/1234567890/edit';
-  const TEST_SHEET_URL_WITH_GID =
-    'https://docs.google.com/spreadsheets/d/1234567890/edit?gid=98765';
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    request.mockReset();
-    getUniverseDomain.mockResolvedValue('googleapis.com');
-    vi.spyOn(logger, 'error').mockImplementation(() => {});
-    vi.spyOn(logger, 'info').mockImplementation(() => {});
-    return mockProcessEnv({ GOOGLE_CLOUD_UNIVERSE_DOMAIN: 'googleapis.com' });
+it('loads numbered cases from each public workbook and its selected tab', async () => {
+  fetch.mockImplementation(async (url) => {
+    const page = new URL(String(url));
+    if (page.pathname.endsWith('/edit')) {
+      return new Response('<html>page</html>');
+    }
+    page.searchParams.sort();
+    return new Response(`q,__expected\n"Export, ${page.href}",ok\nnext,`);
   });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
+  const metadata = { __promptfoo: { remote: true } };
+  const rows = (url: string) => [
+    {
+      description: 'Row #1',
+      vars: { q: 'Export, ' + url },
+      assert: [{ type: 'equals', value: 'ok' }],
+      metadata,
+    },
+    { description: 'Row #2', vars: { q: 'next' }, metadata },
+  ];
+  await expect(readTests(edit + '?gid=51#gid=0')).resolves.toMatchObject(
+    rows(root + '/export?format=csv&gid=51'),
+  );
+  for (const suffix of ['#gid=0', '?gid=0']) {
+    await expect(readTests(root + suffix)).resolves.toMatchObject(
+      rows(root + '/export?format=csv&gid=0'),
+    );
+  }
+  await expect(readTests([edit + '#gid=0', sheets + 'another/edit'])).resolves.toMatchObject([
+    ...rows(root + '/export?format=csv&gid=0'),
+    ...rows(sheets + 'another/export?format=csv'),
+  ]);
+});
+it('imports only the selected range from an existing CSV export URL', async () => {
+  fetch.mockImplementation(async (url) => {
+    const { searchParams } = new URL(String(url));
+    const csv = searchParams.get('range') === 'A1:B10' ? 'q\nselected' : 'q\nselected\noutside';
+    return new Response(csv, { headers: { 'content-type': 'text/csv' } });
   });
-
-  describe('checkGoogleSheetAccess', () => {
-    it('should return public:true for accessible sheets', async () => {
-      vi.mocked(fetchWithProxy).mockResolvedValue(createMockResponse({ status: 200 }));
-
-      const result = await checkGoogleSheetAccess(TEST_SHEET_URL);
-      expect(result).toEqual({ public: true, status: 200 });
-      expect(fetchWithProxy).toHaveBeenCalledWith(TEST_SHEET_URL);
-    });
-
-    it('should return public:false for inaccessible sheets', async () => {
-      vi.mocked(fetchWithProxy).mockResolvedValue(createMockResponse({ status: 403 }));
-
-      const result = await checkGoogleSheetAccess(TEST_SHEET_URL);
-      expect(result).toEqual({ public: false, status: 403 });
-      expect(fetchWithProxy).toHaveBeenCalledWith(TEST_SHEET_URL);
-    });
-
-    it('should handle network errors gracefully', async () => {
-      vi.mocked(fetchWithProxy).mockRejectedValue(new Error('Network error'));
-
-      const result = await checkGoogleSheetAccess(TEST_SHEET_URL);
-      expect(result).toEqual({ public: false });
-      expect(logger.error).toHaveBeenCalledWith(
-        `Error checking sheet access: ${new Error('Network error')}`,
-      );
-    });
+  const cases = await readTests(root + '/export?format=csv&gid=0&range=A1:B10#gid=0');
+  expect(cases.map((testCase) => testCase.vars?.q)).toEqual(['selected']);
+});
+it('reads a CSV with an HTML-like header after an unreachable probe without the optional SDK', async () => {
+  vi.resetModules();
+  // Vitest wraps a rejected mock factory in an error with the original as its cause.
+  const errors = await import('../src/util/packageImportErrors');
+  const classify = errors.isMissingPackageImportError;
+  vi.spyOn(errors, 'isMissingPackageImportError').mockImplementation((error, name) =>
+    classify(error instanceof Error ? error.cause : error, name),
+  );
+  vi.doMock('google-auth-library', () => {
+    throw new Error("Cannot find package 'google-auth-library'");
   });
-
-  describe('fetchCsvFromGoogleSheetUnauthenticated', () => {
-    it('should fetch and parse CSV data correctly', async () => {
-      const mockCsvData = 'header1,header2\nvalue1,value2';
-      const expectedUrl = `${TEST_SHEET_URL.replace(/\/edit.*$/, '/export')}?format=csv`;
-
-      vi.mocked(fetchWithProxy).mockResolvedValue(
-        createMockResponse({
-          text: () => Promise.resolve(mockCsvData),
-        }),
+  try {
+    const fresh = await import('../src/googleSheets');
+    fetch
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(
+        new Response('<html>,name\nx,Ada', { headers: { 'content-type': 'text/csv' } }),
       );
-
-      const result = await fetchCsvFromGoogleSheetUnauthenticated(TEST_SHEET_URL);
-      expect(result).toEqual([{ header1: 'value1', header2: 'value2' }]);
-      expect(fetchWithProxy).toHaveBeenCalledWith(expectedUrl);
-    });
-
-    it('should handle gid parameter correctly', async () => {
-      const mockCsvData = 'header1,header2\nvalue1,value2';
-      const baseUrl = TEST_SHEET_URL_WITH_GID.replace(/\/edit.*$/, '/export');
-      const expectedUrl = `${baseUrl}?format=csv&gid=98765`;
-
-      vi.mocked(fetchWithProxy).mockResolvedValue(
-        createMockResponse({
-          text: () => Promise.resolve(mockCsvData),
-        }),
-      );
-
-      await fetchCsvFromGoogleSheetUnauthenticated(TEST_SHEET_URL_WITH_GID);
-      expect(fetchWithProxy).toHaveBeenCalledWith(expectedUrl);
-    });
-
-    it('should read the gid from the URL fragment', async () => {
-      vi.mocked(fetchWithProxy).mockResolvedValue(
-        createMockResponse({ text: () => Promise.resolve('header\nvalue') }),
-      );
-
-      await fetchCsvFromGoogleSheetUnauthenticated(`${TEST_SHEET_URL}#gid=98765`);
-      expect(fetchWithProxy).toHaveBeenCalledWith(
-        'https://docs.google.com/spreadsheets/d/1234567890/export?format=csv&gid=98765',
-      );
-    });
-
-    it('propagates a public CSV export failure without requesting credentials', async () => {
-      vi.mocked(fetchWithProxy)
-        .mockResolvedValueOnce(createMockResponse({ status: 200 }))
-        .mockResolvedValueOnce(createMockResponse({ status: 403 }));
-
-      await expect(fetchCsvFromGoogleSheet(TEST_SHEET_URL)).rejects.toThrow(
-        'Failed to fetch CSV from Google Sheets URL',
-      );
-      expect(mockGoogleAuth).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('fetchCsvFromGoogleSheetAuthenticated', () => {
-    beforeEach(() => {
-      vi.clearAllMocks();
-      // Set up default sheet response
-      request.mockReset().mockResolvedValueOnce({
-        data: {
-          sheets: [
-            {
-              properties: {
-                sheetId: 0,
-                title: 'Sheet1',
-              },
-            },
-            {
-              properties: {
-                sheetId: 98765,
-                title: 'TestSheet',
-              },
-            },
-          ],
-        },
-      });
-    });
-
-    it('negotiates gzip for metadata and values through the Google Auth transport', async () => {
-      const { OAuth2Client } =
-        await vi.importActual<typeof import('google-auth-library')>('google-auth-library');
-      const fetch = vi
-        .fn<typeof globalThis.fetch>()
-        .mockResolvedValueOnce(Response.json({ sheets: [{ properties: { title: 'Sheet1' } }] }))
-        .mockResolvedValueOnce(Response.json({ values: [['header'], ['value']] }));
-      const client = new OAuth2Client({ transporterOptions: { fetchImplementation: fetch } });
-      client.setCredentials({ access_token: 'fixture-token' });
-      request.mockReset().mockImplementation((options) => client.request(options));
-
-      await expect(fetchCsvFromGoogleSheetAuthenticated(TEST_SHEET_URL)).resolves.toEqual([
-        { header: 'value' },
-      ]);
-      expect(fetch).toHaveBeenCalledTimes(2);
-      for (const [, options] of fetch.mock.calls) {
-        const headers = new Headers(options?.headers);
-        expect(headers.get('Accept-Encoding')).toBe('gzip');
-        expect(headers.get('User-Agent')).toContain('(gzip)');
-        expect(headers.get('Authorization')).toBe('Bearer fixture-token');
-      }
-    });
-
-    it('should fetch and parse authenticated sheet data', async () => {
-      const mockResponse = {
-        data: {
-          values: [
-            ['header1', 'header2', 'header3'],
-            ['value1', 'value2'],
-          ],
-        },
-      };
-      request.mockResolvedValueOnce(mockResponse);
-
-      const result = await fetchCsvFromGoogleSheetAuthenticated(TEST_SHEET_URL);
-      expect(result).toEqual([{ header1: 'value1', header2: 'value2', header3: '' }]);
-      expect(request).toHaveBeenCalledWith({ url: spreadsheetUrl, ...expectedGet });
-      expect(request).toHaveBeenCalledWith({
-        url: `${spreadsheetUrl}/values/Sheet1`,
-        ...expectedGet,
-      });
-    });
-
-    it('keeps reserved characters in a sheet title inside a single URL segment', async () => {
-      request
-        .mockReset()
-        .mockResolvedValueOnce({ data: { sheets: [{ properties: { title: 'Sales / Q1?#' } }] } })
-        .mockResolvedValueOnce({ data: { values: [['header']] } });
-      await fetchCsvFromGoogleSheetAuthenticated(TEST_SHEET_URL);
-      expect(request).toHaveBeenLastCalledWith({
-        url: `${spreadsheetUrl}/values/Sales%20%2F%20Q1%3F%23`,
-        ...expectedGet,
-      });
-      expect(mockGoogleAuth).toHaveBeenCalledWith({
+    expect(await fresh.fetchCsvFromGoogleSheet(edit)).toEqual([{ '<html>': 'x', name: 'Ada' }]);
+    fetch.mockResolvedValueOnce(new Response(null, { status: 403 }));
+    await expect(fresh.fetchCsvFromGoogleSheet(edit)).rejects.toThrow(
+      'npm install google-auth-library',
+    );
+  } finally {
+    vi.doUnmock('google-auth-library');
+    vi.resetModules();
+  }
+});
+it.each([
+  ['inaccessible probe', [new Response(null, { status: 403 })]],
+  [
+    'unreachable probe and denied export',
+    [new Error('offline'), new Response(null, { status: 401 })],
+  ],
+  [
+    'HTML MIME',
+    [new Response(), new Response('login', { headers: { 'content-type': 'text/html' } })],
+  ],
+  [
+    'doctype prefix',
+    [new Response(), new Response(new TextEncoder().encode('  <!DOCTYPE html>login'))],
+  ],
+  ['HTML prefix', [new Response(), new Response(' <html>login')]],
+] as const)('reads the first authenticated tab after %s', async (_name, replies) => {
+  for (const res of replies) {
+    if (res instanceof Error) {
+      fetch.mockRejectedValueOnce(res);
+    } else {
+      fetch.mockResolvedValueOnce(res);
+    }
+  }
+  reply(metadata, { values: [['x'], ['private']] });
+  expect(await fetchCsvFromGoogleSheet(edit)).toEqual([{ x: 'private' }]);
+  expect(request(replies.length).path).toBe(api);
+  expectRange(request(replies.length + 1).path, 'First');
+});
+it('reports an unsuccessful public export', async () => {
+  fetch
+    .mockResolvedValueOnce(new Response())
+    .mockResolvedValueOnce(new Response(null, { status: 404 }));
+  await expect(fetchCsvFromGoogleSheet(edit)).rejects.toThrow('Failed to fetch CSV');
+  expect(GoogleAuth.prototype.getClient).not.toHaveBeenCalled();
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+it.each([edit + '#gid=0', root + '#gid=0', root + '?gid=0'])(
+  'reads a non-first authenticated tab and fills absent cells for %s',
+  async (url) => {
+    reply(metadata, { values: [['question', 'rating', 'flag'], ['q', 0, false], ['another']] });
+    expect(await fetchCsvFromGoogleSheetAuthenticated(url)).toEqual([
+      { question: 'q', rating: 0, flag: false },
+      { question: 'another', rating: '', flag: '' },
+    ]);
+    expect(vi.mocked(GoogleAuth.prototype.getClient).mock.contexts[0]).toEqual(
+      expect.objectContaining({
         scopes: ['https://www.googleapis.com/auth/spreadsheets.readonly'],
-      });
-    });
+      }),
+    );
+    expectRange(request(1).path, 'Selected');
+  },
+);
+it.each([
+  ['https://docs.google.com/', [], 'Invalid Google Sheets URL'],
+  [edit, [{}], 'No sheets found'],
+  [edit + '?gid=8', [metadata], 'Sheet not found for gid: 8'],
+  [edit, [metadata, {}], 'No data found'],
+])('explains read failure %s %j', async (url, responses, message) => {
+  reply(...responses);
+  await expect(fetchCsvFromGoogleSheetAuthenticated(url)).rejects.toThrow(message);
+});
 
-    it('rejects path traversal segments before issuing a request', async () => {
-      await expect(
-        fetchCsvFromGoogleSheetAuthenticated('https://docs.google.com/spreadsheets/d/../edit'),
-      ).rejects.toThrow('Invalid Google Sheets path segment');
-      expect(request).not.toHaveBeenCalled();
-    });
+it('updates the selected tab in header order without adding a tab', async () => {
+  reply(metadata, {});
+  await writeCsvToGoogleSheet(
+    [
+      { a: 'one', b: 'two' },
+      { b: 'three', a: 'four' },
+    ],
+    edit + '#gid=0',
+  );
+  const update = request(1);
+  expectRange(update.path, 'Selected', '!A1:B3');
+  expect(vi.mocked(GoogleAuth.prototype.getClient).mock.contexts[0]).toEqual(
+    expect.objectContaining({ scopes: ['https://www.googleapis.com/auth/spreadsheets'] }),
+  );
+  expect(update.method).toBe('PUT');
+  expect(update.query.get('valueInputOption')).toBe('USER_ENTERED');
+  expect(update.body.values).toEqual([
+    ['a', 'b'],
+    ['one', 'two'],
+    ['four', 'three'],
+  ]);
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+it.each([
+  [26, 'Z'],
+  [27, 'AA'],
+  [703, 'AAA'],
+] as const)('adds a sheet covering all %s columns and the header', async (count, column) => {
+  const row = Object.fromEntries(Array.from({ length: count }, (_, n) => ['col' + n, String(n)]));
+  reply({}, {});
+  await writeCsvToGoogleSheet([row], edit);
+  const add = request(0);
+  expect(add.path).toBe(api + ':batchUpdate');
+  const title = add.body.requests[0].addSheet.properties.title;
+  expect(title).toBeTruthy();
+  const update = request(1);
+  expectRange(update.path, title, '!A1:' + column + '2');
+  expect(update.body.values).toEqual([Object.keys(row), Object.values(row)]);
+});
+it('does not write when the requested tab is missing', async () => {
+  reply(metadata);
+  await expect(writeCsvToGoogleSheet([{ a: 'value' }], edit + '#gid=9')).rejects.toThrow('gid: 9');
+  expect(fetch).toHaveBeenCalledOnce();
+});
 
-    it('uses the configured Google universe when credentials match', async () => {
-      const restore = mockProcessEnv({ GOOGLE_CLOUD_UNIVERSE_DOMAIN: 'example.test' });
-      try {
-        getUniverseDomain.mockResolvedValue('example.test');
-        request.mockResolvedValueOnce({ data: { values: [['header']] } });
-        await fetchCsvFromGoogleSheetAuthenticated(TEST_SHEET_URL);
-        expect(request).toHaveBeenLastCalledWith({
-          url: 'https://sheets.example.test/v4/spreadsheets/1234567890/values/Sheet1',
-          ...expectedGet,
-        });
-      } finally {
-        restore();
-      }
-    });
-
-    it('requires the credential universe to match the configured endpoint', async () => {
-      getUniverseDomain.mockResolvedValue('different.example');
-      await expect(fetchCsvFromGoogleSheetAuthenticated(TEST_SHEET_URL)).rejects.toThrow(
-        'does not match',
-      );
-      expect(request).not.toHaveBeenCalled();
-    });
-
-    it('should handle gid parameter correctly', async () => {
-      request.mockResolvedValueOnce({
-        data: {
-          values: [['header'], ['value']],
-        },
-      });
-
-      await fetchCsvFromGoogleSheetAuthenticated(TEST_SHEET_URL_WITH_GID);
-      expect(request).toHaveBeenCalledWith({ url: spreadsheetUrl, ...expectedGet });
-      expect(request).toHaveBeenCalledWith({
-        url: `${spreadsheetUrl}/values/TestSheet`,
-        ...expectedGet,
-      });
-    });
-
-    it('should read the gid from the URL fragment', async () => {
-      request.mockResolvedValueOnce({ data: { values: [['header'], ['value']] } });
-
-      await fetchCsvFromGoogleSheetAuthenticated(`${TEST_SHEET_URL}#gid=98765`);
-      expect(request).toHaveBeenCalledWith({
-        url: `${spreadsheetUrl}/values/TestSheet`,
-        ...expectedGet,
-      });
-    });
-
-    it('should select gid 0 even when it is not the first sheet', async () => {
-      request.mockReset().mockResolvedValueOnce({
-        data: {
-          sheets: [
-            { properties: { sheetId: 98765, title: 'TestSheet' } },
-            { properties: { sheetId: 0, title: 'Sheet1' } },
-          ],
-        },
-      });
-      request.mockResolvedValueOnce({ data: { values: [['header'], ['value']] } });
-
-      await fetchCsvFromGoogleSheetAuthenticated(`${TEST_SHEET_URL}?gid=0`);
-      expect(request).toHaveBeenCalledWith({
-        url: `${spreadsheetUrl}/values/Sheet1`,
-        ...expectedGet,
-      });
-    });
-
-    it('should throw error for invalid sheet URL', async () => {
-      await expect(fetchCsvFromGoogleSheetAuthenticated('invalid-url')).rejects.toThrow(
-        'Invalid Google Sheets URL',
-      );
-    });
-
-    it('should throw error when no sheets found', async () => {
-      request.mockReset().mockResolvedValueOnce({
-        data: {
-          sheets: [],
-        },
-      });
-
-      await expect(fetchCsvFromGoogleSheetAuthenticated(TEST_SHEET_URL)).rejects.toThrow(
-        'No sheets found in spreadsheet',
-      );
-    });
-
-    it('should throw error when sheet with gid not found', async () => {
-      await expect(
-        fetchCsvFromGoogleSheetAuthenticated(
-          'https://docs.google.com/spreadsheets/d/1234567890/edit?gid=99999',
-        ),
-      ).rejects.toThrow('Sheet not found for gid: 99999');
-    });
+it('keeps reserved title characters in one segment at the matching credential universe', async () => {
+  vi.stubEnv('GOOGLE_CLOUD_UNIVERSE_DOMAIN', 'example.test');
+  client.universeDomain = 'example.test';
+  reply({ sheets: [{ properties: { title: 'Sales / Q1?#' } }] }, { values: [['total'], ['51']] });
+  expect(await fetchCsvFromGoogleSheetAuthenticated(edit)).toEqual([{ total: '51' }]);
+  const host = 'https://sheets.example.test/v4/spreadsheets/workbook';
+  expect(request(0)).toMatchObject({ href: host, method: 'GET' });
+  expect(request(1)).toMatchObject({
+    href: host + '/values/Sales%20%2F%20Q1%3F%23',
+    method: 'GET',
   });
+});
 
-  describe('Range behavior and backwards compatibility', () => {
-    beforeEach(() => {
-      vi.clearAllMocks();
-      // Set up default sheet response
-      request.mockReset().mockResolvedValueOnce({
-        data: {
-          sheets: [
-            {
-              properties: {
-                sheetId: 0,
-                title: 'Sheet1',
-              },
-            },
-          ],
-        },
-      });
-    });
+it('rejects traversal and mismatched credential universes before sending requests', async () => {
+  await expect(fetchCsvFromGoogleSheetAuthenticated(sheets + '../edit')).rejects.toThrow(
+    'Invalid Google Sheets path segment',
+  );
+  client.universeDomain = 'different.example';
+  await expect(fetchCsvFromGoogleSheetAuthenticated(edit)).rejects.toThrow('does not match');
+  expect(fetch).not.toHaveBeenCalled();
+});
 
-    it('should retrieve all data when using sheet name only (no range specified)', async () => {
-      const mockResponse = {
-        data: {
-          values: [
-            ['header1', 'header2', 'header3'],
-            ['value1', 'value2', 'value3'],
-            ['value4', 'value5', 'value6'],
-          ],
-        },
-      };
-
-      request.mockResolvedValueOnce(mockResponse);
-
-      const result = await fetchCsvFromGoogleSheetAuthenticated(TEST_SHEET_URL);
-
-      // Verify the API was called with just the sheet name
-      expect(request).toHaveBeenCalledWith({
-        url: `${spreadsheetUrl}/values/Sheet1`,
-        ...expectedGet,
-      });
-
-      // Verify all data was returned
-      expect(result).toEqual([
-        { header1: 'value1', header2: 'value2', header3: 'value3' },
-        { header1: 'value4', header2: 'value5', header3: 'value6' },
-      ]);
-    });
-
-    it('should handle empty cells correctly with sheet name only', async () => {
-      const mockResponse = {
-        data: {
-          values: [
-            ['header1', 'header2', 'header3', 'header4'],
-            ['value1', '', 'value3'], // Missing value2 and header4
-            ['', 'value5', '', 'value7'], // Missing header1 and header3
-          ],
-        },
-      };
-
-      request.mockResolvedValueOnce(mockResponse);
-
-      const result = await fetchCsvFromGoogleSheetAuthenticated(TEST_SHEET_URL);
-
-      expect(result).toEqual([
-        { header1: 'value1', header2: '', header3: 'value3', header4: '' },
-        { header1: '', header2: 'value5', header3: '', header4: 'value7' },
-      ]);
-    });
-
-    it('should handle sheets with many columns beyond Z', async () => {
-      // Create headers for columns A through AZ (52 columns)
-      const headers = [];
-      for (let i = 0; i < 52; i++) {
-        headers.push(`header${i + 1}`);
-      }
-
-      const row1 = headers.map((_, i) => `value${i + 1}`);
-
-      const mockResponse = {
-        data: {
-          values: [headers, row1],
-        },
-      };
-
-      request.mockResolvedValueOnce(mockResponse);
-
-      const result = await fetchCsvFromGoogleSheetAuthenticated(TEST_SHEET_URL);
-
-      // Verify all 52 columns were retrieved
-      expect(Object.keys(result[0])).toHaveLength(52);
-      expect(result[0].header52).toBe('value52');
-    });
-
-    it('should handle trailing empty rows and columns correctly', async () => {
-      // According to Google Sheets API docs, trailing empty rows and columns are omitted
-      const mockResponse = {
-        data: {
-          values: [
-            ['header1', 'header2', 'header3'],
-            ['value1', 'value2', ''], // Trailing empty cell
-            ['value4', '', ''], // Two trailing empty cells
-            // Trailing empty rows are not included in the response
-          ],
-        },
-      };
-
-      request.mockResolvedValueOnce(mockResponse);
-
-      const result = await fetchCsvFromGoogleSheetAuthenticated(TEST_SHEET_URL);
-
-      expect(result).toEqual([
-        { header1: 'value1', header2: 'value2', header3: '' },
-        { header1: 'value4', header2: '', header3: '' },
-      ]);
-    });
-
-    it('should handle very wide sheets efficiently', async () => {
-      // Create a sheet with 100 columns
-      const headers = Array.from({ length: 100 }, (_, i) => `Col${i + 1}`);
-      const row1 = Array.from({ length: 100 }, (_, i) => `Val${i + 1}`);
-      const testData = [headers, row1];
-
-      request.mockReset().mockResolvedValueOnce({
-        data: {
-          sheets: [
-            {
-              properties: {
-                sheetId: 0,
-                title: 'WideSheet',
-              },
-            },
-          ],
-        },
-      });
-
-      request.mockResolvedValueOnce({
-        data: { values: testData },
-      });
-
-      const result = await fetchCsvFromGoogleSheetAuthenticated(TEST_SHEET_URL);
-
-      // Verify the API was called with just the sheet name (not a huge range)
-      expect(request).toHaveBeenCalledWith({
-        url: `${spreadsheetUrl}/values/WideSheet`,
-        ...expectedGet,
-      });
-
-      // Verify all 100 columns were retrieved
-      expect(Object.keys(result[0])).toHaveLength(100);
-      expect(result[0].Col100).toBe('Val100');
-    });
-
-    it('should calculate correct column letters for write operations', async () => {
-      // Test the column letter calculation for various sizes
-      const testCases = [
-        { cols: 1, expected: 'A' },
-        { cols: 26, expected: 'Z' },
-        { cols: 27, expected: 'AA' },
-        { cols: 52, expected: 'AZ' },
-        { cols: 53, expected: 'BA' },
-        { cols: 702, expected: 'ZZ' },
-        { cols: 703, expected: 'AAA' },
-      ];
-
-      for (const { cols, expected } of testCases) {
-        vi.clearAllMocks(); // Clear mocks between iterations
-
-        const headers = Array.from({ length: cols }, (_, i) => `col${i + 1}`);
-        const mockRows: CsvRow[] = [
-          headers.reduce((acc, header) => ({ ...acc, [header]: 'value' }), {}),
-        ];
-
-        request.mockReset().mockResolvedValue({});
-
-        await writeCsvToGoogleSheet(mockRows, TEST_SHEET_URL);
-
-        const create = request.mock.calls[0][0];
-        expect(create).toMatchObject({ url: `${spreadsheetUrl}:batchUpdate`, method: 'POST' });
-        const title = create.data.requests[0].addSheet.properties.title;
-        const range = decodeURIComponent(request.mock.calls[1][0].url.split('/values/')[1]);
-        expect(range.startsWith(`${title}!A1:`)).toBe(true);
-        const endColumn = range.match(/!A1:([A-Z]+)\d+/)?.[1];
-
-        expect(endColumn).toBe(expected);
-      }
-    });
-  });
-
-  describe('writeCsvToGoogleSheet', () => {
-    it('should write to the sheet a fragment gid selects instead of adding one', async () => {
-      request.mockReset().mockResolvedValueOnce({
-        data: { sheets: [{ properties: { sheetId: 0, title: 'Results' } }] },
-      });
-      request.mockResolvedValueOnce({});
-
-      await writeCsvToGoogleSheet([{ input: 'hi', output: 'hello' }], `${TEST_SHEET_URL}#gid=0`);
-
-      expect(request).toHaveBeenCalledTimes(2);
-      expect(request).toHaveBeenLastCalledWith({
-        url: `${spreadsheetUrl}/values/Results%21A1%3AB2`,
-        method: 'PUT',
-        retry: true,
-        params: { valueInputOption: 'USER_ENTERED' },
-        data: {
-          values: [
-            ['input', 'output'],
-            ['hi', 'hello'],
-          ],
-        },
-      });
-    });
-  });
+it('reads a hundred columns by sheet name and retains trailing empty cells', async () => {
+  const headers = Array.from({ length: 100 }, (_, n) => 'Column ' + (n + 1));
+  const data = headers.map((_, n) => (n < 98 ? 'Value ' + (n + 1) : ''));
+  reply(metadata, { values: [headers, data] });
+  const rows = await fetchCsvFromGoogleSheetAuthenticated(edit);
+  expect(rows).toHaveLength(1);
+  expect(Object.keys(rows[0])).toEqual(headers);
+  expect(Object.values(rows[0])).toEqual(data);
+  expectRange(request(1).path, 'First');
 });
