@@ -1,6 +1,10 @@
+import path from 'path';
+
 import { isApiProvider, isProviderOptions, type TestCase } from '../types';
 import { excludedProviderIdentities } from './eval/filterProviders';
+import { localFilePath, parsePromptScriptPath } from './functions/loadFunction';
 import { providerDeclarations } from './gradingProvider';
+import { relativeFilePath } from './pathUtils';
 import { createReferenceMatcher } from './promptMatching';
 import { canonicalizeProviderId, normalizeProviderRef } from './providerRef';
 import { sanitizeUrl } from './sanitizer';
@@ -75,11 +79,89 @@ export function sanitizeProviderIdForLog(providerId: string): string {
     : providerId;
 }
 
+function normalizeWildcardPath(raw: string, canonical: string): string {
+  // An exec ID can contain a command and arguments. Resolving the whole string as
+  // a path can remove the executable when an argument contains a parent segment.
+  if (raw.startsWith('exec:') && /\s/.test(raw)) {
+    const script = raw.slice('exec:'.length);
+    const command = /^\s*(?:"([^"]*)"|'([^']*)'|([^\s"']+))/.exec(script);
+    const executable = command?.[1] || command?.[2] || command?.[3];
+    if (!command || !executable || !/[\\/]/.test(executable)) {
+      return raw;
+    }
+    const args = script.slice(command[0].length);
+    if (args && !/^\s/.test(args)) {
+      return raw;
+    }
+    return canonicalizeProviderId('exec:' + executable) + args;
+  }
+  // The shared canonicalizer preserves absolute file IDs for exact matching.
+  return canonical.startsWith('file://')
+    ? `file://${path.normalize(canonical.slice('file://'.length))}`
+    : canonical;
+}
+
+function matchesBasenameScriptWildcard(ref: string, id: string, basePath: unknown): boolean {
+  const script = /^(python|golang):([^:]+)(:[^:]*)?$/.exec(id);
+  if (
+    !script ||
+    [script[2], script[3]].some((part) => part?.includes('/') || part?.includes(path.win32.sep)) ||
+    !script[2].toLowerCase().endsWith(script[1] === 'python' ? '.py' : '.go') ||
+    !ref.startsWith(script[1] + ':')
+  ) {
+    return false;
+  }
+
+  // These constructors omit './' for scripts directly inside their base directory.
+  const directory = typeof basePath === 'string' ? basePath : process.cwd();
+  const refPath = ref.slice(script[1].length + 1);
+  const resolvedRef = path.resolve(directory, refPath);
+  const resolvedId = path.resolve(directory, script[2] + (script[3] ?? ''));
+  return resolvedId.startsWith(resolvedRef.slice(0, -1));
+}
+
+// Filtering can remove a raw declaration before its constructor assigns a relative
+// script ID. Derive the same ID without loading or inspecting excluded files.
+function excludedScriptId(id: string, basePath = ''): string | undefined {
+  if (!id.startsWith('python:') && !id.startsWith('golang:') && !id.startsWith('file://')) {
+    return undefined;
+  }
+  const script = localFilePath(id.replace(/^(?:python|golang):/, ''));
+  const { filePath, functionName } = parsePromptScriptPath(script);
+  const language = filePath.endsWith('.py')
+    ? 'python'
+    : filePath.endsWith('.go')
+      ? 'golang'
+      : undefined;
+  if (!language || (!id.startsWith('file://') && !id.startsWith(language + ':'))) {
+    return undefined;
+  }
+  const relative = relativeFilePath(basePath, path.resolve(basePath, filePath));
+  return `${language}:${relative}:${functionName || 'default'}`;
+}
+
 function createProviderIdentityMatcher(ref: string) {
   const matches = createReferenceMatcher(ref);
   const canonicalRef = canonicalizeProviderId(ref);
-  return (id: string, label?: string) =>
-    matches(label || undefined) || matches(id) || matches(canonicalizeProviderId(id), canonicalRef);
+  // Normalize before removing the wildcard to preserve directory boundaries.
+  const wildcard = ref.endsWith('*')
+    ? createReferenceMatcher(normalizeWildcardPath(ref, canonicalRef))
+    : undefined;
+  return (id: string, label?: string, basePath?: unknown) => {
+    if (matches(label || undefined) || matches(id)) {
+      return true;
+    }
+    const canonicalId = canonicalizeProviderId(id);
+    if (!wildcard) {
+      return matches(canonicalId, canonicalRef);
+    }
+    const normalized = normalizeWildcardPath(id, canonicalId);
+    return (
+      matches(normalized) ||
+      wildcard(normalized) ||
+      matchesBasenameScriptWildcard(ref, id, basePath)
+    );
+  };
 }
 
 /** Labels, configured IDs and runtime IDs support exact, wildcard and namespace matches. */
@@ -90,8 +172,11 @@ export function doesProviderRefMatch(
 ): boolean {
   const matches = createProviderIdentityMatcher(ref);
   return (
-    matches(provider.id(), provider.label) ||
-    (includeAliases && !!providerDeclarations.get(provider)?.ids.some((id) => matches(id)))
+    matches(provider.id(), provider.label, provider.config?.basePath) ||
+    (includeAliases &&
+      !!providerDeclarations
+        .get(provider)
+        ?.ids.some((id) => matches(id, undefined, provider.config?.basePath)))
   );
 }
 
@@ -122,11 +207,28 @@ export function createTestProviderFilter(
     let selected = selections.get(ref);
     if (!selected) {
       const matchesIdentity = createProviderIdentityMatcher(ref);
-      selected = new Set(providers.filter((p) => matchesIdentity(p.id(), p.label)));
-      if (!selected.size && !excluded?.some(({ id, label }) => matchesIdentity(id, label))) {
+      selected = new Set(
+        providers.filter((p) => matchesIdentity(p.id(), p.label, p.config?.basePath)),
+      );
+      if (
+        !selected.size &&
+        !excluded?.some(({ id, label, basePath, implicitId }) => {
+          if (matchesIdentity(id, label, basePath)) {
+            return true;
+          }
+          // Object declarations and instantiated providers already have an ID.
+          if (!implicitId) {
+            return false;
+          }
+          const script = excludedScriptId(id, typeof basePath === 'string' ? basePath : undefined);
+          return script !== undefined && matchesIdentity(script, undefined, basePath);
+        })
+      ) {
         selected = new Set(
           providers.filter((p) =>
-            providerDeclarations.get(p)?.ids.some((id) => matchesIdentity(id)),
+            providerDeclarations
+              .get(p)
+              ?.ids.some((id) => matchesIdentity(id, undefined, p.config?.basePath)),
           ),
         );
         if (!allowAliases && selected.size > 0) {
