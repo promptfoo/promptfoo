@@ -832,3 +832,32 @@ describe('adaptive result upload', () => {
     ]);
   });
 });
+
+it('preserves an initial upload rejection without attempting rollback', async () => {
+  send.mockResolvedValueOnce(new Response('bad key', { status: 401 }));
+  await expect(
+    createShareableUrl(evaluation, { silent: true, throwOnError: true }),
+  ).rejects.toMatchObject({
+    name: 'ShareUploadError',
+    status: 401,
+  });
+  expect(requests()).toEqual([['POST', localResults]]);
+});
+
+it('rolls back a failed chunk before rethrowing the upload error', async () => {
+  send
+    .mockResolvedValueOnce(Response.json({ id: 'remote' }))
+    .mockResolvedValueOnce(new Response(null, { status: 500 }))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }));
+  await expect(
+    createShareableUrl(evaluation, { silent: true, throwOnError: true }),
+  ).rejects.toMatchObject({
+    name: 'ShareUploadError',
+    status: 500,
+  });
+  expect(requests()).toEqual([
+    ['POST', localResults],
+    ['POST', localResults + '/remote/results'],
+    ['DELETE', localResults + '/remote'],
+  ]);
+});

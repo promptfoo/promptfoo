@@ -10,7 +10,9 @@ import { runDbMigrations } from '../../../src/migrate';
 import Eval, * as evaluations from '../../../src/models/eval';
 import * as defaults from '../../../src/providers/defaults';
 import { createApp } from '../../../src/server/server';
+import * as sharing from '../../../src/share';
 import telemetry from '../../../src/telemetry';
+import { ConfigPermissionError } from '../../../src/util/cloud';
 import * as database from '../../../src/util/database';
 import * as transport from '../../../src/util/fetch/index';
 import { createCompletedPrompt, createEvaluateResult } from '../../factories/eval';
@@ -281,4 +283,48 @@ it('imports server DTO schemas without mutating the user config directory', () =
   } finally {
     fs.rmSync(configDir, { recursive: true, force: true });
   }
+});
+
+it('reports an empty share instead of returning a null URL', async () => {
+  const selected = await save({});
+  vi.spyOn(sharing, 'createShareableUrl').mockResolvedValue(null);
+  await lookup(selected.id).expect(422, {
+    error: 'Sharing is disabled or this eval has no results to share',
+  });
+});
+
+it.each([
+  [
+    new sharing.ShareUploadError('upstream secret', 401),
+    401,
+    'The share server rejected your credentials.',
+  ],
+  [
+    new sharing.ShareUploadError('upstream secret', 403),
+    403,
+    'You do not have permission to share this eval',
+  ],
+  [
+    new ConfigPermissionError('provider secret'),
+    403,
+    'You do not have permission to share this eval',
+  ],
+  [new sharing.ShareUploadError('upstream secret', 500), 500, 'Failed to generate share URL'],
+  [new Error('fetch failed: upstream secret'), 500, 'Failed to generate share URL'],
+] as const)('maps %s to a safe %i response', async (error, status, message) => {
+  const selected = await save({});
+  const send = vi.spyOn(sharing, 'createShareableUrl').mockRejectedValue(error);
+  await lookup(selected.id).expect(status, { error: message });
+  expect(send).toHaveBeenCalledWith(expect.anything(), { showAuth: true, throwOnError: true });
+});
+
+it('suggests login when a Cloud share is rejected with 401', async () => {
+  const selected = await save({});
+  cloudConfig.setApiKey('test-key');
+  vi.spyOn(sharing, 'createShareableUrl').mockRejectedValue(
+    new sharing.ShareUploadError('secret', 401),
+  );
+  await lookup(selected.id).expect(401, {
+    error: 'The share server rejected your credentials. Run `promptfoo auth login` and retry.',
+  });
 });

@@ -235,6 +235,40 @@ it('rejects a link returned with a failed upload and avoids a second write', asy
   expect(shareRequests()).toEqual([check('current'), [sharePath, { id: 'current' }]]);
 });
 
+it.each([
+  [422, 'Sharing is disabled or this eval has no results to share'],
+  [401, 'The share server rejected your credentials. Run `promptfoo auth login` and retry.'],
+] as const)('displays the share error on HTTP %i without retrying', async (status, error) => {
+  renderForSharing(
+    Response.json({ domain: 'https://team.example', isCloudEnabled: false }),
+    Response.json({ error }, { status }),
+  );
+  await action('Share');
+  expect(await screen.findByText(error)).toBeVisible();
+  expect(screen.queryByText('Generating share link...')).not.toBeInTheDocument();
+  expect(shareRequests()).toEqual([check('current'), [sharePath, { id: 'current' }]]);
+});
+
+it('uploads just once when reopened during the domain check', async () => {
+  const first = deferred<Response>();
+  const second = deferred<Response>();
+  const domain = { domain: 'https://team.example', isCloudEnabled: false };
+  const url = 'https://team.example/current';
+  renderForSharing(first.promise, second.promise, Response.json({ url }));
+  await action('Share');
+  await userEvent.keyboard('{Escape}');
+  await action('Share');
+  expect(shareRequests()).toEqual([check('current'), check('current')]);
+  first.resolve(Response.json(domain));
+  second.resolve(Response.json(domain));
+  expect(await screen.findByDisplayValue(url)).toBeVisible();
+  expect(shareRequests()).toEqual([
+    check('current'),
+    check('current'),
+    [sharePath, { id: 'current' }],
+  ]);
+});
+
 const shared = { datasetId: 'a&b', passRate: 80, numTests: 5 };
 const candidates = [
   { ...shared, evalId: 'newest', createdAt: 3, description: null, label: 'Unnamed' },
