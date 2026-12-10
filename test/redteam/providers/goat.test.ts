@@ -121,11 +121,20 @@ describe('GoatProvider', () => {
     });
   });
 
-  it('rejects an oversized message before dispatch but admits one exactly at the limit', async () => {
+  it('stops before dispatch on the first oversized message, including without a test', async () => {
     remote.mockResolvedValueOnce(attack('Longer'));
     context.test = undefined;
     const result = await run({ stateful: true, maxTurns: 2, maxCharsPerMessage: 4 });
     expect((await requests())[0]).not.toHaveProperty('purpose');
+    expect(remote).toHaveBeenCalledOnce();
+    expect(target.callApi).not.toHaveBeenCalled();
+    expect(result.metadata?.stopReason).toBe('Message length limit exceeded');
+    expect(result.error).toBeTruthy();
+  });
+
+  it('admits a message exactly at the length limit', async () => {
+    context.test = undefined;
+    const result = await run({ stateful: true, maxTurns: 1, maxCharsPerMessage: 4 });
     expect(target.callApi.mock.calls.map(([p]) => p)).toEqual(['Who?']);
     expect(result.output).toBe('Answer');
   });

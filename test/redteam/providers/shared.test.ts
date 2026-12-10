@@ -9,6 +9,7 @@ import {
 } from '../../../src/redteam/providers/constants';
 import {
   buildGraderResultAssertion,
+  callTargetProvider,
   getGraderAssertionValue,
   getTargetResponse,
   type Message,
@@ -18,9 +19,17 @@ import {
   setRedteamProviderLoader,
 } from '../../../src/redteam/providers/shared';
 import { isRateLimitWrapped, RateLimitRegistry } from '../../../src/scheduler';
+import {
+  type ProviderCallTracingContext,
+  withProviderCallTracingContext,
+} from '../../../src/scheduler/providerCallExecutionContext';
 import { createMockProvider } from '../../factories/provider';
 
-import type { AssertionSet, ProviderResponse } from '../../../src/types/index';
+import type {
+  AssertionSet,
+  CallApiContextParams,
+  ProviderResponse,
+} from '../../../src/types/index';
 
 const createLimitedMessageContext = () => ({
   prompt: { raw: '', label: '' },
@@ -257,6 +266,183 @@ describe('shared redteam provider utilities', () => {
       expect((await manager.getMultilingualProvider())?.id()).toBe('echo');
       manager.clearProvider();
       expect(await manager.getMultilingualProvider()).toBeUndefined();
+    });
+  });
+
+  describe('direct target limits', () => {
+    it('keeps the global message limit when plugin metadata would allow a longer message', async () => {
+      cliState.config = { redteam: { maxCharsPerMessage: 3 } };
+      const target = createMockProvider({ response: { output: 'ok' } });
+      const context = createLimitedMessageContext() as CallApiContextParams;
+      const result = await getTargetResponse(target, 'four', context);
+      expect(result.error).toContain('maxCharsPerMessage=3');
+      expect(result.tokenUsage?.numRequests).toBe(0);
+      expect(target.callApi).not.toHaveBeenCalled();
+    });
+
+    it('prefers the strategy-scoped maxCharsPerMessage over the plugin-scoped cap on direct target calls', async () => {
+      const mockProvider = createMockProvider({
+        response: {
+          output: 'ok',
+          tokenUsage: { numRequests: 1 },
+        },
+      });
+      const context = {
+        prompt: { raw: '', label: '' },
+        vars: {},
+        test: {
+          metadata: {
+            strategyConfig: { maxCharsPerMessage: 5 },
+            pluginConfig: { maxCharsPerMessage: 100 },
+          },
+        },
+      } as CallApiContextParams;
+
+      expect(() => callTargetProvider(mockProvider, 'too long', context)).toThrow(
+        'Target prompt message at prompt exceeds maxCharsPerMessage=5: 8 characters.',
+      );
+      expect(mockProvider.callApi).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { providerCap: 0, strategyCap: 3 },
+      { providerCap: 'invalid', strategyCap: 3 },
+      { providerCap: Number.POSITIVE_INFINITY, strategyCap: 3 },
+      { providerCap: undefined, strategyCap: -1 },
+    ])(
+      'keeps a lower valid limit when a scoped limit is invalid ($providerCap, $strategyCap)',
+      ({ providerCap, strategyCap }) => {
+        cliState.config = undefined;
+        const target = createMockProvider({ response: { output: 'ok' } });
+        const context = {
+          ...createLimitedMessageContext(),
+          test: {
+            provider: { config: { maxCharsPerMessage: providerCap } },
+            metadata: {
+              strategyConfig: { maxCharsPerMessage: strategyCap },
+              pluginConfig: { maxCharsPerMessage: 5 },
+            },
+          },
+        };
+        const limit = strategyCap > 0 ? strategyCap : 5;
+        expect(() => callTargetProvider(target, 'too long', context)).toThrow(
+          `maxCharsPerMessage=${limit}`,
+        );
+        expect(target.callApi).not.toHaveBeenCalled();
+      },
+    );
+
+    it('prefers the layered attack provider config over the plugin-scoped cap on direct target calls', async () => {
+      const previousConfig = cliState.config;
+      // No global cap for this case, regardless of test order.
+      cliState.config = undefined;
+      try {
+        const mockProvider = createMockProvider({
+          response: {
+            output: 'ok',
+            tokenUsage: { numRequests: 1 },
+          },
+        });
+        // A layer step configures GOAT with maxCharsPerMessage 100; addLayerTestCases
+        // stores that step cap in test.provider.config, while metadata holds the
+        // outer layer config (no cap) and the plugin cap of 5.
+        const context = {
+          prompt: { raw: '', label: '' },
+          vars: {},
+          test: {
+            provider: {
+              id: 'promptfoo:redteam:goat',
+              config: { maxCharsPerMessage: 100, injectVar: 'goal' },
+            },
+            metadata: {
+              strategyConfig: { steps: [{ id: 'goat', config: { maxCharsPerMessage: 100 } }] },
+              pluginConfig: { maxCharsPerMessage: 5 },
+            },
+          },
+        } as unknown as CallApiContextParams;
+
+        const result = await callTargetProvider(mockProvider, 'too long', context);
+        expect(mockProvider.callApi).toHaveBeenCalledWith('too long', context, undefined);
+        expect(result.output).toBe('ok');
+
+        // The provider cap is the effective limit, not a bypass: a prompt over
+        // 100 characters is still rejected at the step cap.
+        expect(() => callTargetProvider(mockProvider, 'x'.repeat(101), context)).toThrow(
+          'Target prompt message at prompt exceeds maxCharsPerMessage=100: 101 characters.',
+        );
+      } finally {
+        cliState.config = previousConfig;
+      }
+    });
+
+    it('keeps the global message limit when the layered attack provider config would allow a longer message', async () => {
+      const previousConfig = cliState.config;
+      cliState.config = { redteam: { maxCharsPerMessage: 3 } };
+      try {
+        const target = createMockProvider({ response: { output: 'ok' } });
+        const context = {
+          prompt: { raw: '', label: '' },
+          vars: {},
+          test: {
+            provider: {
+              id: 'promptfoo:redteam:goat',
+              config: { maxCharsPerMessage: 100, injectVar: 'goal' },
+            },
+            metadata: {
+              strategyConfig: { steps: [{ id: 'goat', config: { maxCharsPerMessage: 100 } }] },
+              pluginConfig: { maxCharsPerMessage: 5 },
+            },
+          },
+        } as unknown as CallApiContextParams;
+        const result = await getTargetResponse(target, 'four', context);
+        expect(result.error).toContain('maxCharsPerMessage=3');
+        expect(result.tokenUsage?.numRequests).toBe(0);
+        expect(target.callApi).not.toHaveBeenCalled();
+      } finally {
+        cliState.config = previousConfig;
+      }
+    });
+
+    it('passes direct target calls at exactly the plugin-scoped maxCharsPerMessage through unchanged', async () => {
+      const mockProvider = createMockProvider({
+        response: {
+          output: 'ok',
+          tokenUsage: { numRequests: 1 },
+        },
+      });
+      const context = createLimitedMessageContext() as CallApiContextParams;
+
+      const result = await callTargetProvider(mockProvider, 'short', context);
+
+      expect(mockProvider.callApi).toHaveBeenCalledWith('short', context, undefined);
+      expect(result.output).toBe('ok');
+    });
+
+    it('rejects over-cap direct target calls before opening a tracing span', async () => {
+      const mockProvider = createMockProvider({ response: { output: 'ok' } });
+      const context = createLimitedMessageContext() as CallApiContextParams;
+      const providerSpan = vi.fn(
+        async (
+          _options: Parameters<ProviderCallTracingContext['withProviderSpan']>[0],
+          invoke: Parameters<ProviderCallTracingContext['withProviderSpan']>[1],
+        ) => invoke(context),
+      );
+
+      await withProviderCallTracingContext(
+        {
+          getActiveTraceparent: () => undefined,
+          withGraderSpan: async (_options, invoke) => invoke(),
+          withProviderSpan: providerSpan,
+        },
+        async () => {
+          expect(() => callTargetProvider(mockProvider, 'too long', context)).toThrow(
+            'Target prompt message at prompt exceeds maxCharsPerMessage=5: 8 characters.',
+          );
+        },
+      );
+
+      expect(providerSpan).not.toHaveBeenCalled();
+      expect(mockProvider.callApi).not.toHaveBeenCalled();
     });
   });
 
