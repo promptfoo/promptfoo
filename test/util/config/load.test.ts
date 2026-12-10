@@ -938,3 +938,50 @@ it('isolates an empty runtime scenario list from its authored and saved configs'
   expect(authored.scenarios).toEqual([]);
   expect(config.scenarios).toEqual([]);
 });
+
+it.each([{ filterProviders: 'echo' }, { providers: ['echo'] }])(
+  'skips excluded tests without constructing excluded providers %j',
+  async (selection) => {
+    const excluded = {
+      id: 'file://absent.cjs',
+      label: '{{ env.PR_FILTER_LABEL }}',
+      env: { PR_FILTER_LABEL: 'excluded' },
+    };
+    const config = file('filter.json', {
+      ...basic,
+      providers: ['echo', excluded],
+      tests: [
+        { vars: { name: 'skipped' }, providers: ['excluded'] },
+        { vars: { name: 'seen' }, providers: ['echo'] },
+      ],
+    });
+    const resolved = await resolve({ config: [config], ...selection }, {});
+    expect(resolved.testSuite.providers.map((p) => p.id())).toEqual(['echo']);
+    const results = await run(resolved);
+    expect(results).toHaveLength(1);
+    expect(results[0].testIdx).toBe(1);
+  },
+);
+
+it('uses runtime IDs for selected modules even with filtering', async () => {
+  const ref =
+    'file://' +
+    file(
+      'custom.cjs',
+      "module.exports=class {id(){return 'actual'} async callApi(){return {output:'ok'}}}",
+    );
+  const config = file('custom.json', {
+    ...basic,
+    providers: [ref],
+    tests: [{ vars: { name: 'test' }, providers: [ref] }],
+  });
+  await expect(resolve({ config: [config], filterProviders: 'custom' }, {})).rejects.toThrow(
+    'which does not exist',
+  );
+});
+it('reads instantiated provider identities without calling them', async () => {
+  const { getProviderIdAndLabel } = await import('../../../src/util/eval/filterProviders');
+  const instance = { id: () => 'runtime-id', label: 'live', callApi: vi.fn() };
+  expect(getProviderIdAndLabel(instance)).toEqual({ id: 'runtime-id', label: 'live' });
+  expect(instance.callApi).not.toHaveBeenCalled();
+});
