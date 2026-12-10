@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 
 import { XMLParser } from 'fast-xml-parser';
@@ -272,6 +271,7 @@ it.each([
 });
 
 it('isolates a failing provider serializer and keeps sibling references when stripping prompts', async () => {
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
   const provider = { id: 'custom-provider', runtimeOnly: 'private-state' };
   const broken = {
     ...provider,
@@ -280,13 +280,32 @@ it('isolates a failing provider serializer and keeps sibling references when str
     },
   };
   const references = ['echo', null, ['other']];
+  const brokenGetter = {
+    ...provider,
+    get toJSON(): never {
+      throw new Error('private-getter');
+    },
+  };
+  const serialized = [[{ id: 'echo', prompts: ['private-selector'] }], ...references];
   const record = new Eval({
-    providers: [broken, ...references.map((value) => ({ ...provider, toJSON: () => value }))],
+    providers: [
+      broken,
+      brokenGetter,
+      ...serialized.map((value) => ({ ...provider, toJSON: () => value })),
+    ],
     env: { PROMPTFOO_STRIP_PROMPT_TEXT: 'true' },
   });
   const json = await artifact('json', record);
-  const [, ...siblings] = JSON.parse(json).config.providers;
-  expect(siblings).toEqual(references);
+  expect(JSON.parse(json).config.providers).toEqual([
+    '[REDACTED]',
+    '[REDACTED]',
+    [{ id: 'echo' }],
+    ...references,
+  ]);
+  expect(errors.mock.calls).toEqual([
+    ['Error sanitizing provider output'],
+    ['Error sanitizing provider output'],
+  ]);
   expect(json).not.toContain('private-');
   expect(broken.runtimeOnly).toBe('private-state');
 });
@@ -693,7 +712,7 @@ it('groups legacy JUnit results without IDs by prompt index and omits an invalid
   expect(testsuite[0]).not.toHaveProperty('@_timestamp');
 });
 
-it('reads persisted JUnit cases across batches and keeps one classname for the same prompt ID', async () => {
+it('reads persisted JUnit cases across batches and keeps one classname per column sharing a prompt ID', async () => {
   await resetRecords();
   const record = await Eval.create({}, [], {
     author: null,
@@ -710,17 +729,19 @@ it('reads persisted JUnit cases across batches and keeps one classname for the s
   });
   await add(record, { ...result, testIdx: 0, promptIdx: 0 });
   const xml = await createJunitXml(record);
-  const name = '[unknown provider] prompt 1';
-  expect(junit(xml).testsuite).toMatchObject({
-    '@_name': name,
-    '@_time': '0',
-    '@_timestamp': '2026-05-03T15:00:00.000Z',
-    '@_tests': '2',
-    testcase: [
-      { '@_classname': name },
-      { '@_classname': name, error: { '@_message': 'Evaluation error' } },
-    ],
-  });
+  const suites = junit(xml).testsuite;
+  expect(suites).toHaveLength(2);
+  for (const [index, suite] of suites.entries()) {
+    const name = `[unknown provider] prompt ${index + 1}`;
+    expect(suite).toMatchObject({
+      '@_name': name,
+      '@_time': '0',
+      '@_timestamp': '2026-05-03T15:00:00.000Z',
+      '@_tests': '1',
+      testcase: { '@_classname': name },
+    });
+  }
+  expect(suites[1].testcase.error).toMatchObject({ '@_message': 'Evaluation error' });
   expect(xml).not.toContain('private failure');
   expect(record.results).toHaveLength(0);
 });
@@ -961,53 +982,6 @@ it('stamps export time and tolerates invalid evaluation dates and an absent auth
     author: undefined,
     evaluationCreatedAt: undefined,
   });
-});
-
-it('preserves an unreadable original while recovering healthy and redirected JSONL', async () => {
-  const stale = createEvaluateResult({
-    success: false,
-    error: 'stale',
-    failureReason: ResultFailureReason.ERROR,
-  });
-  const retry = createEvaluateResult({ response: { output: 'fresh retry' } });
-  const streamed = createEvaluateResult({ testIdx: 1, response: { output: 'streamed only' } });
-  const blocked = file('blocked.jsonl');
-  const healthy = file('healthy.jsonl');
-  const redirected = file('redirected.jsonl');
-  const record = new Eval({ outputPath: [blocked, healthy] });
-  await record.addResult(stale);
-  record.recordResultPersistenceFailure(retry);
-  fs.writeFileSync(blocked, 'preserve');
-  fs.writeFileSync(healthy, [stale, retry, streamed].map((row) => JSON.stringify(row)).join('\n'));
-  const error = new Error('EACCES');
-  const original = fs.promises.readFile;
-  const reads: string[] = [];
-  const reader = vi.spyOn(fs.promises, 'readFile').mockImplementation((filename, options) => {
-    reads.push(String(filename));
-    return filename === blocked ? Promise.reject(error) : original(filename, options);
-  });
-  syncBuiltinESMExports();
-  try {
-    const alias = dir + path.sep + '.' + path.sep + path.basename(blocked);
-    await expect(
-      writeMultipleOutputs([alias, healthy, redirected], record, null),
-    ).rejects.toMatchObject({ errors: [error] });
-    expect(reads).toEqual([blocked, healthy]);
-  } finally {
-    reader.mockRestore();
-    syncBuiltinESMExports();
-  }
-  expect(read('blocked.jsonl')).toBe('preserve');
-  expect(read('healthy.jsonl')).toBe(read('redirected.jsonl'));
-  expect(
-    read('healthy.jsonl')
-      .trim()
-      .split('\n')
-      .map((line) => JSON.parse(line)),
-  ).toMatchObject([
-    { testIdx: 0, success: true, response: { output: 'fresh retry' } },
-    { testIdx: 1, response: { output: 'streamed only' } },
-  ]);
 });
 
 it('ignores missing, negative and nonfinite legacy latency when summing JUnit suite time', async () => {

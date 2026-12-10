@@ -861,19 +861,21 @@ describe('suite environment loading', () => {
   it('loads standalone assertions against model outputs from an absolute path', async () => {
     const assertions = path.join(tempDir, 'assertions.yaml');
     const modelOutputs = path.join(tempDir, 'outputs.json');
-    fs.writeFileSync(assertions, '- type: contains\n  value: blue');
-    fs.writeFileSync(
-      modelOutputs,
-      JSON.stringify(['blue sky', { output: 'blue sea', tags: ['a', 'b'] }]),
-    );
-
+    writeFiles({
+      'assertions.yaml': '- type: contains\n  value: blue',
+      'outputs.json': JSON.stringify(['blue sky', { output: 'blue sea', tags: ['a', 'b'] }]),
+    });
     const { testSuite } = await resolveConfigs({ assertions, modelOutputs }, {});
-
     const assert = [{ type: 'contains', value: 'blue' }];
     expect(testSuite.tests).toMatchObject([
       { vars: { output: 'blue sky' }, assert },
       { vars: { output: 'blue sea', tags: 'a, b' }, assert },
     ]);
+
+    fs.writeFileSync(assertions, '- value: blue');
+    const invalid = resolveConfigs({ assertions, modelOutputs }, {});
+    await expect(invalid).rejects.toThrow(assertions);
+    await expect(invalid).rejects.toThrow('array of assertion objects');
   });
 
   it('grades recorded model outputs verbatim while leaving normal prompt variables templated', async () => {
@@ -1051,9 +1053,11 @@ describe('suite environment loading', () => {
   });
 
   it('replays top-level and scenario rows from two configs after deleting their generators', async () => {
-    const names = ['first', 'second'];
-    const configs = names.map((name) => {
-      const source = { path: 'cases.cjs', config: { value: 'file://value.json' } };
+    const configs = ['first', 'second'].map((name) => {
+      const source = {
+        path: 'cases.cjs',
+        config: { value: 'file://value.json', next: ['file://next.json'] },
+      };
       return writeConfig(
         name,
         {
@@ -1066,8 +1070,9 @@ describe('suite environment loading', () => {
         },
         {
           'value.json': JSON.stringify(name),
+          'next.json': JSON.stringify(name + '-next'),
           'cases.cjs':
-            'module.exports = ({value="default"} = {}) => [{ vars: { source: value } }, { vars: { source: value + "-next" } }];',
+            'module.exports = ({ value, next } = { value: "default", next: ["default-next"] }) => [value, ...next].map(source => ({ vars: { source } }));',
           'scenario.yaml': dump([{ config: [{}], tests: [source] }]),
         },
       );
@@ -1099,7 +1104,7 @@ describe('suite environment loading', () => {
     const configs = ['first', 'second'].map((name) => {
       const tests = [
         { vars: 'vars.yaml', provider: 'file://provider.yaml' },
-        { vars: 'vars.yaml', provider: { id: 'file://provider.yaml' } },
+        { vars: ['base.yaml', 'vars.yaml'], provider: { id: 'file://provider.yaml' } },
       ] as unknown as TestCase[];
       return writeConfig(
         name,
@@ -1110,6 +1115,7 @@ describe('suite environment loading', () => {
         },
         {
           'payload.txt': name,
+          'base.yaml': `owner: ${name}\nsource: shadow`,
           'vars.yaml': `source: ${name}`,
           'provider.yaml': `id: echo\nlabel: ${name}`,
         },
@@ -1117,26 +1123,22 @@ describe('suite environment loading', () => {
     });
     const initial = await load(...configs);
     const replay = await reloadSnapshot(initial.config);
-    const first = { vars: { source: 'first' }, provider: { label: 'first' } };
-    const second = { vars: { source: 'second' }, provider: { label: 'second' } };
+    const expected = ['first', 'second'].map((source) => [
+      { vars: { source }, provider: { label: source } },
+      { vars: { source, owner: source }, provider: { label: source } },
+    ]);
     for (const { config, testSuite } of [initial, replay]) {
-      expect(testSuite.tests).toMatchObject([first, first, second, second]);
-      expect(testSuite.scenarios).toMatchObject([
-        { tests: [first, first] },
-        { tests: [second, second] },
-      ]);
-      const evalRecord = await evaluateResolved({ ...testSuite, tests: [] }, new Eval(config), {});
-      const rows = await evalRecord.getResults();
-      expect(rows.map((row) => row.testCase.vars?.source).sort()).toEqual([
-        'first',
-        'first',
-        'second',
-        'second',
-      ]);
-      for (const row of rows) {
-        expect(row.success).toBe(true);
-        expect(row.response?.output).toBe(row.testCase.vars?.source);
-      }
+      expect(testSuite.tests).toMatchObject(expected.flat());
+      expect(testSuite.scenarios?.map((scenario) => scenario.tests)).toMatchObject(expected);
+      const record = await evaluateResolved({ ...testSuite, tests: [] }, new Eval(config), {});
+      const rows = (await record.getResults()).sort((a, b) => a.testIdx - b.testIdx);
+      expect(rows).toMatchObject(
+        expected.flat().map(({ vars }) => ({
+          success: true,
+          testCase: { vars },
+          response: { output: vars.source },
+        })),
+      );
     }
   });
 
