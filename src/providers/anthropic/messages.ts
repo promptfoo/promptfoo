@@ -6,18 +6,21 @@ import {
   getScopedCacheKey,
   isCacheEnabled,
 } from '../../cache';
-import { getEnvFloat, getEnvInt } from '../../envars';
+import { getEnvInt, getEnvString, parseEnvFloat } from '../../envars';
 import logger from '../../logger';
 import {
-  type GenAISpanContext,
+  buildChatSpanContext,
+  GenAIAttributes,
   type GenAISpanResult,
   withGenAISpan,
 } from '../../tracing/genaiTracer';
-import { maybeLoadResponseFormatFromExternalFile } from '../../util/file';
+import {
+  maybeLoadResponseFormatFromExternalFile,
+  maybeLoadToolsFromExternalFile,
+} from '../../util/file';
 import { normalizeFinishReason } from '../../util/finishReason';
-import { maybeLoadToolsFromExternalFile } from '../../util/index';
 import { createEmptyTokenUsage } from '../../util/tokenUsageUtils';
-import { MCPClient } from '../mcp/client';
+import { McpClientSession } from '../mcp/session';
 import { transformMCPToolsToAnthropic } from '../mcp/transform';
 import { getMcpErrorMessage, isMcpErrorResult, normalizeMcpToolContent } from '../mcp/util';
 import { transformToolChoice, transformTools } from '../shared';
@@ -36,6 +39,7 @@ import {
   claudeThinkingConsumesTokens,
   getClaudeModelWarningName,
   getFileReferences,
+  getOutputSettings,
   getRefusalDetails,
   getTokenUsage,
   isAlwaysOnAdaptiveThinkingClaudeModel,
@@ -53,17 +57,21 @@ import {
   resolveClaudeSamplingParams,
 } from './util';
 import type Anthropic from '@anthropic-ai/sdk';
+import type { Span } from '@opentelemetry/api';
 
-import type { EnvOverrides } from '../../types/env';
 import type {
   CallApiContextParams,
   CallApiOptionsParams,
   ProviderResponse,
 } from '../../types/index';
+import type { ProviderOptions } from '../../types/providers';
+import type { MCPClient } from '../mcp/client';
 import type { McpToolCallEntry } from '../mcp/types';
 import type { AnthropicMessageOptions, ClaudeEffort, ClaudeThinkingConfig } from './types';
 
 const DEFAULT_MAX_MCP_TOOL_CALLS = 8;
+// The web search tool's published rate: $10 per 1,000 searches.
+const WEB_SEARCH_COST_PER_REQUEST = 10 / 1000;
 // Each resume re-sends the turn so far, so a pausing run stops after this many.
 const MAX_PAUSE_TURN_RESUMES = 5;
 
@@ -92,12 +100,30 @@ async function finalMessageWithStreamedStopDetails(
     : finalMessage;
 }
 
-function parseEnvFloat(value: string | undefined): number | undefined {
-  if (value === undefined) {
-    return undefined;
+/** The request parameters as sent, which can differ from the config (defaults, dropped params). */
+function setRequestSpanAttributes(
+  span: Span,
+  params: Anthropic.Messages.MessageCreateParams &
+    Pick<AnthropicMessageOptions, 'temperature' | 'top_p' | 'top_k'>,
+) {
+  span.setAttribute(GenAIAttributes.REQUEST_MAX_TOKENS, params.max_tokens);
+  for (const [attribute, value] of [
+    [GenAIAttributes.REQUEST_TEMPERATURE, params.temperature],
+    [GenAIAttributes.REQUEST_TOP_P, params.top_p],
+    [GenAIAttributes.REQUEST_TOP_K, params.top_k],
+  ] as const) {
+    if (typeof value === 'number') {
+      span.setAttribute(attribute, value);
+    }
   }
-  const parsed = Number.parseFloat(value);
-  return Number.isNaN(parsed) ? undefined : parsed;
+}
+
+function setResponseSpanAttributes(span: Span, message: Anthropic.Messages.Message) {
+  span.setAttribute(GenAIAttributes.RESPONSE_ID, message.id);
+  span.setAttribute(GenAIAttributes.RESPONSE_MODEL, message.model);
+  if (message.stop_reason) {
+    span.setAttribute('anthropic.message.stop_reason', message.stop_reason);
+  }
 }
 
 function normalizeHeadersForCacheKey(headers: Record<string, string>) {
@@ -118,7 +144,9 @@ function normalizeHeadersForCacheKey(headers: Record<string, string>) {
     });
 }
 
-function getMessagesRequestMetadata(params: Anthropic.Messages.MessageCreateParams) {
+function getMessagesRequestMetadata(
+  params: Anthropic.Messages.MessageCreateParams & { temperature?: number },
+) {
   const mcpServers = (params as { mcp_servers?: unknown }).mcp_servers;
   return {
     model: params.model,
@@ -230,6 +258,17 @@ function mergeAnthropicUsage(
       output_tokens: acc.output_tokens + (usage.output_tokens ?? 0),
       cache_creation_input_tokens:
         (acc.cache_creation_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0),
+      cache_creation:
+        acc.cache_creation || usage.cache_creation
+          ? {
+              ephemeral_5m_input_tokens:
+                (acc.cache_creation?.ephemeral_5m_input_tokens ?? 0) +
+                (usage.cache_creation?.ephemeral_5m_input_tokens ?? 0),
+              ephemeral_1h_input_tokens:
+                (acc.cache_creation?.ephemeral_1h_input_tokens ?? 0) +
+                (usage.cache_creation?.ephemeral_1h_input_tokens ?? 0),
+            }
+          : null,
       cache_read_input_tokens:
         (acc.cache_read_input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0),
       output_tokens_details:
@@ -286,44 +325,53 @@ function toCachedMessage(
   };
 }
 
-function getAnthropicCostFromMessage(
-  modelName: string,
-  config: AnthropicMessageOptions,
-  message: BilledCall,
-): number | undefined {
-  // Since September 24, 2026, only these categories bill refusals before any output.
-  if (
-    message.stop_reason === 'refusal' &&
-    message.usage?.output_tokens === 0 &&
-    !['bio', 'frontier_llm', 'reasoning_extraction'].includes(message.stop_details?.category ?? '')
-  ) {
-    return 0;
-  }
-  return calculateAnthropicCost(
-    modelName,
-    config,
-    message.usage?.input_tokens,
-    message.usage?.output_tokens,
-    message.usage?.cache_read_input_tokens ?? undefined,
-    message.usage?.cache_creation_input_tokens ?? undefined,
-  );
-}
-
-function getAnthropicCostFromCalls(
-  modelName: string,
-  config: AnthropicMessageOptions,
-  calls: BilledCall[],
-): number | undefined {
-  return calls.reduce<number | undefined>((total, call) => {
-    const callCost = getAnthropicCostFromMessage(modelName, config, call);
-    return total != null && callCost != null ? total + callCost : undefined;
-  }, 0);
-}
-
 export class AnthropicMessagesProvider extends AnthropicGenericProvider {
   declare config: AnthropicMessageOptions;
+
+  protected calculateMessageCost(
+    config: AnthropicMessageOptions,
+    message: BilledCall,
+    modelName = this.modelName,
+  ): number | undefined {
+    // Searches bill per request on top of tokens; a search that fails is not counted.
+    const searchCost =
+      (message.usage?.server_tool_use?.web_search_requests ?? 0) * WEB_SEARCH_COST_PER_REQUEST;
+    // Since September 24, 2026, only these categories bill refusals before any output.
+    if (
+      message.stop_reason === 'refusal' &&
+      message.usage?.output_tokens === 0 &&
+      !['bio', 'frontier_llm', 'reasoning_extraction'].includes(
+        message.stop_details?.category ?? '',
+      )
+    ) {
+      return searchCost;
+    }
+    const tokenCost = calculateAnthropicCost(
+      modelName,
+      config,
+      message.usage?.input_tokens,
+      message.usage?.output_tokens,
+      message.usage?.cache_read_input_tokens ?? undefined,
+      message.usage?.cache_creation_input_tokens ?? undefined,
+      message.usage?.cache_creation?.ephemeral_1h_input_tokens ?? undefined,
+      message.usage?.inference_geo,
+      message.usage?.speed,
+    );
+    return tokenCost == null ? tokenCost : tokenCost + searchCost;
+  }
+
+  private calculateMessageCosts(
+    config: AnthropicMessageOptions,
+    calls: BilledCall[],
+  ): number | undefined {
+    return calls.reduce<number | undefined>((total, call) => {
+      const callCost = this.calculateMessageCost(config, call);
+      return total != null && callCost != null ? total + callCost : undefined;
+    }, 0);
+  }
+
   private mcpClient: MCPClient | null = null;
-  private initializationPromise: Promise<void> | null = null;
+  private mcpSession?: McpClientSession;
   private samplingParamsDeprecationWarned = false;
   private manualThinkingConversionWarned = false;
   private disabledThinkingRemovalWarned = false;
@@ -343,12 +391,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
 
   constructor(
     modelName: string,
-    options: {
-      id?: string;
-      label?: string;
-      config?: AnthropicMessageOptions;
-      env?: EnvOverrides;
-    } = {},
+    options: Pick<ProviderOptions<AnthropicMessageOptions>, 'config' | 'id' | 'label' | 'env'> = {},
   ) {
     super(modelName, options);
     if (
@@ -362,37 +405,33 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     const { id } = options;
     this.id = id ? () => id : this.id;
 
-    // Start initialization if MCP is enabled
-    if (this.config.mcp?.enabled) {
-      this.initializationPromise = this.initializeMCP();
-    }
+    void this.initializeMCP().catch(() => undefined);
   }
 
-  private async initializeMCP(): Promise<void> {
-    this.mcpClient = new MCPClient(this.config.mcp!);
-    await this.mcpClient.initialize();
+  private async initializeMCP(signal?: AbortSignal): Promise<void> {
+    if (!this.config.mcp?.enabled) {
+      return;
+    }
+    this.mcpSession ??= new McpClientSession(this.config.mcp);
+    this.mcpClient = await this.mcpSession.initialize(signal);
   }
 
   async cleanup(): Promise<void> {
-    if (this.mcpClient) {
-      await this.initializationPromise;
-      await this.mcpClient.cleanup();
-      this.mcpClient = null;
+    try {
+      await this.mcpSession?.cleanup();
+    } finally {
+      this.mcpClient = this.mcpSession?.client ?? null;
     }
   }
 
   /** Resume paused server-tool turns, retaining each request for usage and cost. */
   private async sendMessage(
     params: Anthropic.Messages.MessageCreateParams,
-    headers: Record<string, string>,
+    requestOptions: Anthropic.RequestOptions,
     shouldStream: boolean,
     responses: Anthropic.Messages.Message[],
-    signal?: AbortSignal,
   ): Promise<Anthropic.Messages.Message> {
-    const requestOptions = {
-      ...(Object.keys(headers).length > 0 && { headers }),
-      ...(signal && { signal }),
-    };
+    const { signal } = requestOptions;
     const send = async (requestParams: Anthropic.Messages.MessageCreateParams) => {
       signal?.throwIfAborted();
       requestParams = withTurnContainer(requestParams, responses);
@@ -449,21 +488,19 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
 
   private async resolveMcpToolUse({
     config,
-    headers,
+    requestOptions,
     initialResponse,
     params,
     responses,
     shouldStream,
-    signal,
   }: {
     config: AnthropicMessageOptions;
-    headers: Record<string, string>;
+    requestOptions: Anthropic.RequestOptions;
     initialResponse: Anthropic.Messages.Message;
     params: Anthropic.Messages.MessageCreateParams;
     /** Every API call made so far, for usage and cost. */
     responses: Anthropic.Messages.Message[];
     shouldStream: boolean;
-    signal?: AbortSignal;
   }): Promise<{
     error?: string;
     response: Anthropic.Messages.Message;
@@ -502,7 +539,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     let executedMcpToolCalls = 0;
 
     for (let iteration = 0; iteration < maxToolCalls; iteration++) {
-      signal?.throwIfAborted();
+      requestOptions.signal?.throwIfAborted();
       const responseToolUses = response.content.filter(
         (block): block is Anthropic.Messages.ToolUseBlock => block.type === 'tool_use',
       );
@@ -558,10 +595,9 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
 
       response = await this.sendMessage(
         getMcpContinuationParams(params, messages),
-        headers,
+        requestOptions,
         shouldStream,
         responses,
-        signal,
       );
     }
 
@@ -630,6 +666,10 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     return 'anthropic';
   }
 
+  protected sanitizeRequestHeaders(headers: Record<string, string>): Record<string, string> {
+    return headers;
+  }
+
   // Compatible gateways can assign arbitrary model aliases. Dedicated passthrough providers
   // may override this when they guarantee requests reach Anthropic without alias translation.
   protected allowsClaudeGenerationFallback(): boolean {
@@ -662,10 +702,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     if (options?.abortSignal?.aborted) {
       return { error: 'Operation aborted' };
     }
-    // Wait for MCP initialization if it's in progress
-    if (this.initializationPromise != null) {
-      await this.initializationPromise;
-    }
+    await this.initializeMCP(options?.abortSignal);
 
     this.validateAuthentication();
 
@@ -688,23 +725,14 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       throw new Error('Anthropic model name is not set. Please provide a valid model name.');
     }
 
-    // Set up tracing context
-    const spanContext: GenAISpanContext = {
+    // Request parameters are recorded once they are resolved, since the model can drop some.
+    const spanContext = buildChatSpanContext({
       system: this.getGenAISystem(),
-      operationName: 'chat',
       model: this.modelName,
       providerId: this.id(),
-      // Optional request parameters
-      maxTokens: this.config.max_tokens,
-      temperature: this.config.temperature,
-      // Promptfoo context from test case if available
-      testIndex: context?.testIdx ?? (context?.test?.vars?.__testIdx as number | undefined),
-      promptLabel: context?.prompt?.label,
-      // W3C Trace Context for linking to evaluation trace
-      traceparent: context?.traceparent,
-      // Request body for debugging/observability
-      requestBody: prompt,
-    };
+      prompt,
+      context,
+    });
 
     // Result extractor to set response attributes on the span
     const resultExtractor = (response: ProviderResponse): GenAISpanResult => {
@@ -742,7 +770,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     // Wrap the API call in a span
     return withGenAISpan(
       spanContext,
-      () => this.callApiInternal(prompt, context, options),
+      (span) => this.callApiInternal(prompt, span, context, options),
       resultExtractor,
     );
   }
@@ -754,11 +782,11 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
    * Three model-level rules apply, each verified against the live API:
    * - Manual budget thinking (`type: 'enabled'`) is rejected on adaptive-only models and is
    *   converted to `type: 'adaptive'`.
-   * - `type: 'disabled'` is rejected outright on always-on models (Fable 5 / Mythos 5), and on
+   * - `type: 'disabled'` is rejected outright on always-on models, and on
    *   Opus 5 when `effort` is `xhigh`/`max`. In both cases it is dropped rather than sent.
-   * - On Opus 5 an *omitted* thinking config still runs adaptive thinking, so it counts as
-   *   enabled — callers size the default `max_tokens` off this, and treating it as disabled
-   *   truncates responses mid-answer.
+   * - On Opus 5 and Sonnet 5 an *omitted* thinking config still runs adaptive thinking, so it
+   *   consumes output tokens — callers size the default `max_tokens` off this, and treating it
+   *   as disabled truncates responses mid-answer.
    *
    * Warnings are emitted at most once per provider instance.
    */
@@ -773,13 +801,12 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
   ): {
     thinking: ClaudeThinkingConfig | undefined;
     /**
-     * Thinking was explicitly turned on (or is always on). Gates the legacy
-     * extended-thinking incompatibilities — forced `tool_choice`, `top_p` clamping,
-     * `top_k`/`temperature` omission.
+     * Thinking was explicitly turned on (or is always on). Callers combine this with
+     * model sampling capabilities before applying legacy extended-thinking restrictions.
      */
     thinkingEnabled: boolean;
     /**
-     * Thinking will consume output tokens, including the Opus 5 case where an omitted
+     * Thinking will consume output tokens, including the Opus 5 / Sonnet 5 case where an omitted
      * `thinking` field still runs adaptive. Only used to size the default `max_tokens`:
      * a request that thinks by default needs headroom or it truncates mid-answer.
      */
@@ -787,11 +814,11 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
   } {
     const { samplingParamsDeprecated, alwaysOnAdaptiveThinking, modelWarningName } = flags;
 
-    if (samplingParamsDeprecated && requested?.type === 'enabled') {
+    if ((samplingParamsDeprecated || alwaysOnAdaptiveThinking) && requested?.type === 'enabled') {
       if (!this.manualThinkingConversionWarned) {
         logger.warn(
           alwaysOnAdaptiveThinking
-            ? `${modelWarningName} always use adaptive thinking. Manual thinking budgets have been removed; use effort to control reasoning depth.`
+            ? `Adaptive thinking is always on for ${modelWarningName}. Manual thinking budgets have been removed; use effort to control reasoning depth.`
             : `Manual extended thinking (thinking.type "enabled") is not supported on ${modelWarningName} and has been converted to adaptive thinking. Use thinking: { type: "adaptive" } with effort to control reasoning depth.`,
         );
         this.manualThinkingConversionWarned = true;
@@ -877,18 +904,24 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       }
     }
 
-    const refusalDetails = getRefusalDetails(message);
-    if (refusalDetails && !cached) {
-      logger.warn(refusalDetails);
+    const refusal = getRefusalDetails(message);
+    if (refusal && !cached) {
+      logger.warn(refusal.guardrails.reason);
     }
+
+    const metadata = {
+      // The model that served the reply, which can differ from the requested alias.
+      ...(message.model && { model: message.model }),
+      ...(fileReferences.length > 0 && { fileReferences }),
+    };
 
     return {
       output,
-      ...(fileReferences.length > 0 && { metadata: { fileReferences } }),
+      ...(Object.keys(metadata).length > 0 && { metadata }),
       tokenUsage: getTokenUsage(message, cached),
       ...(finishReason && { finishReason }),
-      ...(refusalDetails && { guardrails: { flagged: true, reason: refusalDetails } }),
-      cost: getAnthropicCostFromCalls(this.modelName, config, message.billedCalls ?? [message]),
+      ...refusal,
+      cost: this.calculateMessageCosts(config, message.billedCalls ?? [message]),
       ...(cached && { cached: true }),
     };
   }
@@ -898,6 +931,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
    */
   private async callApiInternal(
     prompt: string,
+    span: Span,
     context?: CallApiContextParams,
     options?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
@@ -925,9 +959,13 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     // Combine all tools
     const allTools = [...mcpTools, ...processedConfigTools];
 
-    // Process output_format with external file loading and variable rendering
+    // Resolve aliases per scope so prompt settings still override provider settings.
+    const providerOutput = getOutputSettings(this.config);
+    const promptOutput = getOutputSettings(context?.prompt?.config);
+    const effort = promptOutput.effort ?? providerOutput.effort;
+    // Process the output format with external file loading and variable rendering
     const processedOutputFormat = maybeLoadResponseFormatFromExternalFile(
-      config.output_format,
+      promptOutput.format ?? providerOutput.format,
       context?.vars,
     );
 
@@ -947,11 +985,12 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     } = this.resolveModelThinking(
       // Provider config wins over a thinking block embedded in the prompt.
       config.thinking ?? thinking,
-      config.effort,
+      effort,
       { samplingParamsDeprecated, alwaysOnAdaptiveThinking, modelWarningName },
     );
 
-    // Legacy budget-based thinking and Fable/Mythos 5.1 reject forced tool use.
+    // Legacy budget-based thinking and the models flagged in CLAUDE_MODEL_FAMILIES
+    // (Fable/Mythos 5.1 and 5.2, Opus 5.5, Sonnet 5.5) reject forced tool use.
     // Earlier adaptive models, including Fable 5, accept forced choices. Do not gate
     // this on thinkingEnabled: doing so would silently change their tool-routing evals.
     const modelRejectsForcedToolChoice = isForcedToolChoiceUnsupportedClaudeModel(this.modelName);
@@ -974,13 +1013,15 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       }
     }
 
+    const envTemperature = parseEnvFloat(
+      this.env?.ANTHROPIC_TEMPERATURE ?? getEnvString('ANTHROPIC_TEMPERATURE'),
+    );
     // The rules Claude enforces for temperature, top_p, top_k, and thinking live in one helper
     // shared with the Vertex and Bedrock paths.
     const { sampling, warnings: samplingWarnings } = resolveClaudeSamplingParams(config, {
       thinkingEnabled,
       samplingParamsDeprecated,
-      defaultTemperature:
-        parseEnvFloat(this.env?.ANTHROPIC_TEMPERATURE) ?? getEnvFloat('ANTHROPIC_TEMPERATURE', 0),
+      defaultTemperature: envTemperature ?? 0,
     });
     for (const warning of samplingWarnings) {
       logger.warn(warning);
@@ -997,8 +1038,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       config.temperature != null ||
       config.top_p != null ||
       config.top_k != null ||
-      parseEnvFloat(this.env?.ANTHROPIC_TEMPERATURE) != null ||
-      parseEnvFloat(process.env.ANTHROPIC_TEMPERATURE) != null;
+      envTemperature != null;
     if (
       samplingParamsDeprecated &&
       explicitSamplingParam &&
@@ -1047,24 +1087,23 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       ...(resolvedThinking
         ? { thinking: resolvedThinking as Anthropic.Messages.ThinkingConfigParam }
         : {}),
-      ...(processedOutputFormat || config.effort
+      ...(processedOutputFormat || effort
         ? {
             output_config: {
               ...(processedOutputFormat ? { format: processedOutputFormat } : {}),
-              ...(config.effort ? { effort: config.effort } : {}),
+              ...(effort ? { effort } : {}),
             } as Anthropic.Messages.OutputConfig,
           }
         : {}),
       ...(typeof config?.extra_body === 'object' && config.extra_body ? config.extra_body : {}),
     };
 
+    setRequestSpanAttributes(span, params);
     logger.debug('Calling Anthropic Messages API', {
       params: getMessagesRequestMetadata(params),
     });
 
-    const headers: Record<string, string> = {
-      ...(config.headers || {}),
-    };
+    const headers = this.sanitizeRequestHeaders({ ...(config.headers || {}) });
 
     // Add beta features header if specified
     let allBetaFeatures = [...(config.beta || []), ...requiredBetaFeatures];
@@ -1113,25 +1152,27 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       headers['x-app'] = CLAUDE_CODE_X_APP;
     }
 
-    const cache = await getCache();
-    const { metadata: _metadata, ...cacheKeyParams } = params;
-    const cacheKeyHeaders = normalizeHeadersForCacheKey(headers);
-    const cacheKey = `anthropic:messages:${this.modelName}:${this.getCacheIdentityHash()}:${this.getCacheNamespace()}:${hashAnthropicCacheValue(
-      {
-        ...cacheKeyParams,
-        ...(cacheKeyHeaders ? { headers: cacheKeyHeaders } : {}),
-      },
-    )}`;
-    const ephemeralCacheKey = getScopedCacheKey(cacheKey);
-    const cacheClearGeneration = getCacheClearGeneration();
     const shouldUseResponseCache =
       isCacheEnabled() &&
       config.mcp?.enabled !== true &&
       this.shouldCacheResponses() &&
       !this.hasCustomHeaders() &&
       Object.keys(config.headers ?? {}).length === 0;
+    const cache = shouldUseResponseCache ? await getCache() : undefined;
+    const { metadata: _metadata, ...cacheKeyParams } = params;
+    const cacheKeyHeaders = normalizeHeadersForCacheKey(headers);
+    const cacheKey = shouldUseResponseCache
+      ? `anthropic:messages:${this.modelName}:${this.getCacheIdentityHash()}:${this.getCacheNamespace()}:${hashAnthropicCacheValue(
+          {
+            ...cacheKeyParams,
+            ...(cacheKeyHeaders ? { headers: cacheKeyHeaders } : {}),
+          },
+        )}`
+      : undefined;
+    const ephemeralCacheKey = cacheKey ? getScopedCacheKey(cacheKey) : undefined;
+    const cacheClearGeneration = getCacheClearGeneration();
 
-    if (shouldUseResponseCache) {
+    if (cache && cacheKey && ephemeralCacheKey) {
       // Try to get the cached response
       const cachedResponse = await this.getCachedResponse(
         cache,
@@ -1146,7 +1187,14 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
           const cachedMessage = JSON.parse(cachedResponse) as CachedAnthropicMessage;
           if (cachedMessage.stop_reason !== 'pause_turn') {
             logger.debug('Returning cached Anthropic Messages response', { model: this.modelName });
-            return this.buildMessageResponse(cachedMessage, config, processedOutputFormat, true);
+            const response = this.buildMessageResponse(
+              cachedMessage,
+              config,
+              processedOutputFormat,
+              true,
+            );
+            setResponseSpanAttributes(span, cachedMessage);
+            return response;
           }
         } catch {
           // Could be an old cache item, which was just the text content from TextBlock.
@@ -1162,12 +1210,16 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     const responses: Anthropic.Messages.Message[] = [];
     try {
       const signal = options?.abortSignal;
+      const requestOptions = {
+        ...(Object.keys(headers).length > 0 && { headers }),
+        ...(signal && { signal }),
+        ...this.traceRequestOptions(span, !!context?.traceparent),
+      };
       const initialMessage = await this.sendMessage(
         params,
-        headers,
+        requestOptions,
         shouldStream,
         responses,
-        signal,
       );
       signal?.throwIfAborted();
 
@@ -1177,14 +1229,14 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
         toolCalls,
       } = await this.resolveMcpToolUse({
         config,
-        headers,
+        requestOptions,
         initialResponse: initialMessage,
         params,
         responses,
         shouldStream,
-        signal,
       });
-      const cost = getAnthropicCostFromCalls(this.modelName, config, responses);
+      const cost = this.calculateMessageCosts(config, responses);
+      setResponseSpanAttributes(span, responses[responses.length - 1]);
 
       // Only attach the key when a tool actually ran: an always-present empty array
       // would break downstream filters that test `metadata?.toolCalls?.length > 0`.
@@ -1203,7 +1255,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       }
 
       const message = toCachedMessage(resolvedMessage, responses);
-      if (shouldUseResponseCache && message.stop_reason !== 'pause_turn') {
+      if (cache && cacheKey && ephemeralCacheKey && message.stop_reason !== 'pause_turn') {
         try {
           await this.setCachedResponse(
             cache,
@@ -1258,7 +1310,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
         ...(lastResponse
           ? {
               tokenUsage: getTokenUsage(withMergedAnthropicUsage(lastResponse, responses), false),
-              cost: getAnthropicCostFromCalls(this.modelName, config, responses),
+              cost: this.calculateMessageCosts(config, responses),
             }
           : {}),
       };

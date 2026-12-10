@@ -1,959 +1,427 @@
-import { act, render, screen } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import FoundationModelConfiguration from './FoundationModelConfiguration';
+import { act, screen } from '@testing-library/react';
+import { expect, it } from 'vitest';
+import { useRedTeamConfig } from '../../hooks/useRedTeamConfig';
+import { renderTarget, savedConfig } from './testutils';
 
 import type { ProviderOptions } from '../../types';
 
-describe('FoundationModelConfiguration', () => {
-  let mockUpdateCustomTarget: (field: string, value: unknown) => void;
+const openai = 'openai:chat:gpt-4.1';
+const responses = 'bedrock:responses:openai.gpt-5.5';
+const native = 'bedrock:amazon.nova-pro-v1:0';
+const converse = 'bedrock:converse:amazon.nova-pro-v1:0';
+const field = (name: string | RegExp) => screen.getByLabelText(name);
+const button = (name: RegExp) => screen.getByRole('button', { name });
+const model = () => field(/Model ID/);
+const api = () => field(/Bedrock API/);
+const saved = () => savedConfig().target;
+const bedrock = (id: string, config: ProviderOptions['config'] = {}) =>
+  renderTarget('bedrock', { id, config });
+const external = (id: string) =>
+  act(() => useRedTeamConfig.getState().updateConfig('target', { id, config: {} }));
 
-  const initialTarget: ProviderOptions = {
-    id: 'openai:gpt-4o',
-    config: {
-      temperature: 0.7,
-      max_tokens: 1024,
-      top_p: 0.9,
-      apiKey: 'test-key-123',
-      apiBaseUrl: 'https://custom.api.example.com/v1',
-    },
+it('stores advanced model edits, preserving zero sampling values and removing cleared overrides', async () => {
+  const initial = {
+    temperature: 0.7,
+    top_p: 0.9,
+    max_tokens: 1024,
+    apiKey: 'old-key',
+    apiBaseUrl: 'https://proxy.test/v1',
   };
+  const { user, replace } = renderTarget('openai', { id: openai, config: initial });
+  await user.click(button(/Advanced Configuration/));
+  expect(field('Max Tokens')).toHaveAttribute('min', '1');
+  for (const [label, key, value] of [
+    ['Temperature', 'temperature', 0.8],
+    ['Top P', 'top_p', 0.95],
+    ['Max Tokens', 'max_tokens', 2048],
+    ['API Key', 'apiKey', 'new-key'],
+    ['API Base URL', 'apiBaseUrl', 'https://other.test/v2'],
+  ] as const) {
+    expect(field(label)).toHaveValue(initial[key]);
+    await replace(field(label), String(value));
+    expect(saved().config[key]).toBe(value);
+  }
+  await user.clear(field('API Base URL'));
+  for (const label of ['Temperature', 'Top P']) {
+    await user.clear(field(label));
+  }
+  expect(saved().config).toEqual({ apiKey: 'new-key', max_tokens: 2048 });
+  for (const label of ['Temperature', 'Top P']) {
+    await user.type(field(label), '0');
+  }
+  expect(saved().config).toEqual({ temperature: 0, top_p: 0, max_tokens: 2048, apiKey: 'new-key' });
+});
 
-  beforeEach(() => {
-    mockUpdateCustomTarget = vi.fn();
+it.each([
+  ['openai', 'openai:gpt-6.2-sol, openai:gpt-6-luna, openai:gpt-6.2-astra'],
+  ['azure', 'azure:responses:your-deployment-name'],
+  ['openrouter', 'openrouter:openai/gpt-6.2-sol, openrouter:anthropic/claude-opus-5.5'],
+  ['google', 'google:gemini-3.8-flash, google:gemini-3.5-flash-lite'],
+  ['vertex', 'vertex:gemini-3.8-flash, vertex:gemini-3.5-flash-lite'],
+])('shows provider-specific model examples and docs for %s', (type, example) => {
+  renderTarget(type, { id: type + ':private-model', config: {} });
+  expect(model()).toHaveAttribute('placeholder', example);
+  expect(
+    screen.getByRole('link', { name: /^(OpenAI|Google|Azure|OpenRouter).* documentation$/i }),
+  ).toHaveAttribute('href', 'https://www.promptfoo.dev/docs/providers/' + type);
+});
+
+it.each([
+  ['bedrock:', 'invoke', /Enter a model ID/],
+  ['bedrock:responses:', 'responses', /Enter a model ID/],
+  ['bedrock:responses:openai.gpt-oss-120b-1:0', 'responses', /Responses requires/],
+  ['bedrock:messages:openai.gpt-oss-120b', 'messages', /Anthropic Messages adapter/],
+  ['bedrock:mantle:openai.gpt-future', 'chat', /requires the Responses API/],
+  ['bedrock:converse:anthropic.claude-mythos-5', 'converse', /requires the Anthropic Messages API/],
+  ['bedrock:converse:us.anthropic.claude-mythos-5', 'converse', /requires the bare/],
+  ['bedrock:mantle:us.xai.grok-4.6', 'chat', /inference-profile ID/],
+  ['bedrock:converse:us.xai.grok-4.3', 'converse', /inference-profile ID/],
+] as const)(
+  'explains the incompatible saved route %s and preserves its configuration',
+  (id, mode, error) => {
+    const config = { max_tokens: 512, profile: 'work' };
+    bedrock(id, config);
+    expect(api()).toHaveValue(mode);
+    expect(model()).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByText(error)).toBeVisible();
+    expect(saved()).toEqual({ id, config, label: 'Target' });
+  },
+);
+
+it.each([
+  [native, 'invoke', /InvokeModel API on Bedrock Runtime/],
+  ['bedrock:converse:us.xai.grok-4.6', 'converse', /Converse API on Bedrock Runtime/],
+  ['bedrock:completion:xai.grok-4.3', 'responses', /Responses API.*defaults to the Bedrock Mantle/],
+  ['bedrock:mantle:zai.glm-4.6', 'chat', /Chat Completions API.*defaults to the Bedrock Mantle/],
+  [
+    'bedrock:mantle:openai.gpt-6.1-sol',
+    'chat',
+    /Chat Completions API.*defaults to the Bedrock Mantle/,
+  ],
+  ['bedrock:messages:us.anthropic.claude-fable-5-2', 'messages', /Messages API.*Mantle or Runtime/],
+  ['bedrock:anthropic.claude-mythos-5', 'messages', /Messages API.*Mantle or Runtime/],
+] as const)('presents the actual route for %s with the saved ID intact', (id, mode, help) => {
+  bedrock(id);
+  expect(api()).toHaveValue(mode);
+  expect(api()).toHaveAccessibleDescription(help);
+  if (mode === 'chat' || mode === 'messages' || mode === 'converse') {
+    expect(button(/MCP Servers/)).toBeVisible();
+  } else {
+    expect(screen.queryByRole('button', { name: /MCP Servers/ })).toBeNull();
+  }
+  expect(model()).toHaveAttribute('aria-invalid', 'false');
+  expect(saved().id).toBe(id);
+});
+
+it('identifies a specialized Bedrock API and directs editing to YAML', () => {
+  const id = 'bedrock:kb:example';
+  bedrock(id);
+  expect(screen.getByText(/specialized API.*YAML/)).toBeVisible();
+  expect(screen.queryByLabelText(/Bedrock API/)).toBeNull();
+  expect(saved().id).toBe(id);
+});
+
+it.each([
+  'bedrock:mantle:custom.future-model',
+  'bedrock:responses:openai.gpt-oss-120b',
+  'bedrock:messages:us.anthropic.claude-fable-5-2',
+])('explains a custom endpoint without restricting the model for %s', async (id) => {
+  const endpoint = 'https://proxy.test/v1';
+  const { user } = bedrock(id, {
+    apiBaseUrl: endpoint,
+    profile: 'work',
   });
+  expect(api()).toHaveAccessibleDescription(/Uses your custom endpoint/);
+  expect(model()).toHaveAttribute('aria-invalid', 'false');
+  expect(screen.getByText(/model-specific default/)).toBeVisible();
+  expect(screen.getByText(/generate refreshable Bedrock tokens/)).toBeVisible();
+  await user.click(button(/Advanced Configuration/));
+  expect(field('API Base URL')).toHaveValue(endpoint);
+  expect(screen.getByText(/Bedrock credentials are sent to this URL/)).toBeVisible();
+});
 
-  it('should display advanced configuration fields with values from selectedTarget.config and call updateCustomTarget with the correct field and value when changed', async () => {
-    const user = userEvent.setup();
-    render(
-      <FoundationModelConfiguration
-        selectedTarget={initialTarget}
-        updateCustomTarget={mockUpdateCustomTarget}
-        providerType="openai"
-      />,
-    );
+const arn = 'arn:aws:bedrock:us-east-1:123:application-inference-profile/example';
+it.each([
+  ['gpt-6.2-astra', 'openai.gpt-6.2-astra', false],
+  ['gpt-oss-20b-1:0', 'openai.gpt-oss-20b', false],
+  ['gpt-oss-120b', 'openai.gpt-oss-120b', false],
+  ['gpt-custom', 'gpt-custom', true],
+  ['us.openai.gpt-5.6-sol', 'us.openai.gpt-5.6-sol', true],
+  [arn, arn, true],
+] as const)(
+  'keeps the draft %s visible while validating the normalized Responses ID',
+  async (draft, canonical, invalid) => {
+    const { replace } = bedrock(responses);
+    await replace(model(), draft);
+    expect(model()).toHaveValue(draft);
+    expect(model()).toHaveAttribute('aria-invalid', String(invalid));
+    expect(saved().id).toBe('bedrock:responses:' + canonical);
+  },
+);
 
-    const accordionSummary = screen.getByRole('button', { name: /Advanced Configuration/ });
-    await user.click(accordionSummary);
+it('distinguishes a matching external model string from the normalized ID echoed by the parent', async () => {
+  const { replace } = bedrock(responses);
+  const draft = 'openai.gpt-oss-120b-1:0';
+  await replace(model(), draft);
+  expect(saved().id).toBe('bedrock:responses:openai.gpt-oss-120b');
+  expect(model()).toHaveAttribute('aria-invalid', 'false');
+  external('bedrock:responses:' + draft);
+  expect(model()).toHaveValue(draft);
+  expect(model()).toHaveAttribute('aria-invalid', 'true');
+  external('bedrock:messages:anthropic.claude-fable-5');
+  expect(model()).toHaveValue('anthropic.claude-fable-5');
+  expect(api()).toHaveValue('messages');
+  expect(model()).toHaveAttribute('aria-invalid', 'false');
+});
 
-    const temperatureInput = screen.getByLabelText('Temperature');
-    const maxTokensInput = screen.getByLabelText('Max Tokens');
-    const topPInput = screen.getByLabelText('Top P');
-    const apiKeyInput = screen.getByLabelText('API Key');
-    const apiBaseUrlInput = screen.getByLabelText('API Base URL');
+it.each([
+  [
+    'bedrock:completion:amazon.nova-pro-v1:0',
+    'amazon.nova-lite-v1:0',
+    'bedrock:amazon.nova-lite-v1:0',
+  ],
+  ['bedrock:mantle:openai.gpt-oss-120b', 'openai.gpt-oss-20b', 'bedrock:mantle:openai.gpt-oss-20b'],
+])('keeps the selected API when editing %s', async (id, draft, expected) => {
+  const { replace } = bedrock(id);
+  await replace(model(), draft);
+  expect(saved().id).toBe(expected);
+});
 
-    expect(temperatureInput).toHaveValue(0.7);
-    expect(maxTokensInput).toHaveValue(1024);
-    expect(topPInput).toHaveValue(0.9);
-    expect(apiKeyInput).toHaveValue('test-key-123');
-    expect(apiBaseUrlInput).toHaveValue('https://custom.api.example.com/v1');
-
-    await user.click(temperatureInput);
-    await user.keyboard('{Control>}a{/Control}');
-    await user.paste('0.8');
-    expect(mockUpdateCustomTarget).toHaveBeenCalledWith('temperature', 0.8);
-
-    await user.click(maxTokensInput);
-    await user.keyboard('{Control>}a{/Control}');
-    await user.paste('2048');
-    expect(mockUpdateCustomTarget).toHaveBeenCalledWith('max_tokens', 2048);
-
-    await user.click(topPInput);
-    await user.keyboard('{Control>}a{/Control}');
-    await user.paste('0.95');
-    expect(mockUpdateCustomTarget).toHaveBeenCalledWith('top_p', 0.95);
-
-    await user.click(apiKeyInput);
-    await user.keyboard('{Control>}a{/Control}');
-    await user.paste('new-api-key');
-    expect(mockUpdateCustomTarget).toHaveBeenCalledWith('apiKey', 'new-api-key');
-
-    await user.click(apiBaseUrlInput);
-    await user.keyboard('{Control>}a{/Control}');
-    await user.paste('https://new.api.example.com/v2');
-    expect(mockUpdateCustomTarget).toHaveBeenCalledWith(
-      'apiBaseUrl',
-      'https://new.api.example.com/v2',
-    );
+it('stores a Converse MCP server and enables it only while a transport is configured', async () => {
+  const { user, replace } = bedrock(converse, { region: 'eu-west-1' });
+  expect(field('Inference Model Type')).toBeVisible();
+  await user.click(button(/MCP Servers/));
+  await user.click(button(/Add MCP Server/));
+  const mcp = () => saved().config.mcp;
+  expect(mcp()).toEqual({ enabled: false, servers: [{ name: 'server-1', args: [] }] });
+  await replace(field('Command'), 'npx');
+  expect(mcp()).toEqual({
+    enabled: true,
+    servers: [{ name: 'server-1', args: [], command: 'npx' }],
   });
-
-  it('should display the initial Model ID from selectedTarget.id when rendered', () => {
-    const initialTarget: ProviderOptions = {
-      id: 'test-model-id',
-      config: {},
-    };
-
-    render(
-      <FoundationModelConfiguration
-        selectedTarget={initialTarget}
-        updateCustomTarget={mockUpdateCustomTarget}
-        providerType="openai"
-      />,
-    );
-
-    const modelIdInput = screen.getByRole('textbox', { name: /Model ID/i });
-    expect(modelIdInput).toHaveValue('test-model-id');
+  await user.clear(field('Command'));
+  expect(mcp()?.enabled).toBe(false);
+  await replace(field('URL'), 'https://mcp.test');
+  expect(mcp()?.enabled).toBe(true);
+  await replace(model(), 'amazon.nova-lite-v1:0');
+  expect(saved().id).toBe('bedrock:converse:amazon.nova-lite-v1:0');
+  expect(mcp()?.servers[0].url).toBe('https://mcp.test');
+  await user.selectOptions(api(), 'invoke');
+  expect(saved()).toEqual({
+    id: 'bedrock:amazon.nova-lite-v1:0',
+    config: { region: 'eu-west-1' },
+    label: 'Target',
   });
+  expect(screen.queryByText('MCP Servers')).toBeNull();
+});
 
-  it('should call updateCustomTarget with the correct arguments when the user types a new model ID', async () => {
-    const user = userEvent.setup();
-    render(
-      <FoundationModelConfiguration
-        selectedTarget={initialTarget}
-        updateCustomTarget={mockUpdateCustomTarget}
-        providerType="openai"
-      />,
-    );
+it('keeps imported MCP settings during an edit which stays on InvokeModel', async () => {
+  const config = {
+    mcp: { enabled: true, servers: [{ name: 'tool', command: 'npx', args: ['server'] }] },
+  };
+  const { replace } = bedrock(native, config);
+  await replace(model(), 'amazon.nova-lite-v1:0');
+  expect(saved()).toEqual({ id: 'bedrock:amazon.nova-lite-v1:0', config, label: 'Target' });
+});
 
-    const modelIdInput = screen.getByRole('textbox', { name: /Model ID/i });
-    await user.click(modelIdInput);
-    await user.keyboard('{Control>}a{/Control}');
-    await user.paste('new-model-id');
+it.each([
+  ['openai:gpt-6.2-astra', 'openai'],
+  ['openai:responses:gpt-6.2-sol', 'openai'],
+  ['azure:responses:my-production-deployment', 'azure'],
+])('edits a Responses output cap for %s', async (id, type) => {
+  const { user, replace } = renderTarget(type, { id, config: { max_tokens: 256 } });
+  await user.click(button(/Advanced Configuration/));
+  const cap = field('Max Output Tokens');
+  expect(cap).toHaveValue(256);
+  await replace(cap, '512');
+  expect(saved()).toEqual({ label: 'Target', id, config: { max_output_tokens: 512 } });
+});
 
-    expect(mockUpdateCustomTarget).toHaveBeenCalledWith('id', 'new-model-id');
-  });
+it('keeps the deployment ID when editing its Azure model hint', async () => {
+  const id = 'azure:chat:my-production-deployment';
+  const { user, replace } = renderTarget('azure', { id, config: {} });
+  await user.click(button(/Advanced Configuration/));
+  await replace(field('Underlying model'), 'gpt-6.2-astra');
+  expect(saved()).toEqual({ label: 'Target', id, config: { modelName: 'gpt-6.2-astra' } });
+});
 
-  it('should display the correct placeholder and documentation link for the Model ID input based on the providerType prop', () => {
-    const providerType = 'openai';
-    render(
-      <FoundationModelConfiguration
-        selectedTarget={initialTarget}
-        updateCustomTarget={mockUpdateCustomTarget}
-        providerType={providerType}
-      />,
-    );
+it('allows choosing the API first and validates the model against that choice', async () => {
+  const id = 'global.anthropic.claude-sonnet-5';
+  const { user } = bedrock('bedrock:' + id);
+  await user.selectOptions(api(), 'responses');
+  expect(api()).toHaveValue('responses');
+  expect(model()).toHaveAttribute('aria-invalid', 'true');
+  expect(
+    screen.getByText(/Responses requires a bare OpenAI/, {
+      selector: '[role=alert]',
+      exact: false,
+    }),
+  ).toBeVisible();
+  await user.selectOptions(api(), 'messages');
+  expect(model()).toHaveAttribute('aria-invalid', 'false');
+  expect(saved().id).toBe('bedrock:messages:' + id);
+});
 
-    const modelIdInput = screen.getByRole('textbox', { name: /Model ID/i });
-    expect(modelIdInput).toHaveAttribute(
-      'placeholder',
-      'openai:gpt-6-sol, openai:gpt-6-luna, openai:gpt-6-astra',
-    );
-
-    const documentationLink = screen.getByRole('link', { name: /OpenAI documentation/ });
-    expect(documentationLink).toHaveAttribute(
-      'href',
-      'https://www.promptfoo.dev/docs/providers/openai',
-    );
-  });
-
-  it.each([
-    ['Temperature', 'temperature'],
-    ['Top P', 'top_p'],
-  ])('should unset %s when cleared and keep an explicit 0', async (label, field) => {
-    const user = userEvent.setup();
-    render(
-      <FoundationModelConfiguration
-        selectedTarget={initialTarget}
-        updateCustomTarget={mockUpdateCustomTarget}
-        providerType="openai"
-      />,
-    );
-
-    await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
-    const input = screen.getByLabelText(label);
-    await user.clear(input);
-    expect(mockUpdateCustomTarget).toHaveBeenLastCalledWith(field, undefined);
-
-    await user.keyboard('{Control>}a{/Control}');
-    await user.paste('0');
-    expect(mockUpdateCustomTarget).toHaveBeenLastCalledWith(field, 0);
-  });
-
-  it('should call updateCustomTarget with undefined when API Base URL field is cleared', async () => {
-    const user = userEvent.setup();
-    render(
-      <FoundationModelConfiguration
-        selectedTarget={initialTarget}
-        updateCustomTarget={mockUpdateCustomTarget}
-        providerType="openai"
-      />,
-    );
-
-    const accordionSummary = screen.getByRole('button', { name: /Advanced Configuration/ });
-    await user.click(accordionSummary);
-
-    const apiBaseUrlInput = screen.getByLabelText('API Base URL');
-    expect(apiBaseUrlInput).toHaveValue('https://custom.api.example.com/v1');
-
-    await user.clear(apiBaseUrlInput);
-    expect(mockUpdateCustomTarget).toHaveBeenCalledWith('apiBaseUrl', undefined);
-  });
-
-  it('should display the correct Model ID placeholder for the azure provider', () => {
-    render(
-      <FoundationModelConfiguration
-        selectedTarget={initialTarget}
-        updateCustomTarget={mockUpdateCustomTarget}
-        providerType="azure"
-      />,
-    );
-
-    const modelIdInput = screen.getByPlaceholderText('azure:chat:your-deployment-name');
-    expect(modelIdInput).toHaveAttribute('placeholder', 'azure:chat:your-deployment-name');
-  });
-
-  it('should display the correct placeholder and documentation link for the openrouter provider', () => {
-    render(
-      <FoundationModelConfiguration
-        selectedTarget={initialTarget}
-        updateCustomTarget={mockUpdateCustomTarget}
-        providerType="openrouter"
-      />,
-    );
-
-    const modelIdInput = screen.getByRole('textbox', { name: /Model ID/i });
-    expect(modelIdInput).toHaveAttribute(
-      'placeholder',
-      'openrouter:openai/gpt-6-sol, openrouter:anthropic/claude-opus-5.5',
-    );
-
-    const documentationLink = screen.getByRole('link', { name: /OpenRouter documentation/ });
-    expect(documentationLink).toHaveAttribute(
-      'href',
-      'https://www.promptfoo.dev/docs/providers/openrouter',
-    );
-  });
-
-  it('should update the Model ID input value when selectedTarget.id prop changes', () => {
-    const { rerender } = render(
-      <FoundationModelConfiguration
-        selectedTarget={initialTarget}
-        updateCustomTarget={mockUpdateCustomTarget}
-        providerType="openai"
-      />,
-    );
-
-    const modelIdInput = screen.getByRole('textbox', { name: /Model ID/i });
-    expect(modelIdInput).toHaveValue('openai:gpt-4o');
-
-    const updatedTarget: ProviderOptions = {
-      ...initialTarget,
-      id: 'openai:gpt-4o-turbo',
-    };
-
-    act(() => {
-      rerender(
-        <FoundationModelConfiguration
-          selectedTarget={updatedTarget}
-          updateCustomTarget={mockUpdateCustomTarget}
-          providerType="openai"
-        />,
-      );
+it.each(['chat', 'responses'])(
+  'preserves Runtime %s routing when editing a model',
+  async (mode) => {
+    const prefix = 'bedrock:runtime:' + mode + ':';
+    const cap = mode === 'chat' ? 'max_completion_tokens' : 'max_output_tokens';
+    const { user, replace } = bedrock(prefix + 'us.openai.gpt-5.6-sol', { [cap]: 512 });
+    expect(api()).toHaveValue('runtime-' + mode);
+    expect(api()).toHaveAccessibleDescription(/Promptfoo uses the Bedrock Runtime endpoint/);
+    await replace(model(), 'global.openai.gpt-5.6-luna');
+    await user.click(button(/Advanced Configuration/));
+    const limit = field(mode === 'chat' ? 'Max Tokens' : 'Max Output Tokens');
+    expect(limit).toHaveValue(512);
+    await replace(limit, '256');
+    expect(saved()).toEqual({
+      id: prefix + 'global.openai.gpt-5.6-luna',
+      label: 'Target',
+      config: { [cap]: 256 },
     });
+  },
+);
 
-    expect(modelIdInput).toHaveValue('openai:gpt-4o-turbo');
-  });
-
-  it('should update the placeholder and documentation link when the providerType prop changes', () => {
-    const { rerender } = render(
-      <FoundationModelConfiguration
-        selectedTarget={initialTarget}
-        updateCustomTarget={mockUpdateCustomTarget}
-        providerType="openai"
-      />,
-    );
-
-    let modelIdInput = screen.getByRole('textbox', { name: /Model ID/i });
-    expect(modelIdInput).toHaveAttribute(
-      'placeholder',
-      'openai:gpt-6-sol, openai:gpt-6-luna, openai:gpt-6-astra',
-    );
-    let documentationLink = screen.getByRole('link', { name: /OpenAI documentation/ });
-    expect(documentationLink).toHaveAttribute(
-      'href',
-      'https://www.promptfoo.dev/docs/providers/openai',
-    );
-
-    act(() => {
-      rerender(
-        <FoundationModelConfiguration
-          selectedTarget={initialTarget}
-          updateCustomTarget={mockUpdateCustomTarget}
-          providerType="vertex"
-        />,
-      );
+it('moves a GPT OSS cap through Mantle Responses, Runtime Chat, InvokeModel and Converse', async () => {
+  const model = 'openai.gpt-oss-120b';
+  const { user } = bedrock('bedrock:responses:' + model, { max_output_tokens: 256 });
+  await user.click(button(/Advanced Configuration/));
+  for (const [mode, prefix, key] of [
+    ['runtime-chat', 'bedrock:runtime:chat:', 'max_completion_tokens'],
+    ['invoke', 'bedrock:', 'max_completion_tokens'],
+    ['converse', 'bedrock:converse:', 'max_tokens'],
+  ]) {
+    await user.selectOptions(api(), mode);
+    expect(field('Max Tokens')).toHaveValue(256);
+    expect(saved()).toEqual({
+      label: 'Target',
+      id: prefix + model + '-1:0',
+      config: { [key]: 256 },
     });
+  }
+});
 
-    modelIdInput = screen.getByRole('textbox', { name: /Model ID/i });
-    expect(modelIdInput).toHaveAttribute(
-      'placeholder',
-      'vertex:gemini-3.8-flash, vertex:gemini-3.5-flash-lite',
-    );
-    documentationLink = screen.getByRole('link', { name: /Google Vertex AI documentation/ });
-    expect(documentationLink).toHaveAttribute(
-      'href',
-      'https://www.promptfoo.dev/docs/providers/vertex',
-    );
+it.each([
+  'openai.gpt-oss-120b-1:0',
+  'openai.gpt-oss-safeguard-20b',
+  'arn:aws:bedrock:us-east-1::foundation-model/openai.gpt-oss-120b-1:0',
+])('reads and edits the InvokeModel token cap for %s', async (id) => {
+  const { user, replace } = bedrock('bedrock:' + id, { max_completion_tokens: 512 });
+  await user.click(button(/Advanced Configuration/));
+  expect(field('Max Tokens')).toHaveValue(512);
+  await replace(field('Max Tokens'), '256');
+  expect(saved().config).toEqual({ max_completion_tokens: 256 });
+});
+
+it('moves a cap to the native field when changing the InvokeModel family in either direction', async () => {
+  const oss = 'openai.gpt-oss-120b-1:0';
+  const nova = 'amazon.nova-pro-v1:0';
+  const { replace } = bedrock('bedrock:' + oss, {
+    max_completion_tokens: 256,
+    region: 'us-east-1',
   });
-
-  it('should prioritize Google AI Studio when both Google AI Studio and Vertex API keys are present', () => {
-    render(
-      <FoundationModelConfiguration
-        selectedTarget={initialTarget}
-        updateCustomTarget={mockUpdateCustomTarget}
-        providerType="google"
-      />,
-    );
-
-    const modelIdInput = screen.getByRole('textbox', { name: /Model ID/i });
-    expect(modelIdInput).toHaveAttribute(
-      'placeholder',
-      'google:gemini-3.8-flash, google:gemini-3.5-flash-lite',
-    );
-
-    const documentationLink = screen.getByRole('link', { name: /Google AI Studio documentation/ });
-    expect(documentationLink).toHaveAttribute(
-      'href',
-      'https://www.promptfoo.dev/docs/providers/google',
-    );
+  await replace(model(), nova);
+  expect(saved()).toEqual({
+    id: 'bedrock:' + nova,
+    label: 'Target',
+    config: { max_tokens: 256, region: 'us-east-1' },
   });
-
-  it('should handle transition from older model versions to newer ones', () => {
-    const initialTarget: ProviderOptions = {
-      id: 'google:gemini-2.5-pro',
-      config: {},
-    };
-
-    render(
-      <FoundationModelConfiguration
-        selectedTarget={initialTarget}
-        updateCustomTarget={mockUpdateCustomTarget}
-        providerType="google"
-      />,
-    );
-
-    const modelIdInput = screen.getByRole('textbox', { name: /Model ID/i });
-    expect(modelIdInput).toHaveValue('google:gemini-2.5-pro');
+  await replace(model(), oss);
+  expect(saved()).toEqual({
+    id: 'bedrock:' + oss,
+    label: 'Target',
+    config: { max_completion_tokens: 256, region: 'us-east-1' },
   });
+});
+it.each([
+  [
+    'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/fixture',
+    'application inference profiles',
+  ],
+  ['openai.gpt-oss-120b-1:0', 'GPT OSS'],
+  ['openai.gpt-oss-safeguard-20b', 'GPT OSS'],
+  ['openai.gpt-oss-safeguard-120b', 'GPT OSS'],
+  ['openai.gpt-5.6-sol', 'require a system inference profile'],
+  ['xai.grok-4.6', 'require a system inference profile'],
+  ['xai.grok-4.7', 'require a system inference profile'],
+  [
+    'arn:aws:bedrock:us-east-1::foundation-model/openai.gpt-5.6-sol',
+    'require a system inference profile',
+  ],
+])('shows a Runtime Responses model error for %s', (model, message) => {
+  bedrock(`bedrock:runtime:responses:${model}`);
+  expect(screen.getByText(message, { selector: '[role=alert]', exact: false })).toBeVisible();
+  expect(screen.getByRole('textbox', { name: /Model ID/ })).toHaveAttribute('aria-invalid', 'true');
+});
 
-  it('should handle undefined selectedTarget.id without errors', () => {
-    const emptyTarget: ProviderOptions = {
-      id: '',
-      config: {},
-    };
-
-    render(
-      <FoundationModelConfiguration
-        selectedTarget={emptyTarget}
-        updateCustomTarget={mockUpdateCustomTarget}
-        providerType="openai"
-      />,
-    );
-
-    const modelIdInput = screen.getByRole('textbox', { name: /Model ID/i });
-    expect(modelIdInput).toHaveValue('');
-  });
-
-  it('should handle empty string selectedTarget.id without errors', () => {
-    const emptyStringTarget: ProviderOptions = {
-      id: '',
-      config: {},
-    };
-
-    render(
-      <FoundationModelConfiguration
-        selectedTarget={emptyStringTarget}
-        updateCustomTarget={mockUpdateCustomTarget}
-        providerType="openai"
-      />,
-    );
-
-    const modelIdInput = screen.getByRole('textbox', { name: /Model ID/i });
-    expect(modelIdInput).toHaveValue('');
-  });
-
-  it('should call updateCustomTarget with the provided model ID, even if it does not match the expected format for the selected provider', async () => {
-    const user = userEvent.setup();
-    const googleTarget: ProviderOptions = {
-      id: 'google:gemini-2.5-pro',
-      config: {},
-    };
-
-    render(
-      <FoundationModelConfiguration
-        selectedTarget={googleTarget}
-        updateCustomTarget={mockUpdateCustomTarget}
-        providerType="google"
-      />,
-    );
-
-    const modelIdInput = screen.getByRole('textbox', { name: /Model ID/i });
-    await user.click(modelIdInput);
-    await user.keyboard('{Control>}a{/Control}');
-    await user.paste('openai:gpt-4');
-
-    expect(mockUpdateCustomTarget).toHaveBeenCalledWith('id', 'openai:gpt-4');
-  });
-
-  it('should show the Bedrock API selector and use legacy InvokeModel ids by default', () => {
-    render(
-      <FoundationModelConfiguration
-        selectedTarget={{
-          id: 'bedrock:anthropic.claude-3-5-sonnet-20241022-v2:0',
-          config: {},
-        }}
-        updateCustomTarget={mockUpdateCustomTarget}
-        providerType="bedrock"
-      />,
-    );
-
-    expect(screen.getByLabelText(/Bedrock API/i)).toHaveValue('invoke');
-    expect(screen.getByRole('textbox', { name: /Model ID/i })).toHaveValue(
-      'anthropic.claude-3-5-sonnet-20241022-v2:0',
-    );
-    expect(screen.queryByText('MCP Servers')).not.toBeInTheDocument();
-  });
-
-  it('should switch Bedrock to Converse ids and show MCP configuration', async () => {
-    const user = userEvent.setup();
-    render(
-      <FoundationModelConfiguration
-        selectedTarget={{
-          id: 'bedrock:anthropic.claude-3-5-sonnet-20241022-v2:0',
-          config: {},
-        }}
-        updateCustomTarget={mockUpdateCustomTarget}
-        providerType="bedrock"
-      />,
-    );
-
-    await user.selectOptions(screen.getByLabelText(/Bedrock API/i), 'converse');
-
-    expect(mockUpdateCustomTarget).toHaveBeenCalledWith(
-      'id',
-      'bedrock:converse:anthropic.claude-3-5-sonnet-20241022-v2:0',
-    );
-  });
-
-  it('should switch Bedrock to Responses ids without showing Converse-only MCP settings', async () => {
-    const user = userEvent.setup();
-    render(
-      <FoundationModelConfiguration
-        selectedTarget={{
-          id: 'bedrock:openai.gpt-oss-120b-1:0',
-          config: {},
-        }}
-        updateCustomTarget={mockUpdateCustomTarget}
-        providerType="bedrock"
-      />,
-    );
-
-    await user.selectOptions(screen.getByLabelText(/Bedrock API/i), 'responses');
-
-    expect(mockUpdateCustomTarget).toHaveBeenCalledWith(
-      'id',
-      'bedrock:responses:openai.gpt-oss-120b',
-    );
-    expect(screen.queryByText('MCP Servers')).not.toBeInTheDocument();
-  });
-
-  it('allows choosing the API first and validates the model against that choice', async () => {
-    const user = userEvent.setup();
-    render(
-      <FoundationModelConfiguration
-        selectedTarget={{ id: 'bedrock:global.anthropic.claude-sonnet-5', config: {} }}
-        updateCustomTarget={mockUpdateCustomTarget}
-        providerType="bedrock"
-      />,
-    );
-    expect(screen.getByRole('option', { name: 'Responses API (OpenAI Models)' })).toBeEnabled();
-    expect(screen.getByRole('option', { name: 'Anthropic Messages' })).toBeEnabled();
-    expect(screen.getByRole('option', { name: 'Converse' })).toBeEnabled();
-    await user.selectOptions(screen.getByLabelText(/Bedrock API/i), 'responses');
-    expect(screen.getByLabelText(/Bedrock API/i)).toHaveValue('responses');
-    expect(screen.getByLabelText(/Model ID/i)).toHaveAttribute('aria-invalid', 'true');
-    expect(screen.getByRole('alert')).toHaveTextContent(/Responses requires a bare OpenAI/);
-    await user.selectOptions(screen.getByLabelText(/Bedrock API/i), 'messages');
-    expect(
-      screen.getByText(/not supported by the Bedrock Anthropic Messages adapter/),
-    ).toBeVisible();
-  });
-
-  it('keeps all API choices available for native Grok profiles', () => {
-    render(
-      <FoundationModelConfiguration
-        selectedTarget={{ id: 'bedrock:converse:us.xai.grok-4.6', config: {} }}
-        updateCustomTarget={mockUpdateCustomTarget}
-        providerType="bedrock"
-      />,
-    );
-    expect(screen.getByRole('option', { name: 'InvokeModel' })).toBeEnabled();
-    expect(screen.getByRole('option', { name: 'Converse' })).toBeEnabled();
-    expect(screen.getByRole('option', { name: 'Responses API (OpenAI Models)' })).toBeEnabled();
-    expect(screen.getByRole('option', { name: 'Chat Completions' })).toBeEnabled();
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-    expect(mockUpdateCustomTarget).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ['bedrock:responses:global.anthropic.claude-sonnet-5', 'responses'],
-    ['bedrock:responses:openai.gpt-oss-120b-1:0', 'responses'],
-    ['bedrock:messages:openai.gpt-oss-120b', 'messages'],
-    ['bedrock:mantle:openai.gpt-5.5', 'chat'],
-    ['bedrock:converse:anthropic.claude-mythos-5', 'converse'],
-    ['bedrock:converse:us.anthropic.claude-mythos-5', 'converse'],
-    ['bedrock:mantle:us.xai.grok-4.6', 'chat'],
-    ['bedrock:converse:us.xai.grok-4.3', 'converse'],
-  ])('reports an invalid existing target %s without rewriting it', (id, mode) => {
-    render(
-      <FoundationModelConfiguration
-        selectedTarget={{ id, config: { max_tokens: 512, profile: 'work' } }}
-        updateCustomTarget={mockUpdateCustomTarget}
-        providerType="bedrock"
-      />,
-    );
-    expect(screen.getByLabelText(/Bedrock API/i)).toHaveValue(mode);
-    expect(screen.getByLabelText(/Model ID/i)).toHaveAttribute('aria-invalid', 'true');
-    expect(screen.getByRole('alert')).toBeInTheDocument();
-    expect(mockUpdateCustomTarget).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ['bedrock:amazon.nova-pro-v1:0', 'model-specific InvokeModel API on Bedrock Runtime'],
-    ['bedrock:converse:amazon.nova-pro-v1:0', 'Bedrock Converse API on Bedrock Runtime'],
-    ['bedrock:responses:openai.gpt-oss-120b', 'OpenAI-compatible Responses API'],
-    ['bedrock:mantle:zai.glm-4.6', 'OpenAI-compatible Chat Completions API'],
-    ['bedrock:messages:anthropic.claude-fable-5', 'Anthropic Messages API'],
-  ])('explains the API format for %s', (id, explanation) => {
-    render(
-      <FoundationModelConfiguration
-        selectedTarget={{ id, config: {} }}
-        updateCustomTarget={mockUpdateCustomTarget}
-        providerType="bedrock"
-      />,
-    );
-    expect(screen.getByRole('option', { name: 'Chat Completions' })).toBeInTheDocument();
-    expect(screen.getByLabelText(/Bedrock API/i)).toHaveAccessibleDescription(
-      expect.stringContaining(explanation),
-    );
-    if (id.includes(':responses:') || id.includes(':mantle:')) {
-      expect(screen.getByText(/defaults to the Bedrock Mantle endpoint/)).toBeInTheDocument();
-    }
-    if (id.includes(':messages:')) {
-      expect(screen.getByText(/Mantle or Runtime based on the model ID/)).toBeInTheDocument();
-    }
-  });
-
-  it.each([
-    'bedrock:responses:openai.gpt-oss-120b',
-    'bedrock:mantle:custom.future-model',
-    'bedrock:messages:us.anthropic.claude-fable-5-1',
-  ])('acknowledges a custom endpoint for %s without inventing new model restrictions', (id) => {
-    render(
-      <FoundationModelConfiguration
-        selectedTarget={{ id, config: { apiBaseUrl: 'https://proxy.example/v1' } }}
-        updateCustomTarget={mockUpdateCustomTarget}
-        providerType="bedrock"
-      />,
-    );
-    expect(screen.getByText(/Uses your custom endpoint/)).toBeInTheDocument();
-    expect(screen.queryByText(/defaults to the Bedrock Mantle endpoint/)).not.toBeInTheDocument();
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-    expect(mockUpdateCustomTarget).not.toHaveBeenCalled();
-  });
-
-  it('rehydrates the API and model when an external target replaces an edited target', async () => {
-    const user = userEvent.setup();
-    const props = { updateCustomTarget: mockUpdateCustomTarget, providerType: 'bedrock' };
-    const { rerender } = render(
-      <FoundationModelConfiguration
-        {...props}
-        selectedTarget={{ id: 'bedrock:amazon.nova-pro-v1:0', config: {} }}
-      />,
-    );
-    await user.selectOptions(screen.getByLabelText(/Bedrock API/i), 'responses');
-    rerender(
-      <FoundationModelConfiguration
-        {...props}
-        selectedTarget={{ id: 'bedrock:messages:anthropic.claude-fable-5', config: {} }}
-      />,
-    );
-    expect(screen.getByLabelText(/Bedrock API/i)).toHaveValue('messages');
-    expect(screen.getByLabelText(/Model ID/i)).toHaveValue('anthropic.claude-fable-5');
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-  });
-
-  it.each([
-    ['gpt-5.6-sol', 'bedrock:responses:openai.gpt-5.6-sol'],
-    ['gpt-oss-120b', 'bedrock:responses:openai.gpt-oss-120b'],
-    ['openai.gpt-5.6-sol', 'bedrock:responses:openai.gpt-5.6-sol'],
-    ['custom.model', 'bedrock:responses:custom.model'],
-    ['us.openai.gpt-5.6-sol', 'bedrock:responses:us.openai.gpt-5.6-sol'],
-    [
-      'arn:aws:bedrock:us-east-1:123:application-inference-profile/example',
-      'bedrock:responses:arn:aws:bedrock:us-east-1:123:application-inference-profile/example',
-    ],
-  ])('normalizes only recognized GPT shorthand %s', async (model, expectedId) => {
-    const user = userEvent.setup();
-    render(
-      <FoundationModelConfiguration
-        selectedTarget={{ id: 'bedrock:responses:openai.gpt-5.5', config: {} }}
-        updateCustomTarget={mockUpdateCustomTarget}
-        providerType="bedrock"
-      />,
-    );
-    const input = screen.getByLabelText(/Model ID/i);
-    await user.clear(input);
-    await user.paste(model);
-    expect(input).toHaveValue(model);
-    expect(mockUpdateCustomTarget).toHaveBeenLastCalledWith('id', expectedId);
-  });
-
-  it('should preserve the Responses prefix and use Responses-specific settings', async () => {
-    const user = userEvent.setup();
-    render(
-      <FoundationModelConfiguration
-        selectedTarget={{
-          id: 'bedrock:responses:openai.gpt-oss-120b',
-          config: {},
-        }}
-        updateCustomTarget={mockUpdateCustomTarget}
-        providerType="bedrock"
-      />,
-    );
-
-    expect(screen.getByLabelText(/Bedrock API/i)).toHaveValue('responses');
-    expect(screen.getByRole('textbox', { name: /Model ID/i })).toHaveValue('openai.gpt-oss-120b');
-    expect(screen.queryByText('MCP Servers')).not.toBeInTheDocument();
-
-    const modelIdInput = screen.getByRole('textbox', { name: /Model ID/i });
-    await user.clear(modelIdInput);
-    await user.paste('openai.gpt-oss-20b');
-    expect(mockUpdateCustomTarget).toHaveBeenLastCalledWith(
-      'id',
-      'bedrock:responses:openai.gpt-oss-20b',
-    );
-
-    await user.click(
-      screen.getByRole('button', {
-        name: /Advanced Configuration Model parameters and API settings/i,
-      }),
-    );
-    const maxOutputTokensInput = screen.getByLabelText(/Max Output Tokens/i);
-    await user.click(maxOutputTokensInput);
-    await user.paste('2048');
-    expect(mockUpdateCustomTarget).toHaveBeenLastCalledWith('max_output_tokens', 2048);
-    await user.click(screen.getByRole('button', { name: /Bedrock Settings/ }));
-    expect(screen.getByText(/AWS_BEARER_TOKEN_BEDROCK/)).toBeInTheDocument();
-  });
-
-  it.each([
-    [
-      'bedrock:openai.gpt-oss-120b-1:0',
-      'responses',
-      'bedrock:responses:openai.gpt-oss-120b',
-      'max_tokens',
-      'max_output_tokens',
-    ],
-    [
-      'bedrock:responses:openai.gpt-oss-20b',
-      'invoke',
-      'bedrock:openai.gpt-oss-20b-1:0',
-      'max_output_tokens',
-      'max_tokens',
-    ],
-    [
-      'bedrock:responses:openai.gpt-oss-120b',
-      'converse',
-      'bedrock:converse:openai.gpt-oss-120b-1:0',
-      'max_output_tokens',
-      'max_tokens',
-    ],
-  ])(
-    'preserves token limits when switching %s to %s',
-    async (id, mode, expectedId, source, destination) => {
-      const user = userEvent.setup();
-      render(
-        <FoundationModelConfiguration
-          selectedTarget={{ id, config: { [source]: 4096, region: 'us-east-1' } }}
-          updateCustomTarget={mockUpdateCustomTarget}
-          providerType="bedrock"
-        />,
-      );
-      await user.selectOptions(screen.getByLabelText(/Bedrock API/i), mode);
-      expect(mockUpdateCustomTarget).toHaveBeenCalledWith('config', {
-        [destination]: 4096,
-        region: 'us-east-1',
-      });
-      expect(mockUpdateCustomTarget).toHaveBeenLastCalledWith('id', expectedId);
-    },
+it.each([
+  'openai.gpt-5.6-sol',
+  'arn:aws:bedrock:us-east-1::foundation-model/openai.gpt-6-sol',
+  'xai.grok-4.6',
+  'xai.grok-4.7',
+])('requires a system profile for Runtime Chat model %s', (model) => {
+  bedrock('bedrock:runtime:chat:' + model);
+  expect(
+    screen.getByText('require a system inference profile', {
+      selector: '[role=alert]',
+      exact: false,
+    }),
+  ).toBeVisible();
+  expect(screen.getByRole('textbox', { name: /Model ID/ })).toHaveAttribute(
+    'placeholder',
+    'us.openai.gpt-5.6-sol',
   );
+  expect(screen.getByText(/Other models use their Runtime model IDs/)).toBeInTheDocument();
+});
 
-  it('allows editing an AWS profile for Responses authentication', async () => {
-    const user = userEvent.setup();
-    render(
-      <FoundationModelConfiguration
-        selectedTarget={{
-          id: 'bedrock:responses:openai.gpt-oss-120b',
-          config: { profile: 'old-profile' },
-        }}
-        updateCustomTarget={mockUpdateCustomTarget}
-        providerType="bedrock"
-      />,
-    );
-    const profile = screen.getByLabelText(/AWS Profile/i);
-    expect(profile).toHaveValue('old-profile');
-    await user.tripleClick(profile);
-    await user.paste('bedrock-prod');
-    expect(mockUpdateCustomTarget).toHaveBeenLastCalledWith('profile', 'bedrock-prod');
-  });
-
-  it.each([
-    ['bedrock:openai.gpt-5.5', 'responses', 'openai.gpt-5.5'],
-    ['bedrock:converse:openai.gpt-5.5', 'responses', 'openai.gpt-5.5'],
-    ['bedrock:completion:xai.grok-4.3', 'responses', 'xai.grok-4.3'],
-    ['bedrock:mantle:openai.gpt-oss-120b', 'chat', 'openai.gpt-oss-120b'],
-    ['bedrock:messages:us.anthropic.claude-fable-5-1', 'messages', 'us.anthropic.claude-fable-5-1'],
-    ['bedrock:anthropic.claude-mythos-5', 'messages', 'anthropic.claude-mythos-5'],
-  ])(
-    'displays the resolved API and settings for %s without rewriting it',
-    async (id, mode, model) => {
-      const user = userEvent.setup();
-      render(
-        <FoundationModelConfiguration
-          selectedTarget={{
-            id,
-            config: {
-              region: 'us-west-2',
-              profile: 'work',
-              max_output_tokens: 512,
-              max_tokens: 1024,
-            },
-          }}
-          updateCustomTarget={mockUpdateCustomTarget}
-          providerType="bedrock"
-        />,
-      );
-      expect(screen.getByLabelText(/Bedrock API/i)).toHaveValue(mode);
-      expect(screen.getByLabelText(/Model ID/i)).toHaveValue(model);
-      expect(screen.getByText(`Provider ID: ${id}.`, { exact: false })).toBeInTheDocument();
-      expect(mockUpdateCustomTarget).not.toHaveBeenCalled();
-      expect(screen.queryByText('MCP Servers')).not.toBeInTheDocument();
-      expect(screen.queryByLabelText('Inference Model Type')).not.toBeInTheDocument();
-      expect(screen.getByText(/Configure the AWS region and authentication/)).toBeInTheDocument();
-      expect(screen.getByText(/model-specific default/)).toBeInTheDocument();
-      expect(screen.getByText(/generate refreshable Bedrock tokens/)).toBeInTheDocument();
-      await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
-      const tokenField = screen.getByLabelText(
-        mode === 'responses' ? 'Max Output Tokens' : 'Max Tokens',
-      );
-      expect(tokenField).toHaveValue(mode === 'responses' ? 512 : 1024);
-      expect(screen.queryByLabelText('Bedrock Bearer Token')).not.toBeInTheDocument();
-      expect(screen.getByLabelText('Authentication')).toHaveValue('profile');
-      expect(screen.getByLabelText('API Base URL')).toHaveAttribute(
-        'placeholder',
-        'Use the provider-selected Bedrock endpoint',
-      );
-      await user.click(tokenField);
-      await user.keyboard('{Control>}a{/Control}');
-      await user.paste('2048');
-      expect(mockUpdateCustomTarget).toHaveBeenLastCalledWith(
-        mode === 'responses' ? 'max_output_tokens' : 'max_tokens',
-        2048,
-      );
-    },
+it('accepts account-scoped system inference profiles in Runtime Responses', () => {
+  bedrock(
+    'bedrock:runtime:responses:arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.openai.gpt-5.6-sol',
   );
-
-  it.each([
-    [
-      'bedrock:mantle:openai.gpt-oss-120b',
-      'openai.gpt-oss-20b',
-      'bedrock:mantle:openai.gpt-oss-20b',
-    ],
-    [
-      'bedrock:messages:us.anthropic.claude-fable-5-1',
-      'global.anthropic.claude-fable-5-1',
-      'bedrock:messages:global.anthropic.claude-fable-5-1',
-    ],
-    [
-      'bedrock:completion:amazon.nova-pro-v1:0',
-      'amazon.nova-lite-v1:0',
-      'bedrock:amazon.nova-lite-v1:0',
-    ],
-  ])('preserves the API when editing %s', async (id, model, expectedId) => {
-    const user = userEvent.setup();
-    render(
-      <FoundationModelConfiguration
-        selectedTarget={{ id, config: {} }}
-        updateCustomTarget={mockUpdateCustomTarget}
-        providerType="bedrock"
-      />,
-    );
-    const input = screen.getByLabelText(/Model ID/i);
-    await user.clear(input);
-    await user.paste(model);
-    expect(mockUpdateCustomTarget).toHaveBeenLastCalledWith('id', expectedId);
-  });
-
-  it.each(['bedrock:openai.gpt-5.5', 'bedrock:anthropic.claude-mythos-5'])(
-    'allows selecting native APIs but reports incompatible model %s',
-    async (id) => {
-      const user = userEvent.setup();
-      render(
-        <FoundationModelConfiguration
-          selectedTarget={{ id, config: {} }}
-          updateCustomTarget={mockUpdateCustomTarget}
-          providerType="bedrock"
-        />,
-      );
-      expect(screen.getByRole('option', { name: 'InvokeModel' })).toBeEnabled();
-      expect(screen.getByRole('option', { name: 'Converse' })).toBeEnabled();
-      await user.selectOptions(screen.getByLabelText(/Bedrock API/i), 'converse');
-      expect(screen.getByLabelText(/Bedrock API/i)).toHaveValue('converse');
-      expect(screen.getByLabelText(/Model ID/i)).toHaveAttribute('aria-invalid', 'true');
-    },
+  expect(model()).toHaveAttribute('aria-invalid', 'false');
+  expect(document.getElementById('bedrock-model-error')).toBeNull();
+  expect(screen.getByRole('textbox', { name: /Model ID/ })).toHaveAttribute(
+    'placeholder',
+    'us.openai.gpt-5.6-sol',
   );
+  expect(screen.getByText(/Other models use their Runtime model IDs/)).toBeInTheDocument();
+});
 
-  it('keeps native Bedrock settings separate from HTTP endpoint overrides', async () => {
-    const user = userEvent.setup();
-    render(
-      <FoundationModelConfiguration
-        selectedTarget={{
-          id: 'bedrock:converse:amazon.nova-pro-v1:0',
-          config: { region: 'eu-west-1' },
-        }}
-        updateCustomTarget={mockUpdateCustomTarget}
-        providerType="bedrock"
-      />,
-    );
-    expect(screen.getByLabelText('Inference Model Type')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
-    expect(screen.queryByLabelText('API Base URL')).not.toBeInTheDocument();
-    expect(screen.queryByLabelText('Bedrock Bearer Token')).not.toBeInTheDocument();
-    expect(screen.getByLabelText('Authentication')).toHaveValue('default');
-  });
+it.each(['bedrock:openai.gpt-oss-120b-1:0', 'bedrock:runtime:chat:us.openai.gpt-6-sol'])(
+  'replaces the effective cap and its stale alias together on %s',
+  async (id) => {
+    const { user, replace } = bedrock(id, { max_tokens: 512, max_completion_tokens: 0 });
+    await user.click(button(/Advanced Configuration/));
+    expect(field('Max Tokens')).toHaveValue(0);
+    await replace(field('Max Tokens'), '256');
+    expect(saved().config).toEqual({ max_completion_tokens: 256 });
+  },
+);
 
-  it('does not relabel specialized Bedrock providers as InvokeModel', () => {
-    render(
-      <FoundationModelConfiguration
-        selectedTarget={{ id: 'bedrock:kb:example', config: {} }}
-        updateCustomTarget={mockUpdateCustomTarget}
-        providerType="bedrock"
-      />,
-    );
-    expect(screen.getByText(/specialized API/)).toBeInTheDocument();
-    expect(screen.queryByLabelText(/Bedrock API/i)).not.toBeInTheDocument();
-    expect(mockUpdateCustomTarget).not.toHaveBeenCalled();
-  });
-
-  it('should render Bedrock Converse MCP configuration and save servers under config.mcp', async () => {
-    const user = userEvent.setup();
-    render(
-      <FoundationModelConfiguration
-        selectedTarget={{
-          id: 'bedrock:converse:anthropic.claude-3-5-sonnet-20241022-v2:0',
-          config: {},
-        }}
-        updateCustomTarget={mockUpdateCustomTarget}
-        providerType="bedrock"
-      />,
-    );
-
-    expect(screen.getByText('MCP Servers')).toBeInTheDocument();
-    await user.click(
-      screen.getByRole('button', {
-        name: /MCP Servers Configure Model Context Protocol servers/i,
-      }),
-    );
-    await user.click(screen.getByRole('button', { name: /Add MCP Server/i }));
-
-    // A freshly-added server has no command/path/url yet, so MCP must remain
-    // disabled. Without this guard, MCPClient.initialize() throws "Either
-    // command+args or path or url must be specified" the first time an eval
-    // runs against the saved config.
-    expect(mockUpdateCustomTarget).toHaveBeenCalledWith('config', {
-      mcp: {
-        enabled: false,
-        servers: [{ name: 'server-1', args: [] }],
+it('refreshes the guide and model examples when a different provider is loaded', () => {
+  renderTarget('openai', { id: 'openai:gpt-6.2-sol', config: {} });
+  expect(screen.getByRole('link', { name: /OpenAI documentation/ })).toHaveAttribute(
+    'href',
+    'https://www.promptfoo.dev/docs/providers/openai',
+  );
+  act(() =>
+    useRedTeamConfig.setState({
+      providerType: 'google',
+      config: {
+        ...useRedTeamConfig.getState().config,
+        target: { id: 'google:gemini-3.8-flash', config: {} },
       },
-    });
-  });
-
-  it('should enable MCP only after a server has a usable transport', async () => {
-    const user = userEvent.setup();
-    render(
-      <FoundationModelConfiguration
-        selectedTarget={{
-          id: 'bedrock:converse:anthropic.claude-3-5-sonnet-20241022-v2:0',
-          config: {
-            mcp: {
-              enabled: false,
-              servers: [{ name: 'server-1', args: [] }],
-            },
-          },
-        }}
-        updateCustomTarget={mockUpdateCustomTarget}
-        providerType="bedrock"
-      />,
-    );
-
-    const commandInput = screen.getByLabelText(/Command/i);
-    await user.click(commandInput);
-    await user.paste('npx');
-
-    const calls = vi.mocked(mockUpdateCustomTarget).mock.calls;
-    const lastCall = calls[calls.length - 1];
-    expect(lastCall[0]).toBe('config');
-    expect(lastCall[1]).toMatchObject({
-      mcp: {
-        enabled: true,
-        servers: [expect.objectContaining({ name: 'server-1', command: 'npx' })],
-      },
-    });
-  });
-
-  it('should disable MCP when the only server is cleared back to no transport', async () => {
-    const user = userEvent.setup();
-    render(
-      <FoundationModelConfiguration
-        selectedTarget={{
-          id: 'bedrock:converse:anthropic.claude-3-5-sonnet-20241022-v2:0',
-          config: {
-            mcp: {
-              enabled: true,
-              servers: [{ name: 'server-1', command: 'npx', args: [] }],
-            },
-          },
-        }}
-        updateCustomTarget={mockUpdateCustomTarget}
-        providerType="bedrock"
-      />,
-    );
-
-    const commandInput = screen.getByLabelText(/Command/i);
-    await user.clear(commandInput);
-
-    const calls = vi.mocked(mockUpdateCustomTarget).mock.calls;
-    const lastCall = calls[calls.length - 1];
-    expect(lastCall[0]).toBe('config');
-    expect(lastCall[1]).toMatchObject({
-      mcp: {
-        enabled: false,
-        servers: [expect.objectContaining({ name: 'server-1' })],
-      },
-    });
-  });
-
-  it('should update Bedrock Converse model input while preserving the Converse id prefix', async () => {
-    const user = userEvent.setup();
-    render(
-      <FoundationModelConfiguration
-        selectedTarget={{
-          id: 'bedrock:converse:anthropic.claude-3-5-sonnet-20241022-v2:0',
-          config: {},
-        }}
-        updateCustomTarget={mockUpdateCustomTarget}
-        providerType="bedrock"
-      />,
-    );
-
-    const modelIdInput = screen.getByRole('textbox', { name: /Model ID/i });
-    await user.clear(modelIdInput);
-    await user.paste('amazon.nova-pro-v1:0');
-
-    expect(mockUpdateCustomTarget).toHaveBeenLastCalledWith(
-      'id',
-      'bedrock:converse:amazon.nova-pro-v1:0',
-    );
-  });
+    }),
+  );
+  expect(model()).toHaveValue('google:gemini-3.8-flash');
+  expect(model()).toHaveAttribute(
+    'placeholder',
+    'google:gemini-3.8-flash, google:gemini-3.5-flash-lite',
+  );
+  expect(screen.getByRole('link', { name: /Google.*documentation/ })).toHaveAttribute(
+    'href',
+    'https://www.promptfoo.dev/docs/providers/google',
+  );
+  expect(screen.queryByRole('link', { name: /OpenAI documentation/ })).toBeNull();
 });

@@ -1,147 +1,66 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { fetchWithCache } from '../../src/cache';
+import { loadApiProvider } from '../../src/providers';
 import { WebhookProvider } from '../../src/providers/webhook';
+import { createMockFetchResponse } from './mockProviderResponses';
 
 vi.mock('../../src/cache');
+const fetch = vi.mocked(fetchWithCache);
+const url = 'https://workflow.example/hook';
+const route = 'webhook:' + url;
+afterEach(() => vi.resetAllMocks());
 
-describe('WebhookProvider', () => {
-  beforeEach(() => {
-    vi.resetAllMocks();
+it('posts the selected config and prompt and returns the cached response with latency', async () => {
+  fetch.mockResolvedValue({
+    ...createMockFetchResponse({ output: 'reply' }),
+    status: 201,
+    cached: true,
+    latencyMs: 12,
   });
+  const config = { workflow: 'order' };
+  const target = await loadApiProvider(route, { options: { id: 'custom', config } });
+  expect(target.id()).toBe('custom');
+  expect(await target.callApi('hello')).toEqual({ output: 'reply', cached: true, latencyMs: 12 });
+  const [endpoint, options, timeout, format] = fetch.mock.calls[0];
+  const sent = new Request(endpoint, options);
+  expect(sent.url).toBe(url);
+  expect(sent.method).toBe('POST');
+  expect(sent.headers.get('content-type')).toBe('application/json');
+  expect(await sent.json()).toMatchObject({ prompt: 'hello', config });
+  expect(timeout).toBe(300000);
+  expect(format).toBe('json');
+});
 
-  describe('constructor', () => {
-    it('should create instance with url', () => {
-      const provider = new WebhookProvider('http://test.com');
-      expect(provider.webhookUrl).toBe('http://test.com');
-    });
+it('omits a missing config and accepts an empty string reply', async () => {
+  fetch.mockResolvedValue(createMockFetchResponse({ output: '' }));
+  const target = new WebhookProvider(url);
+  expect(target.id()).toBe(route);
+  expect((await target.callApi('hello')).output).toBe('');
+  expect(JSON.parse(fetch.mock.calls[0][1]!.body as string)).toEqual({ prompt: 'hello' });
+});
 
-    it('should create instance with url and options', () => {
-      const provider = new WebhookProvider('http://test.com', {
-        id: 'test-id',
-        config: { foo: 'bar' },
-      });
-      expect(provider.webhookUrl).toBe('http://test.com');
-      expect(provider.config).toEqual({ foo: 'bar' });
-      expect(provider.id()).toBe('test-id');
-    });
+it('distinguishes transport failure from a non-string webhook output', async () => {
+  fetch
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce(createMockFetchResponse({ output: 42 }));
+  const target = new WebhookProvider(url);
+  expect(await target.callApi('hello')).toEqual({ error: 'Webhook call error: Error: offline' });
+  expect(await target.callApi('hello')).toEqual({
+    error: 'Webhook response error: Unexpected response format: {"output":42}',
   });
+});
 
-  describe('id', () => {
-    it('should return webhook url id', () => {
-      const provider = new WebhookProvider('http://test.com');
-      expect(provider.id()).toBe('webhook:http://test.com');
-    });
+it.each([400, 500])('rejects HTTP %i even with an output', async (status) => {
+  fetch.mockResolvedValue({
+    ...createMockFetchResponse({ output: 'misleading success' }),
+    status,
+    statusText: 'Request failed',
+    latencyMs: 42,
   });
-
-  describe('toString', () => {
-    it('should return string representation', () => {
-      const provider = new WebhookProvider('http://test.com');
-      expect(provider.toString()).toBe('[Webhook Provider http://test.com]');
-    });
-  });
-
-  describe('callApi', () => {
-    it('should call webhook and return output', async () => {
-      const mockFetchResponse = {
-        data: {
-          output: 'test response',
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-
-      vi.mocked(fetchWithCache).mockResolvedValue(mockFetchResponse);
-
-      const provider = new WebhookProvider('http://test.com');
-      const result = await provider.callApi('test prompt');
-
-      expect(fetchWithCache).toHaveBeenCalledWith(
-        'http://test.com',
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            prompt: 'test prompt',
-          }),
-        },
-        300000,
-        'json',
-      );
-
-      expect(result).toEqual({
-        output: 'test response',
-        cached: false,
-        latencyMs: undefined,
-      });
-    });
-
-    it('should include config in request if provided', async () => {
-      const mockFetchResponse = {
-        data: {
-          output: 'test response',
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-
-      vi.mocked(fetchWithCache).mockResolvedValue(mockFetchResponse);
-
-      const provider = new WebhookProvider('http://test.com', {
-        config: { foo: 'bar' },
-      });
-
-      await provider.callApi('test prompt');
-
-      expect(fetchWithCache).toHaveBeenCalledWith(
-        'http://test.com',
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            prompt: 'test prompt',
-            config: { foo: 'bar' },
-          }),
-        },
-        300000,
-        'json',
-      );
-    });
-
-    it('should handle fetch errors', async () => {
-      vi.mocked(fetchWithCache).mockRejectedValue(new Error('Network error'));
-
-      const provider = new WebhookProvider('http://test.com');
-      const result = await provider.callApi('test prompt');
-
-      expect(result).toEqual({
-        error: 'Webhook call error: Error: Network error',
-      });
-    });
-
-    it('should handle invalid response format', async () => {
-      const mockFetchResponse = {
-        data: {
-          foo: 'bar',
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-
-      vi.mocked(fetchWithCache).mockResolvedValue(mockFetchResponse);
-
-      const provider = new WebhookProvider('http://test.com');
-      const result = await provider.callApi('test prompt');
-
-      expect(result).toEqual({
-        error: 'Webhook response error: Unexpected response format: {"foo":"bar"}',
-      });
-    });
+  const target = await loadApiProvider(route);
+  expect(await target.callApi('hello')).toEqual({
+    error: `Webhook response error: HTTP ${status} Request failed`,
+    cached: false,
+    latencyMs: 42,
   });
 });
