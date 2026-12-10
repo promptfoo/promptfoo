@@ -4,6 +4,7 @@ import { getDb } from '../database/index';
 import { evalResultsTable } from '../database/tables';
 import {
   getStripFlags,
+  PROMPTFOO_METADATA_KEY,
   persistRepeatMetadata,
   persistTraceMetadata,
   projectGradingResult,
@@ -11,14 +12,19 @@ import {
   projectPrompt,
   projectProviderResponse,
   projectTestCase,
+  projectTracesForOutput,
   redactSensitiveResultFieldsForDb,
   sanitizeForDb,
   sanitizeForDbWithSecrets,
   sanitizeGradingResultForDb,
   sanitizeProvider,
+  sanitizeResultForJsonlArtifact,
   serializeResultProviderRefs,
+  stripRepeatLinkageFromMetadata,
+  stripTraceLinkageFromMetadata,
   surfaceRepeatMetadata,
   surfaceTraceMetadata,
+  toSerializableProviderRef,
 } from '../evaluator/resultProcessing';
 import { hashPrompt } from '../prompts/utils';
 import {
@@ -507,6 +513,7 @@ export function asEvaluateResult(
 }
 
 export { getResultIndexKey } from '../evaluator/resultIndex';
+
 // Compatibility exports for existing source consumers. New callers use evaluator/resultProcessing.
 export {
   getStripFlags,
@@ -520,4 +527,4 @@ export {
   stripRepeatLinkageFromMetadata,
   stripTraceLinkageFromMetadata,
   toSerializableProviderRef,
-} from '../evaluator/resultProcessing';
+};

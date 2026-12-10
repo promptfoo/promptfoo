@@ -1,9 +1,8 @@
 import deepEqual from 'fast-deep-equal';
 import logger from '../logger';
-import { type EvaluateResult, type TestCase } from '../types';
 import { providerToIdentifier } from './provider';
 
-import type { Vars } from '../types/index';
+import type { EvaluateResult, TestCase, Vars } from '../types/index';
 
 /**
  * Explicit runtime variable names that don't follow the underscore convention.

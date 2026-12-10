@@ -143,7 +143,7 @@ async function resolveReplayConfigs(
 }
 
 // Compatibility export for existing source consumers.
-export { EvalRunError } from '../evaluator/errors';
+export { EvalRunError };
 
 function failEvalRun(
   message: string,
