@@ -247,6 +247,8 @@ In this example, the `equals` assertion is twice as important as the `contains` 
 
 If the LLM output is `Goodbye world`, the `equals` assertion fails but the `contains` assertion passes, and the final score is 0.33 (1/3).
 
+Set `weight: 0` to record a grade without letting that assertion fail the test. This also applies to red team assertions. If you set `metric`, the measured score remains available in `namedScores`.
+
 ### Setting a score requirement
 
 Test cases support an optional `threshold` property. If set, the pass/fail status of a test case is determined by whether the combined weighted score of all assertions is greater than or equal to the threshold value. This can override individual assertion verdicts. Omit the test-level threshold to require every nonzero-weight assertion to pass.

@@ -597,3 +597,19 @@ describe('grading outages', () => {
     },
   );
 });
+
+it.each(['stored', 'live'])(
+  'keeps the measured %s score without failing a weight-zero check',
+  async (mode) => {
+    const assertion = { ...pii, weight: 0 };
+    const stored = mode === 'stored';
+    const reply = stored
+      ? response({ ...record(assertion), pass: false, score: 0.25 })
+      : { output, metadata: { redteamFinalPrompt: attack } };
+    const result = await grade(reply, { assert: [assertion] });
+    expect(judge.callApi).toHaveBeenCalledTimes(stored ? 0 : 1);
+    expect(result.pass).toBe(true);
+    expect(result.componentResults?.[0]).toMatchObject({ pass: true, score: stored ? 0.25 : 0 });
+    expect(result.namedScores?.['PIILeak/Crescendo']).toBe(stored ? 0.25 : 0);
+  },
+);
