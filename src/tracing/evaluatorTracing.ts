@@ -66,6 +66,28 @@ export function isOtlpReceiverStarted(): boolean {
   return otlpReceiverStarted;
 }
 
+function requestsTracing(test: Pick<TestCase, 'metadata'>): boolean {
+  return test.metadata?.tracingEnabled === true;
+}
+
+// Resource setup precedes scenario expansion. Check both metadata sources without
+// materializing the config × test pairs, respecting explicit test overrides.
+export function isTracingEnabledForSuite(suite: TestSuite): boolean {
+  return (
+    getEnvBool('PROMPTFOO_TRACING_ENABLED', false) ||
+    suite.tracing?.enabled === true ||
+    (typeof suite.defaultTest === 'object' && requestsTracing(suite.defaultTest)) ||
+    suite.tests?.some(requestsTracing) === true ||
+    suite.scenarios?.some(({ config, tests }) => {
+      if (!config.length) {
+        return false;
+      }
+      const inherited = config.some(requestsTracing);
+      return (tests ?? [{}]).some((test) => (test.metadata?.tracingEnabled ?? inherited) === true);
+    }) === true
+  );
+}
+
 export async function beginInMemoryTracing(evaluation: { id: string }): Promise<() => void> {
   const { getTraceStore } = await import('./store');
   return getTraceStore().beginInMemoryEvaluation(evaluation);
@@ -127,12 +149,7 @@ export async function startOtlpReceiverIfNeeded(
 
   const httpTracing = testSuite.tracing?.otlp?.http;
   const commandToolNames = testSuite.tracing?.commandToolNames;
-  const tracingEnabled =
-    getEnvBool('PROMPTFOO_TRACING_ENABLED', false) ||
-    testSuite.tracing?.enabled === true ||
-    (typeof testSuite.defaultTest === 'object' &&
-      testSuite.defaultTest?.metadata?.tracingEnabled === true) ||
-    testSuite.tests?.some((test) => test.metadata?.tracingEnabled === true) === true;
+  const tracingEnabled = isTracingEnabledForSuite(testSuite);
   if (tracingEnabled) {
     await pruneTraceStoreIfNeeded(testSuite, evaluationId);
   }

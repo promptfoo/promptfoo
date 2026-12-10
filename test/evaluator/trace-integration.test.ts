@@ -186,6 +186,39 @@ it('keeps no-write traces available for grading and export without writing or pr
   expect(await store.getTracesByEvaluation(record.id)).toEqual([]);
 });
 
+it.each(['config', 'tests'])(
+  'keeps no-write traces in memory when only scenario %s enables tracing',
+  async (source) => {
+    const record = new Eval({ env: { PROMPTFOO_STRIP_TEST_VARS: 'true' } });
+    const traced = { metadata: { tracingEnabled: true } };
+    const item = { vars: { internal: 'private-scenario-input' } };
+    await evaluate(
+      {
+        prompts: [prompt],
+        providers: [createMockProvider()],
+        scenarios: [
+          {
+            config: [source === 'config' ? traced : {}],
+            tests: [source === 'tests' ? { ...item, ...traced } : item],
+          },
+        ],
+      },
+      record,
+      { cache: false },
+    );
+    const saved = await record.toResultsFile();
+    const [row] = saved.results.results;
+    expect(row).toMatchObject({ success: true, evaluationId: record.id });
+    expect(saved.traces).toHaveLength(1);
+    expect(saved.traces?.[0]).toMatchObject({
+      traceId: row.traceId,
+      spans: expect.arrayContaining([expect.objectContaining({ name: 'promptfoo.test_case' })]),
+    });
+    expect(JSON.stringify(saved)).not.toContain('private-scenario-input');
+    expect(await store.getTrace(row.traceId!)).toBeNull();
+  },
+);
+
 it('leaves rows unlinked and assertions without trace data when tracing is disabled', async () => {
   const provider = createMockProvider();
   const record = await evaluateSuite({

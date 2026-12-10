@@ -39,6 +39,7 @@ import telemetry from '../telemetry';
 import {
   beginInMemoryTracing,
   isOtlpReceiverStarted,
+  isTracingEnabledForSuite,
   startOtlpReceiverIfNeeded,
   stopOtlpReceiverIfNeeded,
 } from '../tracing/evaluatorTracing';
@@ -4231,14 +4232,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
   }
 
   private async evaluateWithResources(deadline: EvaluationDeadline): Promise<TEvaluation> {
-    // Initialize OTEL SDK if tracing is enabled
-    // Check env flag, test suite level, and default test metadata
-    const tracingEnabled =
-      getEnvBool('PROMPTFOO_TRACING_ENABLED', false) ||
-      this.testSuite.tracing?.enabled === true ||
-      (typeof this.testSuite.defaultTest === 'object' &&
-        this.testSuite.defaultTest?.metadata?.tracingEnabled === true) ||
-      this.testSuite.tests?.some((t) => t.metadata?.tracingEnabled === true);
+    const tracingEnabled = isTracingEnabledForSuite(this.testSuite);
     let endInMemoryTracing: (() => void) | undefined;
     let otelInitialized = false;
     let otlpReceiverAcquired = false;
