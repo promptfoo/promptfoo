@@ -58,3 +58,82 @@ it('reports a null completion as an error', async () => {
   expect(result.error).toMatch(/response|content/i);
   expect(result.output).toBeUndefined();
 });
+
+it('strips trailing slashes from LLAMA_BASE_URL', async () => {
+  http.mockResolvedValueOnce(Response.json({ content: 'answer' }));
+  const provider = new LlamaProvider('model', {
+    env: { LLAMA_BASE_URL: 'http://localhost:8080///' },
+  });
+  await provider.callApi('prompt');
+  expect(http.mock.calls[0][0].url).toBe('http://localhost:8080/completion');
+});
+
+it.each([
+  {
+    name: 'a structured llama-server error on HTTP 503',
+    response: () =>
+      Response.json(
+        { error: { code: 503, message: 'Loading model', type: 'unavailable_error' } },
+        { status: 503, statusText: 'Service Unavailable' },
+      ),
+    error: 'API error: 503 Service Unavailable: Loading model',
+  },
+  {
+    name: 'HTTP 404 without an error payload',
+    response: () => Response.json('File Not Found', { status: 404, statusText: 'Not Found' }),
+    error: 'API error: 404 Not Found: File Not Found',
+  },
+  {
+    name: 'an error field on HTTP 200',
+    response: () => Response.json({ error: 'Context size exceeded' }),
+    error: 'API error: Context size exceeded',
+  },
+])('reports $name', async ({ response, error }) => {
+  http.mockImplementation(async () => response());
+  const result = await withFetchRetryContext(0, () => new LlamaProvider('model').callApi('prompt'));
+  expect(result.error).toBe(error);
+  expect(result.output).toBeUndefined();
+});
+
+it('does not include an unexpected error payload in the result', async () => {
+  http.mockResolvedValueOnce(Response.json({ content: 'private prompt' }, { status: 400 }));
+  const result = await new LlamaProvider('model').callApi('prompt');
+  expect(result.output).toBeUndefined();
+  expect(result.error).toContain('400');
+  expect(result.error).not.toContain('private prompt');
+});
+
+it('honors explicit cache bypass and keeps explicit false ahead of debug', async () => {
+  const provider = new LlamaProvider('model');
+  const context = { prompt: { raw: 'q', label: 'q' }, vars: {}, debug: true };
+  http.mockResolvedValueOnce(Response.json({ content: 'first' }));
+  http.mockResolvedValueOnce(Response.json({ content: 'updated' }));
+  await provider.callApi('q');
+  expect(await provider.callApi('q', { ...context, bustCache: false })).toMatchObject({
+    cached: true,
+  });
+  expect(await provider.callApi('q', { ...context, bustCache: true })).toMatchObject({
+    output: 'updated',
+    cached: false,
+  });
+  expect(http).toHaveBeenCalledTimes(2);
+});
+it.each(['before', 'during', 'late'])('honors cancellation %s transport', async (stage) => {
+  const controller = new AbortController();
+  const abort = () => controller.abort(new Error('stopped'));
+  if (stage === 'before') {
+    abort();
+  }
+  http.mockImplementationOnce(async (request) => {
+    abort();
+    expect(request.signal.aborted).toBe(true);
+    if (stage === 'during') {
+      throw controller.signal.reason;
+    }
+    return Response.json({ content: 'late' });
+  });
+  await expect(
+    new LlamaProvider('model').callApi('q', undefined, { abortSignal: controller.signal }),
+  ).rejects.toThrow('stopped');
+  expect(http).toHaveBeenCalledTimes(stage === 'before' ? 0 : 1);
+});

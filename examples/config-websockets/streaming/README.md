@@ -17,7 +17,7 @@ cd config-websockets/streaming
 ## What’s in this folder
 
 - `promptfooconfig.yaml` – Configures a target pointing at the local WebSocket server using the streaming endpoint
-- `server/` – Minimal Express + WebSocket server that calls the OpenAI Responses API and exposes the two endpoints
+- `server/` – Local Node.js WebSocket server that calls the OpenAI Responses API and exposes the two endpoints
 
 ## Prerequisites
 
