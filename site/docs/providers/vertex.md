@@ -50,6 +50,12 @@ See the [Google Cloud OpenAI example](https://github.com/promptfoo/promptfoo/tre
 
 ### Gemini Models
 
+`vertex:gemini-3.8-flash`, `vertex:gemini-4-hydrogen`, and `vertex:gemini-4-argon` select an API for each rendered request. Text and inline media use Interactions on the `global`, `us`, and `eu` endpoints where the model is available. Express mode supports Interactions on `global`. Model Armor, tools, streaming, single-region endpoints, and custom gateways select GenerateContent. [Gemini text API selection](./google.md#choosing-a-gemini-text-api) · [Vertex text eval](https://github.com/promptfoo/promptfoo/tree/main/examples/google-vertex)
+
+Pin GenerateContent with `vertex:chat:<model>` or synchronous Interactions with `vertex:interactions:<model>`. The explicit Interactions selector also supports `gemini-3.7-flash`, `gemini-3.6-flash`, `gemini-3.5-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-pro-preview`, and `gemini-3.1-flash-lite`. Set `store: false` for independent evals on the explicit Interactions route. Shorthand sends this automatically. [Vertex Interactions reference](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/capabilities/interactions)
+
+Promptfoo can replay independent shorthand interactions from its local cache across CLI runs for the same project, account email, delegated subject, and quota project. With Express mode or an auth client lacking an account email, entries are scoped to the provider instance. Stored turns bypass the local cache. [Stored conversations](./google.md#stored-conversations)
+
 **Gemini 4:**
 
 - `vertex:gemini-4-argon` - Flagship reasoning model for complex coding, knowledge work, and agentic workflows ($2/1M input, $10/1M output on the global endpoint through November 30, 2026)
@@ -149,7 +155,7 @@ Use `vertex:<model-id>` with the ID published for Google-managed Claude. Copy da
 - `vertex:claude-fable-5` - Claude Fable 5 with a 1M-token context window and always-on adaptive thinking
 
 Promptfoo omits unsupported `temperature`, `top_p`, and `top_k` values for the adaptive-only
-Claude models, including Fable/Mythos 5, Opus 5.5, Sonnet 5.5, Opus 5, Sonnet 5, and Opus 4.7/4.8.
+Claude models, including Fable/Mythos 5, Opus 5.5, Sonnet 5.5, Opus 5, Sonnet 5, Haiku 5.5, and Opus 4.7/4.8.
 For the other Claude models it applies the rules the Anthropic API enforces, with a warning: no
 `temperature` alongside `top_p`, and with extended thinking no `temperature` or `top_k` and a `top_p`
 of at least 0.95.
@@ -186,6 +192,10 @@ The `claude-mythos-5`, `claude-mythos-5-1`, and `claude-mythos-5-2` IDs require 
 **Claude Sonnet 5.5:**
 
 - `vertex:claude-sonnet-5-5` - Claude Sonnet 5.5, priced at $2 / $10 per million input / output tokens, with a 1M-token context window. Use `config.region: global` for the global endpoint. Thinking is on by default and `thinking: { type: 'disabled' }` is rejected, so promptfoo sends `thinking: { type: 'between_tools' }` instead (no up-front thinking, accepted at `effort` `high` or below) and turns manual thinking budgets into adaptive thinking.
+
+**Claude Haiku 5.5:**
+
+- `vertex:claude-haiku-5-5` - Claude Haiku 5.5, with a 1M-token context window. Promptfoo estimates its cost at Anthropic's rates: $0.10 / $0.50 per million input / output tokens, or $0.50 / $2.50 for the whole request when the prompt, cache reads and writes included, is over 100K tokens. Thinking is on by default and can be disabled only at `effort` `high` or below. When `effort` is unset, the API uses `medium`.
 
 **Claude Sonnet 5:**
 
@@ -228,6 +238,8 @@ Supported Claude models require explicit access enablement through the [Vertex A
 
 Claude context limits vary by model. Fable and Mythos 5 through 5.2, Opus 5.5, Opus 5, and
 Sonnet 5 have a 1M-token context window.
+
+Set Claude sampling options at the top level (`max_tokens`, `temperature`, `top_p`, `top_k`, `stop_sequences`) or in `generationConfig` (`maxOutputTokens`, `temperature`, `topP`, `topK`, `stopSequences`). A nested setting takes precedence over the same top-level setting, except that a `maxOutputTokens` of `0` counts as unset. A setting in a prompt's `config` overrides the provider's value.
 
 ### Llama Models
 
@@ -771,13 +783,13 @@ Llama Guard settings apply only to older Llama models. Omit them for Llama 4. Go
 
 ### Claude Model Features
 
-The Claude adapter sends non-streaming Messages requests to Vertex `rawPredict`. Use `systemInstruction` for a system message and `thinking` or `effort` where supported. The [Google-managed Claude model guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/partner-models/claude) lists features, endpoints, and quotas for each model.
+The Claude adapter sends non-streaming Messages requests to Vertex `rawPredict`. Use `systemInstruction` for a system message and `thinking` or `effort` where supported. `output_config` (or its `output_format` and `effort` aliases), `tools`, and `tool_choice` take the same values as the [Anthropic provider](./anthropic.md#tool-calling), and OpenAI Chat Completions function tools are converted. Structured output is returned as JSON text. A prompt's `config` overrides any of these. The [Google-managed Claude model guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/partner-models/claude) lists features, endpoints, and quotas for each model.
 
 ## Advanced Usage
 
 ### Default Grading Provider
 
-When Google credentials are configured (and no OpenAI/Anthropic keys are present), Vertex AI becomes the default provider for:
+When Promptfoo reaches Vertex in default provider selection, it uses `VERTEX_API_KEY` for Express mode or Google Cloud Application Default Credentials. OpenAI, configured Azure text deployments, Anthropic, and AI Studio take priority. Vertex embeddings require Google Cloud credentials. An Express key enables the following text operations.
 
 - Model grading
 - Suggestions
