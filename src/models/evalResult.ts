@@ -227,6 +227,22 @@ export default class EvalResult {
     return results.map((result) => new EvalResult({ ...result, persisted: true }));
   }
 
+  /** Only the identifiers needed to scope retries and clean up replaced errors. */
+  static async getErrorIndexRows(evalId: string) {
+    const db = await getDb();
+    const { id, testIdx, promptIdx } = evalResultsTable;
+    return db
+      .select({ id, testIdx, promptIdx })
+      .from(evalResultsTable)
+      .where(
+        and(
+          eq(evalResultsTable.evalId, evalId),
+          eq(evalResultsTable.failureReason, ResultFailureReason.ERROR),
+        ),
+      )
+      .all();
+  }
+
   /**
    * Returns a set of completed (testIdx,promptIdx) pairs for a given eval.
    * Key format: `${testIdx}:${promptIdx}`
