@@ -127,6 +127,19 @@ export async function selectMaxScore(
       typeof value === 'object' && 'threshold' in value ? (value.threshold as number) : undefined,
   };
 
+  invariant(
+    options.weights !== null &&
+      typeof options.weights === 'object' &&
+      !Array.isArray(options.weights),
+    'max-score weights must be an object',
+  );
+  for (const [assertionType, weight] of Object.entries(options.weights)) {
+    invariant(
+      typeof weight === 'number' && Number.isFinite(weight),
+      `max-score weight for "${assertionType}" must be a finite number`,
+    );
+  }
+
   // Calculate aggregate score for each output
   const scores = resultsWithGradingResults.map((result, index) => {
     if (result.unavailable) {
