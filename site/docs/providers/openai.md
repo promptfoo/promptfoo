@@ -339,6 +339,8 @@ providers:
 
 Use the model ID exactly as listed by your gateway after `openai:chat:`. `apiBaseUrl` includes the API prefix, such as `/v1`, but not `/chat/completions` or `/responses`. Promptfoo appends the endpoint path and preserves base URL query parameters.
 
+For a gateway's `/completions` endpoint, use `openai:completion:<model>` with the same `apiBaseUrl`. Set `config.passthrough.logprobs: 0` to return sampled-token log probabilities for the [`perplexity` and `perplexity-score` assertions](/docs/configuration/expected-outputs/deterministic/#perplexity).
+
 The gateway settings under `providers` do not configure the grader for model-graded assertions such as `llm-rubric`. [Set the grader](/docs/configuration/expected-outputs/model-graded/#overriding-the-llm-grader) in `defaultTest.options.provider` to use a model your gateway supports:
 
 ```yaml
@@ -1023,7 +1025,7 @@ The binary GPT-4o mini TTS response does not provide token usage, so Promptfoo l
 <Link id="transcription-configuration-options" />
 <Link id="diarization-example" />
 
-Use `openai:transcription:gpt-transcribe` for recorded audio. The prompt is the path to an audio file. Supply expected languages and literal terms as arrays:
+Use `openai:transcription:gpt-transcribe` for recorded audio. The prompt is the path to an audio file. Rows loaded from remote test data, such as Hugging Face datasets or Google Sheets, cannot name an audio path. Supply expected languages and literal terms as arrays:
 
 ```yaml
 providers:
@@ -1194,7 +1196,9 @@ For these long-running Responses requests, `REQUEST_TIMEOUT_MS` does not overrid
 <Link id="deep-research-models-responses-api-only" />
 <Link id="gpt-51-codex-max" />
 
-`openai:gpt-4.1-mini` now sends requests to `/v1/responses` on OpenAI. To keep an eval on `/v1/chat/completions`, change its ID to `openai:chat:gpt-4.1-mini`. This also applies to IDs used as [graders](/docs/configuration/expected-outputs/model-graded/#overriding-the-llm-grader).
+`openai:gpt-4.1-mini` now sends requests to `/v1/responses` on OpenAI. To keep an eval on `/v1/chat/completions`, change its ID to `openai:chat:gpt-4.1-mini`.
+
+The default OpenAI grader uses Responses even if you pin the target to Chat Completions. If your key only permits Chat Completions, [set the grader separately](/docs/configuration/expected-outputs/model-graded/#overriding-the-llm-grader) with `--grader openai:chat:gpt-6-sol` or set `defaultTest.options.provider` to a Chat model your key supports.
 
 For shorthand IDs moving from Chat to Responses, Promptfoo accepts plain text and JSON or YAML message arrays, including assistant `tool_calls` and `role: tool` replies. It translates `max_tokens` or `max_completion_tokens` to `max_output_tokens` and `reasoning_effort` to `reasoning.effort` on reasoning models. Use the [Responses parameters](#configuring-parameters) in new configurations.
 
