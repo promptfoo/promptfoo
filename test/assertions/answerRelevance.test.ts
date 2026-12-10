@@ -1,8 +1,8 @@
 import { aroundEach, describe, expect, it, vi } from 'vitest';
 import { runAssertion } from '../../src/assertions';
+import { createCompletedResponse } from '../factories/literalFixtures';
 import { createMockProvider } from '../factories/provider';
 import { mockHttp } from '../providers/mockHttp';
-import { createMockChatResponse } from '../providers/mockProviderResponses';
 import { withCompletedCache } from '../providers/openai/shared';
 
 import type { ApiProvider, Assertion } from '../../src/types';
@@ -100,9 +100,9 @@ describe('OpenAI cache isolation', () => {
       const sent: string[] = [];
       send.mockImplementation(async (request) => {
         const body = await request.json();
-        if (request.url.endsWith('/chat/completions')) {
-          sent.push(JSON.stringify(body.messages));
-          return Response.json(createMockChatResponse(questions[sent.length - 1]).data);
+        if (request.url.endsWith('/responses')) {
+          sent.push(JSON.stringify(body.input));
+          return Response.json(createCompletedResponse(questions[sent.length - 1]));
         }
         if (request.url.endsWith('/embeddings')) {
           return Response.json({
