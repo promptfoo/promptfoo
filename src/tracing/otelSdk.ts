@@ -1,10 +1,11 @@
 import { createRequire } from 'node:module';
 
 import {
+  type TracerProvider as ApiTracerProvider,
   DiagConsoleLogger,
   DiagLogLevel,
   diag,
-  type ProxyTracerProvider,
+  ProxyTracerProvider,
   propagation,
   type TextMapPropagator,
   trace,
@@ -30,11 +31,55 @@ const require = createRequire(import.meta.url);
 // Concurrent traced evaluations can share a provider only for the same export settings.
 interface OtelInstance {
   provider: TracerProvider;
+  registration: ApiTracerProvider;
   propagator: TextMapPropagator;
   config: OtelConfig;
   users: number;
 }
 let active: OtelInstance | undefined;
+
+// Tracers are often cached by instrumentation. Resolve the provider when a span
+// starts, rather than keeping the first evaluation's exporter alive forever.
+const idleProvider = new ProxyTracerProvider().getDelegate();
+
+function createRegistration(): ApiTracerProvider {
+  return {
+    getTracer(...scope) {
+      const current = () => {
+        const global = trace.getTracerProvider() as ProxyTracerProvider;
+        const instance = active;
+        const provider =
+          instance && global.getDelegate?.() === instance.registration
+            ? instance.provider
+            : idleProvider;
+        return provider.getTracer(...scope);
+      };
+      return {
+        startSpan: (...args) => current().startSpan(...args),
+        startActiveSpan(...args: unknown[]) {
+          const tracer = current();
+          return Reflect.apply(tracer.startActiveSpan, tracer, args);
+        },
+      };
+    },
+  };
+}
+
+// A process signal can close this instance while an evaluator is still unwinding.
+function acquire(instance: OtelInstance) {
+  instance.users++;
+  let released = false;
+  return async () => {
+    if (released || active !== instance) {
+      return;
+    }
+    released = true;
+    await flushOtel();
+    if (active === instance) {
+      await shutdownOtel();
+    }
+  };
+}
 
 // Use a global symbol to track handlers across module resets (important for tests)
 const OTEL_HANDLERS_KEY = Symbol.for('promptfoo.otelHandlers');
@@ -81,8 +126,9 @@ function assertCompatibleConfig(current: OtelConfig, next: OtelConfig) {
  * - Optional OTLPTraceExporter for external backends (Jaeger, Honeycomb, etc.)
  *
  * @param config - OTEL configuration
+ * @returns An idempotent release for this evaluation, if tracing is enabled.
  */
-export function initializeOtel(config: OtelConfig): void {
+export function initializeOtel(config: OtelConfig): (() => Promise<void>) | undefined {
   if (!config.enabled) {
     logger.debug('[OtelSdk] OTEL tracing is disabled');
     return;
@@ -90,8 +136,7 @@ export function initializeOtel(config: OtelConfig): void {
 
   if (active) {
     assertCompatibleConfig(active.config, config);
-    active.users++;
-    return;
+    return acquire(active);
   }
 
   logger.debug('[OtelSdk] Initializing OpenTelemetry SDK', {
@@ -131,16 +176,16 @@ export function initializeOtel(config: OtelConfig): void {
   // Create trace provider with resource and span processors
   const provider = new TracerProvider({ ...traceOptionsFromEnv(), resource, spanProcessors });
   const propagator = new W3CTraceContextPropagator();
-  registerTracerProvider(provider, propagator);
-  active = { provider, propagator, users: 1, config: { ...config } };
+  const registration = createRegistration();
+  registerTracerProvider(registration, propagator);
+  active = { provider, registration, propagator, users: 0, config: { ...config } };
   logger.info('[OtelSdk] OpenTelemetry SDK initialized successfully');
 
-  // Set up graceful shutdown
-  /**
-   * Set up handlers for graceful shutdown on process signals.
-   * Uses once() listeners and tracks registration globally to avoid duplicates
-   * across module resets (important for tests).
-   */
+  registerShutdownHandlers();
+  return acquire(active);
+}
+
+function registerShutdownHandlers() {
   const handlers = getHandlers();
 
   // Skip if handlers are already registered
@@ -224,9 +269,9 @@ export async function shutdownOtel({ force = false }: { force?: boolean } = {}):
   }
 
   // Detach before awaiting shutdown and leave any application-owned globals in place.
-  const { provider, propagator } = active;
+  const { provider, registration, propagator } = active;
   active = undefined;
-  if ((trace.getTracerProvider() as ProxyTracerProvider).getDelegate?.() === provider) {
+  if ((trace.getTracerProvider() as ProxyTracerProvider).getDelegate?.() === registration) {
     trace.disable();
   }
   if (isGlobalPropagator(propagator)) {

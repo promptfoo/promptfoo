@@ -1,6 +1,12 @@
-import { context, type ProxyTracerProvider, propagation, trace } from '@opentelemetry/api';
+import {
+  type Context,
+  context,
+  type ProxyTracerProvider,
+  propagation,
+  trace,
+} from '@opentelemetry/api';
 import { TracerProvider } from '@opentelemetry/sdk-trace';
-import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { initializeOtel, shutdownOtel } from '../../src/tracing/otelSdk';
 
 // Uses the real OpenTelemetry API: the bug was in how promptfoo's globals outlive a shutdown.
@@ -11,12 +17,9 @@ function globalDelegate() {
 }
 
 describe('OpenTelemetry SDK lifecycle', () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
-  afterAll(async () => {
+  afterEach(async () => {
     await shutdownOtel({ force: true });
+    vi.restoreAllMocks();
     trace.disable();
     context.disable();
     propagation.disable();
@@ -53,20 +56,30 @@ describe('OpenTelemetry SDK lifecycle', () => {
     await shutdownOtel();
   });
 
-  it('leaves a propagator that the application registered during the evaluation', async () => {
-    initializeOtel(config);
-    const applicationPropagator = {
+  it.each(['before', 'during'])('leaves application globals installed %s a run', async (timing) => {
+    const host = new TracerProvider({ spanProcessors: [] });
+    const propagator = {
       inject: () => {},
-      extract: (activeContext: unknown) => activeContext,
-      fields: () => ['host-trace'],
-    } as unknown as Parameters<typeof propagation.setGlobalPropagator>[0];
-    propagation.disable();
-    propagation.setGlobalPropagator(applicationPropagator);
-
-    await shutdownOtel();
-
-    expect(propagation.fields()).toEqual(['host-trace']);
-    propagation.disable();
+      extract: (ctx: Context) => ctx,
+      fields: () => ['host'],
+    };
+    try {
+      if (timing === 'during') {
+        initializeOtel(config);
+        trace.disable();
+        propagation.disable();
+      }
+      expect(trace.setGlobalTracerProvider(host)).toBe(true);
+      expect(propagation.setGlobalPropagator(propagator)).toBe(true);
+      if (timing === 'before') {
+        initializeOtel(config);
+      }
+      await shutdownOtel();
+      expect(globalDelegate()).toBe(host);
+      expect(propagation.fields()).toEqual(['host']);
+    } finally {
+      await host.shutdown();
+    }
   });
 
   it('keeps tracing for an evaluation that is still running when another finishes', async () => {

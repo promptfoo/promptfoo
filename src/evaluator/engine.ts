@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'util';
 
 import async from 'async';
 import chalk from 'chalk';
-import { globSync } from 'glob';
+import { globSync } from 'glob/raw';
 import Clone from 'rfdc';
 import {
   getAssertionBaseType,
@@ -42,7 +42,7 @@ import {
   stopOtlpReceiverIfNeeded,
 } from '../tracing/evaluatorTracing';
 import { getDefaultOtelConfig } from '../tracing/otelConfig';
-import { flushOtel, initializeOtel, shutdownOtel } from '../tracing/otelSdk';
+import { initializeOtel } from '../tracing/otelSdk';
 import { isCliEventSource } from '../types/eventSource';
 import {
   type Assertion,
@@ -1148,13 +1148,11 @@ async function buildRunEvalOptions({
   tests: AtomicTestCase[];
 }): Promise<RunEvalOptions[]> {
   const runEvalOptions: RunEvalOptions[] = [];
-  const configuredProviderMap = buildConfiguredProviderMap(testSuite.providers);
 
   let testIdx = 0;
   for (let index = 0; index < tests.length; index++) {
     const testCase = tests[index];
     await prepareTestCaseForEval(testSuite, testCase, index);
-    resolveRuntimeGradingProviderReferences(testCase, configuredProviderMap);
     testIdx = appendRunEvalOptionsForTestCase({
       concurrency,
       conversations,
@@ -1271,8 +1269,8 @@ function appendRunEvalOptionsForTestCase({
   testCaseIndex: number;
   testSuite: TestSuite;
 }) {
-  const promptPrefix = testCase.options?.prefix || getDefaultTest(testSuite)?.options?.prefix || '';
-  const promptSuffix = testCase.options?.suffix || getDefaultTest(testSuite)?.options?.suffix || '';
+  const promptPrefix = testCase.options?.prefix ?? getDefaultTest(testSuite)?.options?.prefix ?? '';
+  const promptSuffix = testCase.options?.suffix ?? getDefaultTest(testSuite)?.options?.suffix ?? '';
   const varCombinations =
     getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION') || testCase.options?.disableVarExpansion
       ? [testCase.vars]
@@ -2448,6 +2446,12 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       test: evalStep.test,
     });
     evalStep.test = beforeEachOut.test;
+    // Resolve graders after the hook: Python hooks get the test as JSON, which strips
+    // provider instances down to plain objects.
+    resolveRuntimeGradingProviderReferences(
+      evalStep.test,
+      buildConfiguredProviderMap(testSuite.providers),
+    );
 
     const rows = await runEvalInternal(
       {
@@ -3257,7 +3261,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       };
 
       const repeatCacheContext = repeatCacheContextByTestIdx.get(testIdx);
-      const outputs = resultsToCompare.map((r) => r.response?.output || '');
+      const outputs = resultsToCompare.map((r) => r.response?.output ?? '');
       gradingResults = await withCacheNamespace(
         repeatCacheContext
           ? getRepeatCacheNamespace(
@@ -3465,20 +3469,15 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
           ),
       );
     }
-    if (!this.store.resultPersistenceFailed) {
-      return base;
+    // Include unsaved rows so they can still win and receive final grades.
+    let unsaved: TResult[] = [];
+    if (this.store.resultPersistenceFailed) {
+      const failed = await this.store.readFailedResultsByTestIdx(testIdx);
+      const seen = new Set(base.map(getResultIndexKey));
+      unsaved = failed.filter((r) => !seen.has(getResultIndexKey(r)));
     }
-    // A row that failed to persist is absent from the database (and from `results`), so it
-    // would otherwise be excluded from the comparison — skewing the winner for its siblings
-    // and leaving the failed row with stale, pre-comparison grading. Merge it back in.
-    const failed = await this.store.readFailedResultsByTestIdx(testIdx);
-    if (failed.length === 0) {
-      return base;
-    }
-    const seen = new Set(base.map(getResultIndexKey));
-    return [...base, ...failed.filter((r) => !seen.has(getResultIndexKey(r)))].sort(
-      (a, b) => a.promptIdx - b.promptIdx,
-    );
+    // Partial saves can reorder rows. Use column order for grader inputs and tie breaks.
+    return base.concat(unsaved).sort((a, b) => a.promptIdx - b.promptIdx);
   }
 
   private getComparisonCallApiContext(
@@ -3913,9 +3912,13 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     });
     markComparisonRows(runEvalOptions, rowsWithSelectBestAssertion, rowsWithMaxScoreAssertion);
     if (cliState.resume && this.store.persisted) {
+      const providerMap = buildConfiguredProviderMap(testSuite.providers);
       for (const step of runEvalOptions) {
         if (rowsWithSelectBestAssertion.has(step.testIdx)) {
-          this.comparisonProviders.set(getResultIndexKey(step), getComparisonProviders(step.test));
+          // Steps resolve graders after their beforeEach hook, which completed rows skip.
+          const test = { ...step.test };
+          resolveRuntimeGradingProviderReferences(test, providerMap);
+          this.comparisonProviders.set(getResultIndexKey(step), getComparisonProviders(test));
         }
       }
     }
@@ -4191,7 +4194,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       (typeof this.testSuite.defaultTest === 'object' &&
         this.testSuite.defaultTest?.metadata?.tracingEnabled === true) ||
       this.testSuite.tests?.some((t) => t.metadata?.tracingEnabled === true);
-    let otelInitialized = false;
+    let releaseOtel: (() => Promise<void>) | undefined;
     let otlpReceiverAcquired = false;
 
     let evaluationError: unknown;
@@ -4206,8 +4209,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       if (tracingEnabled) {
         logger.debug('[Evaluator] Initializing OTEL SDK for tracing');
         const otelConfig = getDefaultOtelConfig();
-        initializeOtel(otelConfig);
-        otelInitialized = true;
+        releaseOtel = initializeOtel(otelConfig);
       }
 
       return await this._runEvaluation(deadline);
@@ -4229,10 +4231,9 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       let cleanupError: unknown;
       try {
         // Flush and shutdown OTEL SDK
-        if (otelInitialized) {
+        if (releaseOtel) {
           logger.debug('[Evaluator] Flushing OTEL spans...');
-          await flushOtel();
-          await shutdownOtel();
+          await releaseOtel();
         }
 
         if (otlpReceiverAcquired && isOtlpReceiverStarted()) {
