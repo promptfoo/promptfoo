@@ -61,13 +61,9 @@ When CLI or backend product analytics are enabled, telemetry events include your
 
 ### How do I disable telemetry in the Web UI?
 
-When building from source, set `PROMPTFOO_DISABLE_TELEMETRY=true` during the build to disable browser analytics and session replay.
+Start the local server with `PROMPTFOO_DISABLE_TELEMETRY=1` or `true` and reload the page. The bundled Web UI checks the server setting before starting browser analytics and session replay.
 
-```sh
-PROMPTFOO_DISABLE_TELEMETRY=true npm run build
-```
-
-The build embeds the setting in the Web UI. Changing the environment at runtime leaves previously built browser assets unchanged. Use the exact value `true` for the Web UI.
+If you build the Web UI yourself, `PROMPTFOO_DISABLE_TELEMETRY=true npm run build` also disables browser analytics and session replay in those assets. This build-time setting requires the literal value `true`.
 
 ### How do I configure Promptfoo for corporate networks or proxies?
 

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runAssertion } from '../../../../src/assertions/index';
+import { OpenAiResponsesProvider } from '../../../../src/providers/openai/responses';
 import { extractProviderResponseAttributes } from '../../../../src/tracing/genaiTracer';
 import { createResponseMessage } from '../../../factories/literalFixtures';
 import { createDeferred } from '../../../util/utils';
@@ -63,6 +64,134 @@ async function stallStream() {
   });
   return { pending, caller, signal: await reading.promise };
 }
+
+describe('OpenAI Responses results for migrated Chat defaults', () => {
+  const provider = new OpenAiResponsesProvider('gpt-5.5', {
+    config: { apiKey: 'test-key' },
+    preserveChatDefaults: true,
+  });
+
+  it('marks cached grading tokens as replayed with zero incurred requests', () =>
+    withCompletedCache(async () => {
+      reply({
+        status: 'completed',
+        output: [createResponseMessage('Y')],
+        usage: { input_tokens: 5, output_tokens: 10, total_tokens: 15 },
+      });
+      await provider.callApi('Grade this answer');
+      const result = await provider.callApi('Grade this answer');
+      expect(result.cached).toBe(true);
+      expect(result.tokenUsage).toEqual({
+        total: 15,
+        cached: 15,
+        numRequests: 0,
+        incurredTokenUsage: {},
+      });
+      expect(http).toHaveBeenCalledOnce();
+    }));
+
+  it('reports the finish reason, token log probabilities, latency and live rate limits', async () => {
+    const headers = { 'x-ratelimit-remaining-requests': '2' };
+    const onResponseHeaders = vi.fn();
+    reply(
+      {
+        status: 'completed',
+        output: [
+          {
+            type: 'message',
+            role: 'assistant',
+            content: [{ type: 'output_text', text: 'Done', logprobs: [{ logprob: -0.25 }] }],
+          },
+        ],
+      },
+      { headers },
+    );
+    const result = await provider.callApi('Test', undefined, {
+      includeLogProbs: true,
+      onResponseHeaders,
+    });
+    expect(onResponseHeaders).toHaveBeenCalledWith(expect.objectContaining(headers));
+    expect(result).toMatchObject({
+      output: 'Done',
+      finishReason: 'stop',
+      logProbs: [-0.25],
+      latencyMs: expect.any(Number),
+      guardrails: { flagged: false },
+    });
+  });
+
+  it('keeps hosted activity in raw and includes reasoning summaries when requested', async () => {
+    const output = [
+      { type: 'reasoning', summary: [{ text: 'Computed answer' }] },
+      { type: 'web_search_call', action: { type: 'search', query: 'answer' } },
+      createResponseMessage('{"answer":42}'),
+    ];
+    reply({ status: 'completed', output });
+    reply({ status: 'completed', output });
+    const call = (config: Record<string, unknown>) =>
+      provider.callApi('Answer in JSON', {
+        vars: {},
+        prompt: { raw: 'Answer in JSON', label: 'test', config },
+      });
+    const result = await call({
+      response_format: { type: 'json_schema', schema: { type: 'object' } },
+    });
+    expect(result).toMatchObject({ output: { answer: 42 }, raw: { output } });
+    expect((await call({ reasoning: { summary: 'auto' } })).output).toBe(
+      'Reasoning: Computed answer\n{"answer":42}',
+    );
+  });
+
+  it.each(['', 'Looking up results'])(
+    'preserves parallel tool calls with text %j',
+    async (text) => {
+      const data = {
+        status: 'completed',
+        output: [
+          { type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] },
+          { type: 'function_call', call_id: 'call_a', id: 'fc_a', name: 'first', arguments: '{}' },
+          {
+            type: 'function_call',
+            call_id: 'call_b',
+            id: 'fc_b',
+            name: 'second',
+            arguments: '{"n":1}',
+          },
+          { type: 'custom_tool_call', call_id: 'call_c', name: 'lookup', input: 'weather' },
+        ],
+      };
+      reply(data);
+      const calls = [
+        { id: 'call_a', type: 'function', function: { name: 'first', arguments: '{}' } },
+        { id: 'call_b', type: 'function', function: { name: 'second', arguments: '{"n":1}' } },
+        { id: 'call_c', type: 'custom', custom: { name: 'lookup', input: 'weather' } },
+      ];
+      const result = await provider.callApi('Test');
+      expect(result.output).toEqual(
+        text ? { role: 'assistant', content: text, tool_calls: calls } : calls,
+      );
+      expect(result.finishReason).toBe('tool_calls');
+      expect(result.raw).toEqual(data);
+    },
+  );
+
+  it.each([
+    {
+      status: 'completed',
+      output: [
+        { type: 'message', role: 'assistant', content: [{ type: 'refusal', refusal: 'Declined' }] },
+      ],
+    },
+    { status: 'incomplete', incomplete_details: { reason: 'content_filter' }, output: [] },
+  ])('flags refusals for guardrail assertions ($status)', async (data) => {
+    reply(data);
+    expect(await provider.callApi('Test')).toMatchObject({
+      isRefusal: true,
+      guardrails: { flagged: true },
+      finishReason: data.status === 'completed' ? 'stop' : 'content_filter',
+    });
+  });
+});
 
 describe('Responses metadata', () => {
   it('parses structured text across blocks and keeps ordered citations in metadata and raw output', async () => {
