@@ -21,6 +21,8 @@ import {
 } from '../anthropic/util';
 import { parseChatPrompt, shouldBustProviderCache } from '../shared';
 import { AwsBedrockGenericProvider, type BedrockOptions, createBedrockCacheKeyHash } from './base';
+import { prepareClientForCache } from './cacheIdentity';
+import { isHighEffortNovaReasoning, type NovaReasoningConfig } from './novaReasoning';
 import {
   calculateBedrockInvokeModelCost,
   getBedrockRuntimeBillingRegion,
@@ -43,6 +45,12 @@ import type { ClaudeEffort, ClaudeThinkingConfig } from '../anthropic/types';
 // Utility function to coerce string values to numbers
 export const coerceStrToNum = (value: string | number | undefined): number | undefined =>
   value === undefined ? undefined : typeof value === 'string' ? Number(value) : value;
+
+function invokeModelError(err: unknown) {
+  return {
+    error: `Bedrock API invoke model error: ${String(err)}`,
+  };
+}
 
 function getNovaTokenUsage(responseJson: any): TokenUsage {
   const usage = responseJson?.usage;
@@ -380,50 +388,39 @@ export interface BedrockAmazonNovaSonicGenerationOptions extends BedrockOptions 
  * Configuration options for Amazon Nova 2 models with extended thinking (reasoning) support.
  * Nova 2 Lite supports reasoningConfig with maxReasoningEffort levels.
  */
-export interface BedrockAmazonNova2GenerationOptions extends BedrockOptions {
-  interfaceConfig?: {
-    max_new_tokens?: number;
-    temperature?: number;
-    top_p?: number;
-    top_k?: number;
-    stopSequences?: string[];
+export interface BedrockAmazonNova2GenerationOptions extends BedrockAmazonNovaGenerationOptions {
+  reasoningConfig?: NovaReasoningConfig;
+  interfaceConfig?: BedrockAmazonNovaGenerationOptions['interfaceConfig'] & {
+    reasoningConfig?: NovaReasoningConfig;
   };
-  /**
-   * Reasoning configuration for Nova 2 models.
-   * Enables extended thinking with controllable effort levels.
-   */
-  reasoningConfig?: {
-    type: 'enabled' | 'disabled';
-    /** Controls reasoning depth: 'low', 'medium', 'high' */
-    maxReasoningEffort?: 'low' | 'medium' | 'high';
-  };
-  toolConfig?: {
-    tools?: {
-      toolSpec: {
-        name: string;
-        description?: string;
-        inputSchema: {
-          json: {
-            type: 'object';
-            properties: {
-              [propertyName: string]: {
-                description: string;
-                type: string;
-              };
-            };
-            required: string[];
-          };
-        };
-      };
-    }[];
-    toolChoice?: {
-      any?: any;
-      auto?: any;
-      tool?: {
-        name: string;
-      };
-    };
-  };
+}
+
+function buildNovaInferenceConfig(
+  config: BedrockAmazonNovaGenerationOptions['interfaceConfig'],
+  reasoning?: NovaReasoningConfig,
+) {
+  const { maxTokens, max_new_tokens, temperature, topP, top_p, topK, top_k, ...inferenceConfig } =
+    config ?? {};
+  if (isHighEffortNovaReasoning(reasoning)) {
+    // High-effort reasoning manages its token budget and sampling controls.
+    return Object.keys(inferenceConfig).length > 0 ? inferenceConfig : undefined;
+  }
+  addConfigParam(
+    inferenceConfig,
+    'maxTokens',
+    maxTokens ?? max_new_tokens,
+    getEnvInt('AWS_BEDROCK_MAX_TOKENS'),
+  );
+  addConfigParam(
+    inferenceConfig,
+    'temperature',
+    temperature,
+    getEnvFloat('AWS_BEDROCK_TEMPERATURE'),
+    reasoning?.type === 'enabled' ? undefined : 0,
+  );
+  addConfigParam(inferenceConfig, 'topP', topP ?? top_p);
+  addConfigParam(inferenceConfig, 'topK', topK ?? top_k);
+  return inferenceConfig;
 }
 
 interface BedrockDeepseekGenerationOptions extends BedrockOptions {
@@ -1276,26 +1273,7 @@ export const BEDROCK_MODEL = {
         addConfigParam(params, 'system', systemPrompt, undefined, undefined);
       }
 
-      const { max_new_tokens, top_p, top_k, ...inferenceConfig } = config.interfaceConfig ?? {};
-      addConfigParam(
-        inferenceConfig,
-        'maxTokens',
-        config.interfaceConfig?.maxTokens ?? max_new_tokens,
-        getEnvInt('AWS_BEDROCK_MAX_TOKENS'),
-        undefined,
-      );
-      addConfigParam(
-        inferenceConfig,
-        'temperature',
-        config?.interfaceConfig?.temperature,
-        getEnvFloat('AWS_BEDROCK_TEMPERATURE'),
-        0,
-      );
-
-      addConfigParam(inferenceConfig, 'topP', config.interfaceConfig?.topP ?? top_p);
-      addConfigParam(inferenceConfig, 'topK', config.interfaceConfig?.topK ?? top_k);
-
-      addConfigParam(params, 'inferenceConfig', inferenceConfig, undefined, undefined);
+      params.inferenceConfig = buildNovaInferenceConfig(config.interfaceConfig);
       addConfigParam(params, 'toolConfig', config.toolConfig, undefined, undefined);
 
       return params;
@@ -1322,53 +1300,11 @@ export const BEDROCK_MODEL = {
         addConfigParam(params, 'system', systemPrompt, undefined, undefined);
       }
 
-      // When reasoningConfig is enabled with 'high' effort, maxTokens and temperature must be unset
-      // For other reasoning modes, only temperature must be unset
-      const reasoningEnabled = config.reasoningConfig?.type === 'enabled';
-      const isHighEffort = config.reasoningConfig?.maxReasoningEffort === 'high';
-
-      // Build inferenceConfig, excluding parameters that conflict with reasoning mode
-      const inferenceConfig: any = {};
-
-      // Copy allowed parameters from interfaceConfig
-      if (config.interfaceConfig) {
-        const {
-          max_new_tokens: _maxTokens,
-          temperature: _temp,
-          ...otherParams
-        } = config.interfaceConfig;
-        Object.assign(inferenceConfig, otherParams);
-      }
-
-      // Only add max_new_tokens if not using high effort reasoning
-      if (!(reasoningEnabled && isHighEffort)) {
-        addConfigParam(
-          inferenceConfig,
-          'max_new_tokens',
-          config?.interfaceConfig?.max_new_tokens,
-          getEnvInt('AWS_BEDROCK_MAX_TOKENS'),
-          undefined,
-        );
-      }
-
-      // Only add temperature if reasoning is disabled
-      if (!reasoningEnabled) {
-        addConfigParam(
-          inferenceConfig,
-          'temperature',
-          config?.interfaceConfig?.temperature,
-          getEnvFloat('AWS_BEDROCK_TEMPERATURE'),
-          0,
-        );
-      }
-
-      addConfigParam(params, 'inferenceConfig', inferenceConfig, undefined, undefined);
-      addConfigParam(params, 'toolConfig', config.toolConfig, undefined, undefined);
-
-      // Add reasoningConfig for Nova 2 extended thinking
-      if (config.reasoningConfig) {
-        addConfigParam(params, 'reasoningConfig', config.reasoningConfig, undefined, undefined);
-      }
+      const { reasoningConfig: nestedReasoning, ...inferenceConfig } = config.interfaceConfig ?? {};
+      const reasoningConfig = config.reasoningConfig ?? nestedReasoning;
+      params.inferenceConfig = buildNovaInferenceConfig(inferenceConfig, reasoningConfig);
+      addConfigParam(params, 'toolConfig', config.toolConfig);
+      addConfigParam(params, 'reasoningConfig', reasoningConfig);
 
       return params;
     },
@@ -2667,8 +2603,8 @@ export function getHandlerForModel(
     }
     throw new Error(
       `Amazon Bedrock model "${modelName}" looks like the Bedrock Mantle id for an open-weight ` +
-        `gpt-oss model. promptfoo's bedrock: provider calls the InvokeModel (bedrock-runtime) ` +
-        `API, which uses the versioned runtime id — e.g. "bedrock:openai.gpt-oss-120b-1:0". See ` +
+        `gpt-oss model. Use a versioned runtime id such as "bedrock:openai.gpt-oss-120b-1:0" ` +
+        `for InvokeModel, or a bare id such as "bedrock:openai.gpt-oss-120b" for Mantle Responses. See ` +
         `https://www.promptfoo.dev/docs/providers/aws-bedrock/#openai-models`,
     );
   }
@@ -2707,6 +2643,12 @@ function getInvokeGuardrailMetadata(response: Record<string, unknown>) {
 }
 
 export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider implements ApiProvider {
+  getImageInputFormat(): 'anthropic' | 'openai' {
+    return getHandlerForModel(this.modelName, this.config) === BEDROCK_MODEL.CLAUDE_MESSAGES
+      ? 'anthropic'
+      : 'openai';
+  }
+
   static AWS_BEDROCK_COMPLETION_MODELS = Object.keys(AWS_BEDROCK_MODELS);
 
   async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
@@ -2748,11 +2690,17 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
 
     // Include the empty header set too: older entries may have used any guardrail.
     const guardrailHeaders = this.getGuardrailSettings(mergedConfig);
-    const cache =
+    const store =
       isCacheEnabled() && !shouldBustProviderCache(context) ? await getCache() : undefined;
     const region = this.getRegion();
+    let prepared;
+    try {
+      prepared = await prepareClientForCache(await this.getBedrockInstance(), store);
+    } catch (err) {
+      return invokeModelError(err);
+    }
+    const { client, cache } = prepared;
     const cacheKey = `bedrock:${this.modelName}:${region}:${createBedrockCacheKeyHash({
-      config: this.config,
       params,
       region,
       guardrailHeaders,
@@ -2776,22 +2724,7 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
 
     let response;
     try {
-      const bedrockInstance = await this.getBedrockInstance();
-
-      try {
-        const testCredentials = await bedrockInstance.config.credentials?.();
-        logger.debug(
-          `Actual credentials being used: ${
-            testCredentials?.accessKeyId
-              ? `accessKeyId starts with: ${testCredentials.accessKeyId.substring(0, 4)}...`
-              : 'no explicit credentials (using instance metadata)'
-          }`,
-        );
-      } catch (credErr) {
-        logger.debug(`Error getting credentials: ${credErr}`);
-      }
-
-      response = await bedrockInstance.invokeModel({
+      response = await client.invokeModel({
         modelId: this.modelName,
         ...guardrailHeaders,
         accept: 'application/json',
@@ -2799,9 +2732,7 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
         body: JSON.stringify(params),
       });
     } catch (err) {
-      return {
-        error: `Bedrock API invoke model error: ${String(err)}`,
-      };
+      return invokeModelError(err);
     }
 
     try {
@@ -2903,7 +2834,7 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
         ...getInvokeGuardrailMetadata(output),
         ...(model === BEDROCK_MODEL.CLAUDE_MESSAGES && getRefusalDetails(output)),
       };
-      if (cache && result.output != null) {
+      if (cache && isCacheEnabled() && result.output != null) {
         try {
           await cache.set(cacheKey, body);
         } catch (err) {

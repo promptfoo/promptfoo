@@ -584,18 +584,12 @@ providers:
       apiKey: '{{env.AWS_BEARER_TOKEN_BEDROCK}}'
       reasoning_effort: 'medium'
       max_output_tokens: 2048
-  - id: bedrock:openai.gpt-oss-120b-1:0
+  - id: bedrock:openai.gpt-oss-120b
     config:
       region: 'us-west-2'
-      temperature: 0.7
-      max_completion_tokens: 256
-      reasoning_effort: 'medium'
-  - id: bedrock:openai.gpt-oss-20b-1:0
-    config:
-      region: 'us-west-2'
-      temperature: 0.7
-      max_completion_tokens: 256
-      reasoning_effort: 'low'
+      max_output_tokens: 1024
+      reasoning_effort: medium
+      store: false
   - id: bedrock:qwen.qwen3-coder-480b-a35b-v1:0
     config:
       region: 'us-west-2'
@@ -629,7 +623,7 @@ Different models may support different configuration options. Here are some mode
 
 Amazon Nova models (e.g., `amazon.nova-lite-v1:0`, `amazon.nova-pro-v1:0`, `amazon.nova-micro-v1:0`) support advanced features like tool use and structured outputs. You can configure them with the following options:
 
-For native Nova 1 calls, `interfaceConfig` also accepts the legacy aliases `max_new_tokens`, `top_p`, and `top_k`. The canonical `maxTokens`, `topP`, and `topK` options take precedence when both names are set.
+For Nova 1 and Nova 2 Lite calls through InvokeModel, `interfaceConfig` also accepts the legacy aliases `max_new_tokens`, `top_p`, and `top_k`. The canonical `maxTokens`, `topP`, and `topK` options take precedence when both names are set.
 
 ```yaml
 providers:
@@ -675,7 +669,7 @@ providers:
   - id: bedrock:us.amazon.nova-2-lite-v1:0
     config:
       interfaceConfig:
-        max_new_tokens: 4096
+        maxTokens: 4096
       reasoningConfig:
         type: enabled # Enable extended thinking
         maxReasoningEffort: medium # low, medium, or high
@@ -686,16 +680,11 @@ providers:
 - `type`: Set to `enabled` to activate extended thinking, or `disabled` for fast responses (default)
 - `maxReasoningEffort`: Controls thinking depth - `low`, `medium`, or `high`
 
-When extended thinking is enabled, the model's reasoning process is captured in the response output with `<thinking>` tags, similar to other reasoning models.
+Nova 2 Lite returns `[REDACTED]` for the reasoning text and bills reasoning tokens as output. Promptfoo wraps that text in `<thinking>` tags by default. Set `config.showThinking: false` to grade just the answer. [AWS extended thinking guide](https://docs.aws.amazon.com/nova/latest/nova2-userguide/extended-thinking.html)
 
-:::warning
+With `low` or `medium` effort on InvokeModel, set `maxTokens`, `temperature`, `topP`, and `topK` under `config.interfaceConfig` as needed. With `high` effort, Nova 2 Lite manages its own token budget and sampling, so Promptfoo omits all four fields from the request. [AWS Nova 2 migration guide](https://aws.amazon.com/blogs/machine-learning/migrate-from-amazon-nova-1-to-amazon-nova-2-on-amazon-bedrock/)
 
-When using `reasoningConfig` with `type: enabled`:
-
-- **For all reasoning modes**: Do not set `temperature`, `top_p`, or `top_k` - these are incompatible with reasoning mode
-- **For `maxReasoningEffort: high`**: Also do not set `max_new_tokens` - the model manages output length automatically
-
-:::
+On both APIs, `config.reasoningConfig` takes precedence over nested reasoning settings. When calling Nova 2 Lite through a Converse application inference profile, use `config.reasoningConfig` so Promptfoo can apply the effort constraints to the opaque profile ID.
 
 **Regional Model IDs:**
 
@@ -720,7 +709,7 @@ providers:
         maxReasoningEffort: medium
 ```
 
-The same parameter constraints apply when using the Converse API.
+On Converse, set `maxTokens`, `temperature`, and `topP` directly under `config` for `low` or `medium` effort. To set `topK`, use `config.additionalModelRequestFields.inferenceConfig.topK`. Promptfoo omits all four fields with `high` effort. [Nova 2 Converse examples](https://docs.aws.amazon.com/nova/latest/nova2-userguide/code-library.html)
 
 ### Amazon Nova Sonic Model
 
@@ -922,9 +911,8 @@ the IDs for Bedrock Runtime and Mantle, including geographic and global inferenc
 profiles. See [AWS's Claude model cards](https://docs.aws.amazon.com/bedrock/latest/userguide/model-cards-anthropic.html)
 and [Application Inference Profiles](#application-inference-profiles).
 
-Use `bedrock:<id>` for InvokeModel, `bedrock:converse:<id>` for Converse, or
-`bedrock:messages:<id>` for the Anthropic-compatible Messages API. For example, this
-configuration calls Haiku through a global Runtime inference profile:
+Use `bedrock:<runtime-id>` for InvokeModel, `bedrock:converse:<runtime-id>` for Converse, or
+`bedrock:messages:<id>` for Messages. This configuration calls Haiku 5.5 through a global Runtime profile.
 
 ```yaml
 providers:
@@ -933,11 +921,15 @@ providers:
       region: us-east-1
 ```
 
-Messages uses Runtime for supported inference profiles. With a bare ID, promptfoo
-selects an in-region endpoint for the model, which can be Runtime or Mantle. Both accept a Bedrock API key or a temporary token
-generated from AWS credentials. Some models have different IDs on the two endpoints.
-For example, Haiku 4.5 uses the short `anthropic.claude-haiku-4-5` on Mantle and
-versioned profiles such as `global.anthropic.claude-haiku-4-5-20251001-v1:0` on Runtime.
+Messages uses Runtime for supported inference profiles and selects an in-region Runtime or Mantle endpoint for bare IDs. Authenticate with a Bedrock API key or AWS credentials.
+
+Haiku 4.5 has distinct IDs for its two endpoints. [AWS model card](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-haiku-4-5.html)
+
+| Provider ID                                                        | Endpoint            |
+| ------------------------------------------------------------------ | ------------------- |
+| `bedrock:anthropic.claude-haiku-4-5`                               | Mantle Messages     |
+| `bedrock:global.anthropic.claude-haiku-4-5-20251001-v1:0`          | Runtime InvokeModel |
+| `bedrock:messages:global.anthropic.claude-haiku-4-5-20251001-v1:0` | Runtime Messages    |
 
 #### Claude 5.5 routes and pricing
 
@@ -1240,13 +1232,15 @@ This selector calls the regional Mantle Responses API. For Chat Completions, use
 
 #### Open-weight models (GPT OSS)
 
-- **`openai.gpt-oss-120b-1:0`**: 120 billion parameter general-purpose model
-- **`openai.gpt-oss-20b-1:0`**: 20 billion parameter general-purpose model
-- **`openai.gpt-oss-safeguard-120b`**: 120 billion parameter safety model
-- **`openai.gpt-oss-safeguard-20b`**: 20 billion parameter safety model
+`bedrock:openai.gpt-oss-20b` and `bedrock:openai.gpt-oss-120b` default to Mantle Responses
+(`/v1/responses`) in `us-east-1`. Authenticate with `AWS_BEARER_TOKEN_BEDROCK` or AWS credentials.
+See the [runnable example](https://github.com/promptfoo/promptfoo/blob/main/examples/amazon-bedrock/models/promptfooconfig.openai-responses.yaml).
 
-The versioned open-weight ids above are served through Bedrock's native `InvokeModel` API and
-use the standard AWS SDK credential chain, with OpenAI-style request parameters:
+The Safeguard IDs `bedrock:openai.gpt-oss-safeguard-20b` and `bedrock:openai.gpt-oss-safeguard-120b`
+default to Runtime InvokeModel. For any of these four IDs, use `bedrock:responses:<model-id>` for
+Mantle Responses or `bedrock:mantle:<model-id>` for Mantle Chat Completions.
+
+To call Runtime InvokeModel on either base model, append `-1:0` and use the AWS SDK credential chain.
 
 ```yaml
 providers:
@@ -1263,23 +1257,6 @@ providers:
       showThinking: false # strip the <reasoning> block from output (see below)
 ```
 
-AWS also exposes the base and Safeguard GPT OSS models through the OpenAI-compatible Responses API on the
-mantle endpoint. Select that API explicitly with `bedrock:responses:`; the mantle ids omit the
-`-1:0` suffix and use the bearer-token or AWS credential flow described above:
-
-```yaml
-providers:
-  - id: bedrock:responses:openai.gpt-oss-120b
-    config:
-      region: us-east-1
-      max_output_tokens: 1024
-      reasoning_effort: medium
-      temperature: 0.7
-      store: false
-```
-
-For Safeguard, use `bedrock:responses:openai.gpt-oss-safeguard-20b` or `bedrock:responses:openai.gpt-oss-safeguard-120b`. The same bare model IDs work with `bedrock:mantle:` for Chat Completions. Mantle uses `/v1` for all four GPT OSS models.
-
 #### Reasoning Effort
 
 Set `config.reasoning_effort` to control reasoning. Promptfoo sends `reasoning.effort` on Mantle Responses and `reasoning_effort` on Mantle Chat Completions and GPT OSS InvokeModel.
@@ -1288,20 +1265,9 @@ GPT OSS accepts `low`, `medium`, and `high`. Frontier models vary in the efforts
 
 #### Reasoning Output and `showThinking` (GPT OSS only)
 
-When invoked through `InvokeModel`, the open-weight models prepend their chain-of-thought
-wrapped in `<reasoning>...</reasoning>` before the final answer. This differs from OpenAI's
-first-party API, which hides chain-of-thought.
-
-By default promptfoo returns this output **verbatim**, so the reasoning stays visible to your
-assertions and red-team graders — an eval framework should not hide model-returned content by
-default. Use `showThinking` to transform it:
-
-- **`showThinking: false`** — strip the reasoning block so `output` is the clean final answer,
-  matching the [`openai:` providers](/docs/providers/openai/) (which hide chain-of-thought).
-- **`showThinking: true`** — surface the reasoning in the `Thinking: <reasoning>\n\n<answer>`
-  format the OpenAI chat provider uses.
-
-The frontier models return clean output already, so this option does not apply to them.
+On Runtime InvokeModel, GPT OSS may prepend a `<reasoning>...</reasoning>` block to its answer.
+Promptfoo preserves the original text by default. Set `showThinking: false` to assert on the final
+answer, or `showThinking: true` to format the block as `Thinking: <reasoning>\n\n<answer>`.
 
 :::note Codex on Bedrock
 

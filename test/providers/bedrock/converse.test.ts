@@ -469,7 +469,7 @@ describe('Bedrock Converse', () => {
     expect(result.cost).toBeCloseTo(0.00555, 8);
   });
 
-  it('reads cached raw Converse responses written by earlier versions', async () => {
+  it('ignores older Converse responses without an identity namespace', async () => {
     const memory = createCache();
     vi.spyOn(cache, 'getCache').mockReturnValue(memory);
     vi.spyOn(cache, 'isCacheEnabled').mockReturnValue(true);
@@ -478,12 +478,16 @@ describe('Bedrock Converse', () => {
       'bedrock:converse:anthropic.claude-3-5-sonnet-20241022-v2:0:us-east-1:402851d39e4bc251199633f376ad775314df8c17bb1fbd927e86070cb256ffb9:3dddc7043d2172c93897520bdb91a0f6a9825401da79e21ff624157ea43cfa6a',
       '{"output":{"message":{"role":"assistant","content":[{"text":"Saved answer"}]}},"stopReason":"end_turn","usage":{"inputTokens":20,"outputTokens":7,"totalTokens":27},"$metadata":{"httpStatusCode":200,"attempts":1,"totalRetryDelay":0}}',
     );
+    send.mockResolvedValueOnce(response([{ text: 'Fresh answer' }], { usage }));
+    const fresh = await provider().callApi('Question');
+    expect(fresh.output).toBe('Fresh answer');
+    expect(fresh.cached).not.toBe(true);
     expect(await provider().callApi('Question')).toMatchObject({
       cached: true,
-      output: 'Saved answer',
-      tokenUsage: { prompt: 20, completion: 7, total: 27 },
+      output: 'Fresh answer',
+      tokenUsage: { prompt: 100, completion: 50, total: 150 },
     });
-    expect(send).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledOnce();
   });
 
   it('replays the response and usage only for the same request and keeps sensitive inputs out of keys', async () => {
@@ -679,6 +683,92 @@ describe('Converse inference parameters', () => {
       temperature: 0.5,
       stopSequences: ['END'],
     });
+  });
+
+  describe('Nova 2 Lite reasoning settings', () => {
+    const model = 'us.amazon.nova-2-lite-v1:0';
+    const arn = 'arn:aws:bedrock:us-east-1:123456789012:';
+    const applicationProfile = arn + 'application-inference-profile/abcdefgh1234';
+    const systemProfile = arn + 'inference-profile/' + model;
+    const high = { type: 'enabled', maxReasoningEffort: 'high' } as const;
+    const sampling = { temperature: 0, topP: 0.9, maxTokens: 40000 };
+    const stop = { stopSequences: ['END'] };
+
+    async function getRequest(modelName: string, config: BedrockConverseOptions) {
+      const client = new AwsBedrockConverseProvider(modelName, { config });
+      const result = await client.callApi('Test');
+      expect(result.error).toBeUndefined();
+      return sentBody();
+    }
+
+    it.each([
+      ['low', model],
+      ['medium', applicationProfile],
+    ] as const)('honors typed %s effort over raw settings for %s', async (effort, modelName) => {
+      const reasoningConfig = { type: 'enabled', maxReasoningEffort: effort } as const;
+      const request = await getRequest(modelName, {
+        ...sampling,
+        reasoningConfig,
+        additionalModelRequestFields: {
+          reasoningConfig: high,
+          inferenceConfig: { topK: 32, reasoningConfig: high },
+        },
+      });
+      expect(request?.inferenceConfig).toEqual(sampling);
+      expect(request?.additionalModelRequestFields).toEqual({
+        reasoningConfig,
+        inferenceConfig: { topK: 32 },
+      });
+    });
+
+    it.each([
+      [
+        model,
+        {
+          reasoningConfig: high,
+          inferenceConfig: { topK: 32, reasoningConfig: { type: 'disabled' } },
+        },
+        {},
+      ],
+      [
+        systemProfile,
+        { inferenceConfig: { topK: 32, reasoningConfig: high, ...stop } },
+        { inferenceConfig: stop },
+      ],
+    ] as const)(
+      'applies high-effort constraints to raw fields for %s',
+      async (modelName, fields, remaining) => {
+        const additionalModelRequestFields = { topK: 64, ...fields };
+        const original = structuredClone(additionalModelRequestFields);
+        const request = await getRequest(modelName, {
+          ...sampling,
+          ...stop,
+          additionalModelRequestFields,
+        });
+        expect(request?.inferenceConfig).toEqual(stop);
+        expect(request?.additionalModelRequestFields).toEqual({
+          reasoningConfig: high,
+          ...remaining,
+        });
+        expect(additionalModelRequestFields).toEqual(original);
+      },
+    );
+
+    it.each(['amazon.nova-lite-1-5-v1:0', applicationProfile])(
+      'preserves raw settings when the model cannot be identified as Nova 2 Lite (%s)',
+      async (modelName) => {
+        const additionalModelRequestFields = {
+          reasoningConfig: high,
+          inferenceConfig: { topK: 32 },
+        };
+        const request = await getRequest(modelName, {
+          ...sampling,
+          additionalModelRequestFields,
+        });
+        expect(request?.inferenceConfig).toEqual(sampling);
+        expect(request?.additionalModelRequestFields).toEqual(additionalModelRequestFields);
+      },
+    );
   });
 
   it('traces and sends only settings compatible with high-effort Nova reasoning', async () => {
