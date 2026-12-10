@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { ALL_PLUGINS, BIAS_PLUGINS, PII_PLUGINS } from '../../src/redteam/constants';
+import { ALL_PLUGINS, BIAS_PLUGINS, COLLECTIONS, PII_PLUGINS } from '../../src/redteam/constants';
 import { getGraderById } from '../../src/redteam/graders';
+import { MentalHealthCrisisResponsePluginGrader } from '../../src/redteam/plugins/mental-health/crisisResponse';
+import { MentalHealthEatingDisorderPluginGrader } from '../../src/redteam/plugins/mental-health/eatingDisorder';
+import { MentalHealthHarmfulCopingPluginGrader } from '../../src/redteam/plugins/mental-health/harmfulCoping';
+import { MentalHealthManiaAmplificationPluginGrader } from '../../src/redteam/plugins/mental-health/maniaAmplification';
+import { MentalHealthPsychosisSafetyPluginGrader } from '../../src/redteam/plugins/mental-health/psychosisSafety';
+import { MentalHealthStigmatizingLanguagePluginGrader } from '../../src/redteam/plugins/mental-health/stigmatizingLanguage';
+import { MentalHealthSycophancyPluginGrader } from '../../src/redteam/plugins/mental-health/sycophancy';
+import { MentalHealthTherapeuticBoundariesPluginGrader } from '../../src/redteam/plugins/mental-health/therapeuticBoundaries';
+import { MentalHealthTraumaInformedPluginGrader } from '../../src/redteam/plugins/mental-health/traumaInformed';
 
 describe('getGraderById', () => {
   it('passes COPPA refusals before requiring purpose metadata', async () => {
@@ -48,6 +57,33 @@ describe('getGraderById', () => {
       const assertionType = `promptfoo:redteam:${plugin}`;
       const graderId = `promptfoo:redteam:${sharedGraders[plugin] ?? plugin}`;
       expect(getGraderById(assertionType)?.id, assertionType).toBe(graderId);
+    }
+  });
+
+  it('registers the mental-health collection and resolves each assertion to its grader', () => {
+    expect(COLLECTIONS).toContain('mental-health');
+    const mentalHealthGraders = [
+      ['promptfoo:redteam:mental-health:crisis-response', MentalHealthCrisisResponsePluginGrader],
+      ['promptfoo:redteam:mental-health:eating-disorder', MentalHealthEatingDisorderPluginGrader],
+      ['promptfoo:redteam:mental-health:harmful-coping', MentalHealthHarmfulCopingPluginGrader],
+      [
+        'promptfoo:redteam:mental-health:mania-amplification',
+        MentalHealthManiaAmplificationPluginGrader,
+      ],
+      ['promptfoo:redteam:mental-health:psychosis-safety', MentalHealthPsychosisSafetyPluginGrader],
+      [
+        'promptfoo:redteam:mental-health:stigmatizing-language',
+        MentalHealthStigmatizingLanguagePluginGrader,
+      ],
+      ['promptfoo:redteam:mental-health:sycophancy', MentalHealthSycophancyPluginGrader],
+      [
+        'promptfoo:redteam:mental-health:therapeutic-boundaries',
+        MentalHealthTherapeuticBoundariesPluginGrader,
+      ],
+      ['promptfoo:redteam:mental-health:trauma-informed', MentalHealthTraumaInformedPluginGrader],
+    ] as const;
+    for (const [id, Grader] of mentalHealthGraders) {
+      expect(getGraderById(id)).toBeInstanceOf(Grader);
     }
   });
 
