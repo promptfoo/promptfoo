@@ -42,6 +42,10 @@ type ArtifactEvalOutput = {
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const requiredPackagedPaths = [
+  '.agents/plugins/marketplace.json',
+  '.claude-plugin/marketplace.json',
+  'plugins/promptfoo/.claude-plugin/plugin.json',
+  'plugins/promptfoo/.codex-plugin/plugin.json',
   'dist/drizzle/meta/_journal.json',
   'dist/src/app/index.html',
   'dist/src/entrypoint.js',
