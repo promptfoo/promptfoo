@@ -13,6 +13,7 @@ import { getCallerAbortError, getRequestTimeoutMs } from './shared';
 import { normalizeResponseTransformResult } from './transformResult';
 import { parseFileTransformReference } from './transformUtils';
 
+import type { WebSocketProviderConfigInput } from '../contracts/providerConfig/websocket';
 import type {
   ApiProvider,
   CallApiContextParams,
@@ -100,22 +101,20 @@ function getSafeWebSocketError(event: WebSocket.ErrorEvent): Error {
   return error;
 }
 
-interface WebSocketProviderConfig {
-  messageTemplate: string;
-  url?: string;
-
-  timeoutMs?: number;
-  protocols?: string | string[];
+interface WebSocketProviderConfig
+  extends Omit<
+    WebSocketProviderConfigInput,
+    'transformResponse' | 'streamResponse' | 'responseParser'
+  > {
   transformResponse?: string | Function;
-  streamResponse?: (
-    accumulator: ProviderResponse,
-    data: any,
-    context: CallApiContextParams | undefined,
-  ) => [ProviderResponse, boolean];
-  headers?: Record<string, string>;
-  /**
-   * @deprecated
-   */
+  streamResponse?:
+    | string
+    | ((
+        accumulator: ProviderResponse,
+        data: any,
+        context: CallApiContextParams | undefined,
+      ) => [ProviderResponse, boolean]);
+  /** @deprecated Use transformResponse instead. */
   responseParser?: string | Function;
 }
 

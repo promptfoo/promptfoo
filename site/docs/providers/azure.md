@@ -225,7 +225,7 @@ The Azure pricing table also recognizes `gpt-audio` and `gpt-realtime` aliases (
 
 ### Azure Realtime API
 
-Use `azure:realtime:<deployment name>` for current GA Realtime deployments. Promptfoo connects to the Azure GA WebSocket endpoint (`/openai/v1/realtime?model=<deployment name>`), forwards API-key or Microsoft Entra authentication, isolates persistent sessions by `conversationId`, and reports separate text, audio, image, and cached-input token costs. Explicit HTTP proxy base URLs are also supported.
+Use `azure:realtime:<deployment name>` for current GA Realtime deployments. Promptfoo connects to the Azure GA WebSocket endpoint (`/openai/v1/realtime?model=<deployment name>`), forwards API-key or Microsoft Entra authentication, isolates persistent sessions by `conversationId`, and reports separate text, audio, image, and cached-input token costs. Explicit HTTP proxy base URLs are also supported. A prompt-level `apiBaseUrl` or `apiHost` must come with its own `apiKey` or `apiKeyEnvar`. Set any required custom headers in the prompt config as well. The endpoint does not inherit the provider's headers or authentication.
 
 ```yaml
 providers:
@@ -1117,6 +1117,7 @@ Available Claude deployments on Azure AI Foundry:
 | `claude-fable-5`             | Claude Fable 5                                 |
 | `claude-opus-5-5`            | Claude Opus 5.5                                |
 | `claude-sonnet-5-5`          | Claude Sonnet 5.5                              |
+| `claude-haiku-5-5`           | Claude Haiku 5.5                               |
 | `claude-opus-5`              | Claude Opus 5                                  |
 | `claude-opus-4-8`            | Claude Opus 4.8                                |
 | `claude-opus-4-7`            | Claude Opus 4.7                                |
