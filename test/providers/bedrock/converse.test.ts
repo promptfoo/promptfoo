@@ -176,7 +176,7 @@ describe('Converse billing', () => {
 
   async function bill(
     model: string,
-    counts: NonNullable<ConverseResponse['usage']> & { inputTokens: number },
+    counts: NonNullable<ConverseResponse['usage']>,
     config: BedrockConverseOptions = {},
   ) {
     send.mockResolvedValueOnce(response([{ text: 'Answer' }], { usage: counts }));
@@ -195,7 +195,7 @@ describe('Converse billing', () => {
       output: 'Answer',
       tokenUsage: {
         prompt:
-          counts.inputTokens +
+          (counts.inputTokens ?? 0) +
           (counts.cacheReadInputTokens ?? 0) +
           (counts.cacheWriteInputTokens ?? 0),
         completion: counts.outputTokens,
