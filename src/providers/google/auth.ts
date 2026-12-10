@@ -9,6 +9,7 @@
  * 2. VERTEX_API_KEY (Vertex mode only)
  * 3. GOOGLE_API_KEY (primary - Python SDK alignment)
  * 4. GEMINI_API_KEY (secondary)
+ * 5. PALM_API_KEY (legacy)
  */
 
 import { getEnvOverrides, getEnvString, getProviderEnvString } from '../../envars';
@@ -123,14 +124,10 @@ export interface ApiKeyResult {
   /** The resolved API key, or undefined if not found */
   apiKey: string | undefined;
   /** The source of the API key for debugging */
-  source:
-    | 'config'
-    | 'VERTEX_API_KEY'
-    | 'GOOGLE_API_KEY'
-    | 'GEMINI_API_KEY'
-    | 'PALM_API_KEY'
-    | 'none';
+  source: 'config' | 'VERTEX_API_KEY' | (typeof AI_STUDIO_API_KEYS)[number] | 'none';
 }
+
+export const AI_STUDIO_API_KEYS = ['GOOGLE_API_KEY', 'GEMINI_API_KEY', 'PALM_API_KEY'] as const;
 
 /**
  * Centralized authentication manager for Google AI providers.
@@ -142,8 +139,15 @@ export interface ApiKeyResult {
  * - Conflict detection and warnings
  */
 export class GoogleAuthManager {
-  private static cachedHasDefaultCredentials: boolean | undefined;
-  private static pendingHasDefaultCredentials: Promise<boolean> | undefined;
+  /** A scoped empty path masks ambient ADC. Callers decide whether credentials are required. */
+  static getAdcFilename(env?: EnvOverrides): string | undefined {
+    return (
+      getProviderEnvString(env, 'GOOGLE_APPLICATION_CREDENTIALS') ??
+      getEnvString('GOOGLE_APPLICATION_CREDENTIALS')
+    );
+  }
+
+  private static adcProbe?: { keyFilename?: string; result: Promise<boolean> };
 
   /**
    * Get API key with proper priority order.
@@ -173,7 +177,7 @@ export class GoogleAuthManager {
 
     const keys = isVertexMode
       ? (['VERTEX_API_KEY', 'GOOGLE_API_KEY'] as const)
-      : (['GOOGLE_API_KEY', 'GEMINI_API_KEY', 'PALM_API_KEY'] as const);
+      : AI_STUDIO_API_KEYS;
     // Select the scope before the alias; an empty value masks that name in lower scopes.
     const masked = new Set<string>();
     for (const layer of [
@@ -276,10 +280,7 @@ export class GoogleAuthManager {
 
     // Vertex mode requires either API key or project ID
     if (vertexai && !apiKey && !projectId && !hasProjectEnvironment && !credentials) {
-      const hasAdc = Boolean(
-        env?.GOOGLE_APPLICATION_CREDENTIALS ?? getEnvString('GOOGLE_APPLICATION_CREDENTIALS'),
-      );
-      if (!hasAdc) {
+      if (!GoogleAuthManager.getAdcFilename(env)) {
         logger.debug(
           '[Google] Vertex AI mode enabled but no projectId, credentials, or ADC detected. ' +
             'Authentication may fail.',
@@ -565,45 +566,28 @@ export class GoogleAuthManager {
    *
    * @returns True if ADC is available
    */
-  static async hasDefaultCredentials(): Promise<boolean> {
-    if (this.cachedHasDefaultCredentials !== undefined) {
-      return this.cachedHasDefaultCredentials;
+  static async hasDefaultCredentials(env?: EnvOverrides): Promise<boolean> {
+    const keyFilename = this.getAdcFilename(env);
+    if (keyFilename !== undefined && !keyFilename.trim()) {
+      return false;
     }
-
-    if (!this.pendingHasDefaultCredentials) {
-      const probe = (async () => {
-        try {
-          await suppressExpectedGcpMetadataLookupWarning(() => this.getOAuthClient());
-          return true;
-        } catch {
-          return false;
-        }
-      })();
-      this.pendingHasDefaultCredentials = probe;
-
-      void probe
-        .then((result) => {
-          if (this.pendingHasDefaultCredentials === probe) {
-            this.cachedHasDefaultCredentials = result;
-          }
-          return result;
-        })
-        .finally(() => {
-          if (this.pendingHasDefaultCredentials === probe) {
-            this.pendingHasDefaultCredentials = undefined;
-          }
-        });
+    if (!this.adcProbe || this.adcProbe.keyFilename !== keyFilename) {
+      const result = suppressExpectedGcpMetadataLookupWarning(() =>
+        this.getOAuthClient({ keyFilename }),
+      ).then(
+        () => true,
+        () => false,
+      );
+      this.adcProbe = { keyFilename, result };
     }
-
-    return this.pendingHasDefaultCredentials;
+    return this.adcProbe.result;
   }
 
   /**
    * Clear internal auth detection caches (useful for testing).
    */
   static clearCache(): void {
-    this.cachedHasDefaultCredentials = undefined;
-    this.pendingHasDefaultCredentials = undefined;
+    this.adcProbe = undefined;
   }
 }
 
