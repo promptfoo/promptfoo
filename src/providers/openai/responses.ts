@@ -5,7 +5,7 @@ import {
   getScopedCacheKey,
   isCacheEnabled,
 } from '../../cache';
-import { getEnvFloat, getEnvInt, getEnvString } from '../../envars';
+import { getEnvFloat, getEnvString, getEvalTimeoutMs } from '../../envars';
 import logger from '../../logger';
 import { sha256 } from '../../util/createHash';
 import {
@@ -21,7 +21,7 @@ import {
 } from '../../util/fetch/responseHeadersObserver';
 import { renderVarsInObject } from '../../util/index';
 import { isSecretField, sanitizeUrl } from '../../util/sanitizer';
-import { sleep } from '../../util/time';
+import { sleepWithAbort } from '../../util/time';
 import { resolveProviderEnv } from '../env';
 import { FunctionCallbackHandler } from '../functionCallbackUtils';
 import { getOpenAiSearchToolType, hasResponsesSearchTool } from '../nativeSearch';
@@ -75,6 +75,7 @@ import {
   prepareOpenAiResponsesInput,
   prepareOpenAiTools,
 } from './prepare';
+import { OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS } from './routing';
 import {
   isOpenAiShortOutputLimit,
   OpenAiChatOnlyRequestError,
@@ -184,10 +185,50 @@ interface BackgroundResponseResult {
   statusText: string;
   headers?: Record<string, string>;
   error?: string;
+  polledResponseId?: string;
   retried?: boolean;
   cancelled?: boolean;
   shared?: boolean;
   timedOut?: boolean;
+}
+
+class BackgroundPollError extends Error {
+  constructor(
+    readonly responseId: string,
+    readonly cause: unknown,
+  ) {
+    super(`Failed to poll background response ${responseId}`);
+  }
+}
+
+function getPollErrorMetadata(responseId?: string) {
+  // Transport retries poll this ID. A scheduler retry could submit a second paid job.
+  return responseId ? { responseId, rateLimitRetryable: false } : undefined;
+}
+
+function getBackgroundCompletionWindowMs(completionWindow?: string): number {
+  if (completionWindow !== '2h' && completionWindow !== '8h') {
+    return 0;
+  }
+  return Number.parseInt(completionWindow, 10) * 60 * 60 * 1000;
+}
+
+function getBackgroundAttemptTimeout(request: BackgroundRequest, timeout: number): number {
+  return request.hasDiscountedWindow ? Math.min(timeout, LONG_RUNNING_MODEL_TIMEOUT_MS) : timeout;
+}
+
+function getBackgroundTimeoutResult(
+  data: OpenAIResponsesResponse,
+  timeout: number,
+): BackgroundResponseResult {
+  return {
+    data,
+    status: 0,
+    statusText: 'Error',
+    error: `Background response ${data.id} timed out after ${timeout}ms.`,
+    polledResponseId: data.id,
+    timedOut: true,
+  };
 }
 
 function getLogProbs(data: OpenAIResponsesResponse): number[] | undefined {
@@ -214,6 +255,7 @@ type BackgroundRequest = {
   body: string;
   cacheScope: string;
   hasPerPromptAuthorization: boolean;
+  hasDiscountedWindow: boolean;
   signal?: AbortSignal;
 };
 const inFlightBackgroundCreations = new Map<
@@ -381,12 +423,11 @@ async function cancelBackgroundResponse(
 async function pollBackgroundResponse(
   initial: OpenAIResponsesResponse,
   url: string,
-  authentication: Pick<BackgroundRequest, 'headers' | 'getAuthHeaders'>,
+  request: BackgroundRequest,
   timeout: number,
-  maxRetries?: number,
-  signal?: AbortSignal,
-  deadline = Date.now() + timeout,
-  cancelOnStop = true,
+  maxRetries: number | undefined,
+  deadline: number,
+  cancelOnStop: boolean,
 ): Promise<BackgroundResponseResult> {
   if (!initial.id) {
     return {
@@ -397,96 +438,73 @@ async function pollBackgroundResponse(
     };
   }
 
-  let data = initial;
-  let status = 200;
-  let statusText = 'OK';
-  let responseHeaders: Record<string, string> | undefined;
-  let firstPoll = true;
-  let deadlineSignal: AbortSignal | undefined;
+  let intervalMs = 0;
+  const maxIntervalMs = request.hasDiscountedWindow ? 30_000 : 1_000;
+  const { signal } = request;
+  const deadlineSignal = AbortSignal.timeout(Math.max(0, deadline - Date.now()));
+  const pollSignal = signal ? AbortSignal.any([signal, deadlineSignal]) : deadlineSignal;
 
   try {
-    while (data.status === 'queued' || data.status === 'in_progress') {
-      signal?.throwIfAborted();
-      if (!firstPoll) {
-        await sleep(Math.min(1000, Math.max(0, deadline - Date.now())));
-        signal?.throwIfAborted();
+    while (true) {
+      if (intervalMs > 0) {
+        await sleepWithAbort(Math.min(intervalMs, Math.max(0, deadline - Date.now())), pollSignal);
       }
-      firstPoll = false;
-
+      pollSignal.throwIfAborted();
+      intervalMs = Math.min(maxIntervalMs, Math.max(1_000, intervalMs * 2));
       const remainingMs = deadline - Date.now();
       if (remainingMs <= 0) {
-        if (cancelOnStop) {
-          await cancelBackgroundResponse(initial.id, url, authentication);
-        }
-        return {
-          data,
-          status: 0,
-          statusText: 'Error',
-          error: `Background response ${initial.id} timed out after ${timeout}ms.`,
-          timedOut: true,
-        };
+        break;
       }
 
-      deadlineSignal = AbortSignal.timeout(remainingMs);
-      const pollSignal = signal ? AbortSignal.any([signal, deadlineSignal]) : deadlineSignal;
-      const polled = await fetchWithCache<OpenAIResponsesResponse>(
+      const { data, status, statusText, headers } = await fetchWithCache<OpenAIResponsesResponse>(
         appendOpenAiApiPath(url, encodeURIComponent(initial.id)),
         {
           method: 'GET',
-          headers: authentication.headers,
-          ...(authentication.getAuthHeaders
-            ? { getAuthHeaders: authentication.getAuthHeaders }
-            : {}),
+          headers: request.headers,
+          ...(request.getAuthHeaders ? { getAuthHeaders: request.getAuthHeaders } : {}),
           signal: pollSignal,
         },
-        remainingMs,
+        getBackgroundAttemptTimeout(request, remainingMs),
         'json',
         true,
         maxRetries,
       );
-      data = polled.data;
-      status = polled.status;
-      statusText = polled.statusText;
-      responseHeaders = polled.headers;
       if (status < 200 || status >= 300) {
         const shouldCancel =
           status >= 400 && status < 500 && ![404, 408, 409, 410, 425, 429].includes(status);
         if (shouldCancel) {
-          await cancelBackgroundResponse(initial.id, url, authentication);
+          await cancelBackgroundResponse(initial.id, url, request);
         }
         return {
           data,
           status,
           statusText,
-          headers: responseHeaders,
+          headers,
           error: `API error: ${status} ${statusText}\n${JSON.stringify(data)}`,
+          polledResponseId: initial.id,
           cancelled: shouldCancel,
         };
+      }
+      if (data.status !== 'queued' && data.status !== 'in_progress') {
+        return { data, status, statusText, headers };
       }
     }
   } catch (error) {
     if (signal?.aborted) {
       if (cancelOnStop) {
-        await cancelBackgroundResponse(initial.id, url, authentication);
+        await cancelBackgroundResponse(initial.id, url, request);
       }
       throw error;
     }
-    if (deadlineSignal?.aborted || Date.now() >= deadline) {
-      if (cancelOnStop) {
-        await cancelBackgroundResponse(initial.id, url, authentication);
-      }
-      return {
-        data,
-        status: 0,
-        statusText: 'Error',
-        error: `Background response ${initial.id} timed out after ${timeout}ms.`,
-        timedOut: true,
-      };
+    if (!deadlineSignal.aborted && Date.now() < deadline) {
+      throw new BackgroundPollError(initial.id, error);
     }
-    throw error;
   }
 
-  return { data, status, statusText, headers: responseHeaders };
+  if (cancelOnStop) {
+    await cancelBackgroundResponse(initial.id, url, request);
+  }
+  return getBackgroundTimeoutResult(initial, timeout);
 }
 
 async function createBackgroundResponseWithCancellation(
@@ -513,7 +531,7 @@ async function createBackgroundResponseWithCancellation(
         body: request.body,
         ...(request.getAuthHeaders ? { getAuthHeaders: request.getAuthHeaders } : {}),
       },
-      timeout,
+      getBackgroundAttemptTimeout(request, timeout),
       'json',
       effectiveCacheOptions,
       maxRetries,
@@ -606,16 +624,16 @@ async function resolveBackgroundResponse(
   cached: boolean,
   deleteFromCache: (() => Promise<void>) | undefined,
   cancelOnStop: boolean,
-  deadline = Date.now() + timeout,
+  callDeadline?: number,
 ): Promise<BackgroundResponseResult> {
+  const pollDeadline = callDeadline ?? Date.now() + timeout;
   const polled = await pollBackgroundResponse(
     initial,
     url,
     request,
     timeout,
     maxRetries,
-    request.signal,
-    deadline,
+    pollDeadline,
     cancelOnStop,
   );
   if (!cached || !polled.error || (polled.status !== 404 && polled.status !== 410)) {
@@ -623,10 +641,15 @@ async function resolveBackgroundResponse(
   }
 
   await deleteFromCache?.();
+  const remainingMs = pollDeadline - Date.now();
+  if (remainingMs <= 0) {
+    return getBackgroundTimeoutResult(initial, timeout);
+  }
+  request.signal?.throwIfAborted();
   const retried = await createBackgroundResponseWithCancellation(
     url,
     request,
-    Math.max(1, deadline - Date.now()),
+    remainingMs,
     cancelOnStop,
     maxRetries,
   );
@@ -649,8 +672,7 @@ async function resolveBackgroundResponse(
         request,
         timeout,
         maxRetries,
-        request.signal,
-        deadline,
+        callDeadline ?? Date.now() + timeout,
         cancelOnStop,
       )),
       retried: true,
@@ -675,7 +697,7 @@ async function coalesceBackgroundResponse(
   cached: boolean,
   deleteFromCache: (() => Promise<void>) | undefined,
   cancelOnStop: boolean,
-  deadline?: number,
+  callDeadline?: number,
 ): Promise<BackgroundResponseResult> {
   const cacheIdentity = getBackgroundCacheIdentity(url, request, initial.id);
   if (!cacheIdentity.coalescable) {
@@ -688,9 +710,10 @@ async function coalesceBackgroundResponse(
       cached,
       deleteFromCache,
       cancelOnStop,
-      deadline,
+      callDeadline,
     );
   }
+  const subscriberDeadline = callDeadline ?? Date.now() + timeout;
   const cacheKey = getScopedCacheKey(cacheIdentity.key);
   let inFlight = inFlightBackgroundResponses.get(cacheKey);
   if (!inFlight) {
@@ -704,7 +727,7 @@ async function coalesceBackgroundResponse(
       cached,
       deleteFromCache,
       cancelOnStop,
-      deadline,
+      callDeadline,
     );
     inFlight = { promise, controller, subscribers: 0, billed: false };
     inFlightBackgroundResponses.set(cacheKey, inFlight);
@@ -751,7 +774,7 @@ async function coalesceBackgroundResponse(
   });
   try {
     const result = await Promise.race([inFlight.promise, cancellation]);
-    if (result.timedOut && deadline !== undefined && Date.now() < deadline) {
+    if (result.timedOut && Date.now() < subscriberDeadline) {
       if (inFlightBackgroundResponses.get(cacheKey) === inFlight) {
         inFlightBackgroundResponses.delete(cacheKey);
       }
@@ -765,7 +788,7 @@ async function coalesceBackgroundResponse(
         cached,
         deleteFromCache,
         cancelOnStop,
-        deadline,
+        subscriberDeadline,
       );
     }
     if (result.error) {
@@ -836,18 +859,16 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     'gpt-5-nano-2025-08-07',
     'gpt-5-mini',
     'gpt-5-mini-2025-08-07',
-    'gpt-5-pro',
-    'gpt-5-pro-2025-10-06',
+    ...OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS.gpt5Pro,
     // GPT-5.1 models
     'gpt-5.1',
     'gpt-5.1-2025-11-13',
     // GPT-5.2 models
     'gpt-5.2',
     'gpt-5.2-2025-12-11',
-    'gpt-5.2-pro',
-    'gpt-5.2-pro-2025-12-11',
+    ...OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS.gpt52Pro,
     // GPT-5.3 models
-    'gpt-5.3-codex',
+    ...OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS.gpt53Codex,
     // GPT-6 models
     'gpt-6-astra',
     'gpt-6-sol',
@@ -865,8 +886,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     // GPT-5.5 models
     'gpt-5.5',
     'gpt-5.5-2026-04-23',
-    'gpt-5.5-pro',
-    'gpt-5.5-pro-2026-04-23',
+    ...OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS.gpt55Pro,
     // GPT-5.4 models
     'gpt-5.4',
     'gpt-5.4-2026-03-05',
@@ -874,22 +894,19 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     'gpt-5.4-mini-2026-03-17',
     'gpt-5.4-nano',
     'gpt-5.4-nano-2026-03-17',
-    'gpt-5.4-pro',
-    'gpt-5.4-pro-2026-03-05',
+    ...OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS.gpt54Pro,
     // Reasoning models
     'o1',
     'o1-2024-12-17',
-    'o1-pro',
-    'o1-pro-2025-03-19',
-    'o3-pro',
-    'o3-pro-2025-06-10',
+    ...OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS.o1Pro,
+    ...OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS.o3Pro,
     'o3',
     'o3-2025-04-16',
     'o4-mini',
     'o4-mini-2025-04-16',
     'o3-mini',
     'o3-mini-2025-01-31',
-    'gpt-5-codex-mini',
+    ...OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS.gpt5CodexMini,
   ].filter((model) => !RETIRED_OPENAI_MODEL_IDS.has(model));
 
   config: OpenAiResponsesConfig;
@@ -1182,6 +1199,12 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
       : undefined;
     const config = { ...mergedConfig, passthrough };
     const effectiveServiceTier = getOpenAiEffectiveServiceTier(this.config, promptConfig);
+    // Prompt options override inherited passthrough. Keep active passthrough values literal.
+    const backgroundConfig = promptConfig?.background_options === undefined ? config : promptConfig;
+    const backgroundOptions =
+      backgroundConfig.passthrough?.background_options === undefined
+        ? renderVarsInObject(config.background_options, context?.vars)
+        : undefined;
 
     const input = this.prepareResponsesInput(prompt, promptConfig);
 
@@ -1238,6 +1261,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     const topP = this.getConfiguredTopP(config);
 
     const instructions = config.instructions;
+    const previousResponseId = renderVarsInObject(config.previous_response_id, context?.vars);
 
     // Load response_format from external file if needed (handles nested schema loading)
     const responseFormat = prepareOpenAiResponseFormat(config.response_format, context?.vars);
@@ -1264,7 +1288,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
       ),
       ...(config.max_tool_calls ? { max_tool_calls: config.max_tool_calls } : {}),
       ...(config.include === undefined ? {} : { include: config.include }),
-      ...(config.previous_response_id ? { previous_response_id: config.previous_response_id } : {}),
+      ...(previousResponseId ? { previous_response_id: previousResponseId } : {}),
       text: {
         format: getResponsesTextFormat(responseFormat, this.preserveChatDefaults),
         ...(supportsVerbosity && config.verbosity ? { verbosity: config.verbosity } : {}),
@@ -1294,6 +1318,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
         : { prompt_cache_retention: config.prompt_cache_retention }),
       ...passthrough,
       ...(this.preserveChatDefaults && getChatRequestAttributes(config)),
+      ...(backgroundOptions === undefined ? {} : { background_options: backgroundOptions }),
       ...(effectiveServiceTier === undefined || effectiveServiceTier === null
         ? {}
         : {
@@ -1355,14 +1380,25 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     );
 
     omitDeprecatedClaudeSamplingParams(body);
-    const backgroundOptions = body.background_options as { completion_window?: string } | undefined;
+
+    const completionWindow = body.background_options?.completion_window;
+    const stream: unknown = body.stream; // Passthrough can override the typed flag.
+    if (
+      getBackgroundCompletionWindowMs(completionWindow) > 0 &&
+      (body.background !== true || (stream !== undefined && stream !== false)) &&
+      // Include regional, mTLS and Private Link hosts without restricting compatible gateways.
+      /(?:^|\.)api\.openai\.com\.?$/.test(URL.parse(this.getApiUrl())?.hostname ?? '')
+    ) {
+      throw new Error(
+        `OpenAI background_options.completion_window "${completionWindow}" requires background: true and stream omitted or false.`,
+      );
+    }
 
     return {
       body,
       config: {
         ...config,
-        backgroundCompletionWindow:
-          body.background === true ? backgroundOptions?.completion_window : undefined,
+        backgroundCompletionWindow: body.background === true ? completionWindow : undefined,
         service_tier: effectiveServiceTier,
         tools: Array.isArray(body.tools) ? body.tools : loadedTools, // Include effective tools for downstream validation.
         response_format: responseFormat,
@@ -1523,11 +1559,15 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
 
     // Calculate timeout for long-running models and background responses.
     let timeout = getRequestTimeoutMs();
+    const windowMs = body.stream
+      ? 0
+      : getBackgroundCompletionWindowMs(config.backgroundCompletionWindow);
     const isGpt5ProModel = /(^|\/)gpt-5(?:\.\d+)?-pro(?:-|$)/.test(effectiveModelName);
     const isLongRunningModel = isDeepResearchModel || isGpt5ProModel || body.background === true;
+    const evalTimeout = isLongRunningModel ? getEvalTimeoutMs() : 0;
     if (isLongRunningModel) {
-      const evalTimeout = getEnvInt('PROMPTFOO_EVAL_TIMEOUT_MS', 0);
-      timeout = evalTimeout > 0 ? evalTimeout : LONG_RUNNING_MODEL_TIMEOUT_MS;
+      // Completion windows are targets. Allow the normal polling budget beyond the target.
+      timeout = evalTimeout > 0 ? evalTimeout : windowMs + LONG_RUNNING_MODEL_TIMEOUT_MS;
       logger.debug(`Using timeout of ${timeout}ms for long-running model ${effectiveModelName}`);
     }
 
@@ -1564,7 +1604,11 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
           ? 'beta=true'
           : undefined,
       );
-      const backgroundDeadline = body.background && !body.stream ? Date.now() + timeout : undefined;
+      // Default discounted windows start when OpenAI accepts the job.
+      const callDeadline =
+        body.background && !body.stream && (windowMs === 0 || evalTimeout > 0)
+          ? Date.now() + timeout
+          : undefined;
       const hasCustomHeader = (name: string) =>
         Object.keys(customHeaders).some((header) => header.toLowerCase() === name);
       const buildHeaders = (key: string | undefined) => ({
@@ -1579,6 +1623,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
         ...(getAuthHeaders ? { getAuthHeaders } : {}),
         body: JSON.stringify(body),
         cacheScope: this.backgroundCacheScope,
+        hasDiscountedWindow: windowMs > 0,
         hasPerPromptAuthorization: Object.keys(context?.prompt?.config?.headers ?? {}).some(
           (header) => header.toLowerCase() === 'authorization',
         ),
@@ -1870,7 +1915,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
           cached,
           deleteFromCache,
           cancelOnStop,
-          backgroundDeadline,
+          callDeadline,
         );
         if (polled.shared) {
           cached = true;
@@ -1911,7 +1956,10 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
           }
           return {
             error: polled.error,
-            metadata: { http: { status, statusText, headers: responseHeaders ?? {} } },
+            metadata: {
+              ...getPollErrorMetadata(polled.polledResponseId),
+              http: { status, statusText, headers: responseHeaders ?? {} },
+            },
           };
         }
       }
@@ -1926,7 +1974,10 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
           metadata: { http: { status, statusText, headers: responseHeaders ?? {} } },
         };
       }
-    } catch (err) {
+    } catch (error) {
+      const pollError = error instanceof BackgroundPollError ? error : undefined;
+      const err = pollError ? pollError.cause : error;
+      const pollMetadata = getPollErrorMetadata(pollError?.responseId);
       if (isResponseHeadersObserverError(onResponseHeaders, err)) {
         return preserveResponseHeadersObserverError(onResponseHeaders, err, {
           error: `API call error: ${String(err)}`,
@@ -1940,6 +1991,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
           error: formatRateLimitErrorMessage(err),
           metadata: {
             rateLimitKind: err.kind,
+            ...pollMetadata,
             http: {
               status: err.status,
               statusText: err.statusText,
@@ -1957,6 +2009,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
       const result = {
         error: `API call error: ${String(err)}`,
         metadata: {
+          ...pollMetadata,
           http: {
             status: foregroundStream ? status : 0,
             statusText: foregroundStream ? statusText : 'Error',
@@ -2003,6 +2056,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
         body.stream || (this.preserveChatDefaults && !body.reasoning?.summary),
       ),
       multiAgent,
+      ...this.getResponseProcessingOptions(String(body.model), data),
       preserveChatDefaults: this.preserveChatDefaults,
     });
     const billedResult = this.applyBilling(result, data, config, cached);

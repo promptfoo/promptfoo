@@ -67,6 +67,9 @@ it.each([
 });
 
 it.each([
+  ['bedrock:amazon.ergo-1.0', 'invoke', /requires a cross-region inference profile/],
+  ['bedrock:converse:eu.amazon.ergo-1.0', 'converse', /requires a cross-region inference profile/],
+  ['bedrock:mantle:us.amazon.ergo-1.0', 'chat', /requires Bedrock Runtime/],
   ['bedrock:', 'invoke', /Enter a model ID/],
   ['bedrock:responses:', 'responses', /Enter a model ID/],
   ['bedrock:responses:openai.gpt-oss-120b-1:0', 'responses', /Responses requires/],
@@ -385,7 +388,9 @@ it.each([
     'placeholder',
     'us.openai.gpt-5.6-sol',
   );
-  expect(screen.getByText(/Other models use their Runtime model IDs/)).toBeInTheDocument();
+  expect(
+    screen.getByText(/Enter a Runtime model ID or system inference profile/),
+  ).toBeInTheDocument();
 });
 
 it('accepts account-scoped system inference profiles in Runtime Responses', () => {
@@ -398,7 +403,9 @@ it('accepts account-scoped system inference profiles in Runtime Responses', () =
     'placeholder',
     'us.openai.gpt-5.6-sol',
   );
-  expect(screen.getByText(/Other models use their Runtime model IDs/)).toBeInTheDocument();
+  expect(
+    screen.getByText(/Enter a Runtime model ID or system inference profile/),
+  ).toBeInTheDocument();
 });
 
 it.each(['bedrock:openai.gpt-oss-120b-1:0', 'bedrock:runtime:chat:us.openai.gpt-6-sol'])(
