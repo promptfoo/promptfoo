@@ -7,6 +7,7 @@ import { withCompletedCache } from './openai/shared';
 
 const send = mockHttp('OPENAI_');
 const minimax = 'minimax:MiniMax-M3';
+const m4 = 'MiniMax-M4';
 const flash = 'MiniMax-M3.1-Flash';
 const moonshot = 'moonshot:kimi-k3';
 const mixedUsage = {
@@ -258,7 +259,7 @@ describe('Moonshot requests', () => {
 
 describe('MiniMax requests', () => {
   it('lists Flash first and no longer advertises retired M2 models', () => {
-    expect(MINIMAX_CHAT_MODELS.map(({ id }) => id)).toEqual([flash, 'MiniMax-M3']);
+    expect(MINIMAX_CHAT_MODELS.map(({ id }) => id)).toEqual([m4, flash, 'MiniMax-M3']);
   });
 
   it.each([
@@ -308,6 +309,22 @@ describe('MiniMax requests', () => {
       const body = await sent().json();
       expect(body.model).toBe(flash);
       expect(body).not.toHaveProperty('service_tier');
+    },
+  );
+
+  it.each([
+    ['minimax:' + m4, {}],
+    [minimax, { passthrough: { model: m4 } }],
+  ] as const)(
+    'applies M4 reasoning and pricing to the dispatched model on %s',
+    async (id, overrides) => {
+      reply({ prompt_tokens: 100, completion_tokens: 20, cached_tokens: 20 });
+      const provider = await load(id, { service_tier: 'priority', reasoning_effort: 'high' });
+      const result = await provider.callApi('hello', context(overrides));
+      const body = await sent().json();
+      expect(body).toMatchObject({ model: m4, reasoning_effort: 'high' });
+      expect(body).not.toHaveProperty('service_tier');
+      expect(result.cost).toBeCloseTo(0.000127, 12);
     },
   );
 
@@ -364,6 +381,7 @@ describe('MiniMax requests', () => {
     ['MiniMax-M3', 512_001, 2.6592006],
     [flash, 512_000, 0.6633],
     [flash, 1_000_000, 0.7365],
+    [m4, 1_000_000, 3.825],
   ])(
     'prices %s for %i prompt tokens including cached input',
     async (model, prompt_tokens, cost) => {

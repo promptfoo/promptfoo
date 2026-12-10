@@ -50,6 +50,14 @@ type MiniMaxProviderOptions = Omit<ProviderOptions, 'config'> & {
 
 export const MINIMAX_CHAT_MODELS: MiniMaxModel[] = [
   {
+    id: 'MiniMax-M4',
+    cost: {
+      input: 0.8 / 1e6,
+      output: 3.1 / 1e6,
+      cache_read: 0.05 / 1e6,
+    },
+  },
+  {
     id: 'MiniMax-M3.1-Flash',
     cost: {
       input: 0.15 / 1e6,
@@ -222,7 +230,7 @@ class MiniMaxProvider extends OpenAiChatCompletionProvider {
     }
 
     // The wire model can differ from the provider ID after a prompt override.
-    if (body.model === 'MiniMax-M3.1-Flash') {
+    if (body.model === 'MiniMax-M3.1-Flash' || body.model === 'MiniMax-M4') {
       delete body.service_tier;
     }
 
