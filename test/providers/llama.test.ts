@@ -102,3 +102,38 @@ it('does not include an unexpected error payload in the result', async () => {
   expect(result.error).toContain('400');
   expect(result.error).not.toContain('private prompt');
 });
+
+it('honors explicit cache bypass and keeps explicit false ahead of debug', async () => {
+  const provider = new LlamaProvider('model');
+  const context = { prompt: { raw: 'q', label: 'q' }, vars: {}, debug: true };
+  http.mockResolvedValueOnce(Response.json({ content: 'first' }));
+  http.mockResolvedValueOnce(Response.json({ content: 'updated' }));
+  await provider.callApi('q');
+  expect(await provider.callApi('q', { ...context, bustCache: false })).toMatchObject({
+    cached: true,
+  });
+  expect(await provider.callApi('q', { ...context, bustCache: true })).toMatchObject({
+    output: 'updated',
+    cached: false,
+  });
+  expect(http).toHaveBeenCalledTimes(2);
+});
+it.each(['before', 'during', 'late'])('honors cancellation %s transport', async (stage) => {
+  const controller = new AbortController();
+  const abort = () => controller.abort(new Error('stopped'));
+  if (stage === 'before') {
+    abort();
+  }
+  http.mockImplementationOnce(async (request) => {
+    abort();
+    expect(request.signal.aborted).toBe(true);
+    if (stage === 'during') {
+      throw controller.signal.reason;
+    }
+    return Response.json({ content: 'late' });
+  });
+  await expect(
+    new LlamaProvider('model').callApi('q', undefined, { abortSignal: controller.signal }),
+  ).rejects.toThrow('stopped');
+  expect(http).toHaveBeenCalledTimes(stage === 'before' ? 0 : 1);
+});
