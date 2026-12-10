@@ -2,6 +2,7 @@ import { eq, inArray, sql } from 'drizzle-orm';
 import { beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as database from '../../src/database';
 import { spansTable, tracesTable } from '../../src/database/tables';
+import logger from '../../src/logger';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import { TraceStore } from '../../src/tracing/store';
@@ -128,6 +129,62 @@ describe('TraceStore', () => {
     const result = await store.addSpans('orphan', [{ spanId: 's', name: 'request', startTime: 0 }]);
     expect(result).toEqual({ stored: false, reason: 'Trace orphan not found' });
     expect(await store.getSpans('orphan')).toEqual([]);
+  });
+
+  it('routes spans to the active in-memory eval and releases all lookups by ID afterwards', async () => {
+    const owner = new Eval({});
+    const neighbor = new Eval({});
+    const trace = {
+      evaluationId: owner.id,
+      traceId: 'transient',
+      testCaseId: 'case',
+      metadata: { vars: { input: 'hello' } },
+    };
+    const release = store.beginInMemoryEvaluation(owner);
+    try {
+      await store.createTrace(trace);
+      await store.createTrace({ ...trace, metadata: {} });
+      const root = { spanId: 'root', name: 'root', startTime: 1, attributes: {} };
+      const child = {
+        spanId: 'child',
+        name: 'http',
+        parentSpanId: 'root',
+        startTime: 2,
+        attributes: { authorization: 'private' },
+      };
+      await store.addSpans(trace.traceId, [child, root, child]);
+      expect(await store.getTraceMetadata(trace.traceId)).toEqual(trace.metadata);
+      expect(await store.getSpans(trace.traceId, { maxDepth: 1 })).toEqual([root]);
+      expect(await store.getSpans(trace.traceId, { sanitizeAttributes: false })).toEqual([
+        root,
+        child,
+      ]);
+      expect(await store.getTrace(trace.traceId)).toMatchObject({ metadata: trace.metadata });
+      expect(await store.getTracesByEvaluation(neighbor)).toEqual([]);
+    } finally {
+      release();
+    }
+    expect(await store.getTrace(trace.traceId)).toBeNull();
+    expect(await store.getSpans(trace.traceId)).toEqual([]);
+    expect(await store.getTracesByEvaluation(owner.id)).toEqual([]);
+    const saved = await store.getTracesByEvaluation(owner);
+    expect(saved[0].spans).toHaveLength(2);
+    expect(JSON.stringify(saved)).not.toContain('private');
+  });
+
+  it('keeps SQL parameters out of trace write errors and logs', async () => {
+    const errors = vi.spyOn(logger, 'error');
+    onTestFinished(() => errors.mockRestore());
+    const secret = 'private-bound-parameter';
+    await expect(
+      store.createTrace({
+        traceId: 'unlinked',
+        evaluationId: 'missing',
+        testCaseId: 'case',
+        metadata: { vars: { secret } },
+      }),
+    ).rejects.toThrow(/^Failed to create trace$/);
+    expect(JSON.stringify(errors.mock.calls)).not.toContain(secret);
   });
 
   it('reports failed writes of a trace or span', async () => {

@@ -330,6 +330,8 @@ export type EvaluateOptions = z.infer<typeof EvaluateOptionsSchema> & {
 export type EvalRuntimeOptions = Partial<EvaluateOptions> & {
   /** @internal Normalized value of --filter-providers or --filter-targets. */
   providerFilter?: string;
+  /** @internal Older evaluations selected providers by result ID or label only. */
+  providerSelectorMode?: 'runtime-first';
 };
 
 const PromptMetricsSchema = z.object({

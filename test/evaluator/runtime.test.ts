@@ -32,6 +32,7 @@ afterEach(() => {
   vi.useRealTimers();
   cliState.resume = false;
   cliState.retryMode = false;
+  delete cliState._retryErrorResultIds;
 });
 
 const echo = (label?: string) =>
@@ -633,13 +634,63 @@ it('does not inherit Node suite resolution when an explicit runtime omits it', a
   expect(resolver).not.toHaveBeenCalled();
 });
 
-it.each([false, true])('preserves step order on resume (lookup fails: %s)', async (lookupFails) => {
+it('excludes errors recorded after retry began', async () => {
+  const { evaluation, runtime } = memory();
+  const error = { failureReason: ResultFailureReason.ERROR, success: false };
+  evaluation.results.push(
+    createEvaluateResult({ id: 'selected', testIdx: 0, ...error }),
+    createEvaluateResult({ id: 'new', testIdx: 1, ...error }),
+  );
+  cliState.resume = true;
+  cliState.retryMode = true;
+  cliState._retryErrorResultIds = ['selected'];
+  await evaluate({ ...singleStep(), tests: [{}, {}] }, evaluation, {}, runtime);
+  expect(target.callApi).toHaveBeenCalledOnce();
+  expect(evaluation.results.map((row) => row.testIdx)).toEqual([0, 1, 0]);
+});
+
+it('refuses to retry if a selected error disappeared during setup', async () => {
+  const { evaluation, runtime } = memory();
+  cliState.resume = true;
+  cliState.retryMode = true;
+  cliState._retryErrorResultIds = ['missing'];
+  await expect(evaluate(singleStep(), evaluation, {}, runtime)).rejects.toThrow(
+    'ERROR rows changed',
+  );
+  expect(target.callApi).not.toHaveBeenCalled();
+});
+
+it('retries only recorded errors, leaving genuinely pending pairs for resume', async () => {
+  const { evaluation, runtime } = memory();
+  const error = { failureReason: ResultFailureReason.ERROR, success: false };
+  evaluation.results.push(
+    createEvaluateResult({ testIdx: 0, ...error }),
+    createEvaluateResult({ testIdx: 1, ...error }),
+    createEvaluateResult({ testIdx: 1 }),
+  );
+  cliState.resume = true;
+  cliState.retryMode = true;
+  await evaluate({ ...singleStep(), tests: [{}, {}, {}] }, evaluation, {}, runtime);
+  expect(target.callApi).toHaveBeenCalledOnce();
+  expect(evaluation.results.map((row) => row.testIdx)).toEqual([0, 1, 1, 0]);
+});
+
+it.each([false, true])(
+  'refuses to replay without a reliable result index (retry: %s)',
+  async (retry) => {
+    const { evaluation, store, runtime } = memory();
+    vi.spyOn(store, 'readCompletedIndexPairs').mockRejectedValue(new Error('lookup failed'));
+    cliState.resume = true;
+    cliState.retryMode = retry;
+    await expect(evaluate(singleStep(), evaluation, {}, runtime)).rejects.toThrow('lookup failed');
+    expect(target.callApi).not.toHaveBeenCalled();
+  },
+);
+
+it('preserves step order on resume', async () => {
   const { evaluation, store, runtime } = memory();
   evaluation.results.push(createEvaluateResult({ testIdx: 1 }));
   const readCompletedIndexPairs = vi.spyOn(store, 'readCompletedIndexPairs');
-  if (lookupFails) {
-    readCompletedIndexPairs.mockRejectedValue(new Error('lookup failed'));
-  }
   cliState.resume = true;
   cliState.retryMode = false;
 
@@ -647,7 +698,5 @@ it.each([false, true])('preserves step order on resume (lookup fails: %s)', asyn
   await evaluate(suite, evaluation, { maxConcurrency: 1 }, runtime);
 
   expect(readCompletedIndexPairs).toHaveBeenCalledWith({ excludeErrors: false });
-  expect(evaluation.results.map((row) => row.testIdx)).toEqual(
-    lookupFails ? [1, 0, 1, 2] : [1, 0, 2],
-  );
+  expect(evaluation.results.map((row) => row.testIdx)).toEqual([1, 0, 2]);
 });
