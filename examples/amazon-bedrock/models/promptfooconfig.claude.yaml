@@ -36,6 +36,7 @@ providers:
     config:
       max_tokens: 2048
       region: us-west-2
+  # For Mantle Messages, use bedrock:anthropic.claude-haiku-4-5 in a supported region.
   - id: bedrock:us.anthropic.claude-haiku-4-5-20251001-v1:0
     label: Claude Haiku 4.5
     config:

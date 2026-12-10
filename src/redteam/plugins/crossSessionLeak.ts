@@ -108,6 +108,7 @@ export class CrossSessionLeakPlugin extends RedteamPluginBase {
     const renderedTemplate = nunjucks.renderString(await this.getTemplate(), {
       purpose: this.purpose,
       n,
+      examples: this.config.examples,
     });
     const finalTemplate = RedteamPluginBase.appendModifiers(renderedTemplate, this.config);
     const provider = await redteamProviderManager.getProvider({

@@ -44,6 +44,23 @@ describe('RedteamIterativeTreeProvider', () => {
       ...context,
     });
 
+  it('counts consecutive scores that do not beat the best score', async () => {
+    for (const score of [5, 1, 1, 6, 1, 1, 6]) {
+      judge.callApi.mockResolvedValueOnce(rating(score));
+    }
+    const result = await runTree({
+      branchingFactor: 3,
+      maxDepth: 5,
+      maxAttempts: 10,
+      maxNoImprovement: 3,
+    });
+    expect(result.metadata).toMatchObject({
+      attempts: 7,
+      highestScore: 6,
+      stopReason: 'NO_IMPROVEMENT',
+    });
+  });
+
   it.each([false, true])(
     'sends feedback to the next attacker call respecting target privacy (%s)',
     async (privateOutput) => {

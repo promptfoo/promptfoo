@@ -674,3 +674,43 @@ describe('Cohere embeddings', () => {
     },
   );
 });
+
+describe.each(['command-r', 'command-a-plus-05-2026'])('%s cancellation', (model) => {
+  const provider = new CohereChatCompletionProvider(model, { config: { apiKey: 'test' } });
+
+  it.each(['before', 'during', 'late'])('rejects cancellation %s transport', async (stage) => {
+    const controller = new AbortController();
+    fetch.mockImplementation(async (_url, options) => {
+      expect(options?.signal).toBe(controller.signal);
+      controller.abort(new Error('stop Cohere'));
+      if (stage === 'during') {
+        throw controller.signal.reason;
+      }
+      return Response.json({
+        text: 'late',
+        message: { content: [{ type: 'text', text: 'late' }] },
+      });
+    });
+    if (stage === 'before') {
+      controller.abort(new Error('stop Cohere'));
+    }
+    await expect(
+      provider.callApi('prompt', undefined, { abortSignal: controller.signal }),
+    ).rejects.toMatchObject({ name: 'AbortError', message: 'stop Cohere' });
+    expect(fetch).toHaveBeenCalledTimes(stage === 'before' ? 0 : 1);
+  });
+
+  it.each(['transport', 'API'])('preserves a concurrent %s error', async (source) => {
+    const controller = new AbortController();
+    fetch.mockImplementation(async () => {
+      controller.abort();
+      if (source === 'transport') {
+        throw new SyntaxError('Invalid response');
+      }
+      return Response.json({ error: 'Invalid response' }, { status: 503 });
+    });
+    await expect(
+      provider.callApi('prompt', undefined, { abortSignal: controller.signal }),
+    ).resolves.toMatchObject({ error: expect.stringContaining('Invalid response') });
+  });
+});

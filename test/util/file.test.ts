@@ -98,10 +98,10 @@ afterEach(() => {
 
 describe('maybeLoadFromExternalFile', () => {
   it('loads only file:// entries, resolving relative and absolute paths and preserving the list', () => {
-    write('config.json', '{"limit":0}');
+    write('config.json', '\uFEFF{"limit":0}');
     const yaml = write('config.yml', '- café');
     write('ids.csv', 'id\n1\n2');
-    write('cases.csv', 'id,name\n3,blue\n4,red');
+    write('cases.csv', '\uFEFFid,name\n3,blue\n4,red');
     expect(
       maybeLoadFromExternalFile([
         { nested: 'file://missing' },
@@ -133,10 +133,10 @@ describe('maybeLoadFromExternalFile', () => {
     write('suite[blue]/1.yaml', '- first\n- second');
     write('suite[blue]/2.yml', 'color: blue');
     write('suite[blue]/3.yaml', '');
-    write('suite[blue]/4.json', '["third"]');
+    write('suite[blue]/4.json', '\uFEFF["third"]');
     write('suite[blue]/5.json', '{"id":4}');
     write('suite[blue]/6.csv', 'color\nred\nyellow');
-    write('suite[blue]/7.csv', 'color,id\ngreen,5\npurple,6');
+    write('suite[blue]/7.csv', '\uFEFFcolor,id\ngreen,5\npurple,6');
     write('suite[blue]/8.txt', 'raw');
     const result = cliState.withBasePath(suite, () => maybeLoadFromExternalFile('file://*'));
     const expected = [
