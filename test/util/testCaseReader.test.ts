@@ -226,6 +226,14 @@ describe('structured test files', () => {
     ]);
   });
 
+  it('rejects invalid CSV bytes and preserves valid UTF-8 text with a BOM', async () => {
+    const file = write('encoding.csv', '\uFEFFquestion\n서울');
+    await expect(readTests(file)).resolves.toMatchObject([{ vars: { question: '서울' } }]);
+    fs.writeFileSync(file, Buffer.from([0x71, 0x0a, 0xe9]));
+    await expect(readTests(file)).rejects.toThrow('is not valid UTF-8');
+    await expect(readTests([file])).rejects.toThrow('is not valid UTF-8');
+  });
+
   it.each(['json', 'jsonl'])(
     'accepts a leading UTF-8 BOM in standalone and listed %s',
     async (ext) => {
