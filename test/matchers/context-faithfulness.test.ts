@@ -115,6 +115,8 @@ describe('matchesContextFaithfulness', () => {
     header + 'No, yesterday the user said yes. Yes.',
     header + '1. Yes.\n2. No.',
     header + 'Yes\nNo',
+    header + 'Yes, the context\nsays yes.',
+    header + 'Yes, the context\nsupports this.',
     header + '1) No\n2) Yes',
     `**${header.trim()}**\nYes. No.`,
   ])('scores each final verdict once: %s', async (output) => {
