@@ -146,6 +146,8 @@ gateway reports an `AUTH_TOKEN_MISMATCH`.
 Invokes a specific tool directly via `POST /tools/invoke`. Useful for testing stable built-in tools
 in isolation. The prompt is parsed as JSON for tool arguments.
 
+`timeoutMs` covers the whole request, including the response body. Cancelling a request stops the local wait. The gateway may still complete a tool operation it has already accepted.
+
 :::note
 If the tool isn't allowlisted by OpenClaw policy, the gateway returns a 404 error. Start with a
 stable built-in tool such as `sessions_list` or `session_status`. Tools like `bash` may be renamed,
