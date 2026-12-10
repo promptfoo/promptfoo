@@ -1,19 +1,17 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const flash = 'qwen-audio-3.1-asr-flash';
-const filetrans = 'qwen-audio-3.1-asr-flash-filetrans';
+const filetrans = `${flash}-filetrans`;
 const tts = 'qwen-audio-3.1-tts-next';
 
 class AudioError extends Error {}
 
 function httpsUrl(value) {
-  if (typeof value === 'string' && URL.canParse(value)) {
-    const url = new URL(value);
-    if (url.protocol === 'https:' && !url.port && !url.username && !url.password) {
-      return url;
-    }
+  const url = typeof value === 'string' ? URL.parse(value) : null;
+  if (url?.protocol !== 'https:' || url.port || url.username || url.password) {
+    throw new AudioError('Expected a public HTTPS URL');
   }
-  throw new AudioError('Expected a public HTTPS URL');
+  return url;
 }
 
 async function getJson(url, options) {
@@ -27,11 +25,7 @@ async function getJson(url, options) {
 async function recognizeFile(api, audio, signal) {
   const job = await api(
     '/services/audio/asr/transcription',
-    {
-      model: filetrans,
-      input: { file_urls: [audio] },
-      parameters: {},
-    },
+    { model: filetrans, input: { file_urls: [audio] }, parameters: {} },
     { 'X-DashScope-Async': 'enable' },
   );
   const id = job.output?.task_id;
@@ -39,40 +33,34 @@ async function recognizeFile(api, audio, signal) {
     throw new AudioError('Missing or invalid Filetrans task ID');
   }
 
-  while (true) {
+  let task;
+  do {
     await sleep(3000, undefined, { signal });
-    const { output, usage } = await api('/tasks/' + id);
-    if (['PENDING', 'RUNNING'].includes(output?.task_status)) {
-      continue;
-    }
-    // Check the individual file even on a successful task.
-    const file = output?.results?.[0];
-    if (output?.task_status !== 'SUCCEEDED' || file?.subtask_status !== 'SUCCEEDED') {
-      throw new AudioError('Filetrans task or file failed');
-    }
-    const result = httpsUrl(file.transcription_url);
-    if (!/^[a-z0-9-]+\.oss-[a-z0-9-]+\.aliyuncs\.com$/.test(result.hostname)) {
-      throw new AudioError('Expected an Alibaba Cloud OSS transcript URL');
-    }
-    // Signed result downloads must never receive the workspace API key.
-    const data = await getJson(result, { signal });
-    return transcript(data.transcripts?.[0]?.text, usage);
+    task = await api(`/tasks/${id}`);
+  } while (['PENDING', 'RUNNING'].includes(task.output?.task_status));
+
+  const file = task.output?.results?.[0];
+  if (task.output?.task_status !== 'SUCCEEDED' || file?.subtask_status !== 'SUCCEEDED') {
+    throw new AudioError('Filetrans task or file failed');
   }
+  const url = httpsUrl(file.transcription_url);
+  if (!/^[a-z0-9-]+\.oss-[a-z0-9-]+\.aliyuncs\.com$/.test(url.hostname)) {
+    throw new AudioError('Expected an Alibaba Cloud OSS transcript URL');
+  }
+  // Download the signed result without the workspace key.
+  const data = await getJson(url, { signal });
+  return transcript(data.transcripts?.[0]?.text, task.usage);
 }
 
 function transcript(text, usage) {
   if (typeof text !== 'string' || !text.trim()) {
     throw new AudioError('Qwen Audio returned an empty transcript');
   }
-  const result = { output: text.trim() };
-  if (Number.isFinite(usage?.total_tokens)) {
-    result.tokenUsage = {
-      prompt: usage.input_tokens,
-      completion: usage.output_tokens,
-      total: usage.total_tokens,
-    };
-  }
-  return result;
+  const { input_tokens: prompt, output_tokens: completion, total_tokens: total } = usage ?? {};
+  return {
+    output: text.trim(),
+    ...(Number.isFinite(total) && { tokenUsage: { prompt, completion, total } }),
+  };
 }
 
 export default class QwenAudio {
@@ -99,7 +87,7 @@ export default class QwenAudio {
 
     const deadline = AbortSignal.timeout(10 * 60_000);
     const signal = abortSignal ? AbortSignal.any([deadline, abortSignal]) : deadline;
-    const base = 'https://' + workspace + '.ap-southeast-1.maas.aliyuncs.com/api/v1';
+    const base = `https://${workspace}.ap-southeast-1.maas.aliyuncs.com/api/v1`;
     const api = (path, body, headers) =>
       getJson(base + path, {
         signal,
@@ -120,27 +108,21 @@ export default class QwenAudio {
           model: tts,
           input: { text_prompt: prompt, format: 'wav', sample_rate: 16000, channels: 1 },
         });
-        // Send the temporary link straight back to the same workspace for recognition.
         audio = generated.output?.audio?.url;
       }
       const input = { type: 'input_audio', input_audio: { data: httpsUrl(audio).href } };
-      const { output, usage } = await api(
-        '/services/aigc/multimodal-generation/generation',
-        {
-          model: flash,
-          input: { messages: [{ role: 'user', content: [input] }] },
-          parameters: { format: 'wav', sample_rate: '16000' },
-        },
-        { 'X-DashScope-SSE': 'disable' },
-      );
+      const body = {
+        model: flash,
+        input: { messages: [{ role: 'user', content: [input] }] },
+        parameters: { format: 'wav', sample_rate: '16000' },
+      };
+      const { output, usage } = await api('/services/aigc/multimodal-generation/generation', body, {
+        'X-DashScope-SSE': 'disable',
+      });
       return transcript(output?.text, usage);
     } catch (error) {
       if (signal.aborted) {
-        return {
-          error: deadline.aborted
-            ? 'Qwen Audio timed out after 10 minutes'
-            : 'Qwen Audio cancelled',
-        };
+        return { error: deadline.aborted ? 'Qwen Audio timed out' : 'Qwen Audio cancelled' };
       }
       // Never expose signed URLs or API response bodies in evaluation errors.
       return { error: error instanceof AudioError ? error.message : 'Qwen Audio request failed' };

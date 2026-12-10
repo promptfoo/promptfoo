@@ -6,20 +6,13 @@ prompts:
 
 providers:
   - id: file://qwen-audio.mjs
-    label: ASR Flash
-    config:
-      model: qwen-audio-3.1-asr-flash
+    config: { model: qwen-audio-3.1-asr-flash }
   - id: file://qwen-audio.mjs
-    label: ASR Flash Filetrans
-    config:
-      model: qwen-audio-3.1-asr-flash-filetrans
+    config: { model: qwen-audio-3.1-asr-flash-filetrans }
 
 tests:
-  - description: Recover the report and deadline from the Model Studio sample
-    vars:
+  - vars:
       audio: https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/en/audios/6a4b3c2d1e0f9092.wav
     assert:
-      - type: icontains
-        value: quarterly project report
-      - type: icontains
-        value: before Friday
+      - type: icontains-all
+        value: [quarterly project report, before Friday]
