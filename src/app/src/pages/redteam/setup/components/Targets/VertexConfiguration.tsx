@@ -407,7 +407,7 @@ export default function VertexConfiguration({
             configured, it uses Application Default Credentials on the eval runner. Leave the
             project blank to use <code>GOOGLE_CLOUD_PROJECT</code>.
           </p>
-          {config?.apiBaseUrl && (
+          {(config?.apiBaseUrl || config?.apiHost) && (
             <p className="text-sm text-muted-foreground">
               This config has a custom endpoint. Google OAuth credentials are sent to that endpoint.
               Only use an endpoint you trust.
