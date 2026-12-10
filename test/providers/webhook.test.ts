@@ -48,3 +48,38 @@ it('distinguishes transport failure from a non-string webhook output', async () 
     error: 'Webhook response error: Unexpected response format: {"output":42}',
   });
 });
+
+it.each(['before', 'during', 'late'])('rejects cancellation %s transport', async (stage) => {
+  const controller = new AbortController();
+  const reason = new Error('stop webhook');
+  vi.mocked(fetchWithCache).mockImplementation(async (_url, options) => {
+    expect(options?.signal).toBe(controller.signal);
+    controller.abort(reason);
+    if (stage === 'during') {
+      throw reason;
+    }
+    return createMockFetchResponse({ output: 'late response' });
+  });
+  if (stage === 'before') {
+    controller.abort(reason);
+  }
+  const provider = new WebhookProvider('http://fixture.test');
+  await expect(
+    provider.callApi('prompt', undefined, { abortSignal: controller.signal }),
+  ).rejects.toMatchObject({ name: 'AbortError', message: reason.message });
+  expect(fetchWithCache).toHaveBeenCalledTimes(stage === 'before' ? 0 : 1);
+});
+
+it('retains an unrelated transport failure when cancellation happens concurrently', async () => {
+  const controller = new AbortController();
+  vi.mocked(fetchWithCache).mockImplementation(async () => {
+    controller.abort(new Error('pause'));
+    throw new SyntaxError('independent JSON parse failure');
+  });
+  const provider = new WebhookProvider('http://fixture.test');
+  await expect(
+    provider.callApi('prompt', undefined, { abortSignal: controller.signal }),
+  ).resolves.toMatchObject({
+    error: expect.stringContaining('independent JSON parse failure'),
+  });
+});

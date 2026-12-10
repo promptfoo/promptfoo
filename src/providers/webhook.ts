@@ -1,7 +1,13 @@
 import { fetchWithCache } from '../cache';
-import { getRequestTimeoutMs } from './shared';
+import { isCallerAbortError } from '../util/fetch/requestSignal';
+import { getRequestTimeoutMs, throwIfAborted } from './shared';
 
-import type { ApiProvider, ProviderResponse } from '../types/index';
+import type {
+  ApiProvider,
+  CallApiContextParams,
+  CallApiOptionsParams,
+  ProviderResponse,
+} from '../types/index';
 
 export class WebhookProvider implements ApiProvider {
   webhookUrl: string;
@@ -22,7 +28,13 @@ export class WebhookProvider implements ApiProvider {
     return `[Webhook Provider ${this.webhookUrl}]`;
   }
 
-  async callApi(prompt: string): Promise<ProviderResponse> {
+  async callApi(
+    prompt: string,
+    _context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
+    const signal = options?.abortSignal;
+    throwIfAborted(signal);
     const params: { prompt: string; config?: object } = {
       prompt,
     };
@@ -46,15 +58,20 @@ export class WebhookProvider implements ApiProvider {
             'Content-Type': 'application/json',
           },
           body: JSON.stringify(params),
+          ...(signal && { signal }),
         },
         getRequestTimeoutMs(),
         'json',
       ));
     } catch (err) {
+      if (isCallerAbortError(err, signal)) {
+        throwIfAborted(signal);
+      }
       return {
         error: `Webhook call error: ${String(err)}`,
       };
     }
+    throwIfAborted(signal);
 
     if (data && typeof data.output === 'string') {
       return {
