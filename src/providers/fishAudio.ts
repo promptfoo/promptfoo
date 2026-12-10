@@ -44,6 +44,21 @@ function matchesFormat(bytes: Buffer, format: 'mp3' | 'wav'): boolean {
   );
 }
 
+// Raw transport errors may contain submitted text or authorization headers.
+function speechError(error: unknown): ProviderResponse {
+  if (error instanceof HttpRateLimitError) {
+    const { kind, status, statusText, headers = {} } = error;
+    return {
+      error: formatRateLimitErrorMessage(error),
+      metadata: { rateLimitKind: kind, http: { status, statusText, headers } },
+    };
+  }
+  if (error instanceof Error && /timeout|timed out/i.test(error.message)) {
+    return { error: 'Fish Audio speech request timed out.' };
+  }
+  return { error: 'Fish Audio speech request failed.' };
+}
+
 export class FishAudioTtsProvider implements ApiProvider {
   readonly modelName = 's3-pro';
   readonly config: FishAudioConfig;
@@ -75,7 +90,7 @@ export class FishAudioTtsProvider implements ApiProvider {
     }
     const { format = 'mp3', reference_id, model } = { ...this.config, ...context?.prompt?.config };
     if (model !== undefined && model !== this.modelName) {
-      return { error: 'Fish Audio supports only the s3-pro model.' };
+      return { error: `Fish Audio model mismatch. Use ${this.id()} and omit config.model.` };
     }
     if (format !== 'mp3' && format !== 'wav') {
       return { error: 'Fish Audio format must be mp3 or wav.' };
@@ -132,6 +147,7 @@ export class FishAudioTtsProvider implements ApiProvider {
       if (!response.ok) {
         // Validation errors can echo submitted text. Keep them out of eval results.
         await response.body?.cancel();
+        throwIfAborted(signal);
         return { error: `Fish Audio speech request failed (HTTP ${response.status}).` };
       }
       const bytes = Buffer.from(
@@ -147,23 +163,7 @@ export class FishAudioTtsProvider implements ApiProvider {
       return result(audio, false);
     } catch (error) {
       throwIfAborted(signal);
-      if (error instanceof HttpRateLimitError) {
-        return {
-          error: formatRateLimitErrorMessage(error),
-          metadata: {
-            rateLimitKind: error.kind,
-            http: {
-              status: error.status,
-              statusText: error.statusText,
-              headers: error.headers ?? {},
-            },
-          },
-        };
-      }
-      if (error instanceof Error && /timed out/i.test(error.message)) {
-        return { error: 'Fish Audio speech request timed out.' };
-      }
-      return { error: 'Fish Audio speech request failed.' };
+      return speechError(error);
     }
   }
 }

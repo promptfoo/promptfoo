@@ -948,11 +948,12 @@ export const providerMap: ProviderFactory[] = [
     test: (providerPath: string) => providerPath.startsWith('fish-audio:'),
     create: async (providerPath: string, providerOptions: ProviderOptions) => {
       const { FishAudioTtsProvider } = await import('./fishAudio');
-      // Fish Audio silently falls back to its paid default for unknown model headers.
-      if (providerPath !== 'fish-audio:tts:s3-pro') {
-        throw new Error('Invalid Fish Audio provider. Use fish-audio:tts:s3-pro.');
+      const provider = new FishAudioTtsProvider(providerOptions);
+      // Unknown model headers silently fall back to the paid default.
+      if (providerPath !== provider.id()) {
+        throw new Error(`Invalid Fish Audio provider. Use ${provider.id()}.`);
       }
-      return new FishAudioTtsProvider(providerOptions);
+      return provider;
     },
   },
   {

@@ -126,17 +126,14 @@ it('preserves structured rate limit information when retries are exhausted', asy
   expect(result.metadata).toMatchObject({ rateLimitKind: 'rate_limit', http: { status: 429 } });
 });
 
-it('keeps transport errors that may include credentials out of eval results', async () => {
-  http.mockRejectedValueOnce(new Error('Invalid header: Bearer private-key'));
+it.each([
+  ['Invalid header: Bearer private-key', 'Fish Audio speech request failed.'],
+  ['Request timed out', 'Fish Audio speech request timed out.'],
+  ['TimeoutError', 'Fish Audio speech request timed out.'],
+])('reports a safe error for %s', async (message, error) => {
+  http.mockRejectedValueOnce(new Error(message));
   const result = await withFetchRetryContext(0, () => provider().callApi('Hello'));
-  expect(result).toEqual({ error: 'Fish Audio speech request failed.' });
-});
-
-it('reports request timeouts without fabricating audio', async () => {
-  http.mockRejectedValueOnce(new Error('Request timed out'));
-  const result = await withFetchRetryContext(0, () => provider().callApi('Hello'));
-  expect(result.error).toMatch(/timed out/);
-  expect(result.audio).toBeUndefined();
+  expect(result).toEqual({ error });
 });
 
 it('forwards cancellation to the HTTP request', async () => {
