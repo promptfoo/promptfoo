@@ -44,8 +44,28 @@ it('supports the standard endpoint and independent debug setting', () => {
     config({ OTEL_EXPORTER_OTLP_ENDPOINT: 'http://standard:4318', PROMPTFOO_OTEL_DEBUG: '1' }),
   ).toMatchObject({
     enabled: false,
-    endpoint: 'http://standard:4318',
+    endpoint: 'http://standard:4318/v1/traces',
     localExport: true,
     debug: true,
   });
 });
+
+it.each([
+  [' ', ' ', 'http://collector:4318/?tenant=a', 'http://collector:4318/v1/traces?tenant=a'],
+  ['', '', 'http://collector/v1/traces', 'http://collector/v1/traces'],
+  ['', '', 'http://collector/custom/path', 'http://collector/custom/path'],
+  ['', '', 'invalid URL', 'invalid URL'],
+  ['', 'http://traces:4318', 'http://collector', 'http://traces:4318'],
+  ['http://override/root', 'http://traces', 'http://collector', 'http://override/root'],
+])(
+  'resolves override %s, signal %s and generic endpoint %s',
+  (override, signal, generic, expected) => {
+    expect(
+      config({
+        PROMPTFOO_OTEL_ENDPOINT: override,
+        OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: signal,
+        OTEL_EXPORTER_OTLP_ENDPOINT: generic,
+      }).endpoint,
+    ).toBe(expected);
+  },
+);
