@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { Alert, AlertContent, AlertDescription } from '@app/components/ui/alert';
+import { useStore as useEvalConfig } from '@app/stores/evalConfig';
 import deepEqual from 'fast-deep-equal';
 import { AlertTriangle } from 'lucide-react';
 import { useRedTeamConfig } from '../../hooks/useRedTeamConfig';
@@ -676,6 +677,7 @@ function ProviderConfigEditor({
 
       {editorKind === 'http' && (
         <HttpEndpointConfiguration
+          getParentConfig={() => (isRedTeam ? config : useEvalConfig.getState().config)}
           selectedTarget={structuredProvider}
           updateCustomTarget={updateCustomTarget}
           bodyError={bodyError}
