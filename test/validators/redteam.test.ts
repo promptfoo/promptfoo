@@ -51,6 +51,28 @@ it('passes through CLI settings and defaults the count of an unconfigured plugin
 });
 
 describe('redteam file configuration', () => {
+  it('preserves both global and per-context concurrency limits', () => {
+    const limits = {
+      maxConcurrency: 5,
+      contexts: [{ id: 'limited-user', purpose: 'Authenticated user context', maxConcurrency: 1 }],
+    };
+    expect(RedteamConfigSchema.parse(limits)).toMatchObject(limits);
+  });
+
+  it.each([
+    {
+      contexts: [{ id: 'limited-user', purpose: 'Authenticated user context', maxConcurrency: 0 }],
+    },
+    {
+      contexts: [
+        { id: 'shared-user', purpose: 'First context', maxConcurrency: 1 },
+        { id: 'shared-user', purpose: 'Second context', maxConcurrency: 4 },
+      ],
+    },
+  ])('rejects invalid context limits and duplicate IDs %j', (config) => {
+    expect(RedteamConfigSchema.safeParse(config).success).toBe(false);
+  });
+
   it('expands the default preset when plugins and strategies are omitted', () => {
     const preset = RedteamConfigSchema.parse({ plugins: ['default'], strategies: ['default'] });
     expect(RedteamConfigSchema.parse({})).toEqual(preset);

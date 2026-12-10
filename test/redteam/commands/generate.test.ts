@@ -824,6 +824,17 @@ describe('synthesis inputs', () => {
 });
 
 describe('purpose and contexts', () => {
+  it.each([
+    { contexts: [{ id: 'invalid-limit', maxConcurrency: 0 }] },
+    { contexts: [{ id: 'duplicate' }, { id: 'duplicate' }] },
+  ])('rejects invalid context limits and duplicate IDs before synthesis %j', async (redteam) => {
+    writeConfig({
+      redteam: { plugins: ['harmful:hate'], strategies: [], numTests: 1, ...redteam },
+    });
+    await expect(doGenerateRedteam(files)).rejects.toThrow('Invalid redteam configuration');
+    expect(generation.synthesize).not.toHaveBeenCalled();
+  });
+
   it('includes the target’s agent card as untrusted data alongside the purpose', async () => {
     vi.mocked(providers.loadApiProviders).mockRestore();
     const agentCardUrl = 'https://agent.example.com/.well-known/agent-card.json';

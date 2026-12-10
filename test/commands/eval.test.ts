@@ -1384,6 +1384,37 @@ describe('preflight', () => {
     })),
   };
 
+  it('clears redteam concurrency when a required key is missing', async () => {
+    for (const name of ['OPENAI_API_KEY', 'KEY_A', 'KEY_B']) {
+      vi.stubEnv(name, undefined);
+    }
+    await expect(run({}, { ...config, redteam: { maxConcurrency: 3 } })).rejects.toMatchObject({
+      name: 'EvalRunError',
+      exitCode: 1,
+      message: expect.stringContaining('Missing required API keys'),
+    });
+    expect(cliState.maxConcurrency).toBeUndefined();
+    expect(process.exitCode).toBeUndefined();
+  });
+
+  it.each([
+    { maxConcurrency: 0 },
+    {
+      contexts: [
+        { id: 'shared', maxConcurrency: 1 },
+        { id: 'shared', maxConcurrency: 2 },
+      ],
+    },
+  ])('rejects invalid redteam limits before evaluating %j', async (redteam) => {
+    const call = vi.spyOn(EchoProvider.prototype, 'callApi');
+    await expect(run({}, { redteam })).rejects.toMatchObject({
+      name: 'EvalRunError',
+      exitCode: 1,
+      message: expect.stringContaining('Invalid redteam configuration'),
+    });
+    expect(call).not.toHaveBeenCalled();
+  });
+
   it('reports labeled missing keys to the library and CLI with actionable remedies', async () => {
     for (const name of ['OPENAI_API_KEY', 'KEY_A', 'KEY_B']) {
       vi.stubEnv(name, undefined);

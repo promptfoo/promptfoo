@@ -4,6 +4,7 @@ import path from 'node:path';
 
 import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { enableCache, isCacheEnabled } from '../../../src/cache';
+import cliState from '../../../src/cliState';
 import logger from '../../../src/logger';
 import { runDbMigrations } from '../../../src/migrate';
 import Eval from '../../../src/models/eval';
@@ -247,6 +248,21 @@ it('caches separate repeats with command defaults and gives explicit CLI options
     showProgressBar: true,
   });
   expect(await outputs(result)).toEqual(['3']);
+});
+
+it('caps the provider hint at the redteam ceiling and clears it after evaluation', async () => {
+  const hints: Array<number | undefined> = [];
+  vi.spyOn(EchoProvider.prototype, 'callApi').mockImplementation(async () => {
+    hints.push(cliState.maxConcurrency);
+    return { output: 'ok' };
+  });
+  const result = await run(
+    { evaluateOptions: { maxConcurrency: 9 }, redteam: { maxConcurrency: 3 }, tests: [tests[0]] },
+    { maxConcurrency: 7 },
+  );
+  expect(result.runtimeOptions?.maxConcurrency).toBe(3);
+  expect(hints).toEqual([3]);
+  expect(cliState.maxConcurrency).toBeUndefined();
 });
 
 function observeTargets() {
