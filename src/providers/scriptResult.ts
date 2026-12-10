@@ -1,4 +1,5 @@
 import logger from '../logger';
+import { withResponseCacheMetadata } from './shared';
 
 import type { CallApiContextParams, ProviderOptions } from '../types/providers';
 
@@ -53,21 +54,13 @@ export function applyCachedCallApiMetadata(
   }
 
   logger.debug(`${language}Provider setting cached=true for cached ${apiType} result`);
-  parsedResult.cached = true;
-
-  if (parsedResult.tokenUsage) {
-    const total = parsedResult.tokenUsage.total || 0;
-    parsedResult.tokenUsage = {
-      cached: total,
-      total,
-      numRequests: parsedResult.tokenUsage.numRequests ?? 1,
-    };
-    logger.debug(
-      `Updated token usage for cached result: ${JSON.stringify(parsedResult.tokenUsage)}`,
-    );
+  const cachedResult = withResponseCacheMetadata(parsedResult, true);
+  if (cachedResult.tokenUsage && parsedResult.tokenUsage?.numRequests !== undefined) {
+    // A script can represent multiple logical model calls. Cache replay clears
+    // incurred usage, but aggregation still needs the original logical count.
+    cachedResult.tokenUsage.numRequests = parsedResult.tokenUsage.numRequests;
   }
-
-  return parsedResult;
+  return cachedResult;
 }
 
 export function validateScriptResult(
