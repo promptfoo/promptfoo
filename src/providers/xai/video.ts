@@ -64,16 +64,7 @@ export function resolveVideoModel(modelName: string): XaiVideoModel {
   return VIDEO_MODEL_ALIASES[modelName] ?? (modelName as XaiVideoModel);
 }
 
-export type XaiVideoAspectRatio =
-  | '16:9'
-  | '4:3'
-  | '1:1'
-  | '9:16'
-  | '3:4'
-  | '3:2'
-  | '2:3'
-  | '21:9'
-  | '5:2';
+export type XaiVideoAspectRatio = (typeof VALID_ASPECT_RATIOS)[number];
 
 export type XaiVideoResolution = '1080p' | '720p' | '480p';
 
@@ -164,8 +155,7 @@ const PROVIDER_NAME = 'xAI Video';
 const DEFAULT_MODEL: XaiVideoModel = 'grok-imagine-video';
 const DEFAULT_API_BASE_URL = 'https://api.x.ai/v1';
 
-/** Valid aspect ratios for Grok Imagine. Every video model accepts 21:9 and 5:2 (verified live 2026-11-20). */
-const VALID_ASPECT_RATIOS: readonly XaiVideoAspectRatio[] = [
+const VALID_ASPECT_RATIOS = [
   '16:9',
   '4:3',
   '1:1',
@@ -183,11 +173,7 @@ const GROK_IMAGINE_VIDEO_15_MODELS = new Set<string>([
   'grok-imagine-video-1.5-2026-05-30',
 ]);
 
-/**
- * Lower-priced Video 1.5 variant. It supports text-to-video and image-to-video only:
- * xAI rejects `reference_images`, `reference_audios`, and video edits for it
- * (verified live 2026-11-20). Its 1080p output is upscaled from 720p.
- */
+/** Lite supports only text and starting images. Its 1080p output is upscaled from 720p. */
 const GROK_IMAGINE_VIDEO_15_LITE_MODEL: XaiVideoModel = 'grok-imagine-video-1.5-lite';
 
 /** Valid resolutions for the legacy and 1.5 Grok Imagine video families. */
@@ -205,11 +191,7 @@ const DEFAULT_RESOLUTION: XaiVideoResolution = '720p';
 const MIN_DURATION = 1;
 const MAX_DURATION = 15;
 const LEGACY_MAX_REFERENCE_DURATION = 10;
-/**
- * Documented reference-image caps. xAI counts only `reference_images` (a Video 1.5 starting
- * `image` is extra). The API currently enforces 14 for both models; the legacy model keeps its
- * documented limit of 7.
- */
+/** A starting image does not count toward the reference-image limit on Video 1.5. */
 const LEGACY_MAX_REFERENCE_IMAGES = 7;
 const VIDEO_15_MAX_REFERENCE_IMAGES = 14;
 const MAX_REFERENCE_AUDIOS = 3;
@@ -223,7 +205,6 @@ const VIDEO_15_COST_PER_SECOND: Record<XaiVideoResolution, number> = {
   '720p': 0.14,
   '480p': 0.08,
 };
-/** From xAI's model and pricing pages, matching live `usage.cost_in_usd_ticks` (2026-11-20). */
 const VIDEO_15_LITE_COST_PER_SECOND: Record<XaiVideoResolution, number> = {
   '1080p': 0.14,
   '720p': 0.03,

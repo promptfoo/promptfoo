@@ -11,14 +11,16 @@ This example demonstrates video generation using xAI's Grok Imagine API.
 
 ## Models
 
-| Provider ID                             | Price per second |
-| --------------------------------------- | ---------------- |
-| `xai:video:grok-imagine-video`          | $0.050           |
-| `xai:video:grok-imagine-video-1.5`      | $0.080           |
-| `xai:video:grok-imagine-video-1.5-lite` | $0.020           |
+Output prices per second depend on the resolution. This example uses 720p.
 
-`grok-imagine-video-1.5` is the latest video model. Its `grok-imagine-video-1.5-preview` and `grok-imagine-video-1.5-2026-05-30` aliases resolve to the same model and are billed at the same rate.
-`grok-imagine-video-1.5-lite` is the lowest-priced option and supports text-to-video and image-to-video only.
+| Provider ID                             | 480p  | 720p (default) | 1080p         |
+| --------------------------------------- | ----- | -------------- | ------------- |
+| `xai:video:grok-imagine-video`          | $0.05 | $0.07          | Not supported |
+| `xai:video:grok-imagine-video-1.5`      | $0.08 | $0.14          | $0.25         |
+| `xai:video:grok-imagine-video-1.5-lite` | $0.02 | $0.03          | $0.14         |
+
+The `grok-imagine-video-1.5-preview` and `grok-imagine-video-1.5-2026-05-30` aliases use the same rates as `grok-imagine-video-1.5`.
+Lite supports text-to-video and image-to-video only. Image inputs cost $0.01 each on 1.5 and Lite, or $0.002 each on the legacy model.
 
 ## Setup
 
@@ -40,7 +42,7 @@ npx promptfoo@latest eval
 | -------------- | ------ | ------- | ------------------------------------------------------------- |
 | `duration`     | number | 8       | Video length in seconds (1-15)                                |
 | `aspect_ratio` | string | 16:9    | Aspect ratio (16:9, 4:3, 1:1, 9:16, 3:4, 3:2, 2:3, 21:9, 5:2) |
-| `resolution`   | string | 720p    | Output resolution (720p, 480p)                                |
+| `resolution`   | string | 720p    | 480p or 720p; 1.5 and Lite also support 1080p                 |
 
 ## Advanced Features
 
@@ -73,7 +75,7 @@ prompts:
 
 ### Reference-to-Video
 
-Guide the generated video with up to seven reference images:
+Guide the legacy model with up to seven reference images:
 
 ```yaml
 providers:
@@ -85,10 +87,10 @@ providers:
       duration: 10
 ```
 
-`reference_images` cannot be combined with `image` or `video`, and reference-guided videos are limited to 10 seconds.
+On the legacy model, `reference_images` cannot be combined with `image` or `video`, and reference-guided videos are limited to 10 seconds.
 
-Grok Imagine Video 1.5 also supports reference-to-video with up to 14 images and three preset
-voices. Its reference-to-video duration can be up to 15 seconds and its resolution is capped at
+Grok Imagine Video 1.5 also supports reference-to-video with up to 14 reference images and three preset
+voices. A starting image does not count toward that limit. Its reference-to-video duration can be up to 15 seconds and its resolution is capped at
 720p:
 
 ```yaml
