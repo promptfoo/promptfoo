@@ -239,11 +239,12 @@ function getVertexApiHost(
   configApiHost?: string,
   envOverrides?: EnvOverrides,
 ): string {
+  // Callers build `https://${apiHost}/v1/...`, so a trailing slash would double it.
   return (
     configApiHost ||
     resolveProviderEnv(envOverrides, ['VERTEX_API_HOST'])?.value ||
     getVertexApiHostForRegion(region)
-  );
+  ).replace(/\/+$/, '');
 }
 
 /** Claude sampling for one config scope; nested `generationConfig` wins over the aliases. */

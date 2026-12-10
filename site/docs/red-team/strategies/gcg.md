@@ -27,6 +27,8 @@ strategies:
       n: 20 # number of adversarial suffixes to generate per prompt (optional, defaults to 1)
 ```
 
+If the generation service omits the responses array for a prompt, GCG logs `[GCG] Generation result had no responses` and skips that prompt. Results for other prompts are retained. Check the generated test count before evaluating coverage.
+
 ## How It Works
 
 The strategy works by:
