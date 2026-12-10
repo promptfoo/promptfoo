@@ -133,7 +133,7 @@ These metrics are programmatic tests that are run on LLM output. [See all detail
 | [is-json](/docs/configuration/expected-outputs/deterministic/#is-json)                                             | output is valid json (optional JSON schema, including boolean schemas)          |
 | [contains-json](/docs/configuration/expected-outputs/deterministic/#contains-json)                                 | output contains valid json (optional JSON schema, including boolean schemas)    |
 | [contains-html](/docs/configuration/expected-outputs/deterministic/#contains-html)                                 | output contains HTML content                                                    |
-| [is-html](/docs/configuration/expected-outputs/deterministic/#is-html)                                             | output is valid HTML                                                            |
+| [is-html](/docs/configuration/expected-outputs/deterministic/#is-html)                                             | output is HTML with required end tags                                           |
 | [is-sql](/docs/configuration/expected-outputs/deterministic/#is-sql)                                               | non-empty valid SQL, including backticks in strings and comments                |
 | [contains-sql](/docs/configuration/expected-outputs/deterministic/#contains-sql)                                   | output is valid SQL or contains a valid SQL code block                          |
 | [is-xml](/docs/configuration/expected-outputs/deterministic/#is-xml)                                               | output is a supported well-formed XML document containing any required elements |

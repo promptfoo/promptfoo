@@ -53,7 +53,7 @@ describe('is-html', () => {
     '<head></head>',
     '<body>x</body>',
     '<BODY attr="val">x</BODY>',
-    '<body/>',
+    '<body></body>',
   ])('recognizes elements supplied by the author in %s', async (output) => {
     expect((await grade('is-html', output)).pass).toBe(true);
   });
@@ -112,4 +112,125 @@ it('applies the HTML limit to UTF-16 code units before trimming', async () => {
   expect((await grade('contains-html', document)).pass).toBe(true);
   expect((await grade('contains-html', document + 'x')).pass).toBe(false);
   expect((await grade('contains-html', ' ' + document)).pass).toBe(false);
+});
+
+describe('required HTML end tags', () => {
+  const unclosedExamples = [
+    '<div>Unclosed div',
+    '<!DOCTYPE html><html><body><main><h1>Title</h1><p>Truncated',
+    '<span>unclosed inline',
+    '<div />',
+    '<p />',
+    '<ul><li /></ul>',
+    '<body/>',
+    // Tag names colliding with Object.prototype members must not be exempted
+    // by an inherited "rule".
+    '<constructor><div></div>',
+    '<tostring><div></div>',
+  ];
+  it.each([
+    ...unclosedExamples,
+    '<svg><circle></svg>',
+    '<template><div>truncated</template>',
+    '<table><thead><tr><th>x</th></tr></table>',
+  ])('rejects %s', async (html) => {
+    expect(await grade('is-html', html)).toMatchObject({
+      pass: false,
+      reason: expect.stringMatching(/not closed/),
+    });
+  });
+  const stillValid = [
+    '<p>one<p>two',
+    '<ul><li>a<li>b</ul>',
+    '<table><tr><td>a<td>b</table>',
+    '<table><thead><tr><th>x</th><tbody><tr><td>y</td></table>',
+    '<p>x<div>y</div><span>z</span>',
+    '<br>',
+    '<img src="x.png">',
+    '<svg><circle r="1"/></svg>',
+    '<div>' + '<p>x'.repeat(20000) + '</div>',
+  ];
+  it('accepts legal omissions, void tags and self-closing SVG', async () => {
+    for (const html of stillValid) {
+      expect((await grade('is-html', html)).pass).toBe(true);
+    }
+  });
+  const cases: Array<[string, boolean, string]> = [
+    // p: omissible before a block element or at end of parent.
+    ['<div><p>a<div>b</div></div>', true, 'p before block'],
+    ['<div><p>a</div>', true, 'p at end of parent'],
+    ['<div><p>a</p><span>b</span></div>', true, 'explicit p'],
+    ['<div><p>one<span>two</span></div>', true, 'span nests inside open p'],
+    ['<p>x<div>y</div><span>z</span>', true, 'p followed by block, other element later'],
+    ['<p>x<dialog>y</dialog>', true, 'p before dialog (in the spec list)'],
+    ['<p>x<search>y</search>', true, 'p before search (in the spec list)'],
+    // li: omissible before li or at end of parent.
+    ['<ul><li>a<li>b</ul>', true, 'li before li'],
+    ['<ul><li>a</ul>', true, 'li at end of parent'],
+    ['<ul><li>a</li><li>b</li></ul>', true, 'explicit li'],
+    // dt/dd: omissible before dt/dd or at end of parent.
+    ['<dl><dt>a<dd>b</dl>', true, 'dt before dd'],
+    ['<dl><dt>a</dl>', false, 'final dt requires an explicit end tag'],
+    ['<del><p>x</del>', false, 'p at end of del'],
+    ['<del><p>x</p></del>', true, 'explicit p at end of del'],
+    ['<dl><dt>a</dt><dd>b</dd></dl>', true, 'explicit dt/dd'],
+    // rt/rp: omissible before rt/rp or at end of parent.
+    ['<ruby>x<rt>a<rp>b</ruby>', true, 'rt before rp'],
+    ['<ruby>x<rt>a</rt><rp>b</rp></ruby>', true, 'explicit rt/rp'],
+    // option/optgroup: omissible before option/optgroup or at end of parent.
+    ['<select><option>a<option>b</select>', true, 'option before option'],
+    ['<select><optgroup><option>a</select>', true, 'option/optgroup at end'],
+    ['<select><option>a</option></select>', true, 'explicit option'],
+    ['<select><option>a<hr><option>b</select>', true, 'option before hr'],
+    [
+      '<select><optgroup label="x"><option>a</option><hr><option>b</select>',
+      true,
+      'optgroup before hr',
+    ],
+    // thead: omissible only before tbody/tfoot.
+    ['<table><thead><tr><th>x</th><tbody><tr><td>y</td></table>', true, 'thead before tbody'],
+    ['<table><thead><tr><th>x</th></tr></table>', false, 'thead at end of table'],
+    ['<table><thead><tr><th>x</th></tr></thead></table>', true, 'explicit thead'],
+    // tbody: omissible before tbody/tfoot or at end of parent.
+    [
+      '<table><tbody><tr><td>a</td></tr><tbody><tr><td>b</td></tr></table>',
+      true,
+      'tbody before tbody',
+    ],
+    // tfoot: omissible only at end of parent.
+    [
+      '<table><tbody><tr><td>a</td></tr></tbody><tfoot><tr><td>b</td></tr></table>',
+      true,
+      'tfoot at end of table',
+    ],
+    // tr/td/th: omissible before same-family sibling or at end of parent.
+    ['<table><tr><td>a<td>b</table>', true, 'td before td'],
+    ['<table><thead><tr><th>a<th>b</thead></table>', true, 'th before th'],
+    ['<table><tr><td>a</td></tr></table>', true, 'explicit tr/td'],
+    // colgroup/caption: omissible when not followed by whitespace or a comment
+    // (approximated as: followed by an element, or nothing follows).
+    ['<table><colgroup><col><tr><td>x</td></tr></table>', true, 'colgroup before tr'],
+    ['<table><colgroup><col></table>', true, 'colgroup at end'],
+    ['<table><caption>cap<tr><td>x</td></tr></table>', true, 'caption before tr'],
+    ['<table><caption>cap</table>', true, 'caption at end of table'],
+    ['<table><caption>cap</caption><tr><td>x</td></tr></table>', true, 'explicit caption'],
+    // template contents are traversed.
+    ['<template><div>ok</div></template>', true, 'closed div in template'],
+    // body end tag is omissible whenever not followed by a comment, even for
+    // an explicitly started empty body (spec locks this boundary).
+    ['<body>', true, 'empty explicit body'],
+    ['<html><body>', true, 'empty explicit html and body'],
+  ];
+  it.each(cases)('checks omissions for %s', async (html, expected, note) => {
+    expect((await grade('is-html', html)).pass, note).toBe(expected);
+  });
+  it.each([
+    ['<div><a href="/"><p>x</a></div>', false],
+    ['<div><a href="/"><p>x</p></a></div>', true],
+    ['<div><p>x<a href="/">y</a></div>', true],
+    ['<div><svg><circle r=1/></svg></div>', false],
+    ['<div><svg><circle r="1"/></svg></div>', true],
+  ] as const)('validates source end tags for %s', async (html, expected) => {
+    expect((await grade('is-html', html)).pass).toBe(expected);
+  });
 });
