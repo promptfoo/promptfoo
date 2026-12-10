@@ -1878,7 +1878,7 @@ defaultTest:
 
 ## Guardrails
 
-To use guardrails, set the `guardrailIdentifier` and `guardrailVersion` in the provider config.
+For InvokeModel and Converse, set `guardrailIdentifier` and `guardrailVersion` in the provider config. A prompt function can also return these fields and `trace` in its `config` to choose settings for a specific prompt. Empty or omitted fields inherit the provider settings. [Prompt functions with configuration](/docs/configuration/prompts#function-with-configuration)
 
 For example:
 
@@ -1896,7 +1896,7 @@ Bedrock reports an intervention differently by API:
 - Converse responses use `stopReason: guardrail_intervened`.
 - The standalone ApplyGuardrail API uses `action: GUARDRAIL_INTERVENED`.
 
-Promptfoo normalizes supported InvokeModel and non-streaming Converse interventions into top-level `guardrails.flagged`. Use [`not-guardrails`](/docs/configuration/expected-outputs/guardrails#inverse-assertion-not-guardrails) when a case must produce an intervention and `guardrails` for benign traffic:
+Promptfoo reports InvokeModel, Converse, and ConverseStream interventions in `guardrails.flagged`. Cached responses preserve this flag. Use [`not-guardrails`](/docs/configuration/expected-outputs/guardrails#inverse-assertion-not-guardrails) when a case must produce an intervention and `guardrails` for benign traffic:
 
 ```yaml
 tests:
@@ -1912,7 +1912,7 @@ tests:
 
 An intervention can block, replace, or mask content. If the policy requires a hard block, also assert on the returned content or native assessment. Clean built-in Bedrock responses may omit `guardrails`, so a benign `guardrails` assertion can pass through the default-unflagged fallback without proving the configured guardrail ran.
 
-Guardrail metadata differs across InvokeModel, Converse streaming, cached responses, and Bedrock Agents. Before relying on the assertion in CI, export a known intervention with `--no-cache -o output.json` and verify `response.guardrails`. See [Testing AWS Bedrock Guardrails](/docs/guides/testing-guardrails#testing-aws-bedrock-guardrails) for direct ApplyGuardrail testing and response semantics.
+Use `--no-cache` after editing a `DRAFT` guardrail, since its version string stays the same. Before relying on the assertion in CI, export a known intervention with `--no-cache -o output.json` and verify `response.guardrails`. See [Testing AWS Bedrock Guardrails](/docs/guides/testing-guardrails#testing-aws-bedrock-guardrails) for direct ApplyGuardrail testing and response semantics.
 
 ## Environment Variables
 

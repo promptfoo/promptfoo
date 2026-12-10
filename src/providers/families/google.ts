@@ -9,9 +9,6 @@ const NATIVE_INTERACTIONS_MODELS = new Set([
   GEMINI_ROBOTICS_STANDARD_MODEL,
 ]);
 
-// Chat models that also accept google:interactions: but default to generateContent.
-const INTERACTIONS_OPT_IN_MODELS = new Set(['gemini-4-argon', 'gemini-4-hydrogen']);
-
 function isLiveOnlyModel(modelName: string): boolean {
   return (
     modelName === 'gemini-3.5-live-translate-preview' ||
@@ -111,9 +108,12 @@ export const googleProviderFactories: ProviderFactory[] = [
         ? splits.slice(2).join(':')
         : splits.slice(1).join(':');
       validateGoogleModelRoute(routedModelName, explicitServiceType);
+      const { PREFER_INTERACTIONS_MODELS, VERTEX_INTERACTIONS_MODELS } = await import(
+        '../google/routing'
+      );
       if (
         explicitServiceType === 'interactions' &&
-        !['gemini-omni-flash-preview', 'gemini-omni-1.1-flash-preview'].includes(routedModelName)
+        !VERTEX_INTERACTIONS_MODELS.has(routedModelName)
       ) {
         throw new Error(
           `The Vertex Interactions provider does not support model "${routedModelName}".`,
@@ -124,6 +124,7 @@ export const googleProviderFactories: ProviderFactory[] = [
           ? splits.slice(2).join(':')
           : splits.slice(1).join(':');
       if (
+        explicitServiceType === 'interactions' ||
         modelName === 'gemini-omni-flash-preview' ||
         modelName === 'gemini-omni-1.1-flash-preview' ||
         modelName === GEMINI_ROBOTICS_STANDARD_MODEL
@@ -160,14 +161,17 @@ export const googleProviderFactories: ProviderFactory[] = [
         });
       }
       const { VertexChatProvider, VertexEmbeddingProvider } = await import('../google/vertex');
-      if (firstPart === 'chat') {
-        return new VertexChatProvider(splits.slice(2).join(':'), providerOptions);
-      }
       if (firstPart === 'embedding' || firstPart === 'embeddings') {
         return new VertexEmbeddingProvider(splits.slice(2).join(':'), providerOptions);
       }
-      // Default to chat provider
-      return new VertexChatProvider(splits.slice(1).join(':'), providerOptions);
+      const pinned = firstPart === 'chat';
+      const pinnedId =
+        pinned && PREFER_INTERACTIONS_MODELS.has(modelName) ? providerPath : undefined;
+      return new VertexChatProvider(modelName, {
+        ...providerOptions,
+        id: providerOptions.id ?? pinnedId,
+        preferInteractions: !pinned,
+      });
     },
   },
   {
@@ -205,10 +209,27 @@ export const googleProviderFactories: ProviderFactory[] = [
         }
         validateGoogleModelRoute(modelName, serviceType, splits[0]);
 
+        if (serviceType === 'chat') {
+          if (!modelName) {
+            throw new Error(`Missing model name. Use ${splits[0]}:chat:<model>.`);
+          }
+          if (NATIVE_INTERACTIONS_MODELS.has(modelName)) {
+            throw new Error(
+              `Model "${modelName}" requires Interactions. Use ${splits[0]}:${modelName}.`,
+            );
+          }
+          const { AIStudioChatProvider } = await import('../google/ai.studio');
+          return new AIStudioChatProvider(modelName, {
+            ...providerOptions,
+            id: providerOptions.id ?? providerPath,
+          });
+        }
+
         if (serviceType === 'interactions') {
+          const { AI_STUDIO_INTERACTIONS_TEXT_MODELS } = await import('../google/routing');
           if (
             !NATIVE_INTERACTIONS_MODELS.has(modelName) &&
-            !INTERACTIONS_OPT_IN_MODELS.has(modelName)
+            !AI_STUDIO_INTERACTIONS_TEXT_MODELS.has(modelName)
           ) {
             throw new Error(
               `The Gemini Interactions provider does not support model "${modelName}".`,
@@ -279,7 +300,10 @@ export const googleProviderFactories: ProviderFactory[] = [
       }
 
       const { AIStudioChatProvider } = await import('../google/ai.studio');
-      return new AIStudioChatProvider(modelName, providerOptions);
+      return new AIStudioChatProvider(modelName, {
+        ...providerOptions,
+        preferInteractions: splits.length === 2,
+      });
     },
   },
 ];

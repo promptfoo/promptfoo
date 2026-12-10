@@ -34,6 +34,16 @@ describe('portable Gemini configuration', () => {
       {
         tools: [{ type: 'function', function: { name: 'lookup', parameters: { type: 'object' } } }],
       },
+      {
+        tools: [
+          {
+            type: 'function',
+            function: { name: 'lookup', strict: false, parameters: { type: 'object' } },
+          },
+          { type: 'function', function: { name: 'a', strict: true } },
+        ],
+      },
+      { tools: [{ type: 'function', function: { name: 'lookup', strict: null } }] },
       { tools: ['file://one.json', 'file://two.yaml'] },
       { tools: '{{ toolFile }}' },
       { tools: '{{ directory }}/{{ name }}.json' },
@@ -136,9 +146,10 @@ describe('portable Gemini configuration', () => {
       },
       true,
     ],
+    [{ id: 'google:chat:gemini-2.5-flash' }, true],
+    [{ id: 'palm:chat:gemini-4-argon' }, true],
     ...[
       'google:live:gemini-2.5-flash',
-      'google:chat:gemini-2.5-flash',
       'google:gemini-2.5-flash-image',
       'google:gemini-omni-flash-preview',
       'vertex:gemini-omni-1.1-flash-preview',
@@ -184,6 +195,7 @@ describe('portable Gemini configuration', () => {
       { generationConfig: { thinking_config: { thinking_level: 'invalid' } } },
       { generationConfig: { thinkingConfig: { includeThoughts: 'yes' } } },
       { tools: [{ functionDeclarations: [{ name: 4 }] }] },
+      { tools: [{ type: 'function', function: { name: 'lookup', strict: 'true' } }] },
     ].map((config): [unknown, boolean] => [{ id: 'google:gemini-2.5-flash', config }, false]),
     ...[
       { apiBaseUrl: 'https://proxy.example/google', apiKeyRequired: false },

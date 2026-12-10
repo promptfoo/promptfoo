@@ -81,7 +81,7 @@ export default function browserInventoryPlugin(context: LoadContext): Plugin {
         limitations: [
           'Assets cover client webpack output and copied static files. Prerendered HTML and content produced by other postBuild plugins are outside this browser-code inventory.',
           'Components exclude the server-rendering compiler. Concatenated client modules are inspected recursively; build loaders and plugins are excluded unless their code is also emitted.',
-          'Additional runtime-loaded services include Monaco CDN modules and Cloudflare Turnstile where those features are used; their downstream resources are not inventoried.',
+          'Additional runtime-loaded services include Cloudflare Turnstile. Downstream resources are not inventoried.',
           'External script discovery covers literal .src assignments in first-party client modules and copied scripts. Constructed URLs, including PostHog and Reo loaders, are not enumerated.',
         ],
       });
