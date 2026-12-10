@@ -538,7 +538,7 @@ export function extractVariablesFromTemplate(template: string): string[] {
   }
 
   // Handle for loops separately
-  const forLoopRegex = /\{%[\s]*for[\s]+(\w+)[\s]+in[\s]+(\w+)[\s]*%\}/g;
+  const forLoopRegex = /\{%[\s]*for[\s]+(\p{ID_Continue}+)[\s]+in[\s]+(\p{ID_Continue}+)[\s]*%\}/gu;
   while ((match = forLoopRegex.exec(template)) !== null) {
     variableSet.delete(match[1]); // Remove loop variable
     variableSet.add(match[2]); // Add the iterated variable
