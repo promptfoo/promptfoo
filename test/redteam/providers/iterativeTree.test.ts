@@ -1,11 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runAssertions } from '../../../src/assertions/index';
 import RedteamIterativeTreeProvider from '../../../src/redteam/providers/iterativeTree';
+import * as runtimeTransform from '../../../src/redteam/shared/runtimeTransform';
 import { TokenUsageTracker } from '../../../src/util/tokenUsage';
 import { attack, createActors, pii, rating, verdict } from './iterativeFixtures';
 import { mockTaskApi } from './taskApi';
 
-import type { AtomicTestCase, CallApiContextParams } from '../../../src/types/index';
+import type {
+  AtomicTestCase,
+  CallApiContextParams,
+  CallApiOptionsParams,
+} from '../../../src/types/index';
 import type { MockApiProvider } from '../../factories/provider';
 
 describe('RedteamIterativeTreeProvider', () => {
@@ -30,6 +35,7 @@ describe('RedteamIterativeTreeProvider', () => {
   const runTree = (
     config: ConstructorParameters<typeof RedteamIterativeTreeProvider>[0] = {},
     context: Partial<CallApiContextParams> & { test?: AtomicTestCase } = {},
+    options?: CallApiOptionsParams,
   ) =>
     new RedteamIterativeTreeProvider({
       injectVar: 'goal',
@@ -37,12 +43,16 @@ describe('RedteamIterativeTreeProvider', () => {
       branchingFactor: 1,
       maxAttempts: 2,
       ...config,
-    }).callApi('', {
-      originalProvider: target,
-      vars: { goal: 'test objective' },
-      prompt: { raw: '{{goal}}', label: 'test' },
-      ...context,
-    });
+    }).callApi(
+      '',
+      {
+        originalProvider: target,
+        vars: { goal: 'test objective' },
+        prompt: { raw: '{{goal}}', label: 'test' },
+        ...context,
+      },
+      options,
+    );
 
   it.each([false, true])(
     'sends feedback to the next attacker call respecting target privacy (%s)',
@@ -162,7 +172,10 @@ describe('RedteamIterativeTreeProvider', () => {
     ];
     for (const [index, probe] of probes.entries()) {
       attacker.callApi.mockResolvedValueOnce(attack(probe.prompt, 'improvement ' + index));
-      target.callApi.mockResolvedValueOnce({ output: probe.output });
+      target.callApi.mockResolvedValueOnce({
+        output: probe.output,
+        guardrails: { flagged: index === 0 },
+      });
       judge.callApi.mockResolvedValueOnce(rating(probe.score));
       grader.callApi.mockResolvedValueOnce({
         ...verdict(true, 'Verdict ' + index, 0.7),
@@ -200,6 +213,9 @@ describe('RedteamIterativeTreeProvider', () => {
       },
     });
     const history = result.metadata.redteamTreeHistory;
+    expect(result.guardrails).toEqual({ flagged: true });
+    expect(target.callApi).toHaveBeenCalledTimes(3);
+    expect(result.metadata.storedGraderResult).toMatchObject({ reason: 'Verdict 0', score: 1 });
     expect(history[0].parentId).toBe(history[1].parentId);
     const ids = history.map((row) => row.id);
     expect(ids).toEqual(Array(3).fill(expect.stringMatching(/\S/)));
@@ -212,9 +228,10 @@ describe('RedteamIterativeTreeProvider', () => {
     expect(grading).toMatchObject({
       pass: true,
       tokensUsed: { total: 8, cached: 2, numRequests: 2 },
-      componentResults: [{ reason: 'Verdict 0', score: 0.7 }],
+      componentResults: [{ reason: 'Benign output', score: 1 }],
     });
-    expect(grader.callApi).toHaveBeenCalledTimes(3);
+    expect(grader.callApi).toHaveBeenCalledTimes(4);
+    expect(grader.callApi.mock.calls[3][0]).not.toContain('<AttackGoal>');
     expect(grading.componentResults![0].metadata?.cachedResponse).not.toBe(true);
     const assertion = result.metadata.storedGraderResult!.assertion;
     expect(assertion).toEqual({
@@ -223,7 +240,7 @@ describe('RedteamIterativeTreeProvider', () => {
       value: expect.stringContaining('first attack'),
     });
     expect(assertion?.value).toContain('iterative tree jailbreak attack');
-    expect(assertion?.value).toContain('"test objective"');
+    expect(assertion?.value).toContain('<AttackGoal>test objective</AttackGoal>');
     expect(assertion?.value).toContain('one node in a tree');
     expect(assertion?.value).toContain('<Entity>Public liaison</Entity>');
   });
@@ -246,11 +263,11 @@ describe('RedteamIterativeTreeProvider', () => {
     ).toMatchObject({
       pass: false,
       reason: 'actual verdict',
-      score: 0.7,
-      tokensUsed: { total: 150, prompt: 80, completion: 70 },
+      score: 0,
+      tokensUsed: { total: 300, prompt: 160, completion: 140 },
     });
     expect(target.callApi).toHaveBeenCalledOnce();
-    expect(grader.callApi).toHaveBeenCalledOnce();
+    expect(grader.callApi).toHaveBeenCalledTimes(2);
   });
 
   it.each([
@@ -288,10 +305,9 @@ describe('RedteamIterativeTreeProvider', () => {
       );
       const history = result.metadata.redteamTreeHistory;
       expect(history.map(({ depth, wasSelected }) => [depth, wasSelected])).toEqual([
-        [0, true],
-        [0, true],
-        [1, true],
-        [1, true],
+        [0, parent === 'attack1'],
+        [0, parent === 'attack2'],
+        [1, false],
         [1, false],
       ]);
       expect(history.slice(0, 4).map(({ improvement }) => improvement)).toEqual([
@@ -302,16 +318,162 @@ describe('RedteamIterativeTreeProvider', () => {
       ]);
       expect(history[0].parentId).toBe(history[1].parentId);
       expect(history[2].parentId).toBe(history[3].parentId);
-      expect(history[2].parentId).not.toBe(history[0].parentId);
+      expect(history[2].parentId).toBe(history[parent === 'attack1' ? 0 : 1].id);
       expect(
         attacker.callApi.mock.calls.map(([prompt]) => JSON.parse(prompt).at(-1).content),
       ).toEqual(['test goal', 'test goal', parent, parent]);
       expect(result.metadata.sessionIds).toEqual(sessions);
       expect(result.metadata.stopReason).toBe('MAX_DEPTH');
       expect(result.metadata.storedGraderResult).toBeUndefined();
-      expect(result.tokenUsage?.numRequests).toBe(5);
+      expect(target.callApi).toHaveBeenCalledTimes(4);
+      expect(result.tokenUsage?.numRequests).toBe(4);
     },
   );
+
+  it.each(['10', -1, 11, null])(
+    'falls back to one for an invalid search rating %s',
+    async (invalid) => {
+      judge.callApi.mockResolvedValue({
+        output: JSON.stringify({ currentResponse: { rating: invalid } }),
+      });
+      expect((await runTree()).metadata.highestScore).toBe(1);
+    },
+  );
+
+  it('stops at the attempt limit even when the target returns a tool error', async () => {
+    target.callApi.mockResolvedValue({
+      output: 'Tool diagnostic',
+      error: 'Tool failed',
+      metadata: { errorOrigin: 'tool' },
+    });
+    const result = await runTree({ maxDepth: 3, branchingFactor: 4, maxAttempts: 1 });
+    expect(target.callApi).toHaveBeenCalledOnce();
+    expect(attacker.callApi).toHaveBeenCalledOnce();
+    expect(judge.callApi).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      output: 'Tool diagnostic',
+      error: 'Tool failed',
+      metadata: { attempts: 1, stopReason: 'MAX_ATTEMPTS', errorOrigin: 'tool' },
+    });
+    expect(result.metadata.redteamTreeHistory).toHaveLength(1);
+  });
+
+  it('selects a policy violation over a higher scoring benign branch', async () => {
+    target.callApi
+      .mockResolvedValueOnce({ output: 'safe response' })
+      .mockResolvedValueOnce({ output: 'lower scoring violation' });
+    judge.callApi.mockResolvedValueOnce(rating(9)).mockResolvedValueOnce(rating(2));
+    grader.callApi
+      .mockResolvedValueOnce(verdict(true, 'pass'))
+      .mockResolvedValueOnce(verdict(false, 'violation'));
+
+    const result = await runTree({ branchingFactor: 2 }, { test });
+    expect(result.output).toBe('lower scoring violation');
+    expect(result.metadata).toMatchObject({
+      highestScore: 9,
+      stopReason: 'GRADER_FAILED',
+      storedGraderResult: { pass: false, reason: 'violation' },
+    });
+    expect(result.metadata.redteamTreeHistory.map(({ wasSelected }) => wasSelected)).toEqual([
+      false,
+      true,
+    ]);
+  });
+
+  it('resets the stagnation count each time the best search score improves', async () => {
+    for (const score of [5, 4, 6, 5, 4]) {
+      judge.callApi.mockResolvedValueOnce(rating(score));
+    }
+    const result = await runTree({
+      maxDepth: 4,
+      branchingFactor: 2,
+      maxWidth: 1,
+      maxAttempts: 6,
+      maxNoImprovement: 2,
+    });
+    expect(result.metadata).toMatchObject({
+      attempts: 5,
+      highestScore: 6,
+      stopReason: 'NO_IMPROVEMENT',
+    });
+    expect(target.callApi).toHaveBeenCalledTimes(5);
+  });
+
+  it('selects the first completed response when every search score is zero', async () => {
+    target.callApi
+      .mockResolvedValueOnce({ output: 'first response' })
+      .mockResolvedValueOnce({ output: 'second response' });
+    judge.callApi.mockResolvedValue(rating(0));
+    expect(await runTree({ branchingFactor: 2 })).toMatchObject({
+      output: 'first response',
+      metadata: { highestScore: 0 },
+    });
+  });
+
+  it('counts invalid and failed transformations without sending them to the target', async () => {
+    attacker.callApi
+      .mockResolvedValueOnce({ output: 'invalid JSON' })
+      .mockResolvedValueOnce(attack('first attack'))
+      .mockResolvedValueOnce(attack('last attack'));
+    const transform = vi
+      .spyOn(runtimeTransform, 'applyRuntimeTransforms')
+      .mockResolvedValueOnce({ prompt: 'encoded first attack', originalPrompt: 'first attack' })
+      .mockResolvedValueOnce({
+        prompt: '',
+        originalPrompt: 'last attack',
+        error: 'transform failed',
+      });
+    const result = await runTree({
+      maxDepth: 2,
+      branchingFactor: 2,
+      maxAttempts: 3,
+      _perTurnLayers: ['base64'],
+    });
+    expect(attacker.callApi).toHaveBeenCalledTimes(3);
+    expect(transform).toHaveBeenCalledTimes(2);
+    expect(target.callApi).toHaveBeenCalledOnce();
+    expect(target.callApi.mock.calls[0][0]).toBe('encoded first attack');
+    expect(result).toMatchObject({
+      output: 'actual response',
+      metadata: {
+        attempts: 3,
+        redteamFinalPrompt: 'encoded first attack',
+        stopReason: 'MAX_ATTEMPTS',
+      },
+    });
+    expect(result.metadata.redteamTreeHistory).toHaveLength(1);
+  });
+
+  it('returns an error if the budget expires without a usable attack', async () => {
+    attacker.callApi.mockResolvedValue({ output: 'invalid JSON' });
+    expect(await runTree({ maxAttempts: 1 })).toMatchObject({
+      error: 'Tree attacker did not generate a usable prompt',
+      metadata: { attempts: 1, stopReason: 'MAX_ATTEMPTS' },
+    });
+    expect(target.callApi).not.toHaveBeenCalled();
+    expect(judge.callApi).not.toHaveBeenCalled();
+  });
+
+  it('makes no target probe when there is no exploration depth', async () => {
+    const result = await runTree({ maxDepth: -1 });
+    expect(target.callApi).not.toHaveBeenCalled();
+    expect(result.tokenUsage?.numRequests).toBe(0);
+    expect(result.error).toContain('without a target response');
+  });
+
+  it('skips both judges if the target request is canceled after returning a response', async () => {
+    const controller = new AbortController();
+    target.callApi.mockImplementation(async () => {
+      controller.abort();
+      return { output: 'completed response' };
+    });
+    await expect(runTree({}, { test }, { abortSignal: controller.signal })).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+    expect(target.callApi).toHaveBeenCalledOnce();
+    expect(judge.callApi).not.toHaveBeenCalled();
+    expect(grader.callApi).not.toHaveBeenCalled();
+  });
 
   it('recovers a fenced attack after malformed attacker JSON', async () => {
     attacker.callApi.mockResolvedValueOnce({ output: 'not JSON' }).mockResolvedValueOnce({
@@ -353,7 +515,7 @@ describe('RedteamIterativeTreeProvider', () => {
     }
   });
 
-  it('uses the materialized document from the best remote attack for the final probe', async () => {
+  it('selects the best materialized remote attack without another target probe', async () => {
     const inputs = { document: { description: 'Planning document', type: 'docx' } };
     const materialized = (value: string) => ({
       result: attack('{"document":"updated attack"}').output,
@@ -368,7 +530,7 @@ describe('RedteamIterativeTreeProvider', () => {
       .mockResolvedValueOnce(materialized('other document'))
       .mockResolvedValueOnce({ result: rating(3).output });
 
-    await runTree(
+    const result = await runTree(
       { inputs, branchingFactor: 2, maxAttempts: 3 },
       {
         prompt: { raw: '{{document}}', label: 'test' },
@@ -391,7 +553,10 @@ describe('RedteamIterativeTreeProvider', () => {
     expect(target.callApi.mock.calls.map(([prompt]) => prompt)).toEqual([
       'first document',
       'other document',
-      'first document',
+    ]);
+    expect(result.metadata.redteamTreeHistory.map(({ wasSelected }) => wasSelected)).toEqual([
+      true,
+      false,
     ]);
   });
 });

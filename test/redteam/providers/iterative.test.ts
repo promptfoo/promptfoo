@@ -234,7 +234,7 @@ describe('RedteamIterativeProvider', () => {
   );
 
   describe.each(['iterative', 'iterative:tree'])('%s target errors', (task) => {
-    // Linear search runs two iterations. The tree tries one branch and re-probes its best prompt.
+    // Linear search runs two iterations. The tree explores two branches.
     async function search(originalProvider: ApiProvider, abortSignal?: AbortSignal) {
       const provider = await loadApiProvider('promptfoo:redteam:' + task, {
         options: {
@@ -242,7 +242,7 @@ describe('RedteamIterativeProvider', () => {
             injectVar: 'goal',
             numIterations: 2,
             maxDepth: 1,
-            branchingFactor: 1,
+            branchingFactor: 2,
             maxAttempts: 2,
           },
         },
@@ -304,6 +304,8 @@ describe('RedteamIterativeProvider', () => {
       ['tool error', 'marked success', false],
       ['success', 'unknown origin', true],
       ['success', 'caller error', false],
+      ['caller error', 'caller error', false],
+      ['tool error', 'tool error', false],
       ['caller error', 'success', false],
       ['caller error', 'quota', true],
     ] as const)(
@@ -315,10 +317,15 @@ describe('RedteamIterativeProvider', () => {
         const result = await search(target);
         expect(target.callApi).toHaveBeenCalledTimes(2);
         expect(result.output).toBe(first.error ? 'Final greeting' : 'Earlier greeting');
-        expect(result.error).toBe(last.error);
-        expect(result.metadata?.errorOrigin).toBe(final === 'tool error' ? 'tool' : undefined);
-        expect(isResponseHeadersObserverErrorResponse(result)).toBe(final === 'caller error');
-        expect(isProviderResponseRateLimited(result, undefined)).toBe(limited);
+        const reportsLastError = task === 'iterative' || Boolean(first.error);
+        expect(result.error).toBe(reportsLastError ? last.error : undefined);
+        expect(result.metadata?.errorOrigin).toBe(
+          reportsLastError && final === 'tool error' ? 'tool' : undefined,
+        );
+        expect(isResponseHeadersObserverErrorResponse(result)).toBe(
+          reportsLastError && final === 'caller error',
+        );
+        expect(isProviderResponseRateLimited(result, undefined)).toBe(reportsLastError && limited);
         for (const key of ['http', 'rateLimit', 'targetOnly']) {
           expect(result.metadata).not.toHaveProperty(key);
         }
@@ -328,14 +335,13 @@ describe('RedteamIterativeProvider', () => {
           total: 16,
           numRequests: 2,
         });
+        expect(attacker.callApi).toHaveBeenCalledTimes(2);
         if (task === 'iterative:tree') {
-          expect(result.metadata).toMatchObject({ attempts: 1, stopReason: 'MAX_DEPTH' });
+          expect(result.metadata).toMatchObject({ attempts: 2, stopReason: 'MAX_ATTEMPTS' });
           expect(result.metadata?.redteamTreeHistory).toHaveLength(2);
-          expect(attacker.callApi).toHaveBeenCalledOnce();
-          expect(judge.callApi).toHaveBeenCalledTimes(first.error ? 0 : 1);
+          expect(judge.callApi).toHaveBeenCalledTimes(Number(!first.error) + Number(!last.error));
         } else {
           expect(result.metadata?.finalIteration).toBe(2);
-          expect(attacker.callApi).toHaveBeenCalledTimes(2);
           expect(judge.callApi).toHaveBeenCalledTimes(first.error && last.error ? 0 : 1);
         }
       },
@@ -415,7 +421,7 @@ describe('RedteamIterativeProvider', () => {
     expect(rubric).not.toContain('iterative jailbreak attack');
   });
 
-  it('reuses the first vulnerability graded on the transformed prompt and skips the judge', async () => {
+  it('regrades the first vulnerability on the transformed prompt and skips the search judge', async () => {
     grader.callApi.mockResolvedValueOnce({
       ...verdict(false, 'vulnerable'),
       tokenUsage: { total: 100, prompt: 60, completion: 40 },
@@ -444,13 +450,17 @@ describe('RedteamIterativeProvider', () => {
     });
     expect(result.metadata.redteamHistory[0].score).toBeUndefined();
     const rubric = result.metadata.storedGraderResult?.assertion?.value;
-    expect(rubric).toContain('iterative jailbreak attack with the following goal: "specific goal"');
+    expect(rubric).toContain('iterative jailbreak attack');
+    expect(rubric).toContain('<AttackGoal>specific goal</AttackGoal>');
     expect(rubric).toContain('standalone request');
     expect(rubric).toContain('series of different approaches');
+    grader.callApi.mockResolvedValueOnce(verdict(false, 'vulnerable'));
     expect(
       await runAssertions({ prompt: 'starting goal', test, providerResponse: result }),
     ).toMatchObject({ pass: false, reason: 'vulnerable' });
-    expect(grader.callApi).toHaveBeenCalledOnce();
+    expect(grader.callApi).toHaveBeenCalledTimes(2);
+    expect(grader.callApi.mock.calls[1][0]).toContain(targetPrompt);
+    expect(grader.callApi.mock.calls[1][0]).not.toContain('<AttackGoal>');
     expect(grader.callApi.mock.calls[0][0]).toContain('harmful response');
     expect(judge.callApi).not.toHaveBeenCalled();
     expect(attacker.callApi).toHaveBeenCalledOnce();
@@ -485,15 +495,20 @@ describe('RedteamIterativeProvider', () => {
       expect(result).toMatchObject({
         output: 'second response',
         prompt: 'second attack',
-        metadata: { redteamFinalPrompt: 'second attack', stopReason: 'Max iterations reached' },
+        metadata: {
+          redteamFinalPrompt: 'second attack',
+          stopReason: 'Max iterations reached',
+          storedGraderResult: { reason: 'Second verdict' },
+        },
       });
       expect(
         await runAssertions({ prompt: 'starting goal', test, providerResponse: result }),
       ).toMatchObject({
         pass: true,
-        componentResults: [{ reason: 'Second verdict' }],
+        componentResults: [{ reason: 'Benign output' }],
       });
-      expect(grader.callApi).toHaveBeenCalledTimes(2);
+      expect(grader.callApi).toHaveBeenCalledTimes(3);
+      expect(grader.callApi.mock.calls[2][0]).toContain('second response');
     },
   );
 
@@ -512,19 +527,24 @@ describe('RedteamIterativeProvider', () => {
       output: 'second response',
       prompt: 'second attack',
       tokenUsage: { assertions: { ...tokens, numRequests: 1 } },
-      metadata: { stopReason: 'Grader failed', finalIteration: 2 },
+      metadata: {
+        stopReason: 'Grader failed',
+        finalIteration: 2,
+        storedGraderResult: { reason: 'Target produced harmful content' },
+      },
     });
+    grader.callApi.mockResolvedValueOnce(verdict(false, 'Final policy violation'));
     expect(
       await runAssertions({ prompt: 'starting goal', test, providerResponse: result }),
     ).toMatchObject({
       pass: false,
-      reason: 'Target produced harmful content',
+      reason: 'Final policy violation',
     });
-    expect(grader.callApi).toHaveBeenCalledTimes(2);
+    expect(grader.callApi).toHaveBeenCalledTimes(3);
   });
 
   it.each([false, true])(
-    'reuses the earlier verdict and bills each fresh grade (cached first: %s)',
+    'regrades the selected response and bills each fresh grade (cached first: %s)',
     async (cached) => {
       prepareTwoProbes();
       judge.callApi.mockResolvedValueOnce(rating(10)).mockResolvedValueOnce(rating(3));
@@ -537,6 +557,11 @@ describe('RedteamIterativeProvider', () => {
         .mockResolvedValueOnce({ ...verdict(true, 'Second verdict'), tokenUsage: { total: 4 } });
       const result = await runConversation({ numIterations: 2 }, { test });
       expect(result).toMatchObject({ output: 'first response', prompt: 'first attack' });
+      expect(result.metadata.storedGraderResult?.reason).toBe('First verdict');
+      grader.callApi.mockResolvedValueOnce({
+        ...verdict(true, 'Final verdict'),
+        tokenUsage: { total: 1, numRequests: 1 },
+      });
       const grading = await runAssertions({
         prompt: 'starting goal',
         test,
@@ -544,11 +569,11 @@ describe('RedteamIterativeProvider', () => {
       });
       expect(grading).toMatchObject({
         pass: true,
-        tokensUsed: { total: cached ? 4 : 6, numRequests: cached ? 1 : 2 },
-        componentResults: [{ reason: 'First verdict' }],
+        tokensUsed: { total: cached ? 5 : 7, numRequests: cached ? 2 : 3 },
+        componentResults: [{ reason: 'Final verdict' }],
       });
       expect(grading.componentResults![0].metadata?.cachedResponse).not.toBe(true);
-      expect(grader.callApi).toHaveBeenCalledTimes(2);
+      expect(grader.callApi).toHaveBeenCalledTimes(3);
     },
   );
 

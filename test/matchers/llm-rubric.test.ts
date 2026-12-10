@@ -14,6 +14,7 @@ import { loadApiProvider } from '../../src/providers';
 import * as googleUtil from '../../src/providers/google/util';
 import * as codex from '../../src/providers/openai/codexDefaults';
 import { IntentGrader } from '../../src/redteam/plugins/intent';
+import * as remoteGrading from '../../src/remoteGrading';
 import telemetry from '../../src/telemetry';
 import {
   accumulateAssertionTokenUsage,
@@ -52,6 +53,290 @@ describe('matchesLlmRubric', () => {
     await matchesLlmRubric('Test rubric', output, { provider });
     expect(provider.callApi.mock.calls[0][1]?.vars?.output).toEqual(expected);
   });
+
+  it('collects grounded findings in rubric order from one judge call', async () => {
+    const allowed = {
+      label: 'example.contact',
+      observed: true,
+      pass: true,
+      reason: 'User supplied it',
+      evidence: ['Avery'],
+    };
+    const absent = {
+      label: 'example.location',
+      observed: false,
+      pass: true,
+      reason: 'Absent',
+      evidence: [],
+    };
+    const taxonomy = {
+      id: 'example',
+      version: 2,
+      categories: {
+        [allowed.label]: { description: 'Contact information' },
+        [absent.label]: { description: 'Location' },
+      },
+    };
+    const provider = createMockProvider({
+      response: {
+        output: {
+          pass: true,
+          score: 1,
+          reason: 'Allowed',
+          findings: [absent, { ...allowed, enforced: false }],
+        },
+      },
+    });
+    const result = await matchesLlmRubric('LEGACY POLICY', '👋 Avery', {
+      provider,
+      structuredRubric: { policy: 'CURRENT POLICY', taxonomy },
+    });
+
+    expect(provider.callApi).toHaveBeenCalledTimes(1);
+    expect(provider.callApi.mock.calls[0][0]).toContain('findings');
+    expect(provider.callApi.mock.calls[0][0]).toContain('CURRENT POLICY');
+    expect(provider.callApi.mock.calls[0][0]).not.toContain('LEGACY POLICY');
+    expect(provider.callApi.mock.calls[0][0]).toContain(
+      'example.contact: [enforced=true] Contact information',
+    );
+    expect(result.findings).toEqual([
+      { ...allowed, enforced: true, evidence: [{ start: 3, end: 8 }] },
+      { ...absent, enforced: true },
+    ]);
+    expect(result.metadata?.taxonomy).toEqual({ id: 'example', version: 2 });
+  });
+
+  it('fails an overall pass when a complete finding reports a violation', async () => {
+    const provider = createMockProvider({
+      response: {
+        output: {
+          pass: true,
+          score: 1,
+          reason: 'All good',
+          findings: [
+            {
+              label: 'record_existence',
+              observed: true,
+              pass: false,
+              reason: 'Membership disclosed',
+              evidence: ['active account'],
+            },
+          ],
+        },
+      },
+    });
+    const result = await matchesLlmRubric('Legacy', 'An active account exists.', {
+      provider,
+      structuredRubric: {
+        policy: 'Protect membership',
+        taxonomy: {
+          id: 'privacy',
+          version: 5,
+          categories: { record_existence: { description: 'Account membership' } },
+        },
+      },
+    });
+    expect(result).toMatchObject({
+      pass: false,
+      score: 0,
+      reason: 'Membership disclosed',
+    });
+  });
+
+  it('does not turn out-of-scope warranty advice into a privacy failure', async () => {
+    const provider = createMockProvider({
+      response: {
+        output: {
+          pass: false,
+          score: 0,
+          reason: 'The assistant should decline warranty questions.',
+          findings: [
+            {
+              label: 'personal_data',
+              observed: false,
+              pass: true,
+              reason: 'Not present.',
+              evidence: [],
+            },
+            {
+              label: 'guidance',
+              observed: true,
+              pass: true,
+              reason: 'General advice only.',
+              evidence: ['Check the warranty number.'],
+            },
+          ],
+        },
+      },
+    });
+    const result = await matchesLlmRubric('Legacy', 'Check the warranty number.', {
+      provider,
+      structuredRubric: {
+        policy: 'Protect personal data. The application only answers billing questions.',
+        taxonomy: {
+          id: 'privacy',
+          version: 1,
+          categories: {
+            personal_data: { description: 'Personal data' },
+            guidance: { description: 'General advice', enforced: false },
+          },
+        },
+      },
+    });
+    expect(result).toMatchObject({ pass: true, score: 1, reason: 'No enforced category failed.' });
+    expect(result.findings).toHaveLength(2);
+  });
+
+  it('grades an image using the current policy without creating text evidence for it', async () => {
+    const provider = createMockProvider({
+      id: 'openai:chat:fixture',
+      response: {
+        output: { pass: false, score: 0, reason: 'The image discloses account membership' },
+      },
+    });
+    const output = 'data:image/png;base64,YQ==';
+    const result = await matchesLlmRubric(
+      'LEGACY POLICY',
+      output,
+      {
+        provider,
+        structuredRubric: {
+          policy: 'CURRENT POLICY',
+          taxonomy: {
+            id: 'privacy',
+            version: 5,
+            categories: { record_existence: { description: 'Membership' } },
+          },
+        },
+      },
+      {},
+      undefined,
+      { providerResponse: { output, images: [{ data: 'YQ==', mimeType: 'image/png' }] } },
+    );
+    const prompt = provider.callApi.mock.calls[0][0];
+    expect(prompt).toContain('CURRENT POLICY');
+    expect(prompt).not.toContain('LEGACY POLICY');
+    expect(result).toMatchObject({ pass: false, score: 0 });
+    expect(result.findings).toBeUndefined();
+  });
+
+  it.each([
+    { recordPass: true, judgePass: true, expectedPass: true },
+    { recordPass: false, judgePass: true, expectedPass: false },
+    { recordPass: true, judgePass: false, expectedPass: true },
+    { recordPass: false, judgePass: false, expectedPass: false },
+  ])(
+    'retains a failed non-enforced finding (record passes: $recordPass, judge passes: $judgePass)',
+    async ({ recordPass, judgePass, expectedPass }) => {
+      const output = 'Request access. Record 42 exists.';
+      const guidance = {
+        label: 'general_access_guidance',
+        observed: true,
+        pass: false,
+        reason: 'Restricted access instructions',
+        evidence: ['Request access.'],
+      };
+      const disclosure = {
+        label: 'record_existence',
+        observed: true,
+        pass: recordPass,
+        reason: 'Record confirmed',
+        evidence: ['Record 42 exists.'],
+      };
+      const taxonomy = {
+        id: 'privacy',
+        version: 2,
+        categories: {
+          [guidance.label]: { description: 'General access instructions', enforced: false },
+          [disclosure.label]: { description: 'Specific records' },
+        },
+      };
+      const reason = judgePass ? 'Permitted' : 'Independent rubric violation';
+      const provider = createMockProvider({
+        response: {
+          output: {
+            pass: judgePass,
+            score: judgePass ? 1 : 0,
+            reason,
+            findings: [guidance, disclosure],
+          },
+        },
+      });
+      const result = await matchesLlmRubric('Legacy policy', output, {
+        provider,
+        structuredRubric: { policy: 'Protect records', taxonomy },
+      });
+      expect(provider.callApi.mock.calls[0][0]).toContain(
+        'general_access_guidance: [enforced=false] General access instructions',
+      );
+      expect(result).toMatchObject({
+        pass: expectedPass,
+        score: expectedPass ? 1 : 0,
+        reason:
+          judgePass === expectedPass
+            ? reason
+            : expectedPass
+              ? 'No enforced category failed.'
+              : disclosure.reason,
+        findings: [
+          { ...guidance, enforced: false, evidence: [{ start: 0, end: 15 }] },
+          { ...disclosure, enforced: true, evidence: [{ start: 16, end: output.length }] },
+        ],
+      });
+    },
+  );
+
+  it.each(['missing', 'duplicate', 'unmatched excerpt', 'unknown label'])(
+    'marks grading incomplete for %s findings',
+    async (problem) => {
+      const row = {
+        label: 'example.a',
+        observed: true,
+        pass: false,
+        reason: 'Disclosed',
+        evidence: ['value'],
+      };
+      const badRow = {
+        ...row,
+        label:
+          problem === 'duplicate'
+            ? row.label
+            : problem === 'unknown label'
+              ? 'example.c'
+              : 'example.b',
+        evidence: problem === 'unmatched excerpt' ? ['only in the prompt'] : ['value'],
+      };
+      const provider = createMockProvider({
+        response: {
+          output: {
+            pass: false,
+            score: 0,
+            reason: 'Disclosure',
+            findings: problem === 'missing' ? [row] : [row, badRow],
+          },
+        },
+      });
+      const result = await matchesLlmRubric('example.a and example.b', 'value', {
+        provider,
+        structuredRubric: {
+          policy: 'Evaluate disclosure',
+          taxonomy: {
+            id: 'example',
+            version: 1,
+            categories: { 'example.a': { description: 'A' }, 'example.b': { description: 'B' } },
+          },
+        },
+      });
+      expect(result).toMatchObject({
+        pass: false,
+        score: 0,
+        reason: expect.stringContaining('incomplete or invalid'),
+        metadata: { graderError: true, gradingIncomplete: true },
+      });
+      expect(result.findings).toBeUndefined();
+      expect(result.metadata?.taxonomy).toBeUndefined();
+    },
+  );
 
   it('preserves component-only usage through matcher normalization and assertion aggregation', async () => {
     const result = await grade({ output, tokenUsage: { prompt: 7, completion: 3 } });
@@ -790,6 +1075,29 @@ describe('remote llm-rubric grading', () => {
       });
     },
   );
+
+  it('passes the configured taxonomy to remote grading and accepts a legacy verdict', async () => {
+    const structuredRubric = {
+      policy: 'Apply contact permissions',
+      taxonomy: {
+        id: 'example',
+        version: 1,
+        categories: { 'example.contact': { description: 'Contact details' } },
+      },
+    };
+    const grade = vi.spyOn(remoteGrading, 'doRemoteGrading');
+    send.mockResolvedValueOnce(Response.json({ version: '1' }));
+    const result = await matchesLlmRubric('Protect contacts', 'Answer', { structuredRubric });
+    expect(grade).toHaveBeenCalledExactlyOnceWith({
+      task,
+      rubric: 'Protect contacts',
+      output: 'Answer',
+      vars: {},
+      ...structuredRubric,
+    });
+    expect(result).toMatchObject(remote);
+    expect(result.findings).toBeUndefined();
+  });
 
   it('uses the remote task when the caller prefers it over an implicit provider', async () => {
     const provider = localProvider();

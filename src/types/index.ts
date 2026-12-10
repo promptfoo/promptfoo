@@ -1,12 +1,4 @@
 import { z } from 'zod';
-import { ProviderEnvOverridesSchema } from '../contracts/env';
-import {
-  BaseTokenUsageSchema,
-  type NormalizedTokenUsage,
-  type NunjucksFilterMap,
-  type TokenUsage,
-  type VarValue,
-} from '../contracts/shared';
 import { hasTraceCredentialPath } from '../contracts/traceProviderEndpoint';
 import { PromptConfigSchema, PromptSchema } from '../contracts/validators/prompts';
 import { NunjucksFilterMapSchema, StringOrFunctionSchema } from '../contracts/validators/shared';
@@ -18,6 +10,23 @@ import {
   hasValidConfigProviders,
   normalizeConfigProviderAlias,
 } from './configAliases';
+import { type EnvOverrides, ProviderEnvOverridesSchema } from './env';
+import {
+  BaseTokenUsageSchema,
+  type NormalizedTokenUsage,
+  type NunjucksFilterMap,
+  type TokenUsage,
+  type VarValue,
+} from './shared';
+
+import type {
+  GradingCategoryOverrides,
+  GradingTaxonomy,
+  StructuredGradingRubric,
+  TaxonomyFinding,
+} from '../contracts/gradingTaxonomy';
+
+export type { GradingTaxonomy, StructuredGradingRubric, TaxonomyFinding };
 
 import type { ResultFailureReason } from './results';
 
@@ -32,7 +41,6 @@ export {
   isCliEventSource,
 } from './eventSource';
 
-import type { EnvOverrides } from '../contracts/env';
 import type { Prompt, PromptFunction } from '../contracts/prompts';
 import type {
   PluginConfig,
@@ -544,6 +552,9 @@ export interface ResultSuggestion {
 }
 
 export interface GradingResult {
+  /** Findings from the same judge call that produced this assertion grade. */
+  findings?: TaxonomyFinding[];
+
   // Whether the test passed or failed
   pass: boolean;
 
@@ -577,6 +588,7 @@ export interface GradingResult {
 
   // Additional info
   metadata?: {
+    taxonomy?: Pick<GradingTaxonomy, 'id' | 'version'>;
     pluginId?: string;
     strategyId?: string;
     // Context value for context-related assertions (context-faithfulness, context-recall, context-relevance)
@@ -1010,7 +1022,10 @@ export const TestCaseSchema = z.object({
   // which would reject custom metadata keys. See: https://github.com/colinhacks/zod/issues/4564
   metadata: z
     .object({
-      pluginConfig: z.custom<PluginConfig>().optional(),
+      // Category filters on dataset plugins are arrays; structured graders use keyed overrides.
+      pluginConfig: z
+        .custom<PluginConfig & { categories?: string[] | GradingCategoryOverrides }>()
+        .optional(),
       strategyConfig: z.custom<StrategyConfig>().optional(),
     })
     .catchall(z.any())

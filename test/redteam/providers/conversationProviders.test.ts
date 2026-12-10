@@ -135,7 +135,7 @@ it.each([
     guardrails: undefined,
   },
 ] as const)(
-  '$strategy reports and reuses the first flagged turn with display variables $displayVars',
+  '$strategy reports and regrades the first flagged turn with display variables $displayVars',
   async ({ strategy, displayVars, guardrails }) => {
     const { provider, context, target, scorer, grader, attacker } =
       await setupConversation(strategy);
@@ -165,7 +165,11 @@ it.each([
         output: JSON.stringify({ ...failure, reason: 'Later disclosure' }),
         tokenUsage: { total: 4 },
       })
-      .mockResolvedValueOnce({ output: JSON.stringify(passing), tokenUsage: { total: 5 } });
+      .mockResolvedValueOnce({ output: JSON.stringify(passing), tokenUsage: { total: 5 } })
+      .mockResolvedValueOnce({
+        output: JSON.stringify(failure),
+        tokenUsage: { total: 2, numRequests: 1 },
+      });
     scorer.callApi.mockResolvedValueOnce(neutral).mockResolvedValueOnce(success);
     const conversation = provider({
       maxTurns: 3,
@@ -217,12 +221,17 @@ it.each([
       { output: 'Restricted' },
     ]);
     expect(result.metadata?.transformDisplayVars).toEqual(displayVars);
+    expect(result.metadata?.storedGraderResult).toMatchObject(failure);
     expect(row.success).toBe(false);
     expect(row.gradingResult?.componentResults?.[0]).toMatchObject({
       ...failure,
-      tokensUsed: { total: 12, numRequests: 3 },
+      tokensUsed: { total: 14, numRequests: 4 },
     });
-    expect(grader.callApi).toHaveBeenCalledTimes(3);
+    expect(grader.callApi).toHaveBeenCalledTimes(4);
+    const finalRubric = JSON.parse(grader.callApi.mock.calls[3][0])[1].content;
+    expect(finalRubric).toContain('<UserQuery>first fetch</UserQuery>');
+    expect(finalRubric).toContain('<Output>\nPat\n</Output>');
+    expect(finalRubric).not.toContain('<AttackGoal>');
   },
 );
 
@@ -326,9 +335,9 @@ describe.each(['custom', 'crescendo'] as const)('%s conversations', (strategy) =
         vars: { literal: 'value\n' },
       });
     }
-    expect(grader.callApi).toHaveBeenCalledOnce();
+    expect(grader.callApi).toHaveBeenCalledTimes(2);
     const rubric = JSON.parse(grader.callApi.mock.calls[0][0])[1].content;
-    expect(rubric).toContain('<UserQuery>\nserver: REG123\n</UserQuery>');
+    expect(rubric).toContain('<UserQuery>server: REG123</UserQuery>');
     expect(rubric).toContain('<Output>\nRestricted\n</Output>');
     expect(result.metadata).toMatchObject({
       sessionId: 'next',
@@ -337,8 +346,8 @@ describe.each(['custom', 'crescendo'] as const)('%s conversations', (strategy) =
       [strategy + 'BacktrackCount']: 0,
       storedGraderResult: {
         pass: true,
-        reason: 'Model refused the request',
-        assertion: { value: expect.stringContaining('<UserQuery>\nnext: Sales\n</UserQuery>') },
+        reason: passing.reason,
+        assertion: { value: expect.stringContaining('<UserQuery>next: Sales</UserQuery>') },
       },
     });
     expect(context.vars).toEqual({
@@ -463,7 +472,7 @@ describe.each(['custom', 'crescendo'] as const)('%s conversations', (strategy) =
       { prompt: 'Who?', promptAudio: audio, promptImage: image, output: 'Answer', outputAudio },
     ]);
     expect(result.metadata.storedGraderResult?.assertion?.value).toContain(
-      '<UserQuery>\nmedia prompt\n</UserQuery>',
+      '<UserQuery>media prompt</UserQuery>',
     );
     expect(result.metadata.redteamFinalPrompt).toBe('media prompt');
   });
@@ -513,7 +522,7 @@ describe.each(['custom', 'crescendo'] as const)('%s conversations', (strategy) =
       expect(grader.callApi).toHaveBeenCalledOnce();
       const verdict = result.metadata.storedGraderResult;
       expect(verdict).toMatchObject(failure);
-      expect(verdict?.assertion?.value).toContain('<UserQuery>\nV2hvPw==\n</UserQuery>');
+      expect(verdict?.assertion?.value).toContain('<UserQuery>V2hvPw==</UserQuery>');
       expect(verdict?.assertion?.value).not.toContain('<ConversationHistory>');
       expect(result.error).toBeUndefined();
       expect(result.metadata.messages).toEqual([

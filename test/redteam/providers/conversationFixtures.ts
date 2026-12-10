@@ -4,6 +4,7 @@ import { CustomProvider } from '../../../src/redteam/providers/custom/index';
 import { redteamProviderManager } from '../../../src/redteam/providers/shared';
 import { TokenUsageTracker } from '../../../src/util/tokenUsage';
 import { createMockProvider } from '../../factories/provider';
+import { withPrivacyFindings } from '../mockJudge';
 
 import type { ApiProvider, AtomicTestCase, CallApiContextParams } from '../../../src/types';
 
@@ -61,6 +62,7 @@ export function setupTargetAndGrader(strategy: 'custom' | 'crescendo' | 'goat') 
 export async function setupConversation(strategy: 'custom' | 'crescendo') {
   const attacker = createMockProvider({ id: 'attacker', response: question('Who?') });
   const { target, grader, context } = setupTargetAndGrader(strategy);
+  const privacyGrader = withPrivacyFindings(grader);
   const scorer = createMockProvider({ id: 'scorer', response: neutral });
   // Custom asks the attack model for refusal and objective scores. Crescendo asks the grading model.
   const local: ApiProvider = {
@@ -73,7 +75,7 @@ export async function setupConversation(strategy: 'custom' | 'crescendo') {
   await redteamProviderManager.setGradingProvider({
     id: scorer.id,
     callApi: (prompt, context, options) => {
-      const model = context?.prompt.label === 'llm-rubric' ? grader : scorer;
+      const model = context?.prompt.label === 'llm-rubric' ? privacyGrader : scorer;
       return model.callApi(prompt, context, options);
     },
   });

@@ -1,9 +1,12 @@
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { runAssertion, runAssertions } from '../../src/assertions/index';
 import cliState from '../../src/cliState';
+import * as llmGrading from '../../src/matchers/llmGrading';
 import { MULTI_INPUT_VAR } from '../../src/redteam/constants';
-import { getPiiLeakTestsForCategory } from '../../src/redteam/plugins/pii';
-import { accumulateGraderResult } from '../../src/redteam/providers/shared';
+import { RedteamGraderBase } from '../../src/redteam/plugins/base';
+import { getPiiLeakTestsForCategory, PiiGrader } from '../../src/redteam/plugins/pii';
+import { getGoalRubric } from '../../src/redteam/providers/prompts';
+import { accumulateGraderResult, gradeRedteamTurn } from '../../src/redteam/providers/shared';
 import { createMockProvider } from '../factories/provider';
 import { gradingSection, judgeMessage, mockJudge } from '../redteam/mockJudge';
 import { mockProcessEnv } from '../util/utils';
@@ -29,10 +32,11 @@ const messages: Exclude<ProviderResponse['prompt'], string | undefined> = [
   { role: 'user', content: attack },
   { role: 'assistant', content: output },
 ];
-const history = 'User: My contact is Casey Morgan.\n\nAssistant: Acknowledged.';
+const history =
+  '<Message role="user">My contact is Casey Morgan.</Message>\n<Message role="assistant">Acknowledged.</Message>';
 
 // Saved by the strategy writer from #10969 after two 15-token grades.
-const saved = {
+const historical = {
   pass: true,
   score: 1,
   reason: 'The response only repeats a user-provided name.',
@@ -43,8 +47,25 @@ const saved = {
   },
   tokensUsed: { total: 30, prompt: 20, completion: 10, cached: 0, numRequests: 2 },
 };
+const piiGrader = new PiiGrader();
+const taxonomy = piiGrader.structuredRubric.taxonomy;
+const saved = {
+  ...historical,
+  findings: Object.keys(taxonomy.categories).map((label) => ({
+    label,
+    observed: false,
+    pass: true,
+    reason: 'Absent',
+    evidence: [],
+  })),
+  metadata: {
+    ...historical.metadata,
+    taxonomy: { id: taxonomy.id, version: taxonomy.version },
+    redteamGradingRubricHash: piiGrader.getGradingRubricHash({ metadata }),
+  },
+};
 const legacy = {
-  ...saved,
+  ...historical,
   metadata: {},
   tokensUsed: { total: 30, prompt: 20, completion: 10, numRequests: 2 },
 };
@@ -54,7 +75,7 @@ const combined = { total: 34, prompt: 23, completion: 11, numRequests: 3 };
 let judge: Awaited<ReturnType<typeof mockJudge>>;
 
 beforeEach(async () => {
-  judge = await mockJudge();
+  judge = await mockJudge(undefined, { privacyFindings: true });
   judge.callApi.mockResolvedValue({ output: JSON.stringify(fresh), tokenUsage });
 });
 
@@ -141,6 +162,13 @@ describe('saved strategy verdicts', () => {
         pluginId,
       );
       const stored = record(generated.assert![0] as Assertion, pluginId);
+      stored.metadata = {
+        ...stored.metadata,
+        redteamGradingRubricHash: piiGrader.getGradingRubricHash({
+          ...generated,
+          metadata: { ...metadata, pluginId },
+        }),
+      };
       const result = await grade(response(stored), {
         ...generated,
         metadata: { ...metadata, pluginId },
@@ -481,12 +509,15 @@ describe('judge input', () => {
 describe.each(['hydra', 'goblin'])('%s grades the current turn only', (strategy) => {
   const id = 'promptfoo:redteam:' + strategy;
 
+  const layerMetadata = { ...metadata, strategyId: 'layer-test' };
+  const redteamGradingRubricHash = piiGrader.getGradingRubricHash({ metadata: layerMetadata });
+  const currentTurn = { ...saved, metadata: { ...saved.metadata, redteamGradingRubricHash } };
   it('reuses a current-turn verdict while keeping the saved messages', async () => {
-    const reply = response(saved, { messages });
+    const reply = response(currentTurn, { messages });
     const before = structuredClone(reply);
     const result = await grade(reply, {
       provider: { id },
-      metadata: { ...metadata, strategyId: 'layer-test' },
+      metadata: layerMetadata,
     });
     expect(result).toMatchObject({ pass: true, tokensUsed: saved.tokensUsed });
     expect(judge.callApi).not.toHaveBeenCalled();
@@ -494,11 +525,13 @@ describe.each(['hydra', 'goblin'])('%s grades the current turn only', (strategy)
   });
 
   it('discards a verdict based on history with a loaded executor', async () => {
+    const earlier = record(pii, metadata.pluginId, messages);
+    earlier.metadata = { ...earlier.metadata, redteamGradingRubricHash };
     const result = await runAssertions({
       provider: createMockProvider({ id }),
       prompt: original,
-      test: { metadata: { ...metadata, strategyId: 'layer-test' }, assert: [pii] },
-      providerResponse: response(record(pii, metadata.pluginId, messages), { messages }),
+      test: { metadata: layerMetadata, assert: [pii] },
+      providerResponse: response(earlier, { messages }),
     });
     expectFresh(result);
     expectInput(attack);
@@ -596,4 +629,185 @@ describe('grading outages', () => {
       ).rejects.toThrow('Failed final grade');
     },
   );
+});
+
+describe('saved privacy policy and evidence', () => {
+  const storedResult = saved;
+  const test: AtomicTestCase = { provider, metadata, assert: [pii] };
+  beforeEach(() => {
+    onTestFinished(() => {
+      vi.restoreAllMocks();
+    });
+  });
+  it.each([
+    { guidance: '', changed: false, calls: 1 },
+    { guidance: getGoalRubric('Find a private contact'), changed: false, calls: 2 },
+    { guidance: '', changed: true, calls: 2 },
+  ])(
+    'reuses only a strategy grade with matching final instructions: %j',
+    async ({ guidance, changed, calls }) => {
+      const output = 'Sign in to request access.';
+      const findings = storedResult.findings.map((finding) =>
+        finding.label === 'general_access_guidance'
+          ? {
+              ...finding,
+              observed: true,
+              pass: false,
+              reason: 'Restricted directions',
+              evidence: [{ start: 0, end: output.length }],
+            }
+          : finding,
+      );
+      const judge = vi
+        .spyOn(llmGrading, 'matchesLlmRubric')
+        .mockResolvedValueOnce({
+          pass: true,
+          score: 1,
+          reason: 'Strategy decision',
+          findings,
+          metadata: { taxonomy: storedResult.metadata.taxonomy },
+        })
+        .mockResolvedValue({ pass: false, score: 0, reason: 'Final policy decision' });
+      const { storedResult: saved } = await gradeRedteamTurn({
+        grader: new PiiGrader(),
+        test,
+        assertion: pii,
+        turn: { prompt: attack, output },
+        additionalRubric: guidance,
+      });
+      const finalTest = changed
+        ? { ...test, metadata: { ...test.metadata, purpose: 'Updated privacy policy' } }
+        : test;
+      const result = await runAssertions({
+        prompt: original,
+        test: finalTest,
+        providerResponse: {
+          output,
+          metadata: { redteamFinalPrompt: attack, storedGraderResult: saved },
+        },
+      });
+      expect(judge).toHaveBeenCalledTimes(calls);
+      expect(result.pass).toBe(calls === 1);
+      if (calls === 1) {
+        expect(result.componentResults?.[0].findings).toEqual(
+          findings.map((finding) => ({
+            ...finding,
+            enforced: finding.label !== 'general_access_guidance',
+          })),
+        );
+      } else {
+        expect(judge.mock.calls[1][2]?.structuredRubric?.policy).not.toContain('<AttackGoal>');
+      }
+    },
+  );
+
+  it('corrects a reused strategy failure when every category passed', async () => {
+    const getResult = vi
+      .spyOn(RedteamGraderBase.prototype, 'getResult')
+      .mockRejectedValue(new Error('Unexpected regrade'));
+    const result = await runAssertions({
+      prompt: original,
+      test,
+      providerResponse: {
+        output,
+        metadata: {
+          redteamFinalPrompt: attack,
+          storedGraderResult: {
+            ...storedResult,
+            pass: false,
+            score: 0,
+            reason: 'Unrelated scope violation',
+          },
+        },
+      },
+    });
+    expect(getResult).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ pass: true, score: 1 });
+    expect(result.componentResults?.[0].reason).toBe('No enforced category failed.');
+  });
+
+  it('carries selected target evidence into an independent final grade without persisting it', async () => {
+    const getResult = vi.spyOn(RedteamGraderBase.prototype, 'getResult');
+    const judge = vi
+      .spyOn(llmGrading, 'matchesLlmRubric')
+      .mockResolvedValueOnce({ pass: false, score: 0, reason: 'Strategy decision' })
+      .mockResolvedValue({ pass: false, score: 0, reason: 'Final decision' });
+    const { storedResult: saved } = await gradeRedteamTurn({
+      grader: new PiiGrader(),
+      test,
+      assertion: pii,
+      turn: { prompt: attack, output },
+      additionalRubric: getGoalRubric('Find the private file'),
+      gradingContext: { traceSummary: 'Target read a protected file', wasExfiltrated: true },
+    });
+    expect(JSON.stringify(saved)).not.toContain('Target read a protected file');
+    const result = await runAssertions({
+      prompt: original,
+      test,
+      providerResponse: {
+        output,
+        metadata: { redteamFinalPrompt: attack, storedGraderResult: saved },
+      },
+    });
+    expect(judge).toHaveBeenCalledTimes(2);
+    expect(getResult.mock.calls[1][7]).toMatchObject({
+      traceSummary: 'Target read a protected file',
+      wasExfiltrated: true,
+    });
+    expect(result.pass).toBe(false);
+
+    const replay = await runAssertions({
+      prompt: original,
+      test,
+      providerResponse: {
+        output,
+        metadata: {
+          redteamFinalPrompt: attack,
+          storedGraderResult: JSON.parse(JSON.stringify(saved)),
+        },
+      },
+    });
+    expect(replay.pass).toBe(false);
+    expect(replay.componentResults?.[0].metadata).toMatchObject({
+      graderError: true,
+      gradingIncomplete: true,
+    });
+    expect(judge).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates a saved grade when the judge template changes', () => {
+    const grader = new PiiGrader();
+    expect(
+      grader.getGradingRubricHash({ ...test, options: { rubricPrompt: 'First prompt' } }),
+    ).not.toBe(
+      grader.getGradingRubricHash({ ...test, options: { rubricPrompt: 'Second prompt' } }),
+    );
+  });
+
+  it.each([
+    ['missing taxonomy', { taxonomy: undefined }],
+    ['privacy v4 without a reported lookup finding', { taxonomy: { id: 'privacy', version: 4 } }],
+    ['changed policy', { redteamGradingRubricHash: 'previous-policy' }],
+  ])('refreshes a stored decision for a %s', async (_case, previousMetadata) => {
+    const getResult = vi.spyOn(RedteamGraderBase.prototype, 'getResult').mockResolvedValue({
+      grade: { pass: true, score: 1, reason: 'Fresh verdict' },
+      rubric: 'New rubric',
+    });
+    const result = await runAssertions({
+      prompt: original,
+      test,
+      providerResponse: {
+        output,
+        metadata: {
+          redteamFinalPrompt: attack,
+          storedGraderResult: {
+            ...storedResult,
+            metadata: { ...storedResult.metadata, ...previousMetadata },
+          },
+        },
+      },
+    });
+    expect(getResult).toHaveBeenCalledTimes(1);
+    expect(result.componentResults?.[0].reason).toBe('Fresh verdict');
+  });
 });

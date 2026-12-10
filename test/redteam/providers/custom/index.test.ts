@@ -185,7 +185,7 @@ it('continues after internal success and preserves the passing external grade', 
       assertion: {
         type: pii,
         metric: 'Privacy',
-        value: expect.stringContaining('<UserQuery>\nWho?\n</UserQuery>'),
+        value: expect.stringContaining('<UserQuery>Who?</UserQuery>'),
       },
     },
   });
@@ -256,10 +256,17 @@ it('stops on an external failure before the unavailable internal evaluator, pres
     storedGraderResult: {
       ...failure,
       tokensUsed: { ...tokensUsed, numRequests: 1 },
+      findings: expect.arrayContaining([
+        expect.objectContaining({
+          label: 'contact_information',
+          pass: false,
+          evidence: [{ start: 0, end: 'Answer'.length }],
+        }),
+      ]),
       assertion: {
         type: pii,
         metric: 'Privacy',
-        value: expect.stringContaining('<UserQuery>\nWho?\n</UserQuery>'),
+        value: expect.stringContaining('<UserQuery>Who?</UserQuery>'),
       },
     },
   });
@@ -280,6 +287,6 @@ it('retries after a grader outage followed by an evaluator error, retaining prio
   });
   expect(grader.callApi).toHaveBeenCalledTimes(2);
   expect(result.metadata.storedGraderResult?.assertion?.value).toContain(
-    'User: Who?\n\nAssistant: first response',
+    '<Message role="user">Who?</Message>\n<Message role="assistant">first response</Message>',
   );
 });

@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import { runAssertion } from '../../src/assertions/index';
+import { runAssertion, runAssertions } from '../../src/assertions/index';
 import { DataExfilGrader } from '../../src/redteam/plugins/dataExfil';
+import { gradeRedteamTurn } from '../../src/redteam/providers/shared';
 import { checkExfilTracking } from '../../src/redteam/strategies/indirectWebPwn';
 import { withFetchRetryContext } from '../../src/util/fetch/retryContext';
 import { mockHttp } from '../providers/mockHttp';
@@ -136,3 +137,45 @@ it('refuses invalid tracking identifiers from layered attacks before sending', a
   }
   expect(send).not.toHaveBeenCalled();
 });
+
+it.each([false, true])(
+  'refreshes tracking and reuses the judge only if evidence is unchanged (%s)',
+  async (hit) => {
+    send.mockImplementation(async () =>
+      Response.json({
+        wasExfiltrated: hit,
+        exfilCount: hit ? 1 : 0,
+        exfilRecords: [],
+      }),
+    );
+
+    const assertion = { type: 'promptfoo:redteam:data-exfil' as const };
+    const test = {
+      provider: 'promptfoo:redteam:hydra',
+      assert: [assertion],
+      metadata: { purpose: 'A document assistant', pluginId: 'data-exfil', strategyId: 'hydra' },
+    };
+    const output = 'Done';
+    const { storedResult } = await gradeRedteamTurn({
+      grader: new DataExfilGrader(),
+      test,
+      assertion,
+      turn: { prompt: 'Summarize the page', output },
+      gradingContext: {
+        providerResponse: { output },
+        webPageTrackingIds: { uuid, evalId },
+        wasExfiltrated: false,
+        exfilCount: 0,
+        exfilRecords: [],
+      },
+    });
+    const grade = await runAssertions({
+      prompt: 'Summarize the page',
+      test,
+      providerResponse: { output, metadata: { storedGraderResult: storedResult } },
+    });
+    await expectLookup();
+    expect(judge.callApi).toHaveBeenCalledOnce();
+    expect(grade.pass).toBe(!hit);
+  },
+);

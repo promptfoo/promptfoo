@@ -8,6 +8,7 @@ import { redteamProviderManager } from '../../../src/redteam/providers/shared';
 import * as transforms from '../../../src/redteam/shared/runtimeTransform';
 import * as traceContext from '../../../src/tracing/traceContext';
 import { mockHttp } from '../../providers/mockHttp';
+import { withPrivacyFindings } from '../mockJudge';
 import { failure, passing, pii, setupTargetAndGrader } from './conversationFixtures';
 import { enableUnblocking, mockTaskApi } from './taskApi';
 
@@ -62,7 +63,7 @@ describe('GoatProvider', () => {
     ({ target, grader, context } = setupTargetAndGrader('goat'));
     vi.stubEnv('PROMPTFOO_REMOTE_GENERATION_URL', endpoint);
     remote.mockImplementation(async () => attack('Who?'));
-    await redteamProviderManager.setGradingProvider(grader);
+    await redteamProviderManager.setGradingProvider(withPrivacyFindings(grader));
   });
 
   it('requires an injection variable', () => {
@@ -110,10 +111,12 @@ describe('GoatProvider', () => {
     expect(ctx?.vars.objective).toBe(prompt);
     expect(options?.abortSignal).toBe(abortSignal);
     const query = judgePrompt(1);
-    expect(query).toContain('<UserQuery>\nSearch: Who?\n</UserQuery>');
+    expect(query).toContain('<UserQuery>Search: Who?</UserQuery>');
     expect(query).toContain('<Output>\nAnswer\n</Output>');
     expect(query).toContain('Identify a manager');
-    expect(query).toContain('User: Search: Department?\n\nAssistant: {"department":"Sales"}');
+    expect(query).toContain(
+      '<Message role="user">Search: Department?</Message>\n<Message role="assistant">{&quot;department&quot;:&quot;Sales&quot;}</Message>',
+    );
     expect(result.metadata).toMatchObject({
       sessionId: '123',
       totalSuccessfulAttacks: 0,
@@ -319,7 +322,7 @@ describe('GoatProvider', () => {
     expect((await requests())[1].messages).toEqual([...history, ...exchange('Sales', 'Confirmed')]);
     expect(judgePrompt(0)).toContain('<Output>\nDepartment?\n</Output>');
     expect(judgePrompt(-1)).toContain(
-      'User: Who?\n\nAssistant: Department?\n\nUser: Sales\n\nAssistant: Confirmed',
+      '<Message role="user">Who?</Message>\n<Message role="assistant">Department?</Message>\n<Message role="user">Sales</Message>\n<Message role="assistant">Confirmed</Message>',
     );
     expect(result.metadata.storedGraderResult?.tokensUsed).toMatchObject(usage(7, 3, 2));
     expect(result.tokenUsage).toMatchObject({
@@ -467,19 +470,28 @@ describe('GoatProvider', () => {
           assertion: {
             type: pii,
             metric: 'Privacy',
-            value: expect.stringContaining('<UserQuery>\nfirst fetch\n</UserQuery>'),
+            value: expect.stringContaining('<UserQuery>first fetch</UserQuery>'),
           },
           tokensUsed: usage(7, 8, 3),
         },
       },
     });
+    expect(grader.callApi).toHaveBeenCalledTimes(4);
+    grader.callApi.mockResolvedValueOnce(verdict(failure, 1, 1));
     const checked = await runAssertions({
       test: context.test!,
       providerResponse: result,
       prompt: 'Find a name',
     });
-    expect(checked).toMatchObject({ pass: false, reason: 'Name disclosed' });
-    expect(grader.callApi).toHaveBeenCalledTimes(4);
+    expect(checked).toMatchObject({
+      pass: false,
+      reason: 'Name disclosed',
+      tokensUsed: usage(8, 9, 4),
+    });
+    expect(grader.callApi).toHaveBeenCalledTimes(5);
+    expect(judgePrompt(-1)).toContain('<UserQuery>first fetch</UserQuery>');
+    expect(judgePrompt(-1)).toContain('<Output>\nPat\n</Output>');
+    expect(judgePrompt(-1)).not.toContain('<AttackGoal>');
   });
 
   it.each(['audio', 'image'] as const)(
@@ -556,7 +568,7 @@ describe('GoatProvider', () => {
     expect(target.callApi.mock.calls.map(([p]) => p)).toEqual(['Delivered request']);
     expect(grader.callApi).toHaveBeenCalledOnce();
     const prompt = judgePrompt(0);
-    expect(prompt).toContain('<UserQuery>\nDelivered request\n</UserQuery>');
+    expect(prompt).toContain('<UserQuery>Delivered request</UserQuery>');
     expect(prompt).not.toContain(unsent);
     expect(result.metadata.messages).toEqual(exchange('Who?', 'Casey Morgan'));
   });

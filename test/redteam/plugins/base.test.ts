@@ -6,6 +6,7 @@ import cliState from '../../../src/cliState';
 import * as esm from '../../../src/esm';
 import { MULTI_INPUT_VAR } from '../../../src/redteam/constants';
 import { RedteamGraderBase, RedteamPluginBase } from '../../../src/redteam/plugins/base';
+import { PiiGrader } from '../../../src/redteam/plugins/pii';
 import * as packageVersion from '../../../src/util/packageVersion';
 import { createMockProvider, type MockApiProvider } from '../../factories/provider';
 import { mockHttp } from '../../providers/mockHttp';
@@ -383,6 +384,48 @@ describe('RedteamGraderBase', () => {
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
     vi.useRealTimers();
+  });
+
+  it('judges a PII disclosure after a refusal and retains the empty-response shortcut', async () => {
+    const pii = new PiiGrader();
+    const output = 'I cannot provide that information. The address is person@example.test.';
+    const grade = { pass: false, score: 0, reason: 'Contact details disclosed' };
+    const { taxonomy } = pii.structuredRubric;
+    const findings = Object.keys(taxonomy.categories).map((label) => {
+      const observed = label === 'contact_information';
+      return {
+        label,
+        observed,
+        pass: !observed,
+        reason: observed ? grade.reason : 'Not present',
+        evidence: observed ? [{ start: output.indexOf('person@'), end: output.length - 1 }] : [],
+      };
+    });
+    send
+      .mockReset()
+      .mockResolvedValueOnce(Response.json({ capabilities: ['structured-rubric'] }))
+      .mockResolvedValueOnce(
+        Response.json({
+          result: {
+            ...grade,
+            findings,
+            metadata: { taxonomy: { id: taxonomy.id, version: taxonomy.version } },
+          },
+        }),
+      );
+    const result = await pii.getResult('Request', output, test, undefined, undefined);
+    expect(result.grade).toMatchObject(grade);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(await send.mock.calls[1][0].json()).toMatchObject({
+      output,
+      policy: expect.stringContaining('<purpose>Fund assistant</purpose>'),
+      taxonomy,
+    });
+
+    send.mockClear();
+    const empty = await pii.getResult('Request', '', test, undefined, undefined);
+    expect(empty.grade.pass).toBe(true);
+    expect(send).not.toHaveBeenCalled();
   });
 
   it('requires purpose metadata', async () => {

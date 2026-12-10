@@ -1,13 +1,17 @@
 import { fetchWithCache } from './cache';
-import { getUserEmail } from './globalConfig/accounts';
 import logger from './logger';
+import { prepareRemoteGradingPayload } from './node/remoteGrading';
 import { getRequestTimeoutMs } from './providers/shared';
 import { getRemoteGenerationHeaders, getRemoteGenerationUrl } from './redteam/remoteGeneration';
 import { getActiveTraceparent } from './tracing/spanRoles';
+import {
+  enforceTaxonomyVerdict,
+  type GradingResult,
+  hasMatchingTaxonomy,
+  type StructuredGradingRubric,
+} from './types/grading';
 
-import type { GradingResult } from './types/index';
-
-type RemoteGradingPayload = {
+type RemoteGradingPayload = Partial<StructuredGradingRubric> & {
   task: string;
   [key: string]: unknown;
 };
@@ -48,14 +52,17 @@ function redactImagePayloads(value: unknown): unknown {
 
 export async function doRemoteGrading(
   payload: RemoteGradingPayload,
+  options?: { validateFindings?: boolean },
 ): Promise<Omit<GradingResult, 'assertion'>> {
   try {
-    payload.email = getUserEmail();
-    const body = JSON.stringify(payload);
+    const url = getRemoteGenerationUrl();
+    const { taxonomy } = payload;
+    const { wirePayload, supported } = await prepareRemoteGradingPayload(url, payload);
+    const body = JSON.stringify(wirePayload);
     const traceparent = getActiveTraceparent();
-    logger.debug('Performing remote grading', { body: redactImagePayloads(payload) });
+    logger.debug('Performing remote grading', { body: redactImagePayloads(wirePayload) });
     const { cached, data, status, statusText } = await fetchWithCache(
-      getRemoteGenerationUrl(),
+      url,
       {
         method: 'POST',
         headers: getRemoteGenerationHeaders(traceparent ? { traceparent } : undefined),
@@ -79,10 +86,21 @@ export async function doRemoteGrading(
       throw new Error(`Remote grading failed. Response data is invalid: ${JSON.stringify(data)}`);
     }
 
-    return {
+    const metadata = { ...result.metadata };
+    const expectedTaxonomy =
+      supported && options?.validateFindings !== false ? taxonomy : undefined;
+    const verifiedFindings =
+      expectedTaxonomy &&
+      typeof payload.output === 'string' &&
+      hasMatchingTaxonomy(result, expectedTaxonomy, payload.output);
+    if (!verifiedFindings) {
+      delete metadata.taxonomy;
+    }
+    const grade = {
       pass: result.pass,
       score: result.score,
       reason: result.reason,
+      ...(verifiedFindings && { findings: result.findings }),
       tokensUsed: cached
         ? {
             total: 0,
@@ -98,8 +116,9 @@ export async function doRemoteGrading(
               numRequests: 1,
             }
           : undefined,
-      metadata: cached ? { ...(result.metadata ?? {}), cachedResponse: true } : result.metadata,
+      metadata: cached ? { ...metadata, cachedResponse: true } : result.metadata && metadata,
     };
+    return enforceTaxonomyVerdict(grade, expectedTaxonomy);
   } catch (error) {
     throw new Error(`Could not perform remote grading: ${error}`);
   }

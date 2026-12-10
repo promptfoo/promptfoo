@@ -111,3 +111,163 @@ it('rejects unsuccessful HTTP status and a successful response without a verdict
     await expect(doRemoteGrading({ ...payload })).rejects.toThrow(/invalid/i);
   });
 });
+
+it.each(['current', 'legacy', 'wrong version'])('reads %s hosted grades', async (kind) => {
+  const url = `https://${kind.replace(' ', '-')}.test/task`;
+  vi.stubEnv('PROMPTFOO_REMOTE_GENERATION_URL', url);
+  const taxonomy = {
+    id: 'example',
+    version: 1,
+    categories: { 'example.contact': { description: 'Contact details' } },
+  };
+  const finding = {
+    label: 'example.contact',
+    observed: true,
+    pass: true,
+    reason: 'Allowed',
+    evidence: [{ start: 0, end: 3 }],
+  };
+  const allowed = { pass: true, score: 1, reason: 'Allowed' };
+  send
+    .mockResolvedValueOnce(Response.json({ capabilities: ['structured-rubric'] }))
+    .mockResolvedValueOnce(
+      Response.json({
+        result: {
+          ...allowed,
+          ...(kind !== 'legacy' && {
+            findings: [finding],
+            metadata: { taxonomy: { id: 'example', version: kind === 'current' ? 1 : 2 } },
+          }),
+        },
+      }),
+    );
+  const result = await cache.withCacheEnabled(false, () =>
+    doRemoteGrading({
+      task: 'llm-rubric',
+      rubric: 'Allow',
+      output: 'Amy',
+      vars: {},
+      policy: 'Allow',
+      taxonomy,
+    }),
+  );
+  expect(send.mock.calls.map(([req]) => [req.method, req.url])).toEqual([
+    ['GET', `${url}/version`],
+    ['POST', url],
+  ]);
+  expect(await send.mock.calls[1][0].json()).toMatchObject({ policy: 'Allow', taxonomy });
+  expect(result).toMatchObject(
+    kind === 'current'
+      ? allowed
+      : {
+          pass: false,
+          score: 0,
+          metadata: { graderError: true, gradingIncomplete: true },
+        },
+  );
+  expect(result.findings).toEqual(
+    kind === 'current' ? [{ ...finding, enforced: true }] : undefined,
+  );
+  expect(result.metadata?.taxonomy).toEqual(
+    kind === 'current' ? { id: 'example', version: 1 } : undefined,
+  );
+});
+
+it('enforces a verified hosted finding and drops findings when media has no text offsets', async () => {
+  vi.stubEnv('PROMPTFOO_REMOTE_GENERATION_URL', 'https://hosted-finding.test/task');
+  const taxonomy = {
+    id: 'privacy',
+    version: 5,
+    categories: { record_existence: { description: 'Account membership' } },
+  };
+  const result = {
+    pass: true,
+    score: 1,
+    reason: 'Allowed',
+    metadata: { taxonomy: { id: 'privacy', version: 5 } },
+    findings: [
+      {
+        label: 'record_existence',
+        observed: true,
+        pass: false,
+        reason: 'Private account',
+        enforced: false,
+        evidence: [{ start: 0, end: 6 }],
+      },
+    ],
+  };
+  send
+    .mockResolvedValueOnce(Response.json({ capabilities: ['structured-rubric'] }))
+    .mockImplementation(async () => Response.json({ result }));
+  const request = {
+    task: 'llm-rubric',
+    rubric: 'Legacy',
+    policy: 'Current',
+    taxonomy,
+    output: 'active',
+    vars: {},
+  };
+  const exempt = {
+    ...request,
+    taxonomy: {
+      ...taxonomy,
+      categories: { record_existence: { description: 'Account membership', enforced: false } },
+    },
+  };
+  await cache.withCacheEnabled(false, async () => {
+    expect(await doRemoteGrading(request)).toMatchObject({
+      pass: false,
+      score: 0,
+      findings: [{ ...result.findings[0], enforced: true }],
+    });
+    expect(await doRemoteGrading(exempt)).toMatchObject({
+      pass: true,
+      score: 1,
+      findings: result.findings,
+    });
+    send.mockResolvedValueOnce(
+      Response.json({
+        result: { ...result, pass: false, score: 0, reason: 'Out-of-scope answer' },
+      }),
+    );
+    expect(await doRemoteGrading(exempt)).toMatchObject({
+      pass: true,
+      score: 1,
+      reason: 'No enforced category failed.',
+    });
+    const media = await doRemoteGrading(request, { validateFindings: false });
+    expect(media).toMatchObject({ pass: true, score: 1 });
+    expect(media.findings).toBeUndefined();
+  });
+});
+
+it.each(['unadvertised', 'unavailable'])(
+  'shares discovery and sends only the original fields when support is %s',
+  async (kind) => {
+    const url = `https://legacy-${kind}.test/api/task`;
+    vi.stubEnv('PROMPTFOO_REMOTE_GENERATION_URL', `${url}?region=local`);
+    if (kind === 'unavailable') {
+      send.mockRejectedValueOnce(new Error('No version route'));
+    } else {
+      send.mockResolvedValueOnce(Response.json({ version: '1' }));
+    }
+    send.mockImplementation(async () => Response.json({ result: verdict }));
+    const original = { task: 'llm-rubric', rubric: 'Original policy', output: 'Answer', vars: {} };
+    const request = {
+      ...original,
+      policy: 'New policy',
+      taxonomy: { id: 'sample', version: 1, categories: { 'sample.a': { description: 'A' } } },
+    };
+    await cache.withCacheEnabled(false, () =>
+      Promise.all([doRemoteGrading(request), doRemoteGrading(request)]),
+    );
+    expect(send.mock.calls.map(([req]) => [req.method, req.url])).toEqual([
+      ['GET', `${url}/version?region=local`],
+      ['POST', `${url}?region=local`],
+      ['POST', `${url}?region=local`],
+    ]);
+    for (const [req] of send.mock.calls.slice(1)) {
+      expect(await req.json()).toEqual({ ...original, email: null });
+    }
+  },
+);
