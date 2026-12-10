@@ -90,16 +90,19 @@ describe('postRemoteGenerationTask', () => {
       .mockResolvedValueOnce(Response.json({ responses: ['first'] }))
       .mockResolvedValueOnce(Response.json({ responses: ['second'] }));
     const gcg = { task: 'gcg' };
-    const headers = { 'x-promptfoo-silent': 'true' };
+    using log = vi.spyOn(await import('../../src/logger'), 'logRequestResponse');
+    const headers = { 'x-promptfoo-silent': 'true', 'x-task-id': 'task-1' };
     const first = await postRemoteGenerationTask(gcg, undefined, { headers });
     expect(first.data).toEqual({ responses: ['first'] });
     const again = await postRemoteGenerationTask(gcg, undefined, { headers, bustCache: true });
     expect(again.data).toEqual({ responses: ['second'] });
+    expect(log).not.toHaveBeenCalled();
     const [[request], [next]] = send.mock.calls;
     for (const outgoing of [request, next]) {
       expect(outgoing.url).toBe(endpoint);
       expect(outgoing.method).toBe('POST');
-      expect(outgoing.headers.get('x-promptfoo-silent')).toBe('true');
+      expect(outgoing.headers.has('x-promptfoo-silent')).toBe(false);
+      expect(outgoing.headers.get('x-task-id')).toBe('task-1');
       expect(outgoing.headers.get('Content-Type')).toBe('application/json');
       expect(await outgoing.json()).toEqual({ task: 'gcg', email: 'test@example.com' });
     }

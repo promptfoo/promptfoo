@@ -811,3 +811,17 @@ it.each(['AccountKey', 'SharedAccessSignature'])(
     expect(config.env.AZURE_STORAGE_CONNECTION_STRING).toContain(credential);
   },
 );
+
+it('should redact the Azure-prefixed client secret field', () => {
+  expect(
+    sanitizeObject({
+      azureClientId: 'public-client-id',
+      azureClientSecret: 'hidden',
+      azureTenantId: 'public-tenant-id',
+    }),
+  ).toEqual({
+    azureClientId: 'public-client-id',
+    azureClientSecret: '[REDACTED]',
+    azureTenantId: 'public-tenant-id',
+  });
+});

@@ -499,9 +499,11 @@ describe('OpenAiDecisionsProvider', () => {
   });
 
   it('forces silent transport diagnostics despite a mixed-case override', async () => {
+    using log = vi.spyOn(await import('../../../src/logger'), 'logRequestResponse');
     reply({ error: { message: 'Expected true instead of false' } }, { status: 400 });
     const result = await provider({ headers: { 'X-Promptfoo-Silent': 'false' } }).callApi('text');
-    expect(request().headers.get('x-promptfoo-silent')).toBe('true');
+    expect(request().headers.has('x-promptfoo-silent')).toBe(false);
+    expect(log).not.toHaveBeenCalled();
     expect(result.error).toContain('Expected true instead of false');
   });
 
@@ -1521,7 +1523,7 @@ describe('OpenAiDecisionsProvider', () => {
           bustCache: mode === 'bypass',
         });
         expect(result.error).toContain('Invalid JSON. HTTP 401.');
-        expect(result.error).toContain('subscription-key=');
+        expect(result.error).not.toContain('subscription-key=');
         expect(result.output).toBeUndefined();
         expect(result.raw).toBeUndefined();
         expect(write).not.toHaveBeenCalled();
@@ -1606,18 +1608,27 @@ describe('OpenAiDecisionsProvider', () => {
           Authorization: `Basic ${Buffer.from(`account:${password}`).toString('base64')}`,
         },
       }).callApi('text');
-      expect(result.error).toContain('Rejected "[REDACTED]"');
       expect(result.output).toBeUndefined();
-      expect(result.metadata?.http).toEqual({
-        status: kind === 'rate-limit' ? 429 : 401,
-        statusText: 'Rejected "[REDACTED]"',
-        headers: {
-          'x-request-id': 'request-[REDACTED]/[REDACTED]',
-          'retry-after': '2',
-          ...(rateLimited && { 'retry-after-ms': '2000' }),
-          'x-ratelimit-remaining-tokens': '3',
-        },
-      });
+      if (rateLimited) {
+        expect(result.error).toContain('429');
+        expect(result.error).not.toContain('Rejected');
+        expect(result.metadata?.http).toEqual({
+          status: 429,
+          statusText: 'Too Many Requests',
+          headers: { 'retry-after-ms': '2000' },
+        });
+      } else {
+        expect(result.error).toContain('Rejected "[REDACTED]"');
+        expect(result.metadata?.http).toEqual({
+          status: 401,
+          statusText: 'Rejected "[REDACTED]"',
+          headers: {
+            'x-request-id': 'request-[REDACTED]/[REDACTED]',
+            'retry-after': '2',
+            'x-ratelimit-remaining-tokens': '3',
+          },
+        });
+      }
       expect(JSON.stringify(result)).not.toMatch(
         /fixture-key|server-secret|unknown-response-secret|password/,
       );
@@ -1636,7 +1647,8 @@ describe('OpenAiDecisionsProvider', () => {
       maxRetries: 0,
       headers: { Authorization: 'Custom+Auth dTpw' },
     }).callApi('text');
-    expect(result.error).toContain('Rejected [REDACTED] in req_[REDACTED]_suffix');
+    expect(result.error).toContain('OpenAI Decisions API call failed');
+    expect(JSON.stringify(result)).not.toMatch(/dTpw|req_|Custom\+Auth/);
     expect(result.output).toBeUndefined();
   });
 
@@ -2255,10 +2267,11 @@ describe('OpenAiDecisionsProvider', () => {
             rateLimitKind: retryable ? 'rate_limit' : 'quota',
             http: {
               status: 429,
-              headers: { 'retry-after-ms': '1250', 'x-request-id': 'classifier-request' },
+              headers: { 'retry-after-ms': '1250' },
             },
           },
         });
+        expect(JSON.stringify(result)).not.toContain('classifier-request');
         expect(scheduling.isRateLimited?.(result)).toBe(retryable);
         expect(scheduling.getRetryAfter?.(result)).toBe(1250);
       },

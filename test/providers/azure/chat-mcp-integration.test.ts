@@ -112,7 +112,7 @@ describe('MCP tools in Azure chat', () => {
 
   it('combines discovered tools, inline callbacks and unhandled calls in model order', async () => {
     const local = { ...call, function: { ...call.function, name: 'local' } };
-    const unknown = { ...local, type: 'unknown' };
+    const unknown = { type: 'custom', custom: { name: 'external', input: 'buttons' } };
     http.mockResolvedValueOnce(
       Response.json({
         choices: [{ message: { tool_calls: [local, unknown, call] } }],
@@ -147,6 +147,28 @@ describe('MCP tools in Azure chat', () => {
     expect(await ask({ mcp })).toBe('MCP Tool Result (list_resources): []');
     expect(lookup).toHaveBeenCalledExactlyOnceWith({ name: 'list_resources', arguments: parsed });
   });
+
+  it.each([
+    { tool_calls: [call, { ...call, type: 'unknown', private: 'secret-sentinel' }] },
+    { function_call: { name: 'external', arguments: { private: 'secret-sentinel' } } },
+  ])(
+    'rejects malformed or undiscovered calls without disclosing their payload',
+    async (message) => {
+      http.mockResolvedValueOnce(Response.json({ choices: [{ message }] }));
+      const provider = new AzureChatCompletionProvider('writer', {
+        config: { apiKey: 'key', apiHost: 'models.example', mcp },
+      });
+      try {
+        const result = await provider.callApi('Find buttons');
+        expect(result.error).toContain('API response error');
+        expect(result.output).toBeUndefined();
+        expect(JSON.stringify(result)).not.toContain('secret-sentinel');
+        expect(lookup).not.toHaveBeenCalled();
+      } finally {
+        await provider.cleanup();
+      }
+    },
+  );
 
   it('preserves the original tools array when none of the calls belongs to the catalog', async () => {
     const tool_calls = ['local', 'external'].map((name) => ({

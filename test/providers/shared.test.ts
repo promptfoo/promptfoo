@@ -259,3 +259,22 @@ describe('transformTools', () => {
     expect(transformTools([{ type: 'function' }], 'google')).toEqual([{ type: 'function' }]);
   });
 });
+
+it('should redact malformed prompt contents from JSON and YAML errors', () => {
+  const invalidJson = '[{"role":"user","content":"secret-json-prompt-sentinel"},]';
+  const invalidYaml = '- role: user\n  content: secret-yaml-prompt-sentinel\n  invalid: [';
+
+  for (const [prompt, expectedMessage] of [
+    [invalidJson, 'Chat Completion prompt is not a valid JSON string'],
+    [invalidYaml, 'Chat Completion prompt is not a valid YAML string'],
+  ]) {
+    try {
+      parseChatPrompt(prompt, [], { redactErrors: true });
+      expect.unreachable('Expected malformed chat prompt to throw');
+    } catch (error) {
+      expect(error).toEqual(new Error(expectedMessage));
+      expect(String(error)).not.toContain('secret-');
+      expect((error as Error).stack).not.toContain('secret-');
+    }
+  }
+});

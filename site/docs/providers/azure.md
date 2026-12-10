@@ -974,7 +974,18 @@ tests:
 If you encounter this error with `azure:chat`:
 
 ```
-API response error: unsupported_parameter Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.
+API response error (status 400)
+
+Response metadata: {
+  "status": 400,
+  "responseType": "object",
+  "responseKeyCount": 1,
+  "hasError": true,
+  "hasErrorCode": true,
+  "errorCode": "unsupported_parameter",
+  "errorParam": "max_tokens",
+  "hasUsage": false
+}
 ```
 
 For a custom or aliased reasoning deployment, this commonly means Promptfoo is not

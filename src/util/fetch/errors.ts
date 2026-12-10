@@ -6,6 +6,56 @@ export interface SystemError extends Error {
   cause?: unknown;
 }
 
+const SAFE_FETCH_ERROR_CODES: ReadonlySet<string> = new Set([
+  'EAI_AGAIN',
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'ENETUNREACH',
+  'ENOTFOUND',
+  'ETIMEDOUT',
+  'UND_ERR_CONNECT_TIMEOUT',
+]);
+
+export type FetchDiagnosticErrorType = 'AbortError' | 'Error' | 'TypeError' | 'unknown';
+
+/** Body-free transport diagnostics safe to expose through provider errors. */
+export class FetchDiagnosticError extends Error {
+  readonly errorType: FetchDiagnosticErrorType;
+  readonly status?: number;
+  readonly code?: string;
+  readonly timeoutMs?: number;
+
+  constructor(init: { errorType: string; status?: number; code?: string; timeoutMs?: number }) {
+    const errorType = ['AbortError', 'Error', 'TypeError'].includes(init.errorType)
+      ? (init.errorType as FetchDiagnosticErrorType)
+      : 'unknown';
+    const candidateStatus = init.status;
+    const status =
+      typeof candidateStatus === 'number' &&
+      Number.isInteger(candidateStatus) &&
+      candidateStatus >= 100 &&
+      candidateStatus <= 599
+        ? candidateStatus
+        : undefined;
+    const code = init.code && SAFE_FETCH_ERROR_CODES.has(init.code) ? init.code : undefined;
+    const timeoutMs = normalizeNonNegativeMs(init.timeoutMs);
+    super(
+      timeoutMs === undefined
+        ? status === undefined
+          ? code
+            ? `${errorType} (${code})`
+            : errorType
+          : `HTTP ${status}`
+        : `Request timed out after ${timeoutMs} ms`,
+    );
+    this.name = errorType === 'AbortError' ? 'AbortError' : 'FetchDiagnosticError';
+    this.errorType = errorType;
+    this.status = status;
+    this.code = code;
+    this.timeoutMs = timeoutMs;
+  }
+}
+
 /**
  * Body-level error codes that indicate a hard quota/billing failure rather than
  * a transient per-window rate limit. Retrying these will not succeed and just

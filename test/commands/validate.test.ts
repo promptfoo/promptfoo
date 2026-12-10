@@ -8,7 +8,7 @@ import { disableCache, enableCache, isCacheEnabled } from '../../src/cache';
 import cliState from '../../src/cliState';
 import { validateCommand } from '../../src/commands/validate';
 import * as env from '../../src/envars';
-import logger from '../../src/logger';
+import logger, { logRequestResponse } from '../../src/logger';
 import { EchoProvider } from '../../src/providers/echo';
 import { doRemoteGrading } from '../../src/remoteGrading';
 import { withCloudProviderResolver } from '../../src/util/cloud';
@@ -221,11 +221,8 @@ it('validates a configured URL with silent requests and includes both connectivi
   expect(result.code, result.error).toBe(0);
   expect(result.info).toContain('connectivity: passed, session: passed');
   expect(requests).toHaveLength(3);
-  expect(requests.map((r) => r.headers.get('x-promptfoo-silent'))).toEqual([
-    'true',
-    'true',
-    'true',
-  ]);
+  expect(requests.every((r) => !r.headers.has('x-promptfoo-silent'))).toBe(true);
+  expect(logRequestResponse).not.toHaveBeenCalledWith(expect.objectContaining({ url }));
 });
 
 it('calls the basic provider identified by a cloud target', async () => {
@@ -255,7 +252,8 @@ it('resolves a cloud target, preserves its body and headers and reports a sessio
   expect(result.info).toContain('connectivity: passed, session: failed');
   expect(requests).toHaveLength(3);
   expect(requests[0].headers.get('x-client')).toBe('ours');
-  expect(requests[0].headers.get('x-promptfoo-silent')).toBe('true');
+  expect(requests[0].headers.has('x-promptfoo-silent')).toBe(false);
+  expect(logRequestResponse).not.toHaveBeenCalledWith(expect.objectContaining({ url }));
   const [first, second] = requests.slice(1).map((r) => JSON.parse(String(r.body)));
   expect(first.text).toBeTruthy();
   expect(second.text).not.toBe(first.text);

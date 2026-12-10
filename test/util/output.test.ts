@@ -979,3 +979,18 @@ it('ignores missing, negative and nonfinite legacy latency when summing JUnit su
   expect(suites.testsuite['@_time']).toBe('2');
   expect(suites['@_time']).toBe('2');
 });
+
+it('redacts the Azure client secret in a JSON export while retaining public identifiers', async () => {
+  const config = {
+    azureClientId: 'public-client-id',
+    azureClientSecret: 'azure-client-secret-value',
+    azureTenantId: 'public-tenant-id',
+  };
+  const record = new Eval({ providers: [{ id: 'azure:chat:test', config }] });
+  const exported = await artifact('json', record);
+  expect(JSON.parse(exported).config.providers[0].config).toEqual({
+    ...config,
+    azureClientSecret: '[REDACTED]',
+  });
+  expect(exported).not.toContain(config.azureClientSecret);
+});

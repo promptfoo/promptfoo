@@ -7,8 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../src/cliState';
 import { DEFAULT_MAX_CONCURRENCY, VERSION } from '../src/constants';
 import { cloudConfig } from '../src/globalConfig/cloud';
-import logger from '../src/logger';
-import { HttpRateLimitError } from '../src/util/fetch/errors';
+import logger, { logRequestResponse } from '../src/logger';
+import { FetchDiagnosticError, HttpRateLimitError } from '../src/util/fetch/errors';
 import {
   clearAgentCache,
   fetchWithProxy,
@@ -16,6 +16,7 @@ import {
   fetchWithTimeout,
   readBoundedText,
 } from '../src/util/fetch/index';
+import { monkeyPatchFetch } from '../src/util/fetch/monkeyPatchFetch';
 import { withFetchRetryContext } from '../src/util/fetch/retryContext';
 import {
   createDeferred,
@@ -440,11 +441,13 @@ it('aborts a stalled transport when its request times out', async () => {
   transport.mockImplementationOnce(() => new Promise(() => {}));
   const pending = fetchWithTimeout(endpoint, { signal: new AbortController().signal }, 5000);
   const assertion = expect(pending).rejects.toThrow('Request timed out after 5000 ms');
+  const plainTimeout = expect(pending).rejects.not.toBeInstanceOf(FetchDiagnosticError);
   const signal = transport.mock.lastCall?.[1]?.signal;
   vi.advanceTimersByTime(4999);
   expect(signal?.aborted).toBe(false);
   vi.advanceTimersByTime(1);
   await assertion;
+  await plainTimeout;
   expect(signal?.aborted).toBe(true);
 });
 
@@ -1053,7 +1056,10 @@ describe('silent fetch diagnostics', () => {
       const originalHeaders = Array.from(new Headers(headers));
       const request = new Request(url, { headers });
       transport.mockResolvedValue(
-        new Response(credential, { status: 429, statusText: credential }),
+        Response.json(
+          { error: { message: credential, code: credential, type: credential } },
+          { status: 429, statusText: credential, headers: { 'x-private': credential } },
+        ),
       );
 
       const error = await fetchWithRetries(
@@ -1064,7 +1070,18 @@ describe('silent fetch diagnostics', () => {
       ).catch((error) => error);
 
       expect(error).toBeInstanceOf(HttpRateLimitError);
-      expect(error).toMatchObject({ status: 429, body: credential });
+      expect(error).toMatchObject({
+        status: 429,
+        kind: 'rate_limit',
+        message: 'Rate limit exceeded: HTTP 429 Too Many Requests',
+        body: undefined,
+        headers: undefined,
+        code: undefined,
+        type: undefined,
+      });
+      expect(JSON.stringify(error)).not.toContain(credential);
+      expect(sentHeaders().has('x-promptfoo-silent')).toBe(false);
+      expect(logRequestResponse).not.toHaveBeenCalled();
       expect(transport).toHaveBeenCalledTimes(1);
       expect(logger.debug).not.toHaveBeenCalled();
       expect(logger.warn).not.toHaveBeenCalled();
@@ -1072,6 +1089,167 @@ describe('silent fetch diagnostics', () => {
       expect(Array.from(request.headers)).toEqual(originalHeaders);
     },
   );
+
+  it.each(['true', 'false'])('keeps a Request silence flag of %s local to fetch', async (flag) => {
+    const request = new Request(endpoint, {
+      headers: { 'x-promptfoo-silent': flag, 'Content-Type': 'application/json' },
+    });
+    await monkeyPatchFetch(request);
+    expect(sentHeaders().get('content-type')).toBe('application/json');
+    expect(sentHeaders().has('x-promptfoo-silent')).toBe(false);
+    expect(request.headers.get('x-promptfoo-silent')).toBe(flag);
+    expect(logRequestResponse).toHaveBeenCalledTimes(flag === 'true' ? 0 : 1);
+  });
+
+  it('suppresses custom CA path and file read diagnostics', async () => {
+    vi.stubEnv('PROMPTFOO_CA_CERT_PATH', credential);
+    const read = vi.spyOn(fs.promises, 'readFile').mockRejectedValue(new Error(credential));
+    syncBuiltinESMExports();
+    try {
+      await fetchWithProxy(endpoint, { headers: silentHeaders });
+      expect(read).toHaveBeenCalled();
+      expect(logger.warn).not.toHaveBeenCalled();
+      expect(logger.debug).not.toHaveBeenCalled();
+    } finally {
+      read.mockRestore();
+      syncBuiltinESMExports();
+    }
+  });
+
+  it.each([true, false])(
+    'never logs malformed proxy credentials with silent=%s',
+    async (silent) => {
+      const proxy = 'http://user:' + credential + '@%';
+      vi.stubEnv('HTTPS_PROXY', proxy);
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      await expect(
+        fetchWithProxy(endpoint, { headers: silent ? silentHeaders : {} }),
+      ).rejects.toThrow();
+      expect(vi.mocked(ProxyAgent).mock.lastCall?.[0]).toMatchObject({ uri: proxy });
+      if (silent) {
+        expect(logger.debug).not.toHaveBeenCalled();
+      } else {
+        expect(logger.debug).toHaveBeenCalledWith('Using proxy: [invalid proxy URL]');
+      }
+      expect(
+        JSON.stringify([...vi.mocked(logger.debug).mock.calls, ...warn.mock.calls]),
+      ).not.toContain(credential);
+    },
+  );
+
+  it.each(['proxy.invalid:8080', '%'])(
+    'reports only parseable hosts on a non-silent connection failure with proxy %s',
+    async (host) => {
+      vi.stubEnv('HTTP_PROXY', `http://user:${credential}@${host}/${credential}`);
+      const failure = new TypeError('fetch failed', {
+        cause: { stack: 'at internalConnectMultiple' },
+      });
+      transport.mockRejectedValue(failure);
+      await expect(monkeyPatchFetch(url)).rejects.toBe(failure);
+      expect(logger.debug).toHaveBeenCalledWith(
+        `Connection error, please check your network connectivity to the host example.com or proxy ${host === '%' ? '[invalid URL]' : host}`,
+      );
+      expect(JSON.stringify(vi.mocked(logger.debug).mock.calls)).not.toContain(credential);
+    },
+  );
+
+  it.each(['direct', 'cause'])('keeps only an allowlisted %s transport code', async (source) => {
+    vi.stubEnv('HTTPS_PROXY', 'http://user:' + credential + '@proxy.invalid');
+    const failure = Object.assign(
+      new TypeError(credential, { cause: { code: 'ECONNREFUSED', message: credential } }),
+      { code: source === 'direct' ? 'ECONNRESET' : credential },
+    );
+    const code = source === 'direct' ? 'ECONNRESET' : 'ECONNREFUSED';
+    transport.mockRejectedValue(failure);
+    const request = new Request(url, { headers: silentHeaders });
+    const error = await fetchWithRetries(request, {}, 1000, 1).catch((error) => error);
+    expect(error).toBeInstanceOf(FetchDiagnosticError);
+    expect(error).toMatchObject({ code, message: 'TypeError (' + code + ')' });
+    expect(error.cause).toBeUndefined();
+    expect(JSON.stringify(error)).not.toContain(credential);
+    expect(logger.debug).not.toHaveBeenCalled();
+    expect(dispatchTimes).toEqual([0, 5000]);
+  });
+
+  it('preserves locally generated timeout context', async () => {
+    transport.mockImplementationOnce(() => new Promise(() => {}));
+    const error = await fetchWithRetries(url, { headers: silentHeaders }, 1000, 0).catch(
+      (error) => error,
+    );
+    expect(error).toBeInstanceOf(FetchDiagnosticError);
+    expect(error).toMatchObject({ message: 'Request timed out after 1000 ms', timeoutMs: 1000 });
+  });
+
+  it('does not retry credentials or reveal authentication errors', async () => {
+    const getAuthHeaders = vi.fn().mockRejectedValue(new Error(credential));
+    const error = await fetchWithRetries(
+      url,
+      { headers: silentHeaders, getAuthHeaders },
+      1000,
+      2,
+    ).catch((error) => error);
+    expect(getAuthHeaders).toHaveBeenCalledOnce();
+    expect(transport).not.toHaveBeenCalled();
+    expect(error).toBeInstanceOf(FetchDiagnosticError);
+    expect(error.message).not.toContain(credential);
+    expect(error.cause).toBeUndefined();
+  });
+
+  it('cancels retry backoff without exposing a private reason', async () => {
+    vi.setTimerTickMode('manual');
+    const owner = new AbortController();
+    transport.mockRejectedValue(new Error(credential));
+    const pending = fetchWithRetries(
+      url,
+      { headers: silentHeaders, signal: owner.signal },
+      1000,
+      1,
+    ).catch((error) => error);
+    await vi.advanceTimersByTimeAsync(0);
+    owner.abort(new Error(credential));
+    const error = await pending;
+    expect(error).toBeInstanceOf(FetchDiagnosticError);
+    expect(error).toMatchObject({
+      name: 'AbortError',
+      errorType: 'AbortError',
+      message: 'AbortError',
+    });
+    expect(transport).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([
+    ['insufficient_quota', 'private', 'quota'],
+    ['tokens_per_min', 'insufficient_quota', 'rate_limit'],
+  ])('preserves safe quota classification for %s with type %s', async (code, type, kind) => {
+    transport.mockResolvedValue(
+      Response.json({ error: { code, type, message: credential } }, { status: 429 }),
+    );
+    const error = await fetchWithRetries(
+      url,
+      { headers: silentHeaders },
+      1000,
+      kind === 'quota' ? 2 : 0,
+    ).catch((error) => error);
+    expect(error).toBeInstanceOf(HttpRateLimitError);
+    expect(error).toMatchObject({ kind, code, body: undefined, headers: undefined });
+    expect(JSON.stringify(error)).not.toContain(credential);
+    expect(transport).toHaveBeenCalledOnce();
+  });
+
+  it('reports exhausted header-only throttling without inspecting a successful body', async () => {
+    const response = new Response(credential, { headers: { 'x-ratelimit-remaining': '0' } });
+    const clone = vi.spyOn(response, 'clone');
+    transport.mockResolvedValueOnce(response);
+    const error = await fetchWithRetries(url, { headers: silentHeaders }, 1000, 0).catch(
+      (error) => error,
+    );
+    expect(error).toBeInstanceOf(HttpRateLimitError);
+    expect(error).toMatchObject({ kind: 'rate_limit', status: 200, body: undefined });
+    expect(transport).toHaveBeenCalledOnce();
+    expect(clone).not.toHaveBeenCalled();
+    expect(Date.now()).toBe(start);
+  });
 
   it('uses replacement option headers instead of inherited Request headers', async () => {
     const request = new Request(url, { headers: silentHeaders });
@@ -1112,8 +1290,8 @@ describe('silent fetch diagnostics', () => {
         expect(result).toBe(success);
       } else {
         expect(result).toBeInstanceOf(HttpRateLimitError);
-        expect(result).toMatchObject({ body: { error: { message: credential } } });
-        expect(result.message).toContain(credential);
+        expect(result).toMatchObject({ body: undefined, retryAfterMs: 20_000 });
+        expect(result.message).not.toContain(credential);
       }
       expect(observe).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ resetAt: start + 1000 }),
@@ -1138,7 +1316,8 @@ describe('silent fetch diagnostics', () => {
     );
 
     expect(error).toBeInstanceOf(HttpRateLimitError);
-    expect(error).toMatchObject({ kind: 'quota', code: credential });
+    expect(error).toMatchObject({ kind: 'quota', code: undefined, type: 'billing_not_active' });
+    expect(JSON.stringify(error)).not.toContain(credential);
     expect(transport).toHaveBeenCalledTimes(1);
     expect(Date.now()).toBe(start);
     expect(logger.debug).not.toHaveBeenCalled();
@@ -1154,10 +1333,14 @@ describe('silent fetch diagnostics', () => {
         transport.mockRejectedValue(new Error(credential));
       }
 
-      await expect(fetchWithRetries(url, { headers: silentHeaders }, 1000, 1)).rejects.toThrow(
-        `Request failed after 1 retries: Error: ${failure === '5xx' ? 'Internal Server Error: 500 ' : ''}${credential}`,
+      const error = await fetchWithRetries(url, { headers: silentHeaders }, 1000, 1).catch(
+        (error) => error,
       );
-
+      expect(error).toBeInstanceOf(FetchDiagnosticError);
+      expect(error).toMatchObject(
+        failure === '5xx' ? { status: 500, message: 'HTTP 500' } : { message: 'Error' },
+      );
+      expect(JSON.stringify(error)).not.toContain(credential);
       expect(dispatchTimes).toEqual([0, 5000]);
       expect(logger.debug).not.toHaveBeenCalled();
     },

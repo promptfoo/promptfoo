@@ -21,6 +21,10 @@ const chatRoute = 'mistral:mistral-large-latest';
 const embeddingRoute = 'mistral:embedding';
 const secret = 'Sensitive input sk-mistral-secret';
 const apiKey = 'sk-mistral-tenant-a';
+const offline = () =>
+  new TypeError('fetch failed', {
+    cause: Object.assign(new Error('offline ' + secret), { code: 'ENETUNREACH' }),
+  });
 const apiBaseUrl = 'https://shared.mistral.example/path';
 const embedding = [0.1, 0.2, 0.3];
 function vector(values: number[], tokens = 5) {
@@ -323,10 +327,12 @@ describe('Mistral chat', () => {
 
   it('recovers from a transport failure and a rejected completion on the same input', async () => {
     const provider = await loadApiProvider(chatRoute);
-    http.mockRejectedValueOnce(new Error('offline'));
+    http.mockRejectedValueOnce(offline());
     reply({ error: 'declined' });
     reply(createChatCompletion('Recovered'));
-    expect((await provider.callApi(secret)).error).toContain('offline');
+    const failure = await provider.callApi(secret);
+    expect(failure.error).toContain('ENETUNREACH');
+    expect(failure.error).not.toContain(secret);
     expect((await provider.callApi(secret)).error).toContain('declined');
     expect((await provider.callApi(secret)).output).toBe('Recovered');
   });
@@ -398,8 +404,12 @@ describe('Mistral embeddings', () => {
     expect((await provider.callApi('text')).error).toContain(
       'Mistral embeddings API error: 401 Unauthorized',
     );
-    http.mockRejectedValueOnce(new Error('offline'));
-    await expect(provider.callEmbeddingApi('text')).rejects.toThrow('offline');
+    using log = vi.spyOn(logger, 'error');
+    http.mockRejectedValueOnce(offline());
+    await expect(provider.callEmbeddingApi('text')).rejects.toMatchObject({
+      message: 'TypeError (ENETUNREACH)',
+    });
+    expect(JSON.stringify(log.mock.calls)).not.toContain(secret);
     reply(vector(embedding));
     expect((await provider.callEmbeddingApi('text')).embedding).toEqual(embedding);
   });

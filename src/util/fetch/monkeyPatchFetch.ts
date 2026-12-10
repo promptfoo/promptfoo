@@ -4,7 +4,7 @@ import { gzip } from 'zlib';
 import { CONSENT_ENDPOINT, EVENTS_ENDPOINT, R_ENDPOINT } from '../../constants';
 import { cloudConfig } from '../../globalConfig/cloud';
 import logger, { logRequestResponse } from '../../logger';
-import { sanitizeUrl, sanitizeUrlForLogging } from '../sanitizer';
+import { sanitizeUrlForLogging } from '../sanitizer';
 import { restrictCloudAuthRedirects, unwrapCloudAuthRedirectError } from './cloudAuthRedirects';
 import type { Dispatcher } from 'undici';
 
@@ -21,6 +21,34 @@ function isConnectionError(error: Error) {
     // @ts-expect-error undici error cause
     error.cause?.stack?.includes('internalConnectMultiple')
   );
+}
+
+// Keep connection diagnostics useful without credentials, paths, or query strings.
+// Never fall back to the raw URL when the proxy or target cannot be parsed.
+function connectionHost(value: string): string {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.host : '[invalid URL]';
+  } catch {
+    return '[invalid URL]';
+  }
+}
+
+function logFetchError(e: unknown, urlString: string): void {
+  if (isConnectionError(e as Error)) {
+    const proxyUrl = process.env.HTTP_PROXY || process.env.HTTPS_PROXY;
+    const proxy = proxyUrl ? ` or proxy ${connectionHost(proxyUrl)}` : '';
+    logger.debug(
+      `Connection error, please check your network connectivity to the host ${connectionHost(urlString)}${proxy}`,
+    );
+    return;
+  }
+  const safeUrl = sanitizeUrlForLogging(urlString);
+  const safeError =
+    `${JSON.stringify(e, Object.getOwnPropertyNames(e), 2)} ${e instanceof Error ? e.stack : ''}`
+      .split(urlString)
+      .join(safeUrl);
+  logger.debug(`Error in fetch: ${safeError}`);
 }
 
 /** Extracts the request URL as a string. A `Request`'s `toString()` is "[object Request]", so read `.url`. */
@@ -45,15 +73,6 @@ function matchesNoLogUrl(url: string, noLogUrl: string): boolean {
   } catch {
     return false;
   }
-}
-
-function getSafeUrlForConnectionLog(url: string | URL | Request): string {
-  return sanitizeUrl(getRequestUrlString(url));
-}
-
-function getSafeProxyForConnectionLog(): string {
-  const proxyUrl = process.env.HTTP_PROXY || process.env.HTTPS_PROXY;
-  return proxyUrl ? `or Proxy: ${sanitizeUrl(proxyUrl)}` : '';
 }
 
 /**
@@ -215,8 +234,8 @@ export async function monkeyPatchFetch(
 ): Promise<Response> {
   const NO_LOG_URLS = [R_ENDPOINT, CONSENT_ENDPOINT, EVENTS_ENDPOINT];
   const urlString = getRequestUrlString(url);
-  const callerHeaders = getEffectiveHeaders(url, options?.headers);
-  const isSilent = new Headers(callerHeaders).get('x-promptfoo-silent') === 'true';
+  const effectiveHeaders = new Headers(getEffectiveHeaders(url, options?.headers));
+  const isSilent = effectiveHeaders.get('x-promptfoo-silent') === 'true';
   const logEnabled = !NO_LOG_URLS.some((logUrl) => matchesNoLogUrl(urlString, logUrl)) && !isSilent;
 
   const {
@@ -228,6 +247,13 @@ export async function monkeyPatchFetch(
 
   const originalBody = opts.body;
 
+  // This header controls local diagnostics only. Remove it before the wire so
+  // silent and ordinary requests remain identical upstream.
+  if (effectiveHeaders.has('x-promptfoo-silent')) {
+    effectiveHeaders.delete('x-promptfoo-silent');
+    opts.headers = Object.fromEntries(effectiveHeaders.entries());
+  }
+
   // Handle compression if requested
   if (options?.compress && opts.body && typeof opts.body === 'string') {
     try {
@@ -235,7 +261,9 @@ export async function monkeyPatchFetch(
       opts.body = compressed as BodyInit;
       opts.headers = setHeader(getEffectiveHeaders(url, opts.headers), 'Content-Encoding', 'gzip');
     } catch (e) {
-      logger.warn(`Failed to compress request body: ${e}`);
+      if (logEnabled) {
+        logger.warn(`Failed to compress request body: ${e}`);
+      }
     }
   }
 
@@ -289,18 +317,7 @@ export async function monkeyPatchFetch(
         requestMethod: opts.method || 'GET',
         response: null,
       });
-      if (isConnectionError(e as Error)) {
-        logger.debug(
-          `Connection error, please check your network connectivity to the host: ${getSafeUrlForConnectionLog(url)} ${getSafeProxyForConnectionLog()}`,
-        );
-        throw e;
-      }
-      const safeUrl = sanitizeUrlForLogging(urlString);
-      const safeError =
-        `${JSON.stringify(e, Object.getOwnPropertyNames(e), 2)} ${e instanceof Error ? e.stack : ''}`
-          .split(urlString)
-          .join(safeUrl);
-      logger.debug(`Error in fetch: ${safeError}`);
+      logFetchError(e, urlString);
     }
     throw unwrapCloudAuthRedirectError(e);
   }

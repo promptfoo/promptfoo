@@ -5,6 +5,7 @@ import {
   clearCache,
   disableCache,
   enableCache,
+  FetchResponseParseError,
   fetchWithCache,
   getCache,
   getHeadersForCacheKey,
@@ -14,6 +15,7 @@ import {
 import { cloudConfig } from '../src/globalConfig/cloud';
 import logger from '../src/logger';
 import { clearAgentCache } from '../src/util/fetch/index';
+import { withFetchRetryContext } from '../src/util/fetch/retryContext';
 
 import type { CacheOptions } from '../src/types/cache';
 import type { FetchOptions } from '../src/util/fetch/types';
@@ -407,6 +409,58 @@ describe('response sanitization', () => {
   );
 });
 
+describe('caller response validation', () => {
+  const headers = { 'x-promptfoo-silent': 'true' };
+  const call = (policy?: CacheOptions['isResponseCacheable']) =>
+    fetchWithCache(url, { headers }, 1000, 'json', { isResponseCacheable: policy });
+
+  it('shares the transport but never publishes responses rejected by the same policy', async () => {
+    const reject = () => false;
+    const [first, second] = await Promise.all([call(reject), call(reject)]);
+    expect(first).toMatchObject({ cached: false, data: 1 });
+    expect(second).toMatchObject({ cached: false, coalesced: true, data: 1 });
+    expect(await stored()).toEqual([]);
+    expect(await call(reject)).toMatchObject({ cached: false, data: 2 });
+  });
+
+  it('isolates in-flight responses for different validation policies', async () => {
+    const accept = vi.fn(() => true);
+    const reject = vi.fn(() => false);
+    await Promise.all([call(accept), call(reject)]);
+    expect(transport).toHaveBeenCalledTimes(2);
+    expect(accept).toHaveBeenCalledOnce();
+    expect(reject).toHaveBeenCalledOnce();
+    expect(await call(reject)).toMatchObject({ cached: false, data: 3 });
+    expect(await stored()).toEqual([]);
+  });
+
+  it('evicts invalid hits before refetching, including when validation throws', async () => {
+    await call();
+    const validate = (data: unknown) => {
+      if (data === 1) {
+        throw new Error('malformed response');
+      }
+      return data === 2;
+    };
+    const result = await call(validate);
+    expect(result).toMatchObject({ cached: false, data: 2 });
+    await result.updateCache!(3, 200, 'OK');
+    expect(await call(validate)).toMatchObject({ cached: true, data: 2 });
+    expect(transport).toHaveBeenCalledTimes(2);
+  });
+
+  it('shares transport only when deadlines and effective retry counts agree', async () => {
+    const responses = await Promise.all([
+      withFetchRetryContext(0, () => call()),
+      withFetchRetryContext(1, () => call()),
+      fetchWithCache(url, { headers }, 1000, 'json', false, 1),
+      fetchWithCache(url, { headers }, 500, 'json', false, 1),
+    ]);
+    expect(responses[1].data).toBe(responses[2].data);
+    expect(transport).toHaveBeenCalledTimes(3);
+  });
+});
+
 describe('cache diagnostics', () => {
   const secret = 'token_privateTenantCredential123';
   const target = 'https://gateway.example/v1/' + secret + '/responses?api_key=secret-query';
@@ -464,6 +518,62 @@ describe('cache diagnostics', () => {
     await expect(fetchWithCache(url)).rejects.toMatchObject({ cause });
     await expect(fetchWithCache(url)).rejects.toBe(abort);
     expect(transport).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([false, true])('redacts malformed JSON for a silent Request (bust %s)', async (bust) => {
+    const request = new Request(url, { headers: { 'x-promptfoo-silent': 'true' } });
+    transport.mockResolvedValueOnce(new Response(secret, { status: 403, statusText: secret }));
+    const error = await fetchWithCache(request, {}, 1000, 'json', bust).catch((e) => e);
+    expect(error).toBeInstanceOf(FetchResponseParseError);
+    expect(error).toMatchObject({ status: 403, responseLength: secret.length });
+    expect(error.message).not.toContain(secret);
+    expect(error.cause).toBeUndefined();
+    expect(JSON.stringify(debug.mock.calls)).not.toContain(secret);
+  });
+
+  it.each([true, false])(
+    'isolates concurrent parse errors (silent first %s)',
+    async (silentFirst) => {
+      transport.mockImplementation(async () => new Response(secret));
+      const request = (silent: boolean) =>
+        fetchWithCache(
+          url,
+          silent ? { headers: { 'x-promptfoo-silent': 'true' } } : {},
+          1000,
+          'json',
+          { cacheKey: 'shared-key' },
+        );
+      const first = request(silentFirst);
+      const second = request(!silentFirst);
+      await Promise.all([
+        expect(silentFirst ? first : second).rejects.toBeInstanceOf(FetchResponseParseError),
+        expect(silentFirst ? second : first).rejects.toThrow(secret),
+      ]);
+      expect(transport).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it('keeps silent responses out of ordinary logs when callers supply the same key', async () => {
+    transport.mockResolvedValueOnce(Response.json(secret));
+    const headers = { 'x-promptfoo-silent': 'true' };
+    const policy = { cacheKey: 'shared-key' };
+    await fetchWithCache(url, { headers }, 1000, 'json', policy);
+    expect(await fetchWithCache(url, { headers }, 1000, 'json', policy)).toMatchObject({
+      cached: true,
+      data: secret,
+    });
+    expect(await fetchWithCache(url, {}, 1000, 'json', policy)).toMatchObject({ cached: false });
+    expect(JSON.stringify(debug.mock.calls)).not.toContain(secret);
+  });
+
+  it.each(['Error', 'AbortError'])('redacts silent body failures, preserving %s', async (name) => {
+    transport.mockResolvedValueOnce(bodyFailure(Object.assign(new Error(secret), { name })));
+    const error = await fetchWithCache(url, { headers: { 'x-promptfoo-silent': 'true' } }).catch(
+      (e) => e,
+    );
+    expect(error.name).toBe(name);
+    expect(error.message).not.toContain(secret);
+    expect(error.cause).toBeUndefined();
   });
 
   it('suppresses secret response/error logs and retry diagnostics for silent headers', async () => {

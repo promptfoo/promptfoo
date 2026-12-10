@@ -17,6 +17,8 @@ export type CacheOptions = {
   cacheKey?: string;
   /** Validate the fresh successful body before a shared write. Use one policy per cache key. */
   canCacheResponse?: (data: unknown) => boolean;
+  /** Validate fresh responses and cache hits. Rejected entries are evicted before refetching. */
+  isResponseCacheable?: (data: unknown) => boolean;
   /**
    * Source-only, idempotent sanitizer applied before response data and metadata are stored or returned.
    * Caching requires an explicit cacheKey identifying the request and sanitizer policy.

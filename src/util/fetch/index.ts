@@ -13,22 +13,29 @@ import { parseRateLimitHeaders } from '../../scheduler/headerParser';
 import invariant from '../../util/invariant';
 import { sleep } from '../../util/time';
 import { sha256 } from '../createHash';
-import { sanitizeUrl, sanitizeUrlForLogging } from '../sanitizer';
+import { sanitizeUrlForLogging } from '../sanitizer';
 import { CloudAuthRedirectError } from './cloudAuthRedirects';
 import { createDecompressionInterceptor } from './decompress';
 import {
   extractRateLimitErrorCode,
   extractRateLimitErrorType,
+  FetchDiagnosticError,
   getAbortError,
   HttpRateLimitError,
+  isHardQuotaCode,
+  isTransientRateLimitCode,
   type SystemError,
 } from './errors';
 import { monkeyPatchFetch, preserveCloudAuthRedirects } from './monkeyPatchFetch';
 import { getEffectiveRequestSignal } from './requestSignal';
 import { readWithResponseDeadline, trackResponseDeadline } from './responseDeadline';
-import { getFetchRetryContextMaxRetries } from './retryContext';
+import { getEffectiveFetchMaxRetries, getFetchRetryContextMaxRetries } from './retryContext';
 
 import type { FetchOptions } from './types';
+
+const FETCH_TIMEOUT_MS = Symbol('fetchTimeoutMs');
+
+type FetchTimeoutError = Error & { [FETCH_TIMEOUT_MS]?: number };
 
 export type FetchRateLimitObservation = {
   headers: Record<string, string>;
@@ -212,6 +219,15 @@ function getFetchUrlString(url: RequestInfo): string | undefined {
   return undefined;
 }
 
+function getSafeProxyUrlForLogging(proxyUrl: string): string {
+  try {
+    const parsed = new URL(proxyUrl);
+    return `${parsed.protocol}//${parsed.hostname}${parsed.port ? `:${parsed.port}` : ''}`;
+  } catch {
+    return '[invalid proxy URL]';
+  }
+}
+
 export async function fetchWithProxy(
   url: RequestInfo,
   options: FetchOptions = {},
@@ -312,7 +328,7 @@ export async function fetchWithProxy(
   const proxyUrl = finalUrlString ? getProxyForUrl(finalUrlString) : '';
 
   if (proxyUrl && logEnabled) {
-    logger.debug(`Using proxy: ${sanitizeUrl(proxyUrl)}`);
+    logger.debug(`Using proxy: ${getSafeProxyUrlForLogging(proxyUrl)}`);
   }
   // Hold the same transport across asynchronous auth, redirects and retry backoff.
   const agent = acquireAgent(proxyUrl, tlsOptions);
@@ -387,7 +403,9 @@ export function fetchWithTimeout(
     const expiresAt = performance.now() + timeout;
     const timeoutId = setTimeout(() => {
       timeoutController.abort();
-      reject(new Error(`Request timed out after ${timeout} ms`));
+      const timeoutError = new Error(`Request timed out after ${timeout} ms`) as FetchTimeoutError;
+      timeoutError[FETCH_TIMEOUT_MS] = timeout;
+      reject(timeoutError);
     }, timeout);
 
     fetchWithProxy(url, {
@@ -646,18 +664,29 @@ export function rateLimitTimingFromHeaders(headers: Record<string, string>): {
 export function buildHttpRateLimitError(
   response: { status: number; statusText?: string; headers?: Headers },
   body: unknown,
+  redactDiagnostics = false,
 ): HttpRateLimitError {
   const headers = Object.fromEntries(response.headers ?? []);
   const parsed = parseRateLimitHeaders(headers);
+  // Both labels affect billing classification. Never expose an unknown provider label
+  // on a silent request, even when the other one is a recognized billing error.
+  const label = (value?: string) =>
+    !redactDiagnostics || isHardQuotaCode(value) || isTransientRateLimitCode(value)
+      ? value
+      : undefined;
   return new HttpRateLimitError({
     status: response.status,
-    statusText: response.statusText,
+    statusText: redactDiagnostics
+      ? response.status === 429
+        ? 'Too Many Requests'
+        : 'Rate Limited'
+      : response.statusText,
     retryAfterMs: parsed.retryAfterMs,
     resetAt: parsed.resetAt,
-    code: extractRateLimitErrorCode(body),
-    type: extractRateLimitErrorType(body),
-    headers,
-    body,
+    code: label(extractRateLimitErrorCode(body)),
+    type: label(extractRateLimitErrorType(body)),
+    headers: redactDiagnostics ? undefined : headers,
+    body: redactDiagnostics ? undefined : body,
   });
 }
 
@@ -691,17 +720,9 @@ export function isTransientError(response: Response): boolean {
 export type { FetchOptions } from './types';
 
 /**
- * Decide what to do with a rate-limited response inside `fetchWithRetries`.
- *
- * Throws on hard-quota fail-fast or retry exhaustion (with a structured
- * {@link HttpRateLimitError} for status 429, or a plain `Error` for the soft
- * `X-RateLimit-Remaining=0` 200 case). Otherwise sleeps via
- * {@link handleRateLimit} and returns so the caller can `continue` the loop.
- */
-/**
  * Returns a string form of a {@link RequestInfo} suitable for log output.
  * Strips basic-auth credentials and known sensitive query parameters (api_key,
- * token, password, signature, …) via {@link sanitizeUrl} so providers that
+ * token, password, signature, …) via {@link sanitizeUrlForLogging} so providers that
  * embed credentials in the URL (e.g. n8n webhooks, HTTP providers with
  * `?api_key=…`) do not leak them into retry diagnostics.
  */
@@ -719,11 +740,7 @@ async function handleRateLimitedResponse(
   signal?: AbortSignal | null,
   onRateLimitBackoff?: (observation: FetchRateLimitObservation) => void,
 ): Promise<void> {
-  // Only the 429 path produces a structured error. A 200 OK with
-  // `X-RateLimit-Remaining=0` is a soft hint that we're approaching a limit —
-  // sleep and retry, but constructing a "Rate limit exceeded: HTTP 200 OK"
-  // error on retry exhaustion would be misleading and pointlessly buffers a
-  // 64 KB body peek on every successful call.
+  // Only a 429 warrants a body peek, even when headers signal exhaustion.
   const isHardRateLimit = response.status === 429;
   const safeUrl = urlForLog(url);
 
@@ -733,7 +750,7 @@ async function handleRateLimitedResponse(
   let rateLimitError: HttpRateLimitError | undefined;
   if (isHardRateLimit) {
     const body = await peekRateLimitBody(response, logEnabled, signal);
-    rateLimitError = buildHttpRateLimitError(response, body);
+    rateLimitError = buildHttpRateLimitError(response, body, !logEnabled);
   }
 
   // Hard quota failures (e.g. insufficient_quota) won't resolve on retry. Fail
@@ -749,19 +766,19 @@ async function handleRateLimitedResponse(
   }
 
   if (attempt >= maxRetries) {
-    if (rateLimitError) {
-      // No retries remain: throw a structured error instead of a bare string
-      // so callers can read Retry-After / reset / code without re-parsing.
-      if (logEnabled) {
-        logger.debug(
-          `Rate limited on URL ${safeUrl}: HTTP ${response.status} ${response.statusText}, attempt ${attempt + 1}/${maxRetries + 1}, no retries remain.`,
-        );
-      }
-      throw rateLimitError;
+    if (!isHardRateLimit && logEnabled) {
+      // Preserve the ordinary header-only diagnostic. Silent callers need a
+      // structured error below so no provider status text escapes.
+      throw new Error(
+        `Rate limited: ${response.status} ${response.statusText} after ${maxRetries + 1} attempts`,
+      );
     }
-    throw new Error(
-      `Rate limited: ${response.status} ${response.statusText} after ${maxRetries + 1} attempts`,
-    );
+    if (logEnabled) {
+      logger.debug(
+        `Rate limited on URL ${safeUrl}: HTTP ${response.status} ${response.statusText}, attempt ${attempt + 1}/${maxRetries + 1}, no retries remain.`,
+      );
+    }
+    throw rateLimitError ?? buildHttpRateLimitError(response, undefined, !logEnabled);
   }
 
   if (logEnabled) {
@@ -789,6 +806,55 @@ function formatFetchErrorMessage(error: unknown, url: RequestInfo): string {
   return message;
 }
 
+function toFetchDiagnosticError(error: unknown): FetchDiagnosticError {
+  if (error instanceof FetchDiagnosticError) {
+    return error;
+  }
+  if (!(error instanceof Error)) {
+    return new FetchDiagnosticError({ errorType: 'unknown' });
+  }
+  const timeoutMs = (error as FetchTimeoutError)[FETCH_TIMEOUT_MS];
+  if (typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs >= 0) {
+    return new FetchDiagnosticError({ errorType: 'Error', timeoutMs });
+  }
+  const name = ['AbortError', 'Error', 'TypeError'].includes(error.name) ? error.name : 'Error';
+  const typedError = error as SystemError;
+  const directCode = typeof typedError.code === 'string' ? typedError.code : undefined;
+  const causeCode =
+    typedError.cause &&
+    typeof typedError.cause === 'object' &&
+    typeof (typedError.cause as { code?: unknown }).code === 'string'
+      ? (typedError.cause as { code: string }).code
+      : undefined;
+  const directDiagnostic = new FetchDiagnosticError({ errorType: name, code: directCode });
+  return directDiagnostic.code || !causeCode
+    ? directDiagnostic
+    : new FetchDiagnosticError({ errorType: name, code: causeCode });
+}
+
+function rethrowNonRetryableError(
+  error: unknown,
+  signal: AbortSignal | null | undefined,
+  logEnabled: boolean,
+): void {
+  // Preserve completed policy and rate-limit diagnostics even if cancellation
+  // arrives after the response. Neither failure consumes another retry.
+  if (error instanceof CloudAuthRedirectError || error instanceof HttpRateLimitError) {
+    throw error;
+  }
+  if (
+    error instanceof RequestAuthenticationError ||
+    (error instanceof Error && error.name === 'AbortError')
+  ) {
+    throw logEnabled ? error : toFetchDiagnosticError(error);
+  }
+  if (signal?.aborted) {
+    throw logEnabled
+      ? getAbortError(signal)
+      : new FetchDiagnosticError({ errorType: 'AbortError' });
+  }
+}
+
 export async function fetchWithRetries(
   url: RequestInfo,
   options: FetchOptions = {},
@@ -797,10 +863,9 @@ export async function fetchWithRetries(
   onRateLimitBackoff?: (observation: FetchRateLimitObservation) => void,
 ): Promise<Response> {
   options = preserveCloudAuthRedirects(url, options);
-  const contextMaxRetries = getFetchRetryContextMaxRetries();
-  maxRetries = Math.max(0, maxRetries ?? contextMaxRetries ?? 4);
+  maxRetries = getEffectiveFetchMaxRetries(maxRetries);
 
-  let lastErrorMessage: string | undefined;
+  let lastError: string | FetchDiagnosticError | undefined;
   const backoff = getEnvInt('PROMPTFOO_REQUEST_BACKOFF_MS', 5000);
   const signal = getEffectiveRequestSignal(url, options);
   const logEnabled =
@@ -817,6 +882,9 @@ export async function fetchWithRetries(
       );
 
       if (getEnvBool('PROMPTFOO_RETRY_5XX') && response.status >= 500 && response.status < 600) {
+        if (!logEnabled) {
+          throw new FetchDiagnosticError({ errorType: 'Error', status: response.status });
+        }
         throw new Error(`Internal Server Error: ${response.status} ${response.statusText}`);
       }
 
@@ -835,36 +903,27 @@ export async function fetchWithRetries(
 
       return response;
     } catch (error) {
-      // Don't retry on abort - propagate immediately
-      if (error instanceof Error && error.name === 'AbortError') {
-        throw error;
-      }
-      // Preserve completed policy and rate-limit diagnostics even if cancellation
-      // arrives after the response. These failures never consume another retry.
-      if (
-        error instanceof CloudAuthRedirectError ||
-        error instanceof HttpRateLimitError ||
-        error instanceof RequestAuthenticationError
-      ) {
-        throw error;
-      }
-      if (signal?.aborted) {
-        throw getAbortError(signal);
-      }
-
-      const errorMessage = formatFetchErrorMessage(error, url);
-
+      rethrowNonRetryableError(error, signal, logEnabled);
       if (logEnabled) {
+        lastError = formatFetchErrorMessage(error, url);
         logger.debug(
-          `Request to ${urlForLog(url)} failed (attempt #${i + 1}), retrying: ${errorMessage}`,
+          `Request to ${urlForLog(url)} failed (attempt #${i + 1}), retrying: ${lastError}`,
         );
+      } else {
+        lastError = toFetchDiagnosticError(error);
       }
       if (i < maxRetries) {
         const waitTime = Math.pow(2, i) * (backoff + 1000 * Math.random());
-        await sleepWithAbort(waitTime, signal);
+        try {
+          await sleepWithAbort(waitTime, signal);
+        } catch (waitError) {
+          throw logEnabled ? waitError : toFetchDiagnosticError(waitError);
+        }
       }
-      lastErrorMessage = errorMessage;
     }
   }
-  throw new Error(`Request failed after ${maxRetries} retries: ${lastErrorMessage}`);
+  if (lastError instanceof FetchDiagnosticError) {
+    throw lastError;
+  }
+  throw new Error(`Request failed after ${maxRetries} retries: ${lastError}`);
 }

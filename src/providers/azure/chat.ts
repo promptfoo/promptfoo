@@ -1,4 +1,4 @@
-import { fetchWithCache } from '../../cache';
+import { FetchResponseParseError, type FetchWithCacheResult, fetchWithCache } from '../../cache';
 import { getEnvFloat, getEnvInt, getEnvString } from '../../envars';
 import logger from '../../logger';
 import {
@@ -6,7 +6,7 @@ import {
   type GenAISpanResult,
   withGenAISpan,
 } from '../../tracing/genaiTracer';
-import { formatRateLimitErrorMessage, HttpRateLimitError } from '../../util/fetch/errors';
+import { FetchDiagnosticError, HttpRateLimitError } from '../../util/fetch/errors';
 import { FINISH_REASON_MAP, normalizeFinishReason } from '../../util/finishReason';
 import {
   maybeLoadFromExternalFileWithVars,
@@ -29,7 +29,7 @@ import {
   isGpt6Model,
   resolveGpt6ChatOutputCap,
 } from '../openai/gpt6';
-import { getOpenAICompletionTokenDetails } from '../openai/util';
+import { getOpenAICacheWriteInputTokens } from '../openai/util';
 import { getRequestTimeoutMs, parseChatPrompt, transformTools } from '../shared';
 import { DEFAULT_AZURE_API_VERSION } from './defaults';
 import { AzureGenericProvider } from './generic';
@@ -42,6 +42,593 @@ import type {
 } from '../../types/index';
 import type { MCPClient } from '../mcp/client';
 import type { AzureChatResponsesOptions, AzureProviderOptions } from './types';
+
+const SAFE_MESSAGE_ROLES = new Set([
+  'assistant',
+  'developer',
+  'function',
+  'system',
+  'tool',
+  'user',
+]);
+const SAFE_RESPONSE_FORMAT_TYPES = new Set(['json_object', 'json_schema', 'text']);
+const SAFE_AUDIO_FORMATS = new Set(['aac', 'flac', 'mp3', 'opus', 'pcm16', 'wav']);
+const SAFE_FINISH_REASONS = new Set([
+  FINISH_REASON_MAP.stop,
+  FINISH_REASON_MAP.length,
+  FINISH_REASON_MAP.tool_calls,
+  FINISH_REASON_MAP.content_filter,
+]);
+const SAFE_AZURE_ERROR_CODES = new Set([
+  'content_filter',
+  'insufficient_quota',
+  'rate_limit_exceeded',
+  'unsupported_parameter',
+]);
+const SAFE_AZURE_ERROR_PARAMS = new Set(['max_completion_tokens', 'max_tokens', 'temperature']);
+const FILTERED_PROMPT_OUTPUT = 'Azure content filtering blocked the prompt.';
+const SAFE_FILTERED_PROMPT_OUTPUTS = new Set([
+  "The response was filtered due to the prompt triggering Azure OpenAI's content management policy.",
+  "The response was filtered due to the prompt triggering Azure OpenAI's content management policy. Please modify your prompt and retry. To learn more about our content filtering policies please read our documentation: https://go.microsoft.com/fwlink/?linkid=2198766",
+]);
+
+function getFilteredPromptOutput(message: unknown): string {
+  return typeof message === 'string' && SAFE_FILTERED_PROMPT_OUTPUTS.has(message)
+    ? message
+    : FILTERED_PROMPT_OUTPUT;
+}
+
+function getSafeErrorType(error: unknown): string {
+  if (!(error instanceof Error)) {
+    return 'unknown';
+  }
+  return ['AbortError', 'Error', 'TypeError'].includes(error.name) ? error.name : 'Error';
+}
+
+function getAzureChatRefusal(message: unknown): string | undefined {
+  if (!message || typeof message !== 'object' || Array.isArray(message)) {
+    return undefined;
+  }
+  const refusal = (message as Record<string, unknown>).refusal;
+  return typeof refusal === 'string' && refusal.length > 0 ? refusal : undefined;
+}
+
+function getSafeAzureAudioFormat(format: unknown): string | undefined {
+  return typeof format === 'string' && SAFE_AUDIO_FORMATS.has(format) ? format : undefined;
+}
+
+function getSafeAzureTokenCount(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+function getSafeAzureFinishReason(value: unknown): string | undefined {
+  const normalized = typeof value === 'string' ? normalizeFinishReason(value) : undefined;
+  return normalized && SAFE_FINISH_REASONS.has(normalized) ? normalized : undefined;
+}
+
+function asAzureRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function getAzureChatTokenUsage(usage: unknown, cached: boolean): ProviderResponse['tokenUsage'] {
+  const record = asAzureRecord(usage) ?? {};
+  const total = getSafeAzureTokenCount(record.total_tokens);
+  if (cached) {
+    return {
+      ...(total === undefined ? {} : { cached: total, total }),
+    };
+  }
+
+  const prompt = getSafeAzureTokenCount(record.prompt_tokens);
+  const completion = getSafeAzureTokenCount(record.completion_tokens);
+  const details = asAzureRecord(record.completion_tokens_details ?? record.output_tokens_details);
+  const cachedPrompt = getSafeAzureTokenCount(
+    asAzureRecord(record.prompt_tokens_details)?.cached_tokens,
+  );
+  const cacheRead =
+    cachedPrompt ??
+    getSafeAzureTokenCount(
+      asAzureRecord(record.input_tokens_details)?.cached_tokens ?? record.cached_tokens,
+    );
+  const cacheWrite = getSafeAzureTokenCount(getOpenAICacheWriteInputTokens(record));
+  const reasoning = getSafeAzureTokenCount(details?.reasoning_tokens);
+  const acceptedPrediction = getSafeAzureTokenCount(details?.accepted_prediction_tokens);
+  const rejectedPrediction = getSafeAzureTokenCount(details?.rejected_prediction_tokens);
+  const completionDetails = {
+    ...(cacheRead ? { cacheReadInputTokens: cacheRead } : {}),
+    ...(cacheWrite === undefined ? {} : { cacheCreationInputTokens: cacheWrite }),
+    ...(reasoning === undefined ? {} : { reasoning }),
+    ...(acceptedPrediction === undefined ? {} : { acceptedPrediction }),
+    ...(rejectedPrediction === undefined ? {} : { rejectedPrediction }),
+  };
+
+  return {
+    ...(total === undefined ? {} : { total }),
+    ...(prompt === undefined ? {} : { prompt }),
+    ...(cachedPrompt === undefined ? {} : { cached: cachedPrompt }),
+    ...(completion === undefined ? {} : { completion }),
+    ...(Object.keys(completionDetails).length > 0 ? { completionDetails } : {}),
+  };
+}
+
+function isAzureChatUsageCacheable(usage: unknown): boolean {
+  if (usage == null) {
+    return true;
+  }
+  if (typeof usage !== 'object' || Array.isArray(usage)) {
+    return false;
+  }
+
+  const record = usage as Record<string, unknown>;
+  const tokenFields = [
+    'total_tokens',
+    'prompt_tokens',
+    'completion_tokens',
+    'cached_tokens',
+    'cache_write_input_tokens',
+  ] as const;
+  if (
+    tokenFields.some(
+      (field) => field in record && getSafeAzureTokenCount(record[field]) === undefined,
+    )
+  ) {
+    return false;
+  }
+
+  const hasSafeDetails = (details: unknown, fields: readonly string[]) => {
+    if (details == null) {
+      return true;
+    }
+    if (typeof details !== 'object' || Array.isArray(details)) {
+      return false;
+    }
+    const detailRecord = details as Record<string, unknown>;
+    return fields.every(
+      (field) =>
+        detailRecord[field] == null || getSafeAzureTokenCount(detailRecord[field]) !== undefined,
+    );
+  };
+
+  const media = ['audio_tokens', 'image_tokens'];
+  const input = [...media, 'cached_tokens', 'cache_write_tokens'];
+  const output = [
+    ...media,
+    'reasoning_tokens',
+    'accepted_prediction_tokens',
+    'rejected_prediction_tokens',
+  ];
+  return (
+    [record.prompt_tokens_details, record.input_tokens_details, record.input_token_details].every(
+      (details) =>
+        hasSafeDetails(details, input) &&
+        hasSafeDetails(asAzureRecord(details)?.cached_tokens_details, media),
+    ) &&
+    [record.completion_tokens_details, record.output_tokens_details].every((details) =>
+      hasSafeDetails(details, output),
+    )
+  );
+}
+
+function getAzureChatAudio(
+  message: unknown,
+  requestedFormat?: unknown,
+): ProviderResponse['audio'] | undefined {
+  if (!message || typeof message !== 'object' || Array.isArray(message)) {
+    return undefined;
+  }
+  const audio = (message as Record<string, unknown>).audio;
+  if (!audio || typeof audio !== 'object' || Array.isArray(audio)) {
+    return undefined;
+  }
+  const record = audio as Record<string, unknown>;
+  if (
+    typeof record.id !== 'string' ||
+    typeof record.data !== 'string' ||
+    typeof record.transcript !== 'string' ||
+    typeof record.expires_at !== 'number' ||
+    !Number.isSafeInteger(record.expires_at) ||
+    record.expires_at < 0
+  ) {
+    return undefined;
+  }
+  const format = getSafeAzureAudioFormat(record.format) ?? getSafeAzureAudioFormat(requestedFormat);
+  return {
+    id: record.id,
+    data: record.data,
+    transcript: record.transcript,
+    expiresAt: record.expires_at,
+    ...(format ? { format } : {}),
+  };
+}
+
+function hasNamedStringPayload(
+  value: unknown,
+  payloadKey: 'arguments' | 'input',
+  allowMissing: boolean,
+): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  const record = value as Record<string, unknown>;
+  return (
+    typeof record.name === 'string' &&
+    record.name.trim().length > 0 &&
+    (typeof record[payloadKey] === 'string' || (allowMissing && record[payloadKey] === undefined))
+  );
+}
+
+function getAzureChatToolCalls(value: unknown): Record<string, unknown>[] | undefined {
+  const isValidToolCall = (call: unknown) => {
+    if (!call || typeof call !== 'object' || Array.isArray(call)) {
+      return false;
+    }
+    const record = call as Record<string, unknown>;
+    const hasFunction = record.function != null;
+    const hasCustom = record.custom != null;
+    if (hasFunction === hasCustom) {
+      return false;
+    }
+    const expectedType = hasFunction ? 'function' : 'custom';
+    if (record.type !== undefined && record.type !== expectedType) {
+      return false;
+    }
+    if (record.id !== undefined && typeof record.id !== 'string') {
+      return false;
+    }
+    return hasFunction
+      ? hasNamedStringPayload(record.function, 'arguments', true)
+      : hasNamedStringPayload(record.custom, 'input', false);
+  };
+
+  if (!Array.isArray(value) || value.length === 0 || !value.every(isValidToolCall)) {
+    return undefined;
+  }
+  return value as Record<string, unknown>[];
+}
+
+function getAzureChatFunctionCall(value: unknown): Record<string, unknown> | undefined {
+  return hasNamedStringPayload(value, 'arguments', true)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function getAzureChatCalls(
+  message: unknown,
+): { toolCalls?: Record<string, unknown>[]; functionCall?: Record<string, unknown> } | undefined {
+  if (!message || typeof message !== 'object' || Array.isArray(message)) {
+    return undefined;
+  }
+  const record = message as Record<string, unknown>;
+  const toolCalls = getAzureChatToolCalls(record.tool_calls);
+  if (toolCalls) {
+    return { toolCalls };
+  }
+  const functionCall = getAzureChatFunctionCall(record.function_call);
+  return functionCall ? { functionCall } : undefined;
+}
+
+function isAzureChatAlternatePayloadCacheable(message: unknown): boolean {
+  if (!message || typeof message !== 'object' || Array.isArray(message)) {
+    return false;
+  }
+  const record = message as Record<string, unknown>;
+  const audio = record.audio;
+  const audioFormat =
+    audio && typeof audio === 'object' && !Array.isArray(audio)
+      ? (audio as Record<string, unknown>).format
+      : undefined;
+  const toolCalls = record.tool_calls;
+  return (
+    (record.content == null || typeof record.content === 'string') &&
+    (audio == null ||
+      (getAzureChatAudio(message) !== undefined &&
+        (audioFormat == null || getSafeAzureAudioFormat(audioFormat) !== undefined))) &&
+    (toolCalls == null ||
+      (Array.isArray(toolCalls) &&
+        (toolCalls.length === 0 || getAzureChatToolCalls(toolCalls) !== undefined))) &&
+    (record.function_call == null || getAzureChatFunctionCall(record.function_call) !== undefined)
+  );
+}
+
+function getAzureChatLogProbs(choice: Record<string, any> | null): number[] | undefined {
+  const content = choice?.logprobs?.content;
+  if (!Array.isArray(content)) {
+    return undefined;
+  }
+  const logProbs = content.map((entry) =>
+    entry && typeof entry === 'object' && !Array.isArray(entry)
+      ? (entry as Record<string, unknown>).logprob
+      : undefined,
+  );
+  return logProbs.every(
+    (value): value is number => typeof value === 'number' && Number.isFinite(value),
+  )
+    ? logProbs
+    : undefined;
+}
+
+function isAzureChatLogProbsCacheable(choice: Record<string, any> | null): boolean {
+  const logProbs = choice?.logprobs;
+  if (logProbs == null) {
+    return true;
+  }
+  if (typeof logProbs !== 'object' || Array.isArray(logProbs)) {
+    return false;
+  }
+  const content = logProbs.content;
+  return content == null || getAzureChatLogProbs(choice) !== undefined;
+}
+
+function isAzureChatRefusalCacheable(message: unknown): boolean {
+  if (!message || typeof message !== 'object' || Array.isArray(message)) {
+    return true;
+  }
+  const record = message as Record<string, unknown>;
+  if (record.refusal == null || record.refusal === '') {
+    return true;
+  }
+  if (getAzureChatRefusal(message) === undefined) {
+    return false;
+  }
+
+  const toolCalls = record.tool_calls;
+  const hasToolCalls = toolCalls != null && (!Array.isArray(toolCalls) || toolCalls.length > 0);
+  return (
+    (record.content == null || record.content === '') &&
+    record.audio == null &&
+    !hasToolCalls &&
+    record.function_call == null
+  );
+}
+
+function getAzureChatChoice(data: unknown, requireAssistant: boolean): Record<string, any> | null {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    return null;
+  }
+  const response = data as Record<string, any>;
+  if (!Array.isArray(response.choices)) {
+    return null;
+  }
+  const choice = requireAssistant
+    ? response.choices.find((candidate) => candidate?.message?.role === 'assistant')
+    : response.choices[0];
+  return choice && typeof choice === 'object' ? choice : null;
+}
+
+// Azure can charge prompt tokens without producing an assistant choice.
+// Keep that usage visible, but never cache an incomplete response or accept malformed choices.
+function isBilledEmptyResponse(data: unknown, requireAssistant: boolean): boolean {
+  const response = asAzureRecord(data);
+  const usage = asAzureRecord(response?.usage);
+  if (
+    getSafeAzureTokenCount(usage?.prompt_tokens) === undefined ||
+    !isAzureChatUsageCacheable(usage)
+  ) {
+    return false;
+  }
+  const choices = response?.choices;
+  return (
+    choices === undefined ||
+    (Array.isArray(choices) &&
+      choices.every(
+        (candidate) =>
+          requireAssistant &&
+          candidate?.message?.role === 'tool' &&
+          typeof candidate.message.content === 'string',
+      ))
+  );
+}
+
+// Legacy MCP responses can encode arguments as an object. Normalize only for a
+// discovered tool, after the cache check, and never forward unrelated sibling fields.
+function normalizeDiscoveredMcpCall(
+  choice: Record<string, any> | null,
+  mcp: MCPClient | null,
+): Record<string, any> | null {
+  const message = choice?.message;
+  const call = message?.function_call;
+  if (
+    !mcp ||
+    message?.tool_calls != null ||
+    typeof call?.name !== 'string' ||
+    !asAzureRecord(call.arguments) ||
+    !mcp.getAllTools().some((tool) => tool.name === call.name)
+  ) {
+    return choice;
+  }
+  return {
+    ...choice,
+    message: {
+      ...message,
+      function_call: { name: call.name, arguments: JSON.stringify(call.arguments) },
+    },
+  };
+}
+
+function isAzureChatChoiceProcessable(choice: Record<string, any> | null): boolean {
+  const message = choice?.message;
+  return Boolean(
+    message &&
+      typeof message === 'object' &&
+      (typeof message.content === 'string' ||
+        (message.content === null &&
+          getSafeAzureFinishReason(choice?.finish_reason) === FINISH_REASON_MAP.content_filter) ||
+        getAzureChatRefusal(message) !== undefined ||
+        getAzureChatAudio(message) !== undefined ||
+        (message.content == null && getAzureChatCalls(message) !== undefined)),
+  );
+}
+
+function isAzureChatChoiceCacheable(choice: Record<string, any> | null): boolean {
+  const message = choice?.message;
+  const finishReason = getSafeAzureFinishReason(choice?.finish_reason);
+  return (
+    finishReason !== undefined &&
+    finishReason !== FINISH_REASON_MAP.content_filter &&
+    isAzureChatAlternatePayloadCacheable(message) &&
+    isAzureChatRefusalCacheable(message) &&
+    isAzureChatLogProbsCacheable(choice) &&
+    isAzureChatChoiceProcessable(choice)
+  );
+}
+
+function hasAzureContentFilterSystemError(response: Record<string, any>): boolean {
+  const choiceError =
+    Array.isArray(response.choices) &&
+    response.choices.some((choice: any) => choice?.content_filter_results?.error);
+  const promptError =
+    Array.isArray(response.prompt_filter_results) &&
+    response.prompt_filter_results.some((result: any) => result?.content_filter_results?.error);
+  return choiceError || promptError;
+}
+
+function isAzureChatResponseCacheable(data: unknown, requireAssistant: boolean): boolean {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    return false;
+  }
+  const response = data as Record<string, any>;
+  const choice = getAzureChatChoice(response, requireAssistant);
+  return Boolean(
+    !response.error &&
+      Array.isArray(response.choices) &&
+      !hasAzureContentFilterSystemError(response) &&
+      isAzureChatUsageCacheable(response.usage) &&
+      response.choices.every((candidate: any) => isAzureChatChoiceCacheable(candidate)) &&
+      isAzureChatChoiceProcessable(choice),
+  );
+}
+
+const isAzureDefaultChatResponseCacheable = (data: unknown) =>
+  isAzureChatResponseCacheable(data, false);
+const isAzureDataSourcesChatResponseCacheable = (data: unknown) =>
+  isAzureChatResponseCacheable(data, true);
+
+async function evictAzureChatResponse(deleteFromCache?: () => Promise<void>): Promise<void> {
+  try {
+    await deleteFromCache?.();
+  } catch (error) {
+    logger.debug('[Azure Chat] Failed to evict response from cache', {
+      errorType: getSafeErrorType(error),
+    });
+  }
+}
+
+function getAzureChatRateLimitResponse(error: HttpRateLimitError): ProviderResponse {
+  const resetAt =
+    typeof error.resetAt === 'number' && Number.isFinite(error.resetAt) ? error.resetAt : undefined;
+  const retryAfterMs =
+    typeof error.retryAfterMs === 'number' &&
+    Number.isFinite(error.retryAfterMs) &&
+    error.retryAfterMs >= 0
+      ? error.retryAfterMs
+      : resetAt === undefined
+        ? undefined
+        : Math.max(resetAt - Date.now(), 0);
+  const retryDetail =
+    error.kind === 'rate_limit' && retryAfterMs !== undefined
+      ? ` [retry after ${Math.round(retryAfterMs / 1000)}s]`
+      : '';
+  const codeDetail =
+    error.code === 'insufficient_quota' || error.code === 'rate_limit_exceeded'
+      ? ` (code: ${error.code})`
+      : '';
+  const statusDetail = error.status === 429 ? 'HTTP 429 Too Many Requests' : `HTTP ${error.status}`;
+  return {
+    error:
+      error.kind === 'quota'
+        ? `Quota exceeded: ${statusDetail}${codeDetail}. Retries will not help — check your billing or daily quota.`
+        : error.status === 429
+          ? `Rate limit exceeded: ${statusDetail}${codeDetail}${retryDetail}`
+          : `Rate limit indicated by response headers (HTTP ${error.status})${retryDetail}`,
+    metadata: {
+      rateLimitKind: error.kind,
+      http: {
+        status: error.status,
+        statusText: error.status === 429 ? 'Too Many Requests' : 'Rate Limited',
+        ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
+        ...(resetAt === undefined ? {} : { resetAt }),
+        ...(retryAfterMs === undefined
+          ? {}
+          : { headers: { 'retry-after-ms': String(retryAfterMs) } }),
+      },
+    },
+  };
+}
+
+function getAzureChatRequestMetadata(body: any) {
+  const messages = Array.isArray(body?.messages) ? body.messages : [];
+  const messageRoleCounts: Record<string, number> = {};
+
+  for (const message of messages) {
+    const role =
+      typeof message?.role === 'string' && SAFE_MESSAGE_ROLES.has(message.role)
+        ? message.role
+        : 'other';
+    messageRoleCounts[role] = (messageRoleCounts[role] ?? 0) + 1;
+  }
+
+  const responseFormatType =
+    typeof body?.response_format?.type === 'string' ? body.response_format.type : undefined;
+  const maxTokens = body?.max_tokens ?? body?.max_completion_tokens;
+
+  return {
+    messageCount: messages.length,
+    messageRoleCounts,
+    messageContentLengths: messages.map((message: any) =>
+      typeof message?.content === 'string' ? message.content.length : undefined,
+    ),
+    toolCount: Array.isArray(body?.tools) ? body.tools.length : undefined,
+    hasResponseFormat: Boolean(body?.response_format),
+    responseFormatType:
+      responseFormatType && SAFE_RESPONSE_FORMAT_TYPES.has(responseFormatType)
+        ? responseFormatType
+        : responseFormatType
+          ? 'custom'
+          : undefined,
+    maxTokens: typeof maxTokens === 'number' ? maxTokens : undefined,
+  };
+}
+
+function getAzureChatResponseMetadata(data: unknown, status?: number) {
+  if (typeof data === 'string') {
+    return {
+      status,
+      responseType: 'string',
+      responseLength: data.length,
+    };
+  }
+
+  if (!data || typeof data !== 'object') {
+    return {
+      status,
+      responseType: typeof data,
+    };
+  }
+
+  const response = data as Record<string, any>;
+  const errorCode =
+    typeof response.error?.code === 'string' && SAFE_AZURE_ERROR_CODES.has(response.error.code)
+      ? response.error.code
+      : undefined;
+  const errorParam =
+    typeof response.error?.param === 'string' && SAFE_AZURE_ERROR_PARAMS.has(response.error.param)
+      ? response.error.param
+      : undefined;
+
+  return {
+    status,
+    responseType: Array.isArray(data) ? 'array' : 'object',
+    responseKeyCount: Object.keys(response).length,
+    hasError: Boolean(response.error),
+    hasErrorCode: typeof response.error?.code === 'string',
+    errorCode,
+    errorParam,
+    choiceCount: Array.isArray(response.choices) ? response.choices.length : undefined,
+    hasUsage: Boolean(response.usage),
+  };
+}
 
 export class AzureChatCompletionProvider extends AzureGenericProvider {
   declare config: AzureChatResponsesOptions;
@@ -177,7 +764,9 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
     };
 
     // Parse chat prompt
-    let messages = parseChatPrompt(prompt, [{ role: 'user', content: prompt }]);
+    let messages = parseChatPrompt(prompt, [{ role: 'user', content: prompt }], {
+      redactErrors: true,
+    });
 
     // Inject system prompt if configured
     if (config.systemPrompt) {
@@ -461,11 +1050,11 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
   ): Promise<ProviderResponse> {
     const { body, config } = await this.getOpenAiBody(prompt, context, callApiOptions);
 
-    let data;
-    let cached = false;
-    let latencyMs: number | undefined;
+    let data: any;
+    let fetchResult!: FetchWithCacheResult<any>;
 
     try {
+      const hasDataSources = !!config.dataSources || !!config.data_sources;
       const variant = getGpt6Variant(config.modelName ?? this.deploymentName);
       const useV1 =
         config.apiVersion === 'v1' || (!config.apiVersion && variant?.startsWith('6.2-'));
@@ -474,61 +1063,52 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
         useV1 && !config.dataSources
           ? `${this.getApiBaseUrl()}/openai/v1/chat/completions`
           : `${this.getApiBaseUrl()}/openai/deployments/${this.deploymentName}/${chatPath}?api-version=${config.apiVersion || DEFAULT_AZURE_API_VERSION}`;
+      const headers = new Headers({
+        'Content-Type': 'application/json',
+        ...this.authHeaders,
+        ...this.config.headers,
+      });
+      headers.set('x-promptfoo-silent', 'true');
 
-      const {
-        data: responseData,
-        cached: isCached,
-        status,
-        latencyMs: fetchLatencyMs,
-      } = await fetchWithCache(
+      fetchResult = await fetchWithCache(
         url,
         {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...this.authHeaders,
-            ...this.config.headers,
-          },
+          headers,
           body: JSON.stringify(body),
         },
         getRequestTimeoutMs(),
         'json',
-        context?.bustCache ?? context?.debug,
+        {
+          bust: context?.bustCache ?? context?.debug,
+          isResponseCacheable: hasDataSources
+            ? isAzureDataSourcesChatResponseCacheable
+            : isAzureDefaultChatResponseCacheable,
+        },
       );
 
-      cached = isCached;
-      latencyMs = fetchLatencyMs;
-
-      // Handle the response data
-      if (typeof responseData === 'string') {
-        try {
-          data = JSON.parse(responseData);
-        } catch {
-          return {
-            error: `API returned invalid JSON response (status ${status}): ${responseData}\n\nRequest body: ${JSON.stringify(body, null, 2)}`,
-          };
-        }
-      } else {
-        data = responseData;
-      }
+      data = fetchResult.data;
     } catch (err) {
+      if (err instanceof FetchResponseParseError) {
+        const responseMetadata = {
+          status: err.status,
+          responseType: 'string',
+          responseLength: err.responseLength,
+        };
+        return {
+          error: `API returned invalid JSON response (status ${err.status})\n\nResponse metadata: ${JSON.stringify(responseMetadata, null, 2)}\n\nRequest metadata: ${JSON.stringify(getAzureChatRequestMetadata(body), null, 2)}`,
+        };
+      }
       // Preserve the structured rate-limit signal so the scheduler honors
       // the transport-layer fail-fast contract (no retry on hard quotas).
       if (err instanceof HttpRateLimitError) {
-        return {
-          error: formatRateLimitErrorMessage(err),
-          metadata: {
-            rateLimitKind: err.kind,
-            http: {
-              status: err.status,
-              statusText: err.statusText,
-              headers: err.headers ?? {},
-            },
-          },
-        };
+        return getAzureChatRateLimitResponse(err);
+      }
+      if (err instanceof FetchDiagnosticError) {
+        return { error: `API call error (${err.message})` };
       }
       return {
-        error: `API call error: ${err instanceof Error ? err.message : String(err)}`,
+        error: `API call error (${getSafeErrorType(err)})`,
       };
     }
 
@@ -536,62 +1116,87 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
     // See https://learn.microsoft.com/en-us/azure/ai-foundry/openai/concepts/content-filter
     let flaggedInput = false;
     let flaggedOutput = false;
-    let isRefusal = false;
-    let output = '';
+    let output: any = '';
     let logProbs: any;
-    let finishReason: string;
+    let finishReason: string | undefined;
+    let isRefusal = false;
+    let audio: ProviderResponse['audio'];
 
     try {
-      if (data.error) {
+      const isContentFilterError =
+        data?.error?.status === 400 && data.error.code === FINISH_REASON_MAP.content_filter;
+      if ((fetchResult.status < 200 || fetchResult.status >= 300) && !isContentFilterError) {
+        await evictAzureChatResponse(fetchResult.deleteFromCache);
+        return {
+          error: `API response error (status ${fetchResult.status})\n\nResponse metadata: ${JSON.stringify(getAzureChatResponseMetadata(data, fetchResult.status), null, 2)}`,
+        };
+      }
+
+      if (data?.error) {
+        await evictAzureChatResponse(fetchResult.deleteFromCache);
         // Was the input prompt deemed inappropriate?
-        if (data.error.status === 400 && data.error.code === FINISH_REASON_MAP.content_filter) {
+        if (isContentFilterError) {
           flaggedInput = true;
-          output = data.error.message;
+          output = getFilteredPromptOutput(data.error.message);
           finishReason = FINISH_REASON_MAP.content_filter;
         } else {
           return {
-            error: `API response error: ${data.error.code} ${data.error.message}`,
+            error: `API response error (status ${fetchResult.status})\n\nResponse metadata: ${JSON.stringify(getAzureChatResponseMetadata(data, fetchResult.status), null, 2)}`,
           };
         }
       } else {
         const hasDataSources = !!config.dataSources || !!config.data_sources;
-        // Optional-chain `data.choices` too: a degenerate 200 response with no
-        // `choices` field must take the same graceful no-output path as an
-        // empty array instead of throwing on `.find`/`[0]`.
-        const choice = hasDataSources
-          ? data.choices?.find(
-              (choice: { message: { role: string; content: string } }) =>
-                choice.message.role === 'assistant',
-            )
-          : data.choices?.[0];
+        const choice = normalizeDiscoveredMcpCall(
+          getAzureChatChoice(data, hasDataSources),
+          this.mcpClient,
+        );
+        if (!isAzureChatChoiceProcessable(choice) && !isBilledEmptyResponse(data, hasDataSources)) {
+          throw new Error('Azure chat response did not contain a processable choice');
+        }
 
         const message = choice?.message;
 
         // NOTE: The `n` parameter is currently (250709) not supported; if and when it is, `finish_reason` must be
         // checked on all choices; in other words, if n>1 responses are requested, n>1 responses can trigger filters.
-        finishReason = normalizeFinishReason(choice?.finish_reason) as string;
+        finishReason = getSafeAzureFinishReason(choice?.finish_reason);
 
-        // Handle structured output
-        isRefusal = Boolean(message?.refusal);
-        output = message?.refusal || message?.content;
+        const isFilteredCompletion = finishReason === FINISH_REASON_MAP.content_filter;
+        const refusal = isFilteredCompletion ? undefined : getAzureChatRefusal(message);
+        const requestedAudioFormat = (body as { audio?: { format?: unknown } }).audio?.format;
+        audio =
+          isFilteredCompletion || refusal
+            ? undefined
+            : getAzureChatAudio(message, requestedAudioFormat);
+        isRefusal = refusal !== undefined;
+        output = isFilteredCompletion
+          ? typeof message?.content === 'string'
+            ? message.content
+            : null
+          : (refusal ?? audio?.transcript ?? message?.content);
+        flaggedOutput = isRefusal;
 
         // Check for errors indicating that the content filters did not run on the completion.
-        // Optional-chain `choice`: in dataSources mode `find(...)` can return undefined (no
-        // assistant message), and an empty `choices` array makes `choices[0]` undefined.
         if (choice?.content_filter_results?.error) {
-          const { code, message } = choice.content_filter_results.error;
-          logger.warn(
-            `Content filtering system is down or otherwise unable to complete the request in time: ${code} ${message}`,
-          );
+          logger.warn('Azure content filtering system could not complete the request', {
+            hasCode: typeof choice.content_filter_results.error.code === 'string',
+            hasMessage: typeof choice.content_filter_results.error.message === 'string',
+          });
         } else {
           // Was the completion filtered?
-          flaggedOutput = finishReason === FINISH_REASON_MAP.content_filter;
+          flaggedOutput ||= finishReason === FINISH_REASON_MAP.content_filter;
         }
 
-        if (output == null) {
+        if (
+          !isRefusal &&
+          !audio &&
+          output == null &&
+          finishReason === FINISH_REASON_MAP.content_filter
+        ) {
+          // Return the same empty block the evaluator recognizes, without exposing alternate payloads.
+          output = '';
+        } else if (!isRefusal && !audio && output == null) {
           // Handle tool_calls and function_call
-          const toolCalls = message?.tool_calls;
-          const functionCall = message?.function_call;
+          const { toolCalls, functionCall } = getAzureChatCalls(message) ?? {};
 
           // Process function/tool calls if callbacks are configured or MCP is available
           if (
@@ -613,59 +1218,60 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
             );
           } else {
             // No callbacks configured, return raw tool/function calls
-            // A confirmed content-filter block is intentionally empty, not a
-            // missing provider response. Preserve any returned tool calls.
-            output = toolCalls ?? functionCall ?? (flaggedOutput ? '' : undefined);
+            output = toolCalls ?? functionCall;
           }
         } else if (
           !isRefusal &&
+          !audio &&
           (config.response_format?.type === 'json_schema' ||
             config.response_format?.type === 'json_object')
         ) {
           try {
             output = JSON.parse(output);
           } catch (err) {
-            logger.error(`Failed to parse JSON output: ${err}. Output was: ${output}`);
+            logger.error('Failed to parse JSON output', {
+              errorType: err instanceof Error ? err.constructor.name : typeof err,
+              outputType: typeof output,
+              outputLength: typeof output === 'string' ? output.length : undefined,
+            });
           }
         }
 
-        logProbs = choice?.logprobs?.content?.map(
-          (logProbObj: { token: string; logprob: number }) => logProbObj.logprob,
-        );
+        logProbs = getAzureChatLogProbs(choice);
       }
 
-      const completionDetails = data.usage && getOpenAICompletionTokenDetails(data.usage);
+      const tokenUsage = data?.error
+        ? undefined
+        : getAzureChatTokenUsage(data?.usage, fetchResult.cached);
+
       return {
         output,
-        tokenUsage: cached
-          ? { cached: data.usage?.total_tokens, total: data?.usage?.total_tokens }
-          : {
-              total: data.usage?.total_tokens,
-              prompt: data.usage?.prompt_tokens,
-              completion: data.usage?.completion_tokens,
-              ...(data.usage?.prompt_tokens_details?.cached_tokens !== undefined && {
-                cached: data.usage.prompt_tokens_details.cached_tokens,
-              }),
-              ...(completionDetails ? { completionDetails } : {}),
-            },
-        cached,
-        latencyMs,
+        tokenUsage,
+        cached: fetchResult.cached,
+        latencyMs: fetchResult.latencyMs,
         logProbs,
         finishReason,
+        cost: data?.error
+          ? undefined
+          : calculateAzureCost(
+              config.modelName ?? this.deploymentName,
+              config,
+              getSafeAzureTokenCount(data?.usage?.prompt_tokens),
+              getSafeAzureTokenCount(data?.usage?.completion_tokens),
+              getSafeAzureTokenCount(data?.usage?.prompt_tokens_details?.cached_tokens),
+              getSafeAzureTokenCount(data?.usage?.prompt_tokens_details?.audio_tokens),
+              getSafeAzureTokenCount(data?.usage?.completion_tokens_details?.audio_tokens),
+              getSafeAzureTokenCount(data?.usage?.prompt_tokens_details?.image_tokens),
+              getSafeAzureTokenCount(
+                data?.usage?.prompt_tokens_details?.cached_tokens_details?.audio_tokens,
+              ),
+              getSafeAzureTokenCount(
+                data?.usage?.prompt_tokens_details?.cached_tokens_details?.image_tokens,
+              ),
+              getSafeAzureTokenCount(data?.usage?.completion_tokens_details?.image_tokens),
+            ),
         ...(isRefusal ? { isRefusal: true } : {}),
-        cost: calculateAzureCost(
-          config.modelName ?? this.deploymentName,
-          config,
-          data.usage?.prompt_tokens,
-          data.usage?.completion_tokens,
-          data.usage?.prompt_tokens_details?.cached_tokens,
-          data.usage?.prompt_tokens_details?.audio_tokens,
-          data.usage?.completion_tokens_details?.audio_tokens,
-          data.usage?.prompt_tokens_details?.image_tokens,
-          data.usage?.prompt_tokens_details?.cached_tokens_details?.audio_tokens,
-          data.usage?.prompt_tokens_details?.cached_tokens_details?.image_tokens,
-          data.usage?.completion_tokens_details?.image_tokens,
-        ),
+        ...(audio ? { audio } : {}),
         guardrails: {
           flagged: flaggedInput || flaggedOutput || isRefusal,
           flaggedInput,
@@ -673,8 +1279,12 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
         },
       };
     } catch (err) {
+      await evictAzureChatResponse(fetchResult.deleteFromCache);
+      logger.debug('[Azure Chat] Failed to process response', {
+        errorType: getSafeErrorType(err),
+      });
       return {
-        error: `API response error: ${String(err)}: ${JSON.stringify(data)}`,
+        error: `API response error (status ${fetchResult.status})\n\nResponse metadata: ${JSON.stringify(getAzureChatResponseMetadata(data, fetchResult.status), null, 2)}`,
       };
     }
   }

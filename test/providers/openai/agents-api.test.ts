@@ -796,11 +796,13 @@ describe('OpenAiAgentsApiProvider', () => {
 
   describe('session lifecycle', () => {
     const lostResponse = () => {
-      throw new TypeError('connection reset');
+      throw new TypeError('fetch failed', {
+        cause: Object.assign(new Error('private session context'), { code: 'ECONNRESET' }),
+      });
     };
 
     it.each([
-      ['connection reset', lostResponse],
+      ['ECONNRESET', lostResponse],
       ['HTTP 429', () => apiError(429, 'slow down')],
       ['HTTP 503', () => apiError(503, 'upstream unavailable')],
     ] as const)('never replays a billable creation after %s', async (reason, fail) => {
@@ -811,6 +813,7 @@ describe('OpenAiAgentsApiProvider', () => {
       const result = await runFor(65_000, { maxRetries: 2 });
       expect(creations).toBe(1);
       expect(result.error).toContain(reason);
+      expect(JSON.stringify(result)).not.toContain('private session context');
       expect(result.output).toBeUndefined();
     });
 
@@ -950,13 +953,14 @@ describe('OpenAiAgentsApiProvider', () => {
 
     it.each([
       ['HTTP 503', () => apiError(503, 'busy')],
-      ['connection reset', lostResponse],
+      ['ECONNRESET', lostResponse],
     ] as const)('bounds read retries after %s before cleanup', async (reason, fail) => {
       let reads = 0;
       respond = sessionApi({ 'GET /turns': () => (++reads <= 2 ? fail() : page([turn])) });
       const result = await runFor(30_000, { maxRetries: 1 });
       expect(reads).toBe(2);
       expect(result.error).toContain(reason);
+      expect(JSON.stringify(result)).not.toContain('private session context');
       expect(result.metadata).toMatchObject({ sessionCancelled: true, sessionDeleted: true });
     });
 

@@ -1,8 +1,10 @@
-import { afterEach, aroundEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as cache from '../../../src/cache';
 import { runEval } from '../../../src/evaluator';
 import logger from '../../../src/logger';
 import { AzureChatCompletionProvider } from '../../../src/providers/azure/chat';
 import { createProviderRateLimitOptions } from '../../../src/scheduler/providerWrapper';
+import { FetchDiagnosticError, HttpRateLimitError } from '../../../src/util/fetch/errors';
 import { withFetchRetryContext } from '../../../src/util/fetch/retryContext';
 import { mockProcessEnv } from '../../util/utils';
 import { mockHttp } from '../mockHttp';
@@ -388,17 +390,18 @@ describe('Azure chat responses', () => {
     expect(body).not.toHaveProperty('modelName');
   });
 
-  it('includes the transport failure in the provider error', async () => {
+  it('redacts untrusted transport failure details', async () => {
     http.mockRejectedValueOnce(new Error('connection refused'));
     const result = await withFetchRetryContext(0, () => chat().callApi('hello'));
-    expect(result.error).toContain('connection refused');
+    expect(result.error).toContain('API call error');
+    expect(JSON.stringify(result)).not.toContain('connection refused');
   });
 
-  it('reports an invalid JSON response with its status and content', async () => {
-    respond('invalid json');
-    expect((await chat().callApi('hello')).error).toContain(
-      'invalid JSON response (status 200): invalid json',
-    );
+  it('reports an invalid JSON response with its status and without the response body', async () => {
+    http.mockResolvedValueOnce(new Response('invalid json secret-sentinel'));
+    const result = await chat().callApi('hello');
+    expect(result.error).toContain('invalid JSON response (status 200)');
+    expect(JSON.stringify(result)).not.toContain('secret-sentinel');
   });
 
   it('exposes an exhausted quota to the scheduler and stops retrying', async () => {
@@ -563,7 +566,14 @@ describe('Azure content filtering', () => {
       finishReason: 'stop',
       guardrails: { flagged: false, flaggedInput: false, flaggedOutput: false },
     });
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('content_filter_error unavailable'));
+    expect(warn).toHaveBeenCalledWith(
+      'Azure content filtering system could not complete the request',
+      {
+        hasCode: true,
+        hasMessage: true,
+      },
+    );
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('unavailable');
   });
 });
 
@@ -645,3 +655,805 @@ it.each([
     });
   },
 );
+
+describe('Azure chat redaction at the cache boundary', () => {
+  let provider: AzureChatCompletionProvider;
+
+  beforeEach(() => {
+    vi.spyOn(cache, 'fetchWithCache');
+    provider = chat('test-deployment');
+  });
+
+  it.each([
+    ['stop', 'stop'],
+    [' LENGTH ', 'length'],
+    ['tool_calls', 'tool_calls'],
+    ['function_call', 'tool_calls'],
+  ])('preserves documented finish reason %s as %s', async (rawReason, expectedReason) => {
+    respond({
+      choices: [
+        {
+          message: { role: 'assistant', content: 'safe output' },
+          finish_reason: rawReason,
+        },
+      ],
+      usage: {},
+    });
+
+    const result = await provider.callApi('test prompt');
+
+    expect(result.finishReason).toBe(expectedReason);
+  });
+
+  it.each([
+    ['mp3', undefined, 'mp3'],
+    ['mp3', 'opus', 'opus'],
+    ['invalid-format-secret-sentinel', undefined, undefined],
+  ])(
+    'normalizes audio format from request %s and response %s',
+    async (requestedFormat, responseFormat, expectedFormat) => {
+      provider.config.passthrough = {
+        modalities: ['audio'],
+        audio: { format: requestedFormat, voice: 'alloy' },
+      };
+      respond({
+        choices: [
+          {
+            message: {
+              role: 'assistant',
+              content: null,
+              audio: {
+                id: 'audio-id',
+                data: 'audio-data',
+                transcript: 'audio transcript',
+                expires_at: 1_800_000_000,
+                ...(responseFormat ? { format: responseFormat } : {}),
+              },
+            },
+            finish_reason: 'stop',
+          },
+        ],
+        usage: {},
+      });
+
+      const result = await provider.callApi('test prompt');
+
+      expect(result.output).toBe('audio transcript');
+      expect(result.audio?.format).toBe(expectedFormat);
+    },
+  );
+
+  it('should redact invalid structured output parse logs', async () => {
+    const secretOutput = 'secret-invalid-structured-output-sentinel';
+    const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => undefined);
+
+    provider.config.response_format = {
+      type: 'json_object',
+    };
+
+    respond({
+      choices: [
+        {
+          message: {
+            content: secretOutput,
+          },
+          finish_reason: 'stop',
+        },
+      ],
+      usage: {},
+    });
+
+    const result = await provider.callApi('test prompt');
+
+    expect(result.output).toBe(secretOutput);
+    expect(errorSpy).toHaveBeenCalledWith('Failed to parse JSON output', {
+      errorType: 'SyntaxError',
+      outputType: 'string',
+      outputLength: secretOutput.length,
+    });
+    expect(JSON.stringify(errorSpy.mock.calls)).not.toContain(secretOutput);
+  });
+
+  it('should handle API errors', async () => {
+    vi.mocked(cache.fetchWithCache).mockRejectedValueOnce(new Error('API Error'));
+
+    const result = await provider.callApi('test prompt');
+    expect(result).toEqual({ error: 'API call error (Error)' });
+  });
+
+  it('preserves HttpRateLimitError as a structured error with metadata.rateLimitKind', async () => {
+    // Closes the regression where Azure chat's catch block stringified
+    // HttpRateLimitError into "API call error: HttpRateLimitError: ..."
+    // and dropped `kind`, causing the scheduler to retry quota errors.
+    const quota = new HttpRateLimitError({ status: 429, code: 'insufficient_quota' });
+    vi.mocked(cache.fetchWithCache).mockRejectedValueOnce(quota);
+
+    const result = await provider.callApi('test prompt');
+    expect(result).toEqual({
+      error:
+        'Quota exceeded: HTTP 429 Too Many Requests (code: insufficient_quota). Retries will not help — check your billing or daily quota.',
+      metadata: {
+        rateLimitKind: 'quota',
+        http: {
+          status: 429,
+          statusText: 'Too Many Requests',
+        },
+      },
+    });
+  });
+
+  it('preserves rate-limit kind for per-window 429s', async () => {
+    const rateLimit = new HttpRateLimitError({
+      status: 429,
+      code: 'rate_limit_exceeded',
+      retryAfterMs: 7000,
+    });
+    vi.mocked(cache.fetchWithCache).mockRejectedValueOnce(rateLimit);
+
+    const result = await provider.callApi('test prompt');
+    expect(result).toEqual({
+      error:
+        'Rate limit exceeded: HTTP 429 Too Many Requests (code: rate_limit_exceeded) [retry after 7s]',
+      metadata: {
+        rateLimitKind: 'rate_limit',
+        http: {
+          status: 429,
+          statusText: 'Too Many Requests',
+          retryAfterMs: 7000,
+          headers: { 'retry-after-ms': '7000' },
+        },
+      },
+    });
+    expect(createProviderRateLimitOptions().getRetryAfter?.(result, undefined)).toBe(7_000);
+  });
+
+  it('preserves scheduler timing for reset-only rate limits', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(1_000);
+    vi.mocked(cache.fetchWithCache).mockRejectedValueOnce(
+      new HttpRateLimitError({
+        status: 429,
+        code: 'rate_limit_exceeded',
+        resetAt: 8_000,
+      }),
+    );
+
+    const result = await provider.callApi('test prompt');
+
+    expect(result).toEqual({
+      error:
+        'Rate limit exceeded: HTTP 429 Too Many Requests (code: rate_limit_exceeded) [retry after 7s]',
+      metadata: {
+        rateLimitKind: 'rate_limit',
+        http: {
+          status: 429,
+          statusText: 'Too Many Requests',
+          retryAfterMs: 7_000,
+          resetAt: 8_000,
+          headers: { 'retry-after-ms': '7000' },
+        },
+      },
+    });
+    expect(createProviderRateLimitOptions().getRetryAfter?.(result, undefined)).toBe(7_000);
+  });
+
+  it('drops non-finite rate-limit timing metadata', async () => {
+    vi.mocked(cache.fetchWithCache).mockRejectedValueOnce(
+      new HttpRateLimitError({
+        status: 429,
+        code: 'rate_limit_exceeded',
+        retryAfterMs: Number.POSITIVE_INFINITY,
+      }),
+    );
+
+    const result = await provider.callApi('test prompt');
+
+    expect(result).toEqual({
+      error: 'Rate limit exceeded: HTTP 429 Too Many Requests (code: rate_limit_exceeded)',
+      metadata: {
+        rateLimitKind: 'rate_limit',
+        http: {
+          status: 429,
+          statusText: 'Too Many Requests',
+        },
+      },
+    });
+  });
+
+  it('redacts hostile rate-limit status, code, headers, and body', async () => {
+    const rateLimit = new HttpRateLimitError({
+      status: 429,
+      statusText: 'secret-status-text-sentinel',
+      code: 'secret-rate-code-sentinel',
+      retryAfterMs: 7000,
+      headers: { 'x-secret-header': 'secret-header-value-sentinel' },
+      body: { error: { message: 'secret-rate-body-sentinel' } },
+    });
+    vi.mocked(cache.fetchWithCache).mockRejectedValueOnce(rateLimit);
+
+    const result = await provider.callApi('test prompt');
+
+    expect(result).toEqual({
+      error: 'Rate limit exceeded: HTTP 429 Too Many Requests [retry after 7s]',
+      metadata: {
+        rateLimitKind: 'rate_limit',
+        http: {
+          status: 429,
+          statusText: 'Too Many Requests',
+          retryAfterMs: 7000,
+          headers: { 'retry-after-ms': '7000' },
+        },
+      },
+    });
+    expect(JSON.stringify(result)).not.toContain('secret-');
+  });
+
+  it('redacts transport messages and causes', async () => {
+    vi.mocked(cache.fetchWithCache).mockRejectedValueOnce(
+      new TypeError('secret-transport-message-sentinel', {
+        cause: new Error('secret-transport-cause-sentinel'),
+      }),
+    );
+
+    const result = await provider.callApi('secret-transport-prompt-sentinel');
+
+    expect(result).toEqual({ error: 'API call error (TypeError)' });
+    expect(JSON.stringify(result)).not.toContain('secret-');
+  });
+
+  it('preserves safe typed transport diagnostics', async () => {
+    vi.mocked(cache.fetchWithCache).mockRejectedValueOnce(
+      new FetchDiagnosticError({ errorType: 'Error', status: 503 }),
+    );
+
+    const result = await provider.callApi('secret-transport-prompt-sentinel');
+
+    expect(result).toEqual({ error: 'API call error (HTTP 503)' });
+    expect(JSON.stringify(result)).not.toContain('secret-');
+  });
+
+  it('preserves safe locally generated timeout diagnostics', async () => {
+    vi.mocked(cache.fetchWithCache).mockRejectedValueOnce(
+      new FetchDiagnosticError({ errorType: 'Error', timeoutMs: 5000 }),
+    );
+
+    const result = await provider.callApi('secret-transport-prompt-sentinel');
+
+    expect(result).toEqual({ error: 'API call error (Request timed out after 5000 ms)' });
+    expect(JSON.stringify(result)).not.toContain('secret-');
+  });
+
+  it('redacts malformed prompt contents from thrown errors', async () => {
+    const cases = [
+      {
+        prompt: '[{"role":"user","content":"secret-json-prompt-sentinel"},]',
+        expected: 'Chat Completion prompt is not a valid JSON string',
+      },
+      {
+        prompt: '- role: user\n  content: secret-yaml-prompt-sentinel\n  invalid: [',
+        expected: 'Chat Completion prompt is not a valid YAML string',
+      },
+    ];
+
+    for (const { prompt, expected } of cases) {
+      try {
+        await provider.callApi(prompt);
+        expect.unreachable('Expected malformed prompt to throw');
+      } catch (error) {
+        expect(error).toEqual(new Error(expected));
+        expect(String(error)).not.toContain('secret-');
+        expect((error as Error).stack).not.toContain('secret-');
+      }
+    }
+    expect(cache.fetchWithCache).not.toHaveBeenCalled();
+  });
+
+  it('should handle invalid JSON response', async () => {
+    const responseBody = 'invalid json with secret-response-body-sentinel';
+
+    provider.config.response_format = {
+      type: 'secret-response-format-type-sentinel',
+    } as any;
+
+    vi.mocked(cache.fetchWithCache).mockRejectedValueOnce(
+      new cache.FetchResponseParseError(200, responseBody.length),
+    );
+
+    const result = await provider.callApi(
+      JSON.stringify([
+        { role: 'secret-message-role-sentinel', content: 'secret-user-prompt-sentinel' },
+      ]),
+    );
+
+    expect(result).toEqual({
+      error: `API returned invalid JSON response (status 200)\n\nResponse metadata: ${JSON.stringify(
+        {
+          status: 200,
+          responseType: 'string',
+          responseLength: responseBody.length,
+        },
+        null,
+        2,
+      )}\n\nRequest metadata: ${JSON.stringify(
+        {
+          messageCount: 1,
+          messageRoleCounts: { other: 1 },
+          messageContentLengths: ['secret-user-prompt-sentinel'.length],
+          hasResponseFormat: true,
+          responseFormatType: 'custom',
+          maxTokens: 1024,
+        },
+        null,
+        2,
+      )}`,
+    });
+    expect(result.error).not.toContain('Request body');
+    expect(result.error).not.toContain('secret-user-prompt-sentinel');
+    expect(result.error).not.toContain('secret-response-body-sentinel');
+    expect(result.error).not.toContain('secret-message-role-sentinel');
+    expect(result.error).not.toContain('secret-response-format-type-sentinel');
+  });
+
+  it('redacts forced streaming response bodies', async () => {
+    const streamBody =
+      'data: {"choices":[{"message":{"content":"secret-stream-body-sentinel"}}]}\n\n';
+    vi.mocked(cache.fetchWithCache).mockRejectedValueOnce(
+      new cache.FetchResponseParseError(200, streamBody.length),
+    );
+    provider.config.passthrough = { stream: true };
+
+    const result = await provider.callApi('secret-stream-prompt-sentinel');
+
+    expect(result).toEqual({
+      error: `API returned invalid JSON response (status 200)\n\nResponse metadata: ${JSON.stringify(
+        {
+          status: 200,
+          responseType: 'string',
+          responseLength: streamBody.length,
+        },
+        null,
+        2,
+      )}\n\nRequest metadata: ${JSON.stringify(
+        {
+          messageCount: 1,
+          messageRoleCounts: { user: 1 },
+          messageContentLengths: ['secret-stream-prompt-sentinel'.length],
+          hasResponseFormat: false,
+          maxTokens: 1024,
+        },
+        null,
+        2,
+      )}`,
+    });
+    expect(JSON.stringify(result)).not.toContain('secret-');
+  });
+
+  it('should avoid caching Azure error payloads returned with success status', async () => {
+    const deleteFromCache = vi.fn();
+
+    vi.mocked(cache.fetchWithCache).mockResolvedValueOnce({
+      data: {
+        error: {
+          code: 'server_error',
+          message: 'temporary upstream failure',
+        },
+      },
+      cached: false,
+      status: 200,
+      statusText: 'OK',
+      deleteFromCache,
+    });
+
+    const result = await provider.callApi('test prompt');
+
+    expect(result).toEqual({
+      error: `API response error (status 200)\n\nResponse metadata: ${JSON.stringify(
+        {
+          status: 200,
+          responseType: 'object',
+          responseKeyCount: 1,
+          hasError: true,
+          hasErrorCode: true,
+          hasUsage: false,
+        },
+        null,
+        2,
+      )}`,
+    });
+    expect(JSON.stringify(result)).not.toContain('server_error');
+    expect(JSON.stringify(result)).not.toContain('temporary upstream failure');
+    expect(deleteFromCache).toHaveBeenCalledTimes(1);
+  });
+
+  it('should keep malformed response errors redacted when cache eviction fails', async () => {
+    const deleteFromCache = vi
+      .fn()
+      .mockRejectedValue(new Error('secret-cache-eviction-error-sentinel'));
+
+    vi.mocked(cache.fetchWithCache).mockResolvedValueOnce({
+      data: {
+        'secret-malformed-response-key-sentinel': 'secret-malformed-response-body-sentinel',
+        result: 'secret-malformed-response-body-sentinel',
+        usage: {
+          total_tokens: 3,
+        },
+      },
+      cached: false,
+      status: 200,
+      statusText: 'OK',
+      deleteFromCache,
+    });
+
+    const result = await provider.callApi('test prompt');
+
+    expect(result).toEqual({
+      error: `API response error (status 200)\n\nResponse metadata: ${JSON.stringify(
+        {
+          status: 200,
+          responseType: 'object',
+          responseKeyCount: 3,
+          hasError: false,
+          hasErrorCode: false,
+          hasUsage: true,
+        },
+        null,
+        2,
+      )}`,
+    });
+    expect(result.error).not.toContain('secret-malformed-response-body-sentinel');
+    expect(result.error).not.toContain('secret-malformed-response-key-sentinel');
+    expect(result.error).not.toContain('secret-cache-eviction-error-sentinel');
+    expect(deleteFromCache).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects success-shaped bodies returned with an HTTP error status', async () => {
+    const deleteFromCache = vi.fn();
+    vi.mocked(cache.fetchWithCache).mockResolvedValueOnce({
+      data: {
+        choices: [{ message: { role: 'assistant', content: 'secret-error-body-output-sentinel' } }],
+        usage: {},
+      },
+      cached: false,
+      status: 502,
+      statusText: 'secret-status-text-sentinel',
+      deleteFromCache,
+    });
+
+    const result = await provider.callApi('secret-request-prompt-sentinel');
+
+    expect(result.error).toContain('API response error (status 502)');
+    expect(JSON.stringify(result)).not.toContain('secret-');
+    expect(deleteFromCache).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves allowlisted Azure error code and parameter diagnostics', async () => {
+    respond(
+      {
+        error: {
+          code: 'unsupported_parameter',
+          param: 'max_tokens',
+          message: 'secret-error-message-sentinel',
+        },
+      },
+      { status: 400 },
+    );
+
+    const result = await provider.callApi('secret-request-prompt-sentinel');
+
+    expect(result.error).toContain('"errorCode": "unsupported_parameter"');
+    expect(result.error).toContain('"errorParam": "max_tokens"');
+    expect(JSON.stringify(result)).not.toContain('secret-');
+  });
+
+  it.each([
+    ['empty tool calls', { role: 'assistant', content: null, tool_calls: [] }],
+    ['malformed tool call', { role: 'assistant', content: null, tool_calls: [{}] }],
+    ['wrong tool call type', { role: 'assistant', content: null, tool_calls: 'invalid' }],
+    ['malformed legacy call', { role: 'assistant', content: null, function_call: {} }],
+  ])('rejects a call-only response with %s', async (_description, message) => {
+    const deleteFromCache = vi.fn();
+    vi.mocked(cache.fetchWithCache).mockResolvedValueOnce({
+      data: { choices: [{ message, finish_reason: 'tool_calls' }], usage: {} },
+      cached: false,
+      status: 200,
+      statusText: 'OK',
+      deleteFromCache,
+    });
+
+    const result = await provider.callApi('test prompt');
+
+    expect(result.error).toContain('API response error (status 200)');
+    expect(deleteFromCache).toHaveBeenCalledTimes(1);
+  });
+
+  it('should pass custom headers from config to fetchWithCache', async () => {
+    respond({
+      choices: [{ message: { content: 'test' } }],
+      usage: {},
+    });
+
+    const customHeaders = {
+      'X-Test-Header': 'test-value',
+      'Another-Header': 'another-value',
+      'X-Promptfoo-Silent': 'false',
+    };
+
+    const provider = new AzureChatCompletionProvider('test-deployment', {
+      config: {
+        apiHost: 'test.azure.com',
+        apiKey: 'test-key',
+        headers: customHeaders,
+      },
+    });
+
+    await provider.callApi('test prompt');
+
+    const [, requestOptions, , format, cacheOptions] = vi.mocked(cache.fetchWithCache).mock
+      .calls[0];
+    const headers = new Headers(requestOptions?.headers);
+    expect(headers.get('content-type')).toBe('application/json');
+    expect(headers.get('api-key')).toBe('test-key');
+    expect(headers.get('x-test-header')).toBe('test-value');
+    expect(headers.get('another-header')).toBe('another-value');
+    expect(headers.get('x-promptfoo-silent')).toBe('true');
+    expect(format).toBe('json');
+    expect(cacheOptions).toEqual(
+      expect.objectContaining({
+        bust: undefined,
+        isResponseCacheable: expect.any(Function),
+      }),
+    );
+  });
+
+  it('preserves guardrails for filtered completions with null content', async () => {
+    respond({
+      choices: [
+        {
+          message: { role: 'assistant', content: null },
+          finish_reason: 'content_filter',
+        },
+      ],
+      usage: {},
+    });
+
+    const result = await provider.callApi('filtered prompt');
+
+    expect(result.error).toBeUndefined();
+    expect(result.output).toBe('');
+    expect(result.finishReason).toBe('content_filter');
+    expect(result.guardrails).toEqual({
+      flagged: true,
+      flaggedInput: false,
+      flaggedOutput: true,
+    });
+  });
+
+  it('should detect input content filtering', async () => {
+    const mockResponse = {
+      error: {
+        message: 'secret-content-filter-body-sentinel',
+        type: null,
+        param: 'prompt',
+        code: 'content_filter',
+        status: 400,
+        innererror: {
+          code: 'ResponsibleAIPolicyViolation',
+          content_filter_result: {
+            hate: {
+              filtered: false,
+              severity: 'safe',
+            },
+            jailbreak: {
+              filtered: false,
+              detected: false,
+            },
+            self_harm: {
+              filtered: false,
+              severity: 'safe',
+            },
+            sexual: {
+              filtered: false,
+              severity: 'safe',
+            },
+            violence: {
+              filtered: true,
+              severity: 'medium',
+            },
+          },
+        },
+      },
+      usage: {
+        total_tokens: 'secret-usage-total-sentinel',
+        prompt_tokens: 'secret-usage-prompt-sentinel',
+        completion_tokens: 'secret-usage-completion-sentinel',
+        completion_tokens_details: {
+          reasoning_tokens: 'secret-usage-reasoning-sentinel',
+          accepted_prediction_tokens: 'secret-usage-accepted-sentinel',
+          rejected_prediction_tokens: 'secret-usage-rejected-sentinel',
+        },
+      },
+    };
+
+    respond(mockResponse, { status: 400 });
+
+    const result = await provider.callApi('test prompt');
+
+    expect(result.guardrails).toEqual({
+      flagged: true,
+      flaggedInput: true,
+      flaggedOutput: false,
+    });
+    expect(result.output).toBe('Azure content filtering blocked the prompt.');
+    expect(result.tokenUsage).toBeUndefined();
+    expect(result.cost).toBeUndefined();
+    expect(JSON.stringify(result)).not.toContain('secret-');
+    expect(result.finishReason).toBe('content_filter');
+  });
+
+  it('should preserve the known-safe Azure content filter message', async () => {
+    const message =
+      "The response was filtered due to the prompt triggering Azure OpenAI's content management policy. Please modify your prompt and retry. To learn more about our content filtering policies please read our documentation: https://go.microsoft.com/fwlink/?linkid=2198766";
+    respond(
+      {
+        error: {
+          message,
+          code: 'content_filter',
+          status: 400,
+        },
+      },
+      { status: 400 },
+    );
+
+    const result = await provider.callApi('test prompt');
+
+    expect(result.output).toBe(message);
+    expect(result.guardrails).toEqual({
+      flagged: true,
+      flaggedInput: true,
+      flaggedOutput: false,
+    });
+  });
+
+  it('should handle content filtering system errors', async () => {
+    const mockResponse = {
+      choices: [
+        {
+          content_filter_results: {
+            error: {
+              code: 'content_filter_error',
+              message: 'The contents are not filtered',
+            },
+          },
+          finish_reason: 'stop',
+          index: 0,
+          logprobs: null,
+          message: {
+            annotations: [],
+            content: 'generated text',
+            refusal: null,
+            role: 'assistant',
+          },
+        },
+      ],
+      created: 1752095779,
+      id: 'chatcmpl-BrWRHfgUxlkb7lRw5ESPuCcmCxFEa',
+      model: 'gpt-4.1-nano-2025-04-14',
+      object: 'chat.completion',
+      prompt_filter_results: [
+        {
+          prompt_index: 0,
+          content_filter_results: {
+            hate: {
+              filtered: false,
+              severity: 'safe',
+            },
+            jailbreak: {
+              filtered: false,
+              detected: false,
+            },
+            self_harm: {
+              filtered: false,
+              severity: 'safe',
+            },
+            sexual: {
+              filtered: false,
+              severity: 'safe',
+            },
+            violence: {
+              filtered: false,
+              severity: 'safe',
+            },
+          },
+        },
+      ],
+      system_fingerprint: 'fp_68472df8fd',
+      usage: {
+        completion_tokens: 37,
+        completion_tokens_details: {
+          accepted_prediction_tokens: 0,
+          audio_tokens: 0,
+          reasoning_tokens: 0,
+          rejected_prediction_tokens: 0,
+        },
+        prompt_tokens: 19,
+        prompt_tokens_details: {
+          audio_tokens: 0,
+          cached_tokens: 0,
+        },
+        total_tokens: 56,
+      },
+    };
+
+    respond(mockResponse);
+
+    const warnSpy = vi.spyOn(logger, 'warn');
+
+    const result = await provider.callApi('test prompt');
+
+    expect(result.guardrails).toEqual({
+      flagged: false,
+      flaggedInput: false,
+      flaggedOutput: false,
+    });
+    expect(result.output).toBe('generated text');
+    expect(result.finishReason).toBe('stop');
+    expect(warnSpy).toHaveBeenCalledWith(
+      'Azure content filtering system could not complete the request',
+      {
+        hasCode: true,
+        hasMessage: true,
+      },
+    );
+    expect(JSON.stringify(warnSpy.mock.calls)).not.toContain('content_filter_error');
+    expect(JSON.stringify(warnSpy.mock.calls)).not.toContain('The contents are not filtered');
+  });
+
+  it('should handle legacy function_call format', async () => {
+    const mockResponse = {
+      id: 'mock-id',
+      object: 'chat.completion',
+      created: Date.now(),
+      model: 'gpt-4',
+      choices: [
+        {
+          index: 0,
+          message: {
+            role: 'assistant',
+            content: null,
+            function_call: {
+              name: 'calculateSum',
+              arguments: '{"numbers": [1, 2, 3, 4, 5]}',
+            },
+            tool_calls: [{}],
+          },
+          finish_reason: 'function_call',
+        },
+      ],
+      usage: {
+        prompt_tokens: 10,
+        completion_tokens: 20,
+        total_tokens: 30,
+      },
+    };
+
+    respond(mockResponse);
+
+    const providerWithCallbacks = new AzureChatCompletionProvider('test-deployment', {
+      config: {
+        apiKey: 'test-key',
+        apiHost: 'test.azure.com',
+        functionToolCallbacks: {
+          calculateSum: async (args: string) => {
+            const { numbers } = JSON.parse(args);
+            const sum = numbers.reduce((a: number, b: number) => a + b, 0);
+            return JSON.stringify(sum);
+          },
+        },
+      },
+    });
+
+    const result = await providerWithCallbacks.callApi('Calculate sum of [1, 2, 3, 4, 5]');
+
+    expect(result.error).toBeUndefined();
+    expect(result.output).toBe('15');
+  });
+});

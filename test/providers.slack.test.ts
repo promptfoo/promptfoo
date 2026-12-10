@@ -76,6 +76,7 @@ describe('Slack authentication and routing', () => {
     ['slack:C123', 'C123'],
     ['slack:user:U456', 'U456'],
   ])('posts to the %s target with the validated provider token', async (path, channel) => {
+    using log = vi.spyOn(await import('../src/logger'), 'logRequestResponse');
     const env = ProviderEnvOverridesSchema.parse({ SLACK_BOT_TOKEN: 'scoped' });
     const provider = await loadApiProvider(path, {
       env: { SLACK_BOT_TOKEN: 'suite' },
@@ -90,10 +91,11 @@ describe('Slack authentication and routing', () => {
       url: 'https://slack.com/api/chat.postMessage',
       method: 'POST',
       token: 'Bearer scoped',
-      silent: 'true',
+      silent: null,
       body: { channel, text: 'prompt', mrkdwn: 'true' },
     });
     await expectHistory(channel);
+    expect(log).not.toHaveBeenCalled();
   });
 
   it('uses an explicit token before scoped and process tokens', async () => {

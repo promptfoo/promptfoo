@@ -160,12 +160,20 @@ export class AzureGenericProvider<
       (getProviderEnvString(this.env, 'AZURE_AUTHORITY_HOST') ??
         getEnvString('AZURE_AUTHORITY_HOST'));
 
+    let identity: typeof import('@azure/identity');
     try {
-      const { ClientSecretCredential, AzureCliCredential } = await import('@azure/identity');
+      identity = await import('@azure/identity');
+    } catch {
+      logger.error('Error loading @azure/identity');
+      throw new Error(
+        'The @azure/identity package is required for Azure authentication. Please install it with: npm install @azure/identity',
+      );
+    }
 
+    try {
       if (clientSecret && clientId && tenantId) {
         logger.debug('[Azure] Using service principal credentials');
-        return new ClientSecretCredential(tenantId, clientId, clientSecret, {
+        return new identity.ClientSecretCredential(tenantId, clientId, clientSecret, {
           authorityHost: authorityHost || 'https://login.microsoftonline.com',
         });
       }
@@ -185,12 +193,10 @@ export class AzureGenericProvider<
         );
       }
 
-      return new AzureCliCredential();
-    } catch (err) {
-      logger.error(`Error loading @azure/identity: ${err}`);
-      throw new Error(
-        'The @azure/identity package is required for Azure authentication. Please install it with: npm install @azure/identity',
-      );
+      return new identity.AzureCliCredential();
+    } catch {
+      logger.error('Invalid Azure credential configuration.');
+      throw new Error('Invalid Azure credential configuration.');
     }
   }
 
@@ -217,8 +223,8 @@ export class AzureGenericProvider<
       try {
         const token = await this.getAccessToken();
         return { Authorization: 'Bearer ' + token };
-      } catch (err) {
-        logger.info(`Azure Authentication failed. Please check your credentials: ${err}`);
+      } catch {
+        logger.info('Azure authentication failed. Please check your credentials.');
         throw new Error(`Azure Authentication failed. 
 Please choose one of the following options:
   1. Set an API key via the AZURE_API_KEY environment variable.

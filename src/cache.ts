@@ -22,7 +22,10 @@ import {
 } from './util/fetch/monkeyPatchFetch';
 import { getEffectiveRequestSignal } from './util/fetch/requestSignal';
 import { ResponseBodyTimeoutError, readWithResponseDeadline } from './util/fetch/responseDeadline';
-import { getFetchRetryContextMaxRetries } from './util/fetch/retryContext';
+import {
+  getEffectiveFetchMaxRetries,
+  getFetchRetryContextMaxRetries,
+} from './util/fetch/retryContext';
 import { isSecretField, looksLikeSecret, sanitizeUrlForLogging } from './util/sanitizer';
 import { sleep } from './util/time';
 import type { Cache } from 'cache-manager';
@@ -330,6 +333,27 @@ type PreparedFetchResponse = {
   cacheable: boolean;
 };
 
+export class FetchResponseParseError extends Error {
+  constructor(
+    readonly status: number,
+    readonly responseLength: number,
+  ) {
+    super(`Invalid JSON. HTTP ${status}.`);
+    this.name = 'FetchResponseParseError';
+  }
+}
+
+function passesResponseCacheabilityCheck(
+  data: unknown,
+  isResponseCacheable: CacheOptions['isResponseCacheable'],
+): boolean {
+  try {
+    return isResponseCacheable ? isResponseCacheable(data) : true;
+  } catch {
+    return false;
+  }
+}
+
 type InflightFetchResponse = {
   response: Promise<PreparedFetchResponse>;
   publication: Promise<void>;
@@ -355,6 +379,8 @@ const FETCH_CACHE_SECRET_HMAC_CONTEXT = 'promptfoo:fetch-cache-secret-key';
 const FETCH_CACHE_SECRET_HMAC_SALT = 'promptfoo:fetch-cache-secret-hmac-salt:v1';
 const abortSignalIds = new WeakMap<AbortSignal, number>();
 let nextAbortSignalId = 0;
+const responseCacheabilityCheckIds = new WeakMap<(data: unknown) => boolean, number>();
+let nextResponseCacheabilityCheckId = 0;
 
 function fingerprintFetchCacheSecret(value: string) {
   return {
@@ -660,6 +686,15 @@ export function claimCacheKeyOnce(cacheKey: string): boolean {
   return true;
 }
 
+function getResponseCacheabilityCheckId(check: (data: unknown) => boolean) {
+  let checkId = responseCacheabilityCheckIds.get(check);
+  if (checkId === undefined) {
+    checkId = ++nextResponseCacheabilityCheckId;
+    responseCacheabilityCheckIds.set(check, checkId);
+  }
+  return checkId;
+}
+
 function getSanitizedResponse(
   data: unknown,
   statusText: string,
@@ -700,7 +735,7 @@ function deserializeFetchResponse<T>(
   cached: boolean,
   cache: Cache,
   cacheKey: string,
-  sanitizeResponse?: CacheOptions['sanitizeResponse'],
+  { sanitizeResponse, isResponseCacheable }: CacheOptions,
 ) {
   const parsedResponse = JSON.parse(response);
   const sanitized = getSanitizedResponse(
@@ -726,6 +761,9 @@ function deserializeFetchResponse<T>(
       statusText: string,
       headers?: Record<string, string>,
     ) => {
+      if (!passesResponseCacheabilityCheck(data, isResponseCacheable)) {
+        return;
+      }
       await cache.set(
         cacheKey,
         serializeFetchResponse(
@@ -783,6 +821,13 @@ async function fetchAndReadBody(
         throwIfAborted(options.signal);
         continue;
       }
+      if (!logEnabled) {
+        const error = new Error('Response body read failed');
+        if (isAbortError(err)) {
+          error.name = 'AbortError';
+        }
+        throw error;
+      }
       // Preserve cancellation: an aborted body read rejects with an AbortError, and
       // callers (e.g. evaluator.ts) suppress expected cancellation by checking
       // `err.name === 'AbortError'`. Wrapping it would reset the name to 'Error' and
@@ -812,11 +857,15 @@ function parseFetchResponse(
   response: Response,
   responseText: string,
   format: 'json' | 'text',
+  logEnabled: boolean,
   sanitizeResponse?: CacheOptions['sanitizeResponse'],
 ): unknown {
   try {
     return format === 'json' ? JSON.parse(responseText) : responseText;
   } catch (err) {
+    if (!logEnabled) {
+      throw new FetchResponseParseError(response.status, responseText.length);
+    }
     const message = `Error parsing response from ${sanitizeUrlForLogging(getRequestUrlString(url))}:`;
     if (sanitizeResponse) {
       // Malformed JSON cannot pass through the sanitizer. Body text, parser excerpts,
@@ -837,7 +886,7 @@ async function prepareFetchResponse(
   isIdempotent: boolean,
   format: 'json' | 'text',
   logEnabled: boolean,
-  { sanitizeResponse, canCacheResponse }: CacheOptions,
+  { sanitizeResponse, canCacheResponse, isResponseCacheable }: CacheOptions,
   onRateLimitBackoff?: (observation: FetchRateLimitObservation) => void,
 ): Promise<PreparedFetchResponse> {
   const result = await fetchAndReadBody(
@@ -852,7 +901,14 @@ async function prepareFetchResponse(
   const response = result.resp;
   const responseText = result.respText;
   const fetchLatencyMs = result.fetchLatencyMs;
-  const parsedData = parseFetchResponse(url, response, responseText, format, sanitizeResponse);
+  const parsedData = parseFetchResponse(
+    url,
+    response,
+    responseText,
+    format,
+    logEnabled,
+    sanitizeResponse,
+  );
   // Capture cacheability before a sanitizer can remove or change an upstream error.
   const responseError =
     format === 'json' &&
@@ -873,7 +929,11 @@ async function prepareFetchResponse(
     format === 'json' ? responseText : undefined,
   );
 
-  if (!response.ok || (canCacheResponse && !canCacheResponse(parsedData))) {
+  if (
+    !response.ok ||
+    (canCacheResponse && !canCacheResponse(parsedData)) ||
+    !passesResponseCacheabilityCheck(parsedData, isResponseCacheable)
+  ) {
     return { response: serializedResponse, cacheable: false };
   }
 
@@ -952,7 +1012,13 @@ export async function fetchWithCache<T = unknown>(
   );
   const cacheOptions: CacheOptions =
     typeof bustOrOptions === 'boolean' ? { bust: bustOrOptions } : (bustOrOptions ?? {});
-  const { bust = false, repeatIndex, cacheKey: providedCacheKey, sanitizeResponse } = cacheOptions;
+  const {
+    bust = false,
+    repeatIndex,
+    cacheKey: providedCacheKey,
+    sanitizeResponse,
+    isResponseCacheable,
+  } = cacheOptions;
   const logEnabled =
     new Headers(getFetchWithProxyHeaders(url, fetchOptions)).get('x-promptfoo-silent') !== 'true';
 
@@ -977,9 +1043,8 @@ export async function fetchWithCache<T = unknown>(
   }
   const repeatSuffix = shouldApplyRepeatCacheSuffix(repeatIndex) ? `:repeat${repeatIndex}` : '';
   // Caller-provided keys must not reuse responses accepted without Cloud redirect protection.
-  const providedKeyPrefix = fetchOptions.restrictCloudAuthRedirects
-    ? 'fetch:cloud-auth:v3'
-    : 'fetch:v3';
+  // Keep silent responses out of ordinary cache hit diagnostics, including for explicit keys.
+  const providedKeyPrefix = `fetch${fetchOptions.restrictCloudAuthRedirects ? ':cloud-auth' : ''}${logEnabled ? '' : ':silent'}:v3`;
   const cacheKey =
     cacheEnabled && !bust
       ? providedCacheKey
@@ -1020,7 +1085,14 @@ export async function fetchWithCache<T = unknown>(
     const { respText, resp, fetchLatencyMs } = await (observerFailure
       ? Promise.race([response, observerFailure])
       : response);
-    const parsedData = parseFetchResponse(url, resp, respText, format, sanitizeResponse);
+    const parsedData = parseFetchResponse(
+      url,
+      resp,
+      respText,
+      format,
+      logEnabled,
+      sanitizeResponse,
+    );
     const sanitized = getSanitizedResponse(
       parsedData,
       resp.statusText,
@@ -1048,32 +1120,38 @@ export async function fetchWithCache<T = unknown>(
   );
   throwIfAborted(signal);
   if (cachedResponse != null) {
-    const result = deserializeFetchResponse<T>(
-      cachedResponse,
-      true,
-      cache,
-      cacheKey,
-      sanitizeResponse,
-    );
-    if (logEnabled) {
-      const loggedResponse = sanitizeResponse
-        ? serializeFetchResponse(
-            result.data,
-            result.status,
-            result.statusText,
-            result.headers,
-            result.latencyMs,
-          )
-        : cachedResponse;
-      logger.debug(
-        `Returning cached response for ${sanitizeUrlForLogging(getRequestUrlString(url))}: ${loggedResponse}`,
-      );
+    const result = deserializeFetchResponse<T>(cachedResponse, true, cache, cacheKey, cacheOptions);
+    if (passesResponseCacheabilityCheck(result.data, isResponseCacheable)) {
+      if (logEnabled) {
+        const loggedResponse = sanitizeResponse
+          ? serializeFetchResponse(
+              result.data,
+              result.status,
+              result.statusText,
+              result.headers,
+              result.latencyMs,
+            )
+          : cachedResponse;
+        logger.debug(
+          `Returning cached response for ${sanitizeUrlForLogging(getRequestUrlString(url))}: ${loggedResponse}`,
+        );
+      }
+      return result;
     }
-    return result;
+    // Rejected data must never reach the caller or cache hit diagnostics.
+    try {
+      await waitForPromiseWithAbort(cache.del(cacheKey), signal);
+    } catch {
+      // Eviction is best effort. Validate again on every read if the store failed.
+    }
+    throwIfAborted(signal);
   }
 
-  // Only share an active transport when its deadline works for both callers.
-  const inflightCacheKey = `${timeoutMs}:${getAbortSignalScopedKey(cacheKey, signal)}`;
+  // Only share an active transport across compatible retry and validation policies.
+  const validationId = isResponseCacheable
+    ? getResponseCacheabilityCheckId(isResponseCacheable)
+    : 0;
+  const inflightCacheKey = `${timeoutMs}:${getEffectiveFetchMaxRetries(maxRetries)}:${validationId}:${getAbortSignalScopedKey(cacheKey, signal)}`;
   let inflightResponse = inflightFetchResponses.get(inflightCacheKey);
   const coalesced = inflightResponse !== undefined;
   if (!inflightResponse) {
@@ -1130,7 +1208,7 @@ export async function fetchWithCache<T = unknown>(
       false,
       cache,
       cacheKey,
-      sanitizeResponse,
+      cacheOptions,
     );
     if (coalesced) {
       result.coalesced = true;
