@@ -1,5 +1,5 @@
 import { asc, eq, sql } from 'drizzle-orm';
-import { getDb } from '../database/index';
+import { getDb, getDbIfExists } from '../database/index';
 import { spansTable, tracesTable } from '../database/tables';
 import logger from '../logger';
 import { sanitizeTraceAttributes } from './sanitizeAttributes';
@@ -74,18 +74,26 @@ function computeDepth(
   spanMap: Map<string, SpanData>,
   depthCache: Map<string, number>,
 ): number {
-  if (depthCache.has(span.spanId)) {
-    return depthCache.get(span.spanId)!;
+  const ancestors: string[] = [];
+  let current: SpanData | undefined = span;
+  let depth = -1;
+
+  while (current) {
+    const cachedDepth = depthCache.get(current.spanId);
+    if (cachedDepth !== undefined) {
+      depth = cachedDepth;
+      break;
+    }
+    // Revisiting a span before unwinding means this path has no finite root depth.
+    depthCache.set(current.spanId, Infinity);
+    ancestors.push(current.spanId);
+    current = current.parentSpanId ? spanMap.get(current.parentSpanId) : undefined;
   }
 
-  if (!span.parentSpanId || !spanMap.has(span.parentSpanId)) {
-    depthCache.set(span.spanId, 0);
-    return 0;
+  for (let i = ancestors.length - 1; i >= 0; i--) {
+    depthCache.set(ancestors[i], ++depth);
   }
-
-  const currentDepth = computeDepth(spanMap.get(span.parentSpanId)!, spanMap, depthCache) + 1;
-  depthCache.set(span.spanId, currentDepth);
-  return currentDepth;
+  return depth;
 }
 
 export class TraceStore {
@@ -200,7 +208,10 @@ export class TraceStore {
 
     try {
       logger.debug(`[TraceStore] Fetching traces for evaluation ${evaluationId}`);
-      const db = await this.getDatabase();
+      const db = (this.db ??= await getDbIfExists());
+      if (!db) {
+        return [];
+      }
 
       // Get all traces for the evaluation
       const traces = await db

@@ -1,88 +1,32 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import * as cache from '../src/cache';
-import cliState from '../src/cliState';
-import { evaluate as doEvaluate } from '../src/evaluator';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { setUserEmail } from '../src/globalConfig/accounts';
 import * as index from '../src/index';
 import { evaluate } from '../src/index';
 import logger from '../src/logger';
 import Eval from '../src/models/eval';
-import * as providers from '../src/providers/index';
-import { doRedteamRun } from '../src/redteam/shared';
-import * as fileUtils from '../src/util/file';
-import { warnOnDegradedJsonlRecovery, writeMultipleOutputs, writeOutput } from '../src/util/index';
+import * as redteam from '../src/redteam/shared';
+import * as share from '../src/share';
+import telemetry from '../src/telemetry';
+import { setConfigDirectoryPath } from '../src/util/config/manage';
 import { createMockProvider } from './factories/provider';
+import { mockHttp } from './providers/mockHttp';
 
-vi.mock('../src/cache');
-vi.mock('../src/database', () => ({
-  getDb: vi.fn().mockReturnValue({ select: vi.fn(), insert: vi.fn(), transaction: vi.fn() }),
-}));
-vi.mock('../src/evaluator', async () => {
-  const originalModule =
-    await vi.importActual<typeof import('../src/evaluator')>('../src/evaluator');
-  return {
-    ...originalModule,
-    evaluate: vi.fn().mockImplementation(async (testSuite) => {
-      const results = (testSuite.tests || []).map((test: any, idx: number) => {
-        const mergedTest = { ...testSuite.defaultTest, ...test };
-        if (testSuite.defaultTest?.assert && test.assert) {
-          mergedTest.assert = [...(testSuite.defaultTest.assert || []), ...(test.assert || [])];
-        }
-        if (testSuite.defaultTest?.vars && test.vars) {
-          mergedTest.vars = { ...testSuite.defaultTest.vars, ...test.vars };
-        }
+import type { EvaluateTestSuite } from '../src/types';
 
-        return {
-          testCase: mergedTest,
-          test: mergedTest,
-          vars: mergedTest.vars || {},
-          promptIdx: 0,
-          testIdx: idx,
-          success: true,
-          score: 1,
-          latencyMs: 100,
-          namedScores: {},
-          failureReason: 0,
-        };
-      });
-      return {
-        results,
-        toEvaluateSummary: async () => ({ results }),
-      };
-    }),
-  };
+let dir: string;
+beforeEach(() => {
+  dir = mkdtempSync(path.join(os.tmpdir(), 'library-eval-'));
 });
-vi.mock('../src/globalConfig/accounts', async () => {
-  const originalModule = await vi.importActual<typeof import('../src/globalConfig/accounts')>(
-    '../src/globalConfig/accounts',
-  );
-  return {
-    ...originalModule,
-    // Pass the override through so tests can verify the full propagation chain.
-    // Individual tests can override this with mockImplementationOnce.
-    getAuthor: vi.fn((override?: string | null) => override ?? null),
-  };
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+  rmSync(dir, { recursive: true, force: true });
 });
-vi.mock('../src/migrate');
-vi.mock('../src/redteam/shared', async () => {
-  const originalModule =
-    await vi.importActual<typeof import('../src/redteam/shared')>('../src/redteam/shared');
-  return {
-    ...originalModule,
-    doRedteamRun: vi.fn(),
-  };
-});
-vi.mock('../src/providers', async () => {
-  const originalModule =
-    await vi.importActual<typeof import('../src/providers')>('../src/providers');
-  return {
-    ...originalModule,
-    loadApiProvider: vi.fn(),
-    loadApiProviders: vi.fn(),
-  };
-});
-vi.mock('../src/telemetry');
-vi.mock('../src/util');
-vi.mock('../src/util/file');
 
 describe('index.ts exports', () => {
   const expectedNamedExports = [
@@ -143,6 +87,7 @@ describe('index.ts exports', () => {
     'InputTypeSchema',
     'InputTypeValues',
     'InputsSchema',
+    'InputsInputSchema',
     'NotPrefixedAssertionTypesSchema',
     'OutputConfigSchema',
     'OutputFileExtension',
@@ -164,18 +109,6 @@ describe('index.ts exports', () => {
     'UnifiedConfigSchema',
     'VarsSchema',
   ];
-
-  it('should export all expected named modules', () => {
-    expectedNamedExports.forEach((exportName) => {
-      expect(index).toHaveProperty(exportName);
-    });
-  });
-
-  it('should export all expected schemas', () => {
-    expectedSchemaExports.forEach((exportName) => {
-      expect(index).toHaveProperty(exportName);
-    });
-  });
 
   it('should not have unexpected exports', () => {
     const actualExports = Object.keys(index)
@@ -217,2050 +150,460 @@ describe('index.ts exports', () => {
   });
 
   it('should export cache with correct methods', () => {
-    expect(cache).toHaveProperty('getCache');
-    expect(cache).toHaveProperty('fetchWithCache');
-    expect(cache).toHaveProperty('enableCache');
-    expect(cache).toHaveProperty('disableCache');
-    expect(cache).toHaveProperty('clearCache');
-    expect(cache).toHaveProperty('isCacheEnabled');
-    expect(cache).toHaveProperty('withCacheEnabled');
+    expect(index.cache).toHaveProperty('getCache');
+    expect(index.cache).toHaveProperty('fetchWithCache');
+    expect(index.cache).toHaveProperty('enableCache');
+    expect(index.cache).toHaveProperty('disableCache');
+    expect(index.cache).toHaveProperty('clearCache');
+    expect(index.cache).toHaveProperty('isCacheEnabled');
+    expect(index.cache).toHaveProperty('withCacheEnabled');
   });
 });
 
-describe('evaluate function', () => {
-  let loadApiProvidersSpy: ReturnType<typeof vi.spyOn>;
-  let loadApiProviderSpy: ReturnType<typeof vi.spyOn>;
+const options = { showProgressBar: false, maxConcurrency: 1 };
+const simple = () => ({
+  providers: [createMockProvider()],
+  prompts: ['hello'],
+  tests: [{ vars: {} }],
+});
+const rubric = { type: 'llm-rubric' as const, value: 'correct' };
+const verdict = (reason: string) => ({ output: JSON.stringify({ reason, pass: true, score: 1 }) });
 
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.mocked(cache.withCacheEnabled).mockImplementation((_enabled, fn) => fn());
-    vi.mocked(warnOnDegradedJsonlRecovery).mockImplementation(() => {});
+it('renders string, object and function prompts and reports a package caller', async () => {
+  const event = vi.spyOn(telemetry, 'record');
+  const target = createMockProvider({ callApi: async (prompt) => ({ output: prompt }) });
+  function greet({ vars }: { vars: Record<string, unknown> }) {
+    return 'hello ' + vars.name;
+  }
+  const result = await evaluate(
+    {
+      providers: [target],
+      prompts: ['plain {{name}}', { raw: 'object {{name}}', label: 'obj' }, greet],
+      tests: [{ vars: { name: 'Ada' } }],
+    },
+    { ...options, eventSource: 'cli' } as never,
+  );
+  expect(result.results.map((row) => row.response?.output)).toEqual([
+    'plain Ada',
+    'object Ada',
+    'hello Ada',
+  ]);
+  expect(result.prompts.map((p) => p.label)).toEqual(['plain {{name}}', 'obj', 'greet']);
+  expect(event).toHaveBeenCalledWith(
+    'eval_ran',
+    expect.objectContaining({ eventSource: 'library' }),
+  );
+});
 
-    // Set up spies for provider functions
-    loadApiProvidersSpy = vi.spyOn(providers, 'loadApiProviders').mockResolvedValue([]);
-    loadApiProviderSpy = vi
-      .spyOn(providers, 'loadApiProvider')
-      .mockResolvedValue(createMockProvider({ id: 'mock-provider' }));
+it('keeps red team library calls in the host process', async () => {
+  const run = vi.spyOn(redteam, 'doRedteamRun').mockResolvedValue(undefined);
+  await index.redteam.run({ eventSource: 'cli' } as never);
+  expect(run).toHaveBeenCalledWith(expect.objectContaining({ eventSource: 'library' }));
+});
+
+it('disables cache during provider execution only for the requested evaluation', async () => {
+  const target = createMockProvider({
+    callApi: async () => ({ output: String(index.cache.isCacheEnabled()) }),
   });
-
-  afterEach(() => {
-    loadApiProvidersSpy.mockRestore();
-    loadApiProviderSpy.mockRestore();
+  await index.cache.withCacheEnabled(true, async () => {
+    const input = { ...simple(), providers: [target] };
+    for (const cache of [false, undefined]) {
+      const result = await evaluate(input, { ...options, cache });
+      expect(result.results[0].response?.output).toBe(cache === false ? 'false' : 'true');
+      expect(index.cache.isCacheEnabled()).toBe(true);
+    }
   });
+});
 
-  it('should handle function prompts correctly', async () => {
-    const mockPromptFunction = function testPrompt() {
-      return 'Test prompt';
-    };
-
-    const testSuite = {
-      prompts: [mockPromptFunction],
-      providers: [],
-      tests: [],
-    };
-
-    await index.evaluate(testSuite);
-    expect(doEvaluate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        prompts: [
-          {
-            raw: mockPromptFunction.toString(),
-            label: 'testPrompt',
-            function: mockPromptFunction,
-          },
-        ],
-      }),
-      expect.anything(),
-      expect.objectContaining({
-        eventSource: 'library',
-      }),
-    );
-  });
-
-  it('should pin package callers to library semantics', async () => {
-    await evaluate(
-      {
-        prompts: ['test prompt'],
-        providers: [],
-        tests: [],
-      },
-      { eventSource: 'cli' } as never,
-    );
-
-    expect(doEvaluate).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.anything(),
-      expect.objectContaining({
-        eventSource: 'library',
-      }),
-    );
-  });
-
-  it('should process different types of prompts correctly', async () => {
-    const testSuite = {
-      prompts: [
-        'string prompt',
-        { raw: 'object prompt' },
-        function functionPrompt() {
-          return 'function prompt';
-        },
-      ],
-      providers: [],
-    };
-    await evaluate(testSuite);
-    expect(doEvaluate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        prompts: expect.arrayContaining([
-          expect.any(Object),
-          expect.any(Object),
-          expect.any(Object),
-        ]),
-      }),
-      expect.anything(),
-      expect.any(Object),
-    );
-  });
-
-  it('should resolve nested providers', async () => {
-    const testSuite = {
-      prompts: ['test prompt'],
-      providers: [],
-      tests: [{ options: { provider: 'openai:gpt-3.5-turbo' } }],
-    };
-    await evaluate(testSuite);
-    expect(doEvaluate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        tests: expect.arrayContaining([
-          expect.objectContaining({
-            options: expect.objectContaining({
-              provider: expect.anything(),
-            }),
-          }),
-        ]),
-      }),
-      expect.anything(),
-      expect.anything(),
-    );
-  });
-
-  it('should resolve provider configuration in defaultTest', async () => {
-    const testSuite = {
-      prompts: ['test prompt'],
-      providers: [],
+it.each([false, true])(
+  'uses the configured judges by label and by id with judge first: %s',
+  async (judgeFirst) => {
+    const answer = verdict('target verdict');
+    const target = createMockProvider({ id: 'target', label: 'reviewer', response: answer });
+    const judge = createMockProvider({
+      id: 'reviewer',
+      label: 'preferred',
+      prompts: [],
+      response: verdict('reviewer verdict'),
+    });
+    const input = {
       defaultTest: {
-        options: {
-          provider: {
-            id: 'azure:chat:test',
-            config: {
-              apiHost: 'test-host',
-              apiKey: 'test-key',
-            },
-          },
-        },
+        provider: 'target',
+        options: { provider: { text: 'preferred', embedding: 'unknown:unused' } },
       },
-    };
-    await evaluate(testSuite);
-    expect(doEvaluate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        defaultTest: expect.objectContaining({
-          options: expect.objectContaining({
-            provider: expect.anything(),
-          }),
-        }),
-      }),
-      expect.anything(),
-      expect.anything(),
-    );
-  });
-
-  it('should resolve provider configuration in individual tests', async () => {
-    const testSuite = {
-      prompts: ['test prompt'],
-      providers: [],
       tests: [
+        { assert: [rubric] },
         {
-          options: {
-            provider: {
-              id: 'azure:chat:test',
-              config: {
-                apiHost: 'test-host',
-                apiKey: 'test-key',
-              },
-            },
-          },
-        },
-      ],
-    };
-    await evaluate(testSuite);
-    expect(doEvaluate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        tests: expect.arrayContaining([
-          expect.objectContaining({
-            options: expect.objectContaining({
-              provider: expect.anything(),
-            }),
-          }),
-        ]),
-      }),
-      expect.anything(),
-      expect.anything(),
-    );
-  });
-
-  it('should resolve provider configuration in assertions', async () => {
-    const testSuite = {
-      prompts: ['test prompt'],
-      providers: [],
-      tests: [
-        {
+          options: { provider: 'target' },
           assert: [
-            {
-              type: 'equals' as const,
-              value: 'expected value',
-              provider: {
-                id: 'azure:chat:test',
-                config: {
-                  apiHost: 'test-host',
-                  apiKey: 'test-key',
-                },
-              },
-            },
+            rubric,
+            { ...rubric, provider: 'reviewer' },
+            { ...rubric, provider: 'preferred' },
           ],
         },
       ],
     };
-    await evaluate(testSuite);
-    expect(doEvaluate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        tests: expect.arrayContaining([
-          expect.objectContaining({
-            assert: expect.arrayContaining([
-              expect.objectContaining({
-                provider: expect.anything(),
-              }),
-            ]),
-          }),
-        ]),
-      }),
-      expect.anything(),
-      expect.anything(),
+    const original = structuredClone(input);
+    const result = await evaluate(
+      {
+        providers: judgeFirst ? [judge, target] : [target, judge],
+        prompts: ['question'],
+        ...input,
+      },
+      options,
     );
-  });
-
-  it('should scope cache disabling to the eval when specified', async () => {
-    vi.mocked(cache.withCacheEnabled).mockImplementation((_enabled, fn) => fn());
-
-    await evaluate({ prompts: ['test'], providers: [] }, { cache: false });
-    expect(cache.withCacheEnabled).toHaveBeenCalledWith(false, expect.any(Function));
-  });
-
-  it('should write results to database when writeLatestResults is true', async () => {
-    const createEvalSpy = vi.spyOn(Eval, 'create');
-
-    const testSuite = {
-      prompts: ['test'],
-      providers: [],
-      writeLatestResults: true,
-    };
-
-    await evaluate(testSuite);
-
-    expect(createEvalSpy).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.anything(),
-      expect.objectContaining({ author: null }),
-    );
-
-    createEvalSpy.mockRestore();
-  });
-
-  it('should not persist evaluate-only author in config', async () => {
-    const createEvalSpy = vi.spyOn(Eval, 'create');
-
-    const testSuite = {
-      prompts: ['test'],
-      providers: [],
-      writeLatestResults: true,
-      author: 'author@example.com',
-    };
-
-    await evaluate(testSuite);
-
-    expect(createEvalSpy.mock.calls[0][0]).not.toHaveProperty('author');
-
-    createEvalSpy.mockRestore();
-  });
-
-  it('should propagate the testSuite author through getAuthor to Eval.create', async () => {
-    const { getAuthor } = await import('../src/globalConfig/accounts');
-    const createEvalSpy = vi.spyOn(Eval, 'create');
-
-    const testSuite = {
-      prompts: ['test'],
-      providers: [],
-      writeLatestResults: true,
-      author: 'programmatic@example.com',
-    };
-
-    await evaluate(testSuite);
-
-    expect(vi.mocked(getAuthor)).toHaveBeenCalledWith('programmatic@example.com');
-    expect(createEvalSpy).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.anything(),
-      expect.objectContaining({ author: 'programmatic@example.com' }),
-    );
-
-    createEvalSpy.mockRestore();
-  });
-
-  it('should let cloud identity win over the testSuite author when cloud auth is active', async () => {
-    const { getAuthor } = await import('../src/globalConfig/accounts');
-    vi.mocked(getAuthor).mockReturnValueOnce('cloud@example.com');
-    const createEvalSpy = vi.spyOn(Eval, 'create');
-
-    const testSuite = {
-      prompts: ['test'],
-      providers: [],
-      writeLatestResults: true,
-      author: 'override@example.com',
-    };
-
-    await evaluate(testSuite);
-
-    expect(vi.mocked(getAuthor)).toHaveBeenCalledWith('override@example.com');
-    expect(createEvalSpy).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.anything(),
-      expect.objectContaining({ author: 'cloud@example.com' }),
-    );
-
-    createEvalSpy.mockRestore();
-  });
-
-  it('should write output to file when outputPath is set', async () => {
-    const testSuite = {
-      prompts: ['test'],
-      providers: [],
-      outputPath: 'test.json',
-    };
-    await evaluate(testSuite);
-    expect(writeMultipleOutputs).toHaveBeenCalledWith(['test.json'], expect.any(Eval), null);
-  });
-
-  it('should finalize JSONL files streamed during evaluation', async () => {
-    const testSuite = {
-      prompts: ['test'],
-      providers: [],
-      outputPath: 'test.jsonl',
-    };
-    await evaluate(testSuite);
-    expect(writeMultipleOutputs).toHaveBeenCalledWith(['test.jsonl'], expect.any(Eval), null);
-  });
-
-  it('finalizes every output path (JSONL included) and warns on degraded recovery', async () => {
-    const testSuite = {
-      prompts: ['test'],
-      providers: [],
-      outputPath: ['test.jsonl', 'test.json'],
-    };
-
-    await evaluate(testSuite);
-
-    // JSONL is no longer filtered out post-run — both paths are finalized — and the recovery
-    // warning hook is consulted with the full path list.
-    expect(warnOnDegradedJsonlRecovery).toHaveBeenCalledWith(expect.any(Eval), [
-      'test.jsonl',
-      'test.json',
+    expect(input).toEqual(original);
+    const rows = result.results.map((row) => [
+      row.response?.output,
+      row.gradingResult?.componentResults?.map((r) => r.reason),
     ]);
-    expect(writeMultipleOutputs).toHaveBeenCalledWith(
-      ['test.jsonl', 'test.json'],
-      expect.any(Eval),
-      null,
-    );
-  });
-
-  it('should skip writing output when outputPath is empty', async () => {
-    const testSuite = {
-      prompts: ['test'],
-      providers: [],
-      outputPath: '',
-    };
-    await evaluate(testSuite);
-    expect(writeOutput).not.toHaveBeenCalled();
-    expect(writeMultipleOutputs).not.toHaveBeenCalled();
-  });
-
-  it('should write multiple outputs when outputPath is an array', async () => {
-    const testSuite = {
-      prompts: ['test'],
-      providers: [],
-      outputPath: ['test1.json', 'test2.jsonl', 'test3.json'],
-    };
-    await evaluate(testSuite);
-    expect(writeMultipleOutputs).toHaveBeenCalledWith(
-      ['test1.json', 'test2.jsonl', 'test3.json'],
-      expect.any(Eval),
-      null,
-    );
-  });
-
-  describe('providerMap functionality', () => {
-    it('should resolve assertion provider by ID from providerMap', async () => {
-      const mockProvider1 = createMockProvider({
-        id: 'provider-1',
-        label: 'Provider One',
-      });
-      const mockProvider2 = createMockProvider({ id: 'provider-2' });
-
-      // Mock loadApiProviders to return our test providers
-      loadApiProvidersSpy.mockResolvedValueOnce([mockProvider1, mockProvider2]);
-
-      const testSuite = {
-        prompts: ['test'],
-        providers: ['provider-1', 'provider-2'],
-        tests: [
-          {
-            assert: [
-              {
-                type: 'equals' as const,
-                value: 'expected',
-                provider: 'provider-1', // Should resolve from providerMap by ID
-              },
-            ],
-          },
-        ],
-      };
-
-      await evaluate(testSuite);
-
-      // Verify doEvaluate was called with the resolved provider
-      expect(doEvaluate).toHaveBeenCalledWith(
-        expect.objectContaining({
-          tests: expect.arrayContaining([
-            expect.objectContaining({
-              assert: expect.arrayContaining([
-                expect.objectContaining({
-                  provider: mockProvider1, // Should be resolved to the actual provider object
-                }),
-              ]),
-            }),
-          ]),
-        }),
-        expect.anything(),
-        expect.anything(),
-      );
-    });
-
-    it('should resolve assertion provider by label from providerMap', async () => {
-      const mockProvider = createMockProvider({
-        id: 'azure:chat:gpt-4',
-        label: 'GPT-4',
-      });
-
-      // Mock loadApiProviders to return our test provider
-      loadApiProvidersSpy.mockResolvedValueOnce([mockProvider]);
-
-      const testSuite = {
-        prompts: ['test'],
-        providers: ['azure:chat:gpt-4'],
-        tests: [
-          {
-            assert: [
-              {
-                type: 'equals' as const,
-                value: 'expected',
-                provider: 'GPT-4', // Should resolve by label from providerMap
-              },
-            ],
-          },
-        ],
-      };
-
-      await evaluate(testSuite);
-
-      // Verify the provider was resolved by label
-      expect(doEvaluate).toHaveBeenCalledWith(
-        expect.objectContaining({
-          tests: expect.arrayContaining([
-            expect.objectContaining({
-              assert: expect.arrayContaining([
-                expect.objectContaining({
-                  provider: mockProvider,
-                }),
-              ]),
-            }),
-          ]),
-        }),
-        expect.anything(),
-        expect.anything(),
-      );
-    });
-
-    it('should fall back to loadApiProvider when provider not found in providerMap', async () => {
-      const mockExistingProvider = createMockProvider({ id: 'existing-provider' });
-
-      // Mock loadApiProviders to return existing provider
-      loadApiProvidersSpy.mockResolvedValueOnce([mockExistingProvider]);
-
-      const testSuite = {
-        prompts: ['test'],
-        providers: ['existing-provider'],
-        tests: [
-          {
-            assert: [
-              {
-                type: 'equals' as const,
-                value: 'expected',
-                provider: 'echo',
-              },
-            ],
-          },
-        ],
-      };
-
-      await evaluate(testSuite);
-
-      expect(doEvaluate).toHaveBeenCalledWith(
-        expect.objectContaining({
-          tests: expect.arrayContaining([
-            expect.objectContaining({
-              assert: expect.arrayContaining([
-                expect.objectContaining({
-                  provider: expect.not.objectContaining({ id: mockExistingProvider.id }),
-                }),
-              ]),
-            }),
-          ]),
-        }),
-        expect.anything(),
-        expect.anything(),
-      );
-      const runtimeSuite = vi.mocked(doEvaluate).mock.calls.at(-1)?.[0];
-      const runtimeAssertion = runtimeSuite?.tests?.[0].assert?.[0];
-      if (!runtimeAssertion || runtimeAssertion.type === 'assert-set') {
-        throw new Error('Expected a regular assertion with a fallback provider');
-      }
-      expect(runtimeAssertion.provider.id()).toBe('echo');
-    });
-
-    it('should handle providers without labels in providerMap', async () => {
-      const mockProvider = createMockProvider({ id: 'provider-without-label' });
-
-      loadApiProvidersSpy.mockResolvedValueOnce([mockProvider]);
-
-      const testSuite = {
-        prompts: ['test'],
-        providers: ['provider-without-label'],
-        tests: [
-          {
-            assert: [
-              {
-                type: 'equals' as const,
-                value: 'expected',
-                provider: 'provider-without-label', // Should resolve by ID only
-              },
-            ],
-          },
-        ],
-      };
-
-      await evaluate(testSuite);
-
-      expect(doEvaluate).toHaveBeenCalledWith(
-        expect.objectContaining({
-          tests: expect.arrayContaining([
-            expect.objectContaining({
-              assert: expect.arrayContaining([
-                expect.objectContaining({
-                  provider: mockProvider,
-                }),
-              ]),
-            }),
-          ]),
-        }),
-        expect.anything(),
-        expect.anything(),
-      );
-    });
-
-    it('does not let a provider label silently shadow another provider id', async () => {
-      const providerById = createMockProvider({ id: 'judge' });
-      const providerWithCollidingLabel = createMockProvider({
-        id: 'litellm:judge',
-        label: 'judge',
-      });
-      loadApiProvidersSpy.mockResolvedValueOnce([providerById, providerWithCollidingLabel]);
-
-      const testSuite = {
-        prompts: ['test'],
-        providers: ['judge', 'litellm:judge'],
-        tests: [
-          {
-            assert: [
-              {
-                type: 'equals' as const,
-                value: 'expected',
-                provider: 'judge',
-              },
-            ],
-          },
-        ],
-      };
-
-      await evaluate(testSuite);
-
-      expect(doEvaluate).toHaveBeenCalledWith(
-        expect.objectContaining({
-          tests: expect.arrayContaining([
-            expect.objectContaining({
-              assert: expect.arrayContaining([
-                expect.objectContaining({
-                  provider: providerById,
-                }),
-              ]),
-            }),
-          ]),
-        }),
-        expect.anything(),
-        expect.anything(),
-      );
-    });
-
-    // Regression for GitHub issue #4111: model-graded assertions that specified
-    // `provider` as a string ID were not resolved from the main providers
-    // array/providerMap, causing those assertions to fail.
-    describe('Model-graded assertions with provider resolution', () => {
-      it('should resolve model-graded assertions using providers from main array', async () => {
-        const mockLiteLLMProvider = createMockProvider({
-          id: 'litellm:gemini-pro',
-          config: {
-            apiBaseUrl: 'http://localhost:4000',
-            apiKey: 'test-key',
-            temperature: 0.1,
-            max_tokens: 8096,
-          },
-        });
-
-        // Mock loadApiProviders to return the LiteLLM provider
-        loadApiProvidersSpy.mockResolvedValueOnce([mockLiteLLMProvider]);
-
-        const testSuite = {
-          prompts: ['What is the capital of France?'],
-          providers: [
-            {
-              id: 'litellm:gemini-pro',
-              config: {
-                apiBaseUrl: 'http://localhost:4000',
-                apiKey: 'test-key',
-                temperature: 0.1,
-                max_tokens: 8096,
-              },
-            },
-          ],
-          tests: [
-            {
-              assert: [
-                {
-                  type: 'g-eval' as const,
-                  value: 'Evaluate if the response correctly identifies Paris as the capital',
-                  threshold: 0.8,
-                  provider: 'litellm:gemini-pro', // String ID that should resolve from providerMap
-                },
-              ],
-            },
-          ],
-        };
-
-        await evaluate(testSuite);
-
-        // Verify the g-eval assertion was resolved with the correct provider
-        expect(doEvaluate).toHaveBeenCalledWith(
-          expect.objectContaining({
-            tests: expect.arrayContaining([
-              expect.objectContaining({
-                assert: expect.arrayContaining([
-                  expect.objectContaining({
-                    type: 'g-eval',
-                    provider: mockLiteLLMProvider, // Should be resolved to the provider object
-                  }),
-                ]),
-              }),
-            ]),
-          }),
-          expect.anything(),
-          expect.anything(),
-        );
-      });
-
-      it('should resolve different providers for response and model-graded assertions', async () => {
-        const mockResponseProvider = createMockProvider({ id: 'litellm:gpt-4' });
-        const mockGevalProvider = createMockProvider({ id: 'litellm:gemini-pro' });
-
-        // Mock loadApiProviders to return both providers
-        loadApiProvidersSpy.mockResolvedValueOnce([mockResponseProvider, mockGevalProvider]);
-
-        const testSuite = {
-          prompts: ['What is the capital of France?'],
-          providers: ['litellm:gpt-4', 'litellm:gemini-pro'], // Both providers in main array
-          tests: [
-            {
-              assert: [
-                {
-                  type: 'g-eval' as const,
-                  value: 'Evaluate correctness',
-                  provider: 'litellm:gemini-pro', // Different provider for g-eval
-                },
-              ],
-            },
-          ],
-        };
-
-        await evaluate(testSuite);
-
-        // Verify g-eval uses the gemini provider while main response uses gpt-4
-        expect(doEvaluate).toHaveBeenCalledWith(
-          expect.objectContaining({
-            providers: expect.arrayContaining([mockResponseProvider, mockGevalProvider]),
-            tests: expect.arrayContaining([
-              expect.objectContaining({
-                assert: expect.arrayContaining([
-                  expect.objectContaining({
-                    provider: mockGevalProvider, // G-eval should use gemini provider
-                  }),
-                ]),
-              }),
-            ]),
-          }),
-          expect.anything(),
-          expect.anything(),
-        );
-      });
-
-      it('should handle multiple model-graded assertions with same provider', async () => {
-        const mockLiteLLMProvider = createMockProvider({ id: 'litellm:claude-3' });
-
-        loadApiProvidersSpy.mockResolvedValueOnce([mockLiteLLMProvider]);
-
-        const testSuite = {
-          prompts: ['Explain quantum physics'],
-          providers: ['litellm:claude-3'],
-          tests: [
-            {
-              assert: [
-                {
-                  type: 'g-eval' as const,
-                  value: 'Evaluate scientific accuracy',
-                  provider: 'litellm:claude-3',
-                },
-                {
-                  type: 'g-eval' as const,
-                  value: 'Evaluate clarity of explanation',
-                  provider: 'litellm:claude-3',
-                },
-              ],
-            },
-          ],
-        };
-
-        await evaluate(testSuite);
-
-        // Both g-eval assertions should resolve to the same provider object
-        expect(doEvaluate).toHaveBeenCalledWith(
-          expect.objectContaining({
-            tests: expect.arrayContaining([
-              expect.objectContaining({
-                assert: expect.arrayContaining([
-                  expect.objectContaining({
-                    type: 'g-eval',
-                    provider: mockLiteLLMProvider,
-                  }),
-                  expect.objectContaining({
-                    type: 'g-eval',
-                    provider: mockLiteLLMProvider,
-                  }),
-                ]),
-              }),
-            ]),
-          }),
-          expect.anything(),
-          expect.anything(),
-        );
-      });
-
-      it('should resolve configured providers within grading provider type maps', async () => {
-        const mockLiteLLMProvider = createMockProvider({ id: 'litellm:judge' });
-
-        loadApiProvidersSpy.mockResolvedValueOnce([mockLiteLLMProvider]);
-
-        const testSuite = {
-          prompts: ['Test prompt'],
-          providers: ['litellm:judge'],
-          defaultTest: {
-            options: {
-              provider: { text: { id: 'litellm:judge' } },
-            },
-          },
-          tests: [
-            {
-              options: {
-                provider: { text: 'litellm:judge' },
-              },
-              assert: [
-                {
-                  type: 'g-eval' as const,
-                  value: 'Evaluate response',
-                  provider: { text: 'litellm:judge' },
-                },
-              ],
-            },
-          ],
-        };
-
-        await evaluate(testSuite);
-
-        expect(doEvaluate).toHaveBeenCalledWith(
-          expect.objectContaining({
-            defaultTest: expect.objectContaining({
-              options: expect.objectContaining({
-                provider: { text: mockLiteLLMProvider },
-              }),
-            }),
-            tests: expect.arrayContaining([
-              expect.objectContaining({
-                options: expect.objectContaining({
-                  provider: { text: mockLiteLLMProvider },
-                }),
-                assert: expect.arrayContaining([
-                  expect.objectContaining({
-                    provider: { text: mockLiteLLMProvider },
-                  }),
-                ]),
-              }),
-            ]),
-          }),
-          expect.anything(),
-          expect.anything(),
-        );
-      });
-
-      it('does not eagerly load unused provider types from grading provider maps', async () => {
-        const mockLiteLLMProvider = createMockProvider({ id: 'litellm:judge' });
-
-        loadApiProvidersSpy.mockResolvedValueOnce([mockLiteLLMProvider]);
-
-        const testSuite = {
-          prompts: ['Test prompt'],
-          providers: ['litellm:judge'],
-          defaultTest: {
-            options: {
-              provider: {
-                text: 'litellm:judge',
-                embedding: 'unsupported-provider:unused-embedding',
-              },
-            },
-          },
-          tests: [
-            {
-              assert: [
-                {
-                  type: 'g-eval' as const,
-                  value: 'Evaluate response',
-                },
-              ],
-            },
-          ],
-        };
-
-        await evaluate(testSuite);
-
-        expect(doEvaluate).toHaveBeenCalledWith(
-          expect.objectContaining({
-            defaultTest: expect.objectContaining({
-              options: expect.objectContaining({
-                provider: {
-                  text: mockLiteLLMProvider,
-                  embedding: 'unsupported-provider:unused-embedding',
-                },
-              }),
-            }),
-          }),
-          expect.anything(),
-          expect.anything(),
-        );
-      });
-
-      it('keeps deferred grading provider map entries in the suite environment', async () => {
-        const mockTargetProvider = createMockProvider({ id: 'echo' });
-
-        loadApiProvidersSpy.mockResolvedValueOnce([mockTargetProvider]);
-
-        const testSuite = {
-          env: { GRADER_API_KEY: 'suite-key' },
-          prompts: ['Test prompt'],
-          providers: ['echo'],
-          defaultTest: {
-            options: {
-              provider: {
-                text: {
-                  id: 'litellm:inline-judge',
-                  config: { apiKey: '{{ env.GRADER_API_KEY }}' },
-                },
-                embedding: 'unsupported-provider:unused-embedding',
-              },
-            },
-          },
-          tests: [
-            {
-              assert: [
-                {
-                  type: 'g-eval' as const,
-                  value: 'Evaluate response',
-                },
-              ],
-            },
-          ],
-        };
-
-        await evaluate(testSuite);
-
-        expect(doEvaluate).toHaveBeenCalledWith(
-          expect.objectContaining({
-            defaultTest: expect.objectContaining({
-              options: expect.objectContaining({
-                provider: {
-                  text: {
-                    id: 'litellm:inline-judge',
-                    config: { apiKey: '{{ env.GRADER_API_KEY }}' },
-                  },
-                  embedding: 'unsupported-provider:unused-embedding',
-                },
-              }),
-            }),
-          }),
-          expect.anything(),
-          expect.anything(),
-        );
-      });
-
-      it('preserves suite env for nested test providers', async () => {
-        loadApiProvidersSpy.mockResolvedValueOnce([createMockProvider({ id: 'echo' })]);
-        loadApiProviderSpy.mockImplementationOnce(async () => {
-          expect(cliState.env).toEqual({ OPENAI_API_KEY: 'suite-key' });
-          return createMockProvider({ id: 'openai:chat:test-model' });
-        });
-
-        await evaluate({
-          env: { OPENAI_API_KEY: 'suite-key' },
-          prompts: ['Test prompt'],
-          providers: ['echo'],
-          tests: [{ provider: 'openai:chat:test-model', vars: { input: 'hello' } }],
-        });
-
-        expect(loadApiProviderSpy).toHaveBeenCalledWith('openai:chat:test-model', {
-          basePath: process.cwd(),
-        });
-      });
-
-      it('should fall back to loadApiProvider for model-graded assertions when provider not in main array', async () => {
-        const mockMainProvider = createMockProvider({ id: 'litellm:gpt-4' });
-
-        // Mock main providers array (only has gpt-4)
-        loadApiProvidersSpy.mockResolvedValueOnce([mockMainProvider]);
-
-        const testSuite = {
-          prompts: ['Test prompt'],
-          providers: ['litellm:gpt-4'], // Only gpt-4 in main providers
-          tests: [
-            {
-              assert: [
-                {
-                  type: 'g-eval' as const,
-                  value: 'Evaluate response',
-                  provider: 'echo',
-                },
-              ],
-            },
-          ],
-        };
-
-        await evaluate(testSuite);
-
-        expect(doEvaluate).toHaveBeenCalledWith(
-          expect.objectContaining({
-            tests: expect.arrayContaining([
-              expect.objectContaining({
-                assert: expect.arrayContaining([
-                  expect.objectContaining({
-                    type: 'g-eval',
-                    provider: expect.not.objectContaining({ id: mockMainProvider.id }),
-                  }),
-                ]),
-              }),
-            ]),
-          }),
-          expect.anything(),
-          expect.anything(),
-        );
-        const runtimeSuite = vi.mocked(doEvaluate).mock.calls.at(-1)?.[0];
-        const runtimeAssertion = runtimeSuite?.tests?.[0].assert?.[0];
-        if (!runtimeAssertion || runtimeAssertion.type === 'assert-set') {
-          throw new Error('Expected a regular assertion with a fallback provider');
-        }
-        expect(runtimeAssertion.provider.id()).toBe('echo');
-      });
-    });
-  });
+    expect(rows).toEqual([
+      [answer.output, ['reviewer verdict']],
+      [answer.output, ['target verdict', 'reviewer verdict', 'reviewer verdict']],
+    ]);
+  },
+);
+
+it('loads an external default target, variables and direct and typed file graders', async () => {
+  copyFileSync(
+    path.join(__dirname, 'smoke/fixtures/providers/stateful-ollama-grader.cjs'),
+    path.join(dir, 'grader.cjs'),
+  );
+  const id = 'file://grader.cjs';
+  const spec = { id, config: { modelName: 'override' } };
+  const graders = [id, spec, { text: id }, { text: spec }];
+  const assert = [
+    { type: 'equals', value: 'wrong' },
+    ...graders.map((provider) => ({ ...rubric, provider })),
+  ];
+  const file = path.join(dir, 'default.yaml');
+  writeFileSync(file, JSON.stringify({ provider: 'actual', vars: { name: 'Ada' }, assert }));
+  const actual = { id: 'echo', label: 'actual', prompts: [] };
+  const input = {
+    ...simple(),
+    prompts: ['hello {{name}}'],
+    providers: [createMockProvider(), actual],
+    basePath: dir,
+    defaultTest: 'file://default.yaml',
+  };
+  const result = await evaluate(input, options);
+  expect(result.results).toMatchObject([{ response: { output: 'hello Ada' }, success: false }]);
+  const components = result.results[0].gradingResult?.componentResults;
+  expect(components?.map((c) => c.pass)).toEqual([false, true, true, true, true]);
+  const plain = 'unknown-grader graded successfully';
+  const configured = 'override graded successfully';
+  expect(components?.slice(1).map((c) => c.reason)).toEqual([plain, configured, plain, configured]);
+  rmSync(file);
+  await expect(evaluate(input, options)).rejects.toThrow(/default\.yaml/);
 });
 
-describe('redteam package wrapper', () => {
+describe('scoped providers', () => {
+  const send = mockHttp('OPENAI_');
   beforeEach(() => {
-    vi.clearAllMocks();
-    vi.mocked(doRedteamRun).mockResolvedValue(undefined);
+    vi.spyOn(telemetry, 'record').mockImplementation(() => {});
   });
 
-  afterEach(() => {
-    vi.mocked(doRedteamRun).mockReset();
-  });
-
-  it('should pin package callers to library semantics', async () => {
-    await index.redteam.run({ eventSource: 'cli' } as never);
-
-    expect(doRedteamRun).toHaveBeenCalledWith(
-      expect.objectContaining({
-        eventSource: 'library',
-      }),
+  it('uses the configured LiteLLM proxy for the answer and both G-Eval phases (#4111)', async () => {
+    const id = 'litellm:gemini-pro';
+    const endpoint = 'http://judge.example:4000';
+    const input = 'What is the capital of France?';
+    const criterion = 'Capital is correct';
+    const calls: string[][] = [];
+    const replies = [
+      'Paris',
+      '{"steps":["Verify geography"]}',
+      '{"score":8,"reason":"Correct capital"}',
+    ];
+    send.mockImplementation(async (req) => {
+      const { model, messages } = await req.json();
+      const content = replies[calls.length];
+      calls.push([
+        req.url,
+        req.headers.get('Authorization') ?? '',
+        model,
+        JSON.stringify(messages),
+      ]);
+      return Response.json({
+        choices: [{ message: { role: 'assistant', content } }],
+        usage: { total_tokens: 5, prompt_tokens: 3, completion_tokens: 2 },
+      });
+    });
+    const { results } = await evaluate(
+      {
+        prompts: [input],
+        providers: [{ id, config: { apiBaseUrl: endpoint, apiKey: 'proxy' } }],
+        tests: [{ assert: [{ type: 'g-eval', provider: id, value: criterion }] }],
+      },
+      { ...options, cache: false },
     );
-  });
-});
-
-describe('evaluate with external defaultTest', () => {
-  let loadApiProvidersSpy: ReturnType<typeof vi.spyOn>;
-  let loadApiProviderSpy: ReturnType<typeof vi.spyOn>;
-  let maybeLoadFromExternalFileSpy: ReturnType<typeof vi.spyOn>;
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.mocked(cache.withCacheEnabled).mockImplementation((_enabled, fn) => fn());
-
-    // Set up spies for provider functions
-    loadApiProvidersSpy = vi.spyOn(providers, 'loadApiProviders').mockResolvedValue([]);
-    loadApiProviderSpy = vi
-      .spyOn(providers, 'loadApiProvider')
-      .mockResolvedValue(createMockProvider({ id: 'mock-provider' }));
-
-    maybeLoadFromExternalFileSpy = vi.mocked(fileUtils.maybeLoadFromExternalFile);
-  });
-
-  afterEach(() => {
-    loadApiProvidersSpy.mockRestore();
-    loadApiProviderSpy.mockRestore();
-  });
-
-  it('should load defaultTest from external file when using file:// syntax', async () => {
-    const externalDefaultTest = {
-      assert: [{ type: 'equals' as const, value: 'test' }],
-      vars: { foo: 'bar' },
-      options: { provider: 'openai:gpt-4' },
-    };
-
-    const mockApiProvider = createMockProvider({
-      id: 'mock-provider',
-      response: { output: 'test output' },
-    });
-
-    loadApiProvidersSpy.mockResolvedValueOnce([mockApiProvider]);
-    maybeLoadFromExternalFileSpy.mockResolvedValueOnce(externalDefaultTest);
-
-    const testSuite = {
-      providers: ['mock-provider'],
-      prompts: [{ raw: 'Test prompt', label: 'Test' }],
-      tests: [{ vars: { test: 'value' } }],
-      defaultTest: 'file://path/to/defaultTest.yaml',
-    };
-
-    const summary = await evaluate(testSuite, {});
-
-    expect(fileUtils.maybeLoadFromExternalFile).toHaveBeenCalledWith(
-      'file://path/to/defaultTest.yaml',
-    );
-    const result = summary.results[0] as any;
-    expect(result.testCase.assert).toEqual(externalDefaultTest.assert);
-  });
-
-  it('should handle inline defaultTest objects', async () => {
-    const inlineDefaultTest = {
-      assert: [{ type: 'contains' as const, value: 'inline' }],
-      vars: { inline: true },
-    };
-
-    const mockApiProvider = createMockProvider({
-      id: 'mock-provider',
-      response: { output: 'test output' },
-    });
-
-    loadApiProvidersSpy.mockResolvedValueOnce([mockApiProvider]);
-
-    const testSuite = {
-      providers: ['mock-provider'],
-      prompts: [{ raw: 'Test prompt', label: 'Test' }],
-      tests: [{ vars: { test: 'value' } }],
-      defaultTest: inlineDefaultTest,
-    };
-
-    const summary = await evaluate(testSuite, {});
-
-    const result = summary.results[0] as any;
-    expect(result.test.assert).toEqual(inlineDefaultTest.assert);
-    expect(result.test.vars).toMatchObject(inlineDefaultTest.vars);
-  });
-
-  it('should handle missing external defaultTest file gracefully', async () => {
-    const mockApiProvider = createMockProvider({
-      id: 'mock-provider',
-      response: { output: 'test output' },
-    });
-
-    loadApiProvidersSpy.mockResolvedValueOnce([mockApiProvider]);
-
-    const testSuite = {
-      providers: ['mock-provider'],
-      prompts: [{ raw: 'Test prompt', label: 'Test' }],
-      tests: [{ vars: { test: 'value' } }],
-      defaultTest: 'file://nonexistent.yaml',
-    };
-
-    maybeLoadFromExternalFileSpy.mockRejectedValueOnce(
-      new Error('File does not exist: /Users/mdangelo/projects/pf-codium/nonexistent.yaml'),
-    );
-
-    await expect(evaluate(testSuite, {})).rejects.toThrow('File does not exist');
-  });
-
-  it('should not load external file when defaultTest is not a file:// string', async () => {
-    const mockApiProvider = createMockProvider({
-      id: 'mock-provider',
-      response: { output: 'test output' },
-    });
-
-    loadApiProvidersSpy.mockResolvedValueOnce([mockApiProvider]);
-
-    const testSuite = {
-      providers: ['mock-provider'],
-      prompts: [{ raw: 'Test prompt', label: 'Test' }],
-      tests: [{ vars: { test: 'value' } }],
-      defaultTest: undefined,
-    };
-
-    const summary = await evaluate(testSuite, {});
-
-    expect(fileUtils.maybeLoadFromExternalFile).not.toHaveBeenCalled();
-    expect(summary.results).toHaveLength(1);
-  });
-
-  describe('ApiProvider instances in configurations', () => {
-    let mockApiProvider: any;
-    let mockCustomProvider: any;
-    let resolveProviderSpy: ReturnType<typeof vi.spyOn>;
-
-    beforeEach(() => {
-      mockApiProvider = createMockProvider({
-        id: 'mock-api-provider',
-        response: { output: 'mock response' },
-      });
-
-      mockCustomProvider = createMockProvider({
-        id: 'custom-validator',
-        response: { output: 'custom validation response' },
-      });
-
-      // Mock resolveProvider to track calls and return mock providers
-      resolveProviderSpy = vi
-        .spyOn(providers, 'resolveProvider')
-        .mockImplementation(async (provider) => {
-          if (typeof provider === 'string') {
-            return createMockProvider({ id: provider });
-          }
-          if (typeof provider === 'object' && 'id' in provider && typeof provider.id === 'string') {
-            // This is a ProviderOptions object
-            return createMockProvider({ id: provider.id as string });
-          }
-          // This shouldn't be called for ApiProvider instances due to our fix
-          return provider;
-        });
-    });
-
-    afterEach(() => {
-      resolveProviderSpy.mockRestore();
-    });
-
-    it('should not resolve ApiProvider instances in defaultTest.options.provider', async () => {
-      const testSuite = {
-        prompts: ['test prompt'],
-        providers: [mockApiProvider],
-        tests: [{ vars: { test: 'value' } }],
-        defaultTest: {
-          options: {
-            provider: mockCustomProvider, // ApiProvider instance
-          },
-        },
-      };
-
-      loadApiProvidersSpy.mockResolvedValueOnce([mockApiProvider]);
-
-      await evaluate(testSuite);
-
-      // Verify that resolveProvider was NOT called with the ApiProvider instance
-      expect(resolveProviderSpy).not.toHaveBeenCalledWith(
-        mockCustomProvider,
-        expect.any(Object),
-        expect.any(Object),
-      );
-
-      // Verify the ApiProvider instance is passed through unchanged
-      expect(doEvaluate).toHaveBeenCalledWith(
-        expect.objectContaining({
-          defaultTest: expect.objectContaining({
-            options: expect.objectContaining({
-              provider: mockCustomProvider, // Should be the same instance
-            }),
-          }),
-        }),
-        expect.anything(),
-        expect.anything(),
-      );
-    });
-
-    it('should not resolve ApiProvider instances in defaultTest.provider', async () => {
-      const testSuite = {
-        prompts: ['test prompt'],
-        providers: [mockApiProvider],
-        tests: [{ vars: { test: 'value' } }],
-        defaultTest: {
-          provider: mockCustomProvider, // ApiProvider instance
-        },
-      };
-
-      loadApiProvidersSpy.mockResolvedValueOnce([mockApiProvider]);
-
-      await evaluate(testSuite);
-
-      // Verify that resolveProvider was NOT called with the ApiProvider instance
-      expect(resolveProviderSpy).not.toHaveBeenCalledWith(
-        mockCustomProvider,
-        expect.any(Object),
-        expect.any(Object),
-      );
-
-      // Verify the ApiProvider instance is passed through unchanged
-      expect(doEvaluate).toHaveBeenCalledWith(
-        expect.objectContaining({
-          defaultTest: expect.objectContaining({
-            provider: mockCustomProvider, // Should be the same instance
-          }),
-        }),
-        expect.anything(),
-        expect.anything(),
-      );
-    });
-
-    it('should not resolve ApiProvider instances in test.options.provider', async () => {
-      const testSuite = {
-        prompts: ['test prompt'],
-        providers: [mockApiProvider],
-        tests: [
-          {
-            vars: { test: 'value' },
-            options: {
-              provider: mockCustomProvider, // ApiProvider instance
-            },
-          },
-        ],
-      };
-
-      loadApiProvidersSpy.mockResolvedValueOnce([mockApiProvider]);
-
-      await evaluate(testSuite);
-
-      // Verify that resolveProvider was NOT called with the ApiProvider instance
-      expect(resolveProviderSpy).not.toHaveBeenCalledWith(
-        mockCustomProvider,
-        expect.any(Object),
-        expect.any(Object),
-      );
-
-      // Verify the ApiProvider instance is passed through unchanged
-      expect(doEvaluate).toHaveBeenCalledWith(
-        expect.objectContaining({
-          tests: expect.arrayContaining([
-            expect.objectContaining({
-              options: expect.objectContaining({
-                provider: mockCustomProvider, // Should be the same instance
-              }),
-            }),
-          ]),
-        }),
-        expect.anything(),
-        expect.anything(),
-      );
-    });
-
-    it('should not resolve ApiProvider instances in assertion.provider', async () => {
-      const testSuite = {
-        prompts: ['test prompt'],
-        providers: [mockApiProvider],
-        tests: [
-          {
-            vars: { test: 'value' },
-            assert: [
-              {
-                type: 'llm-rubric' as const,
-                value: 'Test assertion',
-                provider: mockCustomProvider, // ApiProvider instance
-              },
-            ],
-          },
-        ],
-      };
-
-      loadApiProvidersSpy.mockResolvedValueOnce([mockApiProvider]);
-
-      await evaluate(testSuite);
-
-      // Verify that resolveProvider was NOT called with the ApiProvider instance
-      expect(resolveProviderSpy).not.toHaveBeenCalledWith(
-        mockCustomProvider,
-        expect.any(Object),
-        expect.any(Object),
-      );
-
-      // Verify the ApiProvider instance is passed through unchanged
-      expect(doEvaluate).toHaveBeenCalledWith(
-        expect.objectContaining({
-          tests: expect.arrayContaining([
-            expect.objectContaining({
-              assert: expect.arrayContaining([
-                expect.objectContaining({
-                  provider: mockCustomProvider, // Should be the same instance
-                }),
-              ]),
-            }),
-          ]),
-        }),
-        expect.anything(),
-        expect.anything(),
-      );
-    });
-
-    it('should verify ApiProvider instances are preserved through the evaluation', async () => {
-      // This test focuses on the key behavior: ApiProvider instances should be passed through unchanged
-      const testSuite = {
-        prompts: ['test prompt'],
-        providers: [mockApiProvider],
-        tests: [
-          {
-            vars: { test: 'value' },
-            options: {
-              provider: mockCustomProvider, // ApiProvider instance
-            },
-          },
-        ],
-        defaultTest: {
-          options: {
-            provider: mockCustomProvider, // ApiProvider instance
-          },
-          assert: [
-            {
-              type: 'llm-rubric' as const,
-              value: 'Test assertion',
-              provider: mockCustomProvider, // ApiProvider instance
-            },
-          ],
-        },
-      };
-
-      loadApiProvidersSpy.mockResolvedValueOnce([mockApiProvider]);
-
-      await evaluate(testSuite);
-
-      // The key test: verify that ApiProvider instances were NOT passed to resolveProvider
-      expect(resolveProviderSpy).not.toHaveBeenCalledWith(
-        mockCustomProvider,
-        expect.any(Object),
-        expect.any(Object),
-      );
-
-      // Verify that the ApiProvider instances are preserved in the final test suite
-      expect(doEvaluate).toHaveBeenCalledWith(
-        expect.objectContaining({
-          defaultTest: expect.objectContaining({
-            options: expect.objectContaining({
-              provider: mockCustomProvider, // Same instance
-            }),
-            assert: expect.arrayContaining([
-              expect.objectContaining({
-                provider: mockCustomProvider, // Same instance
-              }),
-            ]),
-          }),
-          tests: expect.arrayContaining([
-            expect.objectContaining({
-              options: expect.objectContaining({
-                provider: mockCustomProvider, // Same instance
-              }),
-            }),
-          ]),
-        }),
-        expect.anything(),
-        expect.anything(),
-      );
+    const proxy = [endpoint + '/chat/completions', 'Bearer proxy', 'gemini-pro'];
+    expect(calls).toEqual([
+      [...proxy, expect.stringContaining(input)],
+      [...proxy, expect.stringContaining(criterion)],
+      [...proxy, expect.stringMatching(/Verify geography[\s\S]*Paris/)],
+    ]);
+    expect(results[0].gradingResult?.componentResults?.[0]).toMatchObject({
+      pass: true,
+      score: 0.8,
+      reason: 'Correct capital',
+      tokensUsed: { total: 10, prompt: 6, completion: 4 },
     });
   });
 
-  // Regression test for #8687: resolved providers must not mutate the input
-  // testSuite, because SDK clients can attach circular references at runtime
-  // and break JSON serialization when those mutated objects are reused.
-  describe('input testSuite mutation safety', () => {
-    let resolveProviderSpy: ReturnType<typeof vi.spyOn>;
-
-    beforeEach(() => {
-      vi.mocked(doEvaluate).mockClear();
-      resolveProviderSpy = vi
-        .spyOn(providers, 'resolveProvider')
-        .mockImplementation(async (provider) => {
-          const id =
-            typeof provider === 'string'
-              ? provider
-              : typeof provider === 'object' && provider && 'id' in provider
-                ? (provider as { id: string }).id
-                : 'resolved-provider';
-          return { id: () => id, callApi: vi.fn() as any };
-        });
+  it('passes suite credentials to the target and per-test judges and renders the default judge key', async () => {
+    vi.stubEnv('OPENAI_API_KEY', 'ambient');
+    const calls: string[][] = [];
+    send.mockImplementation(async (req) => {
+      const { model } = await req.json();
+      calls.push([model, req.headers.get('Authorization') ?? '']);
+      const content = model === 'target' ? 'answer' : verdict(model).output;
+      return Response.json({ choices: [{ message: { role: 'assistant', content } }] });
     });
-
-    afterEach(() => {
-      resolveProviderSpy.mockRestore();
-    });
-
-    it('does not mutate testSuite.defaultTest.options.provider when resolving for the runtime suite', async () => {
-      const rawProviderConfig = {
-        id: 'bedrock:anthropic.claude-3-haiku-20240307-v1:0',
-        config: { region: 'us-east-1' },
-      };
-      const testSuite = {
-        prompts: ['test prompt'],
-        providers: [],
-        defaultTest: {
-          options: {
-            provider: rawProviderConfig,
-          },
-        },
-        tests: [{ vars: { x: 'y' } }],
-      };
-      const originalDefaultTest = testSuite.defaultTest;
-      const originalOptions = testSuite.defaultTest.options;
-
-      await evaluate(testSuite);
-
-      expect(testSuite.defaultTest).toBe(originalDefaultTest);
-      expect(testSuite.defaultTest.options).toBe(originalOptions);
-      expect(testSuite.defaultTest.options.provider).toBe(rawProviderConfig);
-      expect(testSuite.defaultTest.options.provider).toEqual({
-        id: 'bedrock:anthropic.claude-3-haiku-20240307-v1:0',
-        config: { region: 'us-east-1' },
-      });
-    });
-
-    it('does not mutate testSuite.defaultTest.provider when resolving it', async () => {
-      const rawProviderConfig = {
-        id: 'anthropic:messages:claude-3-haiku',
-        config: { apiKey: 'sk-test' },
-      };
-      const testSuite = {
-        prompts: ['test prompt'],
-        providers: [],
-        defaultTest: {
-          provider: rawProviderConfig,
-        },
-        tests: [{ vars: { x: 'y' } }],
-      };
-
-      await evaluate(testSuite);
-
-      expect(testSuite.defaultTest.provider).toBe(rawProviderConfig);
-      expect(testSuite.defaultTest.provider).toEqual({
-        id: 'anthropic:messages:claude-3-haiku',
-        config: { apiKey: 'sk-test' },
-      });
-    });
-
-    it('does not mutate inline test.options.provider or assertion.provider', async () => {
-      const rawTestProviderConfig = { id: 'bedrock:test-model', config: { region: 'eu-west-1' } };
-      const rawAssertProviderConfig = {
-        id: 'anthropic:messages:claude-3-haiku',
-        config: { apiKey: 'sk-test' },
-      };
-      const inlineTest = {
-        vars: { x: 'y' },
-        options: { provider: rawTestProviderConfig },
-        assert: [
-          {
-            type: 'llm-rubric' as const,
-            value: 'checks the thing',
-            provider: rawAssertProviderConfig,
-          },
-        ],
-      };
-      const testSuite = {
-        prompts: ['test prompt'],
-        providers: [],
-        tests: [inlineTest],
-      };
-
-      await evaluate(testSuite);
-
-      expect(inlineTest.options.provider).toBe(rawTestProviderConfig);
-      expect(inlineTest.assert[0].provider).toBe(rawAssertProviderConfig);
-    });
-
-    it('only clones siblings of test cases that need provider resolution; unaffected siblings keep raw config', async () => {
-      const rawProviderConfig = { id: 'bedrock:test-model', config: { region: 'eu-west-1' } };
-      const testWithProvider = {
-        vars: { x: '1' },
-        options: { provider: rawProviderConfig },
-      };
-      const testWithoutProvider = { vars: { x: '2' } };
-      const testSuite = {
-        prompts: ['test prompt'],
-        providers: [],
-        tests: [testWithProvider, testWithoutProvider],
-      };
-
-      await evaluate(testSuite);
-
-      expect(testWithProvider.options.provider).toBe(rawProviderConfig);
-      expect(testSuite.tests[1]).toBe(testWithoutProvider);
-    });
-
-    it('passes the resolved provider to doEvaluate on a cloned defaultTest', async () => {
-      const rawProviderConfig = {
-        id: 'bedrock:anthropic.claude-3-haiku-20240307-v1:0',
-        config: { region: 'us-east-1' },
-      };
-      const testSuite = {
-        prompts: ['test prompt'],
-        providers: [],
-        defaultTest: {
-          options: {
-            provider: rawProviderConfig,
-          },
-        },
-        tests: [{ vars: { x: 'y' } }],
-      };
-
-      await evaluate(testSuite);
-
-      // The runtime defaultTest must be a different object than the input so the
-      // lazy SDK-client mutation downstream cannot leak back into the input that the
-      // unified config aliases.
-      const passedTestSuite = vi.mocked(doEvaluate).mock.calls.at(-1)?.[0];
-      expect(passedTestSuite).toBeDefined();
-      expect(passedTestSuite!.defaultTest).not.toBe(testSuite.defaultTest);
-      expect((passedTestSuite!.defaultTest as { options: unknown }).options).not.toBe(
-        testSuite.defaultTest.options,
-      );
-      expect(
-        (
-          passedTestSuite!.defaultTest as { options: { provider: { id: () => string } } }
-        ).options.provider.id(),
-      ).toBe('bedrock:anthropic.claude-3-haiku-20240307-v1:0');
-    });
-
-    it('produces an Eval config that is JSON-serializable even when the resolved provider gains circular references', async () => {
-      // Mimic the AWS / Anthropic SDK pattern: ApiProvider instance whose first
-      // `callApi` lazily attaches a client that holds a circular reference. Without
-      // the fix, the resolved instance was stored on the input, and once the cycle
-      // appeared the unified config persisted via drizzle's text-json column threw
-      // "Converting circular structure to JSON ... AwsRestJsonProtocol.serdeContext".
-      type ResolvedProvider = {
-        id: () => string;
-        callApi: ReturnType<typeof vi.fn>;
-        sdkClient?: { self?: unknown };
-      };
-      const resolvedProvider: ResolvedProvider = {
-        id: () => 'bedrock:resolved',
-        callApi: vi.fn().mockImplementation(async function (this: ResolvedProvider) {
-          const cyclic: { self?: unknown } = {};
-          cyclic.self = cyclic;
-          this.sdkClient = cyclic;
-          return { output: 'ok' };
-        }),
-      };
-      resolveProviderSpy.mockResolvedValue(resolvedProvider);
-
-      const createEvalSpy = vi.spyOn(Eval, 'create');
-
-      const testSuite = {
-        prompts: ['test prompt'],
-        providers: [],
+    const result = await evaluate(
+      {
+        ...simple(),
+        env: { OPENAI_API_KEY: 'scoped', JUDGE_KEY: 'rendered' },
         defaultTest: {
           options: {
             provider: {
-              id: 'bedrock:anthropic.claude-3-haiku-20240307-v1:0',
-              config: { region: 'us-east-1' },
+              text: { id: 'openai:chat:default', config: { apiKey: '{{ env.JUDGE_KEY }}' } },
+              embedding: 'unknown:unused',
             },
           },
         },
-        tests: [{ vars: { x: 'y' } }],
-        writeLatestResults: true,
-      };
-
-      await evaluate(testSuite);
-
-      await (resolvedProvider.callApi as unknown as (...args: unknown[]) => Promise<unknown>)(
-        'anything',
-        {},
-        {},
-      );
-      expect(resolvedProvider.sdkClient).toBeDefined();
-
-      // Direct check on the actual production failure mode: the config object handed
-      // to Eval.create is what drizzle JSON-serializes via the text-json column.
-      const persistedConfig = createEvalSpy.mock.calls.at(-1)?.[0];
-      expect(persistedConfig).toBeDefined();
-      expect(() => JSON.stringify(persistedConfig)).not.toThrow();
-      // The input itself must also be safe — library callers may persist or log it.
-      expect(() => JSON.stringify(testSuite)).not.toThrow();
-
-      const passedTestSuite = vi.mocked(doEvaluate).mock.calls.at(-1)?.[0];
-      expect(passedTestSuite).toBeDefined();
-      expect(
-        (passedTestSuite!.defaultTest as { options: { provider: { id: () => string } } }).options
-          .provider,
-      ).toBe(resolvedProvider);
-      expect(
-        (
-          passedTestSuite!.defaultTest as { options: { provider: { id: () => string } } }
-        ).options.provider.id(),
-      ).toBe('bedrock:resolved');
-
-      createEvalSpy.mockRestore();
-    });
-
-    it('serializes live ApiProvider references before persisting the Eval config', async () => {
-      const cyclicClient: Record<string, unknown> = {};
-      cyclicClient.self = cyclicClient;
-      const liveProvider = createMockProvider({
-        id: 'live-provider',
-        label: 'Live Provider',
-        config: { region: 'us-east-1' },
-      }) as ReturnType<typeof createMockProvider> & { sdkClient?: unknown };
-      liveProvider.sdkClient = cyclicClient;
-
-      loadApiProvidersSpy.mockResolvedValueOnce([liveProvider]);
-
-      const createEvalSpy = vi.spyOn(Eval, 'create');
-
-      const testSuite = {
-        prompts: ['test prompt'],
-        providers: [liveProvider],
-        defaultTest: {
-          provider: liveProvider,
-          options: {
-            provider: liveProvider,
-          },
-        },
         tests: [
+          { assert: [rubric] },
           {
-            options: {
-              provider: liveProvider,
-            },
-            assert: [
-              {
-                type: 'llm-rubric' as const,
-                value: 'looks good',
-                provider: liveProvider,
-              },
-            ],
+            provider: 'openai:chat:target',
+            options: { provider: 'openai:chat:case' },
+            assert: [rubric, { ...rubric, provider: 'openai:chat:assertion' }],
           },
         ],
-        scenarios: [
-          {
-            config: [{}],
-            tests: [
-              {
-                options: {
-                  provider: liveProvider,
-                },
-              },
-            ],
-          },
-        ],
-        writeLatestResults: true,
-      };
-
-      await evaluate(testSuite);
-
-      const persistedConfig = createEvalSpy.mock.calls.at(-1)?.[0] as {
-        providers?: unknown;
-        defaultTest?: {
-          provider?: unknown;
-          options?: { provider?: unknown };
-        };
-        tests?: Array<{
-          options?: { provider?: unknown };
-          assert?: Array<{ provider?: unknown }>;
-        }>;
-        scenarios?: Array<{ tests?: Array<{ options?: { provider?: unknown } }> }>;
-      };
-      const serializableProvider = {
-        id: 'live-provider',
-        label: 'Live Provider',
-        config: { region: 'us-east-1' },
-      };
-
-      expect(() => JSON.stringify(persistedConfig)).not.toThrow();
-      expect(persistedConfig.providers).toEqual([serializableProvider]);
-      expect(persistedConfig.defaultTest?.provider).toEqual(serializableProvider);
-      expect(persistedConfig.defaultTest?.options?.provider).toEqual(serializableProvider);
-      expect(persistedConfig.tests?.[0].options?.provider).toEqual(serializableProvider);
-      expect(persistedConfig.tests?.[0].assert?.[0].provider).toEqual(serializableProvider);
-      expect(persistedConfig.scenarios?.[0].tests?.[0].options?.provider).toEqual(
-        serializableProvider,
-      );
-      expect(JSON.stringify(persistedConfig)).not.toContain('sdkClient');
-
-      createEvalSpy.mockRestore();
-    });
-
-    it('replaces function-valued transforms with "[inline function]" markers in the persisted config and warns', async () => {
-      // Function transforms are first-class at runtime but not JSON-serializable.
-      // When writeLatestResults is true they must not silently vanish from the
-      // persisted config — replace with a named marker and surface a warning.
-      const providerFn = () => Promise.resolve({ output: 'raw' });
-      loadApiProvidersSpy.mockResolvedValueOnce([createMockProvider({ id: 'mock-provider' })]);
-
-      function namedTransform(output: unknown) {
-        return String(output).toUpperCase();
-      }
-      const anonymousTransform = (output: unknown) => output;
-      const transformVarsFn = (vars: unknown) => vars as Record<string, unknown>;
-      const contextTransformFn = () => 'context';
-
-      const createEvalSpy = vi.spyOn(Eval, 'create');
-      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => logger);
-
-      const testSuite = {
-        prompts: ['p'],
-        providers: [providerFn],
-        defaultTest: {
-          options: { transform: namedTransform },
-        },
-        tests: [
-          {
-            vars: { q: 'x' },
-            options: {
-              transform: namedTransform,
-              transformVars: transformVarsFn,
-            },
-            assert: [
-              {
-                type: 'contains' as const,
-                value: 'x',
-                transform: anonymousTransform,
-                contextTransform: contextTransformFn,
-              },
-            ],
-          },
-        ],
-        scenarios: [
-          {
-            config: [{}],
-            tests: [{ options: { transform: namedTransform } }],
-          },
-        ],
-        writeLatestResults: true,
-      };
-
-      await evaluate(testSuite);
-
-      const persistedConfig = createEvalSpy.mock.calls.at(-1)?.[0] as {
-        defaultTest?: { options?: { transform?: unknown } };
-        tests?: Array<{
-          options?: { transform?: unknown; transformVars?: unknown };
-          assert?: Array<{ transform?: unknown; contextTransform?: unknown }>;
-        }>;
-        scenarios?: Array<{ tests?: Array<{ options?: { transform?: unknown } }> }>;
-      };
-
-      // Named functions get their name in the marker; anonymous ones get the
-      // container-property name via JS function-name inference (here: "transform"
-      // and "contextTransform" via property-assignment naming).
-      expect(persistedConfig.defaultTest?.options?.transform).toBe(
-        '[inline function]: namedTransform',
-      );
-      expect(persistedConfig.tests?.[0].options?.transform).toBe(
-        '[inline function]: namedTransform',
-      );
-      expect(persistedConfig.tests?.[0].options?.transformVars).toBe(
-        '[inline function]: transformVarsFn',
-      );
-      expect(typeof persistedConfig.tests?.[0].assert?.[0].transform).toBe('string');
-      expect(persistedConfig.tests?.[0].assert?.[0].transform).toMatch(/^\[inline function\]/);
-      expect(typeof persistedConfig.tests?.[0].assert?.[0].contextTransform).toBe('string');
-      expect(persistedConfig.tests?.[0].assert?.[0].contextTransform).toMatch(
-        /^\[inline function\]/,
-      );
-      expect(persistedConfig.scenarios?.[0].tests?.[0].options?.transform).toBe(
-        '[inline function]: namedTransform',
-      );
-
-      // Every transform field must survive JSON round-trip (the regression we guard).
-      const roundTripped = JSON.parse(JSON.stringify(persistedConfig)) as typeof persistedConfig;
-      expect(roundTripped.tests?.[0].options?.transform).toBe('[inline function]: namedTransform');
-      expect(roundTripped.tests?.[0].assert?.[0].transform).toMatch(/^\[inline function\]/);
-
-      // Warning surfaces the serialization substitution. Assert on content, not
-      // call count — a future refactor that splits this into multiple lines
-      // should still satisfy the guarantee.
-      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('[inline function]'));
-
-      createEvalSpy.mockRestore();
-      warnSpy.mockRestore();
-    });
-
-    it('does not warn or rewrite persisted config when no function transforms are present', async () => {
-      loadApiProvidersSpy.mockResolvedValueOnce([createMockProvider({ id: 'mock-provider' })]);
-
-      const createEvalSpy = vi.spyOn(Eval, 'create');
-      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => logger);
-
-      const testSuite = {
-        prompts: ['p'],
-        providers: ['mock-provider'],
-        tests: [
-          {
-            vars: { q: 'x' },
-            options: { transform: 'output.toUpperCase()' },
-          },
-        ],
-        writeLatestResults: true,
-      };
-
-      await evaluate(testSuite);
-
-      const persistedConfig = createEvalSpy.mock.calls.at(-1)?.[0] as {
-        tests?: Array<{ options?: { transform?: unknown } }>;
-      };
-      expect(persistedConfig.tests?.[0].options?.transform).toBe('output.toUpperCase()');
-      expect(warnSpy).not.toHaveBeenCalledWith(expect.stringContaining('[inline function]'));
-
-      createEvalSpy.mockRestore();
-      warnSpy.mockRestore();
-    });
-
-    it('does not emit the serialization warning when writeLatestResults is false', async () => {
-      loadApiProvidersSpy.mockResolvedValueOnce([createMockProvider({ id: 'mock-provider' })]);
-
-      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => logger);
-
-      function fn(output: unknown) {
-        return output;
-      }
-
-      await evaluate({
-        prompts: ['p'],
-        providers: ['mock-provider'],
-        tests: [{ vars: { q: 'x' }, options: { transform: fn } }],
-        // writeLatestResults omitted → no warning even though the function is present
-      });
-
-      expect(warnSpy).not.toHaveBeenCalledWith(expect.stringContaining('[inline function]'));
-
-      warnSpy.mockRestore();
-    });
-
-    it('passes scenario-nested test cases through unchanged (provider resolution there is the evaluator runtime path, not evaluate())', async () => {
-      // Pin current behavior: the Node evaluate surface only resolves providers on
-      // `constructedTestSuite.tests`, NOT on `scenarios[i].tests`. If a future change
-      // adds scenario provider resolution at this layer, it must extend
-      // `cloneTestForResolve` coverage to scenarios — otherwise #8687 recurs.
-      const rawProviderConfig = {
-        id: 'bedrock:anthropic.claude-3-haiku-20240307-v1:0',
-        config: { region: 'us-east-1' },
-      };
-      const scenarioTest = { vars: { x: 'y' }, options: { provider: rawProviderConfig } };
-      const testSuite = {
-        prompts: ['test prompt'],
-        providers: [],
-        scenarios: [{ config: [{}], tests: [scenarioTest] }],
-        tests: [{ vars: { z: 'w' } }],
-      };
-
-      await evaluate(testSuite);
-
-      expect(scenarioTest.options.provider).toBe(rawProviderConfig);
-      expect(() => JSON.stringify(testSuite)).not.toThrow();
-    });
-  });
-});
-
-describe('evaluate sharing functionality', () => {
-  let loadApiProvidersSpy: ReturnType<typeof vi.spyOn>;
-  let createShareableUrlMock: ReturnType<typeof vi.fn>;
-  let isSharingEnabledMock: ReturnType<typeof vi.fn>;
-
-  beforeEach(async () => {
-    vi.clearAllMocks();
-    vi.mocked(cache.withCacheEnabled).mockImplementation((_enabled, fn) => fn());
-
-    // Set up spies for provider functions
-    loadApiProvidersSpy = vi.spyOn(providers, 'loadApiProviders').mockResolvedValue([]);
-
-    // Mock the share module
-    const shareModule = await import('../src/share');
-    createShareableUrlMock = vi
-      .spyOn(shareModule, 'createShareableUrl')
-      .mockResolvedValue(null) as unknown as ReturnType<typeof vi.fn>;
-    isSharingEnabledMock = vi
-      .spyOn(shareModule, 'isSharingEnabled')
-      .mockReturnValue(false) as unknown as ReturnType<typeof vi.fn>;
-  });
-
-  afterEach(() => {
-    loadApiProvidersSpy.mockRestore();
-    createShareableUrlMock.mockRestore();
-    isSharingEnabledMock.mockRestore();
-  });
-
-  it('should create shareable URL when sharing is enabled', async () => {
-    const mockUrl = 'https://app.promptfoo.dev/eval/test-123';
-    isSharingEnabledMock.mockReturnValue(true);
-    createShareableUrlMock.mockResolvedValue(mockUrl);
-
-    const testSuite = {
-      prompts: ['test'],
-      providers: [],
-      writeLatestResults: true,
-      sharing: true,
-    };
-
-    const result = await evaluate(testSuite);
-
-    expect(createShareableUrlMock).toHaveBeenCalledWith(expect.anything(), { silent: true });
-    expect(result.shareableUrl).toBe(mockUrl);
-    expect(result.shared).toBe(true);
-  });
-
-  it('should not share when writeLatestResults is false', async () => {
-    isSharingEnabledMock.mockReturnValue(true);
-
-    const testSuite = {
-      prompts: ['test'],
-      providers: [],
-      writeLatestResults: false,
-      sharing: true,
-    };
-
-    await evaluate(testSuite);
-
-    expect(createShareableUrlMock).not.toHaveBeenCalled();
-  });
-
-  it('should not share when sharing is not enabled in config', async () => {
-    const testSuite = {
-      prompts: ['test'],
-      providers: [],
-      writeLatestResults: true,
-      sharing: false,
-    };
-
-    await evaluate(testSuite);
-
-    expect(createShareableUrlMock).not.toHaveBeenCalled();
-  });
-
-  it('should not share when sharing is undefined', async () => {
-    const testSuite = {
-      prompts: ['test'],
-      providers: [],
-      writeLatestResults: true,
-    };
-
-    await evaluate(testSuite);
-
-    expect(createShareableUrlMock).not.toHaveBeenCalled();
-  });
-
-  it('should not call createShareableUrl when isSharingEnabled returns false', async () => {
-    isSharingEnabledMock.mockReturnValue(false);
-
-    const testSuite = {
-      prompts: ['test'],
-      providers: [],
-      writeLatestResults: true,
-      sharing: true,
-    };
-
-    await evaluate(testSuite);
-
-    expect(isSharingEnabledMock).toHaveBeenCalled();
-    expect(createShareableUrlMock).not.toHaveBeenCalled();
-  });
-
-  it('should handle sharing errors gracefully', async () => {
-    isSharingEnabledMock.mockReturnValue(true);
-    createShareableUrlMock.mockRejectedValue(new Error('Network error'));
-
-    const testSuite = {
-      prompts: ['test'],
-      providers: [],
-      writeLatestResults: true,
-      sharing: true,
-    };
-
-    // Should not throw
-    const result = await evaluate(testSuite);
-
-    expect(result.shareableUrl).toBeUndefined();
-    expect(result.shared).toBeFalsy();
-  });
-
-  it('should handle null URL from createShareableUrl', async () => {
-    isSharingEnabledMock.mockReturnValue(true);
-    createShareableUrlMock.mockResolvedValue(null);
-
-    const testSuite = {
-      prompts: ['test'],
-      providers: [],
-      writeLatestResults: true,
-      sharing: true,
-    };
-
-    const result = await evaluate(testSuite);
-
-    expect(result.shareableUrl).toBeUndefined();
-    expect(result.shared).toBeFalsy();
-  });
-
-  it('should support sharing config object', async () => {
-    const mockUrl = 'https://custom.server.com/eval/test-123';
-    isSharingEnabledMock.mockReturnValue(true);
-    createShareableUrlMock.mockResolvedValue(mockUrl);
-
-    const testSuite = {
-      prompts: ['test'],
-      providers: [],
-      writeLatestResults: true,
-      sharing: {
-        apiBaseUrl: 'https://custom.server.com/api',
-        appBaseUrl: 'https://custom.server.com',
       },
-    };
-
-    const result = await evaluate(testSuite);
-
-    expect(result.shareableUrl).toBe(mockUrl);
-    expect(result.shared).toBe(true);
+      { ...options, cache: false },
+    );
+    expect(calls.sort()).toEqual([
+      ['assertion', 'Bearer scoped'],
+      ['case', 'Bearer scoped'],
+      ['default', 'Bearer rendered'],
+      ['target', 'Bearer scoped'],
+    ]);
+    expect(result.results[1].response?.output).toBe('answer');
+    expect(
+      result.results.map((r) => r.gradingResult?.componentResults?.map((c) => c.reason)),
+    ).toEqual([['default'], ['case', 'assertion']]);
   });
 });
+
+it('stores references for live SDK providers throughout the reusable config', async () => {
+  const inputs = { query: 'A short question' };
+  const reference = {
+    id: 'live',
+    label: 'Fixture',
+    config: { region: 'us-east-1' },
+    inputs: { ...inputs },
+    delay: 0,
+  };
+  const first = verdict('first');
+  const second = verdict('second');
+  const provider = createMockProvider({ ...reference, response: first });
+  Object.assign(provider, {
+    config: reference.config,
+    delay: 0,
+    inputs,
+    transform: (value: string) => value,
+    runtimeOnly: 'ordinary working state',
+    sdkClient: provider,
+  });
+  const judgeRef = { id: 'live-judge' };
+  const judge = createMockProvider({ ...judgeRef, response: second });
+  const settings = { provider: judge, options: { provider } };
+  const explicit = { ...rubric, provider: judge };
+  const inherited = { assert: [rubric, explicit] };
+  const nested = { type: 'assert-set' as const, assert: [explicit] };
+  const override = { provider, options: { provider: judge }, assert: [rubric, nested] };
+  const input = {
+    ...simple(),
+    providers: [provider],
+    defaultTest: settings,
+    tests: [inherited, override],
+    scenarios: [{ config: [settings], tests: [override] }],
+    writeLatestResults: true,
+  };
+  const result = await evaluate(input, options);
+  inputs.query = 'Changed question';
+  expect(result.config.providers).toEqual([reference]);
+  const saved = await Eval.findById(result.id);
+  const storedSettings = { provider: judgeRef, options: { provider: reference } };
+  const storedTest = {
+    provider: reference,
+    options: { provider: judgeRef },
+    assert: [rubric, { assert: [{ provider: judgeRef }] }],
+  };
+  expect(saved?.config.providers).toEqual([reference]);
+  expect(saved?.config).toMatchObject({
+    defaultTest: storedSettings,
+    tests: [{ assert: [rubric, { provider: judgeRef }] }, storedTest],
+    scenarios: [{ config: [storedSettings], tests: [storedTest] }],
+  });
+  expect(JSON.stringify(saved?.config)).not.toContain('sdkClient');
+  expect(nested.assert[0].provider).toBe(judge);
+  const rows = await saved!.getResults();
+  const outcomes = rows.map((row) => {
+    const grades = row.gradingResult?.componentResults?.filter(
+      (r) => r.assertion?.type === 'llm-rubric',
+    );
+    return [row.success, row.response?.output, grades?.map((r) => r.reason)];
+  });
+  expect(outcomes).toEqual([
+    [true, second.output, ['first', 'second']],
+    [true, first.output, ['second', 'second']],
+    [true, first.output, ['second', 'second']],
+  ]);
+});
+
+it('runs function transforms and saves named replay markers, warning only on persistence', async () => {
+  const warnings = vi.spyOn(logger, 'warn');
+  function upper(text: string) {
+    return text.toUpperCase();
+  }
+  function identity(value: unknown) {
+    return value;
+  }
+  const input = {
+    ...simple(),
+    providers: [createMockProvider({ response: { output: 'ok' } })],
+    defaultTest: { options: { transform: upper } },
+    tests: [
+      {
+        options: { transform: upper, transformVars: identity },
+        assert: [{ type: 'equals', value: 'OK', transform: identity, contextTransform: identity }],
+      },
+    ],
+  } as EvaluateTestSuite;
+  const count = () =>
+    warnings.mock.calls.filter(([text]) => String(text).includes('[inline function]')).length;
+  const local = await evaluate(input, options);
+  expect(local.results).toMatchObject([{ success: true, response: { output: 'OK' } }]);
+  expect(count()).toBe(0);
+  const savedResult = await evaluate({ ...input, writeLatestResults: true }, options);
+  const saved = await Eval.findById(savedResult.id);
+  expect(await saved!.getResults()).toMatchObject([{ success: true, response: { output: 'OK' } }]);
+  const marker = '[inline function]: identity';
+  const transform = '[inline function]: upper';
+  expect(saved?.config).toMatchObject({
+    defaultTest: { options: { transform } },
+    tests: [
+      {
+        options: { transform, transformVars: marker },
+        assert: [{ transform: marker, contextTransform: marker }],
+      },
+    ],
+  });
+  expect(count()).toBe(1);
+  const text = await evaluate(
+    {
+      ...simple(),
+      defaultTest: { options: { transform: 'output.toUpperCase()' } },
+      writeLatestResults: true,
+    },
+    options,
+  );
+  expect((await Eval.findById(text.id))?.config.defaultTest).toMatchObject({
+    options: { transform: 'output.toUpperCase()' },
+  });
+  expect(count()).toBe(1);
+});
+
+it.each([false, true])(
+  'stores the effective author separately with cloud authentication %s',
+  async (loggedIn) => {
+    vi.stubEnv('PROMPTFOO_API_KEY', loggedIn ? 'credential' : undefined);
+    setConfigDirectoryPath(dir);
+    onTestFinished(() => setConfigDirectoryPath(undefined));
+    setUserEmail('owner@example.com');
+    const result = await evaluate(
+      { ...simple(), author: 'caller', writeLatestResults: true },
+      options,
+    );
+    const saved = await Eval.findById(result.id);
+    expect(saved?.author).toBe(loggedIn ? 'owner@example.com' : 'caller');
+    expect(saved!.config).not.toHaveProperty('author');
+  },
+);
+
+it('writes each requested format including the finalized comparison result', async () => {
+  const json = path.join(dir, 'results.json');
+  const lines = path.join(dir, 'results.jsonl');
+  const provider = createMockProvider({ callApi: async (prompt) => ({ output: prompt }) });
+  await evaluate(
+    {
+      providers: [provider],
+      prompts: ['best', 'worst'],
+      tests: [{ assert: [{ type: 'equals', value: 'best' }, { type: 'max-score' }] }],
+      outputPath: [json, lines],
+    },
+    options,
+  );
+  const expected = [
+    { response: { output: 'best' }, success: true },
+    { response: { output: 'worst' }, success: false },
+  ];
+  expect(JSON.parse(readFileSync(json, 'utf8')).results.results).toMatchObject(expected);
+  const rows = readFileSync(lines, 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  expect(rows).toMatchObject(expected);
+  expect(rows[1].gradingResult.componentResults).toContainEqual(
+    expect.objectContaining({
+      assertion: expect.objectContaining({ type: 'max-score' }),
+      pass: false,
+    }),
+  );
+});
+
+const sharing = { apiBaseUrl: 'https://share.example.test' };
+it('shares the completed persisted result and returns the URL', async () => {
+  const uploaded: string[] = [];
+  vi.spyOn(share, 'createShareableUrl').mockImplementation(async (record) => {
+    const saved = await Eval.findById(record.id);
+    expect(await saved!.getResults()).toMatchObject([{ success: true }]);
+    uploaded.push(record.id);
+    return 'https://share.example.test/result';
+  });
+  const result = await evaluate({ ...simple(), sharing, writeLatestResults: true }, options);
+  expect(uploaded).toEqual([result.id]);
+  expect(result).toMatchObject({ shared: true, shareableUrl: 'https://share.example.test/result' });
+});
+
+it('keeps local and opted-out results private', async () => {
+  const upload = vi.spyOn(share, 'createShareableUrl').mockResolvedValue('unexpected');
+  vi.spyOn(share, 'isSharingEnabled').mockReturnValue(true);
+  const saved = await evaluate({ ...simple(), sharing: false, writeLatestResults: true }, options);
+  expect(await Eval.findById(saved.id)).toBeDefined();
+  const local = await evaluate({ ...simple(), sharing }, options);
+  expect(await Eval.findById(local.id)).toBeUndefined();
+  vi.mocked(share.isSharingEnabled).mockReturnValue(false);
+  await evaluate({ ...simple(), sharing: true, writeLatestResults: true }, options);
+  expect(upload).not.toHaveBeenCalled();
+});
+
+it.each([false, true])(
+  'returns the local result when sharing yields no URL with failure %s',
+  async (fail) => {
+    const upload = vi.spyOn(share, 'createShareableUrl').mockResolvedValue(null);
+    const warning = vi.spyOn(logger, 'warn');
+    if (fail) {
+      upload.mockRejectedValue(new Error('offline'));
+    }
+    const result = await evaluate({ ...simple(), sharing, writeLatestResults: true }, options);
+    expect(upload).toHaveBeenCalledOnce();
+    expect(result.shareableUrl).toBeFalsy();
+    expect(result.shared).toBeFalsy();
+    expect(await result.getResults()).toMatchObject([{ success: true }]);
+    if (fail) {
+      expect(warning).toHaveBeenCalledWith(expect.stringContaining('offline'));
+    }
+  },
+);

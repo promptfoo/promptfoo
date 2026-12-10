@@ -1,877 +1,243 @@
-import { IncomingMessage, ServerResponse } from 'node:http';
-import { Duplex } from 'node:stream';
-
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { dereference } from '@apidevtools/json-schema-ref-parser';
+import Ajv2020 from 'ajv/dist/2020';
+import express, { type Request, type Router } from 'express';
+import { describe, expect, it, vi } from 'vitest';
+import { globalLogCallback, setLogCallback } from '../../../src/logger';
+import { runDbMigrations } from '../../../src/migrate';
+import Eval from '../../../src/models/eval';
 import {
   createServerOpenApiDocument,
-  SERVER_OPENAPI_ROUTE_COUNT,
+  createServerOpenApiRegistry,
 } from '../../../src/openapi/server';
 import { createApp } from '../../../src/server/server';
-import { promptCacheService } from '../../../src/server/services/promptCacheService';
-import type { Express } from 'express';
-
-const REQUEST_TIMEOUT_MS = 2000;
-
-const mocks = vi.hoisted(() => ({
-  checkEmailStatus: vi.fn(),
-  checkModelAuditInstalled: vi.fn(),
-  checkRemoteHealth: vi.fn(),
-  clearUserEmail: vi.fn(),
-  cloudConfig: {
-    delete: vi.fn(),
-    getApiHost: vi.fn(),
-    getAppUrl: vi.fn(),
-    isEnabled: vi.fn(),
-    validateAndSetApiToken: vi.fn(),
-  },
-  createShareableUrl: vi.fn(),
-  deleteEval: vi.fn(),
-  deleteEvals: vi.fn(),
-  determineShareDomain: vi.fn(),
-  doRedteamRun: vi.fn(),
-  evalModel: {
-    create: vi.fn(),
-    findById: vi.fn(),
-    latest: vi.fn(),
-  },
-  evalQueries: {
-    getMetadataKeysFromEval: vi.fn(),
-    getMetadataValuesFromEval: vi.fn(),
-  },
-  evalResultModel: {
-    findById: vi.fn(),
-  },
-  fetchWithProxy: vi.fn(),
-  getAvailableProviders: vi.fn(),
-  getBlobByHash: vi.fn(),
-  getDb: vi.fn(),
-  getEnvBool: vi.fn(),
-  getEnvFloat: vi.fn(),
-  getEnvInt: vi.fn(),
-  getEnvString: vi.fn(),
-  getEvalSummaries: vi.fn(),
-  getLatestVersion: vi.fn(),
-  getMediaStats: vi.fn(),
-  getMediaStorage: vi.fn(),
-  getPrompts: vi.fn(),
-  getPromptsForTestCasesHash: vi.fn(),
-  getStandaloneEvals: vi.fn(),
-  getTestCases: vi.fn(),
-  getTraceStore: vi.fn(),
-  getUpdateCommands: vi.fn(),
-  getUserEmail: vi.fn(),
-  getUserId: vi.fn(),
-  isBlobStorageEnabled: vi.fn(),
-  isRunningUnderNpx: vi.fn(),
-  loadApiProvider: vi.fn(),
-  mediaExists: vi.fn(),
-  modelAudit: {
-    count: vi.fn(),
-    create: vi.fn(),
-    findById: vi.fn(),
-    getMany: vi.fn(),
-  },
-  neverGenerateRemote: vi.fn(),
-  promptfooEvaluate: vi.fn(),
-  readResult: vi.fn(),
-  retrieveMedia: vi.fn(),
-  setUserEmail: vi.fn(),
-  stripAuthFromUrl: vi.fn(),
-  synthesizeFromTestSuite: vi.fn(),
-  telemetry: {
-    record: vi.fn(),
-    saveConsent: vi.fn(),
-  },
-  testProviderConnectivity: vi.fn(),
-  testProviderSession: vi.fn(),
-  updateResult: vi.fn(),
-  writeResultsToDatabase: vi.fn(),
-}));
-
-vi.mock('../../../src/blobs', () => ({
-  getBlobByHash: mocks.getBlobByHash,
-}));
-
-vi.mock('../../../src/blobs/extractor', () => ({
-  isBlobStorageEnabled: mocks.isBlobStorageEnabled,
-}));
+import telemetry from '../../../src/telemetry';
+import { setupTestServer } from '../../util/testServer';
 
 vi.mock('../../../src/util/modelAuditInstall', () => ({
-  checkModelAuditInstalled: mocks.checkModelAuditInstalled,
+  checkModelAuditInstalled: async () => ({ installed: false, version: null }),
 }));
-
-vi.mock('../../../src/database', () => ({
-  getDb: mocks.getDb,
-}));
-
-vi.mock('../../../src/database/index', () => ({
-  getDb: mocks.getDb,
-}));
-
-vi.mock('../../../src/envars', () => ({
-  getEnvBool: mocks.getEnvBool,
-  getEnvFloat: mocks.getEnvFloat,
-  getEnvInt: mocks.getEnvInt,
-  getEvalTimeoutMs: vi.fn(() => 0),
-  getMaxEvalTimeMs: vi.fn(() => 0),
-  getEnvString: mocks.getEnvString,
-  getEnvOverrides: vi.fn(),
-  isCI: vi.fn(() => false),
-  isNonInteractive: vi.fn(() => true),
-}));
-
-vi.mock('../../../src/globalConfig/accounts', () => ({
-  checkEmailStatus: mocks.checkEmailStatus,
-  clearUserEmail: mocks.clearUserEmail,
-  getUserEmail: mocks.getUserEmail,
-  getUserId: mocks.getUserId,
-  setUserEmail: mocks.setUserEmail,
-}));
-
-vi.mock('../../../src/globalConfig/cloud', () => ({
-  cloudConfig: mocks.cloudConfig,
-}));
-
-vi.mock('../../../src/node', () => ({
-  evaluate: mocks.promptfooEvaluate,
-}));
-
-vi.mock('../../../src/models/eval', () => ({
-  EvalQueries: mocks.evalQueries,
-  default: mocks.evalModel,
-  getEvalSummaries: mocks.getEvalSummaries,
-}));
-
-vi.mock('../../../src/models/evalResult', () => ({
-  default: mocks.evalResultModel,
-}));
-
-vi.mock('../../../src/models/modelAudit', () => ({
-  default: mocks.modelAudit,
-}));
-
-vi.mock('../../../src/providers/index', () => ({
-  loadApiProvider: mocks.loadApiProvider,
-}));
-
-vi.mock('../../../src/redteam/remoteGeneration', () => ({
-  getRemoteGenerationUrl: vi.fn(() => 'https://api.promptfoo.dev/task'),
-  getRemoteHealthUrl: vi.fn(() => null),
-  neverGenerateRemote: mocks.neverGenerateRemote,
-}));
-
-vi.mock('../../../src/redteam/shared', () => ({
-  doRedteamRun: mocks.doRedteamRun,
-}));
-
-vi.mock('../../../src/share', () => ({
-  createShareableUrl: mocks.createShareableUrl,
-  determineShareDomain: mocks.determineShareDomain,
-  stripAuthFromUrl: mocks.stripAuthFromUrl,
-}));
-
-vi.mock('../../../src/storage', () => ({
-  getMediaStorage: mocks.getMediaStorage,
-  mediaExists: mocks.mediaExists,
-  retrieveMedia: mocks.retrieveMedia,
-}));
-
-vi.mock('../../../src/telemetry', () => ({
-  default: mocks.telemetry,
-}));
-
-vi.mock('../../../src/testCase/synthesis', () => ({
-  synthesizeFromTestSuite: mocks.synthesizeFromTestSuite,
-}));
-
-vi.mock('../../../src/tracing/store', () => ({
-  getTraceStore: mocks.getTraceStore,
-}));
-
-vi.mock('../../../src/updates', () => ({
-  getLatestVersion: mocks.getLatestVersion,
-}));
-
-vi.mock('../../../src/updates/updateCommands', () => ({
-  getUpdateCommands: mocks.getUpdateCommands,
-}));
-
 vi.mock('../../../src/util/apiHealth', () => ({
-  checkRemoteHealth: mocks.checkRemoteHealth,
+  checkRemoteHealth: async () => ({ status: 'OK', message: 'healthy' }),
 }));
+vi.mock('../../../src/updates', () => ({ getLatestVersion: async () => '1.0.0' }));
 
-vi.mock('../../../src/util/database', () => ({
-  deleteEval: mocks.deleteEval,
-  deleteEvals: mocks.deleteEvals,
-  getPrompts: mocks.getPrompts,
-  getPromptsForTestCasesHash: mocks.getPromptsForTestCasesHash,
-  getStandaloneEvals: mocks.getStandaloneEvals,
-  getTestCases: mocks.getTestCases,
-  readResult: mocks.readResult,
-  updateResult: mocks.updateResult,
-  writeResultsToDatabase: mocks.writeResultsToDatabase,
-}));
-
-vi.mock('../../../src/util/fetch/index', () => ({
-  fetchWithProxy: mocks.fetchWithProxy,
-}));
-
-vi.mock('../../../src/util/promptfooCommand', () => ({
-  isRunningUnderNpx: mocks.isRunningUnderNpx,
-}));
-
-vi.mock('../../../src/node/testProvider', () => ({
-  testProviderConnectivity: mocks.testProviderConnectivity,
-  testProviderSession: mocks.testProviderSession,
-}));
-
-vi.mock('../../../src/server/config/serverConfig', () => ({
-  getAvailableProviders: mocks.getAvailableProviders,
-}));
-
-const HTTP_METHODS = ['get', 'post', 'put', 'patch', 'delete', 'head', 'options'] as const;
-
-type HttpMethod = (typeof HTTP_METHODS)[number];
-
-type SmokeCase = {
-  method: HttpMethod;
-  openApiPath: string;
-  path: string;
-  expectedStatus: number;
-  body?: unknown;
-  rawJsonBody?: string;
-  setup?: () => void;
-};
-
-class MockSocket extends Duplex {
-  remoteAddress = '127.0.0.1';
-
-  _read() {
-    // This test double never emits readable data; IncomingMessage only needs the stream shape.
+// Count route methods across nested routers, excluding the UI fallback.
+function countRoutes(router: Router): number {
+  let count = 0;
+  for (const { route, handle } of router.stack) {
+    if (route && route.path !== '/*splat') {
+      count += new Set(route.stack.map((handler) => handler.method)).size;
+    } else if ('stack' in handle) {
+      count += countRoutes(handle as Router);
+    }
   }
-
-  _write(_chunk: unknown, _encoding: BufferEncoding, callback: (error?: Error | null) => void) {
-    // Accept and discard smoke-test transport writes.
-    callback();
-  }
+  return count;
 }
 
-function createThenableQuery(rows: unknown[] = []) {
-  const query = {
-    all: vi.fn(() => rows),
-    from: vi.fn(() => query),
-    get: vi.fn(() => undefined),
-    innerJoin: vi.fn(() => query),
-    leftJoin: vi.fn(() => query),
-    limit: vi.fn(() => query),
-    offset: vi.fn(() => query),
-    orderBy: vi.fn(() => query),
-    // biome-ignore lint/suspicious/noThenProperty: Drizzle select builders are thenables, and config routes await them directly.
-    then: (...args: Parameters<Promise<unknown[]>['then']>) => Promise.resolve(rows).then(...args),
-    where: vi.fn(() => query),
-  };
-
-  return query;
-}
-
-function createMockDb() {
-  return {
-    insert: vi.fn(() => ({
-      values: vi.fn(() => ({
-        returning: vi.fn(() => Promise.resolve([{ id: 'config-1', createdAt: 0 }])),
-      })),
-    })),
-    select: vi.fn(() => createThenableQuery([])),
-    selectDistinct: vi.fn(() => createThenableQuery([])),
-  };
-}
-
-function setupDefaultMocks() {
-  const mockDb = createMockDb();
-  mocks.getDb.mockReturnValue(mockDb);
-
-  mocks.checkEmailStatus.mockResolvedValue({ hasEmail: false, status: 'no_email' });
-  mocks.checkModelAuditInstalled.mockResolvedValue({ installed: false, version: null });
-  mocks.checkRemoteHealth.mockResolvedValue({ status: 'OK', message: 'healthy' });
-  mocks.cloudConfig.getApiHost.mockReturnValue('https://api.promptfoo.dev');
-  mocks.cloudConfig.getAppUrl.mockReturnValue('https://app.promptfoo.dev');
-  mocks.cloudConfig.isEnabled.mockReturnValue(false);
-  mocks.deleteEval.mockResolvedValue(undefined);
-  mocks.deleteEvals.mockReturnValue(undefined);
-  mocks.determineShareDomain.mockReturnValue({ domain: 'https://app.promptfoo.dev' });
-  mocks.evalModel.findById.mockResolvedValue(null);
-  mocks.getAvailableProviders.mockReturnValue([]);
-  mocks.getEnvBool.mockReturnValue(false);
-  mocks.getEnvFloat.mockReturnValue(undefined);
-  mocks.getEnvInt.mockReturnValue(undefined);
-  mocks.getEnvString.mockImplementation((_key, fallback) => fallback);
-  mocks.getEvalSummaries.mockResolvedValue([]);
-  mocks.getLatestVersion.mockResolvedValue('999.0.0');
-  mocks.getMediaStats.mockResolvedValue({ totalFiles: 0, totalSize: 0 });
-  mocks.getMediaStorage.mockReturnValue({
-    getStats: mocks.getMediaStats,
-    providerId: 'test-storage',
-  });
-  mocks.getPrompts.mockResolvedValue([]);
-  mocks.getPromptsForTestCasesHash.mockResolvedValue([]);
-  mocks.getStandaloneEvals.mockResolvedValue([]);
-  mocks.getTestCases.mockResolvedValue([]);
-  mocks.getTraceStore.mockReturnValue({
-    getTrace: vi.fn().mockResolvedValue(null),
-    getTracesByEvaluation: vi.fn().mockResolvedValue([]),
-  });
-  mocks.getUpdateCommands.mockReturnValue({
-    alternative: null,
-    commandType: 'npm',
-    primary: 'npm install -g promptfoo',
-  });
-  mocks.getUserEmail.mockReturnValue('');
-  mocks.getUserId.mockReturnValue('user-1');
-  mocks.isBlobStorageEnabled.mockReturnValue(false);
-  mocks.isRunningUnderNpx.mockReturnValue(false);
-  mocks.mediaExists.mockResolvedValue(false);
-  mocks.modelAudit.count.mockResolvedValue(0);
-  mocks.modelAudit.findById.mockResolvedValue(null);
-  mocks.modelAudit.getMany.mockResolvedValue([]);
-  mocks.neverGenerateRemote.mockReturnValue(false);
-  mocks.readResult.mockResolvedValue(undefined);
-  mocks.stripAuthFromUrl.mockImplementation((url) => url);
-  mocks.synthesizeFromTestSuite.mockResolvedValue([]);
-  mocks.telemetry.record.mockResolvedValue(undefined);
-  mocks.telemetry.saveConsent.mockResolvedValue(undefined);
-  mocks.updateResult.mockResolvedValue(undefined);
-  mocks.writeResultsToDatabase.mockResolvedValue('eval-1');
-}
-
-function documentedRouteKeys() {
-  const document = createServerOpenApiDocument();
-  return Object.entries(document.paths ?? {}).flatMap(([path, pathItem]) =>
-    HTTP_METHODS.flatMap((method) => {
-      const operation = (pathItem as Partial<Record<(typeof HTTP_METHODS)[number], unknown>>)?.[
-        method
-      ];
-      return operation ? [`${method.toUpperCase()} ${path}`] : [];
-    }),
-  );
-}
-
-function routeKey(testCase: Pick<SmokeCase, 'method' | 'openApiPath'>) {
-  return `${testCase.method.toUpperCase()} ${testCase.openApiPath}`;
-}
-
-const validUuid = '00000000-0000-4000-8000-000000000000';
-const validMediaFilename = 'abcdef123456.mp3';
-
-const smokeCases: SmokeCase[] = [
-  { method: 'get', openApiPath: '/health', path: '/health', expectedStatus: 200 },
-  {
-    method: 'get',
-    openApiPath: '/api/remote-health',
-    path: '/api/remote-health',
-    expectedStatus: 200,
-  },
-  { method: 'get', openApiPath: '/api/results', path: '/api/results', expectedStatus: 200 },
-  {
-    method: 'get',
-    openApiPath: '/api/results/{id}',
-    path: '/api/results/missing-eval',
-    expectedStatus: 404,
-  },
-  { method: 'get', openApiPath: '/api/prompts', path: '/api/prompts', expectedStatus: 200 },
-  { method: 'get', openApiPath: '/api/history', path: '/api/history', expectedStatus: 200 },
-  {
-    method: 'get',
-    openApiPath: '/api/prompts/{sha256hash}',
-    path: '/api/prompts/not-a-sha',
-    expectedStatus: 400,
-  },
-  { method: 'get', openApiPath: '/api/datasets', path: '/api/datasets', expectedStatus: 200 },
-  {
-    method: 'get',
-    openApiPath: '/api/results/share/check-domain',
-    path: '/api/results/share/check-domain',
-    expectedStatus: 400,
-  },
-  {
-    method: 'post',
-    openApiPath: '/api/results/share',
-    path: '/api/results/share',
-    body: {},
-    expectedStatus: 400,
-  },
-  {
-    method: 'post',
-    openApiPath: '/api/dataset/generate',
-    path: '/api/dataset/generate',
-    body: { prompts: [] },
-    expectedStatus: 400,
-  },
-  {
-    method: 'post',
-    openApiPath: '/api/telemetry',
-    path: '/api/telemetry',
-    body: {},
-    expectedStatus: 400,
-  },
-  { method: 'get', openApiPath: '/api/configs', path: '/api/configs', expectedStatus: 200 },
-  {
-    method: 'post',
-    openApiPath: '/api/configs',
-    path: '/api/configs',
-    body: {},
-    expectedStatus: 400,
-  },
-  {
-    method: 'get',
-    openApiPath: '/api/configs/{type}',
-    path: '/api/configs/eval',
-    expectedStatus: 200,
-  },
-  {
-    method: 'get',
-    openApiPath: '/api/configs/{type}/{id}',
-    path: '/api/configs/eval/missing-config',
-    expectedStatus: 404,
-  },
-  {
-    method: 'post',
-    openApiPath: '/api/eval/job',
-    path: '/api/eval/job',
-    body: { prompts: 'not-an-array' },
-    expectedStatus: 400,
-  },
-  {
-    method: 'get',
-    openApiPath: '/api/eval/job/{id}',
-    path: `/api/eval/job/${validUuid}`,
-    expectedStatus: 404,
-  },
-  {
-    method: 'patch',
-    openApiPath: '/api/eval/{id}',
-    path: '/api/eval/eval-1',
-    body: { table: 'not-a-table' },
-    expectedStatus: 400,
-  },
-  {
-    method: 'delete',
-    openApiPath: '/api/eval/{id}',
-    path: '/api/eval/eval-1',
-    expectedStatus: 200,
-  },
-  {
-    method: 'patch',
-    openApiPath: '/api/eval/{id}/author',
-    path: '/api/eval/eval-1/author',
-    body: { author: 'not-an-email' },
-    expectedStatus: 400,
-  },
-  {
-    method: 'get',
-    openApiPath: '/api/eval/{id}/table',
-    path: '/api/eval/eval-1/table?limit=abc',
-    expectedStatus: 400,
-  },
-  {
-    method: 'get',
-    openApiPath: '/api/eval/{id}/metadata-keys',
-    path: '/api/eval/ab/metadata-keys',
-    expectedStatus: 400,
-  },
-  {
-    method: 'get',
-    openApiPath: '/api/eval/{id}/metadata-values',
-    path: '/api/eval/eval-1/metadata-values',
-    expectedStatus: 400,
-  },
-  {
-    method: 'post',
-    openApiPath: '/api/eval/{id}/results',
-    path: '/api/eval/eval-1/results',
-    body: {},
-    expectedStatus: 400,
-  },
-  {
-    method: 'post',
-    openApiPath: '/api/eval/replay',
-    path: '/api/eval/replay',
-    body: {},
-    expectedStatus: 400,
-  },
-  {
-    method: 'post',
-    openApiPath: '/api/eval/{evalId}/results/{id}/rating',
-    path: '/api/eval/eval-1/results/result-1/rating',
-    body: {},
-    expectedStatus: 400,
-  },
-  {
-    method: 'post',
-    openApiPath: '/api/eval',
-    path: '/api/eval',
-    body: {},
-    expectedStatus: 400,
-  },
-  {
-    method: 'delete',
-    openApiPath: '/api/eval',
-    path: '/api/eval',
-    body: { ids: [] },
-    expectedStatus: 400,
-  },
-  {
-    method: 'post',
-    openApiPath: '/api/eval/{id}/copy',
-    path: '/api/eval/eval-1/copy',
-    body: { description: 123 },
-    expectedStatus: 400,
-  },
-  { method: 'get', openApiPath: '/api/media/stats', path: '/api/media/stats', expectedStatus: 200 },
-  {
-    method: 'get',
-    openApiPath: '/api/media/info/{type}/{filename}',
-    path: `/api/media/info/audio/${validMediaFilename}`,
-    expectedStatus: 404,
-  },
-  {
-    method: 'get',
-    openApiPath: '/api/media/{type}/{filename}',
-    path: `/api/media/audio/${validMediaFilename}`,
-    expectedStatus: 404,
-  },
-  {
-    method: 'get',
-    openApiPath: '/api/model-audit/check-installed',
-    path: '/api/model-audit/check-installed',
-    expectedStatus: 200,
-  },
-  {
-    method: 'get',
-    openApiPath: '/api/model-audit/scanners',
-    path: '/api/model-audit/scanners',
-    expectedStatus: 400,
-  },
-  {
-    method: 'post',
-    openApiPath: '/api/model-audit/check-path',
-    path: '/api/model-audit/check-path',
-    body: {},
-    expectedStatus: 400,
-  },
-  {
-    method: 'post',
-    openApiPath: '/api/model-audit/scan',
-    path: '/api/model-audit/scan',
-    body: {},
-    expectedStatus: 400,
-  },
-  {
-    method: 'get',
-    openApiPath: '/api/model-audit/scans',
-    path: '/api/model-audit/scans',
-    expectedStatus: 200,
-  },
-  {
-    method: 'get',
-    openApiPath: '/api/model-audit/scans/latest',
-    path: '/api/model-audit/scans/latest',
-    expectedStatus: 404,
-  },
-  {
-    method: 'get',
-    openApiPath: '/api/model-audit/scans/{id}',
-    path: '/api/model-audit/scans/scan-1',
-    expectedStatus: 404,
-  },
-  {
-    method: 'delete',
-    openApiPath: '/api/model-audit/scans/{id}',
-    path: '/api/model-audit/scans/scan-1',
-    expectedStatus: 404,
-  },
-  {
-    method: 'get',
-    openApiPath: '/api/providers/config-status',
-    path: '/api/providers/config-status',
-    expectedStatus: 200,
-  },
-  {
-    method: 'post',
-    openApiPath: '/api/providers/test',
-    path: '/api/providers/test',
-    body: {},
-    expectedStatus: 400,
-  },
-  {
-    method: 'post',
-    openApiPath: '/api/providers/discover',
-    path: '/api/providers/discover',
-    body: {},
-    expectedStatus: 400,
-  },
-  {
-    method: 'post',
-    openApiPath: '/api/providers/http-generator',
-    path: '/api/providers/http-generator',
-    body: {},
-    expectedStatus: 400,
-  },
-  {
-    method: 'post',
-    openApiPath: '/api/providers/test-request-transform',
-    path: '/api/providers/test-request-transform',
-    body: {},
-    expectedStatus: 400,
-  },
-  {
-    method: 'post',
-    openApiPath: '/api/providers/test-response-transform',
-    path: '/api/providers/test-response-transform',
-    body: {},
-    expectedStatus: 400,
-  },
-  {
-    method: 'post',
-    openApiPath: '/api/providers/test-session',
-    path: '/api/providers/test-session',
-    body: {},
-    expectedStatus: 400,
-  },
-  {
-    method: 'post',
-    openApiPath: '/api/redteam/generate-test',
-    path: '/api/redteam/generate-test',
-    body: {},
-    expectedStatus: 400,
-  },
-  {
-    method: 'post',
-    openApiPath: '/api/redteam/run',
-    path: '/api/redteam/run',
-    body: {},
-    expectedStatus: 400,
-  },
-  {
-    method: 'post',
-    openApiPath: '/api/redteam/cancel',
-    path: '/api/redteam/cancel',
-    expectedStatus: 400,
-  },
-  {
-    method: 'post',
-    openApiPath: '/api/redteam/{taskId}',
-    path: '/api/redteam/task-1',
-    body: [],
-    expectedStatus: 400,
-  },
-  {
-    method: 'get',
-    openApiPath: '/api/redteam/status',
-    path: '/api/redteam/status',
-    expectedStatus: 200,
-  },
-  {
-    method: 'get',
-    openApiPath: '/api/traces/evaluation/{evaluationId}',
-    path: '/api/traces/evaluation/eval-1',
-    expectedStatus: 200,
-  },
-  {
-    method: 'get',
-    openApiPath: '/api/traces/{traceId}',
-    path: '/api/traces/trace-1',
-    expectedStatus: 404,
-  },
-  { method: 'get', openApiPath: '/api/user/email', path: '/api/user/email', expectedStatus: 200 },
-  {
-    method: 'post',
-    openApiPath: '/api/user/email',
-    path: '/api/user/email',
-    body: {},
-    expectedStatus: 400,
-  },
-  { method: 'get', openApiPath: '/api/user/id', path: '/api/user/id', expectedStatus: 200 },
-  {
-    method: 'put',
-    openApiPath: '/api/user/email/clear',
-    path: '/api/user/email/clear',
-    expectedStatus: 200,
-  },
-  {
-    method: 'get',
-    openApiPath: '/api/user/email/status',
-    path: '/api/user/email/status',
-    expectedStatus: 200,
-  },
-  {
-    method: 'post',
-    openApiPath: '/api/user/login',
-    path: '/api/user/login',
-    body: {},
-    expectedStatus: 400,
-  },
-  {
-    method: 'post',
-    openApiPath: '/api/user/logout',
-    path: '/api/user/logout',
-    expectedStatus: 200,
-  },
-  {
-    method: 'get',
-    openApiPath: '/api/user/cloud-config',
-    path: '/api/user/cloud-config',
-    expectedStatus: 200,
-  },
-  { method: 'get', openApiPath: '/api/version', path: '/api/version', expectedStatus: 200 },
-  {
-    method: 'get',
-    openApiPath: '/api/blobs/library',
-    path: '/api/blobs/library?limit=abc',
-    setup: () => mocks.isBlobStorageEnabled.mockReturnValue(true),
-    expectedStatus: 400,
-  },
-  {
-    method: 'get',
-    openApiPath: '/api/blobs/library/evals',
-    path: '/api/blobs/library/evals?limit=abc',
-    setup: () => mocks.isBlobStorageEnabled.mockReturnValue(true),
-    expectedStatus: 400,
-  },
-  {
-    method: 'get',
-    openApiPath: '/api/blobs/{hash}',
-    path: '/api/blobs/not-a-hash',
-    setup: () => mocks.isBlobStorageEnabled.mockReturnValue(true),
-    expectedStatus: 400,
-  },
+type SmokeCase = [
+  method: 'get' | 'post' | 'patch' | 'delete' | 'put',
+  template: string,
+  status: number,
+  request?: { path?: string; body?: object },
 ];
 
-async function sendRequest(app: Express, testCase: SmokeCase) {
-  const socket = new MockSocket();
-  const req = new IncomingMessage(socket as never);
-  req.method = testCase.method.toUpperCase();
-  req.url = testCase.path;
-  req.headers = {
-    accept: 'application/json',
-    host: '127.0.0.1',
-  };
+const smokeCases: SmokeCase[] = [
+  ['get', '/api/openapi.json', 200],
+  ['get', '/health', 200],
+  ['get', '/api/remote-health', 200],
+  ['get', '/api/results', 200],
+  ['get', '/api/results/{id}', 404, { path: '/api/results/missing-eval' }],
+  ['get', '/api/prompts', 200],
+  ['get', '/api/history', 200],
+  ['get', '/api/prompts/{sha256hash}', 400, { path: '/api/prompts/not-a-sha' }],
+  ['get', '/api/datasets', 200],
+  ['get', '/api/results/share/check-domain', 400],
+  ['post', '/api/results/share', 400, { body: {} }],
+  ['post', '/api/dataset/generate', 400, { body: { prompts: [] } }],
+  ['post', '/api/telemetry', 400, { body: {} }],
+  ['get', '/api/configs', 200],
+  ['post', '/api/configs', 400, { body: {} }],
+  ['get', '/api/configs/{type}', 200, { path: '/api/configs/eval' }],
+  ['get', '/api/configs/{type}/{id}', 404, { path: '/api/configs/eval/missing-config' }],
+  ['post', '/api/eval/job', 400, { body: { prompts: 'not-an-array' } }],
+  [
+    'get',
+    '/api/eval/job/{id}',
+    404,
+    { path: '/api/eval/job/00000000-0000-4000-8000-000000000000' },
+  ],
+  ['patch', '/api/eval/{id}', 400, { path: '/api/eval/eval-1', body: { table: 'not-a-table' } }],
+  ['delete', '/api/eval/{id}', 404, { path: '/api/eval/eval-1' }],
+  [
+    'patch',
+    '/api/eval/{id}/author',
+    400,
+    { path: '/api/eval/eval-1/author', body: { author: 'not-an-email' } },
+  ],
+  ['get', '/api/eval/{id}/table', 400, { path: '/api/eval/eval-1/table?limit=abc' }],
+  ['get', '/api/eval/{id}/metadata-keys', 400, { path: '/api/eval/ab/metadata-keys' }],
+  ['get', '/api/eval/{id}/metadata-values', 400, { path: '/api/eval/eval-1/metadata-values' }],
+  ['post', '/api/eval/{id}/results', 400, { path: '/api/eval/eval-1/results', body: {} }],
+  ['post', '/api/eval/replay', 400, { body: {} }],
+  [
+    'post',
+    '/api/eval/{evalId}/results/{id}/rating',
+    400,
+    { path: '/api/eval/eval-1/results/result-1/rating', body: {} },
+  ],
+  ['post', '/api/eval', 400, { body: {} }],
+  ['delete', '/api/eval', 400, { body: { ids: [] } }],
+  [
+    'post',
+    '/api/eval/{id}/copy',
+    400,
+    { path: '/api/eval/eval-1/copy', body: { description: 123 } },
+  ],
+  ['get', '/api/media/stats', 200],
+  [
+    'get',
+    '/api/media/info/{type}/{filename}',
+    404,
+    { path: '/api/media/info/audio/abcdef123456.mp3' },
+  ],
+  ['get', '/api/media/{type}/{filename}', 404, { path: '/api/media/audio/abcdef123456.mp3' }],
+  ['get', '/api/model-audit/check-installed', 200],
+  ['get', '/api/model-audit/scanners', 400],
+  ['post', '/api/model-audit/check-path', 400, { body: {} }],
+  ['post', '/api/model-audit/scan', 400, { body: {} }],
+  ['get', '/api/model-audit/scans', 200],
+  ['get', '/api/model-audit/scans/latest', 404],
+  ['get', '/api/model-audit/scans/{id}', 404, { path: '/api/model-audit/scans/scan-1' }],
+  ['delete', '/api/model-audit/scans/{id}', 404, { path: '/api/model-audit/scans/scan-1' }],
+  ['get', '/api/providers/config-status', 200],
+  ['post', '/api/providers/test', 400, { body: {} }],
+  ['post', '/api/providers/discover', 400, { body: {} }],
+  ['post', '/api/providers/http-generator', 400, { body: {} }],
+  ['post', '/api/providers/test-request-transform', 400, { body: {} }],
+  ['post', '/api/providers/test-response-transform', 400, { body: {} }],
+  ['post', '/api/providers/test-session', 400, { body: {} }],
+  ['post', '/api/redteam/generate-test', 400, { body: {} }],
+  ['post', '/api/redteam/run', 400, { body: {} }],
+  ['post', '/api/redteam/cancel', 400],
+  ['post', '/api/redteam/{taskId}', 400, { path: '/api/redteam/task-1', body: [] }],
+  ['get', '/api/redteam/status', 200],
+  ['get', '/api/traces/evaluation/{evaluationId}', 200, { path: '/api/traces/evaluation/eval-1' }],
+  ['get', '/api/traces/{traceId}', 404, { path: '/api/traces/trace-1' }],
+  ['get', '/api/user/email', 200],
+  ['post', '/api/user/email', 400, { body: {} }],
+  ['get', '/api/user/id', 200],
+  ['put', '/api/user/email/clear', 200],
+  ['get', '/api/user/email/status', 200],
+  ['post', '/api/user/login', 400, { body: {} }],
+  ['post', '/api/user/logout', 200],
+  ['get', '/api/user/cloud-config', 200],
+  ['get', '/api/version', 200],
+  ['get', '/api/blobs/library', 400, { path: '/api/blobs/library?limit=abc' }],
+  ['get', '/api/blobs/library/evals', 400, { path: '/api/blobs/library/evals?limit=abc' }],
+  ['get', '/api/blobs/{hash}', 400, { path: '/api/blobs/not-a-hash' }],
+];
 
-  let payload: Buffer | undefined;
-  if (testCase.rawJsonBody !== undefined) {
-    payload = Buffer.from(testCase.rawJsonBody);
-  } else if ('body' in testCase) {
-    payload = Buffer.from(JSON.stringify(testCase.body));
-  }
+const document = createServerOpenApiDocument();
+await dereference(document);
 
-  if (payload) {
-    req.headers['content-type'] = 'application/json';
-    req.headers['content-length'] = String(payload.length);
-  }
+describe('documented server routes', { concurrent: false }, () => {
+  const ajv = new Ajv2020({ strict: false, validateFormats: false });
+  const app = createApp();
+  // Observe the Express route that actually handles each serial request, including its mount prefix.
+  let handled: Request;
+  const api = setupTestServer(
+    () =>
+      express().use((req, _res, next) => {
+        handled = req;
+        next();
+      }, app),
+    runDbMigrations,
+  );
 
-  const res = new ServerResponse(req);
-  res.assignSocket(socket as never);
+  it('documents and exercises each mounted route exactly once', () => {
+    const methods = ['get', 'post', 'put', 'patch', 'delete', 'head', 'options', 'trace'] as const;
+    const keys = Object.entries(document.paths ?? {})
+      .flatMap(([template, item]) =>
+        methods.filter((method) => item[method]).map((method) => method + ' ' + template),
+      )
+      .sort();
+    const registered = createServerOpenApiRegistry()
+      .definitions.filter((entry) => entry.type === 'route')
+      .map(({ route }) => route.method.toLowerCase() + ' ' + route.path)
+      .sort();
+    expect(registered).toEqual(keys);
+    expect(countRoutes(app.router)).toBe(keys.length);
+    expect(smokeCases.map(([method, template]) => method + ' ' + template).sort()).toEqual(keys);
+  });
 
-  const chunks: Buffer[] = [];
-  const write = res.write.bind(res);
-  const end = res.end.bind(res);
+  it.each(smokeCases)('%s %s', async (method, template, status, request) => {
+    const response = await api[method](request?.path ?? template)
+      .send(request?.body)
+      .expect(status)
+      .expect('Content-Type', /application\/json/);
 
-  res.write = ((chunk: unknown, encoding?: BufferEncoding | ((error?: Error) => void)) => {
-    if (chunk !== undefined) {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+    if (template === '/api/openapi.json') {
+      expect(response.body).toEqual({ ...createServerOpenApiDocument(), servers: [{ url: '/' }] });
     }
-    return write(chunk as never, encoding as never);
-  }) as typeof res.write;
-
-  res.end = ((chunk?: unknown, encoding?: BufferEncoding | (() => void), callback?: () => void) => {
-    if (chunk !== undefined) {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
-    }
-    return end(chunk as never, encoding as never, callback);
-  }) as typeof res.end;
-
-  const response = new Promise<{
-    body: unknown;
-    headers: ReturnType<ServerResponse['getHeaders']>;
-    status: number;
-    text: string;
-  }>((resolve, reject) => {
-    const timeout = setTimeout(() => {
-      reject(new Error(`${routeKey(testCase)} did not finish`));
-    }, REQUEST_TIMEOUT_MS);
-
-    res.once('finish', () => {
-      clearTimeout(timeout);
-      const text = Buffer.concat(chunks).toString('utf8');
-      let body: unknown = {};
-      if (text) {
-        try {
-          body = JSON.parse(text);
-        } catch {
-          body = text;
+    const route = handled.baseUrl + handled.route.path;
+    expect(route.replace(/\/$/, '').replace(/:(\w+)/g, '{$1}')).toBe(template);
+    const responses = document.paths?.[template]?.[method]?.responses ?? {};
+    for (const [code, doc] of Object.entries(responses)) {
+      expect(doc, code).toHaveProperty('description', expect.any(String));
+      if (Number(code) >= 400) {
+        expect(doc).not.toHaveProperty('description', 'Successful response');
+      }
+      if ('content' in doc) {
+        for (const [type, media] of Object.entries(doc.content ?? {})) {
+          expect(media, code + ' ' + type).toHaveProperty('schema', expect.anything());
         }
       }
-      resolve({
-        body,
-        headers: res.getHeaders(),
-        status: res.statusCode,
-        text,
-      });
-    });
-    res.once('error', reject);
-    socket.once('error', reject);
+    }
+    const doc = responses[status];
+    const schema = doc && 'content' in doc && doc.content?.['application/json']?.schema;
+    if (!schema) {
+      throw new Error('Missing documented JSON response for status ' + status);
+    }
+    expect(ajv.validate(schema, response.body), ajv.errorsText()).toBe(true);
   });
 
-  req.push(payload ?? null);
-  if (payload) {
-    req.push(null);
-  }
-  app(req, res);
-
-  return response;
-}
-
-describe('server route end-to-end smoke coverage', { concurrent: false }, () => {
-  let app: Express;
-
-  beforeAll(() => {
-    setupDefaultMocks();
-    app = createApp();
+  it('deletes only the selected evaluation', async () => {
+    const keep = await Eval.create({}, [], { id: 'eval-keep' });
+    const remove = await Eval.create({}, [], { id: 'eval-remove' });
+    await api.delete('/api/eval/' + remove.id).expect(200);
+    expect(await Eval.findById(remove.id)).toBeUndefined();
+    expect(await Eval.findById(keep.id)).toBeDefined();
+    await keep.delete();
   });
 
-  beforeEach(() => {
-    vi.resetAllMocks();
-    // promptCacheService is a module-level singleton; clear its cache so a prompt list cached
-    // by one test cannot leak into another.
-    promptCacheService.invalidate();
-    setupDefaultMocks();
-  });
-
-  afterEach(() => {
-    promptCacheService.invalidate();
-    vi.resetAllMocks();
-  });
-
-  it('has one smoke case for every generated OpenAPI route', () => {
-    const smokeKeys = smokeCases.map(routeKey).sort();
-    const documentedKeys = documentedRouteKeys().sort();
-
-    expect(smokeCases).toHaveLength(SERVER_OPENAPI_ROUTE_COUNT);
-    expect(new Set(smokeKeys).size).toBe(SERVER_OPENAPI_ROUTE_COUNT);
-    expect(smokeKeys).toEqual(documentedKeys);
-  });
-
-  it.each(smokeCases)('$method $openApiPath', async (testCase) => {
-    testCase.setup?.();
-
-    const response = await sendRequest(app, testCase);
-
-    expect(
-      response.status,
-      `${routeKey(testCase)} expected ${testCase.expectedStatus}, got ${response.status}: ${response.text}`,
-    ).toBe(testCase.expectedStatus);
-
-    if (response.status !== 204) {
+  it('handles malformed JSON before route dispatch and keeps the app healthy', async () => {
+    const canary = 'malformed-request-body-canary';
+    const environment = app.get('env');
+    const previousLogCallback = globalLogCallback;
+    const messages: string[] = [];
+    setLogCallback((message) => messages.push(message));
+    app.set('env', 'production');
+    const record = vi.spyOn(telemetry, 'record').mockImplementation(() => {});
+    try {
+      await api.post('/api/telemetry').send({ event: 'webui_api', properties: {} }).expect(200);
+      expect(record).toHaveBeenCalledOnce();
+      record.mockClear();
+      const response = await api
+        .post('/api/telemetry')
+        .type('json')
+        .send(`{"payloadNote":"${canary}","padding":"${'x'.repeat(512)}","broken":}`);
+      expect(response.status).toBe(400);
       expect(response.headers['content-type']).toContain('application/json');
+      expect(response.body).toEqual({ error: 'Bad Request' });
+      expect(response.text).not.toContain(canary);
+      expect(record).not.toHaveBeenCalled();
+      await api.get('/health').expect(200);
+      expect(messages.join('\n')).toContain('SyntaxError');
+      expect(messages.join('\n')).not.toContain(canary);
+    } finally {
+      record.mockRestore();
+      app.set('env', environment);
+      setLogCallback(previousLogCallback);
     }
   });
 });

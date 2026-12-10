@@ -1,40 +1,30 @@
 import { createRequire } from 'node:module';
 
-import { describe, expect, it } from 'vitest';
+import { expect, it } from 'vitest';
 
 const require = createRequire(import.meta.url);
-const requireFromDocusaurus = createRequire(require.resolve('@docusaurus/core/package.json'));
-const requireFromBundler = createRequire(requireFromDocusaurus.resolve('@docusaurus/bundler'));
+const core = createRequire(require.resolve('@docusaurus/core/package.json'));
+const bundler = createRequire(core.resolve('@docusaurus/bundler'));
 
-describe.each(['copy-webpack-plugin', 'css-minimizer-webpack-plugin'])(
-  '%s serialization',
+it.each(['copy-webpack-plugin', 'css-minimizer-webpack-plugin'])(
+  '%s serializes executable options without exposing script end tags',
   (plugin) => {
-    // Resolve the serializer through the webpack plugin that Docusaurus actually loads.
-    const requireFromPlugin = createRequire(requireFromBundler.resolve(plugin));
-    const serialize = requireFromPlugin('serialize-javascript') as (value: unknown) => string;
-
-    it('escapes script end tags after a misleading script prefix in function source', () => {
-      const input = new Function(
-        "return function f(x){ return x</script=+/ + '</script><img src=x onerror=alert(1)>' }",
-      )();
-
-      const serialized = serialize(input);
-
-      expect(() => new Function(`return (${serialized});`)).not.toThrow();
-      expect(serialized).not.toMatch(/<\/script[\t\n\f\r />]/i);
+    const serialize = createRequire(bundler.resolve(plugin))('serialize-javascript');
+    const value = Object.assign(() => 1, {
+      toString: () => 'function f() { return 1 }//</script',
     });
+    expect(serialize({ value }, { space: 2 })).not.toMatch(/<\/script[\t\n\f\r />]/i);
 
-    it('round-trips function and regular expression options', () => {
-      const options = {
-        transform: (value: string) => value.toUpperCase(),
-        include: /\.css$/i,
-      };
-
-      const restored = new Function(`return (${serialize(options)});`)() as typeof options;
-
-      expect(restored.transform('styles')).toBe('STYLES');
-      expect(restored.include.test('styles.CSS')).toBe(true);
-      expect(restored.include.test('styles.js')).toBe(false);
-    });
+    // Keep the misleading </script= prefix verbatim through the test transform.
+    const transform = new Function(
+      "return function f(x){ return x</script=+/ ? '</script><img src=x onerror=alert(1)>' : x.toUpperCase() }",
+    )();
+    const serialized = serialize({ transform, include: /\.css$/i });
+    expect(serialized).not.toMatch(/<\/script[\t\n\f\r />]/i);
+    const restored = new Function(`return (${serialized});`)();
+    expect(restored.transform('styles')).toBe('STYLES');
+    expect(restored.transform('!')).toBe('</script><img src=x onerror=alert(1)>');
+    expect(restored.include.test('styles.CSS')).toBe(true);
+    expect(restored.include.test('styles.js')).toBe(false);
   },
 );

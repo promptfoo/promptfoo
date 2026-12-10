@@ -1,80 +1,77 @@
 import { createRequire } from 'node:module';
 
-import { JSDOM } from 'jsdom';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { DOMPurify, WindowLike } from 'dompurify';
+import { expect, it } from 'vitest';
+import config from '../../docusaurus.config';
+import type { UserThemeConfig } from '@docusaurus/theme-mermaid';
+import type { DOMPurify } from 'dompurify';
 
 const require = createRequire(import.meta.url);
 const themeRequire = createRequire(require.resolve('@docusaurus/theme-mermaid'));
-const mermaidRequire = createRequire(themeRequire.resolve('mermaid'));
-// Exercise the sanitizer used by the docs renderer, including a hoisted copy.
-const createDOMPurify = mermaidRequire('dompurify') as DOMPurify;
+const renderer = themeRequire.resolve('mermaid');
 
-describe('the docs Mermaid sanitizer', () => {
-  let dom: JSDOM;
-  let purify: DOMPurify;
+it('renders formatted labels without executable handlers or links in docs diagrams', async () => {
+  const { default: mermaid } = await import(renderer);
+  const { options } = (config.themeConfig as UserThemeConfig).mermaid!;
+  mermaid.initialize(options);
 
-  beforeEach(() => {
-    dom = new JSDOM();
-    purify = createDOMPurify(dom.window as unknown as WindowLike);
+  // jsdom cannot measure SVG labels for the layout engine.
+  Object.defineProperty(SVGElement.prototype, 'getBBox', {
+    configurable: true,
+    value: () => new DOMRect(0, 0, 10, 10),
   });
-
-  afterEach(() => {
-    purify.removeAllHooks();
-    dom.window.close();
-  });
-
-  it('preserves harmless label markup and removes executable attributes', () => {
-    expect(purify.sanitize('<b>safe label</b><img src="x" onerror="void 0">')).toBe(
-      '<b>safe label</b><img src="x">',
+  try {
+    const { svg } = await mermaid.render(
+      'docs-diagram',
+      `flowchart LR
+      A["<b onmouseover='alert(1)'>review</b>"] --> B["read"]
+      click B "javascript:alert(1)"`,
     );
-  });
+    const diagram = document.createElement('div');
+    diagram.innerHTML = svg;
+    expect(diagram.querySelector('b')).toHaveTextContent('review');
+    expect(diagram.querySelector('[onmouseover]')).toBeNull();
+    expect(diagram.querySelector('[href^="javascript:" i], [*|href^="javascript:" i]')).toBeNull();
+  } finally {
+    Reflect.deleteProperty(SVGElement.prototype, 'getBBox');
+  }
+});
 
-  it.each([
-    'afterSanitizeElements',
-    'beforeSanitizeAttributes',
-    'afterSanitizeAttributes',
-  ] as const)('sanitizes descendants detached by the %s hook', (hook) => {
-    const root = dom.window.document.createElement('div');
-    root.innerHTML =
-      '<section id="wrap"><img id="tail" onerror="void 0"></section><span>safe</span>';
-    const tail = root.querySelector('#tail')!;
-    purify.addHook(hook, (node) => {
-      if (node instanceof dom.window.Element && node.id === 'wrap') {
-        node.remove();
-      }
-    });
+it('removes template expressions reconstructed after HTML reparsing', () => {
+  const purify: DOMPurify = createRequire(renderer)('dompurify')(window);
+  const dirty = '<p>safe prefix</p><form><div>{</form><form>{x}</form>}<p>safe suffix</p>';
+  const reparsed = document.createElement('div');
+  reparsed.innerHTML = purify.sanitize(dirty, { SAFE_FOR_TEMPLATES: true });
 
-    // Detached nodes can be retained and reinserted by the caller.
-    expect(purify.sanitize(root, { IN_PLACE: true })).toBe(root);
-    expect(root.querySelector('#wrap')).toBeNull();
-    expect(tail.getAttribute('onerror')).toBeNull();
-    expect(root.querySelector('span')?.textContent).toBe('safe');
-  });
+  expect(reparsed.textContent).not.toMatch(/\{\{|\}\}/);
+  expect(reparsed.textContent).toContain('safe prefix');
+  expect(reparsed.textContent).toContain('safe suffix');
+});
 
-  it('rejects an in-place raw-text root that sanitization removes', () => {
-    const root = dom.window.document.createElement('style');
-    root.textContent = '</style><img src=x onerror=1>';
-    dom.window.document.body.append(root);
+// Guard the resolved sanitizer's SVG animation fix when refreshing nested dependencies.
+it('keeps harmless animation targets but removes animated links in XHTML', () => {
+  const purify: DOMPurify = createRequire(renderer)('dompurify')(window);
+  const clean = purify.sanitize(
+    `<svg xmlns="http://www.w3.org/2000/svg"><a>
+      <animate attributeName="href" values="x;javascript:alert(1)" />
+      <animate attributeName="opacity" values="0;1" />
+    </a></svg>`,
+    {
+      PARSER_MEDIA_TYPE: 'application/xhtml+xml',
+      USE_PROFILES: { svg: true },
+      ADD_TAGS: ['animate'],
+      ADD_ATTR: ['attributeName', 'values'],
+    },
+  );
+  const svg = new DOMParser().parseFromString(clean, 'image/svg+xml');
+  expect(svg.querySelector('animate[attributeName="href"]')).toBeNull();
+  expect(svg.querySelector('animate[attributeName="opacity"]')).not.toBeNull();
+});
 
-    expect(() => purify.sanitize(root, { IN_PLACE: true })).toThrow(
-      /refusing to sanitize in place/i,
-    );
-    expect(purify.removed.some((removed) => removed.element === root)).toBe(true);
-  });
+it('does not inherit trusted math rendering from the options prototype', () => {
+  const katex = createRequire(renderer)('katex');
+  const options = Object.create({ trust: true });
+  const output = katex.renderToString(String.raw`\href{javascript:alert(1)}{unsafe}`, options);
 
-  it('keeps a safe in-place root when a dangerous child is removed', () => {
-    const root = dom.window.document.createElement('div');
-    const style = dom.window.document.createElement('style');
-    style.textContent = '</style><img src=x onerror=1>';
-    const safe = dom.window.document.createElement('span');
-    safe.textContent = 'safe';
-    root.append(style, safe);
-    dom.window.document.body.append(root);
-
-    expect(purify.sanitize(root, { IN_PLACE: true })).toBe(root);
-    expect(root.querySelector('style')).toBeNull();
-    expect(root.querySelector('span')).toBe(safe);
-    expect(safe.textContent).toBe('safe');
-  });
+  expect(output).not.toContain('href="javascript:');
+  expect(output).toContain('unsafe');
 });

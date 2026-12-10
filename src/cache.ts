@@ -4,8 +4,7 @@ import fs from 'fs';
 import path from 'path';
 
 import { createCache } from 'cache-manager';
-import { Keyv } from 'keyv';
-import { KeyvFile } from 'keyv-file';
+import { createDiskCache } from './cache/storage';
 import { getEnvBool, getEnvInt, getEnvString } from './envars';
 import logger from './logger';
 import { getRequestTimeoutMs, throwIfAborted, waitForPromiseWithAbort } from './providers/shared';
@@ -22,6 +21,7 @@ import {
   preserveCloudAuthRedirects,
 } from './util/fetch/monkeyPatchFetch';
 import { getEffectiveRequestSignal } from './util/fetch/requestSignal';
+import { ResponseBodyTimeoutError, readWithResponseDeadline } from './util/fetch/responseDeadline';
 import { getFetchRetryContextMaxRetries } from './util/fetch/retryContext';
 import { isSecretField, looksLikeSecret, sanitizeUrlForLogging } from './util/sanitizer';
 import { sleep } from './util/time';
@@ -35,17 +35,23 @@ let cacheInstance: Cache | undefined;
 const namespacedCacheInstances = new Map<string, Cache>();
 let cacheClearGeneration = 0;
 
-const cacheNamespaceStorage = new AsyncLocalStorage<{ namespace: string }>();
 // The CLI and the public ESM/CJS entry points can load separate copies of this
 // module. Share only the async policy, not cache instances or module defaults,
 // so providers loaded by extension hooks observe the evaluation's cache policy.
 const CACHE_ENABLED_CONTEXT = Symbol.for('promptfoo.cache.enabledContext.v1');
+const CACHE_NAMESPACE_CONTEXT = Symbol.for('promptfoo.cache.namespaceContext.v1');
 const cacheContextGlobal = globalThis as typeof globalThis & {
   [CACHE_ENABLED_CONTEXT]?: AsyncLocalStorage<{ enabled: boolean }>;
+  [CACHE_NAMESPACE_CONTEXT]?: AsyncLocalStorage<{ namespace: string }>;
 };
 const cacheEnabledStorage = (cacheContextGlobal[CACHE_ENABLED_CONTEXT] ??= new AsyncLocalStorage<{
   enabled: boolean;
 }>());
+
+const cacheNamespaceStorage = (cacheContextGlobal[CACHE_NAMESPACE_CONTEXT] ??=
+  new AsyncLocalStorage<{
+    namespace: string;
+  }>());
 
 let enabled = getEnvBool('PROMPTFOO_CACHE_ENABLED', true);
 
@@ -61,6 +67,16 @@ const DEFAULT_CACHE_TTL_SECONDS = 60 * 60 * 24 * 14;
  */
 export function getCacheTtlMs(): number {
   return getEnvInt('PROMPTFOO_CACHE_TTL', DEFAULT_CACHE_TTL_SECONDS) * 1000;
+}
+
+/**
+ * Resolve the on-disk cache directory from configuration.
+ *
+ * Independent of whether caching is currently enabled so maintenance
+ * operations (such as clearing) can still reach persisted responses.
+ */
+function getCacheDirectory() {
+  return getEnvString('PROMPTFOO_CACHE_PATH') || path.join(getConfigDirectoryPath(), 'cache');
 }
 
 /**
@@ -87,11 +103,10 @@ export function getCache() {
 function getCacheInstance() {
   if (!cacheInstance) {
     let cachePath = '';
-    const stores = [];
+    let diskCache: Cache | undefined;
 
     if (cacheType === 'disk' && enabled) {
-      cachePath =
-        getEnvString('PROMPTFOO_CACHE_PATH') || path.join(getConfigDirectoryPath(), 'cache');
+      cachePath = getCacheDirectory();
 
       if (!fs.existsSync(cachePath)) {
         logger.info(`Creating cache folder at ${cachePath}.`);
@@ -101,16 +116,7 @@ function getCacheInstance() {
       const newCacheFile = path.join(cachePath, 'cache.json');
 
       try {
-        const store = new KeyvFile({
-          filename: newCacheFile,
-        });
-
-        const keyv = new Keyv({
-          store,
-          ttl: getCacheTtlMs(),
-        });
-
-        stores.push(keyv);
+        diskCache = createDiskCache(newCacheFile, getCacheTtlMs());
       } catch (err) {
         logger.warn(
           `[Cache] Failed to initialize disk cache: ${(err as Error).message}. ` +
@@ -120,12 +126,12 @@ function getCacheInstance() {
       }
     }
 
-    // Initialize cache (disk if stores array has items, memory otherwise)
-    cacheInstance = createCache({
-      stores,
-      ttl: getCacheTtlMs(),
-      refreshThreshold: 0, // Disable background refresh
-    });
+    cacheInstance =
+      diskCache ??
+      createCache({
+        ttl: getCacheTtlMs(),
+        refreshThreshold: 0, // Disable background refresh
+      });
     const clear = cacheInstance.clear.bind(cacheInstance);
     cacheInstance.clear = async () => {
       const result = await clear();
@@ -632,8 +638,7 @@ export function claimCacheKeyOnce(cacheKey: string): boolean {
   }
 
   if (cacheType === 'disk' && getEffectiveCacheEnabled()) {
-    const cachePath =
-      getEnvString('PROMPTFOO_CACHE_PATH') || path.join(getConfigDirectoryPath(), 'cache');
+    const cachePath = getCacheDirectory();
     const claimsPath = path.join(cachePath, 'claims');
     try {
       fs.mkdirSync(claimsPath, { recursive: true });
@@ -673,15 +678,21 @@ function serializeFetchResponse(
   headers: Record<string, string> | undefined,
   latencyMs: number | undefined,
   sanitizeResponse?: CacheOptions['sanitizeResponse'],
+  validatedJson?: string,
 ): SerializedFetchResponse {
   const sanitized = getSanitizedResponse(data, statusText, headers, sanitizeResponse);
-  return JSON.stringify({
-    data: sanitized.data,
+  const metadata = {
     status,
     statusText: sanitized.statusText,
     headers: sanitized.headers,
     latencyMs,
-  });
+  };
+  if (validatedJson !== undefined && !sanitizeResponse) {
+    // The body already passed JSON.parse. Embed it in the same cache envelope:
+    // re-stringifying its numbers would turn an overflowing exponent into null.
+    return `{"data":${validatedJson},${JSON.stringify(metadata).slice(1)}`;
+  }
+  return JSON.stringify({ data: sanitized.data, ...metadata });
 }
 
 function deserializeFetchResponse<T>(
@@ -741,7 +752,9 @@ async function fetchAndReadBody(
   onRateLimitBackoff?: (observation: FetchRateLimitObservation) => void,
 ): Promise<{ respText: string; resp: Response; fetchLatencyMs: number }> {
   const retryBudget = Math.max(0, maxRetries ?? getFetchRetryContextMaxRetries() ?? 2);
-  const maxBodyRetries = isIdempotent ? Math.min(2, retryBudget) : 0;
+  const body = options.body ?? (url instanceof Request ? url.body : null);
+  const singleUseBody = body !== null && typeof body === 'object' && Symbol.asyncIterator in body;
+  const maxBodyRetries = isIdempotent && !singleUseBody ? Math.min(2, retryBudget) : 0;
   for (let bodyAttempt = 0; bodyAttempt <= maxBodyRetries; bodyAttempt++) {
     const fetchStart = Date.now();
     // fetchWithRetries errors propagate directly — not caught by body retry
@@ -749,12 +762,12 @@ async function fetchAndReadBody(
     const fetchLatencyMs = Date.now() - fetchStart;
 
     try {
-      const respText = await resp.text();
+      const respText = await readWithResponseDeadline(resp, () => resp.text());
       return { respText, resp, fetchLatencyMs };
     } catch (err) {
       if (
         !options.signal?.aborted &&
-        isTransientConnectionError(err as Error) &&
+        (err instanceof ResponseBodyTimeoutError || isTransientConnectionError(err as Error)) &&
         bodyAttempt < maxBodyRetries
       ) {
         const backoffMs = Math.pow(2, bodyAttempt) * 1000;
@@ -824,7 +837,7 @@ async function prepareFetchResponse(
   isIdempotent: boolean,
   format: 'json' | 'text',
   logEnabled: boolean,
-  sanitizeResponse?: CacheOptions['sanitizeResponse'],
+  { sanitizeResponse, canCacheResponse }: CacheOptions,
   onRateLimitBackoff?: (observation: FetchRateLimitObservation) => void,
 ): Promise<PreparedFetchResponse> {
   const result = await fetchAndReadBody(
@@ -857,9 +870,10 @@ async function prepareFetchResponse(
     Object.fromEntries(response.headers.entries()),
     fetchLatencyMs,
     sanitizeResponse,
+    format === 'json' ? responseText : undefined,
   );
 
-  if (!response.ok) {
+  if (!response.ok || (canCacheResponse && !canCacheResponse(parsedData))) {
     return { response: serializedResponse, cacheable: false };
   }
 
@@ -920,13 +934,14 @@ async function prepareFetchResponse(
 export async function fetchWithCache<T = unknown>(
   url: RequestInfo,
   options: FetchOptions = {},
-  timeout: number = getRequestTimeoutMs(),
+  timeout: number | `${number}` = getRequestTimeoutMs(),
   format: 'json' | 'text' = 'json',
   bustOrOptions: boolean | CacheOptions | undefined = false,
   maxRetries?: number,
   onResponsePrepared?: (response: FetchWithCacheResult<T>) => void,
   onRateLimitBackoff?: (observation: FetchRateLimitObservation) => void,
 ): Promise<FetchWithCacheResult<T>> {
+  const timeoutMs = Number(timeout);
   const signal = getEffectiveRequestSignal(url, options);
   throwIfAborted(signal);
   // fetchWithTimeout composes RequestInit.signal with its timeout signal.
@@ -996,7 +1011,7 @@ export async function fetchWithCache<T = unknown>(
     const response = fetchAndReadBody(
       url,
       fetchOptions,
-      timeout,
+      timeoutMs,
       maxRetries,
       isIdempotent,
       logEnabled,
@@ -1057,7 +1072,8 @@ export async function fetchWithCache<T = unknown>(
     return result;
   }
 
-  const inflightCacheKey = getAbortSignalScopedKey(cacheKey, signal);
+  // Only share an active transport when its deadline works for both callers.
+  const inflightCacheKey = `${timeoutMs}:${getAbortSignalScopedKey(cacheKey, signal)}`;
   let inflightResponse = inflightFetchResponses.get(inflightCacheKey);
   const coalesced = inflightResponse !== undefined;
   if (!inflightResponse) {
@@ -1065,12 +1081,12 @@ export async function fetchWithCache<T = unknown>(
     const response = prepareFetchResponse(
       url,
       fetchOptions,
-      timeout,
+      timeoutMs,
       maxRetries,
       isIdempotent,
       format,
       logEnabled,
-      sanitizeResponse,
+      cacheOptions,
       (observation) => {
         rateLimitBackoff.latest = observation;
         for (const observer of rateLimitBackoff.observers) {
@@ -1189,8 +1205,10 @@ export async function clearCache() {
   const result = await getCacheInstance().clear();
   claimedCacheKeys.clear();
   if (cacheType === 'disk') {
-    const cachePath =
-      getEnvString('PROMPTFOO_CACHE_PATH') || path.join(getConfigDirectoryPath(), 'cache');
+    const cachePath = getCacheDirectory();
+    // The active instance may be a memory cache when caching is disabled, so
+    // its clear() does not touch persisted responses. Remove the disk file too.
+    fs.rmSync(path.join(cachePath, 'cache.json'), { force: true });
     fs.rmSync(path.join(cachePath, 'claims'), { force: true, recursive: true });
   }
   return result;

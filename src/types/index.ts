@@ -337,6 +337,7 @@ const PromptMetricsSchema = z.object({
   testPassCount: z.number(),
   testFailCount: z.number(),
   testErrorCount: z.number(),
+  testCacheHitCount: z.number().optional(),
   assertPassCount: z.number(),
   assertFailCount: z.number(),
   totalLatencyMs: z.number(),
@@ -469,6 +470,11 @@ export interface EvaluateStats {
   durationMs?: number;
   generationDurationMs?: number;
   evaluationDurationMs?: number;
+  /**
+   * Rows served from the response cache. Disclosed alongside the latency/token
+   * stats so an all-cached re-run is distinguishable from a freshly measured one.
+   */
+  cacheHits?: number;
 }
 
 export interface RepeatStabilityConfidenceInterval {
@@ -845,7 +851,7 @@ export type AssertionValueFunction = (
   context: AssertionValueFunctionContext,
 ) => AssertionValueFunctionResult | Promise<AssertionValueFunctionResult>;
 
-export type AssertionValue = string | string[] | number | object | AssertionValueFunction;
+export type AssertionValue = string | string[] | number | boolean | object | AssertionValueFunction;
 
 export type AssertionValueFunctionResult = boolean | number | GradingResult;
 
@@ -1534,6 +1540,8 @@ export interface ResultsFile {
   vars?: string[];
   // Included by readResult() in util.
   datasetId?: string | null;
+  /** Stored traces, present only when the evaluation has any. */
+  traces?: TraceData[];
 }
 
 // The eval results list returned by the server and used for the eval picker

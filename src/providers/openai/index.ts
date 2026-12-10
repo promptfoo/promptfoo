@@ -94,6 +94,10 @@ export class OpenAiGenericProvider implements ApiProvider {
   }
 
   getOrganization(config: OpenAiSharedOptions = this.config): string | undefined {
+    // OpenAI-Organization is OpenAI's header; keep it off other vendors that reuse this client.
+    if (this.getGenAISystem() !== 'openai') {
+      return undefined;
+    }
     return (
       config.organization || this.env?.OPENAI_ORGANIZATION || getEnvString('OPENAI_ORGANIZATION')
     );
@@ -186,6 +190,7 @@ export class OpenAiGenericProvider implements ApiProvider {
       model.includes('/o3') ||
       model.includes('/o4') ||
       /(^|\/)gpt-daybreak-(?:blue|red)-latest$/.test(model) ||
+      model === 'gpt-rosalind-research' ||
       this.isGPT5Model(model) ||
       isGpt6Model(model)
     );
