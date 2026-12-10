@@ -692,7 +692,7 @@ it('groups legacy JUnit results without IDs by prompt index and omits an invalid
   expect(testsuite[0]).not.toHaveProperty('@_timestamp');
 });
 
-it('reads persisted JUnit cases across batches and keeps one classname for the same prompt ID', async () => {
+it('reads persisted JUnit cases across batches and keeps one classname per column sharing a prompt ID', async () => {
   await resetRecords();
   const record = await Eval.create({}, [], {
     author: null,
@@ -709,17 +709,19 @@ it('reads persisted JUnit cases across batches and keeps one classname for the s
   });
   await add(record, { ...result, testIdx: 0, promptIdx: 0 });
   const xml = await createJunitXml(record);
-  const name = '[unknown provider] prompt 1';
-  expect(junit(xml).testsuite).toMatchObject({
-    '@_name': name,
-    '@_time': '0',
-    '@_timestamp': '2026-05-03T15:00:00.000Z',
-    '@_tests': '2',
-    testcase: [
-      { '@_classname': name },
-      { '@_classname': name, error: { '@_message': 'Evaluation error' } },
-    ],
-  });
+  const suites = junit(xml).testsuite;
+  expect(suites).toHaveLength(2);
+  for (const [index, suite] of suites.entries()) {
+    const name = `[unknown provider] prompt ${index + 1}`;
+    expect(suite).toMatchObject({
+      '@_name': name,
+      '@_time': '0',
+      '@_timestamp': '2026-05-03T15:00:00.000Z',
+      '@_tests': '1',
+      testcase: { '@_classname': name },
+    });
+  }
+  expect(suites[1].testcase.error).toMatchObject({ '@_message': 'Evaluation error' });
   expect(xml).not.toContain('private failure');
   expect(record.results).toHaveLength(0);
 });
