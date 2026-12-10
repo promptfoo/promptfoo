@@ -134,8 +134,8 @@ export function publishScriptProviderCacheWrite(
 ): void {
   const write = Promise.resolve()
     .then(() => cache.set(cacheKey, value))
-    .catch((err) => {
-      logger.warn(`${providerLabel} failed to cache result`, { error: err });
+    .catch(() => {
+      logger.warn(`${providerLabel} failed to cache result`);
     });
   pendingScriptProviderCacheWrites.add(write);
   void write.finally(() => {
