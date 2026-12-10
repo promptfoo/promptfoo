@@ -661,6 +661,24 @@ describe('Provider Registry', () => {
       },
     );
 
+    it('should handle fikra providers correctly', async () => {
+      const factory = providerMap.find((f) => f.test('fikra:deepseek-v4.1-flash'));
+      expect(factory).toBeDefined();
+
+      const fikraOptions = {
+        ...mockProviderOptions,
+        id: undefined,
+      };
+
+      const provider = await factory!.create(
+        'fikra:deepseek-v4.1-flash',
+        fikraOptions,
+        mockContext,
+      );
+      expect(provider).toBeDefined();
+      expect(provider.id()).toBe('fikra:deepseek-v4.1-flash');
+    });
+
     it.each(['llamaapi:vendor:model', 'llamaapi:chat:vendor:model'])(
       'routes %s uniquely to the Llama API provider',
       async (providerPath) => {
