@@ -4,7 +4,11 @@ import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { VERTEX_RESPONSES_SHORTHAND_IDS } from '../../src/contracts/providerConfig/vertexResponsesModel';
 import { loadApiProvider, loadApiProviders } from '../../src/providers';
-import { isFoundationModelProvider } from '../../src/providers/constants';
+import {
+  getGoogleProviderRoute,
+  isFoundationModelProvider,
+  usesGenerateContentApi,
+} from '../../src/providers/constants';
 import { AIStudioChatProvider } from '../../src/providers/google/ai.studio';
 import { GoogleDecisionsProvider } from '../../src/providers/google/decisions';
 import { GeminiImageProvider } from '../../src/providers/google/gemini-image';
@@ -17,6 +21,12 @@ import { LlamaApiProvider } from '../../src/providers/llamaApi';
 import { MCPProvider } from '../../src/providers/mcp';
 import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
 import { OpenAiResponsesProvider } from '../../src/providers/openai/responses';
+import {
+  isOpenAiResponsesOnlyModel,
+  OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS,
+  shouldDefaultToOpenAiResponses,
+} from '../../src/providers/openai/routing';
+import { RETIRED_OPENAI_MODEL_IDS } from '../../src/providers/openai/util';
 import { getProviderFactories, mergeProviderEnv } from '../../src/providers/registry';
 import { XAIResponsesProvider } from '../../src/providers/xai/responses';
 import { XAITextProvider } from '../../src/providers/xai/text';
@@ -1473,6 +1483,206 @@ describe('Provider Registry', () => {
         );
       },
     );
+  });
+});
+
+describe('shared OpenAI Responses catalog routing', () => {
+  const sharedModels = Object.values(OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS).flat();
+  const activeSharedModels = sharedModels.filter((model) => !RETIRED_OPENAI_MODEL_IDS.has(model));
+
+  it('matches the catalog entries that reach Responses after the earlier Chat catalog', () => {
+    const chatModels = new Set(OpenAiChatCompletionProvider.OPENAI_CHAT_MODEL_NAMES);
+    const responsesOnlyModels = OpenAiResponsesProvider.OPENAI_RESPONSES_MODEL_NAMES.filter(
+      (model) => !shouldDefaultToOpenAiResponses(model) && !chatModels.has(model),
+    );
+
+    // This inverse comparison catches new Responses-only entries or future Chat overlaps.
+    // Array equality also keeps the extracted groups in the original Responses catalog order.
+    expect(responsesOnlyModels).toEqual(activeSharedModels);
+    expect(new Set(sharedModels).size).toBe(sharedModels.length);
+    for (const model of sharedModels) {
+      expect(isOpenAiResponsesOnlyModel(model)).toBe(true);
+      expect(OpenAiResponsesProvider.OPENAI_RESPONSES_MODEL_NAMES.includes(model)).toBe(
+        !RETIRED_OPENAI_MODEL_IDS.has(model),
+      );
+    }
+  });
+
+  it.each(sharedModels)(
+    'keeps the actual shorthand endpoint and availability for %s',
+    async (model) => {
+      const id = `openai:${model}`;
+      const firstPartyOptions = {
+        options: { config: { apiBaseUrl: 'https://api.openai.com/v1' } },
+      };
+
+      if (RETIRED_OPENAI_MODEL_IDS.has(model)) {
+        await expect(loadApiProvider(id, firstPartyOptions)).rejects.toThrow('has been retired');
+      } else {
+        const provider = await loadApiProvider(id, firstPartyOptions);
+        expect(provider).toBeInstanceOf(OpenAiResponsesProvider);
+        expect(provider).toHaveProperty('modelName', model);
+        expect(provider.id()).toBe(model);
+      }
+
+      // Retired o1-pro variants retain their historical endpoint at compatible gateways.
+      // The pure metadata must not bypass the independent first-party retirement check.
+      const compatible = await loadApiProvider(id, {
+        options: { config: { apiBaseUrl: 'https://gateway.example/v1' } },
+      });
+      expect(compatible).toBeInstanceOf(OpenAiResponsesProvider);
+      expect(compatible).toHaveProperty('modelName', model);
+      expect(compatible.id()).toBe(model);
+    },
+  );
+
+  it.each(['gpt-4.1', 'gpt-5', 'gpt-5.4', 'gpt-5.5'])(
+    'prefers native Responses and keeps Chat on gateways for overlapping %s',
+    async (model) => {
+      expect(OpenAiChatCompletionProvider.OPENAI_CHAT_MODEL_NAMES).toContain(model);
+      expect(OpenAiResponsesProvider.OPENAI_RESPONSES_MODEL_NAMES).toContain(model);
+      expect(isOpenAiResponsesOnlyModel(model)).toBe(false);
+      const provider = await loadApiProvider(`openai:${model}`, {
+        options: { config: { apiBaseUrl: 'https://api.openai.com/v1' } },
+      });
+      expect(provider).toBeInstanceOf(OpenAiResponsesProvider);
+      const gateway = await loadApiProvider(`openai:${model}`, {
+        options: { config: { apiBaseUrl: 'https://gateway.example/v1' } },
+      });
+      expect(gateway).toBeInstanceOf(OpenAiChatCompletionProvider);
+      expect(provider).toHaveProperty('modelName', model);
+    },
+  );
+
+  it.each([
+    ['chat', 'gpt-5.4-pro', OpenAiChatCompletionProvider],
+    ['responses', 'gpt-5', OpenAiResponsesProvider],
+  ] as const)('preserves explicit %s routing for %s', async (endpoint, model, Provider) => {
+    const provider = await loadApiProvider(`openai:${endpoint}:${model}`, {
+      options: { config: { apiBaseUrl: 'https://api.openai.com/v1' } },
+    });
+    expect(provider).toBeInstanceOf(Provider);
+    expect(provider).toHaveProperty('modelName', model);
+  });
+
+  it.each(['gpt-5.4-pro-2099-01-01', 'openai/gpt-5.4-pro'])(
+    'leaves unlisted or namespaced shorthand %s on the existing fallback',
+    async (model) => {
+      expect(isOpenAiResponsesOnlyModel(model)).toBe(false);
+      const provider = await loadApiProvider(`openai:${model}`, {
+        options: { config: { apiBaseUrl: 'https://gateway.example/v1' } },
+      });
+      expect(provider).toBeInstanceOf(OpenAiChatCompletionProvider);
+      expect(provider).toHaveProperty('modelName', model);
+    },
+  );
+});
+
+describe('shared Google dispatch metadata', () => {
+  it.each([
+    ['gemini-3.8-flash', 'generate-content', 'AIStudioChatProvider', 'gemini-3.8-flash', false],
+    ['gemma-4-31b-it', 'generate-content', 'AIStudioChatProvider', 'gemma-4-31b-it', false],
+    ['codegemma-fixture', 'generate-content', 'AIStudioChatProvider', 'codegemma-fixture', false],
+    ['paligemma-fixture', 'generate-content', 'AIStudioChatProvider', 'paligemma-fixture', false],
+    ['chat-bison', 'generate-message', 'AIStudioChatProvider', 'chat-bison', false],
+    ['chat:gemini-3.8-flash', 'generate-content', 'AIStudioChatProvider', 'gemini-3.8-flash', true],
+    [
+      'gemini-omni-flash-preview',
+      'interactions',
+      'GoogleInteractionsProvider',
+      'gemini-omni-flash-preview',
+      false,
+    ],
+    [
+      'interactions:gemini-4-hydrogen',
+      'interactions',
+      'GoogleInteractionsProvider',
+      'gemini-4-hydrogen',
+      true,
+    ],
+    ['live:gemini-3.8-live', 'live', 'GoogleLiveProvider', 'gemini-3.8-live', true],
+    [
+      'image:imagen-3.0-generate-002',
+      'image',
+      'GoogleImageProvider',
+      'imagen-3.0-generate-002',
+      true,
+    ],
+    [
+      'video:veo-3.1-generate-preview',
+      'video',
+      'GoogleVideoProvider',
+      'veo-3.1-generate-preview',
+      true,
+    ],
+    [
+      'embeddings:gemini-embedding-001',
+      'embedding',
+      'AIStudioEmbeddingProvider',
+      'gemini-embedding-001',
+      true,
+    ],
+    [
+      'gemini-3.1-flash-image',
+      'gemini-image',
+      'GeminiImageProvider',
+      'gemini-3.1-flash-image',
+      false,
+    ],
+    [
+      'gemini-nano-banana-2.1',
+      'gemini-image',
+      'GeminiImageProvider',
+      'gemini-nano-banana-2.1',
+      false,
+    ],
+    [
+      'decisions:gemini-decision-1',
+      'decisions',
+      'GoogleDecisionsProvider',
+      'gemini-decision-1',
+      true,
+    ],
+    ['gemini-decision-1', 'decisions', 'GoogleDecisionsProvider', 'gemini-decision-1', false],
+    ['custom:ignored:suffix', 'generate-message', 'AIStudioChatProvider', 'custom', false],
+  ] as const)(
+    'matches the real Google and palm constructors for %s',
+    async (suffix, api, name, modelName, explicitService) => {
+      for (const family of ['google', 'palm']) {
+        const id = `${family}:${suffix}`;
+        expect(getGoogleProviderRoute(id)).toEqual({ api, modelName, explicitService });
+        const provider = await loadApiProvider(id);
+        expect(provider.constructor.name).toBe(name);
+        expect(provider).toHaveProperty('modelName', modelName);
+        if (name === 'AIStudioChatProvider') {
+          expect(usesGenerateContentApi(modelName)).toBe(api === 'generate-content');
+        }
+      }
+    },
+  );
+
+  it.each([
+    [
+      'google:responses:gpt-6-luna',
+      'OpenAI Responses on Google Cloud requires vertex:responses:<model>',
+    ],
+    ['google:chat:gemini-robotics-er-2-preview', 'Use google:gemini-robotics-er-2-preview'],
+    ['palm:chat:gemini-3.5-transcribe', 'For file transcription, use palm:gemini-3.5-transcribe.'],
+    ['google:chat:gemini-omni-flash-preview', 'requires Interactions'],
+    ['google:interactions:unknown', 'does not support model "unknown"'],
+    ['google:embedding:', 'Missing model name'],
+    ['google:decisions:unknown', 'requires model "gemini-decision-1"'],
+    ['google:gemini-3.5-transcribe-live', 'requires google:live:'],
+  ])('keeps factory validation independent from dispatch metadata for %s', async (id, error) => {
+    expect(getGoogleProviderRoute(id)).toBeDefined();
+    await expect(loadApiProvider(id)).rejects.toThrow(error);
+  });
+
+  it('leaves other provider families outside Google dispatch metadata', () => {
+    expect(getGoogleProviderRoute('vertex:gemini-3.8-flash')).toBeUndefined();
+    expect(getGoogleProviderRoute('openai:chat:gpt-5')).toBeUndefined();
+    expect(getGoogleProviderRoute('google')).toBeUndefined();
+    expect(getGoogleProviderRoute('palm')).toBeUndefined();
   });
 });
 
