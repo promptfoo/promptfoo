@@ -871,6 +871,8 @@ tests:
 Multi-judge patterns multiply API costs. For 3 judges, you pay 3x the grading cost per test case.
 :::
 
+More judges reduce variance only as far as they make different mistakes. To measure how many independent judgements your panel holds, see [YORIAI](/docs/integrations/yoriai).
+
 ## Reducing judge variance
 
 Ambiguous rubrics create unstable scores. Make the failure mode concrete:
