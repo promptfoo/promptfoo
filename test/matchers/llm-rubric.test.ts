@@ -101,6 +101,7 @@ describe('matchesLlmRubric', () => {
         tokenUsage: historicalUsage,
       });
       expect(result.metadata).toEqual({
+        gradingProvider: 'test-provider',
         renderedGradingPrompt: 'Grading prompt',
         cachedResponse: true,
       });
@@ -121,6 +122,7 @@ describe('matchesLlmRubric', () => {
       },
     });
     expect(result.metadata).toEqual({
+      gradingProvider: 'test-provider',
       uploadId: 'upload-123',
       trace: { id: 'trace-456' },
       renderedGradingPrompt: 'Grading prompt',
@@ -133,7 +135,10 @@ describe('matchesLlmRubric', () => {
       output,
       metadata: ['ignored'] as unknown as ProviderResponse['metadata'],
     });
-    expect(result.metadata).toEqual({ renderedGradingPrompt: 'Grading prompt' });
+    expect(result.metadata).toEqual({
+      gradingProvider: 'test-provider',
+      renderedGradingPrompt: 'Grading prompt',
+    });
   });
 
   it('removes circular references from metadata while preserving upload and trace IDs', async () => {
@@ -144,6 +149,7 @@ describe('matchesLlmRubric', () => {
     metadata.self = metadata;
     const result = await grade({ output, metadata });
     expect(result.metadata).toEqual({
+      gradingProvider: 'test-provider',
       uploadId: 'upload-123',
       trace: { id: 'trace-456' },
       renderedGradingPrompt: 'Grading prompt',
@@ -319,6 +325,7 @@ describe('grading images with matchesLlmRubric', () => {
       const text =
         'Grade this output: [Image output attached. Inspect the attached image directly for visual grading.]';
       expect(result.metadata).toEqual({
+        gradingProvider: id,
         renderedGradingPrompt: text,
         renderedGradingPromptImages: 1,
       });
@@ -585,6 +592,7 @@ describe('grading images with matchesLlmRubric', () => {
     const result = await gradeImages(provider, [{}]);
     expect(provider.callApi.mock.calls[0][0]).toBe('Grade this output: Generated image');
     expect(result.metadata).toEqual({
+      gradingProvider: 'test-provider',
       renderedGradingPrompt: 'Grade this output: Generated image',
     });
   });
@@ -947,3 +955,8 @@ it.each([
     expect(result.metadata?.graderError).toBeUndefined();
   },
 );
+
+it('does not trust a gradingProvider supplied by the grader response', async () => {
+  const result = await grade({ output, metadata: { gradingProvider: 'forged' } });
+  expect(result.metadata?.gradingProvider).toBe('test-provider');
+});

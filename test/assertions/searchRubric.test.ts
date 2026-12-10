@@ -257,6 +257,21 @@ describe('search-rubric assertions', () => {
     expect(hasWebSearchCapability(provider)).toBe(expected);
   });
 
+  it.each([true, false])('redacts the stored search provider on success=%s', async (success) => {
+    const custom = {
+      ...createMockProvider({
+        id: 'https://judge:fake-password@example.test/search?api_key=fake-secret',
+        response: success ? { output: { pass: true } } : { error: 'Unavailable' },
+      }),
+      hasWebSearchCapability: () => true,
+    };
+    const result = await grade(criterion, custom);
+    expect(result.pass).toBe(success);
+    expect(result.metadata?.searchProvider).toContain('example.test/search');
+    expect(result.metadata?.searchProvider).not.toContain('fake-password');
+    expect(result.metadata?.searchProvider).not.toContain('fake-secret');
+  });
+
   it('accepts an object verdict from a search-capable custom adapter', async () => {
     const output = { pass: true, score: 1, reason: 'Confirmed', searchResults: ['source'] };
     const custom = {
