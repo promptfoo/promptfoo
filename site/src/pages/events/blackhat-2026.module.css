@@ -60,16 +60,6 @@
   max-width: 720px;
 }
 
-.sectionEyebrow {
-  font-family: var(--ifm-font-family-monospace);
-  font-size: 0.75rem;
-  font-weight: 600;
-  letter-spacing: 0.22em;
-  text-transform: uppercase;
-  color: var(--bh-red-soft);
-  margin: 0 0 0.75rem;
-}
-
 .sectionTitle {
   font-size: clamp(1.9rem, 4vw, 2.75rem);
   font-weight: 800;
@@ -149,42 +139,6 @@
 
 .heroContent {
   max-width: 860px;
-}
-
-.eyebrow {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.6rem;
-  margin: 0 0 1.5rem;
-  padding: 0.45rem 1rem;
-  border: 1px solid rgba(229, 58, 58, 0.4);
-  border-radius: 2px;
-  background: rgba(229, 58, 58, 0.08);
-  font-family: var(--ifm-font-family-monospace);
-  font-size: 0.75rem;
-  font-weight: 600;
-  letter-spacing: 0.18em;
-  text-transform: uppercase;
-  color: var(--bh-red-soft);
-}
-
-.eyebrowDot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--bh-red-bright);
-  box-shadow: 0 0 10px rgba(255, 85, 85, 0.9);
-  animation: eyebrowPulse 2.4s ease-in-out infinite;
-}
-
-@keyframes eyebrowPulse {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.25;
-  }
 }
 
 /* Identity line, not logistics: who we are, directly above the headline. */
@@ -308,16 +262,6 @@
 .findCardBooth {
   background: linear-gradient(160deg, rgba(229, 58, 58, 0.11) 0%, rgba(255, 255, 255, 0.02) 55%);
   border-color: rgba(229, 58, 58, 0.28);
-}
-
-.findLabel {
-  font-family: var(--ifm-font-family-monospace);
-  font-size: 0.7rem;
-  font-weight: 600;
-  letter-spacing: 0.18em;
-  text-transform: uppercase;
-  color: var(--bh-muted);
-  margin: 0 0 1rem;
 }
 
 .boothNumber {
@@ -964,11 +908,6 @@
     padding: 0 1.25rem;
   }
 
-  .eyebrow {
-    font-size: 0.68rem;
-    letter-spacing: 0.14em;
-  }
-
   .heroSubtitle {
     font-size: 1.0625rem;
   }
@@ -1029,11 +968,6 @@
 /* Reduced motion: neutralize every animation and transform above */
 
 @media (prefers-reduced-motion: reduce) {
-  .eyebrowDot {
-    animation: none;
-    opacity: 1;
-  }
-
   .primaryButton,
   .secondaryButton,
   .findCard,

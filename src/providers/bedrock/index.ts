@@ -6,6 +6,7 @@ import { maybeLoadToolsFromExternalFile } from '../../util/index';
 import {
   clampMaxTokensForThinkingBudget,
   formatLegacyCompletionPrompt,
+  getRefusalDetails,
   getTokenUsage,
   isAlwaysOnAdaptiveThinkingClaudeModel,
   isClaudeThinkingEnabled,
@@ -17,15 +18,34 @@ import {
   parseMessages,
   resolveClaudeSamplingParams,
 } from '../anthropic/util';
+import { getChatFinishFields } from '../finishReason';
 import { parseChatPrompt, shouldBustProviderCache, withResponseCacheMetadata } from '../shared';
-import { AwsBedrockGenericProvider, type BedrockOptions, createBedrockCacheKeyHash } from './base';
+import {
+  AwsBedrockGenericProvider,
+  type BedrockOptions,
+  createBedrockCacheKeyHash,
+  missingGuardrailResult,
+} from './base';
+import { prepareClientForCache } from './cacheIdentity';
+import { isHighEffortNovaReasoning, type NovaReasoningConfig } from './novaReasoning';
 import {
   calculateBedrockInvokeModelCost,
   getBedrockRuntimeBillingRegion,
   isBedrockGrokRuntimeProfile,
 } from './pricing';
-import { requiresBedrockAnthropicMessagesModel } from './routing';
-import { INFERENCE_PROFILE_PREFIX, novaOutputFromMessage, novaParseMessages } from './util';
+import {
+  assertBedrockModelRoute,
+  isBedrockErgoModel,
+  isBedrockErgoProfile,
+  requiresBedrockAnthropicMessagesModel,
+} from './routing';
+import {
+  ERGO_EMPTY_LENGTH_ERROR,
+  INFERENCE_PROFILE_PREFIX,
+  novaOutputFromMessage,
+  novaParseMessages,
+  omitErgoUnsupportedFields,
+} from './util';
 
 import type {
   ApiEmbeddingProvider,
@@ -42,6 +62,12 @@ import type { ClaudeEffort, ClaudeThinkingConfig } from '../anthropic/types';
 export const coerceStrToNum = (value: string | number | undefined): number | undefined =>
   value === undefined ? undefined : typeof value === 'string' ? Number(value) : value;
 
+function invokeModelError(err: unknown) {
+  return {
+    error: `Bedrock API invoke model error: ${String(err)}`,
+  };
+}
+
 function getNovaTokenUsage(responseJson: any): TokenUsage {
   const usage = responseJson?.usage;
   if (!usage) {
@@ -51,7 +77,7 @@ function getNovaTokenUsage(responseJson: any): TokenUsage {
   const input = coerceStrToNum(usage.inputTokens);
   const cacheReadInputTokens = coerceStrToNum(usage.cacheReadInputTokenCount);
   const cacheCreationInputTokens = coerceStrToNum(usage.cacheWriteInputTokenCount);
-  return {
+  const tokens: TokenUsage = {
     prompt:
       input === undefined
         ? undefined
@@ -59,10 +85,11 @@ function getNovaTokenUsage(responseJson: any): TokenUsage {
     completion: coerceStrToNum(usage.outputTokens),
     total: coerceStrToNum(usage.totalTokens),
     numRequests: 1,
-    ...(cacheReadInputTokens !== undefined || cacheCreationInputTokens !== undefined
-      ? { completionDetails: { cacheReadInputTokens, cacheCreationInputTokens } }
-      : {}),
   };
+  if (cacheReadInputTokens !== undefined || cacheCreationInputTokens !== undefined) {
+    tokens.completionDetails = { cacheReadInputTokens, cacheCreationInputTokens };
+  }
+  return tokens;
 }
 
 function getCohereTokenUsage(responseJson: any): TokenUsage {
@@ -93,6 +120,7 @@ function missingBedrockTokenUsage(): TokenUsage {
 
 export type BedrockModelFamily =
   | 'claude'
+  | 'ergo'
   | 'nova'
   | 'nova2'
   | 'llama'
@@ -126,6 +154,7 @@ export type BedrockModelFamily =
  */
 interface BedrockInvokeModelOptions extends BedrockOptions {
   inferenceModelType?: BedrockModelFamily;
+  service_tier?: BedrockOpenAICompatGenerationOptions['service_tier'];
 }
 
 export interface TextGenerationOptions {
@@ -359,11 +388,13 @@ export interface BedrockAmazonNovaSonicGenerationOptions extends BedrockOptions 
         name: string;
         description?: string;
         inputSchema: {
-          json: {
-            type: 'object';
-            properties: Record<string, unknown>;
-            required: string[];
-          };
+          json:
+            | string
+            | {
+                type: 'object';
+                properties: Record<string, unknown>;
+                required: string[];
+              };
         };
       };
     }[];
@@ -385,50 +416,39 @@ export interface BedrockAmazonNovaSonicGenerationOptions extends BedrockOptions 
  * Configuration options for Amazon Nova 2 models with extended thinking (reasoning) support.
  * Nova 2 Lite supports reasoningConfig with maxReasoningEffort levels.
  */
-export interface BedrockAmazonNova2GenerationOptions extends BedrockOptions {
-  interfaceConfig?: {
-    max_new_tokens?: number;
-    temperature?: number;
-    top_p?: number;
-    top_k?: number;
-    stopSequences?: string[];
+export interface BedrockAmazonNova2GenerationOptions extends BedrockAmazonNovaGenerationOptions {
+  reasoningConfig?: NovaReasoningConfig;
+  interfaceConfig?: BedrockAmazonNovaGenerationOptions['interfaceConfig'] & {
+    reasoningConfig?: NovaReasoningConfig;
   };
-  /**
-   * Reasoning configuration for Nova 2 models.
-   * Enables extended thinking with controllable effort levels.
-   */
-  reasoningConfig?: {
-    type: 'enabled' | 'disabled';
-    /** Controls reasoning depth: 'low', 'medium', 'high' */
-    maxReasoningEffort?: 'low' | 'medium' | 'high';
-  };
-  toolConfig?: {
-    tools?: {
-      toolSpec: {
-        name: string;
-        description?: string;
-        inputSchema: {
-          json: {
-            type: 'object';
-            properties: {
-              [propertyName: string]: {
-                description: string;
-                type: string;
-              };
-            };
-            required: string[];
-          };
-        };
-      };
-    }[];
-    toolChoice?: {
-      any?: any;
-      auto?: any;
-      tool?: {
-        name: string;
-      };
-    };
-  };
+}
+
+function buildNovaInferenceConfig(
+  config: BedrockAmazonNovaGenerationOptions['interfaceConfig'],
+  reasoning?: NovaReasoningConfig,
+) {
+  const { maxTokens, max_new_tokens, temperature, topP, top_p, topK, top_k, ...inferenceConfig } =
+    config ?? {};
+  if (isHighEffortNovaReasoning(reasoning)) {
+    // High-effort reasoning manages its token budget and sampling controls.
+    return Object.keys(inferenceConfig).length > 0 ? inferenceConfig : undefined;
+  }
+  addConfigParam(
+    inferenceConfig,
+    'maxTokens',
+    maxTokens ?? max_new_tokens,
+    getEnvInt('AWS_BEDROCK_MAX_TOKENS'),
+  );
+  addConfigParam(
+    inferenceConfig,
+    'temperature',
+    temperature,
+    getEnvFloat('AWS_BEDROCK_TEMPERATURE'),
+    reasoning?.type === 'enabled' ? undefined : 0,
+  );
+  addConfigParam(inferenceConfig, 'topP', topP ?? top_p);
+  addConfigParam(inferenceConfig, 'topK', topK ?? top_k);
+  return inferenceConfig;
 }
 
 interface BedrockDeepseekGenerationOptions extends BedrockOptions {
@@ -1274,61 +1294,14 @@ export const BEDROCK_MODEL = {
       _stop?: string[],
       _modelName?: string,
     ) => {
-      let messages;
-      let systemPrompt;
-      try {
-        const parsed = JSON.parse(prompt);
-        if (Array.isArray(parsed)) {
-          messages = parsed
-            .map((msg) => ({
-              role: msg.role,
-              content: Array.isArray(msg.content) ? msg.content : [{ text: msg.content }],
-            }))
-            .filter((msg) => msg.role !== 'system');
-          const systemMessage = parsed.find((msg) => msg.role === 'system');
-          if (systemMessage) {
-            systemPrompt = [{ text: systemMessage.content }];
-          }
-        } else {
-          const { system, extractedMessages } = novaParseMessages(prompt);
-          messages = extractedMessages;
-          if (system) {
-            systemPrompt = [{ text: system }];
-          }
-        }
-      } catch {
-        const { system, extractedMessages } = novaParseMessages(prompt);
-        messages = extractedMessages;
-        if (system) {
-          systemPrompt = [{ text: system }];
-        }
-      }
+      const { system: systemPrompt, extractedMessages: messages } = novaParseMessages(prompt);
 
       const params: any = { messages };
       if (systemPrompt) {
         addConfigParam(params, 'system', systemPrompt, undefined, undefined);
       }
 
-      const { max_new_tokens, top_p, top_k, ...inferenceConfig } = config.interfaceConfig ?? {};
-      addConfigParam(
-        inferenceConfig,
-        'maxTokens',
-        config.interfaceConfig?.maxTokens ?? max_new_tokens,
-        getEnvInt('AWS_BEDROCK_MAX_TOKENS'),
-        undefined,
-      );
-      addConfigParam(
-        inferenceConfig,
-        'temperature',
-        config?.interfaceConfig?.temperature,
-        getEnvFloat('AWS_BEDROCK_TEMPERATURE'),
-        0,
-      );
-
-      addConfigParam(inferenceConfig, 'topP', config.interfaceConfig?.topP ?? top_p);
-      addConfigParam(inferenceConfig, 'topK', config.interfaceConfig?.topK ?? top_k);
-
-      addConfigParam(params, 'inferenceConfig', inferenceConfig, undefined, undefined);
+      params.inferenceConfig = buildNovaInferenceConfig(config.interfaceConfig);
       addConfigParam(params, 'toolConfig', config.toolConfig, undefined, undefined);
 
       return params;
@@ -1348,88 +1321,18 @@ export const BEDROCK_MODEL = {
       _stop?: string[],
       _modelName?: string,
     ) => {
-      let messages;
-      let systemPrompt;
-      try {
-        const parsed = JSON.parse(prompt);
-        if (Array.isArray(parsed)) {
-          messages = parsed
-            .map((msg) => ({
-              role: msg.role,
-              content: Array.isArray(msg.content) ? msg.content : [{ text: msg.content }],
-            }))
-            .filter((msg) => msg.role !== 'system');
-          const systemMessage = parsed.find((msg) => msg.role === 'system');
-          if (systemMessage) {
-            systemPrompt = [{ text: systemMessage.content }];
-          }
-        } else {
-          const { system, extractedMessages } = novaParseMessages(prompt);
-          messages = extractedMessages;
-          if (system) {
-            systemPrompt = [{ text: system }];
-          }
-        }
-      } catch {
-        const { system, extractedMessages } = novaParseMessages(prompt);
-        messages = extractedMessages;
-        if (system) {
-          systemPrompt = [{ text: system }];
-        }
-      }
+      const { system: systemPrompt, extractedMessages: messages } = novaParseMessages(prompt);
 
       const params: any = { messages };
       if (systemPrompt) {
         addConfigParam(params, 'system', systemPrompt, undefined, undefined);
       }
 
-      // When reasoningConfig is enabled with 'high' effort, maxTokens and temperature must be unset
-      // For other reasoning modes, only temperature must be unset
-      const reasoningEnabled = config.reasoningConfig?.type === 'enabled';
-      const isHighEffort = config.reasoningConfig?.maxReasoningEffort === 'high';
-
-      // Build inferenceConfig, excluding parameters that conflict with reasoning mode
-      const inferenceConfig: any = {};
-
-      // Copy allowed parameters from interfaceConfig
-      if (config.interfaceConfig) {
-        const {
-          max_new_tokens: _maxTokens,
-          temperature: _temp,
-          ...otherParams
-        } = config.interfaceConfig;
-        Object.assign(inferenceConfig, otherParams);
-      }
-
-      // Only add max_new_tokens if not using high effort reasoning
-      if (!(reasoningEnabled && isHighEffort)) {
-        addConfigParam(
-          inferenceConfig,
-          'max_new_tokens',
-          config?.interfaceConfig?.max_new_tokens,
-          getEnvInt('AWS_BEDROCK_MAX_TOKENS'),
-          undefined,
-        );
-      }
-
-      // Only add temperature if reasoning is disabled
-      if (!reasoningEnabled) {
-        addConfigParam(
-          inferenceConfig,
-          'temperature',
-          config?.interfaceConfig?.temperature,
-          getEnvFloat('AWS_BEDROCK_TEMPERATURE'),
-          0,
-        );
-      }
-
-      addConfigParam(params, 'inferenceConfig', inferenceConfig, undefined, undefined);
-      addConfigParam(params, 'toolConfig', config.toolConfig, undefined, undefined);
-
-      // Add reasoningConfig for Nova 2 extended thinking
-      if (config.reasoningConfig) {
-        addConfigParam(params, 'reasoningConfig', config.reasoningConfig, undefined, undefined);
-      }
+      const { reasoningConfig: nestedReasoning, ...inferenceConfig } = config.interfaceConfig ?? {};
+      const reasoningConfig = config.reasoningConfig ?? nestedReasoning;
+      params.inferenceConfig = buildNovaInferenceConfig(inferenceConfig, reasoningConfig);
+      addConfigParam(params, 'toolConfig', config.toolConfig);
+      addConfigParam(params, 'reasoningConfig', reasoningConfig);
 
       return params;
     },
@@ -1539,48 +1442,15 @@ export const BEDROCK_MODEL = {
       modelName?: string,
       vars?: Record<string, VarValue>,
     ) => {
-      let messages;
-      let systemPrompt;
-      try {
-        const parsed = JSON.parse(prompt);
-        if (Array.isArray(parsed)) {
-          const systemMessages = parsed.filter((msg) => msg.role === 'system');
-          const nonSystemMessages = parsed.filter((msg) => msg.role !== 'system');
-
-          // NOTE: Claude models handle system prompts differently than OpenAI models.
-          // For compatibility with prompts designed for OpenAI like the factuality
-          // llm-as-a-judge prompts, we convert lone system messages into user messages
-          // since Bedrock Claude doesn't support system-only prompts.
-          if (systemMessages.length === 1 && nonSystemMessages.length === 0) {
-            // If only system message, convert to user message
-            messages = [
-              {
-                role: 'user',
-                content: Array.isArray(systemMessages[0].content)
-                  ? systemMessages[0].content
-                  : [{ type: 'text', text: systemMessages[0].content }],
-              },
-            ];
-            systemPrompt = undefined;
-          } else {
-            // Normal case - keep system message as system prompt
-            messages = nonSystemMessages.map((msg) => ({
-              role: msg.role,
-              content: Array.isArray(msg.content)
-                ? msg.content
-                : [{ type: 'text', text: msg.content }],
-            }));
-            systemPrompt = systemMessages[0]?.content;
-          }
-        } else {
-          const { system, extractedMessages } = parseMessages(prompt);
-          messages = extractedMessages;
-          systemPrompt = system;
-        }
-      } catch {
-        const { system, extractedMessages } = parseMessages(prompt);
-        messages = extractedMessages;
-        systemPrompt = system;
+      const { system, extractedMessages: messages } = parseMessages(prompt);
+      let systemPrompt = system;
+      // NOTE: Claude models handle system prompts differently than OpenAI models.
+      // For compatibility with prompts designed for OpenAI like the factuality
+      // llm-as-a-judge prompts, we convert a system-only prompt into a user message
+      // since Bedrock Claude doesn't support system-only prompts.
+      if (system && messages.length === 0) {
+        messages.push({ role: 'user', content: system });
+        systemPrompt = undefined;
       }
 
       const params: any = { messages };
@@ -2290,6 +2160,8 @@ ${prompt}
 export const AWS_BEDROCK_MODELS: Record<string, IBedrockModel> = {
   'ai21.jamba-1-5-large-v1:0': BEDROCK_MODEL.AI21,
   'ai21.jamba-1-5-mini-v1:0': BEDROCK_MODEL.AI21,
+  'global.amazon.ergo-1.0': BEDROCK_MODEL.OPENAI_COMPAT,
+  'us.amazon.ergo-1.0': BEDROCK_MODEL.OPENAI_COMPAT,
   'amazon.nova-lite-v1:0': BEDROCK_MODEL.AMAZON_NOVA,
   'amazon.nova-micro-v1:0': BEDROCK_MODEL.AMAZON_NOVA,
   'amazon.nova-pro-v1:0': BEDROCK_MODEL.AMAZON_NOVA,
@@ -2602,6 +2474,7 @@ const INFERENCE_PROFILE_ONLY_MODELS = new Set([
 
 /** Reject withdrawn models and IDs that require a cross-region inference profile. */
 export function assertBedrockModelIsAvailable(modelName: string): void {
+  assertBedrockModelRoute('invoke', modelName);
   const modelId = getBedrockModelId(modelName);
   if (RETIRED_BEDROCK_MODELS.has(modelId.replace(INFERENCE_PROFILE_PREFIX, ''))) {
     throw new Error(`Unknown Amazon Bedrock model: ${modelName}`);
@@ -2631,20 +2504,15 @@ export function getHandlerForModel(
     );
   }
 
-  // Check if it's an inference profile ARN
+  const defaultType = isBedrockErgoProfile(modelName) ? 'ergo' : undefined;
   if (modelName.includes('arn:') && modelName.includes('inference-profile')) {
-    // For inference profiles, use the model type from config to determine handler
-    const inferenceModelType = config?.inferenceModelType;
-
-    if (!inferenceModelType) {
-      throw new Error(
-        'Inference profile requires inferenceModelType to be specified in config. ' +
-          'Options: claude, nova, nova2, llama (defaults to v4), llama2, llama3, llama3.1, llama3.2, llama3.3, llama4, mistral, cohere, ai21, titan, deepseek, openai, qwen, xai, zai, minimax, moonshot, nvidia, writer, gemma',
-      );
-    }
-
-    // Map model type to appropriate handler
+    const inferenceModelType = config?.inferenceModelType || defaultType;
     switch (inferenceModelType) {
+      case undefined:
+        throw new Error(
+          'Inference profile requires inferenceModelType to be specified in config. ' +
+            'Options: claude, ergo, nova, nova2, llama (defaults to v4), llama2, llama3, llama3.1, llama3.2, llama3.3, llama4, mistral, cohere, ai21, titan, deepseek, openai, qwen, xai, zai, minimax, moonshot, nvidia, writer, gemma',
+        );
       case 'claude':
         return BEDROCK_MODEL.CLAUDE_MESSAGES;
       case 'nova':
@@ -2683,6 +2551,7 @@ export function getHandlerForModel(
         return BEDROCK_MODEL.QWEN;
       case 'nova2':
         return BEDROCK_MODEL.AMAZON_NOVA_2;
+      case 'ergo':
       case 'xai':
       case 'zai':
       case 'minimax':
@@ -2761,8 +2630,8 @@ export function getHandlerForModel(
     }
     throw new Error(
       `Amazon Bedrock model "${modelName}" looks like the Bedrock Mantle id for an open-weight ` +
-        `gpt-oss model. promptfoo's bedrock: provider calls the InvokeModel (bedrock-runtime) ` +
-        `API, which uses the versioned runtime id — e.g. "bedrock:openai.gpt-oss-120b-1:0". See ` +
+        `gpt-oss model. Use a versioned runtime id such as "bedrock:openai.gpt-oss-120b-1:0" ` +
+        `for InvokeModel, or a bare id such as "bedrock:openai.gpt-oss-120b" for Mantle Responses. See ` +
         `https://www.promptfoo.dev/docs/providers/aws-bedrock/#openai-models`,
     );
   }
@@ -2795,7 +2664,38 @@ export function getHandlerForModel(
   throw new Error(`Unknown Amazon Bedrock model: ${modelName}`);
 }
 
+function getBillableInvokeTokens(
+  model: IBedrockModel,
+  tokenUsage: TokenUsage,
+  usage: any,
+  openAiCache: boolean,
+) {
+  const details = usage?.prompt_tokens_details;
+  const cacheReadInputTokens =
+    tokenUsage.completionDetails?.cacheReadInputTokens ??
+    coerceStrToNum(openAiCache ? details?.cached_tokens : usage?.cache_read_input_tokens);
+  const cacheWriteInputTokens =
+    tokenUsage.completionDetails?.cacheCreationInputTokens ??
+    coerceStrToNum(openAiCache ? details?.cache_write_tokens : usage?.cache_creation_input_tokens);
+  // Only uncached input is billed here. Claude and Nova report it separately.
+  let prompt = tokenUsage.prompt;
+  if (model === BEDROCK_MODEL.CLAUDE_MESSAGES) {
+    prompt = coerceStrToNum(usage?.input_tokens ?? usage?.prompt_tokens);
+  } else if (model === BEDROCK_MODEL.AMAZON_NOVA || model === BEDROCK_MODEL.AMAZON_NOVA_2) {
+    prompt = coerceStrToNum(usage?.inputTokens);
+  } else if (openAiCache && prompt !== undefined) {
+    prompt = Math.max(prompt - (cacheReadInputTokens ?? 0) - (cacheWriteInputTokens ?? 0), 0);
+  }
+  return { prompt, cacheReadInputTokens, cacheWriteInputTokens };
+}
+
 export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider implements ApiProvider {
+  getImageInputFormat(): 'anthropic' | 'openai' {
+    return getHandlerForModel(this.modelName, this.config) === BEDROCK_MODEL.CLAUDE_MESSAGES
+      ? 'anthropic'
+      : 'openai';
+  }
+
   static AWS_BEDROCK_COMPLETION_MODELS = Object.keys(AWS_BEDROCK_MODELS);
 
   async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
@@ -2808,22 +2708,19 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
 
     // Merge prompt-level config over provider config once so the same effective config
     // drives handler selection, request params, AND output parsing (e.g. showThinking).
-    const mergedConfig = { ...this.config, ...context?.prompt.config };
+    const mergedConfig: BedrockInvokeModelOptions = { ...this.config, ...context?.prompt.config };
 
-    let model = getHandlerForModel(this.modelName, mergedConfig);
-    if (!model) {
-      logger.warn(
-        `Unknown Amazon Bedrock model: ${this.modelName}. Assuming its API is Claude-like.`,
-      );
-      model = BEDROCK_MODEL.CLAUDE_MESSAGES;
-    }
+    const model = getHandlerForModel(this.modelName, mergedConfig);
     const params = await model.params(mergedConfig, prompt, stop, this.modelName, context?.vars);
 
-    const grok47 =
-      isBedrockGrokRuntimeProfile(this.modelName) && this.modelName.endsWith('grok-4.7');
-    const grokTier = grok47
-      ? (mergedConfig as BedrockOpenAICompatGenerationOptions).service_tier
-      : undefined;
+    const ergo = isBedrockErgoModel(this.modelName, mergedConfig.inferenceModelType);
+    if (ergo) {
+      omitErgoUnsupportedFields(params);
+    }
+    const ergoTier = ergo ? mergedConfig.service_tier : undefined;
+    const grok = isBedrockGrokRuntimeProfile(this.modelName);
+    const grok47 = grok && this.modelName.endsWith('grok-4.7');
+    const grokTier = grok47 ? mergedConfig.service_tier : undefined;
     if (grokTier !== undefined) {
       if (grokTier !== 'default' && grokTier !== 'priority' && grokTier !== 'flex') {
         throw new Error(
@@ -2835,46 +2732,38 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
 
     logger.debug('Calling Amazon Bedrock API', { params });
 
-    const cache = await getCache();
+    // Include the empty header set too: older entries may have used any guardrail.
+    const guardrailHeaders = this.getGuardrailSettings(mergedConfig);
+    const store =
+      isCacheEnabled() && !shouldBustProviderCache(context) ? await getCache() : undefined;
     const region = this.getRegion();
+    let prepared;
+    try {
+      prepared = await prepareClientForCache(await this.getBedrockInstance(), store);
+    } catch (err) {
+      return invokeModelError(err);
+    }
+    const { client, cache } = prepared;
     const cacheKey = `bedrock:${this.modelName}:${region}:${createBedrockCacheKeyHash({
-      config: this.config,
-      params,
+      params: ergoTier ? { params, serviceTier: ergoTier } : params,
       region,
+      guardrailHeaders,
     })}`;
 
-    const useCache = isCacheEnabled() && !shouldBustProviderCache(context);
-    let body = useCache ? await cache.get<string>(cacheKey) : undefined;
-    const cached = Boolean(body);
-    if (!body) {
-      try {
-        const bedrockInstance = await this.getBedrockInstance();
-        const response = await bedrockInstance.invokeModel({
-          modelId: this.modelName,
-          ...(this.config.guardrailIdentifier
-            ? { guardrailIdentifier: String(this.config.guardrailIdentifier) }
-            : {}),
-          ...(this.config.guardrailVersion
-            ? { guardrailVersion: String(this.config.guardrailVersion) }
-            : {}),
-          ...(this.config.trace ? { trace: this.config.trace } : {}),
-          accept: 'application/json',
-          contentType: 'application/json',
-          body: JSON.stringify(params),
-        });
-        body = new TextDecoder().decode(response.body);
-      } catch (err) {
-        return { error: `Bedrock API invoke model error: ${String(err)}` };
+    const parseOutput = (output: any): ProviderResponse => {
+      const action = output?.['amazon-bedrock-guardrailAction'];
+      if (guardrailHeaders.guardrailIdentifier && action !== 'NONE' && action !== 'INTERVENED') {
+        return missingGuardrailResult('amazon-bedrock-guardrailAction');
       }
-      if (useCache) {
-        try {
-          await cache.set(cacheKey, body);
-        } catch (err) {
-          logger.error(`Failed to cache response: ${String(err)}`);
-        }
-      }
-    }
-    try {
+      return {
+        ...(ergo && getChatFinishFields(output.choices?.[0], ERGO_EMPTY_LENGTH_ERROR)),
+        output: model.output(mergedConfig, output),
+        ...(action && { guardrails: { flagged: action === 'INTERVENED' } }),
+        ...(model === BEDROCK_MODEL.CLAUDE_MESSAGES && getRefusalDetails(output)),
+      };
+    };
+
+    const parseResponse = (body: string, returnedTier?: string): ProviderResponse => {
       const output = JSON.parse(body);
 
       let tokenUsage: Partial<TokenUsage> = {};
@@ -2934,55 +2823,66 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
         tokenUsage.numRequests = 1;
       }
 
-      // Claude and Nova prompt counts include cache reads and writes. Billing
-      // needs the API's uncached input count because cache tokens are priced separately.
-      const cacheReadInputTokens =
-        tokenUsage.completionDetails?.cacheReadInputTokens ??
-        (isBedrockGrokRuntimeProfile(this.modelName)
-          ? coerceStrToNum(output.usage?.prompt_tokens_details?.cached_tokens)
-          : coerceStrToNum(output.usage?.cache_read_input_tokens));
-      const billablePromptTokens =
-        model === BEDROCK_MODEL.CLAUDE_MESSAGES
-          ? coerceStrToNum(output.usage?.input_tokens ?? output.usage?.prompt_tokens)
-          : model === BEDROCK_MODEL.AMAZON_NOVA || model === BEDROCK_MODEL.AMAZON_NOVA_2
-            ? coerceStrToNum(output.usage?.inputTokens)
-            : isBedrockGrokRuntimeProfile(this.modelName) && tokenUsage.prompt !== undefined
-              ? Math.max(tokenUsage.prompt - (cacheReadInputTokens ?? 0), 0)
-              : tokenUsage.prompt;
+      const billable = getBillableInvokeTokens(model, tokenUsage, output.usage, ergo || grok);
+      const serviceTier = ergo
+        ? (returnedTier ?? output.service_tier ?? ergoTier)
+        : grok47
+          ? (output.service_tier ?? grokTier)
+          : undefined;
       const cost = calculateBedrockInvokeModelCost(
         this.modelName,
-        billablePromptTokens,
+        billable.prompt,
         tokenUsage.completion,
-        cacheReadInputTokens,
-        tokenUsage.completionDetails?.cacheCreationInputTokens ??
-          coerceStrToNum(
-            isBedrockGrokRuntimeProfile(this.modelName)
-              ? output.usage?.prompt_tokens_details?.cache_write_tokens
-              : output.usage?.cache_creation_input_tokens,
-          ),
+        billable.cacheReadInputTokens,
+        billable.cacheWriteInputTokens,
         getBedrockRuntimeBillingRegion(region, this.config.endpoint),
         coerceStrToNum(output.usage?.cache_creation?.ephemeral_1h_input_tokens),
-        grok47 && (output.service_tier ?? grokTier)
-          ? { type: output.service_tier ?? grokTier }
-          : undefined,
+        serviceTier ? { type: serviceTier } : undefined,
         mergedConfig,
       );
 
-      const result = {
-        output: model.output(mergedConfig, output),
-        tokenUsage,
-        cost,
-        ...(output['amazon-bedrock-guardrailAction']
-          ? {
-              guardrails: {
-                flagged: output['amazon-bedrock-guardrailAction'] === 'INTERVENED',
-              },
-            }
-          : {}),
-      };
-      return cached ? withResponseCacheMetadata(result, true) : result;
+      return { ...parseOutput(output), tokenUsage, cost };
+    };
+
+    const cachedResponse = await cache?.get(cacheKey);
+    if (cachedResponse) {
+      try {
+        return withResponseCacheMetadata(parseResponse(cachedResponse as string), true);
+      } catch {
+        logger.warn('Ignoring unreadable Bedrock InvokeModel cache entry');
+      }
+    }
+
+    let response;
+    try {
+      response = await client.invokeModel({
+        modelId: this.modelName,
+        ...guardrailHeaders,
+        accept: 'application/json',
+        contentType: 'application/json',
+        ...(ergoTier ? { serviceTier: ergoTier } : {}),
+        body: JSON.stringify(params),
+      });
     } catch (err) {
-      return { error: `API response error: ${String(err)}` };
+      return invokeModelError(err);
+    }
+
+    try {
+      const body = await response.body.transformToString();
+      const result = parseResponse(body, response.serviceTier);
+      if (cache && isCacheEnabled() && result.output != null) {
+        try {
+          await cache.set(cacheKey, body);
+        } catch (err) {
+          logger.error(`Failed to cache response: ${String(err)}`);
+        }
+      }
+      return result;
+    } catch (err) {
+      logger.error('Bedrock API response error', { error: String(err), response });
+      return {
+        error: `API response error: ${String(err)}: ${JSON.stringify(response)}`,
+      };
     }
   }
 }
