@@ -202,6 +202,29 @@ it('reports missing evaluations and skips config loading if only assertions fail
   ]);
 });
 
+it('uses the original range and repetition to identify the requested error', async () => {
+  const record = await create({
+    tests: ['hidden', 'intended', 'pending'].map((name) => ({ vars: { name } })),
+  });
+  record.runtimeOptions = { filterRange: '1:3', repeat: 2 };
+  await record.save();
+  await seed(record, ERROR, 1);
+  await retryCommand(record.id, flags);
+  expect(await record.getResults()).toMatchObject([
+    { testIdx: 1, success: true, response: { output: 'Hello intended' } },
+  ]);
+});
+
+it('preserves errors when a replacement config excludes a recorded pair', async () => {
+  const record = await create();
+  const id = await seed(record);
+  const config = override({ providers: ['echo'], tests: [{ ...testCase, providers: [] }] });
+  const target = vi.spyOn(EchoProvider.prototype, 'callApi');
+  await expect(retryCommand(record.id, { ...flags, config })).rejects.toThrow(/recorded ERROR/);
+  expect(target).not.toHaveBeenCalled();
+  expect(await getErrorResultIds(record.id)).toEqual([id]);
+});
+
 it('replays default, case and scenario prompt IDs in their saved columns', async () => {
   const prompts = [
     { id: 'other-id', raw: 'other text', label: 'Other' },

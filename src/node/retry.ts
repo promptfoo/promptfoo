@@ -1,5 +1,5 @@
 import chalk from 'chalk';
-import { and, eq, inArray } from 'drizzle-orm';
+import { inArray } from 'drizzle-orm';
 import cliState from '../cliState';
 import { getDb } from '../database/index';
 import { evalResultsTable } from '../database/tables';
@@ -7,8 +7,8 @@ import { evaluate } from '../evaluator';
 import logger from '../logger';
 import Eval from '../models/eval';
 import { notifyEvaluationChanged } from '../models/evalMutation';
+import EvalResult from '../models/evalResult';
 import { createShareableUrl, isSharingEnabled } from '../share';
-import { ResultFailureReason } from '../types/index';
 import { ConfigResolutionError, resolveConfigs } from '../util/config/load';
 import {
   filterProviders,
@@ -118,19 +118,7 @@ async function restoreJsonlOutputsAfterPersistenceFailure(
  * Gets all ERROR results from an evaluation and returns their IDs
  */
 export async function getErrorResultIds(evalId: string): Promise<string[]> {
-  const db = await getDb();
-
-  const errorResults = await db
-    .select({ id: evalResultsTable.id })
-    .from(evalResultsTable)
-    .where(
-      and(
-        eq(evalResultsTable.evalId, evalId),
-        eq(evalResultsTable.failureReason, ResultFailureReason.ERROR),
-      ),
-    )
-    .all();
-
+  const errorResults = await EvalResult.getErrorIndexRows(evalId);
   return errorResults.map((r) => r.id);
 }
 
@@ -353,8 +341,7 @@ async function retryWithConfig(
     `🔄 Running evaluation with resume mode to retry ${errorResultIds.length} test cases...`,
   );
 
-  // Enable resume mode so only the missing results will be evaluated
-  // Enable retry mode so getCompletedIndexPairs excludes ERROR results
+  // Retry only recorded errors that have no committed replacement.
   cliState.resume = true;
   cliState.retryMode = true;
   cliState._retryErrorResultIds = errorResultIds;
@@ -388,6 +375,10 @@ async function retryWithConfig(
     delay: effectiveDelay,
     eventSource: 'cli',
     restorePromptColumns: !cmdObj.config,
+    // Test indices include repetition and the saved range selection.
+    repeat: originalEval.runtimeOptions?.repeat ?? originalEval.config.evaluateOptions?.repeat,
+    filterRange:
+      originalEval.runtimeOptions?.filterRange ?? originalEval.config.evaluateOptions?.filterRange,
     showProgressBar: !cmdObj.verbose, // Show progress bar unless verbose mode
   };
 
