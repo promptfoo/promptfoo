@@ -366,6 +366,8 @@ The FedRAMP host (`gov.api.openai.com`) and OpenAI regional hosts (`us`, `eu`, `
 
 Provider `env` overrides take precedence over the corresponding process environment variables. For [Azure OpenAI](/docs/providers/azure/), use the Azure provider and its deployment-specific configuration.
 
+To call Z.AI GLM-5.4, StepFun Step 5, SubQ Savant 1.4, or a local Recursive Flint 1.1 server directly, see the [Chat Completions comparison](https://github.com/promptfoo/promptfoo/tree/main/examples/compare-chat-endpoints). Use `--filter-providers step-5` to run just Step 5 with `STEP_API_KEY`.
+
 For a runnable starting point, see the [`openai-compatible-gateway`](https://github.com/promptfoo/promptfoo/tree/main/examples/openai-compatible-gateway) example. [vLLM](/docs/providers/vllm/), [Llamafile](/docs/providers/llamafile/), and [LiteLLM](/docs/providers/litellm/) document setups for those servers.
 
 <details>

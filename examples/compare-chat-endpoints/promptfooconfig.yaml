@@ -1,0 +1,60 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Compare train selection across Chat Completions endpoints
+
+prompts:
+  - |
+    Pick the cheapest train that arrives by {{deadline}}, including that time.
+    A12 arrives at 09:10 and costs $38.
+    B30 arrives at 09:40 and costs $19.
+    C45 arrives at 10:00 and costs $12.
+    Return only the train code, or NONE if no train qualifies.
+
+providers:
+  - id: openai:chat:glm-5.4
+    config:
+      apiBaseUrl: https://api.z.ai/api/paas/v4
+      apiKeyEnvar: ZAI_API_KEY
+      omitDefaults: true
+      showThinking: false
+      passthrough:
+        reasoning_effort: low
+
+  - id: openai:chat:step-5
+    config:
+      apiBaseUrl: https://api.stepfun.ai/v1
+      apiKeyEnvar: STEP_API_KEY
+      omitDefaults: true
+      showThinking: false
+      passthrough:
+        reasoning_effort: low
+
+  - id: openai:chat:subq-savant-1.4
+    config:
+      apiBaseUrl: https://api.subq.ai/v1
+      apiKeyEnvar: SUBQ_API_KEY
+      temperature: 1
+      max_tokens: 16384
+      showThinking: false
+      passthrough:
+        reasoning_effort: low
+
+  - id: openai:chat:flint
+    config:
+      apiBaseUrl: http://127.0.0.1:30000/v1
+      apiKeyRequired: false
+      useDefaultApiKey: false
+      omitDefaults: true
+      max_tokens: 32768
+      showThinking: false
+
+tests:
+  - vars:
+      deadline: '09:40'
+    assert:
+      - type: equals
+        value: B30
+  - vars:
+      deadline: '09:00'
+    assert:
+      - type: equals
+        value: NONE
