@@ -356,12 +356,6 @@ class MetaProvider extends OpenAiChatCompletionProvider {
     return resolveMetaOpenAiUrl(this.config);
   }
 
-  // Meta has no concept of an OpenAI organization; suppress the header so a
-  // stray OPENAI_ORGANIZATION env var doesn't leak onto Meta requests.
-  override getOrganization(): undefined {
-    return undefined;
-  }
-
   protected override getMissingApiKeyErrorMessage(): string {
     return missingMetaApiKeyMessage(this.config);
   }
@@ -469,10 +463,6 @@ export class MetaResponsesProvider extends OpenAiResponsesProvider {
 
   override getApiUrl(): string {
     return resolveMetaOpenAiUrl(this.config);
-  }
-
-  override getOrganization(): undefined {
-    return undefined;
   }
 
   protected override getMissingApiKeyErrorMessage(): string {
