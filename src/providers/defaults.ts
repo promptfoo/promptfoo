@@ -1,9 +1,9 @@
 import { type EnvVarKey, getEnvString } from '../envars';
 import logger from '../logger';
 import { getAnthropicProviders } from './anthropic/defaults';
-import { AzureChatCompletionProvider } from './azure/chat';
 import { AzureEmbeddingProvider } from './azure/embedding';
 import { AzureModerationProvider } from './azure/moderation';
+import { createAzureDefaultTextProvider } from './azure/textDefaults';
 import { resolveProviderApiKey } from './credentials';
 import { getGoogleAiStudioEmbeddingProvider, getGoogleAiStudioProviders } from './google/ai.studio';
 import { AI_STUDIO_API_KEYS } from './google/auth';
@@ -105,7 +105,7 @@ async function getAlternativeTextProviders(
   if (!needsWebSearch && credentials.azureText) {
     const deploymentName = credentials.azureText;
 
-    const azureProvider = new AzureChatCompletionProvider(deploymentName, { env });
+    const azureProvider = createAzureDefaultTextProvider(deploymentName, env);
 
     return {
       gradingJsonProvider: azureProvider,
