@@ -9,7 +9,7 @@ description: Configure Groq's ultra-fast LLM inference API for high-performance 
 [OpenAI provider](/docs/providers/openai/) for shared configuration options and
 [Groq's compatibility guide](https://console.groq.com/docs/openai) for unsupported fields.
 
-Groq provides access to a wide range of models including reasoning models with chain-of-thought capabilities, multimodal models, and models with server-side built-in tools. See the [Groq Models documentation](https://console.groq.com/docs/models) for the current list of available models.
+Groq serves chat, reasoning, and multimodal models. See the [Groq Models documentation](https://console.groq.com/docs/models) for current availability.
 
 :::warning Model availability changes frequently
 
@@ -78,7 +78,7 @@ Key configuration options:
 - `service_tier`: Groq Chat Completions accepts `auto`, `on_demand` (the default), `flex`, or `performance`. `null` also uses Groq's default selection.
 - `reasoning_format`: For reasoning models, controls how reasoning is presented. Options: `'parsed'` (separate field), `'raw'` (with think tags), `'hidden'` (no reasoning shown). Note: `parsed` or `hidden` required when using JSON mode or tool calls.
 - `include_reasoning`: For GPT-OSS models, set to `false` to hide reasoning output (default: `true`)
-- `reasoning_effort`: For reasoning models, controls the level of reasoning effort. Options: `'low'`, `'medium'`, `'high'` for GPT-OSS models; `'none'` (the default), `'low'`, `'medium'`, `'high'` for Qwen 3.8 27B; `'low'`, `'medium'`, `'high'`, `'xhigh'` (the default) for Muse Spark Open
+- `reasoning_effort`: For reasoning models, controls the level of reasoning effort. Options: `'low'`, `'medium'`, `'high'` for GPT-OSS models; `'none'`, `'default'`, `'low'`, `'medium'`, `'high'` for Qwen 3.8 27B; `'low'`, `'medium'`, `'high'`, `'xhigh'` (the default) for Muse Spark Open
 - `stop`: Up to 4 sequences where the API will stop generating further tokens
 - `tool_choice`: Controls tool usage ('none', 'auto', 'required', or specific tool)
 - `tools`: List of tools (functions) the model may call (max 128)
@@ -273,7 +273,7 @@ For **other reasoning models** (e.g., Qwen), use `reasoning_format`:
 
 Note: When using JSON mode or tool calls with `reasoning_format`, only `parsed` or `hidden` formats are supported.
 
-Qwen 3.8 27B answers without reasoning unless you set `reasoning_effort` to `low`, `medium`, or `high`:
+For Qwen 3.8 27B, `none` explicitly disables reasoning and `default` follows [Groq's current behavior](https://console.groq.com/docs/reasoning), which also returns no reasoning tokens. To enable reasoning, set `reasoning_effort` to `low`, `medium`, or `high`:
 
 ```yaml
 providers:
