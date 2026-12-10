@@ -131,3 +131,46 @@ describe('METEOR matching', () => {
     },
   );
 });
+
+describe('bounded METEOR reference scoring', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    [`cat${'.'.repeat(50_000)}`, 'cat', 0.5],
+    ['cat', `cat${'.'.repeat(50_000)}`, 0.5],
+    [`cat${'.'.repeat(50_000)}!`, 'cat!', 0],
+  ] as const)(
+    'handles long punctuation runs without stripping internal periods',
+    async (candidate, reference, expected) => {
+      expect((await score(candidate, reference)).score).toBe(expected);
+    },
+  );
+
+  it('bounds concurrent WordNet lookups across references', async () => {
+    const { WordNet } = await import('natural');
+    let active = 0;
+    let maximum = 0;
+    const lookup = vi.spyOn(WordNet.prototype, 'lookup').mockImplementation((_word, callback) => {
+      active++;
+      maximum = Math.max(maximum, active);
+      setImmediate(() => {
+        active--;
+        callback([]);
+      });
+    });
+    const result = await score('candidate', Array<string>(100).fill('unrelated'));
+    expect(result.score).toBe(0);
+    expect(lookup).toHaveBeenCalledTimes(100);
+    expect(maximum).toBe(1);
+  });
+
+  it('finds the best reference beyond the JavaScript argument limit', async () => {
+    const references = Array<string>(200_000).fill('cat');
+    references[references.length - 1] = 'cat cat';
+    const result = await score('cat cat', references);
+    expect(result.pass).toBe(true);
+    expect(result.score).toBe(0.9375);
+  });
+});

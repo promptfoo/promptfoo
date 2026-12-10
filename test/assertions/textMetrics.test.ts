@@ -369,3 +369,9 @@ describe('word count', () => {
     await expect(grade({ type: 'word-count', value }, 'two words')).rejects.toThrow(reason);
   });
 });
+
+it('finds the best GLEU reference beyond the JavaScript argument limit', () => {
+  const references = Array<string>(200_000).fill('dog');
+  references[references.length - 1] = 'cat';
+  expect(calculateGleuScore('cat', references)).toBe(1);
+});
