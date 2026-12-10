@@ -1,6 +1,3 @@
-import fs from 'fs/promises';
-import path from 'path';
-
 import async from 'async';
 import cliState from '../cliState';
 import { getEnvInt } from '../envars';
@@ -42,7 +39,6 @@ import invariant from '../util/invariant';
 import { getNunjucksEngine } from '../util/templates';
 import { sleep } from '../util/time';
 import { transform } from '../util/transform';
-import { loadYaml } from '../util/yamlLoad';
 import { handleAgentRubric } from './agentRubric';
 import { handleAnswerRelevance } from './answerRelevance';
 import { AssertionsResult } from './assertionsResult';
@@ -104,6 +100,7 @@ import {
   coerceString,
   getFinalTest,
   processFileReference,
+  resolveAssertionFileUrl,
   resolveJavaScriptFileFunction,
 } from './utils';
 import { handleWebhook } from './webhook';
@@ -431,7 +428,7 @@ async function runAssertionInternal({
   const { cost, logProbs, output: originalOutput } = providerResponse;
   let output = originalOutput;
 
-  invariant(assertion.type, `Assertion must have a type: ${JSON.stringify(assertion)}`);
+  invariant(assertion.type, 'Assertion must have a type');
 
   if (assertion.transform) {
     output = await transform(assertion.transform, output, {
@@ -474,22 +471,18 @@ async function runAssertionInternal({
   type ValueFromScriptType = string | boolean | number | GradingResult | object | undefined;
   let renderedValue = assertion.value;
   let valueFromScript: ValueFromScriptType;
+  const baseType = getAssertionBaseType(assertion);
+  const loadValue = (reference: string) => {
+    const value = processFileReference(reference);
+    const graded =
+      MODEL_GRADED_ASSERTION_TYPES.has(baseType) || baseType === 'g-eval' || baseType === 'pi';
+    return typeof value === 'string' && graded ? nunjucks.renderString(value, resolvedVars) : value;
+  };
   const scriptFailure = (reason: string): GradingResult =>
     applyAssertionWeight({ pass: false, score: 0, reason, assertion }, assertion.weight);
   if (typeof renderedValue === 'string') {
     if (renderedValue.startsWith('file://')) {
-      const basePath = cliState.basePath || '';
-      const fileRef = renderedValue.slice('file://'.length);
-      let filePath = fileRef;
-      let functionName: string | undefined;
-
-      if (fileRef.includes(':')) {
-        const colonIndex = fileRef.indexOf(':');
-        filePath = fileRef.slice(0, colonIndex);
-        functionName = fileRef.slice(colonIndex + 1);
-      }
-
-      filePath = path.resolve(basePath, filePath);
+      const { filePath, functionName } = resolveAssertionFileUrl(renderedValue);
 
       if (isJavascriptFile(filePath)) {
         // Load errors (missing file or export) are config mistakes and still throw.
@@ -517,7 +510,7 @@ async function runAssertionInternal({
           return scriptFailure((error as Error).message);
         }
       } else {
-        renderedValue = processFileReference(renderedValue);
+        renderedValue = loadValue(renderedValue);
       }
     } else if (isPackagePath(renderedValue)) {
       const basePath = cliState.basePath || '';
@@ -544,7 +537,7 @@ async function runAssertionInternal({
     renderedValue = renderedValue.map((v) => {
       if (typeof v === 'string') {
         if (v.startsWith('file://')) {
-          return processFileReference(v);
+          return loadValue(v);
         }
         return nunjucks.renderString(v, resolvedVars);
       }
@@ -556,7 +549,6 @@ async function runAssertionInternal({
   // Script assertion types (javascript, python, ruby) interpret renderedValue as code to execute
   // All other types should use the script output as the comparison value
   const SCRIPT_RESULT_ASSERTIONS = new Set(['javascript', 'python', 'ruby']);
-  const baseType = getAssertionBaseType(assertion);
 
   if (valueFromScript !== undefined && !SCRIPT_RESULT_ASSERTIONS.has(baseType)) {
     // Validate the script result type - only javascript/python/ruby can return functions
@@ -568,12 +560,15 @@ async function runAssertionInternal({
       );
     }
 
-    // Validate the script didn't return boolean or GradingResult
-    // These are only valid for javascript/python/ruby assertion types
-    if (typeof valueFromScript === 'boolean') {
+    // Boolean results are also valid JSON Schemas for JSON assertions.
+    if (
+      typeof valueFromScript === 'boolean' &&
+      baseType !== 'is-json' &&
+      baseType !== 'contains-json'
+    ) {
       throw new Error(
         `Script for "${assertion.type}" assertion returned a boolean. ` +
-          `Only javascript/python/ruby assertion types can return boolean values. ` +
+          `Only javascript/python/ruby, is-json, and contains-json assertion types can return boolean values. ` +
           `For other assertion types, return the expected value (string, number, array, or object).`,
       );
     }
@@ -900,8 +895,10 @@ export async function runCompareAssertion(
   // The matcher needs options and vars, not the assertion list. A runtime assertion can
   // contain a provider with a circular SDK client, which getFinalTest cannot deep-clone.
   test = getFinalTest({ ...test, assert: undefined }, assertion);
+  const resolvedVars = context?.vars ?? test.vars ?? {};
+  const renderedCriteria = nunjucks.renderString(assertion.value, resolvedVars);
   const comparisonResults = await matchesSelectBest(
-    assertion.value,
+    renderedCriteria,
     outputs,
     test.options,
     test.vars,
@@ -917,20 +914,14 @@ export async function runCompareAssertion(
   };
   return comparisonResults.map((result) => ({
     ...result,
+    ...(renderedCriteria !== assertion.value && {
+      metadata: {
+        ...result.metadata,
+        renderedAssertionValue: renderedCriteria,
+      },
+    }),
     assertion: safeAssertion,
   }));
-}
-
-export async function readAssertions(filePath: string): Promise<Assertion[]> {
-  try {
-    const assertions = loadYaml(await fs.readFile(filePath, 'utf-8')) as Assertion[];
-    if (!Array.isArray(assertions) || assertions[0]?.type === undefined) {
-      throw new Error('Assertions file must be an array of assertion objects');
-    }
-    return assertions;
-  } catch (err) {
-    throw new Error(`Failed to read assertions from ${filePath}:\n${err}`);
-  }
 }
 
 // These exports are used by the node.js package (index.ts)

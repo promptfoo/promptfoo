@@ -5,11 +5,13 @@ Import the input schemas, inferred input types, and JSON Schema documents from
 The schemas apply no defaults, load no files, resolve no templates, and initialize
 no SDKs. JSON Schema export fails if a type cannot be represented.
 
+See [custom code providers](./customCode.md) for JavaScript, TypeScript, Python, Go, Ruby, and exec.
+
 ## Gemini GenerateContent
 
 `GeminiProviderOptionsInputSchema` pairs configuration with these provider IDs:
 
-- `google:gemini-*` and `palm:gemini-*` for AI Studio.
+- `google:gemini-*` and `google:chat:gemini-*` for AI Studio, with `palm:` as an alias.
 - `vertex:gemini-*` and `vertex:chat:gemini-*` for Vertex Gemini.
 
 The union validates the service-specific configuration even when the other branch
@@ -29,12 +31,15 @@ Executable callback functions and SDK auth clients belong to runtime configurati
 Image generation, video, Live, embeddings, Interactions, and non-Gemini Vertex
 models are outside this contract. Model IDs dispatched to those APIs by the current
 factory are excluded, including implicit Omni, Robotics, transcription, Live Translate and native
-image routes. `google:chat:<model>` is not a supported GenerateContent alias in the
-current factory. Future routing changes must update these route tests.
+image routes. Current Gemini text shorthand accepts GenerateContent configuration
+and selects Interactions for compatible requests. Use `:chat:` to pin GenerateContent.
 
 Tool files can be specified directly (e.g. `file://tools.json`) or selected by a
 template (e.g. `{{ toolFile }}`), individually or in a list. The provider renders
 these references at runtime before loading the files.
+
+OpenAI-format function tools may include `function.strict`; the provider drops it
+when converting them to Gemini function declarations.
 
 Embedded MCP uses the client-only contract; standalone provider transforms and
 `defaultArgs` are not accepted. Set `enabled: true` to enable the runtime client.

@@ -47,17 +47,17 @@ it('bundles the METEOR assertion without installing Natural', async () => {
   }
 });
 
-it('loads the installed Natural modules after consumer Webpack bundling', async () => {
+it('resolves both Natural components from a relocated Webpack bundle', async () => {
   await withWebpackBundle<typeof import('../../src/assertions/meteor')>(
     new URL('../../src/assertions/meteor.ts', import.meta.url),
     async ({ handleMeteorAssertion }) => {
       const result = await handleMeteorAssertion({
         assertion: { type: 'meteor' },
-        outputString: 'running jumped tests',
-        renderedValue: 'runs jumping test',
+        outputString: 'Leaning towards sleeping.',
+        renderedValue: 'tendency toward sleep',
         inverse: false,
       } as AssertionParams);
-      expect(result).toMatchObject({ pass: true, score: 0.9814814814814815 });
+      expect(result).toMatchObject({ pass: true, score: 53 / 54 });
     },
   );
 });

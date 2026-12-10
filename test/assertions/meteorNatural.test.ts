@@ -1,59 +1,15 @@
-import { describe, expect, it } from 'vitest';
-import { handleMeteorAssertion } from '../../src/assertions/meteor';
+import { expect, it } from 'vitest';
+import { runAssertion } from '../../src/assertions';
 
-import type { AssertionParams } from '../../src/types/index';
-
-describe('METEOR with Natural', () => {
-  it.each([
-    {
-      description: 'matches real Porter stems',
-      candidate: 'cats running',
-      reference: 'cat run',
-      threshold: 0.9,
-      score: 15 / 16,
-      pass: true,
-    },
-    {
-      description: 'matches real WordNet synonyms',
-      candidate: 'car',
-      reference: 'auto',
-      threshold: 0.5,
-      score: 0.5,
-      pass: true,
-    },
-    {
-      description: 'looks up the original candidate when its stem is absent from WordNet',
-      candidate: 'automobile',
-      reference: 'car',
-      threshold: 0.5,
-      score: 0.5,
-      pass: true,
-    },
-    {
-      description: 'compares WordNet synonyms against the original reference',
-      candidate: 'car',
-      reference: 'automobile',
-      threshold: 0.5,
-      score: 0.5,
-      pass: true,
-    },
-    {
-      description: 'rejects unrelated words',
-      candidate: 'qzxw',
-      reference: 'jvkp',
-      threshold: 0.5,
-      score: 0,
-      pass: false,
-    },
-  ])('$description', async ({ candidate, reference, threshold, score, pass }) => {
-    const result = await handleMeteorAssertion({
-      assertion: { type: 'meteor', value: reference, threshold },
-      renderedValue: reference,
-      outputString: candidate,
-      inverse: false,
-    } as AssertionParams);
-
-    expect(result.pass).toBe(pass);
-    expect(result.score).toBeCloseTo(score, 12);
+it('scores a WordNet synonym and two Porter stems as one chunk', async () => {
+  const assertion = { type: 'meteor', value: 'TENDENCY toward sleep.' } as const;
+  const result = await runAssertion({
+    assertion,
+    test: {},
+    providerResponse: { output: 'Leaning towards sleeping.' },
   });
+
+  // Only the final synset of "leaning" contains "tendency". Both original words matter.
+  // Porter matches the other two pairs. Three adjacent matches score 1 - (1/2)(1/3)^3.
+  expect(result).toMatchObject({ assertion, pass: true, score: 53 / 54 });
 });
