@@ -5,6 +5,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { VERTEX_RESPONSES_SHORTHAND_IDS } from '../../src/contracts/providerConfig/vertexResponsesModel';
 import { loadApiProvider, loadApiProviders } from '../../src/providers';
 import {
+  CohereChatCompletionProvider,
+  CohereEmbeddingProvider,
+  CohereTranscriptionProvider,
+} from '../../src/providers/cohere';
+import {
   getGoogleProviderRoute,
   isFoundationModelProvider,
   usesGenerateContentApi,
@@ -36,6 +41,27 @@ import { mockHttp } from './mockHttp';
 import type { ProviderOptions } from '../../src/types/providers';
 
 vi.mock('../../src/telemetry');
+
+describe('Cohere routing', () => {
+  it.each([
+    ['cohere:transcription', 'cohere-transcribe-2.0'],
+    ['cohere:transcription:cohere-transcribe-2.0-nano', 'cohere-transcribe-2.0-nano'],
+    ['cohere:transcription:future:model', 'future:model'],
+  ])('routes %s to the transcription API', async (id, model) => {
+    const provider = await loadApiProvider(id);
+    expect(provider).toBeInstanceOf(CohereTranscriptionProvider);
+    expect(provider.id()).toBe(`cohere:transcription:${model}`);
+  });
+
+  it.each([
+    ['cohere:command-a-03-2025', CohereChatCompletionProvider],
+    ['cohere:chat:command-a-03-2025', CohereChatCompletionProvider],
+    ['cohere:embedding:embed-english-v3.0', CohereEmbeddingProvider],
+    ['cohere:embeddings:embed-english-v3.0', CohereEmbeddingProvider],
+  ] as const)('preserves the existing route for %s', async (id, Provider) => {
+    expect(await loadApiProvider(id)).toBeInstanceOf(Provider);
+  });
+});
 
 describe('Bedrock Runtime OpenAI API routing', () => {
   it.each([
