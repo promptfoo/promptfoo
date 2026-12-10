@@ -1813,7 +1813,7 @@ describe('OpenAI text API routing', () => {
 });
 
 vi.mock('../../src/providers/transformersAvailability', () => ({
-  loadTransformers: vi.fn().mockResolvedValue({}),
+  loadTransformers: async () => ({}),
 }));
 it.each(['transformers', 'transformers.js'])(
   'routes %s:text-classification to the local classifier',
