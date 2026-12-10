@@ -24,12 +24,12 @@ assert:
     value: output[5:10] == 'Hello'
 ```
 
-You may also return a number, which will be treated as a score:
+You may also return a number as the score. This example scales the score up to 1.0 at 20 characters.
 
 ```yaml
 assert:
   - type: python
-    value: math.log10(len(output)) * 10
+    value: min(len(output) / 20, 1.0)
 ```
 
 ## Multiline functions
