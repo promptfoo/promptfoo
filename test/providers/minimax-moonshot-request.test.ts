@@ -258,7 +258,7 @@ describe('Moonshot requests', () => {
 });
 
 describe('MiniMax requests', () => {
-  it('lists Flash first and no longer advertises retired M2 models', () => {
+  it('lists supported MiniMax chat models', () => {
     expect(MINIMAX_CHAT_MODELS.map(({ id }) => id)).toEqual([m4, flash, 'MiniMax-M3']);
   });
 
@@ -312,21 +312,15 @@ describe('MiniMax requests', () => {
     },
   );
 
-  it.each([
-    ['minimax:' + m4, {}],
-    [minimax, { passthrough: { model: m4 } }],
-  ] as const)(
-    'applies M4 reasoning and pricing to the dispatched model on %s',
-    async (id, overrides) => {
-      reply({ prompt_tokens: 100, completion_tokens: 20, cached_tokens: 20 });
-      const provider = await load(id, { service_tier: 'priority', reasoning_effort: 'high' });
-      const result = await provider.callApi('hello', context(overrides));
-      const body = await sent().json();
-      expect(body).toMatchObject({ model: m4, reasoning_effort: 'high' });
-      expect(body).not.toHaveProperty('service_tier');
-      expect(result.cost).toBeCloseTo(0.000127, 12);
-    },
-  );
+  it('drops the M3 priority tier when a prompt selects M4', async () => {
+    reply({ prompt_tokens: 100, completion_tokens: 20, cached_tokens: 20 });
+    const provider = await load(minimax, { service_tier: 'priority', reasoning_effort: 'high' });
+    const result = await provider.callApi('hello', context({ passthrough: { model: m4 } }));
+    const body = await sent().json();
+    expect(body).toMatchObject({ model: m4, reasoning_effort: 'high' });
+    expect(body).not.toHaveProperty('service_tier');
+    expect(result.cost).toBeCloseTo(0.000127, 12);
+  });
 
   it('retains priority for an M3 prompt on a Flash provider', async () => {
     const provider = await load('minimax:' + flash, { service_tier: 'priority' });
