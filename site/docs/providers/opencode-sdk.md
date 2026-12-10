@@ -17,25 +17,21 @@ When you omit `provider_id` and `model`, OpenCode selects the model using its ow
 
 ## Installation
 
-The OpenCode SDK provider requires both the OpenCode CLI and the SDK package.
+Install the SDK in the project that runs your evals. Default npm installs and the Promptfoo Docker image omit it. If you previously relied on the bundled SDK, add it to your project or custom image.
 
 ### 1. Install OpenCode CLI
 
-```bash
-curl -fsSL https://opencode.ai/install | bash
-```
-
-Or via other package managers - see [opencode.ai](https://opencode.ai) for options.
+If Promptfoo starts a local server, [install the OpenCode CLI](https://opencode.ai/docs/) and make it available on `PATH`. You can skip this step when connecting to an existing server with `baseUrl`.
 
 ### 2. Install SDK Package
 
 ```bash
-npm install @opencode-ai/sdk
+npm install promptfoo @opencode-ai/sdk@^1.19.6
 ```
 
 :::note
 
-Promptfoo treats the SDK package as an optional runtime dependency, so it only needs to be installed if you want to use the OpenCode SDK provider.
+SDK 1.19.6 pins an older Windows launcher. In npm projects, add `"overrides": { "@opencode-ai/sdk": { "cross-spawn": "^7.1.2" } }` to your root `package.json` before installing. Verify the result with `npm ls cross-spawn`. Promptfoo's own overrides do not carry over to your project.
 
 :::
 
@@ -204,7 +200,7 @@ When enabling write/edit/bash tools, consider how you will reset files after eac
 | `hostname`                | string            | Server hostname when starting a new server                                 | `127.0.0.1`                            |
 | `port`                    | number            | Server port when starting a new server                                     | Auto-select                            |
 | `timeout`                 | number            | Server startup timeout in milliseconds                                     | `30000`                                |
-| `log_level`               | string            | OpenCode server log level (`debug`, `info`, `warn`, `error`, `off`)        | Provider default                       |
+| `log_level`               | string            | `debug`, `info`, `warn`, `error`, or `off` (server default)                | Provider default                       |
 | `working_dir`             | string            | Directory for file operations and read-only default tools                  | Temporary directory                    |
 | `copy_working_dir`        | boolean \| string | Fresh copy of `working_dir` per eval step ([details][isolated-workspaces]) | false                                  |
 | `workspace`               | string            | Workspace identifier for workspace-aware OpenCode requests                 | None                                   |

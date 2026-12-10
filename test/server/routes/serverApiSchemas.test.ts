@@ -5,12 +5,15 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { VERSION } from '../../../src/constants';
+import { getDb } from '../../../src/database';
+import { configsTable } from '../../../src/database/tables';
 import { cloudConfig } from '../../../src/globalConfig/cloud';
 import { runDbMigrations } from '../../../src/migrate';
 import Eval, * as evaluations from '../../../src/models/eval';
 import * as defaults from '../../../src/providers/defaults';
 import { createApp } from '../../../src/server/server';
 import telemetry from '../../../src/telemetry';
+import { ConfigSchemas } from '../../../src/types/api/configs';
 import * as database from '../../../src/util/database';
 import * as transport from '../../../src/util/fetch/index';
 import { createCompletedPrompt, createEvaluateResult } from '../../factories/eval';
@@ -34,6 +37,58 @@ afterEach(() => {
   cloudConfig.delete();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
+});
+
+it('uses default targets when the server has no provider config', async () => {
+  await api
+    .get('/api/providers/config-status')
+    .expect(200, { success: true, data: { hasCustomConfig: false } });
+});
+
+it('rejects invalid config saves and returns the private payload only for the selected ID and type', async () => {
+  const root = '/api/configs';
+  const post = (body: object) => api.post(root).send(body);
+  const config = { prompts: ['Hello {{name}}'], env: { API_KEY: 'config-canary' } };
+  const selected = { name: 'Selected', type: 'eval', config };
+  await (await getDb()).delete(configsTable);
+  for (const patch of [
+    { name: undefined },
+    { name: '' },
+    { type: undefined },
+    { config: undefined },
+    { config: null },
+  ]) {
+    const { body } = await post({ ...selected, ...patch }).expect(400);
+    expect(body.error).toContain(Object.keys(patch)[0]);
+  }
+  await api.get(root).expect(200, { configs: [] });
+  await api.get(root + '?type=').expect(400);
+
+  await post({ name: 'First', type: 'eval', config: {} }).expect(200);
+  await post({ name: 'Attack', type: 'redteam', config: { env: config.env } }).expect(200);
+  const created = await post(selected).expect(200);
+  expect(created.text).not.toContain('config-canary');
+  const saved = ConfigSchemas.Create.Response.parse(created.body);
+  const list = await api.get(root).expect(200);
+  const { configs } = ConfigSchemas.List.Response.parse(list.body);
+  expect(configs).toHaveLength(3);
+  expect(configs).toContainEqual(
+    expect.objectContaining({ ...saved, type: 'eval', name: 'Selected' }),
+  );
+  expect(configs).toContainEqual(expect.objectContaining({ type: 'redteam', name: 'Attack' }));
+  expect(list.text).not.toContain('config-canary');
+  for (const [suffix, schema] of [
+    ['?type=redteam', ConfigSchemas.List.Response],
+    ['/redteam', ConfigSchemas.ListByType.Response],
+  ] as const) {
+    const filtered = await api.get(root + suffix).expect(200);
+    expect(schema.parse(filtered.body).configs).toMatchObject([{ name: 'Attack' }]);
+    expect(filtered.text).not.toContain('config-canary');
+  }
+  const detail = await api.get(root + '/eval/' + saved.id).expect(200);
+  expect(ConfigSchemas.Get.Response.parse(detail.body)).toMatchObject({ ...saved, ...selected });
+  await api.get(root + '/redteam/' + saved.id).expect(404, { error: 'Config not found' });
+  await api.get(root + '/unknown').expect(200, { configs: [] });
 });
 
 it('reports the installed version on the local health endpoint', async () => {
