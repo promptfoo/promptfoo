@@ -235,7 +235,10 @@ describe('Hugging Face single-input inference', () => {
         options: { config: options },
       });
       reply(values);
-      expect(await embedder.callEmbeddingApi!(inputs)).toEqual({ embedding: vector });
+      expect(await embedder.callEmbeddingApi!(inputs)).toEqual({
+        embedding: vector,
+        cached: false,
+      });
       await routed({ inputs, options });
     },
   );
@@ -296,7 +299,10 @@ describe('Hugging Face token classification labels', () => {
     },
   ])('keeps the highest score per label for $shape', async ({ data, classification }) => {
     reply(data);
-    expect(await tokens.callClassificationApi('Alice visits Paris')).toEqual({ classification });
+    expect(await tokens.callClassificationApi('Alice visits Paris')).toEqual({
+      classification,
+      cached: false,
+    });
   });
 
   it('preserves labels that are also object property names', async () => {
