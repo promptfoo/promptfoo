@@ -96,7 +96,7 @@ assert:
 
 The `not-classifier` type inverts the result of the classifier. In this case, the starpii model is trained to detect PII, but we want to assert that the LLM output is _not_ PII. So, we invert the classifier to accept values that are _not_ PII.
 
-Provider errors and empty classification results fail both `classifier` and `not-classifier` with a score of `0`. They are grader failures, so negation does not turn them into passes, even when `value` specifies a label.
+Provider errors, empty classification results, and malformed scores fail both `classifier` and `not-classifier` with a score of `0`. Scores must be finite numbers between `0` and `1` in a label-to-score object. These are grader failures, so negation does not turn them into passes, even when `value` specifies a label.
 
 A token classifier that finds no entities is different. `huggingface:token-classification` reports that it ran and detected no labels, so every label scores `0` and the assertion is graded on that score: the `not-classifier` check above passes. A custom provider can report the same by returning `noLabelsDetected: true` with an empty `classification`.
 

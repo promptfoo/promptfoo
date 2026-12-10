@@ -35,32 +35,35 @@ export async function matchesClassification(
       : finalProvider.callClassificationApi(output),
   );
 
-  const scores = Object.values(resp.classification ?? {});
-  // No scores means no verdict, unless the provider confirms that it ran and detected no labels.
-  if (
-    !resp.classification ||
-    (scores.length === 0 && (resp.noLabelsDetected !== true || Boolean(resp.error)))
-  ) {
-    const failure = graderFail(
-      resp.error ||
-        (resp.classification
-          ? 'No classification scores returned'
-          : 'Unknown error fetching classification'),
-      resp.tokenUsage,
-    );
+  const fail = (reason: string) => {
+    const failure = graderFail(reason, resp.tokenUsage);
     return {
       ...failure,
       ...(resp.cached && { metadata: { ...failure.metadata, cachedResponse: true } }),
     };
+  };
+  const { classification } = resp;
+  if (resp.error || !classification) {
+    return fail(resp.error || 'Unknown error fetching classification');
   }
-
-  const maxScore = scores.length > 0 ? Math.max(...scores) : 0;
-  const score =
-    expected === undefined
-      ? maxScore
-      : Object.prototype.hasOwnProperty.call(resp.classification, expected)
-        ? resp.classification[expected]
-        : 0;
+  const invalid =
+    'Invalid classification scores: expected a label map of finite numbers between 0 and 1';
+  if (typeof classification !== 'object' || Array.isArray(classification)) {
+    return fail(invalid);
+  }
+  const entries = Object.entries(classification);
+  if (!entries.length && resp.noLabelsDetected !== true) {
+    return fail('No classification scores returned');
+  }
+  let score = 0;
+  for (const [label, value] of entries) {
+    if (!Number.isFinite(value) || value < 0 || value > 1) {
+      return fail(invalid);
+    }
+    if (expected === undefined || label === expected) {
+      score = Math.max(score, value);
+    }
+  }
   const pass = score >= threshold - Number.EPSILON;
   const subject =
     expected === undefined
