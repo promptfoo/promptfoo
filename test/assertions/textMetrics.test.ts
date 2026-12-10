@@ -369,3 +369,11 @@ describe('word count', () => {
     await expect(grade({ type: 'word-count', value }, 'two words')).rejects.toThrow(reason);
   });
 });
+
+it.each(['。', '．', '.。．'])('normalizes trailing full stops %s in either text', (suffix) => {
+  const sentence = '北京今天下雨';
+  expect(calculateGleuScore(sentence + suffix, [sentence])).toBe(1);
+  expect(calculateGleuScore(sentence, [sentence + suffix])).toBe(1);
+  expect(calculateGleuScore(suffix, [suffix])).toBe(0);
+  expect(calculateGleuScore('北京。今天下雨', [sentence])).toBe(0);
+});

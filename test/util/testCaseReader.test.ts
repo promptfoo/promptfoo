@@ -59,7 +59,10 @@ describe('local tabular test files', () => {
       [
         '\uFEFF" q ", __expected,__expected1,__expected2,__expected3,__prefix ,__suffix,__description,__metric,__threshold,__providerOutput',
         ' café ,"  equals:first\nline  \n",is-json,   ,fn:output.length > 1,<,>,scenario,quality,0,',
+        '',
         'second,blue,,contains:ed,,,,,,,red',
+        '',
+        '',
       ].join('\n'),
     );
     const target = createMockProvider({ response: { output: 'first\nline' } });
@@ -197,6 +200,18 @@ describe('structured test files', () => {
       { ...unnamed, description: 'Row #1' },
     ]);
   });
+
+  it.each(['json', 'jsonl'])(
+    'accepts a leading UTF-8 BOM in standalone and listed %s',
+    async (ext) => {
+      const rows = [{ vars: { x: 'a' } }, { vars: { x: 'b' } }];
+      const text =
+        ext === 'json' ? JSON.stringify(rows) : rows.map((row) => JSON.stringify(row)).join('\n');
+      const file = write('cases.' + ext, '\uFEFF' + text);
+      await expect(readTests(file)).resolves.toMatchObject(rows);
+      await expect(readTests([file])).resolves.toMatchObject(rows);
+    },
+  );
 
   it('numbers standalone JSONL rows across blanks and keeps descriptions from the file', async () => {
     const empty = { description: '', vars: { q: 'third' } };
