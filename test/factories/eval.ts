@@ -9,9 +9,14 @@ import {
   type PromptMetrics,
   ResultFailureReason,
 } from '../../src/types/index';
+import { createEmptyTokenUsage } from '../../src/util/tokenUsageUtils';
 import { createGradingResult } from './gradingResult';
-import { createProviderResponse, createRequiredTokenUsage, createTokenUsage } from './provider';
+import { createProviderResponse, createTokenUsage } from './provider';
 import { createAtomicTestCase, createPrompt } from './testSuite';
+
+function createResultTokenUsage() {
+  return Object.assign(createEmptyTokenUsage(), createTokenUsage());
+}
 
 export function createPromptMetrics(overrides: Partial<PromptMetrics> = {}): PromptMetrics {
   return {
@@ -67,7 +72,7 @@ export function createEvaluateResult(overrides: Partial<EvaluateResult> = {}): E
     gradingResult: createGradingResult(),
     namedScores: {},
     cost: 0,
-    tokenUsage: createRequiredTokenUsage(),
+    tokenUsage: createResultTokenUsage(),
     ...rest,
     prompt,
     promptId: promptIdOverride ?? prompt.raw,
@@ -79,7 +84,7 @@ export function createEvaluateStats(overrides: Partial<EvaluateStats> = {}): Eva
     successes: 1,
     failures: 0,
     errors: 0,
-    tokenUsage: createRequiredTokenUsage(),
+    tokenUsage: createResultTokenUsage(),
     ...overrides,
   };
 }
