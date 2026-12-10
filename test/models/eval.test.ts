@@ -610,6 +610,24 @@ describe('evaluator', () => {
       expect(JSON.stringify(evaluation.config)).toContain(gateway);
     });
 
+    it('exports stored traces and spans', async () => {
+      const evaluation = await EvalFactory.create();
+      const traceStore = new TraceStore();
+      const traceId = 'results-file-trace';
+      await traceStore.createTrace({
+        traceId,
+        evaluationId: evaluation.id,
+        testCaseId: 'test-case-id',
+      });
+      await traceStore.addSpans(traceId, [
+        { spanId: 'results-file-span', name: 'provider-call', startTime: 1 },
+      ]);
+
+      const { traces } = await evaluation.toResultsFile();
+
+      expect(traces).toMatchObject([{ traceId, spans: [{ spanId: 'results-file-span' }] }]);
+    });
+
     it('drops malformed trace-provider headers when exporting older evaluations', async () => {
       const evaluation = new Eval({
         tracing: {
@@ -750,6 +768,25 @@ describe('evaluator', () => {
       await expectPage(evaluation, { filterMode: 'passes', filters }, [1]);
       await expectPage(evaluation, { filterMode: 'failures', filters }, [0]);
       await expectPage(evaluation, { filterMode: 'errors', filters }, [2]);
+    });
+
+    it('matches literal metadata substrings with ASCII case folding', async () => {
+      const rows = [
+        { tag: 'gpt_4 100% marker\\%_ tail\\ x\0z' },
+        { tag: 'gptX4 1000 marker\\AB tail x' },
+        { tag: null },
+        {},
+      ];
+      const eval_ = await storedRows(rows.map((metadata) => ({ metadata })));
+
+      for (const value of ['GPT_4', '100%', 'marker\\%_', 'tail\\', 'X\0Z']) {
+        for (const [operator, expected] of [
+          ['contains', [0]],
+          ['not_contains', [1, 2, 3]],
+        ] as const) {
+          await expectPage(eval_, { filters: [metadata('tag', operator, value)] }, [...expected]);
+        }
+      }
     });
 
     it('combines metric filters with lowercase OR, AND and an independent search and mode', async () => {

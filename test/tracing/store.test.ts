@@ -1,7 +1,7 @@
-import { eq } from 'drizzle-orm';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { eq, inArray, sql } from 'drizzle-orm';
+import { beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { getDb } from '../../src/database';
-import { spansTable } from '../../src/database/tables';
+import { spansTable, tracesTable } from '../../src/database/tables';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import { TraceStore } from '../../src/tracing/store';
@@ -39,7 +39,9 @@ describe('TraceStore', () => {
     await store.createTrace(second);
     await store.createTrace(foreign);
     await store.createTrace({ ...foreign, traceId: 'order' });
-    await store.addSpans('order', [root, child]);
+    const nested = { spanId: 'query', parentSpanId: 'child', name: 'sql', startTime: 110 };
+    const sibling = { spanId: 'reply', parentSpanId: 'root', name: 'notify', startTime: 145 };
+    await store.addSpans('order', [root, child, nested, sibling]);
     await store.addSpans('retry', [retry]);
     await store.addSpans('foreign', [{ ...root, name: 'other request' }]);
 
@@ -47,7 +49,10 @@ describe('TraceStore', () => {
     expect(await db.select().from(spansTable).where(eq(spansTable.spanId, 'child'))).toMatchObject([
       { traceId: 'order', ...child },
     ]);
-    const expectedFirst = { ...first, spans: [root, child] };
+    const expectedFirst = { ...first, spans: [root, child, nested, sibling] };
+    // The depth limit must leave room for the later sibling in the span budget.
+    const visible = await store.getSpans('order', { maxDepth: 2, maxSpans: 3 });
+    expect(visible.map((s) => s.spanId)).toEqual(['root', 'child', 'reply']);
     const expectedSecond = { ...second, spans: [retry] };
     const traces = await store.getTracesByEvaluation(evaluation.id);
     expect(traces).toHaveLength(2);
@@ -124,5 +129,50 @@ describe('TraceStore', () => {
       store.addSpans(trace.traceId, [{ spanId: 'bad', name: null!, startTime: 0 }]),
     ).rejects.toThrow();
     expect(await store.getSpans(trace.traceId)).toEqual([]);
+  });
+
+  it('rolls back a failed prune and retains traces and spans at or after the cutoff on retry', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2025-01-31T00:00:00Z') });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const { id: evaluationId } = await Eval.create({}, []);
+    const db = await getDb();
+    const cutoff = Date.parse('2025-01-01T00:00:00Z');
+    const timestamps = {
+      'legacy-old': '2024-12-31 23:59:59',
+      'legacy-edge': '2025-01-01 00:00:00',
+      'legacy-new': '2025-01-01 00:00:01',
+      'numeric-old': cutoff - 1,
+      'numeric-edge': cutoff,
+      'numeric-new': cutoff + 1,
+    };
+    const span = { spanId: 'retention', name: 'lookup', startTime: 1 };
+    for (const [traceId, createdAt] of Object.entries(timestamps)) {
+      await store.createTrace({ traceId, evaluationId, testCaseId: traceId });
+      await store.addSpans(traceId, [span]);
+      await db.run(sql`UPDATE traces SET created_at = ${createdAt} WHERE trace_id = ${traceId}`);
+    }
+
+    await db.run(
+      sql`CREATE TRIGGER reject_prune BEFORE DELETE ON traces BEGIN SELECT RAISE(ABORT, 'reject prune'); END`,
+    );
+    try {
+      await expect(store.deleteOldTraces(30)).rejects.toThrow();
+      expect((await store.getTrace('numeric-old'))?.spans).toEqual([span]);
+    } finally {
+      await db.run(sql`DROP TRIGGER reject_prune`);
+    }
+
+    await store.deleteOldTraces(30);
+    const survivors = ['legacy-edge', 'legacy-new', 'numeric-edge', 'numeric-new'];
+    for (const table of [tracesTable, spansTable]) {
+      const rows = await db
+        .select({ id: table.traceId })
+        .from(table)
+        .where(inArray(table.traceId, Object.keys(timestamps)))
+        .orderBy(table.traceId);
+      expect(rows.map(({ id }) => id)).toEqual(survivors);
+    }
   });
 });

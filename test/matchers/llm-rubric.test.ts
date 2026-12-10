@@ -361,6 +361,11 @@ describe('matchesLlmRubric', () => {
   });
 });
 
+// Each image decodes to five bytes. The first costs 40 raw characters and
+// the second costs 30 after adding the PNG data URI prefix.
+const padded = { data: 'YWJjZGU='.padEnd(40), mimeType: 'image/png' };
+const bare = { data: 'MTIzNDU=' };
+
 describe('grading images with matchesLlmRubric', () => {
   const imageInstructions = expect.stringMatching(
     /attached image.*primary evidence.*do not infer.*demographics.*safety.*rubric failures.*user prompt.*base64/i,
@@ -378,9 +383,7 @@ describe('grading images with matchesLlmRubric', () => {
       { rubricPrompt, provider },
       {},
       undefined,
-      {
-        providerResponse: { output, images },
-      },
+      { providerResponse: { output, images } },
     );
   }
 
@@ -453,10 +456,34 @@ describe('grading images with matchesLlmRubric', () => {
       return send.mock.calls[0][0].json();
     }
 
+    it.each([
+      ['azure:responses:my-deployment', 'input_image'],
+      ['bedrock:responses:openai.gpt-5.5', 'input_image'],
+      ['openai:responses:gpt-5.5', 'input_image'],
+      ['google:gemini-3.8-flash', 'inlineData'],
+      ['palm:gemini-3.8-flash', 'inlineData'],
+      ['google:interactions:gemini-4-argon', 'inlineData'],
+      ['vertex:chat:claude-sonnet-4-5', 'image'],
+      ['bedrock:messages:anthropic.claude-haiku-4-5', 'image'],
+      ['anthropic:claude-sonnet-5', 'image'],
+      ['openai:chat:gpt-4o', 'image_url'],
+    ] as const)('uses the adapter image format for %s with a display alias', async (id, format) => {
+      const provider = await loadApiProvider(id, { options: { id: 'grader' } });
+      const call = vi.spyOn(provider, 'callApi').mockResolvedValue({ output });
+      await gradeImages(provider, images);
+      const [message] = JSON.parse(call.mock.calls[0][0]);
+      const image = (message.content ?? message.parts).at(-1);
+      if (format === 'inlineData') {
+        expect(image).toEqual(googleImage);
+      } else {
+        expect(image.type).toBe(format);
+      }
+    });
+
     it('applies the grading model, credentials and temperature to a YAML chat rubric with an image', async () => {
       send.mockResolvedValueOnce(Response.json(chatReply));
       const model = 'gpt-4o-mini';
-      const provider = { id: 'openai:' + model, config: { apiKey, temperature: 0.3 } };
+      const provider = { id: 'openai:chat:' + model, config: { apiKey, temperature: 0.3 } };
       const template =
         '- role: system\n  content: Return JSON.\n- role: user\n  content: "Grade this output: {{ output }}"';
       const result = await gradeImages(
@@ -483,49 +510,51 @@ describe('grading images with matchesLlmRubric', () => {
       expect(send.mock.calls[0][0].headers.get('Authorization')).toBe('Bearer grading-key');
     });
 
-    it.each(['openai:responses:gpt-5.4', 'azure:responses:deployment', 'bedrock:openai.gpt-5.5'])(
-      'sends existing and generated images to %s as Responses input',
-      async (id) => {
-        send.mockResolvedValueOnce(Response.json(responsesReply));
-        vi.stubEnv('AWS_BEARER_TOKEN_BEDROCK', apiKey);
-        const existing = 'data:image/webp;base64,ZXhpc3Rpbmc=';
-        const template = JSON.stringify([
+    it.each([
+      'openai:gpt-4o-mini',
+      'openai:responses:gpt-5.4',
+      'azure:responses:deployment',
+      'bedrock:openai.gpt-5.5',
+    ])('sends existing and generated images to %s as Responses input', async (id) => {
+      send.mockResolvedValueOnce(Response.json(responsesReply));
+      vi.stubEnv('AWS_BEARER_TOKEN_BEDROCK', apiKey);
+      const existing = 'data:image/webp;base64,ZXhpc3Rpbmc=';
+      const template = JSON.stringify([
+        system,
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Grade this output: {{ output }}' },
+            { type: 'image_url', image_url: { url: existing } },
+            {
+              type: 'image',
+              source: { type: 'base64', media_type: 'image/jpeg', data: 'cGhvdG8=' },
+            },
+          ],
+        },
+      ]);
+      vi.stubEnv('AZURE_OPENAI_API_HOST', 'resource.openai.azure.com');
+      const provider = await loadApiProvider(id, {
+        options: { config: { apiKey, region: 'us-east-1' } },
+      });
+      const result = await gradeImages(provider, images, template);
+      expect(result).toMatchObject(verdict);
+      expect(await sent()).toMatchObject({
+        input: [
           system,
           {
             role: 'user',
             content: [
-              { type: 'text', text: 'Grade this output: {{ output }}' },
-              { type: 'image_url', image_url: { url: existing } },
-              {
-                type: 'image',
-                source: { type: 'base64', media_type: 'image/jpeg', data: 'cGhvdG8=' },
-              },
+              { type: 'input_text', text: chatText },
+              { type: 'input_image', image_url: existing },
+              { type: 'input_image', image_url: 'data:image/jpeg;base64,cGhvdG8=' },
+              { type: 'input_text', text: imageInstructions },
+              responsesImage,
             ],
           },
-        ]);
-        vi.stubEnv('AZURE_OPENAI_API_HOST', 'resource.openai.azure.com');
-        const provider = await loadApiProvider(id, {
-          options: { config: { apiKey, region: 'us-east-1' } },
-        });
-        const result = await gradeImages(provider, images, template);
-        expect(result).toMatchObject(verdict);
-        expect(await sent()).toMatchObject({
-          input: [
-            system,
-            {
-              role: 'user',
-              content: [
-                { type: 'input_text', text: chatText },
-                { type: 'input_image', image_url: existing },
-                { type: 'input_image', image_url: 'data:image/jpeg;base64,cGhvdG8=' },
-                { type: 'input_text', text: imageInstructions },
-                responsesImage,
-              ],
-            },
-          ],
-        });
-      },
-    );
+        ],
+      });
+    });
 
     it.each(['google:gemini-2.5-pro', 'vertex:gemini-2.5-pro'])(
       'preserves mixed chat content and appends the image in a %s request',
@@ -654,63 +683,38 @@ describe('grading images with matchesLlmRubric', () => {
   });
 
   const hash = 'a'.repeat(64);
-  const fiveBytes = { data: Buffer.alloc(5).toString('base64'), mimeType: 'image/png' };
+  const blobRef = {
+    uri: `promptfoo://blob/${hash}`,
+    hash,
+    mimeType: 'image/png',
+    sizeBytes: 11,
+    provider: 'filesystem' as const,
+  };
 
   it.each([
-    {
-      images: [{ data: 'https://example.com/image.png', mimeType: 'image/png' }],
-      reason: 'Remote image URLs are not supported',
-    },
-    {
-      images: [
-        {
-          blobRef: {
-            uri: `promptfoo://blob/${hash}`,
-            hash,
-            mimeType: 'image/png',
-            sizeBytes: 11,
-            provider: 'filesystem' as const,
-          },
-        },
-      ],
-      reason: 'Blob-backed image outputs are not supported',
-    },
-    { images: [{ data: '   ', mimeType: 'image/png' }], reason: 'must contain non-empty base64' },
-    {
-      images: [{ data: `abc123${' '.repeat(20)}`, mimeType: 'image/png' }],
-      env: { PROMPTFOO_GRADING_IMAGE_MAX_RAW_CHARS: '20' },
-      reason: 'raw data exceeds multimodal grading size limit',
-    },
-    {
-      images: [
-        { data: 'abc123', mimeType: 'image/png' },
-        { data: 'def456', mimeType: 'image/png' },
-      ],
-      env: { PROMPTFOO_GRADING_MAX_IMAGES: '1' },
-      reason: 'received 2, maximum is 1',
-    },
-    {
-      images: [fiveBytes],
-      env: { PROMPTFOO_GRADING_IMAGE_MAX_BYTES: '4' },
-      reason: '5 bytes, maximum is 4',
-    },
-    {
-      images: [fiveBytes, fiveBytes],
-      env: {
-        PROMPTFOO_GRADING_IMAGE_MAX_BYTES: '10',
-        PROMPTFOO_GRADING_IMAGE_MAX_TOTAL_BYTES: '9',
-      },
-      reason: 'total size limit: 10 bytes, maximum is 9',
-    },
-  ])('rejects the image before contacting a grader ($reason)', async ({ images, env, reason }) => {
-    const restore = mockProcessEnv(env ?? {});
+    [{ data: 'https://example.com/image.png' }, 'Remote image URLs are not supported'],
+    [{ blobRef }, 'Blob-backed image outputs are not supported'],
+    [{ data: '   ' }, 'must contain non-empty base64'],
+    [{ data: 'data:image/png,abc' }, 'Only base64-encoded'],
+    [{ data: 'data:text/plain;base64,YWJj' }, 'Only image data URI'],
+    [{ data: 'ab!c' }, 'must contain valid, non-empty base64'],
+  ] as const)('rejects invalid image evidence before grading (%s)', async (image, reason) => {
     const provider = localProvider();
-    try {
-      await expect(gradeImages(provider, images)).rejects.toThrow(reason);
-      expect(provider.callApi).not.toHaveBeenCalled();
-    } finally {
-      restore();
-    }
+    const images = [{ mimeType: 'image/png', ...image }];
+    await expect(gradeImages(provider, images)).rejects.toThrow(reason);
+    expect(provider.callApi).not.toHaveBeenCalled();
+  });
+
+  it.for([
+    ['MAX_IMAGES', '1', [padded, bare], 'received 2, maximum is 1'],
+    ['IMAGE_MAX_BYTES', '4', [padded], '5 bytes, maximum is 4'],
+    ['IMAGE_MAX_TOTAL_BYTES', '9', [padded, padded], 'total size limit: 10 bytes, maximum is 9'],
+    ['IMAGE_MAX_RAW_CHARS', '39', [padded], '40 characters, maximum is 39'],
+  ] as const)('rejects over %s', async ([limit, max, images, reason], { onTestFinished }) => {
+    onTestFinished(mockProcessEnv({ [`PROMPTFOO_GRADING_${limit}`]: max }));
+    const provider = localProvider();
+    await expect(gradeImages(provider, [...images])).rejects.toThrow(reason);
+    expect(provider.callApi).not.toHaveBeenCalled();
   });
 });
 
@@ -884,6 +888,26 @@ describe('remote llm-rubric grading', () => {
     },
   );
 
+  it('counts both raw input and URI overhead before sending images to the remote judge', async () => {
+    const grade = () =>
+      matchesLlmRubric(rubric, bare.data, {}, {}, undefined, {
+        providerResponse: { images: [padded, bare] },
+      });
+    vi.stubEnv('PROMPTFOO_GRADING_IMAGE_MAX_TOTAL_RAW_CHARS', '69');
+    await expect(grade()).rejects.toThrow('total size limit: 70 characters, maximum is 69');
+    expect(send).not.toHaveBeenCalled();
+
+    vi.stubEnv('PROMPTFOO_GRADING_IMAGE_MAX_TOTAL_RAW_CHARS', '70');
+    await expect(grade()).resolves.toMatchObject(remote);
+    expect(await sent()).toMatchObject({
+      output: placeholder,
+      images: [
+        { data: 'data:image/png;base64,YWJjZGU=', mimeType: 'image/png' },
+        { data: 'data:image/png;base64,MTIzNDU=', mimeType: 'image/png' },
+      ],
+    });
+  });
+
   it('uses the remote task when the caller prefers it over an implicit provider', async () => {
     const provider = localProvider();
     const result = await matchesLlmRubric(rubric, text, { provider }, undefined, undefined, {
@@ -997,3 +1021,22 @@ describe('renderLlmRubricPrompt', () => {
     expect(result).toBe('Items:\nplain\n{"name":"one"}\n42\n[1,2]\n{"details":{"tags":["blue"]}}');
   });
 });
+
+it.each([
+  { pass: 1, score: 1, expected: true },
+  { pass: '1', score: 1, expected: true },
+  { pass: 0, score: 1, expected: false },
+  { pass: '0', score: 1, expected: false },
+  { pass: [1], score: 1, expected: false },
+  { pass: 1, score: 0.2, expected: false },
+])(
+  'applies the threshold to explicit verdict $pass at score $score',
+  async ({ pass, score, expected }) => {
+    const result = await grade(
+      { output: JSON.stringify({ pass, score, reason: 'fixture' }) },
+      { type: 'llm-rubric', value: 'fixture', threshold: 0.8 },
+    );
+    expect(result).toMatchObject({ pass: expected, score });
+    expect(result.metadata?.graderError).toBeUndefined();
+  },
+);

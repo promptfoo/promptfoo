@@ -115,20 +115,21 @@ by the grader appears in a child span. See [`is-refusal`](/docs/configuration/ex
 
 ### Example Trace Output
 
-When calling OpenAI's GPT-6 Luna through Chat Completions with `reasoning_effort: none`:
+Check `openai.api.type` to see which endpoint a shorthand provider uses. The span for `openai:gpt-4.1-mini` on OpenAI shows `responses`.
 
 ```
-Span: chat gpt-6-luna
+Span: chat gpt-4.1-mini
 ├─ gen_ai.provider.name: openai
+├─ openai.api.type: responses
 ├─ gen_ai.operation.name: chat
-├─ gen_ai.request.model: gpt-6-luna
+├─ gen_ai.request.model: gpt-4.1-mini
 ├─ gen_ai.request.max_tokens: 1000
 ├─ gen_ai.request.temperature: 0.7
 ├─ gen_ai.usage.input_tokens: 150
 ├─ gen_ai.usage.output_tokens: 85
 ├─ promptfoo.usage.total_tokens: 235
 ├─ gen_ai.response.finish_reasons: ["stop"]
-├─ promptfoo.provider.id: openai:chat:gpt-6-luna
+├─ promptfoo.provider.id: openai:gpt-4.1-mini
 └─ promptfoo.test.index: 0
 ```
 
@@ -330,7 +331,7 @@ tracing:
   otlp:
     http:
       enabled: true # Defaults to true when an http block is present; false disables the receiver
-      # port: 4318   # Optional - defaults to 4318 (standard OTLP HTTP port)
+      # port: 4318   # Set to 0 to let the OS choose an available port.
       # host: '127.0.0.1'  # Optional - defaults to loopback
       # acceptFormats: ['json', 'protobuf']  # Optional - defaults to both
       # redactAttributes: ['tool.arguments', 'authorization']  # Replace matched values before storage
@@ -340,7 +341,7 @@ tracing:
     retentionDays: 30
 ```
 
-Omit `otlp.http` entirely if you do not want to start the built-in receiver. Tracing itself defaults to disabled unless you enable it.
+The receiver defaults to port 4318. With `port: 0`, the startup log and `/debug/status` report the assigned port. Omit `otlp.http` to run without the built-in receiver. Tracing itself defaults to disabled unless you enable it.
 
 `redactAttributes` is matched case-insensitively as a **substring** of each attribute
 key, so short patterns over-match: `token` also matches `gen_ai.usage.input_tokens`, and

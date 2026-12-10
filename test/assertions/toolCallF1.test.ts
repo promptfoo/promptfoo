@@ -85,6 +85,17 @@ describe('tool-call-f1', () => {
     });
   });
 
+  it('says a negated failure at the default threshold is at or above it, not above it', async () => {
+    // not-tool-call-f1 fails when F1 >= threshold, and the default threshold is 1, so F1 can
+    // only equal it.
+    const result = await grade({ tool_calls: [weather] }, 'get_weather', { inverse: true });
+    expect(result.pass).toBe(false);
+    expect(result.reason).toMatch(/^Tool Call F1 score 1\.000 is at or above threshold 1\. /);
+    expect((await grade({ tool_calls: [weather, flight] }, 'get_weather')).reason).toMatch(
+      /^Tool Call F1 score 0\.667 is below threshold 1\. /,
+    );
+  });
+
   it('requires expected tools', async () => {
     await expect(grade('')).rejects.toThrow('requires a value');
   });

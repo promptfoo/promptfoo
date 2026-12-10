@@ -2,6 +2,7 @@ import Ajv from 'ajv';
 import addFormats from 'ajv-formats';
 import { getEnvBool, getEnvString } from '../envars';
 import invariant from '../util/invariant';
+import { createCircularReplacer } from './circularReplacer';
 import { loadYaml } from './yamlLoad';
 
 import type { EvaluateResult, ResultFailureReason } from '../types/index';
@@ -101,28 +102,8 @@ function safeJsonStringifyTruncated<T>(value: T, prettyPrint: boolean = false): 
  * @returns JSON string representation, or undefined if serialization fails
  */
 export function safeJsonStringify<T>(value: T, prettyPrint: boolean = false): string | undefined {
-  const ancestors: any[] = [];
-  const space = prettyPrint ? 2 : undefined;
-
   try {
-    return (
-      JSON.stringify(
-        value,
-        function (this: any, _key, val) {
-          if (typeof val === 'object' && val !== null) {
-            while (ancestors.length > 0 && ancestors[ancestors.length - 1] !== this) {
-              ancestors.pop();
-            }
-            if (ancestors.includes(val)) {
-              return;
-            }
-            ancestors.push(val);
-          }
-          return val;
-        },
-        space,
-      ) || undefined
-    );
+    return JSON.stringify(value, createCircularReplacer(), prettyPrint ? 2 : undefined);
   } catch (error) {
     if (error instanceof RangeError && error.message.includes('Invalid string length')) {
       return safeJsonStringifyTruncated(value, prettyPrint);
@@ -421,29 +402,17 @@ export function extractFirstJsonObject<T>(str: string): T {
   return jsonObjects[0] as T;
 }
 
-/**
- * Returns the last JSON object in the string that carries at least one of the
- * supplied verdict keys (default: `pass`, `score`). This resists verdict
- * injection: when a grader echoes a model-under-test's output (which may
- * contain an early JSON object) while reasoning, the last verdict-shaped object
- * binds to the grader's own concluding verdict rather than to the injected one.
- *
- * Returns `undefined` if no verdict-shaped object is found.
- */
-export function extractLastVerdictJsonObject<T>(
-  str: string,
-  verdictKeys: readonly string[] = ['pass', 'score'] as const,
-): T | undefined {
-  const jsonObjects = extractJsonObjects(str);
-  for (let i = jsonObjects.length - 1; i >= 0; i--) {
-    const obj = jsonObjects[i];
-    if (typeof obj === 'object' && obj !== null && !Array.isArray(obj)) {
-      if (verdictKeys.some((key) => key in (obj as Record<string, unknown>))) {
-        return obj as T;
-      }
-    }
-  }
-  return undefined;
+/** Prefer the concluding verdict when a grader includes several JSON objects. */
+export function selectLastVerdict<T>(objects: unknown[], keys: readonly string[]): T | undefined {
+  return [...objects]
+    .reverse()
+    .find(
+      (object) =>
+        object !== null &&
+        typeof object === 'object' &&
+        !Array.isArray(object) &&
+        keys.some((key) => Object.hasOwn(object, key)),
+    ) as T | undefined;
 }
 
 /**

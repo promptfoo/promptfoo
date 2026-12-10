@@ -11,6 +11,12 @@ afterEach(() => {
 const tokenUsage = { total: 11, prompt: 4, completion: 7 };
 
 it.each([
+  {
+    output: '{"category":"A"} {"category":"D","reason":"final"} {"reason":"note"}',
+    pass: false,
+    score: 0,
+    reason: 'final',
+  },
   { output: '(A) partial agreement', pass: true, score: 0.8, reason: 'partial agreement' },
   { output: '(D) contradiction', pass: false, score: 0, reason: 'contradiction' },
   {

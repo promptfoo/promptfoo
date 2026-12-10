@@ -12,7 +12,7 @@ import { getDefaultProviders } from '../providers/defaults';
 import { doRemoteGrading } from '../remoteGrading';
 import { doRemoteScoringWithPi } from '../remoteScoring';
 import invariant from '../util/invariant';
-import { extractLastVerdictJsonObject } from '../util/json';
+import { extractJsonObjects, selectLastVerdict } from '../util/json';
 import { accumulateTokenUsage } from '../util/tokenUsageUtils';
 import {
   callProviderWithContext,
@@ -87,9 +87,9 @@ function parseFactualityJsonResponse(
   responseText: string,
 ): { option: string; reason: string } | undefined {
   try {
-    const jsonData = extractLastVerdictJsonObject<{ category?: string; reason?: string }>(
-      responseText,
-      ['category', 'reason'],
+    const jsonData = selectLastVerdict<{ category?: string; reason?: string }>(
+      extractJsonObjects(responseText),
+      ['category'],
     );
     if (!jsonData?.category || typeof jsonData.category !== 'string') {
       return undefined;

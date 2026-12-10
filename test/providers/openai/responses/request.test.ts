@@ -2,9 +2,15 @@ import { setImmediate as nextTurn } from 'node:timers/promises';
 
 import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { withCacheNamespace } from '../../../../src/cache';
+import cliState from '../../../../src/cliState';
+import { loadApiProvider } from '../../../../src/providers';
+import { OpenAiChatCompletionProvider } from '../../../../src/providers/openai/chat';
+import { getOpenAiProviders } from '../../../../src/providers/openai/defaults';
 import { OpenAiResponsesProvider } from '../../../../src/providers/openai/responses';
+import { wrapProviderWithRateLimiting } from '../../../../src/scheduler/providerWrapper';
+import { RateLimitRegistry } from '../../../../src/scheduler/rateLimitRegistry';
 import * as createHash from '../../../../src/util/createHash';
-import { createResponseMessage } from '../../../factories/literalFixtures';
+import { createChatCompletion, createResponseMessage } from '../../../factories/literalFixtures';
 import { createDeferred, mockProcessEnv } from '../../../util/utils';
 import { mockHttp } from '../../mockHttp';
 import { holdRequest, withCompletedCache } from '../shared';
@@ -87,6 +93,305 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   vi.useRealTimers();
+});
+
+describe('Responses requests through migrated OpenAI shorthand', () => {
+  const chatEndpoint = 'https://api.openai.com/v1/chat/completions';
+  const load = (config: Record<string, unknown> = {}, model = 'gpt-4.1') =>
+    loadApiProvider(`openai:${model}`, { options: { config: { apiKey: 'test-key', ...config } } });
+
+  function sentRequests() {
+    return Promise.all(
+      http.mock.calls.map(async ([req]) => ({
+        url: req.url,
+        body: await req.json(),
+        authorization: req.headers.get('authorization'),
+      })),
+    );
+  }
+
+  beforeEach(() => {
+    http.mockImplementation(async ({ url }) =>
+      Response.json(
+        url.endsWith('/responses') ? answer('job', 'responses') : createChatCompletion('chat'),
+      ),
+    );
+  });
+
+  it('selects text helpers for the effective endpoint in each scope', () => {
+    const expectTextHelpers = (
+      providers: ReturnType<typeof getOpenAiProviders>,
+      providerClass: typeof OpenAiResponsesProvider | typeof OpenAiChatCompletionProvider,
+    ) => {
+      expect(providers.gradingProvider).toBeInstanceOf(providerClass);
+      expect(providers.gradingJsonProvider).toBeInstanceOf(providerClass);
+      expect(providers.suggestionsProvider).toBeInstanceOf(providerClass);
+    };
+
+    const gateway = { OPENAI_API_HOST: 'gateway.example.test' };
+    cliState.withEnv(gateway, () => {
+      expectTextHelpers(getOpenAiProviders(), OpenAiChatCompletionProvider);
+      expectTextHelpers(
+        getOpenAiProviders({ OPENAI_API_HOST: 'eu.api.openai.com' }),
+        OpenAiResponsesProvider,
+      );
+    });
+    expectTextHelpers(getOpenAiProviders(gateway), OpenAiChatCompletionProvider);
+    expectTextHelpers(getOpenAiProviders(), OpenAiResponsesProvider);
+  });
+
+  it('bypasses the local cache when appending to a mutable conversation', async () => {
+    const provider = await load({ passthrough: { conversation: 'conv_1' } });
+    await provider.callApi('hello');
+    await provider.callApi('hello');
+    expect(http).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    [{ seed: 42 }, { previous_response_id: 'resp_1' }],
+    [{ passthrough: { conversation: 'conv_1' } }, { seed: 42 }],
+  ])('preserves requested history when Chat is selected for %j', async (config, overrides) => {
+    const provider = await load(config);
+    const context = { prompt: { raw: 'hello', label: 'test', config: overrides }, vars: {} };
+    await expect(provider.callApi('hello', context)).rejects.toThrow('openai:responses:');
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it('sends a YAML conversation, function tools, and a JSON schema to /responses', async () => {
+    const schema = { type: 'object', properties: { result: { type: 'string' } } };
+    const definition = { name: 'search', parameters: schema };
+    const format = { name: 'answer', description: 'Search results', schema };
+    const provider = await load({
+      max_tokens: 256,
+      tools: [{ type: 'function', function: definition }],
+      tool_choice: { type: 'function', function: { name: 'search' } },
+      response_format: { type: 'json_schema', json_schema: format },
+    });
+    reply(answer('job', '{"result":"done"}'));
+    const result = await provider.callApi(`
+- role: system
+  content: Search this file
+- role: user
+  content:
+    - type: file
+      file: {file_id: file_1}
+- role: assistant
+  content: Searching
+  tool_calls:
+    - id: call_1
+      type: function
+      function: {name: search, arguments: '{}'}
+- role: tool
+  tool_call_id: call_1
+  content: done`);
+    expect(result.output).toEqual({ result: 'done' });
+    const [{ url, body }] = await sentRequests();
+    expect(url).toBe(endpoint);
+    expect(body).toEqual({
+      model: 'gpt-4.1',
+      store: false,
+      temperature: 0,
+      max_output_tokens: 256,
+      input: [
+        { role: 'system', content: 'Search this file' },
+        { role: 'user', content: [{ type: 'input_file', file_id: 'file_1' }] },
+        { role: 'assistant', content: 'Searching' },
+        { type: 'function_call', call_id: 'call_1', name: 'search', arguments: '{}' },
+        { type: 'function_call_output', call_id: 'call_1', output: 'done' },
+      ],
+      tools: [{ type: 'function', ...definition, strict: false }],
+      tool_choice: { type: 'function', name: 'search' },
+      text: { format: { type: 'json_schema', ...format, strict: false } },
+    });
+  });
+
+  it.each([
+    [{}, 512],
+    [{ passthrough: {} }, 256],
+    [{ max_tokens: 128 }, 128],
+    [{ max_output_tokens: 64, max_tokens: 128 }, 64],
+    [{ passthrough: { max_completion_tokens: 128 } }, 128],
+    [{ passthrough: { max_tokens: null } }, undefined],
+  ])('resolves prompt and provider token limits for %j', async (config, expected) => {
+    const provider = new OpenAiResponsesProvider('gpt-5.5', {
+      preserveChatDefaults: true,
+      config: { max_completion_tokens: 256, passthrough: { max_completion_tokens: 512 } },
+    });
+    const { body } = await provider.getOpenAiBody('test', {
+      vars: {},
+      prompt: { raw: 'test', label: 'test', config },
+    });
+    expect(body.max_output_tokens).toBe(expected);
+    expect(body).not.toHaveProperty('max_tokens');
+    expect(body).not.toHaveProperty('max_completion_tokens');
+  });
+
+  it.each([
+    [{ store: true }, true],
+    [{ passthrough: { store: true } }, true],
+    [{ store: false, passthrough: { store: true } }, false],
+    [{ previous_response_id: 'resp_1' }, undefined],
+    [{ passthrough: { conversation: 'conv_1' } }, undefined],
+    [{ background: true }, undefined],
+    [{ background: true, store: false }, false],
+  ])('respects storage settings and stateful requests for %j', async (config, expected) => {
+    const provider = new OpenAiResponsesProvider('gpt-4.1', { preserveChatDefaults: true, config });
+    const { body } = await provider.getOpenAiBody('test');
+    expect(body.store).toBe(expected);
+  });
+
+  it('flattens custom tool definitions, selections and history while preserving call IDs', async () => {
+    const tool = { type: 'custom', custom: { name: 'translate' } };
+    const prompt = JSON.stringify([
+      {
+        role: 'assistant',
+        tool_calls: [{ ...tool, id: 'call_1', custom: { name: 'translate', input: 'hi' } }],
+      },
+      { role: 'tool', tool_call_id: 'call_1', content: 'hola' },
+    ]);
+    const provider = new OpenAiResponsesProvider('gpt-5.5', {
+      preserveChatDefaults: true,
+      config: { passthrough: { tools: [tool], tool_choice: tool } },
+    });
+    const { body } = await provider.getOpenAiBody(prompt);
+    expect(body.tools).toEqual([{ type: 'custom', name: 'translate' }]);
+    expect(body.tool_choice).toEqual({ type: 'custom', name: 'translate' });
+    expect(body.input).toEqual([
+      { type: 'custom_tool_call', call_id: 'call_1', name: 'translate', input: 'hi' },
+      { type: 'custom_tool_call_output', call_id: 'call_1', output: 'hola' },
+    ]);
+  });
+
+  it.each(['config', 'passthrough'])('translates Chat allowed tools in %s', async (source) => {
+    const tools = [
+      { type: 'function', function: { name: 'search' } },
+      { type: 'custom', custom: { name: 'translate' } },
+    ];
+    const selection = {
+      tool_choice: { type: 'allowed_tools', allowed_tools: { mode: 'required', tools } },
+    };
+    const provider = await load(
+      {
+        tools,
+        ...(source === 'config' ? selection : { passthrough: selection }),
+      },
+      'gpt-5.5',
+    );
+    await provider.callApi('test');
+    const [{ url, body }] = await sentRequests();
+    expect(url).toBe(endpoint);
+    expect(body.tool_choice).toEqual({
+      type: 'allowed_tools',
+      mode: 'required',
+      tools: [
+        { type: 'function', name: 'search' },
+        { type: 'custom', name: 'translate' },
+      ],
+    });
+  });
+
+  it.each([
+    [{}, { role: 'user', name: 'tester', content: 'hello' }],
+    [{ stop: ['END'] }, { role: 'user', content: 'hello' }],
+    [{ max_tokens: 5 }, { role: 'user', content: 'hello' }],
+  ])('dispatches only the prompt requiring Chat to Chat (%j, %j)', async (config, message) => {
+    const provider = await load({ temperature: 0.3, max_output_tokens: 345 });
+    const prompt = JSON.stringify([message]);
+    const response = await provider.callApi(
+      prompt,
+      {
+        vars: {},
+        prompt: { raw: prompt, label: 'chat', config },
+      },
+      { includeLogProbs: true },
+    );
+    expect(response.output).toBe('chat');
+    expect((await provider.callApi('hello')).output).toBe('responses');
+    const calls = await sentRequests();
+    expect(calls.map(({ url }) => url)).toEqual([chatEndpoint, endpoint]);
+    expect(calls[0].body).toMatchObject({
+      model: 'gpt-4.1',
+      messages: [message],
+      max_tokens: 345,
+      temperature: 0.3,
+      logprobs: true,
+      ...config,
+    });
+  });
+
+  it('preserves the reasoning budget when provider settings or messages select Chat', async () => {
+    const options = { max_output_tokens: 345, reasoning: { effort: 'low' } };
+    const seeded = await load({ ...options, seed: 42 }, 'gpt-5.5');
+    const provider = await load(options, 'gpt-5.5');
+    const config = { max_tokens: 64, reasoning_effort: '{{ effort }}' };
+    const context = { vars: { effort: 'high' }, prompt: { raw: 'hello', label: 'hello', config } };
+
+    await seeded.callApi('hello');
+    await provider.callApi('[{"role":"user","name":"tester","content":"hello"}]', context);
+    await provider.callApi('hello', context);
+    expect(await sentRequests()).toMatchObject([
+      { url: chatEndpoint, body: { max_completion_tokens: 345, reasoning_effort: 'low' } },
+      { url: chatEndpoint, body: { max_completion_tokens: 64, reasoning_effort: 'high' } },
+      { url: endpoint, body: { max_output_tokens: 64, reasoning: { effort: 'high' } } },
+    ]);
+  });
+
+  it('uses Chat for short requested limits and Responses once the limit reaches 16', async () => {
+    vi.stubEnv('OPENAI_MAX_TOKENS', '1');
+    const provider = await load();
+    await provider.callApi('test');
+    for (const limit of [15, 16]) {
+      await provider.callApi('test', {
+        vars: {},
+        prompt: { raw: 'test', label: 'test', config: { max_output_tokens: limit } },
+      });
+    }
+    expect(await sentRequests()).toMatchObject([
+      { url: chatEndpoint, body: { max_tokens: 1 } },
+      { url: chatEndpoint, body: { max_tokens: 15 } },
+      { url: endpoint, body: { max_output_tokens: 16 } },
+    ]);
+  });
+
+  it('routes preloaded shorthand using each concurrent evaluation environment', async () => {
+    const provider = await load();
+    const call = () => provider.callApi('test');
+    const results = await Promise.all([
+      cliState.withEnv({ OPENAI_BASE_URL: 'https://gateway.example/v1' }, call),
+      cliState.withEnv({ OPENAI_PRESENCE_PENALTY: '0.3' }, call),
+      cliState.withEnv({ OPENAI_API_HOST: 'eu.api.openai.com' }, call),
+    ]);
+    expect(results.map(({ output }) => output)).toEqual(['chat', 'chat', 'responses']);
+    expect(
+      Object.fromEntries((await sentRequests()).map(({ url, body }) => [url, body])),
+    ).toMatchObject({
+      'https://gateway.example/v1/chat/completions': { model: 'gpt-4.1' },
+      'https://api.openai.com/v1/chat/completions': { presence_penalty: 0.3 },
+      'https://eu.api.openai.com/v1/responses': { input: 'test' },
+    });
+  });
+
+  it('uses updated provider credentials and options on later Chat calls', async () => {
+    const provider = await load();
+    provider.config = { apiKey: 'first-key', stop: 'END' };
+    await provider.callApi('test');
+    provider.config.stop = 'DONE';
+    await provider.callApi('test');
+    provider.config = { apiKey: 'second-key', stop: 'FIN' };
+    await provider.callApi('test');
+    expect(await sentRequests()).toMatchObject([
+      { url: chatEndpoint, authorization: 'Bearer first-key', body: { stop: 'END' } },
+      { url: chatEndpoint, authorization: 'Bearer first-key', body: { stop: 'DONE' } },
+      { url: chatEndpoint, authorization: 'Bearer second-key', body: { stop: 'FIN' } },
+    ]);
+  });
+
+  it('rejects a malformed Chat tool call before sending the request', async () => {
+    const provider = new OpenAiResponsesProvider('gpt-4.1', { preserveChatDefaults: true });
+    await expect(
+      provider.getOpenAiBody('[{"role":"assistant","tool_calls":[null]}]'),
+    ).rejects.toThrow('Expected a tool call with an id.');
+  });
 });
 
 describe('Responses requests', () => {
@@ -612,6 +917,8 @@ describe('background recovery', () => {
       error: expect.stringContaining('Rate limit exceeded'),
       metadata: {
         rateLimitKind: 'rate_limit',
+        rateLimitRetryable: false,
+        responseId: 'job',
         http: { status: 429, headers: { 'retry-after': '120' } },
       },
     });
@@ -840,6 +1147,245 @@ function replyAfter(ms: number, data: unknown, status = 200) {
   });
 }
 
+describe('background completion windows', () => {
+  it.each([
+    ['2h', 2, false],
+    ['8h', 8, false],
+    ['2h', 2, true],
+    ['8h', 8, true],
+  ] as const)(
+    'polls through the %s target after slow creation (%i hours, stale cache: %s)',
+    async (window, hours, stale) => {
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+      const provider = background({ background_options: { completion_window: window } });
+      if (stale) {
+        await persistQueuedJob(provider);
+        reply({}, 404);
+      }
+      const advance = (ms: number) =>
+        http.mockImplementationOnce(async () => {
+          vi.setSystemTime(Date.now() + ms);
+          return Response.json(queued());
+        });
+      advance(15 * 60 * 1000);
+      advance(hours * 60 * 60 * 1000);
+      reply(answer());
+      const pending = provider.callApi('Question');
+      await nextTurn();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(await pending).toMatchObject(fresh);
+      expect(requests()).toEqual([...(stale ? [pollJob] : []), createJob, pollJob, pollJob]);
+    },
+  );
+
+  it('backs off windowed polls and cancels a private job while waiting', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const start = Date.now();
+    const times: number[] = [];
+    http.mockImplementation(async ({ method }) => {
+      if (method === 'GET') {
+        times.push(Date.now() - start);
+      }
+      return Response.json(queued());
+    });
+    const controller = new AbortController();
+    const pending = background({
+      passthrough: { background_options: { completion_window: '8h' } },
+    }).callApi('Question', { ...context({}), bustCache: true }, { abortSignal: controller.signal });
+    await nextTurn();
+    await vi.advanceTimersByTimeAsync(62000);
+    expect(times).toEqual([0, 1000, 3000, 7000, 15000, 31000, 61000]);
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(requests().at(-1)).toBe(cancelJob);
+  });
+
+  it.each([
+    ['soonest', 600000, undefined],
+    ['8h', 300000, '300000'],
+  ] as const)(
+    'honors the deadline before replacing an expired %s job',
+    async (window, timeout, override) => {
+      vi.stubEnv('PROMPTFOO_EVAL_TIMEOUT_MS', override);
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+      const provider = background({ background_options: { completion_window: window } });
+      await persistQueuedJob(provider);
+      http.mockImplementationOnce(async () => {
+        vi.setSystemTime(Date.now() + timeout);
+        return Response.json({}, { status: 404 });
+      });
+      expect((await provider.callApi('Question')).error).toContain(
+        'timed out after ' + timeout + 'ms',
+      );
+      expect(requests()).toEqual([pollJob]);
+    },
+  );
+
+  it('does not resubmit a job after a rate-limited poll', async () => {
+    reply(queued());
+    http.mockResolvedValueOnce(
+      Response.json(
+        { error: { code: 'rate_limit_exceeded' } },
+        { status: 429, headers: { 'retry-after': '0' } },
+      ),
+    );
+    const registry = new RateLimitRegistry({ maxConcurrency: 1 });
+    try {
+      const result = await wrapProviderWithRateLimiting(
+        background({ maxRetries: 0 }),
+        registry,
+      ).callApi('Question');
+      expect(requests()).toEqual([createJob, pollJob]);
+      expect(result.metadata).toMatchObject({
+        rateLimitKind: 'rate_limit',
+        rateLimitRetryable: false,
+        responseId: 'job',
+        http: { status: 429 },
+      });
+    } finally {
+      registry.dispose();
+    }
+  });
+
+  it.each([
+    {},
+    { background_options: { completion_window: 'soonest' } },
+    ...['gateway.example', 'notapi.openai.com', 'api.openai.com.gateway.example'].map(
+      (apiHost) => ({ apiHost, background_options: { completion_window: '8h' as const } }),
+    ),
+  ] as const)('streams compatible background requests (%j)', async (config) => {
+    http.mockResolvedValueOnce(
+      new Response(event('response.completed', answer()) + 'data: [DONE]\n\n', {
+        headers: { 'Content-Type': 'text/event-stream' },
+      }),
+    );
+    const result = await background({ stream: true, maxRetries: 0, ...config }).callApi('Question');
+    expect(result.output).toBe('Answer');
+    const body = await request().json();
+    expect(body.stream).toBe(true);
+    if ('background_options' in config) {
+      expect(body.background_options).toEqual(config.background_options);
+    }
+  });
+  it.each([
+    ['2h', {}],
+    ['8h', { background: false }],
+    ['2h', { background: true, stream: true }],
+    ...[true, 'true', 'false', 0, null].map(
+      (stream) => ['8h', { background: true, passthrough: { stream } }] as const,
+    ),
+    ['2h', { background: true, passthrough: { background: 'true' } }],
+    ['8h', { background: true, passthrough: { background: false } }],
+    ['soonest', { passthrough: { background_options: { completion_window: '8h' } } }],
+  ] as const)(
+    'rejects incompatible OpenAI windows before dispatch (%s, %j)',
+    async (window, config) => {
+      const provider = new OpenAiResponsesProvider('gpt-6.2-sol', {
+        config: { apiKey: 'test-key', background_options: { completion_window: '{{ window }}' } },
+      });
+      await expect(
+        provider.callApi('Review', {
+          prompt: { raw: 'Review', label: 'Review', config },
+          vars: { window },
+        }),
+      ).rejects.toThrow(/completion_window.*background: true.*stream/);
+      expect(http).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    'eu.api.openai.com',
+    'mtls.api.openai.com',
+    'mtls-eu.api.openai.com.',
+    'westus.privatelink.api.openai.com',
+    'privatelink.enterprise.unified-1.api.openai.com',
+  ])('checks discounted windows on %s before dispatch', async (apiHost) => {
+    const provider = new OpenAiResponsesProvider('gpt-6.2-sol', {
+      config: { apiKey: 'test-key', apiHost, background_options: { completion_window: '2h' } },
+    });
+    await expect(provider.callApi('Review')).rejects.toThrow(/completion_window.*background: true/);
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it('dispatches a discounted window with explicit passthrough flags', async () => {
+    reply(answer('job', 'Ready'));
+    const background_options = { completion_window: '8h' } as const;
+    const provider = new OpenAiResponsesProvider('gpt-6.2-sol', {
+      config: {
+        apiKey: 'test-key',
+        background_options,
+        stream: true,
+        passthrough: { background: true, stream: false },
+      },
+    });
+    await expect(provider.callApi('Review')).resolves.toMatchObject({ output: 'Ready' });
+    expect(await request().json()).toMatchObject({
+      background_options,
+      background: true,
+      stream: false,
+    });
+  });
+
+  it('renders the same background options for a workflow and its linked follow-up', async () => {
+    const provider = new OpenAiResponsesProvider('gpt-6.2-sol', {
+      config: {
+        background_options: {
+          completion_window: '{{ window }}',
+          continuation_id: '{{ workflow_id }}',
+        },
+        previous_response_id: '{{ prior }}',
+      },
+    });
+    const prompt = {
+      raw: 'Review document',
+      label: 'Review document',
+      config: { background: true },
+    };
+    const vars = { window: '8h', workflow_id: 'review-17' };
+    const initial = await provider.getOpenAiBody(prompt.raw, { prompt, vars });
+    const followUp = await provider.getOpenAiBody('Summarize findings', {
+      prompt,
+      vars: { ...vars, prior: 'resp_review' },
+    });
+
+    for (const { body, config } of [initial, followUp]) {
+      expect(body.background).toBe(true);
+      expect(body.background_options).toEqual({
+        completion_window: '8h',
+        continuation_id: 'review-17',
+      });
+      expect(config.backgroundCompletionWindow).toBe('8h');
+    }
+    expect(initial.body).not.toHaveProperty('previous_response_id');
+    expect(followUp.body.previous_response_id).toBe('resp_review');
+  });
+
+  it('uses prompt background options over provider options and honors passthrough within each', async () => {
+    const legacy = { completion_window: '8h', continuation_id: '{{ literal }}' };
+    const soonest = { completion_window: 'soonest' };
+    const twoHour = { completion_window: '2h' } as const;
+    const provider = new OpenAiResponsesProvider('gpt-6.2-sol', {
+      config: {
+        background: true,
+        background_options: twoHour,
+        passthrough: { background_options: legacy },
+      },
+    });
+
+    for (const [config, expected] of [
+      [{}, legacy],
+      [{ background_options: soonest }, soonest],
+      [{ background_options: soonest, passthrough: { background_options: twoHour } }, twoHour],
+    ] as const) {
+      const { body } = await provider.getOpenAiBody('Review', {
+        prompt: { raw: 'Review', label: 'Review', config },
+        vars: { literal: 'rendered' },
+      });
+      expect(body.background_options).toEqual(expected);
+    }
+  });
+});
+
 describe('background deadlines', () => {
   beforeEach(() => {
     vi.stubEnv('PROMPTFOO_EVAL_TIMEOUT_MS', '10000');
@@ -852,16 +1398,21 @@ describe('background deadlines', () => {
     });
   });
 
-  it('cancels private jobs at expiry even while waiting between polls', async () => {
-    replyAfter(8000, queued());
-    replyAfter(1500, { status: 'in_progress' });
-    reply({});
-    const pending = background().callApi('Question', { ...context({}), bustCache: true });
-    await nextTurn();
-    await vi.advanceTimersByTimeAsync(500);
-    expect((await pending).error).toMatch(/job.*timed out.*10000ms/);
-    expect(requests()).toEqual([createJob, pollJob, cancelJob]);
-  });
+  it.each([undefined, '8h'] as const)(
+    'cancels private jobs at expiry even while waiting between polls (%s)',
+    async (window) => {
+      replyAfter(8000, queued());
+      replyAfter(1500, { status: 'in_progress' });
+      reply({});
+      const pending = background(
+        window ? { background_options: { completion_window: window } } : {},
+      ).callApi('Question', { ...context({}), bustCache: true });
+      await nextTurn();
+      await vi.advanceTimersByTimeAsync(500);
+      expect((await pending).error).toMatch(/job.*timed out.*10000ms/);
+      expect(requests()).toEqual([createJob, pollJob, cancelJob]);
+    },
+  );
 
   it('limits a blocked poll and its retries to the budget left after creation', async () => {
     replyAfter(8000, queued());
