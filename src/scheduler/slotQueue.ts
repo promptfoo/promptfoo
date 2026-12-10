@@ -15,6 +15,7 @@ export interface SlotQueueOptions {
 }
 
 const DEFAULT_QUEUE_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
 /**
  * Manages concurrency slots with FIFO queue for waiting requests.
@@ -239,13 +240,11 @@ export class SlotQueue {
     this.resetTimer = null;
 
     if (this.resetAt && this.waiting.length > 0) {
-      const delay = Math.max(0, this.resetAt - Date.now());
+      const delay = Math.min(MAX_TIMER_DELAY_MS, Math.max(0, this.resetAt - Date.now()));
       this.resetTimer = setTimeout(() => {
         this.resetTimer = null;
-        // Clear exhausted state
-        this.remainingRequests = null;
-        this.remainingTokens = null;
-        this.resetAt = null;
+        // Recheck the absolute deadline: long windows need multiple timer chunks,
+        // and a system-clock adjustment can leave the original deadline ahead.
         this.processQueue();
       }, delay);
     }
