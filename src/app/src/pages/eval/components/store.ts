@@ -771,8 +771,10 @@ export const useTableStore = create<TableState>()(
             const sameScope =
               prevState.evalId === nextEvalId &&
               prevState.accumulatedGradingProvidersScope === gradingProvidersScope;
+            // A full response supersedes previously seen judges after in-place retries.
+            const complete = pageIndex === 0 && data.table.body.length === data.totalCount;
             const accumulatedGradingProviders = (
-              sameScope
+              sameScope && !complete
                 ? Array.from(new Set([...prevState.accumulatedGradingProviders, ...pageJudges]))
                 : pageJudges
             ).sort((a, b) => a.localeCompare(b));

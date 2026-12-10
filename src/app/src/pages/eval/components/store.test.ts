@@ -434,6 +434,16 @@ it('accumulates unique judges across paginated fetches for the same eval', async
     'openai:judge-a',
     'openai:judge-b',
   ]);
+  // Retrying rows can replace the grader without changing the evaluation ID.
+  reply({
+    table: { ...pageTwo, body: [...pageTwo.body, ...pageTwo.body] },
+    totalCount: 2,
+    filteredCount: 2,
+  });
+  await act(async () => {
+    await state().fetchEvalData(mockEvalId, { pageIndex: 0, pageSize: 2 });
+  });
+  expect(state().accumulatedGradingProviders).toEqual(['openai:judge-b']);
 });
 
 it('does not let a pending page update the next evaluation', async () => {

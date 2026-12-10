@@ -21,7 +21,7 @@ it('accepts a multi-digit verdict and keeps cached usage on every candidate', as
   expect(grades.filter((g) => g.pass)).toHaveLength(1);
   for (const grade of grades) {
     expect(grade).toMatchObject({
-      metadata: { cachedResponse: true },
+      metadata: { cachedResponse: true, gradingProvider: 'test-provider' },
       tokensUsed: { ...tokenUsage, cached: 30 },
     });
   }
@@ -35,7 +35,7 @@ it.each(['no verdict', '2'])(
       pass: false,
       score: 0,
       reason: expect.stringContaining('Invalid select-best verdict'),
-      metadata: { cachedResponse: true },
+      metadata: { cachedResponse: true, gradingProvider: 'test-provider' },
       tokensUsed: { ...tokenUsage, cached: 30 },
     });
     one.reason = 'reviewed';
@@ -62,6 +62,10 @@ it.each([{ output: '0' }, { output: 'invalid' }, { error: 'offline' }])(
       },
     };
     const results = await compare({ ...response, tokenUsage: structuredClone(usage) });
+    expect(results.map((result) => result.metadata?.gradingProvider)).toEqual([
+      'test-provider',
+      'test-provider',
+    ]);
     expect(results).toMatchObject([{ tokensUsed: usage }, { tokensUsed: usage }]);
   },
 );
