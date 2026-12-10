@@ -229,16 +229,11 @@ function withTurnContainer(
 }
 
 function coerceMcpToolInput(input: unknown): Record<string, unknown> {
-  if (input == null || input === '') {
-    return {};
+  const parsed: unknown = typeof input === 'string' ? JSON.parse(input) : input;
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new Error('Tool input must be a JSON object.');
   }
-  if (typeof input === 'string') {
-    const parsed = JSON.parse(input);
-    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? parsed : {};
-  }
-  return typeof input === 'object' && !Array.isArray(input)
-    ? (input as Record<string, unknown>)
-    : {};
+  return parsed as Record<string, unknown>;
 }
 
 function mergeAnthropicUsage(
@@ -575,30 +570,36 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       }
 
       executedMcpToolCalls += toolUses.length;
-      const toolResultBlocks = await Promise.all(
-        toolUses.map((toolUse) => this.callMcpToolForAnthropic(toolUse)),
+      const continuation = await Promise.all(
+        response.content.map(async (block) => {
+          if (block.type !== 'tool_use') {
+            return { block };
+          }
+          const { input, result } = await this.callMcpToolForAnthropic(block);
+          return {
+            block: { ...block, input: input ?? {} },
+            result,
+            call: {
+              id: block.id,
+              name: block.name,
+              // Keep the original value when parsing fails.
+              input: input ?? block.input,
+              output: result.content,
+              is_error: result.is_error ?? false,
+            },
+          };
+        }),
       );
-
-      toolUses.forEach((toolUse, index) => {
-        const resultBlock = toolResultBlocks[index];
-        toolCalls.push({
-          id: toolUse.id,
-          name: toolUse.name,
-          input: coerceMcpToolInput(toolUse.input),
-          output: resultBlock.content,
-          is_error: resultBlock.is_error ?? false,
-        });
-      });
-
+      toolCalls.push(...continuation.flatMap(({ call }) => (call ? [call] : [])));
       messages = [
         ...messages,
         {
           role: 'assistant',
-          content: response.content as Anthropic.Messages.ContentBlockParam[],
+          content: continuation.map(({ block }) => block) as Anthropic.Messages.ContentBlockParam[],
         },
         {
           role: 'user',
-          content: toolResultBlocks,
+          content: continuation.flatMap(({ result }) => (result ? [result] : [])),
         },
       ];
 
@@ -626,39 +627,35 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     };
   }
 
-  private async callMcpToolForAnthropic(
-    toolUse: Anthropic.Messages.ToolUseBlock,
-  ): Promise<Anthropic.Messages.ToolResultBlockParam> {
+  private async callMcpToolForAnthropic(toolUse: Anthropic.Messages.ToolUseBlock): Promise<{
+    input?: Record<string, unknown>;
+    result: Anthropic.Messages.ToolResultBlockParam;
+  }> {
+    let input: Record<string, unknown> | undefined;
+    let content: Anthropic.Messages.ToolResultBlockParam['content'];
+    let errorMessage: string | undefined;
     try {
-      const result = await this.mcpClient!.callTool(
-        toolUse.name,
-        coerceMcpToolInput(toolUse.input),
-      );
-
+      input = coerceMcpToolInput(toolUse.input);
+      const result = await this.mcpClient!.callTool(toolUse.name, input);
       if (isMcpErrorResult(result)) {
-        return {
-          type: 'tool_result',
-          tool_use_id: toolUse.id,
-          content: `MCP Tool Error (${toolUse.name}): ${getMcpErrorMessage(result)}`,
-          is_error: true,
-        };
+        errorMessage = getMcpErrorMessage(result);
+      } else {
+        content = normalizeMcpToolContent(result.content);
       }
-
-      return {
-        type: 'tool_result',
-        tool_use_id: toolUse.id,
-        content: normalizeMcpToolContent(result.content),
-      };
     } catch (error) {
-      return {
+      errorMessage = error instanceof Error ? error.message : String(error);
+    }
+
+    return {
+      input,
+      result: {
         type: 'tool_result',
         tool_use_id: toolUse.id,
-        content: `MCP Tool Error (${toolUse.name}): ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-        is_error: true,
-      };
-    }
+        ...(errorMessage === undefined
+          ? { content }
+          : { content: `MCP Tool Error (${toolUse.name}): ${errorMessage}`, is_error: true }),
+      },
+    };
   }
 
   toString(): string {

@@ -371,6 +371,69 @@ describe('red team onboarding', () => {
     );
   });
 
+  it('keeps validating edited prompts until one includes an injectable variable', async () => {
+    vi.mocked(editor)
+      .mockResolvedValueOnce('First prompt without a variable')
+      .mockResolvedValueOnce('Second prompt without a variable')
+      .mockResolvedValueOnce('User query: {{- question -}}');
+
+    chooseModel(opus);
+    await wizard();
+
+    expect(editor).toHaveBeenCalledTimes(3);
+    expect(editor).toHaveBeenNthCalledWith(2, {
+      message: 'Enter the prompt you want to test against:',
+      default: 'First prompt without a variable',
+    });
+    expect(editor).toHaveBeenNthCalledWith(3, {
+      message: 'Enter the prompt you want to test against:',
+      default: 'Second prompt without a variable',
+    });
+    expect(config()).toMatchObject({ prompts: ['User query: {{- question -}}'] });
+  });
+
+  it('removes the instructional note before validating every edit', async () => {
+    const note =
+      'NOTE: your prompt must include one or more injectable variables like {{prompt}} or {{name}} as a placeholder for user input (REMOVE THIS LINE)';
+    vi.mocked(editor)
+      .mockResolvedValueOnce('No variable')
+      .mockResolvedValueOnce(note)
+      .mockResolvedValueOnce(`User query: {{question}}\n${note}`);
+
+    chooseModel(opus);
+    await wizard();
+
+    expect(editor).toHaveBeenCalledTimes(3);
+    expect(config()).toMatchObject({ prompts: ['User query: {{question}}\n'] });
+  });
+
+  it('accepts an external prompt reference when retrying the editor', async () => {
+    vi.mocked(editor)
+      .mockResolvedValueOnce('No variable')
+      .mockResolvedValueOnce('file:///tmp/prompt.json\n');
+
+    chooseModel(opus);
+    await wizard();
+
+    expect(editor).toHaveBeenCalledTimes(2);
+    expect(config()).toMatchObject({ prompts: ['file:///tmp/prompt.json'] });
+  });
+
+  it('propagates editor cancellation after repeated invalid prompts without writing a config', async () => {
+    const cancellation = new Error('User cancelled the editor');
+    vi.mocked(editor)
+      .mockResolvedValueOnce('First invalid prompt')
+      .mockResolvedValueOnce('Second invalid prompt')
+      .mockRejectedValueOnce(cancellation);
+
+    chooseModel(opus);
+    await expect(wizard()).rejects.toBe(cancellation);
+
+    expect(editor).toHaveBeenCalledTimes(3);
+    expect(fs.existsSync(configPath)).toBe(false);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it('uses the env file to open setup on the compatible server', async () => {
     fs.writeFileSync('project.env', 'API_PORT=15583\n');
     await run('redteam', 'init', '--env-file', 'project.env');
