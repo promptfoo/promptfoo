@@ -42,6 +42,35 @@ import type {
 
 export const evalRouter = Router();
 
+function sendEvalJsonExport(res: Response, evalId: string, data: unknown): void {
+  setDownloadHeaders(res, `${evalId}.json`, 'application/json');
+  try {
+    res.json(data);
+  } catch (error) {
+    if (res.headersSent) {
+      throw error;
+    }
+
+    // Serialization failed before Express sent the download. Keep errors as normal JSON.
+    for (const header of [
+      'Content-Type',
+      'Content-Disposition',
+      'Cache-Control',
+      'Pragma',
+      'Expires',
+    ]) {
+      res.removeHeader(header);
+    }
+    const limit =
+      /Invalid string length|Cannot create a string longer than|ERR_STRING_TOO_LONG|Maximum call stack size exceeded/i;
+    if (!(error instanceof RangeError) || !limit.test(error.message)) {
+      throw error;
+    }
+    logger.warn('[GET /:id/table] JSON export hit a serialization limit', { evalId, error });
+    sendError(res, 413, 'Eval JSON export is too large to serialize.');
+  }
+}
+
 function sendEvalTableResponse(res: Response, evalId: string, responsePayload: EvalTableDTO): void {
   let parsedPayload: EvalTableDTO;
   try {
@@ -250,7 +279,11 @@ evalRouter.patch('/:id', async (req: Request, res: Response): Promise<void> => {
 
   try {
     // Double-cast needed: Zod's .passthrough() adds index signature that doesn't overlap with EvaluateTable
-    await updateResult(id, config, table as unknown as EvaluateTable | undefined);
+    const updated = await updateResult(id, config, table as unknown as EvaluateTable | undefined);
+    if (!updated) {
+      res.status(404).json({ error: 'Eval not found' });
+      return;
+    }
     res.json(EvalSchemas.Update.Response.parse({ message: 'Eval updated successfully' }));
   } catch (error) {
     logger.error('[PATCH /api/eval/:id] Failed to update eval', { id, error });
@@ -409,27 +442,7 @@ evalRouter.get('/:id/table', async (req: Request, res: Response): Promise<void> 
 
   // Handle JSON export format (CSV is handled above via unified generateEvalCsv)
   if (format === 'json') {
-    const jsonData = evalTableToJson(returnTable);
-
-    try {
-      setDownloadHeaders(res, `${id}.json`, 'application/json');
-      res.json(jsonData);
-    } catch (error) {
-      // Serialization can fail after download headers are set, before any bytes are sent.
-      ['Content-Type', 'Content-Disposition', 'Cache-Control', 'Pragma', 'Expires'].forEach(
-        (header) => res.removeHeader(header),
-      );
-      if (
-        !(error instanceof RangeError) ||
-        !/Invalid string length|Cannot create a string longer than|ERR_STRING_TOO_LONG|Maximum call stack size exceeded/i.test(
-          error.message,
-        )
-      ) {
-        throw error;
-      }
-      logger.warn('[GET /:id/table] JSON export hit a serialization limit', { evalId: id, error });
-      sendError(res, 413, 'Eval JSON export is too large to serialize.');
-    }
+    sendEvalJsonExport(res, id, evalTableToJson(returnTable));
     return;
   }
 
