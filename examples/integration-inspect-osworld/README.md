@@ -23,7 +23,7 @@ You need:
 - The traced commands below additionally need the optional tracing packages:
 
   ```bash
-  python -m pip install 'opentelemetry-sdk>=1.44,<2' 'opentelemetry-exporter-otlp-proto-http>=1.44,<2'
+  python -m pip install 'opentelemetry-sdk>=1.45.2,<2' 'opentelemetry-exporter-otlp-proto-http>=1.45.2,<2'
   ```
 
   Omit `PROMPTFOO_ENABLE_OTEL=true` when running without Python tracing. These

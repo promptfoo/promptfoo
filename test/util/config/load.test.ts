@@ -462,6 +462,21 @@ describe('reading config files', () => {
 });
 
 describe('resolving an evaluation for the CLI', () => {
+  it.each([
+    [undefined, undefined, 'configured.json'],
+    ['', undefined, 'configured.json'],
+    ['top-level.json', undefined, 'top-level.json'],
+    ['top-level.json', 'cli.json', 'cli.json'],
+  ])('resolves outputPath %j and CLI output %j to %s', async (outputPath, cli, expected) => {
+    const filename = file('config.json', {
+      ...basic,
+      outputPath,
+      commandLineOptions: { output: ['configured.json'] },
+    });
+    const { config } = await resolve({ config: [filename], output: cli ? [cli] : undefined }, {});
+    expect(config.outputPath).toEqual([expected]);
+  });
+
   it('evaluates deferred variables and script assertions in imported YAML', async () => {
     fs.mkdirSync(path.join(directory, 'rows'));
     file(
