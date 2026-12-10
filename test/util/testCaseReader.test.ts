@@ -198,6 +198,18 @@ describe('structured test files', () => {
     ]);
   });
 
+  it.each(['json', 'jsonl'])(
+    'accepts a leading UTF-8 BOM in standalone and listed %s',
+    async (ext) => {
+      const rows = [{ vars: { x: 'a' } }, { vars: { x: 'b' } }];
+      const text =
+        ext === 'json' ? JSON.stringify(rows) : rows.map((row) => JSON.stringify(row)).join('\n');
+      const file = write('cases.' + ext, '\uFEFF' + text);
+      await expect(readTests(file)).resolves.toMatchObject(rows);
+      await expect(readTests([file])).resolves.toMatchObject(rows);
+    },
+  );
+
   it('numbers standalone JSONL rows across blanks and keeps descriptions from the file', async () => {
     const empty = { description: '', vars: { q: 'third' } };
     write('cases.jsonl', [named, unnamed, empty].map((row) => JSON.stringify(row)).join('\n\n'));
