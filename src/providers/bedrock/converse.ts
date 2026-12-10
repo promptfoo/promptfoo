@@ -44,6 +44,12 @@ import {
   shouldBustProviderCache,
 } from '../shared';
 import { AwsBedrockGenericProvider, type BedrockOptions, createBedrockCacheKeyHash } from './base';
+import { prepareClientForCache } from './cacheIdentity';
+import {
+  applyNovaConverseReasoning,
+  type NovaReasoningConfig,
+  resolveNovaConverseReasoning,
+} from './novaReasoning';
 import {
   calculateBedrockCost,
   getBedrockRuntimeBillingRegion,
@@ -110,12 +116,7 @@ export interface BedrockConverseOptions
   thinking?: ClaudeThinkingConfig;
 
   // Reasoning configuration (Amazon Nova 2 models)
-  // Note: When reasoning is enabled, temperature/topP/topK must NOT be set
-  // When maxReasoningEffort is 'high', maxTokens must also NOT be set
-  reasoningConfig?: {
-    type: 'enabled' | 'disabled';
-    maxReasoningEffort?: 'low' | 'medium' | 'high';
-  };
+  reasoningConfig?: NovaReasoningConfig;
 
   // Performance configuration
   performanceConfig?: {
@@ -305,6 +306,27 @@ function hasUsableMCPServer(mcp: MCPConfig | undefined): boolean {
     return true;
   }
   return Boolean(mcp.servers?.some(isMCPServerConfigured));
+}
+
+function converseError(err: unknown) {
+  const errorMessage = (err as Error | undefined)?.message || String(err);
+  logger.error('Bedrock Converse API error', { error: errorMessage });
+
+  // Provide helpful error messages for common issues
+  if (errorMessage.includes('ValidationException')) {
+    return {
+      error: `Bedrock Converse API validation error: ${errorMessage}. Check that your model supports the Converse API and all parameters are valid.`,
+    };
+  }
+  if (errorMessage.includes('AccessDeniedException')) {
+    return {
+      error: `Bedrock access denied: ${errorMessage}. Ensure you have bedrock:InvokeModel permission and model access is enabled.`,
+    };
+  }
+
+  return {
+    error: `Bedrock Converse API error: ${errorMessage}`,
+  };
 }
 
 function joinMcpErrors(errors: string[]): string | undefined {
@@ -845,18 +867,7 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
     });
   }
 
-  /**
-   * Build the inference configuration from options
-   *
-   * Handles Amazon Nova 2 reasoning constraints:
-   * - When reasoningConfig.type === 'enabled': temperature/topP must NOT be set
-   * - When maxReasoningEffort === 'high': maxTokens must also NOT be set
-   */
   private buildInferenceConfig(): InferenceConfiguration | undefined {
-    // Check reasoning mode constraints for Nova 2 models
-    const reasoningEnabled = this.config.reasoningConfig?.type === 'enabled';
-    const isHighEffort = this.config.reasoningConfig?.maxReasoningEffort === 'high';
-
     // Get potential values
     const maxTokensValue =
       this.config.maxTokens ??
@@ -886,17 +897,15 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       }
     }
 
-    // Apply reasoning constraints:
-    // - maxTokens: only include if NOT (reasoning enabled AND high effort)
-    // - temperature/topP: only include if reasoning is NOT enabled
-    const maxTokens = reasoningEnabled && isHighEffort ? undefined : maxTokensValue;
+    const { highEffort, omitSampling } = resolveNovaConverseReasoning(this.modelName, this.config);
+    const maxTokens = highEffort ? undefined : maxTokensValue;
     // Newer Claude models deprecate manual sampling controls at the model
     // level — a request that pins `temperature` or `topP` on Bedrock returns
     // ValidationException. Drop both regardless of where they came from (config
     // or AWS_BEDROCK_TEMPERATURE / AWS_BEDROCK_TOP_P).
     const samplingParamsDeprecated = isSamplingParamsDeprecatedClaudeModel(this.modelName);
-    let temperature = reasoningEnabled || samplingParamsDeprecated ? undefined : temperatureValue;
-    let topP = reasoningEnabled || samplingParamsDeprecated ? undefined : topPValue;
+    let temperature = omitSampling || samplingParamsDeprecated ? undefined : temperatureValue;
+    let topP = omitSampling || samplingParamsDeprecated ? undefined : topPValue;
     // Converse relays Claude's own rules as ValidationExceptions: no temperature with topP,
     // and with extended thinking no temperature and a topP of at least 0.95. Other model
     // families accept both, so only Claude models go through the shared resolver.
@@ -1085,10 +1094,7 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       }
     }
 
-    // Add reasoning configuration for Amazon Nova 2 models
-    if (this.config.reasoningConfig) {
-      fields.reasoningConfig = this.config.reasoningConfig;
-    }
+    applyNovaConverseReasoning(fields, resolveNovaConverseReasoning(this.modelName, this.config));
 
     return Object.keys(fields).length > 0 ? (fields as DocumentType) : undefined;
   }
@@ -1244,11 +1250,17 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
     });
 
     // Check cache
-    const cache =
+    const store =
       isCacheEnabled() && !shouldBustProviderCache(context) ? await getCache() : undefined;
     const region = this.getRegion();
+    let prepared;
+    try {
+      prepared = await prepareClientForCache(await this.getBedrockInstance(), store);
+    } catch (err) {
+      return converseError(err);
+    }
+    const { client, cache } = prepared;
     const cacheKey = `bedrock:converse:${this.modelName}:${region}:${createBedrockCacheKeyHash({
-      config: this.config,
       params: converseInput,
       region,
     })}`;
@@ -1263,38 +1275,18 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       }
     }
 
-    // Make the API call
     let response: ConverseCommandOutput;
     try {
-      const bedrockInstance = await this.getBedrockInstance();
-
       // Import and use ConverseCommand
       const { ConverseCommand } = await import('@aws-sdk/client-bedrock-runtime');
       const command = new ConverseCommand(converseInput);
-      response = await bedrockInstance.send(command);
-    } catch (err: any) {
-      const errorMessage = err?.message || String(err);
-      logger.error('Bedrock Converse API error', { error: errorMessage });
-
-      // Provide helpful error messages for common issues
-      if (errorMessage.includes('ValidationException')) {
-        return {
-          error: `Bedrock Converse API validation error: ${errorMessage}. Check that your model supports the Converse API and all parameters are valid.`,
-        };
-      }
-      if (errorMessage.includes('AccessDeniedException')) {
-        return {
-          error: `Bedrock access denied: ${errorMessage}. Ensure you have bedrock:InvokeModel permission and model access is enabled.`,
-        };
-      }
-
-      return {
-        error: `Bedrock Converse API error: ${errorMessage}`,
-      };
+      response = await client.send(command);
+    } catch (err) {
+      return converseError(err);
     }
 
     // Cache the response
-    if (cache) {
+    if (cache && isCacheEnabled()) {
       try {
         await cache.set(cacheKey, JSON.stringify(response));
       } catch (err) {

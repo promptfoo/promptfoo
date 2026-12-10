@@ -2,6 +2,7 @@ import logger from '../../logger';
 import { getFinishFields } from '../finishReason';
 import { formatOpenAiError, getOpenAICompletionTokenDetails } from '../openai/util';
 import { isRootFinalAnswer } from './stream';
+import type { ChatCompletionMessageToolCall } from 'openai/resources/chat/completions';
 
 import type { ProviderResponse, TokenUsage } from '../../types/index';
 import type {
@@ -11,6 +12,26 @@ import type {
   ResponseOutputItem,
   ResponseProcessingOptions,
 } from './types';
+
+// Evaluations written for Chat inspect the nested payload and replay the
+// call ID as tool_call_id on the next turn.
+function asChatToolCall(item: ResponseOutputItem): ChatCompletionMessageToolCall | undefined {
+  if (item.type === 'function_call') {
+    return {
+      id: item.call_id,
+      type: 'function',
+      function: { name: item.name, arguments: item.arguments },
+    };
+  }
+  if (item.type === 'custom_tool_call') {
+    return {
+      id: item.call_id,
+      type: 'custom',
+      custom: { name: item.name, input: item.input },
+    };
+  }
+  return undefined;
+}
 
 /**
  * Extract user-facing metadata from response data.
@@ -101,6 +122,7 @@ export class ResponsesProcessor {
 
     // Keep usable partial output while exposing why generation stopped.
     const reason = data.status === 'incomplete' ? data.incomplete_details?.reason : undefined;
+    let { finishReason } = getFinishFields(reason);
 
     try {
       const context: ProcessorContext = {
@@ -110,7 +132,15 @@ export class ResponsesProcessor {
         ...options,
       };
 
-      const processedOutput = await this.processOutput(data.output, context);
+      const filtered = options.preserveChatDefaults && finishReason === 'content_filter';
+      const processedOutput: ProcessedOutput =
+        filtered && !data.output?.length
+          ? { result: '', refusal: '', isRefusal: true }
+          : await this.processOutput(data.output, context);
+      const { toolCalls } = processedOutput;
+      if (options.preserveChatDefaults && data.status === 'completed') {
+        finishReason = toolCalls?.length ? 'tool_calls' : 'stop';
+      }
       const cost = this.config.costCalculator(
         this.config.modelName,
         data.usage,
@@ -118,20 +148,30 @@ export class ResponsesProcessor {
         data,
       );
 
-      if (processedOutput.isRefusal) {
-        return {
-          output: processedOutput.refusal,
-          tokenUsage: getResponsesTokenUsage(data, cached),
-          isRefusal: true,
-          cached,
-          ...(cost === undefined ? {} : { cost }),
-          raw: data,
-          metadata: extractMetadata(data, processedOutput),
-          ...getFinishFields(reason),
-        };
+      const flagged = processedOutput.isRefusal || Boolean(filtered);
+      const result: ProviderResponse = {
+        ...(options.preserveChatDefaults && { guardrails: { flagged } }),
+        tokenUsage: getResponsesTokenUsage(data, cached),
+        cached,
+        ...(cost === undefined ? {} : { cost }),
+        raw: data,
+        metadata: extractMetadata(data, processedOutput),
+        ...(finishReason && { finishReason }),
+      };
+
+      if (flagged) {
+        const output = filtered
+          ? processedOutput.refusal || processedOutput.result || 'Content filtered by provider'
+          : processedOutput.refusal;
+        return { ...result, output, isRefusal: true };
       }
 
       let finalOutput: string | any = processedOutput.result;
+      if (toolCalls?.length) {
+        finalOutput = processedOutput.result
+          ? { role: 'assistant', content: processedOutput.result, tool_calls: toolCalls }
+          : toolCalls;
+      }
 
       // Handle JSON schema parsing
       if (
@@ -145,15 +185,13 @@ export class ResponsesProcessor {
         }
       }
 
-      const result: ProviderResponse = {
-        output: finalOutput,
-        tokenUsage: getResponsesTokenUsage(data, cached),
-        cached,
-        ...(cost === undefined ? {} : { cost }),
-        raw: data,
-        metadata: extractMetadata(data, processedOutput),
-        ...getFinishFields(reason, options.emptyLengthError, processedOutput.result),
-      };
+      result.output = finalOutput;
+      if (options.emptyLengthError) {
+        Object.assign(
+          result,
+          getFinishFields(reason, options.emptyLengthError, processedOutput.result),
+        );
+      }
 
       // Add annotations if present (for deep research citations)
       // This maintains backwards compatibility for code reading result.raw.annotations
@@ -191,8 +229,9 @@ export class ResponsesProcessor {
       throw new Error('Invalid response format: Missing output array');
     }
 
-    let result = '';
+    const chunks: string[] = [];
     const pendingToolOutputs: string[] = [];
+    const toolCalls: ChatCompletionMessageToolCall[] = [];
     let refusal = '';
     let isRefusal = false;
     const annotations: any[] = [];
@@ -201,6 +240,20 @@ export class ResponsesProcessor {
     for (const item of output) {
       if (!item || typeof item !== 'object') {
         logger.warn(`Skipping invalid output item: ${JSON.stringify(item)}`);
+        continue;
+      }
+
+      // Chat consumers grade assistant output. Hosted activity stays in raw.
+      if (
+        context.preserveChatDefaults &&
+        !context.multiAgent &&
+        item.type !== 'message' &&
+        item.type !== 'reasoning'
+      ) {
+        const call = asChatToolCall(item);
+        if (call) {
+          toolCalls.push(call);
+        }
         continue;
       }
 
@@ -217,11 +270,7 @@ export class ResponsesProcessor {
         refusal = processed.content || '';
         isRefusal = true;
       } else if (processed.content) {
-        if (result) {
-          result += '\n' + processed.content;
-        } else {
-          result = processed.content;
-        }
+        chunks.push(processed.content);
       }
 
       // Collect annotations
@@ -231,7 +280,8 @@ export class ResponsesProcessor {
     }
 
     return {
-      result: result || pendingToolOutputs.join('\n'),
+      result: (chunks.length ? chunks : pendingToolOutputs).join('\n'),
+      toolCalls,
       refusal,
       isRefusal,
       annotations: annotations.length > 0 ? annotations : undefined,

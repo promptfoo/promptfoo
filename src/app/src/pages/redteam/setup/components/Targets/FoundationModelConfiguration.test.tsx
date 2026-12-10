@@ -75,7 +75,8 @@ it.each([
   ['bedrock:responses:openai.gpt-oss-120b-1:0', 'responses', /Responses requires/],
   ['bedrock:messages:openai.gpt-oss-120b', 'messages', /Anthropic Messages adapter/],
   ['bedrock:mantle:openai.gpt-future', 'chat', /requires the Responses API/],
-  ['bedrock:converse:anthropic.claude-mythos-5', 'converse', /requires the Anthropic Messages API/],
+  ['bedrock:completion:anthropic.claude-haiku-4-5', 'invoke', /Select Anthropic Messages/],
+  ['bedrock:converse:anthropic.claude-mythos-5', 'converse', /Select Anthropic Messages/],
   ['bedrock:converse:us.anthropic.claude-mythos-5', 'converse', /requires the bare/],
   ['bedrock:mantle:us.xai.grok-4.6', 'chat', /inference-profile ID/],
   ['bedrock:converse:us.xai.grok-4.3', 'converse', /inference-profile ID/],
@@ -238,6 +239,18 @@ it.each([
   expect(cap).toHaveValue(256);
   await replace(cap, '512');
   expect(saved()).toEqual({ label: 'Target', id, config: { max_output_tokens: 512 } });
+});
+
+it.each([
+  ['openai:gpt-4.1-mini', 'max_output_tokens'],
+  ['openai:gpt-5.4', 'max_completion_tokens'],
+])('edits an imported %s cap using its configured %s field', async (id, key) => {
+  const { user, replace } = renderTarget('openai', { id, config: { [key]: 256, max_tokens: 128 } });
+  await user.click(button(/Advanced Configuration/));
+  const cap = field(/Max (Output )?Tokens/);
+  expect(cap).toHaveValue(256);
+  await replace(cap, '512');
+  expect(saved()).toEqual({ label: 'Target', id, config: { [key]: 512 } });
 });
 
 it('keeps the deployment ID when editing its Azure model hint', async () => {

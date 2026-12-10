@@ -29,6 +29,8 @@ export const awsProviderFactories: ProviderFactory[] = [
       const modelType = splits[1];
       const modelName = splits.slice(2).join(':');
       const textRoute = getBedrockTextRoute(providerPath);
+      const httpOptions = { ...providerOptions, id: providerOptions.id ?? providerPath };
+
       if (modelType === 'runtime') {
         if (!textRoute?.modelId) {
           throw new Error(
@@ -42,18 +44,13 @@ export const awsProviderFactories: ProviderFactory[] = [
         );
         const Provider =
           apiMode === 'runtime-chat' ? BedrockRuntimeChatProvider : BedrockRuntimeResponsesProvider;
-        return new Provider(modelId, {
-          ...providerOptions,
-          id: providerOptions.id ?? providerPath,
-        });
+        return new Provider(modelId, httpOptions);
       }
 
       if (textRoute && !providerOptions.config?.apiBaseUrl) {
         assertBedrockModelRoute(textRoute.apiMode, textRoute.modelId);
       }
 
-      // Mythos 5 requires Mantle's Messages endpoint. Both 5.1 models support
-      // Runtime, including an explicit Messages route with US/global profiles.
       const isLegacyType = modelType === 'converse' || modelType === 'completion';
       const bareModelName = splits.slice(1).join(':');
       if (textRoute && (bareModelName === 'xai.grok-4.7' || modelName === 'xai.grok-4.7')) {
@@ -120,14 +117,9 @@ export const awsProviderFactories: ProviderFactory[] = [
       // Mythos is available only through Bedrock's Anthropic-compatible Messages endpoint.
       // Fable and Opus also support that endpoint when explicitly selected, while their bare
       // forms continue through Bedrock Runtime below.
-      const anthropicModel =
-        modelType === 'messages'
-          ? modelName
-          : splits.length === 2
-            ? splits[1]
-            : isLegacyType
-              ? modelName
-              : undefined;
+      const bareOrLegacyModel =
+        splits.length === 2 || isLegacyType ? textRoute?.modelId : undefined;
+      const anthropicModel = modelType === 'messages' ? modelName : bareOrLegacyModel;
       if (anthropicModel && isRejectedPrefixedMythosId(anthropicModel)) {
         throw new Error(
           `Amazon Bedrock model "${anthropicModel}" is not a valid Mythos model ID. ` +
@@ -146,10 +138,7 @@ export const awsProviderFactories: ProviderFactory[] = [
           const { createBedrockAnthropicMessagesProvider } = await import(
             '../bedrock/anthropicMessages'
           );
-          return createBedrockAnthropicMessagesProvider(anthropicModel, {
-            ...providerOptions,
-            id: providerOptions.id ?? providerPath,
-          });
+          return createBedrockAnthropicMessagesProvider(anthropicModel, httpOptions);
         }
       }
       if (modelType === 'messages') {
@@ -159,49 +148,10 @@ export const awsProviderFactories: ProviderFactory[] = [
         );
       }
 
-      // Explicit OpenAI-compatible Responses API route for Bedrock mantle models. Keep this
-      // separate from the legacy bare bedrock:<id> route so existing InvokeModel ids such as
-      // bedrock:openai.gpt-oss-120b-1:0 retain their current behavior, while the mantle id
-      // bedrock:responses:openai.gpt-oss-120b targets /v1/responses.
-      if (modelType === 'responses') {
-        if (!modelName) {
-          throw new Error(
-            'Amazon Bedrock Responses providers require a model id. Use ' +
-              'bedrock:responses:<model-id>, for example ' +
-              'bedrock:responses:openai.gpt-oss-120b.',
-          );
-        }
-        const { createBedrockOpenAiResponsesProvider } = await import('../bedrock/openaiResponses');
-        return createBedrockOpenAiResponsesProvider(modelName, {
-          ...providerOptions,
-          id: providerOptions.id ?? providerPath,
-        });
-      }
-
-      // Preserve the established Mantle Responses route for bare frontier model IDs and
-      // their legacy Converse/InvokeModel aliases. Runtime inference profiles are distinct
-      // IDs; an explicit converse: profile reaches the native Converse handler below. Route
-      // bare aliases before the per-type handlers so
-      // `bedrock:openai.gpt-5.6-sol`, `bedrock:xai.grok-4.3`, and the explicit
-      // `bedrock:converse:`/`bedrock:completion:` forms all resolve correctly. Open-weight
-      // gpt-oss models fall through to InvokeModel/Converse below.
-      //
-      // Restrict Responses candidates to the bare id (`bedrock:openai.gpt-5.6-sol`, exactly two
-      // segments) and the explicit `converse:`/`completion:` aliases. Responses ids contain no
-      // colon, so the bare form is always two segments. This prevents sub-typed forms whose id
-      // merely contains the prefix
-      // (`bedrock:kb:...openai...`, `:embeddings:`, `:agents:`, `:video:`, inference-profile
-      // ARNs, ...) from being hijacked here instead of reaching their own handlers below.
-      const candidateResponsesModel =
-        modelType === 'converse' || modelType === 'completion'
-          ? modelName
-          : splits.length === 2
-            ? splits[1]
-            : undefined;
       // Prefixed Grok ids are never mantle ids — the mantle endpoint 404s on them. Most are
       // simply invalid, but supported Grok Runtime profiles use InvokeModel or Converse.
       // An explicit `bedrock:mantle:` request is rejected either way.
-      const routedGrokModel = modelType === 'mantle' ? modelName : candidateResponsesModel;
+      const routedGrokModel = modelType === 'mantle' ? modelName : bareOrLegacyModel;
       if (routedGrokModel && isRejectedPrefixedGrokId(routedGrokModel, modelType === 'mantle')) {
         throw new Error(
           `Amazon Bedrock model "${routedGrokModel}" is not a valid Grok mantle id. Use the bare ` +
@@ -210,25 +160,23 @@ export const awsProviderFactories: ProviderFactory[] = [
             `for Grok models Bedrock serves natively.`,
         );
       }
-      // Gate the (heavy) openaiResponses import behind the lightweight routing predicate so
-      // ordinary bedrock: models do not load the Responses stack at construction. The predicate
-      // also excludes gpt-oss ids, which must fall through to InvokeModel below.
       if (textRoute?.apiMode === 'responses') {
+        if (!textRoute.modelId) {
+          throw new Error(
+            'Amazon Bedrock Responses providers require a model id. Use ' +
+              'bedrock:responses:<model-id>, for example ' +
+              'bedrock:responses:openai.gpt-oss-120b.',
+          );
+        }
         const { createBedrockOpenAiResponsesProvider } = await import('../bedrock/openaiResponses');
-        return createBedrockOpenAiResponsesProvider(textRoute.modelId, {
-          ...providerOptions,
-          id: providerOptions.id ?? providerPath,
-        });
+        return createBedrockOpenAiResponsesProvider(textRoute.modelId, httpOptions);
       }
       // Handle the OpenAI-compatible Chat Completions API on the mantle endpoint
       // (`bedrock:mantle:<id>`). Mantle uses its own model namespace, independent of
       // whether Runtime also offers the model through another API.
       if (modelType === 'mantle') {
         const { createBedrockMantleChatProvider } = await import('../bedrock/mantleChat');
-        return createBedrockMantleChatProvider(modelName, {
-          ...providerOptions,
-          id: providerOptions.id ?? providerPath,
-        });
+        return createBedrockMantleChatProvider(modelName, httpOptions);
       }
 
       // Handle Converse API

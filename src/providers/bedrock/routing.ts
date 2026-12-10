@@ -246,11 +246,15 @@ export function getBedrockTextRoute(id: string):
   if ((explicitMode || parts.length === 0) && isBedrockMantleResponsesModel(modelId)) {
     return { apiMode: 'responses', modelId };
   }
-  if (!explicitMode && requiresBedrockAnthropicMessagesModel(modelId)) {
-    return { apiMode: 'messages', modelId };
+  if (requiresBedrockAnthropicMessagesModel(modelId) || modelId === 'anthropic.claude-haiku-4-5') {
+    return { apiMode: explicitMode ?? 'messages', modelId };
   }
   if (explicitMode) {
     return { apiMode: explicitMode, modelId };
+  }
+  // The base GPT OSS models have distinct Mantle and versioned Runtime IDs.
+  if (modelId === 'openai.gpt-oss-20b' || modelId === 'openai.gpt-oss-120b') {
+    return { apiMode: 'responses', modelId };
   }
   // Do not interpret specialized providers (kb, agents, embeddings, etc.) as text models.
   // Native model IDs may contain version colons; application profile ARNs contain several.
