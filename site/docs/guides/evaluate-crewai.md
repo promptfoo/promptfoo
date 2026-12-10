@@ -23,7 +23,9 @@ As an alternative to the manual setup in Steps 2–5, scaffold the checked-in ex
 ```bash
 npx promptfoo@latest init --example integration-crewai
 cd integration-crewai
-pip install -r requirements.txt
+python3 -m venv venv
+source venv/bin/activate
+python -m pip install -r requirements.txt
 ```
 
 After setting `OPENAI_API_KEY`, continue at Step 6. The remaining commands use a global `promptfoo` installation; if you skipped the manual install, replace `promptfoo` with `npx promptfoo@latest` in those commands.
@@ -451,7 +453,7 @@ tests:
               needle = required_skill.casefold()
               for candidate_skill in candidate.get('skills', []):
                   skill = candidate_skill.casefold()
-                  for match in re.finditer(re.escape(needle), skill):
+                  for match in re.finditer(re.escape(needle) + r'[0-9]*', skill):
                       before = skill[match.start() - 1:match.start()]
                       after = skill[match.end():match.end() + 1]
                       if not is_token_character(before) and not is_token_character(after):

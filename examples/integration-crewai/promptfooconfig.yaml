@@ -63,7 +63,7 @@ tests:
               needle = required_skill.casefold()
               for candidate_skill in candidate.get('skills', []):
                   skill = candidate_skill.casefold()
-                  for match in re.finditer(re.escape(needle), skill):
+                  for match in re.finditer(re.escape(needle) + r'[0-9]*', skill):
                       before = skill[match.start() - 1:match.start()]
                       after = skill[match.end():match.end() + 1]
                       if not is_token_character(before) and not is_token_character(after):
@@ -95,7 +95,7 @@ tests:
               needle = required_skill.casefold()
               for candidate_skill in candidate.get('skills', []):
                   skill = candidate_skill.casefold()
-                  for match in re.finditer(re.escape(needle), skill):
+                  for match in re.finditer(re.escape(needle) + r'[0-9]*', skill):
                       before = skill[match.start() - 1:match.start()]
                       after = skill[match.end():match.end() + 1]
                       if not is_token_character(before) and not is_token_character(after):
@@ -130,7 +130,7 @@ tests:
               needle = required_skill.casefold()
               for candidate_skill in candidate.get('skills', []):
                   skill = candidate_skill.casefold()
-                  for match in re.finditer(re.escape(needle), skill):
+                  for match in re.finditer(re.escape(needle) + r'[0-9]*', skill):
                       before = skill[match.start() - 1:match.start()]
                       after = skill[match.end():match.end() + 1]
                       if not is_token_character(before) and not is_token_character(after):
