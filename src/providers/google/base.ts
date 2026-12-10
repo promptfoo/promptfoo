@@ -727,11 +727,15 @@ export abstract class GoogleGenericProvider implements ApiProvider {
       return normalizedOutput;
     }
 
+    // Validate the complete batch against the policy sent to the provider before
+    // any callback can run, including calls returned in a JSON envelope.
+    const allowedNames = toolConfig?.functionCallingConfig?.allowedFunctionNames;
     const preparedCalls: Array<{ functionName: string; args: string; callId?: string }> = [];
     for (const functionCall of functionCalls) {
       const functionName = functionCall.name;
       if (
         typeof functionName !== 'string' ||
+        (allowedNames && !allowedNames.includes(functionName)) ||
         !Object.prototype.hasOwnProperty.call(config.functionToolCallbacks, functionName)
       ) {
         return normalizedOutput;

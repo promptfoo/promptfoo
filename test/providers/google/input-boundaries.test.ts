@@ -416,6 +416,32 @@ export function getTools() { return ${JSON.stringify(declaration)}; }`,
     },
   );
 
+  it.each(['native', 'JSON'])(
+    'does not dispatch any %s callbacks when one name is outside the resolved allowlist',
+    async (form) => {
+      const allowed = vi.fn(async () => 'allowed');
+      const denied = vi.fn(async () => 'denied');
+      const provider = await load(route, {
+        tools: [{ functionDeclarations: [{ name: 'get_weather' }, { name: 'other' }] }],
+        functionToolCallbacks: { get_weather: allowed, other: denied },
+        toolConfig: { functionCallingConfig: { mode: 'ANY', allowedFunctionNames: ['other'] } },
+        passthrough: {
+          tool_config: { function_calling_config: { allowed_function_names: ['get_weather'] } },
+        },
+      });
+      const calls = [call, { functionCall: { name: 'other', args: {} } }];
+      const output = form === 'native' ? calls : JSON.stringify(calls);
+      reply(chunk(output));
+      const result = await provider.callApi('Weather');
+      expect((await body(route)).toolConfig.functionCallingConfig.allowedFunctionNames).toEqual([
+        'get_weather',
+      ]);
+      expect(allowed).not.toHaveBeenCalled();
+      expect(denied).not.toHaveBeenCalled();
+      expect(result.output).toEqual(output);
+    },
+  );
+
   it('assembles streamed native argument fragments before calling the selected function', async () => {
     const lookup = vi.fn(async () => 'ticket found');
     const provider = await load(route, {
