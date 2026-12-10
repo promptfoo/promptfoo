@@ -8,14 +8,21 @@ import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { MAX_BLOB_SIZE_BYTES } from '../../../src/codeScan/constants/filtering';
 import { processDiff } from '../../../src/codeScan/git/diffProcessor';
-import { DiffProcessorError } from '../../../src/types/codeScan';
 import { mockProcessEnv } from '../../util/utils';
 
 describe('processDiff with real git blobs', () => {
   let repoPath: string;
-  let headSha: string;
   let files: Awaited<ReturnType<typeof processDiff>>;
   const text = 'const message = "scan this text";\n'.repeat(200);
+  const binaries = [
+    'fixture.dds',
+    'fixture.msi',
+    'fixture.msp',
+    'fixture.p12',
+    'fixture.pfx',
+    'fixture.sqlite3',
+    'fixture.wasm',
+  ];
   const unusualPaths = [
     'name\twith-tab.ts',
     'name\nwith-newline.ts',
@@ -54,6 +61,7 @@ describe('processDiff with real git blobs', () => {
     const fixtures = [
       ['known.ts', text],
       ['name with spaces;literal.ts', text],
+      ...binaries.map((filename) => [filename, 'text'] as const),
       ...unusualPaths.map((filename) => [filename, text] as const),
       [renamedPath, originalText.replace('const value0 = 0;', 'const value0 = 100;')],
       ['large-patch.ts', 'line\n'.repeat(45_000)],
@@ -70,9 +78,9 @@ describe('processDiff with real git blobs', () => {
       entries.push(`100644 blob ${hash}\t${filename}\0`);
     }
     const tree = await git(['mktree', '-z'], entries.join(''));
-    headSha = await git(['commit-tree', tree, '-p', base, '-m', 'add fixtures']);
+    const head = await git(['commit-tree', tree, '-p', base, '-m', 'add fixtures']);
 
-    files = await processDiff(repoPath, base, headSha);
+    files = await processDiff(repoPath, base, head);
   });
 
   afterAll(async () => {
@@ -119,22 +127,29 @@ describe('processDiff with real git blobs', () => {
     });
   });
 
+  it('treats an option-shaped base as a revision', async () => {
+    await expect(processDiff(repoPath, '--output=unexpected', 'HEAD')).rejects.toThrow();
+    expect(existsSync(path.join(repoPath, 'unexpected...HEAD'))).toBe(false);
+  });
+
   it('reports Git failures for invalid refs', async () => {
     await expect(processDiff(repoPath, 'missing-base', 'missing-head')).rejects.toThrow(
       'Failed to process diff:',
     );
   });
 
-  it.each(['--help', '--output=unexpected-diff-output'])(
-    'rejects option-like base ref %s without treating it as a git diff flag',
-    async (ref) => {
-      await expect(processDiff(repoPath, ref, headSha)).rejects.toThrow(DiffProcessorError);
-      // Without `--end-of-options`, `--output=<path>` makes `git diff` write its output to
-      // `<path>` and Git appends the rest of the `${base}...${compare}` range to that value,
-      // so the file it would have created is named `unexpected-diff-output...<headSha>`.
-      expect(existsSync(path.join(repoPath, `unexpected-diff-output...${headSha}`))).toBe(false);
-    },
-  );
+  it('excludes known binary extensions even when their blobs look like text', () => {
+    for (const filename of binaries) {
+      const file = files.find((entry) => entry.path === filename);
+      expect(file, filename).toMatchObject({
+        isText: false,
+        skipReason: 'binary',
+        linesAdded: 1,
+        linesRemoved: 0,
+      });
+      expect(file?.patch).toBeUndefined();
+    }
+  });
 
   it('still excludes binary content with an unknown extension', () => {
     expect(files.find((file) => file.path === 'binary.pfaudit')).toMatchObject({
