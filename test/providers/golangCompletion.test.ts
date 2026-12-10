@@ -54,6 +54,23 @@ describe('GolangProvider', () => {
     removeTempDir(root);
   });
 
+  it.each([
+    ['win32', 'golang_wrapper.exe'],
+    ['linux', 'golang_wrapper'],
+    ['darwin', 'golang_wrapper'],
+  ] as const)('executes the built binary for %s', async (platform, filename) => {
+    const spy = vi.spyOn(process, 'platform', 'get').mockReturnValue(platform);
+    try {
+      expect((await provider.callApi('hello')).output).toBe('answer');
+      const args = execute.mock.calls.find(([, args]) => args[0] === 'build')![1];
+      const binary = args[args.indexOf('-o') + 1];
+      expect(path.basename(binary)).toBe(filename);
+      expect(execute.mock.lastCall?.[0]).toBe(binary);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('identifies a script by its relative path and function unless given an id', () => {
     const plain = new GolangProvider('main.go');
     expect(plain.id()).toBe('golang:main.go:default');
