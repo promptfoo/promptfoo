@@ -126,7 +126,6 @@ export function assertionFromString(expected: string): Assertion {
       type === 'context-relevance' ||
       type === 'cost' ||
       type === 'latency' ||
-      type === 'levenshtein' ||
       type === 'perplexity-score' ||
       type === 'perplexity' ||
       type === 'rouge-l' ||
@@ -303,7 +302,12 @@ export function testCaseFromCsvRow(row: CsvRow): TestCase {
         );
       }
     } else {
-      vars[key] = value;
+      Object.defineProperty(vars, key, {
+        value,
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
     }
   }
 
@@ -344,7 +348,9 @@ export function testCaseFromCsvRow(row: CsvRow): TestCase {
  */
 export function serializeObjectArrayAsCSV(vars: object[]): string {
   invariant(vars.length > 0, 'No variables to serialize');
-  const columnNames = Object.keys(vars[0]).join(',');
+  const columnNames = Object.keys(vars[0])
+    .map((name) => (/^\uFEFF|[",\r\n]/.test(name) ? `"${name.replace(/"/g, '""')}"` : name))
+    .join(',');
   // This generated test-case dataset is intentionally not formula-escaped because
   // prefixing a cell would corrupt vars on round-trip. Formula escaping is applied
   // only by the eval result export path.

@@ -93,6 +93,13 @@ export async function loadFunction<T extends Function>({
   }
 }
 
+/** Gets the local path, preserving any export selector for the caller. */
+export function localFilePath(reference: string): string {
+  return reference.startsWith('file://')
+    ? normalizeWindowsFileUrlPath(reference.slice('file://'.length), process.platform)
+    : reference;
+}
+
 /**
  * Extracts the file path and optional function name from a `file://` URL.
  *
@@ -120,19 +127,31 @@ export function parseFileUrl(
   if (!fileUrl.startsWith('file://')) {
     throw new Error('URL must start with file://');
   }
-
-  const urlWithoutProtocol = fileUrl.slice('file://'.length);
-  const parsedReference = parseExecutableFileReference(urlWithoutProtocol, {
+  return parseExecutableFileReference(localFilePath(fileUrl), {
     includeRuby: false,
     fileExists:
       options.basePath === undefined
         ? undefined
         : (candidate) => fs.existsSync(path.resolve(options.basePath!, candidate)),
   });
-  return {
-    ...parsedReference,
-    filePath: normalizeWindowsFileUrlPath(parsedReference.filePath, process.platform),
-  };
+}
+
+/** Prompts and script providers can also select functions in Go and Ruby files. */
+export function parsePromptScriptPath(reference: string, basePath?: string) {
+  const parsed = parseExecutableFileReference(reference, {
+    fileExists:
+      basePath === undefined
+        ? undefined
+        : (candidate) => fs.existsSync(path.resolve(basePath, candidate)),
+  });
+  if (!parsed.functionName) {
+    const separator = reference.lastIndexOf(':');
+    const filePath = reference.slice(0, separator);
+    if (separator > 1 && filePath.endsWith('.go')) {
+      return { filePath, functionName: reference.slice(separator + 1) };
+    }
+  }
+  return parsed;
 }
 
 /**

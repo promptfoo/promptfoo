@@ -2,8 +2,8 @@ import * as fs from 'fs';
 import { access } from 'fs/promises';
 import * as path from 'path';
 
-import { type Options as CsvOptions, parse as csvParse } from 'csv-parse/sync';
-import { escape as escapeGlob, globSync, hasMagic } from 'glob';
+import { parse as csvParse } from 'csv-parse/sync';
+import { escape as escapeGlob, globSync, hasMagic } from 'glob/raw';
 import nunjucks from 'nunjucks';
 import cliState from '../cliState';
 import {
@@ -16,12 +16,14 @@ import { importModule } from '../esm';
 import logger from '../logger';
 import { runPython } from '../python/pythonUtils';
 import { isJavascriptFile, isPythonFile, parseExecutableFileReference } from './fileExtensions';
-import { parseFileUrl } from './functions/loadFunction';
-import { safeResolve } from './pathUtils';
+import { localFilePath, parseFileUrl, parsePromptScriptPath } from './functions/loadFunction';
+import { relativeFilePath, safeJoin, safeResolve } from './pathUtils';
 import { renderVarsInObject } from './render';
 import { loadYaml } from './yamlLoad';
 
 import type { NunjucksFilterMap, OutputFile, VarValue } from '../types';
+
+export { localFilePath };
 
 const loadedFileMimeTypes = Symbol('loadedFileMimeTypes');
 type VarsWithFileMimeTypes = Record<string, unknown> & {
@@ -65,10 +67,6 @@ export function getLoadedFileMimeType(
 ): string | undefined {
   return (vars as VarsWithFileMimeTypes)[loadedFileMimeTypes]?.get(value);
 }
-
-type CsvParseOptionsWithColumns<T> = Omit<CsvOptions<T>, 'columns'> & {
-  columns: Exclude<CsvOptions['columns'], undefined | false>;
-};
 
 /**
  * Returns true if the path is accessible. ENOENT (and ENOTDIR, which Node
@@ -125,6 +123,25 @@ export function getNunjucksEngineForFilePath(): nunjucks.Environment {
   });
 
   return env;
+}
+
+/** Decode external data consistently for literal paths and glob matches. */
+function parseExternalFileContents(contents: string, filePath: string) {
+  if (filePath.endsWith('.json')) {
+    return JSON.parse(contents.replace(/^\uFEFF/, ''));
+  }
+  if (filePath.endsWith('.yaml') || filePath.endsWith('.yml')) {
+    return loadYaml(contents);
+  }
+  if (filePath.endsWith('.csv')) {
+    const records = csvParse<Record<string, string>>(contents, { bom: true, columns: true });
+    // A single CSV column represents a list of values.
+    if (records.length > 0 && Object.keys(records[0]).length === 1) {
+      return records.map((record) => Object.values(record)[0]);
+    }
+    return records;
+  }
+  return contents;
 }
 
 /**
@@ -233,36 +250,17 @@ export function maybeLoadFromExternalFile(
         }
         throw error;
       }
-      if (matchedFile.endsWith('.json')) {
-        const parsed = JSON.parse(contents);
-        if (Array.isArray(parsed)) {
-          allContents.push(...parsed);
-        } else {
-          allContents.push(parsed);
-        }
-      } else if (matchedFile.endsWith('.yaml') || matchedFile.endsWith('.yml')) {
-        const parsed = loadYaml(contents);
-        if (parsed === null || parsed === undefined) {
-          continue; // Skip empty files
-        }
-        if (Array.isArray(parsed)) {
-          allContents.push(...parsed);
-        } else {
-          allContents.push(parsed);
-        }
-      } else if (matchedFile.endsWith('.csv')) {
-        const csvOptions: CsvParseOptionsWithColumns<Record<string, string>> = {
-          columns: true as const,
-        };
-        const records = csvParse<Record<string, string>>(contents, csvOptions);
-        // If single column, return array of values to match single file behavior
-        if (records.length > 0 && Object.keys(records[0]).length === 1) {
-          allContents.push(...records.map((record) => Object.values(record)[0]));
-        } else {
-          allContents.push(...records);
-        }
+      const parsed = parseExternalFileContents(contents, matchedFile);
+      if (
+        (matchedFile.endsWith('.yaml') || matchedFile.endsWith('.yml')) &&
+        (parsed === null || parsed === undefined)
+      ) {
+        continue; // Empty YAML contributes no glob rows.
+      }
+      if (Array.isArray(parsed)) {
+        allContents.push(...parsed);
       } else {
-        allContents.push(contents);
+        allContents.push(parsed);
       }
     }
 
@@ -281,32 +279,17 @@ export function maybeLoadFromExternalFile(
     }
     throw new Error(`Failed to read file ${finalPath}: ${error}`);
   }
-  if (finalPath.endsWith('.json')) {
-    try {
-      return JSON.parse(contents);
-    } catch (error) {
+  try {
+    return parseExternalFileContents(contents, finalPath);
+  } catch (error) {
+    if (finalPath.endsWith('.json')) {
       throw new Error(`Failed to parse JSON file ${finalPath}: ${error}`);
     }
-  }
-  if (finalPath.endsWith('.yaml') || finalPath.endsWith('.yml')) {
-    try {
-      return loadYaml(contents);
-    } catch (error) {
+    if (finalPath.endsWith('.yaml') || finalPath.endsWith('.yml')) {
       throw new Error(`Failed to parse YAML file ${finalPath}: ${error}`);
     }
+    throw error;
   }
-  if (finalPath.endsWith('.csv')) {
-    const csvOptions: CsvParseOptionsWithColumns<Record<string, string>> = {
-      columns: true as const,
-    };
-    const records = csvParse<Record<string, string>>(contents, csvOptions);
-    // If single column, return array of values
-    if (records.length > 0 && Object.keys(records[0]).length === 1) {
-      return records.map((record) => Object.values(record)[0]);
-    }
-    return records;
-  }
-  return contents;
 }
 
 /**
@@ -386,65 +369,35 @@ export function maybeLoadConfigFromExternalFile(
  * prompt.py:myFunction or prompts.js:myFunction.
  * @param basePath - The base path for file resolution.
  * @param promptPath - The path or glob pattern.
+ * @param labelBasePath - Optional base for the path displayed in prompt labels.
  * @returns Parsed details including function name, file extension, and directory status.
  */
-export function parsePathOrGlob(
-  basePath: string,
-  promptPath: string,
-): {
-  extension?: string;
-  functionName?: string;
-  isPathPattern: boolean;
-  filePath: string;
-} {
-  if (promptPath.startsWith('file://')) {
-    promptPath = promptPath.slice('file://'.length);
-  }
-  const filePath = path.resolve(basePath, promptPath);
-
-  let filename = path.relative(basePath, filePath);
-  let functionName: string | undefined;
-
-  if (filename.includes(':')) {
-    const parsed = parseExecutableFileReference(filename, {
-      fileExists: (candidate) => fs.existsSync(path.resolve(basePath, candidate)),
-    });
-    filename = parsed.filePath;
-    functionName = parsed.functionName;
-    if (!functionName) {
-      // Keep Go's selector spelling and legacy path-shaped suffixes. JavaScript,
-      // Python and Ruby have already been resolved by the shared parser above.
-      const lastColonIndex = filename.lastIndexOf(':');
-      if (lastColonIndex > 1) {
-        const pathWithoutFunction = filename.slice(0, lastColonIndex);
-        if (
-          isJavascriptFile(pathWithoutFunction) ||
-          isPythonFile(pathWithoutFunction, { reference: true }) ||
-          pathWithoutFunction.endsWith('.go') ||
-          pathWithoutFunction.endsWith('.rb')
-        ) {
-          functionName = filename.slice(lastColonIndex + 1);
-          filename = pathWithoutFunction;
-        }
-      }
-    }
-  }
+export function parsePathOrGlob(basePath: string, promptPath: string, labelBasePath?: string) {
+  const sourcePath = localFilePath(promptPath);
+  const resolved = path.resolve(basePath, sourcePath);
+  const { filePath: parsedFilename, functionName } = parsePromptScriptPath(
+    relativeFilePath(basePath, resolved),
+    basePath,
+  );
+  // Across Windows drives, path.relative returns the absolute target.
+  let filename = parsedFilename;
 
   if (isPythonFile(filename) && path.extname(filename) !== '.py') {
     const extension = path.extname(filename);
     const lowercaseFilename = `${filename.slice(0, -extension.length)}.py`;
     if (
-      !fs.lstatSync(path.join(basePath, filename), { throwIfNoEntry: false }) &&
-      fs.existsSync(path.join(basePath, lowercaseFilename))
+      !fs.lstatSync(safeJoin(basePath, filename), { throwIfNoEntry: false }) &&
+      fs.existsSync(safeJoin(basePath, lowercaseFilename))
     ) {
       filename = lowercaseFilename;
     }
   }
 
+  const filePath = safeJoin(basePath, filename);
   // verify that filename without function exists
   let stats;
   try {
-    stats = fs.statSync(path.join(basePath, filename));
+    stats = fs.statSync(filePath);
   } catch (err) {
     if (getEnvBool('PROMPTFOO_STRICT_FILES')) {
       throw err;
@@ -453,13 +406,13 @@ export function parsePathOrGlob(
 
   // Check for glob patterns in the original path or the resolved path
   // On Windows, normalize separators for cross-platform glob pattern detection
-  const normalizedFilePath = filePath.replace(/\\/g, '/');
+  const normalizedFilePath = resolved.replace(/\\/g, '/');
   const isPathPattern =
-    stats?.isDirectory() || hasMagic(promptPath) || hasMagic(normalizedFilePath);
-  const safeFilename = path.relative(basePath, safeResolve(basePath, filename));
+    stats?.isDirectory() || hasMagic(sourcePath) || hasMagic(normalizedFilePath);
   return {
-    extension: isPathPattern ? undefined : path.parse(safeFilename).ext,
-    filePath: path.join(basePath, safeFilename),
+    extension: isPathPattern ? undefined : path.extname(filename),
+    filePath,
+    ...(labelBasePath !== undefined && { labelPath: safeJoin(labelBasePath, filename) }),
     functionName,
     isPathPattern,
   };

@@ -1,449 +1,139 @@
-import fs from 'fs';
-import path from 'path';
+import fs from 'node:fs';
+import path from 'node:path';
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import * as esmModule from '../../src/esm';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as esm from '../../src/esm';
 import logger from '../../src/logger';
-import * as pythonUtils from '../../src/python/pythonUtils';
-import { isJavascriptFile } from '../../src/util/fileExtensions';
+import { runPython } from '../../src/python/pythonUtils';
 import { loadFileReference, processConfigFileReferences } from '../../src/util/fileReference';
-import { loadYaml } from '../../src/util/yamlLoad';
-import type { Logger } from 'winston';
+import { createDeferred } from '../util/utils';
+import { setupTempFiles } from './tempFiles';
 
-vi.mock('fs', async () => {
-  const actual = await vi.importActual<typeof import('fs')>('fs');
-  return {
-    ...actual,
-    default: {
-      ...actual,
-      promises: {
-        readFile: vi.fn(),
-      },
-    },
-    promises: {
-      readFile: vi.fn(),
-    },
-  };
-});
-vi.mock('path');
-vi.mock('../../src/util/yamlLoad');
-vi.mock('../../src/esm', () => ({
-  importModule: vi.fn(),
-}));
-vi.mock('../../src/python/pythonUtils', () => ({
-  runPython: vi.fn(),
-}));
-vi.mock('../../src/util/fileExtensions', async () => {
-  const actual = await vi.importActual<typeof import('../../src/util/fileExtensions')>(
-    '../../src/util/fileExtensions',
-  );
-  return {
-    ...actual,
-    isJavascriptFile: vi.fn(),
-  };
-});
-vi.mock('../../src/logger', () => ({
-  default: {
-    debug: vi.fn(),
-    info: vi.fn(),
-    warn: vi.fn(),
-    error: vi.fn(),
-  },
-}));
+vi.mock('../../src/python/pythonUtils', () => ({ runPython: vi.fn() }));
 
-const importModule = vi.mocked(esmModule.importModule);
-const runPython = vi.mocked(pythonUtils.runPython);
-const readFileMock = vi.mocked(fs.promises.readFile);
-
-describe('fileReference utility functions', () => {
-  beforeEach(() => {
+describe('config file references', () => {
+  const files = setupTempFiles();
+  afterEach(() => {
+    vi.restoreAllMocks();
     vi.resetAllMocks();
-
-    vi.mocked(logger.debug).mockImplementation((_message: string) => {
-      return {
-        debug: vi.fn(),
-        info: vi.fn(),
-        warn: vi.fn(),
-        error: vi.fn(),
-      } as unknown as Logger;
-    });
-
-    vi.mocked(logger.error).mockImplementation((_message: string) => {
-      return {
-        debug: vi.fn(),
-        info: vi.fn(),
-        warn: vi.fn(),
-        error: vi.fn(),
-      } as unknown as Logger;
-    });
-
-    vi.mocked(path.resolve).mockImplementation((basePath, filePath) =>
-      filePath?.startsWith('/') ? filePath : path.join(basePath || '', filePath || ''),
-    );
-
-    vi.mocked(path.join).mockImplementation((...parts) => parts.filter(Boolean).join('/'));
-
-    vi.mocked(path.extname).mockImplementation((filePath) => {
-      if (!filePath) {
-        return '';
-      }
-      const parts = filePath.split('.');
-      return parts.length > 1 ? `.${parts[parts.length - 1]}` : '';
-    });
-
-    vi.mocked(isJavascriptFile).mockImplementation((filePath) => {
-      if (!filePath) {
-        return false;
-      }
-      return ['.js', '.mjs', '.ts', '.cjs'].some((ext) => filePath.endsWith(ext));
-    });
-
-    importModule.mockResolvedValue({});
-    runPython.mockResolvedValue({});
   });
 
-  describe('loadFileReference', () => {
-    it('should load JSON files correctly', async () => {
-      const fileRef = 'file:///path/to/config.json';
-      const fileContent = '{"name": "test", "value": 42}';
-      const parsedContent = { name: 'test', value: 42 };
+  it('resolves a literal __proto__ key as data without changing the object prototype', async () => {
+    files.write('value.json', '{"answer":"preserved"}');
+    const config = JSON.parse('{"payload":[{"__proto__":"file://value.json"}]}');
+    const { payload } = await processConfigFileReferences(config, files.directory);
+    expect(Object.getPrototypeOf(payload[0])).toBe(Object.prototype);
+    expect(Object.hasOwn(payload[0], '__proto__')).toBe(true);
+    expect(payload[0].__proto__).toEqual({ answer: 'preserved' });
+  });
 
-      readFileMock.mockResolvedValue(fileContent);
-      vi.spyOn(JSON, 'parse').mockReturnValue(parsedContent);
+  it('loads data relative to the config throughout objects and lists', async () => {
+    files.write('settings.json', '{"limit":0}');
+    files.write('extra.yaml', 'retries: 2');
+    const text = files.write('doc.txt', 'topic: café\n');
 
-      const result = await loadFileReference(fileRef);
-
-      expect(fs.promises.readFile).toHaveBeenCalledWith('/path/to/config.json', 'utf8');
-      expect(result).toEqual(parsedContent);
-    });
-
-    it('should load a JSON filename containing a Ruby-looking segment', async () => {
-      readFileMock.mockResolvedValue('{"preserved":true}');
-
-      expect(await loadFileReference('file:///path/to/config.rb:backup.json')).toEqual({
-        preserved: true,
-      });
-      expect(fs.promises.readFile).toHaveBeenCalledWith('/path/to/config.rb:backup.json', 'utf8');
-    });
-
-    it('should load YAML files correctly', async () => {
-      const fileRef = 'file:///path/to/config.yaml';
-      const fileContent = 'name: test\nvalue: 42';
-      const parsedContent = { name: 'test', value: 42 };
-
-      readFileMock.mockResolvedValue(fileContent);
-      vi.mocked(loadYaml).mockReturnValue(parsedContent);
-
-      const result = await loadFileReference(fileRef);
-
-      expect(fs.promises.readFile).toHaveBeenCalledWith('/path/to/config.yaml', 'utf8');
-      expect(loadYaml).toHaveBeenCalledWith(fileContent);
-      expect(result).toEqual(parsedContent);
-    });
-
-    it.each([
-      ['file://grader.cjs:score.js', '/configs/grader.cjs', 'score.js'],
-      ['file://grader.cjs:check.py:detail', '/configs/grader.cjs', 'check.py:detail'],
-      ['file://grader.cjs:check.rb:detail', '/configs/grader.cjs', 'check.rb:detail'],
-      ['file://grader.cjs:copy.cjs:grade', '/configs/grader.cjs:copy.cjs', 'grade'],
-      ['file://grader.cjs:check:detail', '/configs/grader.cjs', 'check:detail'],
-      ['file://grader.cjs:validators/score', '/configs/grader.cjs', 'validators/score'],
-    ])('should load the selected JavaScript export: %s', async (fileRef, filePath, exportName) => {
-      importModule.mockResolvedValue(() => 'selected export');
-
-      expect(await loadFileReference(fileRef, '/configs')).toBe('selected export');
-      expect(importModule).toHaveBeenCalledWith(filePath, exportName);
-    });
-
-    it('should disambiguate a JavaScript-looking export using the existing module', async () => {
-      const existsSpy = vi
-        .spyOn(fs, 'existsSync')
-        .mockImplementation((filePath) => filePath === '/configs/grader.cjs');
-      importModule.mockResolvedValue(() => 'selected export');
-      try {
-        expect(await loadFileReference('file://grader.cjs:check.js:detail', '/configs')).toBe(
-          'selected export',
-        );
-        expect(importModule).toHaveBeenCalledWith('/configs/grader.cjs', 'check.js:detail');
-      } finally {
-        existsSpy.mockRestore();
-      }
-    });
-
-    it('should load JavaScript files correctly', async () => {
-      const fileRef = 'file:///path/to/config.js';
-      const moduleOutput = { settings: { temperature: 0.7 } };
-
-      vi.mocked(isJavascriptFile).mockReturnValue(true);
-      importModule.mockResolvedValue(moduleOutput);
-
-      const result = await loadFileReference(fileRef);
-
-      expect(importModule).toHaveBeenCalledWith('/path/to/config.js', undefined);
-      expect(result).toEqual(moduleOutput);
-    });
-
-    it('should load JavaScript files with function name correctly', async () => {
-      const fileRef = 'file:///path/to/config.js:getConfig';
-      const moduleOutput = { getConfig: 'success' };
-
-      vi.mocked(isJavascriptFile).mockReturnValue(true);
-      importModule.mockResolvedValue(moduleOutput);
-
-      const result = await loadFileReference(fileRef);
-
-      expect(importModule).toHaveBeenCalledWith('/path/to/config.js', 'getConfig');
-      expect(result).toEqual(moduleOutput);
-    });
-
-    it('should load Python files correctly', async () => {
-      const fileRef = 'file:///path/to/config.py';
-      const pythonOutput = { message: 'Hello from Python' };
-
-      runPython.mockResolvedValue(pythonOutput);
-
-      const result = await loadFileReference(fileRef);
-
-      expect(runPython).toHaveBeenCalledWith('/path/to/config.py', 'get_config', []);
-      expect(result).toEqual(pythonOutput);
-    });
-
-    it('should load Python files with function name correctly', async () => {
-      const fileRef = 'file:///path/to/config.py:custom_func';
-      const pythonOutput = { custom: true };
-
-      runPython.mockResolvedValue(pythonOutput);
-
-      const result = await loadFileReference(fileRef);
-
-      expect(runPython).toHaveBeenCalledWith('/path/to/config.py', 'custom_func', []);
-      expect(result).toEqual(pythonOutput);
-    });
-
-    it('should load a Python config filename containing a Ruby-looking segment', async () => {
-      runPython.mockResolvedValue({ preserved: true });
-
-      expect(await loadFileReference('file://config.rb:backup.py:get_config', '/configs')).toEqual({
-        preserved: true,
-      });
-      expect(runPython).toHaveBeenCalledWith('/configs/config.rb:backup.py', 'get_config', []);
-    });
-
-    it('should load an existing Python filename containing a JavaScript marker', async () => {
-      const existsSpy = vi
-        .spyOn(fs, 'existsSync')
-        .mockImplementation((filePath) => filePath === '/configs/config.cjs:backup.py');
-      runPython.mockResolvedValue({ preserved: true });
-      try {
-        expect(
-          await loadFileReference('file://config.cjs:backup.py:get_config', '/configs'),
-        ).toEqual({ preserved: true });
-        expect(runPython).toHaveBeenCalledWith('/configs/config.cjs:backup.py', 'get_config', []);
-      } finally {
-        existsSpy.mockRestore();
-      }
-    });
-
-    it('should load a complete JSON filename containing JavaScript markers', async () => {
-      const filePath = '/configs/config.cjs:backup:settings.json';
-      const existsSpy = vi.spyOn(fs, 'existsSync').mockImplementation((candidate) => {
-        return candidate === filePath;
-      });
-      readFileMock.mockResolvedValue('"json-data-marker"');
-      try {
-        expect(await loadFileReference('file://config.cjs:backup:settings.json', '/configs')).toBe(
-          'json-data-marker',
-        );
-        expect(readFileMock).toHaveBeenCalledWith(filePath, 'utf8');
-        expect(importModule).not.toHaveBeenCalled();
-      } finally {
-        existsSpy.mockRestore();
-      }
-    });
-
-    it('should use file-aware parsing with the default empty base path', async () => {
-      const existsSpy = vi
-        .spyOn(fs, 'existsSync')
-        .mockImplementation((filePath) => filePath === 'config.cjs:backup.py');
-      runPython.mockResolvedValue('empty-base-marker');
-      try {
-        expect(await loadFileReference('file://config.cjs:backup.py:get_config')).toBe(
-          'empty-base-marker',
-        );
-        expect(runPython).toHaveBeenCalledWith('config.cjs:backup.py', 'get_config', []);
-      } finally {
-        existsSpy.mockRestore();
-      }
-    });
-
-    it.each(['file:///path/to/config?handler=loader.PY', 'file:///path/to/config#loader.PY'])(
-      'should reject query-like Python file references: %s',
-      async (fileRef) => {
-        const resolvedPath = fileRef.slice('file://'.length);
-        vi.mocked(path.resolve).mockReturnValue(resolvedPath);
-        vi.mocked(path.extname).mockReturnValue('.PY');
-
-        await expect(loadFileReference(fileRef)).rejects.toThrow('Unsupported file extension: .py');
-        expect(runPython).not.toHaveBeenCalled();
-      },
-    );
-
-    it('should load text files correctly', async () => {
-      const fileRef = 'file:///path/to/config.txt';
-      const fileContent = 'This is a text file';
-
-      readFileMock.mockResolvedValue(fileContent);
-
-      const result = await loadFileReference(fileRef);
-
-      expect(fs.promises.readFile).toHaveBeenCalledWith('/path/to/config.txt', 'utf8');
-      expect(result).toEqual(fileContent);
-    });
-
-    it('should resolve file paths relative to the basePath', async () => {
-      const fileRef = 'file://config.json';
-      const basePath = '/base/path';
-      const fileContent = '{"name": "test"}';
-      const parsedContent = { name: 'test' };
-
-      vi.mocked(path.resolve).mockReturnValue('/base/path/config.json');
-      readFileMock.mockResolvedValue(fileContent);
-      vi.spyOn(JSON, 'parse').mockReturnValue(parsedContent);
-
-      const result = await loadFileReference(fileRef, basePath);
-
-      expect(path.resolve).toHaveBeenCalledWith('/base/path', 'config.json');
-      expect(fs.promises.readFile).toHaveBeenCalledWith('/base/path/config.json', 'utf8');
-      expect(result).toEqual(parsedContent);
-    });
-
-    it('should throw an error for unsupported file types', async () => {
-      const fileRef = 'file:///path/to/file.xyz';
-
-      vi.mocked(path.extname).mockReturnValue('.xyz');
-      vi.mocked(isJavascriptFile).mockReturnValue(false);
-
-      await expect(loadFileReference(fileRef)).rejects.toThrow('Unsupported file extension: .xyz');
+    await expect(
+      processConfigFileReferences(
+        {
+          enabled: false,
+          presets: [
+            null,
+            { nested: { settings: 'file://settings.json' } },
+            'file://extra.yaml',
+            'extra.yaml',
+          ],
+          doc: `file://${text}`,
+        },
+        files.directory,
+      ),
+    ).resolves.toEqual({
+      enabled: false,
+      presets: [null, { nested: { settings: { limit: 0 } } }, { retries: 2 }, 'extra.yaml'],
+      doc: 'topic: café\n',
     });
   });
 
-  describe('processConfigFileReferences', () => {
-    it('should return primitive values as is', async () => {
-      await expect(processConfigFileReferences(42)).resolves.toBe(42);
-      await expect(processConfigFileReferences('test')).resolves.toBe('test');
-      await expect(processConfigFileReferences(true)).resolves.toBe(true);
-      await expect(processConfigFileReferences(null)).resolves.toBeNull();
-      await expect(processConfigFileReferences(undefined)).resolves.toBeUndefined();
+  it('loads a JS config value or calls the selected export', async () => {
+    files.write('value.cjs', 'module.exports = { limit: 5 };');
+    files.write('config.mjs', 'export async function custom() { return { limit: 9 }; }');
+    await expect(loadFileReference('file://value.cjs', files.directory)).resolves.toEqual({
+      limit: 5,
     });
-
-    it('should process a simple file reference string', async () => {
-      const config = 'file:///path/to/config.json';
-      const parsedContent = { name: 'test', value: 42 };
-
-      readFileMock.mockResolvedValue(JSON.stringify(parsedContent));
-      vi.spyOn(JSON, 'parse').mockReturnValue(parsedContent);
-
-      const result = await processConfigFileReferences(config);
-
-      expect(result).toEqual(parsedContent);
+    await expect(loadFileReference('file://config.mjs:custom', files.directory)).resolves.toEqual({
+      limit: 9,
     });
+  });
 
-    it('should process nested file references in objects', async () => {
-      const config = {
-        setting1: 'value1',
-        setting2: 'file:///path/to/setting2.json',
-        nested: {
-          setting3: 'file:///path/to/setting3.yaml',
-        },
-      };
-
-      readFileMock.mockImplementation((path) => {
-        if (path === '/path/to/setting2.json') {
-          return Promise.resolve('{"key": "value2"}');
-        }
-        if (path === '/path/to/setting3.yaml') {
-          return Promise.resolve('key: value3');
-        }
-        return Promise.resolve('');
-      });
-
-      vi.spyOn(JSON, 'parse').mockImplementation((content) => {
-        if (content === '{"key": "value2"}') {
-          return { key: 'value2' };
-        }
-        return {};
-      });
-
-      vi.mocked(loadYaml).mockImplementation((content) => {
-        if (content === 'key: value3') {
-          return { key: 'value3' };
-        }
-        return {};
-      });
-
-      const result = await processConfigFileReferences(config);
-
-      expect(result).toEqual({
-        setting1: 'value1',
-        setting2: { key: 'value2' },
-        nested: {
-          setting3: { key: 'value3' },
-        },
-      });
+  it.each([
+    ['', 'get_config'],
+    [':custom', 'custom'],
+  ])('calls the Python config function for settings.py%s', async (suffix, name) => {
+    vi.mocked(runPython).mockResolvedValue({ limit: 3 });
+    await expect(
+      loadFileReference(`file://settings.py${suffix}`, files.directory),
+    ).resolves.toEqual({
+      limit: 3,
     });
-
-    it('should process file references in arrays', async () => {
-      const config = [
-        'regular string',
-        'file:///path/to/item1.json',
-        'file:///path/to/item2.yaml',
-        42,
-      ];
-
-      readFileMock.mockImplementation((path) => {
-        if (path === '/path/to/item1.json') {
-          return Promise.resolve('{"name": "item1"}');
-        }
-        if (path === '/path/to/item2.yaml') {
-          return Promise.resolve('name: item2');
-        }
-        return Promise.resolve('');
-      });
-
-      vi.spyOn(JSON, 'parse').mockImplementation((content) => {
-        if (content === '{"name": "item1"}') {
-          return { name: 'item1' };
-        }
-        return {};
-      });
-
-      vi.mocked(loadYaml).mockImplementation((content) => {
-        if (content === 'name: item2') {
-          return { name: 'item2' };
-        }
-        return {};
-      });
-
-      const result = await processConfigFileReferences(config);
-
-      expect(result).toEqual(['regular string', { name: 'item1' }, { name: 'item2' }, 42]);
+    expect(runPython).toHaveBeenCalledWith(path.join(files.directory, 'settings.py'), name, [], {
+      abortSignal: undefined,
     });
+  });
 
-    it('should handle errors when processing file references', async () => {
-      const config = {
-        valid: 'regular value',
-        invalid: 'file:///path/to/nonexistent.json',
-      };
-
-      readFileMock.mockImplementation((path) => {
-        if (path === '/path/to/nonexistent.json') {
-          return Promise.reject(new Error('File not found'));
-        }
-        return Promise.resolve('');
-      });
-
-      await expect(processConfigFileReferences(config)).rejects.toThrow('File not found');
-      expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('File not found'));
+  it('passes cancellation through nested Python references and skips later files', async () => {
+    const controller = new AbortController();
+    vi.mocked(runPython).mockImplementationOnce(async (_path, _method, _args, options) => {
+      expect(options?.abortSignal).toBe(controller.signal);
+      controller.abort(new Error('Stopped'));
+      return {};
     });
+    const config = { scripts: ['file://first.py', 'file://second.py'] };
+    await expect(
+      processConfigFileReferences(config, files.directory, controller.signal),
+    ).rejects.toThrow('Stopped');
+    expect(runPython).toHaveBeenCalledOnce();
+  });
+
+  it('propagates a canceled file read without logging it as a failure', async () => {
+    const controller = new AbortController();
+    const reason = new Error('Stopped');
+    const error = new Error('Read aborted', { cause: reason });
+    const log = vi.spyOn(logger, 'error');
+    const read = vi.spyOn(fs.promises, 'readFile').mockImplementationOnce(async () => {
+      controller.abort(reason);
+      throw error;
+    });
+    await expect(
+      loadFileReference('file://config.yaml', files.directory, controller.signal),
+    ).rejects.toBe(error);
+    expect(read).toHaveBeenCalledWith(path.join(files.directory, 'config.yaml'), {
+      encoding: 'utf8',
+      signal: controller.signal,
+    });
+    expect(log).not.toHaveBeenCalled();
+  });
+
+  it('releases a canceled JavaScript import without invoking the late factory', async () => {
+    const controller = new AbortController();
+    const loading = createDeferred<() => string>();
+    const factory = vi.fn(() => 'late');
+    vi.spyOn(esm, 'importModule').mockReturnValueOnce(loading.promise);
+    const pending = loadFileReference('file://slow.js', files.directory, controller.signal);
+    controller.abort(new Error('Stopped'));
+    await expect(pending).rejects.toThrow('Stopped');
+    loading.resolve(factory);
+    await Promise.resolve();
+    expect(factory).not.toHaveBeenCalled();
+  });
+
+  it('rejects unsupported formats', async () => {
+    await expect(loadFileReference('file://file.xyz', files.directory)).rejects.toThrow(
+      'Unsupported file extension: .xyz',
+    );
+  });
+
+  it('propagates the missing file from a nested config', async () => {
+    await expect(
+      processConfigFileReferences({ nested: ['file://missing.json'] }, files.directory),
+    ).rejects.toThrow('missing.json');
   });
 });

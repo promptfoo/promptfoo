@@ -1,7 +1,7 @@
 /** Supported JavaScript and TypeScript extensions. */
 export const JAVASCRIPT_EXTENSIONS = ['js', 'cjs', 'mjs', 'ts', 'cts', 'mts'];
 
-export type FileReferenceParseOptions = {
+type FileReferenceParseOptions = {
   includeRuby?: boolean;
   fileExists?: (filePath: string) => boolean;
 };
@@ -121,7 +121,7 @@ export function parsePythonFileReference(
 /**
  * Parses a Ruby file path with an optional namespaced method selector.
  */
-export function parseRubyFileReference(
+function parseRubyFileReference(
   filePath: string,
 ): { filePath: string; functionName: string } | undefined {
   const rubyMarker = filePath.lastIndexOf('.rb:');

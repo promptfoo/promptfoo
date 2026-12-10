@@ -1,177 +1,85 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getEnvString } from '../../src/envars';
+import { DefaultAzureCredential } from '@azure/identity';
+import { BlobClient, StorageSharedKeyCredential } from '@azure/storage-blob';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { parseAzureBlobUri, readAzureBlobText } from '../../src/util/azureBlob';
+import { readStandaloneTestsFile } from '../../src/util/testCaseReader';
 
-const mocks = vi.hoisted(() => {
-  const downloadToBuffer = vi.fn();
-  const getBlobClient = vi.fn(() => ({ downloadToBuffer }));
-  const getContainerClient = vi.fn(() => ({ getBlobClient }));
-  const serviceClient = { getContainerClient };
-  const fromConnectionString = vi.fn(() => serviceClient);
-  const blobServiceClient = vi.fn(function BlobServiceClientMock() {
-    return serviceClient;
+vi.mock('../../src/telemetry');
+const uri = 'az://account/container/tests.json';
+const sas = '?sp=r&sig=test-token';
+const connection =
+  'DefaultEndpointsProtocol=https;AccountName=account;AccountKey=a2V5;EndpointSuffix=core.windows.net';
+const clients: BlobClient[] = [];
+beforeEach(() => {
+  clients.length = 0;
+  vi.stubEnv('AZURE_STORAGE_CONNECTION_STRING', undefined);
+  vi.stubEnv('AZURE_TOKEN_CREDENTIALS', undefined);
+  vi.spyOn(BlobClient.prototype, 'downloadToBuffer').mockImplementation(async function (
+    this: BlobClient,
+  ) {
+    clients.push(this);
+    return Buffer.from('[{"vars":{"name":"José"}}]');
   });
-  Object.assign(blobServiceClient, { fromConnectionString });
-
-  return {
-    blobServiceClient,
-    downloadToBuffer,
-    fromConnectionString,
-    getBlobClient,
-    getContainerClient,
-    serviceClient,
-    defaultAzureCredential: vi.fn(function DefaultAzureCredentialMock() {
-      return { credential: 'default' };
-    }),
-  };
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
-vi.mock('@azure/storage-blob', () => ({
-  BlobServiceClient: mocks.blobServiceClient,
-}));
+it('loads a UTF-8 test set using URI credentials ahead of a conflicting connection string', async () => {
+  vi.stubEnv('AZURE_STORAGE_CONNECTION_STRING', connection.replace('Name=account', 'Name=other'));
+  const rows = await readStandaloneTestsFile(
+    'az://account/container//folder//test%20set.json' + sas,
+  );
+  expect(rows).toMatchObject([{ vars: { name: 'José' } }]);
+  const url = new URL(clients[0].url);
+  expect(url.origin).toBe('https://account.blob.core.windows.net');
+  expect(url.pathname).toBe('/container//folder//test%20set.json');
+  expect(url.searchParams.get('sig')).toBe('test-token');
+  expect(url.searchParams.get('sp')).toBe('r');
+});
 
-vi.mock('@azure/identity', () => ({
-  DefaultAzureCredential: mocks.defaultAzureCredential,
-}));
+it('chooses a matching connection string before the default identity', async () => {
+  vi.stubEnv('AZURE_STORAGE_CONNECTION_STRING', connection);
+  await readAzureBlobText(uri);
+  expect(clients[0].credential).toBeInstanceOf(StorageSharedKeyCredential);
+  vi.stubEnv('AZURE_STORAGE_CONNECTION_STRING', undefined);
+  await readAzureBlobText(uri);
+  expect(clients[1].credential).toBeInstanceOf(DefaultAzureCredential);
+  vi.stubEnv('AZURE_STORAGE_CONNECTION_STRING', 'UseDevelopmentStorage=true');
+  await readAzureBlobText('az://devstoreaccount1/container/tests.json');
+  expect(clients[2].url).toBe('http://127.0.0.1:10000/devstoreaccount1/container/tests.json');
+});
 
-vi.mock('../../src/envars', async () => ({
-  ...(await vi.importActual('../../src/envars')),
-  getEnvString: vi.fn(),
-}));
+it('refuses a conflicting account or unsigned query before download', async () => {
+  vi.stubEnv('AZURE_STORAGE_CONNECTION_STRING', connection.replace('Name=account', 'Name=other'));
+  await expect(readAzureBlobText(uri)).rejects.toThrow(/account "other".*targets "account"/);
+  await expect(readAzureBlobText(uri + '?snapshot=2026')).rejects.toThrow(/sig parameter/);
+  expect(clients).toHaveLength(0);
+});
 
-describe('Azure Blob test-set loading', () => {
-  beforeEach(() => {
-    vi.mocked(getEnvString).mockReset().mockReturnValue('');
-    mocks.downloadToBuffer.mockReset().mockResolvedValue(Buffer.from('blob text', 'utf8'));
-    mocks.getBlobClient.mockReset().mockReturnValue({
-      downloadToBuffer: mocks.downloadToBuffer,
-    });
-    mocks.getContainerClient.mockReset().mockReturnValue({
-      getBlobClient: mocks.getBlobClient,
-    });
-    mocks.fromConnectionString.mockReset().mockReturnValue(mocks.serviceClient);
-    mocks.blobServiceClient.mockReset().mockImplementation(function BlobServiceClientMock() {
-      return mocks.serviceClient;
-    });
-    mocks.defaultAzureCredential
-      .mockReset()
-      .mockImplementation(function DefaultAzureCredentialMock() {
-        return { credential: 'default' };
-      });
-  });
+it.each([
+  ['az://account/container', 'blob path is missing'],
+  ['az://account//file', 'container name is missing'],
+  ['az:///container/file', 'account is missing'],
+  ['https://account/container/file', 'az:// scheme'],
+  ['az://account/container/%zz', 'percent-encoding'],
+])('redacts malformed URI %s while retaining the fragment and cause', (path, cause) => {
+  const input = path + sas + '#preview';
+  expect(() => parseAzureBlobUri(input)).toThrow(path + '?<redacted>#preview');
+  expect(() => parseAzureBlobUri(input)).toThrow(cause);
+});
 
-  afterEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it('parses az:// account, container, blob, and SAS query string', () => {
-    expect(
-      parseAzureBlobUri('az://appliedciblobdata/data/ianw/cyber-evals/tests.json?sp=r&sig=abc'),
-    ).toEqual({
-      accountName: 'appliedciblobdata',
-      containerName: 'data',
-      blobName: 'ianw/cyber-evals/tests.json',
-      sasToken: '?sp=r&sig=abc',
-    });
-  });
-
-  it('preserves leading and repeated slashes in Azure blob names', () => {
-    expect(parseAzureBlobUri('az://account/container//folder//tests.json')).toEqual({
-      accountName: 'account',
-      containerName: 'container',
-      blobName: '/folder//tests.json',
-      sasToken: '',
-    });
-  });
-
-  it('rejects URIs without a blob path', () => {
-    expect(() => parseAzureBlobUri('az://account/container')).toThrow('blob path is missing');
-  });
-
-  it('redacts SAS query strings while preserving URI fragments in parse errors', () => {
-    expect(() => parseAzureBlobUri('az://account/container?sp=r&sig=secret#preview')).toThrow(
-      'Invalid Azure Blob Storage URI "az://account/container?<redacted>#preview": blob path is missing.',
-    );
-  });
-
-  it('uses URI SAS authentication when a query string is present', async () => {
-    const result = await readAzureBlobText('az://account/container/path/tests.json?sp=r&sig=abc');
-
-    expect(result).toBe('blob text');
-    expect(mocks.blobServiceClient).toHaveBeenCalledWith(
-      'https://account.blob.core.windows.net?sp=r&sig=abc',
-    );
-    expect(mocks.fromConnectionString).not.toHaveBeenCalled();
-    expect(mocks.defaultAzureCredential).not.toHaveBeenCalled();
-    expect(mocks.getContainerClient).toHaveBeenCalledWith('container');
-    expect(mocks.getBlobClient).toHaveBeenCalledWith('path/tests.json');
-  });
-
-  it('uses AZURE_STORAGE_CONNECTION_STRING when no SAS query string is present', async () => {
-    vi.mocked(getEnvString).mockReturnValue('UseDevelopmentStorage=true');
-
-    const result = await readAzureBlobText('az://account/container/path/tests.json');
-
-    expect(result).toBe('blob text');
-    expect(getEnvString).toHaveBeenCalledWith('AZURE_STORAGE_CONNECTION_STRING');
-    expect(mocks.fromConnectionString).toHaveBeenCalledWith('UseDevelopmentStorage=true');
-    expect(mocks.defaultAzureCredential).not.toHaveBeenCalled();
-  });
-
-  it('rejects connection strings that target a different storage account', async () => {
-    vi.mocked(getEnvString).mockReturnValue(
-      'DefaultEndpointsProtocol=https;AccountName=otheraccount;AccountKey=secret',
-    );
-
-    await expect(readAzureBlobText('az://account/container/path/tests.json')).rejects.toThrow(
-      'AZURE_STORAGE_CONNECTION_STRING targets storage account "otheraccount", but the az:// URI targets "account".',
-    );
-    expect(mocks.fromConnectionString).not.toHaveBeenCalled();
-  });
-
-  it('falls back to DefaultAzureCredential when no SAS or connection string is present', async () => {
-    const result = await readAzureBlobText('az://account/container/path/tests.json');
-
-    expect(result).toBe('blob text');
-    expect(mocks.defaultAzureCredential).toHaveBeenCalledTimes(1);
-    expect(mocks.blobServiceClient).toHaveBeenCalledWith('https://account.blob.core.windows.net', {
-      credential: 'default',
-    });
-  });
-
-  it('rejects non-SAS query strings instead of dropping configured credentials', async () => {
-    vi.mocked(getEnvString).mockReturnValue(
-      'DefaultEndpointsProtocol=https;AccountName=account;AccountKey=secret',
-    );
-
-    await expect(
-      readAzureBlobText('az://account/container/path/tests.json?snapshot=2026-05-19'),
-    ).rejects.toThrow('query string must be a SAS token containing a sig parameter');
-    expect(mocks.fromConnectionString).not.toHaveBeenCalled();
-    expect(mocks.defaultAzureCredential).not.toHaveBeenCalled();
-  });
-
-  it('redacts SAS query strings from read errors', async () => {
-    mocks.downloadToBuffer.mockRejectedValueOnce(new Error('boom'));
-
-    await expect(
-      readAzureBlobText('az://account/container/path/tests.json?sp=r&sig=secret'),
-    ).rejects.toThrow(
-      'Failed to read Azure Blob Storage URI "az://account/container/path/tests.json?<redacted>": boom',
-    );
-  });
-
-  it('redacts SAS query strings repeated in SDK error details', async () => {
-    mocks.downloadToBuffer.mockRejectedValueOnce(
-      new Error(
-        'Request failed for https://account.blob.core.windows.net/container/path/tests.json?sp=r&sig=secret',
-      ),
-    );
-
-    await expect(
-      readAzureBlobText('az://account/container/path/tests.json?sp=r&sig=secret'),
-    ).rejects.toThrow(
-      'Request failed for https://account.blob.core.windows.net/container/path/tests.json?<redacted>',
-    );
-  });
+it('redacts the signature from both the input and echoed SDK URL', async () => {
+  vi.mocked(BlobClient.prototype.downloadToBuffer).mockRejectedValueOnce(
+    new Error(
+      'download failed for https://account.blob.core.windows.net/container/tests.json' + sas,
+    ),
+  );
+  const error = await readAzureBlobText(uri + sas).catch((e: Error) => e.message);
+  expect(error).toContain(uri + '?<redacted>');
+  expect(error).toContain(
+    'download failed for https://account.blob.core.windows.net/container/tests.json?<redacted>',
+  );
+  expect(error).not.toContain('test-token');
 });

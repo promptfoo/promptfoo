@@ -9,5 +9,4 @@ export {
   normalizeWindowsFileUrlPath,
   parseExecutableFileReference,
   parsePythonFileReference,
-  parseRubyFileReference,
 } from '../validation/fileExtensions';
