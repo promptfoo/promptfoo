@@ -91,6 +91,15 @@ export abstract class RedteamPluginBase {
   protected abstract getTemplate(): Promise<string>;
 
   /**
+   * Extra variables for rendering the template from getTemplate(). Pass user-supplied text
+   * here instead of interpolating it into the template string, so that Nunjucks syntax in
+   * the text is not evaluated.
+   */
+  protected getTemplateContext(): Record<string, unknown> {
+    return {};
+  }
+
+  /**
    * Abstract method to get assertions for a given prompt.
    * @param prompt - The prompt to generate assertions for.
    * @returns An array of Assertion objects.
@@ -137,6 +146,7 @@ export abstract class RedteamPluginBase {
       logger.debug(`Generating batch of ${currentBatchSize} prompts`);
       const nunjucks = getNunjucksEngine();
       const renderedTemplate = nunjucks.renderString(await templateGetter(), {
+        ...this.getTemplateContext(),
         purpose: this.purpose,
         n: currentBatchSize,
         examples: this.config.examples,
