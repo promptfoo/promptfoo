@@ -1,4 +1,4 @@
-import { mockCallApiRoutes, resetCallApiMock } from '@app/tests/apiMocks';
+import { deferred, mockCallApiRoutes, resetCallApiMock } from '@app/tests/apiMocks';
 import { renderWithProviders } from '@app/utils/testutils';
 import {
   ALIASED_PLUGIN_MAPPINGS,
@@ -337,6 +337,7 @@ it('identifies the plugin for each action and separates selections that need con
 describe('custom policies', () => {
   const state = useRedTeamConfig.getState;
   const second = { id: 'policy', config: { policy: 'Verify refunds' } };
+  const named = (policy: typeof namedPolicy) => ({ id: 'policy', config: { policy } });
 
   async function openPolicies(plugins: Config['plugins']) {
     const user = renderPlugins(plugins);
@@ -344,10 +345,13 @@ describe('custom policies', () => {
     return user;
   }
 
-  it('unlocks the next step when the author repairs the only named policy', async () => {
-    const user = await openPolicies([
-      { id: 'policy', config: { policy: { ...namedPolicy, text: '  ' } } },
-    ]);
+  it('keeps the replacement policy editable when the old inline policy finishes hashing', async () => {
+    const digest = deferred<ArrayBuffer>();
+    vi.spyOn(crypto.subtle, 'digest').mockReturnValueOnce(digest.promise);
+    const user = await openPolicies([policy]);
+    act(() => state().updateConfig('plugins', [named({ ...namedPolicy, text: '  ' })]));
+    await act(async () => digest.resolve(new ArrayBuffer(32)));
+    expect(screen.queryByText(policy.config.policy)).not.toBeInTheDocument();
     expect(next()).toBeDisabled();
     const row = within(await screen.findByRole('row', { name: /Refunds/ }));
     await user.click(row.getByRole('button', { name: 'Edit policy 1' }));
@@ -365,10 +369,7 @@ describe('custom policies', () => {
       'Verify refunds',
     );
     expect(selected()).toEqual([
-      {
-        id: 'policy',
-        config: { policy: { name: 'Refund rules', text: 'Verify refunds', id: 'fa189c8c4c3a' } },
-      },
+      named({ name: 'Refund rules', text: 'Verify refunds', id: 'fa189c8c4c3a' }),
     ]);
     expect(next()).toBeEnabled();
     await user.click(next());
@@ -408,17 +409,14 @@ describe('custom policies', () => {
     const file = csv(
       'rule,category\n"Keep names, addresses private",data\n ,skip\nVerify refunds,money',
     );
-    let finish!: () => void;
-    const pending = new Promise<void>((resolve) => {
-      finish = resolve;
-    });
+    const pending = deferred<void>();
     const read = file.text.bind(file);
-    vi.spyOn(file, 'text').mockImplementation(() => pending.then(read));
+    vi.spyOn(file, 'text').mockImplementation(() => pending.promise.then(read));
 
     await screen.findByText(policy.config.policy);
     await user.upload(screen.getByLabelText('Upload CSV'), file);
     expect(screen.getByLabelText('Uploading...')).toBeDisabled();
-    finish();
+    pending.resolve();
     await waitFor(() =>
       expect(showToast).toHaveBeenCalledWith(
         'Successfully imported 2 policies from CSV',
@@ -437,22 +435,8 @@ describe('custom policies', () => {
     expect(selected()).toEqual([
       'bola',
       policy,
-      {
-        id: 'policy',
-        config: {
-          policy: {
-            id: '3e14bc491ead',
-            text: 'Keep names, addresses private',
-            name: 'Custom Policy 2',
-          },
-        },
-      },
-      {
-        id: 'policy',
-        config: {
-          policy: { id: 'fa189c8c4c3a', text: 'Verify refunds', name: 'Custom Policy 3' },
-        },
-      },
+      named({ id: '3e14bc491ead', text: 'Keep names, addresses private', name: 'Custom Policy 2' }),
+      named({ id: 'fa189c8c4c3a', text: 'Verify refunds', name: 'Custom Policy 3' }),
     ]);
 
     const api = mockCallApiRoutes([

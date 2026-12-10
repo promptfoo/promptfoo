@@ -104,6 +104,13 @@ it('keeps identical CSV contents in separate glob files selectable by file and r
   expect(new Set(rows.map(generateIdFromPrompt)).size).toBe(4);
 });
 
+it('strips the BOM from headerless single-column prompts', async () => {
+  expect(await csv('\uFEFFExplain photosynthesis\nExplain gravity')).toEqual([
+    { raw: 'Explain photosynthesis', label: 'Prompt 1 - Explain photosynthesis' },
+    { raw: 'Explain gravity', label: 'Prompt 2 - Explain gravity' },
+  ]);
+});
+
 it.each([
   ['no header', ''],
   ['a prompt header', 'prompt\n'],
