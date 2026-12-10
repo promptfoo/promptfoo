@@ -1044,7 +1044,12 @@ async function applyRunEvalResponseOutcome({
     // scans. An intentional empty string still proceeds to the assertions.
     ret.success = false;
     ret.score = 0;
-    ret.error = 'No output';
+    ret.error = response.finishReason
+      ? `No output (finish reason: ${response.finishReason})`
+      : 'No output';
+    if (response.finishReason === 'length') {
+      ret.error += '. Raise the output token limit, shorten the input, or reduce reasoning effort.';
+    }
     ret.failureReason = ResultFailureReason.ERROR;
     return;
   }
