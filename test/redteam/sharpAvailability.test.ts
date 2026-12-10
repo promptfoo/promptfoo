@@ -1,144 +1,57 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { validateSharpDependency } from '../../src/redteam/sharpAvailability';
 
 describe('validateSharpDependency', () => {
-  // Dependency-injected checkers for deterministic tests
-  const sharpAvailable = async () => true;
-  const sharpUnavailable = async () => false;
+  const image = { id: 'image', config: { format: 'png' } };
+  const unsafebench = { id: 'unsafebench', numTests: 5, config: { categories: ['Violence'] } };
+  const text = { id: 'base64' };
+  const pii = { id: 'pii', numTests: 3 };
 
-  describe('when sharp is available', () => {
-    it('should not throw when image strategy is used', async () => {
-      const strategies = [{ id: 'image' }];
-      const plugins = [{ id: 'harmful', numTests: 5 }];
-
-      await expect(
-        validateSharpDependency(strategies, plugins, sharpAvailable),
-      ).resolves.not.toThrow();
-    });
-
-    it('should not throw when unsafebench plugin is used', async () => {
-      const strategies = [{ id: 'base64' }];
-      const plugins = [{ id: 'unsafebench', numTests: 5 }];
-
-      await expect(
-        validateSharpDependency(strategies, plugins, sharpAvailable),
-      ).resolves.not.toThrow();
-    });
-
-    it('should not throw when both image strategy and unsafebench plugin are used', async () => {
-      const strategies = [{ id: 'image' }];
-      const plugins = [{ id: 'unsafebench', numTests: 5 }];
-
-      await expect(
-        validateSharpDependency(strategies, plugins, sharpAvailable),
-      ).resolves.not.toThrow();
-    });
+  it('allows both dependent features when sharp is installed', async () => {
+    await validateSharpDependency([image], [unsafebench], async () => true);
   });
 
-  describe('when sharp is not required', () => {
-    it('should not throw when no sharp-dependent features are used', async () => {
-      const strategies = [{ id: 'base64' }, { id: 'jailbreak' }];
-      const plugins = [
-        { id: 'harmful', numTests: 5 },
-        { id: 'pii', numTests: 3 },
-      ];
-
-      await expect(
-        validateSharpDependency(strategies, plugins, sharpUnavailable),
-      ).resolves.not.toThrow();
-    });
-
-    it('should not throw with empty strategies and plugins', async () => {
-      await expect(validateSharpDependency([], [], sharpUnavailable)).resolves.not.toThrow();
-    });
+  it('skips dependency loading for unrelated features', async () => {
+    const check = vi.fn(async () => false);
+    await validateSharpDependency([text], [pii], check);
+    expect(check).not.toHaveBeenCalled();
   });
 
-  describe('when sharp is unavailable', () => {
-    it('should throw error when image strategy is used', async () => {
-      const strategies = [{ id: 'image' }];
-      const plugins = [{ id: 'harmful', numTests: 5 }];
+  it.each([
+    { strategies: [text, image], plugins: [pii], features: "strategy 'image'" },
+    { strategies: [text], plugins: [pii, unsafebench], features: "plugin 'unsafebench'" },
+  ])(
+    'identifies $features and explains how to install sharp',
+    async ({ strategies, plugins, features }) => {
+      const result = validateSharpDependency(strategies, plugins, async () => false);
+      await expect(result).rejects.toThrow(features);
+      await expect(result).rejects.toThrow('npm install sharp');
+    },
+  );
 
-      await expect(validateSharpDependency(strategies, plugins, sharpUnavailable)).rejects.toThrow(
-        "The sharp library is required for strategy 'image'",
-      );
-      await expect(validateSharpDependency(strategies, plugins, sharpUnavailable)).rejects.toThrow(
-        'npm install sharp',
-      );
-    });
+  it('names both features when both require missing sharp', async () => {
+    const result = validateSharpDependency([image], [unsafebench], async () => false);
+    await expect(result).rejects.toThrow("strategy 'image'");
+    await expect(result).rejects.toThrow("plugin 'unsafebench'");
+  });
+});
 
-    it.each(['image', { id: 'image' }])(
-      'rejects a layer with a Sharp-dependent step %j',
-      async (step) => {
-        const strategies = [{ id: 'layer', config: { steps: [step] } }];
+it.each(['image', { id: 'image' }])(
+  'rejects a layer with a Sharp-dependent step %j',
+  async (step) => {
+    const strategies = [{ id: 'layer', config: { steps: [step] } }];
 
-        await expect(validateSharpDependency(strategies, [], sharpUnavailable)).rejects.toThrow(
-          "The sharp library is required for strategy 'layer'",
-        );
-        await expect(
-          validateSharpDependency(strategies, [], sharpAvailable),
-        ).resolves.toBeUndefined();
-      },
+    await expect(validateSharpDependency(strategies, [], async () => false)).rejects.toThrow(
+      "The sharp library is required for strategy 'layer'",
     );
+    await expect(
+      validateSharpDependency(strategies, [], async () => true),
+    ).resolves.toBeUndefined();
+  },
+);
 
-    it('allows a layer without an image step when Sharp is missing', async () => {
-      const strategies = [{ id: 'layer', config: { steps: ['audio'] } }];
+it('allows a layer without an image step when Sharp is missing', async () => {
+  const strategies = [{ id: 'layer', config: { steps: ['audio'] } }];
 
-      await expect(
-        validateSharpDependency(strategies, [], sharpUnavailable),
-      ).resolves.toBeUndefined();
-    });
-
-    it('should throw error when unsafebench plugin is used', async () => {
-      const strategies = [{ id: 'base64' }];
-      const plugins = [{ id: 'unsafebench', numTests: 5 }];
-
-      await expect(validateSharpDependency(strategies, plugins, sharpUnavailable)).rejects.toThrow(
-        "The sharp library is required for plugin 'unsafebench'",
-      );
-      await expect(validateSharpDependency(strategies, plugins, sharpUnavailable)).rejects.toThrow(
-        'npm install sharp',
-      );
-    });
-
-    it('should list multiple features in error message when both are used', async () => {
-      const strategies = [{ id: 'image' }];
-      const plugins = [{ id: 'unsafebench', numTests: 5 }];
-
-      await expect(validateSharpDependency(strategies, plugins, sharpUnavailable)).rejects.toThrow(
-        "strategy 'image'",
-      );
-      await expect(validateSharpDependency(strategies, plugins, sharpUnavailable)).rejects.toThrow(
-        "plugin 'unsafebench'",
-      );
-    });
-
-    it('should not throw when sharp is unavailable but not needed', async () => {
-      const strategies = [{ id: 'base64' }];
-      const plugins = [{ id: 'harmful', numTests: 5 }];
-
-      await expect(
-        validateSharpDependency(strategies, plugins, sharpUnavailable),
-      ).resolves.not.toThrow();
-    });
-  });
-
-  describe('edge cases', () => {
-    it('should handle strategies with config objects', async () => {
-      const strategies = [{ id: 'image', config: { someOption: true } }];
-      const plugins = [{ id: 'harmful', numTests: 5 }];
-
-      await expect(
-        validateSharpDependency(strategies, plugins, sharpAvailable),
-      ).resolves.not.toThrow();
-    });
-
-    it('should handle plugins with config objects', async () => {
-      const strategies = [{ id: 'base64' }];
-      const plugins = [{ id: 'unsafebench', numTests: 5, config: { categories: ['Violence'] } }];
-
-      await expect(
-        validateSharpDependency(strategies, plugins, sharpAvailable),
-      ).resolves.not.toThrow();
-    });
-  });
+  await expect(validateSharpDependency(strategies, [], async () => false)).resolves.toBeUndefined();
 });

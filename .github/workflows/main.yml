@@ -80,10 +80,6 @@ jobs:
     # Cold-cache Node 26 installs can approach 20m before the test phase starts, so leave room for the test body.
     timeout-minutes: 40
     runs-on: ${{ matrix.os }}
-    permissions: &test-reporting-permissions
-      contents: read
-      checks: write
-      id-token: write # Required for OIDC authentication with Codecov
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.ci-config.outputs.test-matrix) }}
@@ -101,6 +97,7 @@ jobs:
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: &test-node-version ${{ matrix.node == '22.22' && fromJSON(env.NODE_FLOORS)[matrix.node] || matrix.node }}
+          check-latest: ${{ matrix.node == '24.x' }}
           # Windows already caches node_modules below; compressing npm's download cache
           # again can stall post-job cleanup long after the tests finish.
           cache: ${{ runner.os != 'Windows' && 'npm' || '' }}
@@ -129,7 +126,11 @@ jobs:
 
       - &use-npm-11
         name: Use npm 11
-        run: npm install -g npm@11.11.0 --registry=https://registry.npmjs.org/
+        # Node 22.22.2's bundled npm still loads its own files during an upgrade (npm/cli#9152).
+        shell: bash
+        run: |
+          npm install --prefix "$RUNNER_TEMP/npm-cli" --ignore-scripts npm@11.12.0 --registry=https://registry.npmjs.org/
+          printf '%s\n' "$RUNNER_TEMP/npm-cli/node_modules/.bin" >> "$GITHUB_PATH"
 
       - name: Install Dependencies${{ matrix.node == '26.x' && ' (Node 26)' || '' }}
         if: steps.cache-node-modules.outputs.cache-hit != 'true'
@@ -153,6 +154,12 @@ jobs:
         if: startsWith(matrix.os, 'windows-') && matrix.shard == 1
         run: npm run test -- test/release-artifact.test.ts test/examples/integrationCrewai.test.ts test/examples/integrationInspectOsworldProvider.test.ts test/python/python-subprocess-cancellation.test.ts test/python/worker.lifecycle.test.ts --maxWorkers=1
 
+      - name: Test real filesystem MCP integration
+        # Linux runs this in the integration job. Also cover Windows Node 24 on
+        # PRs and main, plus the existing macOS Node 24 main lane.
+        if: matrix.node == '24.x' && ((runner.os == 'Windows' && matrix.shard == 1) || runner.os == 'macOS')
+        run: npm run test:integration -- test/codeScans/mcp/filesystem.integration.test.ts --maxWorkers=1 --reporter=verbose
+
       - name: Run built agent skill examples
         if: runner.os != 'Linux' && (!matrix.shard || matrix.shard == '1')
         run: |
@@ -171,22 +178,15 @@ jobs:
           fi
           npm run test:coverage:ratchet -- "${args[@]}"
 
-      - name: Upload Backend Coverage to Codecov
+      - name: Save backend coverage for Codecov
         if: runner.os == 'Linux' && matrix.node == '22.22' && !matrix.shard
-        # Authentication can fail before fail_ci_if_error applies; uploads are informational.
         continue-on-error: true
-        uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f # v7.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          files: ./coverage/coverage-final.json
-          flags: backend
-          name: backend-coverage
-          # Codecov upload is informational (coverage is gated in-repo, not by
-          # Codecov); keep it non-blocking so Codecov infra outages can't fail main.
-          fail_ci_if_error: false
-          use_oidc: true
-          # Pin the CLI version too: the action SHA pins the wrapper, but the CLI
-          # binary it downloads is otherwise unpinned (action default is latest).
-          version: v11.2.8
+          name: coverage-backend
+          path: ./coverage/coverage-final.json
+          if-no-files-found: error
+          retention-days: 1
 
   build:
     needs: ci-config
@@ -466,8 +466,17 @@ jobs:
       # Madge's TypeScript peer dependency differs from the repository's compiler.
       - name: Install CI tools
         run: |
-          npm install --prefix "$RUNNER_TEMP/promptfoo-ci-tools" --ignore-scripts \
+          mkdir "$RUNNER_TEMP/promptfoo-ci-tools"
+          cd "$RUNNER_TEMP/promptfoo-ci-tools"
+          npm install --prefix . --ignore-scripts --min-release-age=10 --registry=https://registry.npmjs.org/ \
             check-dependency-version-consistency@6.0.0 madge@8.0.0 lockfile-lint@5.0.1
+
+      - name: Validate lockfile origins and integrity
+        run: |
+          for lock in package-lock.json code-scan-action/package-lock.json; do
+            "$RUNNER_TEMP/promptfoo-ci-tools/node_modules/.bin/lockfile-lint" \
+              --path "$lock" --allowed-hosts npm --validate-https --validate-integrity
+          done
 
       - name: Install Dependencies
         # Static checks do not need browser downloads or native addon builds.
@@ -497,10 +506,6 @@ jobs:
       - name: Check dependencies, unused files, and exports
         run: |
           npm run knip -- --no-progress --reporter github-actions
-
-      - name: Validate lockfile integrity
-        run: |
-          "$RUNNER_TEMP/promptfoo-ci-tools/node_modules/.bin/lockfile-lint" --path package-lock.json --allowed-hosts npm --validate-https
 
   shell-format:
     name: Shell Format Check
@@ -751,11 +756,8 @@ jobs:
     name: Site tests
     timeout-minutes: 10
     runs-on: ubuntu-latest
-    permissions: *test-reporting-permissions # Required for OIDC authentication with Codecov
     steps:
-      - &checkout-repo
-        name: Checkout repo
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - *checkout-repo-read-only
 
       - *use-node
 
@@ -776,28 +778,20 @@ jobs:
       - name: Verify site coverage report exists
         run: test -s ./site/coverage/coverage-final.json
 
-      - name: Upload Site Coverage to Codecov
-        # Authentication can fail before fail_ci_if_error applies; uploads are informational.
+      - name: Save site coverage for Codecov
         continue-on-error: true
-        uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f # v7.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          files: ./site/coverage/coverage-final.json
-          flags: site
-          name: site-coverage
-          # Codecov upload is informational (coverage is gated in-repo, not by
-          # Codecov); keep it non-blocking so Codecov infra outages can't fail main.
-          fail_ci_if_error: false
-          use_oidc: true
-          # Pin the CLI version too: the action SHA pins the wrapper, but the CLI
-          # binary it downloads is otherwise unpinned (action default is latest).
-          version: v11.2.8
+          name: coverage-site
+          path: site/coverage/coverage-final.json
+          if-no-files-found: error
+          retention-days: 1
 
   webui:
     name: webui tests
     # Allow slow browser system dependency downloads before browser and coverage tests.
     timeout-minutes: 20
     runs-on: ubuntu-latest
-    permissions: *test-reporting-permissions # Required for OIDC authentication with Codecov
     steps:
       - *checkout-two-commits
 
@@ -834,20 +828,48 @@ jobs:
           fi
           npm run test:coverage:ratchet -- "${args[@]}"
 
-      - name: Upload Frontend Coverage to Codecov
-        # Authentication can fail before fail_ci_if_error applies; uploads are informational.
+      - name: Save frontend coverage for Codecov
         continue-on-error: true
-        uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f # v7.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          files: ./src/app/coverage/coverage-final.json
-          flags: frontend
-          name: frontend-coverage
-          # Codecov upload is informational (coverage is gated in-repo, not by
-          # Codecov); keep it non-blocking so Codecov infra outages can't fail main.
-          fail_ci_if_error: false
+          name: coverage-frontend
+          path: src/app/coverage/coverage-final.json
+          if-no-files-found: error
+          retention-days: 1
+
+  codecov:
+    name: Report ${{ matrix.report }} coverage
+    needs: [test, site-tests, webui]
+    # Keep reporting informational and allow uploads from successful lanes.
+    if: ${{ !cancelled() }}
+    continue-on-error: true
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        report: [backend, frontend, site]
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      # Codecov needs Git metadata. Keep project code and tools out of the OIDC job.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: /README.md
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: coverage-${{ matrix.report }}
+          path: ${{ runner.temp }}/coverage
+      - uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f # v7.0.0
+        with:
+          files: ${{ runner.temp }}/coverage/coverage-final.json
+          disable_search: true
+          plugins: noop
+          flags: ${{ matrix.report }}
+          name: ${{ matrix.report }}-coverage
           use_oidc: true
-          # Pin the CLI version too: the action SHA pins the wrapper, but the CLI
-          # binary it downloads is otherwise unpinned (action default is latest).
           version: v11.2.8
 
   integration-tests:
@@ -880,7 +902,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - *checkout-repo
+      - *checkout-repo-read-only
 
       # Keep real unsupported and minimum-supported runtimes available while
       # installing dependencies, building, and running Vitest on the repo Node.
@@ -926,7 +948,7 @@ jobs:
     timeout-minutes: 10
     permissions: *read-only-permissions
     steps:
-      - *checkout-repo
+      - *checkout-repo-read-only
 
       - *use-node
 
@@ -1016,7 +1038,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - *checkout-repo
+      - *checkout-repo-read-only
 
       - *use-node
 
@@ -1038,7 +1060,7 @@ jobs:
     timeout-minutes: 10
     permissions: *read-only-permissions
     steps:
-      - *checkout-repo
+      - *checkout-repo-read-only
 
       - *use-node
 
@@ -1071,12 +1093,17 @@ jobs:
     timeout-minutes: 5
     permissions: *read-only-permissions
     steps:
-      - *checkout-repo
+      - *checkout-repo-read-only
 
       - name: Install and run actionlint
         run: |
-          bash <(curl -s https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash)
-          ./actionlint
+          archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl --fail --location --retry 3 --connect-timeout 15 --max-time 60 \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
+            --output "$archive"
+          printf '%s  %s\n' '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8' "$archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint"
 
   ruby:
     name: Check Ruby
@@ -1086,7 +1113,7 @@ jobs:
       matrix:
         ruby-version: ['3.0', '3.4']
     steps:
-      - *checkout-repo
+      - *checkout-repo-read-only
 
       - name: Use Ruby ${{ matrix.ruby-version }}
         uses: ruby/setup-ruby@b3aaceaef7e0ee231b499e7b5f49c03fc1d32199 # v1.338.0
@@ -1130,7 +1157,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - *checkout-repo
+      - *checkout-repo-read-only
 
       - name: Set up Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
