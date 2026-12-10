@@ -1229,6 +1229,35 @@ providers:
 
 The provider adds an `Authorization: Bearer <token>` header to each request.
 
+#### Refresh a bearer token during a scan
+
+If you already have an access token and a refresh token from a public OAuth client, enable **Refresh token during scans** under **Authorization → Bearer**, or add a `refresh` block:
+
+```yaml
+providers:
+  - id: https
+    config:
+      url: https://api.example.com/chat
+      method: POST
+      body:
+        prompt: '{{prompt}}'
+      auth:
+        type: bearer
+        token: '{{env.ACCESS_TOKEN}}'
+        refresh:
+          tokenUrl: https://auth.example.com/oauth2/token
+          clientId: my-public-client
+          refreshToken: '{{env.REFRESH_TOKEN}}'
+```
+
+Promptfoo uses the initial access token until it expires (if it has a JWT `exp`) or the target returns HTTP 401. It posts a `refresh_token` grant to the token endpoint, then retries a rejected request **once**. When the issuer returns `expires_in`, the provider refreshes shortly before expiry on the next request. Concurrent requests using the same credentials on that provider share the refresh.
+
+Use a fixed HTTPS token endpoint, not the authorization URL. HTTP is allowed only on loopback for local testing. Clients that require a client secret or sender-bound tokens are not supported by this option.
+
+:::warning
+Rotated refresh tokens stay in memory for that provider instance. They are not written back to your configuration. If your issuer uses single-use tokens, provide a fresh pair for each scan or worker. **Test Target** may also consume a single-use token. Keep credentials in environment variables.
+:::
+
 ### API Key
 
 For APIs that use API key authentication, you can place the key in either a header or query parameter:
@@ -1523,10 +1552,13 @@ providers:
 
 #### Bearer Token Options
 
-| Option | Type   | Required | Description        |
-| ------ | ------ | -------- | ------------------ |
-| type   | string | Yes      | Must be `'bearer'` |
-| token  | string | Yes      | The bearer token   |
+| Option               | Type   | Required      | Description                               |
+| -------------------- | ------ | ------------- | ----------------------------------------- |
+| type                 | string | Yes           | Must be `'bearer'`                        |
+| token                | string | Yes           | The initial bearer token                  |
+| refresh.tokenUrl     | string | If refreshing | Fixed OAuth token endpoint                |
+| refresh.clientId     | string | If refreshing | Public client ID that received the tokens |
+| refresh.refreshToken | string | If refreshing | Refresh token or template                 |
 
 #### API Key Options
 

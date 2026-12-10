@@ -16,8 +16,14 @@ import type { HttpAuthInput, HttpProviderConfigInput } from '../../src/contracts
 import type { HttpProviderConfig } from '../../src/providers/http';
 
 const multipart = { parts: [{ kind: 'file', name: 'document', source: { type: 'generated' } }] };
+const refresh = {
+  tokenUrl: 'https://issuer.test/token',
+  clientId: 'public',
+  refreshToken: '{{env.REFRESH}}',
+};
 const validAuth = [
   { type: 'bearer', token: '{{ TOKEN }}' },
+  { type: 'bearer', token: 'initial', refresh },
   { type: 'basic', username: '', password: '' },
   { type: 'api_key', value: '', placement: 'header', keyName: 'X-Key' },
   { type: 'api_key', value: '{{ KEY }}', placement: 'query', keyName: '{{ NAME }}' },
@@ -48,6 +54,8 @@ const invalidAuth = [
   { type: 'api_key', api_key: 'key', placement: 'header', keyName: 'X-Key' },
   { type: 'file', path: '' },
   { type: 'bearer', token: 123 },
+  { type: 'bearer', token: 'initial', refresh: { refreshToken: 'only' } },
+  { type: 'bearer', token: 'initial', refresh: { ...refresh, clientId: '' } },
 ];
 const validSignatures = [
   { type: 'pem', privateKey: '{{ KEY }}' },
@@ -98,6 +106,16 @@ describe('HTTP authoring contracts', () => {
     HttpProviderConfigInputJsonSchema,
   );
   const validateAuth = new Ajv({ strict: true }).compile(HttpAuthInputJsonSchema);
+
+  it.each([
+    'http://issuer.test/token',
+    'https://u:p@issuer.test/token',
+    'https://{{host}}/token',
+    'not-a-url',
+  ])('rejects unsafe bearer refresh endpoints: %s', (tokenUrl) => {
+    const auth = { type: 'bearer', token: 'initial', refresh: { ...refresh, tokenUrl } };
+    expect(HttpProviderConfigSchema.safeParse({ auth }).success).toBe(false);
+  });
 
   it.each(validAuth)('preserves HTTP auth semantics: %j', (auth) => {
     expect(HttpAuthInputSchema.parse(auth)).toEqual(auth);

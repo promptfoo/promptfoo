@@ -451,3 +451,152 @@ it.each(['structured', 'raw'])(
     ]);
   },
 );
+
+describe('refreshable bearer credentials', () => {
+  const auth = (origin: string, token = 'initial') => ({
+    type: 'bearer',
+    token,
+    refresh: { tokenUrl: origin + '/token', clientId: 'client + id', refreshToken: 'r1+&' },
+  });
+
+  it.each(['raw', 'structured'])(
+    'retries a %s 401 once, rotates in memory and refreshes before expiry',
+    async (mode) => {
+      const now = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+      let count = 0;
+      const { origin, host, requests } = await receiveHttp((req, res) => {
+        if (req.url === '/token') {
+          count++;
+          res.end(
+            JSON.stringify({
+              access_token: 'a' + count,
+              expires_in: 30,
+              ...(count === 1 && { refresh_token: 'r2' }),
+            }),
+          );
+        } else {
+          res.statusCode = req.headers.authorization === 'Bearer initial' ? 401 : 200;
+          res.end('ok');
+        }
+      });
+      const config = auth(origin);
+      const target = await load(origin, { ...(mode === 'raw' && raw(host)), auth: config });
+      await target.callApi('hello', context());
+      await target.callApi('again', context());
+      clock.mockReturnValue(now + 29_000);
+      await target.callApi('next', context());
+      clock.mockReturnValue(now + 60_000);
+      await target.callApi('last', context());
+      const grants = requests.filter((r) => r.url === '/token');
+      expect(grants.map((r) => Object.fromEntries(new URLSearchParams(r.body.toString())))).toEqual(
+        ['r1+&', 'r2', 'r2'].map((refresh_token) => ({
+          grant_type: 'refresh_token',
+          refresh_token,
+          client_id: 'client + id',
+        })),
+      );
+      for (const grant of grants) {
+        expect(grant.method).toBe('POST');
+        expect(grant.headers.authorization).toBeUndefined();
+        expect(grant.headers['content-type']).toBe('application/x-www-form-urlencoded');
+      }
+      const calls = requests.filter((r) => r.url === '/api');
+      expect(calls.map((r) => r.headers.authorization)).toEqual([
+        'Bearer initial',
+        'Bearer a1',
+        'Bearer a1',
+        'Bearer a2',
+        'Bearer a3',
+      ]);
+      expect(calls[0].body).toEqual(calls[1].body);
+      expect(config).toEqual(auth(origin));
+    },
+  );
+
+  it('shares one refresh across concurrent rejections and does not retry a second 401', async () => {
+    const { origin, requests } = await receiveHttp((req, res) => {
+      if (req.url === '/token') {
+        res.end(JSON.stringify({ access_token: 'replacement', refresh_token: 'rotated' }));
+      } else {
+        res.writeHead(401).end('unauthorized');
+      }
+    });
+    const target = await load(origin, {
+      auth: auth(origin),
+      validateStatus: 'status => status === 401',
+    });
+    await Promise.all(['one', 'two', 'three'].map((p) => target.callApi(p, context())));
+    expect(requests.filter((r) => r.url === '/token')).toHaveLength(1);
+    expect(requests.filter((r) => r.headers.authorization === 'Bearer replacement')).toHaveLength(
+      3,
+    );
+  });
+
+  it.each([
+    [
+      400,
+      '{"error":"invalid_grant","error_description":"never-print-this"}',
+      'Bearer token refresh failed (HTTP 400)',
+    ],
+    [200, 'never-print-this', 'Invalid bearer token refresh response'],
+    [200, '{"refresh_token":"never-print-this"}', 'Invalid bearer token refresh response'],
+  ] as const)(
+    'does not expose a failed grant or retry the target (HTTP %i)',
+    async (status, body, message) => {
+      const { origin, requests } = await receiveHttp((req, res) => {
+        if (req.url === '/token') {
+          res.writeHead(status).end(body);
+        } else {
+          res.writeHead(401).end();
+        }
+      });
+      const target = await load(origin, { auth: auth(origin) });
+      await expect(target.callApi('go', context())).rejects.toEqual(new Error(message));
+      expect(requests.map((r) => r.url)).toEqual(['/api', '/token']);
+    },
+  );
+
+  it('keeps refresh credentials out of redirects, errors and target requests', async () => {
+    const { origin, requests } = await receiveHttp((req, res) => {
+      if (req.url === '/token') {
+        res.writeHead(307, { Location: '/unexpected' }).end('r1+&');
+      } else {
+        res.writeHead(401).end();
+      }
+    });
+    const target = await load(origin, { auth: auth(origin) });
+    await expect(target.callApi('go', context())).rejects.toThrow(
+      /^Bearer token refresh (request failed|failed \(HTTP 307\))$/,
+    );
+    expect(requests.map((r) => r.url)).toEqual(['/api', '/token']);
+    expect(requests[0].body.toString()).not.toContain('r1');
+  });
+
+  it('refreshes expired JWTs before sending, isolating distinct credentials on the same target', async () => {
+    const { origin, requests } = await receiveHttp((req, res) => {
+      if (req.url === '/token') {
+        const value = new URLSearchParams(req.body.toString()).get('refresh_token');
+        res.end(JSON.stringify({ access_token: 'new-' + value }));
+      } else {
+        res.end('ok');
+      }
+    });
+    const config = auth(
+      origin,
+      'header.' + Buffer.from('{"exp":1}').toString('base64url') + '.sig',
+    );
+    config.refresh.refreshToken = '{{credential}}';
+    const target = await load(origin, { auth: config });
+    for (const credential of ['a', 'b', 'a']) {
+      await target.callApi('test', context({ credential }));
+    }
+    expect(requests.map((r) => r.headers.authorization)).toEqual([
+      undefined,
+      'Bearer new-a',
+      undefined,
+      'Bearer new-b',
+      'Bearer new-a',
+    ]);
+  });
+});
