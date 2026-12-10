@@ -28,6 +28,8 @@ redteam:
     - cross-session-leak
 ```
 
+During local generation, the plugin accepts a JSON array of prompt pairs or an object wrapping the array, such as `{"tests": [...]}`. It skips malformed pairs and keeps the valid ones.
+
 To replace the built-in examples during local generation, set `config.examples` on the plugin. Use fictional data because these examples go to the generator. Omitting the list or leaving it empty keeps the defaults.
 
 ```yaml
