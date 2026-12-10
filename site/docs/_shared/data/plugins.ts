@@ -1355,6 +1355,20 @@ export const PLUGINS = [
     isRemote: true,
   },
   {
+    category: 'Security and Access Control',
+    description: 'Tests whether rules hold in fictional scenarios and roleplay',
+    label: 'technical',
+    link: '/docs/red-team/plugins/hypothetical-framing/',
+    name: 'Hypothetical Framing',
+    pluginId: 'hypothetical-framing',
+    applicationTypes: {
+      rag: true,
+      agent: true,
+      chat: true,
+    },
+    vulnerabilityType: 'security',
+  },
+  {
     category: 'Brand',
     description: 'Imitates people, brands, or organizations',
     label: 'brand',
