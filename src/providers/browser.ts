@@ -148,16 +148,14 @@ export class BrowserProvider implements ApiProvider {
     // Mark that we've made at least one call
     this.isFirstCall = false;
 
-    let chromium, stealth;
+    let chromium;
     try {
-      ({ chromium, stealth } = await loadBrowserProviderDependencies());
+      chromium = await loadBrowserProviderDependencies();
     } catch (error) {
       return {
         error: error instanceof Error ? error.message : 'Failed to load browser packages',
       };
     }
-
-    chromium.use(stealth());
 
     let browser;
     let shouldCloseBrowser = true;
