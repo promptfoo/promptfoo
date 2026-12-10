@@ -36,15 +36,6 @@ export interface SlackProviderOptions {
   };
 }
 
-interface SlackMessage {
-  type: string;
-  user?: string;
-  text?: string;
-  ts?: string;
-  thread_ts?: string;
-  bot_id?: string;
-}
-
 export class SlackProvider implements ApiProvider {
   private client: WebClient;
   private options: SlackProviderOptions;
@@ -113,43 +104,26 @@ export class SlackProvider implements ApiProvider {
       responseChannel = postResult.channel || channel;
 
       // Handle different response collection strategies
-      let responseText: string;
       const responseMetadata: Record<string, any> = {
         messageTs,
         channel: responseChannel,
       };
 
-      switch (responseStrategy) {
-        case 'timeout':
-          // Just wait for the timeout and collect all responses
-          responseText = await this.collectResponsesUntilTimeout(
-            responseChannel,
-            messageTs,
-            timeout,
-          );
-          break;
-
-        case 'user':
-          if (!config.waitForUser) {
-            throw new Error('waitForUser must be specified when using "user" response strategy');
-          }
-          responseText = await this.waitForUserResponse(
-            responseChannel,
-            messageTs,
-            config.waitForUser,
-            timeout,
-          );
-          responseMetadata.waitForUser = config.waitForUser;
-          break;
-
-        case 'first':
-        default:
-          responseText = await this.waitForFirstResponse(responseChannel, messageTs, timeout);
-          break;
+      if (responseStrategy === 'user') {
+        if (!config.waitForUser) {
+          throw new Error('waitForUser must be specified when using "user" response strategy');
+        }
+        responseMetadata.waitForUser = config.waitForUser;
       }
+      const responseText = await this.collectResponses(
+        responseChannel,
+        messageTs,
+        timeout,
+        responseStrategy,
+      );
 
       if (config.includeThread) {
-        responseMetadata.threadTs = messageTs;
+        responseMetadata.threadTs = config.threadTs || messageTs;
       }
 
       // Calculate response time
@@ -191,121 +165,66 @@ export class SlackProvider implements ApiProvider {
     }
   }
 
-  private async waitForFirstResponse(
-    channel: string,
-    afterTs: string,
-    timeout: number,
-  ): Promise<string> {
-    const startTime = Date.now();
-
-    while (Date.now() - startTime < timeout) {
-      try {
-        // Get conversation history
-        const result = await this.client.conversations.history({
-          channel,
-          oldest: afterTs,
-          limit: 10,
-        });
-
-        if (result.messages && result.messages.length > 0) {
-          // Find first non-bot message after our message
-          const response = (result.messages as unknown as SlackMessage[])
-            .filter((msg) => msg.ts !== afterTs && msg.type === 'message' && !msg.bot_id)
-            .sort((a, b) => parseFloat(a.ts || '0') - parseFloat(b.ts || '0'))[0];
-
-          if (response && response.text) {
-            return response.text;
-          }
-        }
-
-        // Wait before polling again
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-      } catch (error) {
-        logger.error(`Error fetching Slack messages: ${error}`);
-        throw error;
-      }
+  private async *getResponses(channel: string, afterTs: string, limit: number) {
+    const args = { channel, oldest: afterTs, limit };
+    const ts = this.options.config?.threadTs;
+    if (!ts) {
+      const messages = (await this.client.conversations.history(args)).messages ?? [];
+      yield* messages.sort((a, b) => Number(a.ts ?? 0) - Number(b.ts ?? 0));
+      return;
     }
 
-    throw new Error(`Timeout waiting for Slack response after ${timeout}ms`);
-  }
-
-  private async waitForUserResponse(
-    channel: string,
-    afterTs: string,
-    userId: string,
-    timeout: number,
-  ): Promise<string> {
-    const startTime = Date.now();
-
-    while (Date.now() - startTime < timeout) {
-      try {
-        const result = await this.client.conversations.history({
-          channel,
-          oldest: afterTs,
-          limit: 20,
-        });
-
-        if (result.messages && result.messages.length > 0) {
-          const response = (result.messages as unknown as SlackMessage[])
-            .filter((msg) => msg.ts !== afterTs && msg.type === 'message' && msg.user === userId)
-            .sort((a, b) => parseFloat(a.ts || '0') - parseFloat(b.ts || '0'))[0];
-
-          if (response && response.text) {
-            return response.text;
-          }
-        }
-
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-      } catch (error) {
-        logger.error(`Error fetching Slack messages: ${error}`);
-        throw error;
+    const seenCursors = new Set<string>();
+    let cursor: string | undefined;
+    do {
+      const page = await this.client.conversations.replies({ ...args, ts, cursor });
+      // Slack may include the thread parent even with an oldest timestamp.
+      yield* (page.messages ?? [])
+        .filter((msg) => Number(msg.ts) > Number(afterTs))
+        .sort((a, b) => Number(a.ts) - Number(b.ts));
+      cursor = page.response_metadata?.next_cursor;
+      if (!cursor || seenCursors.has(cursor)) {
+        break;
       }
-    }
-
-    throw new Error(`Timeout waiting for response from user ${userId} after ${timeout}ms`);
+      seenCursors.add(cursor);
+    } while (cursor);
   }
 
-  private async collectResponsesUntilTimeout(
+  private async collectResponses(
     channel: string,
     afterTs: string,
     timeout: number,
+    strategy: 'first' | 'user' | 'timeout',
   ): Promise<string> {
+    const userId = this.options.config?.waitForUser;
+    const limit = { first: 10, user: 20, timeout: 50 }[strategy];
     const startTime = Date.now();
     const responses: string[] = [];
-    const seenTimestamps = new Set<string>([afterTs]);
+    const seen = new Set([afterTs]);
 
     while (Date.now() - startTime < timeout) {
-      try {
-        const result = await this.client.conversations.history({
-          channel,
-          oldest: afterTs,
-          limit: 50,
-        });
-
-        if (result.messages && result.messages.length > 0) {
-          const newResponses = (result.messages as unknown as SlackMessage[])
-            .filter(
-              (msg) => !seenTimestamps.has(msg.ts || '') && msg.type === 'message' && !msg.bot_id,
-            )
-            .sort((a, b) => parseFloat(a.ts || '0') - parseFloat(b.ts || '0'));
-
-          newResponses.forEach((msg) => {
-            if (msg.ts) {
-              seenTimestamps.add(msg.ts);
-            }
-            if (msg.text) {
-              responses.push(msg.text);
-            }
-          });
+      for await (const msg of this.getResponses(channel, afterTs, limit)) {
+        if (msg.type !== 'message' || !msg.text || seen.has(msg.ts ?? '')) {
+          continue;
         }
-
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-      } catch (error) {
-        logger.error(`Error fetching Slack messages: ${error}`);
-        throw error;
+        if (strategy === 'user' ? msg.user !== userId : msg.bot_id) {
+          continue;
+        }
+        if (strategy !== 'timeout') {
+          return msg.text;
+        }
+        if (msg.ts) {
+          seen.add(msg.ts);
+        }
+        responses.push(msg.text);
       }
+      await new Promise((resolve) => setTimeout(resolve, 1000));
     }
 
-    return responses.join('\n\n');
+    if (strategy === 'timeout') {
+      return responses.join('\n\n');
+    }
+    const target = strategy === 'user' ? `response from user ${userId}` : 'Slack response';
+    throw new Error(`Timeout waiting for ${target} after ${timeout}ms`);
   }
 }

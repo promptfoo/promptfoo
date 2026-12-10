@@ -126,13 +126,19 @@ describe('Slack conversation history', () => {
       token: 'Bearer process',
       body: { channel: target, text: '*prompt*', thread_ts: '99.001' },
     });
-    await expectHistory(conversation);
+    for (const index of [1, 2]) {
+      expect(await request(index)).toMatchObject({
+        url: 'https://slack.com/api/conversations.replies',
+        token: 'Bearer process',
+        body: { channel: conversation, oldest: posted.ts, ts: '99.001' },
+      });
+    }
     expect(result).toMatchObject({
       output: first.text,
       metadata: {
         channel: conversation,
         messageTs: posted.ts,
-        threadTs: posted.ts,
+        threadTs: '99.001',
       },
     });
     expect(result.metadata?.responseTime).toBeGreaterThan(0);
@@ -209,3 +215,21 @@ describe('Slack failures', () => {
     },
   );
 });
+
+it.each(['user', 'timeout'] as const)(
+  'pages through thread replies with %s',
+  async (responseStrategy) => {
+    const threadTs = '99.001';
+    reply(
+      posted,
+      { messages: [{ ...first, ts: threadTs }, own], response_metadata: { next_cursor: 'more' } },
+      { messages: [first] },
+    );
+    const result = await ask({ threadTs, timeout: 1000, responseStrategy, waitForUser: target });
+    expect(result.output).toBe(first.text);
+    expect(await request(2)).toMatchObject({
+      url: 'https://slack.com/api/conversations.replies',
+      body: { channel: conversation, ts: threadTs, oldest: posted.ts, cursor: 'more' },
+    });
+  },
+);
