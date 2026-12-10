@@ -888,7 +888,7 @@ export default class Eval {
    * This may be higher than getResultsCount() when there are multiple prompts/providers.
    */
   async getTotalResultRowCount(): Promise<number> {
-    return getTotalResultRowCount(this.id);
+    return this.persisted ? getTotalResultRowCount(this.id) : this.results.length;
   }
 
   /**
@@ -1116,20 +1116,14 @@ export default class Eval {
               WHERE json_each.key = ${field}
                 AND json_each.value = ${value}
             )`;
-          } else if (operator === 'contains') {
-            condition = sql`EXISTS (
+          } else if (operator === 'contains' || operator === 'not_contains') {
+            const contains = sql`EXISTS (
               SELECT 1
               FROM json_each(metadata)
               WHERE json_each.key = ${field}
-                AND json_each.value LIKE ${`%${value}%`}
+                AND instr(lower(json_each.value), lower(${String(value)})) > 0
             )`;
-          } else if (operator === 'not_contains') {
-            condition = sql`NOT EXISTS (
-              SELECT 1
-              FROM json_each(metadata)
-              WHERE json_each.key = ${field}
-                AND json_each.value LIKE ${`%${value}%`}
-            )`;
+            condition = operator === 'contains' ? contains : sql`NOT ${contains}`;
           } else if (operator === 'exists') {
             // For exists, check if the field is present AND not empty
             condition = sql`EXISTS (
@@ -1566,7 +1560,7 @@ export default class Eval {
 
     const calculator = new RepeatStabilityCalculator();
     const results = this.results.map((result) => {
-      const exported = result.toEvaluateResult(stripFlags);
+      const exported = result.toEvaluateResult(stripFlags, { forExport: true });
       // Output stripping must not turn cached grading into independent samples.
       // Keep projected labels in the summary while using the original cache evidence.
       calculator.addResult({ ...exported, gradingResult: result.gradingResult });
@@ -1587,7 +1581,7 @@ export default class Eval {
   async getTraces(): Promise<TraceData[]> {
     try {
       const traceStore = getTraceStore();
-      const tracesData = await traceStore.getTracesByEvaluation(this.id);
+      const tracesData = await traceStore.getTracesByEvaluation(this);
 
       // Transform trace data to match the expected schema
       return tracesData.map((trace: TraceData) => ({

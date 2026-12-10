@@ -17,6 +17,7 @@ import {
   resolveCliProvidersWithConfig,
   resolveConfigs,
 } from '../../../src/util/config/load';
+import { filterProviders } from '../../../src/util/eval/filterProviders';
 import { sanitizeTracingConfigForPersistence } from '../../../src/util/sanitizer';
 import { receiveHttp } from '../../providers/http/receiver';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../utils';
@@ -65,6 +66,25 @@ afterEach(() => {
 });
 
 describe('combining configs', () => {
+  it('preserves endpoint precedence when multiple configs match a wildcard', async () => {
+    const alpha = file('alpha.yaml', {
+      ...basic,
+      env: { OPENAI_API_BASE_URL: 'https://alpha.invalid' },
+    });
+    const omega = file('omega.yaml', { env: { OPENAI_API_BASE_URL: 'https://omega.invalid' } });
+
+    // The previous CLI expanded a directory in reverse enumeration order.
+    // The last config wins. Keep an upgrade from silently changing the target.
+    const first = fs.readdirSync(directory, { withFileTypes: true })[0].name;
+    const wildcard = await resolve({ config: [path.join(directory, '*.yaml')] }, {});
+    expect(wildcard.testSuite.env?.OPENAI_API_BASE_URL).toBe(
+      first === 'alpha.yaml' ? 'https://alpha.invalid' : 'https://omega.invalid',
+    );
+
+    const explicit = await resolve({ config: [alpha, omega] }, {});
+    expect(explicit.testSuite.env?.OPENAI_API_BASE_URL).toBe('https://omega.invalid');
+  });
+
   it('resolves settings, filters, inline defaults and tests across config files in order', async () => {
     function source(name: string, options: { prefix?: string; suffix?: string }) {
       file(`${name}.cjs`, `module.exports = (value) => '${name} ' + value`);
@@ -138,6 +158,38 @@ describe('combining configs', () => {
       { assertion: { value: 'second' }, pass: true },
     ]);
   });
+
+  it.each([
+    ['filterProviders', 'id'],
+    ['filterTargets', 'label'],
+    ['runtime only', 'id'],
+    ['filterProviders', 'unrelated'],
+  ])(
+    'keeps per-test selectors scoped after %s removes a provider with a matching %s',
+    async (filter, owner) => {
+      const model = 'openai:chat:gpt-4o';
+      const primary =
+        owner === 'id'
+          ? { id: model, label: 'primary' }
+          : { id: 'echo', label: owner === 'label' ? model : 'primary' };
+      const secondary = { [model]: { id: 'external-vendor', label: 'secondary' } };
+      const selectors = [model, 'openai:*', 'openai', 'external-vendor', 'secondary'];
+      const resolved = await resolve(filter === 'runtime only' ? {} : { [filter]: 'secondary' }, {
+        providers: [primary, secondary],
+        prompts: ['{{input}}'],
+        tests: selectors.map((input) => ({ providers: [input], vars: { input } })),
+      });
+      // The CLI filters both raw configurations and the instantiated adapters.
+      const providers = filterProviders(resolved.testSuite.providers, 'secondary');
+      expect(providers).toHaveLength(1);
+      resolved.testSuite.providers = providers;
+      const send = vi.spyOn(providers[0], 'callApi').mockResolvedValue({ output: 'ok' });
+      await run(resolved);
+      expect(send.mock.calls.map(([input]) => input)).toEqual(
+        owner === 'unrelated' ? selectors : ['external-vendor', 'secondary'],
+      );
+    },
+  );
 
   it('preserves absence and explicit empty scenarios', async () => {
     const { config } = await resolveFiles(basic, basic);

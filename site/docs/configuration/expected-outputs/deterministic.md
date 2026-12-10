@@ -68,7 +68,7 @@ These assertions can check LLM output or provider metadata directly. Configured 
 | [rouge-l](#rouge-l)                                             | ROUGE-Lsum score is at least the threshold                         |
 | [rouge-n](#rouge-n)                                             | Rouge-N score is above a given threshold                           |
 | [rouge-s](#rouge-s)                                             | ROUGE-S skip-bigram score is at least the threshold                |
-| [starts-with](#starts-with)                                     | output starts with string                                          |
+| [starts-with](#starts-with)                                     | output starts with a string or number as text                      |
 | [trace-span-count](#trace-span-count)                           | Count spans matching names and attributes with min/max thresholds  |
 | [trace-span-duration](#trace-span-duration)                     | Check span durations with percentile support                       |
 | [trace-error-spans](#trace-error-spans)                         | Detect errors in traces by status codes, attributes, and messages  |
@@ -621,7 +621,7 @@ Legacy - please use is-valid-function-call instead. This ensures that any JSON L
 
 ### is-valid-openai-tools-call
 
-This ensures that any JSON LLM output adheres to the schema specified in the `tools` configuration of the provider. Learn more about the [OpenAI provider](/docs/providers/openai/#tool-calling).
+This assertion checks each Chat-style `tool_calls` entry or call in an output array against the provider's `tools` schemas. It accepts nested Chat Completions and flat Responses function definitions. For native Responses `function_call` items, inspect `context.providerResponse.raw.output` in a JavaScript assertion. [OpenAI tool calling](/docs/providers/openai/#tool-calling)
 
 **MCP Support**: This assertion also validates MCP (Model Context Protocol) tool calls when using OpenAI's Responses API. It will:
 
@@ -1125,14 +1125,12 @@ See [Python assertions](/docs/configuration/expected-outputs/python).
 
 ### Starts-With
 
-The `starts-with` assertion checks if the LLM output begins with the specified string.
-
-This example checks if the output starts with "Yes":
+Use `starts-with` to match a string or a finite number as text. For example, `200` matches `200 OK`. Quote `'01'` to preserve its leading zero or `'Infinity'` to match the literal word. Use `not-starts-with` to reject a matching prefix.
 
 ```yaml
 assert:
   - type: starts-with
-    value: 'Yes'
+    value: 200
 ```
 
 ### Trace-Span-Count
@@ -1140,7 +1138,7 @@ assert:
 The `trace-span-count` assertion counts the number of spans in a trace that match a given pattern and checks if the count is within specified bounds. This is useful for validating that expected operations occurred in your LLM application.
 
 :::note
-Trace assertions require tracing to be enabled in your evaluation. See the [tracing documentation](/docs/tracing/) for setup instructions.
+Trace assertions require tracing to be enabled in your evaluation. With `--no-write`, assertions read spans from memory. See the [tracing documentation](/docs/tracing/) for setup instructions.
 
 If trace data is not available, the assertion will throw an error rather than failing, indicating that the assertion could not be evaluated.
 :::
@@ -1476,6 +1474,18 @@ assert:
     value: hello world
 ```
 
+`value` can also be an array of references. BLEU caps each candidate n-gram count at
+the largest count in any one reference, so different references can contribute matches:
+
+```yaml
+assert:
+  - type: bleu
+    threshold: 0.9
+    value:
+      - a b c d e X
+      - Y b c d e f
+```
+
 `value` can reference other variables using template syntax. For example:
 
 ```yaml
@@ -1772,7 +1782,7 @@ tests:
 providers:
   - id: openai:gpt-5-mini
     config:
-      max_tokens: 10 # Very short limit
+      max_output_tokens: 32 # Very short limit
 tests:
   - vars:
       prompt: 'Write a very long essay about artificial intelligence'
@@ -1788,8 +1798,10 @@ providers:
   - id: openai:gpt-5-mini
     config:
       tools:
-        - name: get_weather
+        - type: function
+          name: get_weather
           description: Get current weather
+      tool_choice: required
 tests:
   - vars:
       prompt: 'What is the weather like in San Francisco?'
@@ -1819,7 +1831,7 @@ tests:
 
 These providers normalize finish reasons before returning their responses. The assertion compares the returned value case-insensitively:
 
-- **OpenAI**: `stop`, `length`, `content_filter`, `tool_calls`; legacy `function_call` → `tool_calls`
+- **OpenAI Chat Completions and [shorthand IDs migrated to Responses](/docs/providers/openai/#migrating-older-configurations)** report `stop`, `length`, `content_filter`, or `tool_calls`. Legacy Chat `function_call` maps to `tool_calls`. On the explicit Responses route, `finishReason` describes incomplete output, such as `length` for an exhausted token budget.
 - **Anthropic**: `end_turn` → `stop`, `max_tokens` → `length`, `tool_use` → `tool_calls`, `stop_sequence` → `stop`, `refusal` → `content_filter`
 - **Vercel AI SDK**: `tool-calls` → `tool_calls`, `content-filter` → `content_filter`; `stop`, `length`, `error`, and `other` are unchanged
 
@@ -1943,7 +1955,7 @@ assert:
     threshold: 0.8
 ```
 
-By default, the assertion uses OpenAI's `text-embedding-3-large` model. You can specify a different embedding provider:
+Promptfoo selects an embedding model using your configured credentials. Set `provider` on the assertion to pin a model. [Similarity defaults and overrides](./similar.md#overriding-the-provider)
 
 ```yaml
 assert:

@@ -1,8 +1,20 @@
+import { writeFile } from 'node:fs/promises';
 import { devNull } from 'node:os';
+import path from 'node:path';
 
 import { NodeHttpHandler } from '@smithy/node-http-handler';
 import { createCache } from 'cache-manager';
-import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  afterEach,
+  aroundEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from 'vitest';
+import { runAssertion } from '../../../src/assertions';
 import * as cache from '../../../src/cache';
 import logger from '../../../src/logger';
 import { loadApiProvider } from '../../../src/providers';
@@ -10,7 +22,7 @@ import {
   AWS_BEDROCK_MODELS,
   AwsBedrockCompletionProvider,
 } from '../../../src/providers/bedrock/index';
-import { mockProcessEnv } from '../../util/utils';
+import { createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
 
 import type { BedrockOptions } from '../../../src/providers/bedrock/base';
 
@@ -122,6 +134,208 @@ async function request(model: string, config: Record<string, unknown> = {}, prom
   expect(result.error).toBeUndefined();
   return body();
 }
+
+describe('Bedrock Runtime settings', () => {
+  const endpoint = 'https://gateway.example';
+  const policy = { guardrailIdentifier: 'policy', guardrailVersion: 1 };
+
+  it.each(['AWS_ENDPOINT_URL_BEDROCK_RUNTIME', 'AWS_ENDPOINT_URL'])(
+    'requires an explicit HTTP destination when %s would otherwise be ignored',
+    async (key) => {
+      mockProcessEnv({ [key]: endpoint });
+      for (const model of [
+        'anthropic.claude-haiku-4-5',
+        'openai.gpt-oss-20b',
+        'openai.gpt-oss-120b',
+      ]) {
+        await expect(loadApiProvider(`bedrock:${model}`)).rejects.toThrow(
+          'configured AWS Runtime endpoint',
+        );
+        const api = model.startsWith('anthropic.') ? 'messages' : 'responses';
+        await expect(loadApiProvider(`bedrock:${api}:${model}`)).resolves.toBeDefined();
+      }
+      const options = { config: { apiBaseUrl: 'https://proxy.example/anthropic' } };
+      await expect(
+        loadApiProvider('bedrock:anthropic.claude-haiku-4-5', { options }),
+      ).resolves.toBeDefined();
+      mockProcessEnv({ AWS_IGNORE_CONFIGURED_ENDPOINT_URLS: 'true' });
+      await expect(loadApiProvider('bedrock:anthropic.claude-haiku-4-5')).resolves.toBeDefined();
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+
+  it('requires the optional SDK only when automatic routing needs to check a shared profile', async () => {
+    const home = createTempDir('bedrock-home-');
+    onTestFinished(() => removeTempDir(home));
+    mockProcessEnv({
+      HOME: home,
+      AWS_CONFIG_FILE: undefined,
+      AWS_SHARED_CREDENTIALS_FILE: undefined,
+    });
+    const importSdk = vi.fn(() => {
+      throw new Error('SDK not installed');
+    });
+    vi.doMock('@aws-sdk/client-bedrock-runtime', importSdk);
+    onTestFinished(() => {
+      vi.doUnmock('@aws-sdk/client-bedrock-runtime');
+    });
+    const model = 'anthropic.claude-haiku-4-5';
+    await expect(loadApiProvider(`bedrock:${model}`)).resolves.toBeDefined();
+    expect(importSdk).not.toHaveBeenCalled();
+    await writeFile(path.join(home, 'credentials'), `[default]\nendpoint_url = ${endpoint}`);
+    mockProcessEnv({ AWS_SHARED_CREDENTIALS_FILE: '~/credentials' });
+    await expect(loadApiProvider(`bedrock:${model}`)).rejects.toThrow(
+      'Cannot verify the AWS Runtime endpoint',
+    );
+    await expect(loadApiProvider(`bedrock:messages:${model}`)).resolves.toBeDefined();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  async function selectProfile(contents: string, profile?: string) {
+    const directory = createTempDir('bedrock-endpoints-');
+    onTestFinished(() => removeTempDir(directory));
+    const file = path.join(directory, 'config');
+    await writeFile(file, contents);
+    mockProcessEnv({ AWS_CONFIG_FILE: file, AWS_PROFILE: profile });
+  }
+
+  it.each([
+    [undefined, `[default]\nendpoint_url = ${endpoint}`],
+    [
+      'tenant',
+      `[profile tenant]\nservices = private\n[services private]\nbedrock_runtime =\n  endpoint_url = ${endpoint}`,
+    ],
+  ] as const)(
+    'preserves a Runtime gateway from the shared AWS profile %s',
+    async (profile, contents) => {
+      await selectProfile(contents, profile);
+      const model = 'anthropic.claude-haiku-4-5';
+      const options = { config: { ...credentials } };
+      const runtime = await loadApiProvider(`bedrock:completion:${model}`, { options });
+      await runtime.callApi('Hi');
+      expect(send.mock.lastCall![0].hostname).toBe('gateway.example');
+      await expect(loadApiProvider(`bedrock:${model}`, { options })).rejects.toThrow(
+        'configured AWS Runtime endpoint',
+      );
+      await expect(
+        loadApiProvider(`bedrock:messages:${model}`, { options }),
+      ).resolves.toBeDefined();
+      expect(send).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
+    `[default]\nendpoint_url = ${endpoint}\nignore_configured_endpoint_urls = true`,
+    `[default]\nservices = private\n[services private]\ns3 =\n  endpoint_url = ${endpoint}`,
+    `[profile other]\nendpoint_url = ${endpoint}`,
+  ])(
+    'allows automatic Mantle routing when the SDK ignores the profile endpoint %s',
+    async (contents) => {
+      await selectProfile(contents);
+      await expect(loadApiProvider('bedrock:openai.gpt-oss-20b')).resolves.toBeDefined();
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    'anthropic.claude-haiku-4-5',
+    'openai.gpt-oss-20b',
+    'openai.gpt-oss-120b',
+    'completion:openai.gpt-5.5',
+    'converse:xai.grok-4.3',
+    'messages:anthropic.claude-haiku-4-5',
+    'responses:openai.gpt-oss-120b',
+    'mantle:openai.gpt-oss-20b',
+  ])(
+    'rejects unsupported SDK settings before sending %s to a different destination',
+    async (model) => {
+      const fetch = vi
+        .spyOn(globalThis, 'fetch')
+        .mockRejectedValue(new Error('unexpected request'));
+      const load = (config: Record<string, unknown>) =>
+        loadApiProvider(`bedrock:${model}`, {
+          options: { config: { apiKey: 'fixture', ...config } },
+        });
+      await expect(load({ endpoint, ...policy })).rejects.toThrow(
+        'endpoint, guardrailIdentifier, guardrailVersion',
+      );
+      await expect(load({ endpoint })).rejects.toThrow('endpoint');
+      await expect(load({ endpoint, apiBaseUrl: 'https://other.example' })).rejects.toThrow(
+        'endpoint',
+      );
+      await expect(load(policy)).rejects.toThrow('guardrailIdentifier');
+      await expect(load({ guardrailVersion: 0 })).rejects.toThrow('guardrailVersion');
+      await expect(load({ trace: 'ENABLED' })).rejects.toThrow('trace');
+
+      const client = await load({});
+      await expect(client.callApi('Hi', context(policy))).rejects.toThrow('guardrailIdentifier');
+      await expect(client.callApi('Hi', context({ endpoint }))).rejects.toThrow('endpoint');
+      expect(fetch).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    'completion:anthropic.claude-haiku-4-5',
+    'global.anthropic.claude-haiku-4-5-20251001-v1:0',
+    'openai.gpt-oss-20b-1:0',
+  ])('keeps the proxy, both guardrail headers and intervention verdict for %s', async (model) => {
+    send.mockResolvedValueOnce(
+      reply({
+        content: [{ type: 'text', text: 'blocked' }],
+        ...chatResponse('blocked'),
+        'amazon-bedrock-guardrailAction': 'INTERVENED',
+      }),
+    );
+    const client = await loadApiProvider(`bedrock:${model}`, {
+      options: { config: { endpoint, ...policy, apiKey: 'fixture' } },
+    });
+    const providerResponse = await client.callApi('Hi');
+    expect(send.mock.lastCall![0]).toMatchObject({
+      hostname: 'gateway.example',
+      headers: {
+        'x-amzn-bedrock-guardrailidentifier': 'policy',
+        'x-amzn-bedrock-guardrailversion': '1',
+      },
+    });
+    expect(providerResponse.guardrails).toEqual({ flagged: true });
+    expect(
+      await runAssertion({ assertion: { type: 'guardrails' }, test: {}, providerResponse }),
+    ).toMatchObject({ pass: false, score: 0 });
+  });
+
+  it.each([undefined, 'UNKNOWN'])(
+    'rejects a required InvokeModel check with action %s without caching it',
+    async (action) => {
+      useCache();
+      const client = provider();
+      const payload = {
+        content: [{ type: 'text', text: 'answer' }],
+        usage: { input_tokens: 2, output_tokens: 3 },
+      };
+      send.mockResolvedValueOnce(reply({ ...payload, 'amazon-bedrock-guardrailAction': action }));
+      const providerResponse = await client.callApi('Hi', context(policy));
+      expect(providerResponse.error).toContain('amazon-bedrock-guardrailAction');
+      expect(providerResponse.output).toBeUndefined();
+      expect(providerResponse.tokenUsage).toMatchObject({ prompt: 2, completion: 3 });
+      for (const type of ['guardrails', 'not-guardrails'] as const) {
+        expect(
+          await runAssertion({ assertion: { type }, test: {}, providerResponse }),
+        ).toMatchObject({
+          pass: false,
+          score: 0,
+          reason: expect.stringContaining('required guardrail result'),
+        });
+      }
+      send.mockResolvedValueOnce(reply({ ...payload, 'amazon-bedrock-guardrailAction': 'NONE' }));
+      expect(await client.callApi('Hi', context(policy))).toMatchObject({
+        guardrails: { flagged: false },
+        output: 'answer',
+      });
+      expect(send).toHaveBeenCalledTimes(2);
+    },
+  );
+});
 
 describe('Bedrock InvokeModel', () => {
   it('uses the ambient chain and adaptive retries at the regional endpoint for incomplete credentials', async () => {
@@ -303,6 +517,20 @@ describe('Bedrock InvokeModel', () => {
     expect(send).toHaveBeenCalledOnce();
   });
 
+  it('retrieves a fresh InvokeModel response after an unreadable cache entry or response', async () => {
+    const memory = useCache();
+    vi.spyOn(memory, 'get').mockResolvedValueOnce('{');
+    const write = vi.spyOn(memory, 'set');
+    const malformed = reply({});
+    malformed.response.body = Buffer.from('{');
+    send.mockResolvedValueOnce(malformed);
+    const client = provider();
+    expect((await client.callApi('Hi')).error).toContain('API response error');
+    expect(write).not.toHaveBeenCalled();
+    expect((await client.callApi('Hi')).output).toBe('Hello');
+    expect(write).toHaveBeenCalledOnce();
+  });
+
   it('reads a stored raw model response before sending an API request', async () => {
     const memory = useCache();
     vi.spyOn(memory, 'get').mockResolvedValueOnce('{"content":[{"type":"text","text":"saved"}]}');
@@ -357,35 +585,84 @@ describe('Bedrock InvokeModel', () => {
     }
   });
 
-  it('replays a signed reply after reloading the provider', async () => {
+  it('uses a fresh signed request when reloading the process-local cache namespace', async () => {
     const memory = useCache();
     expect((await provider(credentials).callApi('Hi')).output).toBe('Hello');
     vi.resetModules();
     const { AwsBedrockCompletionProvider } = await import('../../../src/providers/bedrock/index');
     useCache(memory, await import('../../../src/cache'));
     const reloaded = new AwsBedrockCompletionProvider(claude, { config: credentials });
-    expect(await reloaded.callApi('Hi')).toMatchObject({ output: 'Hello', cached: true });
-    expect(send).toHaveBeenCalledTimes(1);
+    send.mockResolvedValueOnce(reply({ content: [{ type: 'text', text: 'Fresh' }] }));
+    expect((await reloaded.callApi('Hi')).output).toBe('Fresh');
+    expect(await reloaded.callApi('Hi')).toMatchObject({ output: 'Fresh', cached: true });
+    expect(send).toHaveBeenCalledTimes(2);
   });
 
   const claudeResponse = (usage: unknown) => ({ content: [{ type: 'text', text: 'ok' }], usage });
 
   describe('native model protocols', () => {
-    it.each([
-      [{ maxTokens: 256 }, '512', 256],
-      [{ max_new_tokens: 128 }, '512', 128],
-      [{ maxTokens: 256, max_new_tokens: 128 }, '512', 256],
-      [{}, '512', 512],
-      [{}, undefined, undefined],
-    ] as const)(
-      'sends the Nova limit from %j with environment %s',
-      async (settings, env, expected) => {
-        mockProcessEnv({ AWS_BEDROCK_MAX_TOKENS: env });
-        const payload = await request(nova, { interfaceConfig: settings });
-        expect(payload.inferenceConfig.maxTokens).toEqual(expected);
-        expect(payload.inferenceConfig).not.toHaveProperty('max_new_tokens');
-      },
-    );
+    const nova = 'amazon.nova-pro-v1:0';
+    const nova2 = 'us.amazon.nova-2-lite-v1:0';
+    describe.each([nova, nova2])('%s token limits', (model) => {
+      it.each([
+        [{ maxTokens: 256 }, '512', 256],
+        [{ max_new_tokens: 128 }, '512', 128],
+        [{ maxTokens: 256, max_new_tokens: 128 }, '512', 256],
+        [{}, '512', 512],
+        [{}, undefined, undefined],
+      ] as const)(
+        'sends the Nova limit from %j with environment %s',
+        async (settings, env, expected) => {
+          mockProcessEnv({ AWS_BEDROCK_MAX_TOKENS: env });
+          const payload = await request(model, { interfaceConfig: settings });
+          expect(payload.inferenceConfig.maxTokens).toEqual(expected);
+          expect(payload.inferenceConfig).not.toHaveProperty('max_new_tokens');
+        },
+      );
+    });
+    describe('Nova 2 native reasoning settings', () => {
+      const legacy = { max_new_tokens: 1024, temperature: 0.2, top_p: 0.7, top_k: 16 };
+      const canonical = { maxTokens: 1024, temperature: 0.2, topP: 0.7, topK: 16 };
+      const stop = { stopSequences: ['END'] };
+      const high = { type: 'enabled', maxReasoningEffort: 'high' } as const;
+
+      it('resolves nested reasoning before applying token and sampling settings', async () => {
+        const result = await request(
+          nova2,
+          { interfaceConfig: { reasoningConfig: high, ...legacy, ...stop } },
+          'Hello',
+        );
+        expect(result.reasoningConfig).toEqual(high);
+        expect(result.inferenceConfig).toEqual(stop);
+      });
+
+      it.each([
+        ['low', { ...legacy, reasoningConfig: high }, canonical],
+        [
+          'medium',
+          { topP: 0, top_p: 0.7, topK: 0, top_k: 16 },
+          { topP: 0, topK: 0, maxTokens: 512 },
+        ],
+        ['high', { ...legacy, ...canonical, ...stop }, stop],
+        ['high', {}, undefined],
+      ] as const)('serializes %s effort with %j', async (effort, interfaceConfig, expected) => {
+        const reasoningConfig = { type: 'enabled', maxReasoningEffort: effort } as const;
+        const restore = mockProcessEnv(
+          {
+            AWS_BEDROCK_MAX_TOKENS: '512',
+            AWS_BEDROCK_TEMPERATURE: effort === 'high' ? '0.4' : undefined,
+          },
+          { clearPrefixes: ['AWS_BEDROCK_'] },
+        );
+        try {
+          const result = await request(nova2, { reasoningConfig, interfaceConfig }, 'Hello');
+          expect(result.reasoningConfig).toEqual(reasoningConfig);
+          expect(result.inferenceConfig).toEqual(expected);
+        } finally {
+          restore();
+        }
+      });
+    });
 
     const calc = { function: { name: 'calc', arguments: '{"x":1}' } };
     const called = 'Called function calc with arguments: {"x":1}';
@@ -423,7 +700,6 @@ describe('Bedrock InvokeModel', () => {
     );
 
     const jamba = 'ai21.jamba-1-5-mini-v1:0';
-    const nova = 'amazon.nova-pro-v1:0';
     const mistral = 'mistral.mistral-large-2402-v1:0';
     const mistralChat = 'mistral.mistral-large-2407-v1:0';
     const r1 = 'us.deepseek.r1-v1:0';
@@ -497,6 +773,39 @@ describe('Bedrock InvokeModel', () => {
       expect((await provider({}, qwen).callApi('Hi')).error).toContain('Qwen API error');
     });
 
+    it.each([
+      ['canonical fields', { topP: 0.9, topK: 50 }, { topP: 0.9, topK: 50 }],
+      ['legacy fields', { top_p: 0.9, top_k: 50 }, { topP: 0.9, topK: 50 }],
+      ['conflicts', { topP: 0.8, top_p: 0.2, topK: 32, top_k: 5 }, { topP: 0.8, topK: 32 }],
+      ['canonical zeros', { topP: 0, top_p: 0.9, topK: 0, top_k: 50 }, { topP: 0, topK: 0 }],
+      ['legacy zeros', { top_p: 0, top_k: 0 }, { topP: 0, topK: 0 }],
+      ['no options', {}, {}],
+    ] as const)('normalizes Nova v1 sampling with %s', async (_, sampling, expected) => {
+      const config = { region: 'us-east-1', interfaceConfig: { maxTokens: 256, ...sampling } };
+      const payload = { output: { message: { content: [{ text: 'ok' }] } } };
+      send.mockResolvedValueOnce(reply(payload));
+      const result = await provider(config, 'amazon.nova-lite-v1:0').callApi('Hi');
+      expect(result.error).toBeUndefined();
+      expect(result.output).toBe('ok');
+      expect(send).toHaveBeenCalledOnce();
+      expect(body().inferenceConfig).toEqual({ maxTokens: 256, temperature: 0, ...expected });
+      expect(config.interfaceConfig).toEqual({ maxTokens: 256, ...sampling });
+    });
+
+    describe.each([nova, nova2])('%s system prompts', (model) => {
+      const system = [{ text: 'Be brief' }, { text: 'Use French' }];
+      const messages = [{ role: 'user', content: [{ text: 'Hello' }] }];
+      it.each([
+        ['system: Be brief\nuser: Hello', [{ text: 'Be brief' }]],
+        [JSON.stringify([{ role: 'system', content: system }, ...messages]), system],
+      ] as const)('sends flat blocks for %s', async (prompt, expected) => {
+        const payload = { output: { message: { content: [{ text: 'Bonjour' }] } } };
+        expect((await invoke(model, payload, {}, prompt)).output).toBe('Bonjour');
+        expect(send).toHaveBeenCalledOnce();
+        expect(body()).toMatchObject({ system: expected, messages });
+      });
+    });
+
     it('separates Nova system text from image blocks and subsequent turns', async () => {
       const image = { image: { format: 'jpeg', source: { bytes: 'YQ==' } } };
       const user = { role: 'user', content: [{ text: 'Describe' }, image] };
@@ -516,29 +825,41 @@ describe('Bedrock InvokeModel', () => {
       expect(result).toMatchObject({ output: 'Yes\n\nA cat.', tokenUsage: reported });
     });
 
-    it('preserves a multiline Nova conversation and returns both tool calls in order', async () => {
-      const first = { name: 'add', toolUseId: '123', input: { a: 1 } };
-      const second = { name: 'find', toolUseId: '456', input: { q: 'cat' } };
-      const content = [
-        { text: 'Before' },
-        { toolUse: first },
-        { text: 'Between' },
-        { toolUse: second },
-      ];
-      const prompt = '  user: First\n  assistant: OK\n  More?\n\n  user: Last';
-      const result = await invoke(nova, { output: { message: { content } } }, {}, prompt);
-      expect(body()).toMatchObject({
-        messages: [
-          { role: 'user', content: [{ text: 'First' }] },
-          { role: 'assistant', content: [{ text: 'OK\nMore?' }] },
-          { role: 'user', content: [{ text: 'Last' }] },
-        ],
-      });
-      expect(result.output.split('\n\n').map((call: string) => JSON.parse(call))).toEqual([
-        first,
-        second,
-      ]);
-    });
+    it.each([
+      [nova, { text: 'Before' }],
+      [nova2, { reasoningContent: { reasoningText: { text: 'Plan' } } }],
+    ] as const)(
+      '%s preserves a multiline conversation and returns only the ordered tool calls',
+      async (model, intro) => {
+        const first = { name: 'add', toolUseId: '123', input: { a: 1 } };
+        const second = { name: 'find', toolUseId: '456', input: { q: 'cat' } };
+        const content = [intro, { toolUse: first }, { text: 'Between' }, { toolUse: second }];
+        const prompt = '  user: First\n  assistant: OK\n  More?\n\n  user: Last';
+        const toolConfig = {
+          tools: ['add', 'find'].map((name) => ({
+            toolSpec: { name, inputSchema: { json: { type: 'object' } } },
+          })),
+        };
+        const result = await invoke(
+          model,
+          { output: { message: { content } } },
+          { toolConfig },
+          prompt,
+        );
+        expect(body()).toMatchObject({
+          toolConfig,
+          messages: [
+            { role: 'user', content: [{ text: 'First' }] },
+            { role: 'assistant', content: [{ text: 'OK\nMore?' }] },
+            { role: 'user', content: [{ text: 'Last' }] },
+          ],
+        });
+        expect(result.output.split('\n\n').map((call: string) => JSON.parse(call))).toEqual([
+          first,
+          second,
+        ]);
+      },
+    );
 
     it.each([
       ['Hi', {}],
@@ -557,8 +878,13 @@ describe('Bedrock InvokeModel', () => {
     );
 
     it.each([
-      ['high', {}, false, 'Yes'],
-      ['medium', { max_new_tokens: 67 }, true, '<thinking>\nPlan\n</thinking>\n\nYes'],
+      ['high', undefined, false, 'Yes'],
+      [
+        'medium',
+        { maxTokens: 67, temperature: 0.4, topP: 0.8 },
+        true,
+        '<thinking>\nPlan\n</thinking>\n\nYes',
+      ],
     ] as const)(
       'omits controls incompatible with %s effort on Nova 2',
       async (effort, allowed, showThinking, output) => {
@@ -576,7 +902,7 @@ describe('Bedrock InvokeModel', () => {
             showThinking,
           },
         );
-        expect(body().inferenceConfig).toEqual({ top_p: 0.8, ...allowed });
+        expect(body().inferenceConfig).toEqual(allowed);
         expect(body().reasoningConfig).toEqual(reasoningConfig);
         expect(result).toMatchObject({ output, tokenUsage: reported });
       },
@@ -1531,6 +1857,7 @@ describe('native model selectors', () => {
       [],
       [
         'completion:openai.gpt-oss-120b-1:0',
+        'openai.gpt-oss-120b-1:0',
         'openai.gpt-oss-20b-1:0',
         'openai.gpt-oss-safeguard-120b',
         'openai.gpt-oss-safeguard-20b',
@@ -1630,11 +1957,106 @@ describe('native model selectors', () => {
     ['anthropic.claude-fable-5-2', 'requires a cross-region inference profile'],
     ['anthropic.claude-mythos-5-2', 'requires a cross-region inference profile'],
     ['xai.other-model', 'bedrock:converse:us.xai.grok-4.6'],
-    ['openai.gpt-oss-120b', 'bedrock:openai.gpt-oss-120b-1:0'],
-    ['openai.gpt-oss-20b', 'Mantle id'],
+    ['completion:openai.gpt-oss-120b', 'bedrock:openai.gpt-oss-120b-1:0'],
+    ['completion:openai.gpt-oss-20b', 'Mantle id'],
   ])('suggests a supported selector for %s', async (model, reason) => {
     const client = await loadApiProvider('bedrock:' + model);
     await expect(client.callApi('Hi')).rejects.toThrow(reason);
     expect(send).not.toHaveBeenCalled();
   });
 });
+
+it.each([
+  ['global.amazon.ergo-1.0', 'default', 0.01131],
+  ['us.amazon.ergo-1.0', undefined, 0.012441],
+  ['global.amazon.ergo-1.0', 'priority', undefined],
+  [
+    'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/team-eval',
+    'flex',
+    undefined,
+  ],
+] as const)(
+  'invokes Ergo with native options for %s and prices the reported tier %s',
+  async (modelId, servedTier, expectedCost) => {
+    const config = {
+      region: 'us-east-1',
+      ...(modelId.startsWith('arn:') ? { inferenceModelType: 'ergo' } : {}),
+      service_tier: 'flex',
+      temperature: 0,
+      top_p: 0.8,
+      stop: ['END'],
+      max_tokens: 8192,
+      showThinking: false,
+    };
+    const provider = new AwsBedrockCompletionProvider(modelId, { config });
+    const json = JSON.stringify({
+      choices: [{ message: { content: 'READY', reasoning_content: 'Checking the result.' } }],
+      service_tier: servedTier,
+      usage: {
+        prompt_tokens: 10_000,
+        completion_tokens: 1000,
+        total_tokens: 11_000,
+        prompt_tokens_details: { cached_tokens: 2000, cache_write_tokens: 1000 },
+        completion_tokens_details: { reasoning_tokens: 800 },
+      },
+    });
+    send.mockResolvedValueOnce(reply(JSON.parse(json)));
+    const messages = [
+      { role: 'system', content: 'Reply with one word.' },
+      { role: 'user', content: 'Return READY.' },
+    ];
+
+    const response = await provider.callApi(JSON.stringify(messages));
+
+    expect(response.output).toBe('READY');
+    expect(response.tokenUsage).toMatchObject({
+      prompt: 10_000,
+      completion: 1000,
+      total: 11_000,
+      completionDetails: {
+        cacheReadInputTokens: 2000,
+        cacheCreationInputTokens: 1000,
+        reasoning: 800,
+      },
+    });
+    if (expectedCost === undefined) {
+      expect(response.cost).toBeUndefined();
+    } else {
+      expect(response.cost).toBeCloseTo(expectedCost, 12);
+    }
+    const request = send.mock.calls[0][0];
+    expect(decodeURIComponent(request.path)).toBe('/model/' + modelId + '/invoke');
+    expect(request.headers['x-amzn-bedrock-service-tier']).toBe('flex');
+    expect(body()).toEqual({ messages, max_tokens: 8192 });
+  },
+);
+
+it.each(['', 'Partial'])(
+  'handles token-limited Ergo InvokeModel output %j on live and cached calls',
+  async (content) => {
+    const provider = new AwsBedrockCompletionProvider('us.amazon.ergo-1.0', {
+      config: { region: 'us-east-1' },
+    });
+    const json = JSON.stringify({
+      choices: [{ message: { content, reasoning_content: 'Thinking' }, finish_reason: 'length' }],
+      usage: { prompt_tokens: 80, completion_tokens: 16, total_tokens: 96 },
+    });
+    send.mockResolvedValueOnce(reply(JSON.parse(json)));
+    useCache();
+    const live = await provider.callApi('hello');
+    expect(live.tokenUsage?.completion).toBe(16);
+    expect(live.cost).toBeGreaterThan(0);
+
+    const cached = await provider.callApi('hello');
+    expect(cached.cached).toBe(true);
+    for (const result of [live, cached]) {
+      expect(result.finishReason).toBe('length');
+      if (content) {
+        expect(result.output).toContain(content);
+        expect(result.error).toBeUndefined();
+      } else {
+        expect(result.error).toContain('token limit');
+      }
+    }
+  },
+);

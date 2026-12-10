@@ -93,6 +93,31 @@ describe('METEOR matching', () => {
     expect(result.pass).toBe(true);
   });
 
+  it('retains rightmost duplicate alignment when the word order differs', async () => {
+    // The reverse greedy matches form four chunks, not a more favorable alignment.
+    const result = await score('cat dog cat cat', 'cat cat dog cat');
+    expect(result.score).toBe(0.5);
+  });
+
+  it('gives exact matches priority over stems with the same root', async () => {
+    // Both words match exactly in reverse order, so stemming cannot join the chunks.
+    const result = await score('cats cat', 'cat cats');
+    expect(result.score).toBe(0.5);
+  });
+
+  it('preserves sparse original positions through all matching stages', async () => {
+    // dog matches the last reference exactly, cats matches its stem, then canine
+    // takes the remaining dog. Three matches in separate chunks give 15/31.
+    const result = await score('feline cats dog canine', 'cat dog dog');
+    expect(result.score).toBeCloseTo(15 / 31, 12);
+  });
+
+  it('keeps a shared suffix separate from reordered prefix matches', async () => {
+    // All four words match, but the reversed prefix splits the alignment into three chunks.
+    const result = await score('dog cat run cat', 'cat dog run cat');
+    expect(result.score).toBe(101 / 128);
+  });
+
   it('inverts the computed score and threshold result', async () => {
     const result = await score('cat dog', 'cat dog bird', { inverse: true, threshold: 0.7 });
 
