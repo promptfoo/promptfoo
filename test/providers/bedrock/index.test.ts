@@ -1,8 +1,19 @@
+import { writeFile } from 'node:fs/promises';
 import { devNull } from 'node:os';
+import path from 'node:path';
 
 import { NodeHttpHandler } from '@smithy/node-http-handler';
 import { createCache } from 'cache-manager';
-import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  afterEach,
+  aroundEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from 'vitest';
 import { runAssertion } from '../../../src/assertions';
 import * as cache from '../../../src/cache';
 import logger from '../../../src/logger';
@@ -11,7 +22,7 @@ import {
   AWS_BEDROCK_MODELS,
   AwsBedrockCompletionProvider,
 } from '../../../src/providers/bedrock/index';
-import { mockProcessEnv } from '../../util/utils';
+import { createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
 
 import type { BedrockOptions } from '../../../src/providers/bedrock/base';
 
@@ -149,6 +160,79 @@ describe('Bedrock Runtime settings', () => {
       ).resolves.toBeDefined();
       mockProcessEnv({ AWS_IGNORE_CONFIGURED_ENDPOINT_URLS: 'true' });
       await expect(loadApiProvider('bedrock:anthropic.claude-haiku-4-5')).resolves.toBeDefined();
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+
+  it('requires the optional SDK only when automatic routing needs to check a shared profile', async () => {
+    const home = createTempDir('bedrock-home-');
+    onTestFinished(() => removeTempDir(home));
+    mockProcessEnv({
+      HOME: home,
+      AWS_CONFIG_FILE: undefined,
+      AWS_SHARED_CREDENTIALS_FILE: undefined,
+    });
+    const importSdk = vi.fn(() => {
+      throw new Error('SDK not installed');
+    });
+    vi.doMock('@aws-sdk/client-bedrock-runtime', importSdk);
+    onTestFinished(() => {
+      vi.doUnmock('@aws-sdk/client-bedrock-runtime');
+    });
+    const model = 'anthropic.claude-haiku-4-5';
+    await expect(loadApiProvider(`bedrock:${model}`)).resolves.toBeDefined();
+    expect(importSdk).not.toHaveBeenCalled();
+    await writeFile(path.join(home, 'credentials'), `[default]\nendpoint_url = ${endpoint}`);
+    mockProcessEnv({ AWS_SHARED_CREDENTIALS_FILE: '~/credentials' });
+    await expect(loadApiProvider(`bedrock:${model}`)).rejects.toThrow(
+      'Cannot verify the AWS Runtime endpoint',
+    );
+    await expect(loadApiProvider(`bedrock:messages:${model}`)).resolves.toBeDefined();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  async function selectProfile(contents: string, profile?: string) {
+    const directory = createTempDir('bedrock-endpoints-');
+    onTestFinished(() => removeTempDir(directory));
+    const file = path.join(directory, 'config');
+    await writeFile(file, contents);
+    mockProcessEnv({ AWS_CONFIG_FILE: file, AWS_PROFILE: profile });
+  }
+
+  it.each([
+    [undefined, `[default]\nendpoint_url = ${endpoint}`],
+    [
+      'tenant',
+      `[profile tenant]\nservices = private\n[services private]\nbedrock_runtime =\n  endpoint_url = ${endpoint}`,
+    ],
+  ] as const)(
+    'preserves a Runtime gateway from the shared AWS profile %s',
+    async (profile, contents) => {
+      await selectProfile(contents, profile);
+      const model = 'anthropic.claude-haiku-4-5';
+      const options = { config: { ...credentials } };
+      const runtime = await loadApiProvider(`bedrock:completion:${model}`, { options });
+      await runtime.callApi('Hi');
+      expect(send.mock.lastCall![0].hostname).toBe('gateway.example');
+      await expect(loadApiProvider(`bedrock:${model}`, { options })).rejects.toThrow(
+        'configured AWS Runtime endpoint',
+      );
+      await expect(
+        loadApiProvider(`bedrock:messages:${model}`, { options }),
+      ).resolves.toBeDefined();
+      expect(send).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
+    `[default]\nendpoint_url = ${endpoint}\nignore_configured_endpoint_urls = true`,
+    `[default]\nservices = private\n[services private]\ns3 =\n  endpoint_url = ${endpoint}`,
+    `[profile other]\nendpoint_url = ${endpoint}`,
+  ])(
+    'allows automatic Mantle routing when the SDK ignores the profile endpoint %s',
+    async (contents) => {
+      await selectProfile(contents);
+      await expect(loadApiProvider('bedrock:openai.gpt-oss-20b')).resolves.toBeDefined();
       expect(send).not.toHaveBeenCalled();
     },
   );

@@ -1,3 +1,7 @@
+import { access } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import path from 'node:path';
+
 import { AwsBedrockConverseProvider } from '../bedrock/converse';
 import { AwsBedrockCompletionProvider, AwsBedrockEmbeddingProvider } from '../bedrock/index';
 import {
@@ -19,6 +23,57 @@ const NOVA_SONIC_MODEL_IDS = new Set([
 
 function isUnsupportedNovaSonicGeoId(modelName: string): boolean {
   return /^[^.]+\.amazon\.nova(?:-sonic-v1:0|-2-sonic-v1:0|-2-5-sonic)$/.test(modelName);
+}
+
+// Smithy merges both files into a profile. Match its home-directory handling,
+// including AWS_CONFIG_FILE=~/... and AWS_SHARED_CREDENTIALS_FILE=~/....
+async function hasSharedProfileFile(): Promise<boolean> {
+  const { HOME, USERPROFILE, HOMEPATH, HOMEDRIVE = `C:${path.sep}` } = process.env;
+  const home = HOME || USERPROFILE || (HOMEPATH ? HOMEDRIVE + HOMEPATH : homedir());
+  for (const file of [
+    process.env.AWS_CONFIG_FILE || '~/.aws/config',
+    process.env.AWS_SHARED_CREDENTIALS_FILE || '~/.aws/credentials',
+  ]) {
+    try {
+      await access(file.startsWith('~/') ? path.join(home, file.slice(2)) : file);
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+// Use the native client's endpoint selector so AWS_PROFILE, services sections and
+// ignore_configured_endpoint_urls have the same precedence as an InvokeModel call.
+// Pin defaults to avoid metadata discovery. No credentials or request are needed.
+async function hasConfiguredRuntimeEndpoint(): Promise<boolean> {
+  if (process.env.AWS_IGNORE_CONFIGURED_ENDPOINT_URLS === 'true') {
+    return false;
+  }
+  // API key users without an AWS profile do not need the optional Runtime SDK.
+  if (!(await hasSharedProfileFile())) {
+    return Boolean(process.env.AWS_ENDPOINT_URL_BEDROCK_RUNTIME || process.env.AWS_ENDPOINT_URL);
+  }
+  const unavailable =
+    'Cannot verify the AWS Runtime endpoint for automatic Mantle routing. ' +
+    'Install @aws-sdk/client-bedrock-runtime or select an explicit Bedrock HTTP route.';
+  const { BedrockRuntimeClient } = await import('@aws-sdk/client-bedrock-runtime').catch(() => {
+    throw new Error(unavailable);
+  });
+  const client = new BedrockRuntimeClient({ region: 'us-east-1', defaultsMode: 'standard' });
+  try {
+    // Fail closed if an SDK version does not expose its configured endpoint selector.
+    const resolveEndpoint = client.config.serviceConfiguredEndpoint;
+    if (!resolveEndpoint) {
+      throw new Error(unavailable);
+    }
+    return Boolean(await resolveEndpoint());
+  } finally {
+    client.destroy();
+  }
 }
 
 export const awsProviderFactories: ProviderFactory[] = [
@@ -54,14 +109,13 @@ export const awsProviderFactories: ProviderFactory[] = [
       const isLegacyType = modelType === 'converse' || modelType === 'completion';
       const bareModelName = splits.slice(1).join(':');
       // These shorthands moved from the native SDK to Mantle. Its HTTP clients
-      // cannot honor an AWS Runtime endpoint configured in the process environment.
+      // cannot honor an AWS Runtime endpoint configured through the SDK.
       if (
         ['anthropic.claude-haiku-4-5', 'openai.gpt-oss-20b', 'openai.gpt-oss-120b'].includes(
           bareModelName,
         ) &&
         !providerOptions.config?.apiBaseUrl &&
-        process.env.AWS_IGNORE_CONFIGURED_ENDPOINT_URLS !== 'true' &&
-        (process.env.AWS_ENDPOINT_URL_BEDROCK_RUNTIME || process.env.AWS_ENDPOINT_URL)
+        (await hasConfiguredRuntimeEndpoint())
       ) {
         throw new Error(
           'Automatic Bedrock Mantle routing cannot use the configured AWS Runtime endpoint. ' +
