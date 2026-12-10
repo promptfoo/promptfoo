@@ -104,7 +104,8 @@ function resolveTokenLimit(
     !mode &&
     !openAiField &&
     modelId !== 'openai:chat' &&
-    /^openai:(?:ft:|[^:]+$)/.test(modelId)
+    // Namespaced models belong to compatible gateways, not first-party shorthand.
+    /^openai:(?:ft:|[^:/]+$)/.test(modelId)
   ) {
     // The server selects the endpoint for these IDs. Preserve imported caps when editing
     // and use the portable max_tokens alias when switching from another model.
