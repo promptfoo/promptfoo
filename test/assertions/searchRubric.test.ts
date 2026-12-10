@@ -326,6 +326,15 @@ describe('search-rubric assertions', () => {
     });
   });
 
+  it('uses the last search verdict and ignores trailing non-verdict JSON', async () => {
+    const output = '{"pass":true} {"pass":false,"reason":"Final"} {"sources":3,"score":0.75}';
+    await expect(grade(inverse, searchProvider({ output }))).resolves.toMatchObject({
+      pass: true,
+      score: 1,
+      reason: expect.stringContaining('Final'),
+    });
+  });
+
   it('inverts a fenced negative verdict with a missing score', async () => {
     const output = 'Search complete.\n```json\n{"pass": false, "reason": "Fact is incorrect"}\n```';
     await expect(grade(inverse, searchProvider({ output }))).resolves.toMatchObject({

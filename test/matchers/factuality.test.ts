@@ -82,3 +82,14 @@ it('reports an invalid JSON category without accepting a legacy marker in the ex
     tokensUsed: tokenUsage,
   });
 });
+
+it.each([null, '', 2])('rejects an invalid final category (%s)', async (category) => {
+  const output = '{"category":"D"} ' + JSON.stringify({ category, reason: '(A)' });
+  const provider = createMockProvider({ response: { output, tokenUsage } });
+  expect(await matchesFactuality('question', 'reference', 'answer', { provider })).toMatchObject({
+    pass: false,
+    score: 0,
+    metadata: { graderError: true },
+    tokensUsed: tokenUsage,
+  });
+});

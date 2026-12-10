@@ -91,10 +91,13 @@ function parseFactualityJsonResponse(
       extractJsonObjects(responseText),
       ['category'],
     );
-    if (!jsonData?.category || typeof jsonData.category !== 'string') {
+    if (!jsonData) {
       return undefined;
     }
 
+    if (typeof jsonData.category !== 'string') {
+      throw new Error('Invalid category value: expected a letter from A to E');
+    }
     const option = jsonData.category.trim().toUpperCase();
     if (!/^[A-E]$/.test(option)) {
       throw new Error(`Invalid category value: ${option}`);
@@ -103,7 +106,7 @@ function parseFactualityJsonResponse(
     return {
       option,
       reason:
-        jsonData.reason?.trim() ||
+        (typeof jsonData.reason === 'string' && jsonData.reason.trim()) ||
         `Category ${option}: ${FACTUALITY_CATEGORY_DESCRIPTIONS[option]}`,
     };
   } catch (err) {

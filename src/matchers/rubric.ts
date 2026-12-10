@@ -759,6 +759,7 @@ async function buildGradingProviderPrompt(
 export function parseJsonGradingResponse(
   label: string,
   resp: ProviderResponse,
+  keys: readonly string[] = ['pass', 'score'],
 ): {
   parsed?: Partial<GradingResult> & Record<string, unknown>;
   failure?: Omit<GradingResult, 'assertion'>;
@@ -791,7 +792,7 @@ export function parseJsonGradingResponse(
     };
   }
 
-  const parsed = selectLastVerdict(jsonObjects, ['pass', 'score']) ?? jsonObjects[0];
+  const parsed = selectLastVerdict(jsonObjects, keys) ?? jsonObjects[0];
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
     return {
       failure: failWithTokens(
