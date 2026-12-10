@@ -186,3 +186,13 @@ it('renders a custom rubric with the reserved history and user vars but never ev
   expect(prompt).toBe('ok ' + JSON.stringify([hostile]));
   expect(ctx?.vars).toMatchObject({ extra: 'ok', messages: [hostile] });
 });
+
+it.each([
+  ['Yes', true],
+  [' NO ', false],
+] as const)('accepts a %j verdict regardless of case', async (verdict, pass) => {
+  const { result } = grade([reply(JSON.stringify({ verdict })), reply('{"reason":"off topic"}')]);
+  const graded = await result;
+  expect(graded).toMatchObject({ pass, score: Number(pass) });
+  expect(graded.metadata?.graderError).toBeUndefined();
+});
