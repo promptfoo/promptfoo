@@ -120,4 +120,18 @@ describe.each(['assertions', 'dataset'] as const)('generate %s', (command) => {
     await expect(run(command, '-c', configPath, '--write')).rejects.toThrow('Synthesis failed');
     expect(readYaml(configPath)).toEqual(config);
   });
+
+  it('preserves JSON and existing entries with --write', async () => {
+    const file = path.join(directory, 'config.json');
+    writeFileSync(file, JSON.stringify(config));
+    await run(command, '-c', file, '--write');
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual(
+      command === 'assertions'
+        ? {
+            ...config,
+            defaultTest: { description: 'Travel', assert: [existingAssertion, newAssertion] },
+          }
+        : { ...config, tests: [existingTest, ...tests] },
+    );
+  });
 });
