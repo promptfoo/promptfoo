@@ -503,7 +503,7 @@ ${z.prettifyError(configParse.error)}`,
     );
     if (remotePluginConfigErrors.length > 0) {
       logger.error(
-        dedent`Configuration validation error:
+        `Configuration validation error:
 Config file path(s): ${Array.isArray(configPaths) ? configPaths.join(', ') : (configPaths ?? 'N/A')}
 ${remotePluginConfigErrors.join('\n')}`,
       );
