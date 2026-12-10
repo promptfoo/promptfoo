@@ -243,7 +243,7 @@ export const VertexGeminiConfigInputSchema = GeminiSharedConfigInputSchema.exten
 });
 
 const Model =
-  'gemini-(?!(?:omni-flash-preview|decision-1|robotics-er-2-preview|3\\.5-live-translate-preview|3\\.5-transcribe-live)$)(?!robotics-er-2-streaming-)(?![^:]*-image)(?!nano-banana-2\\.1$)[^:]+';
+  'gemini-(?!(?:omni-flash-preview|decision-1|robotics-er-2-preview|3\\.5-live-translate-preview|3\\.5-transcribe-live|transcribe-live-1)$)(?!robotics-er-2-streaming-)(?![^:]*-image)(?!nano-banana-2\\.1$)[^:]+';
 const Options = z.strictObject({
   inputs: InputsInputSchema.optional(),
   label: z.string().optional(),
@@ -258,7 +258,7 @@ export const GoogleAiStudioProviderOptionsInputSchema = Options.extend({
     .string()
     .regex(
       new RegExp(
-        `^(?:google|palm):(?:chat:)?(?!gemini-(?:omni-1\\.1-flash|3\\.5-transcribe)$)${Model}$`,
+        `^(?:google|palm):(?:chat:)?(?!gemini-(?:omni-1\\.1-flash|3\\.5-transcribe|transcribe-1)$)${Model}$`,
       ),
     ),
   config: GoogleAiStudioConfigInputSchema.optional(),

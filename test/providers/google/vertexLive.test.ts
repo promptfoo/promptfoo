@@ -422,6 +422,7 @@ describe('VertexLiveProvider', () => {
       vi.useRealTimers();
     });
     const liveTranscribe = 'gemini-3.5-transcribe-live';
+    const liveTranscribe1 = 'gemini-transcribe-live-1';
     const recording = JSON.stringify([
       {
         role: 'user',
@@ -475,6 +476,105 @@ describe('VertexLiveProvider', () => {
         output: { text: 'First segment.\nSecond segment.' },
         cost: expect.closeTo((3.5 * 100 + 21 * 10) / 1e6, 10),
       });
+    });
+
+    it.each([
+      [
+        'google',
+        'generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.',
+        'models/',
+      ],
+      [
+        'vertex',
+        'aiplatform.us.rep.googleapis.com/ws/google.cloud.aiplatform.v1.',
+        'projects/adc-project/locations/us/publishers/google/models/',
+      ],
+    ])(
+      'grades final Transcribe Live 1 segments on %s at 8 kHz',
+      async (prefix, endpoint, modelPrefix) => {
+        const provider =
+          prefix === 'vertex'
+            ? new VertexLiveProvider(liveTranscribe1, {})
+            : new GoogleLiveProvider(liveTranscribe1, { config: { apiKey: 'test-key' } });
+        const { response } = await ws.start(provider, recording.replace('16000', '8000'));
+        expect(vi.mocked(WebSocket).mock.calls[0][0]).toContain(endpoint);
+        expect(ws.sent()).toEqual([
+          {
+            setup: {
+              model: modelPrefix + liveTranscribe1,
+              generationConfig: { responseModalities: ['TEXT'] },
+              inputAudioTranscription: {},
+            },
+          },
+          { realtimeInput: { audio: { mimeType: 'audio/pcm;rate=8000', data: 'AAAAAA==' } } },
+          { realtimeInput: { audioStreamEnd: true } },
+        ]);
+        await ws.emit(
+          { serverContent: { inputTranscription: { text: 'First.' } } },
+          { serverContent: { interimInputTranscription: { text: 'Draft' } } },
+          {
+            serverContent: { inputTranscription: { text: 'Second.' }, turnComplete: true },
+            usageMetadata: { promptTokenCount: 100, responseTokenCount: 10, totalTokenCount: 110 },
+          },
+        );
+        await vi.advanceTimersByTimeAsync(4_000);
+        await expect(response).resolves.toMatchObject({
+          output: { text: 'First.\nSecond.' },
+          cost: expect.closeTo((2.5 * 100 + 15 * 10) / 1e6, 10),
+        });
+      },
+    );
+
+    it.each(['First. Second.', undefined])(
+      'replaces SMART transcripts across turns with %s',
+      async (text) => {
+        const inputAudioTranscription = { mode: 'SMART', sourceText: 'Draft' };
+        const provider = new VertexLiveProvider(liveTranscribe1, {
+          config: { region: 'eu', generationConfig: { inputAudioTranscription } },
+        });
+        const twoRecordings = JSON.stringify([...JSON.parse(recording), ...JSON.parse(recording)]);
+        const { response } = await ws.start(provider, twoRecordings);
+        expect(ws.sent()[0].setup).toMatchObject({
+          model: expect.stringContaining('/locations/eu/'),
+          realtimeInputConfig: { automaticActivityDetection: { disabled: true } },
+          inputAudioTranscription,
+        });
+        const turn = [
+          { realtimeInput: { activityStart: {} } },
+          { realtimeInput: { audio: { mimeType: 'audio/pcm;rate=16000', data: 'AAAAAA==' } } },
+          { realtimeInput: { activityEnd: {} } },
+        ];
+        expect(ws.sent().slice(1)).toEqual(turn);
+        await ws.emit({ serverContent: { inputTranscription: { text: 'First.' } } });
+        await vi.advanceTimersByTimeAsync(4_000);
+        expect(ws.sent().slice(4)).toEqual(turn);
+        await ws.emit(
+          { serverContent: { interimInputTranscription: { text: 'Edit' } } },
+          { serverContent: { inputTranscription: { text }, turnComplete: true } },
+        );
+        await vi.advanceTimersByTimeAsync(4_000);
+        await expect(response).resolves.toMatchObject({ output: { text: text ?? '' } });
+      },
+    );
+
+    it('requires a supported Vertex multi-region for Transcribe Live 1', async () => {
+      const provider = new VertexLiveProvider(liveTranscribe1, { config: { region: 'global' } });
+      await expect(provider.callApi(recording)).rejects.toThrow(
+        'Vertex gemini-transcribe-live-1 requires region "us" or "eu".',
+      );
+      expect(mockAuth).not.toHaveBeenCalled();
+      expect(WebSocket).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [liveTranscribe1, '24000', ' or audio/pcm;rate=8000'],
+      [liveTranscribe, '8000', ''],
+    ])('rejects unsupported PCM rates for %s', async (model, rate, extra) => {
+      const provider = new GoogleLiveProvider(model, { config: { apiKey: 'test-key' } });
+      await expect(provider.callApi(recording.replace('16000', rate))).resolves.toEqual({
+        error: `Gemini Live transcription requires raw 16-bit mono PCM audio at audio/pcm;rate=16000${extra}.`,
+      });
+      expect(WebSocket).not.toHaveBeenCalled();
     });
 
     describe.each(['google', 'vertex'])('%s Live transcription', (prefix) => {

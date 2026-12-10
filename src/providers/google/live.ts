@@ -10,6 +10,7 @@ import { loadProviderCallbackFromFileUrl } from '../functionCallbackUtils';
 import { encodePcmToWav } from '../pcm';
 import { withGenAIToolSpan } from '../tracing';
 import { GOOGLE_MODELS } from './shared';
+import { GEMINI_LIVE_TRANSCRIPTION_MODELS, isGeminiTranscribe1 } from './transcription';
 import {
   calculateGoogleCost,
   geminiFormatAndSystemInstructions,
@@ -39,7 +40,6 @@ import type {
 } from './types';
 import type { GeminiFormat } from './util';
 
-const GEMINI_LIVE_TRANSCRIBE_MODEL = 'gemini-3.5-transcribe-live';
 const GEMINI_LIVE_TRANSLATE_MODEL = 'gemini-3.5-live-translate-preview';
 const ROBOTICS_TEXT_MODALITY_ERROR =
   'Gemini Robotics ER 2 Streaming only supports TEXT response modality. Omit generationConfig.response_modalities/responseModalities to use the TEXT default, or set it to ["TEXT"].';
@@ -502,7 +502,7 @@ export class GoogleLiveProvider implements ApiProvider {
       );
     }
     const prefersV1beta =
-      this.modelName === GEMINI_LIVE_TRANSCRIBE_MODEL ||
+      GEMINI_LIVE_TRANSCRIPTION_MODELS.has(this.modelName) ||
       this.modelName === GEMINI_LIVE_TRANSLATE_MODEL ||
       this.modelName.startsWith('gemini-robotics-er-2-streaming-') ||
       this.modelName.startsWith('gemini-3.1-flash-live') ||
@@ -525,7 +525,9 @@ export class GoogleLiveProvider implements ApiProvider {
     const promptConfig = context?.prompt?.config as Partial<GoogleProviderConfig> | undefined;
     const config = mergeGoogleCompletionOptions(this.config, promptConfig);
     const promptBasePath = promptConfig?.basePath ?? this.config.basePath;
-    const isLiveTranscribe = this.modelName === GEMINI_LIVE_TRANSCRIBE_MODEL;
+    const isLiveTranscribe = GEMINI_LIVE_TRANSCRIPTION_MODELS.has(this.modelName);
+    const isSmartTranscription =
+      isLiveTranscribe && config.generationConfig?.inputAudioTranscription?.mode === 'SMART';
     const isRoboticsStreaming = this.modelName.startsWith('gemini-robotics-er-2-streaming-');
     const supportsTextResponse = isLiveTranscribe || isRoboticsStreaming;
     const isSpeechStream = isLiveTranscribe || this.modelName === GEMINI_LIVE_TRANSLATE_MODEL;
@@ -559,7 +561,7 @@ export class GoogleLiveProvider implements ApiProvider {
     // Eval audio inputs are finite recordings, so mark their boundaries explicitly
     // instead of relying on voice activity detection to find trailing silence.
     const useManualAudioActivity =
-      (isGemini38Live || (this.isVertex && !isLiveTranscribe)) &&
+      (isSmartTranscription || isGemini38Live || (this.isVertex && !isLiveTranscribe)) &&
       contents.some((content) =>
         content.parts.some((part) => {
           const audioPart = part as {
@@ -655,6 +657,7 @@ export class GoogleLiveProvider implements ApiProvider {
       }
     }
     if (isSpeechStream) {
+      const supportsTelephony = isGeminiTranscribe1(this.modelName);
       const hasOnlySupportedPcmAudio =
         contents.length > 0 &&
         contents.every(
@@ -669,7 +672,8 @@ export class GoogleLiveProvider implements ApiProvider {
                 (inlineData as { mimeType?: string } | undefined)?.mimeType ??
                 (inlineData as { mime_type?: string } | undefined)?.mime_type;
               return (
-                mimeType?.toLowerCase() === 'audio/pcm;rate=16000' &&
+                (mimeType?.toLowerCase() === 'audio/pcm;rate=16000' ||
+                  (supportsTelephony && mimeType?.toLowerCase() === 'audio/pcm;rate=8000')) &&
                 typeof inlineData?.data === 'string' &&
                 inlineData.data.trim().length > 0
               );
@@ -678,7 +682,7 @@ export class GoogleLiveProvider implements ApiProvider {
       if (!hasOnlySupportedPcmAudio) {
         return {
           error: isLiveTranscribe
-            ? 'Gemini Live transcription requires raw 16-bit mono PCM audio at audio/pcm;rate=16000.'
+            ? `Gemini Live transcription requires raw 16-bit mono PCM audio at audio/pcm;rate=16000${supportsTelephony ? ' or audio/pcm;rate=8000' : ''}.`
             : 'Gemini 3.5 Live Translate only supports raw PCM audio input with MIME type audio/pcm;rate=16000 (16-bit mono) and non-empty base64 data; text, image, video, missing sample rates, and other sample rates are not supported.',
         };
       }
@@ -874,7 +878,11 @@ export class GoogleLiveProvider implements ApiProvider {
             lastVideoFrameSentAt = Date.now();
           }
           ws.send(JSON.stringify(contentMessage));
-          if (isSpeechStream && contentMessage.realtimeInput?.audioStreamEnd) {
+          if (
+            isSpeechStream &&
+            (contentMessage.realtimeInput?.audioStreamEnd ||
+              contentMessage.realtimeInput?.activityEnd)
+          ) {
             speechInputEnded = true;
             if (!isLiveTranscribe) {
               armLiveTranslateHardTimeout();
@@ -1579,7 +1587,10 @@ export class GoogleLiveProvider implements ApiProvider {
               // Final segments replace interim hypotheses, including an empty final on silence.
               if (inputTranscription) {
                 hasPendingInputTranscription = false;
-                if (inputTranscription.text) {
+                // SMART returns the entire edited document, including an absent text on deletion.
+                if (isSmartTranscription) {
+                  response_text_total = inputTranscription.text ?? '';
+                } else if (inputTranscription.text) {
                   response_text_total +=
                     (response_text_total ? '\n' : '') + inputTranscription.text;
                 }

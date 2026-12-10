@@ -4,6 +4,10 @@ import {
   getGoogleProviderRoute,
   NATIVE_GOOGLE_INTERACTIONS_MODELS,
 } from '../constants';
+import {
+  GEMINI_FILE_TRANSCRIPTION_MODELS,
+  GEMINI_LIVE_TRANSCRIPTION_MODELS,
+} from '../google/transcription';
 
 import type { ProviderFactory } from '../registryTypes';
 
@@ -12,7 +16,7 @@ const GEMINI_DECISION_MODEL = 'gemini-decision-1';
 function isLiveOnlyModel(modelName: string): boolean {
   return (
     modelName === 'gemini-3.5-live-translate-preview' ||
-    modelName === 'gemini-3.5-transcribe-live' ||
+    GEMINI_LIVE_TRANSCRIPTION_MODELS.has(modelName) ||
     modelName.startsWith('gemini-robotics-er-2-streaming-')
   );
 }
@@ -33,7 +37,7 @@ function validateGoogleModelRoute(
     );
   }
   if (isLiveOnlyModel(modelName) && serviceType !== 'live') {
-    if (modelName === 'gemini-3.5-transcribe-live') {
+    if (GEMINI_LIVE_TRANSCRIPTION_MODELS.has(modelName)) {
       throw new Error(
         `Model "${modelName}" requires google:live:${modelName} or vertex:live:${modelName}.`,
       );
@@ -41,6 +45,13 @@ function validateGoogleModelRoute(
     throw new Error(
       `Model "${modelName}" requires the Gemini Live API. Use google:live:${modelName}.`,
     );
+  }
+  if (
+    GEMINI_FILE_TRANSCRIPTION_MODELS.has(modelName) &&
+    serviceType !== undefined &&
+    serviceType !== (prefix === 'vertex' ? 'chat' : 'interactions')
+  ) {
+    throw new Error(`For file transcription, use ${prefix}:${modelName}.`);
   }
   if (
     modelName === GEMINI_ROBOTICS_STANDARD_MODEL &&
@@ -205,9 +216,6 @@ export const googleProviderFactories: ProviderFactory[] = [
       if (splits.length >= 3) {
         const serviceType = splits[1];
         const modelName = splits.slice(2).join(':');
-        if (modelName === 'gemini-3.5-transcribe' && serviceType !== 'interactions') {
-          throw new Error(`For file transcription, use ${splits[0]}:${modelName}.`);
-        }
         validateGoogleModelRoute(modelName, serviceType, splits[0]);
 
         if (serviceType === 'chat') {

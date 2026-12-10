@@ -1433,7 +1433,9 @@ Authenticate with `gcloud auth application-default login`, `GOOGLE_APPLICATION_C
 
 For voice dialogue, the provider returns audio in `response.audio` and a transcript in `output.text`. It requests audio and output transcription by default; requesting `TEXT` also uses audio plus transcription and is billed at audio rates. Use `transform: output.text` on text assertions. It shares the [Google Live configuration options](/docs/providers/google#google-live-api) for speech, system instructions, function callbacks, and finite PCM audio input. Consecutive user messages in a JSON prompt run in the same Live session.
 
-For speech-to-text evals, use `vertex:gemini-3.5-transcribe` for complete recordings or `vertex:live:gemini-3.5-transcribe-live` for raw 16-bit mono PCM at 16 kHz. Both default to the global endpoint. The Live provider grades the final transcription in `output.text`. The file provider accepts `generationConfig.audioTranscriptionConfig` and retains returned word timing and speaker information in `metadata.audioTranscriptions`. [Vertex transcription model and API examples](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/3-5-transcribe)
+For speech-to-text evals, use `vertex:gemini-transcribe-1` for complete recordings or `vertex:live:gemini-transcribe-live-1` for raw 16-bit mono PCM at 8 or 16 kHz. Both require `region: us` (default) or `region: eu`. Set the region explicitly if your environment selects a different location. The older `vertex:gemini-3.5-transcribe` and `vertex:live:gemini-3.5-transcribe-live` default to the global endpoint.
+
+The Live provider exposes the final transcript in `output.text`. The file provider accepts `generationConfig.audioTranscriptionConfig` and retains returned word timing and speaker information in `metadata.audioTranscriptions`. [Vertex transcription model and API examples](https://docs.cloud.google.com/gemini/platform/models/gemini/transcribe-1)
 
 See the [Vertex Live example](https://github.com/promptfoo/promptfoo/tree/main/examples/vertex-live) for a runnable transcript eval.
 

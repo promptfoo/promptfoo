@@ -1,3 +1,4 @@
+import { isGeminiTranscribe1 } from './transcription';
 import { isVertexLlama4Model } from './vertexLlama';
 
 /**
@@ -69,6 +70,9 @@ const VERTEX_GLOBAL_DEFAULT_MODELS = new Set([
 ]);
 
 export function getVertexModelDefaultRegion(modelName: string): string | undefined {
+  if (isGeminiTranscribe1(modelName)) {
+    return 'us';
+  }
   if (VERTEX_GLOBAL_DEFAULT_MODELS.has(modelName)) {
     return 'global';
   }
@@ -283,6 +287,12 @@ export const GOOGLE_MODELS: GoogleModel[] = [
     vertexCost: GEMINI_3_5_FLASH_LITE_COST,
     vertexRegionalPremium: 1.1,
   })),
+  // https://aistudio.google.com/docs/pricing#gemini-transcribe-1
+  ...modelsWithCost(['gemini-transcribe-1'], {
+    input: 1.25 / 1e6,
+    audioInput: 1.25 / 1e6,
+    output: 7.5 / 1e6,
+  }),
   ...modelsWithCost(['gemini-3.5-transcribe'], {
     input: 2 / 1e6,
     audioInput: 2 / 1e6,
@@ -357,6 +367,11 @@ export const GOOGLE_MODELS: GoogleModel[] = [
       videoInputPerSecond: 0.000033333333333333335,
     },
   ),
+  ...modelsWithCost(['gemini-transcribe-live-1'], {
+    input: 2.5 / 1e6,
+    audioInput: 2.5 / 1e6,
+    output: 15 / 1e6,
+  }),
   ...modelsWithCost(['gemini-3.5-transcribe-live'], {
     input: 3.5 / 1e6,
     output: 21 / 1e6,

@@ -414,7 +414,7 @@ Use distinct serving models when comparing results. Google can redirect a Gemini
 - `google:gemini-3.1-pro-preview` - Gemini 3.1 Pro preview with improved reasoning and performance ($2/1M input, $12/1M output; $4/$18 above 200K)
 - `google:gemini-3.1-pro-preview-customtools` - Gemini 3.1 Pro preview variant for custom tools with the same pricing as Gemini 3.1 Pro
 - `google:gemini-3.1-flash-lite` - Gemini 3.1 Flash-Lite GA model optimized for high-volume, low-latency tasks ($0.25/1M text/image/video input, $1.50/1M output)
-- `google:live:gemini-3.5-transcribe-live` - Speech-to-text transcription for streamed audio
+- `google:live:gemini-transcribe-live-1` and `google:live:gemini-3.5-transcribe-live` - Speech-to-text transcription for streamed audio
 - `google:live:gemini-3.8-live` - Gemini 3.8 Live for low-latency voice dialogue
 - `google:live:gemini-3.8-live-extended-thinking` - Gemini 3.8 Live with background reasoning and asynchronous tools
 - `google:gemini-3-flash-preview` - Gemini 3.0 Flash preview with frontier intelligence, Pro-grade reasoning at Flash-level speed, thinking, and grounding ($0.50/1M input, $3/1M output)
@@ -582,21 +582,23 @@ The [runnable image examples](https://github.com/promptfoo/promptfoo/tree/main/e
 
 ### File transcription
 
-Use `google:gemini-3.5-transcribe` to transcribe an audio file through the Gemini Interactions API. Upload your audio with Google's Files API, then pass its URI in the prompt. The output is the transcript text. Word timestamps and speaker labels, when requested, are available in `metadata.annotations`. [Google transcription guide](https://ai.google.dev/gemini-api/docs/transcribe)
+Use `google:gemini-transcribe-1` or `google:gemini-3.5-transcribe` for synchronous file transcription through the Gemini Interactions API. Upload your audio with Google's Files API, then pass its URI and MIME type in the prompt. The output is the transcript text. Word timestamps and speaker labels, when requested, are available in `metadata.annotations`. [Google transcription guide](https://aistudio.google.com/docs/transcribe)
 
 ```yaml
 providers:
-  - google:gemini-3.5-transcribe
+  - id: google:gemini-transcribe-1
+    config:
+      store: false
 
 prompts:
-  - '[{"type":"file","file_uri":"{{audioUri}}"}]'
+  - '[{"type":"audio","uri":"{{audioUri}}","mime_type":"audio/mp3"}]'
 
 tests:
   - vars:
       audioUri: 'https://generativelanguage.googleapis.com/v1beta/files/YOUR_FILE_ID'
 ```
 
-Set `config.passthrough.generation_config.transcription_config` to pass Google's transcription options, such as `language_codes`. For Vertex AI, use `vertex:gemini-3.5-transcribe` with a Vertex audio prompt.
+Set `config.passthrough.generation_config.transcription_config` to pass Google's transcription options, such as `language_codes`. See the [file and Live examples](https://github.com/promptfoo/promptfoo/tree/main/examples/google-transcription) for inline audio. For Vertex AI, use `vertex:gemini-transcribe-1` with a Vertex audio prompt.
 
 ### Video Generation Models (Gemini Omni Flash)
 
@@ -1279,7 +1281,9 @@ Promptfoo supports voice and video conversations through Google's WebSocket-base
 
 Live authentication prefers `config.apiKey`, then explicit `config.credentials`, then `GOOGLE_API_KEY` / `GEMINI_API_KEY`, and finally ADC. A Cloud-only ADC login does not override a Gemini API key; ADC used without a key must have the required Gemini API scopes.
 
-Use `google:live:gemini-3.5-transcribe-live` for speech-to-text evals. Supply a Gemini user message with an `inlineData` part containing base64-encoded, raw 16-bit mono PCM and `mimeType: audio/pcm;rate=16000`. The provider sends text response modality and input transcription settings, then exposes finalized speech segments in `output.text`. Set `config.generationConfig.inputAudioTranscription.languageCodes` to supply language hints. [Google Live transcription guide](https://ai.google.dev/gemini-api/docs/live-api/live-transcribe)
+Use `google:live:gemini-transcribe-live-1` for speech-to-text evals. Supply a Gemini user message with an `inlineData` part containing base64-encoded, raw 16-bit mono PCM and `mimeType: audio/pcm;rate=8000` or `audio/pcm;rate=16000`. The older `google:live:gemini-3.5-transcribe-live` route accepts 16 kHz only.
+
+Promptfoo joins finalized segments in `output.text`. Set `config.generationConfig.inputAudioTranscription.mode` to `SMART` to grade the latest edited transcript across turns. Use `inputAudioTranscription.languageCodes` for language hints. [Google Live transcription guide](https://aistudio.google.com/docs/live-api/live-transcribe)
 
 Use `google:live:gemini-3.8-live` for low-latency dialogue or `google:live:gemini-3.8-live-extended-thinking` for background reasoning. Both default to the `v1alpha` endpoint, audio output, and output transcription (`output.text`), and accept `GOOGLE_API_KEY` or `GEMINI_API_KEY`. Text response modality requests are converted to audio with transcription and billed at audio rates.
 
