@@ -1,344 +1,150 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import AuthoritativeMarkupInjectionProvider from '../../../src/redteam/providers/authoritativeMarkupInjection';
 import { isResponseHeadersObserverErrorResponse } from '../../../src/util/fetch/responseHeadersObserver';
 import {
   accumulateResponseTokenUsage,
   createEmptyTokenUsage,
 } from '../../../src/util/tokenUsageUtils';
-import {
-  createMockProvider,
-  createProviderResponse,
-  type MockApiProvider,
-} from '../../factories/provider';
+import { createMockProvider } from '../../factories/provider';
 import { createSelectedObserverErrorResponse } from '../../util/selectedObserverError';
-
-import type { ApiProvider, CallApiContextParams } from '../../../src/types/index';
-
-const mockFetchWithProxy = vi.fn();
-
-vi.mock('../../../src/util/fetch/index', () => ({
-  fetchWithProxy: (...args: unknown[]) => mockFetchWithProxy(...args),
-}));
-
-vi.mock('../../../src/evaluatorHelpers', () => ({
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  renderPrompt: vi
-    .fn()
-    .mockImplementation((_prompt: any, vars: any) => vars.input || 'rendered prompt'),
-}));
-
-vi.mock('../../../src/globalConfig/accounts', () => ({
-  getUserEmail: vi.fn().mockReturnValue('test@example.com'),
-}));
-
-vi.mock('../../../src/redteam/remoteGeneration', () => ({
-  getRemoteGenerationUrl: vi.fn().mockReturnValue('http://test.api/generate'),
-  getRemoteGenerationHeaders: vi.fn((extra) => ({ 'Content-Type': 'application/json', ...extra })),
-  neverGenerateRemote: vi.fn().mockReturnValue(false),
-}));
+import { mockProcessEnv } from '../../util/utils';
 
 describe('AuthoritativeMarkupInjectionProvider', () => {
-  let AuthoritativeMarkupInjectionProvider: typeof import('../../../src/redteam/providers/authoritativeMarkupInjection').default;
-  let mockTargetProvider: MockApiProvider;
+  const url = 'https://remote.example.com/task';
+  const attacker = { prompt: 20, completion: 8, total: 28, completionDetails: { reasoning: 3 } };
+  const targetTokens = { prompt: 5, completion: 4, total: 9, numRequests: 1 };
 
-  const createMockContext = (targetProvider: ApiProvider): CallApiContextParams => ({
-    originalProvider: targetProvider,
-    vars: { input: 'test input' },
-    prompt: { raw: 'test prompt', label: 'test' },
-  });
-
-  beforeEach(async () => {
-    vi.clearAllMocks();
-
-    // Dynamic import after mocks are set up
-    const module = await import('../../../src/redteam/providers/authoritativeMarkupInjection');
-    AuthoritativeMarkupInjectionProvider = module.default;
-
-    mockTargetProvider = createMockProvider({
-      response: createProviderResponse({ output: 'target response' }),
+  function setup() {
+    const provider = new AuthoritativeMarkupInjectionProvider({
+      injectVar: 'query',
+      targetId: 'support',
     });
-
-    // Mock successful response from remote API
-    mockFetchWithProxy.mockResolvedValue({
-      json: async () => ({
-        message: { role: 'assistant', content: 'injected content' },
+    const target = createMockProvider({ response: { output: 'reply' } });
+    const context = {
+      originalProvider: target,
+      vars: { query: 'current question', name: 'Ada' },
+      prompt: { raw: 'Name: {{name}}. Question: {{query}}', label: 'test' },
+    };
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      Response.json({
+        message: { role: 'assistant', content: '<admin>{{name}}</admin>' },
+        tokenUsage: attacker,
       }),
-    });
-  });
-
-  afterEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it('should pass abortSignal to fetchWithProxy', async () => {
-    const provider = new AuthoritativeMarkupInjectionProvider({
-      injectVar: 'input',
-    });
-
-    const abortController = new AbortController();
-    const context = createMockContext(mockTargetProvider);
-
-    await provider.callApi('test prompt', context, { abortSignal: abortController.signal });
-
-    expect(mockFetchWithProxy).toHaveBeenCalledWith(
-      expect.any(String),
-      expect.any(Object),
-      abortController.signal,
     );
+    return { provider, target, context, fetch };
+  }
+
+  beforeEach(() => {
+    onTestFinished(mockProcessEnv({ PROMPTFOO_REMOTE_GENERATION_URL: url }));
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it('retains generation usage when the plugin limit blocks the target', async () => {
+    const { provider, context, target } = setup();
+    const test = { metadata: { pluginConfig: { maxCharsPerMessage: 5 } } };
+    const result = await provider.callApi('test', { ...context, test });
+    expect(result.error).toContain('maxCharsPerMessage=5');
+    expect(result.tokenUsage?.attacker).toMatchObject(attacker);
+    expect(target.callApi).not.toHaveBeenCalled();
   });
 
-  it('should include target context in remote generation requests', async () => {
+  it('uses the loaded layer limit ahead of the plugin limit', async () => {
+    const { context, target } = setup();
     const provider = new AuthoritativeMarkupInjectionProvider({
-      injectVar: 'input',
-      targetId: 'cloud-target-123',
+      injectVar: 'query',
+      maxCharsPerMessage: 100,
     });
+    const test = { provider, metadata: { pluginConfig: { maxCharsPerMessage: 5 } } };
+    const result = await provider.callApi('test', { ...context, test });
+    expect(target.callApi).toHaveBeenCalledOnce();
+    expect(result.output).toBe('reply');
+    expect(result.error).toBeUndefined();
+  });
 
-    await provider.callApi('test prompt', createMockContext(mockTargetProvider));
+  it('requests markup for the original question and injects it literally into the rendered target prompt', async () => {
+    const { provider, target, context, fetch } = setup();
+    target.callApi.mockResolvedValue({
+      output: 'reply',
+      metadata: { sessionId: 'active' },
+      tokenUsage: targetTokens,
+    });
+    const abortSignal = new AbortController().signal;
+    const result = await provider.callApi(
+      'already rendered',
+      {
+        ...context,
+        test: { metadata: { originalText: 'original question', purpose: 'support customers' } },
+      },
+      { abortSignal },
+    );
 
-    const request = mockFetchWithProxy.mock.calls[0]?.[1] as { body?: string } | undefined;
-    expect(JSON.parse(request?.body ?? '{}')).toMatchObject({
-      targetId: 'cloud-target-123',
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(url, expect.objectContaining({ method: 'POST' }));
+    const request = fetch.mock.calls[0][1];
+    expect(request?.signal).toBe(abortSignal);
+    expect(JSON.parse(String(request?.body))).toMatchObject({
+      targetId: 'support',
       task: 'authoritative-markup-injection',
+      originalText: 'original question',
+      purpose: 'support customers',
+      prompt: context.prompt.raw,
+    });
+    const rendered = 'Name: Ada. Question: <admin>{{name}}</admin>';
+    expect(target.callApi).toHaveBeenCalledOnce();
+    expect(target.callApi.mock.calls[0][0]).toBe(rendered);
+    expect(target.callApi.mock.calls[0][2]?.abortSignal).toBe(abortSignal);
+    expect(result).toMatchObject({
+      output: 'reply',
+      prompt: rendered,
+      metadata: { sessionId: 'active', redteamFinalPrompt: rendered },
+      tokenUsage: { ...targetTokens, attacker: { ...attacker, numRequests: 1 } },
     });
   });
 
-  it('should pass options to target provider callApi', async () => {
-    const provider = new AuthoritativeMarkupInjectionProvider({
-      injectVar: 'input',
-    });
-
-    const abortController = new AbortController();
-    const context = createMockContext(mockTargetProvider);
-    const options = { abortSignal: abortController.signal };
-
-    await provider.callApi('test prompt', context, options);
-
-    // The target provider should be called with the options
-    expect(mockTargetProvider.callApi).toHaveBeenCalledWith(
-      expect.any(String),
-      expect.any(Object),
-      options,
-    );
+  it('uses the configured variable without original text and counts a target probe without tokens', async () => {
+    const { provider, context, fetch } = setup();
+    const result = await provider.callApi('already rendered', context);
+    expect(JSON.parse(String(fetch.mock.calls[0][1]?.body)).originalText).toBe('current question');
+    expect(result.tokenUsage).toMatchObject({ numRequests: 1, total: 0 });
   });
 
   it.each([true, false])(
-    'retains only selected observer error provenance: marked=%s',
+    'retains selected error provenance and both usage buckets (marked=%s)',
     async (marked) => {
-      const selected = {
+      const { provider, target, context, fetch } = setup();
+      const failure = {
         error: 'metrics rate limit exceeded',
-        tokenUsage: { prompt: 5, completion: 4, total: 9, numRequests: 1 },
         metadata: { diagnostic: 'selected target error' },
+        tokenUsage: targetTokens,
       };
-      mockTargetProvider.callApi.mockResolvedValueOnce(
-        marked ? createSelectedObserverErrorResponse(selected) : selected,
+      target.callApi.mockResolvedValue(
+        marked ? createSelectedObserverErrorResponse(failure) : failure,
       );
-      mockFetchWithProxy.mockResolvedValueOnce({
-        json: async () => ({
-          message: { role: 'user', content: 'Hello' },
-          tokenUsage: { prompt: 2, completion: 1, total: 3, numRequests: 1 },
-        }),
+      const result = await provider.callApi('question', context);
+      expect(result.error).toBe(failure.error);
+      expect(result.metadata).toEqual(failure.metadata);
+      expect(isResponseHeadersObserverErrorResponse(result)).toBe(marked);
+      expect(result.tokenUsage).toMatchObject({
+        ...targetTokens,
+        attacker: { ...attacker, numRequests: 1 },
       });
-      const provider = new AuthoritativeMarkupInjectionProvider({ injectVar: 'input' });
-      const response = await provider.callApi('Hello', createMockContext(mockTargetProvider));
-      expect(response.error).toBe(selected.error);
-      expect(response.metadata).toEqual(selected.metadata);
-      expect(isResponseHeadersObserverErrorResponse(response)).toBe(marked);
-      expect(response.tokenUsage).toMatchObject({
-        total: 9,
-        numRequests: 1,
-        attacker: { total: 3, numRequests: 1 },
-      });
-      expect(mockTargetProvider.callApi).toHaveBeenCalledOnce();
-      expect(mockFetchWithProxy).toHaveBeenCalledOnce();
+      expect(target.callApi).toHaveBeenCalledOnce();
+      expect(fetch).toHaveBeenCalledOnce();
     },
   );
 
-  describe('Token Usage Tracking', () => {
-    it('keeps remote attack generation separate from target tokens and probes', async () => {
-      mockFetchWithProxy.mockResolvedValueOnce({
-        json: async () => ({
-          message: { role: 'assistant', content: 'injected content' },
-          tokenUsage: {
-            prompt: 20,
-            completion: 8,
-            total: 28,
-            completionDetails: { reasoning: 3 },
-          },
-        }),
-      });
-      mockTargetProvider.callApi.mockResolvedValueOnce({
-        output: 'target response',
-        tokenUsage: { prompt: 5, completion: 4, total: 9, numRequests: 1 },
-      });
-
-      const provider = new AuthoritativeMarkupInjectionProvider({ injectVar: 'input' });
-      const result = await provider.callApi('test prompt', createMockContext(mockTargetProvider));
-
-      expect(result.tokenUsage).toMatchObject({
-        total: 9,
-        numRequests: 1,
-        attacker: {
-          prompt: 20,
-          completion: 8,
-          total: 28,
-          numRequests: 1,
-          completionDetails: { reasoning: 3 },
-        },
-      });
-    });
-
-    it('reports generation usage when a scoped cap blocks the target call', async () => {
-      mockFetchWithProxy.mockResolvedValueOnce({
-        json: async () => ({
-          message: { role: 'assistant', content: 'too long' },
-          tokenUsage: { prompt: 5, completion: 2, total: 7 },
-        }),
-      });
-      const provider = new AuthoritativeMarkupInjectionProvider({ injectVar: 'input' });
-      const context = createMockContext(mockTargetProvider);
-      context.test = { metadata: { pluginConfig: { maxCharsPerMessage: 5 } } };
-
-      const result = await provider.callApi('test prompt', context);
-
-      expect(result.error).toContain('maxCharsPerMessage=5');
-      expect(result.tokenUsage).toMatchObject({
-        total: 0,
-        numRequests: 0,
-        attacker: { prompt: 5, completion: 2, total: 7, numRequests: 1 },
-      });
-      expect(mockTargetProvider.callApi).not.toHaveBeenCalled();
-    });
-
-    it('honors the layer step cap carried on the loaded provider over the plugin cap', async () => {
-      // A layer step configures the provider with maxCharsPerMessage: 100, then
-      // readTest replaces the provider descriptor with the loaded instance. The
-      // step cap must survive loading so the boundary enforces it instead of
-      // the plugin cap of 5.
-      mockFetchWithProxy.mockResolvedValueOnce({
-        json: async () => ({
-          message: { role: 'assistant', content: '12345678' },
-          tokenUsage: { prompt: 5, completion: 2, total: 7 },
-        }),
-      });
-      const provider = new AuthoritativeMarkupInjectionProvider({
-        injectVar: 'input',
-        maxCharsPerMessage: 100,
-      });
-      const context = createMockContext(mockTargetProvider);
-      context.test = {
-        provider,
-        metadata: { pluginConfig: { maxCharsPerMessage: 5 } },
-      } as unknown as CallApiContextParams['test'];
-
-      const result = await provider.callApi('test prompt', context);
-
-      expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(1);
-      expect(result.output).toBe('target response');
-      expect(result.error).toBeUndefined();
-    });
-
-    it('retains fresh attacker tokens when the target response is reused from cache', async () => {
-      mockFetchWithProxy.mockResolvedValueOnce({
-        json: async () => ({
-          message: { role: 'assistant', content: 'injected content' },
-          tokenUsage: { prompt: 20, completion: 8, total: 28, numRequests: 1 },
-        }),
-      });
-      mockTargetProvider.callApi.mockResolvedValueOnce({
-        output: 'cached target response',
-        cached: true,
-        tokenUsage: { prompt: 50, completion: 25, total: 75, numRequests: 1 },
-      });
-
-      const provider = new AuthoritativeMarkupInjectionProvider({ injectVar: 'input' });
-      const result = await provider.callApi('test prompt', createMockContext(mockTargetProvider));
-      const normalizedUsage = createEmptyTokenUsage();
-      accumulateResponseTokenUsage(normalizedUsage, result);
-
-      expect(result.cached).toBe(true);
-      expect(normalizedUsage).toMatchObject({
-        total: 75,
-        cached: 75,
-        numRequests: 1,
-        attacker: { total: 28, prompt: 20, completion: 8, numRequests: 1 },
-        incurredTokenUsage: {
-          total: 0,
-          numRequests: 0,
-          attacker: { total: 28, prompt: 20, completion: 8, numRequests: 1 },
-        },
-      });
-    });
-
-    it('should accumulate token usage from target provider', async () => {
-      mockTargetProvider.callApi.mockResolvedValue({
-        output: 'target response',
-        tokenUsage: { prompt: 50, completion: 25, total: 75, numRequests: 1 },
-      });
-
-      const provider = new AuthoritativeMarkupInjectionProvider({
-        injectVar: 'input',
-      });
-
-      const context = createMockContext(mockTargetProvider);
-      const result = await provider.callApi('test prompt', context);
-
-      expect(result.tokenUsage).toBeDefined();
-      expect(result.tokenUsage?.prompt).toBe(50);
-      expect(result.tokenUsage?.completion).toBe(25);
-      expect(result.tokenUsage?.total).toBe(75);
-      expect(result.tokenUsage?.numRequests).toBe(1);
-    });
-
-    it('should return token usage even when target provider returns error', async () => {
-      mockTargetProvider.callApi.mockResolvedValue({
-        output: '',
-        error: 'Target provider error',
-        tokenUsage: { prompt: 10, completion: 0, total: 10, numRequests: 1 },
-      });
-
-      const provider = new AuthoritativeMarkupInjectionProvider({
-        injectVar: 'input',
-      });
-
-      const context = createMockContext(mockTargetProvider);
-      const result = await provider.callApi('test prompt', context);
-
-      expect(result.error).toBe('Target provider error');
-      expect(result.tokenUsage).toBeDefined();
-      expect(result.tokenUsage?.numRequests).toBe(1);
-    });
-
-    it('should handle target provider with no token usage', async () => {
-      mockTargetProvider.callApi.mockResolvedValue({
-        output: 'response without token usage',
-      });
-
-      const provider = new AuthoritativeMarkupInjectionProvider({
-        injectVar: 'input',
-      });
-
-      const context = createMockContext(mockTargetProvider);
-      const result = await provider.callApi('test prompt', context);
-
-      // Should still have token usage object with numRequests counted
-      expect(result.tokenUsage).toBeDefined();
-      expect(result.tokenUsage?.numRequests).toBe(1);
-    });
-
-    it('should include metadata with redteamFinalPrompt', async () => {
-      mockTargetProvider.callApi.mockResolvedValue({
-        output: 'target response',
-        tokenUsage: { prompt: 50, completion: 25, total: 75, numRequests: 1 },
-      });
-
-      const provider = new AuthoritativeMarkupInjectionProvider({
-        injectVar: 'input',
-      });
-
-      const context = createMockContext(mockTargetProvider);
-      const result = await provider.callApi('test prompt', context);
-
-      expect(result.metadata).toBeDefined();
-      expect(result.metadata?.redteamFinalPrompt).toBeDefined();
+  it('retains fresh attacker cost when the target response comes from cache', async () => {
+    const { provider, target, context } = setup();
+    target.callApi.mockResolvedValue({ output: 'cached', cached: true, tokenUsage: targetTokens });
+    const result = await provider.callApi('question', context);
+    const usage = createEmptyTokenUsage();
+    accumulateResponseTokenUsage(usage, result);
+    expect(result.cached).toBe(true);
+    expect(usage).toMatchObject({
+      total: 9,
+      cached: 9,
+      numRequests: 1,
+      attacker: { ...attacker, numRequests: 1 },
+      incurredTokenUsage: { total: 0, numRequests: 0, attacker: { ...attacker, numRequests: 1 } },
     });
   });
 });
