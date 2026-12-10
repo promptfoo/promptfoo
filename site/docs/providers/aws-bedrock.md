@@ -2,7 +2,7 @@
 title: AWS Bedrock
 sidebar_label: AWS Bedrock
 sidebar_position: 3
-description: Configure Amazon Bedrock for LLM evals with Claude, Llama, Nova, and Mistral models using AWS-managed infrastructure
+description: Configure Amazon Bedrock for LLM evals with Ergo, Nova, Claude, Llama, and Mistral models using AWS-managed infrastructure
 ---
 
 # Bedrock
@@ -17,6 +17,8 @@ Use the [AWS model cards](https://docs.aws.amazon.com/bedrock/latest/userguide/m
 | -------------------------------------------- | ------------------------------------------------------------ | ------------------------------------------------------------------ |
 | Model-specific text generation               | `bedrock:<model-or-profile-id>` or `bedrock:completion:<id>` | InvokeModel for supported native model families                    |
 | Unified chat and multimodal input            | `bedrock:converse:<id>`                                      | Converse / ConverseStream                                          |
+| Runtime responses                            | `bedrock:runtime:responses:<id>`                             | Responses on Runtime                                               |
+| Runtime chat completions                     | `bedrock:runtime:chat:<id>`                                  | Chat Completions on Runtime                                        |
 | Anthropic-compatible messages                | `bedrock:messages:<id>`                                      | Messages on Runtime or Mantle, according to the model and endpoint |
 | Mantle responses                             | `bedrock:responses:<id>`                                     | Responses on Mantle                                                |
 | Mantle chat completions                      | `bedrock:mantle:<id>`                                        | Chat Completions on Mantle                                         |
@@ -117,6 +119,7 @@ providers:
 The `inferenceModelType` config option selects the native request schema. For an opaque Claude application profile, prefer Converse: the native handler cannot infer model-specific sampling restrictions from the ARN. The option supports the following values:
 
 - `claude` - For Anthropic Claude models
+- `ergo` - For Amazon Ergo-1.0
 - `nova` - For Amazon Nova models (v1)
 - `nova2` - For Amazon Nova 2 models (with reasoning support)
 - `llama` - For Meta Llama models (defaults to Llama 4)
@@ -584,18 +587,12 @@ providers:
       apiKey: '{{env.AWS_BEARER_TOKEN_BEDROCK}}'
       reasoning_effort: 'medium'
       max_output_tokens: 2048
-  - id: bedrock:openai.gpt-oss-120b-1:0
+  - id: bedrock:openai.gpt-oss-120b
     config:
       region: 'us-west-2'
-      temperature: 0.7
-      max_completion_tokens: 256
-      reasoning_effort: 'medium'
-  - id: bedrock:openai.gpt-oss-20b-1:0
-    config:
-      region: 'us-west-2'
-      temperature: 0.7
-      max_completion_tokens: 256
-      reasoning_effort: 'low'
+      max_output_tokens: 1024
+      reasoning_effort: medium
+      store: false
   - id: bedrock:qwen.qwen3-coder-480b-a35b-v1:0
     config:
       region: 'us-west-2'
@@ -625,11 +622,45 @@ Different models may support different configuration options. Here are some mode
 
 - `inferenceModelType`: (Required for opaque inference profile ARNs on the native InvokeModel route) Specifies the model family when using application inference profiles. See [Supported Model Types](#supported-model-types) for the full list of values.
 
+### Amazon Ergo-1.0
+
+Ergo-1.0 is a text reasoning model for coding and tool use. Bedrock requires a cross-region inference profile. Use `us.amazon.ergo-1.0` for inference within the United States or `global.amazon.ergo-1.0` for global inference. Set `region` to a supported source region. [AWS model card](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html)
+
+Ergo always reasons before answering. Reasoning consumes part of the output budget, so AWS recommends at least 8,192 tokens. The config field for this limit depends on the Runtime API. [AWS parameter reference](https://github.com/aws-samples/amazon-ai-samples/blob/main/Ergo/README.md#useful-parameters)
+
+| Bedrock Runtime API | Example provider ID                            | Output limit in `config`      |
+| ------------------- | ---------------------------------------------- | ----------------------------- |
+| InvokeModel         | `bedrock:us.amazon.ergo-1.0`                   | `max_tokens: 8192`            |
+| Converse            | `bedrock:converse:us.amazon.ergo-1.0`          | `maxTokens: 8192`             |
+| Chat Completions    | `bedrock:runtime:chat:us.amazon.ergo-1.0`      | `max_completion_tokens: 8192` |
+| Responses           | `bedrock:runtime:responses:us.amazon.ergo-1.0` | `max_output_tokens: 8192`     |
+
+Set `config.reasoning_effort` on Converse or Runtime Chat, or `config.reasoning.effort` on Runtime Responses. Choose `low`, `medium`, `high`, `xhigh`, or `max`. Promptfoo omits temperature, top-p sampling, and stop sequences for Ergo. [Coding eval across all four APIs](https://github.com/promptfoo/promptfoo/blob/main/examples/amazon-bedrock/models/promptfooconfig.ergo.yaml)
+
+When using an Ergo application inference profile ARN, set `inferenceModelType: ergo` on InvokeModel to select the request schema or on Converse to enable Ergo-specific options.
+
+To give Ergo access to Bedrock Web Search, use Runtime Responses from `us-east-1`, `us-east-2`, or `us-west-2`. The example below uses Bedrock's web index and cached pages. Grant the caller `bedrock-websearch:InvokeSearch` and `bedrock-websearch:InvokeFetch` in addition to the [Runtime Responses permissions](#runtime-chat-completions-and-responses). [AWS Web Search guide](https://docs.aws.amazon.com/bedrock/latest/userguide/web-search.html#web-search-cris)
+
+```yaml
+providers:
+  - id: bedrock:runtime:responses:us.amazon.ergo-1.0
+    config:
+      region: us-east-1
+      max_output_tokens: 8192
+      reasoning:
+        effort: medium
+      tools:
+        - type: web_search
+          external_web_access: false
+```
+
+Promptfoo estimates token costs using the profile's input, output, cache read, and cache write rates. Standard and Flex have the same rates. AWS bills web searches separately. [Ergo pricing](https://aws.amazon.com/products/ergo/pricing/)
+
 ### Amazon Nova Models
 
 Amazon Nova models (e.g., `amazon.nova-lite-v1:0`, `amazon.nova-pro-v1:0`, `amazon.nova-micro-v1:0`) support advanced features like tool use and structured outputs. You can configure them with the following options:
 
-For native Nova 1 calls, `interfaceConfig` also accepts the legacy aliases `max_new_tokens`, `top_p`, and `top_k`. The canonical `maxTokens`, `topP`, and `topK` options take precedence when both names are set.
+For Nova 1 and Nova 2 Lite calls through InvokeModel, `interfaceConfig` also accepts the legacy aliases `max_new_tokens`, `top_p`, and `top_k`. The canonical `maxTokens`, `topP`, and `topK` options take precedence when both names are set.
 
 ```yaml
 providers:
@@ -675,7 +706,7 @@ providers:
   - id: bedrock:us.amazon.nova-2-lite-v1:0
     config:
       interfaceConfig:
-        max_new_tokens: 4096
+        maxTokens: 4096
       reasoningConfig:
         type: enabled # Enable extended thinking
         maxReasoningEffort: medium # low, medium, or high
@@ -686,16 +717,11 @@ providers:
 - `type`: Set to `enabled` to activate extended thinking, or `disabled` for fast responses (default)
 - `maxReasoningEffort`: Controls thinking depth - `low`, `medium`, or `high`
 
-When extended thinking is enabled, the model's reasoning process is captured in the response output with `<thinking>` tags, similar to other reasoning models.
+Nova 2 Lite returns `[REDACTED]` for the reasoning text and bills reasoning tokens as output. Promptfoo wraps that text in `<thinking>` tags by default. Set `config.showThinking: false` to grade just the answer. [AWS extended thinking guide](https://docs.aws.amazon.com/nova/latest/nova2-userguide/extended-thinking.html)
 
-:::warning
+With `low` or `medium` effort on InvokeModel, set `maxTokens`, `temperature`, `topP`, and `topK` under `config.interfaceConfig` as needed. With `high` effort, Nova 2 Lite manages its own token budget and sampling, so Promptfoo omits all four fields from the request. [AWS Nova 2 migration guide](https://aws.amazon.com/blogs/machine-learning/migrate-from-amazon-nova-1-to-amazon-nova-2-on-amazon-bedrock/)
 
-When using `reasoningConfig` with `type: enabled`:
-
-- **For all reasoning modes**: Do not set `temperature`, `top_p`, or `top_k` - these are incompatible with reasoning mode
-- **For `maxReasoningEffort: high`**: Also do not set `max_new_tokens` - the model manages output length automatically
-
-:::
+On both APIs, `config.reasoningConfig` takes precedence over nested reasoning settings. When calling Nova 2 Lite through a Converse application inference profile, use `config.reasoningConfig` so Promptfoo can apply the effort constraints to the opaque profile ID.
 
 **Regional Model IDs:**
 
@@ -720,7 +746,7 @@ providers:
         maxReasoningEffort: medium
 ```
 
-The same parameter constraints apply when using the Converse API.
+On Converse, set `maxTokens`, `temperature`, and `topP` directly under `config` for `low` or `medium` effort. To set `topK`, use `config.additionalModelRequestFields.inferenceConfig.topK`. Promptfoo omits all four fields with `high` effort. [Nova 2 Converse examples](https://docs.aws.amazon.com/nova/latest/nova2-userguide/code-library.html)
 
 ### Amazon Nova Sonic Model
 
@@ -922,9 +948,8 @@ the IDs for Bedrock Runtime and Mantle, including geographic and global inferenc
 profiles. See [AWS's Claude model cards](https://docs.aws.amazon.com/bedrock/latest/userguide/model-cards-anthropic.html)
 and [Application Inference Profiles](#application-inference-profiles).
 
-Use `bedrock:<id>` for InvokeModel, `bedrock:converse:<id>` for Converse, or
-`bedrock:messages:<id>` for the Anthropic-compatible Messages API. For example, this
-configuration calls Haiku through a global Runtime inference profile:
+Use `bedrock:<runtime-id>` for InvokeModel, `bedrock:converse:<runtime-id>` for Converse, or
+`bedrock:messages:<id>` for Messages. This configuration calls Haiku 5.5 through a global Runtime profile.
 
 ```yaml
 providers:
@@ -933,11 +958,15 @@ providers:
       region: us-east-1
 ```
 
-Messages uses Runtime for supported inference profiles. With a bare ID, promptfoo
-selects an in-region endpoint for the model, which can be Runtime or Mantle. Both accept a Bedrock API key or a temporary token
-generated from AWS credentials. Some models have different IDs on the two endpoints.
-For example, Haiku 4.5 uses the short `anthropic.claude-haiku-4-5` on Mantle and
-versioned profiles such as `global.anthropic.claude-haiku-4-5-20251001-v1:0` on Runtime.
+Messages uses Runtime for supported inference profiles and selects an in-region Runtime or Mantle endpoint for bare IDs. Authenticate with a Bedrock API key or AWS credentials.
+
+Haiku 4.5 has distinct IDs for its two endpoints. [AWS model card](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-haiku-4-5.html)
+
+| Provider ID                                                        | Endpoint            |
+| ------------------------------------------------------------------ | ------------------- |
+| `bedrock:anthropic.claude-haiku-4-5`                               | Mantle Messages     |
+| `bedrock:global.anthropic.claude-haiku-4-5-20251001-v1:0`          | Runtime InvokeModel |
+| `bedrock:messages:global.anthropic.claude-haiku-4-5-20251001-v1:0` | Runtime Messages    |
 
 #### Claude 5.5 routes and pricing
 
@@ -1240,13 +1269,15 @@ This selector calls the regional Mantle Responses API. For Chat Completions, use
 
 #### Open-weight models (GPT OSS)
 
-- **`openai.gpt-oss-120b-1:0`**: 120 billion parameter general-purpose model
-- **`openai.gpt-oss-20b-1:0`**: 20 billion parameter general-purpose model
-- **`openai.gpt-oss-safeguard-120b`**: 120 billion parameter safety model
-- **`openai.gpt-oss-safeguard-20b`**: 20 billion parameter safety model
+`bedrock:openai.gpt-oss-20b` and `bedrock:openai.gpt-oss-120b` default to Mantle Responses
+(`/v1/responses`) in `us-east-1`. Authenticate with `AWS_BEARER_TOKEN_BEDROCK` or AWS credentials.
+See the [runnable example](https://github.com/promptfoo/promptfoo/blob/main/examples/amazon-bedrock/models/promptfooconfig.openai-responses.yaml).
 
-The versioned open-weight ids above are served through Bedrock's native `InvokeModel` API and
-use the standard AWS SDK credential chain, with OpenAI-style request parameters:
+The Safeguard IDs `bedrock:openai.gpt-oss-safeguard-20b` and `bedrock:openai.gpt-oss-safeguard-120b`
+default to Runtime InvokeModel. For any of these four IDs, use `bedrock:responses:<model-id>` for
+Mantle Responses or `bedrock:mantle:<model-id>` for Mantle Chat Completions.
+
+To call Runtime InvokeModel on either base model, append `-1:0` and use the AWS SDK credential chain.
 
 ```yaml
 providers:
@@ -1263,23 +1294,6 @@ providers:
       showThinking: false # strip the <reasoning> block from output (see below)
 ```
 
-AWS also exposes the base and Safeguard GPT OSS models through the OpenAI-compatible Responses API on the
-mantle endpoint. Select that API explicitly with `bedrock:responses:`; the mantle ids omit the
-`-1:0` suffix and use the bearer-token or AWS credential flow described above:
-
-```yaml
-providers:
-  - id: bedrock:responses:openai.gpt-oss-120b
-    config:
-      region: us-east-1
-      max_output_tokens: 1024
-      reasoning_effort: medium
-      temperature: 0.7
-      store: false
-```
-
-For Safeguard, use `bedrock:responses:openai.gpt-oss-safeguard-20b` or `bedrock:responses:openai.gpt-oss-safeguard-120b`. The same bare model IDs work with `bedrock:mantle:` for Chat Completions. Mantle uses `/v1` for all four GPT OSS models.
-
 #### Reasoning Effort
 
 Set `config.reasoning_effort` to control reasoning. Promptfoo sends `reasoning.effort` on Mantle Responses and `reasoning_effort` on Mantle Chat Completions and GPT OSS InvokeModel.
@@ -1288,20 +1302,9 @@ GPT OSS accepts `low`, `medium`, and `high`. Frontier models vary in the efforts
 
 #### Reasoning Output and `showThinking` (GPT OSS only)
 
-When invoked through `InvokeModel`, the open-weight models prepend their chain-of-thought
-wrapped in `<reasoning>...</reasoning>` before the final answer. This differs from OpenAI's
-first-party API, which hides chain-of-thought.
-
-By default promptfoo returns this output **verbatim**, so the reasoning stays visible to your
-assertions and red-team graders — an eval framework should not hide model-returned content by
-default. Use `showThinking` to transform it:
-
-- **`showThinking: false`** — strip the reasoning block so `output` is the clean final answer,
-  matching the [`openai:` providers](/docs/providers/openai/) (which hide chain-of-thought).
-- **`showThinking: true`** — surface the reasoning in the `Thinking: <reasoning>\n\n<answer>`
-  format the OpenAI chat provider uses.
-
-The frontier models return clean output already, so this option does not apply to them.
+On Runtime InvokeModel, GPT OSS may prepend a `<reasoning>...</reasoning>` block to its answer.
+Promptfoo preserves the original text by default. Set `showThinking: false` to assert on the final
+answer, or `showThinking: true` to format the block as `Thinking: <reasoning>\n\n<answer>`.
 
 :::note Codex on Bedrock
 
@@ -1476,8 +1479,9 @@ config:
 Use `passthrough` for additional body fields. Do not put SDK `extra_headers` or
 `extra_body` wrappers inside the request body.
 
-Runtime Responses supports stored conversations (`previous_response_id`) and streaming,
-but does not support `background: true`, server-side tools, or GPT OSS models. Use
+Runtime Responses supports stored conversations (`previous_response_id`), streaming,
+and the `web_search` tool with [Amazon Ergo-1.0](#amazon-ergo-10).
+For background inference and other server-side tools, choose a supported Mantle model. Use
 Mantle Responses for GPT OSS. Neither Runtime Chat nor Responses supports application
 inference profiles. Only the account's default project is supported. Set `passthrough.store: false`
 when conversation storage is unnecessary. Keep a model ID on continuation requests.
@@ -2003,7 +2007,7 @@ This will show detailed AWS SDK logs including credential resolution.
 If you see this error when using an inference profile ARN:
 
 ```text
-Error: Inference profile requires inferenceModelType to be specified in config. Options: claude, nova, nova2, llama (defaults to v4), llama2, llama3, llama3.1, llama3.2, llama3.3, llama4, mistral, cohere, ai21, titan, deepseek, openai, qwen, xai, zai, minimax, moonshot, nvidia, writer, gemma
+Error: Inference profile requires inferenceModelType to be specified in config. Options: claude, ergo, nova, nova2, llama (defaults to v4), llama2, llama3, llama3.1, llama3.2, llama3.3, llama4, mistral, cohere, ai21, titan, deepseek, openai, qwen, xai, zai, minimax, moonshot, nvidia, writer, gemma
 ```
 
 This means you're using an application inference profile ARN but haven't specified which model family it's configured for. Add the `inferenceModelType` to your configuration:
