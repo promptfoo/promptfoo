@@ -884,6 +884,7 @@ describe('suite environment loading', () => {
     const recorded = [
       'Hello {{ tags }}! Title: {{ env.REPORT_LABEL }}\n',
       'file://reports/December.txt',
+      'file://reports/{{ env.REPORT_LABEL }}.txt',
     ];
     writeFiles({
       'assertions.yaml': dump([
