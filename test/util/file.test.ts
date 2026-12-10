@@ -483,3 +483,16 @@ describe('pathExists', () => {
     await expect(pathExists(base)).rejects.toBe(denied);
   });
 });
+
+it('appends large globbed arrays in source order', () => {
+  const rows = Array.from({ length: 175_000 }, (_, index) => index);
+  write('1.json', JSON.stringify(rows));
+  write('2.json', 'false');
+  const result = maybeLoadFromExternalFile('file://*.json');
+  expect(result).toHaveLength(rows.length + 1);
+  // Glob traversal order varies by platform, but each source stays contiguous.
+  const start = result[0] === false ? 1 : 0;
+  expect(result[start]).toBe(0);
+  expect(result[start + rows.length - 1]).toBe(rows.length - 1);
+  expect(result[start ? 0 : rows.length]).toBe(false);
+});
