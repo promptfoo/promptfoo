@@ -185,11 +185,24 @@ export class TraceStore {
         return { stored: true };
       }
 
-      await db
-        .insert(spansTable)
-        .values(spanRecords)
-        .onConflictDoNothing({ target: [spansTable.traceId, spansTable.spanId] })
-        .run();
+      // Ten parameters per span must fit SQLite's portable limit of 999 per statement.
+      const batchSize = 90;
+      const insert = (offset: number) =>
+        db
+          .insert(spansTable)
+          .values(spanRecords.slice(offset, offset + batchSize))
+          .onConflictDoNothing({ target: [spansTable.traceId, spansTable.spanId] });
+
+      if (spanRecords.length <= batchSize) {
+        await insert(0).run();
+      } else {
+        // libSQL batches are atomic and retain the connection's lock retry policy.
+        const rest = [];
+        for (let offset = batchSize; offset < spanRecords.length; offset += batchSize) {
+          rest.push(insert(offset));
+        }
+        await db.batch([insert(0), ...rest]);
+      }
       logger.debug(
         `[TraceStore] Successfully added ${spanRecords.length} spans to trace ${traceId}`,
       );

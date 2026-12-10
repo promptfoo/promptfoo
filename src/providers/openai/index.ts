@@ -1,7 +1,7 @@
 import { getEnvString } from '../../envars';
 import { resolveProviderApiKey } from '../credentials';
 import { resolveProviderEnv } from '../env';
-import { isGpt6Model } from './gpt6';
+import { isOpenAiGpt5Model, isOpenAiReasoningModel } from './routing';
 
 import type { EnvOverrides } from '../../types/env';
 import type {
@@ -11,11 +11,14 @@ import type {
   ProviderResponse,
 } from '../../types/index';
 import type { FetchOptions } from '../../util/fetch/types';
+import type { ResponseProcessingOptions } from '../responses/types';
 import type { OpenAiSharedOptions } from './types';
 
 export const OPENAI_ORIGINATOR_HEADER = 'X-OpenAI-Originator';
 export const OPENAI_ORGANIZATION_HEADER = 'OpenAI-Organization';
 export const DEFAULT_OPENAI_ORIGINATOR = 'promptfoo';
+
+export type OpenAiRequestAuthentication = FetchOptions['getAuthHeaders'];
 
 /**
  * Whether `customHeaders` contains a case-insensitive override for `headerName`.
@@ -69,6 +72,13 @@ export class OpenAiGenericProvider implements ApiProvider {
     this.modelName = modelName;
     this.config = config ? { ...config } : {};
     this.id = id ? () => id : this.id;
+  }
+
+  protected getResponseProcessingOptions(
+    _model: string,
+    _data: unknown,
+  ): ResponseProcessingOptions {
+    return {};
   }
 
   id(): string {
@@ -158,7 +168,7 @@ export class OpenAiGenericProvider implements ApiProvider {
    * Static-key providers use getApiKey(). Adapters opting in must separately define cache
    * isolation via shouldBustCache(); authentication alone does not establish a cache identity.
    */
-  protected getRequestAuthentication(): FetchOptions['getAuthHeaders'] {
+  protected getRequestAuthentication(): OpenAiRequestAuthentication {
     return undefined;
   }
 
@@ -176,24 +186,11 @@ export class OpenAiGenericProvider implements ApiProvider {
   }
 
   protected isGPT5Model(modelName = this.getCapabilityModelName()): boolean {
-    const model = modelName.replace(/(^|\/)ft:/, '$1');
-    return model.startsWith('gpt-5') || model.includes('/gpt-5');
+    return isOpenAiGpt5Model(modelName);
   }
 
   protected isReasoningModel(modelName = this.getCapabilityModelName()): boolean {
-    const model = modelName.replace(/(^|\/)ft:/, '$1');
-    return (
-      model.startsWith('o1') ||
-      model.startsWith('o3') ||
-      model.startsWith('o4') ||
-      model.includes('/o1') ||
-      model.includes('/o3') ||
-      model.includes('/o4') ||
-      /(^|\/)gpt-daybreak-(?:blue|red)-latest$/.test(model) ||
-      model === 'gpt-rosalind-research' ||
-      this.isGPT5Model(model) ||
-      isGpt6Model(model)
-    );
+    return isOpenAiReasoningModel(modelName, (model) => this.isGPT5Model(model));
   }
 
   protected supportsTemperature(modelName = this.getCapabilityModelName()): boolean {

@@ -2,6 +2,7 @@ import Ajv from 'ajv';
 import addFormats from 'ajv-formats';
 import { getEnvBool, getEnvString } from '../envars';
 import invariant from '../util/invariant';
+import { createCircularReplacer } from './circularReplacer';
 import { loadYaml } from './yamlLoad';
 
 import type { EvaluateResult, ResultFailureReason } from '../types/index';
@@ -101,28 +102,8 @@ function safeJsonStringifyTruncated<T>(value: T, prettyPrint: boolean = false): 
  * @returns JSON string representation, or undefined if serialization fails
  */
 export function safeJsonStringify<T>(value: T, prettyPrint: boolean = false): string | undefined {
-  const ancestors: any[] = [];
-  const space = prettyPrint ? 2 : undefined;
-
   try {
-    return (
-      JSON.stringify(
-        value,
-        function (this: any, _key, val) {
-          if (typeof val === 'object' && val !== null) {
-            while (ancestors.length > 0 && ancestors[ancestors.length - 1] !== this) {
-              ancestors.pop();
-            }
-            if (ancestors.includes(val)) {
-              return;
-            }
-            ancestors.push(val);
-          }
-          return val;
-        },
-        space,
-      ) || undefined
-    );
+    return JSON.stringify(value, createCircularReplacer(), prettyPrint ? 2 : undefined);
   } catch (error) {
     if (error instanceof RangeError && error.message.includes('Invalid string length')) {
       return safeJsonStringifyTruncated(value, prettyPrint);

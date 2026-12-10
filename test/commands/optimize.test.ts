@@ -1,15 +1,17 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import * as timers from 'node:timers/promises';
 
 import { Command } from 'commander';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { optimizeCommand } from '../../src/commands/optimize';
 import logger from '../../src/logger';
 import telemetry from '../../src/telemetry';
-import * as time from '../../src/util/time';
-import { createChatCompletion } from '../factories/literalFixtures';
+import { createCompletedResponse } from '../factories/literalFixtures';
 import { mockHttp } from '../providers/mockHttp';
+
+vi.mock('node:timers/promises', async (load) => ({ ...(await load<typeof timers>()) }));
 
 const http = mockHttp('OPENAI_');
 
@@ -41,7 +43,7 @@ beforeEach(() => {
   );
   vi.stubEnv('OPTIMIZE_CONFIG_ONLY', undefined);
   http.mockImplementation(async () =>
-    Response.json(createChatCompletion('{"candidates":[{"prompt":"suggested answer"}]}')),
+    Response.json(createCompletedResponse('{"candidates":[{"prompt":"suggested answer"}]}')),
   );
   vi.spyOn(logger, 'info');
   vi.spyOn(logger, 'error');
@@ -55,12 +57,12 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+function suggestionRequests() {
+  return http.mock.calls.filter(([req]) => req.url.includes('/responses'));
+}
+
 function authorizations() {
-  return new Set(
-    http.mock.calls
-      .filter(([req]) => req.url.includes('/chat/completions'))
-      .map(([req]) => req.headers.get('authorization')),
-  );
+  return new Set(suggestionRequests().map(([req]) => req.headers.get('authorization')));
 }
 
 function cli(config?: string, ...args: string[]) {
@@ -136,7 +138,8 @@ it('reports the available indices on an out-of-range selection', async () => {
 it.each([0, 25])(
   'uses command options including a %i ms delay over eval defaults',
   async (delay) => {
-    const sleep = vi.spyOn(time, 'sleep').mockResolvedValue(undefined);
+    // The command supplies an abort signal, so Echo uses the cancellable timer.
+    const sleep = vi.spyOn(timers, 'setTimeout').mockResolvedValue(undefined);
     const tests = Array.from({ length: 5 }, (_, i) => ({ vars: { row: String(i) } }));
     writeFileSync(
       defaultConfig,
@@ -168,9 +171,10 @@ it.each([0, 25])(
     );
     // Two selected rows, each repeated twice for baseline and both candidate prompts.
     expect(sleep.mock.calls.map(([ms]) => ms)).toEqual(delay ? Array(12).fill(delay) : []);
-    expect(http.mock.calls.filter(([req]) => req.url.includes('/chat/completions'))).toHaveLength(
-      2,
-    );
+    for (const [, , options] of sleep.mock.calls) {
+      expect(options?.signal).toBeInstanceOf(AbortSignal);
+    }
+    expect(suggestionRequests()).toHaveLength(2);
   },
 );
 
@@ -192,7 +196,7 @@ it.each(['SIGINT', 'SIGTERM'] as const)(
     http.mockImplementationOnce(async () => {
       const cancel = process.listeners(signal).find((fn) => !before.includes(fn));
       cancel?.(signal);
-      return Response.json(createChatCompletion('{"candidates":[{"prompt":"late answer"}]}'));
+      return Response.json(createCompletedResponse('{"candidates":[{"prompt":"late answer"}]}'));
     });
     await cli(defaultConfig);
     expect(process.exitCode).toBe(signal === 'SIGINT' ? 130 : 143);

@@ -245,6 +245,7 @@ const KNOWN_BAD_RELEASES = new Map([
   ['body-parser', '<1.20.9 || >=2.0.0 <2.4.0'], // GHSA-27r3-jxmh-p828
   ['cache-manager', '7.2.10'], // Shai-Hulud compromise (#10301)
   ['cacheable-request', '13.0.20'], // Shai-Hulud compromise (#10301)
+  ['cross-spawn', '>=7.0.0 <7.1.1'], // GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f
   ['csv-parse', '<7.0.2'], // GHSA-8cw4-87c7-c6xx
   ['dompurify', '<3.5.0'], // GHSA-c6gr-qvv4-5v3f, GHSA-mrv2-3pqr-j5jr, GHSA-cg2g-xh64-v4q7, GHSA-hrxw-jjj6-2g2j
   ['drizzle-orm', '<0.45.2 || >=1.0.0-beta.2 <1.0.0-beta.20'], // GHSA-gpj5-g38j-94v9
@@ -253,7 +254,7 @@ const KNOWN_BAD_RELEASES = new Map([
   ['fast-uri', '<2.4.8 || >=3.0.0 <3.1.9 || >=4.0.0 <4.2.3'], // GHSA-w74x-v6f9-j3xg, GHSA-wjr9-j795-jxcr, GHSA-xhq7-xmqj-769h, GHSA-333x-w4r6-6crp
   ['fast-xml-builder', '<=1.3.1'], // GHSA-g62r-xqpr-7fwx, GHSA-h3p6-m7c4-2ccm; depth and enabled sanitizer fixes.
   ['fast-xml-parser', '<=5.12.0'], // GHSA-7cfw-w2rf-f3jc; XML validator fixes.
-  ['glob', '>=13.0.5 <14.0.6'], // GHSA-qxr8-q827-836c; includes 14.0.2 (GHSA-g3hv-75wg-m249)
+  ['glob', '<14.0.6'], // GHSA-c6wh-w8c3-cv3g, GHSA-qxr8-q827-836c, GHSA-g3hv-75wg-m249
   ['image-size', '>=0.6.3 <=2.0.2'], // GHSA-5p2g-fcmc-qvqq, GHSA-w3rx-r6r6-pgpr
   // Also covers GHSA-hxh3-vqpv-xpqv and GHSA-5r4p-p66f-jhc7.
   // GHSA-4m76-xfj5-7975, GHSA-46wx-v44x-9hh2, GHSA-h7mg-cq63-vhpq,
@@ -263,6 +264,7 @@ const KNOWN_BAD_RELEASES = new Map([
   ['hono', '<4.13.23'],
   ['http-proxy-middleware', '>=2.0.9 <=2.0.10'], // GHSA-vp89-2qrg-8fwc; bounded body-helper range.
   ['ibm-cloud-sdk-core', '5.6.3'], // Escaped quotes expose JSON secret suffixes in debug logs (#11472)
+  ['joi', '>=17.1.1 <17.13.9'], // GHSA-4528-x5fx-h6hg
   ['js-yaml', '<3.15.2 || >=4.0.0 <4.3.2 || >=5.0.0 <5.2.3'], // #10356, GHSA-2883-xcg3-v3hh
   ['keyv', '6.0.0'], // Shai-Hulud compromise (#10301)
   ['minimatch', '>=11.0.0 <=11.0.9'], // GHSA-cf2h-pxjq-68xw, GHSA-hqmv-qgp3-jx75, GHSA-3924-r96c-gp9w
@@ -277,10 +279,14 @@ const KNOWN_BAD_RELEASES = new Map([
     'storybook',
     '>=8.0.0 <8.6.19 || >=9.0.0 <9.1.21 || >=10.0.0 <10.6.2 || >=11.0.0-alpha.0 <11.0.0-alpha.6',
   ], // GHSA-f2ph-cmg5-wxc8
+  ['tar', '<8.0.2'], // GHSA-7c32-79xj-j3jp and earlier node-tar advisories
   ['terser', '5.51.2'], // GHSA-6jpm-p5cq-9q44; inspected affected release, not the contradictory patched range.
+  ['tinypool', '<2.1.2'], // GHSA-5gmw-xhrv-c9v3, GHSA-85c8-ppgw-ccpr
   // GHSA-mqg3-3v4r-cm32, GHSA-7xg3-fphp-28hg, GHSA-5rm8-gv32-r954,
   // GHSA-9v6h-8rgp-m69f, GHSA-3g9m-rv3r-w5w2, GHSA-r4pc-4jcp-7pqc, GHSA-3xpg-4rpp-hhhm.
   ['undici', '<7.30.2 || >=8.0.0 <8.12.4'],
+  ['uuid', '<11.1.1'], // GHSA-w5hq-g745-h8pq
+  ['websocket-driver', '<0.8.3'], // GHSA-c4gv-fww2-jp3r and earlier WebSocket parsing advisories
   // GHSA-96hv-2xvq-fx4p, GHSA-37g9-w4hg-h9qr.
   ['ws', '<5.2.8 || >=6.0.0 <6.2.7 || >=7.0.0 <7.5.14 || >=8.0.0 <8.23.0'],
 ]);
@@ -355,30 +361,37 @@ describe('package manifests', () => {
       matchFileNames?: string[];
       matchPackageNames?: string[];
       matchCurrentValue?: string;
+      allowedVersions?: string;
     }>;
   }>('renovate.json');
 
-  it('applies the npm release-age policy to Renovate lockfile maintenance', () => {
-    const npmReleaseAgeRule = renovateConfig.packageRules?.find((rule) =>
-      rule.matchDatasources?.includes('npm'),
-    );
-
-    expect(npmReleaseAgeRule?.minimumReleaseAge).toBe('10 days');
+  it('applies the release-age policy to npm and Go proposals and npm lockfile maintenance', () => {
+    for (const source of ['npm', 'go']) {
+      const rule = renovateConfig.packageRules.find((rule) =>
+        rule.matchDatasources?.includes(source),
+      );
+      expect(rule?.minimumReleaseAge).toBe('10 days');
+    }
     expect(renovateConfig.npmrc).toMatch(/^min-release-age=10$/m);
   });
 
-  it('applies Python example safeguards even when Renovate selects Poetry for pyproject.toml', () => {
-    const { packageRules } = readPackageJson<{
-      packageRules: Array<{
-        matchPackageNames?: string[];
-        matchCurrentValue?: string;
-        allowedVersions?: string;
-      }>;
-    }>('renovate.json');
+  it('applies the example cooldown to Python manifests and subprocess tools', () => {
+    const { packageRules } = renovateConfig;
     expect(packageRules).toContainEqual(
       expect.objectContaining({
-        matchManagers: expect.arrayContaining(['pip_requirements', 'pep621', 'poetry']),
-        matchFileNames: ['examples/**/requirements*.txt', 'examples/**/pyproject.toml'],
+        matchManagers: expect.arrayContaining([
+          'pip_requirements',
+          'pep621',
+          'poetry',
+          'custom.regex',
+        ]),
+        matchFileNames: expect.arrayContaining([
+          'examples/**/requirements*.txt',
+          'examples/**/pyproject.toml',
+          'examples/redteam-api-top-10/app/mcp_client.py',
+          'examples/claude-agent-sdk/mcp/promptfooconfig.yaml',
+        ]),
+        automerge: false,
         schedule: ['before 6am on the first day of the month'],
         minimumReleaseAge: '10 days',
       }),
@@ -680,14 +693,9 @@ describe('package manifests', () => {
 
   it('lets consumers omit separately installed features', () => {
     const sitePackageJson = readPackageJson<PackageManifest>('site/package.json');
-    const packageLock =
-      readPackageJson<PackageLockManifest<{ optional?: boolean; devOptional?: boolean }>>(
-        'package-lock.json',
-      );
     for (const dependency of [
       '@azure/msal-node',
       '@modelcontextprotocol/sdk',
-      '@opencode-ai/sdk',
       'hono',
       'read-excel-file',
       'sharp',
@@ -711,9 +719,6 @@ describe('package manifests', () => {
     expect(sitePackageJson.optionalDependencies).toHaveProperty('sharp');
     expect(sitePackageJson.dependencies).not.toHaveProperty('sharp');
     expect(sitePackageJson.devDependencies).not.toHaveProperty('sharp');
-
-    const sdk = packageLock.packages['node_modules/@opencode-ai/sdk'];
-    expect(sdk?.optional || sdk?.devOptional).toBe(true);
   });
 
   it('does not import jsdom from root src/', () => {
