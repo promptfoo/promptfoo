@@ -1676,10 +1676,7 @@ describe('shared Google dispatch metadata', () => {
   );
 
   it.each([
-    [
-      'google:responses:gpt-6-luna',
-      'OpenAI Responses on Google Cloud requires vertex:responses:<model>',
-    ],
+    ['google:responses:gpt-6-luna', 'vertex:gpt-6-luna or vertex:responses:<model>'],
     ['google:chat:gemini-robotics-er-2-preview', 'Use google:gemini-robotics-er-2-preview'],
     ['palm:chat:gemini-3.5-transcribe', 'For file transcription, use palm:gemini-3.5-transcribe.'],
     ['google:chat:gemini-omni-flash-preview', 'requires Interactions'],
