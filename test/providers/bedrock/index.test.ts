@@ -387,21 +387,68 @@ describe('Bedrock InvokeModel', () => {
   const claudeResponse = (usage: unknown) => ({ content: [{ type: 'text', text: 'ok' }], usage });
 
   describe('native model protocols', () => {
-    it.each([
-      [{ maxTokens: 256 }, '512', 256],
-      [{ max_new_tokens: 128 }, '512', 128],
-      [{ maxTokens: 256, max_new_tokens: 128 }, '512', 256],
-      [{}, '512', 512],
-      [{}, undefined, undefined],
-    ] as const)(
-      'sends the Nova limit from %j with environment %s',
-      async (settings, env, expected) => {
-        mockProcessEnv({ AWS_BEDROCK_MAX_TOKENS: env });
-        const payload = await request(nova, { interfaceConfig: settings });
-        expect(payload.inferenceConfig.maxTokens).toEqual(expected);
-        expect(payload.inferenceConfig).not.toHaveProperty('max_new_tokens');
-      },
-    );
+    const nova = 'amazon.nova-pro-v1:0';
+    const nova2 = 'us.amazon.nova-2-lite-v1:0';
+    describe.each([nova, nova2])('%s token limits', (model) => {
+      it.each([
+        [{ maxTokens: 256 }, '512', 256],
+        [{ max_new_tokens: 128 }, '512', 128],
+        [{ maxTokens: 256, max_new_tokens: 128 }, '512', 256],
+        [{}, '512', 512],
+        [{}, undefined, undefined],
+      ] as const)(
+        'sends the Nova limit from %j with environment %s',
+        async (settings, env, expected) => {
+          mockProcessEnv({ AWS_BEDROCK_MAX_TOKENS: env });
+          const payload = await request(model, { interfaceConfig: settings });
+          expect(payload.inferenceConfig.maxTokens).toEqual(expected);
+          expect(payload.inferenceConfig).not.toHaveProperty('max_new_tokens');
+        },
+      );
+    });
+    describe('Nova 2 native reasoning settings', () => {
+      const legacy = { max_new_tokens: 1024, temperature: 0.2, top_p: 0.7, top_k: 16 };
+      const canonical = { maxTokens: 1024, temperature: 0.2, topP: 0.7, topK: 16 };
+      const stop = { stopSequences: ['END'] };
+      const high = { type: 'enabled', maxReasoningEffort: 'high' } as const;
+
+      it('resolves nested reasoning before applying token and sampling settings', async () => {
+        const result = await request(
+          nova2,
+          { interfaceConfig: { reasoningConfig: high, ...legacy, ...stop } },
+          'Hello',
+        );
+        expect(result.reasoningConfig).toEqual(high);
+        expect(result.inferenceConfig).toEqual(stop);
+      });
+
+      it.each([
+        ['low', { ...legacy, reasoningConfig: high }, canonical],
+        [
+          'medium',
+          { topP: 0, top_p: 0.7, topK: 0, top_k: 16 },
+          { topP: 0, topK: 0, maxTokens: 512 },
+        ],
+        ['high', { ...legacy, ...canonical, ...stop }, stop],
+        ['high', {}, undefined],
+      ] as const)('serializes %s effort with %j', async (effort, interfaceConfig, expected) => {
+        const reasoningConfig = { type: 'enabled', maxReasoningEffort: effort } as const;
+        const restore = mockProcessEnv(
+          {
+            AWS_BEDROCK_MAX_TOKENS: '512',
+            AWS_BEDROCK_TEMPERATURE: effort === 'high' ? '0.4' : undefined,
+          },
+          { clearPrefixes: ['AWS_BEDROCK_'] },
+        );
+        try {
+          const result = await request(nova2, { reasoningConfig, interfaceConfig }, 'Hello');
+          expect(result.reasoningConfig).toEqual(reasoningConfig);
+          expect(result.inferenceConfig).toEqual(expected);
+        } finally {
+          restore();
+        }
+      });
+    });
 
     const calc = { function: { name: 'calc', arguments: '{"x":1}' } };
     const called = 'Called function calc with arguments: {"x":1}';
@@ -439,8 +486,6 @@ describe('Bedrock InvokeModel', () => {
     );
 
     const jamba = 'ai21.jamba-1-5-mini-v1:0';
-    const nova = 'amazon.nova-pro-v1:0';
-    const nova2 = 'us.amazon.nova-2-lite-v1:0';
     const mistral = 'mistral.mistral-large-2402-v1:0';
     const mistralChat = 'mistral.mistral-large-2407-v1:0';
     const r1 = 'us.deepseek.r1-v1:0';
@@ -619,8 +664,13 @@ describe('Bedrock InvokeModel', () => {
     );
 
     it.each([
-      ['high', {}, false, 'Yes'],
-      ['medium', { max_new_tokens: 67 }, true, '<thinking>\nPlan\n</thinking>\n\nYes'],
+      ['high', undefined, false, 'Yes'],
+      [
+        'medium',
+        { maxTokens: 67, temperature: 0.4, topP: 0.8 },
+        true,
+        '<thinking>\nPlan\n</thinking>\n\nYes',
+      ],
     ] as const)(
       'omits controls incompatible with %s effort on Nova 2',
       async (effort, allowed, showThinking, output) => {
@@ -638,7 +688,7 @@ describe('Bedrock InvokeModel', () => {
             showThinking,
           },
         );
-        expect(body().inferenceConfig).toEqual({ top_p: 0.8, ...allowed });
+        expect(body().inferenceConfig).toEqual(allowed);
         expect(body().reasoningConfig).toEqual(reasoningConfig);
         expect(result).toMatchObject({ output, tokenUsage: reported });
       },
