@@ -10,12 +10,24 @@ async function loadCopies() {
   const second = await import('../src/cache');
   const agentic = await import('../src/providers/agentic-utils');
   primaryCache.enableCache();
-  second.enableCache();
   return { first: primaryCache, second, agentic };
 }
 
 describe('cache policy across module copies', () => {
   const send = mockHttp('PROMPTFOO_CACHE_');
+
+  it('shares explicit defaults across module copies while preserving scoped overrides', async () => {
+    const { first, second } = await loadCopies();
+    first.disableCache();
+    try {
+      expect(second.isCacheEnabled()).toBe(false);
+      await first.withCacheEnabled(true, async () => expect(second.isCacheEnabled()).toBe(true));
+      expect(second.isCacheEnabled()).toBe(false);
+    } finally {
+      second.enableCache();
+    }
+    expect(first.isCacheEnabled()).toBe(true);
+  });
 
   it.each(['global', 'evaluation'])(
     'bypasses HTTP cache reads and writes in a separately imported provider under the %s policy',
