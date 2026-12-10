@@ -1054,9 +1054,9 @@ describe('History-Based Filter Tests', () => {
     }
   });
 
-  it('1.8.5.1 - --filter-failing re-runs only failed tests from file', () => {
+  it.each(['json', 'JsOn'])('1.8.5.1 - --filter-failing from a .%s report', (ext) => {
     const configPath = path.join(CONFIGS_DIR, 'failing-tests.yaml');
-    const firstRunOutput = path.join(OUTPUT_DIR, 'failing-first-run.JsOn');
+    const firstRunOutput = path.join(OUTPUT_DIR, `failing-first-run.${ext}`);
     const secondRunOutput = path.join(OUTPUT_DIR, 'failing-second-run.json');
 
     // First run: run all tests (some will fail)

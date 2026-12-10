@@ -4,8 +4,8 @@ import { getDbIfExists } from '../../database';
 import logger from '../../logger';
 import Eval from '../../models/eval';
 import { deduplicateTestCases, extractRuntimeVars, filterRuntimeVars } from '../../util/comparison';
-import { pathExists } from '../../util/file';
-import { readOutput, resultIsForTestCase } from '../../util/index';
+import { pathExists, readOutput } from '../../util/file';
+import { resultIsForTestCase } from '../../util/index';
 
 import type { EvaluateResult, TestCase, TestSuite } from '../../types/index';
 
@@ -36,6 +36,32 @@ function mergeDefaultVars(test: TestCase, defaultTest: TestSuite['defaultTest'])
   };
 }
 
+async function loadPreviousResults(pathOrId: string): Promise<EvaluateResult[]> {
+  const isJson = pathOrId.toLowerCase().endsWith('.json');
+  // Lowercase .json has always meant a file. Other spellings may be imported IDs,
+  // even with path separators. An explicit, existing path selects the report.
+  const explicitPath =
+    path.isAbsolute(pathOrId) || /^\.{1,2}\//.test(pathOrId.split(path.sep).join('/'));
+  const preferFile =
+    pathOrId.endsWith('.json') || (isJson && explicitPath && (await pathExists(pathOrId)));
+  const stored =
+    !preferFile && (!isJson || (await getDbIfExists())) ? await Eval.findById(pathOrId) : undefined;
+
+  if (stored) {
+    const summary = await stored.toEvaluateSummary();
+    if ('results' in summary) {
+      return summary.results;
+    }
+    logger.debug('[filterTestsByResults] No results in evaluation summary');
+    return [];
+  }
+  if (isJson) {
+    return readOutput(pathOrId).results.results;
+  }
+  logger.warn(`[filterTestsByResults] Evaluation not found: ${pathOrId}`);
+  return [];
+}
+
 /**
  * Filters tests based on previous evaluation results
  * @param testSuite - Test suite to filter
@@ -57,39 +83,14 @@ export async function filterTestsByResults(
 
   logger.debug(`[filterTestsByResults] Loading results from: ${pathOrId}`);
 
-  let previous: { results: EvaluateResult[] };
+  let results: EvaluateResult[];
   try {
-    const isJson = pathOrId.toLowerCase().endsWith('.json');
-    const preferFile =
-      pathOrId.endsWith('.json') ||
-      (isJson &&
-        (path.isAbsolute(pathOrId) || /^\.{1,2}\//.test(pathOrId.split(path.sep).join('/'))) &&
-        (await pathExists(pathOrId)));
-    // Ambiguous names can be imported IDs, even when they contain path separators.
-    const eval_ =
-      !preferFile && (!isJson || (await getDbIfExists()))
-        ? await Eval.findById(pathOrId)
-        : undefined;
-
-    if (eval_) {
-      const summary = await eval_.toEvaluateSummary();
-      if (!('results' in summary)) {
-        logger.debug('[filterTestsByResults] No results in evaluation summary');
-        return [];
-      }
-      previous = summary;
-    } else if (isJson) {
-      previous = (await readOutput(pathOrId)).results;
-    } else {
-      logger.warn(`[filterTestsByResults] Evaluation not found: ${pathOrId}`);
-      return [];
-    }
+    results = await loadPreviousResults(pathOrId);
   } catch (error) {
     logger.warn(`[filterTestsByResults] Error loading results: ${error}`);
     return [];
   }
 
-  const { results } = previous;
   const filteredResults = results.filter(filterFn);
   logger.debug(
     `[filterTestsByResults] Found ${filteredResults.length} matching results out of ${results.length} total`,

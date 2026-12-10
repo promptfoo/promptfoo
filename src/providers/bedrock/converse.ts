@@ -226,7 +226,7 @@ function transformMCPToolsToBedrockConverse(tools: MCPTool[]): BedrockConverseTo
     result.push({
       toolSpec: {
         name: tool.name,
-        description: tool.description,
+        ...(tool.description?.trim() ? { description: tool.description } : {}),
         inputSchema: {
           json: {
             type: 'object',
@@ -999,9 +999,8 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
     }
 
     return {
-      // YAML can deserialize unquoted guardrail values as numbers despite their TypeScript types.
-      guardrailIdentifier: String(this.config.guardrailIdentifier as unknown),
-      guardrailVersion: String((this.config.guardrailVersion || 'DRAFT') as unknown),
+      guardrailIdentifier: String(this.config.guardrailIdentifier),
+      guardrailVersion: String(this.config.guardrailVersion || 'DRAFT'),
       ...(this.config.trace ? { trace: this.config.trace as GuardrailTrace } : {}),
     };
   }
