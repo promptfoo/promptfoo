@@ -115,20 +115,21 @@ by the grader appears in a child span. See [`is-refusal`](/docs/configuration/ex
 
 ### Example Trace Output
 
-When calling OpenAI's GPT-6 Luna through Chat Completions with `reasoning_effort: none`:
+Check `openai.api.type` to see which endpoint a shorthand provider uses. The span for `openai:gpt-4.1-mini` on OpenAI shows `responses`.
 
 ```
-Span: chat gpt-6-luna
+Span: chat gpt-4.1-mini
 ├─ gen_ai.provider.name: openai
+├─ openai.api.type: responses
 ├─ gen_ai.operation.name: chat
-├─ gen_ai.request.model: gpt-6-luna
+├─ gen_ai.request.model: gpt-4.1-mini
 ├─ gen_ai.request.max_tokens: 1000
 ├─ gen_ai.request.temperature: 0.7
 ├─ gen_ai.usage.input_tokens: 150
 ├─ gen_ai.usage.output_tokens: 85
 ├─ promptfoo.usage.total_tokens: 235
 ├─ gen_ai.response.finish_reasons: ["stop"]
-├─ promptfoo.provider.id: openai:chat:gpt-6-luna
+├─ promptfoo.provider.id: openai:gpt-4.1-mini
 └─ promptfoo.test.index: 0
 ```
 

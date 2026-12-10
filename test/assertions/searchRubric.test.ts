@@ -2,6 +2,7 @@ import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vit
 import { runAssertion } from '../../src/assertions/index';
 import { withCacheEnabled } from '../../src/cache';
 import * as providers from '../../src/providers/index';
+import { hasWebSearchCapability } from '../../src/providers/webSearchUtils';
 import { createMockProvider } from '../factories/provider';
 import { mockHttp } from '../providers/mockHttp';
 
@@ -37,6 +38,19 @@ describe('search-rubric assertions', () => {
   aroundEach((test) => withCacheEnabled(false, test));
   beforeEach(() => {
     vi.stubEnv('OPENAI_API_KEY', 'openai-grader');
+    for (const key of [
+      'ANTHROPIC_API_KEY',
+      'GOOGLE_API_KEY',
+      'GEMINI_API_KEY',
+      'PALM_API_KEY',
+      'VERTEX_API_KEY',
+      'XAI_API_KEY',
+      'PERPLEXITY_API_KEY',
+      'CODEX_API_KEY',
+    ]) {
+      vi.stubEnv(key, undefined);
+    }
+    vi.stubEnv('GOOGLE_APPLICATION_CREDENTIALS', '');
   });
   afterEach(() => {
     vi.unstubAllEnvs();
@@ -199,59 +213,115 @@ describe('search-rubric assertions', () => {
     },
   );
 
-  describe('with only a text Azure deployment configured', () => {
+  it.each([
+    [
+      'anthropic:claude-sonnet-5',
+      { tools: [{ type: 'web_search_20260209', name: 'web_search' }] },
+      true,
+    ],
+    ['vertex:gemini-3.8-flash', { tools: [{ google_search: {} }] }, true],
+    ['palm:gemini-3.8-flash', { passthrough: { tools: [{ googleSearch: {} }] } }, true],
+    [
+      'google:interactions:gemini-4-argon',
+      { passthrough: { tools: [{ type: 'google_search' }] } },
+      true,
+    ],
+    ['google:interactions:gemini-4-argon', { tools: [{ google_search: {} }] }, false],
+    ['google:gemini-3.8-flash', { tools: [{ type: 'web_search' }] }, false],
+    ['openai:chat:gpt-4o', { tools: [{ type: 'web_search' }] }, false],
+    ['openai:responses:gpt-5.5', { tools: [{ type: 'web_search_2025_08_26' }] }, true],
+    ['openai:responses:gpt-5.5', { tools: [{ type: 'web_search_preview_2025_03_11' }] }, true],
+    [
+      'anthropic:claude-sonnet-5',
+      { extra_body: { tools: [{ type: 'web_search_20260209' }] } },
+      true,
+    ],
+    [
+      'openai:responses:gpt-5.5',
+      { tools: [{ type: 'web_search' }], passthrough: { tools: [] } },
+      false,
+    ],
+    ['openrouter:perplexity/sonar-pro', {}, true],
+    ['openai:responses:gpt-5.5', { tools: [{ type: 'web_search' }], tool_choice: 'none' }, false],
+    [
+      'anthropic:claude-sonnet-5',
+      { tools: [{ type: 'web_search_20260209' }], tool_choice: { type: 'none' } },
+      false,
+    ],
+    ['xai:grok-4.3', { search_parameters: { mode: 'on' } }, true],
+    ['xai:responses:grok-4.3', { tools: [{ type: 'web_search' }] }, true],
+  ])('recognizes search on aliased %s with config %j as %s', async (id, config, expected) => {
+    const provider = await providers.loadApiProvider(id, {
+      options: { id: 'openai:responses:grader', config },
+    });
+    expect(hasWebSearchCapability(provider)).toBe(expected);
+  });
+
+  it('accepts an object verdict from a search-capable custom adapter', async () => {
+    const output = { pass: true, score: 1, reason: 'Confirmed', searchResults: ['source'] };
+    const custom = {
+      ...createMockProvider({ id: 'custom', response: { output } }),
+      hasWebSearchCapability: () => true,
+    };
+    expect(await grade(criterion, custom)).toMatchObject({
+      pass: true,
+      metadata: { searchProvider: 'custom', searchResults: ['source'] },
+    });
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, 'google_search', 'googleSearch'])(
+    'uses grounded Gemini for search grading with tool spelling %s',
+    async (spelling) => {
+      const model = spelling ? 'gemini-2.5-pro' : 'gemini-3.8-flash';
+      vi.stubEnv('OPENAI_API_KEY', spelling ? 'competing-key' : undefined);
+      vi.stubEnv('GEMINI_API_KEY', 'google-fixture');
+      const provider = spelling
+        ? await providers.loadApiProvider('google:' + model, {
+            options: { id: 'grader', config: { tools: [{ [spelling]: {} }] } },
+          })
+        : undefined;
+      send.mockResolvedValueOnce(
+        Response.json({ candidates: [{ content: { parts: [{ text: approved }] } }] }),
+      );
+      expect(await grade(criterion, provider)).toMatchObject({
+        pass: true,
+        reason: 'Confirmed',
+        metadata: { searchProvider: spelling ? 'grader' : 'google:' + model },
+      });
+      expect(send).toHaveBeenCalledTimes(1);
+      const request = send.mock.calls[0][0];
+      expect(request.url).toContain(
+        'generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent',
+      );
+      expect((await request.json()).tools).toEqual([google]);
+    },
+  );
+
+  describe('with an Azure text deployment configured', () => {
     beforeEach(() => {
       vi.stubEnv('OPENAI_API_KEY', undefined);
       vi.stubEnv('AZURE_API_KEY', 'azure-grader');
       vi.stubEnv('AZURE_DEPLOYMENT_NAME', 'text');
       vi.stubEnv('AZURE_OPENAI_DEPLOYMENT_NAME', 'text');
     });
-    const gemini = { candidates: [{ content: { parts: [{ text: approved }] } }] };
-    const alternatives = [
-      [
-        'anthropic:messages:claude-opus-5-5',
-        'anthropic:claude-opus-5-5',
-        { ...anthropic('web_search_20260209'), max_uses: 5 },
-        { content: [{ type: 'text', text: approved }] },
-      ],
-      ['openai:responses:gpt-6-sol', 'openai:gpt-6-sol', search, responses(approved)],
-      ['google:gemini-3.1-pro-preview', 'google:gemini-3.1-pro-preview', google, gemini],
-      ['vertex:gemini-3.1-pro-preview', 'vertex:gemini-3.1-pro-preview', google, gemini],
-      ['xai:responses:grok-4.3', 'xai:responses:grok-4.3', search, responses(approved)],
-    ] as const;
-    it.each(alternatives)(
-      'sends the built-in tool to %s when earlier options fail to load',
-      async (route, searchProvider, tool, reply) => {
-        const remaining = alternatives.slice(alternatives.findIndex(([id]) => id === route));
-        const load = providers.loadApiProvider;
-        vi.spyOn(providers, 'loadApiProvider').mockImplementation((id, options) => {
-          if (!remaining.some(([candidate]) => candidate === id)) {
-            throw new Error('Unavailable provider');
-          }
-          const config = { ...options?.options?.config, apiKey: 'fixture-key' };
-          return load(id, { ...options, options: { ...options?.options, config } });
-        });
-        send.mockResolvedValueOnce(Response.json(reply));
-        const result = await grade(criterion);
-        expect(result).toMatchObject({
-          pass: true,
-          reason: 'Confirmed',
-          metadata: { searchProvider },
-        });
-        expect(await send.mock.calls[0][0].json()).toMatchObject({ tools: [tool] });
-      },
-    );
-
-    it('shows configuration guidance when even the alternatives have unusable IDs', async () => {
-      const invalid = createMockProvider({
-        id: () => {
-          throw new Error('invalid ID');
-        },
+    it('selects a credentialed search provider when Azure has no default', async () => {
+      vi.stubEnv('GEMINI_API_KEY', 'fixture');
+      send.mockResolvedValueOnce(
+        Response.json({ candidates: [{ content: { parts: [{ text: approved }] } }] }),
+      );
+      expect(await grade(criterion)).toMatchObject({
+        pass: true,
+        metadata: { searchProvider: 'google:gemini-3.8-flash' },
       });
-      const load = vi.spyOn(providers, 'loadApiProvider').mockResolvedValue(invalid);
-      await expect(grade(criterion)).rejects.toThrow('anthropic:messages:claude-sonnet-5');
-      expect(load.mock.calls.map(([id]) => id)).toContain('perplexity:sonar-pro');
-      expect(invalid.callApi).not.toHaveBeenCalled();
+      expect(await send.mock.calls[0][0].json()).toMatchObject({ tools: [google] });
+    });
+    it('shows configuration guidance when no search credentials are available', async () => {
+      const load = vi.spyOn(providers, 'loadApiProvider');
+      await expect(grade(criterion)).rejects.toThrow(
+        'search-rubric requires a search-enabled grader',
+      );
+      expect(load).not.toHaveBeenCalled();
       expect(send).not.toHaveBeenCalled();
     });
   });
@@ -296,7 +366,7 @@ describe('search-rubric assertions', () => {
       pass: false,
       score: 0,
       reason: 'Search rubric evaluation failed: timed out',
-      metadata: { graderError: true },
+      metadata: { graderError: true, searchProvider: 'openai:chat:gpt-4o-search-preview' },
       tokensUsed: usage,
     });
   });
@@ -316,7 +386,7 @@ describe('search-rubric assertions', () => {
       pass: false,
       score: 0,
       reason: expect.stringContaining('boolean "pass"'),
-      metadata: { graderError: true },
+      metadata: { graderError: true, searchProvider: 'openai:chat:gpt-4o-search-preview' },
       tokensUsed: usage,
     });
   });

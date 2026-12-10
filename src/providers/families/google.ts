@@ -1,3 +1,5 @@
+import { getVertexResponsesModel } from '../../contracts/providerConfig/vertexResponsesModel';
+
 import type { ProviderFactory } from '../registryTypes';
 
 const GEMINI_DECISION_MODEL = 'gemini-decision-1';
@@ -20,11 +22,11 @@ function isLiveOnlyModel(modelName: string): boolean {
 function validateGoogleModelRoute(
   modelName: string,
   serviceType?: string,
-  allowNativeInteractions = false,
+  prefix = 'vertex',
 ): void {
   if (serviceType === 'responses' || (serviceType === undefined && modelName === 'responses')) {
     throw new Error(
-      'OpenAI Responses on Google Cloud requires vertex:responses:<model> and Google OAuth credentials.',
+      'For OpenAI on Google Cloud, use a supported ID such as vertex:gpt-6-luna or vertex:responses:<model> with Google OAuth credentials.',
     );
   }
   if (modelName === GEMINI_DECISION_MODEL) {
@@ -45,11 +47,10 @@ function validateGoogleModelRoute(
   if (
     modelName === GEMINI_ROBOTICS_STANDARD_MODEL &&
     serviceType !== undefined &&
-    serviceType !== 'chat' &&
-    !(allowNativeInteractions && serviceType === 'interactions')
+    serviceType !== (prefix === 'vertex' ? 'chat' : 'interactions')
   ) {
     throw new Error(
-      `Model "${modelName}" uses the standard Gemini Interactions API. Use google:${modelName} or vertex:${modelName}.`,
+      `Use ${prefix}:${modelName}. Vertex uses global GenerateContent and the Gemini Developer API uses Interactions.`,
     );
   }
 }
@@ -62,18 +63,18 @@ export const googleProviderFactories: ProviderFactory[] = [
   {
     test: (providerPath: string) => providerPath.startsWith('vertex:'),
     create: async (providerPath, providerOptions, context) => {
-      const splits = providerPath.split(':');
-      const firstPart = splits[1];
-      if (firstPart === 'responses') {
-        const modelName =
-          splits.length === 2 ? providerOptions.config?.model : splits.slice(2).join(':');
+      const openAiModel = getVertexResponsesModel(providerPath, providerOptions.config?.model);
+      if (openAiModel !== undefined) {
+        const id = providerOptions.id ?? providerPath;
         const { VertexResponsesProvider } = await import('../google/responses');
-        return new VertexResponsesProvider(modelName, {
+        return new VertexResponsesProvider(openAiModel, {
           ...providerOptions,
           // A bare route is not a unique runtime identity. Preserve explicit aliases.
-          id: providerOptions.id === 'vertex:responses' ? undefined : providerOptions.id,
+          id: id === 'vertex:responses' ? undefined : id,
         });
       }
+      const splits = providerPath.split(':');
+      const firstPart = splits[1];
       if (firstPart === 'decisions') {
         throw new Error(
           `The Gemini Decisions API requires the native Gemini API. Use google:decisions:${GEMINI_DECISION_MODEL}.`,
@@ -108,16 +109,6 @@ export const googleProviderFactories: ProviderFactory[] = [
       const routedModelName = explicitServiceType
         ? splits.slice(2).join(':')
         : splits.slice(1).join(':');
-      if (
-        explicitServiceType === 'interactions' &&
-        routedModelName === GEMINI_ROBOTICS_STANDARD_MODEL
-      ) {
-        throw new Error(
-          'The Vertex Interactions provider does not support gemini-robotics-er-2-preview. ' +
-            'For the documented Gemini API route, use google:interactions:gemini-robotics-er-2-preview ' +
-            'with vertexai: false and Gemini API credentials.',
-        );
-      }
       validateGoogleModelRoute(routedModelName, explicitServiceType);
       const { PREFER_INTERACTIONS_MODELS, VERTEX_INTERACTIONS_MODELS } = await import(
         '../google/routing'
@@ -138,10 +129,13 @@ export const googleProviderFactories: ProviderFactory[] = [
         explicitServiceType === 'interactions' ||
         modelName === 'gemini-omni-flash-preview' ||
         modelName === 'gemini-omni-1.1-flash-preview' ||
-        modelName === 'gemini-robotics-er-2-preview'
+        modelName === GEMINI_ROBOTICS_STANDARD_MODEL
       ) {
-        const { GoogleInteractionsProvider } = await import('../google/interactions');
-        return new GoogleInteractionsProvider(modelName, {
+        const Provider =
+          modelName === GEMINI_ROBOTICS_STANDARD_MODEL
+            ? (await import('../google/vertex')).VertexChatProvider
+            : (await import('../google/interactions')).GoogleInteractionsProvider;
+        return new Provider(modelName, {
           ...providerOptions,
           id:
             explicitServiceType === 'interactions'
@@ -212,16 +206,10 @@ export const googleProviderFactories: ProviderFactory[] = [
       if (splits.length >= 3) {
         const serviceType = splits[1];
         const modelName = splits.slice(2).join(':');
-        if (modelName === GEMINI_ROBOTICS_STANDARD_MODEL && serviceType === 'chat') {
-          const providerPrefix = splits[0];
-          throw new Error(
-            `Model "${modelName}" uses the standard Gemini Interactions API and does not support ${providerPrefix}:chat:. Use ${providerPrefix}:${modelName}.`,
-          );
-        }
         if (modelName === 'gemini-3.5-transcribe' && serviceType !== 'interactions') {
           throw new Error(`For file transcription, use ${splits[0]}:${modelName}.`);
         }
-        validateGoogleModelRoute(modelName, serviceType, true);
+        validateGoogleModelRoute(modelName, serviceType, splits[0]);
 
         if (serviceType === 'chat') {
           if (!modelName) {
