@@ -6,21 +6,24 @@ This wrapper loads a user script once and handles multiple requests
 via a simple control protocol over stdin/stdout.
 
 Protocol:
-  - Node sends: "CALL|<function_name>|<request_file>|<response_file>\n"
-  - Worker executes function, writes response to file
-  - Worker sends: "\nDONE|<response_file>\n"
+  - Node writes {"functionName": ..., "args": [...]} to a private JSON file.
+  - Node sends "CALL_FILE|<base64 of UTF-8 path>\n".
+  - Worker reads the request, then overwrites the file with the response.
+  - Worker sends "\nDONE|<same base64 path>\n".
   - Node sends: "SHUTDOWN\n" to exit
+
+Legacy callers can send "CALL|[<function_name>|]<request_file>|<response_file>\n"
+with an argument array in the request file. DONE echoes the response path.
 
 Control messages (READY, DONE|) are matched line-anchored by Node, so they are
 emitted with a leading newline: user code may leave stdout mid-line (a write
 without a trailing newline), and a control marker glued onto that partial line
 would never match.
 
-Data transfer uses files (proven UTF-8 handling), control uses stdin/stdout.
-Note: Using pipe (|) delimiter to avoid conflicts with Windows drive letters (C:).
 """
 
 import asyncio
+import base64
 import concurrent.futures
 import contextlib
 import contextvars
@@ -30,9 +33,52 @@ import json
 import os
 import sys
 import threading
+import time
 import traceback
 import warnings
 import weakref
+from collections.abc import MutableMapping
+
+
+class _WeakIdentityDictionary(MutableMapping):
+    """Weakly key callback ownership without invoking handle value comparisons."""
+
+    def __init__(self):
+        self._data = {}
+
+    def __getitem__(self, key):
+        reference, value = self._data[id(key)]
+        if reference() is not key:
+            raise KeyError(key)
+        return value
+
+    def __setitem__(self, key, value):
+        identity = id(key)
+
+        def remove(reference):
+            with _request_callbacks_lock:
+                current = self._data.get(identity)
+                if current is not None and current[0] is reference:
+                    del self._data[identity]
+
+        self._data[identity] = (weakref.ref(key, remove), value)
+
+    def __delitem__(self, key):
+        self[key]
+        del self._data[id(key)]
+
+    def __iter__(self):
+        for reference, _value in list(self._data.values()):
+            key = reference()
+            if key is not None:
+                yield key
+
+    def __len__(self):
+        return len(self._data)
+
+    def clear(self):
+        self._data.clear()
+
 
 # ============================================================================
 # OpenTelemetry Tracing Support (Optional)
@@ -51,10 +97,12 @@ _worker_loop = None
 _owns_worker_loop = False
 _provider_loop = None
 _request_scope = contextvars.ContextVar("promptfoo_request_scope", default=False)
+_request_context_probe = contextvars.ContextVar("promptfoo_request_context_probe")
 _request_finalizer_submit = contextvars.ContextVar(
     "promptfoo_request_finalizer_submit", default=False
 )
 _request_tasks = set()
+_request_task_creation = threading.local()
 _provider_tasks = weakref.WeakSet()
 _request_finalizer_tasks = set()
 _request_executor_futures = {}
@@ -62,7 +110,7 @@ _executor_bridge_lock = threading.Lock()
 _executor_bridge_state = None
 _wrap_executor_future = asyncio.wrap_future
 _request_asyncgens = weakref.WeakKeyDictionary()
-_request_callbacks = weakref.WeakKeyDictionary()
+_request_callbacks = _WeakIdentityDictionary()
 _request_event_handles = weakref.WeakKeyDictionary()
 _request_callbacks_lock = threading.RLock()
 _native_asyncgen_finalizer_code = getattr(
@@ -329,6 +377,7 @@ def _create_request_task(loop, create_task, coroutine, kwargs):
     requested = (
         _request_scope.get()
         or asyncio.current_task(loop=loop) in _request_tasks
+        or _remember_creating_request_task(loop)
         or (
             isinstance(task_context, contextvars.Context)
             and task_context.get(_request_scope, False)
@@ -396,7 +445,14 @@ def _create_request_task(loop, create_task, coroutine, kwargs):
                         and existing not in _request_tasks
                         and not get_context(existing).get(_request_scope, False)
                     )
-            task = create_task(coroutine, **kwargs)
+            frames = getattr(_request_task_creation, "frames", None)
+            if frames is None:
+                frames = _request_task_creation.frames = []
+            frames.append((loop, coroutine, provider_tasks_before_creation, finalizing))
+            try:
+                task = create_task(coroutine, **kwargs)
+            finally:
+                frames.pop()
     finally:
         try:
             if context_token is not None:
@@ -417,6 +473,39 @@ def _create_request_task(loop, create_task, coroutine, kwargs):
     else:
         _provider_tasks.add(task)
     return task
+
+
+def _remember_creating_request_task(loop):
+    """Recognize the original request coroutine during factory eager execution."""
+    frames = getattr(_request_task_creation, "frames", ())
+    if not frames:
+        return False
+    task = asyncio.current_task(loop=loop)
+    if task is None:
+        return False
+    for owner, coroutine, provider_tasks, finalizing in reversed(frames):
+        if (
+            owner is loop
+            and task.get_coro() is coroutine
+            and (provider_tasks is None or task not in provider_tasks)
+        ):
+            get_context = getattr(_native_task_type, "get_context", None)
+            if get_context is None or not isinstance(task, _native_task_type):
+                return False
+            # current_task also stays the same inside another Context.run().
+            # Only its actual execution Context establishes eager provenance.
+            task_context = get_context(task)
+            marker = object()
+            token = _request_context_probe.set(marker)
+            try:
+                same_context = task_context.get(_request_context_probe) is marker
+            finally:
+                _request_context_probe.reset(token)
+            if not same_context:
+                return False
+            _remember_request_task(task, finalizing=finalizing)
+            return True
+    return False
 
 
 def _remember_request_task(task, *, finalizing=False):
@@ -466,7 +555,11 @@ def _track_request_asyncgens(loop, *, passthrough_unowned=False):
     owned = {}
 
     def firstiter(generator):
-        if _request_scope.get() or asyncio.current_task(loop=loop) in _request_tasks:
+        if (
+            _request_scope.get()
+            or asyncio.current_task(loop=loop) in _request_tasks
+            or _remember_creating_request_task(loop)
+        ):
             owned[id(generator)] = weakref.ref(generator)
             _request_asyncgens[generator] = loop
         else:
@@ -610,6 +703,12 @@ def _track_request_callbacks(loop):
         ):
             return schedule(callback, *args, **kwargs)
         task = _task_execution_owner(callback)
+        # A factory may choose an unmarked Context for its eager request Task.
+        # Capture only implicit callback registration from that exact coroutine;
+        # explicit Contexts (including provider Future notifications) stay intact.
+        eager_request = kwargs.get(
+            "context"
+        ) is None and _remember_creating_request_task(loop)
         handle_ref = None
         executed = False
 
@@ -619,7 +718,7 @@ def _track_request_callbacks(loop):
                 executed = True
                 if handle_ref is not None:
                     _request_callbacks.pop(handle_ref(), None)
-            requested = _request_scope.get()
+            requested = _request_scope.get() or eager_request
             if isinstance(task, asyncio.Task):
                 requested = task in _request_tasks or (
                     requested and task not in _provider_tasks
@@ -659,7 +758,7 @@ def _track_request_callbacks(loop):
         handle = schedule(run_callback, *args, **kwargs)
         context = kwargs.get("context")
         requested = (
-            _request_scope.get()
+            _request_scope.get() or eager_request
             if context is None
             else isinstance(context, contextvars.Context)
             and context.get(_request_scope, False)
@@ -981,7 +1080,9 @@ def _track_request_executors(loop):
 
     def run_in_executor(executor, func, *args):
         requested = (
-            _request_scope.get() or asyncio.current_task(loop=loop) in _request_tasks
+            _request_scope.get()
+            or asyncio.current_task(loop=loop) in _request_tasks
+            or _remember_creating_request_task(loop)
         )
         if not requested:
             return previous_run_in_executor(executor, func, *args)
@@ -1230,6 +1331,15 @@ def _cancel_request_callbacks(loop):
     return bool(pending)
 
 
+def _json_default(value):
+    """Let json.dump write NumPy scalars and arrays (np.bool_, np.float32, np.int64,
+    ndarray), which providers and graders often return, as plain JSON values."""
+    to_list = getattr(value, "tolist", None)
+    if callable(to_list):
+        return to_list()
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
+
 def _truncate_body(text, max_length=4096):
     """Truncate text to max_length, adding indicator if truncated."""
     if not isinstance(text, str):
@@ -1320,7 +1430,9 @@ def _traced_call(method_callable, args, function_name):
                         elif output is not None:
                             span.set_attribute(
                                 "promptfoo.response.body",
-                                _truncate_body(json.dumps(output)),
+                                _truncate_body(
+                                    json.dumps(output, default=_json_default)
+                                ),
                             )
 
                     # Token usage following GenAI conventions
@@ -1467,7 +1579,7 @@ def _read_commands(user_module, function_name):
 
             if line.startswith("SHUTDOWN"):
                 break
-            elif line.startswith("CALL|"):
+            elif line.startswith(("CALL_FILE|", "CALL|")):
                 handle_call(line, user_module, function_name)
             else:
                 print(f"ERROR: Unknown command: {line}", file=sys.stderr, flush=True)
@@ -1479,26 +1591,56 @@ def _read_commands(user_module, function_name):
             print(traceback.format_exc(), file=sys.stderr, flush=True)
 
 
+def _write_response(response_file, response):
+    with open(response_file, "w", encoding="utf-8") as f:
+        json.dump(response, f, ensure_ascii=False, default=_json_default)
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def _wait_for_legacy_response(response_file):
+    # Legacy callers wait for a separately created response file to become readable.
+    for attempt in range(3):
+        try:
+            with open(response_file, "r", encoding="utf-8") as f:
+                f.read(1)
+            return
+        except OSError as error:
+            if attempt == 2:
+                print(
+                    f"ERROR: Failed to verify response file after 3 attempts: {error}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                return
+            time.sleep(0.1)
+
+
 def handle_call(command_line, user_module, default_function_name):
     """Handle a CALL command."""
     response_file = None
     try:
-        # Parse command: "CALL|<function_name>|<request_file>|<response_file>"
-        # or legacy: "CALL|<request_file>|<response_file>"
-        # Note: Using pipe (|) delimiter to avoid conflicts with Windows drive letters (C:)
         parts = command_line.split("|", 3)
-
-        if len(parts) < 3:
+        file_id = parts[-1]
+        if parts[0] == "CALL_FILE" and len(parts) == 2:
+            path_bytes = base64.b64decode(file_id, validate=True)
+            # Node opens POSIX paths as bytes and Windows paths as Unicode.
+            request_file = response_file = (
+                path_bytes.decode("utf-8") if os.name == "nt" else path_bytes
+            )
+        elif parts[0] == "CALL" and len(parts) >= 3:
+            request_file, response_file = parts[-2:]
+        else:
             raise ValueError(f"Invalid CALL command format: {command_line}")
-        request_file, response_file = parts[-2:]
-        function_name = parts[1] if len(parts) == 4 else default_function_name
 
-        # Resolve the callable for this call
-        method_callable = get_callable(user_module, function_name)
-
-        # Read request
         with open(request_file, "r", encoding="utf-8") as f:
-            args = json.load(f)
+            request = json.load(f)
+        if parts[0] == "CALL_FILE":
+            function_name, args = request["functionName"], request["args"]
+        else:
+            function_name = parts[1] if len(parts) == 4 else default_function_name
+            args = request
+        method_callable = get_callable(user_module, function_name)
 
         # Execute user function (with automatic tracing if enabled)
         try:
@@ -1511,36 +1653,9 @@ def handle_call(command_line, user_module, default_function_name):
                 "traceback": traceback.format_exc(),
             }
 
-        # Write response
-        with open(response_file, "w", encoding="utf-8") as f:
-            json.dump(response, f, ensure_ascii=False)
-            f.flush()  # Flush Python buffer
-            os.fsync(f.fileno())  # Force OS to write to disk (critical for Windows)
-
-        # Verify file is readable before signaling done (prevents race conditions)
-        # Retry up to 3 times with small delays if file isn't immediately readable
-        for verify_attempt in range(3):
-            try:
-                with open(response_file, "r", encoding="utf-8") as f:
-                    _ = f.read()
-                break  # Successfully read, exit retry loop
-            except Exception as e:
-                if verify_attempt < 2:
-                    import time
-
-                    time.sleep(0.1)  # 100ms delay before retry
-                    continue
-                # Final attempt failed
-                print(
-                    f"ERROR: Failed to verify response file after 3 attempts: {e}",
-                    file=sys.stderr,
-                    flush=True,
-                )
-                # Still send DONE to avoid hanging Node, but Node will handle missing file
-
-        # Signal completion with the response path so provider stdout cannot
-        # accidentally satisfy another request's control message.
-        print(f"\nDONE|{response_file}", flush=True)
+        _write_response(response_file, response)
+        if parts[0] == "CALL":
+            _wait_for_legacy_response(response_file)
 
     except Exception as e:
         print(f"ERROR handling call: {e}", file=sys.stderr, flush=True)
@@ -1557,10 +1672,7 @@ def handle_call(command_line, user_module, default_function_name):
                     "error": str(e),
                     "traceback": traceback.format_exc(),
                 }
-                with open(response_file, "w", encoding="utf-8") as f:
-                    json.dump(error_response, f, ensure_ascii=False)
-                    f.flush()
-                    os.fsync(f.fileno())
+                _write_response(response_file, error_response)
             except Exception as write_error:
                 print(
                     f"ERROR: Failed to write error response: {write_error}",
@@ -1568,10 +1680,8 @@ def handle_call(command_line, user_module, default_function_name):
                     flush=True,
                 )
 
-            # Signal done so Node can read the error response.
-            print(f"\nDONE|{response_file}", flush=True)
-        # No DONE| when response_file is unknown: Node's path match would fail
-        # and the call would resolve via timeout anyway; the stderr is the signal.
+    if response_file:
+        print(f"\nDONE|{file_id}", flush=True)
 
 
 if __name__ == "__main__":
