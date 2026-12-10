@@ -12,12 +12,12 @@ const messages = [{ role: 'user', content: 'hi' }];
 const chat = { message: { content: 'answer' } };
 
 aroundEach(withCompletedCache);
-async function load(prefix: string, temperature?: number, scoped?: string) {
+async function load(prefix: string, temperature?: number, scoped?: string, baseUrl = host) {
   const provider = await loadApiProvider('localai:' + prefix + model, {
     options: {
       id: 'custom-local-id',
       config: { temperature },
-      env: { LOCALAI_BASE_URL: host, LOCALAI_TEMPERATURE: scoped },
+      env: { LOCALAI_BASE_URL: baseUrl, LOCALAI_TEMPERATURE: scoped },
     },
   });
   expect(provider.id()).toBe('custom-local-id');
@@ -28,13 +28,16 @@ describe.each([
   ['chat:', 'chat/completions', { messages }, chat, LocalAiChatProvider],
   ['completion:', 'completions', { prompt: 'hi' }, { text: 'answer' }, LocalAiCompletionProvider],
 ] as const)('LocalAI %s', (prefix, endpoint, prompt, choice, Provider) => {
-  it('routes the full model name and favors explicit zero over a scoped temperature', async () => {
-    http.mockResolvedValueOnce(Response.json({ choices: [choice] }));
-    const provider = await load(prefix, 0, '0.9');
-    expect((await provider.callApi('hi')).output).toBe('answer');
-    expect(request().url).toBe(host + '/' + endpoint);
-    expect(await request().json()).toEqual({ model, ...prompt, temperature: 0 });
-  });
+  it.each([host, host + '/'])(
+    'routes the full model name and favors explicit zero with base URL %s',
+    async (baseUrl) => {
+      http.mockResolvedValueOnce(Response.json({ choices: [choice] }));
+      const provider = await load(prefix, 0, '0.9', baseUrl);
+      expect((await provider.callApi('hi')).output).toBe('answer');
+      expect(request().url).toBe(host + '/' + endpoint);
+      expect(await request().json()).toEqual({ model, ...prompt, temperature: 0 });
+    },
+  );
 
   it.each([{ choices: [] }, null])(
     'returns a malformed-response diagnostic for %j',
@@ -63,7 +66,7 @@ it.each(['embedding:', 'embeddings:'])(
   'routes %s to the scoped vector endpoint',
   async (prefix) => {
     http.mockResolvedValueOnce(Response.json({ data: [{ embedding: [0.1, 0.2] }] }));
-    const provider = await load(prefix);
+    const provider = await load(prefix, undefined, undefined, host + '///');
     expect(await provider.callEmbeddingApi!('hi')).toEqual({ embedding: [0.1, 0.2] });
     expect(request().url).toBe(host + '/embeddings');
     expect(await request().json()).toEqual({ model, input: 'hi' });

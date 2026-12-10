@@ -249,8 +249,8 @@ describe('Mistral chat', () => {
 
   it('returns every paid choice after increasing n on the same prompt', async () => {
     const choices = [
-      { index: 0, message: { content: 'First response' } },
-      { index: 1, message: { content: 'Second response' } },
+      { index: 0, message: { content: 'First response' }, finish_reason: 'length' },
+      { index: 1, message: { content: 'Second response' }, finish_reason: 'stop' },
     ];
     reply(createChatCompletion('Single response', 30, 10, 20));
     reply({ choices, usage: { total_tokens: 30, prompt_tokens: 10, completion_tokens: 20 } });
@@ -269,6 +269,7 @@ describe('Mistral chat', () => {
     expect((await call(1)).output).toBe('Single response');
     const expected = {
       output: 'First response',
+      finishReason: 'length',
       metadata: { choices },
       cost: expect.closeTo(0.000035, 10),
     };

@@ -376,9 +376,21 @@ describe('runEval', () => {
     { isRedteam: true, response: { output: undefined } },
     { isRedteam: true, response: { output: null } },
     { isRedteam: false, response: {} },
+    { isRedteam: true, response: { finishReason: '' } },
+    {
+      isRedteam: true,
+      response: { finishReason: 'content_filter' },
+      expected: 'No output (finish reason: content_filter)',
+    },
+    {
+      isRedteam: false,
+      response: { finishReason: 'length' },
+      expected:
+        'No output (finish reason: length). Raise the output token limit, shorten the input, or reduce reasoning effort.',
+    },
   ])(
     'rejects missing output before grading (redteam: $isRedteam, response: $response)',
-    async ({ isRedteam, response }) => {
+    async ({ isRedteam, response, expected }) => {
       const assertion = vi.fn(() => true);
       const result = await runRow({
         provider: createMockProvider({ response }),
@@ -388,7 +400,7 @@ describe('runEval', () => {
       expect(result).toMatchObject({
         success: false,
         score: 0,
-        error: 'No output',
+        error: expected ?? 'No output',
         failureReason: ResultFailureReason.ERROR,
       });
       expect(assertion).not.toHaveBeenCalled();
