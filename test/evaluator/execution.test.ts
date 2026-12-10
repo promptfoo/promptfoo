@@ -1109,7 +1109,7 @@ it.each([false, true])(
     let recovering = false;
     const callApi = vi.fn(async (prompt: string) => {
       const turn = prompt.split('now=').at(-1);
-      if (turn === 'a2' && retryMode && !recovering) {
+      if (['a2', 'b2', 'a4'].includes(turn ?? '') && retryMode && !recovering) {
         return { error: 'retryable transport failure' };
       }
       return turn === 'a1'
@@ -1133,10 +1133,11 @@ it.each([false, true])(
         { vars: { turn: 'a3' }, metadata: { conversationId: 'a' } },
         { vars: { turn: 'b2' }, metadata: { conversationId: 'b' } },
         { vars: { turn: 'a4' }, metadata: { conversationId: 'a' } },
+        ...(retryMode ? [{ vars: { turn: 'unstarted' }, metadata: { conversationId: 'a' } }] : []),
       ],
     };
     const evalRecord = await Eval.create({}, suite.prompts);
-    await evaluate({ ...suite, tests: suite.tests!.slice(0, retryMode ? 4 : 2) }, evalRecord, {});
+    await evaluate({ ...suite, tests: suite.tests!.slice(0, retryMode ? 6 : 2) }, evalRecord, {});
 
     const saved = await Eval.findById(evalRecord.id);
     expect(saved).toBeDefined();
