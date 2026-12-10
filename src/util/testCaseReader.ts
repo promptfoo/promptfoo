@@ -6,7 +6,7 @@ import { parse as parsePath } from 'path';
 import $RefParser from '@apidevtools/json-schema-ref-parser';
 import { parse as parseCsv } from 'csv-parse/sync';
 import dedent from 'dedent';
-import { escape as escapeGlob, globSync, hasMagic } from 'glob';
+import { escape as escapeGlob, globSync, hasMagic } from 'glob/raw';
 import cliState from '../cliState';
 import { testCaseFromCsvRow } from '../csv';
 import { getEnvBool, getEnvString } from '../envars';
@@ -338,6 +338,7 @@ function parseLocalCsv(fileContent: string, delimiter: string, relaxQuotes: bool
     bom: true,
     delimiter,
     relax_quotes: relaxQuotes,
+    skip_empty_lines: true,
   });
 }
 
@@ -411,7 +412,10 @@ function parseJsonOrThrow(text: string, context: string): unknown {
 /** Parse the non-empty lines of a JSONL file into raw test cases. */
 function parseJsonlLines(fileContent: string, filePath: string): TestCase[] {
   const rows: TestCase[] = [];
-  for (const [lineIndex, line] of fileContent.split('\n').entries()) {
+  for (const [lineIndex, line] of fileContent
+    .replace(/^\uFEFF/, '')
+    .split('\n')
+    .entries()) {
     if (!line.trim()) {
       continue;
     }
@@ -621,6 +625,24 @@ export async function loadTestsFromGlob(
   );
 }
 
+function matchLocalTestFiles(
+  resolvedPath: string,
+  basePath: string,
+  preferLiteral: boolean,
+): string[] {
+  if (preferLiteral && fs.existsSync(resolvedPath)) {
+    return [resolvedPath];
+  }
+  const root = path.resolve(basePath);
+  return globSync(
+    path.resolve(
+      escapeGlob(root, { windowsPathsNoEscape: true }),
+      path.relative(root, resolvedPath),
+    ),
+    { windowsPathsNoEscape: true },
+  );
+}
+
 async function loadTestsFromGlobWithEnv(
   loadTestsGlob: string,
   basePath: string,
@@ -640,17 +662,7 @@ async function loadTestsFromGlobWithEnv(
   }
   const resolvedPath = path.resolve(basePath, loadTestsGlob);
 
-  const testFiles: string[] = fs.existsSync(resolvedPath)
-    ? [resolvedPath]
-    : globSync(
-        path.resolve(
-          escapeGlob(path.resolve(basePath), { windowsPathsNoEscape: true }),
-          path.relative(path.resolve(basePath), resolvedPath),
-        ),
-        {
-          windowsPathsNoEscape: true,
-        },
-      );
+  const testFiles = matchLocalTestFiles(resolvedPath, basePath, true);
 
   // Check for possible function names in the path (Windows-aware)
   const pathWithoutFunction = stripFunctionSuffix(resolvedPath);
@@ -705,7 +717,7 @@ async function loadTestsFromGlobWithEnv(
     } else if (testFile.endsWith('.json')) {
       const fileContent = await fsPromises.readFile(testFile, 'utf8');
       const rawContent = parseJsonOrThrow(
-        fileContent,
+        fileContent.replace(/^\uFEFF/, ''),
         `Failed to parse JSON test file ${testFile}`,
       );
       testCases = maybeLoadConfigFromExternalFile(rawContent) as TestCase[];
@@ -804,9 +816,12 @@ async function readTestsWithEnv(
 
   if (typeof tests === 'string') {
     const source = renderEnvOnlyInObject(tests);
-    return usesStandaloneTestsLoader(source, basePath, true)
-      ? loadStandalone(source)
-      : loadTestsFromGlobWithEnv(source, basePath, env, loadProviders);
+    if (usesStandaloneTestsLoader(source, basePath, true)) {
+      return loadStandalone(source);
+    }
+    const rows = await loadTestsFromGlobWithEnv(source, basePath, env, loadProviders);
+    warnOnMisplacedAssert(rows);
+    return rows;
   }
   if (
     typeof tests === 'object' &&
@@ -858,8 +873,13 @@ async function readTestsWithEnv(
     }
   }
 
+  warnOnMisplacedAssert(ret);
+  return ret;
+}
+
+function warnOnMisplacedAssert(rows: TestCase[]): void {
   if (
-    ret.some((testCase) => testCase.vars?.assert) &&
+    rows.some((testCase) => testCase.vars?.assert) &&
     !getEnvBool('PROMPTFOO_NO_TESTCASE_ASSERT_WARNING')
   ) {
     logger.warn(dedent`
@@ -877,8 +897,6 @@ async function readTestsWithEnv(
       To disable this message, set the environment variable PROMPTFOO_NO_TESTCASE_ASSERT_WARNING=1.
     `);
   }
-
-  return ret;
 }
 
 /**
@@ -923,24 +941,9 @@ function resolveTestsFileReference(
   }
 
   const resolved = path.resolve(basePath, withoutScheme);
-  const withoutSheet = getExcelWorkbookPath(resolved) ?? resolved;
-  const withoutFunction = stripFunctionSuffix(withoutSheet);
-  const isScript = isJavascriptFile(withoutFunction) || withoutFunction.endsWith('.py');
-  const filePath = isScript ? withoutFunction : withoutSheet;
-  // Test sources prefer existing literal files. Raw vars paths always go through globSync.
-  if (
-    kind === 'vars' ||
-    (kind !== 'standalone' &&
-      hasGlobMagic(withoutScheme) &&
-      (kind !== 'tests' || !fs.existsSync(resolved)))
-  ) {
-    const matches = globSync(
-      path.resolve(
-        escapeGlob(path.resolve(basePath), { windowsPathsNoEscape: true }),
-        path.relative(path.resolve(basePath), resolved),
-      ),
-      { windowsPathsNoEscape: true },
-    );
+  // A singleton class like [1] can expand even when hasGlobMagic returns false.
+  if (kind === 'tests' || kind === 'vars' || (kind === 'config' && hasGlobMagic(withoutScheme))) {
+    const matches = matchLocalTestFiles(resolved, basePath, kind === 'tests');
     if (matches.length > 0) {
       return matches.map((match) => getExcelWorkbookPath(match) ?? match);
     }
@@ -948,7 +951,12 @@ function resolveTestsFileReference(
     // happens to contain a glob metacharacter.
   }
 
-  return [filePath];
+  // A concrete path. Only strip a `:functionName` suffix for script references, so that
+  // a vars file whose name legally contains a colon is still watched in full.
+  const withoutSheet = getExcelWorkbookPath(resolved) ?? resolved;
+  const withoutFunction = stripFunctionSuffix(withoutSheet);
+  const isScript = isJavascriptFile(withoutFunction) || withoutFunction.endsWith('.py');
+  return [isScript ? withoutFunction : withoutSheet];
 }
 
 /**
@@ -971,7 +979,7 @@ function collectNestedFileReferences(
     const raw = fs.readFileSync(testsFile, 'utf-8');
     const parsed =
       ext === 'json'
-        ? JSON.parse(raw)
+        ? JSON.parse(raw.replace(/^\uFEFF/, ''))
         : ext === 'jsonl'
           ? parseJsonlLines(raw, testsFile)
           : loadYaml(raw);
