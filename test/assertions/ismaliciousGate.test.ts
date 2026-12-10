@@ -1,9 +1,9 @@
 import { createRequire } from 'node:module';
+import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { handleJavascript } from '../../src/assertions/javascript';
-
-import type { AtomicTestCase } from '../../src/types/index';
+import { runAssertion } from '../../src/assertions';
+import cliState from '../../src/cliState';
 
 interface GateResult {
   pass: boolean;
@@ -41,6 +41,7 @@ function response(value: unknown, status = 200) {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
@@ -225,30 +226,27 @@ describe('IsMalicious Gate example assertion', () => {
   });
 
   it.each(['allow', 'warn', 'block'])(
-    'works with the native JavaScript handler for %s',
+    'grades a %s verdict through the example file',
     async (verdict) => {
-      const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(response({ ...allowed, verdict }));
-      const gate = gateModule.createAssertion({ fetchImpl, credentials });
-      const valueFromScript = await gate('text');
-      const test: AtomicTestCase = { vars: {} };
-      const result = await handleJavascript({
-        baseType: 'javascript',
-        assertion: { type: 'javascript', value: 'file://gate-assertion.cjs' },
-        renderedValue: 'file://gate-assertion.cjs',
-        valueFromScript,
-        assertionValueContext: {
-          vars: {},
-          test,
-          prompt: 'text',
-          logProbs: undefined,
-          provider: undefined,
-          providerResponse: { output: 'text' },
-        },
-        outputString: 'text',
-        output: 'text',
-        providerResponse: { output: 'text' },
-        test,
-        inverse: false,
+      vi.stubEnv('ISMALICIOUS_API_KEY', credentials.apiKey);
+      vi.stubEnv('ISMALICIOUS_API_SECRET', credentials.apiSecret);
+      const send = vi.fn<typeof fetch>().mockResolvedValue(response({ ...allowed, verdict }));
+      vi.stubGlobal('fetch', send);
+      const result = await cliState.withBasePath(
+        path.resolve(__dirname, '../../examples/ismalicious-gate'),
+        () =>
+          runAssertion({
+            assertion: {
+              type: 'javascript',
+              value: 'file://gate-assertion.cjs',
+              config: { source_url: 'https://example.test/page' },
+            },
+            test: {},
+            providerResponse: { output: 'text' },
+          }),
+      );
+      expect(JSON.parse(String(send.mock.calls[0][1]?.body))).toMatchObject({
+        source_url: 'https://example.test/page',
       });
       expect(result.pass).toBe(verdict === 'allow');
       expect(result.score).toBe(verdict === 'allow' ? 1 : 0);

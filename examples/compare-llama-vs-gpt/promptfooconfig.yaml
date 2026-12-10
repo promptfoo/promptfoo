@@ -5,16 +5,14 @@ prompts:
   - file://prompts/chat_prompt.json
 
 providers:
-  - id: openai:chat:gpt-5.4
-    label: GPT 5
+  - id: openai:gpt-5.4
     config:
-      temperature: 0
-      max_tokens: 128
-  - id: openai:chat:gpt-5.4-mini
-    label: GPT 5-mini
+      reasoning: { effort: none }
+      max_output_tokens: 128
+  - id: openai:gpt-5.4-mini
     config:
-      temperature: 1
-      max_tokens: 128
+      reasoning: { effort: none }
+      max_output_tokens: 128
   - id: replicate:meta/llama-4-maverick-instruct
     label: Llama 4 Maverick
     config:
