@@ -100,6 +100,7 @@ describe('token cache', () => {
   }
 
   it.each([0, '0', 3600, undefined])('honors OAuth expires_in %j', async (lifetime) => {
+    vi.spyOn(Date, 'now').mockReturnValue(0);
     let issued = 0;
     const { send } = setup('oauth', async () => String(++issued), lifetime);
     await expect(send('alice')).resolves.toBe('Bearer 1');
