@@ -1002,11 +1002,11 @@ export class OpenAICodexSDKProvider implements ApiProvider {
 
     if (!skipGitCheck && !this.isInsideGitRepository(workingDir)) {
       throw new Error(
-        dedent`Working directory ${workingDir} is not inside a Git repository.
-
-        Codex requires a Git repository by default to prevent unrecoverable errors.
-
-        To bypass this check, set skip_git_repo_check: true in your provider config.`,
+        [
+          `Working directory ${workingDir} is not inside a Git repository.`,
+          'Codex requires a Git repository by default to prevent unrecoverable errors.',
+          'To bypass this check, set skip_git_repo_check: true in your provider config.',
+        ].join('\n\n'),
       );
     }
   }
@@ -1497,7 +1497,8 @@ export class OpenAICodexSDKProvider implements ApiProvider {
     return (
       item.status === 'failed' ||
       item.type === 'error' ||
-      item.error !== undefined ||
+      // The SDK sends `error: null` on successful items.
+      item.error != null ||
       (item.type === 'command_execution' &&
         typeof item.exit_code === 'number' &&
         item.exit_code !== 0)
