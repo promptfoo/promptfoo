@@ -174,6 +174,18 @@ it('prunes expired rows without a listener when tracing and retention are enable
   expect(await store.getTrace('expiredretained')).toBeTruthy();
 });
 
+it('applies scenario trace overrides before opening the OTLP receiver', async () => {
+  const listen = vi.spyOn(OTLPReceiver.prototype, 'listen').mockResolvedValue(4321);
+  const config = [{ metadata: { tracingEnabled: true } }];
+  const disabled = { metadata: { tracingEnabled: false } };
+  const base = suite({ ...first.tracing!, enabled: false });
+  expect(await start({ ...base, scenarios: [{ config, tests: [disabled] }] })).toBe(false);
+  expect(listen).not.toHaveBeenCalled();
+  expect(await start({ ...base, scenarios: [{ config, tests: [disabled, {}] }] })).toBe(true);
+  expect(listen).toHaveBeenCalledOnce();
+  await stop(true);
+});
+
 it('applies retention on initial acquisition and each new lease', async () => {
   vi.spyOn(OTLPReceiver.prototype, 'listen').mockImplementation(async (port = 4318) => port);
   const cfg = suite({ ...first.tracing!, storage });
