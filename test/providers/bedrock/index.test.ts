@@ -303,6 +303,20 @@ describe('Bedrock InvokeModel', () => {
     expect(send).toHaveBeenCalledOnce();
   });
 
+  it('retrieves a fresh InvokeModel response after an unreadable cache entry or response', async () => {
+    const memory = useCache();
+    vi.spyOn(memory, 'get').mockResolvedValueOnce('{');
+    const write = vi.spyOn(memory, 'set');
+    const malformed = reply({});
+    malformed.response.body = Buffer.from('{');
+    send.mockResolvedValueOnce(malformed);
+    const client = provider();
+    expect((await client.callApi('Hi')).error).toContain('API response error');
+    expect(write).not.toHaveBeenCalled();
+    expect((await client.callApi('Hi')).output).toBe('Hello');
+    expect(write).toHaveBeenCalledOnce();
+  });
+
   it('reads a stored raw model response before sending an API request', async () => {
     const memory = useCache();
     vi.spyOn(memory, 'get').mockResolvedValueOnce('{"content":[{"type":"text","text":"saved"}]}');

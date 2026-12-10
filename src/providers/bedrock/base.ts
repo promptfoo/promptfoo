@@ -14,7 +14,7 @@ import logger from '../../logger';
 import telemetry from '../../telemetry';
 import { resolveBedrockMantleRegion } from './mantle';
 import { createBedrockRequestHandler } from './util';
-import type { BedrockRuntime, Trace } from '@aws-sdk/client-bedrock-runtime';
+import type { BedrockRuntime, GuardrailTrace, Trace } from '@aws-sdk/client-bedrock-runtime';
 import type { AwsCredentialIdentity, AwsCredentialIdentityProvider } from '@smithy/types';
 
 import type { EnvOverrides } from '../../types/env';
@@ -28,7 +28,7 @@ export interface BedrockOptions {
   sessionToken?: string;
   guardrailIdentifier?: string | number;
   guardrailVersion?: string | number;
-  trace?: Trace;
+  trace?: Trace | GuardrailTrace;
   showThinking?: boolean;
   endpoint?: string;
 }
@@ -101,16 +101,19 @@ export function createBedrockCacheKeyHash({
   config,
   params,
   region,
+  guardrailHeaders,
 }: {
   config: BedrockOptions;
   params: unknown;
   region: string;
+  guardrailHeaders?: Pick<BedrockOptions, 'guardrailIdentifier' | 'guardrailVersion' | 'trace'>;
 }) {
   const authFingerprint = hashBedrockCacheValue(createBedrockAuthCacheMetadata({ config }));
 
   return `${authFingerprint}:${hashBedrockCacheValue({
     params,
     region,
+    guardrailHeaders,
   })}`;
 }
 
@@ -151,6 +154,20 @@ export abstract class AwsBedrockGenericProvider {
 
   requiresApiKey(): boolean {
     return false;
+  }
+
+  protected getGuardrailSettings(overrides?: BedrockOptions) {
+    // An omitted or empty prompt setting inherits the provider's guardrail.
+    const id =
+      overrides?.guardrailIdentifier?.toString() || this.config.guardrailIdentifier?.toString();
+    const version =
+      overrides?.guardrailVersion?.toString() || this.config.guardrailVersion?.toString();
+    const trace = overrides?.trace || this.config.trace;
+    return {
+      ...(id ? { guardrailIdentifier: id } : {}),
+      ...(version ? { guardrailVersion: version } : {}),
+      ...(trace ? { trace: String(trace).toUpperCase() as Trace } : {}),
+    };
   }
 
   protected checkAgentRuntimeCacheIdentity(): void {
