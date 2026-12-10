@@ -799,3 +799,21 @@ it('restores the missing verdict to the original winning row without persisting 
   expect(target.callApi).toHaveBeenCalledTimes(2);
   expect(grader.callApi).toHaveBeenCalledTimes(2);
 });
+
+it.each([0, false])('preserves native %s in the select-best grader prompt', async (output) => {
+  const { grader, target, test, start } = comparison();
+  target.callApi.mockImplementation(async (prompt) => ({
+    output: prompt === 'first' ? output : 'reference',
+  }));
+  test.assert!.unshift({ type: 'javascript', value: 'true' });
+  const fragment = '<Text index="0">\n' + output + '\n</Text>';
+  grader.callApi.mockImplementation(async (prompt) => ({
+    output: JSON.parse(prompt)[0].content.includes(fragment) ? '0' : '1',
+  }));
+  const results = await rows(await start());
+  expect(results.find((r) => r.promptIdx === 0)).toMatchObject({
+    response: { output },
+    success: true,
+  });
+  expect(results.find((r) => r.promptIdx === 1)?.success).toBe(false);
+});

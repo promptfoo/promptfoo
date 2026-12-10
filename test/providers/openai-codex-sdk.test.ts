@@ -1453,7 +1453,7 @@ describe('OpenAICodexSDKProvider', () => {
         status: 'completed',
         input: '{"password":"secret","query":"quantum computing"}',
       } as const;
-      const plain = { ...completed, id: 'plain', input: email };
+      const plain = { ...completed, id: 'plain', input: email, error: null };
       const fallback = { ...legacy, id: 'fallback', input: email };
       const result = await runStream([
         { type: 'item.started', item: start },
@@ -1461,6 +1461,7 @@ describe('OpenAICodexSDKProvider', () => {
         { type: 'item.started', item: { ...legacy, id: 'legacy' } },
         { type: 'item.completed', item: { ...completed, id: 'legacy' } },
         { type: 'item.started', item: { ...start, id: 'plain' } },
+        // @ts-expect-error The CLI serializes a missing error as null, outside the SDK type.
         { type: 'item.completed', item: plain },
         { type: 'item.started', item: fallback },
         {
@@ -1477,6 +1478,8 @@ describe('OpenAICodexSDKProvider', () => {
       ]);
       expect(result.error).toBeUndefined();
       const tools = spans.filter((s) => s.attributes['codex.item.type'] === 'mcp_tool_call');
+      expect(tools[2].status.code).toBe(SpanStatusCode.OK);
+      expect(tools[3].status.code).toBe(SpanStatusCode.ERROR);
       expect(tools.map((s) => s.attributes)).toMatchObject([
         {
           'codex.status': 'completed',

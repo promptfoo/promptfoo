@@ -138,18 +138,29 @@ describe('project onboarding', () => {
     ]);
   });
 
-  it('writes a default comparison without prompting when passed --no-interactive', async () => {
-    await run('init', target, '--no-interactive');
-    expect(suite().prompts).toHaveLength(2);
-    expect(suite().providers).toEqual(['openai:gpt-6-luna', 'openai:gpt-6-sol']);
-    expect(read('README.md')).toContain('promptfoo eval');
-    expect(select).not.toHaveBeenCalled();
-    expect(logs.find((line) => line.includes('cd '))).toContain(target);
-    expect(telemetry.record).toHaveBeenCalledWith(
-      'command_used',
-      expect.objectContaining({ action: 'compare', numPrompts: 2 }),
-    );
-  });
+  it.each(['relative', 'dot-relative', 'absolute'])(
+    'writes the default comparison to a %s path',
+    async (kind) => {
+      const directory =
+        kind === 'absolute'
+          ? path.resolve(target)
+          : kind === 'dot-relative'
+            ? './' + target
+            : target;
+      await run('init', directory, '--no-interactive');
+      expect(suite().prompts).toHaveLength(2);
+      expect(suite().providers).toEqual(['openai:gpt-6-luna', 'openai:gpt-6-sol']);
+      expect(read('README.md')).toContain('promptfoo eval');
+      expect(select).not.toHaveBeenCalled();
+      expect(logs.find((line) => line.includes('Wrote promptfooconfig.yaml to'))).toContain(
+        directory,
+      );
+      expect(telemetry.record).toHaveBeenCalledWith(
+        'command_used',
+        expect.objectContaining({ action: 'compare', numPrompts: 2 }),
+      );
+    },
+  );
 
   it.each(['compare', 'rag'])('selects the advertised OpenAI models for %s', async (action) => {
     await choose(action, '[OpenAI] GPT-6.2 Sol and Astra', action === 'rag' ? 'python' : undefined);

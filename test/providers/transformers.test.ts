@@ -110,19 +110,22 @@ describe('text generation', () => {
     });
   });
 
-  it('reads the last chat message from the first sequence', async () => {
-    generator.mockResolvedValue([
-      {
-        generated_text: [
-          { role: 'user', content: 'Hello' },
-          { role: 'assistant', content: 'Hi there!' },
-        ],
-      },
-      { generated_text: 'second sequence' },
-    ]);
-    const provider = new TransformersTextGenerationProvider('model');
-    expect((await provider.callApi('Hello')).output).toBe('Hi there!');
-  });
+  it.each(['', ' ', 'Hi there!'])(
+    'reads the last chat content %j from the first sequence',
+    async (content) => {
+      generator.mockResolvedValue([
+        {
+          generated_text: [
+            { role: 'user', content: 'Hello' },
+            { role: 'assistant', content: content },
+          ],
+        },
+        { generated_text: 'second sequence' },
+      ]);
+      const provider = new TransformersTextGenerationProvider('model');
+      expect((await provider.callApi('Hello')).output).toBe(content);
+    },
+  );
 
   it('reports a missing generated_text', async () => {
     generator.mockResolvedValue([{}]);
