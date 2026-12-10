@@ -1,6 +1,8 @@
 import path from 'path';
 
 import { isApiProvider, isProviderOptions, type TestCase } from '../types';
+import { providerDeclarations } from './gradingProvider';
+import { createReferenceMatcher } from './promptMatching';
 import { canonicalizeProviderId, normalizeProviderRef } from './providerRef';
 import { sanitizeUrl } from './sanitizer';
 
@@ -117,55 +119,34 @@ function matchesBasenameScriptWildcard(ref: string, id: string, basePath: unknow
 
 /**
  * Checks if a provider reference matches a given provider.
- * Supports exact matching and wildcard patterns.
+ * Labels, configured IDs and runtime IDs support exact, wildcard and namespace matches.
  */
 export function doesProviderRefMatch(ref: string, provider: ApiProvider): boolean {
-  const label = provider.label;
-  const id = provider.id();
-
-  // Canonicalize the reference for file/exec providers
+  const matches = createReferenceMatcher(ref);
+  if (matches(provider.label || undefined)) {
+    return true;
+  }
   const canonicalRef = canonicalizeProviderId(ref);
-  const canonicalId = canonicalizeProviderId(id);
-
-  // Exact label match
-  if (label && label === ref) {
-    return true;
-  }
-
-  // Exact ID match (raw and canonicalized)
-  if (id === ref || canonicalId === canonicalRef) {
-    return true;
-  }
-
-  // Wildcard match: 'openai:*' matches 'openai:gpt-4', etc.
-  if (ref.endsWith('*')) {
-    const prefix = ref.slice(0, -1);
-    // Normalize before removing '*' so a directory's trailing separator is retained.
-    const canonicalPrefix = normalizeWildcardPath(ref, canonicalRef).slice(0, -1);
-    const wildcardId = normalizeWildcardPath(id, canonicalId);
-    if (
-      label?.startsWith(prefix) ||
-      id.startsWith(prefix) ||
-      wildcardId.startsWith(prefix) ||
-      wildcardId.startsWith(canonicalPrefix)
-    ) {
+  // Normalize before removing the wildcard to preserve directory boundaries.
+  const wildcard = ref.endsWith('*')
+    ? createReferenceMatcher(normalizeWildcardPath(ref, canonicalRef))
+    : undefined;
+  const matchesId = (id: string) => {
+    if (matches(id)) {
       return true;
     }
-    if (matchesBasenameScriptWildcard(ref, id, provider.config?.basePath)) {
-      return true;
+    const canonicalId = canonicalizeProviderId(id);
+    if (!wildcard) {
+      return matches(canonicalId, canonicalRef);
     }
-  }
-
-  // Legacy prefix match: 'openai' matches 'openai:gpt-4'
-  if (
-    label?.startsWith(`${ref}:`) ||
-    id.startsWith(`${ref}:`) ||
-    canonicalId.startsWith(`${ref}:`)
-  ) {
-    return true;
-  }
-
-  return false;
+    const normalized = normalizeWildcardPath(id, canonicalId);
+    return (
+      matches(normalized) ||
+      wildcard(normalized) ||
+      matchesBasenameScriptWildcard(ref, id, provider.config?.basePath)
+    );
+  };
+  return matchesId(provider.id()) || !!providerDeclarations.get(provider)?.ids.some(matchesId);
 }
 
 /**
@@ -175,13 +156,10 @@ export function isProviderAllowed(
   provider: ApiProvider,
   allowedProviders: string[] | undefined,
 ): boolean {
-  if (!Array.isArray(allowedProviders)) {
-    return true; // No filter = all allowed
-  }
-  if (allowedProviders.length === 0) {
-    return false; // Empty array = none allowed
-  }
-  return allowedProviders.some((ref) => doesProviderRefMatch(ref, provider));
+  return (
+    !Array.isArray(allowedProviders) ||
+    allowedProviders.some((ref) => doesProviderRefMatch(ref, provider))
+  );
 }
 
 /**
