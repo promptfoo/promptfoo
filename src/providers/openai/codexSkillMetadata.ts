@@ -31,9 +31,13 @@ export function getCodexSkillRootPrefixes(options: CodexSkillRootPrefixOptions):
       return;
     }
 
-    const normalized = candidate.replace(/\\/g, '/').replace(/\/+$/g, '');
-    if (normalized) {
-      prefixes.add(normalized);
+    const normalized = candidate.replace(/\\/g, '/');
+    let end = normalized.length;
+    while (end > 0 && normalized[end - 1] === '/') {
+      end--;
+    }
+    if (end > 0) {
+      prefixes.add(normalized.slice(0, end));
     }
   };
 
@@ -69,10 +73,11 @@ export function extractCodexSkillPathCandidates(
     }
 
     const normalizedPath = token.replace(/\\/g, '/');
-    const repoMatch = normalizedPath.match(/^\.agents\/skills\/([^/\s]+)\/SKILL\.md$/);
+    const repoPath = normalizedPath.replace(/^(?:\.\/)+/, '');
+    const repoMatch = repoPath.match(/^\.agents\/skills\/([^/\s]+)\/SKILL\.md$/);
     if (repoMatch) {
       if (isValidCodexSkillName(repoMatch[1])) {
-        matches.set(normalizedPath, { name: repoMatch[1], path: normalizedPath });
+        matches.set(repoPath, { name: repoMatch[1], path: repoPath });
       }
       continue;
     }

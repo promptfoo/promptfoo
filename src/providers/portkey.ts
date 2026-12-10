@@ -1,4 +1,5 @@
-import { getEnvString } from '../envars';
+import { getProviderEnvString } from '../envars';
+import { resolveProviderEnv } from './env';
 import { OpenAiChatCompletionProvider } from './openai/chat';
 import { hasHeaderOverride } from './openai/index';
 
@@ -116,7 +117,7 @@ function resolvePortkeyApiKey(
 ): string | undefined {
   // The per-provider `env:` override wins over ambient process env, matching how the
   // upstream credential is resolved in getApiKey below.
-  return config.portkeyApiKey || env?.PORTKEY_API_KEY || getEnvString('PORTKEY_API_KEY');
+  return config.portkeyApiKey || resolveProviderEnv(env, ['PORTKEY_API_KEY'])?.value;
 }
 
 /**
@@ -137,6 +138,9 @@ export class PortkeyChatCompletionProvider extends OpenAiChatCompletionProvider 
   constructor(modelName: string, providerOptions: PortkeyProviderOptions) {
     const config = providerOptions.config ?? {};
     const portkeyApiKey = resolvePortkeyApiKey(config, providerOptions.env);
+    // A re-supplied key must still go to the original scoped gateway on replay.
+    const portkeyApiBaseUrl =
+      config.portkeyApiBaseUrl || getProviderEnvString(providerOptions.env, 'PORTKEY_API_BASE_URL');
     super(modelName, {
       ...providerOptions,
       config: {
@@ -150,9 +154,10 @@ export class PortkeyChatCompletionProvider extends OpenAiChatCompletionProvider 
         apiKeyRequired:
           config.apiKeyRequired ??
           !(portkeyApiKey || hasHeaderOverride(config.headers, 'x-portkey-api-key')),
+        ...(portkeyApiBaseUrl && { portkeyApiBaseUrl }),
         apiBaseUrl:
-          getEnvString('PORTKEY_API_BASE_URL') ||
-          config.portkeyApiBaseUrl ||
+          portkeyApiBaseUrl ||
+          resolveProviderEnv(providerOptions.env, ['PORTKEY_API_BASE_URL'])?.value ||
           'https://api.portkey.ai/v1',
         headers: getPortkeyHeaders(config, portkeyApiKey),
       },
@@ -192,7 +197,7 @@ export class PortkeyChatCompletionProvider extends OpenAiChatCompletionProvider 
     if (usesManagedCredentials(this.modelName, this.config)) {
       return undefined;
     }
-    return this.config.apiKey || this.env?.OPENAI_API_KEY || getEnvString('OPENAI_API_KEY');
+    return this.config.apiKey || resolveProviderEnv(this.env, ['OPENAI_API_KEY'])?.value;
   }
 
   protected override getMissingApiKeyErrorMessage(): string {

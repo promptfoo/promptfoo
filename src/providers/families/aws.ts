@@ -1,6 +1,11 @@
+import { access } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import path from 'node:path';
+
 import { AwsBedrockConverseProvider } from '../bedrock/converse';
 import { AwsBedrockCompletionProvider, AwsBedrockEmbeddingProvider } from '../bedrock/index';
 import {
+  assertBedrockModelRoute,
   getBedrockTextRoute,
   isBedrockAnthropicMessagesModel,
   isRejectedPrefixedGrokId,
@@ -10,6 +15,67 @@ import {
 
 import type { ProviderFactory } from '../registryTypes';
 
+const NOVA_SONIC_MODEL_IDS = new Set([
+  'amazon.nova-sonic-v1:0',
+  'amazon.nova-2-sonic-v1:0',
+  'amazon.nova-2-5-sonic',
+]);
+
+function isUnsupportedNovaSonicGeoId(modelName: string): boolean {
+  return /^[^.]+\.amazon\.nova(?:-sonic-v1:0|-2-sonic-v1:0|-2-5-sonic)$/.test(modelName);
+}
+
+// Smithy merges both files into a profile. Match its home-directory handling,
+// including AWS_CONFIG_FILE=~/... and AWS_SHARED_CREDENTIALS_FILE=~/....
+async function hasSharedProfileFile(): Promise<boolean> {
+  const { HOME, USERPROFILE, HOMEPATH, HOMEDRIVE = `C:${path.sep}` } = process.env;
+  const home = HOME || USERPROFILE || (HOMEPATH ? HOMEDRIVE + HOMEPATH : homedir());
+  for (const file of [
+    process.env.AWS_CONFIG_FILE || '~/.aws/config',
+    process.env.AWS_SHARED_CREDENTIALS_FILE || '~/.aws/credentials',
+  ]) {
+    try {
+      await access(file.startsWith('~/') ? path.join(home, file.slice(2)) : file);
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+// Use the native client's endpoint selector so AWS_PROFILE, services sections and
+// ignore_configured_endpoint_urls have the same precedence as an InvokeModel call.
+// Pin defaults to avoid metadata discovery. No credentials or request are needed.
+async function hasConfiguredRuntimeEndpoint(): Promise<boolean> {
+  if (process.env.AWS_IGNORE_CONFIGURED_ENDPOINT_URLS === 'true') {
+    return false;
+  }
+  // API key users without an AWS profile do not need the optional Runtime SDK.
+  if (!(await hasSharedProfileFile())) {
+    return Boolean(process.env.AWS_ENDPOINT_URL_BEDROCK_RUNTIME || process.env.AWS_ENDPOINT_URL);
+  }
+  const unavailable =
+    'Cannot verify the AWS Runtime endpoint for automatic Mantle routing. ' +
+    'Install @aws-sdk/client-bedrock-runtime or select an explicit Bedrock HTTP route.';
+  const { BedrockRuntimeClient } = await import('@aws-sdk/client-bedrock-runtime').catch(() => {
+    throw new Error(unavailable);
+  });
+  const client = new BedrockRuntimeClient({ region: 'us-east-1', defaultsMode: 'standard' });
+  try {
+    // Fail closed if an SDK version does not expose its configured endpoint selector.
+    const resolveEndpoint = client.config.serviceConfiguredEndpoint;
+    if (!resolveEndpoint) {
+      throw new Error(unavailable);
+    }
+    return Boolean(await resolveEndpoint());
+  } finally {
+    client.destroy();
+  }
+}
+
 export const awsProviderFactories: ProviderFactory[] = [
   {
     test: (providerPath: string) => providerPath.startsWith('bedrock:'),
@@ -18,28 +84,118 @@ export const awsProviderFactories: ProviderFactory[] = [
       const modelType = splits[1];
       const modelName = splits.slice(2).join(':');
       const textRoute = getBedrockTextRoute(providerPath);
+      const httpOptions = { ...providerOptions, id: providerOptions.id ?? providerPath };
 
-      // Mythos 5 requires Mantle's Messages endpoint. Both 5.1 models support
-      // Runtime, including an explicit Messages route with US/global profiles.
+      if (modelType === 'runtime') {
+        if (!textRoute?.modelId) {
+          throw new Error(
+            'Use bedrock:runtime:chat:<model-id> or bedrock:runtime:responses:<model-id>.',
+          );
+        }
+        const { apiMode, modelId } = textRoute;
+        assertBedrockModelRoute(apiMode, providerOptions.config?.passthrough?.model ?? modelId);
+        const { BedrockRuntimeChatProvider, BedrockRuntimeResponsesProvider } = await import(
+          '../bedrock/runtimeOpenai'
+        );
+        const Provider =
+          apiMode === 'runtime-chat' ? BedrockRuntimeChatProvider : BedrockRuntimeResponsesProvider;
+        return new Provider(modelId, httpOptions);
+      }
+
+      if (textRoute && !providerOptions.config?.apiBaseUrl) {
+        assertBedrockModelRoute(textRoute.apiMode, textRoute.modelId);
+      }
+
       const isLegacyType = modelType === 'converse' || modelType === 'completion';
-      const anthropicModel =
-        modelType === 'messages'
-          ? modelName
-          : splits.length === 2
-            ? splits[1]
-            : isLegacyType
+      const bareModelName = splits.slice(1).join(':');
+      // These shorthands moved from the native SDK to Mantle. Its HTTP clients
+      // cannot honor an AWS Runtime endpoint configured through the SDK.
+      if (
+        ['anthropic.claude-haiku-4-5', 'openai.gpt-oss-20b', 'openai.gpt-oss-120b'].includes(
+          bareModelName,
+        ) &&
+        !providerOptions.config?.apiBaseUrl &&
+        (await hasConfiguredRuntimeEndpoint())
+      ) {
+        throw new Error(
+          'Automatic Bedrock Mantle routing cannot use the configured AWS Runtime endpoint. ' +
+            'Choose a Runtime model ID or explicitly select a compatible Mantle provider or apiBaseUrl.',
+        );
+      }
+      if (textRoute && (bareModelName === 'xai.grok-4.7' || modelName === 'xai.grok-4.7')) {
+        throw new Error(
+          'Grok 4.7 requires a Bedrock Runtime inference profile. Use ' +
+            '"bedrock:converse:us.xai.grok-4.7" or "bedrock:converse:global.xai.grok-4.7" ' +
+            'with AWS credentials in a supported region.',
+        );
+      }
+      const novaSonicSubtype =
+        modelType === 'nova-sonic'
+          ? { expectedModel: 'amazon.nova-sonic-v1:0', name: 'nova-sonic' }
+          : modelType === 'nova-2-sonic'
+            ? { expectedModel: 'amazon.nova-2-sonic-v1:0', name: 'nova-2-sonic' }
+            : modelType === 'nova-2-5-sonic'
+              ? { expectedModel: 'amazon.nova-2-5-sonic', name: 'nova-2-5-sonic' }
+              : undefined;
+
+      if (novaSonicSubtype && modelName) {
+        if (!NOVA_SONIC_MODEL_IDS.has(modelName)) {
+          throw new Error(
+            `Amazon Bedrock model "${modelName}" is an unsupported Nova Sonic model ID. ` +
+              `Use "bedrock:${novaSonicSubtype.name}:${novaSonicSubtype.expectedModel}".`,
+          );
+        }
+        if (modelName !== novaSonicSubtype.expectedModel) {
+          throw new Error(
+            `Amazon Bedrock model "${modelName}" does not match provider subtype ` +
+              `"${novaSonicSubtype.name}". Use ` +
+              `"bedrock:${novaSonicSubtype.name}:${novaSonicSubtype.expectedModel}".`,
+          );
+        }
+      }
+
+      const requestedNovaSonicModel =
+        novaSonicSubtype && !modelName
+          ? novaSonicSubtype.expectedModel
+          : NOVA_SONIC_MODEL_IDS.has(bareModelName)
+            ? bareModelName
+            : novaSonicSubtype && NOVA_SONIC_MODEL_IDS.has(modelName)
               ? modelName
               : undefined;
+      if (isUnsupportedNovaSonicGeoId(bareModelName) || isUnsupportedNovaSonicGeoId(modelName)) {
+        const rejectedModel = isUnsupportedNovaSonicGeoId(bareModelName)
+          ? bareModelName
+          : modelName;
+        const unprefixedModel = rejectedModel.replace(/^[^.]+\./, '');
+        throw new Error(
+          `Amazon Bedrock model "${rejectedModel}" does not support geo inference IDs. ` +
+            `Use the bare "bedrock:${unprefixedModel}" model ID in a supported region.`,
+        );
+      }
+      if (isLegacyType && NOVA_SONIC_MODEL_IDS.has(modelName)) {
+        throw new Error(
+          `Amazon Bedrock model "${modelName}" supports only InvokeModelWithBidirectionalStream, ` +
+            'not Converse or InvokeModel. Use its bare bedrock model ID.',
+        );
+      }
+      if (requestedNovaSonicModel) {
+        const { NovaSonicProvider } = await import('../bedrock/nova-sonic');
+        return new NovaSonicProvider(requestedNovaSonicModel, providerOptions);
+      }
+
+      // Mythos is available only through Bedrock's Anthropic-compatible Messages endpoint.
+      // Fable and Opus also support that endpoint when explicitly selected, while their bare
+      // forms continue through Bedrock Runtime below.
+      const bareOrLegacyModel =
+        splits.length === 2 || isLegacyType ? textRoute?.modelId : undefined;
+      const anthropicModel = modelType === 'messages' ? modelName : bareOrLegacyModel;
       if (anthropicModel && isRejectedPrefixedMythosId(anthropicModel)) {
         throw new Error(
           `Amazon Bedrock model "${anthropicModel}" is not a valid Mythos model ID. ` +
             `Use "bedrock:anthropic.claude-mythos-5"; Mythos does not support geo or global inference IDs.`,
         );
       }
-      if (anthropicModel && /^(?:(?:us|global)\.)?anthropic\.claude-/.test(anthropicModel)) {
-        const { createBedrockAnthropicMessagesProvider } = await import(
-          '../bedrock/anthropicMessages'
-        );
+      if (anthropicModel) {
         if (requiresBedrockAnthropicMessagesModel(anthropicModel) && isLegacyType) {
           throw new Error(
             `Amazon Bedrock model "${anthropicModel}" uses the Anthropic Messages API, not ` +
@@ -48,27 +204,33 @@ export const awsProviderFactories: ProviderFactory[] = [
           );
         }
         if (isBedrockAnthropicMessagesModel(anthropicModel) && textRoute?.apiMode === 'messages') {
-          return createBedrockAnthropicMessagesProvider(anthropicModel, {
-            ...providerOptions,
-            id: providerOptions.id ?? providerPath,
-          });
+          const { createBedrockAnthropicMessagesProvider } = await import(
+            '../bedrock/anthropicMessages'
+          );
+          return createBedrockAnthropicMessagesProvider(anthropicModel, httpOptions);
         }
       }
       if (modelType === 'messages') {
         throw new Error(
           `Amazon Bedrock model "${modelName}" is not supported by the Anthropic Messages ` +
-            `provider. Use a us. or global. inference profile for Fable/Mythos 5.1. ` +
-            `Mantle supports anthropic.claude-fable-5, anthropic.claude-mythos-5, and ` +
-            `anthropic.claude-fable-5-1 (GovCloud West).`,
+            `provider. Check the AWS model card for the Runtime inference profile ID or the bare Mantle ID.`,
         );
       }
 
-      // Explicit OpenAI-compatible Responses API route for Bedrock mantle models. Keep this
-      // separate from the legacy bare bedrock:<id> route so existing InvokeModel ids such as
-      // bedrock:openai.gpt-oss-120b-1:0 retain their current behavior, while the mantle id
-      // bedrock:responses:openai.gpt-oss-120b targets /v1/responses.
-      if (modelType === 'responses') {
-        if (!modelName) {
+      // Prefixed Grok ids are never mantle ids — the mantle endpoint 404s on them. Most are
+      // simply invalid, but supported Grok Runtime profiles use InvokeModel or Converse.
+      // An explicit `bedrock:mantle:` request is rejected either way.
+      const routedGrokModel = modelType === 'mantle' ? modelName : bareOrLegacyModel;
+      if (routedGrokModel && isRejectedPrefixedGrokId(routedGrokModel, modelType === 'mantle')) {
+        throw new Error(
+          `Amazon Bedrock model "${routedGrokModel}" is not a valid Grok mantle id. Use the bare ` +
+            `"bedrock:xai.grok-4.3" id for mantle-served Grok models, or an inference profile ` +
+            `such as "bedrock:converse:us.xai.grok-4.6" or "bedrock:converse:us.xai.grok-4.7" ` +
+            `for Grok models Bedrock serves natively.`,
+        );
+      }
+      if (textRoute?.apiMode === 'responses') {
+        if (!textRoute.modelId) {
           throw new Error(
             'Amazon Bedrock Responses providers require a model id. Use ' +
               'bedrock:responses:<model-id>, for example ' +
@@ -76,63 +238,14 @@ export const awsProviderFactories: ProviderFactory[] = [
           );
         }
         const { createBedrockOpenAiResponsesProvider } = await import('../bedrock/openaiResponses');
-        return createBedrockOpenAiResponsesProvider(modelName, {
-          ...providerOptions,
-          id: providerOptions.id ?? providerPath,
-        });
-      }
-
-      // Preserve the established Mantle Responses route for bare frontier model IDs and
-      // their legacy Converse/InvokeModel aliases. Runtime inference profiles are distinct
-      // IDs; an explicit converse: profile reaches the native Converse handler below. Route
-      // bare aliases before the per-type handlers so
-      // `bedrock:openai.gpt-5.6-sol`, `bedrock:xai.grok-4.3`, and the explicit
-      // `bedrock:converse:`/`bedrock:completion:` forms all resolve correctly. Open-weight
-      // gpt-oss models fall through to InvokeModel/Converse below.
-      //
-      // Restrict Responses candidates to the bare id (`bedrock:openai.gpt-5.6-sol`, exactly two
-      // segments) and the explicit `converse:`/`completion:` aliases. Responses ids contain no
-      // colon, so the bare form is always two segments. This prevents sub-typed forms whose id
-      // merely contains the prefix
-      // (`bedrock:kb:...openai...`, `:embeddings:`, `:agents:`, `:video:`, inference-profile
-      // ARNs, ...) from being hijacked here instead of reaching their own handlers below.
-      const candidateResponsesModel =
-        modelType === 'converse' || modelType === 'completion'
-          ? modelName
-          : splits.length === 2
-            ? splits[1]
-            : undefined;
-      // Prefixed Grok ids are never mantle ids — the mantle endpoint 404s on them. Most are
-      // simply invalid, but Grok 4.6 publishes Runtime profiles. Preserve their existing
-      // routing; recommend explicit Converse in docs because the current AWS card does not
-      // list InvokeModel. An explicit `bedrock:mantle:` request is rejected either way.
-      const routedGrokModel = modelType === 'mantle' ? modelName : candidateResponsesModel;
-      if (routedGrokModel && isRejectedPrefixedGrokId(routedGrokModel, modelType === 'mantle')) {
-        throw new Error(
-          `Amazon Bedrock model "${routedGrokModel}" is not a valid Grok mantle id. Use the bare ` +
-            `"bedrock:xai.grok-4.3" id for mantle-served Grok models, or an inference profile ` +
-            `such as "bedrock:converse:us.xai.grok-4.6" for Grok models Bedrock serves natively.`,
-        );
-      }
-      // Gate the (heavy) openaiResponses import behind the lightweight routing predicate so
-      // ordinary bedrock: models do not load the Responses stack at construction. The predicate
-      // also excludes gpt-oss ids, which must fall through to InvokeModel below.
-      if (textRoute?.apiMode === 'responses') {
-        const { createBedrockOpenAiResponsesProvider } = await import('../bedrock/openaiResponses');
-        return createBedrockOpenAiResponsesProvider(textRoute.modelId, {
-          ...providerOptions,
-          id: providerOptions.id ?? providerPath,
-        });
+        return createBedrockOpenAiResponsesProvider(textRoute.modelId, httpOptions);
       }
       // Handle the OpenAI-compatible Chat Completions API on the mantle endpoint
       // (`bedrock:mantle:<id>`). Mantle uses its own model namespace, independent of
       // whether Runtime also offers the model through another API.
       if (modelType === 'mantle') {
         const { createBedrockMantleChatProvider } = await import('../bedrock/mantleChat');
-        return createBedrockMantleChatProvider(modelName, {
-          ...providerOptions,
-          id: providerOptions.id ?? providerPath,
-        });
+        return createBedrockMantleChatProvider(modelName, httpOptions);
       }
 
       // Handle Converse API
@@ -142,12 +255,6 @@ export const awsProviderFactories: ProviderFactory[] = [
         const { assertBedrockModelIsAvailable } = await import('../bedrock/index');
         assertBedrockModelIsAvailable(modelName);
         return new AwsBedrockConverseProvider(modelName, providerOptions);
-      }
-
-      // Handle nova-sonic model
-      if (modelType === 'nova-sonic' || modelType.includes('amazon.nova-sonic')) {
-        const { NovaSonicProvider } = await import('../bedrock/nova-sonic');
-        return new NovaSonicProvider('amazon.nova-sonic-v1:0', providerOptions);
       }
 
       // Handle Luma Ray video model
@@ -164,15 +271,22 @@ export const awsProviderFactories: ProviderFactory[] = [
         return new LumaRayVideoProvider(videoModelName, providerOptions);
       }
 
-      // Preserve the full versioned ID for both bare and explicit Nova Reel video selectors.
+      if (modelType === 'video' && !modelName) {
+        throw new Error(
+          'The bedrock:video default, Amazon Nova Reel, has reached end of life. ' +
+            'To evaluate Luma Ray 2, select bedrock:video:luma.ray-v2:0 and set region to us-west-2.',
+        );
+      }
+      // Keep explicit Reel configurations available for privately extended deployments.
       if (
         modelType.includes('amazon.nova-reel') ||
-        (modelType === 'video' && (modelName.includes('amazon.nova-reel') || modelName === ''))
+        (modelType === 'video' && modelName.includes('amazon.nova-reel'))
       ) {
         const { NovaReelVideoProvider } = await import('../bedrock/nova-reel');
-        const videoModelName =
-          modelType === 'video' ? modelName || 'amazon.nova-reel-v1:1' : splits.slice(1).join(':');
-        return new NovaReelVideoProvider(videoModelName, providerOptions);
+        return new NovaReelVideoProvider(
+          modelType === 'video' ? modelName : bareModelName,
+          providerOptions,
+        );
       }
 
       // Handle Bedrock Agents

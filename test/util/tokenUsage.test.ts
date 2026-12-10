@@ -1,327 +1,180 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import logger from '../../src/logger';
 import { TokenUsageTracker } from '../../src/util/tokenUsage';
 
-import type { TokenUsage } from '../../src/types/shared';
-
 describe('TokenUsageTracker', () => {
-  it('redacts URL credentials in provider ids when logging tracked usage', () => {
-    // The debug message string is the only redaction layer for provider ids —
-    // logger sanitizes context objects, never message strings.
-    const debugSpy = vi.spyOn(logger, 'debug').mockImplementation(() => logger);
-    try {
-      TokenUsageTracker.getInstance().trackUsage(
-        'https://api.example.com/v1?api_key=sk-12345678901234567890 (HttpProvider)',
-        { total: 1 },
-      );
-      const messages = debugSpy.mock.calls.map((call) => String(call[0])).join('\n');
-      expect(messages).toContain('api_key=%5BREDACTED%5D');
-      expect(messages).toContain('(HttpProvider)');
-      expect(messages).not.toContain('sk-12345678901234567890');
-    } finally {
-      debugSpy.mockRestore();
-      TokenUsageTracker.getInstance().resetAllUsage();
-    }
-  });
-
-  it('redacts URL credentials when logging response usage', () => {
-    const debugSpy = vi.spyOn(logger, 'debug').mockImplementation(() => logger);
-    try {
-      TokenUsageTracker.getInstance().trackResponseUsage(
-        'https://api.example.com/v1?api_key=sk-12345678901234567890 (HttpProvider)',
-        { tokenUsage: { total: 1 } },
-      );
-      const messages = debugSpy.mock.calls.map((call) => String(call[0])).join('\n');
-      expect(messages).toContain('api_key=%5BREDACTED%5D');
-      expect(messages).toContain('(HttpProvider)');
-      expect(messages).not.toContain('sk-12345678901234567890');
-    } finally {
-      debugSpy.mockRestore();
-      TokenUsageTracker.getInstance().resetAllUsage();
-    }
-  });
-
-  let tracker: TokenUsageTracker;
-
-  beforeEach(() => {
-    tracker = TokenUsageTracker.getInstance();
-    tracker.resetAllUsage();
-  });
+  const tracker = TokenUsageTracker.getInstance();
 
   afterEach(() => {
     tracker.cleanup();
+    vi.restoreAllMocks();
   });
 
-  it('should track token usage for a provider', () => {
-    const usage: TokenUsage = {
-      total: 100,
-      prompt: 50,
-      completion: 50,
-      cached: 10,
-      numRequests: 1,
-      completionDetails: {
-        reasoning: 20,
-        acceptedPrediction: 15,
-        rejectedPrediction: 5,
-      },
-      assertions: {
-        total: 30,
-        prompt: 10,
-        completion: 15,
-        cached: 5,
-      },
-    };
+  it.each(['trackUsage', 'trackResponseUsage'] as const)(
+    'redacts URL credentials from provider IDs logged by %s',
+    (method) => {
+      const debug = vi.spyOn(logger, 'debug');
+      const id = 'https://api.example.com/v1?api_key=private-value (HttpProvider)';
+      if (method === 'trackUsage') {
+        tracker.trackUsage(id, { total: 1 });
+      } else {
+        tracker.trackResponseUsage(id, { tokenUsage: { total: 1 } });
+      }
+      const messages = JSON.stringify(debug.mock.calls);
+      expect(messages).toContain('api_key=%5BREDACTED%5D');
+      expect(messages).toContain('(HttpProvider)');
+      expect(messages).not.toContain('private-value');
+    },
+  );
 
-    tracker.trackUsage('test-provider', usage);
-    const tracked = tracker.getProviderUsage('test-provider');
+  it('counts an unmetered call and skips a missing response', () => {
+    tracker.trackUsage('unmetered', undefined);
+    tracker.trackResponseUsage('absent', undefined);
+    expect(tracker.getProviderUsage('unmetered')).toMatchObject({ numRequests: 1 });
+    expect(tracker.getProviderUsage('absent')).toBeUndefined();
+  });
 
-    expect(tracked).toEqual({
-      ...usage,
-      completionDetails: {
-        reasoning: 20,
-        acceptedPrediction: 15,
-        rejectedPrediction: 5,
-        cacheReadInputTokens: 0,
-        cacheCreationInputTokens: 0,
-      },
-      assertions: {
-        ...usage.assertions,
-        numRequests: 0,
-        completionDetails: {
-          reasoning: 0,
-          acceptedPrediction: 0,
-          rejectedPrediction: 0,
-          cacheReadInputTokens: 0,
-          cacheCreationInputTokens: 0,
+  it('detaches snapshots of every logical and incurred role from edits and later updates', () => {
+    function usageFor(requests: number) {
+      const amount = (total: number, reasoning: number) => ({
+        total: total * requests,
+        completionDetails: { reasoning: reasoning * requests },
+      });
+      return {
+        ...amount(100, 20),
+        assertions: amount(30, 5),
+        attacker: amount(40, 6),
+        generation: amount(50, 7),
+        incurredTokenUsage: {
+          ...amount(60, 8),
+          assertions: amount(10, 2),
+          attacker: amount(15, 3),
+          generation: amount(20, 4),
         },
-      },
-    });
+      };
+    }
+    const original = usageFor(1);
+    tracker.trackUsage('one', structuredClone(original));
+    const earlier = tracker.getProviderUsage('one');
+    const snapshot = tracker.getProviderUsage('one')!;
+    expect(snapshot).toMatchObject(original);
+    for (const usage of [snapshot, snapshot.incurredTokenUsage!]) {
+      for (const role of [usage, usage.assertions!, usage.attacker!, usage.generation!]) {
+        role.total = 999;
+        role.completionDetails!.reasoning = 999;
+      }
+    }
+    expect(tracker.getProviderUsage('one')).toMatchObject(original);
+    expect(tracker.getTotalUsage()).toMatchObject(original);
+
+    tracker.trackUsage('one', structuredClone(original));
+    const doubled = usageFor(2);
+    expect(earlier).toMatchObject(original);
+    expect(tracker.getProviderUsage('one')).toMatchObject(doubled);
+    expect(tracker.getTotalUsage()).toMatchObject(doubled);
   });
 
-  it('should handle undefined token usage', () => {
-    tracker.trackUsage('test-provider', undefined);
-    expect(tracker.getProviderUsage('test-provider')).toEqual(
-      expect.objectContaining({ numRequests: 1 }),
-    );
-  });
-
-  it('should infer one request from a response that omits numRequests', () => {
-    tracker.trackResponseUsage('test-provider', {
-      tokenUsage: {
-        total: 7,
-        prompt: 3,
-        completion: 4,
-        cached: 0,
-      },
-    });
-
-    expect(tracker.getProviderUsage('test-provider')).toMatchObject({
-      total: 7,
-      prompt: 3,
-      completion: 4,
-      cached: 0,
-      numRequests: 1,
-    });
-  });
-
-  it('tracks a cached provider response without repeating its historical usage', () => {
-    tracker.trackResponseUsage('cached-provider', {
+  it('counts fresh requests with prompt caching and excludes replayed usage from charges', () => {
+    const replay = {
       cached: true,
-      tokenUsage: {
-        total: 100,
-        prompt: 60,
-        completion: 40,
-        cached: 10,
-        numRequests: 1,
-      },
-    });
-
-    expect(tracker.getProviderUsage('cached-provider')).toMatchObject({
+      tokenUsage: { total: 40, prompt: 25, completion: 15, cached: 10, numRequests: 1 },
+    };
+    tracker.trackResponseUsage('cached', replay);
+    const fresh = { total: 25, prompt: 15, completion: 10, cached: 5 };
+    tracker.trackResponseUsage('mixed', { tokenUsage: { ...fresh } });
+    tracker.trackResponseUsage('mixed', replay);
+    expect(tracker.getProviderUsage('cached')).toMatchObject({
       total: 0,
       prompt: 0,
       completion: 0,
-      cached: 100,
+      cached: 40,
       numRequests: 0,
     });
-  });
-
-  it('combines fresh provider usage with cache-hit visibility without charging the replay', () => {
-    tracker.trackResponseUsage('mixed-provider', {
-      tokenUsage: { total: 25, prompt: 15, completion: 10, cached: 5, numRequests: 1 },
-    });
-    tracker.trackResponseUsage('mixed-provider', {
-      cached: true,
-      tokenUsage: { total: 40, prompt: 25, completion: 15, cached: 0, numRequests: 1 },
-    });
-
-    expect(tracker.getProviderUsage('mixed-provider')).toMatchObject({
-      total: 25,
-      prompt: 15,
-      completion: 10,
+    expect(tracker.getProviderUsage('mixed')).toMatchObject({
+      ...fresh,
       cached: 45,
       numRequests: 1,
     });
   });
 
-  it('should merge token usage for the same provider', () => {
-    const usage1: TokenUsage = {
-      total: 100,
-      prompt: 50,
-      completion: 50,
-      cached: 10,
-      numRequests: 1,
-      completionDetails: {
-        reasoning: 20,
-        acceptedPrediction: 15,
-        rejectedPrediction: 5,
-      },
-      assertions: {
-        total: 30,
-        prompt: 10,
-        completion: 15,
-        cached: 5,
-      },
-    };
-
-    const usage2: TokenUsage = {
-      total: 200,
-      prompt: 100,
-      completion: 100,
-      cached: 20,
-      numRequests: 2,
-      completionDetails: {
-        reasoning: 40,
-        acceptedPrediction: 30,
-        rejectedPrediction: 10,
-      },
-      assertions: {
-        total: 60,
-        prompt: 20,
-        completion: 30,
-        cached: 10,
-      },
-    };
-
-    tracker.trackUsage('test-provider', usage1);
-    tracker.trackUsage('test-provider', usage2);
-
-    const merged = tracker.getProviderUsage('test-provider');
-    expect(merged).toEqual({
-      total: 300,
-      prompt: 150,
-      completion: 150,
-      cached: 30,
-      numRequests: 3,
-      completionDetails: {
-        reasoning: 60,
-        acceptedPrediction: 45,
-        rejectedPrediction: 15,
-        cacheReadInputTokens: 0,
-        cacheCreationInputTokens: 0,
-      },
-      assertions: {
-        total: 90,
-        prompt: 30,
-        completion: 45,
-        cached: 15,
-        numRequests: 0,
-        completionDetails: {
-          reasoning: 0,
-          acceptedPrediction: 0,
-          rejectedPrediction: 0,
-          cacheReadInputTokens: 0,
-          cacheCreationInputTokens: 0,
+  it('counts a response with an unreadable token field as unmetered', () => {
+    tracker.trackResponseUsage('one', {
+      tokenUsage: {
+        get total(): number {
+          throw new Error('usage getter failed');
         },
       },
     });
+    expect(tracker.getProviderUsage('one')).toMatchObject({
+      total: 0,
+      prompt: 0,
+      completion: 0,
+      numRequests: 1,
+    });
   });
 
-  it('should get provider IDs', () => {
-    tracker.trackUsage('provider1', { total: 100 });
-    tracker.trackUsage('provider2', { total: 200 });
-
-    expect(tracker.getProviderIds()).toEqual(['provider1', 'provider2']);
+  it('preserves known usage and counts later requests with nonfinite totals', () => {
+    const usage = { total: 5, prompt: 2, completion: 3 };
+    tracker.trackResponseUsage('one', { tokenUsage: usage });
+    for (const total of [Number.NaN, Infinity, -Infinity]) {
+      tracker.trackResponseUsage('one', { tokenUsage: { total, prompt: 3, completion: 4 } });
+    }
+    expect(tracker.getProviderUsage('one')).toMatchObject({ ...usage, numRequests: 4 });
   });
 
-  it('should get total usage across all providers', () => {
-    tracker.trackUsage('provider1', {
+  it('merges requests by provider and across providers', () => {
+    const usage = {
       total: 100,
-      prompt: 50,
-      completion: 50,
+      prompt: 70,
+      completion: 30,
       cached: 10,
       numRequests: 1,
-      completionDetails: {
-        reasoning: 20,
-        acceptedPrediction: 15,
-        rejectedPrediction: 5,
-      },
-      assertions: {
-        total: 30,
-        prompt: 10,
-        completion: 15,
-        cached: 5,
-      },
-    });
-
-    tracker.trackUsage('provider2', {
-      total: 200,
-      prompt: 100,
-      completion: 100,
-      cached: 20,
-      numRequests: 2,
-      completionDetails: {
-        reasoning: 40,
-        acceptedPrediction: 30,
-        rejectedPrediction: 10,
-      },
-      assertions: {
-        total: 60,
-        prompt: 20,
-        completion: 30,
-        cached: 10,
-      },
-    });
-
-    expect(tracker.getTotalUsage()).toEqual({
-      total: 300,
-      prompt: 150,
-      completion: 150,
-      cached: 30,
+      completionDetails: { reasoning: 20, acceptedPrediction: 15, rejectedPrediction: 5 },
+      assertions: { total: 30, prompt: 10, completion: 20, cached: 5 },
+    };
+    tracker.trackUsage('first', usage);
+    tracker.trackUsage('second', usage);
+    tracker.trackUsage('first', {
+      total: 8,
+      prompt: 6,
+      completion: 2,
+      cached: 4,
       numRequests: 3,
-      completionDetails: {
-        reasoning: 60,
-        acceptedPrediction: 45,
-        rejectedPrediction: 15,
-        cacheReadInputTokens: 0,
-        cacheCreationInputTokens: 0,
-      },
-      assertions: {
-        total: 90,
-        prompt: 30,
-        completion: 45,
-        cached: 15,
-        numRequests: 0,
-        completionDetails: {
-          reasoning: 0,
-          acceptedPrediction: 0,
-          rejectedPrediction: 0,
-          cacheReadInputTokens: 0,
-          cacheCreationInputTokens: 0,
-        },
-      },
+      completionDetails: { reasoning: 3, acceptedPrediction: 5, rejectedPrediction: 1 },
+      assertions: { total: 7, prompt: 2, completion: 5, cached: 1 },
+    });
+
+    expect(tracker.getProviderUsage('first')).toMatchObject({
+      total: 108,
+      prompt: 76,
+      completion: 32,
+      cached: 14,
+      numRequests: 4,
+      completionDetails: { reasoning: 23, acceptedPrediction: 20, rejectedPrediction: 6 },
+      assertions: { total: 37, prompt: 12, completion: 25, cached: 6, numRequests: 0 },
+    });
+    expect(tracker.getProviderUsage('second')).toMatchObject(usage);
+    expect(tracker.getTotalUsage()).toMatchObject({
+      total: 208,
+      prompt: 146,
+      completion: 62,
+      cached: 24,
+      numRequests: 5,
+      completionDetails: { reasoning: 43, acceptedPrediction: 35, rejectedPrediction: 11 },
+      assertions: { total: 67, prompt: 22, completion: 45, cached: 11, numRequests: 0 },
     });
   });
 
-  it('should reset provider usage', () => {
-    tracker.trackUsage('provider1', { total: 100 });
-    tracker.resetProviderUsage('provider1');
-    expect(tracker.getProviderUsage('provider1')).toBeUndefined();
-  });
-
-  it('should reset all usage', () => {
-    tracker.trackUsage('provider1', { total: 100 });
-    tracker.trackUsage('provider2', { total: 200 });
+  it('resets one provider independently and clears all providers on a full reset', () => {
+    tracker.trackUsage('first', { total: 8 });
+    tracker.trackUsage('second', { total: 5 });
+    expect(tracker.getProviderIds()).toEqual(['first', 'second']);
+    tracker.resetProviderUsage('first');
+    expect(tracker.getProviderUsage('first')).toBeUndefined();
+    expect(tracker.getProviderUsage('second')?.total).toBe(5);
+    expect(tracker.getProviderIds()).toEqual(['second']);
+    tracker.trackUsage('third', { total: 2 });
     tracker.resetAllUsage();
-    expect(tracker.getProviderIds()).toHaveLength(0);
+    expect(tracker.getProviderIds()).toEqual([]);
   });
 });

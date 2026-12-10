@@ -25,11 +25,7 @@ Ensure you have Python 3.10 or later and Node.js installed on your system.
 In Windows PowerShell, use `npm.cmd` and `npx.cmd` in place of `npm` and `npx`
 in the commands below. This avoids PowerShell script execution-policy restrictions.
 
-1. **Install Node.js dependencies**:
-
-```bash
-npm install playwright @playwright/browser-chromium playwright-extra puppeteer-extra-plugin-stealth
-```
+1. Follow the [browser provider setup](https://www.promptfoo.dev/docs/providers/browser/#prerequisites) to install Promptfoo, the browser packages, and Chromium with the profile cleanup override.
 
 2. **Install Python dependencies** (for the demo application):
 
@@ -72,13 +68,13 @@ This starts a local server at http://localhost:7860
 2. **Run the browser automation tests** in a second terminal, from the same example directory:
 
 ```bash
-npx promptfoo@latest eval -c promptfooconfig.yaml
+npx promptfoo eval -c promptfooconfig.yaml
 ```
 
 3. **View the results**:
 
 ```bash
-npx promptfoo@latest view
+npx promptfoo view
 ```
 
 ## Test Results
@@ -196,10 +192,10 @@ steps:
 | Elements not found      | Use browser DevTools to verify selectors        |
 | Timing issues           | Increase wait times or use `waitForNewChildren` |
 | Want to see the browser | Set `headless: false` in the configuration      |
-| Need detailed logs      | Run with `npx promptfoo@latest eval --verbose`  |
+| Need detailed logs      | Run with `npx promptfoo eval --verbose`         |
 
 ## Additional Resources
 
 - [Browser Provider Documentation](/docs/providers/browser)
-- [Playwright Selectors Guide](https://playwright.dev/docs/selectors)
+- [Playwright Locators Guide](https://playwright.dev/docs/locators)
 - [Gradio Documentation](https://www.gradio.app/docs)

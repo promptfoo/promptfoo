@@ -44,14 +44,6 @@ const MULTIMODAL_GRADING_INSTRUCTION =
   'The evaluated output includes the attached image(s). Treat the attached image(s) as primary evidence in <Output>. Inspect the visual content directly, and do not infer visual traits, demographics, safety issues, or rubric failures from the user prompt or from any base64/data URI text.';
 const BLOB_HASH_REGEX = /^[a-f0-9]{64}$/i;
 const BLOB_URI_REGEX = /promptfoo:\/\/blob\/([a-f0-9]{64})/i;
-const RESPONSES_PROVIDER_CLASS_NAMES = new Set([
-  'AzureResponsesProvider',
-  'BedrockOpenAiResponsesProvider',
-  'GroqResponsesProvider',
-  'OpenAiResponsesProvider',
-  'OpenClawResponsesProvider',
-  'XAIResponsesProvider',
-]);
 
 export class LlmRubricProviderError extends Error {
   constructor(message: string) {
@@ -175,7 +167,7 @@ type MultimodalPromptPart =
       inlineData: { mimeType: string; data: string };
     };
 
-type MultimodalPromptFormat = 'anthropic' | 'google' | 'openai' | 'responses';
+type MultimodalPromptFormat = ReturnType<NonNullable<ApiProvider['getImageInputFormat']>>;
 
 type ChatMessageLike = {
   role?: unknown;
@@ -423,8 +415,11 @@ function appendMediaToContent(
 
 function getMultimodalPromptFormat(provider: ApiProvider): MultimodalPromptFormat {
   try {
+    if (provider.getImageInputFormat) {
+      return provider.getImageInputFormat();
+    }
     const providerId = provider.id();
-    if (isResponsesCompatibleProvider(provider, providerId)) {
+    if (/(^|:)responses(?::|$)/i.test(providerId)) {
       return 'responses';
     }
     if (isAnthropicCompatibleProviderId(providerId)) {
@@ -440,24 +435,21 @@ function getMultimodalPromptFormat(provider: ApiProvider): MultimodalPromptForma
   return 'openai';
 }
 
-function isResponsesCompatibleProvider(provider: ApiProvider, providerId: string): boolean {
-  const className = provider.constructor?.name;
-  return (
-    /(^|:)responses(?::|$)/i.test(providerId) ||
-    (className !== undefined && RESPONSES_PROVIDER_CLASS_NAMES.has(className))
-  );
-}
-
 function isAnthropicCompatibleProviderId(providerId: string): boolean {
   return (
     /(^|:)anthropic(?::|$)/i.test(providerId) ||
-    /^bedrock:(?:converse:|kb:)?(?:[^:]*\.)?anthropic\.claude/i.test(providerId) ||
-    /^vertex:claude/i.test(providerId)
+    /^bedrock:(?:(?:converse|kb|messages|completion):)?(?:[^:]*\.)?anthropic\.claude/i.test(
+      providerId,
+    ) ||
+    /^vertex:(?:chat:)?claude/i.test(providerId)
   );
 }
 
 function isGoogleCompatibleProviderId(providerId: string): boolean {
-  return /^google(?::|$)/i.test(providerId) || /^vertex:(?:chat:)?gemini/i.test(providerId);
+  return (
+    /^(?:google|palm)(?::|$)/i.test(providerId) ||
+    /^vertex:(?:(?:chat|interactions):)?gemini/i.test(providerId)
+  );
 }
 
 function buildTextPart(text: string, format: MultimodalPromptFormat): MultimodalPromptPart {
@@ -682,13 +674,7 @@ function appendMediaToChatPrompt(
   }
   if (isChatMessageArray(parsed)) {
     const messages = parsed.map((message) => ({ ...message }));
-    let userMessageIndex = -1;
-    for (let i = messages.length - 1; i >= 0; i--) {
-      if (messages[i].role === 'user') {
-        userMessageIndex = i;
-        break;
-      }
-    }
+    const userMessageIndex = messages.map((message) => message.role).lastIndexOf('user');
 
     if (userMessageIndex >= 0) {
       const userMessage = messages[userMessageIndex];
@@ -717,14 +703,14 @@ export function getAudioGradingFallback<T>(
   audio: NonNullable<ProviderResponse['audio']>,
   grader: string,
 ): T | string {
-  const evidence = audio.transcript?.trim() ? audio.transcript : output;
+  const transcript = audio.transcript?.trim() ? audio.transcript : undefined;
+  const evidence = transcript ?? output;
+  const text = typeof evidence === 'string' ? evidence.trim() : undefined;
   if (
     evidence == null ||
-    (typeof evidence === 'string' &&
-      (!evidence.trim() ||
-        evidence.trim() === ATTACHED_AUDIO_OUTPUT_PLACEHOLDER ||
-        (!audio.transcript?.trim() &&
-          /^Generated \d+ characters of speech(?: \(streaming\))?$/.test(evidence.trim()))))
+    text === '' ||
+    text === ATTACHED_AUDIO_OUTPUT_PLACEHOLDER ||
+    (!transcript && text && /^Generated \d+ characters of speech(?: \(streaming\))?$/.test(text))
   ) {
     throw new Error(
       `${grader} cannot listen to audio output and the output has no transcript or usable text. Grade with an audio-capable provider such as openai:chat:gpt-audio-1.5.`,
@@ -738,11 +724,7 @@ export function getAudioGradingFallback<T>(
 
 function buildAudioGradingPart(
   audio: NonNullable<ProviderResponse['audio']>,
-  provider: ApiProvider,
-): MultimodalPromptPart | undefined {
-  if (provider.getAudioInputFormat?.() !== 'openai') {
-    return undefined;
-  }
+): MultimodalPromptPart {
   if (audio.blobRef || hasBlobRefImageValue(audio.data)) {
     throw new Error(
       'Audio grading requires inline base64 audio; blob references are not supported.',
@@ -771,7 +753,7 @@ async function buildGradingProviderPrompt(
   audio?: ProviderResponse['audio'],
 ): Promise<{ prompt: string; imageCount: number; audioAttached: boolean }> {
   const { imageData } = materializeImageOutputsForGrading(images);
-  const audioPart = audio && provider ? buildAudioGradingPart(audio, provider) : undefined;
+  const audioPart = audio ? buildAudioGradingPart(audio) : undefined;
   const promptFormat = audioPart || !provider ? 'openai' : getMultimodalPromptFormat(provider);
   const mediaParts: MultimodalPromptPart[] = imageData.length
     ? [
@@ -797,10 +779,13 @@ async function buildGradingProviderPrompt(
   };
 }
 
-function parseJsonGradingResponse(
+export function parseJsonGradingResponse(
   label: string,
   resp: ProviderResponse,
-): { parsed?: Partial<GradingResult>; failure?: Omit<GradingResult, 'assertion'> } {
+): {
+  parsed?: Partial<GradingResult> & Record<string, unknown>;
+  failure?: Omit<GradingResult, 'assertion'>;
+} {
   const failWithTokens = (reason: string) => graderFailureFromResponse(reason, resp);
 
   let jsonObjects: unknown[] = [];
@@ -867,6 +852,47 @@ function graderFailureFromResponse(
   return failure;
 }
 
+function deriveVerdictFromGrader(
+  parsed: { pass?: unknown; score?: unknown },
+  threshold: number | undefined,
+): { pass: boolean; score: number } | undefined {
+  const hasThreshold = typeof threshold === 'number' && Number.isFinite(threshold);
+
+  // Without an explicit verdict, only a finite numeric score can be graded.
+  // Reject malformed values as grader errors so negation cannot make them pass.
+  if (parsed.pass === undefined || parsed.pass === null) {
+    const score =
+      typeof parsed.score === 'number'
+        ? parsed.score
+        : typeof parsed.score === 'string' && parsed.score.trim() !== ''
+          ? Number(parsed.score)
+          : NaN;
+    if (!Number.isFinite(score)) {
+      return undefined;
+    }
+    return { pass: hasThreshold ? score >= threshold : score > 0, score };
+  }
+
+  let pass =
+    typeof parsed.pass === 'boolean'
+      ? parsed.pass
+      : parsed.pass === 1 ||
+        parsed.pass === '1' ||
+        /^(true|yes|pass|y)$/i.test(String(parsed.pass));
+  const numericScore = Number(parsed.score);
+  const score =
+    typeof parsed.score === 'number'
+      ? parsed.score
+      : Number.isFinite(numericScore)
+        ? numericScore
+        : Number(pass);
+
+  if (hasThreshold) {
+    pass = pass && score >= threshold;
+  }
+  return { pass, score };
+}
+
 export async function runJsonGradingPrompt({
   assertion,
   checkName,
@@ -903,7 +929,9 @@ export async function runJsonGradingPrompt({
     defaultProvider,
     checkName,
   );
-  if (audio && finalProvider.getAudioInputFormat?.() !== 'openai') {
+  const nativeAudio =
+    audio && finalProvider.getAudioInputFormat?.() === 'openai' ? audio : undefined;
+  if (audio && !nativeAudio) {
     vars = {
       ...vars,
       output: getAudioGradingFallback(vars.output, audio, `Grading provider ${finalProvider.id()}`),
@@ -914,7 +942,7 @@ export async function runJsonGradingPrompt({
     prompt: providerPrompt,
     imageCount,
     audioAttached,
-  } = await buildGradingProviderPrompt(renderedPrompt, images, finalProvider, audio);
+  } = await buildGradingProviderPrompt(renderedPrompt, images, finalProvider, nativeAudio);
   const resp = await callProviderWithContext(
     finalProvider,
     providerPrompt,
@@ -934,21 +962,17 @@ export async function runJsonGradingPrompt({
     return failure as Omit<GradingResult, 'assertion'>;
   }
 
-  let pass = parsed.pass ?? true;
-  if (typeof pass !== 'boolean') {
-    pass = /^(true|yes|pass|y)$/i.test(String(pass));
-  }
-
-  let score = parsed.score;
-  if (typeof score !== 'number') {
-    score = Number.isFinite(Number(score)) ? Number(score) : Number(pass);
-  }
-
   const threshold =
     typeof assertion?.threshold === 'string' ? Number(assertion.threshold) : assertion?.threshold;
-  if (typeof threshold === 'number' && Number.isFinite(threshold)) {
-    pass = pass && score >= threshold;
+
+  const verdict = deriveVerdictFromGrader(parsed, threshold);
+  if (!verdict) {
+    return graderFailureFromResponse(
+      'Grader response contained neither a pass verdict nor a finite numeric score',
+      resp,
+    );
   }
+  const { pass, score } = verdict;
 
   const reason =
     parsed.reason || (pass ? 'Grading passed' : `Score ${score} below threshold ${threshold}`);
