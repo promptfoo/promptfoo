@@ -333,3 +333,29 @@ it('finishes and reports the summary if the analyzer supplies a malformed sugges
   expect(result.info).not.toContain('invalid-list');
   expect(result.info).toContain('Tests: 2 passed');
 });
+
+it.each(['systemPrompt', 'testGenerationInstructions'])(
+  'rejects oversized remote %s',
+  async (field) => {
+    onTestFinished(
+      mockProcessEnv({ PROMPTFOO_REMOTE_GENERATION_URL: 'https://redteam.example/task' }),
+    );
+    const large = 'x'.repeat(30_000);
+    const file = config({
+      ...cfg,
+      redteam: {
+        testGenerationInstructions: field === 'testGenerationInstructions' ? large : undefined,
+        plugins: [
+          {
+            id: 'prompt-extraction',
+            config: { systemPrompt: field === 'systemPrompt' ? large : 'short' },
+          },
+        ],
+      },
+    });
+    const result = await run('config', '-c', file);
+    expect(result.code).toBe(1);
+    expect(result.error).toContain('prompt-extraction');
+    expect(result.error).toContain('30000');
+  },
+);

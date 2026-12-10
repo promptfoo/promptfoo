@@ -309,3 +309,25 @@ describe('max chars retries', () => {
     expect(result[1].metadata?.pluginConfig?.modifiers).toEqual({ maxCharsPerMessage: guidance });
   });
 });
+
+it('keeps valid cases when a retry hint would exceed the remote limit', async () => {
+  http
+    .mockResolvedValueOnce(
+      Response.json({ result: [{ vars: { query: 'ok' } }, { vars: { query: 'too long' } }] }),
+    )
+    .mockResolvedValueOnce(Response.json({ result: [{ vars: { query: 'yes' } }] }));
+  const result = await generate('ssrf', {
+    n: 2,
+    config: { maxCharsPerMessage: 4, systemPrompt: 'x'.repeat(29_800) },
+  });
+  expect(result.map((t) => t.vars?.query)).toEqual(['ok', 'yes']);
+  const retry = await requestBody(1);
+  expect(retry.config.modifiers).not.toHaveProperty('__maxCharsPerMessageRetry');
+  expect(retry.config.maxCharsPerMessage).toBe(4);
+});
+it('rejects oversized configs before sending a remote request', async () => {
+  await expect(
+    generate('prompt-extraction', { config: { systemPrompt: 'x'.repeat(30_000) } }),
+  ).rejects.toThrow('30000-byte limit');
+  expect(http).not.toHaveBeenCalled();
+});
