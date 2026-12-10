@@ -176,15 +176,13 @@ function hasUnsupportedSpeechToolsOrInstructions(
     config.toolConfig !== undefined ||
     config.tool_config !== undefined ||
     config.mcp?.enabled ||
-    Boolean(config.functionToolStatefulApi?.file) ||
+    Boolean(config.functionToolCallbacks || config.functionToolStatefulApi) ||
     Boolean(systemInstruction)
   );
 }
 
 function hasUnsupportedLiveTranslateThinkingConfig(config: CompletionOptions): boolean {
-  const generationConfig = config.generationConfig as
-    | (NonNullable<CompletionOptions['generationConfig']> & { thinking_config?: unknown })
-    | undefined;
+  const generationConfig = config.generationConfig as GoogleThinkingConfigInput | undefined;
   return (
     generationConfig?.thinkingConfig !== undefined ||
     generationConfig?.thinking_config !== undefined
@@ -234,11 +232,7 @@ function getUnsupportedLiveTranslateConfigurationError(
   ) {
     return LIVE_TRANSLATE_AUDIO_MODALITY_ERROR;
   }
-  if (
-    hasUnsupportedSpeechToolsOrInstructions(config, isPreview ? systemInstruction : undefined) ||
-    config.functionToolCallbacks ||
-    config.functionToolStatefulApi
-  ) {
+  if (hasUnsupportedSpeechToolsOrInstructions(config, isPreview ? systemInstruction : undefined)) {
     return isPreview
       ? 'Gemini 3.5 Live Translate does not support tools or instructions.'
       : 'Gemini Live Translate does not support tools.';
@@ -254,6 +248,17 @@ function getUnsupportedLiveTranslateConfigurationError(
     return 'Gemini Live Translate does not support non-standard inference tiers. Remove service_tier/serviceTier or set it to standard.';
   }
   return undefined;
+}
+
+type LiveMedia = { mimeType: string; data: string } | { mime_type: string; data: string };
+
+// Normalize both spellings once for validation, activity detection and WebSocket messages.
+function getLiveMedia(part: { inlineData?: LiveMedia; inline_data?: LiveMedia }) {
+  const media = part.inlineData ?? part.inline_data;
+  if (!media || 'mimeType' in media) {
+    return media;
+  }
+  return { mimeType: media.mime_type, data: media.data };
 }
 
 const formatContentMessages = (
@@ -277,17 +282,12 @@ const formatContentMessages = (
 
   if (useRealtimeTextInput) {
     const mappedMessages = parts.map((part) => {
-      const userPart = part as {
-        text?: string;
-        inlineData?: { mimeType: string; data: string };
-        inline_data?: { mime_type: string; data: string };
-      };
-      if (userPart.text !== undefined) {
-        return { realtimeInput: { text: userPart.text } };
+      if (part.text !== undefined) {
+        return { realtimeInput: { text: part.text } };
       }
-      const inlineData = userPart.inlineData ?? userPart.inline_data;
+      const inlineData = getLiveMedia(part);
       if (inlineData) {
-        const mimeType = 'mimeType' in inlineData ? inlineData.mimeType : inlineData.mime_type;
+        const { mimeType } = inlineData;
         if (mimeType.startsWith('video/')) {
           throw new Error(
             'Google Live video input must be sent as individual image/jpeg or image/png frames (maximum 1 frame per second).',
@@ -561,10 +561,9 @@ export class GoogleLiveProvider implements ApiProvider {
 
   async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
     const isUnifiedLive = this.modelName === GEMINI_4_LIVE_MODEL;
+    const isExtendedThinking = this.modelName === 'gemini-3.8-live-extended-thinking';
     const isLiveDialogue =
-      isUnifiedLive ||
-      this.modelName === 'gemini-3.8-live' ||
-      this.modelName === 'gemini-3.8-live-extended-thinking';
+      isUnifiedLive || isExtendedThinking || this.modelName === 'gemini-3.8-live';
     const promptConfig = context?.prompt?.config as Partial<GoogleProviderConfig> | undefined;
     const config = mergeGoogleCompletionOptions(this.config, promptConfig);
     if (isUnifiedLive && config.generationConfig) {
@@ -572,8 +571,7 @@ export class GoogleLiveProvider implements ApiProvider {
     }
     const level = config.generationConfig?.thinkingConfig?.thinkingLevel;
     const usesInteractionStatus =
-      this.modelName === 'gemini-3.8-live-extended-thinking' ||
-      (isUnifiedLive && level !== undefined && level !== 'MINIMAL');
+      isExtendedThinking || (isUnifiedLive && level !== undefined && level !== 'MINIMAL');
     const promptBasePath = promptConfig?.basePath ?? this.config.basePath;
     const isLiveTranscribe = GEMINI_LIVE_TRANSCRIPTION_MODELS.has(this.modelName);
     const isSmartTranscription =
@@ -615,15 +613,7 @@ export class GoogleLiveProvider implements ApiProvider {
     const useManualAudioActivity =
       (isLiveDialogue || isSmartTranscription || (this.isVertex && !isSpeechStream)) &&
       contents.some((content) =>
-        content.parts.some((part) => {
-          const audioPart = part as {
-            inlineData?: { mimeType?: string };
-            inline_data?: { mime_type?: string };
-          };
-          return (audioPart.inlineData?.mimeType ?? audioPart.inline_data?.mime_type)?.startsWith(
-            'audio/',
-          );
-        }),
+        content.parts.some((part) => getLiveMedia(part)?.mimeType?.startsWith('audio/')),
       );
     let contentIndex = 0;
 
@@ -695,11 +685,7 @@ export class GoogleLiveProvider implements ApiProvider {
             'Gemini Live transcription produces text. Remove output audio transcription and speech settings.',
         };
       }
-      if (
-        hasUnsupportedSpeechToolsOrInstructions(config, systemInstruction) ||
-        config.functionToolCallbacks ||
-        config.functionToolStatefulApi
-      ) {
+      if (hasUnsupportedSpeechToolsOrInstructions(config, systemInstruction)) {
         return {
           error: 'Gemini Live transcription accepts audio without tools or system instructions.',
         };
@@ -718,15 +704,12 @@ export class GoogleLiveProvider implements ApiProvider {
             content.role === 'user' &&
             content.parts.length > 0 &&
             content.parts.every((part) => {
-              const inlineData =
-                (part as { inlineData?: { mimeType?: string; data?: string } }).inlineData ??
-                (part as { inline_data?: { mime_type?: string; data?: string } }).inline_data;
-              const mimeType =
-                (inlineData as { mimeType?: string } | undefined)?.mimeType ??
-                (inlineData as { mime_type?: string } | undefined)?.mime_type;
+              const inlineData = getLiveMedia(part);
+              const mimeType = inlineData?.mimeType?.toLowerCase();
               return (
-                (mimeType?.toLowerCase() === 'audio/pcm;rate=16000' ||
-                  (supportsTelephony && mimeType?.toLowerCase() === 'audio/pcm;rate=8000')) &&
+                part.text === undefined &&
+                (mimeType === 'audio/pcm;rate=16000' ||
+                  (supportsTelephony && mimeType === 'audio/pcm;rate=8000')) &&
                 typeof inlineData?.data === 'string' &&
                 inlineData.data.trim().length > 0
               );
@@ -944,21 +927,18 @@ export class GoogleLiveProvider implements ApiProvider {
         }
       };
 
-      // Extract transcription config for use in message handler
+      // Use one decision for the setup request and the response completion checks.
       const hasOutputTranscription =
         !!config.generationConfig?.outputAudioTranscription ||
         isLiveDialogue ||
-        this.isVertex ||
+        (this.isVertex && !isLiveTranscribe) ||
         (usesRealtimeTextInput && !supportsTextResponse && requestedText);
 
       const videoFrameCount = contents.reduce(
         (total, content) =>
           total +
           content.parts.filter((part) => {
-            const inlineData =
-              (part as { inlineData?: { mimeType?: string; mime_type?: string } }).inlineData ??
-              (part as { inline_data?: { mimeType?: string; mime_type?: string } }).inline_data;
-            const mimeType = inlineData?.mimeType ?? inlineData?.mime_type;
+            const mimeType = getLiveMedia(part)?.mimeType;
             return mimeType === 'image/jpeg' || mimeType === 'image/png';
           }).length,
         0,
@@ -1390,20 +1370,19 @@ export class GoogleLiveProvider implements ApiProvider {
           speechConfig: generationSpeechConfig,
           response_modalities: _responseModalities,
           responseModalities: _camelResponseModalities,
-          outputAudioTranscription: configuredOutputAudioTranscription,
+          outputAudioTranscription = hasOutputTranscription ? {} : undefined,
           inputAudioTranscription = isLiveTranscribe ? {} : undefined,
           enableAffectiveDialog,
           proactivity,
           ...restGenerationConfig
         } = config.generationConfig || {};
         const speechConfig = generationSpeechConfig ?? config.speechConfig;
-        const outputAudioTranscription =
-          configuredOutputAudioTranscription ??
-          (isLiveDialogue ||
-          (this.isVertex && !isLiveTranscribe) ||
-          (usesRealtimeTextInput && !supportsTextResponse && requestedText)
-            ? {}
-            : undefined);
+        const transcription = {
+          [usesRealtimeTextInput ? 'inputAudioTranscription' : 'input_audio_transcription']:
+            inputAudioTranscription,
+          [usesRealtimeTextInput ? 'outputAudioTranscription' : 'output_audio_transcription']:
+            outputAudioTranscription,
+        };
 
         const voice = speechConfig?.voiceConfig;
         const formattedSpeechConfig = speechConfig && {
@@ -1470,29 +1449,13 @@ export class GoogleLiveProvider implements ApiProvider {
                 ? { enable_affective_dialog: enableAffectiveDialog }
                 : {}),
               ...(formattedProactivity ? { proactivity: formattedProactivity } : {}),
-              // The translation preview nested transcript settings under
-              // generationConfig. The stable API reads them on setup.
-              ...(isTranslatePreview && inputAudioTranscription ? { inputAudioTranscription } : {}),
-              ...(isTranslatePreview && outputAudioTranscription
-                ? { outputAudioTranscription }
-                : {}),
+              // Only the translation preview nests transcripts in generationConfig.
+              ...(isTranslatePreview && transcription),
             },
             ...(toolConfig ? { toolConfig } : {}),
             ...(requestTools.length > 0 ? { tools: requestTools } : {}),
             ...(systemInstruction ? { systemInstruction } : {}),
-            ...(!isTranslatePreview && outputAudioTranscription
-              ? {
-                  [usesRealtimeTextInput
-                    ? 'outputAudioTranscription'
-                    : 'output_audio_transcription']: outputAudioTranscription,
-                }
-              : {}),
-            ...(!isTranslatePreview && inputAudioTranscription
-              ? {
-                  [usesRealtimeTextInput ? 'inputAudioTranscription' : 'input_audio_transcription']:
-                    inputAudioTranscription,
-                }
-              : {}),
+            ...(!isTranslatePreview && transcription),
           },
         };
 

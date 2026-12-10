@@ -458,94 +458,75 @@ describe('VertexLiveProvider', () => {
     it.each([
       [
         'google',
-        'generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.',
-        `models/${liveTranscribe}`,
-      ],
-      [
-        'vertex',
-        'aiplatform.googleapis.com/ws/google.cloud.aiplatform.v1.',
-        `projects/adc-project/locations/global/publishers/google/models/${liveTranscribe}`,
-      ],
-    ] as const)('grades only committed speech on %s', async (prefix, endpoint, modelId) => {
-      const config = {
-        generationConfig: { inputAudioTranscription: { languageCodes: ['en-US'] } },
-      };
-      const provider =
-        prefix === 'vertex'
-          ? new VertexLiveProvider(liveTranscribe, { config })
-          : new GoogleLiveProvider(liveTranscribe, { config: { ...config, apiKey: 'test-key' } });
-      const { response: result } = await ws.start(provider, recording);
-      expect(vi.mocked(WebSocket).mock.calls[0][0]).toContain(endpoint);
-      expect(ws.sent()).toEqual([
-        {
-          setup: {
-            model: modelId,
-            generationConfig: { responseModalities: ['TEXT'] },
-            inputAudioTranscription: { languageCodes: ['en-US'] },
-          },
-        },
-        { realtimeInput: { audio: { mimeType: 'audio/pcm;rate=16000', data: 'AAAAAA==' } } },
-        { realtimeInput: { audioStreamEnd: true } },
-      ]);
-      await ws.emit({ serverContent: { interimInputTranscription: { text: 'draft' } } });
-      await ws.emit({ serverContent: { inputTranscription: { text: 'First segment.' } } });
-      await ws.emit({
-        serverContent: {
-          inputTranscription: { text: 'Second segment.' },
-          turnComplete: prefix === 'vertex',
-        },
-        usageMetadata: { promptTokenCount: 100, responseTokenCount: 10, totalTokenCount: 110 },
-      });
-      await vi.advanceTimersByTimeAsync(4_000);
-      await expect(result).resolves.toMatchObject({
-        output: { text: 'First segment.\nSecond segment.' },
-        cost: expect.closeTo((3.5 * 100 + 21 * 10) / 1e6, 10),
-      });
-    });
-
-    it.each([
-      [
-        'google',
+        liveTranscribe,
         'generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.',
         'models/',
       ],
       [
         'vertex',
+        liveTranscribe,
+        'aiplatform.googleapis.com/ws/google.cloud.aiplatform.v1.',
+        'projects/adc-project/locations/global/publishers/google/models/',
+      ],
+      [
+        'google',
+        liveTranscribe1,
+        'generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.',
+        'models/',
+      ],
+      [
+        'vertex',
+        liveTranscribe1,
         'aiplatform.us.rep.googleapis.com/ws/google.cloud.aiplatform.v1.',
         'projects/adc-project/locations/us/publishers/google/models/',
       ],
-    ])(
-      'grades final Transcribe Live 1 segments on %s at 8 kHz',
-      async (prefix, endpoint, modelPrefix) => {
+    ] as const)(
+      'grades only committed speech on %s with %s',
+      async (prefix, model, endpoint, modelPrefix) => {
+        const telephony = model === liveTranscribe1;
+        const mimeType = telephony ? 'audio/pcm;rate=8000' : 'audio/pcm;rate=16000';
+        const config = telephony
+          ? {}
+          : {
+              generationConfig: { inputAudioTranscription: { languageCodes: ['en-US'] } },
+            };
         const provider =
           prefix === 'vertex'
-            ? new VertexLiveProvider(liveTranscribe1, {})
-            : new GoogleLiveProvider(liveTranscribe1, { config: { apiKey: 'test-key' } });
-        const { response } = await ws.start(provider, recording.replace('16000', '8000'));
+            ? new VertexLiveProvider(model, { config })
+            : new GoogleLiveProvider(model, { config: { ...config, apiKey: 'test-key' } });
+        const { response } = await ws.start(
+          provider,
+          recording.replace('audio/pcm;rate=16000', mimeType),
+        );
         expect(vi.mocked(WebSocket).mock.calls[0][0]).toContain(endpoint);
         expect(ws.sent()).toEqual([
           {
             setup: {
-              model: modelPrefix + liveTranscribe1,
+              model: modelPrefix + model,
               generationConfig: { responseModalities: ['TEXT'] },
-              inputAudioTranscription: {},
+              inputAudioTranscription: telephony ? {} : { languageCodes: ['en-US'] },
             },
           },
-          { realtimeInput: { audio: { mimeType: 'audio/pcm;rate=8000', data: 'AAAAAA==' } } },
+          { realtimeInput: { audio: { mimeType, data: 'AAAAAA==' } } },
           { realtimeInput: { audioStreamEnd: true } },
         ]);
         await ws.emit(
-          { serverContent: { inputTranscription: { text: 'First.' } } },
           { serverContent: { interimInputTranscription: { text: 'Draft' } } },
+          { serverContent: { inputTranscription: { text: 'First.' } } },
+          { serverContent: { interimInputTranscription: { text: 'Next draft' } } },
           {
-            serverContent: { inputTranscription: { text: 'Second.' }, turnComplete: true },
+            serverContent: {
+              inputTranscription: { text: 'Second.' },
+              turnComplete: telephony || prefix === 'vertex',
+            },
             usageMetadata: { promptTokenCount: 100, responseTokenCount: 10, totalTokenCount: 110 },
           },
         );
         await vi.advanceTimersByTimeAsync(4_000);
+        const cost = telephony ? (2.5 * 100 + 15 * 10) / 1e6 : (3.5 * 100 + 21 * 10) / 1e6;
         await expect(response).resolves.toMatchObject({
           output: { text: 'First.\nSecond.' },
-          cost: expect.closeTo((2.5 * 100 + 15 * 10) / 1e6, 10),
+          cost: expect.closeTo(cost, 10),
         });
       },
     );

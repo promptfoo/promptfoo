@@ -1,10 +1,10 @@
-# google-live (Gemini 4 Live)
+# google-live (Gemini Live)
 
-Compare the same spoken answers from Gemini 4 Live with and without background reasoning.
+Ask Gemini 4 Live the same questions with and without background reasoning.
 
 ## Run
 
-Set `GOOGLE_API_KEY` or `GEMINI_API_KEY` to your [Google AI Studio API key](https://aistudio.google.com/apikey), then run:
+Set `GOOGLE_API_KEY` or `GEMINI_API_KEY` to your [Google AI Studio API key](https://aistudio.google.com/apikey).
 
 ```bash
 npx promptfoo@latest init --example google-live

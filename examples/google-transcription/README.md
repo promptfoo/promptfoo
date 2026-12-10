@@ -1,6 +1,6 @@
-# google-transcription (Gemini Transcribe 1)
+# google-transcription (Gemini Audio Transcription)
 
-Record a short WAV clip saying “Confirm the meeting on Tuesday.” The two evals send that clip to Google and check the day of the week. Set `GOOGLE_API_KEY` or `GEMINI_API_KEY` to your [Gemini API key](https://aistudio.google.com/apikey).
+Record “Confirm the meeting on Tuesday” as a WAV file. Both evals send the clip to Google and check for “Tuesday.” Set `GOOGLE_API_KEY` or `GEMINI_API_KEY` to your [Gemini API key](https://aistudio.google.com/apikey).
 
 ## Transcribe a recording
 
@@ -15,7 +15,7 @@ The file eval sends inline audio through [Interactions](https://aistudio.google.
 
 ## Stream the same recording
 
-To test the same clip over [Live](https://aistudio.google.com/docs/live-api/live-transcribe), convert it to base64-encoded 8 kHz mono PCM with FFmpeg and OpenSSL.
+For [Live](https://aistudio.google.com/docs/live-api/live-transcribe), use FFmpeg and OpenSSL to encode the clip as base64 8 kHz mono PCM.
 
 ```sh
 ffmpeg -loglevel error -i meeting.wav -ac 1 -ar 8000 -f s16le - | openssl base64 -A > meeting.txt

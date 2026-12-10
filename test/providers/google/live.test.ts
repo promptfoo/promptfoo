@@ -1306,6 +1306,10 @@ describe('GoogleLiveProvider', () => {
 
   it.each([
     [{ text: 'Translate me' }, 'only supports raw PCM audio'],
+    [
+      { text: 'Mixed input', inlineData: { mimeType: 'audio/pcm;rate=16000', data: 'YXVkaW8=' } },
+      'only supports raw PCM audio',
+    ],
     [{ inline_data: { mime_type: 'audio/pcm', data: 'YXVkaW8=' } }, 'audio/pcm;rate=16000'],
     [
       { inline_data: { mime_type: 'audio/pcm;rate=8000', data: 'YXVkaW8=' } },
@@ -1442,6 +1446,7 @@ describe('GoogleLiveProvider', () => {
   const end = { realtimeInput: { audioStreamEnd: true } };
   it.each([
     ['terminates finite PCM', [recording], [audio, end]],
+    ['accepts mixed PCM field spellings', [{ inlineData: recording.inline_data }], [audio, end]],
     [
       'sends text before ending PCM',
       [{ text: 'Transcribe' }, recording],
