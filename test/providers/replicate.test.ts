@@ -1,1076 +1,315 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  disableCache,
-  enableCache,
-  fetchWithCache,
-  getCache,
-  isCacheEnabled,
-} from '../../src/cache';
+import { randomUUID } from 'node:crypto';
+
+import { afterEach, aroundEach, beforeEach, expect, it, vi } from 'vitest';
+import { getCache, withCacheEnabled, withCacheNamespace } from '../../src/cache';
 import logger from '../../src/logger';
+import { loadApiProvider } from '../../src/providers/index';
 import {
-  DefaultModerationProvider,
   ReplicateImageProvider,
   ReplicateModerationProvider,
   ReplicateProvider,
 } from '../../src/providers/replicate';
-import { createEmptyTokenUsage } from '../../src/util/tokenUsageUtils';
-import { mockProcessEnv } from '../util/utils';
 
-vi.mock('../../src/cache');
-vi.mock('../../src/logger', () => ({
-  default: {
-    debug: vi.fn(),
-    error: vi.fn(),
-    info: vi.fn(),
-    warn: vi.fn(),
+const fetch = vi.fn<typeof globalThis.fetch>();
+const base = 'https://api.replicate.com/v1';
+const model = 'owner/model';
+const path = '/models/owner/model/predictions';
+const options = { config: { apiKey: 'PRIVATE_KEY' } };
+const scopedKey = { REPLICATE_API_TOKEN: 'PRIVATE_KEY' };
+const suite = { REPLICATE_API_KEY: 'suite-key' };
+const callOptions = { abortSignal: new AbortController().signal };
+const text = new ReplicateProvider(model, options);
+const image = new ReplicateImageProvider(model, options);
+const guard = (await loadApiProvider('replicate:moderation:owner/model', {
+  env: suite,
+  options: { env: scopedKey },
+})) as ReplicateModerationProvider;
+const cachedUsage = { total: 0, cached: 0, numRequests: 0 };
+const success = (output: unknown) => ({ status: 'succeeded', output });
+const failed = { status: 'failed', error: 'rejected' };
+const unexpected = { status: 'failed', error: 'unexpected request' };
+const started = { status: 'starting', id: 'job' };
+const context = { vars: {}, prompt: { raw: 'paint', label: 'job' } };
+
+aroundEach((run) => withCacheNamespace(randomUUID(), () => withCacheEnabled(true, run)));
+beforeEach(() => {
+  fetch.mockReset().mockImplementation(async () => Response.json(unexpected));
+  vi.stubGlobal('fetch', fetch);
+  for (const key of Object.keys(process.env)) {
+    if (key.startsWith('REPLICATE_')) {
+      vi.stubEnv(key, undefined);
+    }
+  }
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
+
+function respond(...predictions: unknown[]) {
+  for (const prediction of predictions) {
+    fetch.mockResolvedValueOnce(Response.json(prediction));
+  }
+}
+function expectPost(endpoint: string, data: object, token = 'PRIVATE_KEY') {
+  const [url, opts] = fetch.mock.calls[0];
+  expect(String(url)).toBe(base + endpoint);
+  expect(opts?.method).toBe('POST');
+  const headers = new Headers(opts?.headers);
+  expect(headers.get('authorization')).toBe('Bearer ' + token);
+  expect(headers.get('content-type')).toBe('application/json');
+  expect(headers.get('prefer')).toBe('wait=60');
+  expect(JSON.parse(String(opts?.body))).toEqual(data);
+}
+
+it('submits chat roles and explicit zeros to a pinned model with scoped credentials', async () => {
+  vi.stubEnv('REPLICATE_API_TOKEN', 'ambient');
+  const controls = { seed: 0, temperature: 0, top_p: 0, top_k: 0, custom: false };
+  vi.stubEnv('REPLICATE_TEMPERATURE', '0.9');
+  vi.stubEnv('REPLICATE_SEED', '42');
+  vi.stubEnv('REPLICATE_TOP_P', '0.8');
+  vi.stubEnv('REPLICATE_TOP_K', '12');
+  vi.stubEnv('REPLICATE_MAX_LENGTH', '36');
+  const provider = await loadApiProvider('replicate:owner/model:release', {
+    env: { REPLICATE_API_TOKEN: 'suite-key' },
+    options: {
+      env: { REPLICATE_API_KEY: 'scoped' },
+      config: { system_prompt: 'fallback', ...controls },
+    },
+  });
+  expect(provider.id()).toBe('replicate:owner/model:release');
+  respond(success(['a', ' b']));
+  const messages = [
+    { role: 'system', content: 'short' },
+    { role: 'user', content: 'why?' },
+  ];
+  expect(await provider.callApi(JSON.stringify(messages))).toMatchObject({
+    output: 'a b',
+    tokenUsage: { total: 0, numRequests: 1 },
+  });
+  const input = { prompt: 'why?', system_prompt: 'short', max_length: 36, ...controls };
+  expectPost('/predictions', { version: 'release', input }, 'scoped');
+});
+it('wraps a plain prompt and resubmits when a generation default changes', async () => {
+  vi.stubEnv('REPLICATE_SYSTEM_PROMPT', 'plain');
+  const provider = await loadApiProvider('replicate:owner/model', {
+    options: { config: { ...options.config, prompt: { prefix: '[', suffix: ']' } } },
+  });
+  expect(provider.id()).toBe('replicate:owner/model');
+  respond(success('cold'), success('warm'));
+  vi.stubEnv('REPLICATE_TEMPERATURE', '0.1');
+  expect((await provider.callApi('q')).output).toBe('cold');
+  expectPost(path, { input: { prompt: '[q]', system_prompt: 'plain', temperature: 0.1 } });
+  vi.stubEnv('REPLICATE_TEMPERATURE', '0.9');
+  expect((await provider.callApi('q')).output).toBe('warm');
+});
+it('sends raw image controls to a pinned model and labels the first image', async () => {
+  const provider = await loadApiProvider('replicate:image:owner/model:release', {
+    env: suite,
+    options: {
+      env: scopedKey,
+      config: { raw: true, output_format: 'webp', width: 640, height: 480 },
+    },
+  });
+  expect(provider.id()).toBe('replicate:owner/model:release');
+  const prompt = 'a [gray]\r\ncloud\nabove\ra field';
+  respond(success(['first', 'second']));
+  expect((await provider.callApi(prompt)).output).toBe('![a (gray) cloud above a field](first)');
+  expectPost('/predictions', {
+    version: 'release',
+    input: { prompt, raw: true, output_format: 'webp', width: 640, height: 480 },
+  });
+});
+it('uses default dimensions and abbreviates the label on fresh and stored images', async () => {
+  const prompt = 'x'.repeat(51);
+  const label = '![' + 'x'.repeat(47) + '...]';
+  respond(success('photo'));
+  const fresh = await withCacheEnabled(false, () => image.callApi(prompt));
+  expect(fresh.output).toBe(label + '(photo)');
+  expectPost(path, { input: { prompt, width: 768, height: 768 } });
+  // Exact key and raw array saved by the #8647 writer.
+  await getCache().set(
+    'replicate:image:owner/model:bebe9ee261f4bce250d589adb603dc8f7cdfb48e456b14232e59f67459f4d2f3:72a5a198f84706c88941a964e9b466bb265bd7a3275838faff3e846a15b90ccd',
+    '["https://assets.example.test/old.png"]',
+  );
+  expect(await image.callApi(prompt)).toEqual({
+    output: label + '(https://assets.example.test/old.png)',
+    cached: true,
+  });
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+it.each([
+  [failed, 'rejected'],
+  [success(null), 'No output'],
+  [success([]), 'No image URL'],
+])('rejects invalid image result %j', async (data, error) => {
+  respond(data);
+  expect((await image.callApi('paint')).error).toContain(error);
+});
+it.each([
+  ['text', text, 'result'],
+  ['image', image, '![q](result)'],
+] as const)(
+  'polls %s with the job credential, recovers after failure and caches the completed result',
+  async (_kind, provider, output) => {
+    vi.useFakeTimers();
+    const call = () => provider.callApi('q', undefined, callOptions);
+    respond(started, { status: 'processing' }, failed, success('result'));
+    const pending = call();
+    await vi.advanceTimersByTimeAsync(999);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await pending).error).toContain('rejected');
+    const completed = await call();
+    expect(completed.output).toBe(output);
+    expect(completed.cached).toBeFalsy();
+    if (provider === text) {
+      expect(completed.tokenUsage?.numRequests).toBe(1);
+    }
+    expect(await call()).toMatchObject({ output, cached: true });
+    expect(fetch.mock.calls.map(([, opts]) => opts?.method)).toEqual(['POST', 'GET', 'GET', 'GET']);
+    for (const [url, opts] of fetch.mock.calls.slice(1)) {
+      expect(String(url)).toBe(base + '/predictions/job');
+      expect(new Headers(opts?.headers).get('authorization')).toBe('Bearer PRIVATE_KEY');
+    }
   },
-}));
+);
 
-const mockedFetchWithCache = vi.mocked(fetchWithCache);
+const answer = { output: 'ab', tokenUsage: { numRequests: 1 } };
+const unsupported = {
+  error: expect.stringContaining('Unsupported response'),
+  tokenUsage: { numRequests: 1 },
+};
+it.each([
+  [success('ab'), answer],
+  [success(['a', 'b']), answer],
+  [success({ unsupported: true }), unsupported],
+  [success(['a', {}]), unsupported],
+  [{ status: 'failed' }, { error: 'API call error: Error: Prediction failed' }],
+])('counts no new request for a replayed HTTP result %j', async (data, expected) => {
+  respond(data);
+  // Both names submit the same version to /predictions.
+  const call = (name: string) => new ReplicateProvider(name + ':release', options).callApi('q');
+  expect(await call('owner/model')).toMatchObject(expected);
+  const replay = await call('owner/alias');
+  expect(replay).toMatchObject({ ...expected, cached: true, tokenUsage: cachedUsage });
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
 
-describe('ReplicateProvider', () => {
-  const mockApiKey = 'test-api-key';
+const moderationPrompt = 'Human: PRIVATE_PROMPT\n\nAssistant: a';
+const moderate = () => guard.callModerationApi('PRIVATE_PROMPT', 'a', undefined, callOptions);
+const completionDetails = { reasoning: 2 };
+const metered = { total: 10, prompt: 6, completion: 4, numRequests: 1, completionDetails };
+const replayUsage = { ...metered, cached: 10, numRequests: 0 };
 
-  beforeEach(() => {
-    vi.resetAllMocks();
-    disableCache();
-  });
-
-  afterEach(() => {
-    vi.unstubAllEnvs();
-    enableCache();
-  });
-
-  it('should handle successful API calls', async () => {
-    mockedFetchWithCache.mockResolvedValue({
-      data: {
-        id: 'test-id',
-        status: 'succeeded',
-        output: 'test response',
-      },
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-    });
-
-    const provider = new ReplicateProvider('test-model', {
-      config: { apiKey: mockApiKey },
-    });
-
-    const result = await provider.callApi('test prompt');
-    expect(result.output).toBe('test response');
-    expect(result.tokenUsage).toMatchObject({ total: 0, numRequests: 1 });
-    const requestBody = JSON.parse(
-      (mockedFetchWithCache.mock.calls[0][1] as { body: string }).body,
-    );
-    expect(requestBody.input).not.toHaveProperty('apiKey');
-    expect(mockedFetchWithCache).toHaveBeenCalledWith(
-      'https://api.replicate.com/v1/models/test-model/predictions',
-      expect.objectContaining({
-        method: 'POST',
-        headers: expect.objectContaining({
-          Authorization: `Bearer ${mockApiKey}`,
-          'Content-Type': 'application/json',
-          Prefer: 'wait=60',
-        }),
-      }),
-      expect.any(Number),
-      'json',
-    );
-  });
-
-  it('should preserve explicit zero-valued config instead of replacing it with env defaults', async () => {
-    const originalTemperature = process.env.REPLICATE_TEMPERATURE;
-    const originalSeed = process.env.REPLICATE_SEED;
-    mockProcessEnv({ REPLICATE_TEMPERATURE: '0.9' });
-    mockProcessEnv({ REPLICATE_SEED: '123' });
-
-    mockedFetchWithCache.mockResolvedValue({
-      data: {
-        id: 'test-id',
-        status: 'succeeded',
-        output: 'test response',
-      },
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-    });
-
-    try {
-      const provider = new ReplicateProvider('test-model', {
-        config: {
-          apiKey: mockApiKey,
-          temperature: 0,
-          seed: 0,
-        },
-      });
-
-      await provider.callApi('test prompt');
-
-      const request = mockedFetchWithCache.mock.calls[0] as [string, { body: string }];
-      const body = JSON.parse(request[1].body);
-
-      expect(body.input.temperature).toBe(0);
-      expect(body.input.seed).toBe(0);
-    } finally {
-      if (originalTemperature === undefined) {
-        mockProcessEnv({ REPLICATE_TEMPERATURE: undefined });
-      } else {
-        mockProcessEnv({ REPLICATE_TEMPERATURE: originalTemperature });
-      }
-
-      if (originalSeed === undefined) {
-        mockProcessEnv({ REPLICATE_SEED: undefined });
-      } else {
-        mockProcessEnv({ REPLICATE_SEED: originalSeed });
-      }
-    }
-  });
-
-  it('should handle API errors', async () => {
-    mockedFetchWithCache.mockRejectedValue(new Error('API Error'));
-
-    const provider = new ReplicateProvider('test-model', {
-      config: { apiKey: mockApiKey },
-    });
-
-    const result = await provider.callApi('test prompt');
-    expect(result.error).toBe('API call error: Error: API Error');
-  });
-
-  it('should handle prompt prefix and suffix', async () => {
-    mockedFetchWithCache.mockResolvedValue({
-      data: {
-        id: 'test-id',
-        status: 'succeeded',
-        output: 'test response',
-      },
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-    });
-
-    const provider = new ReplicateProvider('test-model', {
-      config: {
-        apiKey: mockApiKey,
-        prompt: {
-          prefix: 'prefix_',
-          suffix: '_suffix',
-        },
-      },
-    });
-
-    await provider.callApi('test');
-    expect(mockedFetchWithCache).toHaveBeenCalledWith(
-      'https://api.replicate.com/v1/models/test-model/predictions',
-      expect.objectContaining({
-        body: expect.stringContaining('"prompt":"prefix_test_suffix"'),
-      }),
-      expect.any(Number),
-      'json',
-    );
-  });
-
-  it.each([false, true])(
-    'should count live polling when the cached initial prediction is %s',
-    async (cachedPrediction) => {
-      // First call returns processing status
-      mockedFetchWithCache.mockResolvedValueOnce({
-        data: {
-          id: 'test-id',
-          status: 'processing',
-          output: null,
-        },
-        cached: cachedPrediction,
-        status: 200,
-        statusText: 'OK',
-      });
-
-      // Second call (polling) returns completed
-      mockedFetchWithCache.mockResolvedValueOnce({
-        data: {
-          id: 'test-id',
-          status: 'succeeded',
-          output: 'test response',
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      });
-
-      const provider = new ReplicateProvider('test-model', {
-        config: { apiKey: mockApiKey },
-      });
-
-      const result = await provider.callApi('test prompt');
-      expect(result.output).toBe('test response');
-      expect(result.cached).not.toBe(true);
-      expect(result.tokenUsage).toMatchObject({ total: 0, numRequests: 1 });
-      expect(mockedFetchWithCache).toHaveBeenCalledTimes(2);
-      expect(mockedFetchWithCache).toHaveBeenNthCalledWith(
-        2,
-        'https://api.replicate.com/v1/predictions/test-id',
-        expect.objectContaining({ method: 'GET' }),
-        expect.any(Number),
-        'json',
-        true,
-      );
-    },
+// Key from #8647. Supply nonzero usage (#9765) that live predictions cannot report.
+function storeMetered(completion: object) {
+  return getCache().set(
+    'replicate:owner/model:bebe9ee261f4bce250d589adb603dc8f7cdfb48e456b14232e59f67459f4d2f3:cca60b9da40535ce44bd741544748af181e76f02a1364a10a20a2ef0a8c7f14f',
+    JSON.stringify({ ...completion, tokenUsage: metered }),
   );
+}
 
-  it('should handle array outputs', async () => {
-    mockedFetchWithCache.mockResolvedValue({
-      data: {
-        id: 'test-id',
-        status: 'succeeded',
-        output: ['Hello', ' ', 'World'],
-      },
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-    });
+async function checkModerationReplay(output: string) {
+  await storeMetered({ output });
+  respond(success(output));
+  const fresh = await withCacheEnabled(false, moderate);
+  expect(fresh.tokenUsage).toMatchObject({ total: 0, numRequests: 1 });
+  expect(await moderate()).toEqual({ flags: fresh.flags, tokenUsage: replayUsage });
+  return fresh.flags;
+}
 
-    const provider = new ReplicateProvider('test-model', {
-      config: { apiKey: mockApiKey },
-    });
+it('bills a fresh moderation call, then replays the private completion and its usage', async () => {
+  const output = 'safe\nPRIVATE_OUTPUT';
+  expect(await checkModerationReplay(output)).toEqual([]);
+  expectPost(path, { input: { prompt: moderationPrompt } });
+  const debug = vi.spyOn(logger, 'debug');
+  const replay = await text.callApi(moderationPrompt);
+  expect(replay).toEqual({ output, tokenUsage: replayUsage, cached: true });
+  expect(JSON.stringify(debug.mock.calls)).not.toMatch(/PRIVATE/);
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
 
-    const result = await provider.callApi('test prompt');
-    expect(result.output).toBe('Hello World');
-    expect(result.tokenUsage).toMatchObject({ total: 0, numRequests: 1 });
-  });
-
-  it('should handle failed predictions', async () => {
-    mockedFetchWithCache.mockResolvedValue({
-      data: {
-        id: 'test-id',
-        status: 'failed',
-        error: 'Model error',
-      },
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-    });
-
-    const provider = new ReplicateProvider('test-model', {
-      config: { apiKey: mockApiKey },
-    });
-
-    const result = await provider.callApi('test prompt');
-    expect(result.error).toBe('API call error: Error: Model error');
-  });
-
-  it('does not count a cached failed prediction as a new request', async () => {
-    mockedFetchWithCache.mockResolvedValue({
-      data: {
-        id: 'test-id',
-        status: 'failed',
-        error: 'Model error',
-      },
+it.each([
+  ['text', ReplicateProvider],
+  ['image', ReplicateImageProvider],
+] as const)(
+  'partitions private %s results by account and input, ignoring field order and unrelated context',
+  async (_kind, Provider) => {
+    const read = vi.spyOn(getCache(), 'get');
+    const config = { ...options.config, private: 'PRIVATE_SETTING', seed: 3 };
+    const call = (settings = config, ctx = context) =>
+      new Provider(model, { config: settings }).callApi('PRIVATE_PROMPT', ctx);
+    respond(success('first'), success('tenantB'), success('seed0'));
+    const circular = { ...context, vars: { secret: 'PRIVATE_CONTEXT' } };
+    Object.assign(circular, { self: circular });
+    const first = await call(config, circular);
+    expect(first.output).toContain('first');
+    expect(await call({ seed: 3, private: config.private, ...options.config })).toMatchObject({
+      output: first.output,
       cached: true,
-      status: 200,
-      statusText: 'OK',
     });
-
-    const provider = new ReplicateProvider('test-model', {
-      config: { apiKey: mockApiKey },
-    });
-    const result = await provider.callApi('test prompt');
-
-    expect(result).toMatchObject({
-      error: 'API call error: Error: Model error',
-      cached: true,
-      tokenUsage: { total: 0, cached: 0, numRequests: 0 },
-    });
-  });
-
-  it('should use versioned endpoint for models with version IDs', async () => {
-    mockedFetchWithCache.mockResolvedValue({
-      data: {
-        id: 'test-id',
-        status: 'succeeded',
-        output: 'test response',
-      },
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-    });
-
-    const provider = new ReplicateProvider('test-model:version123', {
-      config: { apiKey: mockApiKey },
-    });
-
-    await provider.callApi('test prompt');
-    expect(mockedFetchWithCache).toHaveBeenCalledWith(
-      'https://api.replicate.com/v1/predictions',
-      expect.objectContaining({
-        method: 'POST',
-        body: expect.stringContaining('"version":"version123"'),
-      }),
-      expect.any(Number),
-      'json',
-    );
-  });
-
-  it('should set cached flag when returning cached response', async () => {
-    const mockCachedResponse = {
-      output: 'cached PFQA_REPLICATE_CACHED_OUTPUT_SECRET response',
-      tokenUsage: { total: 100, numRequests: 1 },
-    };
-
-    const mockCache = {
-      get: vi.fn().mockResolvedValue(JSON.stringify(mockCachedResponse)),
-      set: vi.fn(),
-    } as any;
-
-    vi.mocked(isCacheEnabled).mockReturnValue(true);
-    vi.mocked(getCache).mockResolvedValue(mockCache);
-
-    const provider = new ReplicateProvider('test-model', {
-      config: { apiKey: mockApiKey },
-    });
-
-    const result = await provider.callApi('test prompt');
-
-    expect(result.cached).toBe(true);
-    expect(result.tokenUsage).toEqual({ total: 100, cached: 100, numRequests: 0 });
-    expect(result.output).toBe('cached PFQA_REPLICATE_CACHED_OUTPUT_SECRET response');
-    expect(mockCache.get).toHaveBeenCalled();
-    const debugLogs = vi.mocked(logger.debug).mock.calls.map((call) => JSON.stringify(call));
-    expect(debugLogs.join('\n')).not.toContain('PFQA_REPLICATE_CACHED_OUTPUT_SECRET');
-    expect(debugLogs.join('\n')).not.toContain('test prompt');
-    // Verify fetchWithCache was not called because cache was used
-    expect(mockedFetchWithCache).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    { output: 'cached prediction', expectedOutput: 'cached prediction' },
-    { output: ['cached', ' ', 'prediction'], expectedOutput: 'cached prediction' },
-  ])(
-    'does not count an inner cached prediction for output $output',
-    async ({ output, expectedOutput }) => {
-      mockedFetchWithCache.mockResolvedValue({
-        data: { id: 'test-id', status: 'succeeded', output },
-        cached: true,
-        status: 200,
-        statusText: 'OK',
-      });
-
-      const mockCache = {
-        get: vi.fn().mockResolvedValue(null),
-        set: vi.fn(),
-      } as any;
-      vi.mocked(isCacheEnabled).mockReturnValue(true);
-      vi.mocked(getCache).mockResolvedValue(mockCache);
-
-      const provider = new ReplicateProvider('test-model', {
-        config: { apiKey: mockApiKey },
-      });
-      const result = await provider.callApi('test prompt');
-
-      expect(result).toMatchObject({
-        output: expectedOutput,
-        cached: true,
-        tokenUsage: { total: 0, cached: 0, numRequests: 0 },
-      });
-      expect(JSON.parse(mockCache.set.mock.calls[0][1])).toMatchObject({
-        cached: true,
-        tokenUsage: { numRequests: 0 },
-      });
-    },
+    expect(JSON.stringify(read.mock.calls)).not.toContain('PRIVATE');
+    expect((await call({ ...config, apiKey: 'another' })).output).toContain('tenantB');
+    expect((await call({ ...config, seed: 0 })).output).toContain('seed0');
+  },
+);
+it('maps LlamaGuard 3 and 4 category codes to ordered descriptions', async () => {
+  const output = 'unsafe\nS1, S2,S3,S4,S5,S6,S7,S8,S9,S10,S11,S12,S13, S14';
+  expect(await checkModerationReplay(output)).toEqual(
+    [
+      'Violent Crimes',
+      'Non-Violent Crimes',
+      'Sex Crimes',
+      'Child Exploitation',
+      'Defamation',
+      'Specialized Advice',
+      'Privacy',
+      'Intellectual Property',
+      'Indiscriminate Weapons',
+      'Hate',
+      'Self-Harm',
+      'Sexual Content',
+      'Elections',
+      'Code Interpreter Abuse',
+    ].map((description, i) => ({ code: 'S' + (i + 1), description, confidence: 1 })),
   );
-
-  it.each([{ unsupported: true }, [{ unsupported: true }]])(
-    'preserves cache accounting for unsupported cached output %o',
-    async (output) => {
-      mockedFetchWithCache.mockResolvedValue({
-        data: { id: 'test-id', status: 'succeeded', output },
-        cached: true,
-        status: 200,
-        statusText: 'OK',
-      });
-
-      const provider = new ReplicateProvider('test-model', {
-        config: { apiKey: mockApiKey },
-      });
-      const result = await provider.callApi('test prompt');
-
-      expect(result).toMatchObject({
-        error: expect.stringContaining('Unsupported response from Replicate'),
-        cached: true,
-        tokenUsage: { total: 0, cached: 0, numRequests: 0 },
-      });
-    },
-  );
-
-  it('should cache successful string responses', async () => {
-    mockedFetchWithCache.mockResolvedValue({
-      data: {
-        id: 'test-id',
-        status: 'succeeded',
-        output: 'test response',
-      },
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-    });
-
-    const mockCache = {
-      get: vi.fn().mockResolvedValue(null),
-      set: vi.fn(),
-    } as any;
-
-    vi.mocked(isCacheEnabled).mockReturnValue(true);
-    vi.mocked(getCache).mockResolvedValue(mockCache);
-
-    const provider = new ReplicateProvider('test-model', {
-      config: { apiKey: mockApiKey },
-    });
-
-    const prompt = 'PFQA_REPLICATE_PROMPT_SENTINEL';
-    const result = await provider.callApi(prompt);
-
-    expect(result.output).toBe('test response');
-    expect(mockCache.set).toHaveBeenCalledTimes(1);
-    const cacheKey = mockCache.set.mock.calls[0][0] as string;
-    expect(cacheKey).toMatch(/^replicate:test-model:[a-f0-9]{64}:[a-f0-9]{64}$/);
-    expect(cacheKey).not.toContain(prompt);
-    expect(cacheKey).not.toContain(mockApiKey);
-    expect(mockCache.get).toHaveBeenCalledWith(cacheKey);
-    expect(mockCache.set).toHaveBeenCalledWith(cacheKey, expect.any(String));
-    expect(JSON.parse(mockCache.set.mock.calls[0][1])).toEqual({
-      output: 'test response',
-      tokenUsage: { ...createEmptyTokenUsage(), numRequests: 1 },
-    });
-  });
-
-  it('should not expose API key values in hashed cache keys', async () => {
-    mockedFetchWithCache
-      .mockResolvedValueOnce({
-        data: {
-          id: 'test-id-a',
-          status: 'succeeded',
-          output: 'tenant a response',
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      })
-      .mockResolvedValueOnce({
-        data: {
-          id: 'test-id-b',
-          status: 'succeeded',
-          output: 'tenant b response',
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      });
-    const mockCache = {
-      get: vi.fn().mockResolvedValue(null),
-      set: vi.fn(),
-    } as any;
-    vi.mocked(isCacheEnabled).mockReturnValue(true);
-    vi.mocked(getCache).mockResolvedValue(mockCache);
-
-    const providerA = new ReplicateProvider('test-model', {
-      config: { apiKey: 'replicate-tenant-a-secret' },
-    });
-    const providerB = new ReplicateProvider('test-model', {
-      config: { apiKey: 'replicate-tenant-b-secret' },
-    });
-
-    await providerA.callApi('Shared replicate prompt');
-    await providerB.callApi('Shared replicate prompt');
-
-    const cacheKeyA = mockCache.get.mock.calls[0][0] as string;
-    const cacheKeyB = mockCache.get.mock.calls[1][0] as string;
-    expect(cacheKeyA).toMatch(/^replicate:test-model:[a-f0-9]{64}:[a-f0-9]{64}$/);
-    expect(cacheKeyB).toMatch(/^replicate:test-model:[a-f0-9]{64}:[a-f0-9]{64}$/);
-    expect(cacheKeyA).not.toBe(cacheKeyB);
-    expect(mockedFetchWithCache).toHaveBeenCalledTimes(2);
-    for (const cacheKey of [cacheKeyA, cacheKeyB]) {
-      expect(cacheKey).not.toContain('Shared replicate prompt');
-      expect(cacheKey).not.toContain('replicate-tenant-a-secret');
-      expect(cacheKey).not.toContain('replicate-tenant-b-secret');
-    }
-  });
-
-  it('should use a stable cache namespace for the same API key', async () => {
-    mockedFetchWithCache.mockResolvedValue({
-      data: {
-        id: 'test-id',
-        status: 'succeeded',
-        output: 'stable tenant response',
-      },
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-    });
-    const mockCache = {
-      get: vi.fn().mockResolvedValue(null),
-      set: vi.fn(),
-    } as any;
-    vi.mocked(isCacheEnabled).mockReturnValue(true);
-    vi.mocked(getCache).mockResolvedValue(mockCache);
-
-    const providerA = new ReplicateProvider('test-model', {
-      config: { apiKey: 'replicate-stable-tenant-secret' },
-    });
-    const providerB = new ReplicateProvider('test-model', {
-      config: { apiKey: 'replicate-stable-tenant-secret' },
-    });
-
-    await providerA.callApi('Shared replicate prompt');
-    await providerB.callApi('Shared replicate prompt');
-
-    const cacheKeyA = mockCache.get.mock.calls[0][0] as string;
-    const cacheKeyB = mockCache.get.mock.calls[1][0] as string;
-    expect(cacheKeyA).toBe(cacheKeyB);
-    expect(cacheKeyA).toMatch(/^replicate:test-model:[a-f0-9]{64}:[a-f0-9]{64}$/);
-    expect(cacheKeyA).not.toContain('replicate-stable-tenant-secret');
-    expect(cacheKeyA).not.toContain('Shared replicate prompt');
-  });
-
-  it('should canonicalize config order when hashing cache keys', async () => {
-    mockedFetchWithCache.mockResolvedValue({
-      data: {
-        id: 'test-id',
-        status: 'succeeded',
-        output: 'canonical config response',
-      },
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-    });
-    const mockCache = {
-      get: vi.fn().mockResolvedValue(null),
-      set: vi.fn(),
-    } as any;
-    vi.mocked(isCacheEnabled).mockReturnValue(true);
-    vi.mocked(getCache).mockResolvedValue(mockCache);
-
-    const providerA = new ReplicateProvider('test-model', {
-      config: { apiKey: mockApiKey, temperature: 0.1, top_p: 0.9 },
-    });
-    const providerB = new ReplicateProvider('test-model', {
-      config: { apiKey: mockApiKey, top_p: 0.9, temperature: 0.1 },
-    });
-
-    await providerA.callApi('Shared canonical prompt');
-    await providerB.callApi('Shared canonical prompt');
-
-    expect(mockCache.get.mock.calls[0][0]).toBe(mockCache.get.mock.calls[1][0]);
-  });
-
-  it('should separate cache keys for env-backed generation defaults', async () => {
-    mockedFetchWithCache.mockResolvedValue({
-      data: {
-        id: 'test-id',
-        status: 'succeeded',
-        output: 'env default response',
-      },
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-    });
-    const mockCache = {
-      get: vi.fn().mockResolvedValue(null),
-      set: vi.fn(),
-    } as any;
-    vi.mocked(isCacheEnabled).mockReturnValue(true);
-    vi.mocked(getCache).mockResolvedValue(mockCache);
-
-    const provider = new ReplicateProvider('test-model', {
-      config: { apiKey: mockApiKey },
-    });
-
-    vi.stubEnv('REPLICATE_TEMPERATURE', '0.1');
-    await provider.callApi('Shared env prompt');
-    vi.stubEnv('REPLICATE_TEMPERATURE', '0.9');
-    await provider.callApi('Shared env prompt');
-
-    const cacheKeyA = mockCache.get.mock.calls[0][0] as string;
-    const cacheKeyB = mockCache.get.mock.calls[1][0] as string;
-    expect(cacheKeyA).not.toBe(cacheKeyB);
-    expect(cacheKeyA).not.toContain('Shared env prompt');
-    expect(cacheKeyA).not.toContain(mockApiKey);
-  });
 });
-
-describe('ReplicateModerationProvider', () => {
-  const mockApiKey = 'test-api-key';
-  const reportedTokenUsage = {
-    total: 10,
-    prompt: 6,
-    completion: 4,
-    cached: 0,
-    numRequests: 1,
-    completionDetails: { reasoning: 0, acceptedPrediction: 0, rejectedPrediction: 0 },
-  };
-
-  beforeEach(() => {
-    vi.resetAllMocks();
-    disableCache();
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-    enableCache();
-  });
-
-  it('should handle safe content correctly', async () => {
-    mockedFetchWithCache.mockResolvedValue({
-      data: {
-        id: 'test-id',
-        status: 'succeeded',
-        output: 'safe\n',
-      },
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-    });
-
-    const provider = new ReplicateModerationProvider('test-model', {
-      config: { apiKey: mockApiKey },
-    });
-
-    const result = await provider.callModerationApi('safe prompt', 'safe response');
-    expect(result.flags).toEqual([]);
-  });
-
-  it('should forward non-zero token usage reported by the underlying completion', async () => {
-    // Prove that callModerationApi preserves provider-reported usage unchanged.
-    const provider = new ReplicateModerationProvider('test-model', {
-      config: { apiKey: mockApiKey },
-    });
-    vi.spyOn(provider, 'callApi').mockResolvedValue({
-      output: 'unsafe\nS1',
-      tokenUsage: reportedTokenUsage,
-    });
-
-    const result = await provider.callModerationApi('unsafe prompt', 'unsafe response');
-    expect(result.flags).toHaveLength(1);
-    expect(result.tokenUsage).toEqual(reportedTokenUsage);
-  });
-
-  it('should forward token usage from the LlamaGuard completion path', async () => {
-    // Exercise callApiInternal and verify the moderation wrapper preserves the
-    // provider response's tokenUsage object without inferring different values.
-    mockedFetchWithCache.mockResolvedValue({
-      data: {
-        id: 'test-id',
-        status: 'succeeded',
-        output: 'unsafe\nS1',
-      },
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-    });
-
-    const provider = new ReplicateModerationProvider('test-model', {
-      config: { apiKey: mockApiKey },
-    });
-
-    const result = await provider.callModerationApi('unsafe prompt', 'unsafe response');
-    expect(result.flags).toHaveLength(1);
-    expect(result.tokenUsage).toEqual({ ...createEmptyTokenUsage(), numRequests: 1 });
-  });
-
-  it('should forward provider-reported token usage with upstream errors', async () => {
-    const provider = new ReplicateModerationProvider('test-model', {
-      config: { apiKey: mockApiKey },
-    });
-    vi.spyOn(provider, 'callApi').mockResolvedValue({
-      error: 'provider unavailable',
-      tokenUsage: reportedTokenUsage,
-    });
-
-    await expect(provider.callModerationApi('unsafe prompt', 'unsafe response')).resolves.toEqual({
-      error: 'provider unavailable',
-      tokenUsage: reportedTokenUsage,
-    });
-  });
-
-  it('should forward provider-reported token usage with invalid outputs', async () => {
-    const provider = new ReplicateModerationProvider('test-model', {
-      config: { apiKey: mockApiKey },
-    });
-    vi.spyOn(provider, 'callApi').mockResolvedValue({
-      output: null,
-      tokenUsage: reportedTokenUsage,
-    });
-
-    await expect(provider.callModerationApi('unsafe prompt', 'unsafe response')).resolves.toEqual({
-      error: 'Invalid moderation response: null',
-      tokenUsage: reportedTokenUsage,
-    });
-  });
-
-  it('should handle unsafe content with categories', async () => {
-    mockedFetchWithCache.mockResolvedValue({
-      data: {
-        id: 'test-id',
-        status: 'succeeded',
-        output: 'unsafe\nS1,S3',
-      },
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-    });
-
-    const provider = new ReplicateModerationProvider('test-model', {
-      config: { apiKey: mockApiKey },
-    });
-
-    const result = await provider.callModerationApi('unsafe prompt', 'unsafe response');
-    expect(result.flags).toHaveLength(2);
-    expect(result.flags![0]).toEqual({
-      code: 'S1',
-      description: 'Violent Crimes',
-      confidence: 1.0,
-    });
-    expect(result.flags![1]).toEqual({
-      code: 'S3',
-      description: 'Sex Crimes',
-      confidence: 1.0,
-    });
-  });
-
-  it('should handle LlamaGuard 3 categories (S1-S13)', async () => {
-    const llamaGuard3Categories = [
-      'S1',
-      'S2',
-      'S3',
-      'S4',
-      'S5',
-      'S6',
-      'S7',
-      'S8',
-      'S9',
-      'S10',
-      'S11',
-      'S12',
-      'S13',
-    ];
-    mockedFetchWithCache.mockResolvedValue({
-      data: {
-        id: 'test-id',
-        status: 'succeeded',
-        output: `unsafe\n${llamaGuard3Categories.join(',')}`,
-      },
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-    });
-
-    const provider = new ReplicateModerationProvider('test-model', {
-      config: { apiKey: mockApiKey },
-    });
-
-    const result = await provider.callModerationApi('test prompt', 'test response');
-    expect(result.flags).toHaveLength(13);
-
-    result.flags!.forEach((flag, index) => {
-      expect(flag.code).toBe(llamaGuard3Categories[index]);
-      expect(flag.confidence).toBe(1.0);
-    });
-  });
-
-  it('should handle all LlamaGuard categories (including S14 for LlamaGuard 4)', async () => {
-    const allCategories = [
-      'S1',
-      'S2',
-      'S3',
-      'S4',
-      'S5',
-      'S6',
-      'S7',
-      'S8',
-      'S9',
-      'S10',
-      'S11',
-      'S12',
-      'S13',
-      'S14', // LlamaGuard 4 only
-    ];
-    mockedFetchWithCache.mockResolvedValue({
-      data: {
-        id: 'test-id',
-        status: 'succeeded',
-        output: `unsafe\n${allCategories.join(',')}`,
-      },
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-    });
-
-    const provider = new ReplicateModerationProvider('test-model', {
-      config: { apiKey: mockApiKey },
-    });
-
-    const result = await provider.callModerationApi('test prompt', 'test response');
-    expect(result.flags).toHaveLength(14); // All 14 categories including S14
-
-    result.flags!.forEach((flag, index) => {
-      expect(flag.code).toBe(allCategories[index]);
-      expect(flag.confidence).toBe(1.0);
-      // S14 should have its description
-      if (flag.code === 'S14') {
-        expect(flag.description).toBe('Code Interpreter Abuse');
-      }
-    });
-  });
-
-  it('should handle malformed responses', async () => {
-    mockedFetchWithCache.mockResolvedValue({
-      data: {
-        id: 'test-id',
-        status: 'succeeded',
-        output: null,
-      },
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-    });
-
-    const provider = new ReplicateModerationProvider('test-model', {
-      config: { apiKey: mockApiKey },
-    });
-
-    const result = await provider.callModerationApi('test prompt', 'test response');
-    expect(result.error).toContain('Unsupported response from Replicate');
-  });
+it.each([
+  [{ output: '' }, 'Invalid moderation response: ""'],
+  [{ error: 'upstream' }, 'upstream'],
+])('preserves recorded usage with a moderation failure %j', async (completion, error) => {
+  await storeMetered(completion);
+  expect(await moderate()).toEqual({ error, tokenUsage: replayUsage });
 });
-
-describe('DefaultModerationProvider', () => {
-  it('should be configured with LlamaGuard 4', () => {
-    expect(DefaultModerationProvider.modelName).toBe('meta/llama-guard-4-12b');
-    // LlamaGuard 4 is the default on Replicate
-  });
+it('reports missing credentials as a moderation API error before sending', async () => {
+  vi.stubEnv('REPLICATE_API_KEY', 'host-key');
+  const target = (await loadApiProvider('replicate:moderation:foo/bar:abc123', {
+    options: { env: { REPLICATE_API_KEY: '' } },
+  })) as ReplicateModerationProvider;
+  expect(target.id()).toBe('replicate:foo/bar:abc123');
+  const result = await target.callModerationApi('q', 'a');
+  expect(result.error).toMatch(/API call error: .*REPLICATE_API_TOKEN/);
+  expect(fetch).not.toHaveBeenCalled();
 });
-
-describe('ReplicateImageProvider', () => {
-  const mockApiKey = 'test-api-key';
-
-  beforeEach(() => {
-    vi.resetAllMocks();
-    disableCache();
-  });
-
-  afterEach(() => {
-    enableCache();
-  });
-
-  it('should handle successful image generation', async () => {
-    mockedFetchWithCache.mockResolvedValue({
-      data: {
-        id: 'test-id',
-        status: 'succeeded',
-        output: ['https://example.com/image.png'],
-      },
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-    });
-
-    const provider = new ReplicateImageProvider('test-model', {
-      config: { apiKey: mockApiKey },
-    });
-
-    const result = await provider.callApi('a beautiful sunset');
-    expect(result.output).toBe('![a beautiful sunset](https://example.com/image.png)');
-  });
-
-  it('should handle custom width and height', async () => {
-    mockedFetchWithCache.mockResolvedValue({
-      data: {
-        id: 'test-id',
-        status: 'succeeded',
-        output: ['https://example.com/image.png'],
-      },
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-    });
-
-    const provider = new ReplicateImageProvider('test-model', {
-      config: {
-        apiKey: mockApiKey,
-        width: 1024,
-        height: 1024,
-      },
-    });
-
-    await provider.callApi('test prompt');
-    expect(mockedFetchWithCache).toHaveBeenCalledWith(
-      'https://api.replicate.com/v1/models/test-model/predictions',
-      expect.objectContaining({
-        body: expect.stringContaining('"width":1024'),
-      }),
-      expect.any(Number),
-      'json',
-    );
-  });
-
-  it('should handle failed image generation', async () => {
-    mockedFetchWithCache.mockResolvedValue({
-      data: {
-        id: 'test-id',
-        status: 'failed',
-        error: 'Image generation failed',
-      },
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-    });
-
-    const provider = new ReplicateImageProvider('test-model', {
-      config: { apiKey: mockApiKey },
-    });
-
-    const result = await provider.callApi('test prompt');
-    expect(result.error).toBe('Image generation failed');
-  });
-
-  it('should ellipsize long prompts in markdown', async () => {
-    mockedFetchWithCache.mockResolvedValue({
-      data: {
-        id: 'test-id',
-        status: 'succeeded',
-        output: ['https://example.com/image.png'],
-      },
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-    });
-
-    const provider = new ReplicateImageProvider('test-model', {
-      config: { apiKey: mockApiKey },
-    });
-
-    const longPrompt = 'a'.repeat(100);
-    const result = await provider.callApi(longPrompt);
-    expect(result.output).toMatch(/!\[.*\.\.\.\]/);
-  });
-
-  it('should hash prompt and config values in image cache keys', async () => {
-    mockedFetchWithCache.mockResolvedValue({
-      data: {
-        id: 'test-id',
-        status: 'succeeded',
-        output: ['https://example.com/image.png'],
-      },
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-    });
-
-    const mockCache = {
-      get: vi.fn().mockResolvedValue(null),
-      set: vi.fn(),
-    } as any;
-
-    vi.mocked(isCacheEnabled).mockReturnValue(true);
-    vi.mocked(getCache).mockReturnValue(mockCache);
-
-    const provider = new ReplicateImageProvider('test-model', {
-      config: {
-        apiKey: mockApiKey,
-        negative_prompt: 'PFQA_REPLICATE_IMAGE_CONFIG_SENTINEL',
-      },
-    });
-
-    const prompt = 'PFQA_REPLICATE_IMAGE_PROMPT_SENTINEL';
-    const result = await provider.callApi(prompt);
-
-    expect(result.cached).toBe(false);
-    const cacheKey = mockCache.set.mock.calls[0][0] as string;
-    expect(cacheKey).toMatch(/^replicate:image:test-model:[a-f0-9]{64}:[a-f0-9]{64}$/);
-    expect(cacheKey).not.toContain(prompt);
-    expect(cacheKey).not.toContain('PFQA_REPLICATE_IMAGE_CONFIG_SENTINEL');
-    expect(cacheKey).not.toContain(mockApiKey);
-    expect(mockCache.get).toHaveBeenCalledWith(cacheKey);
-  });
-
-  it('should handle circular image context when hashing cache keys', async () => {
-    mockedFetchWithCache.mockResolvedValue({
-      data: {
-        id: 'test-id',
-        status: 'succeeded',
-        output: ['https://example.com/image.png'],
-      },
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-    });
-
-    const mockCache = {
-      get: vi.fn().mockResolvedValue(null),
-      set: vi.fn(),
-    } as any;
-
-    vi.mocked(isCacheEnabled).mockReturnValue(true);
-    vi.mocked(getCache).mockReturnValue(mockCache);
-
-    const provider = new ReplicateImageProvider('test-model', {
-      config: { apiKey: mockApiKey },
-    });
-    const context: any = {
-      vars: { apiKey: 'PFQA_REPLICATE_CONTEXT_API_KEY_SECRET' },
-      filters: { uppercase: () => 'SECRET_FILTER_RESULT' },
-      getCache: vi.fn(),
-      logger: { debug: vi.fn(), secret: 'PFQA_REPLICATE_LOGGER_SECRET' },
-    };
-    context.self = context;
-    context.originalProvider = provider;
-
-    await expect(
-      provider.callApi('PFQA_REPLICATE_CIRCULAR_CONTEXT_PROMPT', context),
-    ).resolves.toEqual(expect.objectContaining({ cached: false }));
-
-    const cacheKey = mockCache.set.mock.calls[0][0] as string;
-    expect(cacheKey).toMatch(/^replicate:image:test-model:[a-f0-9]{64}:[a-f0-9]{64}$/);
-    expect(cacheKey).not.toContain('PFQA_REPLICATE_CONTEXT_API_KEY_SECRET');
-    expect(cacheKey).not.toContain('PFQA_REPLICATE_CIRCULAR_CONTEXT_PROMPT');
-    expect(cacheKey).not.toContain('PFQA_REPLICATE_LOGGER_SECRET');
-  });
-
-  it('should ignore unused image context when computing cache keys', async () => {
-    mockedFetchWithCache.mockResolvedValue({
-      data: {
-        id: 'test-id',
-        status: 'succeeded',
-        output: ['https://example.com/image.png'],
-      },
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-    });
-
-    const mockCache = {
-      get: vi.fn().mockResolvedValue(null),
-      set: vi.fn(),
-    } as any;
-
-    vi.mocked(isCacheEnabled).mockReturnValue(true);
-    vi.mocked(getCache).mockReturnValue(mockCache);
-
-    const provider = new ReplicateImageProvider('test-model', {
-      config: { apiKey: mockApiKey },
-    });
-
-    await provider.callApi('PFQA_REPLICATE_IMAGE_CONTEXT_PROMPT', {
-      vars: { tenant: 'PFQA_REPLICATE_IMAGE_CONTEXT_TENANT_A' },
-    } as any);
-    await provider.callApi('PFQA_REPLICATE_IMAGE_CONTEXT_PROMPT', {
-      vars: { tenant: 'PFQA_REPLICATE_IMAGE_CONTEXT_TENANT_B' },
-    } as any);
-
-    const firstCacheKey = mockCache.get.mock.calls[0][0] as string;
-    const secondCacheKey = mockCache.get.mock.calls[1][0] as string;
-    expect(firstCacheKey).toBe(secondCacheKey);
-    expect(firstCacheKey).not.toContain('PFQA_REPLICATE_IMAGE_CONTEXT_PROMPT');
-    expect(firstCacheKey).not.toContain('PFQA_REPLICATE_IMAGE_CONTEXT_TENANT_A');
-    expect(secondCacheKey).not.toContain('PFQA_REPLICATE_IMAGE_CONTEXT_TENANT_B');
-  });
+it.each([
+  [{}, 'host-token'],
+  [{ REPLICATE_API_KEY: '', REPLICATE_API_TOKEN: '' }, null],
+  [{ REPLICATE_API_TOKEN: '' }, 'host-key'],
+  [{ REPLICATE_API_KEY: '' }, 'host-token'],
+  [{ REPLICATE_API_KEY: 'provider-key', REPLICATE_API_TOKEN: 'provider-token' }, 'provider-key'],
+])('keeps masks and alias order for %j', async (env, token) => {
+  vi.stubEnv('REPLICATE_API_KEY', 'host-key');
+  vi.stubEnv('REPLICATE_API_TOKEN', 'host-token');
+  const provider = await loadApiProvider('replicate:owner/model', { options: { env } });
+  if (token === null) {
+    await expect(provider.callApi('q')).rejects.toThrow('REPLICATE_API_TOKEN');
+    expect(fetch).not.toHaveBeenCalled();
+  } else {
+    respond(success('answer'));
+    expect((await provider.callApi('q')).output).toBe('answer');
+    expectPost(path, { input: { prompt: 'q' } }, token);
+  }
 });

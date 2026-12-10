@@ -1,1905 +1,537 @@
-import { type ChildProcess, spawn } from 'child_process';
-import { writeFileSync } from 'fs';
+import { spawn } from 'node:child_process';
+import { existsSync, writeFileSync } from 'node:fs';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 
 import { Command } from 'commander';
-import { afterEach, beforeEach, describe, expect, it, Mock, MockInstance, vi } from 'vitest';
-import {
-  checkModelAuditInstalled as checkModelAuditInstalledFromModelScan,
-  modelScanCommand,
-} from '../../src/commands/modelScan';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { checkModelAuditInstalled, modelScanCommand } from '../../src/commands/modelScan';
+import { getDb } from '../../src/database';
+import { modelAuditsTable } from '../../src/database/tables';
+import { cloudConfig } from '../../src/globalConfig/cloud';
 import logger from '../../src/logger';
-import { checkModelAuditInstalled } from '../../src/util/modelAuditInstall';
-import { mockProcessEnv } from '../util/utils';
+import { runDbMigrations } from '../../src/migrate';
+import ModelAudit from '../../src/models/modelAudit';
+import { getModelAuditCurrentVersion } from '../../src/updates';
+import { fetchWithProxy } from '../../src/util/fetch/index';
+import * as huggingface from '../../src/util/huggingfaceMetadata';
+import {
+  createMockChildProcess,
+  type MockChildProcessOptions,
+  modelAuditInvocation,
+} from '../util/mockChildProcess';
+import { createTempDir, removeTempDir } from '../util/utils';
 
-vi.mock('child_process');
+import type { ModelAuditScanResults } from '../../src/types/modelAudit';
+
+vi.mock('node:child_process');
 vi.mock('../../src/logger');
-vi.mock('../../src/share', () => ({
-  createShareableModelAuditUrl: vi
-    .fn()
-    .mockResolvedValue('https://app.promptfoo.dev/model-audit/test-id'),
-  isModelAuditSharingEnabled: vi.fn().mockReturnValue(false),
-}));
-vi.mock('../../src/globalConfig/cloud', () => ({
-  cloudConfig: {
-    isEnabled: vi.fn().mockReturnValue(false),
-  },
-}));
-vi.mock('../../src/globalConfig/accounts', () => ({
-  getAuthor: vi.fn().mockReturnValue(null),
-}));
-vi.mock('../../src/models/modelAudit', () => ({
-  __esModule: true,
-  default: {
-    create: vi.fn().mockResolvedValue({ id: 'scan-abc-2025-01-01T00:00:00' }),
-    findByRevision: vi.fn().mockResolvedValue(null),
-  },
-}));
-vi.mock('../../src/updates', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    checkModelAuditUpdates: vi.fn().mockResolvedValue(undefined),
-    getModelAuditCurrentVersion: vi.fn().mockResolvedValue('0.2.16'),
-  };
-});
-vi.mock('../../src/util/huggingfaceMetadata', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    isHuggingFaceModel: vi.fn().mockReturnValue(false),
-    getHuggingFaceMetadata: vi.fn().mockResolvedValue(null),
-    parseHuggingFaceModel: vi.fn().mockReturnValue(null),
-  };
-});
+vi.mock('../../src/updates');
+vi.mock('../../src/util/fetch/index');
 
-const SIGNAL_TERMINATIONS: NodeJS.Signals[] = ['SIGTERM', 'SIGINT', 'SIGKILL'];
-const VALID_SCAN_OUTPUT = JSON.stringify({
-  total_checks: 10,
-  passed_checks: 10,
+const clean = {
+  duration: 215,
+  bytes_scanned: 512,
+  files_scanned: 1,
+  total_checks: 1,
+  passed_checks: 1,
   failed_checks: 0,
   has_errors: false,
-  files_scanned: 1,
-  bytes_scanned: 1024,
-  duration: 1000,
   issues: [],
   checks: [],
-});
+};
+const findings: ModelAuditScanResults = {
+  ...clean,
+  issues: [{ severity: 'warning', message: 'Review pickle' }],
+  content_hash: 'fresh',
+};
 
-function createSignalTerminatedProcess(signal: NodeJS.Signals, stdout = ''): ChildProcess {
-  const mockChildProcess = {
-    stdout: {
-      on: vi.fn().mockImplementation(function (event: string, callback: any) {
-        if (event === 'data' && stdout) {
-          callback(Buffer.from(stdout));
-        }
-        return mockChildProcess.stdout;
-      }),
-    },
-    stderr: {
-      on: vi.fn().mockImplementation(function () {
-        return mockChildProcess.stderr;
-      }),
-    },
-    killed: false,
-    kill: vi.fn(),
-    on: vi.fn().mockImplementation(function (event: string, callback: any) {
-      if (event === 'close') {
-        callback(null, signal);
-      }
-      return mockChildProcess;
-    }),
-  } as unknown as ChildProcess;
+const filename = 'model.pkl';
+const installed = vi.mocked(getModelAuditCurrentVersion);
+const upload = vi.mocked(fetchWithProxy);
+const remote = 'https://share.example.com';
+const initialExitCode = process.exitCode;
 
-  return mockChildProcess;
+async function scan(...args: string[]) {
+  const program = new Command().exitOverride().configureOutput({ writeErr: () => {} });
+  modelScanCommand(program);
+  await program.parseAsync(['scan-model', ...args], { from: 'user' });
+  return process.exitCode;
 }
 
-function createProcessClosedWithoutExitCode(stdout = ''): ChildProcess {
-  const mockChildProcess = {
-    stdout: {
-      on: vi.fn().mockImplementation(function (event: string, callback: any) {
-        if (event === 'data' && stdout) {
-          callback(Buffer.from(stdout));
-        }
-        return mockChildProcess.stdout;
-      }),
-    },
-    stderr: {
-      on: vi.fn().mockImplementation(function () {
-        return mockChildProcess.stderr;
-      }),
-    },
-    killed: false,
-    kill: vi.fn(),
-    on: vi.fn().mockImplementation(function (event: string, callback: any) {
-      if (event === 'close') {
-        callback(null, null);
-      }
-      return mockChildProcess;
-    }),
-  } as unknown as ChildProcess;
+const invocation = () => modelAuditInvocation(vi.mocked(spawn).mock.calls[0][1]);
 
-  return mockChildProcess;
+type ScannerReply = Omit<MockChildProcessOptions, 'stdoutData'> & {
+  output?: ModelAuditScanResults | string;
+  interrupt?: boolean;
+};
+
+function scanner({ output, interrupt, ...status }: ScannerReply = {}) {
+  vi.mocked(spawn).mockImplementation((_command, args, options) => {
+    const file = modelAuditInvocation(args).options.output;
+    const bytes = typeof output === 'string' ? output : JSON.stringify(output);
+    if (typeof file === 'string' && bytes !== undefined) {
+      writeFileSync(file, bytes);
+    }
+    if (interrupt) {
+      setImmediate(() => process.emit('SIGINT'));
+    }
+    const stdoutData = options?.stdio === 'inherit' || file ? undefined : bytes;
+    return createMockChildProcess({ stdoutData, ...status });
+  });
 }
 
-async function resetModelScanTestMocks() {
-  vi.clearAllMocks();
-
-  vi.mocked(spawn).mockReset();
-  const { getModelAuditCurrentVersion } = await import('../../src/updates');
-  vi.mocked(getModelAuditCurrentVersion).mockReset();
-  vi.mocked(getModelAuditCurrentVersion).mockResolvedValue('0.2.16');
-
-  const ModelAudit = (await import('../../src/models/modelAudit')).default;
-  vi.mocked(ModelAudit.findByRevision).mockReset();
-  vi.mocked(ModelAudit.findByRevision).mockResolvedValue(null);
-  vi.mocked(ModelAudit.create).mockReset();
-  vi.mocked(ModelAudit.create).mockResolvedValue({ id: 'scan-abc-2025-01-01T00:00:00' } as any);
-
-  const { isHuggingFaceModel, getHuggingFaceMetadata, parseHuggingFaceModel } = await import(
-    '../../src/util/huggingfaceMetadata'
-  );
-  vi.mocked(isHuggingFaceModel).mockReset();
-  vi.mocked(isHuggingFaceModel).mockReturnValue(false);
-  vi.mocked(getHuggingFaceMetadata).mockReset();
-  vi.mocked(getHuggingFaceMetadata).mockResolvedValue(null);
-  vi.mocked(parseHuggingFaceModel).mockReset();
-  vi.mocked(parseHuggingFaceModel).mockReturnValue(null);
+// Parse as the receiving CLI would, leaving unrelated flag order free to change.
+function delegatedArgs() {
+  const [binary, args, options] = vi.mocked(spawn).mock.calls[0];
+  expect(spawn).toHaveBeenCalledTimes(1);
+  expect(binary).toBe('modelaudit');
+  expect(options).toMatchObject({ stdio: 'inherit', env: { PROMPTFOO_DELEGATED: 'true' } });
+  return modelAuditInvocation(args);
 }
 
-describe('modelScanCommand', () => {
-  let program: Command;
-  let mockExit: MockInstance;
+beforeAll(() => runDbMigrations());
+beforeEach(async () => {
+  await (await getDb()).delete(modelAuditsTable);
+  installed.mockResolvedValue('0.2.19');
+  vi.spyOn(cloudConfig, 'isEnabled').mockReturnValue(false);
+  vi.spyOn(cloudConfig, 'getApiHost').mockReturnValue(remote);
+  upload.mockResolvedValue(Response.json({ remoteId: 'remote' }));
+  process.exitCode = 0;
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.resetAllMocks();
+  vi.unstubAllEnvs();
+  process.exitCode = initialExitCode;
+});
 
-  beforeEach(async () => {
-    program = new Command();
-    mockExit = vi.spyOn(process, 'exit').mockImplementation(function () {
-      return undefined as never;
-    });
-    process.exitCode = 0;
-    await resetModelScanTestMocks();
+it('exposes installation status and version via the command module', async () => {
+  expect(await checkModelAuditInstalled()).toEqual({ installed: true, version: '0.2.19' });
+  installed.mockResolvedValue(null);
+  expect(await checkModelAuditInstalled()).toEqual({ installed: false, version: null });
+});
+
+it('blocks scans without paths', async () => {
+  expect(await scan()).toBe(1);
+  expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('No paths'));
+  expect(spawn).not.toHaveBeenCalled();
+});
+
+it('blocks scans without the installed scanner', async () => {
+  installed.mockResolvedValue(null);
+  expect(await scan(filename)).toBe(1);
+  expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('not installed'));
+  expect(spawn).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['--max-file-size', '500MB'],
+  ['--jfrog-api-token', 'test-token'],
+  ['--jfrog-access-token', 'test-token'],
+  ['--registry-uri', 'https://example.com'],
+])('rejects the removed flag %s before starting the scanner', async (flag, value) => {
+  await expect(scan(filename, flag, value)).rejects.toMatchObject({
+    code: 'commander.unknownOption',
   });
+  expect(spawn).not.toHaveBeenCalled();
+});
 
-  afterEach(() => {
-    mockExit.mockRestore();
-    process.exitCode = 0;
-  });
+it.each([
+  ['--format', 'xml'],
+  ['--timeout', '0'],
+  ['--max-size', '500'],
+])('rejects %s %s without starting the scanner', async (flag, value) => {
+  expect(await scan(filename, '--no-write', flag, value)).toBe(1);
+  expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('Invalid model audit options'));
+  expect(spawn).not.toHaveBeenCalled();
+});
 
-  it('should exit if no paths are provided', async () => {
-    // Mock logger.error to capture the output
-    const loggerErrorSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
-
-    // getModelAuditCurrentVersion is already mocked to return '0.2.16' (installed)
-    // Still need spawn mock since Commander may try to execute the command action
-
-    modelScanCommand(program);
-
-    const command = program.commands.find((cmd) => cmd.name() === 'scan-model');
-    command?.configureOutput({
-      writeErr: vi.fn(),
-      writeOut: vi.fn(),
-    });
-    // Parse without path argument - Commander requires paths but the action should handle this
-    try {
-      await command?.parseAsync(['node', 'scan-model']);
-    } catch {
-      // Commander may throw for missing required argument
-    }
-
-    expect(loggerErrorSpy).toHaveBeenCalledWith(
-      'No paths specified. Provide at least one model file or directory to scan.',
-    );
-    // Now uses process.exitCode instead of process.exit()
-    expect(process.exitCode).toBe(1);
-
-    loggerErrorSpy.mockRestore();
-  });
-
-  it('should exit if modelaudit is not installed', async () => {
-    // Mock logger.error to capture the output
-    const loggerErrorSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
-
-    // Mock getModelAuditCurrentVersion to return null (not installed)
-    const { getModelAuditCurrentVersion } = await import('../../src/updates');
-    (getModelAuditCurrentVersion as Mock).mockResolvedValueOnce(null);
-
-    // Mock for fallback spawn check - simulate not installed
-    const versionCheckProcess = {
-      stdout: { on: vi.fn() },
-      killed: false,
-      kill: vi.fn(),
-      on: vi.fn().mockImplementation(function (event: string, callback: any) {
-        if (event === 'error') {
-          callback(new Error('command not found'));
-        }
-        return versionCheckProcess;
-      }),
-    } as unknown as ChildProcess;
-
-    (spawn as unknown as Mock).mockReturnValue(versionCheckProcess);
-
-    modelScanCommand(program);
-
-    const command = program.commands.find((cmd) => cmd.name() === 'scan-model');
-    // Use try/catch because the error in spawn now causes rejection
-    try {
-      await command?.parseAsync(['node', 'scan-model', 'path/to/model']);
-    } catch {
-      // Expected - error event causes rejection
-    }
-
-    expect(loggerErrorSpy).toHaveBeenCalledWith('ModelAudit is not installed.');
-    // Now uses process.exitCode instead of process.exit()
-    expect(process.exitCode).toBe(1);
-
-    loggerErrorSpy.mockRestore();
-  });
-
-  it('should spawn modelaudit process with correct arguments (--no-write mode)', async () => {
-    // getModelAuditCurrentVersion is already mocked to return '0.2.16' (installed)
-    // Using --no-write to test pass-through mode without temp file handling
-
-    const mockChildProcess = {
-      killed: false,
-      kill: vi.fn(),
-      on: vi.fn().mockImplementation(function (event: string, callback: any) {
-        if (event === 'close') {
-          callback(0);
-        }
-        return mockChildProcess;
-      }),
-    } as unknown as ChildProcess;
-
-    (spawn as unknown as Mock).mockReturnValue(mockChildProcess);
-
-    modelScanCommand(program);
-
-    const command = program.commands.find((cmd) => cmd.name() === 'scan-model')!;
-    await command.parseAsync([
-      'node',
-      'scan-model',
-      'path1',
-      'path2',
-      '--blacklist',
-      'pattern1',
-      '--format',
-      'json',
-      '--timeout',
-      '600',
-      '--verbose',
-      '--max-size',
-      '1GB',
-      '--strict',
-      '--dry-run',
-      '--quiet',
-      '--progress',
-      '--no-write', // Skip database save to test pass-through mode
-    ]);
-
-    expect(spawn).toHaveBeenCalledWith(
-      'modelaudit',
-      [
-        'scan',
-        'path1',
-        'path2',
-        '--blacklist',
-        'pattern1',
-        '--format',
-        'json',
-        '--verbose',
-        '--quiet',
-        '--strict',
-        '--progress',
-        '--timeout',
-        '600',
-        '--max-size',
-        '1GB',
-        '--dry-run',
-      ],
-      {
-        stdio: 'inherit',
-        env: {
-          ...process.env,
-          PROMPTFOO_DELEGATED: 'true',
-        },
-      },
-    );
-  });
-
-  it('should pass scanner selection options to modelaudit', async () => {
-    const mockChildProcess = {
-      killed: false,
-      kill: vi.fn(),
-      on: vi.fn().mockImplementation(function (event: string, callback: any) {
-        if (event === 'close') {
-          callback(0);
-        }
-        return mockChildProcess;
-      }),
-    } as unknown as ChildProcess;
-
-    (spawn as unknown as Mock).mockReturnValue(mockChildProcess);
-
-    modelScanCommand(program);
-
-    const command = program.commands.find((cmd) => cmd.name() === 'scan-model')!;
-    await command.parseAsync([
-      'node',
-      'scan-model',
-      'model.pkl',
-      '--scanners',
-      'pickle,tf_savedmodel',
-      '--scanners',
-      'PickleScanner',
-      '--exclude-scanner',
-      'weight_distribution',
-      '--no-write',
-    ]);
-
-    expect(spawn).toHaveBeenCalledWith(
-      'modelaudit',
-      [
-        'scan',
-        'model.pkl',
-        '--format',
-        'text',
-        '--timeout',
-        '300',
-        '--scanners',
-        'pickle,tf_savedmodel',
-        '--scanners',
-        'PickleScanner',
-        '--exclude-scanner',
-        'weight_distribution',
-      ],
-      expect.objectContaining({
-        stdio: 'inherit',
-      }),
-    );
-  });
-
-  it('should keep no-write JSON passthrough output free of promptfoo logs', async () => {
-    const mockChildProcess = {
-      killed: false,
-      kill: vi.fn(),
-      on: vi.fn().mockImplementation(function (event: string, callback: any) {
-        if (event === 'close') {
-          callback(0);
-        }
-        return mockChildProcess;
-      }),
-    } as unknown as ChildProcess;
-
-    (spawn as unknown as Mock).mockReturnValue(mockChildProcess);
-
-    modelScanCommand(program);
-
-    const command = program.commands.find((cmd) => cmd.name() === 'scan-model')!;
-    await command.parseAsync([
-      'node',
-      'scan-model',
-      'model.pkl',
-      '--scanners',
-      'pickle',
-      '--format',
-      'json',
-      '--no-write',
-    ]);
-
-    expect(logger.info).not.toHaveBeenCalledWith(expect.stringContaining('Running model scan on:'));
-  });
-
-  it('should list modelaudit scanners without requiring paths', async () => {
-    const mockChildProcess = {
-      killed: false,
-      kill: vi.fn(),
-      on: vi.fn().mockImplementation(function (event: string, callback: any) {
-        if (event === 'close') {
-          callback(0);
-        }
-        return mockChildProcess;
-      }),
-    } as unknown as ChildProcess;
-
-    (spawn as unknown as Mock).mockReturnValue(mockChildProcess);
-
-    modelScanCommand(program);
-
-    const command = program.commands.find((cmd) => cmd.name() === 'scan-model')!;
-    await command.parseAsync(['node', 'scan-model', '--list-scanners', '--format', 'json']);
-
-    expect(spawn).toHaveBeenCalledWith(
-      'modelaudit',
-      ['scan', '--format', 'json', '--list-scanners'],
-      expect.objectContaining({
-        stdio: 'inherit',
-      }),
-    );
-    expect(process.exitCode).toBe(0);
-  });
-
-  it('should handle modelaudit process error', async () => {
-    // Mock logger.error to capture the output
-    const loggerErrorSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
-
-    // getModelAuditCurrentVersion is already mocked to return '0.2.16' (installed)
-
-    const mockChildProcess = {
-      stdout: {
-        on: vi.fn(),
-      },
-      stderr: {
-        on: vi.fn(),
-      },
-      killed: false,
-      kill: vi.fn(),
-      on: vi.fn().mockImplementation(function (event: string, callback: any) {
-        if (event === 'error') {
-          callback(new Error('spawn error'));
-        }
-        return mockChildProcess;
-      }),
-    } as unknown as ChildProcess;
-
-    (spawn as unknown as Mock).mockReturnValue(mockChildProcess);
-
-    modelScanCommand(program);
-
-    const command = program.commands.find((cmd) => cmd.name() === 'scan-model');
-    // Use try/catch because error event now rejects the promise
-    try {
-      await command?.parseAsync(['node', 'scan-model', 'path/to/model']);
-    } catch {
-      // Expected - error event causes rejection
-    }
-
-    expect(loggerErrorSpy).toHaveBeenCalledWith('Failed to start modelaudit: spawn error');
-    // Now uses process.exitCode instead of process.exit()
-    expect(process.exitCode).toBe(1);
-
-    loggerErrorSpy.mockRestore();
-  });
-
-  it('should handle exit code 1 (scan completed with issues) in --no-write mode', async () => {
-    // getModelAuditCurrentVersion is already mocked to return '0.2.16' (installed)
-    // Using --no-write to test pass-through mode
-
-    const mockChildProcess = {
-      killed: false,
-      kill: vi.fn(),
-      on: vi.fn().mockImplementation(function (event: string, callback: any) {
-        if (event === 'close') {
-          callback(1); // Exit code 1 means issues found but scan completed
-        }
-        return mockChildProcess;
-      }),
-    } as unknown as ChildProcess;
-
-    (spawn as unknown as Mock).mockReturnValue(mockChildProcess);
-
-    modelScanCommand(program);
-
-    const command = program.commands.find((cmd) => cmd.name() === 'scan-model');
-    await command?.parseAsync(['node', 'scan-model', 'path/to/model', '--no-write']);
-
-    // Now uses process.exitCode instead of process.exit()
-    expect(process.exitCode).toBe(1);
-  });
-
-  it('should handle exit code 2 (scan process error) in --no-write mode', async () => {
-    // Mock logger.error to capture the output
-    const loggerErrorSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
-
-    // getModelAuditCurrentVersion is already mocked to return '0.2.16' (installed)
-    // Using --no-write to test pass-through mode
-
-    const mockChildProcess = {
-      killed: false,
-      kill: vi.fn(),
-      on: vi.fn().mockImplementation(function (event: string, callback: any) {
-        if (event === 'close') {
-          callback(2);
-        }
-        return mockChildProcess;
-      }),
-    } as unknown as ChildProcess;
-
-    (spawn as unknown as Mock).mockReturnValue(mockChildProcess);
-
-    modelScanCommand(program);
-
-    const command = program.commands.find((cmd) => cmd.name() === 'scan-model');
-    await command?.parseAsync(['node', 'scan-model', 'path/to/model', '--no-write']);
-
-    expect(loggerErrorSpy).toHaveBeenCalledWith('Model scan process exited with code 2');
-    // Now uses process.exitCode instead of process.exit()
-    expect(process.exitCode).toBe(2);
-
-    loggerErrorSpy.mockRestore();
+it('passes paths, repeated patterns and scan options to the scanner in no-write mode', async () => {
+  scanner();
+  vi.stubEnv('HF_TOKEN', 'test-token');
+  vi.stubEnv('OPENAI_API_KEY', 'test-only');
+  vi.stubEnv('OpenAI_Api_Key', 'test-only');
+  const code = await scan(
+    'small.pkl',
+    'large model.pkl',
+    '--no-write',
+    '--share',
+    '--blacklist',
+    'unsafe',
+    '--blacklist',
+    'untested',
+    '--format',
+    'sarif',
+    '--output',
+    'report.sarif',
+    '--timeout',
+    '600',
+    '--max-size',
+    '1.5 GB',
+    '--sbom',
+    'bom.json',
+    '--verbose',
+    '--strict',
+    '--dry-run',
+    '--quiet',
+    '--progress',
+    '--stream',
+    '--no-cache',
+  );
+  expect(code).toBe(0);
+  const env = vi.mocked(spawn).mock.calls[0][2]?.env;
+  expect(env?.HF_TOKEN).toBe('test-token');
+  for (const key of ['OPENAI_API_KEY', 'OpenAI_Api_Key']) {
+    expect(env?.[key]).toBeUndefined();
+    expect(process.env[key]).toBe('test-only');
+  }
+  expect(delegatedArgs()).toEqual({
+    command: 'scan',
+    paths: ['small.pkl', 'large model.pkl'],
+    options: {
+      blacklist: ['unsafe', 'untested'],
+      format: 'sarif',
+      output: 'report.sarif',
+      timeout: '600',
+      'max-size': '1.5 GB',
+      sbom: 'bom.json',
+      verbose: true,
+      strict: true,
+      'dry-run': true,
+      quiet: true,
+      progress: true,
+      stream: true,
+      'no-cache': true,
+    },
   });
 });
 
-describe('Signal termination handling', () => {
-  let program: Command;
-  let mockExit: MockInstance;
-
-  beforeEach(async () => {
-    program = new Command();
-    mockExit = vi.spyOn(process, 'exit').mockImplementation(function () {
-      return undefined as never;
-    });
-    process.exitCode = 0;
-    await resetModelScanTestMocks();
+it('delegates repeated scanner selection with text and timeout defaults', async () => {
+  scanner();
+  installed.mockResolvedValue('0.2.20');
+  await scan(
+    filename,
+    '--no-write',
+    '--scanners',
+    'pickle,tf_savedmodel',
+    '--scanners',
+    'PickleScanner',
+    '--exclude-scanner',
+    'weight_distribution',
+  );
+  expect(delegatedArgs()).toEqual({
+    command: 'scan',
+    paths: [filename],
+    options: {
+      format: 'text',
+      timeout: '300',
+      scanners: ['pickle,tf_savedmodel', 'PickleScanner'],
+      'exclude-scanner': ['weight_distribution'],
+    },
   });
+});
 
-  afterEach(() => {
-    mockExit.mockRestore();
-    process.exitCode = 0;
-    vi.resetAllMocks();
+it('lists scanners without a path or scan timeout', async () => {
+  scanner();
+  expect(await scan('--list-scanners', '--format', 'json')).toBe(0);
+  expect(delegatedArgs()).toEqual({
+    command: 'scan',
+    paths: [],
+    options: { format: 'json', 'list-scanners': true },
   });
+});
 
-  it.each(SIGNAL_TERMINATIONS)(
-    'fails closed in --no-write mode when modelaudit terminates via %s',
-    async (signal) => {
-      (spawn as unknown as Mock).mockReturnValue(createSignalTerminatedProcess(signal));
+it('passes findings through without contaminating JSON or logging process failure', async () => {
+  scanner({ exitCode: 1, output: findings });
+  expect(await scan(filename, '--no-write', '--scanners', 'pickle', '--format', 'json')).toBe(1);
+  expect(delegatedArgs().options.format).toBe('json');
+  expect(logger.info).not.toHaveBeenCalled();
+  expect(logger.error).not.toHaveBeenCalled();
+  expect(await ModelAudit.count()).toBe(0);
+});
 
-      modelScanCommand(program);
-      const command = program.commands.find((cmd) => cmd.name() === 'scan-model')!;
+it('propagates a fatal scanner exit', async () => {
+  scanner({ exitCode: 2 });
+  expect(await scan(filename, '--no-write')).toBe(2);
+  expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('code 2'));
+});
 
-      await command.parseAsync(['node', 'scan-model', 'model.pkl', '--no-write']);
+it('reports launch failure even if a close event follows', async () => {
+  scanner({ error: new Error('spawn failed'), output: clean });
+  expect(await scan(filename)).toBe(1);
+  expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('spawn failed'));
+  expect(await ModelAudit.count()).toBe(0);
+});
 
-      expect(logger.error).toHaveBeenCalledWith(
-        `Model scan process terminated by signal ${signal}`,
-      );
-      expect(process.exitCode).toBe(1);
+it('forwards a parent interrupt to the running child', async () => {
+  scanner({ interrupt: true, signal: 'SIGINT' });
+  expect(await scan(filename, '--no-write')).toBe(1);
+  expect(vi.mocked(spawn).mock.results[0].value.kill).toHaveBeenCalledWith('SIGINT');
+  expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('SIGINT'));
+});
+
+describe.each([
+  { mode: 'passthrough', args: ['--no-write'], version: '0.2.20', termination: 'SIGTERM' },
+  { mode: 'captured stdout', args: [], version: '0.2.19', termination: 'SIGKILL' },
+  { mode: 'temporary file', args: [], version: '0.2.20', termination: 'SIGINT' },
+] as const)('$mode', ({ args, version, termination }) => {
+  it.each([
+    [termination, termination],
+    [undefined, 'without an exit code'],
+  ] as const)(
+    'rejects clean output after a close with null status and signal %s',
+    async (signal, reason) => {
+      installed.mockResolvedValue(version);
+      scanner({ output: clean, exitCode: null, signal });
+      expect(await scan(filename, ...args)).toBe(1);
+      expect(logger.error).toHaveBeenCalledWith(expect.stringContaining(reason));
+      expect(await ModelAudit.count()).toBe(0);
     },
   );
-
-  it('forwards parent SIGINT to modelaudit as SIGINT', async () => {
-    let closeHandler: ((code: number | null, signal: NodeJS.Signals | null) => void) | undefined;
-    const mockChildProcess = {
-      killed: false,
-      kill: vi.fn(),
-      on: vi.fn().mockImplementation(function (event: string, callback: any) {
-        if (event === 'close') {
-          closeHandler = callback;
-        }
-        return mockChildProcess;
-      }),
-    } as unknown as ChildProcess;
-    (spawn as unknown as Mock).mockReturnValue(mockChildProcess);
-
-    modelScanCommand(program);
-    const command = program.commands.find((cmd) => cmd.name() === 'scan-model')!;
-    const parsePromise = command.parseAsync(['node', 'scan-model', 'model.pkl', '--no-write']);
-
-    await vi.waitFor(() => {
-      expect(closeHandler).toBeDefined();
-    });
-    process.emit('SIGINT');
-    closeHandler?.(null, 'SIGINT');
-    await parsePromise;
-
-    expect(mockChildProcess.kill).toHaveBeenCalledWith('SIGINT');
-    expect(logger.error).toHaveBeenCalledWith('Model scan process terminated by signal SIGINT');
-    expect(process.exitCode).toBe(1);
-  });
-
-  it('fails closed when modelaudit closes without an exit code or signal', async () => {
-    (spawn as unknown as Mock).mockReturnValue(createProcessClosedWithoutExitCode());
-
-    modelScanCommand(program);
-    const command = program.commands.find((cmd) => cmd.name() === 'scan-model')!;
-
-    await command.parseAsync(['node', 'scan-model', 'model.pkl', '--no-write']);
-
-    expect(logger.error).toHaveBeenCalledWith('Model scan process exited without an exit code');
-    expect(process.exitCode).toBe(1);
-  });
-
-  it('fails closed in stdout-capture mode after JSON output when modelaudit closes without an exit code or signal', async () => {
-    (spawn as unknown as Mock).mockReturnValue(
-      createProcessClosedWithoutExitCode(VALID_SCAN_OUTPUT),
-    );
-
-    modelScanCommand(program);
-    const command = program.commands.find((cmd) => cmd.name() === 'scan-model')!;
-    const ModelAudit = (await import('../../src/models/modelAudit')).default;
-
-    await command.parseAsync(['node', 'scan-model', 'model.pkl']);
-
-    expect(logger.error).toHaveBeenCalledWith('Model scan process exited without an exit code');
-    expect(process.exitCode).toBe(1);
-    expect(ModelAudit.create).not.toHaveBeenCalled();
-  });
-
-  it.each(SIGNAL_TERMINATIONS)(
-    'fails closed in stdout-capture mode after JSON output when modelaudit terminates via %s',
-    async (signal) => {
-      (spawn as unknown as Mock).mockReturnValue(
-        createSignalTerminatedProcess(signal, VALID_SCAN_OUTPUT),
-      );
-
-      modelScanCommand(program);
-      const command = program.commands.find((cmd) => cmd.name() === 'scan-model')!;
-      const ModelAudit = (await import('../../src/models/modelAudit')).default;
-
-      await command.parseAsync(['node', 'scan-model', 'model.pkl']);
-
-      expect(logger.error).toHaveBeenCalledWith(
-        `Model scan process terminated by signal ${signal}`,
-      );
-      expect(process.exitCode).toBe(1);
-      expect(ModelAudit.create).not.toHaveBeenCalled();
-    },
-  );
-
-  it.each(SIGNAL_TERMINATIONS)(
-    'fails closed in temp-output mode after JSON output when modelaudit terminates via %s',
-    async (signal) => {
-      const { getModelAuditCurrentVersion } = await import('../../src/updates');
-      vi.mocked(getModelAuditCurrentVersion).mockResolvedValue('0.2.20');
-      (spawn as unknown as Mock).mockImplementation((_command: string, args: string[]) => {
-        const outputFlagIndex = args.indexOf('--output');
-        writeFileSync(args[outputFlagIndex + 1], VALID_SCAN_OUTPUT);
-        return createSignalTerminatedProcess(signal);
-      });
-
-      modelScanCommand(program);
-      const command = program.commands.find((cmd) => cmd.name() === 'scan-model')!;
-      const ModelAudit = (await import('../../src/models/modelAudit')).default;
-
-      await command.parseAsync(['node', 'scan-model', 'model.pkl']);
-
-      expect(logger.error).toHaveBeenCalledWith(
-        `Model scan process terminated by signal ${signal}`,
-      );
-      expect(process.exitCode).toBe(1);
-      expect(ModelAudit.create).not.toHaveBeenCalled();
-    },
-  );
-
-  it('fails closed in temp-output mode after JSON output when modelaudit closes without an exit code or signal', async () => {
-    const { getModelAuditCurrentVersion } = await import('../../src/updates');
-    vi.mocked(getModelAuditCurrentVersion).mockResolvedValue('0.2.20');
-    (spawn as unknown as Mock).mockImplementation((_command: string, args: string[]) => {
-      const outputFlagIndex = args.indexOf('--output');
-      writeFileSync(args[outputFlagIndex + 1], VALID_SCAN_OUTPUT);
-      return createProcessClosedWithoutExitCode();
-    });
-
-    modelScanCommand(program);
-    const command = program.commands.find((cmd) => cmd.name() === 'scan-model')!;
-    const ModelAudit = (await import('../../src/models/modelAudit')).default;
-
-    await command.parseAsync(['node', 'scan-model', 'model.pkl']);
-
-    expect(logger.error).toHaveBeenCalledWith('Model scan process exited without an exit code');
-    expect(process.exitCode).toBe(1);
-    expect(ModelAudit.create).not.toHaveBeenCalled();
-  });
 });
 
-describe('Result verdict handling', () => {
-  let program: Command;
-  let mockExit: MockInstance;
-
-  beforeEach(async () => {
-    program = new Command();
-    mockExit = vi.spyOn(process, 'exit').mockImplementation(function () {
-      return undefined as never;
-    });
-    process.exitCode = 0;
-    await resetModelScanTestMocks();
-  });
-
-  afterEach(() => {
-    mockExit.mockRestore();
-    process.exitCode = 0;
-  });
-
-  it('returns exit code 1 when stdout JSON contains findings even if modelaudit exits 0', async () => {
-    const findingsOutput = JSON.stringify({
-      ...JSON.parse(VALID_SCAN_OUTPUT),
-      has_errors: false,
-      failed_checks: 1,
-      issues: [{ severity: 'critical', message: 'synthetic critical finding' }],
-    });
-    const child = {
-      stdout: {
-        on: vi.fn().mockImplementation(function (event: string, callback: any) {
-          if (event === 'data') {
-            callback(Buffer.from(findingsOutput));
-          }
-        }),
-      },
-      stderr: { on: vi.fn() },
-      killed: false,
-      kill: vi.fn(),
-      on: vi.fn().mockImplementation(function (event: string, callback: any) {
-        if (event === 'close') {
-          callback(0);
-        }
-        return child;
-      }),
-    } as unknown as ChildProcess;
-    (spawn as unknown as Mock).mockReturnValue(child);
-
-    modelScanCommand(program);
-    const command = program.commands.find((cmd) => cmd.name() === 'scan-model')!;
-
-    await command.parseAsync(['node', 'scan-model', 'model.pkl']);
-
-    expect(process.exitCode).toBe(1);
-  });
-
-  it('returns exit code 1 when temp-file JSON contains findings even if modelaudit exits 0', async () => {
-    const { getModelAuditCurrentVersion } = await import('../../src/updates');
-    vi.mocked(getModelAuditCurrentVersion).mockResolvedValue('0.2.20');
-    const findingsOutput = JSON.stringify({
-      ...JSON.parse(VALID_SCAN_OUTPUT),
-      has_errors: false,
-      failed_checks: 1,
-      issues: [{ severity: 'critical', message: 'synthetic critical finding' }],
-    });
-    (spawn as unknown as Mock).mockImplementation((_command: string, args: string[]) => {
-      const outputFlagIndex = args.indexOf('--output');
-      writeFileSync(args[outputFlagIndex + 1], findingsOutput);
-      const child = {
-        killed: false,
-        kill: vi.fn(),
-        on: vi.fn().mockImplementation(function (event: string, callback: any) {
-          if (event === 'close') {
-            callback(0);
-          }
-          return child;
-        }),
-      } as unknown as ChildProcess;
-      return child;
-    });
-
-    modelScanCommand(program);
-    const command = program.commands.find((cmd) => cmd.name() === 'scan-model')!;
-
-    await command.parseAsync(['node', 'scan-model', 'model.pkl']);
-
-    expect(process.exitCode).toBe(1);
-  });
+it('persists critical findings from stdout and fails the command despite a zero scanner exit', async () => {
+  const results: ModelAuditScanResults = {
+    ...clean,
+    issues: [{ severity: 'critical', message: 'unsafe' }],
+  };
+  scanner({ output: results });
+  expect(await scan(filename, '--name', 'Review')).toBe(1);
+  expect(invocation().options.output).toBeUndefined();
+  expect(await ModelAudit.getMany()).toMatchObject([
+    { modelPath: filename, name: 'Review', scannerVersion: '0.2.19', hasErrors: true, results },
+  ]);
 });
 
-describe('Re-scan on version change behavior', () => {
-  let program: Command;
-  let mockExit: MockInstance;
+it.each([
+  [
+    'a failed check',
+    { ...clean, checks: [{ name: 'pickle', status: 'failed', message: 'unsafe' }] },
+  ],
+  ['an operational error', { ...clean, has_errors: true }],
+  ['an error issue', { ...clean, issues: [{ severity: 'error', message: 'unsafe' }] }],
+  ['a nonzero failure count', { ...clean, passed_checks: 0, failed_checks: 1 }],
+] satisfies Array<[string, ModelAuditScanResults]>)(
+  'persists %s from the temporary file despite a zero scanner exit',
+  async (_, results) => {
+    installed.mockResolvedValue('0.2.20');
+    scanner({ output: results });
+    expect(await scan(filename)).toBe(1);
+    const args = delegatedArgs();
+    expect(args.options.format).toBe('json');
+    const file = args.options.output as string;
+    expect(file).toBeDefined();
+    expect(existsSync(path.dirname(file))).toBe(false);
+    expect(await ModelAudit.getMany()).toMatchObject([{ hasErrors: true, results }]);
+  },
+);
 
-  beforeEach(async () => {
-    program = new Command();
-    mockExit = vi.spyOn(process, 'exit').mockImplementation(function () {
-      return undefined as never;
-    });
-    await resetModelScanTestMocks();
-  });
-
-  afterEach(() => {
-    mockExit.mockRestore();
-  });
-
-  it('should re-scan a mutable HuggingFace alias even when the same revision was seen before', async () => {
-    const { isHuggingFaceModel, getHuggingFaceMetadata, parseHuggingFaceModel } = await import(
-      '../../src/util/huggingfaceMetadata'
-    );
-    const ModelAudit = (await import('../../src/models/modelAudit')).default;
-    const { getModelAuditCurrentVersion } = await import('../../src/updates');
-
-    // Mock HuggingFace model detection
-    (isHuggingFaceModel as Mock).mockReturnValue(true);
-    (parseHuggingFaceModel as Mock).mockReturnValue({
-      owner: 'test-owner',
-      repo: 'test-model',
-    });
-    (getHuggingFaceMetadata as Mock).mockResolvedValue({
-      modelId: 'test-owner/test-model',
-      sha: 'abc123',
-      lastModified: '2026-04-27T00:00:00.000Z',
-      siblings: [],
-    });
-
-    // Mock existing scan with same version (0.2.16)
-    (ModelAudit.findByRevision as Mock).mockResolvedValue({
-      id: 'existing-scan-id',
-      scannerVersion: '0.2.16',
-      createdAt: Date.now(),
-    });
-
-    // Mock getModelAuditCurrentVersion to return same version (0.2.16)
-    (getModelAuditCurrentVersion as Mock).mockResolvedValue('0.2.16');
-    (spawn as unknown as Mock).mockReturnValue(createSignalTerminatedProcess('SIGTERM'));
-
-    modelScanCommand(program);
-    const command = program.commands.find((cmd) => cmd.name() === 'scan-model');
-    await command?.parseAsync(['node', 'scan-model', 'hf://test-owner/test-model']);
-
-    // Mutable aliases should not be trusted as a cache hit.
-    expect(mockExit).not.toHaveBeenCalled();
-    expect(spawn).toHaveBeenCalledTimes(1);
-  });
-
-  it('should create a new mutable HuggingFace alias scan when no matching revision exists', async () => {
-    const { isHuggingFaceModel, getHuggingFaceMetadata, parseHuggingFaceModel } = await import(
-      '../../src/util/huggingfaceMetadata'
-    );
-    const ModelAudit = (await import('../../src/models/modelAudit')).default;
-
-    (isHuggingFaceModel as Mock).mockReturnValue(true);
-    (parseHuggingFaceModel as Mock).mockReturnValue({
-      owner: 'test-owner',
-      repo: 'test-model',
-    });
-    (getHuggingFaceMetadata as Mock).mockResolvedValue({
-      modelId: 'test-owner/test-model',
-      sha: 'abc123',
-      lastModified: '2026-04-27T00:00:00.000Z',
-      siblings: [],
-    });
-
-    (ModelAudit.findByRevision as Mock).mockResolvedValue(null);
-
-    const mockScanProcess = {
-      stdout: {
-        on: vi.fn().mockImplementation(function (event: string, callback: any) {
-          if (event === 'data') {
-            callback(Buffer.from(VALID_SCAN_OUTPUT));
-          }
-        }),
-      },
-      stderr: { on: vi.fn() },
-      killed: false,
-      kill: vi.fn(),
-      on: vi.fn().mockImplementation(function (event: string, callback: any) {
-        if (event === 'close') {
-          callback(0);
-        }
-        return mockScanProcess;
-      }),
-    } as unknown as ChildProcess;
-    (spawn as unknown as Mock).mockReturnValue(mockScanProcess);
-
-    modelScanCommand(program);
-    const command = program.commands.find((cmd) => cmd.name() === 'scan-model');
-    await command?.parseAsync(['node', 'scan-model', 'hf://test-owner/test-model']);
-
-    expect(ModelAudit.findByRevision).toHaveBeenCalledWith('test-owner/test-model', 'abc123');
-    expect(ModelAudit.create).toHaveBeenCalledWith(
-      expect.objectContaining({
-        modelId: 'test-owner/test-model',
-        modelSource: 'huggingface',
-        revisionSha: 'abc123',
-      }),
-    );
-  });
-
-  it('should omit the revision SHA when a HuggingFace alias changes during the scan', async () => {
-    const { isHuggingFaceModel, getHuggingFaceMetadata, parseHuggingFaceModel } = await import(
-      '../../src/util/huggingfaceMetadata'
-    );
-    const ModelAudit = (await import('../../src/models/modelAudit')).default;
-
-    (isHuggingFaceModel as Mock).mockReturnValue(true);
-    (parseHuggingFaceModel as Mock).mockReturnValue({
-      owner: 'test-owner',
-      repo: 'test-model',
-    });
-    (getHuggingFaceMetadata as Mock)
-      .mockResolvedValueOnce({
-        modelId: 'test-owner/test-model',
-        sha: 'before-scan',
-        lastModified: '2026-04-27T00:00:00.000Z',
-        siblings: [],
-      })
-      .mockResolvedValueOnce({
-        modelId: 'test-owner/test-model',
-        sha: 'after-scan',
-        lastModified: '2026-04-27T00:01:00.000Z',
-        siblings: [],
-      });
-    (ModelAudit.findByRevision as Mock).mockResolvedValue(null);
-
-    const mockScanProcess = {
-      stdout: {
-        on: vi.fn().mockImplementation(function (event: string, callback: any) {
-          if (event === 'data') {
-            callback(Buffer.from(VALID_SCAN_OUTPUT));
-          }
-        }),
-      },
-      stderr: { on: vi.fn() },
-      killed: false,
-      kill: vi.fn(),
-      on: vi.fn().mockImplementation(function (event: string, callback: any) {
-        if (event === 'close') {
-          callback(0);
-        }
-        return mockScanProcess;
-      }),
-    } as unknown as ChildProcess;
-    (spawn as unknown as Mock).mockReturnValue(mockScanProcess);
-
-    modelScanCommand(program);
-    const command = program.commands.find((cmd) => cmd.name() === 'scan-model');
-    await command?.parseAsync(['node', 'scan-model', 'hf://test-owner/test-model']);
-
-    expect(ModelAudit.create).toHaveBeenCalledWith(
-      expect.objectContaining({
-        modelId: 'test-owner/test-model',
-        modelSource: 'huggingface',
-      }),
-    );
-    expect((ModelAudit.create as Mock).mock.calls[0][0]).not.toHaveProperty('revisionSha');
-  });
-
-  it('should create a new mutable HuggingFace alias scan when content changed', async () => {
-    const { isHuggingFaceModel, getHuggingFaceMetadata, parseHuggingFaceModel } = await import(
-      '../../src/util/huggingfaceMetadata'
-    );
-    const ModelAudit = (await import('../../src/models/modelAudit')).default;
-
-    (isHuggingFaceModel as Mock).mockReturnValue(true);
-    (parseHuggingFaceModel as Mock).mockReturnValue({
-      owner: 'test-owner',
-      repo: 'test-model',
-    });
-    (getHuggingFaceMetadata as Mock).mockResolvedValue({
-      modelId: 'test-owner/test-model',
-      sha: 'abc123',
-      lastModified: '2026-04-27T00:00:00.000Z',
-      siblings: [],
-    });
-
-    const existingAudit = {
-      id: 'existing-scan-id',
-      scannerVersion: '0.2.16',
-      contentHash: 'old-content',
-      createdAt: Date.now(),
-      results: {},
-      save: vi.fn().mockResolvedValue(undefined),
-    };
-    (ModelAudit.findByRevision as Mock).mockResolvedValue(existingAudit);
-
-    const changedScanOutput = JSON.stringify({
-      ...JSON.parse(VALID_SCAN_OUTPUT),
-      content_hash: 'new-content',
-    });
-    const mockScanProcess = {
-      stdout: {
-        on: vi.fn().mockImplementation(function (event: string, callback: any) {
-          if (event === 'data') {
-            callback(Buffer.from(changedScanOutput));
-          }
-        }),
-      },
-      stderr: { on: vi.fn() },
-      killed: false,
-      kill: vi.fn(),
-      on: vi.fn().mockImplementation(function (event: string, callback: any) {
-        if (event === 'close') {
-          callback(0);
-        }
-        return mockScanProcess;
-      }),
-    } as unknown as ChildProcess;
-    (spawn as unknown as Mock).mockReturnValue(mockScanProcess);
-
-    modelScanCommand(program);
-    const command = program.commands.find((cmd) => cmd.name() === 'scan-model');
-    await command?.parseAsync(['node', 'scan-model', 'hf://test-owner/test-model']);
-
-    expect(existingAudit.save).not.toHaveBeenCalled();
-    expect(ModelAudit.create).toHaveBeenCalledTimes(1);
-  });
-
-  it('should reuse an existing mutable HuggingFace alias scan when content hash matches', async () => {
-    const { isHuggingFaceModel, getHuggingFaceMetadata, parseHuggingFaceModel } = await import(
-      '../../src/util/huggingfaceMetadata'
-    );
-    const ModelAudit = (await import('../../src/models/modelAudit')).default;
-
-    (isHuggingFaceModel as Mock).mockReturnValue(true);
-    (parseHuggingFaceModel as Mock).mockReturnValue({
-      owner: 'test-owner',
-      repo: 'test-model',
-    });
-    (getHuggingFaceMetadata as Mock).mockResolvedValue({
-      modelId: 'test-owner/test-model',
-      sha: 'abc123',
-      lastModified: '2026-04-27T00:00:00.000Z',
-      siblings: [],
-    });
-
-    const existingAudit = {
-      id: 'existing-content-scan-id',
-      scannerVersion: '0.2.16',
-      contentHash: 'old-content',
-      createdAt: Date.now(),
-      results: {},
-      save: vi.fn().mockResolvedValue(undefined),
-    };
-    (ModelAudit.findByRevision as Mock)
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce(existingAudit);
-
-    const matchingScanOutput = JSON.stringify({
-      ...JSON.parse(VALID_SCAN_OUTPUT),
-      content_hash: 'old-content',
-    });
-    const mockScanProcess = {
-      stdout: {
-        on: vi.fn().mockImplementation(function (event: string, callback: any) {
-          if (event === 'data') {
-            callback(Buffer.from(matchingScanOutput));
-          }
-        }),
-      },
-      stderr: { on: vi.fn() },
-      killed: false,
-      kill: vi.fn(),
-      on: vi.fn().mockImplementation(function (event: string, callback: any) {
-        if (event === 'close') {
-          callback(0);
-        }
-        return mockScanProcess;
-      }),
-    } as unknown as ChildProcess;
-    (spawn as unknown as Mock).mockReturnValue(mockScanProcess);
-
-    modelScanCommand(program);
-    const command = program.commands.find((cmd) => cmd.name() === 'scan-model');
-    await command?.parseAsync(['node', 'scan-model', 'hf://test-owner/test-model']);
-
-    expect(ModelAudit.findByRevision).toHaveBeenNthCalledWith(1, 'test-owner/test-model', 'abc123');
-    expect(ModelAudit.findByRevision).toHaveBeenNthCalledWith(
-      2,
-      'test-owner/test-model',
-      'abc123',
-      'old-content',
-    );
-    expect(existingAudit.save).toHaveBeenCalledTimes(1);
-    expect(ModelAudit.create).not.toHaveBeenCalled();
-  });
-
-  it('should not reuse a revision match when scanner selection is requested', async () => {
-    const { isHuggingFaceModel, getHuggingFaceMetadata, parseHuggingFaceModel } = await import(
-      '../../src/util/huggingfaceMetadata'
-    );
-    const ModelAudit = (await import('../../src/models/modelAudit')).default;
-
-    (isHuggingFaceModel as Mock).mockReturnValue(true);
-    (parseHuggingFaceModel as Mock).mockReturnValue({
-      owner: 'test-owner',
-      repo: 'test-model',
-    });
-    (getHuggingFaceMetadata as Mock).mockResolvedValue({
-      modelId: 'test-owner/test-model',
-      sha: 'abc123',
-      lastModified: '2026-04-27T00:00:00.000Z',
-      siblings: [],
-    });
-    const existingAudit = {
-      id: 'existing-scan-id',
-      scannerVersion: '0.2.16',
-      createdAt: Date.now(),
-      results: {},
-      save: vi.fn().mockResolvedValue(undefined),
-    };
-    (ModelAudit.findByRevision as Mock).mockResolvedValue(existingAudit);
-
-    const mockScanOutput = JSON.stringify({
-      total_checks: 10,
-      passed_checks: 10,
-      failed_checks: 0,
-      has_errors: false,
-      files_scanned: 1,
-      bytes_scanned: 1024,
-      duration: 1000,
-      issues: [],
-      checks: [],
-    });
-
-    const mockScanProcess = {
-      stdout: {
-        on: vi.fn().mockImplementation(function (event: string, callback: any) {
-          if (event === 'data') {
-            callback(Buffer.from(mockScanOutput));
-          }
-        }),
-      },
-      stderr: { on: vi.fn() },
-      killed: false,
-      kill: vi.fn(),
-      on: vi.fn().mockImplementation(function (event: string, callback: any) {
-        if (event === 'close') {
-          callback(0);
-        }
-        return mockScanProcess;
-      }),
-    } as unknown as ChildProcess;
-
-    (spawn as unknown as Mock).mockReturnValue(mockScanProcess);
-
-    modelScanCommand(program);
-    const command = program.commands.find((cmd) => cmd.name() === 'scan-model');
-    await command?.parseAsync([
-      'node',
-      'scan-model',
-      'hf://test-owner/test-model',
-      '--scanners',
-      'pickle',
-    ]);
-
-    expect(spawn).toHaveBeenCalledTimes(1);
-    const args = (spawn as Mock).mock.calls[0][1] as string[];
-    expect(args).toContain('--scanners');
-    expect(args).toContain('pickle');
-    expect(existingAudit.save).toHaveBeenCalledTimes(1);
-    expect(ModelAudit.create).not.toHaveBeenCalled();
-  });
-
-  it('should not reuse a revision match when the cached scan used scanner selection', async () => {
-    const { isHuggingFaceModel, getHuggingFaceMetadata, parseHuggingFaceModel } = await import(
-      '../../src/util/huggingfaceMetadata'
-    );
-    const ModelAudit = (await import('../../src/models/modelAudit')).default;
-
-    (isHuggingFaceModel as Mock).mockReturnValue(true);
-    (parseHuggingFaceModel as Mock).mockReturnValue({
-      owner: 'test-owner',
-      repo: 'test-model',
-    });
-    (getHuggingFaceMetadata as Mock).mockResolvedValue({
-      modelId: 'test-owner/test-model',
-      sha: 'abc123',
-      lastModified: '2026-04-27T00:00:00.000Z',
-      siblings: [],
-    });
-    const existingAudit = {
-      id: 'filtered-scan-id',
-      scannerVersion: '0.2.16',
-      createdAt: Date.now(),
-      results: {},
-      metadata: {
-        options: {
-          scanners: ['pickle'],
-        },
-      },
-      save: vi.fn().mockResolvedValue(undefined),
-    };
-    (ModelAudit.findByRevision as Mock).mockResolvedValue(existingAudit);
-
-    const mockScanOutput = JSON.stringify({
-      total_checks: 10,
-      passed_checks: 10,
-      failed_checks: 0,
-      has_errors: false,
-      files_scanned: 1,
-      bytes_scanned: 1024,
-      duration: 1000,
-      issues: [],
-      checks: [],
-    });
-
-    const mockScanProcess = {
-      stdout: {
-        on: vi.fn().mockImplementation(function (event: string, callback: any) {
-          if (event === 'data') {
-            callback(Buffer.from(mockScanOutput));
-          }
-        }),
-      },
-      stderr: { on: vi.fn() },
-      killed: false,
-      kill: vi.fn(),
-      on: vi.fn().mockImplementation(function (event: string, callback: any) {
-        if (event === 'close') {
-          callback(0);
-        }
-        return mockScanProcess;
-      }),
-    } as unknown as ChildProcess;
-
-    (spawn as unknown as Mock).mockReturnValue(mockScanProcess);
-
-    modelScanCommand(program);
-    const command = program.commands.find((cmd) => cmd.name() === 'scan-model');
-    await command?.parseAsync(['node', 'scan-model', 'hf://test-owner/test-model']);
-
-    expect(spawn).toHaveBeenCalledTimes(1);
-    const args = (spawn as Mock).mock.calls[0][1] as string[];
-    expect(args).not.toContain('--scanners');
-    expect(args).not.toContain('--exclude-scanner');
-    expect(existingAudit.save).toHaveBeenCalledTimes(1);
-    expect(ModelAudit.create).not.toHaveBeenCalled();
-  });
-
-  it('should re-scan when scanner version has changed', async () => {
-    const { isHuggingFaceModel, getHuggingFaceMetadata, parseHuggingFaceModel } = await import(
-      '../../src/util/huggingfaceMetadata'
-    );
-    const ModelAudit = (await import('../../src/models/modelAudit')).default;
-    const { getModelAuditCurrentVersion } = await import('../../src/updates');
-
-    // Mock HuggingFace model detection
-    (isHuggingFaceModel as Mock).mockReturnValue(true);
-    (parseHuggingFaceModel as Mock).mockReturnValue({
-      owner: 'test-owner',
-      repo: 'test-model',
-    });
-    (getHuggingFaceMetadata as Mock).mockResolvedValue({
-      modelId: 'test-owner/test-model',
-      sha: 'abc123',
-      lastModified: '2026-04-27T00:00:00.000Z',
-      siblings: [],
-    });
-
-    // Mock existing scan with OLD version (0.2.10)
-    const existingAudit = {
-      id: 'existing-scan-id',
-      scannerVersion: '0.2.10',
-      createdAt: Date.now(),
-      results: {},
-      save: vi.fn().mockResolvedValue(undefined),
-    };
-    (ModelAudit.findByRevision as Mock).mockResolvedValue(existingAudit);
-
-    // Mock getModelAuditCurrentVersion to return NEW version 0.2.16
-    (getModelAuditCurrentVersion as Mock).mockResolvedValue('0.2.16');
-
-    // Mock scan process that returns valid JSON
-    const mockScanOutput = JSON.stringify({
-      total_checks: 10,
-      passed_checks: 10,
-      failed_checks: 0,
-      has_errors: false,
-      files_scanned: 5,
-      bytes_scanned: 1024,
-      duration: 1000,
-      issues: [],
-      checks: [],
-    });
-
-    const mockScanProcess = {
-      stdout: {
-        on: vi.fn().mockImplementation(function (event: string, callback: any) {
-          if (event === 'data') {
-            callback(Buffer.from(mockScanOutput));
-          }
-        }),
-      },
-      stderr: { on: vi.fn() },
-      killed: false,
-      kill: vi.fn(),
-      on: vi.fn().mockImplementation(function (event: string, callback: any) {
-        if (event === 'close') {
-          callback(0);
-        }
-        return mockScanProcess;
-      }),
-    } as unknown as ChildProcess;
-
-    (spawn as unknown as Mock).mockReturnValue(mockScanProcess);
-
-    modelScanCommand(program);
-    const command = program.commands.find((cmd) => cmd.name() === 'scan-model');
-    await command?.parseAsync(['node', 'scan-model', 'hf://test-owner/test-model']);
-
-    // Should have called spawn once for the actual scan (proves re-scan was triggered)
-    expect(spawn).toHaveBeenCalledTimes(1);
-    // Note: save() is called after processing results from temp file,
-    // which requires fs mocking that's complex in ESM. The spawn call proves re-scan triggered.
-  });
-
-  it('should re-scan when previous scan has no version info', async () => {
-    const { isHuggingFaceModel, getHuggingFaceMetadata, parseHuggingFaceModel } = await import(
-      '../../src/util/huggingfaceMetadata'
-    );
-    const ModelAudit = (await import('../../src/models/modelAudit')).default;
-    const { getModelAuditCurrentVersion } = await import('../../src/updates');
-
-    // Mock HuggingFace model detection
-    (isHuggingFaceModel as Mock).mockReturnValue(true);
-    (parseHuggingFaceModel as Mock).mockReturnValue({
-      owner: 'test-owner',
-      repo: 'test-model',
-    });
-    (getHuggingFaceMetadata as Mock).mockResolvedValue({
-      modelId: 'test-owner/test-model',
-      sha: 'abc123',
-      lastModified: '2026-04-27T00:00:00.000Z',
-      siblings: [],
-    });
-
-    // Mock existing scan with NO version (null)
-    const existingAudit = {
-      id: 'existing-scan-id',
-      scannerVersion: null,
-      createdAt: Date.now(),
-      results: {},
-      save: vi.fn().mockResolvedValue(undefined),
-    };
-    (ModelAudit.findByRevision as Mock).mockResolvedValue(existingAudit);
-
-    // Mock getModelAuditCurrentVersion to return version 0.2.16
-    (getModelAuditCurrentVersion as Mock).mockResolvedValue('0.2.16');
-
-    // Mock scan process
-    const mockScanOutput = JSON.stringify({
-      total_checks: 10,
-      passed_checks: 10,
-      failed_checks: 0,
-      has_errors: false,
-      files_scanned: 5,
-      bytes_scanned: 1024,
-      duration: 1000,
-      issues: [],
-      checks: [],
-    });
-
-    const mockScanProcess = {
-      stdout: {
-        on: vi.fn().mockImplementation(function (event: string, callback: any) {
-          if (event === 'data') {
-            callback(Buffer.from(mockScanOutput));
-          }
-        }),
-      },
-      stderr: { on: vi.fn() },
-      killed: false,
-      kill: vi.fn(),
-      on: vi.fn().mockImplementation(function (event: string, callback: any) {
-        if (event === 'close') {
-          callback(0);
-        }
-        return mockScanProcess;
-      }),
-    } as unknown as ChildProcess;
-
-    (spawn as unknown as Mock).mockReturnValue(mockScanProcess);
-
-    modelScanCommand(program);
-    const command = program.commands.find((cmd) => cmd.name() === 'scan-model');
-    await command?.parseAsync(['node', 'scan-model', 'hf://test-owner/test-model']);
-
-    // Should have called spawn once for the scan (proves re-scan was triggered)
-    expect(spawn).toHaveBeenCalledTimes(1);
-    // Note: save() is called after processing results from temp file,
-    // which requires fs mocking that's complex in ESM. The spawn call proves re-scan triggered.
-  });
+it.each([
+  ['not JSON', 'Failed to parse'],
+  ['{}', 'Failed to parse'],
+  [' \n\t', 'No output'],
+])('rejects invalid temporary results %j', async (output, message) => {
+  installed.mockResolvedValue('0.2.20');
+  scanner({ output });
+  expect(await scan(filename)).toBe(1);
+  expect(logger.error).toHaveBeenCalledWith(expect.stringContaining(message));
+  expect(await ModelAudit.count()).toBe(0);
 });
 
-describe('checkModelAuditInstalled', () => {
-  it('remains exported from the modelScan command module for compatibility', () => {
-    expect(checkModelAuditInstalledFromModelScan).toBe(checkModelAuditInstalled);
-  });
+it('writes the requested report and keeps informational results clean when temporary cleanup fails', async () => {
+  installed.mockResolvedValue('0.10.0');
+  const results: ModelAuditScanResults = {
+    ...clean,
+    issues: [{ severity: 'info', message: 'étiquette' }],
+  };
+  scanner({ output: results });
+  const dir = createTempDir();
+  onTestFinished(() => removeTempDir(dir));
+  const report = path.join(dir, 'chosen report.json');
+  writeFileSync(report, '{}');
+  vi.spyOn(fs, 'rm').mockRejectedValueOnce(new Error('EPERM'));
+  expect(await scan(filename, '-o', report)).toBe(0);
+  expect(JSON.parse(await fs.readFile(report, 'utf8'))).toEqual(results);
+  expect(logger.error).not.toHaveBeenCalled();
+  const file = delegatedArgs().options.output as string;
+  expect(file).toBeDefined();
+  expect(existsSync(path.dirname(file))).toBe(false);
+  expect(await ModelAudit.getMany()).toMatchObject([{ hasErrors: false, results }]);
 });
 
-describe('Command Options Validation', () => {
-  let program: Command;
-  let mockExit: MockInstance;
-
-  beforeEach(async () => {
-    program = new Command();
-    mockExit = vi.spyOn(process, 'exit').mockImplementation(function () {
-      return undefined as never;
+describe('mutable Hugging Face aliases', () => {
+  const modelId = 'owner/repo';
+  const alias = 'hf://owner/repo';
+  const metadata = { modelId, sha: 'current', lastModified: '2026-01-02', author: 'owner' };
+  async function prior(fields: Partial<Parameters<typeof ModelAudit.create>[0]> = {}) {
+    const row = new ModelAudit({
+      id: 'prior',
+      modelId,
+      modelPath: alias,
+      revisionSha: 'current',
+      scannerVersion: '0.2.19',
+      results: clean,
+      ...fields,
     });
-    await resetModelScanTestMocks();
-  });
-
-  afterEach(() => {
-    mockExit.mockRestore();
-  });
-
-  it('should register only supported CLI options', () => {
-    modelScanCommand(program);
-
-    const command = program.commands.find((cmd) => cmd.name() === 'scan-model');
-    expect(command).toBeDefined();
-
-    const options = command?.options || [];
-    const optionNames = options.map((opt) => opt.long);
-
-    // Valid options that should be present
-    const validOptions = [
-      '--blacklist',
-      '--output',
-      '--format',
-      '--sbom',
-      '--no-write',
-      '--name',
-      '--timeout',
-      '--max-size',
-      '--strict',
-      '--dry-run',
-      '--no-cache',
-      '--quiet',
-      '--progress',
-      '--stream',
-      '--scanners',
-      '--exclude-scanner',
-      '--list-scanners',
-      '--verbose',
-    ];
-
-    validOptions.forEach((option) => {
-      expect(optionNames).toContain(option);
-    });
-
-    // Invalid options that should NOT be present
-    const invalidOptions = [
-      '--registry-uri',
-      '--max-file-size',
-      '--max-total-size',
-      '--jfrog-api-token',
-      '--jfrog-access-token',
-      '--max-download-size',
-      '--cache-dir',
-      '--preview',
-      '--all-files',
-      '--selective',
-      '--scan-and-delete',
-      '--skip-files',
-      '--no-skip-files',
-      '--strict-license',
-      '--no-large-model-support',
-      '--no-progress',
-      '--progress-log',
-      '--progress-format',
-      '--progress-interval',
-    ];
-
-    invalidOptions.forEach((option) => {
-      expect(optionNames).not.toContain(option);
-    });
-  });
-
-  it('should reject obsolete options before the action handler', async () => {
-    modelScanCommand(program);
-
-    const command = program.commands.find((cmd) => cmd.name() === 'scan-model')!;
-    const actionReached = vi.fn();
-    command.hook('preAction', actionReached);
-    command.exitOverride();
-    command.configureOutput({
-      writeErr: vi.fn(),
-      writeOut: vi.fn(),
-    });
-
-    await expect(
-      command.parseAsync(['node', 'scan-model', 'model.pkl', '--max-file-size', '500MB']),
-    ).rejects.toMatchObject({
-      code: 'commander.unknownOption',
-      message: "error: unknown option '--max-file-size'",
-    });
-    expect(actionReached).not.toHaveBeenCalled();
-    expect(spawn).not.toHaveBeenCalled();
-  });
-
-  it('should only pass valid arguments to modelaudit', async () => {
-    // Mock for checkModelAuditInstalled (returns { installed, version })
-    const versionCheckProcess = {
-      stdout: {
-        on: vi.fn().mockImplementation(function (event: string, callback: any) {
-          if (event === 'data') {
-            callback(Buffer.from('modelaudit, version 0.2.16\n'));
-          }
-        }),
-      },
-      on: vi.fn().mockImplementation(function (event: string, callback: any) {
-        if (event === 'close') {
-          callback(0);
-        }
-        return versionCheckProcess;
-      }),
-    } as unknown as ChildProcess;
-
-    const mockScanProcess = {
-      stdout: { on: vi.fn() },
-      stderr: { on: vi.fn() },
-      killed: false,
-      kill: vi.fn(),
-      on: vi.fn().mockImplementation(function (event: string, callback: any) {
-        if (event === 'close') {
-          callback(0);
-        }
-        return mockScanProcess;
-      }),
-    } as unknown as ChildProcess;
-
-    (spawn as unknown as Mock)
-      .mockReturnValueOnce(versionCheckProcess)
-      .mockReturnValueOnce(mockScanProcess);
-
-    modelScanCommand(program);
-    const command = program.commands.find((cmd) => cmd.name() === 'scan-model')!;
-
-    await command.parseAsync([
-      'node',
-      'scan-model',
-      'model.pkl',
-      '--blacklist',
-      'pattern1',
-      '--max-size',
-      '1GB',
-      '--strict',
-      '--dry-run',
-      '--no-cache',
-      '--no-write',
-    ]);
-
-    const spawnCalls = (spawn as Mock).mock.calls;
-    const scanCall = spawnCalls.find((call) => call[1].includes('scan'));
-    expect(scanCall).toBeDefined();
-
-    const args = scanCall![1] as string[];
-
-    // Should contain valid arguments
-    expect(args).toContain('--blacklist');
-    expect(args).toContain('pattern1');
-    expect(args).toContain('--max-size');
-    expect(args).toContain('1GB');
-    expect(args).toContain('--strict');
-    expect(args).toContain('--dry-run');
-    expect(args).toContain('--no-cache');
-
-    // Should NOT contain invalid arguments
-    expect(args).not.toContain('--max-file-size');
-    expect(args).not.toContain('--preview');
-    expect(args).not.toContain('--registry-uri');
-    expect(args).not.toContain('--jfrog-api-token');
-  });
-
-  it('should handle multiple blacklist patterns correctly', async () => {
-    // Mock for checkModelAuditInstalled (returns { installed, version })
-    const versionCheckProcess = {
-      stdout: {
-        on: vi.fn().mockImplementation(function (event: string, callback: any) {
-          if (event === 'data') {
-            callback(Buffer.from('modelaudit, version 0.2.16\n'));
-          }
-        }),
-      },
-      on: vi.fn().mockImplementation(function (event: string, callback: any) {
-        if (event === 'close') {
-          callback(0);
-        }
-        return versionCheckProcess;
-      }),
-    } as unknown as ChildProcess;
-
-    const mockScanProcess = {
-      stdout: { on: vi.fn() },
-      stderr: { on: vi.fn() },
-      killed: false,
-      kill: vi.fn(),
-      on: vi.fn().mockImplementation(function (event: string, callback: any) {
-        if (event === 'close') {
-          callback(0);
-        }
-        return mockScanProcess;
-      }),
-    } as unknown as ChildProcess;
-
-    (spawn as unknown as Mock)
-      .mockReturnValueOnce(versionCheckProcess)
-      .mockReturnValueOnce(mockScanProcess);
-
-    modelScanCommand(program);
-    const command = program.commands.find((cmd) => cmd.name() === 'scan-model')!;
-
-    await command.parseAsync([
-      'node',
-      'scan-model',
-      'model.pkl',
-      '--blacklist',
-      'pattern1',
-      '--blacklist',
-      'pattern2',
-      '--blacklist',
-      'pattern3',
-      '--no-write',
-    ]);
-
-    const spawnCalls = (spawn as Mock).mock.calls;
-    const scanCall = spawnCalls.find((call) => call[1].includes('scan'));
-    const args = scanCall![1] as string[];
-
-    // Should contain all blacklist patterns
-    expect(args).toContain('--blacklist');
-    expect(args).toContain('pattern1');
-    expect(args).toContain('pattern2');
-    expect(args).toContain('pattern3');
-
-    // Should have correct sequence
-    const blacklistIndices = [];
-    for (let i = 0; i < args.length; i++) {
-      if (args[i] === '--blacklist') {
-        blacklistIndices.push(i);
-      }
-    }
-    expect(blacklistIndices).toHaveLength(3);
-    expect(args[blacklistIndices[0] + 1]).toBe('pattern1');
-    expect(args[blacklistIndices[1] + 1]).toBe('pattern2');
-    expect(args[blacklistIndices[2] + 1]).toBe('pattern3');
-  });
-});
-
-describe('Temp file JSON output (CLI UI fix)', () => {
-  let program: Command;
-  let mockExit: MockInstance;
-
-  beforeEach(async () => {
-    program = new Command();
-    mockExit = vi.spyOn(process, 'exit').mockImplementation(function () {
-      return undefined as never;
-    });
-    await resetModelScanTestMocks();
-  });
-
-  afterEach(() => {
-    mockExit.mockRestore();
-    process.exitCode = 0;
-  });
-
-  it('should use inherited stdio when --no-write is specified', async () => {
-    // Mock inherited stdio process (captureOutput: false)
-    const mockChildProcess = {
-      killed: false,
-      kill: vi.fn(),
-      on: vi.fn().mockImplementation(function (event: string, callback: any) {
-        if (event === 'close') {
-          callback(0);
-        }
-        return mockChildProcess;
-      }),
-    } as unknown as ChildProcess;
-
-    (spawn as unknown as Mock).mockReturnValue(mockChildProcess);
-
-    modelScanCommand(program);
-    const command = program.commands.find((cmd) => cmd.name() === 'scan-model')!;
-
-    // Use --no-write to skip database save and use passthrough mode
-    await command.parseAsync(['node', 'scan-model', 'model.pkl', '--no-write']);
-
-    // Should spawn with inherited stdio for passthrough mode
-    const spawnCalls = (spawn as Mock).mock.calls;
-    const scanCall = spawnCalls.find((call) => call[1].includes('scan'));
-    expect(scanCall).toBeDefined();
-
-    // Should use inherited stdio (no stdout/stderr capture)
-    const spawnOptions = scanCall![2];
-    expect(spawnOptions).toEqual({
-      stdio: 'inherit',
-      env: expect.objectContaining({
-        PROMPTFOO_DELEGATED: 'true',
-      }),
-    });
-  });
-
-  it('should not use temp file --output flag when --no-write is specified', async () => {
-    const mockChildProcess = {
-      killed: false,
-      kill: vi.fn(),
-      on: vi.fn().mockImplementation(function (event: string, callback: any) {
-        if (event === 'close') {
-          callback(0);
-        }
-        return mockChildProcess;
-      }),
-    } as unknown as ChildProcess;
-
-    (spawn as unknown as Mock).mockReturnValue(mockChildProcess);
-
-    modelScanCommand(program);
-    const command = program.commands.find((cmd) => cmd.name() === 'scan-model')!;
-
-    await command.parseAsync(['node', 'scan-model', 'model.pkl', '--no-write']);
-
-    // When not saving to database, should NOT add temp file --output
-    const spawnCalls = (spawn as Mock).mock.calls;
-    const scanCall = spawnCalls.find((call) => call[1].includes('scan'));
-    const args = scanCall![1] as string[];
-
-    // Should not have temp file output (no promptfoo-modelscan in path)
-    const outputIndex = args.indexOf('--output');
-    if (outputIndex !== -1) {
-      const outputPath = args[outputIndex + 1];
-      expect(outputPath).not.toMatch(/promptfoo-modelscan/);
-    }
-  });
-
-  it('should handle exit code 2 (error) and not crash', async () => {
-    const loggerErrorSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
-
-    const mockChildProcess = {
-      killed: false,
-      kill: vi.fn(),
-      on: vi.fn().mockImplementation(function (event: string, callback: any) {
-        if (event === 'close') {
-          callback(2); // Error exit code
-        }
-        return mockChildProcess;
-      }),
-    } as unknown as ChildProcess;
-
-    (spawn as unknown as Mock).mockReturnValue(mockChildProcess);
-
-    modelScanCommand(program);
-    const command = program.commands.find((cmd) => cmd.name() === 'scan-model')!;
-
-    await command.parseAsync(['node', 'scan-model', 'model.pkl', '--no-write']);
-
-    expect(loggerErrorSpy).toHaveBeenCalledWith('Model scan process exited with code 2');
-    expect(process.exitCode).toBe(2);
-
-    loggerErrorSpy.mockRestore();
-  });
-});
-
-describe('Sharing behavior', () => {
-  let program: Command;
-  let mockExit: MockInstance;
-  let createShareableModelAuditUrlMock: Mock;
-  let isModelAuditSharingEnabledMock: Mock;
-  let cloudConfigIsEnabledMock: Mock;
-
-  beforeEach(async () => {
-    program = new Command();
-    mockExit = vi.spyOn(process, 'exit').mockImplementation(function () {
-      return undefined as never;
-    });
-    await resetModelScanTestMocks();
-
-    // Get mocks
-    const shareModule = await import('../../src/share');
-    createShareableModelAuditUrlMock = vi.mocked(shareModule.createShareableModelAuditUrl);
-    isModelAuditSharingEnabledMock = vi.mocked(shareModule.isModelAuditSharingEnabled);
-    createShareableModelAuditUrlMock.mockReset();
-    createShareableModelAuditUrlMock.mockResolvedValue(
-      'https://app.promptfoo.dev/model-audit/test-id',
-    );
-    isModelAuditSharingEnabledMock.mockReset();
-    isModelAuditSharingEnabledMock.mockReturnValue(false);
-
-    const cloudModule = await import('../../src/globalConfig/cloud');
-    cloudConfigIsEnabledMock = vi.mocked(cloudModule.cloudConfig.isEnabled);
-    cloudConfigIsEnabledMock.mockReset();
-    cloudConfigIsEnabledMock.mockReturnValue(false);
-  });
-
-  afterEach(() => {
-    mockExit.mockRestore();
-    process.exitCode = 0;
-    mockProcessEnv({ PROMPTFOO_DISABLE_SHARING: undefined });
-  });
-
-  // Helper to create a mock scan process that returns valid JSON results
-  function createMockScanProcess(exitCode = 0) {
-    const mockScanOutput = JSON.stringify({
-      total_checks: 10,
-      passed_checks: 10,
-      failed_checks: 0,
-      has_errors: false,
-      files_scanned: 5,
-      bytes_scanned: 1024,
-      duration: 1000,
-      issues: [],
-      checks: [],
-    });
-
-    const mockProcess = {
-      stdout: {
-        on: vi.fn().mockImplementation(function (event: string, callback: any) {
-          if (event === 'data') {
-            callback(Buffer.from(mockScanOutput));
-          }
-        }),
-      },
-      stderr: { on: vi.fn() },
-      killed: false,
-      kill: vi.fn(),
-      on: vi.fn().mockImplementation(function (event: string, callback: any) {
-        if (event === 'close') {
-          callback(exitCode);
-        }
-        return mockProcess;
-      }),
-    } as unknown as ChildProcess;
-
-    return mockProcess;
+    await row.save();
+    return row;
   }
 
-  it('should not share when PROMPTFOO_DISABLE_SHARING env var is set', async () => {
-    mockProcessEnv({ PROMPTFOO_DISABLE_SHARING: 'true' });
-    cloudConfigIsEnabledMock.mockReturnValue(true);
-    isModelAuditSharingEnabledMock.mockReturnValue(true);
-
-    (spawn as unknown as Mock).mockReturnValue(createMockScanProcess());
-
-    modelScanCommand(program);
-    const command = program.commands.find((cmd) => cmd.name() === 'scan-model')!;
-    await command.parseAsync(['node', 'scan-model', 'model.pkl']);
-
-    expect(createShareableModelAuditUrlMock).not.toHaveBeenCalled();
+  beforeEach(() => {
+    vi.spyOn(huggingface, 'getHuggingFaceMetadata').mockResolvedValue(metadata);
+    scanner({ output: findings });
   });
 
-  it('should not share when --no-share flag is passed (via share=false)', async () => {
-    cloudConfigIsEnabledMock.mockReturnValue(true);
-    isModelAuditSharingEnabledMock.mockReturnValue(true);
+  const fresh = {
+    modelId,
+    revisionSha: 'current',
+    results: findings,
+    contentHash: 'fresh',
+    hasErrors: true,
+    scannerVersion: '0.2.19',
+  };
 
-    (spawn as unknown as Mock).mockReturnValue(createMockScanProcess());
-
-    modelScanCommand(program);
-    const command = program.commands.find((cmd) => cmd.name() === 'scan-model')!;
-    // Commander.js sets share=false when --no-share is used
-    await command.parseAsync(['node', 'scan-model', 'model.pkl', '--no-share']);
-
-    expect(createShareableModelAuditUrlMock).not.toHaveBeenCalled();
+  it.each([
+    ['same version', { scannerVersion: '0.2.19' }],
+    ['older version', { scannerVersion: '0.2.10' }],
+    ['unversioned scan', { scannerVersion: undefined }],
+    ['filtered scan', { metadata: { options: { scanners: ['pickle'] } } }],
+  ] as const)('refreshes the stored revision for %s', async (_, fields) => {
+    const { id } = await prior(fields);
+    expect(await scan(alias)).toBe(1);
+    expect(await ModelAudit.getMany()).toMatchObject([{ ...fresh, id }]);
+    const args = vi.mocked(spawn).mock.calls[0][1];
+    expect(args).not.toContain('--scanners');
+    expect(args).not.toContain('--exclude-scanner');
   });
 
-  it('should share when --share flag is passed and sharing is enabled', async () => {
-    cloudConfigIsEnabledMock.mockReturnValue(false); // Cloud not enabled by default
-    isModelAuditSharingEnabledMock.mockReturnValue(true); // But sharing is possible (custom URL)
-
-    (spawn as unknown as Mock).mockReturnValue(createMockScanProcess());
-
-    modelScanCommand(program);
-    const command = program.commands.find((cmd) => cmd.name() === 'scan-model')!;
-    await command.parseAsync(['node', 'scan-model', 'model.pkl', '--share']);
-
-    expect(createShareableModelAuditUrlMock).toHaveBeenCalled();
+  it('runs a selected scanner on the cached revision and saves the new scope', async () => {
+    const { id } = await prior();
+    expect(await scan(alias, '--scanners', 'pickle')).toBe(1);
+    expect(invocation().options.scanners).toEqual(['pickle']);
+    expect(await ModelAudit.getMany()).toMatchObject([
+      {
+        ...fresh,
+        id,
+        metadata: { options: { scanners: ['pickle'] } },
+      },
+    ]);
   });
 
-  it('should auto-share by default when cloud is enabled', async () => {
-    cloudConfigIsEnabledMock.mockReturnValue(true);
-    isModelAuditSharingEnabledMock.mockReturnValue(true);
-
-    (spawn as unknown as Mock).mockReturnValue(createMockScanProcess());
-
-    modelScanCommand(program);
-    const command = program.commands.find((cmd) => cmd.name() === 'scan-model')!;
-    await command.parseAsync(['node', 'scan-model', 'model.pkl']);
-
-    expect(createShareableModelAuditUrlMock).toHaveBeenCalled();
+  it('keeps repositories with the same revision separate', async () => {
+    const other = await prior({ modelId: 'other/repo', modelPath: 'hf://other/repo' });
+    expect(await scan(alias, '--force')).toBe(1);
+    expect(await ModelAudit.findById(other.id)).toMatchObject({
+      modelId: 'other/repo',
+      results: clean,
+    });
+    expect(await ModelAudit.findByRevision(modelId, 'current')).toMatchObject({
+      ...fresh,
+      modelSource: 'huggingface',
+    });
   });
 
-  it('should not share by default when cloud is not enabled', async () => {
-    cloudConfigIsEnabledMock.mockReturnValue(false);
-    isModelAuditSharingEnabledMock.mockReturnValue(false);
+  it.each(['metadata error', 'lookup error'])(
+    'recovers the revision after a pre-scan %s',
+    async (failure) => {
+      const error = new Error('unavailable');
+      if (failure === 'lookup error') {
+        vi.spyOn(ModelAudit, 'findByRevision').mockRejectedValueOnce(error);
+      } else {
+        vi.mocked(huggingface.getHuggingFaceMetadata).mockRejectedValueOnce(error);
+      }
+      expect(await scan(alias)).toBe(1);
+      expect(await ModelAudit.getMany()).toMatchObject([fresh]);
+      expect(logger.error).not.toHaveBeenCalled();
+    },
+  );
 
-    (spawn as unknown as Mock).mockReturnValue(createMockScanProcess());
-
-    modelScanCommand(program);
-    const command = program.commands.find((cmd) => cmd.name() === 'scan-model')!;
-    await command.parseAsync(['node', 'scan-model', 'model.pkl']);
-
-    expect(createShareableModelAuditUrlMock).not.toHaveBeenCalled();
+  it('updates matching content from a different revision', async () => {
+    const { id } = await prior({ revisionSha: 'previous', contentHash: 'fresh' });
+    expect(await scan(alias)).toBe(1);
+    expect(await ModelAudit.getMany()).toMatchObject([{ ...fresh, id }]);
   });
 
-  it('should not share when user wants to share but sharing is not enabled', async () => {
-    cloudConfigIsEnabledMock.mockReturnValue(false);
-    isModelAuditSharingEnabledMock.mockReturnValue(false); // No cloud, no custom URL
-
-    (spawn as unknown as Mock).mockReturnValue(createMockScanProcess());
-
-    modelScanCommand(program);
-    const command = program.commands.find((cmd) => cmd.name() === 'scan-model')!;
-    await command.parseAsync(['node', 'scan-model', 'model.pkl', '--share']);
-
-    // Even with --share, can't share if not enabled
-    expect(createShareableModelAuditUrlMock).not.toHaveBeenCalled();
+  it('keeps the old record when the revision matches but the scanned bytes changed', async () => {
+    const old = await prior({ contentHash: 'previous' });
+    // Migration 0021 forbids a second row for this SHA, so check the insert attempt
+    // and that the old record survives.
+    const create = vi.spyOn(ModelAudit, 'create');
+    await scan(alias);
+    expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ results: findings }));
+    expect(await ModelAudit.findById(old.id)).toMatchObject({
+      results: clean,
+      contentHash: 'previous',
+    });
   });
 
-  it('should register both --share and --no-share options', () => {
-    modelScanCommand(program);
-    const command = program.commands.find((cmd) => cmd.name() === 'scan-model');
-    const options = command?.options || [];
-    const optionNames = options.map((opt) => opt.long);
-
-    expect(optionNames).toContain('--share');
-    expect(optionNames).toContain('--no-share');
+  it('leaves the revision unassigned when the alias moves during a first scan', async () => {
+    vi.mocked(huggingface.getHuggingFaceMetadata).mockResolvedValueOnce({
+      ...metadata,
+      sha: 'before',
+    });
+    expect(await scan(alias)).toBe(1);
+    expect(await ModelAudit.getMany()).toMatchObject([{ ...fresh, revisionSha: null }]);
   });
+
+  it('shares only the new content without attributing it to either revision of a moving alias', async () => {
+    const old = await prior({ contentHash: 'previous' });
+    vi.mocked(huggingface.getHuggingFaceMetadata)
+      .mockResolvedValueOnce(metadata)
+      .mockResolvedValue({ ...metadata, sha: 'after' });
+    vi.stubEnv('PROMPTFOO_REMOTE_API_BASE_URL', remote);
+    expect(await scan(alias, '--share')).toBe(1);
+    expect(await ModelAudit.findById(old.id)).toMatchObject({
+      revisionSha: 'current',
+      contentHash: 'previous',
+      results: clean,
+    });
+    const saved = await ModelAudit.findByRevision(modelId, null, 'fresh');
+    expect(saved).toMatchObject({ ...fresh, revisionSha: null });
+    expect(upload).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(upload.mock.calls[0][1]?.body))).toMatchObject({
+      scanId: saved?.id,
+      revisionSha: null,
+      modelId,
+      contentHash: 'fresh',
+      results: findings,
+    });
+  });
+});
+
+it('uploads by default when cloud is enabled', async () => {
+  scanner({ output: clean });
+  vi.mocked(cloudConfig.isEnabled).mockReturnValue(true);
+  expect(await scan(filename)).toBe(0);
+  expect(upload).toHaveBeenCalledExactlyOnceWith(
+    remote + '/api/v1/model-audits/share',
+    expect.objectContaining({ method: 'POST' }),
+  );
+});
+
+it.each([
+  {
+    reason: 'disabled globally',
+    cloud: true,
+    args: ['--share'],
+    env: { PROMPTFOO_DISABLE_SHARING: 'true' },
+  },
+  { reason: 'opted out of cloud', cloud: true, args: ['--no-share'], env: {} },
+  {
+    reason: 'custom host without opt-in',
+    cloud: false,
+    args: [],
+    env: { PROMPTFOO_REMOTE_API_BASE_URL: remote },
+  },
+  { reason: 'opted in without a host', cloud: false, args: ['--share'], env: {} },
+])('saves locally without uploading when $reason', async ({ cloud, args, env }) => {
+  scanner({ output: clean });
+  vi.mocked(cloudConfig.isEnabled).mockReturnValue(cloud);
+  for (const [name, value] of Object.entries(env)) {
+    vi.stubEnv(name, value);
+  }
+  expect(await scan(filename, ...args)).toBe(0);
+  expect(await ModelAudit.getMany()).toMatchObject([{ modelPath: filename, results: clean }]);
+  expect(upload).not.toHaveBeenCalled();
 });

@@ -1,6 +1,12 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { expect, it, onTestFinished, vi } from 'vitest';
+import { isBlobStorageEnabled } from '../../src/blobs/extractor';
+import cliState from '../../src/cliState';
 import {
   getMediaStorage,
+  isMediaStorageEnabled,
   LocalFileSystemProvider,
   mediaExists,
   resetMediaStorage,
@@ -8,50 +14,58 @@ import {
   setMediaStorage,
   storeMedia,
 } from '../../src/storage';
+import { createTempDir, removeTempDir } from '../util/utils';
 
-import type { MediaMetadata, MediaStorageProvider, StoreResult } from '../../src/storage/types';
+it.each([
+  [undefined, true],
+  ['', true],
+  ['0', true],
+  ['false', true],
+  ['FALSE', true],
+  ['no', true],
+  ['unsupported', true],
+  [' true ', true],
+  ['1', false],
+  ['true', false],
+  ['TRUE', false],
+  ['TrUe', false],
+  ['yes', false],
+  ['YES', false],
+  ['yup', false],
+  ['YePpErS', false],
+] as const)('agrees with extraction for PROMPTFOO_INLINE_MEDIA=%s', (value, enabled) => {
+  vi.stubEnv('PROMPTFOO_INLINE_MEDIA', undefined);
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
+  cliState.withEnv(value === undefined ? {} : { PROMPTFOO_INLINE_MEDIA: value }, () => {
+    expect(isMediaStorageEnabled()).toBe(enabled);
+    expect(isBlobStorageEnabled()).toBe(enabled);
+  });
+});
 
-describe('media storage provider injection', () => {
-  afterEach(() => {
+it('stores and retrieves through the installed owner until explicitly reset', async () => {
+  const dir = createTempDir();
+  onTestFinished(() => {
     resetMediaStorage();
-    vi.restoreAllMocks();
+    removeTempDir(dir);
   });
-
-  it('routes media operations through a custom provider', async () => {
-    const metadata: MediaMetadata = { contentType: 'audio/wav', mediaType: 'audio' };
-    const result: StoreResult = {
-      ref: { provider: 'custom', key: 'clip.wav', contentHash: 'hash', metadata },
-      deduplicated: false,
-    };
-    const customProvider: MediaStorageProvider = {
-      providerId: 'custom',
-      store: vi.fn().mockResolvedValue(result),
-      retrieve: vi.fn().mockResolvedValue(Buffer.from('audio')),
-      exists: vi.fn().mockResolvedValue(true),
-      delete: vi.fn().mockResolvedValue(undefined),
-      getUrl: vi.fn().mockResolvedValue(null),
-      findByHash: vi.fn().mockResolvedValue(null),
-    };
-
-    setMediaStorage(customProvider);
-
-    expect(getMediaStorage()).toBe(customProvider);
-    await expect(storeMedia(Buffer.from('audio'), metadata)).resolves.toBe(result);
-    await expect(retrieveMedia('clip.wav')).resolves.toEqual(Buffer.from('audio'));
-    await expect(mediaExists('clip.wav')).resolves.toBe(true);
-    expect(customProvider.store).toHaveBeenCalledWith(Buffer.from('audio'), metadata);
-    expect(customProvider.retrieve).toHaveBeenCalledWith('clip.wav');
-    expect(customProvider.exists).toHaveBeenCalledWith('clip.wav');
-  });
-
-  it('returns to local storage after the custom provider is reset', () => {
-    const customProvider = { providerId: 'custom' } as MediaStorageProvider;
-
-    setMediaStorage(customProvider);
-    resetMediaStorage();
-
-    expect(getMediaStorage({ basePath: '/tmp/promptfoo-media-storage-test' })).toBeInstanceOf(
-      LocalFileSystemProvider,
-    );
-  });
+  const scope = (name: string) =>
+    cliState.withEnv({ PROMPTFOO_MEDIA_PATH: path.join(dir, name) }, () => getMediaStorage());
+  const bytes = Buffer.from('clip');
+  const meta = { mediaType: 'audio', contentType: 'audio/ogg' } as const;
+  scope('first');
+  const original = scope('second');
+  const { ref } = await storeMedia(bytes, meta);
+  expect(fileURLToPath((await original.getUrl(ref.key))!)).toContain(path.join(dir, 'first'));
+  const custom = new LocalFileSystemProvider({ basePath: path.join(dir, 'custom') });
+  setMediaStorage(custom);
+  expect(await mediaExists(ref.key)).toBe(false);
+  const uploaded = await storeMedia(Buffer.from('replacement'), meta);
+  expect(await custom.retrieve(uploaded.ref.key)).toEqual(Buffer.from('replacement'));
+  expect(await retrieveMedia(uploaded.ref.key)).toEqual(Buffer.from('replacement'));
+  resetMediaStorage();
+  scope('first');
+  expect(await mediaExists(ref.key)).toBe(true);
+  expect(await retrieveMedia(ref.key)).toEqual(bytes);
 });

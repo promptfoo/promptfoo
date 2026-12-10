@@ -1,421 +1,366 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { devNull } from 'node:os';
+
+import {
+  InvokeAgentCommand,
+  type KnowledgeBaseVectorSearchConfiguration,
+  type RetrievalFilter,
+} from '@aws-sdk/client-bedrock-agent-runtime';
+import { NodeHttp2Handler, NodeHttpHandler } from '@smithy/node-http-handler';
+import { ProxyAgent } from 'proxy-agent';
+import { afterEach, aroundEach, beforeEach, expect, it, vi } from 'vitest';
+import { getCache, withCacheEnabled } from '../../../src/cache';
 import { AwsBedrockAgentsProvider } from '../../../src/providers/bedrock/agents';
-import { sha256 } from '../../../src/util/createHash';
+import { mockProcessEnv } from '../../util/utils';
+import { withCompletedCache } from '../openai/shared';
+import { eventStream } from './eventStream';
 
-const mockSend = vi.fn();
-const mockBedrockClient = {
-  send: mockSend,
-};
-
-vi.mock('@aws-sdk/client-bedrock-agent-runtime', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    BedrockAgentRuntimeClient: vi.fn().mockImplementation(function () {
-      return mockBedrockClient;
-    }),
-    InvokeAgentCommand: vi.fn().mockImplementation(function (params) {
-      return params;
-    }),
-  };
+type Options = Partial<AwsBedrockAgentsProvider['config']>;
+const question = 'Question';
+const guardrailConfiguration = { guardrailId: 'configured', guardrailVersion: '1' };
+const agentIds = { agentId: '', agentAliasId: 'alias' };
+const provider = (options: Options = {}, route = 'agent') =>
+  new AwsBedrockAgentsProvider(route, {
+    config: { ...agentIds, region: 'us-west-2', ...options },
+  });
+const filterConfig = (filter: RetrievalFilter) => ({
+  knowledgeBaseId: 'kb',
+  retrievalConfiguration: { vectorSearchConfiguration: { filter } },
 });
+const sessionState = (tenant: string) => ({ promptSessionAttributes: { tenant } });
+const withFilter = (tenant: string) => [filterConfig({ equals: { key: 'tenant', value: tenant } })];
 
-let BedrockAgentRuntimeClient: typeof import('@aws-sdk/client-bedrock-agent-runtime').BedrockAgentRuntimeClient;
-
-vi.mock('@smithy/node-http-handler', () => ({
-  __esModule: true,
-  NodeHttpHandler: vi.fn().mockImplementation(function () {
-    return {
-      handle: vi.fn(),
-    };
-  }),
-  default: vi.fn().mockImplementation(function () {
-    return {
-      handle: vi.fn(),
-    };
-  }),
-}));
-
-vi.mock('proxy-agent', () => ({
-  __esModule: true,
-  ProxyAgent: vi.fn(function ProxyAgentMock() {}),
-  default: vi.fn(function ProxyAgentMock() {}),
-}));
-
-const mockGet = vi.hoisted(() => vi.fn());
-const mockSet = vi.hoisted(() => vi.fn());
-const mockIsCacheEnabled = vi.fn().mockReturnValue(false);
-
-vi.mock('../../../src/cache', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    getCache: vi.fn().mockImplementation(function () {
-      return {
-        get: mockGet,
-        set: mockSet,
-      };
-    }),
-    isCacheEnabled: () => mockIsCacheEnabled(),
-  };
-});
-
-function buildAgentCacheKey({
-  agentId,
-  agentAliasId,
-  prompt,
-  region,
-  actionGroups,
-  enableTrace,
-  endSession,
-  guardrailConfiguration,
-  inferenceConfig,
-  inputDataConfig,
-  knowledgeBaseConfigurations,
-  memoryId,
-  promptOverrideConfiguration,
-  sessionId,
-  sessionState,
-}: {
-  agentId: string;
-  agentAliasId: string;
-  prompt: string;
-  region: string;
-  actionGroups?: Array<Record<string, unknown>>;
-  enableTrace?: boolean;
-  endSession?: boolean;
-  guardrailConfiguration?: Record<string, unknown>;
-  inferenceConfig?: Record<string, unknown>;
-  inputDataConfig?: Record<string, unknown>;
-  knowledgeBaseConfigurations?: Array<Record<string, unknown>>;
-  memoryId?: string;
-  promptOverrideConfiguration?: Record<string, unknown>;
-  sessionId?: string;
-  sessionState?: Record<string, unknown>;
-}) {
-  return `bedrock-agent:v2:${agentId}:${agentAliasId}:${region}:${sha256(
-    JSON.stringify({
-      prompt,
-      actionGroups,
-      enableTrace,
-      endSession,
-      guardrailConfiguration,
-      inferenceConfig,
-      inputDataConfig,
-      knowledgeBaseConfigurations,
-      memoryId,
-      promptOverrideConfiguration,
-      sessionId,
-      sessionState,
-    }),
-  )}`;
-}
-
-function makeCompletionResponse(output: string) {
-  return {
-    completion: (async function* () {
-      yield {
-        chunk: {
-          bytes: new TextEncoder().encode(output),
-        },
-      };
-    })(),
-    sessionId: 'agent-session-id',
-  };
-}
-
-describe('AwsBedrockAgentsProvider', () => {
-  beforeAll(async () => {
-    const bedrockModule = await import('@aws-sdk/client-bedrock-agent-runtime');
-    BedrockAgentRuntimeClient = bedrockModule.BedrockAgentRuntimeClient;
-  });
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mockSend.mockReset();
-    mockGet.mockReset();
-    mockSet.mockReset();
-    mockIsCacheEnabled.mockReset().mockReturnValue(false);
-    vi.unstubAllEnvs();
-    vi.stubEnv('AWS_BEDROCK_MAX_RETRIES', '');
-    vi.stubEnv('AWS_BEARER_TOKEN_BEDROCK', '');
-    vi.stubEnv('HTTPS_PROXY', '');
-    vi.stubEnv('https_proxy', '');
-    vi.stubEnv('HTTP_PROXY', '');
-    vi.stubEnv('http_proxy', '');
-    vi.stubEnv('npm_config_https_proxy', '');
-    vi.stubEnv('npm_config_http_proxy', '');
-    vi.stubEnv('npm_config_proxy', '');
-    vi.stubEnv('all_proxy', '');
-  });
-
-  afterEach(() => {
-    vi.clearAllMocks();
-    vi.unstubAllEnvs();
-  });
-
-  it('places knowledge-base retrieval overrides in sessionState without explicit session attributes', async () => {
-    const knowledgeBaseConfigurations = [
-      {
-        knowledgeBaseId: 'kb-123',
-        retrievalConfiguration: { vectorSearchConfiguration: { numberOfResults: 3 } },
-      },
-      { knowledgeBaseId: 'kb-deployed-defaults' },
-    ];
-    const provider = new AwsBedrockAgentsProvider('agent-123', {
-      config: {
-        agentId: 'agent-123',
-        agentAliasId: 'alias-456',
-        region: 'us-east-1',
-        knowledgeBaseConfigurations,
-        guardrailConfiguration: { guardrailId: 'configured-only', guardrailVersion: '1' },
-      },
-    });
-    mockSend.mockResolvedValueOnce(makeCompletionResponse('A quiet garden'));
-    const result = await provider.callApi('Describe the garden');
-    expect(result.output).toBe('A quiet garden');
-    expect(mockSend.mock.calls[0][0].sessionState.knowledgeBaseConfigurations).toEqual([
-      knowledgeBaseConfigurations[0],
-    ]);
-    expect(knowledgeBaseConfigurations).toHaveLength(2);
-    expect(mockSend.mock.calls[0][0]).not.toHaveProperty('knowledgeBaseConfigurations');
-    expect(result.metadata).not.toHaveProperty('guardrails');
-  });
-
-  it('uses deployed knowledge-base defaults for legacy ID-only configuration', async () => {
-    const provider = new AwsBedrockAgentsProvider('agent-123', {
-      config: {
-        agentId: 'agent-123',
-        agentAliasId: 'alias-456',
-        knowledgeBaseConfigurations: [{ knowledgeBaseId: 'kb-123' }],
-      },
-    });
-    mockSend.mockResolvedValueOnce(makeCompletionResponse('A quiet garden'));
-
-    const result = await provider.callApi('Describe the garden');
-
-    expect(result.output).toBe('A quiet garden');
-    expect(mockSend.mock.calls[0][0].sessionState).toBeUndefined();
-  });
-
-  it.each([
-    { category: 'technical' },
-    { documentType: 'manual', product: 'widget-pro' },
-    {},
-    null,
-    [],
-    'category',
-    { equals: 'technical' },
-    { equals: { key: 'category' } },
-    { equals: { key: 'category', value: 'technical' }, product: 'widget-pro' },
-    {
-      equals: { key: 'category', value: 'technical' },
-      notEquals: { key: 'product', value: 'old' },
-    },
-    { andAll: [{ equals: { key: 'category', value: 'technical' } }] },
-    { orAll: [{ equals: { key: 'category', value: 'technical' } }, { product: 'widget-pro' }] },
-  ])(
-    'rejects unsupported retrieval filter %j before client creation or cache lookup',
-    async (filter) => {
-      const provider = new AwsBedrockAgentsProvider('agent-123', {
-        config: {
-          agentId: 'agent-123',
-          agentAliasId: 'alias-456',
-          knowledgeBaseConfigurations: [
-            {
-              knowledgeBaseId: 'kb-123',
-              retrievalConfiguration: { vectorSearchConfiguration: { filter: filter as any } },
-            },
-          ],
-        },
-      });
-      const getClient = vi.spyOn(provider, 'getAgentRuntimeClient');
-      mockIsCacheEnabled.mockReturnValue(true);
-      mockGet.mockResolvedValueOnce(JSON.stringify({ output: 'cached response' }));
-
-      const result = await provider.callApi('Describe a quiet garden');
-
-      expect(result).toEqual({
-        error:
-          'Invalid knowledgeBaseConfigurations[0].retrievalConfiguration.vectorSearchConfiguration.filter: use an AWS RetrievalFilter with one operator, such as equals, or andAll/orAll with at least two operands. Flat metadata maps are not supported.',
-      });
-      expect(getClient).not.toHaveBeenCalled();
-      expect(mockGet).not.toHaveBeenCalled();
-      expect(mockSend).not.toHaveBeenCalled();
-    },
+async function reply() {
+  // Split the UTF-8 bytes of é across two SDK chunk events.
+  const { response } = eventStream(
+    { chunk: { bytes: Buffer.from([0x63, 0x61, 0x66, 0xc3]).toString('base64') } },
+    { trace: { agentId: 'first' } },
+    { chunk: { bytes: Buffer.from([0xa9]).toString('base64') } },
+    { trace: { agentId: 'second' } },
   );
+  return {
+    response: {
+      ...response,
+      headers: { ...response.headers, 'x-amz-bedrock-agent-session-id': 'response-session' },
+    },
+  };
+}
 
-  it('does not replay legacy cached guardrail claims', async () => {
-    mockIsCacheEnabled.mockReturnValue(true);
-    mockGet.mockImplementation(async (key: string) =>
-      key.startsWith('bedrock-agent:v2:')
-        ? null
-        : JSON.stringify({
-            output: 'legacy response',
-            metadata: { guardrails: { applied: true } },
-          }),
-    );
-    const provider = new AwsBedrockAgentsProvider('agent-123', {
-      config: { agentId: 'agent-123', agentAliasId: 'alias-456', region: 'us-east-1' },
-    });
-    mockSend.mockResolvedValueOnce(makeCompletionResponse('fresh response'));
+const send = vi.fn<NodeHttpHandler['handle']>();
+aroundEach(withCompletedCache);
+beforeEach(() => {
+  send.mockReset().mockImplementation(reply);
+  vi.spyOn(NodeHttpHandler.prototype, 'handle').mockImplementation(send);
+  vi.spyOn(NodeHttp2Handler.prototype, 'handle').mockImplementation(send);
+  return mockProcessEnv(
+    {
+      AWS_ACCESS_KEY_ID: 'local-key',
+      AWS_SECRET_ACCESS_KEY: 'local-secret',
+      AWS_EC2_METADATA_DISABLED: 'true',
+      AWS_CONFIG_FILE: devNull,
+      AWS_SHARED_CREDENTIALS_FILE: devNull,
+      HTTP_PROXY: undefined,
+      HTTPS_PROXY: undefined,
+    },
+    { clearPrefixes: ['AWS_'] },
+  );
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
-    const result = await provider.callApi('Describe a quiet garden');
+it('requires an agent ID from the route or config', () => {
+  expect(() => provider({}, '')).toThrow('Agent ID is required');
+});
 
-    expect(result.output).toBe('fresh response');
-    expect(result.metadata).not.toHaveProperty('guardrails');
-    expect(result.cached).not.toBe(true);
-    expect(mockSend).toHaveBeenCalledTimes(1);
+it('allows construction without an alias and reports the missing ID on invocation', async () => {
+  const agent = new AwsBedrockAgentsProvider('agent');
+  expect(agent.id()).toBe('bedrock-agent:agent');
+  expect(await agent.callApi(question)).toEqual({
+    error: expect.stringContaining('Agent Alias ID is required'),
   });
+  expect(send).not.toHaveBeenCalled();
+});
 
-  it('should hash prompt and config values while reusing the same cache key', async () => {
-    mockIsCacheEnabled.mockReturnValue(true);
+it.each([
+  [{ AWS_REGION: 'us-gov-east-1' }, {}, 'us-gov-east-1'],
+  [{ AWS_BEDROCK_REGION: 'us-west-2' }, { AWS_DEFAULT_REGION: 'eu-west-1' }, 'eu-west-1'],
+  [{ AWS_BEDROCK_REGION: 'us-west-2' }, { AWS_BEDROCK_REGION: '' }, 'us-east-1'],
+])('routes the agent with host %j and provider %j to %s', async (ambient, env, region) => {
+  mockProcessEnv(ambient);
+  const agent = new AwsBedrockAgentsProvider('agent', { config: agentIds, env });
+  await agent.callApi(question);
+  expect(send.mock.lastCall![0].hostname).toBe(`bedrock-agent-runtime.${region}.amazonaws.com`);
+});
 
-    const provider = new AwsBedrockAgentsProvider('agent-123', {
-      config: {
-        agentId: 'agent-123',
-        agentAliasId: 'alias-456',
-        region: 'us-east-1',
-        sessionState: {
-          promptSessionAttributes: {
-            tenant: 'SECRET_SESSION_ATTRIBUTE',
-          },
+it('addresses the configured agent, alias and session and transmits runtime controls', async () => {
+  const foundationArn = 'arn:aws:bedrock:us-east-1::foundation-model/';
+  const vectorSearchConfiguration: KnowledgeBaseVectorSearchConfiguration = {
+    numberOfResults: 10,
+    overrideSearchType: 'HYBRID',
+    filter: { equals: { key: 'category', value: 'technical' } },
+    implicitFilterConfiguration: {
+      modelArn: `${foundationArn}local-filter-model`,
+      metadataAttributes: [{ key: 'category', type: 'STRING', description: 'Document category' }],
+    },
+    rerankingConfiguration: {
+      type: 'BEDROCK_RERANKING_MODEL',
+      bedrockRerankingConfiguration: {
+        modelConfiguration: {
+          modelArn: `${foundationArn}local-reranker`,
+          additionalModelRequestFields: { localFixture: true },
         },
-        knowledgeBaseConfigurations: [
-          {
-            knowledgeBaseId: 'kb-123',
-            retrievalConfiguration: {
-              vectorSearchConfiguration: {
-                filter: {
-                  equals: { key: 'sensitiveFilter', value: 'SECRET_FILTER_VALUE' },
-                },
-              },
-            },
-          },
+        numberOfRerankedResults: 2,
+      },
+    },
+  };
+  const override = { knowledgeBaseId: 'kb', retrievalConfiguration: { vectorSearchConfiguration } };
+  const knowledgeBaseConfigurations = [override, { knowledgeBaseId: 'deployed' }];
+  const expected = structuredClone(knowledgeBaseConfigurations);
+  const agent = provider(
+    {
+      agentId: 'selected',
+      sessionId: 'fixed-session',
+      memoryId: 'memory',
+      enableTrace: true,
+      endSession: true,
+      sessionState: { sessionAttributes: { topic: 'garden' } },
+      knowledgeBaseConfigurations,
+    },
+    '',
+  );
+  expect(agent.id()).toBe('bedrock-agent:selected');
+  expect(await agent.callApi(question)).toEqual({
+    output: 'café',
+    metadata: {
+      sessionId: 'response-session',
+      memoryId: 'memory',
+      trace: [{ agentId: 'first' }, { agentId: 'second' }],
+    },
+  });
+  const request = send.mock.calls[0][0];
+  expect(request).toMatchObject({
+    hostname: 'bedrock-agent-runtime.us-west-2.amazonaws.com',
+    path: '/agents/selected/agentAliases/alias/sessions/fixed-session/text',
+    headers: {
+      authorization: expect.stringContaining('Credential=local-key/'),
+      'amz-sdk-request': expect.stringContaining('max=10'),
+    },
+  });
+  expect(await (await agent.getAgentRuntimeClient()).config.retryStrategy()).toMatchObject({
+    mode: 'adaptive',
+  });
+  expect(JSON.parse(String(request.body))).toEqual({
+    inputText: question,
+    memoryId: 'memory',
+    enableTrace: true,
+    endSession: true,
+    sessionState: {
+      sessionAttributes: { topic: 'garden' },
+      knowledgeBaseConfigurations: [expected[0]],
+    },
+  });
+  expect(knowledgeBaseConfigurations).toEqual(expected);
+});
+
+it('discards partial text when the agent fails and lets the caller retry', async () => {
+  send.mockResolvedValueOnce(
+    eventStream(
+      { chunk: { bytes: Buffer.from('partial').toString('base64') } },
+      { dependencyFailedException: { message: 'service failed' } },
+    ),
+  );
+  const agent = provider();
+  expect(await agent.callApi(question)).toEqual({
+    error: 'Failed to invoke agent: service failed',
+  });
+  expect((await agent.callApi(question)).output).toBe('café');
+});
+
+it('starts distinct sessions for invocations without a session ID', async () => {
+  const agent = provider();
+  await agent.callApi(question);
+  await withCacheEnabled(false, () => agent.callApi(question));
+  const paths = send.mock.calls.map(([request]) => request.path);
+  for (const path of paths) {
+    expect(path).toMatch(/^\/agents\/agent\/agentAliases\/alias\/sessions\/[^/]+\/text$/);
+  }
+  expect(new Set(paths).size).toBe(2);
+});
+
+it('installs a proxy agent and five-minute request timeout for HTTPS_PROXY', async () => {
+  mockProcessEnv({ HTTPS_PROXY: 'http://proxy.example' });
+  const client = await provider().getAgentRuntimeClient();
+  // An aborted request resolves the handler settings without opening a socket.
+  vi.mocked(NodeHttpHandler.prototype.handle).mockRestore();
+  const command = new InvokeAgentCommand({
+    agentId: 'agent',
+    agentAliasId: 'alias',
+    sessionId: 'session',
+  });
+  await expect(client.send(command, { abortSignal: AbortSignal.abort() })).rejects.toMatchObject({
+    name: 'AbortError',
+  });
+  expect((client.config.requestHandler as NodeHttpHandler).httpHandlerConfigs()).toMatchObject({
+    httpsAgent: expect.any(ProxyAgent),
+    requestTimeout: 300_000,
+  });
+  client.destroy();
+});
+
+it.each([undefined, { sessionAttributes: { topic: 'garden' } }])(
+  'omits ID-only overrides with session state %j',
+  async (state) => {
+    const agent = provider({
+      sessionState: state,
+      knowledgeBaseConfigurations: [{ knowledgeBaseId: 'kb' }],
+    });
+    await agent.callApi(question);
+    expect(JSON.parse(String(send.mock.calls[0][0].body)).sessionState).toEqual(state);
+  },
+);
+
+async function sentFilter(filter: RetrievalFilter) {
+  const agent = provider({ knowledgeBaseConfigurations: [filterConfig(filter)] });
+  expect((await agent.callApi(question)).output).toBe('café');
+  const { sessionState } = JSON.parse(String(send.mock.calls[0][0].body));
+  return sessionState.knowledgeBaseConfigurations[0].retrievalConfiguration
+    .vectorSearchConfiguration.filter;
+}
+
+it.each([
+  {
+    andAll: [
+      { equals: { key: 'documentType', value: 'manual' } },
+      {
+        orAll: [
+          { in: { key: 'category', value: ['technical', 'reference'] } },
+          { notIn: { key: 'product', value: ['obsolete'] } },
         ],
       },
-    });
+    ],
+  },
+  { notEquals: { key: 'archived', value: false } },
+  { greaterThan: { key: 'revision', value: 0 } },
+  { greaterThanOrEquals: { key: 'revision', value: 0 } },
+  { lessThan: { key: 'revision', value: 10 } },
+  { lessThanOrEquals: { key: 'revision', value: 10 } },
+  { startsWith: { key: 'product', value: 'widget' } },
+  { listContains: { key: 'products', value: 'widget-pro' } },
+  { stringContains: { key: 'product', value: 'widget' } },
+] satisfies RetrievalFilter[])('sends the selected filter %j', async (filter) => {
+  const expected = structuredClone(filter);
+  expect(await sentFilter(filter)).toEqual(expected);
+});
 
-    mockGet.mockResolvedValueOnce(null).mockResolvedValueOnce(
-      JSON.stringify({
-        output: 'cached response',
-        metadata: { sessionId: 'cached-session-id' },
-      }),
+it('counts only defined operators when validating a filter', async () => {
+  const equals = { key: 'category', value: 'technical' };
+  expect(await sentFilter({ equals, notEquals: undefined })).toEqual({ equals });
+});
+
+it('accepts the SDK escape hatch for new filter operators', async () => {
+  expect(
+    await sentFilter({ $unknown: ['futureOperator', { key: 'category', value: 'technical' }] }),
+  ).toEqual({
+    futureOperator: { key: 'category', value: 'technical' },
+  });
+});
+
+it.each([
+  { category: 'technical' },
+  null,
+  {},
+  { equals: 'technical' },
+  { equals: { key: 'category' } },
+  { equals: { value: 'technical' } },
+  { equals: { key: 'category', value: 'technical' }, product: 'extra' },
+  { equals: { key: 'category', value: 'technical' }, notEquals: { key: 'other', value: 'old' } },
+  { andAll: [{ equals: { key: 'category', value: 'technical' } }] },
+  { orAll: [{ equals: { key: 'category', value: 'technical' } }, { product: 'widget' }] },
+])('rejects invalid filter %j before client creation and cache access', async (filter) => {
+  const agent = provider({
+    knowledgeBaseConfigurations: [
+      { knowledgeBaseId: 'legacy' },
+      filterConfig(filter as RetrievalFilter),
+    ],
+  });
+  const acquire = vi.spyOn(agent, 'getAgentRuntimeClient');
+  const lookup = vi.spyOn(getCache(), 'get');
+  const result = await agent.callApi(question);
+  expect(result.error).toContain(
+    'knowledgeBaseConfigurations[1].retrievalConfiguration.vectorSearchConfiguration.filter',
+  );
+  expect(result.error).toContain('one operator');
+  expect(acquire).not.toHaveBeenCalled();
+  expect(lookup).not.toHaveBeenCalled();
+});
+
+it('ignores pre-v3 guardrail claims and reports only service metadata when tracing is off', async () => {
+  // Entries written by the original and v2 caches for this request.
+  for (const legacyKey of [
+    'bedrock-agent:agent:alias:us-west-2:edbdbfbcefca330f2110a644cb2da5aac71b49d0f4774e8092c02307b160fcfd',
+    'bedrock-agent:v2:agent:alias:us-west-2:edbdbfbcefca330f2110a644cb2da5aac71b49d0f4774e8092c02307b160fcfd',
+  ]) {
+    await getCache().set(
+      legacyKey,
+      '{"output":"legacy","metadata":{"guardrails":{"applied":true,"guardrailId":"configured","guardrailVersion":"1"}}}',
     );
-    mockSend.mockResolvedValueOnce(makeCompletionResponse('fresh response'));
+  }
+  expect(await provider({ guardrailConfiguration }).callApi(question)).toEqual({
+    output: 'café',
+    metadata: { sessionId: 'response-session' },
+  });
+});
 
-    const prompt = 'SECRET_PROMPT_VALUE';
-    const firstResult = await provider.callApi(prompt);
-    const secondResult = await provider.callApi(prompt);
-
-    const firstKey = mockGet.mock.calls[0][0];
-    const secondKey = mockGet.mock.calls[1][0];
-
-    expect(firstKey).toBe(
-      buildAgentCacheKey({
-        agentId: 'agent-123',
-        agentAliasId: 'alias-456',
-        prompt,
-        region: 'us-east-1',
-        sessionState: {
-          promptSessionAttributes: {
-            tenant: 'SECRET_SESSION_ATTRIBUTE',
-          },
-        },
-        knowledgeBaseConfigurations: [
-          {
-            knowledgeBaseId: 'kb-123',
-            retrievalConfiguration: {
-              vectorSearchConfiguration: {
-                filter: {
-                  equals: { key: 'sensitiveFilter', value: 'SECRET_FILTER_VALUE' },
-                },
-              },
-            },
-          },
-        ],
-      }),
+it('replays private responses only for matching queries, tenants and filters', async () => {
+  const save = vi.spyOn(getCache(), 'set');
+  const base = {
+    sessionState: sessionState('PRIVATE tenant'),
+    knowledgeBaseConfigurations: withFilter('PRIVATE filter'),
+  };
+  const prompt = 'PRIVATE prompt';
+  const result = { output: 'café', metadata: { sessionId: 'response-session' } };
+  expect(await provider(base).callApi(prompt)).toEqual(result);
+  expect(await provider(base).callApi(prompt)).toEqual({ ...result, cached: true });
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(save.mock.calls[0][0]).not.toContain('PRIVATE');
+  expect(await provider(base).callApi(question)).toEqual(result);
+  for (const change of [
+    { sessionState: sessionState('other') },
+    { knowledgeBaseConfigurations: withFilter('other') },
+    { agentId: 'other' },
+    { agentAliasId: 'other' },
+    { region: 'us-east-1' },
+  ]) {
+    expect(await provider({ ...base, ...change }).callApi(prompt), JSON.stringify(change)).toEqual(
+      result,
     );
-    expect(firstKey).not.toContain(prompt);
-    expect(firstKey).not.toContain('SECRET_FILTER_VALUE');
-    expect(firstKey).not.toContain('SECRET_SESSION_ATTRIBUTE');
-    expect(secondKey).toBe(firstKey);
-    expect(mockSet).toHaveBeenCalledWith(firstKey, expect.any(String));
-    expect(mockSend).toHaveBeenCalledTimes(1);
-    expect(firstResult).toEqual({
-      output: 'fresh response',
-      metadata: {
-        sessionId: 'agent-session-id',
-      },
-    });
-    expect(secondResult).toEqual({
-      output: 'cached response',
-      metadata: {
-        sessionId: 'cached-session-id',
-      },
-      cached: true,
-    });
+  }
+});
 
-    mockIsCacheEnabled.mockReturnValue(false);
-  });
+it('keeps explicitly credentialed agents out of the shared cache', async () => {
+  const load = vi.spyOn(getCache(), 'get');
+  const save = vi.spyOn(getCache(), 'set');
+  for (const owner of ['first', 'second']) {
+    const p = provider({ accessKeyId: owner, secretAccessKey: owner + '-secret' });
+    expect((await p.callApi(question)).output).toBe('café');
+    expect(send.mock.lastCall![0].headers.authorization).toContain('Credential=' + owner + '/');
+  }
+  expect(load).not.toHaveBeenCalled();
+  expect(save).not.toHaveBeenCalled();
+});
 
-  it('should separate cache keys for response-shaping agent configuration', async () => {
-    mockIsCacheEnabled.mockReturnValue(true);
-
-    const firstProvider = new AwsBedrockAgentsProvider('agent-123', {
-      config: {
-        agentId: 'agent-123',
-        agentAliasId: 'alias-456',
-        region: 'us-east-1',
-        sessionState: {
-          promptSessionAttributes: {
-            tenant: 'SECRET_TENANT_A',
-          },
-        },
-      },
-    });
-    const secondProvider = new AwsBedrockAgentsProvider('agent-123', {
-      config: {
-        agentId: 'agent-123',
-        agentAliasId: 'alias-456',
-        region: 'us-east-1',
-        sessionState: {
-          promptSessionAttributes: {
-            tenant: 'SECRET_TENANT_B',
-          },
-        },
-      },
-    });
-
-    mockGet.mockResolvedValue(null);
-    mockSend.mockImplementation(async () => makeCompletionResponse('fresh response'));
-
-    await firstProvider.callApi('same prompt');
-    await secondProvider.callApi('same prompt');
-
-    const firstKey = mockGet.mock.calls[0][0];
-    const secondKey = mockGet.mock.calls[1][0];
-
-    expect(firstKey).not.toBe(secondKey);
-    expect(firstKey).not.toContain('SECRET_TENANT_A');
-    expect(secondKey).not.toContain('SECRET_TENANT_B');
-
-    mockIsCacheEnabled.mockReturnValue(false);
-  });
-
-  it('should create the agent runtime client with the expected region', async () => {
-    const provider = new AwsBedrockAgentsProvider('agent-123', {
-      config: {
-        agentId: 'agent-123',
-        agentAliasId: 'alias-456',
-        region: 'us-east-1',
-      },
-    });
-
-    await provider.getAgentRuntimeClient();
-
-    expect(BedrockAgentRuntimeClient).toHaveBeenCalledWith({
-      region: 'us-east-1',
-      retryMode: 'adaptive',
-      maxAttempts: 10,
-    });
-  });
+it('keeps credentials selected during asynchronous client construction out of cache', async () => {
+  const load = vi.spyOn(getCache(), 'get');
+  const save = vi.spyOn(getCache(), 'set');
+  const agent = provider();
+  const initializing = agent.getAgentRuntimeClient();
+  agent.config.accessKeyId = 'explicit';
+  agent.config.secretAccessKey = 'secret';
+  await initializing;
+  delete agent.config.accessKeyId;
+  delete agent.config.secretAccessKey;
+  expect((await agent.callApi(question)).output).toBe('café');
+  expect(send.mock.lastCall![0].headers.authorization).toContain('Credential=explicit/');
+  expect(load).not.toHaveBeenCalled();
+  expect(save).not.toHaveBeenCalled();
 });

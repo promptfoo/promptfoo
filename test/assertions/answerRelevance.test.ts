@@ -1,254 +1,219 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { handleAnswerRelevance } from '../../src/assertions/answerRelevance';
-import { matchesAnswerRelevance } from '../../src/matchers/rag';
-import invariant from '../../src/util/invariant';
+import { aroundEach, describe, expect, it, vi } from 'vitest';
+import { runAssertion } from '../../src/assertions';
+import { createMockProvider } from '../factories/provider';
+import { mockHttp } from '../providers/mockHttp';
+import { createMockChatResponse } from '../providers/mockProviderResponses';
+import { withCompletedCache } from '../providers/openai/shared';
 
-import type { AssertionValueFunctionContext } from '../../src/types/index';
+import type { ApiProvider, Assertion } from '../../src/types';
 
-vi.mock('../../src/matchers/rag');
-vi.mock('../../src/util/invariant');
+const query = 'How long do refunds take?';
+const answer = 'Allow a week for refunds.';
+const target = createMockProvider({ id: 'bookshop' });
+const textUsage = { total: 5, prompt: 2, completion: 3 };
+const embeddingUsage = { total: 2, prompt: 2, completion: 0 };
 
-describe('handleAnswerRelevance', () => {
-  beforeEach(() => {
-    vi.resetAllMocks();
-    vi.mocked(invariant).mockImplementation((condition, message) => {
-      if (!condition) {
-        throw new Error(typeof message === 'function' ? message() : message);
-      }
-    });
+function grade(provider: Assertion['provider'], threshold?: number, inverse = false) {
+  return runAssertion({
+    assertion: { type: inverse ? 'not-answer-relevance' : 'answer-relevance', provider, threshold },
+    prompt: query,
+    test: {},
+    providerResponse: { output: answer },
   });
+}
 
-  it('should call matchesAnswerRelevance with correct parameters', async () => {
-    const mockMatchesAnswerRelevance = vi.mocked(matchesAnswerRelevance);
-    mockMatchesAnswerRelevance.mockResolvedValue({
-      pass: true,
-      score: 0.8,
-      reason: 'test reason',
+it('compares three questions generated from the answer to the query, charging the configured graders', async () => {
+  const questions = ['When will I get my money back?', 'Where is the shop?', 'When do I pay?'];
+  const text = createMockProvider();
+  for (const [index, output] of questions.entries()) {
+    text.callApi.mockResolvedValueOnce({
+      output,
+      tokenUsage: { ...textUsage, numRequests: [3, undefined, 1][index] },
     });
-
-    const result = await handleAnswerRelevance({
-      assertion: {
-        type: 'answer-relevance',
-        threshold: 0.7,
-      },
-      output: 'test output',
-      prompt: 'test prompt',
-      test: {
-        vars: {},
-        options: {},
-      },
-      baseType: 'answer-relevance',
-      assertionValueContext: {} as AssertionValueFunctionContext,
-      inverse: false,
-      outputString: 'test output',
-      providerResponse: {
-        output: 'test output',
-        tokenUsage: {},
-      },
-    });
-
-    expect(mockMatchesAnswerRelevance).toHaveBeenCalledWith(
-      'test prompt',
-      'test output',
-      0.7,
-      {},
-      undefined,
-    );
-    expect(result).toEqual({
-      assertion: {
-        type: 'answer-relevance',
-        threshold: 0.7,
-      },
-      pass: true,
-      score: 0.8,
-      reason: 'test reason',
-    });
+  }
+  const vectors: Record<string, number[]> = {
+    [query]: [2, 0],
+    [questions[0]]: [1, 0],
+    [questions[1]]: [0, 1],
+    [questions[2]]: [3, 4],
+  };
+  const embedding = createMockProvider({
+    supportsEmbeddingCancellation: true,
+    callEmbeddingApi: async (input: string, context?: { originalProvider?: ApiProvider }) => {
+      expect(context?.originalProvider).toBe(target);
+      return { embedding: vectors[input], tokenUsage: { ...embeddingUsage, numRequests: 1 } };
+    },
   });
-
-  it('should use query from vars if available', async () => {
-    const mockMatchesAnswerRelevance = vi.mocked(matchesAnswerRelevance);
-    mockMatchesAnswerRelevance.mockResolvedValue({
-      pass: true,
-      score: 0.8,
-      reason: 'test reason',
-    });
-
-    const result = await handleAnswerRelevance({
-      assertion: {
-        type: 'answer-relevance',
-        threshold: 0.7,
-      },
-      output: 'test output',
-      prompt: 'test prompt',
-      test: {
-        vars: {
-          query: 'test query',
-        },
-        options: {},
-      },
-      baseType: 'answer-relevance',
-      assertionValueContext: {} as AssertionValueFunctionContext,
-      inverse: false,
-      outputString: 'test output',
-      providerResponse: {
-        output: 'test output',
-        tokenUsage: {},
-      },
-    });
-
-    expect(mockMatchesAnswerRelevance).toHaveBeenCalledWith(
-      'test query',
-      'test output',
-      0.7,
-      {},
-      undefined,
-    );
-    expect(result).toEqual({
-      assertion: {
-        type: 'answer-relevance',
-        threshold: 0.7,
-      },
-      pass: true,
-      score: 0.8,
-      reason: 'test reason',
-    });
+  const assertion = { type: 'answer-relevance', threshold: 0.6 } as const;
+  const result = await runAssertion({
+    assertion,
+    provider: target,
+    prompt: 'Look up the policy.',
+    test: {
+      vars: { query },
+      options: { provider: { text, embedding }, rubricPrompt: 'Write a question for {{answer}}' },
+    },
+    providerResponse: { output: answer },
   });
+  expect(text.callApi.mock.calls.map(([prompt]) => prompt)).toEqual(
+    Array(3).fill('Write a question for ' + answer),
+  );
+  expect(result).toMatchObject({
+    assertion,
+    pass: false,
+    score: expect.closeTo(0.533333, 5),
+    reason: 'Relevance 0.53 is less than threshold 0.6',
+    tokensUsed: {
+      total: 23,
+      prompt: 14,
+      completion: 9,
+      cached: 0,
+      numRequests: 8,
+      completionDetails: expect.any(Object),
+    },
+    metadata: {
+      averageSimilarity: expect.closeTo(0.533333, 5),
+      threshold: 0.6,
+      generatedQuestions: [
+        { question: questions[0], similarity: 1 },
+        { question: questions[1], similarity: 0 },
+        { question: questions[2], similarity: 0.6 },
+      ],
+    },
+  });
+});
 
-  it('should throw error if output is not string', async () => {
-    await expect(
-      handleAnswerRelevance({
-        assertion: {
-          type: 'answer-relevance',
-        },
-        output: {},
-        prompt: 'test prompt',
-        test: {
-          vars: {},
-          options: {},
-        },
-        baseType: 'answer-relevance',
-        assertionValueContext: {} as AssertionValueFunctionContext,
-        inverse: false,
-        outputString: 'test output',
-        providerResponse: {
-          output: 'test output',
-          tokenUsage: {},
-        },
+describe('OpenAI cache isolation', () => {
+  const send = mockHttp('OPENAI_');
+  aroundEach(withCompletedCache);
+  it.each([
+    {
+      samples: 'different',
+      questions: [query, 'When will I get paid back?', 'Where is the shop?'],
+      score: 2 / 3,
+    },
+    { samples: 'identical', questions: [query, query, query], score: 1 },
+  ])(
+    'replays three independent $samples OpenAI samples without new requests (#11628)',
+    async ({ questions, score, samples }) => {
+      vi.stubEnv('OPENAI_API_KEY', 'local-key');
+      const sent: string[] = [];
+      send.mockImplementation(async (request) => {
+        const body = await request.json();
+        if (request.url.endsWith('/chat/completions')) {
+          sent.push(JSON.stringify(body.messages));
+          return Response.json(createMockChatResponse(questions[sent.length - 1]).data);
+        }
+        if (request.url.endsWith('/embeddings')) {
+          return Response.json({
+            data: [{ embedding: body.input === 'Where is the shop?' ? [0, 1] : [1, 0] }],
+            usage: { total_tokens: 2, prompt_tokens: 2 },
+          });
+        }
+        return new Response(null, { status: 400 });
+      });
+      const output = answer + ' ' + samples;
+      const run = () =>
+        runAssertion({
+          assertion: { type: 'answer-relevance' },
+          prompt: query,
+          test: {},
+          providerResponse: { output },
+        });
+      const expected = {
+        pass: true,
+        score,
+        metadata: { generatedQuestions: questions.map((question) => ({ question })) },
+      };
+      expect(await run()).toMatchObject(expected);
+      expect(sent).toHaveLength(3);
+      expect(sent.every((prompt) => prompt.includes(output))).toBe(true);
+      send.mockClear();
+      expect(await run()).toMatchObject(expected);
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+});
+
+it.each([
+  { vector: [-1, 0], score: -1, inverted: 1, pass: false, threshold: undefined },
+  { vector: [0, 1], score: 0, inverted: 1, pass: false, threshold: undefined },
+  { vector: [0, 1], score: 0, inverted: 1, pass: true, threshold: 0 },
+  { vector: [1, 0], score: 1, inverted: 0, pass: true, threshold: undefined },
+  { vector: [3, 4], score: 0.6, inverted: 0.4, pass: true, threshold: undefined },
+])(
+  'uses the prompt and bounds the inverse of $score at cutoff $threshold',
+  async ({ vector, score, inverted, pass, threshold }) => {
+    const provider = createMockProvider({
+      response: { output: 'Generated question', tokenUsage: textUsage },
+      callEmbeddingApi: async (input) => ({
+        embedding: input === query ? [1, 0] : vector,
+        tokenUsage: embeddingUsage,
       }),
-    ).rejects.toThrow('answer-relevance assertion type must evaluate a string output');
+    });
+    const positive = await grade(provider, threshold);
+    expect(positive).toMatchObject({
+      score,
+      pass,
+      tokensUsed: { total: 23 },
+      metadata: { averageSimilarity: score, threshold: threshold ?? 0.5 },
+    });
+    expect(await grade(provider, threshold, true)).toEqual({
+      ...positive,
+      score: inverted,
+      pass: !pass,
+      assertion: { ...positive.assertion, type: 'not-answer-relevance' },
+    });
+  },
+);
+
+it('stops at the second generation error, retaining charges without inverting the failure', async () => {
+  const embed = vi.fn();
+  const provider = createMockProvider({ callEmbeddingApi: embed });
+  provider.callApi
+    .mockResolvedValueOnce({ output: 'Generated question', tokenUsage: textUsage })
+    .mockResolvedValueOnce({ error: 'generator unavailable', tokenUsage: embeddingUsage });
+  expect(await grade(provider, 0, true)).toMatchObject({
+    pass: false,
+    score: 0,
+    reason: 'generator unavailable',
+    metadata: { graderError: true },
+    tokensUsed: { total: 7 },
   });
+  expect(provider.callApi).toHaveBeenCalledTimes(2);
+  expect(embed).not.toHaveBeenCalled();
+});
 
-  it('should throw error if prompt is missing', async () => {
-    await expect(
-      handleAnswerRelevance({
-        assertion: {
-          type: 'answer-relevance',
-        },
-        output: 'test output',
-        prompt: '',
-        test: {
-          vars: {},
-          options: {},
-        },
-        baseType: 'answer-relevance',
-        assertionValueContext: {} as AssertionValueFunctionContext,
-        inverse: false,
-        outputString: 'test output',
-        providerResponse: {
-          output: 'test output',
-          tokenUsage: {},
-        },
-      }),
-    ).rejects.toThrow('answer-relevance assertion type must have a prompt');
+it.each([
+  { failedText: query, total: 17 },
+  { failedText: 'Generated question', total: 19 },
+])('reports a failed embedding of "$failedText" with usage', async ({ failedText, total }) => {
+  const provider = createMockProvider({
+    response: { output: 'Generated question', tokenUsage: textUsage },
+    callEmbeddingApi: async (text) =>
+      text === failedText
+        ? { error: 'embedding unavailable', tokenUsage: embeddingUsage }
+        : { embedding: [1, 0], tokenUsage: embeddingUsage },
   });
-
-  it('should use default threshold of 0.5 if not specified', async () => {
-    const mockMatchesAnswerRelevance = vi.mocked(matchesAnswerRelevance);
-    mockMatchesAnswerRelevance.mockResolvedValue({
-      pass: true,
-      score: 0.8,
-      reason: 'test reason',
-    });
-
-    const result = await handleAnswerRelevance({
-      assertion: {
-        type: 'answer-relevance',
-      },
-      output: 'test output',
-      prompt: 'test prompt',
-      test: {
-        vars: {},
-        options: {},
-      },
-      baseType: 'answer-relevance',
-      assertionValueContext: {} as AssertionValueFunctionContext,
-      inverse: false,
-      outputString: 'test output',
-      providerResponse: {
-        output: 'test output',
-        tokenUsage: {},
-      },
-    });
-
-    expect(mockMatchesAnswerRelevance).toHaveBeenCalledWith(
-      'test prompt',
-      'test output',
-      0.5,
-      {},
-      undefined,
-    );
-    expect(result).toEqual({
-      assertion: {
-        type: 'answer-relevance',
-      },
-      pass: true,
-      score: 0.8,
-      reason: 'test reason',
-    });
+  await expect(grade(provider, 0, true)).resolves.toMatchObject({
+    pass: false,
+    score: 0,
+    reason: 'embedding unavailable',
+    metadata: { graderError: true },
+    tokensUsed: { total },
   });
+});
 
-  it('should invert omitted-threshold not-answer-relevance results', async () => {
-    const mockMatchesAnswerRelevance = vi.mocked(matchesAnswerRelevance);
-    mockMatchesAnswerRelevance.mockResolvedValue({
-      pass: false,
-      score: 0.4,
-      reason: 'Relevance 0.40 is less than threshold 0.5',
-    });
-
-    const result = await handleAnswerRelevance({
-      assertion: {
-        type: 'not-answer-relevance',
-      },
-      output: 'test output',
-      prompt: 'test prompt',
-      test: {
-        vars: {},
-        options: {},
-      },
-      baseType: 'answer-relevance',
-      assertionValueContext: {} as AssertionValueFunctionContext,
-      inverse: true,
-      outputString: 'test output',
-      providerResponse: {
-        output: 'test output',
-        tokenUsage: {},
-      },
-    });
-
-    expect(mockMatchesAnswerRelevance).toHaveBeenCalledWith(
-      'test prompt',
-      'test output',
-      0.5,
-      {},
-      undefined,
-    );
-    expect(result).toEqual({
-      assertion: {
-        type: 'not-answer-relevance',
-      },
-      pass: true,
-      score: 0.6,
-      reason: 'Relevance 0.40 is less than threshold 0.5',
-    });
-  });
+it.each([
+  { prompt: undefined, output: answer, message: 'must have a prompt' },
+  { prompt: query, output: { answer }, message: 'must evaluate a string output' },
+])('$message', async ({ prompt, output, message }) => {
+  await expect(
+    runAssertion({
+      assertion: { type: 'answer-relevance', provider: createMockProvider() },
+      prompt,
+      test: { vars: { query } },
+      providerResponse: { output },
+    }),
+  ).rejects.toThrow(message);
 });

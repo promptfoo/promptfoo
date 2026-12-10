@@ -1,142 +1,38 @@
-import fs from 'fs';
-import path from 'path';
+import fs from 'node:fs';
+import path from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { expect, it } from 'vitest';
 import {
   ADDITIONAL_STRATEGIES,
   AGENTIC_STRATEGIES,
   DEFAULT_STRATEGIES,
 } from '../../../src/redteam/constants';
+import { loadStrategy, Strategies } from '../../../src/redteam/strategies';
 
-describe('Strategy IDs', () => {
-  const findStrategyIdAssignments = (fileContent: string): string[] => {
-    // Look for patterns like `strategyId: 'strategy-name'`
-    const regex = /strategyId:\s*['"]([^'"]+)['"]/g;
-    const matches = [];
-    let match;
-    while ((match = regex.exec(fileContent)) !== null) {
-      matches.push(match[1]);
+const supported = new Set<string>([
+  ...ADDITIONAL_STRATEGIES,
+  ...AGENTIC_STRATEGIES,
+  ...DEFAULT_STRATEGIES,
+]);
+
+it('makes each configurable strategy available to the generator', async () => {
+  const runnable = new Set(supported);
+  runnable.delete('multilingual'); // Migrated to language config before generation.
+  runnable.add('simba'); // Removed from config, still loadable by older callers.
+  expect(new Set(Strategies.map((s) => s.id))).toEqual(runnable);
+  for (const id of runnable) {
+    const strategy = await loadStrategy(id);
+    expect(strategy.id).toBe(id);
+    expect(typeof strategy.action).toBe('function');
+  }
+});
+
+it('uses recognized IDs in literal strategy metadata', () => {
+  const directory = path.resolve(__dirname, '../../../src/redteam/strategies');
+  for (const file of fs.readdirSync(directory).filter((name) => name.endsWith('.ts'))) {
+    const source = fs.readFileSync(path.join(directory, file), 'utf8');
+    for (const [, id] of source.matchAll(/strategyId:\s*['"]([^'"]+)['"]/g)) {
+      expect(supported, file).toContain(id);
     }
-    return matches;
-  };
-
-  it('should use strategy IDs that match those defined in constants', () => {
-    // Get all strategy implementation files
-    const strategyDir = path.resolve(__dirname, '../../../src/redteam/strategies');
-    const strategyFiles = fs
-      .readdirSync(strategyDir)
-      .filter((file) => file.endsWith('.ts') && !file.endsWith('.d.ts') && file !== 'index.ts');
-
-    // Track all strategy IDs used in implementations
-    const usedStrategyIds: string[] = [];
-
-    strategyFiles.forEach((file) => {
-      const filePath = path.join(strategyDir, file);
-      const content = fs.readFileSync(filePath, 'utf8');
-      const ids = findStrategyIdAssignments(content);
-
-      if (ids.length > 0) {
-        usedStrategyIds.push(...ids);
-      }
-    });
-
-    // Make sure each used strategy ID is defined in constants
-    const allDefinedStrategies = [
-      ...ADDITIONAL_STRATEGIES,
-      ...DEFAULT_STRATEGIES,
-      ...AGENTIC_STRATEGIES,
-    ];
-
-    usedStrategyIds.forEach((id) => {
-      expect(allDefinedStrategies).toContain(id);
-    });
-  });
-
-  it('should have implementation files for all defined strategies', () => {
-    // Some strategies are implemented directly in index.ts
-    const indexImplementedStrategies = ['basic', 'jailbreak', 'jailbreak:tree'];
-
-    // Common strategies that might be implemented in shared files
-    const commonImplementationStrategies = [
-      'jailbreak:composite',
-      'jailbreak:likert',
-      'best-of-n',
-      'iterative',
-      'iterative:tree',
-    ];
-
-    // Get all strategy implementation files
-    const strategyDir = path.resolve(__dirname, '../../../src/redteam/strategies');
-    const strategyFiles = fs
-      .readdirSync(strategyDir)
-      .filter((file) => file.endsWith('.ts') && !file.endsWith('.d.ts') && file !== 'index.ts');
-
-    expect(strategyFiles.length).toBeGreaterThan(0);
-
-    // Check if index.ts exists and contains implementation of basic strategies
-    const indexPath = path.join(strategyDir, 'index.ts');
-
-    // Read the index file content outside of conditional block
-    const indexContent = fs.existsSync(indexPath) ? fs.readFileSync(indexPath, 'utf8') : '';
-
-    // Check for all implementation strategies in a non-conditional block
-    indexImplementedStrategies.forEach((strategy) => {
-      expect(indexContent).toContain(`id: '${strategy}'`);
-    });
-
-    // Simple mapping for strategy ID to expected file name
-    const expectedFileNameMap: Record<string, string> = {
-      base64: 'base64.ts',
-      citation: 'citation.ts',
-      crescendo: 'crescendo.ts',
-      gcg: 'gcg.ts',
-      goat: 'goat.ts',
-      hex: 'hex.ts',
-      homoglyph: 'homoglyph.ts',
-      image: 'simpleImage.ts',
-      audio: 'simpleAudio.ts',
-      leetspeak: 'leetspeak.ts',
-      'math-prompt': 'mathPrompt.ts',
-      'mischievous-user': 'mischievousUser.ts',
-      morse: 'otherEncodings.ts',
-      multilingual: 'multilingual.ts',
-      piglatin: 'otherEncodings.ts',
-      'prompt-injection': 'promptInjections/index.ts',
-      retry: 'retry.ts',
-      rot13: 'rot13.ts',
-      video: 'simpleVideo.ts',
-    };
-
-    // Check all defined strategies
-    const allDefinedStrategies = [...ADDITIONAL_STRATEGIES, ...DEFAULT_STRATEGIES];
-
-    allDefinedStrategies.forEach((strategy) => {
-      // Skip strategies implemented in index.ts
-      if (indexImplementedStrategies.includes(strategy)) {
-        return;
-      }
-
-      // Skip common strategies that might be in shared files
-      if (commonImplementationStrategies.includes(strategy)) {
-        return;
-      }
-
-      // Check if there's an expected file for this strategy
-      const expectedFileName = expectedFileNameMap[strategy];
-      if (!expectedFileName) {
-        // Skip this strategy in the test since it's not mapped
-        return;
-      }
-
-      // Check if the file exists
-      const expectedPath = path.join(strategyDir, expectedFileName);
-      const directPath = path.join(strategyDir, `${strategy}.ts`);
-
-      const fileExists = fs.existsSync(expectedPath) || fs.existsSync(directPath);
-      expect(
-        fileExists,
-        `Strategy implementation not found for ${strategy}. Checked paths: ${expectedPath} and ${directPath}`,
-      ).toBe(true);
-    });
-  });
+  }
 });

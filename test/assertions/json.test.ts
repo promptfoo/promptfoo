@@ -1,186 +1,135 @@
+import path from 'node:path';
+
 import { describe, expect, it } from 'vitest';
-import { handleContainsJson, handleIsJson } from '../../src/assertions/json';
-import { createMockProvider, createProviderResponse } from '../factories/provider';
-import { createAtomicTestCase } from '../factories/testSuite';
+import { runAssertion } from '../../src/assertions/index';
+import cliState from '../../src/cliState';
 
-import type { AssertionParams, AssertionValue } from '../../src/types/index';
+import type { Assertion, AssertionValue } from '../../src/types/index';
 
-const mockProvider = createMockProvider({
-  id: 'mock',
-  response: createProviderResponse({ output: 'mock' }),
+const yaml = 'type: object\nproperties:\n  name: { type: string }\nrequired: [name]';
+const schema = { type: 'object', required: ['name'], properties: { name: { type: 'string' } } };
+
+describe.each([
+  ['is-json', '', 'Expected output to not be valid JSON'],
+  ['contains-json', 'Answer: ', 'Expected output to not contain valid JSON'],
+] as const)('%s', (type, prefix, reason) => {
+  const valid = prefix + '{"name":"Ana"}';
+  const invalid = prefix + '{"other":1}';
+
+  function grade(output: string, value?: AssertionValue, inverse = false) {
+    const assertionType = inverse ? (`not-${type}` as const) : type;
+    return runAssertion({
+      assertion: { type: assertionType, value },
+      test: {},
+      providerResponse: { output },
+    });
+  }
+
+  it('accepts JSON and rejects plain text without a schema', async () => {
+    expect((await grade(valid)).pass).toBe(true);
+    expect((await grade('plain text')).pass).toBe(false);
+    expect(await grade(valid, undefined, true)).toMatchObject({ pass: false, score: 0, reason });
+  });
+
+  it('enforces the required property in a literal YAML schema', async () => {
+    expect((await grade(valid, yaml)).pass).toBe(true);
+    expect(await grade(invalid, yaml)).toMatchObject({
+      pass: false,
+      reason: expect.stringContaining("required property 'name'"),
+    });
+  });
+
+  it('rejects a number in place of a schema', async () => {
+    await expect(grade(valid, 42)).rejects.toThrow('must have a string or object value');
+  });
+
+  it('enforces the schema returned by a file function and reports a missing return', async () => {
+    const fromScript = (output: string, reference?: typeof schema) =>
+      cliState.withBasePath(path.resolve(__dirname, '../fixtures/file-script-assertions'), () =>
+        runAssertion({
+          assertion: { type, value: 'file://rubric-generator.cjs:reference' },
+          test: { vars: reference ? { reference } : {} },
+          providerResponse: { output },
+        }),
+      );
+    await expect(fromScript(valid)).rejects.toThrow('does not export a JSON schema');
+    expect((await fromScript(valid, schema)).pass).toBe(true);
+    expect(await fromScript(invalid, schema)).toMatchObject({
+      pass: false,
+      reason: expect.stringContaining("required property 'name'"),
+    });
+  });
 });
 
-const makeParams = (overrides: Partial<AssertionParams>): AssertionParams =>
-  ({
-    baseType: 'is-json' as const,
-    assertionValueContext: {
-      vars: {},
-      test: createAtomicTestCase(),
-      prompt: 'test prompt',
-      logProbs: undefined,
-      provider: mockProvider,
+it('rejects an encoded scheme instead of resolving it to the built-in meta-schema', async () => {
+  await expect(
+    runAssertion({
+      assertion: { type: 'is-json', value: '$ref: "%68ttp://json-schema.org/draft-07/schema#"' },
+      test: {},
       providerResponse: { output: '{}' },
-    },
-    output: '{}',
-    providerResponse: { output: '{}' },
-    test: createAtomicTestCase(),
-    inverse: false,
-    ...overrides,
-  }) as AssertionParams;
-
-const NAME_SCHEMA_YAML = [
-  'type: object',
-  'required:',
-  '  - name',
-  'properties:',
-  '  name:',
-  '    type: string',
-].join('\n');
-
-describe('handleIsJson', () => {
-  it('passes for valid JSON with no schema', () => {
-    const result = handleIsJson(
-      makeParams({
-        assertion: { type: 'is-json' },
-        outputString: '{"a": 1}',
-      }),
-    );
-    expect(result.pass).toBe(true);
-  });
-
-  it('validates against a YAML string schema', () => {
-    const pass = handleIsJson(
-      makeParams({
-        assertion: { type: 'is-json', value: NAME_SCHEMA_YAML },
-        renderedValue: NAME_SCHEMA_YAML as AssertionValue,
-        outputString: '{"name": "promptfoo"}',
-      }),
-    );
-    expect(pass.pass).toBe(true);
-
-    const fail = handleIsJson(
-      makeParams({
-        assertion: { type: 'is-json', value: NAME_SCHEMA_YAML },
-        renderedValue: NAME_SCHEMA_YAML as AssertionValue,
-        outputString: '{"other": 1}',
-      }),
-    );
-    expect(fail.pass).toBe(false);
-    expect(fail.reason).toContain('JSON does not conform to the provided schema');
-  });
-
-  it('uses the schema exported by a file:// reference', () => {
-    const result = handleIsJson(
-      makeParams({
-        assertion: { type: 'is-json', value: 'file://schema.json' },
-        renderedValue: 'file://schema.json' as AssertionValue,
-        valueFromScript: {
-          type: 'object',
-          required: ['name'],
-          properties: { name: { type: 'string' } },
-        },
-        outputString: '{"name": "promptfoo"}',
-      }),
-    );
-    expect(result.pass).toBe(true);
-  });
-
-  it('throws when a file:// reference does not export a schema', () => {
-    expect(() =>
-      handleIsJson(
-        makeParams({
-          assertion: { type: 'is-json', value: 'file://schema.json' },
-          renderedValue: 'file://schema.json' as AssertionValue,
-          valueFromScript: undefined,
-          outputString: '{"name": "promptfoo"}',
-        }),
-      ),
-    ).toThrow('is-json references a file that does not export a JSON schema');
-  });
-
-  it('throws for a non-string, non-object schema value', () => {
-    expect(() =>
-      handleIsJson(
-        makeParams({
-          assertion: { type: 'is-json' },
-          renderedValue: 42 as unknown as AssertionValue,
-          outputString: '{"a": 1}',
-        }),
-      ),
-    ).toThrow('is-json assertion must have a string or object value');
-  });
+    }),
+  ).rejects.toThrow('URI scheme is malformed');
 });
 
-describe('handleContainsJson', () => {
-  it('passes when the output contains JSON with no schema', () => {
-    const result = handleContainsJson(
-      makeParams({
-        assertion: { type: 'contains-json' },
-        outputString: 'Here is the result: {"a": 1}',
-      }),
-    );
-    expect(result.pass).toBe(true);
-  });
+const date = {
+  type: 'object',
+  required: ['date'],
+  properties: { date: { type: 'string', format: 'date' } },
+};
+const valid = '{"date":"2021-08-29"}';
+const invalid = '{"date":"yesterday"}';
 
-  it('validates contained JSON against a YAML string schema', () => {
-    const pass = handleContainsJson(
-      makeParams({
-        assertion: { type: 'contains-json', value: NAME_SCHEMA_YAML },
-        renderedValue: NAME_SCHEMA_YAML as AssertionValue,
-        outputString: 'result: {"name": "promptfoo"}',
-      }),
-    );
-    expect(pass.pass).toBe(true);
+function dated(type: Assertion['type'], output: string) {
+  return runAssertion({ assertion: { type, value: date }, test: {}, providerResponse: { output } });
+}
 
-    const fail = handleContainsJson(
-      makeParams({
-        assertion: { type: 'contains-json', value: NAME_SCHEMA_YAML },
-        renderedValue: NAME_SCHEMA_YAML as AssertionValue,
-        outputString: 'result: {"other": 1}',
-      }),
-    );
-    expect(fail.pass).toBe(false);
-    expect(fail.reason).toContain('JSON does not conform to the provided schema');
+it('matches a complete document with a valid date before negating', async () => {
+  expect((await dated('is-json', valid)).pass).toBe(true);
+  expect(await dated('is-json', invalid)).toMatchObject({
+    pass: false,
+    reason: expect.stringContaining('must match format "date"'),
   });
+  expect(await dated('not-is-json', valid)).toMatchObject({
+    pass: false,
+    score: 0,
+    reason: 'Output is JSON that conforms to the provided schema',
+  });
+  for (const output of [invalid, 'Answer: ' + valid]) {
+    expect(await dated('not-is-json', output)).toMatchObject({ pass: true, score: 1 });
+  }
+});
 
-  it('uses the schema exported by a file:// reference', () => {
-    const result = handleContainsJson(
-      makeParams({
-        assertion: { type: 'contains-json', value: 'file://schema.json' },
-        renderedValue: 'file://schema.json' as AssertionValue,
-        valueFromScript: {
-          type: 'object',
-          required: ['name'],
-          properties: { name: { type: 'string' } },
-        },
-        outputString: 'result: {"name": "promptfoo"}',
-      }),
-    );
-    expect(result.pass).toBe(true);
+it('matches a conforming date fragment in either order before negating', async () => {
+  expect((await dated('contains-json', `First ${invalid} then ${valid}`)).pass).toBe(true);
+  expect(await dated('not-contains-json', `First ${valid} then ${invalid}`)).toMatchObject({
+    pass: false,
+    score: 0,
+    reason: 'Output contains JSON conforming to the provided schema',
   });
+  for (const output of ['answer: ' + invalid, 'plain text']) {
+    expect(await dated('not-contains-json', output)).toMatchObject({ pass: true, score: 1 });
+  }
+});
 
-  it('throws when a file:// reference does not export a schema', () => {
-    expect(() =>
-      handleContainsJson(
-        makeParams({
-          assertion: { type: 'contains-json', value: 'file://schema.json' },
-          renderedValue: 'file://schema.json' as AssertionValue,
-          valueFromScript: undefined,
-          outputString: 'result: {"name": "promptfoo"}',
-        }),
-      ),
-    ).toThrow('contains-json references a file that does not export a JSON schema');
-  });
+it('isolates strict keywords across concurrent evaluations and enforces email formats in both', async () => {
+  const email = { type: 'string', format: 'email' };
+  const tagged = { ...email, extraKeyword: true };
+  const valid = '"team@example.com"';
+  const invalid = '"invalid"';
+  const grade = (output: string, value: object) =>
+    runAssertion({ assertion: { type: 'is-json', value }, test: {}, providerResponse: { output } });
 
-  it('throws for a non-string, non-object schema value', () => {
-    expect(() =>
-      handleContainsJson(
-        makeParams({
-          assertion: { type: 'contains-json' },
-          renderedValue: 42 as unknown as AssertionValue,
-          outputString: '{"a": 1}',
-        }),
-      ),
-    ).toThrow('contains-json assertion must have a string or object value');
-  });
+  await expect(grade(valid, tagged)).rejects.toThrow('unknown keyword');
+  await Promise.all([
+    cliState.withEnv({ PROMPTFOO_DISABLE_AJV_STRICT_MODE: 'true' }, async () => {
+      expect((await grade(valid, tagged)).pass).toBe(true);
+      expect((await grade(invalid, tagged)).pass).toBe(false);
+    }),
+    cliState.withEnv({ PROMPTFOO_DISABLE_AJV_STRICT_MODE: 'false' }, async () => {
+      expect((await grade(valid, email)).pass).toBe(true);
+      expect((await grade(invalid, email)).pass).toBe(false);
+      await expect(grade(valid, tagged)).rejects.toThrow('unknown keyword');
+    }),
+  ]);
+  await expect(grade(valid, tagged)).rejects.toThrow('unknown keyword');
 });
