@@ -100,6 +100,21 @@ describe('project onboarding', () => {
     return run('init', target);
   }
 
+  it.each([
+    ['responses', 'OpenAI (Responses API)'],
+    ['chat', 'Chat Completions'],
+  ])('writes the selected Azure %s deployment template', async (api, name) => {
+    await choose('compare', '[Azure] ' + name);
+    expect(suite().providers).toEqual([
+      {
+        id: 'azure:' + api + ':deploymentNameHere',
+        config: {
+          apiHost: 'xxxxxxxx.openai.azure.com',
+          ...(api === 'responses' && { apiVersion: 'v1', omitDefaults: true, store: false }),
+        },
+      },
+    ]);
+  });
   async function evaluate() {
     const eval_ = await doEval(
       {

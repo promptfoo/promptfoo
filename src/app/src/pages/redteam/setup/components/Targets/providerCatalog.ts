@@ -1,4 +1,5 @@
 import {
+  DEFAULT_AZURE_TARGET_ID,
   DEFAULT_BEDROCK_TARGET_ID,
   DEFAULT_GOOGLE_TARGET_ID,
   DEFAULT_OPENAI_TARGET_ID,
@@ -369,7 +370,8 @@ const providerCatalog: ProviderTypeOption[] = [
     label: 'Azure OpenAI',
     description: 'OpenAI models on Azure',
     tag: 'providers',
-    defaultId: 'azure:chat:your-deployment-name',
+    defaultId: DEFAULT_AZURE_TARGET_ID,
+    createConfig: () => ({ apiVersion: 'v1', omitDefaults: true, store: false }),
     editor: 'foundation',
   },
   {

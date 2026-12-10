@@ -534,7 +534,7 @@ providers:
 - **OpenAI:** `openai:gpt-5.1`, `openai:gpt-5.4-mini`
 - **Anthropic:** `anthropic:messages:claude-sonnet-5`
 - **AWS Bedrock:** `bedrock:us.anthropic.claude-sonnet-5`
-- **Azure OpenAI:** `azureopenai:chat:deployment-name`
+- **Azure OpenAI:** `azure:responses:deployment-name`, `azure:chat:deployment-name`
 - **Custom HTTP:** `http://your-api.com/v1` or `https://...`
 
 See [Provider Documentation](/docs/providers/) for complete list.
