@@ -167,6 +167,7 @@ export const SECRET_FIELD_NAMES = new Set([
   'anthropicapikey',
   'awsbearertokenbedrock',
   'azurestorageconnectionstring',
+  'xiapikey', // ElevenLabs xi_api_key field in the streaming TTS WebSocket init message
 
   // AWS SigV4 credentials. Both spellings are needed: normalizeFieldName strips
   // underscores, so the env var AWS_SECRET_ACCESS_KEY collapses to
