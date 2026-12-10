@@ -1955,7 +1955,7 @@ assert:
     threshold: 0.8
 ```
 
-By default, the assertion uses OpenAI's `text-embedding-3-large` model. You can specify a different embedding provider:
+Promptfoo selects an embedding model using your configured credentials. Set `provider` on the assertion to pin a model. [Similarity defaults and overrides](./similar.md#overriding-the-provider)
 
 ```yaml
 assert:

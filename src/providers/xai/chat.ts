@@ -949,6 +949,10 @@ class XAIProvider extends OpenAiChatCompletionProvider {
     return this.config?.apiKey;
   }
 
+  hasWebSearchCapability(): boolean {
+    return (this.config as XAIConfig).search_parameters?.mode === 'on';
+  }
+
   protected isReasoningModel(): boolean {
     return GROK_REASONING_MODELS.includes(this.modelName);
   }

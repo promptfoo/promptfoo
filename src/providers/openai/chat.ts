@@ -20,6 +20,7 @@ import {
 import { MCPClient } from '../mcp/client';
 import { transformMCPToolsToOpenAi } from '../mcp/transform';
 import { getMcpErrorMessage, isMcpErrorResult, normalizeMcpToolContent } from '../mcp/util';
+import { isChatSearchModel } from '../nativeSearch';
 import {
   calculateOpenRouterResponseCost,
   getOpenRouterBillingMetadata,
@@ -314,6 +315,14 @@ function reconcileOpenRouterReasoning(
 }
 
 export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
+  getImageInputFormat(): 'openai' {
+    return 'openai';
+  }
+
+  hasWebSearchCapability(): boolean {
+    return isChatSearchModel(this.modelName, this.config.passthrough);
+  }
+
   private usesOpenRouter(): boolean {
     const system = this.getGenAISystem();
     return (

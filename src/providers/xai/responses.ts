@@ -9,6 +9,7 @@ import {
 import { resolveProviderApiKey } from '../credentials';
 import { resolveProviderEnv } from '../env';
 import { FunctionCallbackHandler } from '../functionCallbackUtils';
+import { hasResponsesSearchTool } from '../nativeSearch';
 import { getOpenAiEffectiveServiceTier } from '../openai/util';
 import { ResponsesProcessor } from '../responses/index';
 import { parseResponsesPrompt } from '../responses/input';
@@ -230,6 +231,14 @@ export function resolveXAIReasoning(
  *   xai:responses:grok-4.20-0309-reasoning
  */
 export class XAIResponsesProvider implements ApiProvider {
+  getImageInputFormat(): 'responses' {
+    return 'responses';
+  }
+
+  hasWebSearchCapability(): boolean {
+    return hasResponsesSearchTool(this.config, 'xai');
+  }
+
   modelName: string;
   config: XAIResponsesConfig;
   env?: EnvOverrides;

@@ -2,12 +2,19 @@ import { tmpdir } from 'node:os';
 
 import { afterEach, aroundEach, beforeEach, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
+import { AzureEmbeddingProvider } from '../../src/providers/azure/embedding';
 import {
   getDefaultProviders,
+  getDefaultWebSearchProvider,
   setDefaultCompletionProviders,
   setDefaultEmbeddingProviders,
 } from '../../src/providers/defaults';
+import {
+  AIStudioChatProvider,
+  AIStudioEmbeddingProvider,
+} from '../../src/providers/google/ai.studio';
 import { hasGoogleDefaultCredentials } from '../../src/providers/google/util';
+import { VertexChatProvider, VertexEmbeddingProvider } from '../../src/providers/google/vertex';
 import {
   clearCodexDefaultProvidersForTesting,
   hasCodexDefaultCredentials,
@@ -61,7 +68,12 @@ const chatReply = {
 };
 aroundEach(withoutCache);
 beforeEach(() => {
-  mockProcessEnv({ TMP: tempDir, TMPDIR: tempDir });
+  mockProcessEnv({
+    TMP: tempDir,
+    TMPDIR: tempDir,
+    VERTEX_API_KEY: undefined,
+    PERPLEXITY_API_KEY: undefined,
+  });
   adc.mockResolvedValue(false);
   codex.mockReturnValue(false);
 });
@@ -99,6 +111,120 @@ async function vector(providers: DefaultProviders, payload: object = data) {
   expect(result.embedding, result.error).toEqual([3, 4]);
   return request().json();
 }
+
+it.each([
+  [{ MISTRAL_API_KEY: 'fixture', XAI_API_KEY: 'fixture' }, 'xai:responses:grok-4.3'],
+  [
+    {
+      AZURE_API_KEY: 'fixture',
+      AZURE_DEPLOYMENT_NAME: 'chat',
+      AZURE_OPENAI_DEPLOYMENT_NAME: 'chat',
+      GEMINI_API_KEY: 'fixture',
+    },
+    'google:gemini-3.8-flash',
+  ],
+  [{ PERPLEXITY_API_KEY: 'fixture' }, 'sonar-pro'],
+  [{ MISTRAL_API_KEY: 'fixture' }, undefined],
+])('selects a credentialed search grader for %j', async (env, expected) => {
+  const grader = await getDefaultWebSearchProvider(env);
+  expect(grader?.id()).toBe(expected);
+  if (grader) {
+    expect(grader.hasWebSearchCapability?.()).toBe(true);
+  }
+});
+
+it('uses a search-capable completion override when the primary bundle lacks search', async () => {
+  const provider = { id: () => 'custom', callApi: vi.fn(), hasWebSearchCapability: () => true };
+  await setDefaultCompletionProviders(provider);
+  expect(
+    await getDefaultWebSearchProvider({ MISTRAL_API_KEY: 'fixture', XAI_API_KEY: 'fixture' }),
+  ).toBe(provider);
+});
+
+it.each([
+  [
+    { OPENAI_API_KEY: 'text', MISTRAL_API_KEY: 'vectors' },
+    'openai:',
+    'openai:text-embedding-3-large',
+  ],
+  [{ ANTHROPIC_API_KEY: 'text', VOYAGE_API_KEY: 'vectors' }, 'anthropic:', 'voyage:voyage-3.5'],
+  [
+    { ANTHROPIC_API_KEY: 'text', GEMINI_API_KEY: 'vectors' },
+    'anthropic:',
+    'google:embedding:gemini-embedding-001',
+  ],
+  [
+    { ANTHROPIC_API_KEY: 'text', MISTRAL_API_KEY: 'vectors' },
+    'anthropic:',
+    'mistral:embedding:mistral-embed',
+  ],
+  [{ XAI_API_KEY: 'text', VOYAGE_API_KEY: 'vectors' }, 'xai:', 'voyage:voyage-3.5'],
+  [{ VOYAGE_API_KEY: 'vectors' }, 'openai:', 'voyage:voyage-3.5'],
+  [{ VERTEX_API_KEY: 'text', VOYAGE_API_KEY: 'vectors' }, 'vertex:', 'voyage:voyage-3.5'],
+] as const)('uses %s for text and embedding defaults', async (env, textPrefix, embeddingId) => {
+  const defaults = await getDefaultProviders(env, { needsEmbeddings: true });
+  expect(defaults.gradingProvider.id().startsWith(textPrefix)).toBe(true);
+  expect(defaults.embeddingProvider.id()).toBe(embeddingId);
+  expect(defaults.embeddingProvider).toHaveProperty('env', env);
+});
+
+it('reuses an unsuccessful ADC lookup when selecting xAI text and fallback embeddings', async () => {
+  const defaults = await getDefaultProviders({ XAI_API_KEY: 'text' }, { needsEmbeddings: true });
+  expect(defaults.gradingProvider.id()).toMatch(/^xai:/);
+  expect(defaults.embeddingProvider.id()).toBe('openai:text-embedding-3-large');
+  expect(adc).toHaveBeenCalledOnce();
+});
+
+it('supports an Azure embedding deployment with Claude text defaults', async () => {
+  const env = {
+    ANTHROPIC_API_KEY: 'text',
+    AZURE_OPENAI_API_KEY: 'vectors',
+    AZURE_OPENAI_EMBEDDING_DEPLOYMENT_NAME: 'vector-model',
+  };
+  expect((await getDefaultProviders(env)).embeddingProvider).toBeInstanceOf(AzureEmbeddingProvider);
+  expect(adc).not.toHaveBeenCalled();
+  const masked = await getDefaultProviders({
+    ...env,
+    AZURE_OPENAI_API_KEY: '',
+    VOYAGE_API_KEY: 'vectors',
+  });
+  expect(masked.embeddingProvider.id()).toBe('voyage:voyage-3.5');
+});
+
+it.each([{ ANTHROPIC_API_KEY: 'text' }, { VERTEX_API_KEY: 'text' }])(
+  'probes ADC only when embeddings are needed alongside %o',
+  async (env) => {
+    adc.mockResolvedValue(true);
+    const text = await getDefaultProviders(env);
+    expect(adc).not.toHaveBeenCalled();
+    const defaults = await getDefaultProviders(env, { needsEmbeddings: true });
+    expect(adc).toHaveBeenCalledOnce();
+    expect(defaults.gradingProvider.id()).toBe(text.gradingProvider.id());
+    expect(defaults.embeddingProvider).toBeInstanceOf(VertexEmbeddingProvider);
+  },
+);
+
+it('uses a Vertex Express key for text without ADC or AI Studio', async () => {
+  const env = { VERTEX_API_KEY: 'text', GOOGLE_APPLICATION_CREDENTIALS: 'scoped.json' };
+  const defaults = await getDefaultProviders(env);
+  expect(defaults.gradingProvider).toBeInstanceOf(VertexChatProvider);
+  expect((defaults.gradingProvider as VertexChatProvider).getApiKey()).toBe('text');
+  expect(defaults.gradingProvider.config?.keyFilename).toBeUndefined();
+  expect(adc).not.toHaveBeenCalled();
+
+  adc.mockResolvedValue(true);
+  const oauth = await getDefaultProviders({ ...env, VERTEX_API_KEY: '' });
+  expect(oauth.gradingProvider.config?.keyFilename).toBe('scoped.json');
+  expect(oauth.embeddingProvider.config?.keyFilename).toBe('scoped.json');
+});
+
+it('uses a scoped Gemini alias for all AI Studio defaults', async () => {
+  mockProcessEnv({ GOOGLE_API_KEY: 'ambient' });
+  const defaults = await getDefaultProviders({ GEMINI_API_KEY: 'scoped' });
+  expect((defaults.gradingProvider as AIStudioChatProvider).getApiKey()).toBe('scoped');
+  expect((defaults.embeddingProvider as AIStudioEmbeddingProvider).getApiKey()).toBe('scoped');
+  expect(adc).not.toHaveBeenCalled();
+});
 
 it('keeps the OpenAI fallback with only GitHub Models tokens', async () => {
   mockProcessEnv({ GITHUB_TOKEN: 'process-token' });
@@ -247,7 +373,11 @@ it.each(['GEMINI_API_KEY', 'MISTRAL_API_KEY'])('prefers Anthropic grading to %s'
   for (const role of [...roles, 'llmRubricProvider', 'webSearchProvider'] as const) {
     expect(p[role]?.id()).toBe('anthropic:claude-sonnet-5');
   }
-  expect(p.embeddingProvider.id()).toBe(embedding);
+  expect(p.embeddingProvider.id()).toBe(
+    key === 'GEMINI_API_KEY'
+      ? 'google:embedding:gemini-embedding-001'
+      : 'mistral:embedding:mistral-embed',
+  );
 });
 
 it.each([
@@ -279,7 +409,7 @@ it.each([
     }
     expect(request().headers.get('x-goog-api-key')).toBe('google-key');
   }
-  expect(p.embeddingProvider.id()).toBe('vertex:gemini-embedding-001');
+  expect(p.embeddingProvider.id()).toBe('google:embedding:gemini-embedding-001');
 });
 
 it.each(['process', 'scoped'] as const)(
