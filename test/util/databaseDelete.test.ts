@@ -4,7 +4,7 @@ import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { getDb, getDbSignalPath } from '../../src/database';
 import { readSignalFile } from '../../src/database/signal';
 import { runDbMigrations } from '../../src/migrate';
-import Eval from '../../src/models/eval';
+import Eval, { EvalQueries } from '../../src/models/eval';
 import { getCachedResultsCount, getTotalResultRowCount } from '../../src/models/evalPerformance';
 import { getTraceStore } from '../../src/tracing/store';
 import { setConfigDirectoryPath } from '../../src/util/config/manage';
@@ -22,21 +22,24 @@ const store = getTraceStore();
 const prompt = createCompletedPrompt('hello');
 const evalTraces = Object.entries({ first: 'trace-a', second: 'trace-b', third: 'trace-c' });
 const ids = evalTraces.map(([id]) => id);
-async function seed(id: string, traceId: string) {
+async function seed(id: string, traceId: string, variable = 'name') {
   const record = await Eval.create({ tags: { suite: 'books' }, tests: [{}] }, [prompt], {
     id,
     completedPrompts: [prompt],
   });
-  await record.addResult(createEvaluateResult());
+  await record.addResult(createEvaluateResult({ testCase: { vars: { [variable]: 'value' } } }));
   await store.createTrace({ evaluationId: id, traceId, testCaseId: 'case' });
   await store.addSpans(traceId, [
     { spanId: 'one', name: 'lookup', startTime: 1 },
     { spanId: 'two', name: 'read', startTime: 2 },
   ]);
 }
-async function expectRemaining(expected: string[]) {
-  const rows = (await getStandaloneEvals()).map((r) => r.evalId).sort();
-  expect(rows).toEqual(expected);
+async function expectRemaining(expected: readonly string[]) {
+  const history = await getStandaloneEvals({ tag: { key: 'suite', value: 'books' } });
+  expect(history.map((r) => r.evalId).sort()).toEqual(expected);
+  for (const row of history) {
+    expect(row).toMatchObject({ promptId: expect.any(String), datasetId: expect.any(String) });
+  }
   for (const [id, traceId] of evalTraces) {
     const exists = expected.includes(id);
     expect(Boolean(await Eval.findById(id))).toBe(exists);
@@ -47,9 +50,7 @@ async function expectRemaining(expected: string[]) {
   }
 }
 
-beforeAll(async () => {
-  await runDbMigrations();
-});
+beforeAll(() => runDbMigrations());
 beforeEach(async () => {
   dir = createTempDir();
   setConfigDirectoryPath(dir);
@@ -66,28 +67,13 @@ afterEach(() => {
 });
 
 it.each([
-  {
-    mode: 'loaded',
-    apply: async () => (await Eval.findById('first'))!.delete(),
-    deleted: ['first'],
-    remaining: ['second', 'third'],
-  },
-  {
-    mode: 'single',
-    apply: () => deleteEval('first'),
-    deleted: ['first'],
-    remaining: ['second', 'third'],
-  },
-  {
-    mode: 'selected',
-    apply: () => deleteEvals(['first', 'third']),
-    deleted: ['first', 'third'],
-    remaining: ['second'],
-  },
-  { mode: 'all', apply: () => deleteAllEvals(), deleted: undefined, remaining: [] },
-])(
-  'removes $mode evaluations, results and traces, refreshes history and publishes the deletion',
-  async ({ apply, deleted, remaining }) => {
+  ['loaded', async () => (await Eval.findById('first'))!.delete(), ['first'], ['second', 'third']],
+  ['single', () => deleteEval('first'), ['first'], ['second', 'third']],
+  ['selected', () => deleteEvals(['first', 'third']), ['first', 'third'], ['second']],
+  ['all', deleteAllEvals, undefined, []],
+] as const)(
+  'removes %s evaluations, refreshes history and publishes the deletion',
+  async (_, apply, deleted, remaining) => {
     await apply();
     expect(readSignalFile()).toEqual({ type: 'delete', deletedEvalIds: deleted });
     const query = vi.spyOn(await getDb(), 'select');
@@ -110,8 +96,9 @@ it('deletes a loaded run for replacement without signaling its intermediate abse
   expect(existsSync(getDbSignalPath())).toBe(false);
 });
 
-it('keeps all records and sends no signal for an empty selection', async () => {
+it('keeps all records and sends no signal for empty or missing selections', async () => {
   await deleteEvals([]);
+  await expect(deleteEval('missing')).rejects.toThrow('Eval with ID missing not found');
   expect(existsSync(getDbSignalPath())).toBe(false);
   await expectRemaining(ids);
 });
@@ -131,4 +118,20 @@ it('rolls back trace and result deletion if the evaluation cannot be removed', a
   } finally {
     await db.run('DROP TRIGGER block_delete');
   }
+});
+
+it('reads and deletes both ends of a selection exceeding SQLite’s parameter limit', async () => {
+  const last = 'last\'s "run"\ud800';
+  await seed(last, last, 'city');
+  expect(await store.getSpans(last)).toHaveLength(2);
+  const selected = ['first', ...Array.from({ length: 32_766 }, (_, i) => String(i)), last];
+  expect(await EvalQueries.getVarsFromEvals(selected.map((id) => ({ id })))).toEqual({
+    first: ['name'],
+    'last\'s "run"\ufffd': ['city'],
+  });
+
+  await deleteEvals(selected);
+  expect((await Eval.getMany()).map((row) => row.id).sort()).toEqual(['second', 'third']);
+  expect(await store.getSpans(last)).toEqual([]);
+  await expectRemaining(['second', 'third']);
 });

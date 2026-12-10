@@ -880,6 +880,77 @@ describe('AnthropicMessagesProvider', () => {
       },
     );
 
+    it.each(['{"query":', '   ', '', 'null', '["solar"]', 42, null])(
+      'continues after malformed MCP input %j without losing usage or executing the tool',
+      async (input) => {
+        const provider = mcpProvider();
+        reply(
+          message([{ ...createSearchToolUse('unused'), input }], 'tool_use'),
+          textResponse('The tool input was invalid.', 7, 4),
+        );
+        const result = await provider.callApi('Find clean energy companies');
+        const next = await body(1);
+
+        expect(result.error).toBeUndefined();
+        expect(result.output).toBe('The tool input was invalid.');
+        expect(result.tokenUsage).toMatchObject({ prompt: 17, completion: 9, total: 26 });
+        expect(searchCompanies).not.toHaveBeenCalled();
+        expect(http).toHaveBeenCalledTimes(2);
+        expect(next.messages.at(-2)).toMatchObject({
+          role: 'assistant',
+          content: [{ type: 'tool_use', input: {} }],
+        });
+        expect(next.messages.at(-1)).toEqual({
+          role: 'user',
+          content: [
+            {
+              type: 'tool_result',
+              tool_use_id: 'toolu_search',
+              content: expect.stringContaining('MCP Tool Error (search_companies):'),
+              is_error: true,
+            },
+          ],
+        });
+        expect(result.metadata?.toolCalls).toEqual([
+          {
+            id: 'toolu_search',
+            name: 'search_companies',
+            input,
+            output: expect.stringContaining('MCP Tool Error (search_companies):'),
+            is_error: true,
+          },
+        ]);
+      },
+    );
+
+    it.each([false, true])(
+      'uses parsed MCP input for execution, continuation and metadata (tool error: %s)',
+      async (isError) => {
+        const provider = mcpProvider();
+        searchCompanies.mockResolvedValueOnce({
+          content: [{ type: 'text', text: 'Tool result' }],
+          isError,
+        });
+        reply(
+          message([{ ...createSearchToolUse('unused'), input: '{"query":"solar"}' }], 'tool_use'),
+          textResponse('Final answer', 7, 4),
+        );
+        const result = await provider.callApi('Find solar companies');
+        const next = await body(1);
+
+        expect(result.error).toBeUndefined();
+        expect(result.output).toBe('Final answer');
+        expect(searchCompanies).toHaveBeenCalledWith('search_companies', { query: 'solar' });
+        expect(next.messages.at(-2)).toMatchObject({
+          role: 'assistant',
+          content: [{ type: 'tool_use', input: { query: 'solar' } }],
+        });
+        expect(result.metadata?.toolCalls).toMatchObject([
+          { input: { query: 'solar' }, is_error: isError },
+        ]);
+      },
+    );
+
     const final = 'Thinking: final\nSignature: final\n\nDone';
     const progress =
       'Thinking: solar\nSignature: solar\n\nThinking: wind\nSignature: wind\n\n' + final;
