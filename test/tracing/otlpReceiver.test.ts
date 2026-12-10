@@ -1,1990 +1,683 @@
 import request from 'supertest';
-import {
-  afterEach,
-  beforeAll,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  type MockedFunction,
-  vi,
-} from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getDb } from '../../src/database';
+import { spansTable, tracesTable } from '../../src/database/tables';
+import { runDbMigrations } from '../../src/migrate';
+import Eval from '../../src/models/eval';
 import { OTLPReceiver, startOTLPReceiver, stopOTLPReceiver } from '../../src/tracing/otlpReceiver';
+import { getTraceStore } from '../../src/tracing/store';
+import { createDeferred } from '../util/utils';
 import { encodeOTLPRequest } from './otlpRequestFixture';
+import { holdPort, reservePort } from './receiverPort';
 
-import type { TraceStore } from '../../src/tracing/store';
+const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+const parent = '00f067aa0ba902b7';
+const child = '1133557799aabbcc';
+const nanos = '1700000000000000000';
+const json = 'application/json';
+const protobuf = 'application/x-protobuf';
+const base64 = (hex: string) => Buffer.from(hex, 'hex').toString('base64');
+const attr = (key: string, stringValue: string) => ({ key, value: { stringValue } });
+const span = { traceId, spanId: parent, name: 'request', startTimeUnixNano: nanos };
 
-// Mock the database
-vi.mock('../../src/database', () => ({
-  getDb: vi.fn(() => ({
-    insert: vi.fn(),
-    select: vi.fn(),
-    delete: vi.fn(),
-  })),
-}));
-
-// Mock the trace store
-vi.mock('../../src/tracing/store');
-
-// Mock the logger
-vi.mock('../../src/logger', () => ({
-  default: {
-    debug: vi.fn(),
-    info: vi.fn(),
-    warn: vi.fn(),
-    error: vi.fn(),
-  },
-}));
-
-// Get the mocked module - initialized in beforeAll
-let mockedTraceStore: typeof import('../../src/tracing/store');
-
-describe('OTLPReceiver', () => {
-  let receiver: OTLPReceiver;
-  let mockTraceStore: {
-    createTrace: MockedFunction<() => Promise<void>>;
-    addSpans: MockedFunction<(traceId: string, spans: any[], options?: any) => Promise<void>>;
-    getTracesByEvaluation: MockedFunction<() => Promise<any[]>>;
-    getTrace: MockedFunction<() => Promise<any | null>>;
-    getTraceMetadata: MockedFunction<() => Promise<Record<string, any> | undefined>>;
-    deleteOldTraces: MockedFunction<() => Promise<void>>;
+function traces(spans: object[]) {
+  return {
+    resourceSpans: [
+      {
+        resource: { attributes: [attr('service.name', 'cart'), attr('service.version', '2')] },
+        scopeSpans: [{ scope: { name: 'tracer', version: '1' }, spans }],
+      },
+    ],
   };
+}
 
-  beforeAll(async () => {
-    mockedTraceStore = vi.mocked(await import('../../src/tracing/store'));
+let receiver: OTLPReceiver;
+let evaluationId: string;
+const store = getTraceStore();
+const createTrace = (id = traceId, metadata?: Record<string, unknown>) =>
+  store.createTrace({ evaluationId, testCaseId: 'case', traceId: id, metadata });
+const link = (id = evaluationId) => [attr('evaluation.id', id), attr('test.case.id', 'case')];
+// Read the raw fields so read-time sanitization cannot conceal an ingest-time leak.
+const stored = (id = traceId) => store.getSpans(id, { sanitizeAttributes: false });
+const postTraces = (data: string | object, type = json) =>
+  request(receiver.getApp()).post('/v1/traces').set('Content-Type', type).send(data);
+
+beforeAll(async () => {
+  await runDbMigrations();
+  evaluationId = (await Eval.create({}, [])).id;
+});
+beforeEach(async () => {
+  const db = await getDb();
+  await db.delete(spansTable).run();
+  await db.delete(tracesTable).run();
+  receiver = new OTLPReceiver();
+});
+afterEach(() => vi.restoreAllMocks());
+
+it('reports health and available ingestion formats', async () => {
+  const app = request(receiver.getApp());
+  await app.get('/health').expect(200, { status: 'ok' });
+  await app.get('/v1/traces').expect(200, {
+    service: 'promptfoo-otlp-receiver',
+    version: '1.0.0',
+    supported_formats: ['json', 'protobuf'],
   });
+});
 
-  beforeEach(() => {
-    // Reset mocks
-    vi.clearAllMocks();
+// Captured from @opentelemetry/otlp-transformer 0.300.0 ProtobufTraceSerializer
+// with SDK 3 spans. Independent of the .proto files loaded by our encoder and decoder.
+const wire = Buffer.from(
+  'CsICCjIKFgoMc2VydmljZS5uYW1lEgYKBGNhcnQKFgoPc2VydmljZS52ZXJzaW9uEgMKATIQABKLAgoJ' +
+    'CgR3aXJlEgExErQBChAAESIzRFVmd4iZqrvM3e7/EgiId2ZVRDMiESIIESIzRFVmd4gqBmxvb2t1cDAD' +
+    'OciUNXcAAAAAQSxf0LIAAAAASg4KBXF1ZXJ5EgUKA3RlYUoLCgVjb3VudBICGARKEgoFcHJpY2USCSEA' +
+    'AAAAAAAKQEoLCgV2YWxpZBICEAFKFAoEdGFncxIMKgoKAwoBYQoDCgFiUABgAHAAehASDG91dCBvZiBz' +
+    'dG9jaxgChQEBAQAAEkcKEAARIjNEVWZ3iJmqu8zd7v8SCBEiM0RVZneIKgVvcmRlcjABOWTKmjsAAAAA' +
+    'QZApa+4AAAAAUABgAHAAegIYAIUBAQEAAA==',
+  'base64',
+);
 
-    // Create mock trace store
-    mockTraceStore = {
-      createTrace: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
-      addSpans: vi
-        .fn<(traceId: string, spans: any[], options?: any) => Promise<void>>()
-        .mockResolvedValue(undefined),
-      getTracesByEvaluation: vi.fn<() => Promise<any[]>>().mockResolvedValue([]),
-      getTrace: vi.fn<() => Promise<any | null>>().mockResolvedValue(null),
-      getTraceMetadata: vi
-        .fn<() => Promise<Record<string, any> | undefined>>()
-        .mockResolvedValue(undefined),
-      deleteOldTraces: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
-    };
+it('persists the linked spans in an independent SDK protobuf export', async () => {
+  const trace = '00112233445566778899aabbccddeeff';
+  await createTrace(trace);
+  await postTraces(wire, protobuf).expect(200);
+  expect(await stored(trace)).toMatchObject([
+    {
+      spanId: '1122334455667788',
+      parentSpanId: undefined,
+      name: 'order',
+      startTime: 1000.0001,
+      endTime: 4000.0004,
+    },
+    {
+      spanId: '8877665544332211',
+      parentSpanId: '1122334455667788',
+      name: 'lookup',
+      startTime: 2000.0002,
+      endTime: 3000.0003,
+      statusCode: 2,
+      statusMessage: 'out of stock',
+      attributes: {
+        'service.name': 'cart',
+        'service.version': '2',
+        'otel.scope.name': 'wire',
+        'otel.scope.version': '1',
+        'otel.span.kind_code': 3,
+        query: 'tea',
+        count: 4,
+        price: 3.25,
+        valid: true,
+        tags: ['a', 'b'],
+      },
+    },
+  ]);
+});
 
-    // Mock the getTraceStore function
-    (mockedTraceStore.getTraceStore as MockedFunction<() => TraceStore>).mockReturnValue(
-      mockTraceStore as unknown as TraceStore,
-    );
-
-    // Create receiver instance
-    receiver = new OTLPReceiver();
-
-    // Manually override the traceStore property
-    (receiver as any).traceStore = mockTraceStore;
-  });
-
-  afterEach(() => {
-    vi.resetAllMocks();
-    vi.restoreAllMocks();
-  });
-
-  describe('Health check', () => {
-    it('should respond to health check endpoint', async () => {
-      const response = await request(receiver.getApp()).get('/health').expect(200);
-
-      expect(response.body).toEqual({ status: 'ok' });
-    });
-  });
-
-  describe('Service info', () => {
-    it('should provide service information', async () => {
-      const response = await request(receiver.getApp()).get('/v1/traces').expect(200);
-
-      expect(response.body).toEqual({
-        service: 'promptfoo-otlp-receiver',
-        version: '1.0.0',
-        supported_formats: ['json', 'protobuf'],
-      });
-    });
-
-    it('should advertise configured formats', async () => {
-      receiver = new OTLPReceiver({ acceptFormats: ['json'] });
-      (receiver as any).traceStore = mockTraceStore;
-
-      const response = await request(receiver.getApp()).get('/v1/traces').expect(200);
-
-      expect(response.body).toEqual({
-        service: 'promptfoo-otlp-receiver',
-        version: '1.0.0',
-        supported_formats: ['json'],
-      });
-    });
-  });
-
-  describe('Trace ingestion', () => {
-    it('should accept valid OTLP JSON traces', async () => {
-      const otlpRequest = {
-        resourceSpans: [
-          {
-            resource: {
-              attributes: [
-                { key: 'service.name', value: { stringValue: 'test-service' } },
-                { key: 'service.version', value: { stringValue: '1.0.0' } },
-              ],
+describe('trace ingestion', () => {
+  it.each(['application/json; charset=utf-8', protobuf])(
+    'links and stores a batch sent as %s',
+    async (type) => {
+      const other = 'abcdef0123456789abcdef0123456789';
+      await createTrace(other);
+      const batch = traces([
+        {
+          ...span,
+          traceId: base64(traceId),
+          spanId: base64(parent),
+          attributes: link(),
+          status: { code: 0, message: 'pending' },
+        },
+        { ...span, traceId: base64(other), spanId: base64(parent), name: 'unrelated' },
+        {
+          traceId: base64(traceId),
+          spanId: base64(child),
+          parentSpanId: base64(parent),
+          name: 'lookup',
+          kind: 3,
+          startTimeUnixNano: '1700000001000000000',
+          endTimeUnixNano: '1700000002000000000',
+          attributes: [
+            attr('method', 'POST'),
+            { key: 'count', value: { intValue: '42' } },
+            { key: 'price', value: { doubleValue: 3.25 } },
+            { key: 'valid', value: { boolValue: false } },
+            {
+              key: 'payload',
+              value: { arrayValue: { values: [{ stringValue: 'a' }, { bytesValue: 'AP8=' }, {}] } },
             },
-            scopeSpans: [
-              {
-                scope: {
-                  name: 'test-tracer',
-                  version: '1.0.0',
-                },
-                spans: [
-                  {
-                    traceId: Buffer.from('12345678901234567890123456789012', 'hex').toString(
-                      'base64',
-                    ),
-                    spanId: Buffer.from('1234567890123456', 'hex').toString('base64'),
-                    name: 'test-span',
-                    kind: 1,
-                    startTimeUnixNano: '1700000000000000000',
-                    endTimeUnixNano: '1700000001000000000',
-                    attributes: [
-                      { key: 'test.attribute', value: { stringValue: 'test-value' } },
-                      { key: 'test.count', value: { intValue: '42' } },
-                    ],
-                    status: {
-                      code: 0,
-                      message: 'OK',
-                    },
-                  },
-                ],
-              },
-            ],
-          },
-        ],
-      };
-
-      const response = await request(receiver.getApp())
-        .post('/v1/traces')
-        .set('Content-Type', 'application/json')
-        .send(otlpRequest);
-
-      expect(response.status).toBe(200);
-      expect(response.body).toEqual({ partialSuccess: {} });
-
-      // Verify spans were stored
-      expect(mockTraceStore.addSpans).toHaveBeenCalledWith(
-        '12345678901234567890123456789012',
-        expect.arrayContaining([
-          expect.objectContaining({
-            spanId: '1234567890123456',
-            name: 'test-span',
-            startTime: 1700000000000,
-            endTime: 1700000001000,
-            attributes: expect.objectContaining({
-              'service.name': 'test-service',
-              'service.version': '1.0.0',
-              'test.attribute': 'test-value',
-              'test.count': 42,
-              'otel.scope.name': 'test-tracer',
-              'otel.scope.version': '1.0.0',
-            }),
-            statusCode: 0,
-            statusMessage: 'OK',
-          }),
-        ]),
-        { skipTraceCheck: false, warnIfMissingTrace: false },
-      );
-    });
-
-    it('should accept json with a charset content type', async () => {
-      const otlpRequest = {
-        resourceSpans: [
-          {
-            scopeSpans: [
-              {
-                spans: [
-                  {
-                    traceId: Buffer.from('12345678901234567890123456789012', 'hex').toString(
-                      'base64',
-                    ),
-                    spanId: Buffer.from('1234567890123456', 'hex').toString('base64'),
-                    name: 'json-with-charset',
-                    startTimeUnixNano: '1700000000000000000',
-                  },
-                ],
-              },
-            ],
-          },
-        ],
-      };
-
-      await request(receiver.getApp())
-        .post('/v1/traces')
-        .set('Content-Type', 'application/json; charset=utf-8')
-        .send(otlpRequest)
-        .expect(200);
-
-      expect(mockTraceStore.addSpans).toHaveBeenCalledWith(
-        '12345678901234567890123456789012',
-        expect.arrayContaining([
-          expect.objectContaining({
-            name: 'json-with-charset',
-          }),
-        ]),
-        { skipTraceCheck: false, warnIfMissingTrace: false },
-      );
-    });
-
-    it('should handle multiple spans in a single request', async () => {
-      // Manually override the traceStore property for this test too
-      (receiver as any).traceStore = mockTraceStore;
-      const otlpRequest = {
-        resourceSpans: [
-          {
-            scopeSpans: [
-              {
-                spans: [
-                  {
-                    traceId: Buffer.from('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'hex').toString(
-                      'base64',
-                    ),
-                    spanId: Buffer.from('1111111111111111', 'hex').toString('base64'),
-                    name: 'span-1',
-                    startTimeUnixNano: '1000000000',
-                  },
-                  {
-                    traceId: Buffer.from('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'hex').toString(
-                      'base64',
-                    ),
-                    spanId: Buffer.from('2222222222222222', 'hex').toString('base64'),
-                    parentSpanId: Buffer.from('1111111111111111', 'hex').toString('base64'),
-                    name: 'span-2',
-                    startTimeUnixNano: '2000000000',
-                  },
-                ],
-              },
-            ],
-          },
-        ],
-      };
-
-      await request(receiver.getApp())
-        .post('/v1/traces')
-        .set('Content-Type', 'application/json')
-        .send(otlpRequest)
-        .expect(200);
-
-      expect(mockTraceStore.addSpans).toHaveBeenCalledWith(
-        'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
-        expect.arrayContaining([
-          expect.objectContaining({
-            spanId: '1111111111111111',
-            name: 'span-1',
-          }),
-          expect.objectContaining({
-            spanId: '2222222222222222',
-            parentSpanId: '1111111111111111',
-            name: 'span-2',
-          }),
-        ]),
-        { skipTraceCheck: false, warnIfMissingTrace: false },
-      );
-    });
-
-    it('should parse different attribute types', async () => {
-      // Manually override the traceStore property for this test too
-      (receiver as any).traceStore = mockTraceStore;
-      const otlpRequest = {
-        resourceSpans: [
-          {
-            scopeSpans: [
-              {
-                spans: [
-                  {
-                    traceId: Buffer.from('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 'hex').toString(
-                      'base64',
-                    ),
-                    spanId: Buffer.from('3333333333333333', 'hex').toString('base64'),
-                    name: 'test-attributes',
-                    startTimeUnixNano: '1000000000',
-                    attributes: [
-                      { key: 'string.attr', value: { stringValue: 'hello' } },
-                      { key: 'int.attr', value: { intValue: '123' } },
-                      { key: 'double.attr', value: { doubleValue: 3.14 } },
-                      { key: 'bool.attr', value: { boolValue: true } },
-                      {
-                        key: 'array.attr',
-                        value: {
-                          arrayValue: {
-                            values: [{ stringValue: 'a' }, { bytesValue: 'AP8=' }, {}],
-                          },
-                        },
-                      },
-                    ],
-                  },
-                ],
-              },
-            ],
-          },
-        ],
-      };
-
-      await request(receiver.getApp())
-        .post('/v1/traces')
-        .set('Content-Type', 'application/json')
-        .send(otlpRequest)
-        .expect(200);
-
-      expect(mockTraceStore.addSpans).toHaveBeenCalledWith(
-        'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
-        expect.arrayContaining([
-          expect.objectContaining({
-            attributes: expect.objectContaining({
-              'string.attr': 'hello',
-              'int.attr': 123,
-              'double.attr': 3.14,
-              'bool.attr': true,
-              'array.attr': ['a', 'AP8=', null],
-            }),
-          }),
-        ]),
-        { skipTraceCheck: false, warnIfMissingTrace: false },
-      );
-    });
-
-    it('should reject unsupported content types', async () => {
-      const response = await request(receiver.getApp())
-        .post('/v1/traces')
-        .set('Content-Type', 'text/plain')
-        .send('invalid data')
-        .expect(415);
-
-      expect(response.body).toEqual({ error: 'Unsupported content type' });
-    });
-
-    it('should reject protobuf when only json is enabled', async () => {
-      receiver = new OTLPReceiver({ acceptFormats: ['json'] });
-      (receiver as any).traceStore = mockTraceStore;
-
-      const encodedData = encodeOTLPRequest({
-        resourceSpans: [
-          {
-            scopeSpans: [
-              {
-                spans: [
-                  {
-                    traceId: new Uint8Array(16),
-                    spanId: new Uint8Array(8),
-                    name: 'disabled-protobuf',
-                    startTimeUnixNano: 1n,
-                  },
-                ],
-              },
-            ],
-          },
-        ],
-      });
-
-      const response = await request(receiver.getApp())
-        .post('/v1/traces')
-        .set('Content-Type', 'application/x-protobuf')
-        .send(encodedData)
-        .expect(415);
-
-      expect(response.body).toEqual({ error: 'Unsupported content type' });
-      expect(mockTraceStore.addSpans).not.toHaveBeenCalled();
-    });
-
-    it('should reject json when only protobuf is enabled', async () => {
-      receiver = new OTLPReceiver({ acceptFormats: ['protobuf'] });
-      (receiver as any).traceStore = mockTraceStore;
-
-      const response = await request(receiver.getApp())
-        .post('/v1/traces')
-        .set('Content-Type', 'application/json')
-        .send({ resourceSpans: [] })
-        .expect(415);
-
-      expect(response.body).toEqual({ error: 'Unsupported content type' });
-      expect(mockTraceStore.addSpans).not.toHaveBeenCalled();
-    });
-
-    it('should reject malformed json with 415 when json is disabled', async () => {
-      receiver = new OTLPReceiver({ acceptFormats: ['protobuf'] });
-      (receiver as any).traceStore = mockTraceStore;
-
-      const response = await request(receiver.getApp())
-        .post('/v1/traces')
-        .set('Content-Type', 'application/json')
-        .send('{ invalid json')
-        .expect(415);
-
-      expect(response.body).toEqual({ error: 'Unsupported content type' });
-      expect(mockTraceStore.addSpans).not.toHaveBeenCalled();
-    });
-
-    it('should reject invalid protobuf data', async () => {
-      const response = await request(receiver.getApp())
-        .post('/v1/traces')
-        .set('Content-Type', 'application/x-protobuf')
-        .send(Buffer.from('dummy protobuf data'))
-        .expect(400);
-
-      expect(response.body).toHaveProperty('error');
-      expect(response.body.error).toMatch(/invalid protobuf/i);
-    });
-
-    it('rejects overflowing protobuf lengths without storing spans', async () => {
-      // resourceSpans length encodes 2^32, which previously wrapped to zero.
-      const malformed = Buffer.from([0x0a, 0x80, 0x80, 0x80, 0x80, 0x10]);
-      const response = await request(receiver.getApp())
-        .post('/v1/traces')
-        .set('Content-Type', 'application/x-protobuf')
-        .send(malformed)
-        .expect(400);
-
-      expect(response.body.error).toMatch(/invalid protobuf/i);
-      expect(mockTraceStore.createTrace).not.toHaveBeenCalled();
-      expect(mockTraceStore.addSpans).not.toHaveBeenCalled();
-    });
-
-    it('should accept valid OTLP protobuf traces', async () => {
-      // Manually override the traceStore property for this test too
-      (receiver as any).traceStore = mockTraceStore;
-
-      const traceIdBytes = new Uint8Array([
-        0xde, 0xad, 0xbe, 0xef, 0xde, 0xad, 0xbe, 0xef, 0xde, 0xad, 0xbe, 0xef, 0xde, 0xad, 0xbe,
-        0xef,
+            { key: 'map', value: { kvlistValue: { values: [attr('ref', 'sale')] } } },
+          ],
+          status: { code: 1, message: 'ok' },
+        },
       ]);
-      const spanIdBytes = new Uint8Array([0x12, 0x34, 0x56, 0x78, 0x90, 0xab, 0xcd, 0xef]);
-
-      const protobufRequest = {
-        resourceSpans: [
-          {
-            resource: {
-              attributes: [{ key: 'service.name', value: { stringValue: 'test-python-service' } }],
-            },
-            scopeSpans: [
-              {
-                scope: {
-                  name: 'opentelemetry.instrumentation.test',
-                  version: '1.0.0',
-                },
-                spans: [
-                  {
-                    traceId: traceIdBytes,
-                    spanId: spanIdBytes,
-                    name: 'protobuf-test-span',
-                    kind: 2, // SPAN_KIND_SERVER
-                    startTimeUnixNano: 1700000000000000000n,
-                    endTimeUnixNano: 1700000001000000000n,
-                    attributes: [
-                      { key: 'http.method', value: { stringValue: 'POST' } },
-                      { key: 'http.status_code', value: { intValue: 200 } },
-                    ],
-                    status: {
-                      code: 1, // STATUS_CODE_OK
-                      message: 'Success',
-                    },
-                  },
-                ],
-              },
-            ],
+      const data = type === protobuf ? encodeOTLPRequest(batch) : batch;
+      await postTraces(data, type).expect(200, { partialSuccess: {} });
+      expect(await store.getTrace(traceId)).toMatchObject({ evaluationId, testCaseId: 'case' });
+      expect(await stored()).toMatchObject([
+        {
+          spanId: parent,
+          name: 'request',
+          parentSpanId: undefined,
+          statusCode: 0,
+          statusMessage: 'pending',
+        },
+        {
+          spanId: child,
+          parentSpanId: parent,
+          name: 'lookup',
+          startTime: 1700000001000,
+          endTime: 1700000002000,
+          statusCode: 1,
+          statusMessage: 'ok',
+          attributes: {
+            'service.name': 'cart',
+            'service.version': '2',
+            'otel.scope.name': 'tracer',
+            'otel.scope.version': '1',
+            'otel.span.kind': 'client',
+            'otel.span.kind_code': 3,
+            method: 'POST',
+            count: 42,
+            price: 3.25,
+            valid: false,
+            payload: ['a', 'AP8=', null],
+            map: { ref: 'sale' },
           },
-        ],
-      };
+        },
+      ]);
+      expect(await stored(other)).toMatchObject([{ spanId: parent, name: 'unrelated' }]);
+    },
+  );
 
-      const encodedData = encodeOTLPRequest(protobufRequest);
+  it('drops unlinked spans and stores the same request after trace creation (#9132)', async () => {
+    const create = vi.spyOn(store, 'createTrace');
+    const data = traces([span]);
+    await postTraces(data).expect(200);
+    expect(create).not.toHaveBeenCalled();
+    expect(await store.getTrace(traceId)).toBeNull();
+    expect(await stored()).toEqual([]);
 
-      const response = await request(receiver.getApp())
-        .post('/v1/traces')
-        .set('Content-Type', 'application/x-protobuf')
-        .send(encodedData)
-        .expect(200);
-
-      expect(response.body).toEqual({ partialSuccess: {} });
-
-      // Verify spans were stored with correct trace ID
-      expect(mockTraceStore.addSpans).toHaveBeenCalledWith(
-        'deadbeefdeadbeefdeadbeefdeadbeef',
-        expect.arrayContaining([
-          expect.objectContaining({
-            spanId: '1234567890abcdef',
-            name: 'protobuf-test-span',
-            attributes: expect.objectContaining({
-              'service.name': 'test-python-service',
-              'http.method': 'POST',
-              'http.status_code': 200,
-              'otel.scope.name': 'opentelemetry.instrumentation.test',
-              'otel.scope.version': '1.0.0',
-            }),
-            statusCode: 1,
-            statusMessage: 'Success',
-          }),
-        ]),
-        { skipTraceCheck: false, warnIfMissingTrace: false },
-      );
-    });
-
-    it('should handle malformed JSON gracefully', async () => {
-      const response = await request(receiver.getApp())
-        .post('/v1/traces')
-        .set('Content-Type', 'application/json')
-        .send('{ invalid json')
-        .expect(400);
-
-      expect(response.status).toBe(400);
-    });
-
-    it('should handle trace store errors gracefully', async () => {
-      mockTraceStore.addSpans.mockRejectedValueOnce(new Error('Database error'));
-
-      const otlpRequest = {
-        resourceSpans: [
-          {
-            scopeSpans: [
-              {
-                spans: [
-                  {
-                    traceId: Buffer.from('cccccccccccccccccccccccccccccccc', 'hex').toString(
-                      'base64',
-                    ),
-                    spanId: Buffer.from('4444444444444444', 'hex').toString('base64'),
-                    name: 'error-span',
-                    startTimeUnixNano: '1000000000',
-                  },
-                ],
-              },
-            ],
-          },
-        ],
-      };
-
-      const response = await request(receiver.getApp())
-        .post('/v1/traces')
-        .set('Content-Type', 'application/json')
-        .send(otlpRequest)
-        .expect(500);
-
-      expect(response.body).toEqual({ error: 'Internal server error' });
-    });
+    await createTrace();
+    await postTraces(data).expect(200);
+    expect(await stored()).toMatchObject([{ spanId: parent, name: 'request' }]);
   });
 
-  describe('Ingest-time redaction', () => {
-    it('replaces matched attribute values before persisting', async () => {
-      const redactingReceiver = new OTLPReceiver({
-        redactAttributes: ['password', 'authorization', 'tool.arguments'],
-      });
-      (redactingReceiver as any).traceStore = mockTraceStore;
-
-      await request(redactingReceiver.getApp())
-        .post('/v1/traces')
-        .set('Content-Type', 'application/json')
-        .send({
-          resourceSpans: [
-            {
-              scopeSpans: [
-                {
-                  spans: [
-                    {
-                      traceId: 'a'.repeat(32),
-                      spanId: '1234567890abcdef',
-                      name: 'tool.call',
-                      startTimeUnixNano: '1000000000',
-                      endTimeUnixNano: '2000000000',
-                      attributes: [
-                        { key: 'tool.name', value: { stringValue: 'lookup_user' } },
-                        {
-                          key: 'tool.arguments',
-                          value: { stringValue: '{"ssn":"123-45-6789"}' },
-                        },
-                        { key: 'http.password', value: { stringValue: 'pw123' } },
-                        { key: 'AUTHORIZATION', value: { stringValue: 'Bearer xyz' } },
-                        {
-                          key: 'request.context',
-                          value: {
-                            kvlistValue: {
-                              values: [
-                                { key: 'user.password', value: { stringValue: 'nested-pw' } },
-                                { key: 'safe', value: { stringValue: 'visible' } },
-                              ],
-                            },
-                          },
-                        },
-                        { key: 'tool.result', value: { stringValue: 'ok' } },
-                      ],
-                    },
-                  ],
-                },
-              ],
-            },
-          ],
-        })
-        .expect(200);
-
-      expect(mockTraceStore.addSpans).toHaveBeenCalledWith(
-        'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
-        [
-          expect.objectContaining({
-            attributes: expect.objectContaining({
-              AUTHORIZATION: '[REDACTED]',
-              'http.password': '[REDACTED]',
-              'request.context': {
-                'user.password': '[REDACTED]',
-                safe: 'visible',
-              },
-              'tool.arguments': '[REDACTED]',
-              'tool.result': 'ok',
-            }),
-          }),
-        ],
-        {
-          skipTraceCheck: false,
-          warnIfMissingTrace: false,
-        },
-      );
-    });
-
-    it('redacts span name and statusMessage that echo a redacted attribute value', async () => {
-      const redactingReceiver = new OTLPReceiver({
-        acceptFormats: ['json'],
-        redactAttributes: ['authorization'],
-      });
-      (redactingReceiver as any).traceStore = mockTraceStore;
-
-      await request(redactingReceiver.getApp())
-        .post('/v1/traces')
-        .set('Content-Type', 'application/json')
-        .send({
-          resourceSpans: [
-            {
-              scopeSpans: [
-                {
-                  spans: [
-                    {
-                      traceId: 'e'.repeat(32),
-                      spanId: '1234567890abcdef',
-                      // Both name and status message echo the value of the redacted attribute.
-                      name: 'Bearer secret-token',
-                      startTimeUnixNano: '1000000000',
-                      endTimeUnixNano: '2000000000',
-                      status: { code: 2, message: 'Bearer secret-token' },
-                      attributes: [
-                        { key: 'authorization', value: { stringValue: 'Bearer secret-token' } },
-                        { key: 'safe', value: { stringValue: 'visible' } },
-                      ],
-                    },
-                  ],
-                },
-              ],
-            },
-          ],
-        })
-        .expect(200);
-
-      expect(mockTraceStore.addSpans).toHaveBeenCalledWith(
-        'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
-        [
-          expect.objectContaining({
-            name: '[REDACTED]',
-            statusMessage: '[REDACTED]',
-            attributes: expect.objectContaining({
-              authorization: '[REDACTED]',
-              safe: 'visible',
-            }),
-          }),
-        ],
-        {
-          skipTraceCheck: false,
-          warnIfMissingTrace: false,
-        },
-      );
-    });
-
-    it('replaces a matched key wholesale when its value is a nested object or array', async () => {
-      const redactingReceiver = new OTLPReceiver({
-        acceptFormats: ['json'],
-        redactAttributes: ['secret'],
-      });
-      (redactingReceiver as any).traceStore = mockTraceStore;
-
-      await request(redactingReceiver.getApp())
-        .post('/v1/traces')
-        .set('Content-Type', 'application/json')
-        .send({
-          resourceSpans: [
-            {
-              scopeSpans: [
-                {
-                  spans: [
-                    {
-                      traceId: 'f'.repeat(32),
-                      spanId: '1234567890abcdef',
-                      name: 'tool.call',
-                      startTimeUnixNano: '1000000000',
-                      attributes: [
-                        {
-                          key: 'secret.config',
-                          value: {
-                            kvlistValue: {
-                              values: [{ key: 'k', value: { stringValue: 'v' } }],
-                            },
-                          },
-                        },
-                        {
-                          key: 'secret.list',
-                          value: {
-                            arrayValue: {
-                              values: [{ stringValue: 'one' }, { stringValue: 'two' }],
-                            },
-                          },
-                        },
-                      ],
-                    },
-                  ],
-                },
-              ],
-            },
-          ],
-        })
-        .expect(200);
-
-      expect(mockTraceStore.addSpans).toHaveBeenCalledWith(
-        'ffffffffffffffffffffffffffffffff',
-        [
-          expect.objectContaining({
-            attributes: expect.objectContaining({
-              'secret.config': '[REDACTED]',
-              'secret.list': '[REDACTED]',
-            }),
-          }),
-        ],
-        {
-          skipTraceCheck: false,
-          warnIfMissingTrace: false,
-        },
-      );
-    });
-
-    it('uses trace-specific redaction config instead of the receiver default', async () => {
-      const redactingReceiver = new OTLPReceiver({
-        acceptFormats: ['json'],
-        redactAttributes: ['authorization'],
-      });
-      (redactingReceiver as any).traceStore = mockTraceStore;
-      mockTraceStore.getTraceMetadata.mockResolvedValueOnce({
-        otlpHttpRedactAttributes: ['password'],
-      });
-
-      await request(redactingReceiver.getApp())
-        .post('/v1/traces')
-        .set('Content-Type', 'application/json')
-        .send({
-          resourceSpans: [
-            {
-              scopeSpans: [
-                {
-                  spans: [
-                    {
-                      traceId: 'b'.repeat(32),
-                      spanId: '1234567890abcdef',
-                      name: 'tool.call',
-                      startTimeUnixNano: '1000000000',
-                      endTimeUnixNano: '2000000000',
-                      attributes: [
-                        { key: 'AUTHORIZATION', value: { stringValue: 'Bearer abc' } },
-                        { key: 'http.password', value: { stringValue: 'pw123' } },
-                      ],
-                    },
-                  ],
-                },
-              ],
-            },
-          ],
-        })
-        .expect(200);
-
-      expect(mockTraceStore.addSpans).toHaveBeenCalledWith(
-        'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
-        [
-          expect.objectContaining({
-            attributes: expect.objectContaining({
-              AUTHORIZATION: 'Bearer abc',
-              'http.password': '[REDACTED]',
-            }),
-          }),
-        ],
-        {
-          skipTraceCheck: false,
-          warnIfMissingTrace: false,
-        },
-      );
-    });
-
-    it('does not apply receiver-default redaction to a linked trace with no policy', async () => {
-      const redactingReceiver = new OTLPReceiver({
-        acceptFormats: ['json'],
-        redactAttributes: ['authorization'],
-      });
-      (redactingReceiver as any).traceStore = mockTraceStore;
-      mockTraceStore.getTraceMetadata.mockResolvedValueOnce({});
-
-      await request(redactingReceiver.getApp())
-        .post('/v1/traces')
-        .set('Content-Type', 'application/json')
-        .send({
-          resourceSpans: [
-            {
-              scopeSpans: [
-                {
-                  spans: [
-                    {
-                      traceId: 'c'.repeat(32),
-                      spanId: '1234567890abcdef',
-                      name: 'tool.call',
-                      startTimeUnixNano: '1000000000',
-                      attributes: [
-                        { key: 'AUTHORIZATION', value: { stringValue: 'Bearer visible' } },
-                      ],
-                    },
-                  ],
-                },
-              ],
-            },
-          ],
-        })
-        .expect(200);
-
-      expect(mockTraceStore.addSpans).toHaveBeenCalledWith(
-        'cccccccccccccccccccccccccccccccc',
-        [
-          expect.objectContaining({
-            attributes: expect.objectContaining({
-              AUTHORIZATION: 'Bearer visible',
-            }),
-          }),
-        ],
-        {
-          skipTraceCheck: false,
-          warnIfMissingTrace: false,
-        },
-      );
-    });
-
-    it('persists receiver redaction policy for receiver-created traces', async () => {
-      const redactingReceiver = new OTLPReceiver({
-        acceptFormats: ['json'],
-        redactAttributes: ['authorization'],
-      });
-      (redactingReceiver as any).traceStore = mockTraceStore;
-      mockTraceStore.getTraceMetadata.mockResolvedValueOnce({
-        otlpHttpRedactAttributes: ['authorization'],
-      });
-
-      await request(redactingReceiver.getApp())
-        .post('/v1/traces')
-        .set('Content-Type', 'application/json')
-        .send({
-          resourceSpans: [
-            {
-              scopeSpans: [
-                {
-                  spans: [
-                    {
-                      traceId: 'd'.repeat(32),
-                      spanId: '1234567890abcdef',
-                      name: 'tool.call',
-                      startTimeUnixNano: '1000000000',
-                      attributes: [
-                        { key: 'evaluation.id', value: { stringValue: 'receiver-created-eval' } },
-                        { key: 'test.case.id', value: { stringValue: 'receiver-created-test' } },
-                        { key: 'AUTHORIZATION', value: { stringValue: 'Bearer hidden' } },
-                      ],
-                    },
-                  ],
-                },
-              ],
-            },
-          ],
-        })
-        .expect(200);
-
-      expect(mockTraceStore.createTrace).toHaveBeenCalledWith({
-        traceId: 'dddddddddddddddddddddddddddddddd',
-        evaluationId: 'receiver-created-eval',
-        testCaseId: 'receiver-created-test',
-        metadata: { otlpHttpRedactAttributes: ['authorization'] },
-      });
-      expect(mockTraceStore.addSpans).toHaveBeenCalledWith(
-        'dddddddddddddddddddddddddddddddd',
-        [
-          expect.objectContaining({
-            attributes: expect.objectContaining({
-              AUTHORIZATION: '[REDACTED]',
-            }),
-          }),
-        ],
-        {
-          skipTraceCheck: false,
-          warnIfMissingTrace: false,
-        },
-      );
-    });
-
-    it('persists command tool-name policy for receiver-created traces', async () => {
-      const commandAwareReceiver = new OTLPReceiver({
-        acceptFormats: ['json'],
-        commandToolNames: ['bash', 'shell'],
-      });
-      (commandAwareReceiver as any).traceStore = mockTraceStore;
-
-      await request(commandAwareReceiver.getApp())
-        .post('/v1/traces')
-        .set('Content-Type', 'application/json')
-        .send({
-          resourceSpans: [
-            {
-              scopeSpans: [
-                {
-                  spans: [
-                    {
-                      traceId: 'e'.repeat(32),
-                      spanId: '1234567890abcdef',
-                      name: 'tool.call',
-                      startTimeUnixNano: '1000000000',
-                      attributes: [
-                        { key: 'evaluation.id', value: { stringValue: 'receiver-created-eval' } },
-                        { key: 'test.case.id', value: { stringValue: 'receiver-created-test' } },
-                        { key: 'tool.name', value: { stringValue: 'bash' } },
-                        { key: 'tool.arguments', value: { stringValue: '{"cmd":"npm test"}' } },
-                      ],
-                    },
-                  ],
-                },
-              ],
-            },
-          ],
-        })
-        .expect(200);
-
-      expect(mockTraceStore.createTrace).toHaveBeenCalledWith({
-        traceId: 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
-        evaluationId: 'receiver-created-eval',
-        testCaseId: 'receiver-created-test',
-        metadata: { commandToolNames: ['bash', 'shell'] },
-      });
-    });
-
-    it('uses registered evaluation policy for receiver-created traces on a shared receiver', async () => {
-      const sharedReceiver = new OTLPReceiver({ acceptFormats: ['json'] });
-      (sharedReceiver as any).traceStore = mockTraceStore;
-      sharedReceiver.registerTracePolicy({
-        evaluationId: 'registered-eval',
-        commandToolNames: ['bash'],
-        redactAttributes: ['authorization'],
-      });
-
-      await request(sharedReceiver.getApp())
-        .post('/v1/traces')
-        .set('Content-Type', 'application/json')
-        .send({
-          resourceSpans: [
-            {
-              scopeSpans: [
-                {
-                  spans: [
-                    {
-                      traceId: 'f'.repeat(32),
-                      spanId: '1234567890abcdef',
-                      name: 'tool.call',
-                      startTimeUnixNano: '1000000000',
-                      attributes: [
-                        { key: 'evaluation.id', value: { stringValue: 'registered-eval' } },
-                        { key: 'test.case.id', value: { stringValue: 'registered-test' } },
-                        { key: 'AUTHORIZATION', value: { stringValue: 'Bearer hidden' } },
-                      ],
-                    },
-                  ],
-                },
-              ],
-            },
-          ],
-        })
-        .expect(200);
-
-      expect(mockTraceStore.createTrace).toHaveBeenCalledWith({
-        traceId: 'ffffffffffffffffffffffffffffffff',
-        evaluationId: 'registered-eval',
-        testCaseId: 'registered-test',
-        metadata: {
-          commandToolNames: ['bash'],
-          otlpHttpRedactAttributes: ['authorization'],
-        },
-      });
-      expect(mockTraceStore.addSpans).toHaveBeenCalledWith(
-        'ffffffffffffffffffffffffffffffff',
-        [
-          expect.objectContaining({
-            attributes: expect.objectContaining({
-              AUTHORIZATION: '[REDACTED]',
-            }),
-          }),
-        ],
-        {
-          skipTraceCheck: false,
-          warnIfMissingTrace: false,
-        },
-      );
-    });
-
-    it('drops a registered evaluation policy after deregisterTracePolicy', async () => {
-      // Once an evaluation finishes, its policy is removed so the shared receiver's policy
-      // map can't grow unbounded; a later trace for that eval id falls back to the receiver
-      // default (here: no redaction), proving the policy is gone.
-      const sharedReceiver = new OTLPReceiver({ acceptFormats: ['json'] });
-      (sharedReceiver as any).traceStore = mockTraceStore;
-      sharedReceiver.registerTracePolicy({
-        evaluationId: 'gc-eval',
-        redactAttributes: ['authorization'],
-      });
-      sharedReceiver.deregisterTracePolicy('gc-eval');
-
-      await request(sharedReceiver.getApp())
-        .post('/v1/traces')
-        .set('Content-Type', 'application/json')
-        .send({
-          resourceSpans: [
-            {
-              scopeSpans: [
-                {
-                  spans: [
-                    {
-                      traceId: '1'.repeat(32),
-                      spanId: '1234567890abcdef',
-                      name: 'tool.call',
-                      startTimeUnixNano: '1000000000',
-                      attributes: [
-                        { key: 'evaluation.id', value: { stringValue: 'gc-eval' } },
-                        { key: 'AUTHORIZATION', value: { stringValue: 'Bearer hidden' } },
-                      ],
-                    },
-                  ],
-                },
-              ],
-            },
-          ],
-        })
-        .expect(200);
-
-      expect(mockTraceStore.addSpans).toHaveBeenCalledWith(
-        '11111111111111111111111111111111',
-        [
-          expect.objectContaining({
-            attributes: expect.objectContaining({
-              AUTHORIZATION: 'Bearer hidden',
-            }),
-          }),
-        ],
-        {
-          skipTraceCheck: false,
-          warnIfMissingTrace: false,
-        },
-      );
-    });
-
-    it('uses an empty registered evaluation policy instead of older startup defaults', async () => {
-      const sharedReceiver = new OTLPReceiver({
-        acceptFormats: ['json'],
-        commandToolNames: ['bash'],
-        redactAttributes: ['authorization'],
-      });
-      (sharedReceiver as any).traceStore = mockTraceStore;
-      sharedReceiver.registerTracePolicy({ evaluationId: 'no-redaction-eval' });
-
-      await request(sharedReceiver.getApp())
-        .post('/v1/traces')
-        .set('Content-Type', 'application/json')
-        .send({
-          resourceSpans: [
-            {
-              scopeSpans: [
-                {
-                  spans: [
-                    {
-                      traceId: '1'.repeat(32),
-                      spanId: '1234567890abcdef',
-                      name: 'tool.call',
-                      startTimeUnixNano: '1000000000',
-                      attributes: [
-                        { key: 'evaluation.id', value: { stringValue: 'no-redaction-eval' } },
-                        { key: 'test.case.id', value: { stringValue: 'no-redaction-test' } },
-                        { key: 'AUTHORIZATION', value: { stringValue: 'Bearer hidden' } },
-                      ],
-                    },
-                  ],
-                },
-              ],
-            },
-          ],
-        })
-        .expect(200);
-
-      expect(mockTraceStore.createTrace).toHaveBeenCalledWith({
-        traceId: '11111111111111111111111111111111',
-        evaluationId: 'no-redaction-eval',
-        testCaseId: 'no-redaction-test',
-        metadata: undefined,
-      });
-      expect(mockTraceStore.addSpans).toHaveBeenCalledWith(
-        '11111111111111111111111111111111',
-        [
-          expect.objectContaining({
-            attributes: expect.objectContaining({
-              AUTHORIZATION: 'Bearer hidden',
-            }),
-          }),
-        ],
-        {
-          skipTraceCheck: false,
-          warnIfMissingTrace: false,
-        },
-      );
-    });
+  it('rejects unsupported formats before parsing or persisting', async () => {
+    const batch = traces([
+      { ...span, traceId: base64(traceId), spanId: base64(parent), attributes: link() },
+    ]);
+    const error = { error: 'Unsupported content type' };
+    const create = vi.spyOn(store, 'createTrace');
+    const write = vi.spyOn(store, 'addSpans');
+    await postTraces('text', 'text/plain').expect(415, error);
+    receiver = new OTLPReceiver({ acceptFormats: ['protobuf'] });
+    await postTraces(batch).expect(415, error);
+    await postTraces('{ invalid json').expect(415, error);
+    receiver = new OTLPReceiver({ acceptFormats: ['json'] });
+    await postTraces(encodeOTLPRequest(batch), protobuf).expect(415, error);
+    expect(create).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
   });
 
-  describe('Singleton startup recovery', () => {
-    it('preserves the first startup formats and shares an in-flight listener', async () => {
-      const listeningCallbacks: Array<() => void> = [];
-      const listenSpy = vi.spyOn(OTLPReceiver.prototype, 'listen').mockImplementation(
-        () =>
-          new Promise<void>((resolve) => {
-            listeningCallbacks.push(resolve);
-          }),
-      );
-
-      const firstStart = startOTLPReceiver(4318, '127.0.0.1', ['json']);
-      const sharedReceiver = listenSpy.mock.contexts[0] as OTLPReceiver;
-      const secondStart = startOTLPReceiver(4319, '127.0.0.2', ['protobuf']);
-
-      try {
-        // Resolve every call on the old implementation too, so a failed assertion cannot
-        // leave a pending startup behind and interfere with another test.
-        for (const finishListening of listeningCallbacks) {
-          finishListening();
-        }
-        await Promise.all([firstStart, secondStart]);
-        expect(listenSpy).toHaveBeenCalledExactlyOnceWith(4318, '127.0.0.1');
-        const info = await request(sharedReceiver.getApp()).get('/v1/traces').expect(200);
-        expect(info.body.supported_formats).toEqual(['json']);
-        await request(sharedReceiver.getApp())
-          .post('/v1/traces')
-          .set('Content-Type', 'application/json')
-          .send({ resourceSpans: [] })
-          .expect(200);
-        await request(sharedReceiver.getApp())
-          .post('/v1/traces')
-          .set('Content-Type', 'application/x-protobuf')
-          .send(Buffer.alloc(0))
-          .expect(415);
-      } finally {
-        await stopOTLPReceiver();
-      }
-    });
-
-    it('does not let an idle stop close a receiver started in the same turn', async () => {
-      const listenSpy = vi.spyOn(OTLPReceiver.prototype, 'listen').mockResolvedValue(undefined);
-      const stopSpy = vi.spyOn(OTLPReceiver.prototype, 'stop').mockResolvedValue(undefined);
-
-      try {
-        const idleStop = stopOTLPReceiver();
-        const start = startOTLPReceiver(4318, '127.0.0.1', ['json']);
-        await Promise.all([idleStop, start]);
-
-        expect(listenSpy).toHaveBeenCalledExactlyOnceWith(4318, '127.0.0.1');
-        expect(stopSpy).not.toHaveBeenCalled();
-      } finally {
-        await stopOTLPReceiver();
-      }
-    });
-
-    it('shares shutdown and waits for it before starting a fresh receiver', async () => {
-      const listenSpy = vi.spyOn(OTLPReceiver.prototype, 'listen').mockResolvedValue(undefined);
-      let finishStopping: (() => void) | undefined;
-      const stopSpy = vi
-        .spyOn(OTLPReceiver.prototype, 'stop')
-        .mockResolvedValue(undefined)
-        .mockImplementationOnce(
-          () =>
-            new Promise<void>((resolve) => {
-              finishStopping = resolve;
-            }),
-        );
-      let firstStop: Promise<void> | undefined;
-      let secondStop: Promise<void> | undefined;
-      let restart: Promise<void> | undefined;
-
-      try {
-        await startOTLPReceiver(4318, '127.0.0.1', ['json']);
-        const firstReceiver = listenSpy.mock.contexts[0];
-        firstStop = stopOTLPReceiver();
-        await vi.waitFor(() => expect(stopSpy).toHaveBeenCalledTimes(1));
-        secondStop = stopOTLPReceiver();
-        restart = startOTLPReceiver(4319, '127.0.0.1', ['protobuf']);
-        let restarted = false;
-        void restart.then(() => {
-          restarted = true;
-        });
-        await Promise.resolve();
-        await Promise.resolve();
-        expect(restarted).toBe(false);
-        expect(stopSpy).toHaveBeenCalledTimes(1);
-        expect(listenSpy).toHaveBeenCalledTimes(1);
-
-        finishStopping?.();
-        await Promise.all([firstStop, secondStop, restart]);
-        expect(listenSpy).toHaveBeenCalledTimes(2);
-        expect(listenSpy.mock.contexts[1]).not.toBe(firstReceiver);
-        const freshReceiver = listenSpy.mock.contexts[1] as OTLPReceiver;
-        const info = await request(freshReceiver.getApp()).get('/v1/traces').expect(200);
-        expect(info.body.supported_formats).toEqual(['protobuf']);
-      } finally {
-        finishStopping?.();
-        await Promise.all([firstStop, secondStop, restart]);
-        await stopOTLPReceiver();
-      }
-    });
-
-    it.each([
-      { operations: ['start', 'stop'] },
-      { operations: ['start', 'stop', 'start'] },
-      { operations: ['stop', 'start', 'stop', 'start', 'stop'] },
-    ])('applies queued lifecycle calls in order: $operations', async ({ operations }) => {
-      let activeListeners = 0;
-      vi.spyOn(OTLPReceiver.prototype, 'listen').mockImplementation(async () => {
-        activeListeners += 1;
-      });
-      let finishStopping: (() => void) | undefined;
-      const firstShutdown = new Promise<void>((resolve) => {
-        finishStopping = resolve;
-      });
-      let stopCalls = 0;
-      const stopSpy = vi.spyOn(OTLPReceiver.prototype, 'stop').mockImplementation(async () => {
-        if (stopCalls++ === 0) {
-          await firstShutdown;
-        }
-        activeListeners -= 1;
-      });
-      const pending: Promise<void>[] = [];
-
-      try {
-        await startOTLPReceiver(4318, '127.0.0.1', ['json']);
-        pending.push(stopOTLPReceiver());
-        await vi.waitFor(() => expect(stopSpy).toHaveBeenCalledTimes(1));
-        for (const operation of operations) {
-          pending.push(
-            operation === 'start'
-              ? startOTLPReceiver(4318, '127.0.0.1', ['protobuf'])
-              : stopOTLPReceiver(),
-          );
-        }
-        finishStopping?.();
-        await Promise.all(pending);
-        expect(activeListeners).toBe(operations.at(-1) === 'start' ? 1 : 0);
-      } finally {
-        finishStopping?.();
-        await Promise.all(pending);
-        await stopOTLPReceiver();
-      }
-    });
-
-    it('keeps startup fallback policies while registering each later evaluation policy', async () => {
-      const listenSpy = vi.spyOn(OTLPReceiver.prototype, 'listen').mockResolvedValue(undefined);
-      try {
-        await startOTLPReceiver(4318, '127.0.0.1', ['json'], {
-          commandToolNames: ['bash'],
-          redactAttributes: ['authorization'],
-          tracePolicy: {
-            evaluationId: 'first-eval',
-            commandToolNames: ['bash'],
-            redactAttributes: ['authorization'],
-          },
-        });
-        const sharedReceiver = listenSpy.mock.contexts[0] as OTLPReceiver;
-        await startOTLPReceiver(4319, '127.0.0.2', ['json'], {
-          commandToolNames: ['shell'],
-          redactAttributes: ['cookie'],
-          tracePolicy: {
-            evaluationId: 'second-eval',
-            commandToolNames: ['shell'],
-            redactAttributes: ['cookie'],
-          },
-        });
-
-        for (const [index, evaluationId] of [
-          'first-eval',
-          'second-eval',
-          'unregistered-eval',
-          undefined,
-        ].entries()) {
-          const traceId = String(index + 1).repeat(32);
-          await request(sharedReceiver.getApp())
-            .post('/v1/traces')
-            .set('Content-Type', 'application/json')
-            .send({
-              resourceSpans: [
-                {
-                  scopeSpans: [
-                    {
-                      spans: [
-                        {
-                          traceId,
-                          spanId: '1234567890abcdef',
-                          name: 'tool.call',
-                          startTimeUnixNano: '1000000000',
-                          attributes: [
-                            ...(evaluationId
-                              ? [
-                                  { key: 'evaluation.id', value: { stringValue: evaluationId } },
-                                  { key: 'test.case.id', value: { stringValue: 'test-case' } },
-                                ]
-                              : []),
-                            { key: 'AUTHORIZATION', value: { stringValue: 'test-auth-value' } },
-                            { key: 'COOKIE', value: { stringValue: 'test-cookie-value' } },
-                          ],
-                        },
-                      ],
-                    },
-                  ],
-                },
-              ],
-            })
-            .expect(200);
-
-          const isSecond = evaluationId === 'second-eval';
-          expect(mockTraceStore.addSpans).toHaveBeenCalledWith(
-            traceId,
-            [
-              expect.objectContaining({
-                attributes: expect.objectContaining({
-                  AUTHORIZATION: isSecond ? 'test-auth-value' : '[REDACTED]',
-                  COOKIE: isSecond ? '[REDACTED]' : 'test-cookie-value',
-                }),
-              }),
-            ],
-            { skipTraceCheck: false, warnIfMissingTrace: false },
-          );
-          if (evaluationId) {
-            expect(mockTraceStore.createTrace).toHaveBeenCalledWith({
-              traceId,
-              evaluationId,
-              testCaseId: 'test-case',
-              metadata: {
-                commandToolNames: [isSecond ? 'shell' : 'bash'],
-                otlpHttpRedactAttributes: [isSecond ? 'cookie' : 'authorization'],
-              },
-            });
-          }
-        }
-      } finally {
-        await stopOTLPReceiver();
-      }
-    });
-
-    it('creates a new receiver after a failed listen attempt', async () => {
-      const listenSpy = vi
-        .spyOn(OTLPReceiver.prototype, 'listen')
-        .mockRejectedValueOnce(new Error('EADDRINUSE'))
-        .mockResolvedValueOnce(undefined);
-
-      try {
-        const firstStart = startOTLPReceiver(4318, '127.0.0.1', ['json']);
-        const concurrentStart = startOTLPReceiver(4319, '127.0.0.1', ['protobuf']);
-        await expect(firstStart).rejects.toThrow('EADDRINUSE');
-        await expect(concurrentStart).rejects.toThrow('EADDRINUSE');
-        await startOTLPReceiver(4319, '127.0.0.1', ['protobuf']);
-
-        expect(listenSpy).toHaveBeenCalledTimes(2);
-        expect(listenSpy.mock.instances[1]).not.toBe(listenSpy.mock.instances[0]);
-        const retriedReceiver = listenSpy.mock.contexts[1] as OTLPReceiver;
-        const info = await request(retriedReceiver.getApp()).get('/v1/traces').expect(200);
-        expect(info.body.supported_formats).toEqual(['protobuf']);
-      } finally {
-        await stopOTLPReceiver();
-      }
-    });
-
-    it('rejects (instead of spuriously resolving) when the port is already in use', async () => {
-      // Regression: Express invokes the listen callback even on EADDRINUSE (with
-      // server.listening === false), which previously resolved listen() successfully and
-      // defeated `failOnReceiverStartFailure`. listen() must reject on bind failure.
-      const http = await import('node:http');
-      const blocker = http.createServer();
-      await new Promise<void>((resolve) => blocker.listen(0, '127.0.0.1', () => resolve()));
-      const port = (blocker.address() as { port: number }).port;
-      try {
-        const busyReceiver = new OTLPReceiver({ acceptFormats: ['json'] });
-        (busyReceiver as any).traceStore = mockTraceStore;
-        await expect(busyReceiver.listen(port, '127.0.0.1')).rejects.toThrow(
-          /EADDRINUSE|already in use/i,
-        );
-      } finally {
-        await new Promise<void>((resolve) => blocker.close(() => resolve()));
-      }
-    });
+  it('rejects malformed JSON and overflowing protobuf lengths without writing', async () => {
+    const create = vi.spyOn(store, 'createTrace');
+    const write = vi.spyOn(store, 'addSpans');
+    await postTraces('{ invalid json').expect(400);
+    // resourceSpans length 2^32 used to wrap to zero (#11908).
+    const overflow = Buffer.from([0x0a, 0x80, 0x80, 0x80, 0x80, 0x10]);
+    const response = await postTraces(overflow, protobuf).expect(400);
+    expect(response.body.error).toMatch(/invalid protobuf/i);
+    expect(create).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
   });
 
-  describe('Base64 to hex conversion', () => {
-    it('should correctly convert base64 trace IDs to hex', async () => {
-      // Manually override the traceStore property for this test too
-      (receiver as any).traceStore = mockTraceStore;
-      const traceIdHex = 'deadbeefdeadbeefdeadbeefdeadbeef';
-      const traceIdBase64 = Buffer.from(traceIdHex, 'hex').toString('base64');
+  it('returns a generic error when storing spans fails', async () => {
+    await createTrace();
+    vi.spyOn(store, 'addSpans').mockRejectedValueOnce(new Error('internal database detail'));
+    await postTraces(traces([span])).expect(500, { error: 'Internal server error' });
+  });
+});
 
-      const otlpRequest = {
-        resourceSpans: [
-          {
-            scopeSpans: [
-              {
-                spans: [
-                  {
-                    traceId: traceIdBase64,
-                    spanId: Buffer.from('1234567890abcdef', 'hex').toString('base64'),
-                    name: 'test-conversion',
-                    startTimeUnixNano: '1000000000',
-                  },
-                ],
-              },
-            ],
-          },
-        ],
-      };
-
-      await request(receiver.getApp())
-        .post('/v1/traces')
-        .set('Content-Type', 'application/json')
-        .send(otlpRequest)
-        .expect(200);
-
-      expect(mockTraceStore.addSpans).toHaveBeenCalledWith(traceIdHex, expect.any(Array), {
-        skipTraceCheck: false,
-        warnIfMissingTrace: false,
-      });
+describe('redaction before storage', () => {
+  it('applies case-insensitive patterns recursively and scrubs echoed values', async () => {
+    receiver = new OTLPReceiver({
+      redactAttributes: ['password', 'authorization', 'tool.arguments', 'secret'],
     });
-
-    it('stores unlinked OTLP spans without creating invalid trace rows', async () => {
-      const traceIdHex = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
-      const otlpRequest = {
-        resourceSpans: [
-          {
-            scopeSpans: [
-              {
-                spans: [
-                  {
-                    traceId: Buffer.from(traceIdHex, 'hex').toString('base64'),
-                    spanId: Buffer.from('bbbbbbbbbbbbbbbb', 'hex').toString('base64'),
-                    name: 'child-span-without-linkage',
-                    startTimeUnixNano: '1000000000',
-                  },
-                ],
-              },
-            ],
-          },
-        ],
-      };
-
-      await request(receiver.getApp())
-        .post('/v1/traces')
-        .set('Content-Type', 'application/json')
-        .send(otlpRequest)
-        .expect(200);
-
-      expect(mockTraceStore.createTrace).not.toHaveBeenCalled();
-      expect(mockTraceStore.addSpans).toHaveBeenCalledWith(traceIdHex, expect.any(Array), {
-        skipTraceCheck: false,
-        warnIfMissingTrace: false,
-      });
-    });
+    const nested = {
+      kvlistValue: { values: [attr('user.password', 'nested-pw'), attr('safe', 'visible')] },
+    };
+    const attributes = [
+      ...link(),
+      attr('AUTHORIZATION', 'bearer value'),
+      attr('http.password', 'pw'),
+      attr('tool.arguments', 'sensitive'),
+      attr('tool.result', 'ok'),
+      { key: 'request.context', value: nested },
+      { key: 'history', value: { arrayValue: { values: [nested] } } },
+      { key: 'secret.config', value: nested },
+      { key: 'secret.list', value: { arrayValue: { values: [{ stringValue: 'visible' }] } } },
+    ];
+    await postTraces(
+      traces([{ ...span, attributes, name: 'bearer value', status: { code: 2, message: 'pw' } }]),
+    ).expect(200);
+    const redacted = '[REDACTED]';
+    const safe = { 'user.password': redacted, safe: 'visible' };
+    expect(await stored()).toMatchObject([
+      {
+        name: redacted,
+        statusMessage: redacted,
+        attributes: {
+          AUTHORIZATION: redacted,
+          'http.password': redacted,
+          'tool.arguments': redacted,
+          'tool.result': 'ok',
+          'request.context': safe,
+          history: [safe],
+          'secret.config': redacted,
+          'secret.list': redacted,
+        },
+      },
+    ]);
   });
 
-  describe('Log ingestion (/v1/logs)', () => {
-    const hexTraceId = '4bf92f3577b34da6a3ce929d0e0e4736';
-    const hexParentSpanId = '00f067aa0ba902b7';
+  it('honors a stored policy, including its absence, over receiver and registered policies', async () => {
+    receiver = new OTLPReceiver({ redactAttributes: ['authorization'] });
+    receiver.registerTracePolicy({ evaluationId, redactAttributes: ['authorization'] });
+    const other = 'a'.repeat(32);
+    await createTrace(traceId, { otlpHttpRedactAttributes: ['password'] });
+    await createTrace(other);
+    const attributes = [...link(), attr('AUTHORIZATION', 'visible'), attr('http.password', 'pw')];
+    await postTraces(
+      traces([
+        { ...span, attributes },
+        { ...span, traceId: other, attributes },
+      ]),
+    ).expect(200);
+    expect(await stored()).toMatchObject([
+      { attributes: { AUTHORIZATION: 'visible', 'http.password': '[REDACTED]' } },
+    ]);
+    expect(await stored(other)).toMatchObject([
+      { attributes: { AUTHORIZATION: 'visible', 'http.password': 'pw' } },
+    ]);
+  });
 
-    function makeLogsRequest(records: any[]) {
-      return {
-        resourceLogs: [
-          {
-            resource: {
-              attributes: [{ key: 'service.name', value: { stringValue: 'claude-agent-sdk' } }],
-            },
-            scopeLogs: [
-              {
-                scope: { name: 'com.anthropic.claude_code', version: '1.0.0' },
-                logRecords: records,
-              },
-            ],
-          },
-        ],
-      };
+  it('restores startup defaults for new traces after deregistering an empty policy', async () => {
+    receiver = new OTLPReceiver({
+      redactAttributes: ['authorization'],
+      commandToolNames: ['bash', 'shell'],
+    });
+    receiver.registerTracePolicy({ evaluationId });
+    const attributes = [...link(), attr('AUTHORIZATION', 'value')];
+    await postTraces(traces([{ ...span, attributes }])).expect(200);
+    expect(await store.getTraceMetadata(traceId)).toEqual({});
+    expect(await stored()).toMatchObject([{ attributes: { AUTHORIZATION: 'value' } }]);
+
+    receiver.deregisterTracePolicy(evaluationId);
+    const other = 'b'.repeat(32);
+    await postTraces(traces([{ ...span, traceId: other, attributes }])).expect(200);
+    expect(await store.getTraceMetadata(other)).toEqual({
+      commandToolNames: ['bash', 'shell'],
+      otlpHttpRedactAttributes: ['authorization'],
+    });
+    expect(await stored(other)).toMatchObject([{ attributes: { AUTHORIZATION: '[REDACTED]' } }]);
+  });
+
+  it('applies the registered policy to a span whose trace appears during ingestion', async () => {
+    receiver = new OTLPReceiver({ redactAttributes: ['default'] });
+    receiver.registerTracePolicy({ evaluationId, redactAttributes: ['private'] });
+    // Simulate the evaluator inserting its trace between receiver metadata lookup and span insertion.
+    const read = store.getTraceMetadata.bind(store);
+    vi.spyOn(store, 'getTraceMetadata').mockImplementationOnce(async (id) => {
+      const result = await read(id);
+      await createTrace(id);
+      return result;
+    });
+    const attributes = [
+      attr('evaluation.id', evaluationId),
+      attr('private', 'hidden'),
+      attr('default', 'visible'),
+    ];
+    await postTraces(traces([{ ...span, attributes }])).expect(200);
+    expect(await stored()).toMatchObject([
+      { attributes: { private: '[REDACTED]', default: 'visible' } },
+    ]);
+  });
+});
+
+const host = '127.0.0.1';
+const endpoint = (port: number) => request('http://' + host + ':' + port);
+
+describe('singleton startup recovery', () => {
+  afterEach(() => stopOTLPReceiver());
+
+  it('shares and reports the assigned port while independent receivers bind distinct ports', async () => {
+    const other = new OTLPReceiver({ acceptFormats: ['json'] });
+    try {
+      const [port, sharedPort, otherPort] = await Promise.all([
+        startOTLPReceiver(0, host, ['json']),
+        startOTLPReceiver(4319, host, ['protobuf']),
+        other.listen(0, host),
+      ]);
+      expect(port).toBeGreaterThan(0);
+      expect(otherPort).toBeGreaterThan(0);
+      expect(port).not.toBe(otherPort);
+      expect(sharedPort).toBe(port);
+      expect(await startOTLPReceiver(4320, host, ['protobuf'])).toBe(port);
+      const status = await endpoint(port).get('/debug/status').expect(200);
+      expect(status.body.port).toBe(port);
+    } finally {
+      await other.stop();
     }
+  });
 
-    it('converts a Claude Code log into a child span with event.name attribute', async () => {
-      const req = makeLogsRequest([
+  it('starts after an idle stop and shares the first endpoint and formats with a concurrent caller', async () => {
+    const blocked = await holdPort();
+    const port = await reservePort();
+    const app = endpoint(port);
+    try {
+      const stop = stopOTLPReceiver();
+      const starts = Promise.allSettled([
+        startOTLPReceiver(port, host, ['json']),
+        startOTLPReceiver(blocked.port, host, ['protobuf']),
+      ]);
+      await stop;
+      await vi.waitFor(() => app.get('/health').expect(200));
+      expect(await starts).toMatchObject([{ status: 'fulfilled' }, { status: 'fulfilled' }]);
+    } finally {
+      await blocked.release();
+    }
+    const info = await app.get('/v1/traces').expect(200);
+    expect(info.body.supported_formats).toEqual(['json']);
+    await app.post('/v1/traces').send({ resourceSpans: [] }).expect(200);
+    await app.post('/v1/traces').set('Content-Type', protobuf).send(Buffer.alloc(0)).expect(415);
+  });
+
+  it.each([
+    { operations: ['stop', 'start'], running: true },
+    { operations: ['start', 'stop'], running: false },
+    { operations: ['start', 'stop', 'start'], running: true },
+    { operations: ['stop', 'start', 'stop', 'start', 'stop'], running: false },
+  ])('waits for shutdown and applies $operations in order', async ({ operations, running }) => {
+    const port = await reservePort();
+    await startOTLPReceiver(port, host, ['json']);
+    const next = await reservePort();
+    const gate = createDeferred<void>();
+    const stop = OTLPReceiver.prototype.stop;
+    vi.spyOn(OTLPReceiver.prototype, 'stop').mockImplementationOnce(async function (
+      this: OTLPReceiver,
+    ) {
+      await gate.promise;
+      await stop.call(this);
+    });
+    let completed = false;
+    const first = stopOTLPReceiver();
+    const pending = operations.map((operation) => {
+      const action =
+        operation === 'stop' ? stopOTLPReceiver() : startOTLPReceiver(next, host, ['protobuf']);
+      return action.then(() => {
+        completed = true;
+      });
+    });
+    const all = Promise.allSettled([first, ...pending]);
+    try {
+      await endpoint(port).get('/health').expect(200);
+      expect(completed).toBe(false);
+    } finally {
+      gate.resolve();
+      await all;
+    }
+    for (const result of await all) {
+      expect(result.status).toBe('fulfilled');
+    }
+    await reservePort(port);
+    if (running) {
+      const app = endpoint(next);
+      const info = await app.get('/v1/traces').expect(200);
+      expect(info.body.supported_formats).toEqual(['protobuf']);
+      await app.post('/v1/traces').set('Content-Type', protobuf).send(Buffer.alloc(0)).expect(200);
+    } else {
+      await reservePort(next);
+    }
+  });
+
+  it('rejects concurrent starts on bind failure, then reuses the released port with new formats', async () => {
+    const blocked = await holdPort();
+    const { port } = blocked;
+    try {
+      const results = await Promise.allSettled([
+        startOTLPReceiver(port, host, ['json']),
+        startOTLPReceiver(0, host, ['protobuf']),
+      ]);
+      for (const result of results) {
+        expect(result).toMatchObject({ status: 'rejected', reason: { code: 'EADDRINUSE' } });
+      }
+    } finally {
+      await blocked.release();
+    }
+    await startOTLPReceiver(port, host, ['protobuf']);
+    const info = await endpoint(port).get('/v1/traces').expect(200);
+    expect(info.body.supported_formats).toEqual(['protobuf']);
+    await stopOTLPReceiver();
+    await reservePort(port);
+  });
+
+  it('preserves startup fallback policy while registering later evaluation policies', async () => {
+    const first = evaluationId;
+    const second = (await Eval.create({}, [])).id;
+    const unregistered = (await Eval.create({}, [])).id;
+    const fallback = { commandToolNames: ['bash'], redactAttributes: ['authorization'] };
+    const later = { commandToolNames: ['shell'], redactAttributes: ['cookie'] };
+    const port = await reservePort();
+    await startOTLPReceiver(port, host, ['json'], {
+      ...fallback,
+      tracePolicy: {
+        evaluationId: first,
+        commandToolNames: ['terminal'],
+        redactAttributes: ['password'],
+      },
+    });
+    await startOTLPReceiver(port, host, ['json'], {
+      ...later,
+      tracePolicy: { evaluationId: second, ...later },
+    });
+    const cases = [
+      { id: first, trace: '1'.repeat(32), tool: 'terminal', key: 'password' },
+      { id: second, trace: '2'.repeat(32), tool: 'shell', key: 'cookie' },
+      { id: unregistered, trace: '3'.repeat(32), tool: 'bash', key: 'authorization' },
+    ];
+    const values = {
+      authorization: 'auth value',
+      cookie: 'cookie value',
+      password: 'password value',
+    };
+    const common = Object.entries(values).map(([key, value]) => attr(key, value));
+    await endpoint(port)
+      .post('/v1/traces')
+      .send(
+        traces(
+          cases.map(({ id, trace }) => ({
+            ...span,
+            traceId: trace,
+            attributes: [...link(id), ...common],
+          })),
+        ),
+      )
+      .expect(200);
+    for (const { id, trace, tool, key } of cases) {
+      expect(await store.getTrace(trace)).toMatchObject({
+        evaluationId: id,
+        testCaseId: 'case',
+        metadata: { commandToolNames: [tool], otlpHttpRedactAttributes: [key] },
+      });
+      expect(await stored(trace)).toMatchObject([
+        { attributes: { ...values, [key]: '[REDACTED]' } },
+      ]);
+    }
+  });
+});
+
+describe('log ingestion', () => {
+  const claude = 'com.anthropic.claude_code';
+  const log = { timeUnixNano: nanos, traceId, spanId: parent };
+  const event = (name: string) => ({ ...log, attributes: [attr('event.name', name)] });
+  const resource = (
+    records: object[],
+    attributes = [attr('service.name', 'claude-agent-sdk')],
+    scope = claude,
+  ) => ({
+    resource: { attributes },
+    scopeLogs: [{ scope: { name: scope, version: '1' }, logRecords: records }],
+  });
+  const postBatch = (...resourceLogs: ReturnType<typeof resource>[]) =>
+    request(receiver.getApp()).post('/v1/logs').send({ resourceLogs });
+  const postLogs = (...args: Parameters<typeof resource>) => postBatch(resource(...args));
+
+  it('links distinct Claude Code events to their inline parent and preserves timing and severity', async () => {
+    await createTrace();
+    const other = 'b'.repeat(32);
+    await createTrace(other);
+    await postLogs(
+      [
         {
-          timeUnixNano: '1700000000000000000',
-          traceId: hexTraceId,
-          spanId: hexParentSpanId,
-          severityNumber: 9,
-          severityText: 'INFO',
+          ...log,
+          severityNumber: 16,
+          severityText: 'WARN',
           body: { stringValue: 'Tool execution complete' },
           attributes: [
-            { key: 'event.name', value: { stringValue: 'claude_code.tool.execution' } },
-            { key: 'tool_name', value: { stringValue: 'Bash' } },
+            attr('event.name', 'claude_code.tool.execution'),
+            attr('claude_code.event.name', 'ignored'),
+            attr('tool_name', 'Bash'),
             { key: 'duration_ms', value: { intValue: '342' } },
           ],
         },
-      ]);
-
-      await request(receiver.getApp())
-        .post('/v1/logs')
-        .set('Content-Type', 'application/json')
-        .send(req)
-        .expect(200);
-
-      expect(mockTraceStore.addSpans).toHaveBeenCalledTimes(1);
-      const [persistedTraceId, spans] = mockTraceStore.addSpans.mock.calls[0];
-      expect(persistedTraceId).toBe(hexTraceId);
-      expect(spans).toHaveLength(1);
-      const span = (spans as any[])[0];
-      expect(span.name).toBe('claude_code.tool.execution');
-      expect(span.parentSpanId).toBe(hexParentSpanId);
-      expect(span.attributes['tool_name']).toBe('Bash');
-      expect(span.attributes['duration_ms']).toBe(342);
-      expect(span.attributes['otel.log.body']).toBe('Tool execution complete');
-      expect(span.attributes['service.name']).toBe('claude-agent-sdk');
-      // Time conversion: nanos → ms, plus a 1ms nominal duration.
-      expect(span.startTime).toBe(1700000000000);
-      expect(span.endTime).toBe(1700000000001);
-    });
-
-    it('drops log records without a trace id', async () => {
-      const req = makeLogsRequest([
         {
-          timeUnixNano: '1700000000000000000',
-          attributes: [{ key: 'event.name', value: { stringValue: 'orphan' } }],
-        },
-      ]);
-
-      await request(receiver.getApp())
-        .post('/v1/logs')
-        .set('Content-Type', 'application/json')
-        .send(req)
-        .expect(200);
-
-      expect(mockTraceStore.addSpans).not.toHaveBeenCalled();
-    });
-
-    it('filters out internal tracing logs via denylist', async () => {
-      const req = makeLogsRequest([
-        {
-          timeUnixNano: '1700000000000000000',
-          traceId: hexTraceId,
-          spanId: hexParentSpanId,
-          attributes: [{ key: 'event.name', value: { stringValue: 'claude_code.tracing' } }],
-        },
-      ]);
-
-      await request(receiver.getApp())
-        .post('/v1/logs')
-        .set('Content-Type', 'application/json')
-        .send(req)
-        .expect(200);
-
-      expect(mockTraceStore.addSpans).not.toHaveBeenCalled();
-    });
-
-    it('falls back to a short body string when no event.name attribute is present', async () => {
-      const req = makeLogsRequest([
-        {
-          timeUnixNano: '1700000000000000000',
-          traceId: hexTraceId,
-          spanId: hexParentSpanId,
-          body: { stringValue: 'agent.message' },
-        },
-      ]);
-
-      await request(receiver.getApp())
-        .post('/v1/logs')
-        .set('Content-Type', 'application/json')
-        .send(req)
-        .expect(200);
-
-      const [, spans] = mockTraceStore.addSpans.mock.calls[0];
-      expect((spans as any[])[0].name).toBe('agent.message');
-    });
-
-    it('redacts a log body copied into the fallback span name', async () => {
-      const redactingReceiver = new OTLPReceiver({
-        redactAttributes: ['otel.log.body'],
-      });
-      (redactingReceiver as any).traceStore = mockTraceStore;
-      const req = makeLogsRequest([
-        {
-          timeUnixNano: '1700000000000000000',
-          traceId: hexTraceId,
-          spanId: hexParentSpanId,
-          body: { stringValue: 'secret agent message' },
-        },
-      ]);
-
-      await request(redactingReceiver.getApp())
-        .post('/v1/logs')
-        .set('Content-Type', 'application/json')
-        .send(req)
-        .expect(200);
-
-      const [, spans] = mockTraceStore.addSpans.mock.calls[0];
-      expect((spans as any[])[0]).toEqual(
-        expect.objectContaining({
-          name: '[REDACTED]',
-          attributes: expect.objectContaining({
-            'otel.log.body': '[REDACTED]',
-          }),
-        }),
-      );
-    });
-
-    it('rejects non-JSON content types on /v1/logs', async () => {
-      await request(receiver.getApp())
-        .post('/v1/logs')
-        .set('Content-Type', 'application/x-protobuf')
-        .send(Buffer.from([0x00]))
-        .expect(415);
-    });
-
-    it('treats a zero span id as no parent linkage', async () => {
-      const req = makeLogsRequest([
-        {
-          timeUnixNano: '1700000000000000000',
-          traceId: hexTraceId,
-          spanId: '0000000000000000',
-          attributes: [{ key: 'event.name', value: { stringValue: 'claude_code.tool.execution' } }],
-        },
-      ]);
-
-      await request(receiver.getApp())
-        .post('/v1/logs')
-        .set('Content-Type', 'application/json')
-        .send(req)
-        .expect(200);
-
-      const [, spans] = mockTraceStore.addSpans.mock.calls[0];
-      expect((spans as any[])[0].parentSpanId).toBeUndefined();
-    });
-
-    it('handles multiple log records in a single request', async () => {
-      const req = makeLogsRequest([
-        {
-          timeUnixNano: '1700000000000000000',
-          traceId: hexTraceId,
-          spanId: hexParentSpanId,
-          attributes: [{ key: 'event.name', value: { stringValue: 'claude_code.tool.execution' } }],
-        },
-        {
-          timeUnixNano: '1700000000100000000',
-          traceId: hexTraceId,
-          spanId: hexParentSpanId,
-          attributes: [{ key: 'event.name', value: { stringValue: 'claude_code.llm_request' } }],
-        },
-      ]);
-
-      await request(receiver.getApp())
-        .post('/v1/logs')
-        .set('Content-Type', 'application/json')
-        .send(req)
-        .expect(200);
-
-      const [, spans] = mockTraceStore.addSpans.mock.calls[0];
-      expect((spans as any[]).map((s: any) => s.name)).toEqual([
-        'claude_code.tool.execution',
-        'claude_code.llm_request',
-      ]);
-    });
-
-    it('falls back to promptfoo.trace_id / parent_span_id resource attrs when the log record has none', async () => {
-      // Mimics Claude Agent SDK logs: body carries the event type, the record
-      // itself has no traceId/spanId, and the provider injected trace context
-      // via OTEL_RESOURCE_ATTRIBUTES.
-      const req = {
-        resourceLogs: [
-          {
-            resource: {
-              attributes: [
-                { key: 'service.name', value: { stringValue: 'claude-agent-sdk' } },
-                { key: 'promptfoo.trace_id', value: { stringValue: hexTraceId } },
-                { key: 'promptfoo.parent_span_id', value: { stringValue: hexParentSpanId } },
-              ],
-            },
-            scopeLogs: [
-              {
-                scope: { name: 'com.anthropic.claude_code' },
-                logRecords: [
-                  {
-                    timeUnixNano: '1700000000000000000',
-                    body: { stringValue: 'claude_code.tool_result' },
-                    attributes: [
-                      { key: 'event.name', value: { stringValue: 'tool_result' } },
-                      { key: 'tool_name', value: { stringValue: 'Read' } },
-                    ],
-                  },
-                ],
-              },
-            ],
-          },
-        ],
-      };
-
-      await request(receiver.getApp())
-        .post('/v1/logs')
-        .set('Content-Type', 'application/json')
-        .send(req)
-        .expect(200);
-
-      const [persistedTraceId, spans] = mockTraceStore.addSpans.mock.calls[0];
-      expect(persistedTraceId).toBe(hexTraceId);
-      const span = (spans as any[])[0];
-      expect(span.parentSpanId).toBe(hexParentSpanId);
-      expect(span.name).toBe('tool_result');
-    });
-
-    it.each([
-      ['empty IDs', '', ''],
-      ['all-zero hexadecimal IDs', '0'.repeat(32), '0'.repeat(16)],
-      [
-        'all-zero base64 IDs',
-        Buffer.alloc(16).toString('base64'),
-        Buffer.alloc(8).toString('base64'),
-      ],
-    ])(
-      'falls back to resource trace context for a Codex log with %s',
-      async (_label, inlineTraceId, inlineSpanId) => {
-        const req = {
-          resourceLogs: [
-            {
-              resource: {
-                attributes: [
-                  { key: 'service.name', value: { stringValue: 'codex-cli' } },
-                  { key: 'promptfoo.trace_id', value: { stringValue: hexTraceId } },
-                  { key: 'promptfoo.parent_span_id', value: { stringValue: hexParentSpanId } },
-                ],
-              },
-              scopeLogs: [
-                {
-                  scope: { name: 'codex_otel' },
-                  logRecords: [
-                    {
-                      timeUnixNano: '1700000000000000000',
-                      traceId: inlineTraceId,
-                      spanId: inlineSpanId,
-                      body: { stringValue: 'codex.api_request' },
-                      attributes: [
-                        { key: 'event.name', value: { stringValue: 'codex.api_request' } },
-                      ],
-                    },
-                  ],
-                },
-              ],
-            },
-          ],
-        };
-
-        await request(receiver.getApp())
-          .post('/v1/logs')
-          .set('Content-Type', 'application/json')
-          .send(req)
-          .expect(200);
-
-        const [persistedTraceId, spans] = mockTraceStore.addSpans.mock.calls[0];
-        expect(persistedTraceId).toBe(hexTraceId);
-        const span = (spans as any[])[0];
-        expect(span.parentSpanId).toBe(hexParentSpanId);
-        expect(span.name).toBe('codex.api_request');
-      },
-    );
-
-    it('preserves OK span status while exposing ERROR log severity', async () => {
-      const req = makeLogsRequest([
-        {
-          timeUnixNano: '1700000000000000000',
-          traceId: hexTraceId,
-          spanId: hexParentSpanId,
+          traceId,
+          spanId: parent,
+          observedTimeUnixNano: '1700000000100000000',
           severityNumber: 17,
           severityText: 'ERROR',
-          body: { stringValue: 'something failed' },
-          attributes: [{ key: 'event.name', value: { stringValue: 'claude_code.error' } }],
+          body: { stringValue: 'request failed' },
+          attributes: [attr('claude_code.event.name', 'claude_code.llm_request')],
         },
-      ]);
-
-      await request(receiver.getApp())
-        .post('/v1/logs')
-        .set('Content-Type', 'application/json')
-        .send(req)
-        .expect(200);
-
-      const [, spans] = mockTraceStore.addSpans.mock.calls[0];
-      const span = (spans as any[])[0];
-      expect(span.statusCode).toBe(1);
-      expect(span.statusMessage).toBe('ERROR');
-      expect(span.attributes['otel.log.severity_number']).toBe(17);
-    });
-
-    it('uses claude_code.event.name as a secondary span-name source when event.name is absent', async () => {
-      const req = makeLogsRequest([
-        {
-          timeUnixNano: '1700000000000000000',
-          traceId: hexTraceId,
-          spanId: hexParentSpanId,
-          attributes: [
-            { key: 'claude_code.event.name', value: { stringValue: 'claude_code.llm_request' } },
-          ],
+      ],
+      [
+        attr('service.name', 'claude-agent-sdk'),
+        attr('promptfoo.trace_id', other),
+        attr('promptfoo.parent_span_id', child),
+      ],
+    ).expect(200);
+    const spans = await stored();
+    expect(spans).toMatchObject([
+      {
+        name: 'claude_code.tool.execution',
+        parentSpanId: parent,
+        startTime: 1700000000000,
+        endTime: 1700000000001,
+        statusCode: 1,
+        statusMessage: undefined,
+        attributes: {
+          tool_name: 'Bash',
+          duration_ms: 342,
+          'otel.log.body': 'Tool execution complete',
+          'service.name': 'claude-agent-sdk',
+          'otel.scope.name': claude,
         },
-      ]);
+      },
+      {
+        name: 'claude_code.llm_request',
+        parentSpanId: parent,
+        startTime: 1700000000100,
+        endTime: 1700000000101,
+        statusCode: 1,
+        statusMessage: 'ERROR',
+        attributes: { 'otel.log.severity_number': 17, 'otel.log.severity_text': 'ERROR' },
+      },
+    ]);
+    for (const item of spans) {
+      expect(item.spanId).toMatch(/^[0-9a-f]{16}$/);
+      expect(item.spanId).not.toBe(parent);
+    }
+    expect(await stored(other)).toEqual([]);
+  });
 
-      await request(receiver.getApp())
-        .post('/v1/logs')
-        .set('Content-Type', 'application/json')
-        .send(req)
-        .expect(200);
-
-      const [, spans] = mockTraceStore.addSpans.mock.calls[0];
-      expect((spans as any[])[0].name).toBe('claude_code.llm_request');
+  it('links missing and zero log IDs to their own resource and stores unparented events as roots', async () => {
+    const other = 'b'.repeat(32);
+    const roots = 'c'.repeat(32);
+    await createTrace();
+    await createTrace(other);
+    await createTrace(roots);
+    const record = (traceId?: string, spanId?: string) => ({
+      ...event('tool_result'),
+      traceId,
+      spanId,
     });
+    const linked = (id: string, span: string) => [
+      attr('promptfoo.trace_id', id),
+      attr('promptfoo.parent_span_id', span),
+    ];
+    const zero = [
+      record('0'.repeat(32), '0'.repeat(16)),
+      record(Buffer.alloc(16).toString('base64'), 'AAAAAAAAAAA='),
+    ];
+    await postBatch(
+      resource([record()], linked(traceId, parent)),
+      resource([record('', ''), ...zero], linked(other, child), 'codex_otel'),
+      resource(zero.map((log) => ({ ...log, traceId: roots }))),
+    ).expect(200);
+    expect(await stored()).toMatchObject([{ name: 'tool_result', parentSpanId: parent }]);
+    const target = { name: 'tool_result', parentSpanId: child };
+    expect(await stored(other)).toMatchObject([target, target, target]);
+    expect(await stored(roots)).toMatchObject([
+      { parentSpanId: undefined },
+      { parentSpanId: undefined },
+    ]);
+  });
 
-    it('drops log records with a malformed trace_id rather than creating orphan spans', async () => {
-      const req = makeLogsRequest([
-        {
-          timeUnixNano: '1700000000000000000',
-          traceId: 'not-a-real-trace-id',
-          spanId: hexParentSpanId,
-          attributes: [{ key: 'event.name', value: { stringValue: 'claude_code.tool.execution' } }],
-        },
-      ]);
+  it('accepts empty batches and writes only the valid event after malformed and internal logs', async () => {
+    await createTrace();
+    const write = vi.spyOn(store, 'addSpans');
+    await postBatch().expect(200);
+    await postLogs([
+      { ...event('missing'), traceId: undefined },
+      { ...event('invalid'), traceId: 'not-a-real-trace-id' },
+      { ...log, attributes: [{ key: 'broken' }] },
+      event('claude_code.tracing'),
+      event('claude_code.tool.execution'),
+    ]).expect(200);
+    expect(write.mock.calls.map(([id]) => id)).toEqual([traceId]);
+    expect(await stored()).toMatchObject([{ name: 'claude_code.tool.execution' }]);
+  });
 
-      await request(receiver.getApp())
-        .post('/v1/logs')
-        .set('Content-Type', 'application/json')
-        .send(req)
-        .expect(200);
+  it('limits fallback names and stored bodies and redacts both under the receiving trace policy', async () => {
+    const hidden = 'b'.repeat(32);
+    await createTrace();
+    await createTrace(hidden, { otlpHttpRedactAttributes: ['otel.log.body'] });
+    const short = 'x'.repeat(128);
+    const long = 'y'.repeat(129);
+    const limit = 'z'.repeat(8192);
+    await postLogs([
+      ...[short, long, limit, limit + 'z'].map((stringValue, i) => ({
+        ...log,
+        timeUnixNano: String((i + 1) * 1_000_000),
+        body: { stringValue },
+      })),
+      { ...log, traceId: hidden, body: { stringValue: 'private message' } },
+    ]).expect(200);
+    expect(await stored()).toMatchObject([
+      { name: short, attributes: { 'otel.log.body': short } },
+      { name: 'otel.log', attributes: { 'otel.log.body': long } },
+      { name: 'otel.log', attributes: { 'otel.log.body': limit } },
+      { name: 'otel.log', attributes: { 'otel.log.body': 'z'.repeat(8177) + '... [truncated]' } },
+    ]);
+    expect(await stored(hidden)).toMatchObject([
+      { name: '[REDACTED]', attributes: { 'otel.log.body': '[REDACTED]' } },
+    ]);
+  });
 
-      expect(mockTraceStore.addSpans).not.toHaveBeenCalled();
-    });
-
-    it('falls back to otel.log for span name when body exceeds the body-as-name limit', async () => {
-      const longBody = 'A'.repeat(200);
-      const req = makeLogsRequest([
-        {
-          timeUnixNano: '1700000000000000000',
-          traceId: hexTraceId,
-          spanId: hexParentSpanId,
-          body: { stringValue: longBody },
-        },
-      ]);
-
-      await request(receiver.getApp())
-        .post('/v1/logs')
-        .set('Content-Type', 'application/json')
-        .send(req)
-        .expect(200);
-
-      const [, spans] = mockTraceStore.addSpans.mock.calls[0];
-      expect((spans as any[])[0].name).toBe('otel.log');
-    });
-
-    it('truncates oversize otel.log.body to prevent trace-DB bloat', async () => {
-      const huge = 'x'.repeat(20_000);
-      const req = makeLogsRequest([
-        {
-          timeUnixNano: '1700000000000000000',
-          traceId: hexTraceId,
-          spanId: hexParentSpanId,
-          body: { stringValue: huge },
-          attributes: [{ key: 'event.name', value: { stringValue: 'claude_code.noise' } }],
-        },
-      ]);
-
-      await request(receiver.getApp())
-        .post('/v1/logs')
-        .set('Content-Type', 'application/json')
-        .send(req)
-        .expect(200);
-
-      const [, spans] = mockTraceStore.addSpans.mock.calls[0];
-      const storedBody = (spans as any[])[0].attributes['otel.log.body'] as string;
-      expect(storedBody.length).toBeLessThan(huge.length);
-      expect(storedBody.endsWith('... [truncated]')).toBe(true);
-    });
-
-    it('skips a malformed record but keeps good ones in the same batch', async () => {
-      const req = makeLogsRequest([
-        {
-          // Missing attribute value shape — triggers a throw inside parseAttributes.
-          timeUnixNano: '1700000000000000000',
-          traceId: hexTraceId,
-          spanId: hexParentSpanId,
-          attributes: [{ key: 'broken' } as any],
-        },
-        {
-          timeUnixNano: '1700000000100000000',
-          traceId: hexTraceId,
-          spanId: hexParentSpanId,
-          attributes: [{ key: 'event.name', value: { stringValue: 'claude_code.tool.execution' } }],
-        },
-      ]);
-
-      await request(receiver.getApp())
-        .post('/v1/logs')
-        .set('Content-Type', 'application/json')
-        .send(req)
-        .expect(200);
-
-      expect(mockTraceStore.addSpans).toHaveBeenCalledTimes(1);
-      const [persistedTraceId, spans] = mockTraceStore.addSpans.mock.calls[0];
-      expect(persistedTraceId).toBe(hexTraceId);
-      expect(spans).toHaveLength(1);
-      expect(spans[0].name).toBe('claude_code.tool.execution');
-    });
-
-    it('treats a base64-encoded all-zero span_id as no parent linkage', async () => {
-      const req = makeLogsRequest([
-        {
-          timeUnixNano: '1700000000000000000',
-          traceId: hexTraceId,
-          // Eight zero bytes encoded as base64.
-          spanId: 'AAAAAAAAAAA=',
-          attributes: [{ key: 'event.name', value: { stringValue: 'claude_code.noise' } }],
-        },
-      ]);
-
-      await request(receiver.getApp())
-        .post('/v1/logs')
-        .set('Content-Type', 'application/json')
-        .send(req)
-        .expect(200);
-
-      const [, spans] = mockTraceStore.addSpans.mock.calls[0];
-      expect((spans as any[])[0].parentSpanId).toBeUndefined();
-    });
-
-    it('200s on empty resourceLogs without persisting anything', async () => {
-      await request(receiver.getApp())
-        .post('/v1/logs')
-        .set('Content-Type', 'application/json')
-        .send({ resourceLogs: [] })
-        .expect(200);
-
-      expect(mockTraceStore.addSpans).not.toHaveBeenCalled();
-    });
+  it('rejects protobuf logs', async () => {
+    await request(receiver.getApp())
+      .post('/v1/logs')
+      .set('Content-Type', protobuf)
+      .send(Buffer.from([0]))
+      .expect(415);
   });
 });

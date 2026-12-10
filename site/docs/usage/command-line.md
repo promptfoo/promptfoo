@@ -156,6 +156,16 @@ promptfoo eval --tag env=ci --tag run-id=$CI_RUN_ID
 
 For export examples and format-specific guidance, see [output formats](/docs/configuration/outputs).
 
+Use a `.jsonl` output path to review completed rows during a long eval:
+
+```sh
+promptfoo eval --output results.jsonl
+# In a second terminal, after the file appears:
+tail -f results.jsonl
+```
+
+On PowerShell, use `Get-Content results.jsonl -Wait` to follow the file. Read the final file after the eval completes for verdicts from comparison assertions such as `select-best`.
+
 Use `--filter-range` to shard or rerun a stable slice of test cases by index. The first test has index `0`, the `start` index is included, and the `end` index is excluded:
 
 ```sh
@@ -176,6 +186,28 @@ PROMPTFOO_PASS_RATE_THRESHOLD=0 PROMPTFOO_TEST_REPEAT_PASS_RATE_THRESHOLD=80 pro
 ```
 
 This allows intermittent failures elsewhere in the suite while failing CI when a particular repeated test is unreliable. The `eval` command returns exit code `1` for any other error. The exit code for failed tests can be overridden with environment variable `PROMPTFOO_FAILED_TEST_EXIT_CODE`.
+
+### Pause and Resume
+
+```sh
+promptfoo eval --resume            # resumes the latest eval
+promptfoo eval --resume <evalId>   # resumes a specific eval
+```
+
+- On resume, promptfoo reuses the original run's effective runtime options (e.g., `--delay`, `--no-cache`, `--max-concurrency`, `--repeat`), skips completed test/prompt pairs, ignores CLI flags that change test ordering to keep indices aligned, and disables watch mode.
+- When using `--resume` or `--retry-errors`, pass `--output` to choose report destinations for that run. Promptfoo also updates the original JSONL streams and retains the saved output paths for future runs.
+- If a red-team strategy is interrupted after completing a target request, promptfoo retains its output and usage as an interrupted error result. Resume skips that result to avoid repeating completed target actions. Use `--retry-errors` to explicitly run the case again.
+
+### Retry Errors
+
+```sh
+promptfoo eval --retry-errors      # retries all ERROR results from the latest eval
+```
+
+- The retry errors feature automatically finds ERROR results from the latest eval and re-runs only those test cases. This is useful when evals fail due to temporary network issues, rate limits, or API errors.
+- **Data safety**: If the retry fails, your original ERROR results are preserved. Old ERROR results are only removed after the retry succeeds. You can safely run `--retry-errors` again if it fails.
+- Cannot be used together with `--resume` or `--no-write` flags.
+- Uses the original eval's configuration and runtime options to ensure consistency.
 
 ## `promptfoo optimize`
 
@@ -206,30 +238,9 @@ must be expanded into explicit test cases first.
 See [Prompt Optimization](/docs/usage/prompt-optimization) for workflow guidance,
 target selection details, and validation split recommendations.
 
-### Pause and Resume
-
-```sh
-promptfoo eval --resume            # resumes the latest eval
-promptfoo eval --resume <evalId>   # resumes a specific eval
-```
-
-- On resume, promptfoo reuses the original run's effective runtime options (e.g., `--delay`, `--no-cache`, `--max-concurrency`, `--repeat`), skips completed test/prompt pairs, ignores CLI flags that change test ordering to keep indices aligned, and disables watch mode.
-- If a red-team strategy is interrupted after completing a target request, promptfoo retains its output and usage as an interrupted error result. Resume skips that result to avoid repeating completed target actions. Use `--retry-errors` to explicitly run the case again.
-
-### Retry Errors
-
-```sh
-promptfoo eval --retry-errors      # retries all ERROR results from the latest eval
-```
-
-- The retry errors feature automatically finds ERROR results from the latest eval and re-runs only those test cases. This is useful when evals fail due to temporary network issues, rate limits, or API errors.
-- **Data safety**: If the retry fails, your original ERROR results are preserved. Old ERROR results are only removed after the retry succeeds. You can safely run `--retry-errors` again if it fails.
-- Cannot be used together with `--resume` or `--no-write` flags.
-- Uses the original eval's configuration and runtime options to ensure consistency.
-
 ## `promptfoo init [directory]`
 
-Set up a new promptfoo project with prompts, providers, and test cases.
+Set up a new promptfoo project with prompts, providers, and test cases. The directory can be absolute or relative to the current working directory. With `--no-interactive`, running init again replaces `promptfooconfig.yaml` and `README.md` in that directory.
 
 | Option             | Description                    |
 | ------------------ | ------------------------------ |
@@ -402,13 +413,13 @@ The MCP server provides 14 tools for AI agents:
 **Core Eval Tools:**
 
 - **`list_evaluations`** - Browse your eval runs with optional dataset filtering
-- **`get_evaluation_details`** - Get comprehensive results, metrics, and test cases for a specific eval
+- **`get_evaluation_details`** - Get results, metrics, and test cases for an eval
 - **`run_evaluation`** - Run evals with custom parameters, test case filtering, and concurrency control
 - **`share_evaluation`** - Generate publicly shareable URLs for eval results
 
 **Redteam Security Tools:**
 
-- **`redteam_run`** - Execute comprehensive security testing against AI applications with dynamic attack probes
+- **`redteam_run`** - Run red team tests against an AI application
 - **`redteam_generate`** - Generate adversarial test cases for redteam security testing with configurable plugins and strategies
 
 **Configuration & Testing:**
@@ -1113,7 +1124,7 @@ These general-purpose environment variables are supported:
 | `PROMPTFOO_FAILED_TEST_EXIT_CODE`             | Override the exit code when there is at least 1 test case failure or when the pass rate is below PROMPTFOO_PASS_RATE_THRESHOLD                                                                                                                                                                                                                                                                                                                                                                                   | 100                           |
 | `PROMPTFOO_LOG_DIR`                           | Directory to write log files (both debug and error logs). Overrides the default `~/.promptfoo/logs` directory.                                                                                                                                                                                                                                                                                                                                                                                                   | `~/.promptfoo/logs`           |
 | `PROMPTFOO_PASS_RATE_THRESHOLD`               | Set a minimum pass rate threshold (as a percentage). If not set, defaults to 100% (no failures allowed)                                                                                                                                                                                                                                                                                                                                                                                                          | 100                           |
-| `PROMPTFOO_TEST_REPEAT_PASS_RATE_THRESHOLD`   | With `eval --repeat`, set a minimum pass rate percentage from `0` to `100` for each test, prompt, and provider combination across its repeated runs. If any combination is below this rate, the CLI exits with the failed-test exit code. Invalid configured values exit with code `1`.                                                                                                                                                                                                                          |                               |
+| `PROMPTFOO_TEST_REPEAT_PASS_RATE_THRESHOLD`   | With `eval --repeat` or per-test `options.repeat`, set a minimum pass rate percentage from `0` to `100` for each test, prompt, and provider combination across its repeated runs. If any combination is below this rate, the CLI exits with the failed-test exit code. Invalid configured values exit with code `1`.                                                                                                                                                                                             |                               |
 | `PROMPTFOO_PROMPT_SEPARATOR`                  | Separator for [multiple prompts](/docs/configuration/prompts#multiple-prompts-in-one-file) in a `.txt` file.                                                                                                                                                                                                                                                                                                                                                                                                     | `---`                         |
 | `PROMPTFOO_REQUIRE_JSON_PROMPTS`              | By default the chat completion provider will wrap non-JSON messages in a single user message. Setting this envar to true disables that behavior.                                                                                                                                                                                                                                                                                                                                                                 |                               |
 | `PROMPTFOO_SAFE_MODE`                         | Reject inline JavaScript assertions and shared transforms. [Does not sandbox configurations](/docs/configuration/expected-outputs/javascript#restrict-inline-assertions-and-transforms).                                                                                                                                                                                                                                                                                                                         | `false`                       |

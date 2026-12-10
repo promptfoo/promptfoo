@@ -81,7 +81,8 @@ import { OpenAiEmbeddingProvider } from './openai/embedding';
 import { OpenAiImageProvider } from './openai/image';
 import { OpenAiModerationProvider } from './openai/moderation';
 import { OpenAiRealtimeProvider } from './openai/realtime';
-import { OpenAiResponsesProvider } from './openai/responses';
+import { createOpenAiTextProvider, OpenAiResponsesProvider } from './openai/responses';
+import { shouldDefaultToOpenAiResponses } from './openai/routing';
 import { OpenAiTtsProvider } from './openai/tts';
 import {
   assertOpenAiApiModel,
@@ -121,6 +122,7 @@ import { WebSocketProvider } from './websocket';
 import { createXAIProvider } from './xai/chat';
 import { createXAIImageProvider } from './xai/image';
 import { createXAIResponsesProvider } from './xai/responses';
+import { createXAITextProvider } from './xai/text';
 import { createXAIVideoProvider } from './xai/video';
 import { createXAIVoiceProvider } from './xai/voice';
 
@@ -332,20 +334,6 @@ function getConfiguredOpenAiModel(providerOptions: ProviderOptions): string | un
   return typeof configuredModel === 'string' && configuredModel.trim().length > 0
     ? configuredModel
     : undefined;
-}
-
-function shouldDefaultToOpenAiResponses(modelName: string): boolean {
-  // Some compatible gateways spell the legacy GPT-3.5 family as GPT-35.
-  if (/^gpt-35(?:-|$)/.test(modelName)) {
-    return false;
-  }
-  const version = /^gpt-(\d+)(?:\.(\d+))?(?:-|$)/.exec(modelName);
-  if (!version) {
-    return false;
-  }
-  const major = Number(version[1]);
-  const minor = Number(version[2] ?? 0);
-  return major > 5 || (major === 5 && minor >= 6);
 }
 
 function configuredProviderFactory(
@@ -572,6 +560,16 @@ export const providerMap: ProviderFactory[] = [
       const modelType = splits[1];
       const modelName = modelNameFromProviderPath(providerPath, 2);
 
+      if (modelType === 'managed-agents') {
+        const { AnthropicManagedAgentsProvider } = await import('./anthropic/managedAgents');
+        return new AnthropicManagedAgentsProvider({
+          ...providerOptions,
+          config: {
+            ...providerOptions.config,
+            ...(modelName ? { agent_id: modelName } : {}),
+          },
+        });
+      }
       if (modelType === 'messages') {
         return new AnthropicMessagesProvider(modelName, providerOptions);
       }
@@ -601,6 +599,7 @@ export const providerMap: ProviderFactory[] = [
         dedent`Unknown Anthropic model type or model name: ${modelType}. Use one of the following formats:
         - anthropic:messages:<model name> - For Messages API
         - anthropic:completion:<model name> - For Completion API
+        - anthropic:managed-agents[:<agent id>] - For hosted Managed Agents
         - anthropic:<model name> - Shorthand for Messages API, for a model id starting with "claude-"`,
       );
     },
@@ -1175,10 +1174,11 @@ export const providerMap: ProviderFactory[] = [
       providerOptions: ProviderOptions,
       context: LoadApiProviderContext,
     ) => {
-      // Load OpenAI module
-      const splits = providerPath.split(':');
-      const modelType = splits[1];
-      const modelName = splits.slice(2).join(':');
+      // A bare fine-tune ID contains colons as part of the model name.
+      const route = providerPath.slice('openai:'.length);
+      const isBareFineTune = route.startsWith('ft:');
+      const [modelType, ...modelParts] = isBareFineTune ? [route] : route.split(':');
+      const modelName = modelParts.join(':');
       if (modelType === 'chatkit') {
         throw new Error(
           'The openai:chatkit provider has been removed. Export your Agent Builder workflow and evaluate it with the OpenAI Agents SDK, a custom provider, or an HTTP endpoint. Migration guide: https://www.promptfoo.dev/docs/providers/openai-chatkit/',
@@ -1373,8 +1373,11 @@ export const providerMap: ProviderFactory[] = [
       if (OpenAiModerationProvider.MODERATION_MODEL_IDS.includes(modelType)) {
         return new OpenAiModerationProvider(modelType, providerOptions);
       }
-      if (OpenAiChatCompletionProvider.OPENAI_CHAT_MODEL_NAMES.includes(modelType)) {
-        return new OpenAiChatCompletionProvider(modelType, providerOptions);
+      if (
+        isBareFineTune ||
+        OpenAiChatCompletionProvider.OPENAI_CHAT_MODEL_NAMES.includes(modelType)
+      ) {
+        return createOpenAiTextProvider(modelType, providerOptions);
       }
       if (OpenAiCompletionProvider.OPENAI_COMPLETION_MODEL_NAMES.includes(modelType)) {
         return new OpenAiCompletionProvider(modelType, providerOptions);
@@ -1426,11 +1429,13 @@ export const providerMap: ProviderFactory[] = [
       if (modelType === 'video') {
         return new OpenAiVideoProvider(modelName || 'sora-2', providerOptions);
       }
-      // Assume user did not provide model type, and it's a chat model
+      const provider = createOpenAiTextProvider(modelType, providerOptions);
+      const endpoint =
+        provider instanceof OpenAiResponsesProvider ? 'Responses' : 'Chat Completions';
       logger.warn(
-        `Unknown OpenAI model type: ${modelType}. Treating it as a chat model. Use one of the following providers: openai:chat:<model name>, openai:completion:<model name>, openai:embeddings:<model name>, openai:image:<model name>, openai:video:<model name>, openai:tts:<model name>, openai:transcription:<model name>, openai:realtime:<model name>, openai:live:<model name>, openai:agents:<agent name>, openai:codex-sdk`,
+        `Unknown OpenAI model type: ${modelType}. Using the ${endpoint} API. Select an endpoint explicitly with openai:responses:<model>, openai:chat:<model>, or another provider listed at https://www.promptfoo.dev/docs/providers/openai/`,
       );
-      return new OpenAiChatCompletionProvider(modelType, providerOptions);
+      return provider;
     },
   },
   configuredProviderFactory('openrouter:', () => createOpenRouterProvider),
@@ -1692,11 +1697,11 @@ export const providerMap: ProviderFactory[] = [
         });
       }
 
-      // Handle regular xai:<model> format
-      return createXAIProvider(providerPath, {
-        config: providerOptions,
-        env: context.env,
-      });
+      const options = { ...providerOptions, env: context.env ?? providerOptions.env };
+      if (modelType === 'chat') {
+        return createXAIProvider(providerPath, options);
+      }
+      return createXAITextProvider(splits.slice(1).join(':'), options);
     },
   },
   {
@@ -1724,7 +1729,12 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
-    test: (providerPath: string) => isJavascriptFile(providerPath),
+    // An explicit socket URL can end in a module extension, even in its query.
+    // Let the WebSocket factory handle it without changing bare module paths.
+    test: (providerPath: string) =>
+      !providerPath.startsWith('ws://') &&
+      !providerPath.startsWith('wss://') &&
+      isJavascriptFile(providerPath),
     create: async (
       providerPath: string,
       providerOptions: ProviderOptions,
