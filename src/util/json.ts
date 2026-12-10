@@ -411,7 +411,7 @@ export function selectLastVerdict<T>(objects: unknown[], keys: readonly string[]
         object !== null &&
         typeof object === 'object' &&
         !Array.isArray(object) &&
-        keys.some((key) => Object.hasOwn(object, key)),
+        keys.some((key) => Object.prototype.hasOwnProperty.call(object, key)),
     ) as T | undefined;
 }
 
