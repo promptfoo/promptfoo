@@ -12,9 +12,11 @@ import { withGenAIToolSpan } from '../tracing';
 import {
   GEMINI_4_LIVE_MODEL,
   GEMINI_LIVE_TRANSLATE_PREVIEW_MODEL,
+  isLiveOnlyModel,
   isLiveTranslateModel,
 } from './liveModels';
 import { GOOGLE_MODELS } from './shared';
+import { GEMINI_LIVE_TRANSCRIPTION_MODELS, isGeminiTranscribe1 } from './transcription';
 import {
   calculateGoogleCost,
   geminiFormatAndSystemInstructions,
@@ -45,7 +47,6 @@ import type {
 } from './types';
 import type { GeminiFormat } from './util';
 
-const GEMINI_LIVE_TRANSCRIBE_MODEL = 'gemini-3.5-transcribe-live';
 const ROBOTICS_TEXT_MODALITY_ERROR =
   'Gemini Robotics ER 2 Streaming only supports TEXT response modality. Omit generationConfig.response_modalities/responseModalities to use the TEXT default, or set it to ["TEXT"].';
 const LIVE_TRANSLATE_AUDIO_MODALITY_ERROR =
@@ -546,10 +547,7 @@ export class GoogleLiveProvider implements ApiProvider {
       );
     }
     const prefersV1beta =
-      this.modelName === GEMINI_LIVE_TRANSCRIBE_MODEL ||
-      isLiveTranslateModel(this.modelName) ||
-      this.modelName === GEMINI_4_LIVE_MODEL ||
-      this.modelName.startsWith('gemini-robotics-er-2-streaming-') ||
+      isLiveOnlyModel(this.modelName) ||
       this.modelName.startsWith('gemini-3.1-flash-live') ||
       this.modelName.startsWith('gemini-2.5-flash-native-audio-') ||
       this.modelName.startsWith('gemini-live-2.5-flash-preview-native-audio-');
@@ -578,7 +576,9 @@ export class GoogleLiveProvider implements ApiProvider {
       this.modelName === 'gemini-3.8-live-extended-thinking' ||
       (isUnifiedLive && level !== undefined && level !== 'MINIMAL');
     const promptBasePath = promptConfig?.basePath ?? this.config.basePath;
-    const isLiveTranscribe = this.modelName === GEMINI_LIVE_TRANSCRIBE_MODEL;
+    const isLiveTranscribe = GEMINI_LIVE_TRANSCRIPTION_MODELS.has(this.modelName);
+    const isSmartTranscription =
+      isLiveTranscribe && config.generationConfig?.inputAudioTranscription?.mode === 'SMART';
     const isRoboticsStreaming = this.modelName.startsWith('gemini-robotics-er-2-streaming-');
     const supportsTextResponse = isLiveTranscribe || isRoboticsStreaming;
     const isLiveTranslate = isLiveTranslateModel(this.modelName);
@@ -614,7 +614,7 @@ export class GoogleLiveProvider implements ApiProvider {
     // Eval audio inputs are finite recordings, so mark their boundaries explicitly
     // instead of relying on voice activity detection to find trailing silence.
     const useManualAudioActivity =
-      (isLiveDialogue || (this.isVertex && !isSpeechStream)) &&
+      (isLiveDialogue || isSmartTranscription || (this.isVertex && !isSpeechStream)) &&
       contents.some((content) =>
         content.parts.some((part) => {
           const audioPart = part as {
@@ -711,6 +711,7 @@ export class GoogleLiveProvider implements ApiProvider {
       }
     }
     if (isSpeechStream) {
+      const supportsTelephony = isGeminiTranscribe1(this.modelName);
       const hasOnlySupportedPcmAudio =
         contents.length > 0 &&
         contents.every(
@@ -725,7 +726,8 @@ export class GoogleLiveProvider implements ApiProvider {
                 (inlineData as { mimeType?: string } | undefined)?.mimeType ??
                 (inlineData as { mime_type?: string } | undefined)?.mime_type;
               return (
-                mimeType?.toLowerCase() === 'audio/pcm;rate=16000' &&
+                (mimeType?.toLowerCase() === 'audio/pcm;rate=16000' ||
+                  (supportsTelephony && mimeType?.toLowerCase() === 'audio/pcm;rate=8000')) &&
                 typeof inlineData?.data === 'string' &&
                 inlineData.data.trim().length > 0
               );
@@ -734,7 +736,7 @@ export class GoogleLiveProvider implements ApiProvider {
       if (!hasOnlySupportedPcmAudio) {
         return {
           error: isLiveTranscribe
-            ? 'Gemini Live transcription requires raw 16-bit mono PCM audio at audio/pcm;rate=16000.'
+            ? `Gemini Live transcription requires raw 16-bit mono PCM audio at audio/pcm;rate=16000${supportsTelephony ? ' or audio/pcm;rate=8000' : ''}.`
             : 'Gemini Live Translate only supports raw PCM audio input with MIME type audio/pcm;rate=16000 (16-bit mono) and non-empty base64 data.',
         };
       }
@@ -930,7 +932,11 @@ export class GoogleLiveProvider implements ApiProvider {
             lastVideoFrameSentAt = Date.now();
           }
           ws.send(JSON.stringify(contentMessage));
-          if (isSpeechStream && contentMessage.realtimeInput?.audioStreamEnd) {
+          if (
+            isSpeechStream &&
+            (contentMessage.realtimeInput?.audioStreamEnd ||
+              contentMessage.realtimeInput?.activityEnd)
+          ) {
             speechInputEnded = true;
             if (!isLiveTranscribe) {
               armLiveTranslateHardTimeout();
@@ -1631,7 +1637,10 @@ export class GoogleLiveProvider implements ApiProvider {
               // Final segments replace interim hypotheses, including an empty final on silence.
               if (inputTranscription) {
                 hasPendingInputTranscription = false;
-                if (inputTranscription.text) {
+                // SMART returns the entire edited document, including an absent text on deletion.
+                if (isSmartTranscription) {
+                  response_text_total = inputTranscription.text ?? '';
+                } else if (inputTranscription.text) {
                   response_text_total +=
                     (response_text_total ? '\n' : '') + inputTranscription.text;
                 }

@@ -29,6 +29,7 @@ import { getBedrockTextRoute } from './bedrock/routing';
 import { BrowserProvider } from './browser';
 import { ClouderaAiChatCompletionProvider } from './cloudera';
 import { CohereChatCompletionProvider, CohereEmbeddingProvider } from './cohere';
+import { getGoogleProviderRoute, NATIVE_GOOGLE_INTERACTIONS_MODELS } from './constants';
 import { DatabricksMosaicAiChatCompletionProvider } from './databricks';
 import { createDeepSeekProvider } from './deepseek';
 import { EchoProvider } from './echo';
@@ -220,10 +221,10 @@ function getProviderEnvAliasGroups(
         : ['VERTEX_REGION', 'GOOGLE_CLOUD_LOCATION'],
     ];
   }
+  const googleRoute = getGoogleProviderRoute(providerPath);
   if (
-    /^(?:google|palm):(?:interactions:)?(?:gemini-omni-flash-preview|gemini-omni-1\.1-flash|gemini-3\.5-transcribe|gemini-robotics-er-2-preview)$/.test(
-      providerPath,
-    )
+    googleRoute?.api === 'interactions' &&
+    NATIVE_GOOGLE_INTERACTIONS_MODELS.has(googleRoute.modelName)
   ) {
     return [['GOOGLE_API_KEY', 'GEMINI_API_KEY', 'PALM_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY']];
   }

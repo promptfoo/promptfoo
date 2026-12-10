@@ -7,8 +7,9 @@ import { sleep } from '../../util/time';
 import { resolveProviderEnv } from '../env';
 import { getRequestTimeoutMs, parseChatPrompt, waitForPromiseWithAbort } from '../shared';
 import { GoogleAuthManager, usesVertexExpressMode } from './auth';
-import { GEMINI_4_LIVE_MODEL, isLiveTranslateModel } from './liveModels';
+import { isLiveOnlyModel } from './liveModels';
 import { GOOGLE_MODELS, getVertexApiHostForRegion } from './shared';
+import { GEMINI_FILE_TRANSCRIPTION_MODELS } from './transcription';
 import {
   calculateGoogleCost,
   getGoogleApiBaseUrl,
@@ -269,12 +270,7 @@ function hasSemanticInteractionInput(value: unknown): boolean {
 }
 
 function getLiveOnlyModelRouteError(modelName: string): string | undefined {
-  if (
-    modelName === GEMINI_4_LIVE_MODEL ||
-    isLiveTranslateModel(modelName) ||
-    modelName === 'gemini-3.5-transcribe-live' ||
-    modelName.startsWith('gemini-robotics-er-2-streaming-')
-  ) {
+  if (isLiveOnlyModel(modelName)) {
     return `Model "${modelName}" requires the Gemini Live API. Use google:live:${modelName}.`;
   }
   return undefined;
@@ -866,9 +862,9 @@ export class GoogleInteractionsProvider implements ApiProvider {
     // retain the capabilities of the provider's selected model.
     const hasCatalogModel = GOOGLE_MODELS.some((model) => model.id === catalogModelName);
     const capabilityModel = hasCatalogModel ? catalogModelName : this.modelName;
-    const isTranscriptionModel = capabilityModel === 'gemini-3.5-transcribe';
+    const isTranscriptionModel = GEMINI_FILE_TRANSCRIPTION_MODELS.has(capabilityModel);
     if (config.vertexai && isTranscriptionModel) {
-      return { error: 'For file transcription on Vertex AI, use vertex:gemini-3.5-transcribe.' };
+      return { error: `For file transcription on Vertex AI, use vertex:${capabilityModel}.` };
     }
     const isVideoModel = [
       'gemini-omni-flash-preview',

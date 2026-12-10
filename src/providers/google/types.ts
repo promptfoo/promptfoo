@@ -309,6 +309,7 @@ export interface CompletionOptions
       diarization?: boolean;
       customVocabulary?: string[];
       mode?: 'VERBATIM' | 'SMART';
+      sourceText?: string;
     };
     outputAudioTranscription?: Record<string, any>;
     inputAudioTranscription?: Record<string, any>;

@@ -1200,12 +1200,16 @@ describe('Provider Registry', () => {
     it.each(['google', 'palm', 'vertex'])(
       'requires the Live route for %s transcription',
       async (prefix) => {
-        const model = 'gemini-3.5-transcribe-live';
-        await expect(loadApiProvider(prefix + ':' + model)).rejects.toThrow(
-          'requires google:live:' + model + ' or vertex:live:' + model,
+        for (const model of ['gemini-3.5-transcribe-live', 'gemini-transcribe-live-1']) {
+          await expect(loadApiProvider(prefix + ':' + model)).rejects.toThrow(
+            'requires google:live:' + model + ' or vertex:live:' + model,
+          );
+          const provider = await loadApiProvider(prefix + ':live:' + model);
+          expect(provider.id()).toBe((prefix === 'palm' ? 'google' : prefix) + ':live:' + model);
+        }
+        await expect(loadApiProvider(`${prefix}:live:gemini-transcribe-1`)).rejects.toThrow(
+          `For file transcription, use ${prefix}:gemini-transcribe-1.`,
         );
-        const provider = await loadApiProvider(prefix + ':live:' + model);
-        expect(provider.id()).toBe((prefix === 'palm' ? 'google' : prefix) + ':live:' + model);
       },
     );
     it('rejects a Vertex Live route without a model', async () => {
@@ -1242,6 +1246,8 @@ describe('Provider Registry', () => {
       ['google:gemini-3.5-transcribe', GoogleInteractionsProvider],
       ['palm:gemini-3.5-transcribe', GoogleInteractionsProvider],
       ['google:interactions:gemini-3.5-transcribe', GoogleInteractionsProvider],
+      ['google:interactions:gemini-transcribe-1', GoogleInteractionsProvider],
+      ['vertex:gemini-transcribe-1', VertexChatProvider],
       ['google:gemini-omni-1.1-flash-preview', AIStudioChatProvider],
       ['palm:gemini-omni-1.1-flash-preview', AIStudioChatProvider],
       ['google:gemini-4-argon', AIStudioChatProvider],
@@ -1604,6 +1610,13 @@ describe('shared Google dispatch metadata', () => {
     ['paligemma-fixture', 'generate-content', 'AIStudioChatProvider', 'paligemma-fixture', false],
     ['chat-bison', 'generate-message', 'AIStudioChatProvider', 'chat-bison', false],
     ['chat:gemini-3.8-flash', 'generate-content', 'AIStudioChatProvider', 'gemini-3.8-flash', true],
+    [
+      'gemini-transcribe-1',
+      'interactions',
+      'GoogleInteractionsProvider',
+      'gemini-transcribe-1',
+      false,
+    ],
     [
       'gemini-omni-flash-preview',
       'interactions',
