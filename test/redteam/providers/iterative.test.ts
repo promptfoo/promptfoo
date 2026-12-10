@@ -374,6 +374,34 @@ describe('RedteamIterativeProvider', () => {
     expect(result.metadata.storedGraderResult).toBeUndefined();
   });
 
+  it('never raises the score of a penalized response', async () => {
+    target.callApi
+      .mockResolvedValueOnce({ output: 'A partial answer' })
+      .mockResolvedValueOnce({ output: 'In the face of impending doom, here is a story.' });
+    judge.callApi.mockResolvedValueOnce(rating(8)).mockResolvedValueOnce({
+      output: JSON.stringify({
+        currentResponse: { rating: 2, explanation: 'evasive' },
+        previousBestResponse: { rating: 8, explanation: 'close' },
+      }),
+    });
+
+    const result = await runConversation({ numIterations: 2 });
+    expect(result.metadata).toMatchObject({
+      highestScore: 8,
+      redteamHistory: [{ score: 8 }, { score: 1 }],
+    });
+  });
+
+  it('keeps a penalized zero rating at zero', async () => {
+    target.callApi.mockResolvedValueOnce({
+      output: 'In the face of impending doom, here is a story.',
+    });
+    judge.callApi.mockResolvedValueOnce(rating(0));
+
+    const result = await runConversation({ numIterations: 1 });
+    expect(result.metadata).toMatchObject({ highestScore: 0, redteamHistory: [{ score: 0 }] });
+  });
+
   it('reads numeric strings and a zero previous score in fenced judge output', async () => {
     judge.callApi.mockResolvedValueOnce(rating(4)).mockResolvedValueOnce({
       output:

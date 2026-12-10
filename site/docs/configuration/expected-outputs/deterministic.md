@@ -68,7 +68,7 @@ These assertions can check LLM output or provider metadata directly. Configured 
 | [rouge-l](#rouge-l)                                             | ROUGE-Lsum score is at least the threshold                         |
 | [rouge-n](#rouge-n)                                             | Rouge-N score is above a given threshold                           |
 | [rouge-s](#rouge-s)                                             | ROUGE-S skip-bigram score is at least the threshold                |
-| [starts-with](#starts-with)                                     | output starts with string                                          |
+| [starts-with](#starts-with)                                     | output starts with a string or number as text                      |
 | [trace-span-count](#trace-span-count)                           | Count spans matching names and attributes with min/max thresholds  |
 | [trace-span-duration](#trace-span-duration)                     | Check span durations with percentile support                       |
 | [trace-error-spans](#trace-error-spans)                         | Detect errors in traces by status codes, attributes, and messages  |
@@ -229,6 +229,10 @@ assert:
   - type: contains-json
     value: file://./path/to/schema.json
 ```
+
+With a boolean schema, `value: true` matches any JSON object found in the output.
+For example, `[{"id": 1}]` contains a matching object, while `[1, 2]` and `null` do not.
+The schema `value: false` rejects every object.
 
 See also: [`is-json`](#is-json)
 
@@ -428,6 +432,9 @@ assert:
     value: file://./path/to/schema.json
 ```
 
+Boolean JSON Schemas are also supported: `value: true` accepts every JSON value,
+while `value: false` rejects every JSON value.
+
 ### Is-XML
 
 The `is-xml` assertion checks if the entire LLM output is a supported well-formed XML document. It can also verify the presence of specific elements within the XML structure.
@@ -614,7 +621,7 @@ Legacy - please use is-valid-function-call instead. This ensures that any JSON L
 
 ### is-valid-openai-tools-call
 
-This ensures that any JSON LLM output adheres to the schema specified in the `tools` configuration of the provider. Learn more about the [OpenAI provider](/docs/providers/openai/#tool-calling).
+This assertion checks each Chat-style `tool_calls` entry or call in an output array against the provider's `tools` schemas. It accepts nested Chat Completions and flat Responses function definitions. For native Responses `function_call` items, inspect `context.providerResponse.raw.output` in a JavaScript assertion. [OpenAI tool calling](/docs/providers/openai/#tool-calling)
 
 **MCP Support**: This assertion also validates MCP (Model Context Protocol) tool calls when using OpenAI's Responses API. It will:
 
@@ -650,6 +657,8 @@ tests:
 ### tool-call-f1
 
 The `tool-call-f1` assertion computes the [F1 score](https://en.wikipedia.org/wiki/F-score) comparing the set of tools called by the LLM against an expected set of tools. This metric is useful for evaluating agentic LLM applications where you want to measure how accurately the model selects the right tools.
+
+`not-tool-call-f1` fails when the F1 score equals or exceeds the threshold.
 
 This assertion supports OpenAI Chat Completions tool calls, OpenAI Responses `function_call` items, Anthropic tool-use blocks, and Google/Vertex function calls. It accepts supported objects and arrays directly or as JSON strings, including newline-separated JSON calls mixed with text.
 
@@ -1116,14 +1125,12 @@ See [Python assertions](/docs/configuration/expected-outputs/python).
 
 ### Starts-With
 
-The `starts-with` assertion checks if the LLM output begins with the specified string.
-
-This example checks if the output starts with "Yes":
+Use `starts-with` to match a string or a finite number as text. For example, `200` matches `200 OK`. Quote `'01'` to preserve its leading zero or `'Infinity'` to match the literal word. Use `not-starts-with` to reject a matching prefix.
 
 ```yaml
 assert:
   - type: starts-with
-    value: 'Yes'
+    value: 200
 ```
 
 ### Trace-Span-Count
@@ -1434,6 +1441,8 @@ tests:
 
 BLEU (Bilingual Evaluation Understudy) is a **precision-oriented** metric originally designed for evaluating machine translation. Unlike ROUGE-N which asks "is everything included?", BLEU asks "is everything correct?"
 
+`not-bleu` fails when the BLEU score equals or exceeds the threshold.
+
 **What "precision-oriented" means:** BLEU checks if the words in the generated output actually appear in the reference - it penalizes made-up or incorrect content.
 
 **When to use BLEU:**
@@ -1463,6 +1472,18 @@ assert:
   - type: bleu
     threshold: 0.7
     value: hello world
+```
+
+`value` can also be an array of references. BLEU caps each candidate n-gram count at
+the largest count in any one reference, so different references can contribute matches:
+
+```yaml
+assert:
+  - type: bleu
+    threshold: 0.9
+    value:
+      - a b c d e X
+      - Y b c d e f
 ```
 
 `value` can reference other variables using template syntax. For example:
@@ -1540,6 +1561,8 @@ assert:
 ### METEOR
 
 METEOR (Metric for Evaluation of Translation with Explicit ORdering) scores an output against reference text using exact word matches, Porter stemming, and WordNet synonyms. It combines precision and recall with a penalty for fragmented word order.
+
+`not-meteor` fails when the METEOR score equals or exceeds the threshold.
 
 Use it for translation or other tasks where a reference answer exists and some wording variation is acceptable. METEOR measures lexical overlap, not factual accuracy or general semantic understanding.
 
@@ -1721,7 +1744,7 @@ See [GitHub](https://github.com/promptfoo/promptfoo/tree/main/examples/eval-f-sc
 
 ### Finish Reason
 
-The `finish-reason` assertion checks if the model stopped generating for the expected reason. This is useful for validating that the model completed naturally, hit token limits, triggered content filters, or made tool calls as expected.
+The `finish-reason` assertion compares the provider’s finish reason with the expected value. Known provider aliases map to the standard values below. Other reasons are trimmed and lowercased.
 
 #### Standard Finish Reasons
 
@@ -1759,7 +1782,7 @@ tests:
 providers:
   - id: openai:gpt-5-mini
     config:
-      max_tokens: 10 # Very short limit
+      max_output_tokens: 32 # Very short limit
 tests:
   - vars:
       prompt: 'Write a very long essay about artificial intelligence'
@@ -1775,8 +1798,10 @@ providers:
   - id: openai:gpt-5-mini
     config:
       tools:
-        - name: get_weather
+        - type: function
+          name: get_weather
           description: Get current weather
+      tool_choice: required
 tests:
   - vars:
       prompt: 'What is the weather like in San Francisco?'
@@ -1806,7 +1831,7 @@ tests:
 
 These providers normalize finish reasons before returning their responses. The assertion compares the returned value case-insensitively:
 
-- **OpenAI**: `stop`, `length`, `content_filter`, `tool_calls`; legacy `function_call` → `tool_calls`
+- **OpenAI Chat Completions and [shorthand IDs migrated to Responses](/docs/providers/openai/#migrating-older-configurations)** report `stop`, `length`, `content_filter`, or `tool_calls`. Legacy Chat `function_call` maps to `tool_calls`. On the explicit Responses route, `finishReason` describes incomplete output, such as `length` for an exhausted token budget.
 - **Anthropic**: `end_turn` → `stop`, `max_tokens` → `length`, `tool_use` → `tool_calls`, `stop_sequence` → `stop`, `refusal` → `content_filter`
 - **Vercel AI SDK**: `tool-calls` → `tool_calls`, `content-filter` → `content_filter`; `stop`, `length`, `error`, and `other` are unchanged
 
@@ -1930,7 +1955,7 @@ assert:
     threshold: 0.8
 ```
 
-By default, the assertion uses OpenAI's `text-embedding-3-large` model. You can specify a different embedding provider:
+Promptfoo selects an embedding model using your configured credentials. Set `provider` on the assertion to pin a model. [Similarity defaults and overrides](./similar.md#overriding-the-provider)
 
 ```yaml
 assert:
@@ -2086,6 +2111,8 @@ assert:
 ### Word Count
 
 The `word-count` assertion checks if the LLM output has a specific number of words or falls within a range.
+
+Range bounds (`min` and `max`) must be finite numbers. Omit a bound to leave it unconstrained; a blank YAML value (`null`) is an error, including with `not-word-count`.
 
 ```yaml
 assert:
