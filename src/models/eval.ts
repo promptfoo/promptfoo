@@ -225,6 +225,9 @@ export function combineFilterConditions(
     return filterConditions[0].condition;
   }
 
+  // SQL binds AND tighter than OR, so flat text such as `a OR b AND c` does not
+  // mean the left-to-right fold this function performs. Group both sides at every
+  // step so the emitted SQL evaluates in the order the UI describes.
   return filterConditions.reduce((acc, { condition: cond, logicOperator }, idx) => {
     if (idx === 0) {
       return cond;
@@ -232,7 +235,7 @@ export function combineFilterConditions(
     // Filters arrive as unvalidated JSON from the query string, and the UI sends
     // lowercase 'or'/'and'. Anything that isn't a recognized OR falls back to AND.
     const isOr = typeof logicOperator === 'string' && logicOperator.toUpperCase() === 'OR';
-    return isOr ? sql`${acc} OR ${cond}` : sql`${acc} AND ${cond}`;
+    return isOr ? sql`(${acc}) OR (${cond})` : sql`(${acc}) AND (${cond})`;
   }, filterConditions[0].condition);
 }
 

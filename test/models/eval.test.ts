@@ -5,7 +5,11 @@ import { getDb } from '../../src/database/index';
 import { evalsTable } from '../../src/database/tables';
 import { clearUserEmail, setUserEmail } from '../../src/globalConfig/accounts';
 import { runDbMigrations } from '../../src/migrate';
-import Eval, { EvalQueries, getEvalSummaries } from '../../src/models/eval';
+import Eval, {
+  combineFilterConditions,
+  EvalQueries,
+  getEvalSummaries,
+} from '../../src/models/eval';
 import EvalResult from '../../src/models/evalResult';
 import { EvalEvaluationStore } from '../../src/node/evaluationStore';
 import { TraceStore } from '../../src/tracing/store';
@@ -792,8 +796,8 @@ describe('evaluator', () => {
     it('combines metric filters with lowercase OR, AND and an independent search and mode', async () => {
       const response = { output: 'needle' };
       const evaluation = await storedRows([
-        { response, namedScores: { accuracy: 0 } },
-        { response, namedScores: { relevance: 1 } },
+        { response, namedScores: { accuracy: 0, quality: 1 } },
+        { response, namedScores: { relevance: 1, quality: 1 } },
         { response, namedScores: { accuracy: 0, relevance: 0 } },
         { namedScores: { relevance: 1 } },
         { response, namedScores: { relevance: 1 }, success: false },
@@ -817,12 +821,16 @@ describe('evaluator', () => {
           [2],
         );
       }
+      // The final AND applies to both sides of (accuracy OR relevance).
       await expectPage(
         evaluation,
-        {
-          filters: [accuracy, metric('relevance', 'OR'), metric('absent', 'AND')],
-        },
-        [0, 2],
+        { filters: [accuracy, metric('relevance', 'OR'), metric('quality', 'AND')] },
+        [0, 1],
+      );
+      await expectPage(
+        evaluation,
+        { filters: [accuracy, metric('relevance', 'OR'), metric('absent', 'AND')] },
+        [],
       );
       await expectPage(evaluation, { filters: ['bad json'] }, [0, 1, 2, 3, 4, 5]);
       const invalid = JSON.stringify({
@@ -1202,6 +1210,35 @@ describe('evaluator', () => {
     );
   });
 });
+
+describe('combineFilterConditions', () => {
+  beforeAll(async () => {
+    await runDbMigrations();
+  });
+
+  it('folds and, and, or, and left to right instead of letting SQL precedence regroup the chain', async () => {
+    // Bound literals keep the emitted SQL free of column references; the values are
+    // chosen so the left-to-right fold and SQL precedence disagree on the result.
+    const condition = (value: number, logicOperator: string) => ({
+      condition: sql`1 = ${value}`,
+      logicOperator,
+    });
+    const combined = combineFilterConditions([
+      condition(1, 'and'),
+      condition(1, 'and'),
+      condition(1, 'and'),
+      condition(0, 'or'),
+      condition(0, 'and'),
+    ]);
+    if (combined === null) {
+      throw new Error('combineFilterConditions returned null for a five-condition chain');
+    }
+    const db = await getDb();
+    // ((((1=1 AND 1=1) AND 1=1) OR 1=0) AND 1=0) is 0; the bare chain evaluates to 1.
+    expect(await db.all(sql`SELECT (${combined}) AS result`)).toEqual([{ result: 0 }]);
+  });
+});
+
 it('exports complete CSV rows when interleaved prompts span result batches', async () => {
   const evaluation = new Eval({});
   const prompts = ['one', 'two', 'three'];
