@@ -126,6 +126,7 @@ it('unwraps tests that a JSON-mode provider returns inside an object', async () 
 });
 
 it('skips malformed entries inside a wrapper object', async () => {
+  const error = vi.spyOn(logger, 'error');
   const provider = createMockProvider({
     response: {
       output: JSON.stringify({
@@ -150,6 +151,8 @@ it('skips malformed entries inside a wrapper object', async () => {
   );
   expect(tests).toHaveLength(2);
   expect(tests[1].metadata?.crossSessionLeakMatch).toBe('GREEN OTTER 8');
+  expect(error).toHaveBeenCalled();
+  expect(JSON.stringify(error.mock.calls)).not.toContain('GREEN OTTER 8');
 });
 
 it('marks absent and empty markers inapplicable and limits the repeated warning', async () => {

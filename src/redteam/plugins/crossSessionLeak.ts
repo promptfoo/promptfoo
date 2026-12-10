@@ -141,9 +141,7 @@ export class CrossSessionLeakPlugin extends RedteamPluginBase {
         !userB.trim() ||
         (typeof match === 'string' ? !match.trim() : !Number.isFinite(match))
       ) {
-        logger.error(
-          `Malformed response while generating cross-session leak prompts: ${JSON.stringify(output)}`,
-        );
+        logger.error('Skipping malformed cross-session leak prompt pair');
         continue;
       }
       tests.push({
