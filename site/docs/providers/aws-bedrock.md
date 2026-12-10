@@ -916,9 +916,8 @@ the IDs for Bedrock Runtime and Mantle, including geographic and global inferenc
 profiles. See [AWS's Claude model cards](https://docs.aws.amazon.com/bedrock/latest/userguide/model-cards-anthropic.html)
 and [Application Inference Profiles](#application-inference-profiles).
 
-Use `bedrock:<id>` for InvokeModel, `bedrock:converse:<id>` for Converse, or
-`bedrock:messages:<id>` for the Anthropic-compatible Messages API. For example, this
-configuration calls Haiku through a global Runtime inference profile:
+Use `bedrock:<runtime-id>` for InvokeModel, `bedrock:converse:<runtime-id>` for Converse, or
+`bedrock:messages:<id>` for Messages. This configuration calls Haiku 5.5 through a global Runtime profile.
 
 ```yaml
 providers:
@@ -927,11 +926,15 @@ providers:
       region: us-east-1
 ```
 
-Messages uses Runtime for supported inference profiles. With a bare ID, promptfoo
-selects an in-region endpoint for the model, which can be Runtime or Mantle. Both accept a Bedrock API key or a temporary token
-generated from AWS credentials. Some models have different IDs on the two endpoints.
-For example, Haiku 4.5 uses the short `anthropic.claude-haiku-4-5` on Mantle and
-versioned profiles such as `global.anthropic.claude-haiku-4-5-20251001-v1:0` on Runtime.
+Messages uses Runtime for supported inference profiles and selects an in-region Runtime or Mantle endpoint for bare IDs. Authenticate with a Bedrock API key or AWS credentials.
+
+Haiku 4.5 has distinct IDs for its two endpoints. [AWS model card](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-haiku-4-5.html)
+
+| Provider ID                                                        | Endpoint            |
+| ------------------------------------------------------------------ | ------------------- |
+| `bedrock:anthropic.claude-haiku-4-5`                               | Mantle Messages     |
+| `bedrock:global.anthropic.claude-haiku-4-5-20251001-v1:0`          | Runtime InvokeModel |
+| `bedrock:messages:global.anthropic.claude-haiku-4-5-20251001-v1:0` | Runtime Messages    |
 
 #### Claude 5.5 routes and pricing
 

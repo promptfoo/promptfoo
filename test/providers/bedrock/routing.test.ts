@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { getBedrockRuntimeModelError } from '../../../src/providers/bedrock/routing';
+import {
+  getBedrockRuntimeModelError,
+  getBedrockTextRoute,
+} from '../../../src/providers/bedrock/routing';
 
 describe.each(['runtime-chat', 'runtime-responses'] as const)('%s profile validation', (mode) => {
   it.each([
@@ -82,4 +85,14 @@ describe.each(['runtime-chat', 'runtime-responses'] as const)('%s profile valida
   ])('leaves unknown or opaque model %s to the service', (model) => {
     expect(getBedrockRuntimeModelError(mode, model)).toBeUndefined();
   });
+});
+
+const datedHaiku = 'anthropic.claude-haiku-4-5-20251001-v1:0';
+it.each([
+  ['bedrock:anthropic.claude-haiku-4-5', 'messages', 'anthropic.claude-haiku-4-5'],
+  ['bedrock:converse:anthropic.claude-haiku-4-5', 'converse', 'anthropic.claude-haiku-4-5'],
+  [`bedrock:${datedHaiku}`, 'invoke', datedHaiku],
+  [`bedrock:global.${datedHaiku}`, 'invoke', `global.${datedHaiku}`],
+])('routes the Haiku selector %s to %s', (id, apiMode, modelId) => {
+  expect(getBedrockTextRoute(id)).toEqual({ apiMode, modelId });
 });
