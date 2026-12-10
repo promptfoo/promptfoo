@@ -82,10 +82,24 @@ it('loads numbered cases from each public workbook and its selected tab', async 
   await expect(readTests(edit + '?gid=51#gid=0')).resolves.toMatchObject(
     rows(root + '/export?format=csv&gid=51'),
   );
+  for (const suffix of ['#gid=0', '?gid=0']) {
+    await expect(readTests(root + suffix)).resolves.toMatchObject(
+      rows(root + '/export?format=csv&gid=0'),
+    );
+  }
   await expect(readTests([edit + '#gid=0', sheets + 'another/edit'])).resolves.toMatchObject([
     ...rows(root + '/export?format=csv&gid=0'),
     ...rows(sheets + 'another/export?format=csv'),
   ]);
+});
+it('imports only the selected range from an existing CSV export URL', async () => {
+  fetch.mockImplementation(async (url) => {
+    const { searchParams } = new URL(String(url));
+    const csv = searchParams.get('range') === 'A1:B10' ? 'q\nselected' : 'q\nselected\noutside';
+    return new Response(csv, { headers: { 'content-type': 'text/csv' } });
+  });
+  const cases = await readTests(root + '/export?format=csv&gid=0&range=A1:B10#gid=0');
+  expect(cases.map((testCase) => testCase.vars?.q)).toEqual(['selected']);
 });
 it('reads a CSV with an HTML-like header after an unreachable probe without the optional SDK', async () => {
   vi.resetModules();
@@ -151,17 +165,22 @@ it('reports an unsuccessful public export', async () => {
   expect(GoogleAuth.prototype.getClient).not.toHaveBeenCalled();
   expect(fetch).toHaveBeenCalledTimes(2);
 });
-it('reads a whole non-first authenticated tab selected by fragment zero and fills absent cells', async () => {
-  reply(metadata, { values: [['question', 'rating', 'flag'], ['q', 0, false], ['another']] });
-  expect(await fetchCsvFromGoogleSheetAuthenticated(edit + '#gid=0')).toEqual([
-    { question: 'q', rating: 0, flag: false },
-    { question: 'another', rating: '', flag: '' },
-  ]);
-  expect(vi.mocked(GoogleAuth.prototype.getClient).mock.contexts[0]).toEqual(
-    expect.objectContaining({ scopes: ['https://www.googleapis.com/auth/spreadsheets.readonly'] }),
-  );
-  expectRange(request(1).path, 'Selected');
-});
+it.each([edit + '#gid=0', root + '#gid=0', root + '?gid=0'])(
+  'reads a non-first authenticated tab and fills absent cells for %s',
+  async (url) => {
+    reply(metadata, { values: [['question', 'rating', 'flag'], ['q', 0, false], ['another']] });
+    expect(await fetchCsvFromGoogleSheetAuthenticated(url)).toEqual([
+      { question: 'q', rating: 0, flag: false },
+      { question: 'another', rating: '', flag: '' },
+    ]);
+    expect(vi.mocked(GoogleAuth.prototype.getClient).mock.contexts[0]).toEqual(
+      expect.objectContaining({
+        scopes: ['https://www.googleapis.com/auth/spreadsheets.readonly'],
+      }),
+    );
+    expectRange(request(1).path, 'Selected');
+  },
+);
 it.each([
   ['https://docs.google.com/', [], 'Invalid Google Sheets URL'],
   [edit, [{}], 'No sheets found'],
