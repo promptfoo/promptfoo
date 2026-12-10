@@ -902,3 +902,22 @@ describe('renderLlmRubricPrompt', () => {
     expect(result).toBe('Items:\nplain\n{"name":"one"}\n42\n[1,2]\n{"details":{"tags":["blue"]}}');
   });
 });
+
+it.each([
+  { pass: 1, score: 1, expected: true },
+  { pass: '1', score: 1, expected: true },
+  { pass: 0, score: 1, expected: false },
+  { pass: '0', score: 1, expected: false },
+  { pass: [1], score: 1, expected: false },
+  { pass: 1, score: 0.2, expected: false },
+])(
+  'applies the threshold to explicit verdict $pass at score $score',
+  async ({ pass, score, expected }) => {
+    const result = await grade(
+      { output: JSON.stringify({ pass, score, reason: 'fixture' }) },
+      { type: 'llm-rubric', value: 'fixture', threshold: 0.8 },
+    );
+    expect(result).toMatchObject({ pass: expected, score });
+    expect(result.metadata?.graderError).toBeUndefined();
+  },
+);
