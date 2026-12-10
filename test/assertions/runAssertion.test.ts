@@ -369,6 +369,56 @@ describe('runAssertion', () => {
       });
     });
 
+    it.each([
+      ['g-eval', false],
+      ['g-eval', true],
+      ['not-g-eval', false],
+      ['not-g-eval', true],
+      ['pi', false],
+    ] as const)('renders file criteria for %s (array=%s)', async (type, array) => {
+      const matchers = await import('../../src/matchers/llmGrading');
+      const spy = vi
+        .spyOn(matchers, type === 'pi' ? 'matchesPiScore' : 'matchesGEval')
+        .mockResolvedValue({ pass: true, score: 1, reason: 'ok' });
+      const file = path.join(directory, 'criteria.txt');
+      fs.writeFileSync(file, 'Judge {{topic}}');
+      const value = 'file://' + file;
+      await runAssertion({
+        prompt: 'Question',
+        provider: createMockProvider(),
+        assertion: { type, value: array ? [value] : value },
+        test: { vars: { topic: 'capybaras' } },
+        providerResponse: { output: 'candidate' },
+      });
+      expect(spy.mock.calls[0][0]).toBe('Judge capybaras');
+    });
+
+    it('renders a file-backed rubric for the grader but keeps literal comparisons unchanged', async () => {
+      const value = 'file://criteria.txt';
+      fs.writeFileSync(path.join(directory, 'criteria.txt'), 'Judge {{topic}}');
+      await cliState.withBasePath(directory, async () => {
+        const provider = createMockProvider({
+          response: { output: JSON.stringify({ pass: true, score: 1, reason: 'ok' }) },
+        });
+        const context = {
+          test: { vars: { topic: 'capybaras' } },
+          providerResponse: { output: 'Judge {{topic}}' },
+        };
+        const grade = await runAssertion({
+          ...context,
+          assertion: { type: 'llm-rubric', value, provider },
+        });
+        expect(provider.callApi.mock.calls[0][0]).toContain('Judge capybaras');
+        expect(grade.metadata?.renderedAssertionValue).toBe('Judge capybaras');
+        for (const assertion of [
+          { type: 'equals', value },
+          { type: 'contains-any', value: [value] },
+        ] as Assertion[]) {
+          expect((await runAssertion({ ...context, assertion })).pass).toBe(true);
+        }
+      });
+    });
+
     it('resolves relative text files alongside literal alternatives', async () => {
       fs.writeFileSync(path.join(directory, 'expected.txt'), 'answer from file\n');
       const value = 'file://expected.txt';
