@@ -1,12 +1,18 @@
+import { EventEmitter, once } from 'node:events';
+import { request as httpRequest } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { spawn } from 'child_process';
+import type { ChildProcess } from 'node:child_process';
 
+import express from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getDb } from '../../../src/database';
 import { modelAuditsTable } from '../../../src/database/tables';
 import { runDbMigrations } from '../../../src/migrate';
 import ModelAudit from '../../../src/models/modelAudit';
+import { modelAuditRouter } from '../../../src/server/routes/modelAudit';
 import { createApp } from '../../../src/server/server';
 import { ModelAuditSchemas } from '../../../src/types/api/modelAudit';
 import { checkModelAuditInstalled } from '../../../src/util/modelAuditInstall';
@@ -16,6 +22,7 @@ import {
   modelAuditInvocation,
 } from '../../util/mockChildProcess';
 import { setupTestServer } from '../../util/testServer';
+import { createDeferred } from '../../util/utils';
 
 vi.mock('child_process');
 vi.mock('../../../src/util/modelAuditInstall', () => ({ checkModelAuditInstalled: vi.fn() }));
@@ -136,6 +143,105 @@ it('classifies a relative file, home directory and missing path', async () => {
 });
 
 describe('scanning', () => {
+  it.each(['preflight', 'close', 'error', 'persistence'] as const)(
+    'should ignore %s completion after the client disconnects',
+    async (terminalEvent) => {
+      const preflightStarted = createDeferred<void>();
+      const preflight = createDeferred<{ installed: boolean; version: string }>();
+      const installation = { installed: true, version: '0.2.30' };
+      if (terminalEvent === 'preflight') {
+        check.mockImplementation(() => {
+          preflightStarted.resolve();
+          return preflight.promise;
+        });
+      } else {
+        check.mockResolvedValue(installation);
+      }
+      const pendingSave = createDeferred<Awaited<ReturnType<typeof ModelAudit.create>>>();
+      const saveStarted = createDeferred<void>();
+      const savedAudit = {
+        id: 'disconnected-scan',
+      } as Awaited<ReturnType<typeof ModelAudit.create>>;
+      const createSpy = vi.spyOn(ModelAudit, 'create').mockImplementation(async () => {
+        saveStarted.resolve();
+        return terminalEvent === 'persistence' ? pendingSave.promise : savedAudit;
+      });
+      const responseParseSpy = vi.spyOn(ModelAuditSchemas.Scan.Response, 'parse');
+      const errorParseSpy = vi.spyOn(ModelAuditSchemas.Scan.ErrorResponse, 'parse');
+      const child = Object.assign(new EventEmitter(), {
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        kill: vi.fn(),
+      });
+      const spawned = createDeferred<void>();
+      vi.mocked(spawn).mockImplementation(() => {
+        spawned.resolve();
+        return child as unknown as ChildProcess;
+      });
+      const disconnected = createDeferred<void>();
+      const app = express();
+      app.use(express.json());
+      app.use((_req, res, next) => {
+        res.once('close', disconnected.resolve);
+        next();
+      });
+      app.use('/api/model-audit', modelAuditRouter);
+      const server = app.listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      const address = server.address();
+      if (!address || typeof address === 'string') {
+        throw new Error('Expected a loopback address');
+      }
+      const request = httpRequest({
+        host: '127.0.0.1',
+        port: address.port,
+        method: 'POST',
+        path: '/api/model-audit/scan',
+        headers: { 'Content-Type': 'application/json' },
+      });
+      request.on('error', () => {});
+
+      try {
+        request.end(JSON.stringify({ paths: [absolute] }));
+        await (terminalEvent === 'preflight' ? preflightStarted.promise : spawned.promise);
+        child.stdout.end(output);
+        if (terminalEvent === 'persistence') {
+          child.emit('close', 0);
+          await saveStarted.promise;
+        }
+        // The request body has completed; closing the response connection must
+        // still cancel the scan even though IncomingMessage.close already fired.
+        request.destroy();
+        await disconnected.promise;
+        if (terminalEvent === 'preflight') {
+          preflight.resolve(installation);
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          expect(vi.mocked(spawn)).not.toHaveBeenCalled();
+        } else if (terminalEvent === 'close') {
+          child.emit('close', 0);
+        } else if (terminalEvent === 'error') {
+          child.emit('error', new Error('modelaudit exited after disconnect'));
+        } else {
+          pendingSave.resolve(savedAudit);
+          await new Promise<void>((resolve) => setImmediate(resolve));
+        }
+
+        expect(createSpy).toHaveBeenCalledTimes(terminalEvent === 'persistence' ? 1 : 0);
+        expect(responseParseSpy).not.toHaveBeenCalled();
+        expect(errorParseSpy).not.toHaveBeenCalled();
+        if (terminalEvent !== 'preflight') {
+          expect(child.kill).toHaveBeenCalledWith('SIGTERM');
+        }
+      } finally {
+        request.destroy();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        createSpy.mockRestore();
+        responseParseSpy.mockRestore();
+        errorParseSpy.mockRestore();
+      }
+    },
+  );
+
   it('persists by default when options are absent, including scanner and artifact provenance', async () => {
     child();
     const response = await scan().expect(200);
