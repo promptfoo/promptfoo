@@ -71,6 +71,36 @@ describe('local profile extraction', () => {
     expect(await extractSystemPurpose(model, prompts)).toBe('');
   });
 
+  it.each([
+    [
+      'list items and bold markers',
+      [
+        'Here are the entities:',
+        '- Entity: Microsoft',
+        '* Entity: Bill Gates',
+        '+ Entity: Redmond',
+        '1. Entity: Seattle',
+        '**Entity:** Azure',
+        '**Entity**: Windows',
+        '- **Entity:** {{company}}',
+      ].join('\n'),
+      ['Microsoft', 'Bill Gates', 'Redmond', 'Seattle', 'Azure', 'Windows'],
+    ],
+    [
+      'paired emphasis while keeping literal asterisks',
+      ['Entity: *NSYNC', 'Entity: **Azure**', '**Entity: Windows**', '- Entity: Yahoo*'].join('\n'),
+      ['*NSYNC', 'Azure', 'Windows', 'Yahoo*'],
+    ],
+    [
+      'CRLF line endings',
+      ['Entity: Microsoft', '- **Entity:** Seattle', ''].join('\r\n'),
+      ['Microsoft', 'Seattle'],
+    ],
+  ])('extracts entities from %s', async (_name, output, expected) => {
+    model.callApi.mockResolvedValue({ output });
+    expect(await extractEntities(model, prompts)).toEqual(expected);
+  });
+
   it('reports a rejected local request and returns an empty entity list', async () => {
     const warning = vi.spyOn(logger, 'warn');
     model.callApi.mockRejectedValue(new Error('quota exceeded'));
