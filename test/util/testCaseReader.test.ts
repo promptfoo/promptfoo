@@ -59,7 +59,10 @@ describe('local tabular test files', () => {
       [
         '\uFEFF" q ", __expected,__expected1,__expected2,__expected3,__prefix ,__suffix,__description,__metric,__threshold,__providerOutput',
         ' café ,"  equals:first\nline  \n",is-json,   ,fn:output.length > 1,<,>,scenario,quality,0,',
+        '',
         'second,blue,,contains:ed,,,,,,,red',
+        '',
+        '',
       ].join('\n'),
     );
     const target = createMockProvider({ response: { output: 'first\nline' } });
