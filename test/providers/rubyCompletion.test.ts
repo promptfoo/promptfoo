@@ -30,7 +30,10 @@ describe('RubyProvider', () => {
   });
 
   it('returns before the write settles and handles failures without logging cache data', async () => {
-    vi.spyOn(ruby, 'runRuby').mockResolvedValue({ output: 'ok' });
+    vi.spyOn(ruby, 'runRuby')
+      .mockResolvedValueOnce({ output: 'ok' })
+      .mockResolvedValueOnce({ output: 'ok' })
+      .mockResolvedValueOnce({ output: 'ok' });
     const warn = vi.spyOn(logger, 'warn');
     const write = createDeferred<void>();
     const set = vi.spyOn(cache, 'set').mockReturnValueOnce(write.promise as never);
