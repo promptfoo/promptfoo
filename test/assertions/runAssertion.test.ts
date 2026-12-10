@@ -132,6 +132,14 @@ describe('runAssertion', () => {
       await expect(grade({ type, threshold: 1 }, 'text')).rejects.toThrow(message);
     });
 
+    it.each([NaN, Infinity, -Infinity, -1])('rejects invalid threshold cost %s', async (cost) => {
+      for (const type of ['cost', 'not-cost'] as const) {
+        await expect(measure({ type, threshold: 1 }, { cost })).rejects.toThrow(
+          'finite, non-negative provider cost',
+        );
+      }
+    });
+
     const measurement = { type: 'cost', metric: 'inference_cost', weight: 0 } as const;
     it.each([0, 2])('records a raw cost of %s without a threshold', async (cost) => {
       expect(await measure(measurement, { cost })).toMatchObject({
