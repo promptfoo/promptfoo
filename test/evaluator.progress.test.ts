@@ -1,301 +1,112 @@
-import readline from 'readline';
+import { PassThrough } from 'node:stream';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { ProgressBarManager } from '../src/evaluator';
+import { globalLogCallback, setLogCallback } from '../src/logger';
+import { createPromptMetrics } from './factories/eval';
 import { createMockProvider } from './factories/provider';
 
 import type { RunEvalOptions } from '../src/types/index';
 
-const barMethods = vi.hoisted(() => ({
-  increment: vi.fn(),
-  render: vi.fn(),
-  setTotal: vi.fn(),
-  start: vi.fn(),
-  stop: vi.fn(),
-  update: vi.fn(),
-}));
+let terminal: PassThrough;
+let manager: ProgressBarManager;
+let original: typeof globalLogCallback;
+const read = () => terminal.read(terminal.readableLength)?.toString() ?? '';
 
-const singleBarConstructor = vi.hoisted(() => vi.fn());
-const cursorToMock = vi.hoisted(() => vi.fn());
-const clearLineMock = vi.hoisted(() => vi.fn());
-
-vi.mock('cli-progress', () => {
-  class MockSingleBar {
-    increment = barMethods.increment;
-    render = barMethods.render;
-    setTotal = barMethods.setTotal;
-    start = barMethods.start;
-    stop = barMethods.stop;
-    update = barMethods.update;
-
-    constructor(options: unknown, preset: unknown) {
-      singleBarConstructor(options, preset);
-    }
-  }
-
+function row(label?: string): RunEvalOptions {
   return {
-    default: {
-      Presets: {
-        shades_classic: {},
-      },
-      SingleBar: MockSingleBar,
-    },
+    testIdx: 0,
+    promptIdx: 0,
+    repeatIndex: 0,
+    delay: 0,
+    isRedteam: false,
+    prompt: { label: 'first', raw: 'first\nline later' },
+    provider: createMockProvider({ id: 'service', label }),
+    test: { vars: { city: 'Paris' } },
   };
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  terminal = new PassThrough();
+  const stderr = Object.assign(terminal, { isTTY: true, columns: 200, fd: 2 });
+  vi.spyOn(process, 'stderr', 'get').mockReturnValue(stderr as unknown as typeof process.stderr);
+  original = globalLogCallback;
+  manager = new ProgressBarManager(false);
 });
 
-vi.mock('readline', () => ({
-  clearLine: clearLineMock,
-  cursorTo: cursorToMock,
-  default: {
-    clearLine: clearLineMock,
-    cursorTo: cursorToMock,
-  },
-}));
+afterEach(() => {
+  manager.removeLogInterceptor();
+  manager.stop();
+  setLogCallback(original);
+  terminal.destroy();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
 
-import { ProgressBarManager } from '../src/evaluator';
-import { globalLogCallback, setLogCallback } from '../src/logger';
+it('renders evaluated and comparison counts, target, errors and truncated input on the terminal', async () => {
+  const entry = row('named');
+  await manager.initialize([entry, entry], 1, 1);
+  const start = read();
+  expect(start).toContain('0/3');
+  expect(start).toContain('\x1b[?25l');
+  manager.updateTotalCount(1);
+  manager.updateTotalCount(-2);
+  manager.updateProgress(0, entry, 'serial', createPromptMetrics({ testErrorCount: 2 }));
+  vi.advanceTimersByTime(150);
+  expect(read()).toMatch(/25% \| 1\/4 \(errors: 2\).*named "first line".*Paris/);
+  manager.updateProgress(1, row());
+  vi.advanceTimersByTime(150);
+  expect(read()).toContain('2/4 | service');
+  manager.updateComparisonProgress('first\nline later');
+  vi.advanceTimersByTime(150);
+  expect(read()).toContain('3/4 | Grading "first line"');
+  manager.complete();
+  manager.stop();
+  const end = read();
+  expect(end).toContain('100% | 4/4');
+  expect(end).toContain('\x1b[?25h');
+});
 
-describe('ProgressBarManager', () => {
-  beforeEach(() => {
-    vi.useFakeTimers();
-    setLogCallback(null);
-  });
+it('clears the line during a burst of logs and restores the updated bar after the logs', async () => {
+  const listener = vi.fn();
+  setLogCallback(listener);
+  const entry = row();
+  await manager.initialize([entry, entry], 1, 0);
+  read();
+  manager.installLogInterceptor();
+  manager.installLogInterceptor();
+  manager.updateProgress(0, entry);
+  globalLogCallback?.('offline');
+  globalLogCallback?.('retrying');
+  expect(listener.mock.calls).toEqual([['offline'], ['retrying']]);
+  expect(read()).toContain('\x1b[2K');
+  vi.advanceTimersByTime(1);
+  expect(read().match(/1\/2/g)).toEqual(['1/2']);
+  manager.updateProgress(1, entry);
+  globalLogCallback?.('done');
+  manager.removeLogInterceptor();
+  read();
+  expect(globalLogCallback).toBe(listener);
+  vi.advanceTimersByTime(1);
+  expect(read()).toBe('');
+});
 
-  afterEach(() => {
-    setLogCallback(null);
-    vi.runOnlyPendingTimers();
-    vi.useRealTimers();
-    vi.clearAllMocks();
-  });
+it('leaves the log callback with its newer owner', async () => {
+  await manager.initialize([row()], 1, 0);
+  manager.installLogInterceptor();
+  const listener = vi.fn();
+  setLogCallback(listener);
+  manager.removeLogInterceptor();
+  expect(globalLogCallback).toBe(listener);
+});
 
-  describe('initialize', () => {
-    it('creates cli-progress SingleBar on stderr', async () => {
-      const manager = new ProgressBarManager(false);
-
-      await manager.initialize([], 2, 0);
-
-      expect(singleBarConstructor).toHaveBeenCalledWith(
-        expect.objectContaining({
-          gracefulExit: true,
-          hideCursor: true,
-          stream: process.stderr,
-        }),
-        expect.anything(),
-      );
-      expect(barMethods.start).toHaveBeenCalledWith(0, 0, {
-        errors: 0,
-        prompt: '',
-        provider: '',
-        vars: '',
-      });
-    });
-
-    it('starts with correct total including compareRowsCount', async () => {
-      const runEvalOptions = [{}, {}, {}] as RunEvalOptions[];
-      const manager = new ProgressBarManager(false);
-
-      await manager.initialize(runEvalOptions, 2, 5);
-
-      expect(barMethods.start).toHaveBeenCalledWith(8, 0, expect.any(Object));
-    });
-
-    it('skips initialization for webUI', async () => {
-      const manager = new ProgressBarManager(true);
-
-      await manager.initialize([], 2, 0);
-
-      expect(singleBarConstructor).not.toHaveBeenCalled();
-      expect(barMethods.start).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('updateProgress', () => {
-    it('increments the bar with provider/prompt/vars info', async () => {
-      const manager = new ProgressBarManager(false);
-      await manager.initialize([], 1, 0);
-
-      const evalStep = {
-        provider: createMockProvider({ id: 'openai:gpt-4', label: 'gpt-4' }),
-        prompt: { raw: 'Hello world prompt' },
-        test: { vars: { name: 'Alice' } },
-      } as unknown as RunEvalOptions;
-
-      manager.updateProgress(0, evalStep, 'concurrent', { testErrorCount: 2 } as any);
-
-      expect(barMethods.increment).toHaveBeenCalledWith({
-        provider: 'gpt-4',
-        prompt: '"Hello worl"',
-        vars: expect.any(String),
-        errors: 2,
-      });
-    });
-
-    it('uses provider id when label is absent', async () => {
-      const manager = new ProgressBarManager(false);
-      await manager.initialize([], 1, 0);
-
-      const evalStep = {
-        provider: createMockProvider({ id: 'openai:gpt-4o', label: '' }),
-        prompt: { raw: 'Test' },
-        test: { vars: {} },
-      } as unknown as RunEvalOptions;
-
-      manager.updateProgress(0, evalStep);
-
-      expect(barMethods.increment).toHaveBeenCalledWith(
-        expect.objectContaining({ provider: 'openai:gpt-4o' }),
-      );
-    });
-
-    it('is a no-op for webUI', async () => {
-      const manager = new ProgressBarManager(true);
-      await manager.initialize([], 1, 0);
-
-      const evalStep = {
-        provider: createMockProvider({ id: 'test', label: 'test' }),
-        prompt: { raw: 'test' },
-        test: { vars: {} },
-      } as unknown as RunEvalOptions;
-
-      manager.updateProgress(0, evalStep);
-
-      expect(barMethods.increment).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('updateTotalCount', () => {
-    it('increases the bar total', async () => {
-      const manager = new ProgressBarManager(false);
-      await manager.initialize([{}, {}] as RunEvalOptions[], 1, 0);
-
-      manager.updateTotalCount(5);
-
-      expect(barMethods.setTotal).toHaveBeenCalledWith(7);
-    });
-
-    it('ignores non-positive counts', async () => {
-      const manager = new ProgressBarManager(false);
-      await manager.initialize([], 1, 0);
-
-      manager.updateTotalCount(0);
-      manager.updateTotalCount(-1);
-
-      expect(barMethods.setTotal).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('complete and stop', () => {
-    it('updates bar to total and stops it', async () => {
-      const runEvalOptions = [{}, {}, {}] as RunEvalOptions[];
-      const manager = new ProgressBarManager(false);
-      await manager.initialize(runEvalOptions, 1, 0);
-
-      manager.complete();
-      manager.stop();
-
-      expect(barMethods.update).toHaveBeenCalledWith(3);
-      expect(barMethods.stop).toHaveBeenCalled();
-    });
-  });
-
-  describe('log interceptor', () => {
-    it('clears the progress-bar line and re-renders around log output', async () => {
-      const previousCallback = vi.fn();
-      setLogCallback(previousCallback);
-
-      const manager = new ProgressBarManager(false);
-      await manager.initialize([], 1, 0);
-      manager.installLogInterceptor();
-
-      expect(globalLogCallback).not.toBe(previousCallback);
-
-      globalLogCallback?.('provider failed');
-      globalLogCallback?.('provider failed again');
-
-      expect(previousCallback).toHaveBeenCalledTimes(2);
-      expect(previousCallback).toHaveBeenNthCalledWith(1, 'provider failed');
-      expect(previousCallback).toHaveBeenNthCalledWith(2, 'provider failed again');
-      expect(readline.cursorTo).toHaveBeenCalledTimes(2);
-      expect(readline.cursorTo).toHaveBeenCalledWith(process.stderr, 0);
-      expect(readline.clearLine).toHaveBeenCalledTimes(2);
-      expect(readline.clearLine).toHaveBeenCalledWith(process.stderr, 0);
-      expect(barMethods.render).not.toHaveBeenCalled();
-
-      vi.runAllTimers();
-
-      // Multiple log messages in the same tick coalesce into one re-render
-      expect(barMethods.render).toHaveBeenCalledTimes(1);
-    });
-
-    it('restores the previous log callback and cancels pending renders on cleanup', async () => {
-      const previousCallback = vi.fn();
-      setLogCallback(previousCallback);
-
-      const manager = new ProgressBarManager(false);
-      await manager.initialize([], 1, 0);
-      manager.installLogInterceptor();
-
-      globalLogCallback?.('transient error');
-      manager.removeLogInterceptor();
-
-      expect(globalLogCallback).toBe(previousCallback);
-
-      vi.runAllTimers();
-
-      expect(barMethods.render).not.toHaveBeenCalled();
-
-      globalLogCallback?.('after cleanup');
-
-      expect(previousCallback).toHaveBeenCalledTimes(2);
-      expect(readline.cursorTo).toHaveBeenCalledTimes(1);
-      expect(readline.clearLine).toHaveBeenCalledTimes(1);
-    });
-
-    it('does not install when progress bar is not initialized', async () => {
-      const manager = new ProgressBarManager(false);
-      // Don't call initialize()
-      manager.installLogInterceptor();
-
-      expect(globalLogCallback).toBeNull();
-    });
-
-    it('does not install for webUI', async () => {
-      const manager = new ProgressBarManager(true);
-      await manager.initialize([], 1, 0);
-      manager.installLogInterceptor();
-
-      expect(globalLogCallback).toBeNull();
-    });
-
-    it('does not double-install the interceptor', async () => {
-      const manager = new ProgressBarManager(false);
-      await manager.initialize([], 1, 0);
-      manager.installLogInterceptor();
-
-      const firstCallback = globalLogCallback;
-      manager.installLogInterceptor();
-
-      expect(globalLogCallback).toBe(firstCallback);
-    });
-
-    it('removeLogInterceptor is safe to call when not installed', () => {
-      const manager = new ProgressBarManager(false);
-      // Should not throw
-      manager.removeLogInterceptor();
-    });
-
-    it('does not restore callback if globalLogCallback was changed externally', async () => {
-      const manager = new ProgressBarManager(false);
-      await manager.initialize([], 1, 0);
-      manager.installLogInterceptor();
-
-      // External code replaces the callback
-      const externalCallback = vi.fn();
-      setLogCallback(externalCallback);
-
-      manager.removeLogInterceptor();
-
-      // Should NOT clobber the externally set callback
-      expect(globalLogCallback).toBe(externalCallback);
-    });
-  });
+it('keeps the terminal and callbacks available to the web UI', async () => {
+  manager = new ProgressBarManager(true);
+  await manager.initialize([row()], 1, 0);
+  manager.installLogInterceptor();
+  manager.updateProgress(0, row());
+  manager.stop();
+  expect(read()).toBe('');
+  expect(globalLogCallback).toBe(original);
 });
