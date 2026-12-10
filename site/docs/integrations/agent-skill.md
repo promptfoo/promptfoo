@@ -9,7 +9,7 @@ sidebar_position: 99
 
 AI coding agents can write promptfoo configs, but can miss details that make the results useful: correct environment-variable syntax, source evidence for graders, assertions that reject wrong answers, and red-team inputs that preserve the app's trust boundaries.
 
-Promptfoo ships one agent-skill bundle with seven focused skills covering Enterprise connection setup, saved targets, Cloud scan templates, eval authoring, provider setup, red-team setup, and scan triage. The repository includes marketplace catalogs for [Claude Code](https://code.claude.com) and [OpenAI Codex](https://openai.com/index/codex). These Promptfoo-managed catalogs are separate from OpenAI's public plugin directory.
+Promptfoo ships one agent-skill bundle with seven focused skills covering Enterprise connection setup, saved targets, Cloud scan templates, eval authoring, provider setup, red-team setup, and scan triage. The repository includes marketplace catalogs for [Claude Code](https://code.claude.com) and [OpenAI Codex](https://openai.com/codex). These Promptfoo-managed catalogs are separate from OpenAI's public plugin directory.
 
 It follows the open [Agent Skills](https://agentskills.io) standard, so the skills should also work with other compatible tools.
 

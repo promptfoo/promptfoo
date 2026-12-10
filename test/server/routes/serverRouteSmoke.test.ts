@@ -66,7 +66,12 @@ const smokeCases: SmokeCase[] = [
     404,
     { path: '/api/eval/job/00000000-0000-4000-8000-000000000000' },
   ],
-  ['patch', '/api/eval/{id}', 400, { path: '/api/eval/eval-1', body: { table: 'not-a-table' } }],
+  [
+    'patch',
+    '/api/eval/{id}',
+    404,
+    { path: '/api/eval/eval-1', body: { config: { description: 'Updated' } } },
+  ],
   ['delete', '/api/eval/{id}', 404, { path: '/api/eval/eval-1' }],
   [
     'patch',

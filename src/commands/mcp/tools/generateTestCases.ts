@@ -60,12 +60,7 @@ export function registerGenerateTestCasesTool(server: McpServer) {
       assertionTypes: z
         .array(z.enum(['equals', 'contains', 'icontains', 'regex', 'javascript', 'llm-rubric']))
         .optional()
-        .describe(
-          dedent`
-            Types of assertions to generate.
-            Defaults to appropriate types based on the prompt.
-          `,
-        ),
+        .describe('Types of assertions to generate. Defaults to is-json.'),
 
       provider: z
         .string()
@@ -130,20 +125,11 @@ export function registerGenerateTestCasesTool(server: McpServer) {
           );
         }
 
-        // Format results as test cases with basic assertions
-        const tests: GeneratedTestCase[] = results.map((vars) => {
-          const testCase: GeneratedTestCase = { vars, assert: [] };
-
-          // Add basic assertions based on the prompt type
-          if (assertionTypes && assertionTypes.length > 0) {
-            testCase.assert = assertionTypes.map((type) => ({ type }));
-          } else {
-            // Default assertions
-            testCase.assert = [{ type: 'is-json' }, { type: 'not-empty' }];
-          }
-
-          return testCase;
-        });
+        const types = assertionTypes?.length ? assertionTypes : ['is-json'];
+        const tests: GeneratedTestCase[] = results.map((vars) => ({
+          vars,
+          assert: types.map((type) => ({ type })),
+        }));
 
         // Save to file if outputPath is provided
         if (outputPath) {

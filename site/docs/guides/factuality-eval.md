@@ -207,7 +207,7 @@ Factuality scores depend on the reference answers. Choose references that meet t
 
 ### Selecting the Grading Provider
 
-By default, promptfoo uses `gpt-5` for grading. To specify a different grading model:
+Promptfoo selects the factuality grader using your configured credentials. To choose a model for the suite, set `defaultTest.options.provider`. See the [grader selection guide](/docs/configuration/expected-outputs/model-graded/#overriding-the-llm-grader).
 
 ```yaml
 defaultTest:
