@@ -375,3 +375,14 @@ it.each([
   expect(http).not.toHaveBeenCalled();
   expect(sent()).toEqual([]);
 });
+
+it('renders the assistant prompt, instructions and seeded history with the caller’s filters', async () => {
+  context.filters = { shout: (value: string) => value.toUpperCase() };
+  context.prompt.raw = 'Help {{name | shout}}';
+  context.vars.initialMessages = [user('Hi {{name | shout}}')];
+  const result = await run({ instructions: 'Ask {{name | shout}}' });
+  expect(result.error).toBeUndefined();
+  expect(sent()[0]).toContainEqual(system('Help ADA'));
+  expect(sent()[0]).toContainEqual(user('Hi ADA'));
+  expect(generated[0].instructions).toBe('Ask ADA');
+});
