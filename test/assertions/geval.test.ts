@@ -270,3 +270,26 @@ it('retains criterion failure diagnostics and incurred usage under negation', as
     },
   });
 });
+
+it.each([
+  ['{\n "steps":["Check clarity"]\n}', '{\n "score":8,\n "reason":"Clear"\n}'],
+  ['Using {steps}: { "steps":["Check clarity"] }', 'Using {score}: {"score":8,"reason":"Clear"}'],
+  [
+    '{"steps":[""]}\n{"steps":["Check clarity"]}',
+    '{"score":11,"reason":"Invalid"}\n{"score":8,"reason":"Clear"}',
+  ],
+  ['```json\n{ "steps":["Check clarity"] }\n```', '```json\n{ "score":8, "reason":"Clear" }\n```'],
+])('accepts formatted grading objects in %s', async (plan, result) => {
+  expect(await judge({ output: plan }, { output: result }).grade()).toMatchObject({
+    pass: true,
+    score: 0.8,
+    reason: 'Clear',
+    tokensUsed: both,
+  });
+});
+it.each(['plain prose', '{score: &loop [*loop], reason: ok}', '{score: 8, reason: &loop [*loop]}'])(
+  'fails closed on %s',
+  async (output) => {
+    expect(await judge(steps, { output }).grade({ type: 'not-g-eval' })).toMatchObject(errorGrade);
+  },
+);
