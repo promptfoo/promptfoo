@@ -195,6 +195,19 @@ tests:
         value: choose the tweet that contains the most facts
 ```
 
+The `select-best` criteria are rendered with test `vars` before grading, so they can change per test case:
+
+```yaml
+tests:
+  - vars:
+      audience: children
+    assert:
+      - type: select-best
+        value: 'choose the response best suited for {{ audience }}'
+```
+
+To pass Nunjucks delimiters to the grader literally, wrap them in a `{% raw %}` block. The resolved criteria are stored as `metadata.renderedAssertionValue` while the original template stays in the assertion value.
+
 The `max-score` assertion type is used to objectively select the output with the highest score from other assertions:
 
 ```yaml
@@ -585,7 +598,7 @@ contextTransform: 'JSON.stringify(output, null, 2)'
 What each metric needs:
 
 - `context-relevance` and `context-faithfulness`: a `query` variable and context.
-- `context-recall`: context, plus the fact to look for in `value`. Falls back to the prompt as context.
+- `context-recall`: context, plus the fact to look for in `value`. Only omitted context falls back to the prompt. An empty string causes a grading error.
 - `answer-relevance`: no context. Uses the `query` variable if set, otherwise the prompt.
 
 Scores are normalized between 0 and 1; when `threshold` is omitted, `answer-relevance`, `context-recall`, `context-relevance`, and `context-faithfulness` default to `0.5`.
