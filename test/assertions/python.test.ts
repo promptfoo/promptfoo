@@ -170,3 +170,15 @@ describe('Python assertions', { timeout: 15000 }, () => {
     });
   });
 });
+
+it.each(["output == 'yes'\n", "return output == 'yes'\n", "return(output == 'yes')"])(
+  'returns single-line scripts: %j',
+  async (value) => {
+    const result = await runAssertion({
+      assertion: { type: 'python', value },
+      test: {},
+      providerResponse: { output: 'yes' },
+    });
+    expect(result).toMatchObject({ pass: true, score: 1 });
+  },
+);
