@@ -349,6 +349,26 @@ const endpoint = (port: number) => request('http://' + host + ':' + port);
 describe('singleton startup recovery', () => {
   afterEach(() => stopOTLPReceiver());
 
+  it('shares and reports the assigned port while independent receivers bind distinct ports', async () => {
+    const other = new OTLPReceiver({ acceptFormats: ['json'] });
+    try {
+      const [port, sharedPort, otherPort] = await Promise.all([
+        startOTLPReceiver(0, host, ['json']),
+        startOTLPReceiver(4319, host, ['protobuf']),
+        other.listen(0, host),
+      ]);
+      expect(port).toBeGreaterThan(0);
+      expect(otherPort).toBeGreaterThan(0);
+      expect(port).not.toBe(otherPort);
+      expect(sharedPort).toBe(port);
+      expect(await startOTLPReceiver(4320, host, ['protobuf'])).toBe(port);
+      const status = await endpoint(port).get('/debug/status').expect(200);
+      expect(status.body.port).toBe(port);
+    } finally {
+      await other.stop();
+    }
+  });
+
   it('starts after an idle stop and shares the first endpoint and formats with a concurrent caller', async () => {
     const blocked = await holdPort();
     const port = await reservePort();
