@@ -1,8 +1,30 @@
 import dedent from 'dedent';
+import { calculateOpenAIUsageCost } from '../openai/billing';
+import { getGpt6Variant, isGpt6Model } from '../openai/gpt6';
 import { clampCachedTokens } from '../shared';
 import { AZURE_MODELS } from './defaults';
 
 import type { AzureCompletionOptions } from './types';
+
+/** Include deployment prefixes such as "prod-o3". MAI reasoning models use Azure Chat. */
+export function isAzureReasoningModel(
+  modelName: string,
+  config: Pick<AzureCompletionOptions, 'isReasoningModel' | 'o1'>,
+  api: 'chat' | 'responses',
+): boolean {
+  if (config.isReasoningModel || config.o1) {
+    return true;
+  }
+  const name = modelName.toLowerCase();
+  return (
+    /(?:^|-)(?:o[134]|gpt-5)/.test(name) ||
+    /^gpt-chat-latest(?:-|$)/.test(name) ||
+    isGpt6Model(name) ||
+    /deepseek[-_]r1|phi-4-(?:mini-)?reasoning/.test(name) ||
+    (name.includes('grok') && name.includes('reasoning')) ||
+    (api === 'chat' && /mai-(?:thinking|ds-r1|reasoning)/.test(name))
+  );
+}
 
 const AZURE_CACHE_READ_RATE_GROUPS: Array<[number, string[]]> = [
   [
@@ -171,6 +193,16 @@ export function calculateAzureCost(
     !Number.isFinite(completionTokens)
   ) {
     return undefined;
+  }
+
+  if (getGpt6Variant(modelName)?.startsWith('6.2-')) {
+    // Deployment names do not distinguish Global Standard, Data Zone and provisioned pricing.
+    return calculateOpenAIUsageCost(
+      modelName,
+      config,
+      { prompt_tokens: promptTokens, completion_tokens: completionTokens },
+      { provider: 'azure' },
+    );
   }
 
   const model = AZURE_MODELS.find((entry) => entry.id === modelName);

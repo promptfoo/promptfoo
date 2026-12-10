@@ -1,386 +1,111 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { csrfProtection } from '../../../src/server/middleware/csrfProtection';
-import type { NextFunction, Request, Response } from 'express';
+import { expect, it, onTestFinished } from 'vitest';
+import { createApp } from '../../../src/server/server';
+import { setupTestServer } from '../../util/testServer';
+import { mockProcessEnv } from '../../util/utils';
 
-const createCrossSiteHeadersFixture = () => ({
-  'sec-fetch-site': 'cross-site',
-  origin: 'http://evil.com',
-  host: 'localhost:15500',
+const api = setupTestServer(createApp);
+const crossSite = { 'Sec-Fetch-Site': 'cross-site' };
+const foreign = { Origin: 'https://foreign.example' };
+const host = 'viewer.example:15500';
+
+it.each(['get', 'head', 'options'] as const)(
+  'allows cross-site %s health checks',
+  async (method) => {
+    const response = await api[method]('/health').set(crossSite).set(foreign);
+    expect(response.status).toBe(method === 'options' ? 204 : 200);
+  },
+);
+
+it.each(['post', 'put', 'patch', 'delete'] as const)(
+  'rejects cross-site %s before parsing the body',
+  async (method) => {
+    const response = await api[method]('/api/dataset/generate')
+      .set(crossSite)
+      .set(foreign)
+      .type('json')
+      .send('{')
+      .expect(403);
+    expect(response.body.error).toMatch(/cross-site/i);
+  },
+);
+
+it.each([
+  ['no Origin on a cross-site request', crossSite],
+  ['legacy external origin', foreign],
+  ['forged forwarded host', { ...foreign, 'X-Forwarded-Host': 'foreign.example' }],
+  ['local alias to a remote host', { ...crossSite, Origin: 'http://localhost' }],
+  ['malformed origin', { Origin: 'null' }],
+  ['suffix of an allowed host', { ...crossSite, Origin: 'https://trusted.example.invalid' }],
+  ['different port of an allowed host', { Origin: 'https://trusted.example:9876' }],
+] as const)('blocks %s', async (_name, headers) => {
+  onTestFinished(mockProcessEnv({ PROMPTFOO_CSRF_ALLOWED_ORIGINS: 'https://trusted.example' }));
+  await api.post('/api/dataset/generate').set('Host', host).set(headers).send({}).expect(403);
 });
 
-vi.mock('../../../src/logger', () => ({
-  default: { warn: vi.fn(), debug: vi.fn(), error: vi.fn() },
-}));
+const remoteClients = [
+  ['SDK', host, {}],
+  ['user-initiated', host, { 'Sec-Fetch-Site': 'none' }],
+  ['same-origin metadata', host, { 'Sec-Fetch-Site': 'same-origin', Origin: `https://${host}` }],
+  [
+    'same-site metadata',
+    host,
+    { 'Sec-Fetch-Site': 'same-site', Origin: 'https://docs.viewer.example' },
+  ],
+  ['legacy same hostname', host, { Origin: 'https://viewer.example' }],
+] as const;
 
-vi.mock('../../../src/envars', () => ({
-  getEnvString: vi.fn((_key: string, defaultValue?: string) => defaultValue ?? ''),
-}));
-
-import { getEnvString } from '../../../src/envars';
-
-function mockReq(overrides: Partial<Request> = {}): Request {
-  return {
-    method: 'POST',
-    path: '/api/eval',
-    headers: {},
-    ...overrides,
-  } as unknown as Request;
-}
-
-function mockRes(): Response {
-  const res = {
-    status: vi.fn().mockReturnThis(),
-    json: vi.fn().mockReturnThis(),
-  } as unknown as Response;
-  return res;
-}
-
-describe('csrfProtection', () => {
-  let next: NextFunction;
-
-  beforeEach(() => {
-    next = vi.fn();
-    vi.mocked(getEnvString).mockImplementation(
-      (_key: string, defaultValue?: string) => defaultValue ?? '',
+it.each(remoteClients)(
+  'requires a configured host for remote %s writes',
+  async (_name, targetHost, headers) => {
+    onTestFinished(
+      mockProcessEnv({
+        PROMPTFOO_CSRF_ALLOWED_HOSTS: '',
+        PROMPTFOO_CSRF_ALLOWED_ORIGINS: '',
+      }),
     );
-  });
+    await api
+      .post('/api/dataset/generate')
+      .set('Host', targetHost)
+      .set(headers)
+      .send({})
+      .expect(403);
+  },
+);
 
-  afterEach(() => {
-    vi.resetAllMocks();
-  });
+it.each([
+  ...remoteClients,
+  ['hosted local UI', 'localhost:15500', { ...crossSite, Origin: 'https://local.promptfoo.app' }],
+  ['IPv6 loopback', '[::1]:15500', { ...crossSite, Origin: 'http://127.0.0.1' }],
+  ['legacy localhost alias', '127.0.0.1', { Origin: 'http://localhost:15500' }],
+  ['allowlisted UI', host, { ...crossSite, Origin: 'https://trusted.example' }],
+  ['legacy allowlisted UI', host, { Origin: 'https://trusted.example' }],
+] as const)('routes %s requests to dataset validation', async (_name, targetHost, headers) => {
+  onTestFinished(
+    mockProcessEnv({
+      PROMPTFOO_CSRF_ALLOWED_HOSTS: remoteClients.some(([name]) => name === _name)
+        ? 'other.example, VIEWER.example'
+        : '',
+      PROMPTFOO_CSRF_ALLOWED_ORIGINS: 'https://first.example, https://trusted.example',
+    }),
+  );
+  const { body } = await api
+    .post('/api/dataset/generate')
+    .set('Host', targetHost)
+    .set(headers)
+    .send({})
+    .expect(400);
+  expect(body.details.issues).toContainEqual(expect.objectContaining({ path: ['prompts'] }));
+});
 
-  // Safe methods always pass
-  describe('safe methods', () => {
-    it.each(['GET', 'HEAD', 'OPTIONS'])('%s requests pass through', (method) => {
-      const req = mockReq({
-        method,
-        headers: {
-          'sec-fetch-site': 'cross-site',
-          origin: 'http://evil.com',
-          host: 'localhost:15500',
-        },
-      });
-      const res = mockRes();
-      csrfProtection(req, res, next);
-      expect(next).toHaveBeenCalled();
-      expect(res.status).not.toHaveBeenCalled();
-    });
+it('allows remote health probes but requires an allowed host on browser reads', async () => {
+  onTestFinished(
+    mockProcessEnv({ PROMPTFOO_CSRF_ALLOWED_HOSTS: '', PROMPTFOO_CSRF_ALLOWED_ORIGINS: '' }),
+  );
+  await api.get('/health').set('Host', host).expect(200);
+  await api.get('/health').set('Host', host).set('Sec-Fetch-Site', 'same-origin').expect(403);
+});
 
-    it.each(['GET', 'HEAD', 'OPTIONS'])(
-      '%s without browser headers passes with any Host (health probes)',
-      (method) => {
-        const req = mockReq({
-          method,
-          headers: { host: '192.168.1.50:15500' },
-        });
-        const res = mockRes();
-        csrfProtection(req, res, next);
-        expect(next).toHaveBeenCalled();
-        expect(res.status).not.toHaveBeenCalled();
-      },
-    );
-
-    it.each([{ 'sec-fetch-site': 'same-origin' }, { referer: 'http://rebind.evil.com:15500/' }])(
-      'blocks a browser-shaped GET on a rebinding domain with %j',
-      (headers) => {
-        const req = mockReq({
-          method: 'GET',
-          headers: {
-            ...headers,
-            host: 'rebind.evil.com:15500',
-          },
-        });
-        const res = mockRes();
-        csrfProtection(req, res, next);
-        expect(next).not.toHaveBeenCalled();
-        expect(res.status).toHaveBeenCalledWith(403);
-        expect(res.json).toHaveBeenCalledWith({
-          error: 'Requests must use a local or allowlisted host',
-        });
-      },
-    );
-
-    it('allows browser GET with local Host (cross-site read handled by CORS layer)', () => {
-      const req = mockReq({
-        method: 'GET',
-        headers: {
-          'sec-fetch-site': 'cross-site',
-          origin: 'http://evil.com',
-          host: 'localhost:15500',
-        },
-      });
-      const res = mockRes();
-      csrfProtection(req, res, next);
-      expect(next).toHaveBeenCalled();
-    });
-  });
-
-  // Path 1: Sec-Fetch-Site present
-  describe('with Sec-Fetch-Site header', () => {
-    it.each(['same-origin', 'same-site', 'none'])('allows POST with sec-fetch-site=%s', (value) => {
-      const req = mockReq({ headers: { 'sec-fetch-site': value, host: 'localhost:15500' } });
-      const res = mockRes();
-      csrfProtection(req, res, next);
-      expect(next).toHaveBeenCalled();
-    });
-
-    it('blocks cross-site POST from evil.com', () => {
-      const req = mockReq({
-        headers: createCrossSiteHeadersFixture(),
-      });
-      const res = mockRes();
-      csrfProtection(req, res, next);
-      expect(next).not.toHaveBeenCalled();
-      expect(res.status).toHaveBeenCalledWith(403);
-    });
-
-    it('allows cross-site from local.promptfoo.app to localhost (localhost equiv)', () => {
-      const req = mockReq({
-        headers: {
-          'sec-fetch-site': 'cross-site',
-          origin: 'http://local.promptfoo.app:5173',
-          host: 'localhost:15500',
-        },
-      });
-      const res = mockRes();
-      csrfProtection(req, res, next);
-      expect(next).toHaveBeenCalled();
-    });
-
-    it('allows cross-site from 127.0.0.1 to localhost (localhost equiv)', () => {
-      const req = mockReq({
-        headers: {
-          'sec-fetch-site': 'cross-site',
-          origin: 'http://127.0.0.1:3000',
-          host: 'localhost:15500',
-        },
-      });
-      const res = mockRes();
-      csrfProtection(req, res, next);
-      expect(next).toHaveBeenCalled();
-    });
-
-    it('allows cross-site from env var allowlisted origin', () => {
-      vi.mocked(getEnvString).mockImplementation((_key: string, defaultValue?: string) => {
-        if (_key === 'PROMPTFOO_CSRF_ALLOWED_ORIGINS') {
-          return 'http://allowed.com';
-        }
-        return defaultValue ?? '';
-      });
-      const req = mockReq({
-        headers: {
-          'sec-fetch-site': 'cross-site',
-          origin: 'http://allowed.com',
-          host: 'localhost:15500',
-        },
-      });
-      const res = mockRes();
-      csrfProtection(req, res, next);
-      expect(next).toHaveBeenCalled();
-    });
-
-    it('blocks cross-site with no origin header', () => {
-      const req = mockReq({
-        headers: {
-          'sec-fetch-site': 'cross-site',
-          host: 'localhost:15500',
-        },
-      });
-      const res = mockRes();
-      csrfProtection(req, res, next);
-      expect(next).not.toHaveBeenCalled();
-      expect(res.status).toHaveBeenCalledWith(403);
-    });
-  });
-
-  // Path 2: No Sec-Fetch-Site, Origin present
-  describe('with Origin header only (no Sec-Fetch-Site)', () => {
-    it('allows POST when origin hostname matches host', () => {
-      const req = mockReq({
-        headers: {
-          origin: 'http://localhost:5173',
-          host: 'localhost:15500',
-        },
-      });
-      const res = mockRes();
-      csrfProtection(req, res, next);
-      expect(next).toHaveBeenCalled();
-    });
-
-    it('blocks POST when origin hostname differs from host', () => {
-      const req = mockReq({
-        headers: {
-          origin: 'http://evil.com',
-          host: 'localhost:15500',
-        },
-      });
-      const res = mockRes();
-      csrfProtection(req, res, next);
-      expect(next).not.toHaveBeenCalled();
-      expect(res.status).toHaveBeenCalledWith(403);
-    });
-
-    it('allows localhost equivalence via Origin fallback', () => {
-      const req = mockReq({
-        headers: {
-          origin: 'http://local.promptfoo.app:5173',
-          host: 'localhost:15500',
-        },
-      });
-      const res = mockRes();
-      csrfProtection(req, res, next);
-      expect(next).toHaveBeenCalled();
-    });
-  });
-
-  // Path 3: No browser headers
-  describe('non-browser clients (no Sec-Fetch-Site, no Origin)', () => {
-    it('allows POST with no browser headers', () => {
-      const req = mockReq({
-        headers: { host: 'localhost:15500' },
-      });
-      const res = mockRes();
-      csrfProtection(req, res, next);
-      expect(next).toHaveBeenCalled();
-    });
-  });
-
-  // Other mutating methods
-  describe('other mutating methods', () => {
-    it.each(['DELETE', 'PUT', 'PATCH'])('blocks cross-site %s from evil.com', (method) => {
-      const req = mockReq({
-        method,
-        headers: createCrossSiteHeadersFixture(),
-      });
-      const res = mockRes();
-      csrfProtection(req, res, next);
-      expect(next).not.toHaveBeenCalled();
-      expect(res.status).toHaveBeenCalledWith(403);
-    });
-  });
-
-  // x-forwarded-host is NOT trusted (attacker-controllable)
-  describe('x-forwarded-host', () => {
-    it('ignores x-forwarded-host and uses Host header for origin comparison', () => {
-      const req = mockReq({
-        headers: {
-          origin: 'http://evil.com',
-          host: 'localhost:15500',
-          'x-forwarded-host': 'evil.com',
-        },
-      });
-      const res = mockRes();
-      csrfProtection(req, res, next);
-      // Should block: origin (evil.com) !== host (localhost), even though
-      // x-forwarded-host matches origin. The header is attacker-controllable.
-      expect(next).not.toHaveBeenCalled();
-      expect(res.status).toHaveBeenCalledWith(403);
-    });
-  });
-
-  // Path 0: Host-header validation (DNS-rebinding countermeasure)
-  describe('Host header validation', () => {
-    it('blocks same-origin-shaped POST whose Host is a rebinding domain', () => {
-      const req = mockReq({
-        headers: {
-          'sec-fetch-site': 'same-origin',
-          origin: 'http://rebind.evil.com:15500',
-          host: 'rebind.evil.com:15500',
-        },
-      });
-      const res = mockRes();
-      csrfProtection(req, res, next);
-      expect(next).not.toHaveBeenCalled();
-      expect(res.status).toHaveBeenCalledWith(403);
-      expect(res.json).toHaveBeenCalledWith({
-        error: 'Requests must use a local or allowlisted host',
-      });
-    });
-
-    it('blocks Path-3 POST with non-local Host and no browser headers', () => {
-      const req = mockReq({
-        headers: { host: 'rebind.evil.com:15500' },
-      });
-      const res = mockRes();
-      csrfProtection(req, res, next);
-      expect(next).not.toHaveBeenCalled();
-      expect(res.status).toHaveBeenCalledWith(403);
-      expect(res.json).toHaveBeenCalledWith({
-        error: 'Requests must use a local or allowlisted host',
-      });
-    });
-
-    it('blocks POST with no Host header at all', () => {
-      const req = mockReq({ headers: {} });
-      const res = mockRes();
-      csrfProtection(req, res, next);
-      expect(next).not.toHaveBeenCalled();
-      expect(res.status).toHaveBeenCalledWith(403);
-      expect(res.json).toHaveBeenCalledWith({
-        error: 'Requests must use a local or allowlisted host',
-      });
-    });
-
-    it('allows allowlisted origin with a different (non-local) Host (ui.example.com -> api.example.com)', () => {
-      vi.mocked(getEnvString).mockImplementation((_key: string, defaultValue?: string) => {
-        if (_key === 'PROMPTFOO_CSRF_ALLOWED_ORIGINS') {
-          return 'https://ui.example.com';
-        }
-        return defaultValue ?? '';
-      });
-      const req = mockReq({
-        headers: {
-          'sec-fetch-site': 'cross-site',
-          origin: 'https://ui.example.com',
-          host: 'api.example.com:15500',
-        },
-      });
-      const res = mockRes();
-      csrfProtection(req, res, next);
-      expect(next).toHaveBeenCalled();
-      expect(res.status).not.toHaveBeenCalled();
-    });
-
-    it.each(['localhost:15500', '127.0.0.1:15500', '[::1]:15500'])(
-      'allows POST with local Host %s',
-      (host) => {
-        const req = mockReq({
-          headers: { 'sec-fetch-site': 'same-origin', host },
-        });
-        const res = mockRes();
-        csrfProtection(req, res, next);
-        expect(next).toHaveBeenCalled();
-      },
-    );
-
-    it('allows non-local Host listed in PROMPTFOO_CSRF_ALLOWED_HOSTS', () => {
-      vi.mocked(getEnvString).mockImplementation((_key: string, defaultValue?: string) => {
-        if (_key === 'PROMPTFOO_CSRF_ALLOWED_HOSTS') {
-          return 'pf.lan';
-        }
-        return defaultValue ?? '';
-      });
-      const req = mockReq({
-        headers: { 'sec-fetch-site': 'same-origin', host: 'pf.lan:15500' },
-      });
-      const res = mockRes();
-      csrfProtection(req, res, next);
-      expect(next).toHaveBeenCalled();
-    });
-
-    it('allows non-local Host whose hostname appears in PROMPTFOO_CSRF_ALLOWED_ORIGINS', () => {
-      vi.mocked(getEnvString).mockImplementation((_key: string, defaultValue?: string) => {
-        if (_key === 'PROMPTFOO_CSRF_ALLOWED_ORIGINS') {
-          return 'https://ui.example.com';
-        }
-        return defaultValue ?? '';
-      });
-      const req = mockReq({
-        headers: { host: 'ui.example.com:15500' },
-      });
-      const res = mockRes();
-      csrfProtection(req, res, next);
-      expect(next).toHaveBeenCalled();
-    });
-  });
+it('recognizes the host of an explicitly configured origin', async () => {
+  onTestFinished(mockProcessEnv({ PROMPTFOO_CSRF_ALLOWED_ORIGINS: 'https://viewer.example' }));
+  await api.post('/api/dataset/generate').set('Host', host).send({}).expect(400);
 });

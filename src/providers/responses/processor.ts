@@ -1,6 +1,8 @@
 import logger from '../../logger';
-import { normalizeFinishReason } from '../../util/finishReason';
+import { getFinishFields } from '../finishReason';
 import { formatOpenAiError, getOpenAICompletionTokenDetails } from '../openai/util';
+import { isRootFinalAnswer } from './stream';
+import type { ChatCompletionMessageToolCall } from 'openai/resources/chat/completions';
 
 import type { ProviderResponse, TokenUsage } from '../../types/index';
 import type {
@@ -10,6 +12,26 @@ import type {
   ResponseOutputItem,
   ResponseProcessingOptions,
 } from './types';
+
+// Evaluations written for Chat inspect the nested payload and replay the
+// call ID as tool_call_id on the next turn.
+function asChatToolCall(item: ResponseOutputItem): ChatCompletionMessageToolCall | undefined {
+  if (item.type === 'function_call') {
+    return {
+      id: item.call_id,
+      type: 'function',
+      function: { name: item.name, arguments: item.arguments },
+    };
+  }
+  if (item.type === 'custom_tool_call') {
+    return {
+      id: item.call_id,
+      type: 'custom',
+      custom: { name: item.name, input: item.input },
+    };
+  }
+  return undefined;
+}
 
 /**
  * Extract user-facing metadata from response data.
@@ -99,20 +121,26 @@ export class ResponsesProcessor {
     }
 
     // Keep usable partial output while exposing why generation stopped.
-    const finishReason =
-      data.status === 'incomplete'
-        ? normalizeFinishReason(data.incomplete_details?.reason)
-        : undefined;
+    const reason = data.status === 'incomplete' ? data.incomplete_details?.reason : undefined;
+    let { finishReason } = getFinishFields(reason);
 
     try {
       const context: ProcessorContext = {
         config: requestConfig,
         cached,
         data,
-        suppressReasoningOutput: options.suppressReasoningOutput,
+        ...options,
       };
 
-      const processedOutput = await this.processOutput(data.output, context);
+      const filtered = options.preserveChatDefaults && finishReason === 'content_filter';
+      const processedOutput: ProcessedOutput =
+        filtered && !data.output?.length
+          ? { result: '', refusal: '', isRefusal: true }
+          : await this.processOutput(data.output, context);
+      const { toolCalls } = processedOutput;
+      if (options.preserveChatDefaults && data.status === 'completed') {
+        finishReason = toolCalls?.length ? 'tool_calls' : 'stop';
+      }
       const cost = this.config.costCalculator(
         this.config.modelName,
         data.usage,
@@ -120,20 +148,30 @@ export class ResponsesProcessor {
         data,
       );
 
-      if (processedOutput.isRefusal) {
-        return {
-          output: processedOutput.refusal,
-          tokenUsage: getResponsesTokenUsage(data, cached),
-          isRefusal: true,
-          cached,
-          ...(cost === undefined ? {} : { cost }),
-          raw: data,
-          metadata: extractMetadata(data, processedOutput),
-          ...(finishReason && { finishReason }),
-        };
+      const flagged = processedOutput.isRefusal || Boolean(filtered);
+      const result: ProviderResponse = {
+        ...(options.preserveChatDefaults && { guardrails: { flagged } }),
+        tokenUsage: getResponsesTokenUsage(data, cached),
+        cached,
+        ...(cost === undefined ? {} : { cost }),
+        raw: data,
+        metadata: extractMetadata(data, processedOutput),
+        ...(finishReason && { finishReason }),
+      };
+
+      if (flagged) {
+        const output = filtered
+          ? processedOutput.refusal || processedOutput.result || 'Content filtered by provider'
+          : processedOutput.refusal;
+        return { ...result, output, isRefusal: true };
       }
 
       let finalOutput: string | any = processedOutput.result;
+      if (toolCalls?.length) {
+        finalOutput = processedOutput.result
+          ? { role: 'assistant', content: processedOutput.result, tool_calls: toolCalls }
+          : toolCalls;
+      }
 
       // Handle JSON schema parsing
       if (
@@ -147,15 +185,13 @@ export class ResponsesProcessor {
         }
       }
 
-      const result: ProviderResponse = {
-        output: finalOutput,
-        tokenUsage: getResponsesTokenUsage(data, cached),
-        cached,
-        ...(cost === undefined ? {} : { cost }),
-        raw: data,
-        metadata: extractMetadata(data, processedOutput),
-        ...(finishReason && { finishReason }),
-      };
+      result.output = finalOutput;
+      if (options.emptyLengthError) {
+        Object.assign(
+          result,
+          getFinishFields(reason, options.emptyLengthError, processedOutput.result),
+        );
+      }
 
       // Add annotations if present (for deep research citations)
       // This maintains backwards compatibility for code reading result.raw.annotations
@@ -172,7 +208,12 @@ export class ResponsesProcessor {
           cached,
           raw: data,
           metadata: extractMetadata(data),
-          ...(finishReason && { finishReason }),
+          ...getFinishFields(
+            reason,
+            Array.isArray(data.output) && !data.output.length
+              ? options.emptyLengthError
+              : undefined,
+          ),
         }),
       };
     }
@@ -188,7 +229,9 @@ export class ResponsesProcessor {
       throw new Error('Invalid response format: Missing output array');
     }
 
-    let result = '';
+    const chunks: string[] = [];
+    const pendingToolOutputs: string[] = [];
+    const toolCalls: ChatCompletionMessageToolCall[] = [];
     let refusal = '';
     let isRefusal = false;
     const annotations: any[] = [];
@@ -200,17 +243,34 @@ export class ResponsesProcessor {
         continue;
       }
 
+      // Chat consumers grade assistant output. Hosted activity stays in raw.
+      if (
+        context.preserveChatDefaults &&
+        !context.multiAgent &&
+        item.type !== 'message' &&
+        item.type !== 'reasoning'
+      ) {
+        const call = asChatToolCall(item);
+        if (call) {
+          toolCalls.push(call);
+        }
+        continue;
+      }
+
       const processed = await this.processOutputItem(item, context);
+      // A turn can pause for tools before the root produces a final answer.
+      if (context.multiAgent && !isRootFinalAnswer(item)) {
+        if (item.type === 'function_call' && processed.content) {
+          pendingToolOutputs.push(processed.content);
+        }
+        continue;
+      }
 
       if (processed.isRefusal) {
         refusal = processed.content || '';
         isRefusal = true;
       } else if (processed.content) {
-        if (result) {
-          result += '\n' + processed.content;
-        } else {
-          result = processed.content;
-        }
+        chunks.push(processed.content);
       }
 
       // Collect annotations
@@ -220,7 +280,8 @@ export class ResponsesProcessor {
     }
 
     return {
-      result,
+      result: (chunks.length ? chunks : pendingToolOutputs).join('\n'),
+      toolCalls,
       refusal,
       isRefusal,
       annotations: annotations.length > 0 ? annotations : undefined,
@@ -261,6 +322,9 @@ export class ResponsesProcessor {
       }
 
       case 'web_search_call': {
+        if (context.suppressWebSearchOutput) {
+          return {};
+        }
         let content = '';
         const action = item.action;
 
@@ -337,7 +401,11 @@ export class ResponsesProcessor {
     let functionResult: string;
 
     // Check if this is a meaningful function call or just a status update
-    if (item.arguments === '{}' && item.status === 'completed') {
+    if (
+      item.arguments === '{}' &&
+      item.status === 'completed' &&
+      !(context.multiAgent && item.call_id)
+    ) {
       // This appears to be a status update with no meaningful arguments
       // This often happens when using Chat API tool format with Responses API
       // In this case, return the function call info instead of trying to execute with empty args
@@ -375,38 +443,37 @@ export class ResponsesProcessor {
     let refusal = '';
     const annotations: any[] = [];
 
-    if (item.content) {
-      for (const contentItem of item.content) {
-        if (!contentItem || typeof contentItem !== 'object') {
-          logger.warn(`Skipping invalid content item: ${JSON.stringify(contentItem)}`);
-          continue;
-        }
-
-        if (contentItem.type === 'output_text') {
-          content += contentItem.text;
-          // Preserve annotations for deep research citations
-          if (Array.isArray(contentItem.annotations) && contentItem.annotations.length > 0) {
-            annotations.push(...contentItem.annotations);
-          }
-        } else if (contentItem.type === 'tool_use' || contentItem.type === 'function_call') {
-          const status = contentItem.status ?? item.status ?? context.data.status;
-          if (['incomplete', 'in_progress'].includes(status)) {
-            content += JSON.stringify(contentItem);
-            continue;
-          }
-
-          // Handle function calls within message content
-          const functionResult = await this.config.functionCallbackHandler.processCalls(
-            contentItem,
-            context.config.functionToolCallbacks,
-          );
-          content = functionResult;
-        } else if (contentItem.type === 'refusal') {
-          refusal = contentItem.refusal;
-          isRefusal = true;
-        }
+    for (const contentItem of item.content ?? []) {
+      if (!contentItem || typeof contentItem !== 'object') {
+        logger.warn(`Skipping invalid content item: ${JSON.stringify(contentItem)}`);
+        continue;
       }
-    } else if (item.refusal) {
+
+      if (contentItem.type === 'output_text') {
+        content += contentItem.text;
+        // Preserve annotations for deep research citations
+        if (Array.isArray(contentItem.annotations) && contentItem.annotations.length > 0) {
+          annotations.push(...contentItem.annotations);
+        }
+      } else if (contentItem.type === 'tool_use' || contentItem.type === 'function_call') {
+        const status = contentItem.status ?? item.status ?? context.data.status;
+        const incomplete = ['incomplete', 'in_progress'].includes(status);
+        const toolOutput = incomplete
+          ? content + JSON.stringify(contentItem)
+          : await this.config.functionCallbackHandler.processCalls(
+              contentItem,
+              context.config.functionToolCallbacks,
+            );
+        if (!context.multiAgent) {
+          content = toolOutput;
+        }
+      } else if (contentItem.type === 'refusal') {
+        refusal = contentItem.refusal;
+        isRefusal = true;
+      }
+    }
+
+    if (!item.content && item.refusal) {
       refusal = item.refusal;
       isRefusal = true;
     }

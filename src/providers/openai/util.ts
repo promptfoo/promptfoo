@@ -603,6 +603,15 @@ const OPENAI_CHAT_AND_RETIRED_MODELS: OpenAIModelInfo[] = [
     input: 1.75 / 1e6,
     output: 14 / 1e6,
   }),
+  ...modelsWithCost(['gpt-6.2-astra'], {
+    input: 8 / 1e6,
+    output: 40 / 1e6,
+    longContext: {
+      threshold: GPT_LONG_CONTEXT_THRESHOLD,
+      input: 16 / 1e6,
+      output: 60 / 1e6,
+    },
+  }),
   ...modelsWithCost(['gpt-6-astra'], {
     input: 10 / 1e6,
     output: 50 / 1e6,
@@ -612,7 +621,7 @@ const OPENAI_CHAT_AND_RETIRED_MODELS: OpenAIModelInfo[] = [
       output: 75 / 1e6,
     },
   }),
-  ...modelsWithCost(['gpt-6-sol', 'gpt-6.1-sol'], {
+  ...modelsWithCost(['gpt-6-sol', 'gpt-6.1-sol', 'gpt-6.2-sol'], {
     input: 2 / 1e6,
     output: 10 / 1e6,
     longContext: {
@@ -1322,6 +1331,17 @@ export function failApiCall(err: any) {
   };
 }
 
+/** Resolve cached reads consistently for token reporting and billing, retaining explicit zeros. */
+export function getOpenAICacheReadInputTokens(usage: any): number | undefined {
+  const value =
+    usage?.prompt_tokens_details?.cached_tokens ??
+    usage?.input_tokens_details?.cached_tokens ??
+    usage?.input_token_details?.cached_tokens ??
+    usage?.cached_input_tokens ??
+    usage?.cached_tokens;
+  return isSafeTokenCount(value) ? value : undefined;
+}
+
 export function getOpenAICacheWriteInputTokens(usage: any): number | undefined {
   for (const value of [
     usage?.prompt_tokens_details?.cache_write_tokens,
@@ -1339,13 +1359,7 @@ export function getOpenAICacheWriteInputTokens(usage: any): number | undefined {
 export function getOpenAICompletionTokenDetails(
   usage: any,
 ): TokenUsage['completionDetails'] | undefined {
-  // Some OpenAI-compatible APIs (e.g. Moonshot) report cached prompt tokens at
-  // the top level of usage instead of inside prompt_tokens_details.
-  const cachedInputTokens =
-    usage.prompt_tokens_details?.cached_tokens ??
-    usage.input_tokens_details?.cached_tokens ??
-    usage.cached_tokens ??
-    0;
+  const cachedInputTokens = getOpenAICacheReadInputTokens(usage) ?? 0;
   const cacheWriteInputTokens = getOpenAICacheWriteInputTokens(usage);
   const completionDetails = usage.completion_tokens_details ?? usage.output_tokens_details;
 
@@ -1368,6 +1382,114 @@ export function getOpenAICompletionTokenDetails(
   };
 }
 
+function hasValidChatTokenCounts(usage: Record<string, unknown>): boolean {
+  // Billing also consumes modality and cache counts inside token detail objects.
+  const reports = new Set([usage]);
+  for (const report of reports) {
+    for (const [field, value] of Object.entries(report)) {
+      if (field.endsWith('_tokens') && value != null && !isSafeTokenCount(value)) {
+        return false;
+      }
+      if ((field === 'usage' || /_tokens?_details$/.test(field)) && value != null) {
+        if (!isRecord(value)) {
+          return false;
+        }
+        reports.add(value);
+      }
+    }
+  }
+  return true;
+}
+
+export function getReportedChatUsage(usage: unknown) {
+  if (!isRecord(usage)) {
+    return undefined;
+  }
+  const reports = [usage, usage.usage].filter(isRecord);
+  const fields = (...keys: string[]) => reports.flatMap((row) => keys.map((key) => row[key]));
+  const counts = (...keys: string[]) => fields(...keys).filter(isSafeTokenCount);
+  const prompts = counts('prompt_tokens', 'input_tokens');
+  const completions = counts('completion_tokens', 'output_tokens');
+  const totals = counts('total_tokens');
+  const [prompt] = prompts;
+  const [completion] = completions;
+  const [total] = totals;
+  if (prompt === undefined && completion === undefined && total === undefined) {
+    return undefined;
+  }
+
+  const details = (...keys: string[]) => fields(...keys).filter(isRecord);
+  const inputs = details('prompt_tokens_details', 'input_tokens_details', 'input_token_details');
+  const outputs = details(
+    'completion_tokens_details',
+    'output_tokens_details',
+    'output_token_details',
+  );
+  const detailCounts = (rows: Record<string, unknown>[], key: string, ...aliases: string[]) =>
+    [...rows.map((row) => row[key]), ...fields(...aliases)].filter(isSafeTokenCount);
+  const reads = detailCounts(inputs, 'cached_tokens', 'cached_input_tokens', 'cached_tokens');
+  const writes = detailCounts(inputs, 'cache_write_tokens', 'cache_write_input_tokens');
+  const audioInputs = detailCounts(
+    inputs,
+    'audio_tokens',
+    'audio_prompt_tokens',
+    'audio_input_tokens',
+  );
+  const audioOutputs = detailCounts(
+    outputs,
+    'audio_tokens',
+    'audio_completion_tokens',
+    'audio_output_tokens',
+  );
+  const limit = prompts.length ? Math.min(...prompts) : (total ?? Infinity) - (completion ?? 0);
+  const cacheFits = Math.max(0, ...reads) + Math.max(0, ...writes) <= limit;
+  const complete = prompt !== undefined && completion !== undefined;
+  let valid =
+    cacheFits &&
+    (total === undefined || (complete && prompt + completion === total)) &&
+    [prompts, completions, totals, reads, writes, audioInputs, audioOutputs].every(
+      (counts) => new Set(counts).size <= 1,
+    ) &&
+    hasValidChatTokenCounts(usage);
+
+  const mergeCounts = (rows: Record<string, unknown>[]) => {
+    const counts: Record<string, number> = {};
+    for (const row of rows) {
+      for (const [field, value] of Object.entries(row)) {
+        if (field.endsWith('_tokens') && isSafeTokenCount(value)) {
+          counts[field] ??= value;
+          valid &&= counts[field] === value;
+        }
+      }
+    }
+    return counts;
+  };
+  const cacheDetails = (key: string) => mergeCounts(inputs.map((row) => row[key]).filter(isRecord));
+  const billingUsage = {
+    total_tokens: total,
+    input_tokens: prompt,
+    // Daybreak pricing distinguishes Chat from Responses by the original input field name.
+    prompt_tokens: counts('prompt_tokens')[0],
+    completion_tokens: completion,
+    prompt_tokens_details: {
+      ...mergeCounts(inputs),
+      cached_tokens_details: cacheDetails('cached_tokens_details'),
+      cache_write_tokens_details: cacheDetails('cache_write_tokens_details'),
+      cached_tokens: cacheFits ? reads[0] : undefined,
+      cache_write_tokens: cacheFits ? writes[0] : undefined,
+    },
+    completion_tokens_details: mergeCounts(outputs),
+    audio_prompt_tokens: audioInputs[0],
+    audio_completion_tokens: audioOutputs[0],
+  };
+  return {
+    billingUsage,
+    usage: { ...billingUsage, prompt_tokens: prompt },
+    valid,
+    complete,
+  };
+}
+
 export function getTokenUsage(data: any, cached: boolean): Partial<TokenUsage> {
   if (!isRecord(data?.usage)) {
     return {};
@@ -1386,11 +1508,6 @@ export function getTokenUsage(data: any, cached: boolean): Partial<TokenUsage> {
   tokenUsage.prompt = isSafeTokenCount(usage.prompt_tokens) ? usage.prompt_tokens : 0;
   tokenUsage.completion = isSafeTokenCount(usage.completion_tokens) ? usage.completion_tokens : 0;
 
-  const promptDetails = isRecord(usage.prompt_tokens_details)
-    ? usage.prompt_tokens_details
-    : isRecord(usage.input_tokens_details)
-      ? usage.input_tokens_details
-      : undefined;
   const completionDetails = isRecord(usage.completion_tokens_details)
     ? usage.completion_tokens_details
     : isRecord(usage.output_tokens_details)
@@ -1401,9 +1518,7 @@ export function getTokenUsage(data: any, cached: boolean): Partial<TokenUsage> {
     ['reasoning', completionDetails?.reasoning_tokens],
     ['acceptedPrediction', completionDetails?.accepted_prediction_tokens],
     ['rejectedPrediction', completionDetails?.rejected_prediction_tokens],
-    // Some OpenAI-compatible APIs (e.g. Moonshot) report cached prompt tokens at the
-    // top level of usage instead of inside prompt_tokens_details. Nested details win.
-    ['cacheReadInputTokens', promptDetails?.cached_tokens ?? usage.cached_tokens],
+    ['cacheReadInputTokens', getOpenAICacheReadInputTokens(usage)],
     ['cacheCreationInputTokens', getOpenAICacheWriteInputTokens(usage)],
   ] as const;
   for (const [field, value] of detailMappings) {
@@ -1742,12 +1857,53 @@ function transcriptionModelsWithCost(
   return ids.map((id) => ({ id, cost: { ...cost } }));
 }
 
-export function flattenResponseTool<T>(tool: T): T | Record<string, unknown> {
+function flattenTool<T>(
+  tool: T,
+  migratedKind?: 'definition' | 'choice',
+): T | Record<string, unknown> {
   const record = getRecord(tool);
-  const definition = getRecord(record?.function);
-  if (record?.type !== 'function' || !definition) {
+  if (migratedKind === 'choice' && record?.type === 'allowed_tools') {
+    const { allowed_tools, ...rest } = record;
+    const allowed = getRecord(allowed_tools);
+    if (Array.isArray(allowed?.tools)) {
+      return {
+        ...rest,
+        ...allowed,
+        tools: allowed.tools.map((choice) => flattenTool(choice, 'choice')),
+      };
+    }
+  }
+  if (record?.type !== 'function' && !(migratedKind && record?.type === 'custom')) {
     return tool;
   }
-  const { function: _definition, ...rest } = record;
-  return { ...rest, ...definition };
+  const { [record.type]: nested, ...rest } = record;
+  const definition = getRecord(nested);
+  if (!definition) {
+    return tool;
+  }
+  const flattened = { ...rest, ...definition };
+  // Chat function parameters are optional unless the schema explicitly opts into strict mode.
+  if (record.type === 'function' && migratedKind === 'definition') {
+    flattened.strict ??= false;
+  }
+  return flattened;
+}
+
+export function flattenResponseTool<T>(tool: T) {
+  return flattenTool(tool);
+}
+
+export function getResponseToolFields(
+  fields: { tools?: unknown; tool_choice?: unknown },
+  fromChat = false,
+) {
+  const { tools, tool_choice } = fields;
+  return {
+    ...(Array.isArray(tools) && {
+      tools: tools.map((tool) => flattenTool(tool, fromChat ? 'definition' : undefined)),
+    }),
+    ...(tool_choice
+      ? { tool_choice: flattenTool(tool_choice, fromChat ? 'choice' : undefined) }
+      : {}),
+  };
 }
