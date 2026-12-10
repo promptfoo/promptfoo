@@ -39,39 +39,93 @@ describe('coverage ratchets', () => {
     throw new Error('Expected backend and frontend coverage ratchet reports');
   }
 
-  it('reports independent floors for new and critical files, skipping ordinary edits', () => {
-    const added = 'src/newFeature.ts';
-    const legacy = 'src/legacy.ts';
-    const critical = [
-      'src/assertions/contains.ts',
-      'src/evaluator/engine.ts',
-      'src/evaluator/runEval.ts',
-      'src/progress/evaluationProgress.ts',
-    ];
+  it.each(['src/newFeature.ts', 'packages/contracts/src/newFeature.ts'])(
+    'reports independent floors for %s and critical files, skipping ordinary edits',
+    (added) => {
+      const legacy = 'src/legacy.ts';
+      const critical = [
+        'src/assertions/contains.ts',
+        'src/evaluator/engine.ts',
+        'src/evaluator/runEval.ts',
+        'src/progress/evaluationProgress.ts',
+      ];
+      const result = evaluateCoverageRatchets({
+        changedFiles: [
+          { path: added, status: 'A' },
+          { path: legacy, status: 'M' },
+          ...critical.map((path) => ({ path, status: 'M' as const })),
+        ],
+        coverageMap: Object.fromEntries(
+          [added, legacy, ...critical].map((file) => [file, incomplete]),
+        ),
+        repoRoot,
+        report: backendReport,
+      });
+      expect(result.skippedFiles).toEqual([legacy]);
+      expect(result.checkedFiles.map((x) => x.file)).toEqual([added, ...critical]);
+      expect(result.failures).toMatchObject([
+        { file: added, reason: 'new source file' },
+        ...critical.map((file) => ({ file, reason: 'critical path' })),
+      ]);
+      for (const { message } of result.failures) {
+        expect(message).toContain('lines 33.33% < 80%');
+        expect(message).toContain('statements 25.00% < 80%');
+        expect(message).toContain('functions 50.00% < 80%');
+        expect(message).toContain('branches 66.67% < 70%');
+      }
+    },
+  );
+
+  it('fails added contracts source files missing from backend coverage', () => {
+    const file = 'packages/contracts/src/newFeature.ts';
     const result = evaluateCoverageRatchets({
-      changedFiles: [
-        { path: added, status: 'A' },
-        { path: legacy, status: 'M' },
-        ...critical.map((path) => ({ path, status: 'M' as const })),
-      ],
-      coverageMap: Object.fromEntries(
-        [added, legacy, ...critical].map((file) => [file, incomplete]),
-      ),
+      changedFiles: [{ path: file, status: 'A' }],
+      coverageMap: {},
       repoRoot,
       report: backendReport,
     });
-    expect(result.skippedFiles).toEqual([legacy]);
-    expect(result.checkedFiles.map((x) => x.file)).toEqual([added, ...critical]);
-    expect(result.failures).toMatchObject([
-      { file: added, reason: 'new source file' },
-      ...critical.map((file) => ({ file, reason: 'critical path' })),
+
+    expect(result.failures).toEqual([
+      {
+        file,
+        reason: 'new source file',
+        message: `No coverage entry found for ${file}`,
+      },
     ]);
-    for (const { message } of result.failures) {
-      expect(message).toContain('lines 33.33% < 80%');
-      expect(message).toContain('statements 25.00% < 80%');
-      expect(message).toContain('functions 50.00% < 80%');
-      expect(message).toContain('branches 66.67% < 70%');
-    }
+  });
+
+  it('accepts fully covered contracts source files in backend coverage', () => {
+    const file = 'packages/contracts/src/newFeature.ts';
+    const result = evaluateCoverageRatchets({
+      changedFiles: [{ path: file, status: 'A' }],
+      coverageMap: {
+        [path.join(repoRoot, file)]: {
+          statementMap: { 0: { start: { line: 1 } } },
+          s: { 0: 1 },
+          fnMap: {},
+          f: {},
+          branchMap: {},
+          b: {},
+        },
+      },
+      repoRoot,
+      report: backendReport,
+    });
+
+    expect(result.failures).toEqual([]);
+    expect(result.checkedFiles).toHaveLength(1);
+    expect(result.checkedFiles[0].file).toBe(file);
+  });
+
+  it('keeps contracts source files outside the frontend report', () => {
+    const result = evaluateCoverageRatchets({
+      changedFiles: [{ path: 'packages/contracts/src/newFeature.ts', status: 'A' }],
+      coverageMap: {},
+      repoRoot,
+      report: frontendReport,
+    });
+
+    expect(result).toEqual({ checkedFiles: [], failures: [], skippedFiles: [] });
   });
 
   it('accepts an absolute frontend entry exactly at the coverage floors', () => {

@@ -10,11 +10,14 @@ import {
   extractModuleReferences,
   extractModuleSpecifiers,
   findBackEdges,
+  findUnclassifiedFiles,
   findViolations,
   getLayerForFile,
+  getSourceFiles,
   type LayerConfig,
   readEdgeBaseline,
   readLayerConfig,
+  resolveInternalModule,
   scanArchitectureSources,
 } from '../../scripts/architectureUtils';
 import { createTempDir, removeTempDir } from '../util/utils';
@@ -87,10 +90,13 @@ function write(file: string, text = '') {
 
 it('resolves imports to implementation files ahead of declarations and directory indexes', () => {
   const cases: [string, string | undefined, ...string[]][] = [
-    ['../feature.js', 'src/feature.ts'],
+    ['../feature.js', 'src/feature.ts', 'src/feature.js'],
+    ['../view.jsx', 'src/view.tsx', 'src/view.jsx'],
     ['../component.js', 'src/component.tsx'],
-    ['../esm.mjs', 'src/esm.mts'],
-    ['../legacy.cjs', 'src/legacy.cts'],
+    ['../esm.mjs', 'src/esm.mts', 'src/esm.mjs'],
+    ['../legacy.cjs', 'src/legacy.cts', 'src/legacy.cjs'],
+    ['../external', 'src/external.d.ts', 'src/external.js'],
+    ['../folder', 'src/folder/index.d.ts', 'src/folder/index.js'],
     ['../types.js', 'src/types.d.ts'],
     ['../declaration', 'src/declaration.d.mts'],
     ['../ui', 'src/ui/index.tsx'],
@@ -186,6 +192,7 @@ it('locks the public contracts leaf and classifies the evaluator port and Node a
   const config = readLayerConfig(process.cwd());
   expect(config.leafLayers).toContain('contracts');
   expect(getLayerForFile('src/contracts.ts', config)).toBe('contracts');
+  expect(getLayerForFile('packages/contracts/src/index.ts', config)).toBe('contracts');
   const contracts = config.layers.find((layer) => layer.name === 'contracts');
   expect(contracts?.allowedExternal).toEqual(['zod']);
   for (const name of ['core', 'legacy-runtime']) {
@@ -540,4 +547,223 @@ it.each([
   ['broken.tsx', "import 'before';\nx = <T extends U>(x)</T>;"],
 ])('fails on invalid syntax in %s instead of reporting a partial graph', (file, source) => {
   expect(() => extractModuleReferences(source, file)).toThrow(`Could not parse ${file}:`);
+});
+
+it('scans future packages and configured roots without dependencies or generated declarations', () => {
+  write('src/core/a.ts');
+  write('packages/contracts/src/index.mts');
+  write('packages/contracts/src/types.d.mts');
+  write('packages/contracts/src/types.d.cts');
+  write('packages/contracts/dist/index.ts');
+  write('packages/contracts/node_modules/vendor/index.ts');
+  write('packages/contracts/src/ignored.ts');
+  write('internal/shared/index.cts');
+  expect(
+    getSourceFiles(
+      root,
+      true,
+      ['packages/contracts/src/ignored.ts'],
+      ['internal/shared', 'src/core'],
+    ),
+  ).toEqual([
+    'internal/shared/index.cts',
+    'packages/contracts/src/index.mts',
+    'src/core/a.ts',
+    index,
+  ]);
+});
+
+it('requires new package files to be classified and enforces leaf imports across roots', () => {
+  write('src/runtime/index.ts');
+  write('packages/contracts/src/index.ts', "import '../../../src/runtime/index';");
+  const config: LayerConfig = {
+    publicFacade: 'src/index.ts',
+    leafLayers: ['contracts'],
+    layers: [
+      { name: 'facade', roots: ['src/index.ts'], allowedDependencies: [] },
+      { name: 'runtime', roots: ['src/runtime'], allowedDependencies: [] },
+    ],
+  };
+  expect(findUnclassifiedFiles(root, config)).toEqual(['packages/contracts/src/index.ts']);
+  config.layers.push({
+    name: 'contracts',
+    roots: ['packages/contracts/src'],
+    allowedDependencies: [],
+  });
+  expect(findUnclassifiedFiles(root, config)).toEqual([]);
+  expect(findViolations(root, config)).toEqual([
+    expect.objectContaining({
+      kind: 'leaf',
+      importer: 'packages/contracts/src/index.ts',
+      imported: 'src/runtime/index.ts',
+    }),
+  ]);
+});
+
+it('resolves exact package aliases ahead of the broad source alias for boundary enforcement', () => {
+  write('src/contracts.ts');
+  write('src/app/component.ts', "import '@promptfoo/contracts';");
+  write('packages/contracts/src/index.ts');
+  const config: LayerConfig = {
+    publicFacade: 'src/index.ts',
+    aliases: { '@promptfoo': 'src', '@promptfoo/contracts': 'packages/contracts/src' },
+    layers: [
+      {
+        name: 'app',
+        roots: ['src/app'],
+        allowedDependencies: ['contracts'],
+        allowedImportPaths: ['src/contracts.ts'],
+      },
+      {
+        name: 'contracts',
+        roots: ['src/contracts.ts', 'packages/contracts/src'],
+        allowedDependencies: [],
+      },
+      { name: 'facade', roots: ['src/index.ts'], allowedDependencies: [] },
+    ],
+  };
+  expect(findViolations(root, config)).toEqual([
+    expect.objectContaining({ kind: 'path', imported: 'packages/contracts/src/index.ts' }),
+  ]);
+});
+
+it('checks configured product roots beyond src and packages', () => {
+  write('internal/shared/index.ts', "import '../../src/index';");
+  write('src/runtime.ts', "import '../internal/shared/index';");
+  const config: LayerConfig = {
+    publicFacade: 'src/index.ts',
+    layers: [
+      { name: 'facade', roots: ['src/index.ts'], allowedDependencies: [] },
+      { name: 'runtime', roots: ['src/runtime.ts'], allowedDependencies: [] },
+      { name: 'shared', roots: ['internal/shared'], allowedDependencies: [] },
+    ],
+  };
+  expect(findViolations(root, config)).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ kind: 'facade', importer: 'internal/shared/index.ts' }),
+      expect.objectContaining({
+        kind: 'layer',
+        importer: 'src/runtime.ts',
+        imported: 'internal/shared/index.ts',
+      }),
+    ]),
+  );
+});
+
+it.each([
+  'internal/routes/[id].ts',
+  'internal/[routes]/index.ts',
+  'internal/{old,new}/index.ts',
+  'internal/plugin.ts/index.ts',
+  'internal/plugin.tsx/index.ts',
+  'internal/plugin.mts/index.ts',
+  'internal/plugin.cts/index.ts',
+])('scans literal configured roots containing glob characters: %s', (sourceFile) => {
+  write(sourceFile, "import 'node:fs';");
+  const layerRoot = sourceFile.endsWith('index.ts') ? path.dirname(sourceFile) : sourceFile;
+  const config: LayerConfig = {
+    publicFacade: 'src/index.ts',
+    leafLayers: ['routes'],
+    layers: [
+      { name: 'facade', roots: ['src/index.ts'], allowedDependencies: [] },
+      { name: 'routes', roots: [layerRoot], allowedDependencies: [] },
+    ],
+  };
+
+  expect(findViolations(root, config)).toEqual([
+    expect.objectContaining({ kind: 'leaf-external', importer: sourceFile }),
+  ]);
+});
+
+it('supports repository-wide architecture roots', () => {
+  write('internal/tool.ts');
+  write('root.ts');
+  const config = {
+    publicFacade: 'src/index.ts',
+    leafLayers: [],
+    layers: [{ name: 'all', roots: ['.'], allowedDependencies: [] }],
+  };
+  write('architecture/layers.json', JSON.stringify(config));
+  const loaded = readLayerConfig(root);
+  expect(loaded.layers[0].roots).toEqual(['.']);
+  expect(getSourceFiles(root, true, [], ['.'])).toEqual([
+    'internal/tool.ts',
+    'root.ts',
+    'src/index.ts',
+  ]);
+  expect(getLayerForFile('internal/tool.ts', loaded)).toBe('all');
+});
+
+it('rejects empty scan and ignore roots before starting the glob', () => {
+  expect(() => getSourceFiles(root, true, [], [''])).toThrow('root');
+  expect(() => getSourceFiles(root, true, [''])).toThrow('root');
+});
+
+it('includes dot-prefixed sources while retaining dependency and output exclusions', () => {
+  write('packages/widget/src/.internal.ts');
+  write('packages/widget/src/.private/index.ts');
+  write('packages/widget/.cache/node_modules/vendor/index.ts');
+  write('packages/widget/dist/.internal.ts');
+  write('packages/widget/src/.types.d.ts');
+  expect(getSourceFiles(root)).toEqual([
+    'packages/widget/src/.internal.ts',
+    'packages/widget/src/.private/index.ts',
+    index,
+  ]);
+});
+
+it('treats ignored roots as literal files and directories', () => {
+  write('src/[generated]/index.ts');
+  write('src/g/index.ts');
+  write('src/[id].ts');
+  write('src/i.ts');
+
+  expect(getSourceFiles(root, true, ['src/[generated]', 'src/[id].ts'])).toEqual([
+    'src/g/index.ts',
+    'src/i.ts',
+    index,
+  ]);
+});
+
+it.each(['internal/tool.cjs', 'internal/tool'])(
+  'enforces single-file layer boundaries for %s',
+  (specifier) => {
+    write('src/runtime.ts', `import '${specifier}';`);
+    write('internal/tool.cts');
+    const config: LayerConfig = {
+      publicFacade: 'src/index.ts',
+      layers: [
+        { name: 'facade', roots: ['src/index.ts'], allowedDependencies: [] },
+        { name: 'runtime', roots: ['src/runtime.ts'], allowedDependencies: [] },
+        { name: 'tool', roots: ['internal/tool.cts'], allowedDependencies: [] },
+      ],
+    };
+
+    expect(findViolations(root, config)).toEqual([
+      expect.objectContaining({
+        kind: 'layer',
+        importer: 'src/runtime.ts',
+        imported: 'internal/tool.cts',
+      }),
+    ]);
+  },
+);
+
+it('keeps Node builtins external even in a repository-wide layer', () => {
+  write('fs.ts');
+  expect(resolveInternalModule(root, index, 'fs', {}, ['.'])).toBeUndefined();
+});
+
+it.each(['', ' ', '..', '../outside', '/absolute'])('rejects invalid source root %j', (invalid) => {
+  write(layersFile, JSON.stringify({ ...base, layers: [{ ...core, roots: [invalid] }] }));
+  expect(() => readLayerConfig(root)).toThrow('root');
+});
+
+it('rejects a symlink in any source-root ancestor', () => {
+  const outside = createTempDir('outside-repo-');
+  onTestFinished(() => removeTempDir(outside));
+  fs.mkdirSync(path.join(outside, 'external'));
+  fs.symlinkSync(outside, path.join(root, 'alias'), 'junction');
+  write(layersFile, JSON.stringify({ ...base, layers: [{ ...core, roots: ['alias/external'] }] }));
+  expect(() => readLayerConfig(root)).toThrow('symbolic link');
 });

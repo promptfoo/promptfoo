@@ -24,6 +24,8 @@
     "src/",
     "test/",
     "scripts/",
+    "packages/contracts/src/",
+    "packages/contracts/tsdown.config.ts",
     "./package.json",
     "site/static/openapi.json",
     "src/**/*.json",
