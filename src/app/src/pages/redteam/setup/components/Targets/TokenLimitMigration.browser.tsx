@@ -1388,7 +1388,6 @@ it.each([
       ...(layer === 'nested'
         ? {
             generationConfig: { maxOutputTokens: 64, topP: 0.8 },
-            max_tokens: 64,
           }
         : { maxOutputTokens: 64 }),
     });
@@ -2881,3 +2880,81 @@ it.each([false, true])(
     });
   },
 );
+
+function savedConfig() {
+  return JSON.parse(page.getByTestId('saved-target').element().textContent!).config;
+}
+
+it.each([
+  ['google:gemini-3.8-flash', 'max_tokens', 'maxOutputTokens'],
+  ['vertex:gemini-3.8-flash', 'max_tokens', 'maxOutputTokens'],
+  ['vertex:claude-sonnet-4-6', 'maxOutputTokens', 'max_tokens'],
+])('reopens a legacy cap on %s and writes the native field', async (id, alias, key) => {
+  renderEditor({ id, config: { [alias]: 48 } });
+  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  const cap = page.getByLabelText('Max Tokens');
+  await expect.element(cap).toHaveValue(48);
+  await cap.fill('123');
+  expect(savedConfig()).toEqual({ [key]: 123 });
+});
+
+it('edits and clears a cap in the effective generation config', async () => {
+  renderEditor({
+    id: 'google:interactions:gemini-4-argon',
+    config: {
+      max_tokens: 12,
+      maxOutputTokens: 24,
+      generationConfig: { maxOutputTokens: 48, seed: 5 },
+      passthrough: { generation_config: { max_output_tokens: 96, thinking_level: 'low' } },
+    },
+  });
+  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  const cap = page.getByLabelText('Max Tokens');
+  await expect.element(cap).toHaveValue(96);
+  await cap.fill('123');
+  expect(savedConfig()).toEqual({
+    generationConfig: { seed: 5 },
+    passthrough: { generation_config: { max_output_tokens: 123, thinking_level: 'low' } },
+  });
+  await cap.clear();
+  await expect.element(cap).toHaveValue(null);
+  expect(savedConfig()).toEqual({
+    generationConfig: { seed: 5 },
+    passthrough: { generation_config: { thinking_level: 'low' } },
+  });
+});
+
+const apiHost = 'proxy.example.com';
+const apiBaseUrl = 'https://gateway.example.com/project';
+const vertexInteraction = 'vertex:interactions:gemini-omni-1.1-flash-preview';
+
+it.each([
+  [vertexInteraction, { apiHost, apiBaseUrl }, apiBaseUrl],
+  [vertexInteraction, { apiHost }, 'https://proxy.example.com'],
+  ['google:gemini-3.8-flash', { apiHost, apiBaseUrl }, 'https://proxy.example.com'],
+] as const)('edits the effective URL on %s from %j', async (id, config, currentUrl) => {
+  renderEditor({ id, config });
+  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  const endpoint = page.getByLabelText('API Base URL');
+  await expect.element(endpoint).toHaveValue(currentUrl);
+  await endpoint.fill(`${apiBaseUrl}/v2`);
+  expect(savedConfig()).toEqual({ apiBaseUrl: `${apiBaseUrl}/v2` });
+});
+
+it('edits the Vertex host and carries the effective Gemini cap into Responses', async () => {
+  renderEditor({
+    id: 'vertex:gemini-3.8-flash',
+    config: {
+      max_tokens: 48,
+      generationConfig: { maxOutputTokens: 123 },
+      apiHost: 'original.example.com',
+    },
+  });
+  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  const host = page.getByLabelText('API Host');
+  await expect.element(host).toHaveValue('original.example.com');
+  await host.fill('https://proxy.example.com/');
+  expect(savedConfig().apiHost).toBe('proxy.example.com');
+  await page.getByLabelText('Vertex AI API').selectOptions('responses');
+  expect(savedConfig()).toEqual({ region: 'global', max_output_tokens: 123, store: false });
+});

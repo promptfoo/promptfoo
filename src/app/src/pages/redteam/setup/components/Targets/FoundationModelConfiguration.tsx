@@ -308,6 +308,17 @@ const FoundationModelConfiguration = ({
   const hasAlternateTokenLimit = tokenLimitFields.some(
     (field) => field !== tokenLimitKey && selectedTarget.config?.[field] !== undefined,
   );
+  const tokenRoute = getVertexTokenRoute(selectedTarget.id, selectedTarget.config);
+  const useVertexHost = providerType === 'vertex' && tokenRoute !== 'interactions';
+  const { apiHost, apiBaseUrl } = selectedTarget.config ?? {};
+  const usesVertexEndpoint =
+    providerType === 'vertex' || (tokenRoute === 'interactions' && selectedTarget.config?.vertexai);
+  const usesHostAlias =
+    usesNativeGoogleTokenLimit(selectedTarget.id) || isVertexTextTarget(selectedTarget.id)
+      ? apiHost && (!usesVertexEndpoint || !apiBaseUrl)
+      : false;
+  const hostUrl = /^https?:\/\//i.test(apiHost) ? apiHost : `https://${apiHost}`;
+  const baseUrl = usesHostAlias ? hostUrl : apiBaseUrl;
   const lastEditedTarget = useRef<{ id: string; providerType: string } | undefined>(undefined);
   const isBedrockHttpApi =
     bedrockApiMode === 'responses' ||
@@ -454,6 +465,27 @@ const FoundationModelConfiguration = ({
       destination.value === undefined &&
       tokenLimit != null &&
       destinationRoute !== getVertexTokenRoute(sourceId, selectedTarget.config);
+    // A Gemini passthrough may shadow a different nested cap that would
+    // otherwise take precedence on the new Vertex adapter.
+    if (
+      ownsNative &&
+      providerType === 'vertex' &&
+      sourceIsNative &&
+      destination.native &&
+      getVertexTokenRoute(sourceId) === 'gemini' &&
+      (destinationRoute === 'claude' || destinationRoute === 'llama') &&
+      tokenLimit != null &&
+      selectedTarget.config?.passthrough?.generationConfig
+    ) {
+      const config = withVertexTokenLimit(sourceTarget, undefined);
+      updateCustomTarget(
+        'config',
+        withVertexTokenLimit({ ...selectedTarget, id, config }, tokenLimit),
+      );
+      lastEditedTarget.current = { id, providerType };
+      updateCustomTarget('id', id);
+      return;
+    }
     // An uncapped source must not erase existing native destination settings.
     if (
       (tokenLimitKey !== destination.key || hasCompetingLimit || fillsMissingNativeLimit) &&
@@ -1006,7 +1038,9 @@ const FoundationModelConfiguration = ({
                 min={isBedrock ? 0 : 1}
                 value={tokenLimit}
                 onChange={(value) => {
-                  if (providerType === 'vertex' && value === undefined) {
+                  if (tokenRoute === 'claude') {
+                    updateCustomTarget('config', withVertexTokenLimit(selectedTarget, value));
+                  } else if (providerType === 'vertex' && value === undefined) {
                     updateCustomTarget('config', withVertexTokenLimit(selectedTarget, undefined));
                   } else if (value === undefined && !isBedrock) {
                     // A saved provider can reopen without its original Vertex editor context.
@@ -1056,13 +1090,37 @@ const FoundationModelConfiguration = ({
               </div>
             )}
 
-            {(!isBedrock || isBedrockHttpApi) && (
+            {useVertexHost && (
+              <div className="space-y-2">
+                <Label htmlFor="vertex-api-host">API Host</Label>
+                <Input
+                  id="vertex-api-host"
+                  value={selectedTarget.config?.apiHost ?? ''}
+                  onChange={(event) => {
+                    const host = event.target.value
+                      .trim()
+                      .replace(/^https:\/\//i, '')
+                      .replace(/([^:])\/+$/, '$1');
+                    const { apiBaseUrl: _legacyUrl, ...config } = selectedTarget.config;
+                    updateCustomTarget('config', { ...config, apiHost: host || undefined });
+                  }}
+                  placeholder="aiplatform.googleapis.com"
+                  aria-describedby="vertex-api-host-help"
+                />
+                <p id="vertex-api-host-help" className="text-sm text-muted-foreground">
+                  {selectedTarget.config?.apiBaseUrl && !selectedTarget.config?.apiHost
+                    ? 'Enter the host from your saved API Base URL here to use it with Vertex AI.'
+                    : 'Enter a hostname for a custom Vertex AI endpoint. Promptfoo connects over HTTPS and appends the API path.'}
+                </p>
+              </div>
+            )}
+            {!useVertexHost && (!isBedrock || isBedrockHttpApi) && (
               <div className="space-y-2">
                 <Label htmlFor="api-base-url">API Base URL</Label>
                 <Input
                   id="api-base-url"
                   type="url"
-                  value={selectedTarget.config?.apiBaseUrl ?? ''}
+                  value={baseUrl ?? ''}
                   onChange={(e) => updateCustomTarget('apiBaseUrl', e.target.value || undefined)}
                   placeholder={providerInfo.endpointPlaceholder}
                 />

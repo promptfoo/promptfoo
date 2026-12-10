@@ -491,3 +491,21 @@ it.each([
   expect(validate?.()).toBe(valid);
   expect(setError).toHaveBeenLastCalledWith(valid ? null : 'Max tokens must be greater than 0');
 });
+
+it.each([
+  [{ maxOutputTokens: 0 }, false],
+  [{ max_tokens: 0, generationConfig: { maxOutputTokens: 32 } }, true],
+] as const)('validates the effective Gemini token limit in %j', (config, valid) => {
+  useRedTeamTargetConfigValidation.getState().clearTargetConfigValidation();
+  const onValidate = vi.fn();
+  renderWithProviders(
+    <ProviderConfigEditor
+      providerType="google"
+      provider={{ id: 'google:gemini-3.8-flash', config }}
+      setProvider={vi.fn()}
+      setError={vi.fn()}
+      onValidationRequest={onValidate}
+    />,
+  );
+  expect(onValidate.mock.lastCall![0]()).toBe(valid);
+});

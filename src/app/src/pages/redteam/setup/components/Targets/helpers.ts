@@ -219,6 +219,10 @@ function getVertexTokenField(
     case 'google-legacy':
       return tokenField(config, 'maxOutputTokens');
     case 'claude':
+      // Vertex Claude reads the nested value first and treats zero as unset.
+      if (generationConfig?.maxOutputTokens) {
+        return tokenField(generationConfig, 'maxOutputTokens');
+      }
       return max_tokens || maxOutputTokens === undefined ? tokenField(config, 'max_tokens') : top;
     case 'llama':
       return generationConfig?.maxOutputTokens == null
@@ -268,6 +272,14 @@ export function withVertexTokenLimit(target: ProviderOptions, value: VertexCap) 
   const config = structuredClone(target.config ?? {});
   const { generationConfig, passthrough } = config;
   const route = getVertexTokenRoute(target.id, config);
+  if (route === 'claude') {
+    delete generationConfig?.maxOutputTokens;
+    delete config.maxOutputTokens;
+    if (value !== undefined) {
+      config.max_tokens = value;
+      return config;
+    }
+  }
   if (value !== undefined) {
     if (route === 'gemini') {
       const key = geminiPassthroughKey(passthrough);

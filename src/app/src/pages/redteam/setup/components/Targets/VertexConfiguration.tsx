@@ -55,6 +55,24 @@ export function VertexTokenLimitField({
         ? cleared.previous
         : selectedTarget;
     const nextConfig = withVertexTokenLimit(source, value);
+    // Normalize legacy target drafts on explicit edits, leaving ordinary
+    // prompt fallbacks intact when there is no legacy alias.
+    const route = getVertexTokenRoute(source.id, source.config);
+    if (
+      value !== undefined &&
+      source.config?.max_tokens !== undefined &&
+      (route === 'gemini' || route === 'interactions')
+    ) {
+      delete nextConfig.max_tokens;
+      if (
+        route === 'interactions' &&
+        nextConfig.passthrough?.generation_config?.max_output_tokens !== undefined
+      ) {
+        delete nextConfig.maxOutputTokens;
+        delete nextConfig.generationConfig?.maxOutputTokens;
+        delete nextConfig.generationConfig?.max_output_tokens;
+      }
+    }
     clearedLimit.current =
       value === undefined ? { previous: source, clearedConfig: nextConfig } : undefined;
     updateCustomTarget('config', nextConfig);
