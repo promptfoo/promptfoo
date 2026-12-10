@@ -336,6 +336,11 @@ jobs:
       - *pack-package-artifact
       - *built-skill-examples
 
+      - name: Verify the Codex ZIP contains the tested listing manifest
+        run: |
+          git archive --format=zip -o "$RUNNER_TEMP/promptfoo.zip" HEAD:plugins/promptfoo .codex-plugin assets skills
+          unzip -p "$RUNNER_TEMP/promptfoo.zip" .codex-plugin/plugin.json | cmp - plugins/promptfoo/.codex-plugin/plugin.json
+
       - name: Upload package for platform acceptance
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
