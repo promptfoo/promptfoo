@@ -18,6 +18,8 @@ describe('portable Gemini configuration', () => {
     [{ id: 'vertex:gemini-omni-1.1-flash' }, true],
     [{ id: 'vertex:gemini-2.5-flash', config: { tools: ['{{ toolFile }}'] } }, true],
     [{ id: 'vertex:chat:gemini-omni-1.1-flash' }, true],
+    [{ id: 'vertex:gemini-robotics-er-2-preview' }, true],
+    [{ id: 'vertex:chat:gemini-robotics-er-2-preview' }, true],
     ...[
       { tools: { googleSearch: {} } },
       {
@@ -154,7 +156,9 @@ describe('portable Gemini configuration', () => {
       'vertex:chat:gemini-omni-1.1-flash-preview',
       'google:gemini-omni-1.1-flash',
       'palm:gemini-omni-1.1-flash',
-      'vertex:gemini-robotics-er-2-preview',
+      'google:gemini-robotics-er-2-preview',
+      'palm:gemini-robotics-er-2-preview',
+      'vertex:interactions:gemini-robotics-er-2-preview',
       'google:gemini-3.5-live-translate-preview',
       'google:gemini-robotics-er-2-streaming-preview',
       'google:gemini-3.5-transcribe',

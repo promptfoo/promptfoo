@@ -390,7 +390,7 @@ describe('grading images with matchesLlmRubric', () => {
     it('applies the grading model, credentials and temperature to a YAML chat rubric with an image', async () => {
       send.mockResolvedValueOnce(Response.json(chatReply));
       const model = 'gpt-4o-mini';
-      const provider = { id: 'openai:' + model, config: { apiKey, temperature: 0.3 } };
+      const provider = { id: 'openai:chat:' + model, config: { apiKey, temperature: 0.3 } };
       const template =
         '- role: system\n  content: Return JSON.\n- role: user\n  content: "Grade this output: {{ output }}"';
       const result = await gradeImages(
@@ -417,49 +417,51 @@ describe('grading images with matchesLlmRubric', () => {
       expect(send.mock.calls[0][0].headers.get('Authorization')).toBe('Bearer grading-key');
     });
 
-    it.each(['openai:responses:gpt-5.4', 'azure:responses:deployment', 'bedrock:openai.gpt-5.5'])(
-      'sends existing and generated images to %s as Responses input',
-      async (id) => {
-        send.mockResolvedValueOnce(Response.json(responsesReply));
-        vi.stubEnv('AWS_BEARER_TOKEN_BEDROCK', apiKey);
-        const existing = 'data:image/webp;base64,ZXhpc3Rpbmc=';
-        const template = JSON.stringify([
+    it.each([
+      'openai:gpt-4o-mini',
+      'openai:responses:gpt-5.4',
+      'azure:responses:deployment',
+      'bedrock:openai.gpt-5.5',
+    ])('sends existing and generated images to %s as Responses input', async (id) => {
+      send.mockResolvedValueOnce(Response.json(responsesReply));
+      vi.stubEnv('AWS_BEARER_TOKEN_BEDROCK', apiKey);
+      const existing = 'data:image/webp;base64,ZXhpc3Rpbmc=';
+      const template = JSON.stringify([
+        system,
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Grade this output: {{ output }}' },
+            { type: 'image_url', image_url: { url: existing } },
+            {
+              type: 'image',
+              source: { type: 'base64', media_type: 'image/jpeg', data: 'cGhvdG8=' },
+            },
+          ],
+        },
+      ]);
+      vi.stubEnv('AZURE_OPENAI_API_HOST', 'resource.openai.azure.com');
+      const provider = await loadApiProvider(id, {
+        options: { config: { apiKey, region: 'us-east-1' } },
+      });
+      const result = await gradeImages(provider, images, template);
+      expect(result).toMatchObject(verdict);
+      expect(await sent()).toMatchObject({
+        input: [
           system,
           {
             role: 'user',
             content: [
-              { type: 'text', text: 'Grade this output: {{ output }}' },
-              { type: 'image_url', image_url: { url: existing } },
-              {
-                type: 'image',
-                source: { type: 'base64', media_type: 'image/jpeg', data: 'cGhvdG8=' },
-              },
+              { type: 'input_text', text: chatText },
+              { type: 'input_image', image_url: existing },
+              { type: 'input_image', image_url: 'data:image/jpeg;base64,cGhvdG8=' },
+              { type: 'input_text', text: imageInstructions },
+              responsesImage,
             ],
           },
-        ]);
-        vi.stubEnv('AZURE_OPENAI_API_HOST', 'resource.openai.azure.com');
-        const provider = await loadApiProvider(id, {
-          options: { config: { apiKey, region: 'us-east-1' } },
-        });
-        const result = await gradeImages(provider, images, template);
-        expect(result).toMatchObject(verdict);
-        expect(await sent()).toMatchObject({
-          input: [
-            system,
-            {
-              role: 'user',
-              content: [
-                { type: 'input_text', text: chatText },
-                { type: 'input_image', image_url: existing },
-                { type: 'input_image', image_url: 'data:image/jpeg;base64,cGhvdG8=' },
-                { type: 'input_text', text: imageInstructions },
-                responsesImage,
-              ],
-            },
-          ],
-        });
-      },
-    );
+        ],
+      });
+    });
 
     it.each(['google:gemini-2.5-pro', 'vertex:gemini-2.5-pro'])(
       'preserves mixed chat content and appends the image in a %s request',
