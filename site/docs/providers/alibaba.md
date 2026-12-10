@@ -147,19 +147,7 @@ All support 131K context (129,024 in, 8,192 out)
 
 ### Qwen4 35B A3B
 
-Use the hosted model ID `qwen4-35b-a3b` with a `DASHSCOPE_API_KEY` for the region serving the model. This example uses the Singapore endpoint from the [QwenCloud model card](https://www.qwencloud.com/models/qwen4-35b-a3b). The model can spend part of its output budget on reasoning. Use `omitDefaults` to leave the output limit to the service or set an explicit budget.
-
-```yaml
-providers:
-  - id: alibaba:qwen4-35b-a3b
-    config:
-      apiBaseUrl: https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode/v1
-      omitDefaults: true
-      passthrough:
-        enable_thinking: true
-```
-
-For a local deployment of [Qwen/Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B), use the model name exposed by your inference server.
+Use `alibaba:qwen4-35b-a3b` with a `DASHSCOPE_API_KEY` for the [QwenCloud region](https://www.qwencloud.com/models/qwen4-35b-a3b) serving the model. For Singapore, set `config.apiBaseUrl` to `https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode/v1`. Set `config.omitDefaults: true` to let the service choose the reasoning and answer budget.
 
 ### Qwen 3 Open-source Models
 
