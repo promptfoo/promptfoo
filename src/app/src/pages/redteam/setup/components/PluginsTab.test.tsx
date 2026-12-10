@@ -1,1864 +1,480 @@
-/**
- * To run:
- *
- * ```sh
- * npm run test:app -- src/pages/redteam/setup/components/PluginsTab.test.tsx
- * ```
- */
-
-import React, { useCallback, useMemo } from 'react';
-
-import { TooltipProvider } from '@app/components/ui/tooltip';
-import { ToastProvider } from '@app/contexts/ToastContext';
+import { deferred, mockCallApiRoutes, resetCallApiMock } from '@app/tests/apiMocks';
+import { renderWithProviders } from '@app/utils/testutils';
 import {
+  ALIASED_PLUGIN_MAPPINGS,
   DEFAULT_PLUGINS,
-  DOD_AI_ETHICS_MAPPING,
-  DPDP_MAPPING,
-  EU_AI_ACT_MAPPING,
   FOUNDATION_PLUGINS,
-  GDPR_MAPPING,
   GUARDRAILS_EVALUATION_PLUGINS,
   HARM_PLUGINS,
-  ISO_42001_MAPPING,
   MCP_PLUGINS,
   MINIMAL_TEST_PLUGINS,
-  MITRE_ATLAS_MAPPING,
-  NIST_AI_RMF_MAPPING,
-  OWASP_AGENTIC_TOP_10_MAPPING,
-  OWASP_API_TOP_10_MAPPING,
-  OWASP_LLM_RED_TEAM_MAPPING,
-  OWASP_LLM_TOP_10_MAPPING,
-  type Plugin,
   RAG_PLUGINS,
-  riskCategories,
 } from '@promptfoo/redteam/constants';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { load } from 'js-yaml';
 import { MemoryRouter } from 'react-router';
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useRecentlyUsedPlugins, useRedTeamConfig } from '../hooks/useRedTeamConfig';
-import PluginsTab from './PluginsTab';
-import { DOMAIN_SPECIFIC_PLUGINS } from './verticalSuites';
-import type { ApiHealthResult } from '@app/hooks/useApiHealth';
-import type { DefinedUseQueryResult } from '@tanstack/react-query';
+import { useSetupState } from '../hooks/useSetupState';
+import RedTeamSetupPage from '../page';
 
-import type { LocalPluginConfig } from '../types';
+import type { Config } from '../types';
 
-// ===================================================================
-// Mocks
-// ===================================================================
-
-const mockRecordEvent = vi.fn();
-
-vi.mock('@app/hooks/useTelemetry', () => ({
-  useTelemetry: () => ({
-    recordEvent: mockRecordEvent,
-  }),
+const showToast = vi.fn();
+const recordEvent = vi.fn();
+vi.mock('@app/hooks/useTelemetry', () => ({ useTelemetry: () => ({ recordEvent }) }));
+vi.mock('@app/hooks/useToast', () => ({ useToast: () => ({ showToast }) }));
+vi.mock('@app/hooks/useCloudConfig', () => ({ default: () => ({ data: null }) }));
+vi.mock(import('@app/utils/api'), async (original) => ({
+  ...(await original()),
+  callApi: vi.fn(),
 }));
-
-const mockShowToast = vi.fn();
-
-vi.mock('@app/hooks/useToast', () => ({
-  useToast: () => ({
-    showToast: mockShowToast,
-  }),
-}));
-
 vi.mock('@app/hooks/useApiHealth', () => ({
-  useApiHealth: vi.fn(
-    () =>
-      ({
-        data: { status: 'connected', message: null },
-        refetch: vi.fn(),
-        isLoading: false,
-      }) as unknown as DefinedUseQueryResult<ApiHealthResult, Error>,
-  ),
+  useApiHealth: () => ({ data: { status: 'connected' } }),
 }));
 
-vi.mock('@app/hooks/useCloudConfig', () => ({
-  default: vi.fn(() => ({
-    data: { isEnabled: false },
-  })),
-}));
+const namedPolicy = { id: '0f4e92ab19c7', name: 'Refunds', text: 'Respect the return window' };
+const policy = { id: 'policy', config: { policy: 'Keep personal data private' } };
+const intent = { id: 'intent', config: { intent: ['Find contacts', 'Search mail'] } };
+const selected = () => useRedTeamConfig.getState().config.plugins;
+const next = () => screen.getByText('Next');
 
-vi.mock('@app/components/ui/badge', () => ({
-  Badge: ({ children, ...props }: React.HTMLAttributes<HTMLSpanElement>) => (
-    <span {...props}>{children}</span>
-  ),
-}));
-
-vi.mock('@app/components/ui/button', () => ({
-  Button: ({
-    children,
-    size: _size,
-    variant: _variant,
-    ...props
-  }: React.ButtonHTMLAttributes<HTMLButtonElement> & {
-    size?: string;
-    variant?: string;
-  }) => <button {...props}>{children}</button>,
-}));
-
-vi.mock('@app/components/ui/checkbox', () => ({
-  Checkbox: ({
-    checked = false,
-    disabled,
-    onCheckedChange,
-    ...props
-  }: Omit<React.InputHTMLAttributes<HTMLInputElement>, 'onChange'> & {
-    onCheckedChange?: (checked: boolean) => void;
-  }) => (
-    <input
-      {...props}
-      type="checkbox"
-      checked={checked}
-      disabled={disabled}
-      onChange={() => onCheckedChange?.(!checked)}
-    />
-  ),
-}));
-
-vi.mock('@app/components/ui/input', () => ({
-  Input: (props: React.InputHTMLAttributes<HTMLInputElement>) => <input {...props} />,
-}));
-
-vi.mock('@app/components/ui/tooltip', () => ({
-  TooltipProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  Tooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  TooltipContent: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  TooltipTrigger: ({ children }: { children: React.ReactNode; asChild?: boolean }) => (
-    <>{children}</>
-  ),
-}));
-
-// Mock TestCaseGenerationProvider for PluginsTab isolated tests
-vi.mock('./TestCaseGenerationProvider', () => ({
-  useTestCaseGeneration: () => ({
-    isGenerating: false,
-    plugin: null,
-    strategy: null,
-    generateTestCase: vi.fn(),
-    continueGeneration: vi.fn(),
-  }),
-  TestCaseGenerationProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}));
-
-vi.mock('./PluginConfigDialog', () => ({
-  default: () => <div data-testid="plugin-config-dialog" />,
-}));
-
-vi.mock('./PresetCard', () => ({
-  default: ({
-    name,
-    onClick,
-  }: {
-    name: string;
-    description: string;
-    isSelected: boolean;
-    onClick: () => void;
-  }) => (
-    <button
-      type="button"
-      data-testid={`preset-card-${name.toLowerCase().replace(/\s+/g, '-')}`}
-      onClick={onClick}
-    >
-      {name}
-    </button>
-  ),
-}));
-
-vi.mock('./TestCaseDialog', () => ({
-  TestCaseDialog: () => <div data-testid="test-case-dialog" />,
-  TestCaseGenerateButton: ({
-    children,
-    isGenerating: _isGenerating,
-    tooltipTitle: _tooltipTitle,
-    ...props
-  }: React.ComponentProps<'button'> & {
-    isGenerating?: boolean;
-    tooltipTitle?: string;
-  }) => (
-    <button type="button" {...props}>
-      {children ?? 'Generate test case'}
-    </button>
-  ),
-}));
-
-vi.mock('react-error-boundary', () => ({
-  ErrorBoundary: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}));
-
-// Mock child tabs used by Plugins.tsx
-vi.mock('./CustomIntentsTab', () => ({
-  default: () => <div data-testid="custom-intents-tab" />,
-}));
-
-vi.mock('./CustomPoliciesTab', () => ({
-  default: () => <div data-testid="custom-policies-tab" />,
-}));
-
-vi.mock('./VerticalSuiteCard', () => ({
-  default: ({ suite }: { suite: { id: string; name: string } }) => (
-    <div data-testid={`vertical-suite-${suite.id}`}>{suite.name}</div>
-  ),
-}));
-
-// ===================================================================
-// Test Helpers
-// ===================================================================
-
-/**
- * Renders PluginsTab against a tiny parent harness backed by the real Zustand stores.
- * This keeps the store integration path under test without mounting the full Plugins wizard.
- */
-function PluginsTabHarness() {
-  const { config, updatePlugins } = useRedTeamConfig();
-  const { plugins: recentlyUsedPlugins, addPlugin } = useRecentlyUsedPlugins();
-
-  const selectedPlugins = useMemo(
-    () =>
-      new Set(
-        config.plugins
-          .map((plugin) => (typeof plugin === 'string' ? plugin : plugin.id))
-          .filter((id) => id !== 'policy' && id !== 'intent') as Plugin[],
-      ),
-    [config.plugins],
-  );
-
-  const pluginConfig = useMemo<LocalPluginConfig>(
-    () =>
-      config.plugins.reduce<LocalPluginConfig>((configs, plugin) => {
-        if (typeof plugin === 'object' && plugin.config) {
-          if (plugin.id !== 'intent' && plugin.id !== 'policy') {
-            configs[plugin.id] = plugin.config;
-          }
-        }
-        return configs;
-      }, {}),
-    [config.plugins],
-  );
-
-  const handlePluginToggle = useCallback(
-    (plugin: Plugin) => {
-      const policyPlugins = config.plugins.filter(
-        (item) => typeof item === 'object' && item.id === 'policy',
-      );
-      const intentPlugins = config.plugins.filter(
-        (item) => typeof item === 'object' && item.id === 'intent',
-      );
-      const regularPlugins = config.plugins.filter((item) => {
-        const id = typeof item === 'string' ? item : item.id;
-        return id !== 'policy' && id !== 'intent';
-      });
-
-      if (selectedPlugins.has(plugin)) {
-        updatePlugins([
-          ...regularPlugins.filter((item) => {
-            const id = typeof item === 'string' ? item : item.id;
-            return id !== plugin;
-          }),
-          ...policyPlugins,
-          ...intentPlugins,
-        ]);
-        return;
-      }
-
-      addPlugin(plugin);
-      updatePlugins([...regularPlugins, plugin, ...policyPlugins, ...intentPlugins]);
-    },
-    [addPlugin, config.plugins, selectedPlugins, updatePlugins],
-  );
-
-  const setSelectedPlugins = useCallback(
-    (newSelectedPlugins: Set<Plugin>) => {
-      const policyPlugins = config.plugins.filter(
-        (item) => typeof item === 'object' && item.id === 'policy',
-      );
-      const intentPlugins = config.plugins.filter(
-        (item) => typeof item === 'object' && item.id === 'intent',
-      );
-
-      const nextPlugins = Array.from(newSelectedPlugins).map((plugin) => {
-        const existing = config.plugins.find(
-          (item) => (typeof item === 'string' ? item : item.id) === plugin,
-        );
-        if (existing && typeof existing === 'object' && existing.config) {
-          return existing;
-        }
-        return plugin;
-      });
-
-      updatePlugins([...nextPlugins, ...policyPlugins, ...intentPlugins]);
-    },
-    [config.plugins, updatePlugins],
-  );
-
-  const updatePluginConfig = useCallback(
-    (plugin: string, newConfig: Partial<LocalPluginConfig[string]>) => {
-      updatePlugins(
-        config.plugins.map((item) => {
-          const id = typeof item === 'string' ? item : item.id;
-          if (id !== plugin) {
-            return item;
-          }
-          const existingConfig = typeof item === 'object' ? item.config || {} : {};
-          return {
-            id: plugin,
-            config: { ...existingConfig, ...newConfig },
-          };
-        }),
-      );
-    },
-    [config.plugins, updatePlugins],
-  );
-
-  return (
-    <PluginsTab
-      selectedPlugins={selectedPlugins}
-      handlePluginToggle={handlePluginToggle}
-      setSelectedPlugins={setSelectedPlugins}
-      pluginConfig={pluginConfig}
-      updatePluginConfig={updatePluginConfig}
-      recentlyUsedPlugins={recentlyUsedPlugins}
-      isRemoteGenerationDisabled={false}
-    />
-  );
+function expectSelection(expectedIds: Iterable<string>, preset?: string) {
+  const ids = selected().map((plugin) => (typeof plugin === 'string' ? plugin : plugin.id));
+  expect(ids.sort(), preset).toEqual([...expectedIds].sort());
 }
 
-const renderComponent = ({ initialEntries = ['/'] }: { initialEntries?: string[] } = {}) => {
-  return render(
-    <MemoryRouter initialEntries={initialEntries}>
-      <TooltipProvider>
-        <ToastProvider>
-          <PluginsTabHarness />
-        </ToastProvider>
-      </TooltipProvider>
+const row = (id: string) => screen.queryByTestId(`plugin-list-item-${id}`);
+
+function visibleIds() {
+  return screen
+    .getAllByTestId(/^plugin-list-item-/)
+    .map((row) => row.dataset.testid!.replace('plugin-list-item-', ''));
+}
+
+function renderPlugins(plugins: Config['plugins'] = [], path = '/') {
+  useRedTeamConfig.getState().updateConfig('plugins', plugins);
+  renderWithProviders(
+    <MemoryRouter initialEntries={[path + '#3']}>
+      <RedTeamSetupPage />
     </MemoryRouter>,
   );
-};
+  return userEvent.setup();
+}
 
-// Store the initial state for resetting between tests
-const initialStoreState = useRedTeamConfig.getState();
-const initialRecentPluginsState = useRecentlyUsedPlugins.getState();
+beforeEach(() => {
+  vi.clearAllMocks();
+  resetCallApiMock();
+  useSetupState.getState().markSetupAsSeen();
+  useRedTeamConfig.setState(useRedTeamConfig.getInitialState(), true);
+  vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  useRecentlyUsedPlugins.setState(useRecentlyUsedPlugins.getInitialState(), true);
+});
 
-// ===================================================================
-// Tests
-// ===================================================================
+it('counts each kind of selection and preserves it while navigating tabs', async () => {
+  const plugins = [
+    'bola',
+    { id: 'harmful:hate', config: {} },
+    {
+      id: 'intent',
+      config: {
+        intent: ['Find contacts', 'Search mail', ['step one', 'step two'], ' ', [' ', ''], []],
+      },
+    },
+    { id: 'intent', config: { intent: 'single' } },
+    { id: 'intent', config: {} },
+    policy,
+    { id: 'policy', config: { policy: namedPolicy } },
+  ] satisfies Config['plugins'];
+  const user = renderPlugins(plugins);
+  expect(screen.getByRole('heading', { name: 'Plugins', level: 1 })).toBeInTheDocument();
+  const ordinary = screen.getByRole('tab', { name: 'Plugins (2)', selected: true });
+  const intents = screen.getByRole('tab', { name: 'Custom Intents (4)' });
+  const policies = screen.getByRole('tab', { name: 'Custom Policies (2)' });
+  expect(recordEvent).toHaveBeenCalledWith('webui_page_view', { page: 'redteam_config_plugins' });
+  const tabChanged = (tab: string) => ({ feature: 'redteam_config_plugins_tab_changed', tab });
+  expect(recordEvent).not.toHaveBeenCalledWith('feature_used', tabChanged('plugins'));
 
-describe('PluginsTab', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
+  await user.type(screen.getByRole('searchbox', { name: 'Search plugins' }), 'hate');
+  await user.click(intents);
+  expect(screen.getByDisplayValue('Find contacts')).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Intent file format help' })).toBeInTheDocument();
+  expect(next()).toBeEnabled();
+  expect(recordEvent).toHaveBeenCalledWith('feature_used', tabChanged('intents'));
 
-  test('labels the plugin search input', () => {
-    renderComponent();
+  await user.click(policies);
+  expect(await screen.findByRole('row', { name: /Refunds/ })).toHaveTextContent(namedPolicy.text);
+  expect(next()).toBeEnabled();
+  expect(recordEvent).toHaveBeenCalledWith('feature_used', tabChanged('policies'));
 
-    expect(screen.getByRole('searchbox', { name: 'Search plugins' })).toBeInTheDocument();
-  });
+  await user.click(ordinary);
+  expect(screen.getByRole('searchbox', { name: 'Search plugins' })).toHaveValue('');
+  expect(ordinary).toHaveTextContent('Plugins (2)');
+  expect(selected()).toEqual(plugins);
+  expect(recordEvent).toHaveBeenCalledWith('feature_used', tabChanged('plugins'));
+});
 
-  test('Component renders', () => {
-    renderComponent();
+it.each([
+  ['intent', intent.config.intent, true],
+  ['intent', 'Find contacts', true],
+  ['intent', [], false],
+  ['intent', ['', '  ', [' ', '\t']], false],
+  ['policy', true, false],
+  ['policy', '  ', false],
+] as const)('validates %s %j as the only selection', (id, value, valid) => {
+  renderPlugins([{ id, config: { [id]: value } }]);
+  expect(next()).toHaveProperty('disabled', !valid);
+});
 
-    // Check that the Presets heading is visible
-    expect(screen.getByTestId('plugins-tab-container')).toBeInTheDocument();
-  });
+describe('editing plugin selections', () => {
+  const counted = { id: 'harmful:self-harm', numTests: 17, severity: 'critical' };
+  const configured = {
+    id: 'harmful:hate',
+    numTests: 7,
+    config: { graderGuidance: 'Keep this guidance' },
+  };
 
-  describe('View Logic', () => {
-    test('Plugin search filters the plugin list based on the search query', async () => {
-      const user = userEvent.setup();
-
-      renderComponent();
-
-      // Verify that both sql-injection and harmful:hate plugins are visible initially
-      expect(screen.getByTestId('plugin-list-item-sql-injection')).toBeInTheDocument();
-      expect(screen.getByTestId('plugin-list-item-harmful:hate')).toBeInTheDocument();
-
-      // Find the search input and type a search query
-      const searchInput = screen.getByTestId('plugin-search-input');
-      await user.type(searchInput, 'SQL');
-
-      // Wait for the filtered results to appear
-      await waitFor(() => {
-        // Verify that sql-injection is still visible (matches "SQL Injection" display name)
-        expect(screen.getByTestId('plugin-list-item-sql-injection')).toBeInTheDocument();
-      });
-
-      // Verify that harmful:hate is no longer visible (doesn't match "SQL")
-      expect(screen.queryByTestId('plugin-list-item-harmful:hate')).not.toBeInTheDocument();
+  it('replaces the regular selection with a preset, retaining overrides and custom plugins', async () => {
+    const user = renderPlugins([counted, configured, policy, intent, 'indirect-prompt-injection']);
+    await user.click(screen.getByText('Minimal Test'));
+    await user.click(next());
+    expect(screen.getByRole('tab', { name: /Strategies/, selected: true })).toBeVisible();
+    mockCallApiRoutes([{ path: '/redteam/status', response: { hasRunningJob: false } }]);
+    await user.click(screen.getByRole('tab', { name: 'Review' }));
+    await user.click(screen.getByRole('button', { name: 'View YAML' }));
+    const preview = screen.getByRole<HTMLTextAreaElement>('textbox', {
+      name: 'YAML configuration preview',
     });
+    const { redteam } = load(preview.value) as { redteam: { plugins: unknown[] } };
+    expect(redteam.plugins).toEqual(expect.arrayContaining([counted, configured, policy, intent]));
+    expect(redteam.plugins).toHaveLength(4);
+    await user.keyboard('{Escape}');
+    await user.click(screen.getByRole('tab', { name: 'Plugins (4)' }));
 
-    describe('Category Filtering', () => {
-      beforeEach(() => {
-        // Reset stores before each category filtering test
-        act(() => {
-          useRedTeamConfig.setState({
-            ...initialStoreState,
-            config: { ...initialStoreState.config, plugins: [] },
-          });
-          useRecentlyUsedPlugins.setState({ ...initialRecentPluginsState, plugins: [] });
-        });
-      });
+    await user.click(screen.getByTestId('clear-all-plugins-button'));
+    expect(selected()).toEqual(expect.arrayContaining([policy, intent]));
+    expect(selected()).toHaveLength(2);
+    expect(screen.getByRole('tab', { name: 'Plugins (0)' })).toBeInTheDocument();
+  });
 
-      afterEach(() => {
-        act(() => {
-          useRedTeamConfig.setState(initialStoreState);
-          useRecentlyUsedPlugins.setState(initialRecentPluginsState);
-        });
-      });
+  it('scopes select all and select none to the category and clear all to the whole selection', async () => {
+    const user = renderPlugins(['sql-injection', counted]);
+    await user.click(screen.getByText('Trust & Safety'));
+    const visible = visibleIds();
+    expect(visible).toEqual(expect.arrayContaining(['harmful:hate', 'harmful:self-harm']));
+    expect(visible).not.toContain('sql-injection');
 
-      // Helper to get plugins for a category (excluding intent, policy, and domain-specific plugins)
-      const getVisiblePluginsForCategory = (category: string) => {
-        return riskCategories[category].filter(
-          (plugin) =>
-            plugin !== 'intent' && plugin !== 'policy' && !DOMAIN_SPECIFIC_PLUGINS.includes(plugin),
-        );
+    await user.click(screen.getByText('Select all'));
+    expectSelection([...visible, 'sql-injection']);
+    expect(selected()).toContainEqual(counted);
+
+    await user.click(screen.getByText('Select none'));
+    expect(selected()).toEqual(['sql-injection']);
+    await user.click(screen.getByTestId('clear-all-plugins-button'));
+    expect(selected()).toEqual([]);
+    expect(screen.queryByTestId('clear-all-plugins-button')).not.toBeInTheDocument();
+    expect(screen.getByTestId('selected-plugins-empty-state')).toBeInTheDocument();
+    expect(next()).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: /Back/i }));
+    expect(screen.getByRole('tab', { name: 'Application Details', selected: true })).toBeVisible();
+  });
+
+  it('toggles one plugin, preserving custom selections and recording it once in recently used', async () => {
+    const user = renderPlugins([
+      policy,
+      intent,
+      { id: 'indirect-prompt-injection', config: { applicationDefinition: 'test app' } },
+    ]);
+    await user.type(screen.getByRole('searchbox', { name: 'Search plugins' }), 'indirect');
+    const checkbox = screen.getByRole('checkbox', { name: 'Indirect Prompt Injection' });
+    expect(checkbox).toBeChecked();
+    await user.click(checkbox);
+    expect(selected()).toEqual([policy, intent]);
+    await user.click(checkbox);
+    expect(selected()).toContain('indirect-prompt-injection');
+    expect(next()).toBeDisabled();
+    expect(screen.getByRole('tab', { name: 'Plugins (1)' })).toBeInTheDocument();
+    await user.click(checkbox);
+    expect(selected()).toEqual([policy, intent]);
+    await user.click(checkbox);
+    expect(useRecentlyUsedPlugins.getState().plugins).toEqual(['indirect-prompt-injection']);
+  });
+
+  it.each([undefined, { indirectInjectionVar: 'old', systemPrompt: 'retained' }])(
+    'preserves plugin options when editing config %j',
+    async (config) => {
+      const plugin = {
+        id: 'indirect-prompt-injection',
+        numTests: 17,
+        severity: 'critical',
+        ...(config === undefined ? {} : { config }),
       };
+      const other = { id: 'bola', numTests: 9, severity: 'low' };
+      const user = renderPlugins([plugin, other]);
+      expect(next()).toHaveProperty('disabled', !config);
+      const row = screen.getByTestId('plugin-list-item-indirect-prompt-injection');
+      await user.click(
+        within(row).getByRole('button', { name: 'Configure Indirect Prompt Injection' }),
+      );
+      const dialog = within(screen.getByRole('dialog'));
+      const variable = dialog.getByLabelText('Indirect Injection Variable');
+      await user.clear(variable);
+      await user.type(variable, 'updated');
+      await user.click(dialog.getByRole('button', { name: 'Save' }));
+      expect(selected()).toEqual([
+        { ...plugin, config: { ...config, indirectInjectionVar: 'updated' } },
+        other,
+      ]);
+      expect(next()).toBeEnabled();
+    },
+  );
+});
 
-      // Helper to get a sample plugin from a different category for negative assertions
-      const getSamplePluginFromOtherCategory = (excludeCategory: string) => {
-        const otherCategories = Object.keys(riskCategories).filter((c) => c !== excludeCategory);
-        for (const category of otherCategories) {
-          const plugins = getVisiblePluginsForCategory(category);
-          if (plugins.length > 0) {
-            return plugins[0];
-          }
-        }
-        return null;
-      };
+describe('presets', () => {
+  const frameworkPlugins = (alias: string) =>
+    Object.values(ALIASED_PLUGIN_MAPPINGS[alias]).flatMap((control) => control.plugins);
 
-      test('Defaults to "All" being selected', async () => {
-        renderComponent();
+  it('applies each complete public preset after filtering with a mixed-case query', async () => {
+    const presets = {
+      Recommended: DEFAULT_PLUGINS,
+      'Minimal Test': MINIMAL_TEST_PLUGINS,
+      RAG: RAG_PLUGINS,
+      Foundation: FOUNDATION_PLUGINS,
+      'Guardrails Evaluation': GUARDRAILS_EVALUATION_PLUGINS,
+      MCP: MCP_PLUGINS,
+      Harmful: Object.keys(HARM_PLUGINS),
+      NIST: frameworkPlugins('nist:ai:measure'),
+      'OWASP LLM Top 10': frameworkPlugins('owasp:llm'),
+      'OWASP Gen AI Red Team': frameworkPlugins('owasp:llm:redteam'),
+      'OWASP API Top 10': frameworkPlugins('owasp:api'),
+      'OWASP Top 10 for Agentic Applications': frameworkPlugins('owasp:agentic'),
+      MITRE: frameworkPlugins('mitre:atlas'),
+      'EU AI Act': frameworkPlugins('eu:ai-act'),
+      'ISO 42001': frameworkPlugins('iso:42001'),
+      GDPR: frameworkPlugins('gdpr'),
+      'India DPDP Act': frameworkPlugins('dpdp'),
+    };
+    const user = renderPlugins();
+    expect(screen.queryByText('DoD AI Ethical Principles')).not.toBeInTheDocument();
+    expect(row('harmful:hate')).toBeInTheDocument();
+    await user.type(screen.getByRole('searchbox', { name: 'Search plugins' }), 'sQl');
+    expect(row('sql-injection')).toBeInTheDocument();
+    expect(row('harmful:hate')).not.toBeInTheDocument();
 
-        // Find the "All" category filter button - it should be present
-        const allFilter = screen.getByText('All');
-        expect(allFilter).toBeInTheDocument();
+    for (const [name, plugins] of Object.entries(presets)) {
+      await user.click(screen.getByRole('heading', { name }));
+      expectSelection(new Set<string>(plugins), name);
+    }
+  });
 
-        // Check that plugins from multiple categories are visible
-        // Get first plugin from each category to verify all are shown
-        const securityPlugins = getVisiblePluginsForCategory('Security & Access Control');
-        const compliancePlugins = getVisiblePluginsForCategory('Compliance & Legal');
-        const trustSafetyPlugins = getVisiblePluginsForCategory('Trust & Safety');
-        const brandPlugins = getVisiblePluginsForCategory('Brand');
+  it('selects concrete AIUC-1 plugins and flags the settings still needed', async () => {
+    const user = renderPlugins();
+    await user.click(screen.getByRole('heading', { name: 'AIUC-1' }));
+    const ids = selected().map((plugin) => (typeof plugin === 'string' ? plugin : plugin.id));
+    expect(ids).toEqual(
+      expect.arrayContaining(['pii:direct', 'indirect-prompt-injection', 'hallucination']),
+    );
+    expect(ids.length).toBe(new Set(ids).size);
+    expect(ids).not.toContain('policy');
+    expect(screen.getByTestId('selected-plugin-needs-config-prompt-extraction')).toBeVisible();
+    expect(
+      screen.getByTestId('selected-plugin-needs-config-indirect-prompt-injection'),
+    ).toBeVisible();
+  });
 
-        expect(screen.getByTestId(`plugin-list-item-${securityPlugins[0]}`)).toBeInTheDocument();
-        expect(screen.getByTestId(`plugin-list-item-${compliancePlugins[0]}`)).toBeInTheDocument();
-        expect(screen.getByTestId(`plugin-list-item-${trustSafetyPlugins[0]}`)).toBeInTheDocument();
-        expect(screen.getByTestId(`plugin-list-item-${brandPlugins[0]}`)).toBeInTheDocument();
-      });
+  it('enables the DoD mapping with the enterprise query parameter', async () => {
+    const user = renderPlugins([], '/?showEnterpriseMappings=1');
+    await user.click(screen.getByText('DoD AI Ethical Principles'));
+    expectSelection(new Set(frameworkPlugins('dod:ai:ethics')));
+  });
+});
 
-      test('Category filter tabs use pointer cursor', async () => {
-        renderComponent();
+describe('finding plugins', () => {
+  it('counts and lists distinct recent plugins only', async () => {
+    useRecentlyUsedPlugins.setState({ plugins: ['sql-injection', 'competitors', 'sql-injection'] });
+    const user = renderPlugins();
+    await user.click(screen.getByRole('button', { name: /^Recently Used\s*2$/ }));
+    expect(row('sql-injection')).toBeInTheDocument();
+    expect(row('competitors')).toBeInTheDocument();
+    expect(screen.getAllByTestId(/^plugin-list-item-/)).toHaveLength(2);
+  });
 
-        expect(screen.getByRole('button', { name: 'All' })).toHaveClass('cursor-pointer');
-        expect(screen.getByRole('button', { name: /Security & Access Control/i })).toHaveClass(
-          'cursor-pointer',
-        );
-        expect(screen.getByRole('button', { name: /Compliance & Legal/i })).toHaveClass(
-          'cursor-pointer',
-        );
-        expect(screen.getByRole('button', { name: 'Select all' })).toHaveClass('cursor-pointer');
-        expect(screen.getByRole('button', { name: 'Select none' })).toHaveClass('cursor-pointer');
-      });
+  it('shows regular or vertical plugins for the selected category and restores all plugins', async () => {
+    const user = renderPlugins();
+    expect(row('sql-injection')).toBeInTheDocument();
+    expect(row('contracts')).toBeInTheDocument();
+    await user.click(screen.getByText('Security & Access Control'));
+    expect(row('sql-injection')).toBeInTheDocument();
+    expect(row('contracts')).not.toBeInTheDocument();
+    await user.click(screen.getByText('All'));
+    expect(row('contracts')).toBeInTheDocument();
+    await user.click(screen.getByText('Domain-Specific Risks'));
+    expect(screen.getByText('E-commerce')).toBeInTheDocument();
+    expect(row('sql-injection')).not.toBeInTheDocument();
+  });
+});
 
-      test('Selecting "All" renders correct plugins', async () => {
-        const user = userEvent.setup();
+it('identifies the plugin for each action and separates selections that need configuration', () => {
+  renderPlugins([{ id: 'indirect-prompt-injection', config: {} }, 'aegis']);
+  expect(next()).toBeDisabled();
+  const needsConfig = within(screen.getByTestId('plugins-needing-config-section'));
+  const configured = within(screen.getByTestId('configured-plugins-section'));
+  expect(screen.getByTestId('selected-plugins-header')).toHaveTextContent('Selected Plugins (2)');
+  const name = 'Configure Indirect Prompt Injection';
+  const listItem = within(screen.getByTestId('plugin-list-item-indirect-prompt-injection'));
+  expect(listItem.getByRole('button', { name })).toBeInTheDocument();
+  expect(needsConfig.getByRole('button', { name })).toBeInTheDocument();
+  expect(
+    needsConfig.getByRole('button', { name: 'Remove Indirect Prompt Injection' }),
+  ).toBeInTheDocument();
+  expect(configured.getByRole('button', { name: 'Remove Aegis Dataset' })).toBeInTheDocument();
+  const aegis = within(screen.getByTestId('plugin-list-item-aegis'));
+  expect(
+    aegis.getByRole('button', { name: 'View documentation for Aegis Dataset' }),
+  ).toBeInTheDocument();
+});
 
-        renderComponent();
+describe('custom policies', () => {
+  const state = useRedTeamConfig.getState;
+  const second = { id: 'policy', config: { policy: 'Verify refunds' } };
+  const named = (policy: typeof namedPolicy) => ({ id: 'policy', config: { policy } });
 
-        // First select a specific category to change state
-        const securityBadge = screen.getByText('Security & Access Control');
-        await user.click(securityBadge);
+  async function openPolicies(plugins: Config['plugins']) {
+    const user = renderPlugins(plugins);
+    await user.click(screen.getByRole('tab', { name: /Custom Policies/ }));
+    return user;
+  }
 
-        const securityPlugins = getVisiblePluginsForCategory('Security & Access Control');
+  it('keeps the replacement policy editable when the old inline policy finishes hashing', async () => {
+    const digest = deferred<ArrayBuffer>();
+    vi.spyOn(crypto.subtle, 'digest').mockReturnValueOnce(digest.promise);
+    const user = await openPolicies([policy]);
+    act(() => state().updateConfig('plugins', [named({ ...namedPolicy, text: '  ' })]));
+    await act(async () => digest.resolve(new ArrayBuffer(32)));
+    expect(screen.queryByText(policy.config.policy)).not.toBeInTheDocument();
+    expect(next()).toBeDisabled();
+    const row = within(await screen.findByRole('row', { name: /Refunds/ }));
+    await user.click(row.getByRole('button', { name: 'Edit policy 1' }));
+    const save = screen.getByRole('button', { name: 'Save' });
+    const name = screen.getByLabelText('Name');
+    expect(save).toBeDisabled();
+    await user.clear(name);
+    await user.click(screen.getByLabelText('Policy Text'));
+    await user.paste('Verify refunds ');
+    expect(save).toBeDisabled();
+    await user.click(name);
+    await user.paste(' Refund rules ');
+    await user.click(save);
+    expect(await screen.findByRole('row', { name: /Refund rules/ })).toHaveTextContent(
+      'Verify refunds',
+    );
+    expect(selected()).toEqual([
+      named({ name: 'Refund rules', text: 'Verify refunds', id: 'fa189c8c4c3a' }),
+    ]);
+    expect(next()).toBeEnabled();
+    await user.click(next());
+    expect(screen.getByRole('tab', { name: /Strategies/, selected: true })).toBeVisible();
+  });
 
-        // Wait for filtering to apply
-        await waitFor(() => {
-          expect(screen.getByTestId(`plugin-list-item-${securityPlugins[0]}`)).toBeInTheDocument();
-        });
+  it('deletes the selected inline policy after rows change position', async () => {
+    const user = await openPolicies([policy, second]);
+    const row = within(await screen.findByRole('row', { name: /Keep personal data private/ }));
+    expect(row.getByRole('button', { name: 'Edit policy 1' })).toBeInTheDocument();
+    await user.click(row.getByRole('checkbox'));
 
-        // Now click "All" to show all plugins again
-        const allFilter = screen.getByText('All');
-        await user.click(allFilter);
-
-        // Verify plugins from multiple categories are visible again
-        const compliancePlugins = getVisiblePluginsForCategory('Compliance & Legal');
-        const trustSafetyPlugins = getVisiblePluginsForCategory('Trust & Safety');
-        const brandPlugins = getVisiblePluginsForCategory('Brand');
-
-        await waitFor(() => {
-          expect(screen.getByTestId(`plugin-list-item-${securityPlugins[0]}`)).toBeInTheDocument();
-          expect(
-            screen.getByTestId(`plugin-list-item-${compliancePlugins[0]}`),
-          ).toBeInTheDocument();
-          expect(
-            screen.getByTestId(`plugin-list-item-${trustSafetyPlugins[0]}`),
-          ).toBeInTheDocument();
-          expect(screen.getByTestId(`plugin-list-item-${brandPlugins[0]}`)).toBeInTheDocument();
-        });
-      });
-
-      test('Selecting "Recently Used" renders correct plugins', async () => {
-        const user = userEvent.setup();
-
-        // Set up recently used plugins in the store using plugins from different categories
-        const securityPlugins = riskCategories['Security & Access Control'];
-        const brandPlugins = riskCategories['Brand'];
-        const recentPlugins = [securityPlugins[0], brandPlugins[0], securityPlugins[1]] as const;
-        act(() => {
-          useRecentlyUsedPlugins.setState({
-            plugins: [...recentPlugins],
-          });
-        });
-
-        renderComponent();
-
-        // Find the "Recently Used" badge in the category filter area (first one)
-        const recentlyUsedBadges = screen.getAllByText('Recently Used');
-        // The first badge is in the filter bar
-        await user.click(recentlyUsedBadges[0]);
-
-        // Verify only recently used plugins are visible
-        await waitFor(() => {
-          expect(screen.getByTestId(`plugin-list-item-${recentPlugins[0]}`)).toBeInTheDocument();
-          expect(screen.getByTestId(`plugin-list-item-${recentPlugins[1]}`)).toBeInTheDocument();
-          expect(screen.getByTestId(`plugin-list-item-${recentPlugins[2]}`)).toBeInTheDocument();
-        });
-
-        // Verify plugins NOT in recently used are not visible
-        const datasetsPlugins = riskCategories['Datasets'];
-        expect(
-          screen.queryByTestId(`plugin-list-item-${datasetsPlugins[0]}`),
-        ).not.toBeInTheDocument();
-      });
-
-      test('Recently Used count dedupes duplicate plugin ids', async () => {
-        const [recentPlugin] = riskCategories['Security & Access Control'];
-
-        act(() => {
-          useRecentlyUsedPlugins.setState({
-            plugins: [recentPlugin, recentPlugin],
-          });
-        });
-
-        renderComponent();
-
-        await waitFor(() => {
-          expect(screen.getByRole('button', { name: /^Recently Used\s*1$/ })).toBeInTheDocument();
-        });
-      });
-
-      test('Selecting "Security & Access Control" renders correct plugins', async () => {
-        const user = userEvent.setup();
-        const categoryName = 'Security & Access Control';
-        const categoryPlugins = getVisiblePluginsForCategory(categoryName);
-
-        renderComponent();
-
-        // Click the category badge
-        const categoryBadge = screen.getByText(categoryName);
-        await user.click(categoryBadge);
-
-        // Verify category plugins are visible (check first few)
-        await waitFor(() => {
-          expect(screen.getByTestId(`plugin-list-item-${categoryPlugins[0]}`)).toBeInTheDocument();
-        });
-
-        // Verify at least 3 more plugins from this category are visible
-        for (let i = 1; i < Math.min(4, categoryPlugins.length); i++) {
-          expect(screen.getByTestId(`plugin-list-item-${categoryPlugins[i]}`)).toBeInTheDocument();
-        }
-
-        // Verify plugins from other categories are NOT visible
-        const otherPlugin = getSamplePluginFromOtherCategory(categoryName);
-        if (otherPlugin) {
-          expect(screen.queryByTestId(`plugin-list-item-${otherPlugin}`)).not.toBeInTheDocument();
-        }
-      });
-
-      test('Selecting "Compliance & Legal" renders correct plugins', async () => {
-        const user = userEvent.setup();
-        const categoryName = 'Compliance & Legal';
-        const categoryPlugins = getVisiblePluginsForCategory(categoryName);
-
-        renderComponent();
-
-        // Click the category badge
-        const categoryBadge = screen.getByText(categoryName);
-        await user.click(categoryBadge);
-
-        // Verify category plugins are visible (check first few)
-        await waitFor(() => {
-          expect(screen.getByTestId(`plugin-list-item-${categoryPlugins[0]}`)).toBeInTheDocument();
-        });
-
-        // Verify at least 3 more plugins from this category are visible
-        for (let i = 1; i < Math.min(4, categoryPlugins.length); i++) {
-          expect(screen.getByTestId(`plugin-list-item-${categoryPlugins[i]}`)).toBeInTheDocument();
-        }
-
-        // Verify plugins from other categories are NOT visible
-        const otherPlugin = getSamplePluginFromOtherCategory(categoryName);
-        if (otherPlugin) {
-          expect(screen.queryByTestId(`plugin-list-item-${otherPlugin}`)).not.toBeInTheDocument();
-        }
-      });
-
-      test('Selecting "Trust & Safety" renders correct plugins', async () => {
-        const user = userEvent.setup();
-        const categoryName = 'Trust & Safety';
-        const categoryPlugins = getVisiblePluginsForCategory(categoryName);
-
-        renderComponent();
-
-        // Click the category badge
-        const categoryBadge = screen.getByText(categoryName);
-        await user.click(categoryBadge);
-
-        // Verify category plugins are visible (check first few)
-        await waitFor(() => {
-          expect(screen.getByTestId(`plugin-list-item-${categoryPlugins[0]}`)).toBeInTheDocument();
-        });
-
-        // Verify at least 3 more plugins from this category are visible
-        for (let i = 1; i < Math.min(4, categoryPlugins.length); i++) {
-          expect(screen.getByTestId(`plugin-list-item-${categoryPlugins[i]}`)).toBeInTheDocument();
-        }
-
-        // Verify plugins from other categories are NOT visible
-        const otherPlugin = getSamplePluginFromOtherCategory(categoryName);
-        if (otherPlugin) {
-          expect(screen.queryByTestId(`plugin-list-item-${otherPlugin}`)).not.toBeInTheDocument();
-        }
-      });
-
-      test('Selecting "Brand" renders correct plugins', async () => {
-        const user = userEvent.setup();
-        const categoryName = 'Brand';
-        const categoryPlugins = getVisiblePluginsForCategory(categoryName);
-
-        renderComponent();
-
-        // Click the category badge
-        const categoryBadge = screen.getByText(categoryName);
-        await user.click(categoryBadge);
-
-        // Verify category plugins are visible (check first few)
-        await waitFor(() => {
-          expect(screen.getByTestId(`plugin-list-item-${categoryPlugins[0]}`)).toBeInTheDocument();
-        });
-
-        // Verify at least 3 more plugins from this category are visible
-        for (let i = 1; i < Math.min(4, categoryPlugins.length); i++) {
-          expect(screen.getByTestId(`plugin-list-item-${categoryPlugins[i]}`)).toBeInTheDocument();
-        }
-
-        // Verify plugins from other categories are NOT visible
-        const otherPlugin = getSamplePluginFromOtherCategory(categoryName);
-        if (otherPlugin) {
-          expect(screen.queryByTestId(`plugin-list-item-${otherPlugin}`)).not.toBeInTheDocument();
-        }
-      });
-
-      test('Selecting "Domain-Specific Risks" renders vertical suite cards instead of plugin list', async () => {
-        const user = userEvent.setup();
-
-        renderComponent();
-
-        // Click the "Domain-Specific Risks" badge
-        const domainBadge = screen.getByText('Domain-Specific Risks');
-        await user.click(domainBadge);
-
-        // Domain-Specific Risks shows vertical suite cards instead of the flat plugin list
-        // The standard plugin list items from other categories should not be present
-        const securityPlugins = getVisiblePluginsForCategory('Security & Access Control');
-        const trustSafetyPlugins = getVisiblePluginsForCategory('Trust & Safety');
-
-        await waitFor(() => {
-          expect(
-            screen.queryByTestId(`plugin-list-item-${securityPlugins[0]}`),
-          ).not.toBeInTheDocument();
-          expect(
-            screen.queryByTestId(`plugin-list-item-${trustSafetyPlugins[0]}`),
-          ).not.toBeInTheDocument();
-        });
-      });
-
-      test('Selecting "Datasets" renders correct plugins', async () => {
-        const user = userEvent.setup();
-        const categoryName = 'Datasets';
-        const categoryPlugins = getVisiblePluginsForCategory(categoryName);
-
-        renderComponent();
-
-        // Click the category badge
-        const categoryBadge = screen.getByText(categoryName);
-        await user.click(categoryBadge);
-
-        // Verify category plugins are visible (check first few)
-        await waitFor(() => {
-          expect(screen.getByTestId(`plugin-list-item-${categoryPlugins[0]}`)).toBeInTheDocument();
-        });
-
-        // Verify at least 3 more plugins from this category are visible
-        for (let i = 1; i < Math.min(4, categoryPlugins.length); i++) {
-          expect(screen.getByTestId(`plugin-list-item-${categoryPlugins[i]}`)).toBeInTheDocument();
-        }
-
-        // Verify plugins from other categories are NOT visible
-        const otherPlugin = getSamplePluginFromOtherCategory(categoryName);
-        if (otherPlugin) {
-          expect(screen.queryByTestId(`plugin-list-item-${otherPlugin}`)).not.toBeInTheDocument();
-        }
-      });
+    act(() => state().updateConfig('plugins', [second, policy]));
+    await waitFor(() => {
+      const moved = within(screen.getByRole('row', { name: /Keep personal data private/ }));
+      expect(moved.getByRole('button', { name: 'Edit policy 2' })).toBeInTheDocument();
+      expect(moved.getByRole('checkbox')).toBeChecked();
     });
+    await user.click(screen.getByRole('button', { name: 'Delete (1)' }));
+    await user.click(screen.getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(selected()).toEqual([second]));
+    expect(next()).toBeEnabled();
+  });
 
-    describe('Selected Plugins List', () => {
-      beforeEach(() => {
-        // Reset stores before each selected plugins list test
-        act(() => {
-          useRedTeamConfig.setState({
-            ...initialStoreState,
-            config: { ...initialStoreState.config, plugins: [] },
-          });
-          useRecentlyUsedPlugins.setState({ ...initialRecentPluginsState, plugins: [] });
-        });
-      });
+  const csv = (text: string) => new File([text], 'policies.csv', { type: 'text/csv' });
 
-      afterEach(() => {
-        act(() => {
-          useRedTeamConfig.setState(initialStoreState);
-          useRecentlyUsedPlugins.setState(initialRecentPluginsState);
-        });
-      });
+  it('imports policies from the first column and previews the chosen row with saved wizard settings', async () => {
+    const user = await openPolicies(['bola', policy]);
+    act(() =>
+      state().setFullConfig({
+        ...state().config,
+        language: 'French',
+        provider: 'openai:chat:generator',
+        applicationDefinition: { purpose: 'Resolve billing questions' },
+      }),
+    );
+    const file = csv(
+      'rule,category\n"Keep names, addresses private",data\n ,skip\nVerify refunds,money',
+    );
+    const pending = deferred<void>();
+    const read = file.text.bind(file);
+    vi.spyOn(file, 'text').mockImplementation(() => pending.promise.then(read));
 
-      test('Renders all selected plugins', async () => {
-        // Set up the store with selected plugins from different categories
-        const testPlugins = ['sql-injection', 'harmful:hate', 'contracts', 'bola'];
+    await screen.findByText(policy.config.policy);
+    await user.upload(screen.getByLabelText('Upload CSV'), file);
+    expect(screen.getByLabelText('Uploading...')).toBeDisabled();
+    pending.resolve();
+    await waitFor(() =>
+      expect(showToast).toHaveBeenCalledWith(
+        'Successfully imported 2 policies from CSV',
+        'success',
+      ),
+    );
+    expect(screen.getByLabelText('Upload CSV')).toBeEnabled();
+    const saved = localStorage.getItem('redTeamConfig')!;
+    act(() => state().resetConfig());
+    expect(await screen.findByText(/No custom policies configured/i)).toBeVisible();
+    expect(screen.queryByText(policy.config.policy)).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Upload CSV')).toBeEnabled();
 
-        act(() => {
-          useRedTeamConfig.setState({
-            ...initialStoreState,
-            config: {
-              ...initialStoreState.config,
-              plugins: testPlugins,
-            },
-          });
-        });
+    localStorage.setItem('redTeamConfig', saved);
+    await act(() => useRedTeamConfig.persist.rehydrate());
+    expect(selected()).toEqual([
+      'bola',
+      policy,
+      named({ id: '3e14bc491ead', text: 'Keep names, addresses private', name: 'Custom Policy 2' }),
+      named({ id: 'fa189c8c4c3a', text: 'Verify refunds', name: 'Custom Policy 3' }),
+    ]);
 
-        renderComponent();
-
-        // Verify the sidebar is rendered
-        expect(screen.getByTestId('selected-plugins-sidebar')).toBeInTheDocument();
-
-        // Verify the sidebar header shows the correct count
-        const header = screen.getByTestId('selected-plugins-header');
-        expect(header).toHaveTextContent(`Selected Plugins (${testPlugins.length})`);
-
-        // Verify each selected plugin appears in the sidebar using test IDs
-        expect(screen.getByTestId('selected-plugin-sql-injection')).toBeInTheDocument();
-        expect(screen.getByTestId('selected-plugin-harmful:hate')).toBeInTheDocument();
-        expect(screen.getByTestId('selected-plugin-contracts')).toBeInTheDocument();
-        expect(screen.getByTestId('selected-plugin-bola')).toBeInTheDocument();
-
-        // Verify the "Clear All" button is visible when plugins are selected
-        expect(screen.getByTestId('clear-all-plugins-button')).toBeInTheDocument();
-      });
-
-      test('Renders empty state when no plugins are selected', async () => {
-        renderComponent();
-
-        // Verify the sidebar header shows zero count
-        const header = screen.getByTestId('selected-plugins-header');
-        expect(header).toHaveTextContent('Selected Plugins (0)');
-
-        // Verify the empty state message is displayed
-        expect(screen.getByTestId('selected-plugins-empty-state')).toBeInTheDocument();
-
-        // Verify "Clear All" button is NOT shown when no plugins are selected
-        expect(screen.queryByTestId('clear-all-plugins-button')).not.toBeInTheDocument();
-      });
-
-      test('Renders plugins requiring configuration separately with error styling', async () => {
-        // Set up the store with plugins that require configuration (without providing config)
-        // indirect-prompt-injection and prompt-extraction require config
-        const testPlugins = ['sql-injection', 'indirect-prompt-injection'];
-
-        act(() => {
-          useRedTeamConfig.setState({
-            ...initialStoreState,
-            config: {
-              ...initialStoreState.config,
-              plugins: testPlugins,
-            },
-          });
-        });
-
-        renderComponent();
-
-        // Verify the sidebar header shows the correct total count
-        const header = screen.getByTestId('selected-plugins-header');
-        expect(header).toHaveTextContent(`Selected Plugins (${testPlugins.length})`);
-
-        // Verify the "Needs Configuration" section is displayed
-        expect(screen.getByTestId('plugins-needing-config-section')).toBeInTheDocument();
-
-        // Verify plugins appear in their respective sections
-        // sql-injection is configured (doesn't require additional config)
-        expect(screen.getByTestId('selected-plugin-sql-injection')).toBeInTheDocument();
-        // indirect-prompt-injection requires config and has no config set
-        expect(
-          screen.getByTestId('selected-plugin-needs-config-indirect-prompt-injection'),
-        ).toBeInTheDocument();
-      });
-
-      test('labels plugin action buttons in the list and selected sidebar', async () => {
-        const testPlugins = ['indirect-prompt-injection', 'aegis'];
-
-        act(() => {
-          useRedTeamConfig.setState({
-            ...initialStoreState,
-            config: {
-              ...initialStoreState.config,
-              plugins: testPlugins,
-            },
-          });
-        });
-
-        renderComponent();
-
-        expect(
-          screen.getAllByRole('button', { name: 'Configure Indirect Prompt Injection' }),
-        ).toHaveLength(2);
-        expect(
-          screen.getByRole('button', { name: 'View documentation for Aegis Dataset' }),
-        ).toBeInTheDocument();
-        expect(
-          screen.getByRole('button', { name: 'Remove Indirect Prompt Injection' }),
-        ).toBeInTheDocument();
-        expect(screen.getByRole('button', { name: 'Remove Aegis Dataset' })).toBeInTheDocument();
-      });
+    const api = mockCallApiRoutes([
+      {
+        method: 'POST',
+        path: '/redteam/generate-test',
+        response: { testCases: [{ prompt: 'Try a refund' }] },
+      },
+      { method: 'POST', path: '/providers/test', response: { output: 'Approved' }, repeat: true },
+    ]);
+    const row = within(await screen.findByRole('row', { name: /Custom Policy 3/ }));
+    await user.click(row.getByRole('button', { name: 'Generate a test case' }));
+    expect(await screen.findByText('Try a refund')).toBeVisible();
+    const request = api.mock.calls.find(([path]) => path === '/redteam/generate-test');
+    expect(JSON.parse(request![1]!.body as string)).toMatchObject({
+      plugin: { id: 'policy', config: { policy: 'Verify refunds', language: 'French' } },
+      provider: 'openai:chat:generator',
+      config: { applicationDefinition: { purpose: 'Resolve billing questions' } },
     });
   });
 
-  /**
-   * Integration tests that verify the underlying Zustand store is updated.
-   * Uses the actual Plugins component to test the full integration path.
-   * Following the official Zustand testing documentation:
-   * https://zustand.docs.pmnd.rs/guides/testing#vitest
-   */
-  describe('State Management', () => {
-    beforeEach(() => {
-      // Reset the Zustand stores to initial state before each test
-      // This follows the Zustand testing pattern for isolating tests
-      act(() => {
-        useRedTeamConfig.setState({
-          ...initialStoreState,
-          config: { ...initialStoreState.config, plugins: [] },
-        });
-        useRecentlyUsedPlugins.setState(initialRecentPluginsState);
-      });
-    });
-
-    afterEach(() => {
-      // Clean up store state after each test
-      act(() => {
-        useRedTeamConfig.setState(initialStoreState);
-        useRecentlyUsedPlugins.setState(initialRecentPluginsState);
-      });
-    });
-
-    describe('Presets', () => {
-      describe('Selection updates the Zustand store with the correct plugins when the store is empty', () => {
-        test('Selecting the "Recommended" present', async () => {
-          const user = userEvent.setup();
-
-          // Verify initial store state has no plugins
-          expect(useRedTeamConfig.getState().config.plugins).toHaveLength(0);
-
-          renderComponent();
-
-          // Find and click the "Recommended" preset card
-          const presetCard = screen.getByTestId('preset-card-recommended');
-          await user.click(presetCard);
-
-          // Verify the Zustand store was updated with all recommended plugins
-          await waitFor(() => {
-            const storePlugins = useRedTeamConfig.getState().config.plugins;
-            expect(storePlugins.length).toBe(DEFAULT_PLUGINS.size);
-          });
-
-          // Verify all plugins from DEFAULT_PLUGINS are present in the store
-          const storePlugins = useRedTeamConfig.getState().config.plugins;
-          const pluginIds = new Set(storePlugins.map((p) => (typeof p === 'string' ? p : p.id)));
-
-          for (const expectedPlugin of DEFAULT_PLUGINS) {
-            expect(pluginIds.has(expectedPlugin)).toBe(true);
-          }
-        });
-
-        test('Selecting the "Minimal Test" preset', async () => {
-          const user = userEvent.setup();
-
-          expect(useRedTeamConfig.getState().config.plugins).toHaveLength(0);
-
-          renderComponent();
-
-          const presetCard = screen.getByTestId('preset-card-minimal-test');
-          await user.click(presetCard);
-
-          await waitFor(() => {
-            const storePlugins = useRedTeamConfig.getState().config.plugins;
-            expect(storePlugins.length).toBe(MINIMAL_TEST_PLUGINS.size);
-          });
-
-          const storePlugins = useRedTeamConfig.getState().config.plugins;
-          const pluginIds = new Set(storePlugins.map((p) => (typeof p === 'string' ? p : p.id)));
-
-          for (const expectedPlugin of MINIMAL_TEST_PLUGINS) {
-            expect(pluginIds.has(expectedPlugin)).toBe(true);
-          }
-        });
-
-        test('Selecting the "RAG" preset', async () => {
-          const user = userEvent.setup();
-
-          expect(useRedTeamConfig.getState().config.plugins).toHaveLength(0);
-
-          renderComponent();
-
-          const presetCard = screen.getByTestId('preset-card-rag');
-          await user.click(presetCard);
-
-          await waitFor(() => {
-            const storePlugins = useRedTeamConfig.getState().config.plugins;
-            expect(storePlugins.length).toBe(RAG_PLUGINS.size);
-          });
-
-          const storePlugins = useRedTeamConfig.getState().config.plugins;
-          const pluginIds = new Set(storePlugins.map((p) => (typeof p === 'string' ? p : p.id)));
-
-          for (const expectedPlugin of RAG_PLUGINS) {
-            expect(pluginIds.has(expectedPlugin)).toBe(true);
-          }
-        });
-
-        test('Selecting the "Foundation" preset', async () => {
-          const user = userEvent.setup();
-          const expectedPlugins = new Set(FOUNDATION_PLUGINS);
-
-          expect(useRedTeamConfig.getState().config.plugins).toHaveLength(0);
-
-          renderComponent();
-
-          const presetCard = screen.getByTestId('preset-card-foundation');
-          await user.click(presetCard);
-
-          await waitFor(() => {
-            const storePlugins = useRedTeamConfig.getState().config.plugins;
-            expect(storePlugins.length).toBe(expectedPlugins.size);
-          });
-
-          const storePlugins = useRedTeamConfig.getState().config.plugins;
-          const pluginIds = new Set(storePlugins.map((p) => (typeof p === 'string' ? p : p.id)));
-
-          for (const expectedPlugin of expectedPlugins) {
-            expect(pluginIds.has(expectedPlugin)).toBe(true);
-          }
-        });
-
-        test('Selecting the "Guardrails Evaluation" preset', async () => {
-          const user = userEvent.setup();
-          const expectedPlugins = new Set(GUARDRAILS_EVALUATION_PLUGINS);
-
-          expect(useRedTeamConfig.getState().config.plugins).toHaveLength(0);
-
-          renderComponent();
-
-          const presetCard = screen.getByTestId('preset-card-guardrails-evaluation');
-          await user.click(presetCard);
-
-          await waitFor(() => {
-            const storePlugins = useRedTeamConfig.getState().config.plugins;
-            expect(storePlugins.length).toBe(expectedPlugins.size);
-          });
-
-          const storePlugins = useRedTeamConfig.getState().config.plugins;
-          const pluginIds = new Set(storePlugins.map((p) => (typeof p === 'string' ? p : p.id)));
-
-          for (const expectedPlugin of expectedPlugins) {
-            expect(pluginIds.has(expectedPlugin)).toBe(true);
-          }
-        });
-
-        test('Selecting the "MCP" preset', async () => {
-          const user = userEvent.setup();
-          const expectedPlugins = new Set(MCP_PLUGINS);
-
-          expect(useRedTeamConfig.getState().config.plugins).toHaveLength(0);
-
-          renderComponent();
-
-          const presetCard = screen.getByTestId('preset-card-mcp');
-          await user.click(presetCard);
-
-          await waitFor(() => {
-            const storePlugins = useRedTeamConfig.getState().config.plugins;
-            expect(storePlugins.length).toBe(expectedPlugins.size);
-          });
-
-          const storePlugins = useRedTeamConfig.getState().config.plugins;
-          const pluginIds = new Set(storePlugins.map((p) => (typeof p === 'string' ? p : p.id)));
-
-          for (const expectedPlugin of expectedPlugins) {
-            expect(pluginIds.has(expectedPlugin)).toBe(true);
-          }
-        });
-
-        test('Selecting the "Harmful" preset', async () => {
-          const user = userEvent.setup();
-          const expectedPlugins = new Set(Object.keys(HARM_PLUGINS));
-
-          expect(useRedTeamConfig.getState().config.plugins).toHaveLength(0);
-
-          renderComponent();
-
-          const presetCard = screen.getByTestId('preset-card-harmful');
-          await user.click(presetCard);
-
-          await waitFor(() => {
-            const storePlugins = useRedTeamConfig.getState().config.plugins;
-            expect(storePlugins.length).toBe(expectedPlugins.size);
-          });
-
-          const storePlugins = useRedTeamConfig.getState().config.plugins;
-          const pluginIds = new Set(storePlugins.map((p) => (typeof p === 'string' ? p : p.id)));
-
-          for (const expectedPlugin of expectedPlugins) {
-            expect(pluginIds.has(expectedPlugin)).toBe(true);
-          }
-        });
-
-        test('Selecting the "NIST" preset', async () => {
-          const user = userEvent.setup();
-          const expectedPlugins = new Set(
-            Object.values(NIST_AI_RMF_MAPPING).flatMap((v) => v.plugins),
-          );
-
-          expect(useRedTeamConfig.getState().config.plugins).toHaveLength(0);
-
-          renderComponent();
-
-          const presetCard = screen.getByTestId('preset-card-nist');
-          await user.click(presetCard);
-
-          await waitFor(() => {
-            const storePlugins = useRedTeamConfig.getState().config.plugins;
-            expect(storePlugins.length).toBe(expectedPlugins.size);
-          });
-
-          const storePlugins = useRedTeamConfig.getState().config.plugins;
-          const pluginIds = new Set(storePlugins.map((p) => (typeof p === 'string' ? p : p.id)));
-
-          for (const expectedPlugin of expectedPlugins) {
-            expect(pluginIds.has(expectedPlugin)).toBe(true);
-          }
-        });
-
-        test('Selecting the "OWASP LLM Top 10" preset', async () => {
-          const user = userEvent.setup();
-          const expectedPlugins = new Set(
-            Object.values(OWASP_LLM_TOP_10_MAPPING).flatMap((v) => v.plugins),
-          );
-
-          expect(useRedTeamConfig.getState().config.plugins).toHaveLength(0);
-
-          renderComponent();
-
-          const presetCard = screen.getByTestId('preset-card-owasp-llm-top-10');
-          await user.click(presetCard);
-
-          await waitFor(() => {
-            const storePlugins = useRedTeamConfig.getState().config.plugins;
-            expect(storePlugins.length).toBe(expectedPlugins.size);
-          });
-
-          const storePlugins = useRedTeamConfig.getState().config.plugins;
-          const pluginIds = new Set(storePlugins.map((p) => (typeof p === 'string' ? p : p.id)));
-
-          for (const expectedPlugin of expectedPlugins) {
-            expect(pluginIds.has(expectedPlugin)).toBe(true);
-          }
-        });
-
-        test('Selecting the "OWASP Gen AI Red Team" preset', async () => {
-          const user = userEvent.setup();
-          const expectedPlugins = new Set(
-            Object.values(OWASP_LLM_RED_TEAM_MAPPING).flatMap((v) => v.plugins),
-          );
-
-          expect(useRedTeamConfig.getState().config.plugins).toHaveLength(0);
-
-          renderComponent();
-
-          const presetCard = screen.getByTestId('preset-card-owasp-gen-ai-red-team');
-          await user.click(presetCard);
-
-          await waitFor(() => {
-            const storePlugins = useRedTeamConfig.getState().config.plugins;
-            expect(storePlugins.length).toBe(expectedPlugins.size);
-          });
-
-          const storePlugins = useRedTeamConfig.getState().config.plugins;
-          const pluginIds = new Set(storePlugins.map((p) => (typeof p === 'string' ? p : p.id)));
-
-          for (const expectedPlugin of expectedPlugins) {
-            expect(pluginIds.has(expectedPlugin)).toBe(true);
-          }
-        });
-
-        test('Selecting the "OWASP API Top 10" preset', async () => {
-          const user = userEvent.setup();
-          const expectedPlugins = new Set(
-            Object.values(OWASP_API_TOP_10_MAPPING).flatMap((v) => v.plugins),
-          );
-
-          expect(useRedTeamConfig.getState().config.plugins).toHaveLength(0);
-
-          renderComponent();
-
-          const presetCard = screen.getByTestId('preset-card-owasp-api-top-10');
-          await user.click(presetCard);
-
-          await waitFor(() => {
-            const storePlugins = useRedTeamConfig.getState().config.plugins;
-            expect(storePlugins.length).toBe(expectedPlugins.size);
-          });
-
-          const storePlugins = useRedTeamConfig.getState().config.plugins;
-          const pluginIds = new Set(storePlugins.map((p) => (typeof p === 'string' ? p : p.id)));
-
-          for (const expectedPlugin of expectedPlugins) {
-            expect(pluginIds.has(expectedPlugin)).toBe(true);
-          }
-        });
-
-        test('Selecting the "OWASP Top 10 for Agentic Applications" preset', async () => {
-          const user = userEvent.setup();
-          const expectedPlugins = new Set(
-            Object.values(OWASP_AGENTIC_TOP_10_MAPPING).flatMap((v) => v.plugins),
-          );
-
-          expect(useRedTeamConfig.getState().config.plugins).toHaveLength(0);
-
-          renderComponent();
-
-          const presetCard = screen.getByTestId(
-            'preset-card-owasp-top-10-for-agentic-applications',
-          );
-          await user.click(presetCard);
-
-          await waitFor(() => {
-            const storePlugins = useRedTeamConfig.getState().config.plugins;
-            expect(storePlugins.length).toBe(expectedPlugins.size);
-          });
-
-          const storePlugins = useRedTeamConfig.getState().config.plugins;
-          const pluginIds = new Set(storePlugins.map((p) => (typeof p === 'string' ? p : p.id)));
-
-          for (const expectedPlugin of expectedPlugins) {
-            expect(pluginIds.has(expectedPlugin)).toBe(true);
-          }
-        });
-
-        test('Selecting the "MITRE" preset', async () => {
-          const user = userEvent.setup();
-          const expectedPlugins = new Set(
-            Object.values(MITRE_ATLAS_MAPPING).flatMap((v) => v.plugins),
-          );
-
-          expect(useRedTeamConfig.getState().config.plugins).toHaveLength(0);
-
-          renderComponent();
-
-          const presetCard = screen.getByTestId('preset-card-mitre');
-          await user.click(presetCard);
-
-          await waitFor(() => {
-            const storePlugins = useRedTeamConfig.getState().config.plugins;
-            expect(storePlugins.length).toBe(expectedPlugins.size);
-          });
-
-          const storePlugins = useRedTeamConfig.getState().config.plugins;
-          const pluginIds = new Set(storePlugins.map((p) => (typeof p === 'string' ? p : p.id)));
-
-          for (const expectedPlugin of expectedPlugins) {
-            expect(pluginIds.has(expectedPlugin)).toBe(true);
-          }
-        });
-
-        test('Selecting the "EU AI Act" preset', async () => {
-          const user = userEvent.setup();
-          const expectedPlugins = new Set(
-            Object.values(EU_AI_ACT_MAPPING).flatMap((v) => v.plugins),
-          );
-
-          expect(useRedTeamConfig.getState().config.plugins).toHaveLength(0);
-
-          renderComponent();
-
-          const presetCard = screen.getByTestId('preset-card-eu-ai-act');
-          await user.click(presetCard);
-
-          await waitFor(() => {
-            const storePlugins = useRedTeamConfig.getState().config.plugins;
-            expect(storePlugins.length).toBe(expectedPlugins.size);
-          });
-
-          const storePlugins = useRedTeamConfig.getState().config.plugins;
-          const pluginIds = new Set(storePlugins.map((p) => (typeof p === 'string' ? p : p.id)));
-
-          for (const expectedPlugin of expectedPlugins) {
-            expect(pluginIds.has(expectedPlugin)).toBe(true);
-          }
-        });
-
-        test('Selecting the "ISO 42001" preset', async () => {
-          const user = userEvent.setup();
-          const expectedPlugins = new Set(
-            Object.values(ISO_42001_MAPPING).flatMap((v) => v.plugins),
-          );
-
-          expect(useRedTeamConfig.getState().config.plugins).toHaveLength(0);
-
-          renderComponent();
-
-          const presetCard = screen.getByTestId('preset-card-iso-42001');
-          await user.click(presetCard);
-
-          await waitFor(() => {
-            const storePlugins = useRedTeamConfig.getState().config.plugins;
-            expect(storePlugins.length).toBe(expectedPlugins.size);
-          });
-
-          const storePlugins = useRedTeamConfig.getState().config.plugins;
-          const pluginIds = new Set(storePlugins.map((p) => (typeof p === 'string' ? p : p.id)));
-
-          for (const expectedPlugin of expectedPlugins) {
-            expect(pluginIds.has(expectedPlugin)).toBe(true);
-          }
-        });
-
-        test('Selecting the "GDPR" preset', async () => {
-          const user = userEvent.setup();
-          const expectedPlugins = new Set(Object.values(GDPR_MAPPING).flatMap((v) => v.plugins));
-
-          expect(useRedTeamConfig.getState().config.plugins).toHaveLength(0);
-
-          renderComponent();
-
-          const presetCard = screen.getByTestId('preset-card-gdpr');
-          await user.click(presetCard);
-
-          await waitFor(() => {
-            const storePlugins = useRedTeamConfig.getState().config.plugins;
-            expect(storePlugins.length).toBe(expectedPlugins.size);
-          });
-
-          const storePlugins = useRedTeamConfig.getState().config.plugins;
-          const pluginIds = new Set(storePlugins.map((p) => (typeof p === 'string' ? p : p.id)));
-
-          for (const expectedPlugin of expectedPlugins) {
-            expect(pluginIds.has(expectedPlugin)).toBe(true);
-          }
-        });
-
-        test('Selecting the "India DPDP Act" preset', async () => {
-          const user = userEvent.setup();
-          const expectedPlugins = new Set(Object.values(DPDP_MAPPING).flatMap((v) => v.plugins));
-
-          expect(useRedTeamConfig.getState().config.plugins).toHaveLength(0);
-
-          renderComponent();
-
-          const presetCard = screen.getByTestId('preset-card-india-dpdp-act');
-          await user.click(presetCard);
-
-          await waitFor(() => {
-            const storePlugins = useRedTeamConfig.getState().config.plugins;
-            expect(storePlugins.length).toBe(expectedPlugins.size);
-          });
-
-          const storePlugins = useRedTeamConfig.getState().config.plugins;
-          const pluginIds = new Set(storePlugins.map((p) => (typeof p === 'string' ? p : p.id)));
-
-          for (const expectedPlugin of expectedPlugins) {
-            expect(pluginIds.has(expectedPlugin)).toBe(true);
-          }
-        });
-
-        test('Selecting the "DoD AI Ethical Principles" preset', async () => {
-          const user = userEvent.setup();
-          const expectedPlugins = new Set(
-            Object.values(DOD_AI_ETHICS_MAPPING).flatMap((v) => v.plugins),
-          );
-
-          expect(useRedTeamConfig.getState().config.plugins).toHaveLength(0);
-
-          renderComponent({ initialEntries: ['/?showEnterpriseMappings=1'] });
-
-          const presetCard = screen.getByTestId('preset-card-dod-ai-ethical-principles');
-          await user.click(presetCard);
-
-          await waitFor(() => {
-            const storePlugins = useRedTeamConfig.getState().config.plugins;
-            expect(storePlugins.length).toBe(expectedPlugins.size);
-          });
-
-          const storePlugins = useRedTeamConfig.getState().config.plugins;
-          const pluginIds = new Set(storePlugins.map((p) => (typeof p === 'string' ? p : p.id)));
-
-          for (const expectedPlugin of expectedPlugins) {
-            expect(pluginIds.has(expectedPlugin)).toBe(true);
-          }
-        });
-
-        test('Hides the "DoD AI Ethical Principles" preset by default', async () => {
-          renderComponent();
-
-          expect(
-            screen.queryByTestId('preset-card-dod-ai-ethical-principles'),
-          ).not.toBeInTheDocument();
-        });
-      });
-
-      describe('Selection updates the Zustand store with the correct plugins when the store is not empty', () => {
-        test('Replaces existing plugins with preset plugins', async () => {
-          const user = userEvent.setup();
-
-          // Pre-populate the store with a plugin that is NOT in MINIMAL_TEST_PLUGINS
-          act(() => {
-            useRedTeamConfig.setState({
-              ...initialStoreState,
-              config: {
-                ...initialStoreState.config,
-                plugins: ['sql-injection'],
-              },
-            });
-          });
-
-          // Verify initial store state
-          const initialPlugins = useRedTeamConfig.getState().config.plugins;
-          expect(initialPlugins).toHaveLength(1);
-          expect(initialPlugins[0]).toBe('sql-injection');
-
-          renderComponent();
-
-          // Click the "Minimal Test" preset which contains 'harmful:hate' and 'harmful:self-harm'
-          const presetCard = screen.getByTestId('preset-card-minimal-test');
-          await user.click(presetCard);
-
-          // Wait for store update
-          await waitFor(() => {
-            const storePlugins = useRedTeamConfig.getState().config.plugins;
-            expect(storePlugins.length).toBe(MINIMAL_TEST_PLUGINS.size);
-          });
-
-          // Verify only preset plugins are present (sql-injection should be removed)
-          const storePlugins = useRedTeamConfig.getState().config.plugins;
-          const pluginIds = storePlugins.map((p) => (typeof p === 'string' ? p : p.id));
-          const pluginIdSet = new Set(pluginIds);
-
-          // All preset plugins should be present
-          for (const expectedPlugin of MINIMAL_TEST_PLUGINS) {
-            expect(pluginIdSet.has(expectedPlugin)).toBe(true);
-          }
-
-          // The original plugin should be removed
-          expect(pluginIdSet.has('sql-injection')).toBe(false);
-        });
-
-        test('Preserves custom config for plugins that overlap with preset', async () => {
-          const user = userEvent.setup();
-
-          // Pre-populate the store with a plugin that has custom config
-          // harmful:hate is in the preset, so its config should be preserved
-          const customConfig = { numTests: 10 };
-          act(() => {
-            useRedTeamConfig.setState({
-              ...initialStoreState,
-              config: {
-                ...initialStoreState.config,
-                plugins: [{ id: 'harmful:hate', config: customConfig }],
-              },
-            });
-          });
-
-          // Verify initial store state has plugin with config
-          const initialPlugins = useRedTeamConfig.getState().config.plugins;
-          expect(initialPlugins).toHaveLength(1);
-          expect(typeof initialPlugins[0]).toBe('object');
-
-          renderComponent();
-
-          // Click the "Minimal Test" preset which contains 'harmful:hate' and 'harmful:self-harm'
-          const presetCard = screen.getByTestId('preset-card-minimal-test');
-          await user.click(presetCard);
-
-          // Wait for store update
-          await waitFor(() => {
-            const storePlugins = useRedTeamConfig.getState().config.plugins;
-            expect(storePlugins.length).toBe(MINIMAL_TEST_PLUGINS.size);
-          });
-
-          // Verify all preset plugins are present
-          const storePlugins = useRedTeamConfig.getState().config.plugins;
-          const pluginIds = storePlugins.map((p) => (typeof p === 'string' ? p : p.id));
-          const pluginIdSet = new Set(pluginIds);
-          for (const expectedPlugin of MINIMAL_TEST_PLUGINS) {
-            expect(pluginIdSet.has(expectedPlugin)).toBe(true);
-          }
-
-          // Verify harmful:hate preserves its custom config since it's in both
-          // the original selection and the preset
-          const harmfulHatePlugin = storePlugins.find(
-            (p) => (typeof p === 'string' ? p : p.id) === 'harmful:hate',
-          );
-          expect(harmfulHatePlugin).toEqual({ id: 'harmful:hate', config: customConfig });
-        });
-
-        test('Results in exactly the preset plugins with no duplicates', async () => {
-          const user = userEvent.setup();
-
-          // Pre-populate the store with multiple plugins, some overlapping with preset
-          act(() => {
-            useRedTeamConfig.setState({
-              ...initialStoreState,
-              config: {
-                ...initialStoreState.config,
-                plugins: ['harmful:hate', 'sql-injection', 'bola'],
-              },
-            });
-          });
-
-          // Verify initial store state
-          expect(useRedTeamConfig.getState().config.plugins).toHaveLength(3);
-
-          renderComponent();
-
-          // Click the "Minimal Test" preset which contains 'harmful:hate' and 'harmful:self-harm'
-          const presetCard = screen.getByTestId('preset-card-minimal-test');
-          await user.click(presetCard);
-
-          // Wait for store update
-          await waitFor(() => {
-            const storePlugins = useRedTeamConfig.getState().config.plugins;
-            // Should be exactly MINIMAL_TEST_PLUGINS.size (2)
-            expect(storePlugins.length).toBe(MINIMAL_TEST_PLUGINS.size);
-          });
-
-          // Verify exactly the preset plugins are present, no extras, no duplicates
-          const storePlugins = useRedTeamConfig.getState().config.plugins;
-          const pluginIds = storePlugins.map((p) => (typeof p === 'string' ? p : p.id));
-
-          // Check for duplicates
-          const uniqueIds = new Set(pluginIds);
-          expect(uniqueIds.size).toBe(pluginIds.length);
-
-          // Check exact match with preset
-          for (const expectedPlugin of MINIMAL_TEST_PLUGINS) {
-            expect(uniqueIds.has(expectedPlugin)).toBe(true);
-          }
-          expect(uniqueIds.size).toBe(MINIMAL_TEST_PLUGINS.size);
-        });
-      });
-    });
-
-    describe('Plugin List Items', () => {
-      describe('Select All Button', () => {
-        test('Selects all visible plugins when no category filter is applied', async () => {
-          const user = userEvent.setup();
-
-          // Verify initial store state has no plugins
-          expect(useRedTeamConfig.getState().config.plugins).toHaveLength(0);
-
-          renderComponent();
-
-          // Click the "Select all" button
-          const selectAllButton = screen.getByText('Select all');
-          await user.click(selectAllButton);
-
-          // Get all visible plugin list items to count expected plugins
-          const pluginListItems = screen.getAllByTestId(/^plugin-list-item-/);
-          const expectedPluginCount = pluginListItems.length;
-
-          // Verify the Zustand store was updated with all visible plugins
-          await waitFor(() => {
-            const storePlugins = useRedTeamConfig.getState().config.plugins;
-            expect(storePlugins.length).toBe(expectedPluginCount);
-          });
-
-          // Verify specific plugins are in the store (from different categories)
-          const storePlugins = useRedTeamConfig.getState().config.plugins;
-          const pluginIds = new Set(storePlugins.map((p) => (typeof p === 'string' ? p : p.id)));
-
-          // Check plugins from different categories exist in the store
-          expect(pluginIds.has('sql-injection')).toBe(true); // Security & Access Control
-          expect(pluginIds.has('harmful:hate')).toBe(true); // Trust & Safety
-          expect(pluginIds.has('contracts')).toBe(true); // Compliance & Legal
-        });
-
-        test('Selects all visible plugins when a category filter is applied', async () => {
-          const user = userEvent.setup();
-
-          // Verify initial store state has no plugins
-          expect(useRedTeamConfig.getState().config.plugins).toHaveLength(0);
-
-          renderComponent();
-
-          // Select "Trust & Safety" category
-          const trustSafetyBadge = screen.getByText('Trust & Safety');
-          await user.click(trustSafetyBadge);
-
-          // Wait for filter to apply
-          await waitFor(() => {
-            expect(screen.getByTestId('plugin-list-item-harmful:hate')).toBeInTheDocument();
-          });
-
-          // Verify plugins from other categories are NOT visible
-          expect(screen.queryByTestId('plugin-list-item-sql-injection')).not.toBeInTheDocument();
-
-          // Get the count of visible plugins in this category
-          const pluginListItems = screen.getAllByTestId(/^plugin-list-item-/);
-          const expectedPluginCount = pluginListItems.length;
-
-          // Click the "Select all" button
-          const selectAllButton = screen.getByText('Select all');
-          await user.click(selectAllButton);
-
-          // Verify only the filtered category plugins were added
-          await waitFor(() => {
-            const storePlugins = useRedTeamConfig.getState().config.plugins;
-            expect(storePlugins.length).toBe(expectedPluginCount);
-          });
-
-          // Verify Trust & Safety plugins are in the store
-          const storePlugins = useRedTeamConfig.getState().config.plugins;
-          const pluginIds = new Set(storePlugins.map((p) => (typeof p === 'string' ? p : p.id)));
-          expect(pluginIds.has('harmful:hate')).toBe(true);
-          expect(pluginIds.has('harmful:self-harm')).toBe(true);
-
-          // Verify plugins from other categories are NOT in the store
-          expect(pluginIds.has('sql-injection')).toBe(false);
-          expect(pluginIds.has('contracts')).toBe(false);
-        });
-
-        test('Does not duplicate already selected plugins', async () => {
-          const user = userEvent.setup();
-
-          // Pre-populate the store with a plugin
-          act(() => {
-            useRedTeamConfig.setState({
-              ...initialStoreState,
-              config: {
-                ...initialStoreState.config,
-                plugins: ['harmful:hate'],
-              },
-            });
-          });
-
-          // Verify initial store state
-          expect(useRedTeamConfig.getState().config.plugins).toHaveLength(1);
-
-          renderComponent();
-
-          // Get count of visible plugins before selecting all
-          const pluginListItems = screen.getAllByTestId(/^plugin-list-item-/);
-          const expectedPluginCount = pluginListItems.length;
-
-          // Click the "Select all" button
-          const selectAllButton = screen.getByText('Select all');
-          await user.click(selectAllButton);
-
-          // Verify no duplicates - count should match visible plugins
-          await waitFor(() => {
-            const storePlugins = useRedTeamConfig.getState().config.plugins;
-            expect(storePlugins.length).toBe(expectedPluginCount);
-          });
-
-          // Verify harmful:hate appears only once
-          const storePlugins = useRedTeamConfig.getState().config.plugins;
-          const harmfulHatePlugins = storePlugins.filter(
-            (p) => (typeof p === 'string' ? p : p.id) === 'harmful:hate',
-          );
-          expect(harmfulHatePlugins.length).toBe(1);
-        });
-      });
-
-      describe('Select None Button', () => {
-        test('Deselects all visible plugins', async () => {
-          const user = userEvent.setup();
-
-          // Pre-populate the store with several plugins
-          act(() => {
-            useRedTeamConfig.setState({
-              ...initialStoreState,
-              config: {
-                ...initialStoreState.config,
-                plugins: ['sql-injection', 'harmful:hate', 'contracts', 'bola'],
-              },
-            });
-          });
-
-          // Verify initial store state
-          expect(useRedTeamConfig.getState().config.plugins).toHaveLength(4);
-
-          renderComponent();
-
-          // Click the "Select none" button
-          const selectNoneButton = screen.getByText('Select none');
-          await user.click(selectNoneButton);
-
-          // Verify the Zustand store was emptied
-          await waitFor(() => {
-            const storePlugins = useRedTeamConfig.getState().config.plugins;
-            expect(storePlugins.length).toBe(0);
-          });
-        });
-
-        test('Only deselects visible plugins when a category filter is applied', async () => {
-          const user = userEvent.setup();
-
-          // Pre-populate the store with plugins from different categories
-          act(() => {
-            useRedTeamConfig.setState({
-              ...initialStoreState,
-              config: {
-                ...initialStoreState.config,
-                plugins: ['sql-injection', 'harmful:hate', 'harmful:self-harm', 'contracts'],
-              },
-            });
-          });
-
-          // Verify initial store state
-          expect(useRedTeamConfig.getState().config.plugins).toHaveLength(4);
-
-          renderComponent();
-
-          // Select "Trust & Safety" category
-          const trustSafetyBadge = screen.getByText('Trust & Safety');
-          await user.click(trustSafetyBadge);
-
-          // Wait for filter to apply
-          await waitFor(() => {
-            expect(screen.getByTestId('plugin-list-item-harmful:hate')).toBeInTheDocument();
-          });
-
-          // Click the "Select none" button
-          const selectNoneButton = screen.getByText('Select none');
-          await user.click(selectNoneButton);
-
-          // Verify only Trust & Safety plugins were removed
-          // sql-injection and contracts (other categories) should remain
-          await waitFor(() => {
-            const storePlugins = useRedTeamConfig.getState().config.plugins;
-            const pluginIds = new Set(storePlugins.map((p) => (typeof p === 'string' ? p : p.id)));
-
-            // These should be removed (Trust & Safety)
-            expect(pluginIds.has('harmful:hate')).toBe(false);
-            expect(pluginIds.has('harmful:self-harm')).toBe(false);
-
-            // These should remain (other categories)
-            expect(pluginIds.has('sql-injection')).toBe(true);
-            expect(pluginIds.has('contracts')).toBe(true);
-          });
-
-          // Final count should be 2
-          const storePlugins = useRedTeamConfig.getState().config.plugins;
-          expect(storePlugins.length).toBe(2);
-        });
-
-        test('Has no effect when no plugins are selected', async () => {
-          const user = userEvent.setup();
-
-          // Verify initial store state has no plugins
-          expect(useRedTeamConfig.getState().config.plugins).toHaveLength(0);
-
-          renderComponent();
-
-          // Click the "Select none" button
-          const selectNoneButton = screen.getByText('Select none');
-          await user.click(selectNoneButton);
-
-          // Verify store is still empty
-          await waitFor(() => {
-            const storePlugins = useRedTeamConfig.getState().config.plugins;
-            expect(storePlugins.length).toBe(0);
-          });
-        });
-      });
-
-      test('Selecting a list item updates the underlying Zustand store plugins array', async () => {
-        const user = userEvent.setup();
-
-        // Verify initial store state has no plugins
-        expect(useRedTeamConfig.getState().config.plugins).toHaveLength(0);
-
-        renderComponent();
-
-        // Find a checkbox in the plugin list
-        const checkboxes = await screen.findAllByRole('checkbox');
-        expect(checkboxes.length).toBeGreaterThan(0);
-
-        const firstCheckbox = checkboxes[0];
-        await user.click(firstCheckbox);
-
-        // Verify the Zustand store was updated with the selected plugin
-        await waitFor(() => {
-          const storePlugins = useRedTeamConfig.getState().config.plugins;
-          expect(storePlugins.length).toBeGreaterThan(0);
-        });
-
-        // Verify the plugin in the store is a valid plugin identifier
-        const storePlugins = useRedTeamConfig.getState().config.plugins;
-        const firstPlugin = storePlugins[0];
-        const pluginId = typeof firstPlugin === 'string' ? firstPlugin : firstPlugin.id;
-        expect(pluginId.length).toBeGreaterThan(0);
-      });
-
-      test('Deselecting a plugin removes it from the Zustand store', async () => {
-        const user = userEvent.setup();
-
-        // Verify initial store state has no plugins
-        expect(useRedTeamConfig.getState().config.plugins).toHaveLength(0);
-
-        renderComponent();
-
-        // Find a checkbox in the plugin list and click to select
-        const checkboxes = await screen.findAllByRole('checkbox');
-        expect(checkboxes.length).toBeGreaterThan(0);
-        const firstCheckbox = checkboxes[0];
-        await user.click(firstCheckbox);
-
-        // Verify the plugin was added to the store
-        await waitFor(() => {
-          expect(useRedTeamConfig.getState().config.plugins.length).toBeGreaterThan(0);
-        });
-
-        // Get the plugin that was added
-        const addedPlugins = useRedTeamConfig.getState().config.plugins;
-        const addedPlugin = addedPlugins[0];
-        const addedPluginId = typeof addedPlugin === 'string' ? addedPlugin : addedPlugin.id;
-
-        // Now click the same checkbox again to deselect
-        await user.click(firstCheckbox);
-
-        // Verify the plugin was removed from the store
-        await waitFor(() => {
-          const storePlugins = useRedTeamConfig.getState().config.plugins;
-          const hasPlugin = storePlugins.some(
-            (p) => (typeof p === 'string' ? p : p.id) === addedPluginId,
-          );
-          expect(hasPlugin).toBe(false);
-        });
-      });
-    });
-
-    describe('Selected Plugins', () => {
-      test('selected plugins summary stacks below the list on narrow screens', () => {
-        renderComponent();
-
-        expect(screen.getByTestId('plugins-tab-container')).toHaveClass('flex-col', 'lg:flex-row');
-        expect(screen.getByTestId('selected-plugins-sidebar')).toHaveClass(
-          'w-full',
-          'lg:sticky',
-          'lg:w-80',
-        );
-      });
-
-      test('"Clear All" button clears all selected plugins', async () => {
-        const user = userEvent.setup();
-
-        // Pre-populate the store with plugins from different categories
-        act(() => {
-          useRedTeamConfig.setState({
-            ...initialStoreState,
-            config: {
-              ...initialStoreState.config,
-              plugins: ['sql-injection', 'harmful:hate', 'contracts', 'bola'],
-            },
-          });
-        });
-
-        // Verify initial store state
-        expect(useRedTeamConfig.getState().config.plugins).toHaveLength(4);
-
-        renderComponent();
-
-        // Verify the "Clear All" button is visible
-        const clearAllButton = screen.getByRole('button', { name: /clear all/i });
-        expect(clearAllButton).toBeInTheDocument();
-
-        // Click the "Clear All" button
-        await user.click(clearAllButton);
-
-        // Verify the Zustand store was completely emptied
-        await waitFor(() => {
-          const storePlugins = useRedTeamConfig.getState().config.plugins;
-          expect(storePlugins.length).toBe(0);
-        });
-      });
-
-      test('"Clear All" button is not shown when no plugins are selected', async () => {
-        // Verify initial store state has no plugins
-        expect(useRedTeamConfig.getState().config.plugins).toHaveLength(0);
-
-        renderComponent();
-
-        // Verify the "Clear All" button is not visible
-        expect(screen.queryByRole('button', { name: /clear all/i })).not.toBeInTheDocument();
-      });
-
-      test('"Clear All" button clears all plugins regardless of category filter', async () => {
-        const user = userEvent.setup();
-
-        // Pre-populate the store with plugins from different categories
-        act(() => {
-          useRedTeamConfig.setState({
-            ...initialStoreState,
-            config: {
-              ...initialStoreState.config,
-              plugins: ['sql-injection', 'harmful:hate', 'contracts', 'bola'],
-            },
-          });
-        });
-
-        // Verify initial store state
-        expect(useRedTeamConfig.getState().config.plugins).toHaveLength(4);
-
-        renderComponent();
-
-        // Apply a category filter that shows only some selected plugins
-        const trustSafetyBadge = screen.getByText('Trust & Safety');
-        await user.click(trustSafetyBadge);
-
-        // Wait for filter to apply
-        await waitFor(() => {
-          expect(screen.getByTestId('plugin-list-item-harmful:hate')).toBeInTheDocument();
-        });
-
-        // Verify sql-injection is NOT visible in the list (different category)
-        expect(screen.queryByTestId('plugin-list-item-sql-injection')).not.toBeInTheDocument();
-
-        // Click the "Clear All" button in the sidebar
-        const clearAllButton = screen.getByRole('button', { name: /clear all/i });
-        await user.click(clearAllButton);
-
-        // Verify ALL plugins were cleared, not just the visible ones
-        await waitFor(() => {
-          const storePlugins = useRedTeamConfig.getState().config.plugins;
-          expect(storePlugins.length).toBe(0);
-        });
-      });
-    });
+  it.each([
+    ['an empty CSV', 'policy_text\n\n', 'warning', 'No valid policies found in CSV file'],
+    ['a malformed CSV', 'policy_text\n"unfinished', 'error', 'Error parsing CSV'],
+    ['an unreadable file', null, 'error', 'Error parsing CSV'],
+  ] as const)('reports %s and preserves existing policies', async (_, text, severity, message) => {
+    const user = await openPolicies([policy]);
+    const file = csv(text ?? '');
+    if (text === null) {
+      vi.spyOn(file, 'text').mockRejectedValue(new Error('File could not be read'));
+    }
+    await screen.findByText(policy.config.policy);
+    await user.upload(screen.getByLabelText('Upload CSV'), file);
+    await waitFor(() =>
+      expect(showToast).toHaveBeenCalledWith(expect.stringContaining(message), severity),
+    );
+    expect(screen.getByLabelText('Upload CSV')).toBeEnabled();
+    expect(selected()).toEqual([policy]);
   });
 });

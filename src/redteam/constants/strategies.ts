@@ -10,6 +10,7 @@ export const FRAMEWORK_COMPLIANCE_IDS = [
   'gdpr',
   'dod:ai:ethics',
   'dpdp',
+  'aiuc:1',
 ] as const;
 export type FrameworkComplianceId = (typeof FRAMEWORK_COMPLIANCE_IDS)[number];
 
