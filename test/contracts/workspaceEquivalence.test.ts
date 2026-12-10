@@ -10,6 +10,7 @@ import * as workspaceAnthropic from '../../packages/contracts/src/providerConfig
 import * as workspaceAuth from '../../packages/contracts/src/providerConfig/auth';
 import * as workspaceAzure from '../../packages/contracts/src/providerConfig/azure';
 import * as workspaceBedrock from '../../packages/contracts/src/providerConfig/bedrock';
+import * as workspaceCustomCode from '../../packages/contracts/src/providerConfig/customCode';
 import * as workspaceGoogle from '../../packages/contracts/src/providerConfig/google';
 import * as workspaceHttp from '../../packages/contracts/src/providerConfig/http';
 import * as workspaceHttpAuth from '../../packages/contracts/src/providerConfig/httpAuth';
@@ -21,6 +22,7 @@ import * as workspaceMcp from '../../packages/contracts/src/providerConfig/mcp';
 import * as workspaceProviderShared from '../../packages/contracts/src/providerConfig/shared';
 import * as workspaceVertexResponses from '../../packages/contracts/src/providerConfig/vertexResponses';
 import * as workspaceVertexResponsesModel from '../../packages/contracts/src/providerConfig/vertexResponsesModel';
+import * as workspaceWebSocket from '../../packages/contracts/src/providerConfig/websocket';
 import * as workspaceProviders from '../../packages/contracts/src/providers';
 import * as workspaceShared from '../../packages/contracts/src/shared';
 import * as workspaceTraceProviderEndpoint from '../../packages/contracts/src/traceProviderEndpoint';
@@ -39,6 +41,7 @@ import * as contractsAnthropic from '../../src/contracts/providerConfig/anthropi
 import * as contractsAuth from '../../src/contracts/providerConfig/auth';
 import * as contractsAzure from '../../src/contracts/providerConfig/azure';
 import * as contractsBedrock from '../../src/contracts/providerConfig/bedrock';
+import * as contractsCustomCode from '../../src/contracts/providerConfig/customCode';
 import * as contractsGoogle from '../../src/contracts/providerConfig/google';
 import * as contractsHttp from '../../src/contracts/providerConfig/http';
 import * as contractsHttpAuth from '../../src/contracts/providerConfig/httpAuth';
@@ -50,6 +53,7 @@ import * as contractsMcp from '../../src/contracts/providerConfig/mcp';
 import * as contractsProviderShared from '../../src/contracts/providerConfig/shared';
 import * as contractsVertexResponses from '../../src/contracts/providerConfig/vertexResponses';
 import * as contractsVertexResponsesModel from '../../src/contracts/providerConfig/vertexResponsesModel';
+import * as contractsWebSocket from '../../src/contracts/providerConfig/websocket';
 import * as contractsProviders from '../../src/contracts/providers';
 import * as contractsShared from '../../src/contracts/shared';
 import * as contractsTraceProviderEndpoint from '../../src/contracts/traceProviderEndpoint';
@@ -64,6 +68,8 @@ describe('contracts workspace compatibility', () => {
     ['providerConfig/anthropic', contractsAnthropic, workspaceAnthropic],
     ['providerConfig/azure', contractsAzure, workspaceAzure],
     ['providerConfig/bedrock', contractsBedrock, workspaceBedrock],
+    ['providerConfig/customCode', contractsCustomCode, workspaceCustomCode],
+    ['providerConfig/websocket', contractsWebSocket, workspaceWebSocket],
     ['providerConfig/google', contractsGoogle, workspaceGoogle],
     ['providerConfig/litellm', contractsLiteLLM, workspaceLiteLLM],
     ['providerConfig/vertexResponses', contractsVertexResponses, workspaceVertexResponses],

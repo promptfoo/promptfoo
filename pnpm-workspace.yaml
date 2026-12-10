@@ -10,15 +10,16 @@ packages:
 # only -- Renovate remains the control that gates what actually reaches main.
 minimumReleaseAge: 14400
 # Allow the patched filesystem server (GHSA-p9cv-8g75-4xcg) and the patched
-# minimatch release (GHSA-hqmv-qgp3-jx75) with its required matcher dependency.
+# minimatch release (GHSA-3924-r96c-gp9w) with its required matcher dependency.
 minimumReleaseAgeExclude:
   - '@modelcontextprotocol/server-filesystem@2.3.0'
-  - 'minimatch@11.0.8'
+  - 'minimatch@11.0.10'
   - '@isaacs/nonrecursive-glob-match@1.1.0'
 
-# Match the npm override so Storybook uses the CLI's patched glob.
+# Use the CLI's patched glob for Storybook and literal profile cleanup for Playwright.
 overrides:
   '@joshwooding/vite-plugin-react-docgen-typescript>glob': '$glob'
+  'puppeteer-extra-plugin-user-preferences@2.4.1>puppeteer-extra-plugin-user-data-dir': '2.3.3'
 
 # Build-script allowlist. pnpm 11 dropped the `pnpm` field in package.json ("The 'pnpm'
 # field in package.json is no longer read by pnpm") and renamed onlyBuiltDependencies to

@@ -1,20 +1,14 @@
-# syntax=docker/dockerfile:1
-FROM node:24.23.0-alpine AS base
+FROM node:24.24.0-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4 AS base
 
 # Update Alpine packages to get latest security patches
 RUN apk upgrade --no-cache
 
 RUN addgroup -S promptfoo && adduser -S promptfoo -G promptfoo
-# Python version pin. Empty by default so `apk` installs whatever python3 the
-# Alpine base ships — py3-pip/py3-setuptools depend on that exact minor, so any
-# fixed minor goes stale and makes `apk add` unsatisfiable when the base advances
-# (e.g. Alpine moving 3.12 -> 3.14 broke the release build). Self-hosters can pin a
-# specific minor for reproducibility with `--build-arg PYTHON_VERSION=3.14`.
+# Python providers, prompts and assertions use Alpine's Python. Keep pip for
+# optional packages. It must match the minor offered by the Alpine repositories.
+# Self-hosters can request a specific minor with --build-arg PYTHON_VERSION=3.14.
 ARG PYTHON_VERSION=
-
-# Install Python for python providers, prompts, asserts, etc. The `${VAR:+~=$VAR}`
-# expansion adds the `~=<minor>` constraint only when PYTHON_VERSION is set.
-RUN apk add --no-cache "python3${PYTHON_VERSION:+~=${PYTHON_VERSION}}" py3-pip py3-setuptools curl && \
+RUN apk add --no-cache "python3${PYTHON_VERSION:+~=${PYTHON_VERSION}}" py3-pip && \
     ln -sf python3 /usr/bin/python
 
 # Install dependencies only when needed
@@ -51,7 +45,7 @@ RUN --mount=type=cache,target=/root/.npm \
 COPY . .
 
 WORKDIR /app
-RUN npm run build
+RUN npm run build && chmod -R go+rX,go-w package.json dist
 
 # Install production dependencies separately so the runtime image excludes
 # the app and docs build tools. Keep optional native packages, peers, and tsx.
@@ -66,14 +60,28 @@ RUN --mount=type=cache,target=/root/.npm \
     npm ci --omit=dev --workspaces=false --install-links --include=peer --ignore-scripts && \
     npm rebuild ./node_modules/esbuild
 
-FROM base AS server
+# Keep this stage independent of the build/install stages and their npm caches.
+FROM base AS runtime-base
+ARG INCLUDE_NPM=false
+RUN case "$INCLUDE_NPM" in \
+      false) rm -rf /usr/local/lib/node_modules /usr/local/bin/np[mx] ;; \
+      true) ;; \
+      *) echo "INCLUDE_NPM must be true or false" >&2; exit 1 ;; \
+    esac && \
+    rm -rf /root/.npm /usr/local/lib/node_modules/corepack /usr/local/bin/corepack \
+           /opt/yarn-v* /usr/local/bin/yarn /usr/local/bin/yarnpkg
+
+# Copy the resulting filesystem so removed package managers aren't shipped in lower layers.
+FROM scratch AS server
+COPY --from=runtime-base / /
+ENTRYPOINT ["docker-entrypoint.sh"]
 WORKDIR /app
-COPY --from=production-deps --chown=promptfoo:promptfoo /app/node_modules ./node_modules
-COPY --from=builder --chown=promptfoo:promptfoo /app/package.json ./package.json
-COPY --from=builder --chown=promptfoo:promptfoo /app/dist ./dist
+# Keep executable code owned by root. The server writes state in its home directory.
+COPY --from=production-deps /app/node_modules ./node_modules
+COPY --from=builder /app/package.json ./package.json
+COPY --from=builder /app/dist ./dist
 
 RUN ln -s /app /app/node_modules/promptfoo && \
-    chown -h promptfoo:promptfoo /app/node_modules/promptfoo && \
     ln -s /app/dist/src/entrypoint.js /usr/local/bin/promptfoo && \
     ln -s /app/dist/src/entrypoint.js /usr/local/bin/pf && \
     mkdir -p /home/promptfoo/.promptfoo && chown promptfoo:promptfoo /home/promptfoo/.promptfoo

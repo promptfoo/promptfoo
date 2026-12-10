@@ -100,6 +100,9 @@ assert.equal(contracts.hasFunctionToolCallValidator({ validateFunctionToolCall: 
 assert.equal(contracts.UserSchemas.Login.Request, contracts.LoginRequestSchema);
 assert.equal(contracts.BedrockConverseProviderOptionsInputSchema.safeParse({ id: 'bedrock:converse:amazon.nova-pro-v1:0', config: { maxTokens: 10 } }).success, true);
 assert.equal(contracts.BedrockConverseProviderOptionsInputSchema.safeParse({ id: 'bedrock:converse:openai.gpt-5', config: {} }).success, false);
+assert.equal(contracts.CustomCodeProviderOptionsInputSchema.safeParse({ id: 'file://missing.py', config: { workers: 2 } }).success, true);
+assert.equal(contracts.CustomCodeProviderOptionsInputSchema.safeParse({ id: 'file://missing.py', config: { workers: 0 } }).success, false);
+assert.equal(contracts.CustomCodeProviderOptionsInputJsonSchema.$schema, 'http://json-schema.org/draft-07/schema#');
 assert.equal(contracts.GeminiProviderOptionsInputSchema.safeParse({ id: 'google:gemini-2.5-flash', config: { temperature: 0 } }).success, true);
 assert.equal(contracts.GeminiProviderOptionsInputSchema.safeParse({ id: 'google:gemini-2.5-flash', config: { projectId: 'vertex-only' } }).success, false);
 assert.equal(contracts.OpenAiProviderOptionsInputSchema.safeParse({ id: 'openai:responses:test', config: { max_output_tokens: 20 } }).success, true);
@@ -109,6 +112,8 @@ assert.equal(contracts.AnthropicProviderOptionsInputSchema.safeParse({ id: 'anth
 assert.equal(contracts.VertexResponsesProviderOptionsInputSchema.safeParse({ id: 'vertex:responses:test', config: { projectId: 'project', region: 'global' } }).success, true);
 assert.equal(contracts.VertexResponsesProviderOptionsInputSchema.safeParse({ id: 'vertex:responses:test', config: { apiKey: 'not-oauth' } }).success, false);
 assert.equal(contracts.VertexResponsesProviderOptionsInputJsonSchema.$schema, 'http://json-schema.org/draft-07/schema#');
+assert.equal(contracts.WebSocketProviderOptionsInputSchema.safeParse({ id: 'ws', config: { messageTemplate: '{{prompt}}' } }).success, false);
+assert.equal(contracts.WebSocketProviderConfigInputJsonSchema.$schema, 'http://json-schema.org/draft-07/schema#');
 assert.deepEqual(contracts.McpClientConfigInputSchema.parse({server: {command: 'fixture'}}), {server: {command: 'fixture'}});
 assert.equal(contracts.LiteLLMProviderOptionsInputSchema.safeParse({ id: 'litellm:chat:proxy/model:v2', config: { temperature: 0 } }).success, true);
 assert.equal(contracts.LiteLLMProviderOptionsInputSchema.safeParse({ id: 'litellm:embedding:test', config: { temperature: 0 } }).success, false);
@@ -128,6 +133,10 @@ assert.equal('TRACE_CREDENTIAL_PATH_SEGMENT' in contracts, false);
   const typeChecks = `
 // @ts-expect-error This consumer must not inherit TypeScript's default DOM library.
 type UnexpectedBrowserGlobal = Document;
+const script: contracts.CustomCodeProviderOptionsInput = { id: 'file://agent.ts', config: { nested: [true, null] } };
+const python: contracts.CustomCodeProviderOptionsInput = { id: 'python:agent.py:Agent.go', config: { workers: 'file://workers.json', timeout: '{{ env.WAIT }}' } };
+// @ts-expect-error Python options cannot fall through to an unrelated script family.
+const invalidPython: contracts.CustomCodeProviderOptionsInput = { id: 'file://agent.py', config: { workers: false } };
 const prompt: contracts.Prompt = { raw: 'hello', label: 'greeting' };
 const blob: contracts.BlobRef = { hash: 'abc', mimeType: 'image/png', provider: 'filesystem', sizeBytes: 3, uri: 'promptfoo://blob/abc' };
 const response: contracts.ProviderResponse = { images: [{ blobRef: blob }], output: prompt.raw };
@@ -145,6 +154,10 @@ const invalidLitellm: contracts.LiteLLMProviderOptionsInput = { id: 'litellm:cha
 const vertexResponses: contracts.VertexResponsesProviderOptionsInput = { id: 'vertex:responses:test', config: { projectId: 'project', max_output_tokens: 32 } };
 // @ts-expect-error Google Cloud Responses does not take an API key.
 const invalidVertexResponses: contracts.VertexResponsesProviderOptionsInput = { id: 'vertex:responses:test', config: { apiKey: 'not-oauth' } };
+const socket: contracts.WebSocketProviderOptionsInput = { id: 'wss://example.test', config: { messageTemplate: '{{prompt}}' } };
+// @ts-expect-error Portable configs accept strings, not runtime callbacks.
+const invalidSocket: contracts.WebSocketProviderConfigInput = { ...socket.config, streamResponse: () => [] };
+void [socket, invalidSocket];
 contracts.PromptSchema.parse(prompt);
 contracts.GetUserResponseSchema.parse(user);
 // @ts-expect-error Public declarations must retain the required string prompt body.
