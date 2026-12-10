@@ -487,20 +487,21 @@ export async function matchesContextFaithfulness(
 
   invariant(typeof resp.output === 'string', 'context-faithfulness produced malformed response');
 
-  let finalAnswer = 'Final verdict for each statement in order:';
-  finalAnswer = finalAnswer.toLowerCase();
-  let verdicts = resp.output.toLowerCase().trim();
+  const finalAnswer = 'final verdict for each statement in order:';
+  const verdicts = resp.output.toLowerCase();
   let score = 0;
   let parsedVerdict = false;
-  if (verdicts.includes(finalAnswer)) {
-    verdicts = verdicts.slice(verdicts.indexOf(finalAnswer) + finalAnswer.length);
-    const parsedVerdicts = verdicts.split('.').filter((answer) => answer.trim() !== '');
-    if (
-      parsedVerdicts.length > 0 &&
-      parsedVerdicts.every((answer) => /\b(?:yes|no)\b/.test(answer))
-    ) {
+  const start = verdicts.indexOf(finalAnswer);
+  if (start >= 0) {
+    const parsedVerdicts = verdicts
+      .slice(start + finalAnswer.length)
+      .replace(/^[*_]+/, '')
+      .split(/\n(?=\s*(?:\d+[.)]|[-*]|(?:yes|no)\b))|\.(?!\d)/)
+      .filter((part) => part.trim() && !/^\d+$/.test(part.trim()))
+      .map((part) => part.match(/\b(?:yes|no)\b/)?.[0]);
+    if (parsedVerdicts.length && parsedVerdicts.every(Boolean)) {
       parsedVerdict = true;
-      const unsupportedVerdicts = parsedVerdicts.filter((answer) => !answer.includes('yes')).length;
+      const unsupportedVerdicts = parsedVerdicts.filter((verdict) => verdict === 'no').length;
       const missingVerdicts = Math.max(0, statements.length - parsedVerdicts.length);
       score = 1 - (unsupportedVerdicts + missingVerdicts) / statements.length;
     }

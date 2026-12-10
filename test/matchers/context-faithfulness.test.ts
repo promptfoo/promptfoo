@@ -110,4 +110,32 @@ describe('matchesContextFaithfulness', () => {
       });
     },
   );
+
+  it.each([
+    header + 'No, yesterday the user said yes. Yes.',
+    header + '1. Yes.\n2. No.',
+    header + 'Yes\nNo',
+    header + 'Yes, the context\nsays yes.',
+    header + 'Yes, the context\nsupports this.',
+    header + '1) No\n2) Yes',
+    `**${header.trim()}**\nYes. No.`,
+  ])('scores each final verdict once: %s', async (output) => {
+    const provider = createMockProvider();
+    provider.callApi
+      .mockResolvedValueOnce({ output: 'First claim.\nSecond claim.' })
+      .mockResolvedValueOnce({ output });
+    await expect(
+      matchesContextFaithfulness('Fee?', 'Free.', 'No fees.', 0.5, { provider }),
+    ).resolves.toMatchObject({ pass: true, score: 0.5 });
+  });
+
+  it('rejects a numbered list without verdicts', async () => {
+    const provider = createMockProvider();
+    provider.callApi
+      .mockResolvedValueOnce({ output: claims })
+      .mockResolvedValueOnce({ output: header + '1. 2.' });
+    await expect(
+      matchesContextFaithfulness('Fee?', 'Free.', 'No fees.', 0.5, { provider }),
+    ).resolves.toMatchObject({ pass: false, score: 0, metadata: { graderError: true } });
+  });
 });
