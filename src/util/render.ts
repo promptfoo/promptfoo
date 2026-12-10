@@ -188,13 +188,17 @@ export function hasProviderConfigTemplates(provider: unknown): provider is Provi
     return false;
   }
   const { id, config } = provider as ProviderOptions;
-  return (
-    typeof id === 'string' &&
-    !!config &&
-    Object.values(config).some(
-      (value) => typeof value === 'string' && TEMPLATE_SYNTAX_RE.test(value),
-    )
-  );
+  if (typeof id !== 'string' || !config) {
+    return false;
+  }
+  // Match the enumerable keys visited by mapObjectValues, including defaults.
+  for (const key in config) {
+    const value = config[key];
+    if (typeof value === 'string' && TEMPLATE_SYNTAX_RE.test(value)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** Render config templates once, before constructing an agent-rubric grader. */

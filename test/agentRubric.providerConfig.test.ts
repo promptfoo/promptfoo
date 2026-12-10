@@ -520,3 +520,18 @@ it('reuses a configured grader referenced by its cloud ID', async () => {
   expect(callApi).toHaveBeenCalledTimes(4);
   expect((await result.toEvaluateSummary()).results.every((row) => row.success)).toBe(true);
 });
+
+it('defers a grader whose workspace template is inherited', async () => {
+  const suite = makeSuite('assertion');
+  const tests = suite.tests as Array<{ assert: Array<{ provider: unknown }> }>;
+  tests[0].assert[0].provider = {
+    id: graderId,
+    config: Object.create({ working_dir: './evidence/{{trace_id}}' }),
+  };
+  const result = await evaluate(suite, { cache: false });
+  expect((await result.toEvaluateSummary()).results.every((row) => row.success)).toBe(true);
+  expect(configs.map(({ config }) => config?.working_dir).sort()).toEqual([
+    './evidence/abc',
+    './evidence/def',
+  ]);
+});
