@@ -147,10 +147,6 @@ class MiniMaxProvider extends OpenAiChatCompletionProvider {
     return resolveConfiguredApiKey(this);
   }
 
-  override getOrganization(): undefined {
-    return undefined;
-  }
-
   override getApiUrl(): string {
     return this.config.apiBaseUrl ?? MINIMAX_API_BASE_URL;
   }
@@ -210,16 +206,24 @@ class MiniMaxProvider extends OpenAiChatCompletionProvider {
     }
     delete body.max_tokens;
 
-    // The base provider sends reasoning_effort only for OpenAI reasoning models.
-    // MiniMax-M3.1-Flash uses it to tune thinking depth; other MiniMax models
-    // ignore it. Layers resolve like the token limit above.
-    const reasoningEffort =
-      promptPassthrough?.reasoning_effort ??
-      promptConfig.reasoning_effort ??
-      config.passthrough?.reasoning_effort ??
-      config.reasoning_effort;
-    if (reasoningEffort !== undefined) {
-      body.reasoning_effort = renderVarsInObject(reasoningEffort, context?.vars);
+    // Passthrough wins within a layer. An explicit null clears inherited
+    // effort so the API applies its default instead of receiving JSON null.
+    const providerPassthrough = this.config.passthrough as typeof promptPassthrough;
+    const effort = [
+      promptPassthrough?.reasoning_effort,
+      promptConfig.reasoning_effort,
+      providerPassthrough?.reasoning_effort,
+      this.config.reasoning_effort,
+    ].find((value) => value !== undefined);
+    if (effort == null) {
+      delete body.reasoning_effort;
+    } else {
+      body.reasoning_effort = renderVarsInObject(effort, context?.vars);
+    }
+
+    // The wire model can differ from the provider ID after a prompt override.
+    if (body.model === 'MiniMax-M3.1-Flash') {
+      delete body.service_tier;
     }
 
     // Let MiniMax apply its sampling default unless temperature is configured.
