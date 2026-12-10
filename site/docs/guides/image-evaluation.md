@@ -44,13 +44,13 @@ tests:
         value: The image shows {{product}} in the style of a product photograph.
 ```
 
-Run the eval and export its results:
+Run the eval and export its results. With two prompts and one test, this makes two image requests and two grading requests:
 
 ```sh
 PROMPTFOO_INLINE_MEDIA=true promptfoo eval -c promptfooconfig.yaml --no-cache -o results.json
 ```
 
-Inspect each result's `success`, `score`, and `gradingResult.reason`. A model grader's score reflects its judgment against your criteria. Review the images as well when assessing model quality.
+Inspect each result's `success`, `score`, and `gradingResult.reason`. Compare the images alongside the scores, especially when the grader disagrees with your assessment.
 
 ## How the Rubric Prompt Works
 
@@ -90,7 +90,7 @@ A custom provider should return images through [`ProviderResponse.images`](/docs
 - Write criteria for observable details: subject, style, colors, text, or composition.
 - Use a lower supported quality setting while developing the rubric.
 - Use `--no-cache` when you need fresh image generation. Omit it when reusing cached responses is useful.
-- Keep `PROMPTFOO_INLINE_MEDIA=true` enabled for image grading. Exported media also remains self-contained.
+- Inline images can make the exported JSON large. Keep the number of prompts small while refining the criteria.
 
 ## Further Reading
 

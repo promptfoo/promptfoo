@@ -3,11 +3,9 @@ import React from 'react';
 import styles from '../pages/landing-page.module.css';
 
 export default function VulnerabilityTypesSection({
-  eyebrow,
   title,
   children,
 }: {
-  eyebrow: string;
   title: string;
   children: React.ReactNode;
 }) {
@@ -48,7 +46,6 @@ export default function VulnerabilityTypesSection({
   return (
     <section className={styles.vulnerabilitySection}>
       <div className="container">
-        <div className={styles.vulnEyebrow}>{eyebrow}</div>
         <h2 className={styles.vulnTitle}>{title}</h2>
         <p className={styles.vulnSubtitle}>{children}</p>
         <div className={styles.vulnGrid}>
