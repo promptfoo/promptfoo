@@ -202,3 +202,19 @@ it('round-trips generated variables containing commas, quotes, newlines and form
   expect(csv.endsWith('\n')).toBe(true);
   expect(() => serializeObjectArrayAsCSV([])).toThrow('No variables to serialize');
 });
+
+it('aligns reordered and missing keys and includes columns first seen in later rows', () => {
+  const vars: object[] = [
+    { topic: 'weather', tone: 'formal' },
+    { tone: 'casual', topic: 'sports', constructor: false },
+    { topic: 0, tone: null },
+    { tone: undefined },
+  ];
+  expect(parseCsv(serializeObjectArrayAsCSV(vars))).toEqual([
+    ['topic', 'tone', 'constructor'],
+    ['weather', 'formal', ''],
+    ['sports', 'casual', 'false'],
+    ['0', '', ''],
+    ['', '', ''],
+  ]);
+});
