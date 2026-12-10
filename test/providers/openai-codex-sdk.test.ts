@@ -441,6 +441,7 @@ describe('OpenAICodexSDKProvider', () => {
           command('configured', 'cat "' + home + '" ' + system),
           command('profile', 'cat ' + profile),
           command('quoted', "/bin/bash -lc 'cat .agents/skills/quoted/SKILL.md'"),
+          command('current-directory', 'cat ./.agents/skills/current/SKILL.md ./' + relative),
           command('repeated', 'echo "`cat ' + relative + '`" "$(cat ' + relative + ')"'),
         ]),
       );
@@ -457,6 +458,7 @@ describe('OpenAICodexSDKProvider', () => {
           { name: 'deploy', path: system, source: 'heuristic' },
           { name: 'profile', path: profile, source: 'heuristic' },
           { name: 'quoted', path: '.agents/skills/quoted/SKILL.md', source: 'heuristic' },
+          { name: 'current', path: '.agents/skills/current/SKILL.md', source: 'heuristic' },
           { name: 'relative', path: relative, source: 'heuristic' },
         ],
       });
@@ -465,6 +467,10 @@ describe('OpenAICodexSDKProvider', () => {
     it('ignores listings, globs and skills outside configured roots', async () => {
       reply.mockReturnValue(
         answer('ok', undefined, [
+          command(
+            'nested',
+            'cat ../.agents/skills/parent/SKILL.md ./other/.agents/skills/nested/SKILL.md',
+          ),
           command('listing', 'find .agents -type f', '.agents/skills/listed/SKILL.md'),
           command('glob', 'cat .agents/skills/*/SKILL.md'),
           command('repo', 'cat /tmp/other/.agents/skills/foreign/SKILL.md'),
@@ -1447,7 +1453,7 @@ describe('OpenAICodexSDKProvider', () => {
         status: 'completed',
         input: '{"password":"secret","query":"quantum computing"}',
       } as const;
-      const plain = { ...completed, id: 'plain', input: email };
+      const plain = { ...completed, id: 'plain', input: email, error: null };
       const fallback = { ...legacy, id: 'fallback', input: email };
       const result = await runStream([
         { type: 'item.started', item: start },
@@ -1455,6 +1461,7 @@ describe('OpenAICodexSDKProvider', () => {
         { type: 'item.started', item: { ...legacy, id: 'legacy' } },
         { type: 'item.completed', item: { ...completed, id: 'legacy' } },
         { type: 'item.started', item: { ...start, id: 'plain' } },
+        // @ts-expect-error The CLI serializes a missing error as null, outside the SDK type.
         { type: 'item.completed', item: plain },
         { type: 'item.started', item: fallback },
         {
@@ -1471,6 +1478,8 @@ describe('OpenAICodexSDKProvider', () => {
       ]);
       expect(result.error).toBeUndefined();
       const tools = spans.filter((s) => s.attributes['codex.item.type'] === 'mcp_tool_call');
+      expect(tools[2].status.code).toBe(SpanStatusCode.OK);
+      expect(tools[3].status.code).toBe(SpanStatusCode.ERROR);
       expect(tools.map((s) => s.attributes)).toMatchObject([
         {
           'codex.status': 'completed',

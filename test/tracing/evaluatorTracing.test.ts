@@ -175,7 +175,7 @@ it('prunes expired rows without a listener when tracing and retention are enable
 });
 
 it('applies retention on initial acquisition and each new lease', async () => {
-  vi.spyOn(OTLPReceiver.prototype, 'listen').mockResolvedValue(undefined);
+  vi.spyOn(OTLPReceiver.prototype, 'listen').mockImplementation(async (port = 4318) => port);
   const cfg = suite({ ...first.tracing!, storage });
   for (const suffix of ['1', '2']) {
     await seedExpired(suffix);
@@ -190,6 +190,22 @@ function atPort(config: TestSuite, port: number) {
   const tracing = config.tracing!;
   return suite({ ...tracing, otlp: { http: { ...tracing.otlp!.http!, host: '127.0.0.1', port } } });
 }
+
+it.each([
+  { configured: undefined, requested: 4318, bound: 4318 },
+  { configured: 0, requested: 0, bound: 49_321 },
+])('records the port bound for http.port=$configured', async ({ configured, requested, bound }) => {
+  const listen = vi.spyOn(OTLPReceiver.prototype, 'listen').mockResolvedValueOnce(bound);
+  // Exercise a programmatic configuration before schema defaults have been applied.
+  const config = {
+    providers: [],
+    prompts: [],
+    tracing: { enabled: true, otlp: { http: { enabled: true, port: configured } } },
+  } as TestSuite;
+  expect(await start(config)).toBe(true);
+  expect(listen).toHaveBeenCalledWith(requested, '127.0.0.1');
+  expect(cliState.activeOtlpReceiver?.port).toBe(bound);
+});
 
 it('isolates startup failure policies and lets a waiting caller retry', async () => {
   const blocked = await holdPort();
@@ -280,7 +296,9 @@ it('shares one endpoint during startup, keeping each evaluation policy until it 
 it.each(['succeeds', 'fails'])(
   'waits for in-flight shutdown and resumes with the correct endpoint if shutdown %s',
   async (outcome) => {
-    const listen = vi.spyOn(OTLPReceiver.prototype, 'listen').mockResolvedValue(undefined);
+    const listen = vi
+      .spyOn(OTLPReceiver.prototype, 'listen')
+      .mockImplementation(async (port = 4318) => port);
     const gate = createDeferred<void>();
     const close = vi.spyOn(OTLPReceiver.prototype, 'stop').mockReturnValueOnce(gate.promise);
     await start(first);
