@@ -243,3 +243,18 @@ it.each(['missing package', 'missing constructor'])(
     );
   },
 );
+
+it.each(['-- no query', '/* no query */', ';', ';;;', '-- no query\n;'])(
+  'rejects SQL with no statement: %j',
+  async (query) => {
+    expect(await grade('is-sql', query)).toMatchObject({ pass: false, score: 0 });
+    expect(await grade('not-is-sql', query)).toMatchObject({ pass: true, score: 1 });
+  },
+);
+
+it.each(['-- explanation\nSELECT 1;', '/* explanation */ SELECT 1; SELECT 2;'])(
+  'accepts SQL alongside comments: %j',
+  async (query) => {
+    expect(await grade('is-sql', query)).toMatchObject({ pass: true });
+  },
+);
