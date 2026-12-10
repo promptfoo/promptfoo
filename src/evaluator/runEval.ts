@@ -1,6 +1,6 @@
 import { LRUCache } from 'lru-cache';
 import { hasTraceAwareAssertions, runAssertions } from '../assertions/index';
-import { extractAndStoreBinaryData } from '../blobs/extractor';
+import { extractAndStoreBinaryData, hasExternalizedOutput } from '../blobs/extractor';
 import { getCache, isCacheEnabled, withCacheEnabled, withCacheNamespace } from '../cache';
 import cliState from '../cliState';
 import { FILE_METADATA_KEY } from '../constants';
@@ -350,6 +350,14 @@ function omitEvalRuntimeVars(vars: Vars): Vars {
   return result;
 }
 
+export function usesConversationHistory(prompt: Prompt, test: AtomicTestCase) {
+  return (
+    !getEnvBool('PROMPTFOO_DISABLE_CONVERSATION_VAR') &&
+    !test.options?.disableConversationVar &&
+    promptUsesConversationVariable(prompt)
+  );
+}
+
 function attachConversationVar({
   conversations,
   conversationKey,
@@ -363,12 +371,7 @@ function attachConversationVar({
   test: AtomicTestCase;
   vars: Vars;
 }) {
-  const usesConversation = promptUsesConversationVariable(prompt);
-  if (
-    !getEnvBool('PROMPTFOO_DISABLE_CONVERSATION_VAR') &&
-    !test.options?.disableConversationVar &&
-    usesConversation
-  ) {
+  if (usesConversationHistory(prompt, test)) {
     vars._conversation = conversations?.[conversationKey] || [];
   }
 }
@@ -888,11 +891,15 @@ export function restoreConversationTurn(
     return;
   }
   const conversationKey = getConversationKey(step.provider, step.prompt, step.promptIdx, testCase);
-  // Grading transforms replace the saved output. Unless the provider supplied
+  // Transforms, media storage and accounting-only rows can lose the original output. Without
   // separate conversation output, the original turn cannot be reconstructed.
   if (
     response.conversationOutput == null &&
-    (step.provider.transform || testCase.options?.transform || testCase.options?.postprocess)
+    (response.output === undefined ||
+      hasExternalizedOutput(response) ||
+      step.provider.transform ||
+      testCase.options?.transform ||
+      testCase.options?.postprocess)
   ) {
     return conversationKey;
   }

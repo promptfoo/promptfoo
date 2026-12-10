@@ -228,7 +228,7 @@ Try it yourself by using the [full example config](https://github.com/promptfoo/
 :::info
 When a prompt references `_conversation` as a Nunjucks variable, the eval will run single-threaded (concurrency of 1).
 
-When resuming a saved evaluation, Promptfoo rebuilds conversation history from earlier saved turns. If a grading transform replaced a saved response, the provider must have supplied a separate `conversationOutput` to resume that conversation. Otherwise, start a new evaluation to replay those turns.
+When resuming a saved evaluation, Promptfoo rebuilds conversation history from earlier saved turns. If a grading transform or media storage replaced the output, or only usage and cost were saved, the provider must have supplied a separate `conversationOutput` to resume that conversation. Otherwise, start a new evaluation to replay those turns.
 :::
 
 ## Separating Chat Conversations

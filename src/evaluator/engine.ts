@@ -122,6 +122,7 @@ import {
   promptUsesConversationVariable,
   restoreConversationTurn,
   runEvalInternal,
+  usesConversationHistory,
 } from './runEval';
 
 import type {
@@ -2480,12 +2481,13 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
 
     if (
       this.unrestorableConversations.size &&
+      usesConversationHistory(evalStep.prompt, evalStep.test) &&
       this.unrestorableConversations.has(
         getConversationKey(evalStep.provider, evalStep.prompt, evalStep.promptIdx, evalStep.test),
       )
     ) {
       throw new Error(
-        'Cannot resume this conversation: a saved turn only has transformed output. Start a new evaluation to replay the conversation.',
+        'Cannot resume this conversation: a saved turn is missing its original output. Start a new evaluation to replay the conversation.',
       );
     }
     const rows = await runEvalInternal(
@@ -2638,7 +2640,12 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
           testIdx = step.testIdx;
           results = await this.store.readResultsByTestIdx(testIdx);
         }
-        const result = results.find((row) => row.promptIdx === step.promptIdx);
+        // A paused retry may keep the old error alongside a completed replacement.
+        const result =
+          results.find(
+            (row) =>
+              row.promptIdx === step.promptIdx && row.failureReason !== ResultFailureReason.ERROR,
+          ) ?? results.find((row) => row.promptIdx === step.promptIdx);
         if (result) {
           const unrestorable = restoreConversationTurn(step, result);
           if (unrestorable !== undefined) {

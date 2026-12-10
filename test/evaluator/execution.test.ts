@@ -1164,35 +1164,86 @@ it.each([false, true])(
   },
 );
 
-it('stops before sending a conversation whose saved output was transformed', async () => {
+it.each(['transformed', 'accounting-only', 'stored media', 'multiple images'])(
+  'does not replay %s output or block an unrelated conversation',
+  async (kind) => {
+    const callApi = vi.fn(async (prompt: string) => ({ output: prompt }));
+    const target: ApiProvider = { id: () => 'transformed-conversation-target', callApi };
+    const suite: TestSuite = {
+      providers: [target],
+      prompts: [toPrompt('{% for item in _conversation %}{{ item.output }}{% endfor %}{{ turn }}')],
+      tests: [
+        {
+          vars: { turn: 'a1' },
+          metadata: { conversationId: 'a' },
+          options: kind === 'transformed' ? { transform: 'output + " postprocessed"' } : undefined,
+        },
+        { vars: { turn: 'b1' }, metadata: { conversationId: 'b' } },
+        { vars: { turn: 'b2' }, metadata: { conversationId: 'b' } },
+        { vars: { turn: 'a2' }, metadata: { conversationId: 'a' } },
+      ],
+    };
+    const evalRecord = await Eval.create({}, suite.prompts);
+    await evaluate({ ...suite, tests: suite.tests!.slice(0, 2) }, evalRecord, {});
+
+    if (kind !== 'transformed') {
+      const [row] = await evalRecord.fetchResultsByTestIdx(0);
+      const uri = 'promptfoo://blob/' + 'a'.repeat(64);
+      row.response =
+        kind === 'accounting-only'
+          ? { cost: 1 }
+          : kind === 'stored media'
+            ? { output: uri }
+            : { output: JSON.stringify([uri, uri]), metadata: { blobUris: [uri, uri] } };
+      await row.save();
+    }
+    const saved = await Eval.findById(evalRecord.id);
+    callApi.mockClear();
+    cliState.resume = true;
+    try {
+      await expect(evaluate(suite, saved!, {})).rejects.toThrow('Cannot resume this conversation');
+    } finally {
+      cliState.resume = false;
+    }
+    expect(callApi.mock.calls.map(([prompt]) => prompt)).toEqual(['b1b2']);
+  },
+);
+
+it.each(['replacement', 'disabled'])('resumes with a %s turn', async (kind) => {
   const callApi = vi.fn(async (prompt: string) => ({ output: prompt }));
-  const target: ApiProvider = { id: () => 'transformed-conversation-target', callApi };
   const suite: TestSuite = {
-    providers: [target],
+    providers: [{ id: () => 'resume-test', callApi }],
     prompts: [toPrompt('{% for item in _conversation %}{{ item.output }}{% endfor %}{{ turn }}')],
     tests: [
+      { vars: { turn: 'a' }, metadata: { conversationId: 'example' } },
       {
-        vars: { turn: 'a1' },
-        metadata: { conversationId: 'a' },
-        options: { transform: 'output + " postprocessed"' },
+        vars: { turn: 'b' },
+        metadata: { conversationId: 'example' },
+        options: { disableConversationVar: kind === 'disabled' },
       },
-      { vars: { turn: 'b1' }, metadata: { conversationId: 'b' } },
-      { vars: { turn: 'b2' }, metadata: { conversationId: 'b' } },
-      { vars: { turn: 'a2' }, metadata: { conversationId: 'a' } },
     ],
   };
-  const evalRecord = await Eval.create({}, suite.prompts);
-  await evaluate({ ...suite, tests: suite.tests!.slice(0, 2) }, evalRecord, {});
-
-  const saved = await Eval.findById(evalRecord.id);
+  const record = await Eval.create({}, suite.prompts);
+  await evaluate({ ...suite, tests: suite.tests!.slice(0, 1) }, record, {});
+  const [row] = await record.fetchResultsByTestIdx(0);
+  const original = row.toEvaluateResult();
+  row.response = { cost: 1 };
+  row.failureReason = ResultFailureReason.ERROR;
+  await row.save();
+  if (kind === 'replacement') {
+    await EvalResult.createFromEvaluateResult(record.id, {
+      ...original,
+      response: { output: 'promptfoo://blob/' + 'a'.repeat(64), conversationOutput: 'a' },
+    });
+  }
   callApi.mockClear();
   cliState.resume = true;
   try {
-    await expect(evaluate(suite, saved!, {})).rejects.toThrow(
-      'a saved turn only has transformed output',
-    );
+    await evaluate(suite, (await Eval.findById(record.id))!, {});
   } finally {
     cliState.resume = false;
   }
-  expect(callApi.mock.calls.map(([prompt]) => prompt)).toEqual(['b1b2']);
+  expect(callApi.mock.calls.map(([prompt]) => prompt)).toEqual([
+    kind === 'replacement' ? 'ab' : 'b',
+  ]);
 });
