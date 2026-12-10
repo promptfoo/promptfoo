@@ -53,7 +53,7 @@ describe('handleMeteorAssertion tokenization (real implementation)', () => {
 
     expect(result.pass).toBe(false);
     expect(result.score).toBeLessThan(0.9);
-    expect(result.reason).toContain('is less than threshold 0.9');
+    expect(result.reason).toContain('did not meet threshold 0.9');
   });
 
   it('inverts the threshold comparison and score for not-meteor', async () => {
@@ -96,7 +96,7 @@ describe('handleMeteorAssertion tokenization (real implementation)', () => {
       expect(await meteor({ outputString })).toMatchObject({
         pass: false,
         score: 0,
-        reason: 'METEOR score 0.0000 is less than threshold 0.5',
+        reason: 'METEOR score 0.0000 did not meet threshold 0.5',
       });
       expect(
         await meteor({

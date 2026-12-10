@@ -75,7 +75,7 @@ describe('METEOR matching', () => {
     // Two separate chunks give F-mean 20/21 with a fragmentation penalty of 1/2.
     expect(result.score).toBeCloseTo(10 / 21, 12);
     expect(result.pass).toBe(false);
-    expect(result.reason).toBe('METEOR score 0.4762 is less than threshold 0.5');
+    expect(result.reason).toBe('METEOR score 0.4762 did not meet threshold 0.5');
   });
 
   it('rejects an unknown word and a multiword WordNet synonym', async () => {
