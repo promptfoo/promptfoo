@@ -1278,7 +1278,11 @@ function getImageSourceForCell({
   headVars: string[];
   injectVarName: string;
 }): string | undefined {
-  if (typeof value !== 'string' || hasFileMetadataForColumn({ columnId, row, headVars })) {
+  if (
+    columnId === 'description' ||
+    typeof value !== 'string' ||
+    hasFileMetadataForColumn({ columnId, row, headVars })
+  ) {
     return undefined;
   }
 
@@ -1441,7 +1445,7 @@ function ResultsTableBodyRow({
   return (
     <tr id={`row-${row.index % pageSize}`}>
       {row.getVisibleCells().map((cell) => {
-        const shouldDrawColBorder = !isMetadataColumn(String(cell.column.id)) && !colBorderDrawn;
+        const shouldDrawColBorder = !isMetadataColumn(cell.column.id) && !colBorderDrawn;
         if (shouldDrawColBorder) {
           colBorderDrawn = true;
         }
