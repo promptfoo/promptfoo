@@ -276,7 +276,7 @@ describe('Google example provider contracts', () => {
           auth: vertex ? 'oauth' : 'native',
           url: vertex
             ? 'https://aiplatform.eu.rep.googleapis.com/v1/projects/example-project/locations/eu/publishers/google/models/gemini-3.1-flash-image:generateContent'
-            : `https://generativelanguage.googleapis.com/v1beta/models/${grounded ? 'gemini-3.1-flash-image' : 'gemini-nano-banana-3'}:generateContent`,
+            : `https://generativelanguage.googleapis.com/v1beta/models/${grounded ? 'gemini-3.1-flash-image' : 'gemini-nano-banana-2.1'}:generateContent`,
           body: {
             generationConfig: {
               responseModalities: ['TEXT', 'IMAGE'],

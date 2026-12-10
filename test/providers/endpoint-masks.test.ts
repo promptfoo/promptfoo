@@ -209,22 +209,6 @@ describe('destinations with conflicting scoped environment values', () => {
 
 describe('Google endpoint aliases', () => {
   const { http } = mockGoogleMedia();
-
-  it.each(['google:gemini-nano-banana-3', 'palm:gemini-nano-banana-2.1'])(
-    '%s respects a provider image key over a suite key',
-    async (route) => {
-      const provider = await loadApiProvider(route, {
-        env: { GOOGLE_API_KEY: 'suite-key' },
-        options: {
-          config: { vertexai: false },
-          env: { GOOGLE_GENERATIVE_AI_API_KEY: 'provider-key' },
-        },
-      });
-      await provider.callApi('draw');
-      expect(http.mock.calls[0][0].headers.get('x-goog-api-key')).toBe('provider-key');
-    },
-  );
-
   it.each([
     'google:image:imagen-4.0-generate-001',
     'google:gemini-2.5-flash-image',

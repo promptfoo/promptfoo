@@ -151,6 +151,10 @@ describe('portable Gemini configuration', () => {
     ...[
       'google:live:gemini-2.5-flash',
       'google:gemini-2.5-flash-image',
+      'google:gemini-nano-banana-2.1',
+      'google:gemini-nano-banana-3',
+      'palm:chat:gemini-nano-banana-3',
+      'vertex:gemini-nano-banana-3',
       'google:gemini-omni-flash-preview',
       'vertex:gemini-omni-1.1-flash-preview',
       'vertex:chat:gemini-omni-1.1-flash-preview',

@@ -5,7 +5,7 @@ prompts:
   - 'Draw a watercolor of a red panda asleep in a tree.'
 
 providers:
-  - id: google:gemini-nano-banana-3
+  - id: google:gemini-nano-banana-2.1
     config:
       vertexai: false
       imageAspectRatio: '16:9'

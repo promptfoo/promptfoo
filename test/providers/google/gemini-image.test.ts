@@ -181,6 +181,27 @@ describe('image endpoints and credentials', () => {
     });
     expect(grant).not.toHaveBeenCalled();
   });
+  it('prefers scoped Nano Banana 3 credentials over evaluation aliases', async () => {
+    const studio = await load({ vertexai: false }, banana3, {
+      env: { GOOGLE_GENERATIVE_AI_API_KEY: 'studio' },
+      evalEnv: { GOOGLE_API_KEY: 'eval' },
+    });
+    const express = await load({ vertexai: true }, banana3, {
+      env: { GOOGLE_API_KEY: 'express' },
+      evalEnv: { VERTEX_API_KEY: 'eval' },
+    });
+    const oauth = await load({}, banana3, {
+      env: { GOOGLE_CLOUD_PROJECT: 'scoped' },
+      evalEnv: { VERTEX_PROJECT_ID: 'eval' },
+    });
+    await studio.callApi('Draw');
+    await express.callApi('Draw');
+    await oauth.callApi('Draw');
+    expect(request(0).headers['x-goog-api-key']).toBe('studio');
+    expect(request(1).headers['x-goog-api-key']).toBe('express');
+    expect(request(2).url).toContain('/projects/scoped/locations/global/');
+  });
+
   it('rejects conflicting credentials under strict validation', async () => {
     await expect(
       load({ apiKey: 'explicit', projectId: 'project', strictMutualExclusivity: true }),
@@ -470,13 +491,7 @@ describe('image configuration and pricing', () => {
   });
 
   it('merges Nano Banana 3 transparency with shorthand controls and prompt overrides', async () => {
-    const provider = await load(
-      {
-        imageSize: '1K',
-        imageAspectRatio: '1:1',
-      },
-      banana3,
-    );
+    const provider = await load({ imageSize: '1K', imageAspectRatio: '1:1' }, banana3);
     const result = await provider.callApi(
       'Draw',
       context({
@@ -529,6 +544,11 @@ describe('image configuration and pricing', () => {
     [banana, { imageSize: '512px' }, 'only supports imageSize'],
     [banana, { imageSize: '8K' }, 'only supports imageSize 1K, 2K, 4K'],
     [banana3, { imageSize: '512px' }, 'only supports imageSize 1K, 2K, 4K, 8K'],
+    [
+      banana3,
+      { passthrough: { generationConfig: { imageConfig: { imageSize: 1024 } } } },
+      'imageSize must be a string',
+    ],
     [banana3, { imageSize: '64x64' }, 'Custom imageSize'],
     [banana3, { imageSize: '4096x2048' }, 'Custom imageSize'],
     [banana3, { imageSize: '4096x256' }, 'Custom imageSize'],
