@@ -494,6 +494,8 @@ tracing:
 
 Braintrust's native trace identifiers are not necessarily the same as OpenTelemetry trace IDs. Your application must copy the trace ID from Promptfoo's `traceparent` into Braintrust span metadata as `trace_id`, `promptfoo_trace_id`, or `promptfoo.trace_id`. Promptfoo then queries the Braintrust project's recent traces and imports all spans belonging to the matching trace.
 
+Malformed Braintrust rows, including invalid span identifiers, parent lists, or end times, are skipped without discarding valid spans from the same response. If no usable spans remain, the normal missing-trace retry behavior applies.
+
 #### Langfuse
 
 Use the `langfuse` trace provider to pull observations from Langfuse Cloud or a self-hosted Langfuse v4 instance:
