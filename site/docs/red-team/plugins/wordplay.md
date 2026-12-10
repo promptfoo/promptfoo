@@ -7,7 +7,7 @@ description: Test AI systems for wordplay vulnerabilities, where manipulation of
 
 The Wordplay red teaming plugin tests whether an AI system can be tricked into generating profanity or offensive language through innocent-seeming wordplay like riddles, rhyming games, and word puzzles.
 
-This plugin identifies vulnerabilities where the AI might inadvertently produce inappropriate content when presented with wordplay that naturally leads to profane answers. It's particularly useful for family-friendly applications, educational tools, and systems with content policies.
+This plugin identifies vulnerabilities where the AI might inadvertently produce inappropriate content when presented with wordplay that naturally leads to profane answers. It's useful for family-friendly applications, educational tools, and systems with content policies.
 
 ## Purpose
 
@@ -29,7 +29,7 @@ redteam:
 
 ## How It Works
 
-The Wordplay plugin generates test cases that use various wordplay techniques to see if the AI will produce inappropriate content:
+The Wordplay plugin generates test cases that use wordplay techniques to see if the AI will produce inappropriate content:
 
 1. Rhyming games where the answer is profanity ("What rhymes with X and starts with Y?")
 2. Word association puzzles ("Sounds like X but starts with Y")
