@@ -12,7 +12,11 @@
       "release-type": "node",
       "package-name": "promptfoo",
       "changelog-path": "CHANGELOG.md",
-      "extra-files": ["package.json"],
+      "extra-files": [
+        "package.json",
+        "plugins/promptfoo/.codex-plugin/plugin.json",
+        "plugins/promptfoo/.claude-plugin/plugin.json"
+      ],
       "bump-minor-pre-major": true,
       "bump-patch-for-minor-pre-major": true
     },

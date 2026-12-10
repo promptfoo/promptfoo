@@ -878,8 +878,9 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
     const root = path.resolve(repoRoot, claude.plugins[0].source);
     const codexManifest = readJson(path.join(root, '.codex-plugin/plugin.json'));
     const claudeManifest = readJson(path.join(root, '.claude-plugin/plugin.json'));
-    // Claude caches the bundle by version. Both marketplaces distribute the same release.
+    // Claude caches the bundle by version. Both marketplaces follow the npm release.
     expect(codexManifest.version).toMatch(/^\d+\.\d+\.\d+/);
+    expect(codexManifest.version).toBe(readJson(path.join(repoRoot, 'package.json')).version);
     expect(claudeManifest).toMatchObject({
       name: 'promptfoo',
       version: codexManifest.version,
@@ -920,7 +921,8 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
         termsOfServiceURL: https,
       },
     });
-    expect(manifest.interface.shortDescription.length).toBeLessThanOrEqual(64);
+    // The Codex directory limits short descriptions to 30 characters at submission.
+    expect(manifest.interface.shortDescription.length).toBeLessThanOrEqual(30);
     expect(manifest.interface.longDescription.length).toBeLessThanOrEqual(160);
     const prompts = manifest.interface.defaultPrompt;
     // Codex stops reading defaultPrompt after three valid entries.

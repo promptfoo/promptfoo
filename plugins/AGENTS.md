@@ -15,9 +15,10 @@ One folder serves both because the manifest sidecar directories are disjoint and
 both platforms auto-discover skills from `skills/`. The Codex-only
 `agents/openai.yaml` files are ignored by Claude Code. Keep both manifests'
 `name` fields equal (`promptfoo`) so the install identity matches across tools.
-Keep both manifests' `version` fields equal, and bump them together whenever the
-published bundle content changes. When a plugin declares an explicit version,
-Claude Code only delivers changed plugin content after that version changes.
+Both manifests follow the root `package.json` version. Release Please updates
+them together via `extra-files` in `release-please-config.json`. Do not bump the
+plugin independently. Claude Code caches the bundle by version, so existing
+installs receive bundle changes with the next package release.
 
 Keep the public surface to the seven focused skills unless the product decision
 changes:
