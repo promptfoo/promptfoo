@@ -92,12 +92,7 @@ export function getVertexTokenRoute(id = '', config?: VertexConfig) {
     return undefined;
   }
   // The Vertex factory also routes these bare and chat-prefixed IDs to Interactions.
-  if (
-    [
-      'gemini-omni-flash-preview',
-      'gemini-omni-1.1-flash-preview',
-    ].includes(model)
-  ) {
+  if (['gemini-omni-flash-preview', 'gemini-omni-1.1-flash-preview'].includes(model)) {
     return 'interactions';
   }
   if (model.includes('claude')) {

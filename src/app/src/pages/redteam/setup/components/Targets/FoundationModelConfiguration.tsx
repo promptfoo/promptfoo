@@ -99,7 +99,12 @@ function resolveTokenLimit(
       : 'maxOutputTokens'
     : getFoundationOpenAiTokenLimitField(route);
   const openAiField = mode ? undefined : getOpenAiTokenLimitField(modelId, config);
-  if (!mode && !openAiField && modelId !== 'openai:chat' && /^openai:(?:ft:|[^:]+$)/.test(modelId)) {
+  if (
+    !mode &&
+    !openAiField &&
+    modelId !== 'openai:chat' &&
+    /^openai:(?:ft:|[^:]+$)/.test(modelId)
+  ) {
     // The server selects the endpoint for these IDs. Preserve imported caps when editing
     // and use the portable max_tokens alias when switching from another model.
     const fields = OPENAI_SHORTHAND_TOKEN_LIMIT_FIELDS;
