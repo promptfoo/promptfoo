@@ -9,9 +9,6 @@ const NATIVE_INTERACTIONS_MODELS = new Set([
   GEMINI_ROBOTICS_STANDARD_MODEL,
 ]);
 
-// Chat models that also accept google:interactions: but default to generateContent.
-const INTERACTIONS_OPT_IN_MODELS = new Set(['gemini-4-argon', 'gemini-4-hydrogen']);
-
 function isLiveOnlyModel(modelName: string): boolean {
   return (
     modelName === 'gemini-3.5-live-translate-preview' ||
@@ -23,7 +20,7 @@ function isLiveOnlyModel(modelName: string): boolean {
 function validateGoogleModelRoute(
   modelName: string,
   serviceType?: string,
-  allowNativeInteractions = false,
+  prefix = 'vertex',
 ): void {
   if (serviceType === 'responses' || (serviceType === undefined && modelName === 'responses')) {
     throw new Error(
@@ -48,11 +45,10 @@ function validateGoogleModelRoute(
   if (
     modelName === GEMINI_ROBOTICS_STANDARD_MODEL &&
     serviceType !== undefined &&
-    serviceType !== 'chat' &&
-    !(allowNativeInteractions && serviceType === 'interactions')
+    serviceType !== (prefix === 'vertex' ? 'chat' : 'interactions')
   ) {
     throw new Error(
-      `Model "${modelName}" uses the standard Gemini Interactions API. Use google:${modelName} or vertex:${modelName}.`,
+      `Use ${prefix}:${modelName}. Vertex uses global GenerateContent and the Gemini Developer API uses Interactions.`,
     );
   }
 }
@@ -111,20 +107,13 @@ export const googleProviderFactories: ProviderFactory[] = [
       const routedModelName = explicitServiceType
         ? splits.slice(2).join(':')
         : splits.slice(1).join(':');
-      if (
-        explicitServiceType === 'interactions' &&
-        routedModelName === GEMINI_ROBOTICS_STANDARD_MODEL
-      ) {
-        throw new Error(
-          'The Vertex Interactions provider does not support gemini-robotics-er-2-preview. ' +
-            'For the documented Gemini API route, use google:interactions:gemini-robotics-er-2-preview ' +
-            'with vertexai: false and Gemini API credentials.',
-        );
-      }
       validateGoogleModelRoute(routedModelName, explicitServiceType);
+      const { PREFER_INTERACTIONS_MODELS, VERTEX_INTERACTIONS_MODELS } = await import(
+        '../google/routing'
+      );
       if (
         explicitServiceType === 'interactions' &&
-        !['gemini-omni-flash-preview', 'gemini-omni-1.1-flash-preview'].includes(routedModelName)
+        !VERTEX_INTERACTIONS_MODELS.has(routedModelName)
       ) {
         throw new Error(
           `The Vertex Interactions provider does not support model "${routedModelName}".`,
@@ -135,12 +124,16 @@ export const googleProviderFactories: ProviderFactory[] = [
           ? splits.slice(2).join(':')
           : splits.slice(1).join(':');
       if (
+        explicitServiceType === 'interactions' ||
         modelName === 'gemini-omni-flash-preview' ||
         modelName === 'gemini-omni-1.1-flash-preview' ||
-        modelName === 'gemini-robotics-er-2-preview'
+        modelName === GEMINI_ROBOTICS_STANDARD_MODEL
       ) {
-        const { GoogleInteractionsProvider } = await import('../google/interactions');
-        return new GoogleInteractionsProvider(modelName, {
+        const Provider =
+          modelName === GEMINI_ROBOTICS_STANDARD_MODEL
+            ? (await import('../google/vertex')).VertexChatProvider
+            : (await import('../google/interactions')).GoogleInteractionsProvider;
+        return new Provider(modelName, {
           ...providerOptions,
           id:
             explicitServiceType === 'interactions'
@@ -168,14 +161,17 @@ export const googleProviderFactories: ProviderFactory[] = [
         });
       }
       const { VertexChatProvider, VertexEmbeddingProvider } = await import('../google/vertex');
-      if (firstPart === 'chat') {
-        return new VertexChatProvider(splits.slice(2).join(':'), providerOptions);
-      }
       if (firstPart === 'embedding' || firstPart === 'embeddings') {
         return new VertexEmbeddingProvider(splits.slice(2).join(':'), providerOptions);
       }
-      // Default to chat provider
-      return new VertexChatProvider(splits.slice(1).join(':'), providerOptions);
+      const pinned = firstPart === 'chat';
+      const pinnedId =
+        pinned && PREFER_INTERACTIONS_MODELS.has(modelName) ? providerPath : undefined;
+      return new VertexChatProvider(modelName, {
+        ...providerOptions,
+        id: providerOptions.id ?? pinnedId,
+        preferInteractions: !pinned,
+      });
     },
   },
   {
@@ -208,21 +204,32 @@ export const googleProviderFactories: ProviderFactory[] = [
       if (splits.length >= 3) {
         const serviceType = splits[1];
         const modelName = splits.slice(2).join(':');
-        if (modelName === GEMINI_ROBOTICS_STANDARD_MODEL && serviceType === 'chat') {
-          const providerPrefix = splits[0];
-          throw new Error(
-            `Model "${modelName}" uses the standard Gemini Interactions API and does not support ${providerPrefix}:chat:. Use ${providerPrefix}:${modelName}.`,
-          );
-        }
         if (modelName === 'gemini-3.5-transcribe' && serviceType !== 'interactions') {
           throw new Error(`For file transcription, use ${splits[0]}:${modelName}.`);
         }
-        validateGoogleModelRoute(modelName, serviceType, true);
+        validateGoogleModelRoute(modelName, serviceType, splits[0]);
+
+        if (serviceType === 'chat') {
+          if (!modelName) {
+            throw new Error(`Missing model name. Use ${splits[0]}:chat:<model>.`);
+          }
+          if (NATIVE_INTERACTIONS_MODELS.has(modelName)) {
+            throw new Error(
+              `Model "${modelName}" requires Interactions. Use ${splits[0]}:${modelName}.`,
+            );
+          }
+          const { AIStudioChatProvider } = await import('../google/ai.studio');
+          return new AIStudioChatProvider(modelName, {
+            ...providerOptions,
+            id: providerOptions.id ?? providerPath,
+          });
+        }
 
         if (serviceType === 'interactions') {
+          const { AI_STUDIO_INTERACTIONS_TEXT_MODELS } = await import('../google/routing');
           if (
             !NATIVE_INTERACTIONS_MODELS.has(modelName) &&
-            !INTERACTIONS_OPT_IN_MODELS.has(modelName)
+            !AI_STUDIO_INTERACTIONS_TEXT_MODELS.has(modelName)
           ) {
             throw new Error(
               `The Gemini Interactions provider does not support model "${modelName}".`,
@@ -293,7 +300,10 @@ export const googleProviderFactories: ProviderFactory[] = [
       }
 
       const { AIStudioChatProvider } = await import('../google/ai.studio');
-      return new AIStudioChatProvider(modelName, providerOptions);
+      return new AIStudioChatProvider(modelName, {
+        ...providerOptions,
+        preferInteractions: splits.length === 2,
+      });
     },
   },
 ];

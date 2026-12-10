@@ -17,6 +17,8 @@ export const OPENAI_ORIGINATOR_HEADER = 'X-OpenAI-Originator';
 export const OPENAI_ORGANIZATION_HEADER = 'OpenAI-Organization';
 export const DEFAULT_OPENAI_ORIGINATOR = 'promptfoo';
 
+export type OpenAiRequestAuthentication = FetchOptions['getAuthHeaders'];
+
 /**
  * Whether `customHeaders` contains a case-insensitive override for `headerName`.
  * A differently-cased duplicate would otherwise survive an object spread and be
@@ -94,6 +96,10 @@ export class OpenAiGenericProvider implements ApiProvider {
   }
 
   getOrganization(config: OpenAiSharedOptions = this.config): string | undefined {
+    // OpenAI-Organization is OpenAI's header; keep it off other vendors that reuse this client.
+    if (this.getGenAISystem() !== 'openai') {
+      return undefined;
+    }
     return (
       config.organization || this.env?.OPENAI_ORGANIZATION || getEnvString('OPENAI_ORGANIZATION')
     );
@@ -154,7 +160,7 @@ export class OpenAiGenericProvider implements ApiProvider {
    * Static-key providers use getApiKey(). Adapters opting in must separately define cache
    * isolation via shouldBustCache(); authentication alone does not establish a cache identity.
    */
-  protected getRequestAuthentication(): FetchOptions['getAuthHeaders'] {
+  protected getRequestAuthentication(): OpenAiRequestAuthentication {
     return undefined;
   }
 
