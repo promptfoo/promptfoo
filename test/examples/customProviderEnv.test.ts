@@ -1,9 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import vm from 'node:vm';
+import { pathToFileURL } from 'node:url';
 
-import { transformSync } from 'esbuild';
-import { describe, expect, it } from 'vitest';
+import { tsImport } from 'tsx/esm/api';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createTempDir, removeTempDir } from '../util/utils';
 
 import type { ApiProvider, ProviderOptions } from '../../src/types/providers';
 
@@ -20,52 +21,46 @@ const response = {
   usage: { total_tokens: 2, prompt_tokens: 1, completion_tokens: 1 },
 };
 
-// Load the actual examples without requiring a built or published promptfoo package.
-// Only the outgoing request dependencies are replaced.
-function loadExample(
-  file: string,
-  env: NodeJS.ProcessEnv,
-  recordRequest: (init: RequestInit) => void,
-) {
-  const filename = path.resolve('examples/provider-custom', file);
-  const source = fs.readFileSync(filename, 'utf8');
-  const { code } = transformSync(source, {
-    sourcefile: filename,
-    loader: file.endsWith('.ts') ? 'ts' : 'js',
-    target: 'es2022',
-    format: 'cjs',
-  });
-  const exports = {};
-  const module = { exports };
-  new vm.Script(code, { filename }).runInNewContext({
-    module,
-    exports,
-    process: { env },
-    fetch: async (_url: string, init: RequestInit) => {
-      recordRequest(init);
-      return Response.json(response);
-    },
-    require: (name: string) => {
-      expect(name).toBe('promptfoo');
+describe.each(formats)('%s environment settings', (file) => {
+  let directory: string;
+  let Provider: new (options: ProviderOptions) => ApiProvider;
+
+  beforeAll(async () => {
+    directory = createTempDir();
+    // Load the unmodified example with a local stand-in for the package it imports.
+    // This exercises each module format without requiring a built promptfoo package.
+    const filename = path.join(directory, path.basename(file));
+    fs.copyFileSync(path.resolve('examples/provider-custom', file), filename);
+    fs.writeFileSync(
+      path.join(directory, 'package.json'),
+      JSON.stringify({
+        name: 'promptfoo',
+        type: 'commonjs',
+        exports: './fixture.cjs',
+      }),
+    );
+    fs.writeFileSync(
+      path.join(directory, 'fixture.cjs'),
+      `
       const cache = {
-        fetchWithCache: async (_url: string, init: RequestInit) => {
-          recordRequest(init);
-          return { data: response };
+        async fetchWithCache(url,init) {
+          return {data:await (await fetch(url,init)).json()};
         },
       };
-      return { __esModule: true, cache, default: { cache } };
-    },
+      module.exports = {cache, default:{cache}};
+    `,
+    );
+    const mod = await tsImport(pathToFileURL(filename).href, import.meta.url);
+    Provider = typeof mod.default === 'function' ? mod.default : mod.default.default;
   });
-  return (
-    typeof module.exports === 'function'
-      ? module.exports
-      : (module.exports as { default: unknown }).default
-  ) as new (
-    options: ProviderOptions,
-  ) => ApiProvider;
-}
 
-describe.each(formats)('%s environment settings', (file) => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  afterAll(() => removeTempDir(directory));
+
   it.each([
     {
       name: 'prefers config over the scoped key and host key',
@@ -92,13 +87,14 @@ describe.each(formats)('%s environment settings', (file) => {
       options: { config: { apiKey: '' }, env: { OPENAI_API_KEY: 'scoped' } },
     },
   ])('$name', async ({ options, hostKey, expected }) => {
-    const env: NodeJS.ProcessEnv = { OPENAI_API_KEY: 'initial-host' };
+    vi.stubEnv('OPENAI_API_KEY', 'initial-host');
     const authorizationHeaders: (string | null)[] = [];
-    const Provider = loadExample(file, env, (init) => {
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
       authorizationHeaders.push(new Headers(init.headers).get('authorization'));
+      return Response.json(response);
     });
     const provider = new Provider(options);
-    env.OPENAI_API_KEY = hostKey;
+    vi.stubEnv('OPENAI_API_KEY', hostKey);
 
     const result = file.startsWith('embeddings/')
       ? await provider.callEmbeddingApi!('fixture')
