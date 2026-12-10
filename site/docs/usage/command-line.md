@@ -171,6 +171,28 @@ When resuming an eval, promptfoo reuses the range saved with the original run so
 
 The `eval` command will return exit code `100` when there is at least 1 test case failure or when the pass rate is below the threshold set by `PROMPTFOO_PASS_RATE_THRESHOLD`. It will return exit code `1` for any other error. The exit code for failed tests can be overridden with environment variable `PROMPTFOO_FAILED_TEST_EXIT_CODE`.
 
+### Pause and Resume
+
+```sh
+promptfoo eval --resume            # resumes the latest eval
+promptfoo eval --resume <evalId>   # resumes a specific eval
+```
+
+- On resume, promptfoo reuses the original run's effective runtime options (e.g., `--delay`, `--no-cache`, `--max-concurrency`, `--repeat`), skips completed test/prompt pairs, ignores CLI flags that change test ordering to keep indices aligned, and disables watch mode.
+- When using `--resume` or `--retry-errors`, pass `--output` to choose report destinations for that run. Promptfoo also updates the original JSONL streams and retains the saved output paths for future runs.
+- If a red-team strategy is interrupted after completing a target request, promptfoo retains its output and usage as an interrupted error result. Resume skips that result to avoid repeating completed target actions. Use `--retry-errors` to explicitly run the case again.
+
+### Retry Errors
+
+```sh
+promptfoo eval --retry-errors      # retries all ERROR results from the latest eval
+```
+
+- The retry errors feature automatically finds ERROR results from the latest eval and re-runs only those test cases. This is useful when evals fail due to temporary network issues, rate limits, or API errors.
+- **Data safety**: If the retry fails, your original ERROR results are preserved. Old ERROR results are only removed after the retry succeeds. You can safely run `--retry-errors` again if it fails.
+- Cannot be used together with `--resume` or `--no-write` flags.
+- Uses the original eval's configuration and runtime options to ensure consistency.
+
 ## `promptfoo optimize`
 
 Improve one configured prompt against one configured provider. The optimizer runs a baseline eval, proposes prompt candidates from observed failures and prior scores, evaluates those candidates, and prints the strongest prompt it found.
@@ -200,30 +222,9 @@ must be expanded into explicit test cases first.
 See [Prompt Optimization](/docs/usage/prompt-optimization) for workflow guidance,
 target selection details, and validation split recommendations.
 
-### Pause and Resume
-
-```sh
-promptfoo eval --resume            # resumes the latest eval
-promptfoo eval --resume <evalId>   # resumes a specific eval
-```
-
-- On resume, promptfoo reuses the original run's effective runtime options (e.g., `--delay`, `--no-cache`, `--max-concurrency`, `--repeat`), skips completed test/prompt pairs, ignores CLI flags that change test ordering to keep indices aligned, and disables watch mode.
-- If a red-team strategy is interrupted after completing a target request, promptfoo retains its output and usage as an interrupted error result. Resume skips that result to avoid repeating completed target actions. Use `--retry-errors` to explicitly run the case again.
-
-### Retry Errors
-
-```sh
-promptfoo eval --retry-errors      # retries all ERROR results from the latest eval
-```
-
-- The retry errors feature automatically finds ERROR results from the latest eval and re-runs only those test cases. This is useful when evals fail due to temporary network issues, rate limits, or API errors.
-- **Data safety**: If the retry fails, your original ERROR results are preserved. Old ERROR results are only removed after the retry succeeds. You can safely run `--retry-errors` again if it fails.
-- Cannot be used together with `--resume` or `--no-write` flags.
-- Uses the original eval's configuration and runtime options to ensure consistency.
-
 ## `promptfoo init [directory]`
 
-Set up a new promptfoo project with prompts, providers, and test cases.
+Set up a new promptfoo project with prompts, providers, and test cases. The directory can be absolute or relative to the current working directory. With `--no-interactive`, running init again replaces `promptfooconfig.yaml` and `README.md` in that directory.
 
 | Option             | Description                    |
 | ------------------ | ------------------------------ |
