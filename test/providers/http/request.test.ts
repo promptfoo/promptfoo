@@ -488,3 +488,21 @@ it.each([
     },
   ]);
 });
+
+it.each(['', { output: '' }, { output: 'Hello world' }])(
+  'estimates completion tokens from transformed %j',
+  async (value) => {
+    reply(JSON.stringify({ message: 'Raw text must not be counted' }));
+    const output = typeof value === 'string' ? value : value.output;
+    const completion = output ? 3 : 0;
+    const client = provider({
+      ...post,
+      tokenEstimation: { enabled: true },
+      transformResponse: () => value,
+    });
+    expect(await call(client, 'Test prompt')).toMatchObject({
+      output,
+      tokenUsage: { prompt: 3, completion, total: 3 + completion, numRequests: 1 },
+    });
+  },
+);

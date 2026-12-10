@@ -453,7 +453,7 @@ ES modules are supported, but must have a `.mjs` file extension. Alternatively, 
 
 ## Negation
 
-Use `not-javascript` to invert the final pass/fail result while preserving the returned score. Numeric scores are still compared against `threshold` before the result is inverted:
+Use `not-javascript` to invert the final pass/fail result while preserving the returned score. Numeric scores are still compared against `threshold` before the result is inverted. If the function returns a `{pass, score, reason}` object, its `reason` is kept verbatim for either inverted outcome, including an empty string, so write reasons that still read correctly when the assertion is negated. Boolean and numeric results use generated reasons such as `Custom function returned true`:
 
 ```yaml
 assert:
