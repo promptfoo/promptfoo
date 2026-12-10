@@ -1017,6 +1017,7 @@ async function resolveLoadedConfig(
       const { output, tags } = typeof entry === 'string' ? { output: entry } : entry;
       return {
         vars: { output, ...(tags === undefined ? {} : { tags: tags.join(', ') }) },
+        metadata: { __promptfoo: { standaloneModelOutput: true } },
         assert: assertions,
       };
     });

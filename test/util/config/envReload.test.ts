@@ -876,6 +876,42 @@ describe('suite environment loading', () => {
     ]);
   });
 
+  it('grades recorded model outputs verbatim while leaving normal prompt variables templated', async () => {
+    const assertions = path.join(tempDir, 'assertions.yaml');
+    const modelOutputs = path.join(tempDir, 'outputs.json');
+    const recorded = 'Hello {{ tags }}!\n';
+    writeFiles({
+      'assertions.yaml': dump([
+        {
+          type: 'javascript',
+          value: 'output === context.vars.output && context.vars.tags === "billing"',
+        },
+      ]),
+      'outputs.json': JSON.stringify([{ output: recorded, tags: ['billing'] }]),
+    });
+
+    const initial = await resolveConfigs({ assertions, modelOutputs }, {});
+    const replay = await reloadSnapshot(
+      sanitizeConfigForOutput(initial.config, { shouldStripMetadata: true }),
+    );
+    for (const { config, testSuite } of [initial, replay]) {
+      const offline = await evaluateResolved(testSuite, new Eval(config), { cache: false });
+      expect(await offline.getResults()).toMatchObject([
+        { success: true, response: { output: recorded } },
+      ]);
+    }
+
+    const live = await evaluate(
+      {
+        prompts: ['{{output}}'],
+        providers: ['echo'],
+        tests: [{ vars: { output: 'Hello {{ tags }}!', tags: 'billing' } }],
+      },
+      { cache: false },
+    );
+    expect(await live.getResults()).toMatchObject([{ response: { output: 'Hello billing!' } }]);
+  });
+
   it('isolates direct config reads from the previous ref-parser and template flags', async () => {
     cliState.config = {
       env: { PROMPTFOO_DISABLE_REF_PARSER: 'true', PROMPTFOO_DISABLE_TEMPLATE_ENV_VARS: 'true' },
