@@ -102,6 +102,8 @@ An [application inference profile](https://docs.aws.amazon.com/bedrock/latest/us
 
 ### Using Inference Profiles
 
+When a native InvokeModel response includes a stop reason, promptfoo normalizes it for [`finish-reason` assertions](/docs/configuration/expected-outputs/deterministic/#finish-reason). For example, Claude’s `max_tokens` becomes `length`. Cached responses use the same mapping.
+
 For the native InvokeModel route, an opaque inference profile ARN requires `inferenceModelType` so promptfoo can construct the model-specific request. The explicit `bedrock:converse:<profile-arn>` route uses the unified Converse schema and does not require this option:
 
 ```yaml
