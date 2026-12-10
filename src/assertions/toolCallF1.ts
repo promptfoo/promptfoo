@@ -110,6 +110,7 @@ function* jsonDelimiters(text: string): Generator<JsonDelimiter | null> {
 class ToolCallParseError extends Error {}
 
 const MAX_UNMATCHED_DELIMITERS = 65_536;
+const MAX_WRAPPER_ENTRIES = 65_536;
 
 function* jsonBlocks(
   text: string,
@@ -200,27 +201,63 @@ function* extractJsonBlocks(text: string): Generator<unknown> {
   }
 }
 
+function enqueueWrapperEntries(
+  obj: Record<string, unknown>,
+  enqueue: (value: unknown, callList: boolean) => void,
+): void {
+  for (const key in obj) {
+    if (
+      !Object.hasOwn(obj, key) ||
+      key === 'arguments' ||
+      key === 'tools' ||
+      key === 'function' ||
+      key === 'toolResponse' ||
+      key === 'tool_response'
+    ) {
+      continue;
+    }
+    const nested = obj[key];
+    if (key === 'tool_calls' || key === 'toolCall') {
+      const calls =
+        key === 'tool_calls' ? nested : (nested as Record<string, unknown> | null)?.functionCalls;
+      if (Array.isArray(calls)) {
+        enqueue(calls, true);
+      }
+    } else {
+      enqueue(nested, false);
+    }
+  }
+}
+
 /** Traverse wrappers without entering call arguments or tool definitions. */
 function collectToolNames(output: unknown, names: Set<string>): void {
-  const pending = [{ value: output, callList: Array.isArray(output) }];
+  const pending: { value: object; callList: boolean }[] = [];
   const visitedCalls = new WeakSet<object>();
   const visitedWrappers = new WeakSet<object>();
+  let remaining = MAX_WRAPPER_ENTRIES;
 
-  while (pending.length) {
-    const { value, callList } = pending.pop()!;
+  function enqueue(value: unknown, callList: boolean) {
+    // Charge every entry, including repeated references to the same object.
+    if (remaining-- <= 0) {
+      throw new ToolCallParseError('Tool Call F1 exceeded its structured output work limit');
+    }
     if (!value || typeof value !== 'object') {
-      continue;
+      return;
     }
     // A named call is terminal, but the same object can also wrap other calls.
     const visited = callList ? visitedCalls : visitedWrappers;
-    if (visited.has(value)) {
-      continue;
+    if (!visited.has(value)) {
+      visited.add(value);
+      pending.push({ value, callList });
     }
-    visited.add(value);
+  }
 
+  enqueue(output, Array.isArray(output));
+  while (pending.length) {
+    const { value, callList } = pending.pop()!;
     if (Array.isArray(value)) {
       for (const item of value) {
-        pending.push({ value: item, callList });
+        enqueue(item, callList);
       }
       continue;
     }
@@ -244,29 +281,7 @@ function collectToolNames(output: unknown, names: Set<string>): void {
     } else if (callList && ('function' in obj || 'name' in obj)) {
       name = (obj.function as Record<string, unknown> | null)?.name ?? obj.name;
     } else {
-      for (const [key, nested] of Object.entries(obj)) {
-        if (
-          key === 'arguments' ||
-          key === 'tools' ||
-          key === 'function' ||
-          key === 'toolResponse' ||
-          key === 'tool_response'
-        ) {
-          continue;
-        }
-        if (key === 'tool_calls') {
-          if (Array.isArray(nested)) {
-            pending.push({ value: nested, callList: true });
-          }
-        } else if (key === 'toolCall') {
-          const calls = (nested as Record<string, unknown> | null)?.functionCalls;
-          if (Array.isArray(calls)) {
-            pending.push({ value: calls, callList: true });
-          }
-        } else {
-          pending.push({ value: nested, callList: false });
-        }
-      }
+      enqueueWrapperEntries(obj, enqueue);
       continue;
     }
     // Recognized calls are terminal even when their name is missing or invalid.
@@ -375,7 +390,7 @@ export const handleToolCallF1 = ({
     reason: pass
       ? `Tool Call F1: ${f1.toFixed(3)} (precision=${precision.toFixed(3)}, recall=${recall.toFixed(3)}). ` +
         `Expected: [${expectedList}], Called: [${actualList}]`
-      : `Tool Call F1 score ${f1.toFixed(3)} is ${inverse ? 'above' : 'below'} threshold ${threshold}. ` +
+      : `Tool Call F1 score ${f1.toFixed(3)} is ${inverse ? 'at or above' : 'below'} threshold ${threshold}. ` +
         `Expected: [${expectedList}], Called: [${actualList}]. ` +
         `Precision=${precision.toFixed(3)}, Recall=${recall.toFixed(3)}`,
     assertion,
