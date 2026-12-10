@@ -47,9 +47,11 @@ import {
 Run evaluation tests.
 
 ```typescript
+import { evaluate } from 'promptfoo';
+
 await evaluate({
   prompts: ['What is 2+2?'],
-  providers: ['openai:chat:gpt-5.5'],
+  providers: ['openai:gpt-5.5'],
   tests: [
     {
       vars: {},
@@ -63,7 +65,7 @@ await evaluate({
 
 - `cache: false` - Bypass caching for this eval
 - `maxConcurrency: number` - Parallel execution limit
-- `progressCallback` - Report execution progress
+- `progressCallback` - Track completed evaluations
 
 Set `outputPath` and `writeLatestResults` on `testSuite`, the first argument.
 
@@ -88,16 +90,18 @@ await assertions.runAssertion({
 Load a provider.
 
 ```typescript
-const provider = await loadApiProvider('openai:chat:gpt-5.5', {
-  env: { OPENAI_API_KEY: process.env.KEY },
+import { loadApiProvider } from 'promptfoo';
+
+const provider = await loadApiProvider('openai:gpt-5.5', {
+  env: { OPENAI_API_KEY: process.env.OPENAI_API_KEY },
 });
 ```
 
 **Supported providers:**
 
-- `openai:chat:gpt-5.5`, `openai:responses:gpt-5.5`
+- `openai:gpt-5.5` (Responses on OpenAI), `openai:responses:gpt-5.5`, `openai:chat:gpt-5.5`
 - `anthropic:messages:claude-opus-5`, `anthropic:messages:claude-sonnet-5`
-- `vertex:claude-opus-5`, `bedrock:*`, `azure:chat:gpt-5.4`
+- `vertex:claude-opus-5`, `bedrock:*`, `azure:responses:gpt-5.4`
 - `file://./custom.js`
 
 ---
@@ -107,14 +111,16 @@ const provider = await loadApiProvider('openai:chat:gpt-5.5', {
 ### Task: Test Multiple Providers
 
 ```typescript
-const providers = await loadApiProviders([
-  'openai:chat:gpt-5.5',
-  'anthropic:messages:claude-opus-5',
-]);
+import { loadApiProviders } from 'promptfoo';
 
-for (const p of providers) {
-  const resp = await p.callApi('test');
-  console.log(`${p.id()}: ${resp.output}`);
+const providers = await loadApiProviders(['openai:gpt-5.5', 'anthropic:messages:claude-opus-5']);
+try {
+  for (const provider of providers) {
+    const result = await provider.callApi('What is 2 + 2?');
+    console.log(provider.id(), result.error ?? result.output);
+  }
+} finally {
+  await Promise.all(providers.map((provider) => provider.cleanup?.()));
 }
 ```
 
@@ -138,7 +144,14 @@ for (const p of providers) {
 ### Task: Save Results
 
 ```typescript
-await evaluate({ ...testSuite, outputPath: 'results.json' });
+import { evaluate } from 'promptfoo';
+
+await evaluate({
+  prompts: ['What is 2 + 2?'],
+  providers: ['openai:gpt-5.5'],
+  tests: [{ assert: [{ type: 'contains', value: '4' }] }],
+  outputPath: 'results.json',
+});
 ```
 
 ---
@@ -146,7 +159,9 @@ await evaluate({ ...testSuite, outputPath: 'results.json' });
 ### Task: Disable Cache
 
 ```typescript
-const evalRecord = await evaluate(testSuite, { cache: false });
+import { evaluate } from 'promptfoo';
+
+const evalRecord = await evaluate({ prompts: ['Hello'], providers: ['echo'] }, { cache: false });
 ```
 
 ---
@@ -286,50 +301,37 @@ const tests = dataArray.map((item) => ({
 
 ### Pattern: A/B Test Models
 
-```typescript
-const v1Eval = await cache.withCacheNamespace('v1', () =>
-  evaluate({ ...suite, providers: ['openai:chat:gpt-5.4'] }),
-);
+Compare the scores of two models using [separate cache namespaces](./node-api-examples.md#example-8-namespaced-cache-for-ab-testing).
 
-const v2Eval = await cache.withCacheNamespace('v2', () =>
-  evaluate({ ...suite, providers: ['openai:chat:gpt-5.5'] }),
-);
+### Pattern: Tracking Progress {#pattern-streaming-results}
 
-const v1 = await v1Eval.toEvaluateSummary();
-const v2 = await v2Eval.toEvaluateSummary();
-console.log(`v1: ${v1.stats.successes}, v2: ${v2.stats.successes}`);
-```
-
-### Pattern: Streaming Results
-
-Report progress during the run, then read completed results from the eval record.
-
-```typescript
-const evalRecord = await evaluate(testSuite, {
-  progressCallback: (completed, total) => {
-    console.log(`${completed}/${total} rows completed`);
-  },
-});
-const summary = await evalRecord.toEvaluateSummary();
-console.log(summary.results);
-```
+Use `progressCallback` for counts during the run. Call `toEvaluateSummary()` on the returned record for individual results. See the [progress example](./node-api-examples.md#example-12-streaming-results-processing).
 
 ### Pattern: Batch Testing Providers
 
 ```typescript
-const providers = await loadApiProviders([
-  'openai:chat:gpt-5.5',
-  'anthropic:messages:claude-opus-5',
-]);
+import { assertions, loadApiProviders } from 'promptfoo';
 
-for (const p of providers) {
-  const result = await p.callApi(prompt);
-  const grading = await assertions.runAssertion({
-    provider: p,
-    assertion: {...},
-    test: {...},
-    providerResponse: result
-  });
+const providers = await loadApiProviders(['openai:gpt-5.5', 'anthropic:messages:claude-opus-5']);
+const prompt = 'What is 2 + 2? Answer with a digit.';
+
+try {
+  for (const provider of providers) {
+    const providerResponse = await provider.callApi(prompt);
+    if (providerResponse.error) {
+      throw new Error(providerResponse.error);
+    }
+    const result = await assertions.runAssertion({
+      provider,
+      prompt,
+      providerResponse,
+      test: {},
+      assertion: { type: 'equals', value: '4' },
+    });
+    console.log(provider.id(), result.pass, result.reason);
+  }
+} finally {
+  await Promise.all(providers.map((provider) => provider.cleanup?.()));
 }
 ```
 
@@ -365,20 +367,20 @@ ANTHROPIC_API_KEY=sk-ant-...
 
 ```typescript
 // Check provider is spelled correctly
-'openai:chat:gpt-5.5'; // ✓ Correct
+'openai:gpt-5.5'; // ✓ Correct
 'gpt-5.5'; // ✗ Missing provider prefix
 ```
 
 **"API key required"**
 
 ```typescript
-// Ensure env var is set
-process.env.OPENAI_API_KEY; // Must exist
+import { loadApiProvider } from 'promptfoo';
 
-// Or pass via context
-await loadApiProvider('openai:chat:gpt-5.5', {
-  env: { OPENAI_API_KEY: key },
-});
+const apiKey = process.env.OPENAI_API_KEY;
+if (!apiKey) {
+  throw new Error('Set OPENAI_API_KEY before loading the provider.');
+}
+const provider = await loadApiProvider('openai:gpt-5.5', { env: { OPENAI_API_KEY: apiKey } });
 ```
 
 **"Cache error"**

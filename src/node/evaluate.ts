@@ -44,11 +44,13 @@ import type { EvaluateOptions, EvaluateTestSuite } from '../types';
  *
  * @example With output file and caching disabled
  * ```typescript
+ * import { evaluate } from 'promptfoo';
+ *
  * const evalRecord = await evaluate(
  *   {
- *     prompts: ['prompts.txt'],
- *     providers: ['openai:gpt-5.6', 'anthropic:claude-opus-5'],
- *     tests: testCases,
+ *     prompts: ['Hello {{name}}'],
+ *     providers: ['echo'],
+ *     tests: [{ vars: { name: 'Sam' } }],
  *     outputPath: 'eval-results.json',
  *   },
  *   {

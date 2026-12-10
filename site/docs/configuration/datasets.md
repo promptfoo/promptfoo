@@ -120,7 +120,7 @@ You can customize the dataset generation process by providing additional options
 | `-w, --write`              | Write the generated test cases directly to the configuration file.      |
 | `--numPersonas`            | Number of personas to generate for the dataset.                         |
 | `--numTestCasesPerPersona` | Number of test cases to generate per persona.                           |
-| `--provider`               | Provider to use for the dataset generation. Eg: openai:chat:gpt-5       |
+| `--provider`               | Provider to use for the dataset generation. Eg: openai:gpt-5            |
 
 For example:
 
@@ -135,18 +135,22 @@ The `--provider` flag specifies the LLM used to generate test cases. This is sep
 By default, dataset generation uses OpenAI (`OPENAI_API_KEY`). To use a different provider, set the appropriate environment variables:
 
 ```bash
-# Azure OpenAI
+# Azure OpenAI deployment with Responses support
 export AZURE_OPENAI_API_KEY=your-key
 export AZURE_API_HOST=your-host.openai.azure.com
+export AZURE_DEPLOYMENT_NAME=your-deployment
 export AZURE_OPENAI_DEPLOYMENT_NAME=your-deployment
+export AZURE_OPENAI_DEFAULT_API=responses
 
 promptfoo generate dataset
 ```
 
+Promptfoo selects this Azure default when `OPENAI_API_KEY` is unset. See [Azure default deployment](../providers/azure.md#default-deployment) for automatic endpoint selection.
+
 Alternatively, use the `--provider` flag with any supported provider:
 
 ```bash
-promptfoo generate dataset --provider openai:chat:gpt-5-mini
+promptfoo generate dataset --provider openai:gpt-5-mini
 ```
 
 For more control, create a provider config file:
