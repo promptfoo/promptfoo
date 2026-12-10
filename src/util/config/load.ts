@@ -14,7 +14,11 @@ import { getEnvBool, isCI, isTemplateProcessEnvDisabled } from '../../envars';
 import { clearCjsModuleCache, ensureTypescriptLoader, importModule } from '../../esm';
 import logger from '../../logger';
 import { readPrompts } from '../../prompts/index';
-import { loadApiProviders, resolveProviderConfigs } from '../../providers/index';
+import {
+  getProviderSelectionIds,
+  loadApiProviders,
+  resolveProviderConfigs,
+} from '../../providers/index';
 import telemetry from '../../telemetry';
 import {
   type Assertion,
@@ -41,7 +45,7 @@ import { readFilters, renderEnvOnlyInObject } from '../../util/index';
 import invariant from '../../util/invariant';
 import { PromptSchema } from '../../validators/prompts';
 import { filterPrompts } from '../eval/filterPrompts';
-import { filterProviderConfigs, getProviderIdAndLabel } from '../eval/filterProviders';
+import { filterProviderConfigs } from '../eval/filterProviders';
 import { filterTests } from '../eval/filterTests';
 import { promptfooCommand } from '../promptfooCommand';
 import { preserveTracingCredentialReferences } from '../sanitizer';
@@ -144,23 +148,23 @@ function firstTargetHasInputs(providers: UnifiedConfig['providers'] | undefined)
  * Matching priority per token:
  * 1. Exact match on provider id
  * 2. Exact match on provider label
- * 3. Provider-prefix match: config id ends with `:cliProvider` (e.g. CLI `llama3.1:8b`
+ * 3. Unique model-specific ID shown in results for a configured Vertex Responses provider
+ * 4. Provider-prefix match: config id ends with `:cliProvider` (e.g. CLI `llama3.1:8b`
  *    matches config `ollama:llama3.1:8b`). First match wins if multiple configs share a suffix.
- * 4. No match: keep raw CLI string for fresh provider creation
+ * 5. No match: keep raw CLI string for fresh provider creation
  */
 export function resolveCliProvidersWithConfig(
   cliProviders: string[],
   configProviders: UnifiedConfig['providers'],
+  runtimeEnv?: TestSuite['env'],
 ): UnifiedConfig['providers'] {
   if (!configProviders || !Array.isArray(configProviders)) {
     return cliProviders;
   }
 
-  // Pre-compute id/label for each config provider once, rather than
-  // re-calling getProviderIdAndLabel on every find() iteration.
-  const indexed = configProviders.map((cp, i) => ({
-    provider: cp,
-    ...getProviderIdAndLabel(cp, i),
+  const indexed = configProviders.map((provider, index) => ({
+    provider,
+    ...getProviderSelectionIds(provider, index, runtimeEnv),
   }));
 
   return cliProviders.map((cliProvider) => {
@@ -174,6 +178,16 @@ export function resolveCliProvidersWithConfig(
     const exactLabel = indexed.find((entry) => entry.label === cliProvider);
     if (exactLabel) {
       return exactLabel.provider;
+    }
+
+    const matches = indexed.filter((entry) => entry.runtimeId === cliProvider);
+    if (matches.length > 1) {
+      throw new ConfigResolutionError(
+        'Multiple configured providers match this model ID. Give each a unique label and select by label.',
+      );
+    }
+    if (matches.length === 1) {
+      return matches[0].provider;
     }
 
     const prefixMatch = indexed.find((entry) => entry.id.endsWith(':' + cliProvider));
@@ -1154,7 +1168,7 @@ async function resolveLoadedConfig(
   // (after file:// expansion) so that file-based provider configs are also matched.
   const cliFilteredProviderConfigs =
     (cmdObj.providers
-      ? resolveCliProvidersWithConfig(cmdObj.providers, resolvedProviderConfigs)
+      ? resolveCliProvidersWithConfig(cmdObj.providers, resolvedProviderConfigs, runtimeEnv)
       : resolvedProviderConfigs) ?? [];
 
   // Filter providers BEFORE instantiation to avoid loading providers that won't be used.

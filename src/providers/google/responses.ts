@@ -1,4 +1,5 @@
 import { vertexResponsesModelError } from '../../contracts/providerConfig/vertexResponsesModel';
+import { vertexResponsesId } from '../constants';
 import { resolveProviderEnv } from '../env';
 import { OpenAiResponsesProvider } from '../openai/responses';
 import { waitForPromiseWithAbort } from '../shared';
@@ -54,7 +55,7 @@ export class VertexResponsesProvider extends OpenAiResponsesProvider {
   }
 
   id(): string {
-    return `vertex:responses:${this.modelName}`;
+    return vertexResponsesId(this.modelName);
   }
 
   override async getOpenAiBody(...args: Parameters<OpenAiResponsesProvider['getOpenAiBody']>) {

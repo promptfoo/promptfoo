@@ -9,8 +9,10 @@ import { evalResultsTable } from '../../src/database/tables';
 import logger from '../../src/logger';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
+import { doEval } from '../../src/node/doEval';
 import { getErrorResultIds, recalculatePromptMetrics, retryCommand } from '../../src/node/retry';
 import { EchoProvider } from '../../src/providers/echo';
+import { VertexResponsesProvider } from '../../src/providers/google/responses';
 import { ResultFailureReason } from '../../src/types/index';
 import { clearEvalTables } from '../util/evalDb';
 import { createTempDir, removeTempDir } from '../util/utils';
@@ -51,6 +53,53 @@ async function insert(evaluation: Eval, overrides: Partial<Row>[]) {
   await db.insert(evalResultsTable).values(rows);
   return rows;
 }
+
+it('keeps the configured Vertex project and prompt selection across an error retry', async () => {
+  using call = vi
+    .spyOn(VertexResponsesProvider.prototype, 'callApi')
+    .mockResolvedValueOnce({ error: 'temporary failure' })
+    .mockImplementation(async function (this: VertexResponsesProvider) {
+      return { output: this.getApiUrl() };
+    });
+
+  const first = await doEval(
+    {
+      providers: ['vertex:responses:example-model'],
+      write: true,
+      share: false,
+      table: false,
+      progressBar: false,
+    },
+    {
+      env: { VERTEX_PROJECT_ID: 'ambient' },
+      providers: [
+        {
+          id: 'vertex:responses',
+          config: { model: 'example-model', projectId: 'configured' },
+          prompts: ['A'],
+        },
+      ],
+      prompts: [
+        { id: 'A {{q}}', label: 'A' },
+        { id: 'B {{q}}', label: 'B' },
+      ],
+      tests: [{ vars: { q: 'first' } }, { vars: { q: 'second' } }],
+    },
+    undefined,
+    { cache: false, maxConcurrency: 1 },
+  );
+  expect(call.mock.calls.map(([prompt]) => prompt)).toEqual(['A first', 'A second']);
+  expect(await getErrorResultIds(first.id)).toHaveLength(1);
+
+  const retried = await retryCommand(first.id, { share: false });
+  expect(call.mock.calls.map(([prompt]) => prompt)).toEqual(['A first', 'A second', 'A first']);
+  const rows = await retried.getResults();
+  expect(rows).toHaveLength(2);
+  for (const row of rows) {
+    expect(row.success).toBe(true);
+    expect(row.response?.output).toContain('/projects/configured/');
+  }
+});
 
 describe('retry artifact repair', () => {
   async function prepare(names = ['World'], strip = false) {
