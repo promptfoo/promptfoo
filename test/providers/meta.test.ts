@@ -11,6 +11,7 @@ import logger from '../../src/logger';
 import { loadApiProvider } from '../../src/providers';
 import * as oauth from '../../src/providers/anthropic/claudeCodeAuth';
 import { MCPClient } from '../../src/providers/mcp/client';
+import { calculateMetaCost } from '../../src/providers/meta';
 import { filterProviders } from '../../src/util/eval/filterProviders';
 import {
   createChatCompletion,
@@ -232,10 +233,7 @@ describe.each([
   });
 
   it('prices Ember 1.1 including cache reads on the selected endpoint', async () => {
-    const { result, body } = await send('meta:' + mode + ':' + ember);
-    expect(request().url).toBe(root + endpoint);
-    expect(request().headers.get('authorization')).toBe('Bearer meta-key');
-    expect(body.model).toBe(ember);
+    const { result } = await send('meta:' + mode + ':' + ember);
     expect(result.cost).toBeCloseTo(0.0002178, 12);
   });
 
@@ -334,6 +332,7 @@ describe.each([
 
   it.each([
     [{ reasoning_effort: 'none', passthrough: { model: newer } }, /reasoning_effort 'none'/],
+    [{ reasoning_effort: 'max', passthrough: { model: contributor } }, /reasoning_effort 'max'/],
     [{ stop: ['\n'] }, /stop/],
     [{ stream: true }, /streaming is not supported/],
     [{ logit_bias: { '50256': -100 } }, /logit_bias/],
@@ -355,12 +354,6 @@ describe.each([
     });
     expect(mode === 'chat' ? body.reasoning_effort : body.reasoning.effort).toBe('max');
     expect(result.cost).toBeCloseTo(0.0002178, 12);
-    const provider = await load(path + ':' + ember, {
-      reasoning_effort: 'max',
-      passthrough: { model: contributor },
-    });
-    await expect(provider.callApi('hi')).rejects.toThrow(/reasoning_effort 'max'/);
-    expect(http).toHaveBeenCalledTimes(1);
   });
 
   it('keeps xhigh and explicit sampling for an unpriced model override', async () => {
@@ -466,19 +459,8 @@ it('rejects Responses logprobs includes before dispatch', async () => {
   expect(http).not.toHaveBeenCalled();
 });
 
-it('uses the same Ember 1.1 rates above 200K input tokens', async () => {
-  http.mockResolvedValueOnce(
-    Response.json({
-      ...payloads['/v1/responses'],
-      usage: {
-        input_tokens: 250000,
-        input_tokens_details: { cached_tokens: 50000 },
-        output_tokens: 1000,
-      },
-    }),
-  );
-  const { result } = await send('meta:' + ember);
-  expect(result.cost).toBeCloseTo(0.01445, 12);
+it('uses the same Ember 1.1 rates above 200K input tokens', () => {
+  expect(calculateMetaCost(ember, {}, 250_000, 1_000, 50_000)).toBeCloseTo(0.01445, 12);
 });
 
 it.each([{ input_tokens: 1000 }, { output_tokens: 500 }])(

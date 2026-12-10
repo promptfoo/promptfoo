@@ -44,6 +44,7 @@ const UNSUPPORTED_META_SUBTYPES = new Set([
 // https://dev.meta.ai/docs/reasoning
 const META_REASONING_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh'];
 
+const META_EXTENDED_REASONING_EFFORTS = [...META_REASONING_EFFORTS, 'max'];
 const META_MAX_EFFORT_MODELS = new Set([
   'muse-ember-1.1',
   'muse-ember-1.0',
@@ -158,7 +159,7 @@ function assertSupportedReasoningEffort(model: string, effort: unknown): void {
     return;
   }
   const supported = META_MAX_EFFORT_MODELS.has(model)
-    ? [...META_REASONING_EFFORTS, 'max']
+    ? META_EXTENDED_REASONING_EFFORTS
     : META_REASONING_EFFORTS;
   if (!supported.includes(String(effort))) {
     throw new Error(
