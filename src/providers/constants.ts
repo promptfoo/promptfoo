@@ -28,10 +28,6 @@ export const GEMINI_NANO_BANANA_MODELS = new Set([
   'gemini-nano-banana-3',
 ]);
 
-export function isGeminiImageModel(modelName: string): boolean {
-  return modelName.includes('-image') || GEMINI_NANO_BANANA_MODELS.has(modelName);
-}
-
 /** Dispatch metadata only; the Google factory still validates model availability. */
 export function getGoogleProviderRoute(providerPath: string) {
   const [family, service, ...rest] = providerPath.split(':');
@@ -68,7 +64,7 @@ export function getGoogleProviderRoute(providerPath: string) {
   const modelName = service;
   const api = NATIVE_GOOGLE_INTERACTIONS_MODELS.has(modelName)
     ? 'interactions'
-    : isGeminiImageModel(modelName)
+    : modelName.includes('-image') || GEMINI_NANO_BANANA_MODELS.has(modelName)
       ? 'gemini-image'
       : usesGenerateContentApi(modelName)
         ? 'generate-content'
