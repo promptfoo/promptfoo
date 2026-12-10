@@ -21,6 +21,30 @@ function calculatePercentile(durations: number[], percentile: number): number {
   return sorted[Math.max(0, index)];
 }
 
+function summarizeSlowSpans(
+  spans: { name: string; duration: number }[],
+  isSlow: (duration: number) => boolean,
+) {
+  const slowest: (typeof spans)[number][] = [];
+  let count = 0;
+  for (const span of spans) {
+    if (!isSlow(span.duration)) {
+      continue;
+    }
+    count++;
+    const position = slowest.findIndex((other) => span.duration > other.duration);
+    if (position !== -1) {
+      slowest.splice(position, 0, span);
+      if (slowest.length > 3) {
+        slowest.pop();
+      }
+    } else if (slowest.length < 3) {
+      slowest.push(span);
+    }
+  }
+  return { count, slowest };
+}
+
 export const handleTraceSpanDuration = ({
   assertion,
   assertionValueContext,
@@ -74,14 +98,13 @@ export const handleTraceSpanDuration = ({
 
   if (percentile === undefined) {
     // Check all spans
-    const slowSpans = spanDurations.filter((s) => s.duration > max);
+    const { count, slowest } = summarizeSlowSpans(spanDurations, (duration) => duration > max);
 
-    if (slowSpans.length > 0) {
+    if (count > 0) {
       pass = false;
-      const top3Slow = slowSpans.sort((a, b) => b.duration - a.duration).slice(0, 3);
 
-      reason = `${slowSpans.length} span(s) exceed duration threshold ${max}ms. `;
-      reason += `Slowest: ${top3Slow.map((s) => `${s.name} (${s.duration}ms)`).join(', ')}`;
+      reason = `${count} span(s) exceed duration threshold ${max}ms. `;
+      reason += `Slowest: ${slowest.map((s) => `${s.name} (${s.duration}ms)`).join(', ')}`;
     } else {
       const maxDuration = spanDurations.reduce(
         (maxDuration, span) => Math.max(maxDuration, span.duration),
@@ -96,13 +119,13 @@ export const handleTraceSpanDuration = ({
 
     if (percentileValue > max) {
       pass = false;
-      const slowestSpans = spanDurations
-        .filter((s) => s.duration >= percentileValue)
-        .sort((a, b) => b.duration - a.duration)
-        .slice(0, 3);
+      const { slowest } = summarizeSlowSpans(
+        spanDurations,
+        (duration) => duration >= percentileValue,
+      );
 
       reason = `${percentile}th percentile duration (${percentileValue}ms) exceeds threshold ${max}ms. `;
-      reason += `Slowest spans: ${slowestSpans.map((s) => `${s.name} (${s.duration}ms)`).join(', ')}`;
+      reason += `Slowest spans: ${slowest.map((s) => `${s.name} (${s.duration}ms)`).join(', ')}`;
     } else {
       reason = `${percentile}th percentile duration (${percentileValue}ms) is within threshold ${max}ms`;
     }
