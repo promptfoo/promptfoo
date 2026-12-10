@@ -11,12 +11,19 @@ providers:
       url: '{{env.PROVIDER_SETUP_GET_URL}}'
       method: GET
       stateful: false
+      validateStatus: 'status >= 200 && status < 300'
       headers:
         X-Smoke-Mode: provider-setup
       queryParams:
         q: '{{prompt}}'
         user_id: '{{user_id}}'
-      transformResponse: json.answer
+      transformResponse: |
+        (json) => {
+          if (json?.error != null) throw new Error('API returned an error envelope');
+          const value = json?.answer;
+          if (typeof value !== 'string') throw new Error('Expected string response');
+          return value;
+        }
 
 tests:
   - description: endpoint returns pong from query params

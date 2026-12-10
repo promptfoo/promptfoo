@@ -59,6 +59,8 @@ describe('portable Bedrock Converse configuration', () => {
         ],
       },
       { tools: ['file://one.json', 'file://two.yaml'] },
+      { tools: '{{ env.BEDROCK_TOOLS }}' },
+      { tools: ['file://one.json', '{{ toolFile }}', 'file:{{ path }}'] },
       {
         tools: [
           { type: 'function', function: { name: 'a', strict: true } },
@@ -107,6 +109,11 @@ describe('portable Bedrock Converse configuration', () => {
       false,
     ],
     ...validIds.map((id): [unknown, boolean] => [{ id }, true]),
+    // Bedrock accepts a null display as "use the default display".
+    ...[
+      { type: 'enabled', budget_tokens: 1024, display: null },
+      { type: 'adaptive', display: null },
+    ].map((thinking): [unknown, boolean] => [{ id: validIds[0], config: { thinking } }, true]),
     [
       {
         id: validIds[0],
@@ -170,6 +177,10 @@ describe('portable Bedrock Converse configuration', () => {
     ...[
       { maxTokens: '100' },
       { maxToken: 100 },
+      { tools: 'file://' },
+      { tools: 'https://example.test/{{ name }}.json' },
+      { tools: '{{ toolFile' },
+      { tools: ['{{ toolFile }}', 'tools.json'] },
       { tools: [{ toolSpec: { description: 'missing name' } }] },
       { tools: [{ toolSpec: { name: 'missingInputSchema' } }] },
       {
@@ -190,6 +201,8 @@ describe('portable Bedrock Converse configuration', () => {
       { tools: [{ type: 'function', function: { name: 'lookup', strict: 'true' } }] },
       { streaming: true },
       { thinking: { type: 'enabled' } },
+      { thinking: { type: 'enabled', budget_tokens: 1024, display: 'unknown' } },
+      { thinking: { type: 'adaptive', display: false } },
       { toolChoice: 'required' },
       { serviceTier: { type: 'unknown' } },
       { additionalModelRequestFields: [] },
@@ -197,7 +210,11 @@ describe('portable Bedrock Converse configuration', () => {
     ].map((config): [unknown, boolean] => [{ id: validIds[0], config }, false]),
   ];
   it.each(cases)('preserves Zod/Ajv parity for %j', (input, accepted) => {
-    expect(BedrockConverseProviderOptionsInputSchema.safeParse(input).success).toBe(accepted);
+    const parsed = BedrockConverseProviderOptionsInputSchema.safeParse(input);
+    expect(parsed.success).toBe(accepted);
+    if (parsed.success) {
+      expect(parsed.data).toEqual(input);
+    }
     expect(validate(input)).toBe(accepted);
   });
   it.each(validIds)('pairs %s with the actual Converse route', (id) => {

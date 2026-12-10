@@ -7,6 +7,7 @@ import { createEmptyTokenUsage } from '../../util/tokenUsageUtils';
 import {
   clampMaxTokensForThinkingBudget,
   formatLegacyCompletionPrompt,
+  getRefusalDetails,
   getTokenUsage,
   isAlwaysOnAdaptiveThinkingClaudeModel,
   isClaudeThinkingEnabled,
@@ -19,7 +20,7 @@ import {
   resolveClaudeSamplingParams,
 } from '../anthropic/util';
 import { getChatFinishFields } from '../finishReason';
-import { parseChatPrompt } from '../shared';
+import { parseChatPrompt, shouldBustProviderCache } from '../shared';
 import { AwsBedrockGenericProvider, type BedrockOptions, createBedrockCacheKeyHash } from './base';
 import {
   calculateBedrockInvokeModelCost,
@@ -365,11 +366,13 @@ export interface BedrockAmazonNovaSonicGenerationOptions extends BedrockOptions 
         name: string;
         description?: string;
         inputSchema: {
-          json: {
-            type: 'object';
-            properties: Record<string, unknown>;
-            required: string[];
-          };
+          json:
+            | string
+            | {
+                type: 'object';
+                properties: Record<string, unknown>;
+                required: string[];
+              };
         };
       };
     }[];
@@ -1280,35 +1283,7 @@ export const BEDROCK_MODEL = {
       _stop?: string[],
       _modelName?: string,
     ) => {
-      let messages;
-      let systemPrompt;
-      try {
-        const parsed = JSON.parse(prompt);
-        if (Array.isArray(parsed)) {
-          messages = parsed
-            .map((msg) => ({
-              role: msg.role,
-              content: Array.isArray(msg.content) ? msg.content : [{ text: msg.content }],
-            }))
-            .filter((msg) => msg.role !== 'system');
-          const systemMessage = parsed.find((msg) => msg.role === 'system');
-          if (systemMessage) {
-            systemPrompt = [{ text: systemMessage.content }];
-          }
-        } else {
-          const { system, extractedMessages } = novaParseMessages(prompt);
-          messages = extractedMessages;
-          if (system) {
-            systemPrompt = [{ text: system }];
-          }
-        }
-      } catch {
-        const { system, extractedMessages } = novaParseMessages(prompt);
-        messages = extractedMessages;
-        if (system) {
-          systemPrompt = [{ text: system }];
-        }
-      }
+      const { system: systemPrompt, extractedMessages: messages } = novaParseMessages(prompt);
 
       const params: any = { messages };
       if (systemPrompt) {
@@ -1354,35 +1329,7 @@ export const BEDROCK_MODEL = {
       _stop?: string[],
       _modelName?: string,
     ) => {
-      let messages;
-      let systemPrompt;
-      try {
-        const parsed = JSON.parse(prompt);
-        if (Array.isArray(parsed)) {
-          messages = parsed
-            .map((msg) => ({
-              role: msg.role,
-              content: Array.isArray(msg.content) ? msg.content : [{ text: msg.content }],
-            }))
-            .filter((msg) => msg.role !== 'system');
-          const systemMessage = parsed.find((msg) => msg.role === 'system');
-          if (systemMessage) {
-            systemPrompt = [{ text: systemMessage.content }];
-          }
-        } else {
-          const { system, extractedMessages } = novaParseMessages(prompt);
-          messages = extractedMessages;
-          if (system) {
-            systemPrompt = [{ text: system }];
-          }
-        }
-      } catch {
-        const { system, extractedMessages } = novaParseMessages(prompt);
-        messages = extractedMessages;
-        if (system) {
-          systemPrompt = [{ text: system }];
-        }
-      }
+      const { system: systemPrompt, extractedMessages: messages } = novaParseMessages(prompt);
 
       const params: any = { messages };
       if (systemPrompt) {
@@ -1545,48 +1492,15 @@ export const BEDROCK_MODEL = {
       modelName?: string,
       vars?: Record<string, VarValue>,
     ) => {
-      let messages;
-      let systemPrompt;
-      try {
-        const parsed = JSON.parse(prompt);
-        if (Array.isArray(parsed)) {
-          const systemMessages = parsed.filter((msg) => msg.role === 'system');
-          const nonSystemMessages = parsed.filter((msg) => msg.role !== 'system');
-
-          // NOTE: Claude models handle system prompts differently than OpenAI models.
-          // For compatibility with prompts designed for OpenAI like the factuality
-          // llm-as-a-judge prompts, we convert lone system messages into user messages
-          // since Bedrock Claude doesn't support system-only prompts.
-          if (systemMessages.length === 1 && nonSystemMessages.length === 0) {
-            // If only system message, convert to user message
-            messages = [
-              {
-                role: 'user',
-                content: Array.isArray(systemMessages[0].content)
-                  ? systemMessages[0].content
-                  : [{ type: 'text', text: systemMessages[0].content }],
-              },
-            ];
-            systemPrompt = undefined;
-          } else {
-            // Normal case - keep system message as system prompt
-            messages = nonSystemMessages.map((msg) => ({
-              role: msg.role,
-              content: Array.isArray(msg.content)
-                ? msg.content
-                : [{ type: 'text', text: msg.content }],
-            }));
-            systemPrompt = systemMessages[0]?.content;
-          }
-        } else {
-          const { system, extractedMessages } = parseMessages(prompt);
-          messages = extractedMessages;
-          systemPrompt = system;
-        }
-      } catch {
-        const { system, extractedMessages } = parseMessages(prompt);
-        messages = extractedMessages;
-        systemPrompt = system;
+      const { system, extractedMessages: messages } = parseMessages(prompt);
+      let systemPrompt = system;
+      // NOTE: Claude models handle system prompts differently than OpenAI models.
+      // For compatibility with prompts designed for OpenAI like the factuality
+      // llm-as-a-judge prompts, we convert a system-only prompt into a user message
+      // since Bedrock Claude doesn't support system-only prompts.
+      if (system && messages.length === 0) {
+        messages.push({ role: 'user', content: system });
+        systemPrompt = undefined;
       }
 
       const params: any = { messages };
@@ -2823,6 +2737,11 @@ function getBillableInvokeTokens(
   return { prompt, cacheReadInputTokens, cacheWriteInputTokens };
 }
 
+function getInvokeGuardrailMetadata(response: Record<string, unknown>) {
+  const action = response?.['amazon-bedrock-guardrailAction'];
+  return action ? { guardrails: { flagged: action === 'INTERVENED' } } : {};
+}
+
 export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider implements ApiProvider {
   static AWS_BEDROCK_COMPLETION_MODELS = Object.keys(AWS_BEDROCK_MODELS);
 
@@ -2860,12 +2779,16 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
 
     logger.debug('Calling Amazon Bedrock API', { params });
 
-    const cache = await getCache();
+    // Include the empty header set too: older entries may have used any guardrail.
+    const guardrailHeaders = this.getGuardrailSettings(mergedConfig);
+    const cache =
+      isCacheEnabled() && !shouldBustProviderCache(context) ? await getCache() : undefined;
     const region = this.getRegion();
     const cacheKey = `bedrock:${this.modelName}:${region}:${createBedrockCacheKeyHash({
       config: this.config,
       params: ergoTier ? { params, serviceTier: ergoTier } : params,
       region,
+      guardrailHeaders,
     })}`;
 
     const parseOutput = (output: any) => ({
@@ -2873,17 +2796,19 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
       output: model.output(mergedConfig, output),
     });
 
-    if (isCacheEnabled()) {
-      // Try to get the cached response
-      const cachedResponse = await cache.get(cacheKey);
-      if (cachedResponse) {
-        logger.debug(`Returning cached response for ${prompt}: ${cachedResponse}`);
+    const cachedResponse = await cache?.get(cacheKey);
+    if (cachedResponse) {
+      try {
         const output = JSON.parse(cachedResponse as string);
         return {
           ...parseOutput(output),
           tokenUsage: createEmptyTokenUsage(),
           cached: true,
+          ...getInvokeGuardrailMetadata(output),
+          ...(model === BEDROCK_MODEL.CLAUDE_MESSAGES && getRefusalDetails(output)),
         };
+      } catch {
+        logger.warn('Ignoring unreadable Bedrock InvokeModel cache entry');
       }
     }
 
@@ -2906,13 +2831,7 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
 
       response = await bedrockInstance.invokeModel({
         modelId: this.modelName,
-        ...(this.config.guardrailIdentifier
-          ? { guardrailIdentifier: String(this.config.guardrailIdentifier) }
-          : {}),
-        ...(this.config.guardrailVersion
-          ? { guardrailVersion: String(this.config.guardrailVersion) }
-          : {}),
-        ...(this.config.trace ? { trace: this.config.trace } : {}),
+        ...guardrailHeaders,
         accept: 'application/json',
         contentType: 'application/json',
         ...(ergoTier ? { serviceTier: ergoTier } : {}),
@@ -2924,16 +2843,9 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
       };
     }
 
-    logger.debug(`Amazon Bedrock API response: ${response.body.transformToString()}`);
-    if (isCacheEnabled()) {
-      try {
-        await cache.set(cacheKey, new TextDecoder().decode(response.body));
-      } catch (err) {
-        logger.error(`Failed to cache response: ${String(err)}`);
-      }
-    }
     try {
-      const output = JSON.parse(new TextDecoder().decode(response.body));
+      const body = await response.body.transformToString();
+      const output = JSON.parse(body);
 
       let tokenUsage: Partial<TokenUsage> = {};
       if (model.tokenUsage) {
@@ -3009,18 +2921,21 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
         serviceTier ? { type: serviceTier } : undefined,
       );
 
-      return {
+      const result = {
         ...parseOutput(output),
         tokenUsage,
         cost,
-        ...(output['amazon-bedrock-guardrailAction']
-          ? {
-              guardrails: {
-                flagged: output['amazon-bedrock-guardrailAction'] === 'INTERVENED',
-              },
-            }
-          : {}),
+        ...getInvokeGuardrailMetadata(output),
+        ...(model === BEDROCK_MODEL.CLAUDE_MESSAGES && getRefusalDetails(output)),
       };
+      if (cache && result.output != null) {
+        try {
+          await cache.set(cacheKey, body);
+        } catch (err) {
+          logger.error(`Failed to cache response: ${String(err)}`);
+        }
+      }
+      return result;
     } catch (err) {
       logger.error('Bedrock API response error', { error: String(err), response });
       return {
