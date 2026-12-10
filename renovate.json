@@ -445,17 +445,6 @@
       "minimumReleaseAge": "10 days"
     },
     {
-      "description": "Keep FastAPI examples below OpenTelemetry API 1.46 until FastAPI supports its keyword-only logger arguments",
-      "matchDatasources": ["pypi"],
-      "matchFileNames": [
-        "examples/redteam-api-top-10/pyproject.toml",
-        "examples/integration-browser/headless/requirements.txt"
-      ],
-      "matchPackageNames": ["opentelemetry-api"],
-      "matchCurrentValue": "/<\\s*1\\.46(?:\\.0)?\\s*(?:,|$)/",
-      "allowedVersions": "<1.46"
-    },
-    {
       "description": "Review Python support floor changes separately from dependency updates",
       "matchManagers": ["pep621"],
       "matchFileNames": ["examples/**/pyproject.toml"],
