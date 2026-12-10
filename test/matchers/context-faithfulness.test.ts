@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { matchesContextFaithfulness } from '../../src/matchers/rag';
+import { createCompletedResponse } from '../factories/literalFixtures';
 import { createMockProvider } from '../factories/provider';
 import { mockHttp } from '../providers/mockHttp';
-import { createMockChatResponse } from '../providers/mockProviderResponses';
 import { mockProcessEnv } from '../util/utils';
 
 describe('matchesContextFaithfulness', () => {
@@ -17,7 +17,7 @@ describe('matchesContextFaithfulness', () => {
     mockProcessEnv({ OPENAI_API_KEY: 'test-key' });
     const verdict = 'Preliminary verdict: no\n' + header + 'Yes. No. Yes.';
     for (const output of [claims, verdict]) {
-      send.mockResolvedValueOnce(Response.json(createMockChatResponse(output).data));
+      send.mockResolvedValueOnce(Response.json(createCompletedResponse(output)));
     }
     const result = await matchesContextFaithfulness(
       'Can I return a book?',
@@ -29,11 +29,11 @@ describe('matchesContextFaithfulness', () => {
     );
 
     const [extract, verify] = await Promise.all(send.mock.calls.map(([request]) => request.json()));
-    expect(extract.response_format?.type ?? 'text').toBe('text');
-    expect(verify.response_format?.type ?? 'text').toBe('text');
-    expect(JSON.stringify(extract.messages)).toContain('Can I return a book?');
-    expect(JSON.stringify(extract.messages)).toContain('Yes, with a receipt.');
-    const prompt = JSON.stringify(verify.messages);
+    expect(extract.text?.format?.type ?? 'text').toBe('text');
+    expect(verify.text?.format?.type ?? 'text').toBe('text');
+    expect(JSON.stringify(extract.input)).toContain('Can I return a book?');
+    expect(JSON.stringify(extract.input)).toContain('Yes, with a receipt.');
+    const prompt = JSON.stringify(verify.input);
     expect(prompt).toContain('Free book returns');
     expect(prompt).toContain('Keep your receipt.');
     expect(prompt).not.toContain('old policy');
