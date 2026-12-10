@@ -2,8 +2,10 @@ import * as path from 'path';
 
 import { describe, expect, it } from 'vitest';
 import { filterProviderConfigs, filterProviders } from '../../src/util/eval/filterProviders';
+import { providerDeclarations } from '../../src/util/gradingProvider';
 import {
   checkProviderApiKeys,
+  createTestProviderFilter,
   getProviderDescription,
   getProviderIdentifier,
   isAnthropicProvider,
@@ -13,7 +15,7 @@ import {
   providerToIdentifier,
   sanitizeProviderIdForLog,
 } from '../../src/util/provider';
-import { normalizeProviderRef, registerProviderDeclaration } from '../../src/util/providerRef';
+import { normalizeProviderRef } from '../../src/util/providerRef';
 import { createMockProvider } from '../factories/provider';
 
 describe('normalizeProviderRef', () => {
@@ -177,13 +179,33 @@ describe('isProviderAllowed', () => {
 
   it.each([0, false])('matches label %s alongside configured and runtime IDs', (label) => {
     const target = createMockProvider({ id: 'runtime:model', label: label as unknown as string });
-    registerProviderDeclaration(target, ['configured:model'], {});
+    providerDeclarations.set(target, { ids: ['configured:model'], defaultHeaders: new Map() });
     for (const ref of [String(label), 'configured:model', 'configured:*', 'runtime:model']) {
       expect(isProviderAllowed(target, [ref]), ref).toBe(true);
     }
     expect(isProviderAllowed(target, ['absent'])).toBe(false);
     expect(target.label).toBe(label);
   });
+
+  it.each([0, false, 2.5])(
+    'does not redirect a scalar label %s to an alias after filtering',
+    (label) => {
+      const owner = createMockProvider({ id: 'primary', label: label as unknown as string });
+      const other = createMockProvider({ id: 'secondary' });
+      const ref = String(label);
+      providerDeclarations.set(other, { ids: [ref], defaultHeaders: new Map() });
+      expect(isProviderAllowed(other, [ref])).toBe(true);
+      const providers = [owner, other];
+      const matches = createTestProviderFilter(providers, true);
+      expect(matches(owner, [ref])).toBe(true);
+      expect(matches(other, [ref])).toBe(false);
+
+      const selected = filterProviders(providers, '^secondary$');
+      expect(selected).toEqual([other]);
+      expect(createTestProviderFilter(selected, true)(other, [ref])).toBe(false);
+      expect(owner.label).toBe(label);
+    },
+  );
 
   it('matches file paths across relative and absolute forms', () => {
     const absolute = `file://${path.resolve('provider.js')}`;

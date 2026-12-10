@@ -10,6 +10,7 @@ import {
   isCloudProvider,
   validateLinkedTargetId,
 } from '../util/cloud';
+import { providerDeclarations } from '../util/gradingProvider';
 import invariant from '../util/invariant';
 import { safeJsonStringify } from '../util/json';
 import {
@@ -18,10 +19,16 @@ import {
   normalizeProviderLabel,
   normalizeProviderRef,
   readProviderConfigFile,
-  registerProviderDeclaration,
 } from '../util/providerRef';
 import { renderEnvOnlyInObject } from '../util/render';
-import { sanitizeObject } from '../util/sanitizer';
+import {
+  isCredentialHeader,
+  isSecretEnvVarName,
+  isSecretField,
+  REDACTED,
+  sanitizeObject,
+} from '../util/sanitizer';
+import { getProviderEnvLayers, resolveProviderEnv } from './env';
 import { getProviderFactories, mergeProviderEnv } from './registry';
 
 import type { EnvOverrides } from '../types/env';
@@ -126,13 +133,92 @@ export async function loadApiProvider(
   );
 }
 
+function registerProviderDeclaration(
+  provider: ApiProvider,
+  ids: string[],
+  config?: Record<string, unknown>,
+  env?: ProviderOptions['env'],
+): void {
+  if (config) {
+    // Snapshot only defaults that the same adapter can reconstruct. The live
+    // config (including its nested headers) can change after loading.
+    const selector = provider.config?.apiKeyEnvar;
+    const defaultApiKeyEnvar =
+      typeof selector === 'string' && !Object.prototype.hasOwnProperty.call(config, 'apiKeyEnvar')
+        ? selector
+        : undefined;
+    const scopedApiKey =
+      defaultApiKeyEnvar &&
+      getProviderEnvLayers(env).some((layer) => layer?.[defaultApiKeyEnvar] !== undefined)
+        ? defaultApiKeyEnvar
+        : undefined;
+    const defaultKey = defaultApiKeyEnvar
+      ? resolveProviderEnv(env, [defaultApiKeyEnvar])?.value
+      : undefined;
+    const authoredHeaders = new Set(
+      Object.keys(config.headers ?? {}).map((name) => name.toLowerCase()),
+    );
+    const defaultHeaders = new Map<string, string>();
+    for (const [name, value] of Object.entries(provider.config?.headers ?? {})) {
+      if (
+        typeof value === 'string' &&
+        !authoredHeaders.has(name.toLowerCase()) &&
+        (!isCredentialHeader(name, value) || value === defaultKey)
+      ) {
+        defaultHeaders.set(name, value);
+      }
+    }
+    providerDeclarations.set(provider, {
+      ids,
+      defaultApiKeyEnvar,
+      defaultHeaders,
+      scopedApiKey,
+    });
+  } else {
+    // Cloud resolution already registered the underlying adapter.
+    providerDeclarations.get(provider)?.ids.push(...ids);
+  }
+}
+
+// Preloaded providers are replayed from sanitized snapshots. Only a new
+// explicit credential can replace a redaction, never an ambient process key.
+function resolveReplayCredentials(
+  options: ProviderOptions = {},
+  env?: EnvOverrides,
+): ProviderOptions {
+  if (
+    Object.entries(options.config ?? {}).some(
+      ([key, value]) => value === REDACTED && isSecretField(key),
+    ) ||
+    Object.entries(options.config?.headers ?? {}).some(
+      ([key, value]) => value === REDACTED && isCredentialHeader(key, value),
+    )
+  ) {
+    throw new Error('Replace redacted provider credentials before replaying.');
+  }
+  let overrides = options.env;
+  for (const [key, value] of Object.entries(options.env ?? {})) {
+    if (value === REDACTED && isSecretEnvVarName(key)) {
+      const replacement = env?.[key];
+      if (!replacement || replacement === REDACTED) {
+        throw new Error(
+          'Supply the redacted provider credential in the evaluation environment before replaying.',
+        );
+      }
+      overrides = { ...overrides, [key]: replacement };
+    }
+  }
+  return overrides === options.env ? options : { ...options, env: overrides };
+}
+
 async function createApiProvider(
   providerPath: string,
   context: LoadApiProviderContext,
   completeTemplateEnv?: EnvOverrides,
   callerEnv?: EnvOverrides,
 ): Promise<ApiProvider> {
-  const { options = {}, basePath, env } = context;
+  const { basePath, env } = context;
+  const options = resolveReplayCredentials(context.options, env);
 
   // Merge environment overrides: context.env (test suite level) is base,
   // options.env (provider-specific) takes precedence for per-provider customization
@@ -325,7 +411,7 @@ async function createApiProvider(
       const ret = await cliState.withEnv(mergedEnv, () =>
         factory.create(renderedProviderPath, providerOptions, { ...context, env: mergedEnv }),
       );
-      registerProviderDeclaration(ret, ids, renderedConfig ?? {});
+      registerProviderDeclaration(ret, ids, renderedConfig ?? {}, mergedEnv);
       ret.transform = options.transform;
       ret.delay = options.delay;
       ret.inputs = options.inputs;
