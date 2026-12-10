@@ -1278,3 +1278,16 @@ it.each([
     }
   },
 );
+
+it.each(['ratelimit-reset', 'x-ratelimit-reset'])(
+  'uses %s when the specific clock is malformed',
+  (name) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const headers = { 'x-ratelimit-reset-requests': 'bad', [name]: '3m' };
+      expect(computeRateLimitWaitMs(new Response(null, { headers }))).toBe(180000);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);

@@ -222,7 +222,8 @@ export class ProviderRateLimitState extends EventEmitter {
           if (isRateLimited) {
             this.handleRateLimit(
               retryAfterMs,
-              observedResetAt === undefined
+              // Future quota clocks stay in the queue so a fresh response can restore quota.
+              observedResetAt === undefined || observedResetAt > Date.now()
                 ? undefined
                 : Math.max(observedResetAt, Date.now() + (retryAfterMs ?? 0)),
             );

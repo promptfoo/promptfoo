@@ -452,6 +452,14 @@ export function computeRateLimitWaitMs(response: Response): number {
       : 60_000;
   }
 
+  if (
+    parsedHeaders.resetAt !== undefined &&
+    (response.headers.has('x-ratelimit-reset-requests') ||
+      response.headers.has('x-ratelimit-reset-tokens'))
+  ) {
+    return Math.max(parsedHeaders.resetAt - now, parsedHeaders.retryAfterMs ?? 0, 0);
+  }
+
   if (rateLimitReset) {
     const resetAt = Number.parseInt(rateLimitReset, 10) * 1000;
     if (Number.isFinite(resetAt) && resetAt >= 0) {

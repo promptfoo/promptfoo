@@ -369,6 +369,41 @@ describe('ProviderRateLimitState', () => {
     },
   );
 
+  it('releases the quota hold after concurrent recovery and the retry floor', async () => {
+    const started = createDeferred<void>();
+    const restore = createDeferred<void>();
+    const active = state.executeWithRetry(
+      'active',
+      async (observe) => {
+        started.resolve();
+        await restore.promise;
+        observe?.({ 'x-ratelimit-remaining-requests': '1' });
+      },
+      {},
+    );
+    await started.promise;
+    await state
+      .executeWithRetry('limited', async () => ({ error: 'HTTP 429' }), {
+        getHeaders: () => ({
+          'x-ratelimit-remaining-requests': '0',
+          'x-ratelimit-reset-requests': '60s',
+          'retry-after-ms': '1000',
+        }),
+        isRateLimited: () => true,
+        maxRetriesOverride: 0,
+      })
+      .catch(() => undefined);
+    const call = vi.fn(async () => 'ready');
+    const next = state.executeWithRetry('next', call, {});
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(call).not.toHaveBeenCalled();
+    restore.resolve();
+    await active;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(call).toHaveBeenCalledOnce();
+    await expect(next).resolves.toBe('ready');
+  });
+
   it('lowers the cap before restoring quota to waiting callers', async () => {
     const started = createDeferred<void>();
     const restore = createDeferred<void>();
