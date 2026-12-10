@@ -1,1379 +1,590 @@
-import fs from 'fs';
-import os from 'os';
-import path from 'path';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
-import chokidar from 'chokidar';
-import * as yaml from 'js-yaml';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import * as evaluatorModule from '../../../src/evaluator';
+import { Command } from 'commander';
+import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
+import { enableCache, isCacheEnabled } from '../../../src/cache';
+import { evalCommand } from '../../../src/commands/eval';
 import logger from '../../../src/logger';
+import { runDbMigrations } from '../../../src/migrate';
 import Eval from '../../../src/models/eval';
+import * as evalModule from '../../../src/node/doEval';
 import { doEval } from '../../../src/node/doEval';
-import * as retryModule from '../../../src/node/retry';
+import { EchoProvider } from '../../../src/providers/echo';
+import * as readline from '../../../src/util/readline';
 import { isSafeMode } from '../../../src/util/safeMode';
-import { mockProcessEnv } from '../../util/utils';
-import type { Command } from 'commander';
+import { stripAnsi } from '../../util/utils';
 
-import type { CommandLineOptions, EvaluateOptions, TestSuite } from '../../../src/types/index';
+import type { UnifiedConfig } from '../../../src/types/index';
 
-vi.mock('chokidar', () => ({ default: { watch: vi.fn() } }));
+vi.mock('../../../src/telemetry');
+vi.mock('../../../src/util/envFile', async (importOriginal) => importOriginal());
 
-vi.mock('../../../src/evaluator', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    evaluate: vi.fn().mockResolvedValue({ results: [], summary: {} }),
-  };
+type Flags = Parameters<typeof doEval>[0];
+type Options = Parameters<typeof doEval>[3];
+let dir: string;
+let saved: Eval[];
+
+beforeAll(() => runDbMigrations());
+beforeEach(() => {
+  dir = mkdtempSync(path.join(os.tmpdir(), 'promptfoo-eval-options-'));
+  saved = [];
 });
 
-vi.mock('../../../src/logger', () => ({
-  default: {
-    debug: vi.fn(),
-    info: vi.fn(),
-    warn: vi.fn(),
-    error: vi.fn(),
-  },
-  getLogLevel: vi.fn().mockReturnValue('info'),
-  isDebugEnabled: vi.fn().mockReturnValue(false),
-}));
-
-vi.mock('../../../src/migrate', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    runDbMigrations: vi.fn().mockResolvedValue(undefined),
-  };
+afterEach(async () => {
+  for (const evaluation of saved) {
+    await evaluation.delete();
+  }
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  enableCache();
+  rmSync(dir, { recursive: true, force: true });
 });
 
-vi.mock('../../../src/telemetry', () => ({
-  default: {
-    record: vi.fn(),
-    recordAndSendOnce: vi.fn(),
-    send: vi.fn().mockResolvedValue(undefined),
+const prompt = 'Hello {{name}}';
+const base = { providers: ['echo'], prompts: [prompt] };
+const tests = ['Alice', 'Bob', 'Carol'].map((name) => ({ vars: { name } }));
+const providers = [
+  { id: 'echo', label: 'other' },
+  { id: 'echo', label: 'selected' },
+];
+
+function file(name: string, contents: string) {
+  const filename = path.join(dir, name);
+  writeFileSync(filename, contents);
+  return filename;
+}
+
+async function run(config: Record<string, unknown> = {}, flags: Flags = {}, options: Options = {}) {
+  const suite = file('config.yaml', JSON.stringify({ ...base, ...config }));
+  const paths = [suite, ...(flags.config ?? [])];
+  const result = await doEval({ ...flags, config: paths }, {}, undefined, options);
+  if (flags.write) {
+    saved.push(result);
+  }
+  return result;
+}
+
+function resume(id: string, flags: Flags = {}, options: Options = {}) {
+  const command = { ...flags, resume: id };
+  return doEval(command, {}, undefined, options);
+}
+
+async function paused(config: Partial<UnifiedConfig>) {
+  const record = await Eval.create({ ...base, ...config }, [{ raw: prompt, label: prompt }]);
+  saved.push(record);
+  return record;
+}
+
+async function outputs(result: Eval) {
+  return (await result.getResults()).map((r) => r.response?.output);
+}
+
+it('layers implicit, config and CLI environment files as their selections change', async () => {
+  const implicit = file('implicit.env', 'ENV_PATH_FIRST=implicit\nENV_PATH_SECOND=implicit');
+  const first = file('first.env', 'ENV_PATH_FIRST=first\nENV_PATH_SECOND=first');
+  const second = file('second.env', 'ENV_PATH_SECOND=second');
+  vi.stubEnv('DOTENV_PATH', implicit);
+  vi.stubEnv('ENV_PATH_FIRST', undefined);
+  vi.stubEnv('ENV_PATH_SECOND', undefined);
+  vi.stubEnv('PROMPTFOO_DISABLE_TEMPLATE_ENV_VARS', 'false');
+
+  async function read(configured?: string | string[], envPath?: string | string[]) {
+    const config = configured
+      ? [file('options.yaml', JSON.stringify({ commandLineOptions: { envPath: configured } }))]
+      : [];
+    const suite = {
+      evaluateOptions: null,
+      prompts: ['{{env[first]}} {{env[second]}}'],
+      tests: [{ vars: { first: 'ENV_PATH_FIRST', second: 'ENV_PATH_SECOND' } }],
+    };
+    const result = await run(suite, { config, envPath, write: false });
+    const [row] = await result.getResults();
+    expect(row.success).toBe(true);
+    expect(process.env.ENV_PATH_FIRST).toBeUndefined();
+    expect(process.env.ENV_PATH_SECOND).toBeUndefined();
+    return row.response?.output;
+  }
+
+  expect(await read()).toBe('implicit implicit');
+  expect(await read('second.env')).toBe('implicit second');
+  expect(await read([first, 'second.env'], [])).toBe('first second');
+  expect(await read('absent.env', first)).toBe('first first');
+  expect(await read('absent.env', [first, second])).toBe('first second');
+});
+
+it('carries file runtime defaults into the evaluation and expands repeats', async () => {
+  const evaluateOptions = {
+    repeat: 3,
+    cache: false,
+    maxConcurrency: 4,
+    showProgressBar: false,
+    timeoutMs: 9999,
+    maxEvalTimeMs: 99999,
+  };
+  const record = await run({ evaluateOptions }, {}, { showProgressBar: true });
+  expect(record.runtimeOptions).toMatchObject(evaluateOptions);
+  expect(await outputs(record)).toHaveLength(3);
+});
+
+it.each([
+  [7500, 1000, 7500],
+  [undefined, 1000, 1000],
+  [undefined, 0, 0],
+  [undefined, undefined, 30000],
+] as const)(
+  'resolves the caller timeout %s before the configured value %s',
+  async (timeoutMs, configured, expected) => {
+    const record = await run(
+      { evaluateOptions: { timeoutMs: configured } },
+      { write: false },
+      { eventSource: 'mcp', timeoutMs, defaultTimeoutMs: 30000 },
+    );
+    expect(record.runtimeOptions?.timeoutMs).toBe(expected);
+    expect(record.runtimeOptions).not.toHaveProperty('defaultTimeoutMs');
+    expect(await outputs(record)).toHaveLength(1);
   },
-}));
+);
 
-vi.mock('../../../src/share', () => ({
-  isSharingEnabled: vi.fn().mockReturnValue(false),
-  createShareableUrl: vi.fn().mockResolvedValue(null),
-}));
-
-const evaluateMock = vi.mocked(evaluatorModule.evaluate);
-
-function makeConfig(configPath: string, evaluateOptions: Partial<EvaluateOptions> = {}) {
-  fs.writeFileSync(
-    configPath,
-    yaml.dump({
-      evaluateOptions: {
-        // Define default values for the tests to use if none are provided.
-        maxConcurrency: evaluateOptions.maxConcurrency ?? 9,
-        repeat: evaluateOptions.repeat ?? 99,
-        delay: evaluateOptions.delay ?? 999,
-        showProgressBar: evaluateOptions.showProgressBar ?? false,
-        cache: evaluateOptions.cache ?? false,
-        timeoutMs: evaluateOptions.timeoutMs ?? 9999,
-        maxEvalTimeMs: evaluateOptions.maxEvalTimeMs ?? 99999,
-      },
-      providers: [{ id: 'openai:gpt-4o-mini' }],
-      prompts: ['test prompt'],
-      tests: [{ vars: { input: 'test input' } }],
-    }),
-  );
-}
-
-function writeTempConfig(tmpDir: string, fileName: string, config: Record<string, unknown>) {
-  const configPath = path.join(tmpDir, fileName);
-  fs.writeFileSync(configPath, yaml.dump(config));
-  return configPath;
-}
-
-function writeOptionsConfig(tmpDir: string, fileName: string, config: Record<string, unknown>) {
-  return writeTempConfig(tmpDir, fileName, {
-    ...config,
-    providers: [{ id: 'openai:gpt-4o-mini' }],
-    prompts: ['Test prompt'],
-    tests: [{ vars: { input: 'test' } }],
+it('reports instability and its interval alongside a group with a cache hit and an error', async () => {
+  const info = vi.spyOn(logger, 'info');
+  vi.spyOn(EchoProvider.prototype, 'callApi').mockImplementation(async (input, context) => {
+    if (context?.repeatIndex === 0) {
+      return input === 'flickering' ? { output: 'no' } : { error: 'Unavailable' };
+    }
+    return { output: 'yes', cached: input === 'steady' && context?.repeatIndex === 1 };
   });
+  await run({
+    prompts: ['flickering', 'steady'],
+    defaultTest: { assert: [{ type: 'equals', value: 'yes' }] },
+    evaluateOptions: { repeat: 3 },
+  });
+  const output = stripAnsi(info.mock.calls.join('\n'));
+  expect(output).toContain('Repeat stability:');
+  expect(output).toContain('2 repeated groups; 1 unstable');
+  expect(output).toContain('flickering: 2/3 passed across 3 runs; 95% CI 20.8%–93.9%');
+  expect(output).not.toContain('steady: 2/2');
+  expect(output).toContain('1 repeated group contained errors');
+  expect(output).toContain('1 cached result detected');
+});
+
+function chat(reply: (index: number) => string) {
+  const calls: Array<Array<{ role: string; content: string }>> = [];
+  vi.stubEnv('OPENAI_API_KEY', 'fixture');
+  vi.stubEnv('OPENAI_API_BASE_URL', 'https://target.example');
+  vi.stubEnv('PROMPTFOO_DISABLE_TELEMETRY', 'true');
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+    const request = new Request(url, init);
+    if (request.url !== 'https://target.example/chat/completions') {
+      throw new Error('Unexpected request');
+    }
+    const { messages } = await request.json();
+    calls.push(messages);
+    const message = { role: 'assistant', content: reply(calls.length) };
+    return Response.json({ choices: [{ message }], usage: { total_tokens: 1 } });
+  });
+  return calls;
 }
 
-async function runEvalAndGetOptions(
-  cmdObj: Partial<CommandLineOptions & Command>,
-): Promise<EvaluateOptions> {
-  await doEval(
-    {
-      table: false,
-      write: false,
-      ...cmdObj,
+it('reports cached rubric grades once per stored repeat and keeps fresh groups independent', async () => {
+  const calls = chat((i) =>
+    JSON.stringify({ pass: i !== 1, score: i === 1 ? 0 : 1, reason: 'local' }),
+  );
+  function judge(...rules: string[]) {
+    return {
+      assert: rules.map((value) => ({
+        type: 'llm-rubric',
+        value,
+        provider: 'openai:gpt-4.1-mini',
+      })),
+    };
+  }
+  const prompts = ['Rate ' + path.basename(dir)];
+  await run({ prompts, tests: [judge('Tone', 'Accuracy')] }, { repeat: 2 });
+  expect(calls).toHaveLength(4);
+
+  const output = path.join(dir, 'repeats.json');
+  const result = await run(
+    { prompts, tests: [judge('Tone', 'Accuracy', 'Clarity'), judge('Style')] },
+    { repeat: 3, write: true, output: [output] },
+  );
+  expect(calls).toHaveLength(12);
+  const savedEval = (await Eval.findById(result.id))!;
+  const stability = await savedEval.getRepeatStability();
+  expect(JSON.parse(readFileSync(output, 'utf8')).results.repeatStability).toEqual(stability);
+  expect(stability).toMatchObject({
+    cachedResults: 2,
+    groups: [
+      { cached: 2, passed: 2, failed: 1, passRate: 2 / 3, unstable: true },
+      { cached: 0, passed: 3, passRateConfidenceInterval: { confidenceLevel: 0.95 } },
+    ],
+  });
+  expect(stability?.groups[0].passRateConfidenceInterval).toBeUndefined();
+});
+
+it('caches separate repeats with command defaults and gives explicit CLI options priority', async () => {
+  chat(String);
+  const command = { maxConcurrency: 9, repeat: 2, cache: true, delay: 0 };
+  const suite = {
+    prompts: ['Probe ' + path.basename(dir)],
+    providers: [
+      {
+        id: 'openai:gpt-4.1-mini',
+        config: { apiKey: 'fixture', apiBaseUrl: 'https://target.example' },
+      },
+    ],
+    evaluateOptions: {
+      maxConcurrency: 7,
+      repeat: 3,
+      cache: false,
+      delay: 5,
+      showProgressBar: false,
     },
+    commandLineOptions: command,
+  };
+  const first = await run(suite);
+  expect(first.runtimeOptions).toMatchObject({ ...command, delay: undefined });
+  expect((await outputs(first)).sort()).toEqual(['1', '2']);
+  const cached = await run(
+    {
+      ...suite,
+      commandLineOptions: { cache: false },
+      evaluateOptions: { maxConcurrency: 9, repeat: 3, delay: 5 },
+    },
+    { repeat: 2, delay: 0, cache: true },
+  );
+  expect(cached.runtimeOptions).toMatchObject({ ...command, delay: undefined });
+  expect((await outputs(cached)).sort()).toEqual(['1', '2']);
+  expect(cached.getStats().cacheHits).toBe(2);
+
+  const flags = { maxConcurrency: 6, repeat: 1, cache: false, delay: 0, progressBar: true };
+  const result = await run({ ...suite, commandLineOptions: { ...command, delay: 5 } }, flags);
+  expect(result.runtimeOptions).toMatchObject({
+    maxConcurrency: 6,
+    repeat: 1,
+    cache: false,
+    delay: undefined,
+    showProgressBar: true,
+  });
+  expect(await outputs(result)).toEqual(['3']);
+});
+
+function observeTargets() {
+  let active = 0;
+  const state = { peak: 0, cacheEnabled: false };
+  vi.spyOn(EchoProvider.prototype, 'callApi').mockImplementation(async () => {
+    active++;
+    state.peak = Math.max(active, state.peak);
+    state.cacheEnabled ||= isCacheEnabled();
+    await new Promise((resolve) => setImmediate(resolve));
+    active--;
+    return { output: 'recovered' };
+  });
+  return state;
+}
+
+it.each([
+  [{ evaluateOptions: { repeat: 2 } }, {}, 4, undefined],
+  [{ evaluateOptions: { delay: 3 } }, { maxConcurrency: 8 }, 1, 3],
+  [
+    { evaluateOptions: { delay: 3 }, commandLineOptions: { delay: 4 } },
+    { maxConcurrency: 8 },
+    1,
+    4,
+  ],
+  [{ commandLineOptions: { delay: 4 } }, { maxConcurrency: 8, delay: 1 }, 1, 1],
+] as const)(
+  'limits simultaneous target calls for %j %j',
+  async (config, flags, maxConcurrency, delay) => {
+    const state = observeTargets();
+    const result = await run({ ...config, tests }, flags);
+    expect(result.runtimeOptions).toMatchObject({ maxConcurrency, delay });
+    expect(state.peak).toBe(maxConcurrency);
+  },
+);
+
+it('only persists results and renders a table when requested', async () => {
+  const info = vi.spyOn(logger, 'info');
+  const table = vi.spyOn(Eval.prototype, 'getTable');
+  const stored = await run({ tests }, { write: true, table: false });
+  expect(await outputs((await Eval.findById(stored.id))!)).toContain('Hello Bob');
+  expect(table).not.toHaveBeenCalled();
+  const ephemeral = await run({ tests }, { write: false, table: true });
+  expect(await Eval.findById(ephemeral.id)).toBeFalsy();
+  expect(info).toHaveBeenCalledWith(expect.stringMatching(/Alice[\s\S]*Hello Bob/));
+});
+
+it.each([
+  { configuredWrite: false, args: [], expectedWrite: false },
+  { configuredWrite: true, args: ['--no-write'], expectedWrite: false },
+  { configuredWrite: undefined, args: [], expectedWrite: true },
+  { startupWrite: false, configuredWrite: undefined, args: [], expectedWrite: true },
+])('honors write settings from the selected eval config (%j)', async (scenario) => {
+  const { startupWrite, configuredWrite, args, expectedWrite } = scenario;
+  const config = file(
+    'selected-write.yaml',
+    JSON.stringify({ ...base, tests, commandLineOptions: { write: configuredWrite } }),
+  );
+  const evaluate = vi.spyOn(evalModule, 'doEval');
+  const program = new Command();
+  evalCommand(program, { commandLineOptions: { write: startupWrite } }, undefined);
+  await program.parseAsync(['eval', '-c', config, '--no-table', ...args], { from: 'user' });
+
+  expect(evaluate).toHaveBeenCalledOnce();
+  const result = await evaluate.mock.results[0].value;
+  const persisted = await Eval.findById(result.id);
+  if (persisted) {
+    saved.push(persisted);
+  }
+  expect(Boolean(persisted)).toBe(expectedWrite);
+});
+
+it('retries the failed repeat group with saved options despite conflicting flags', async () => {
+  vi.spyOn(EchoProvider.prototype, 'callApi').mockResolvedValue({ error: 'offline' });
+  const result = await run(
+    { tests: [tests[0]] },
+    { write: true, repeat: 3, cache: false, maxConcurrency: 2 },
+  );
+  expect(await result.getResults()).toMatchObject([
+    { success: false },
+    { success: false },
+    { success: false },
+  ]);
+  enableCache();
+  const state = observeTargets();
+  const retry = await doEval(
+    { retryErrors: true, repeat: 1, maxConcurrency: 8, delay: 2, cache: true },
     {},
     undefined,
     {},
   );
+  expect(state).toEqual({ peak: 2, cacheEnabled: false });
+  expect(retry.id).toBe(result.id);
+  expect(await outputs(retry)).toEqual(['recovered', 'recovered', 'recovered']);
+});
 
-  expect(evaluateMock).toHaveBeenCalled();
-  return evaluateMock.mock.calls.at(-1)?.[2] as EvaluateOptions;
-}
-
-describe('evaluateOptions behavior', () => {
-  let tmpDir: string;
-  let configPath: string;
-  let noDelayConfigPath: string;
-  let noRepeatConfigPath: string;
-
-  const originalExit = process.exit;
-  let repeatSummarySpy: ReturnType<typeof vi.spyOn>;
-
-  beforeAll(() => {
-    process.exit = vi.fn() as any;
-    // These option-routing tests mock evaluation and migrations, so no result table exists.
-    repeatSummarySpy = vi.spyOn(Eval.prototype, 'getRepeatStability').mockResolvedValue(undefined);
-
-    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-test-'));
-
-    // Build a config file for the tests to use.
-    configPath = path.join(tmpDir, 'promptfooconfig.yaml');
-    makeConfig(configPath);
-
-    // Build a config that has no delay set; a delay set to >0 will override the maxConcurrency value.
-    noDelayConfigPath = path.join(tmpDir, 'promptfooconfig-noDelay.yaml');
-    makeConfig(noDelayConfigPath, { delay: 0 });
-
-    // Build a config that has no repeat set; a repeat set to >1 will override the cache value
-    noRepeatConfigPath = path.join(tmpDir, 'promptfooconfig-noRepeat.yaml');
-    makeConfig(noRepeatConfigPath, { repeat: 1 });
-  });
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
-  afterEach(() => {
-    vi.mocked(chokidar.watch).mockReset();
-  });
-
-  afterAll(() => {
-    process.exit = originalExit;
-    repeatSummarySpy.mockRestore();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  });
-
-  it('restores saved repeat options when retrying errors despite conflicting CLI overrides', async () => {
-    const saved = new Eval(
-      {
-        providers: ['echo'],
-        prompts: ['Hello'],
-        tests: [{ vars: {} }],
-      },
-      {
-        id: 'eval-retry-repeat-options',
-        persisted: true,
-        runtimeOptions: { repeat: 3, cache: false, maxConcurrency: 2, delay: 0 },
-      },
-    );
-    const latest = vi.spyOn(Eval, 'latest').mockResolvedValue(saved);
-    const errors = vi.spyOn(retryModule, 'getErrorResultIds').mockResolvedValue(['failed-row']);
-    const remove = vi.spyOn(retryModule, 'deleteErrorResults').mockResolvedValue(undefined);
-    const metrics = vi.spyOn(retryModule, 'recalculatePromptMetrics').mockResolvedValue(undefined);
-    try {
-      await doEval(
-        { table: false, retryErrors: true, repeat: 1, maxConcurrency: 7 },
-        {},
-        undefined,
-        {},
-      );
-      expect(evaluateMock.mock.calls.at(-1)?.[2]).toMatchObject({
-        repeat: 3,
-        cache: false,
-        maxConcurrency: 2,
-      });
-    } finally {
-      latest.mockRestore();
-      errors.mockRestore();
-      remove.mockRestore();
-      metrics.mockRestore();
-    }
-  });
-
-  it('honors safe mode from an explicit config and restores it after evaluation', async () => {
-    const configFile = writeTempConfig(tmpDir, 'safe-mode.yaml', {
-      providers: ['echo'],
-      prompts: ['Hello'],
-      tests: [{ vars: {} }],
-      commandLineOptions: { safeMode: true },
-    });
-    const observed: boolean[] = [];
-    evaluateMock.mockImplementationOnce(async () => {
-      observed.push(isSafeMode());
-      return {} as any;
-    });
-    await doEval({ table: false, write: false, config: [configFile] }, {}, undefined, {});
-    expect(observed).toEqual([true]);
+const js = { type: 'javascript', value: 'output.includes("Alice")' };
+it.each(['config', 'caller'])(
+  'enforces %s safe mode on inline assertions only within that evaluation',
+  async (source) => {
+    const config = { tests: [{ ...tests[0], assert: [js] }] };
+    const safe = { safeMode: true };
+    const result =
+      source === 'config'
+        ? await run({ ...config, commandLineOptions: safe })
+        : await run(config, safe);
+    expect(await result.getResults()).toMatchObject([
+      { success: false, error: expect.stringContaining('safe mode') },
+    ]);
     expect(isSafeMode()).toBe(false);
-  });
+    expect(await (await run(config)).getResults()).toMatchObject([{ success: true }]);
+  },
+);
 
-  it('does not leak safe mode from one API evaluation into the next', async () => {
-    const observed: boolean[] = [];
-    const config = { providers: ['echo'], prompts: ['Hello'], tests: [{ vars: {} }] };
-    evaluateMock.mockImplementationOnce(async () => {
-      observed.push(isSafeMode());
-      return {} as any;
+it('charges only current generation and retains those charges on replay', async () => {
+  const metadata = {
+    book: 'kept',
+    generationAccounting: { id: 'copied', tokenUsage: { total: 40, numRequests: 4 } },
+  };
+  const config = {
+    metadata,
+    evaluateOptions: { generationEventId: 'forged', generationTokenUsage: { total: 60 } },
+  };
+  const fresh = await run(config);
+  expect(fresh.config.metadata).toEqual({ book: 'kept' });
+  expect(fresh.getStats().tokenUsage.generation).toBeUndefined();
+  const usage = { total: 12, prompt: 8, completion: 4, numRequests: 1 };
+  const current = await run(
+    config,
+    { write: true },
+    { generationEventId: 'current', generationTokenUsage: usage },
+  );
+  const resumed = await resume(current.id);
+  for (const record of [current, resumed]) {
+    expect(record.config.metadata?.generationAccounting).toEqual({
+      id: 'current',
+      tokenUsage: usage,
     });
-    await doEval({ table: false, write: false, safeMode: true }, config, undefined, {});
-    evaluateMock.mockImplementationOnce(async () => {
-      observed.push(isSafeMode());
-      return {} as any;
-    });
-    await doEval({ table: false, write: false }, config, undefined, {});
-    expect(observed).toEqual([true, false]);
-  });
+    expect(record.getStats().tokenUsage.generation).toMatchObject(usage);
+  }
+});
 
-  describe('generation accounting provenance', () => {
-    function generationConfig(metadata: Record<string, unknown>) {
-      return {
-        metadata,
-        providers: [{ id: 'echo' }],
-        prompts: ['Hello'],
-        tests: [{ vars: {} }],
-      };
-    }
-
-    it('removes copied generation charges from a newly created evaluation', async () => {
-      const configFile = writeTempConfig(
-        tmpDir,
-        'test-stale-generation-accounting.yaml',
-        generationConfig({
-          owner: 'preserved metadata',
-          generationAccounting: {
-            id: 'previous-generation',
-            tokenUsage: { total: 40, numRequests: 4 },
-          },
-        }),
-      );
-
-      await doEval({ table: false, write: false, config: [configFile] }, {}, undefined, {});
-
-      const evalRecord = evaluateMock.mock.calls.at(-1)?.[1] as Eval;
-      expect(evalRecord.config.metadata).toEqual({ owner: 'preserved metadata' });
-      expect(evalRecord.getStats().tokenUsage.generation).toBeUndefined();
-    });
-
-    it('replaces copied generation charges with accounting from the current run', async () => {
-      const configFile = writeTempConfig(
-        tmpDir,
-        'test-current-generation-accounting.yaml',
-        generationConfig({
-          generationAccounting: {
-            id: 'previous-generation',
-            tokenUsage: { total: 40, numRequests: 4 },
-          },
-        }),
-      );
-      const currentUsage = { total: 12, prompt: 8, completion: 4, numRequests: 1 };
-
-      await doEval({ table: false, write: false, config: [configFile] }, {}, undefined, {
-        generationEventId: 'current-generation',
-        generationTokenUsage: currentUsage,
-      });
-
-      const evalRecord = evaluateMock.mock.calls.at(-1)?.[1] as Eval;
-      expect(evalRecord.config.metadata?.generationAccounting).toEqual({
-        id: 'current-generation',
-        tokenUsage: currentUsage,
-      });
-      expect(evalRecord.getStats().tokenUsage.generation).toMatchObject(currentUsage);
-    });
-
-    it('preserves existing generation charges when resuming the same evaluation', async () => {
-      const generationAccounting = {
-        id: 'original-generation',
-        tokenUsage: { total: 40, prompt: 25, completion: 15, numRequests: 4 },
-      };
-      const resumeEval = new Eval(generationConfig({ generationAccounting }), {
-        id: 'eval-resume-generation-accounting',
-        persisted: true,
-      });
-      const findByIdSpy = vi.spyOn(Eval, 'findById').mockResolvedValue(resumeEval);
-
-      try {
-        await doEval({ table: false, resume: resumeEval.id } as any, {}, undefined, {});
-
-        expect(resumeEval.config.metadata?.generationAccounting).toEqual(generationAccounting);
-        expect(resumeEval.getStats().tokenUsage.generation).toMatchObject(
-          generationAccounting.tokenUsage,
-        );
-      } finally {
-        findByIdSpy.mockRestore();
-      }
-    });
-  });
-
-  describe('Reading values from config file', () => {
-    it.each([
-      ['maxConcurrency', () => noDelayConfigPath, 9],
-      ['repeat', () => configPath, 99],
-      ['delay', () => configPath, 999],
-      ['showProgressBar', () => configPath, false],
-      ['cache', () => configPath, false],
-      ['timeoutMs', () => configPath, 9999],
-      ['maxEvalTimeMs', () => configPath, 99999],
-    ] as const)('should read evaluateOptions.%s', async (key, configPath, expected) => {
-      const options = await runEvalAndGetOptions({ config: [configPath()] });
-
-      expect(options[key]).toBe(expected);
-    });
-
-    it('preserves an explicit caller timeout over the config timeout', async () => {
-      await doEval({ config: [configPath], table: false, write: false }, {}, undefined, {
-        timeoutMs: 7500,
-        eventSource: 'mcp',
-      });
-
-      expect(evaluateMock.mock.calls.at(-1)?.[2].timeoutMs).toBe(7500);
-    });
-
-    it.each([undefined, 7500])(
-      'reloads the config timeout while preserving caller timeout %s',
-      async (callerTimeoutMs) => {
-        const watcher = { on: vi.fn().mockReturnThis() };
-        vi.mocked(chokidar.watch).mockReturnValueOnce(
-          watcher as unknown as ReturnType<typeof chokidar.watch>,
-        );
-        const watchConfig = {
-          providers: ['echo'],
-          prompts: ['Hello'],
-          tests: [{ vars: {} }],
-          evaluateOptions: { timeoutMs: 1000 },
-        };
-        const watchConfigPath = writeTempConfig(tmpDir, 'watch-timeout.yaml', watchConfig);
-
-        await doEval(
-          { config: [watchConfigPath], table: false, write: false, watch: true },
-          {},
-          undefined,
-          { timeoutMs: callerTimeoutMs, defaultTimeoutMs: 30000, eventSource: 'mcp' },
-        );
-        expect(evaluateMock.mock.calls.at(-1)?.[2].timeoutMs).toBe(callerTimeoutMs ?? 1000);
-
-        watchConfig.evaluateOptions.timeoutMs = 60000;
-        fs.writeFileSync(watchConfigPath, yaml.dump(watchConfig));
-        const onChange = watcher.on.mock.calls.find(([event]) => event === 'change')?.[1];
-        expect(onChange).toBeTypeOf('function');
-        await onChange(watchConfigPath);
-
-        expect(evaluateMock).toHaveBeenCalledTimes(2);
-        expect(evaluateMock.mock.calls.at(-1)?.[2].timeoutMs).toBe(callerTimeoutMs ?? 60000);
-
-        fs.writeFileSync(watchConfigPath, yaml.dump({ ...watchConfig, evaluateOptions: {} }));
-        await onChange(watchConfigPath);
-        expect(evaluateMock.mock.calls.at(-1)?.[2].timeoutMs).toBe(callerTimeoutMs ?? 30000);
-      },
+it.each(['filterProviders', 'filterTargets'])(
+  'replays the %s and range against exactly the selected target and row',
+  async (key) => {
+    const runTarget = vi.spyOn(EchoProvider.prototype, 'callApi');
+    const selected = await run(
+      { providers, tests },
+      { write: true, [key]: 'selected', filterRange: '1:2' },
     );
+    expect(selected.runtimeOptions).toMatchObject({
+      filterRange: '1:2',
+      providerFilter: 'selected',
+    });
+    expect(await selected.getResults()).toMatchObject([
+      { provider: { label: 'selected' }, response: { output: 'Hello Bob' } },
+    ]);
+    // Save the initial config and runtime options with no results to simulate an interrupted run.
+    const empty = await Eval.create(selected.config, [{ raw: prompt, label: prompt }], {
+      runtimeOptions: selected.runtimeOptions,
+    });
+    saved.push(empty);
+    runTarget.mockClear();
+    const warn = vi.spyOn(logger, 'warn');
+    const replay = await resume(empty.id, { filterProviders: 'other', filterRange: '0:1' });
+    expect(await replay.getResults()).toMatchObject([
+      { provider: { label: 'selected' }, response: { output: 'Hello Bob' } },
+    ]);
+    expect(runTarget).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('Ignoring --filter-range 0:1'));
+  },
+);
+
+it('ignores a provider filter forged in evaluateOptions while honoring its range once', async () => {
+  const result = await run({
+    providers,
+    tests,
+    evaluateOptions: { providerFilter: 'selected', filterRange: '1:2' },
   });
+  expect(await outputs(result)).toEqual(['Hello Bob', 'Hello Bob']);
+  expect(result.runtimeOptions).toMatchObject({ filterRange: '1:2' });
+  expect(result.runtimeOptions?.providerFilter).toBeUndefined();
+});
 
-  describe('Prioritization of CLI options over config file options', () => {
-    it.each([
-      ['maxConcurrency', 'maxConcurrency', () => noDelayConfigPath, 5, 5],
-      ['repeat', 'repeat', () => configPath, 5, 5],
-      ['delay', 'delay', () => configPath, 5, 5],
-      ['showProgressBar', 'progressBar', () => configPath, true, true],
-      ['cache', 'cache', () => noRepeatConfigPath, true, true],
-    ] as const)(
-      'should prioritize %s from command line options over config file options',
-      async (key, cliKey, configPath, value, expected) => {
-        const options = await runEvalAndGetOptions({ config: [configPath()], [cliKey]: value });
+it.each(['evaluateOptions', 'commandLineOptions'])(
+  'restores legacy %s ranges when runtime options are absent',
+  async (key) => {
+    const record = await paused({ [key]: { filterRange: '1:2' }, tests });
+    const result = await resume(record.id, {}, { filterRange: '0:1' });
+    expect(await outputs(result)).toEqual(['Hello Bob']);
+  },
+);
 
-        expect(options[key]).toBe(expected);
+it('restores the stored range after expanding scenarios on resume', async () => {
+  const record = await Eval.create(
+    { ...base, scenarios: [{ config: [{}], tests }] },
+    [{ raw: prompt, label: prompt }],
+    { runtimeOptions: { filterRange: '1:2' } },
+  );
+  saved.push(record);
+  expect(await outputs(await resume(record.id))).toEqual(['Hello Bob']);
+});
+
+it('renders direct and nested credentials for the resumed Tempo request without persisting secrets', async () => {
+  const direct = '{{ env.PROMPTFOO_TEST_TOKEN }}';
+  const nested = '{{ env.PROMPTFOO_TEST_READER }}';
+  const record = await paused({
+    env: { PROMPTFOO_TEST_READER: '{{ env.PROMPTFOO_TEST_SOURCE }}' },
+    tracing: {
+      enabled: true,
+      queryDelay: 0,
+      provider: {
+        id: 'tempo',
+        endpoint: 'https://tempo.example.com',
+        auth: { token: nested },
+        headers: { 'X-Reader': nested, 'X-Direct': direct },
       },
-    );
+    },
   });
-
-  it('should correctly merge evaluateOptions from multiple sources', async () => {
-    const configPath = writeOptionsConfig(tmpDir, 'test-merge-options.yaml', {
-      evaluateOptions: { maxConcurrency: 3, showProgressBar: false },
-    });
-    await doEval({ config: [configPath], table: false, write: false }, {}, undefined, {
-      showProgressBar: true,
-    });
-    expect(evaluateMock).toHaveBeenCalled();
-    const mergedOptions = evaluateMock.mock.calls.at(-1)?.[2] as EvaluateOptions;
-    expect(mergedOptions.maxConcurrency).toBe(3);
-    expect(mergedOptions.showProgressBar).toBe(false);
-  });
-
-  describe('Edge cases and interactions', () => {
-    it('should handle delay >0 forcing concurrency to 1 even with CLI override', async () => {
-      const options = await runEvalAndGetOptions({
-        config: [configPath],
-        maxConcurrency: 10, // This should be overridden to 1 due to delay
-      });
-
-      expect(options.maxConcurrency).toBe(1); // Should be forced to 1 due to delay
-    });
-
-    it('should handle repeat >1 with cache value passed correctly', async () => {
-      const options = await runEvalAndGetOptions({
-        config: [configPath],
-        cache: true,
-        repeat: 3,
-      });
-
-      expect(options.cache).toBe(true); // Cache value is passed as-is
-      expect(options.repeat).toBe(3); // Repeat value is correctly set
-      // Repeat no longer disables cache globally. Each repeat index uses its own cache namespace.
-    });
-
-    it('should handle undefined/null evaluateOptions gracefully', async () => {
-      const tempConfig = writeTempConfig(tmpDir, 'temp-test-config.yaml', {
-        evaluateOptions: null, // Explicitly null
-        providers: [{ id: 'openai:gpt-4o-mini' }],
-        prompts: ['test'],
-        tests: [{ vars: { input: 'test' } }],
-      });
-
-      await runEvalAndGetOptions({
-        config: [tempConfig],
-      });
-    });
-
-    it('should handle mixed CLI and config values correctly', async () => {
-      const options = await runEvalAndGetOptions({
-        config: [configPath], // Has delay: 999, maxConcurrency: 9, etc.
-        delay: 0, // CLI override
-        repeat: 1, // CLI override
-        // maxConcurrency not set, should use config value
-      });
-
-      expect(options.delay).toBeUndefined(); // CLI delay 0 should result in undefined
-      expect(options.repeat).toBe(1); // CLI override
-      expect(options.maxConcurrency).toBe(9); // From config
-    });
-  });
-
-  describe('commandLineOptions behavior', () => {
-    it('should respect commandLineOptions.maxConcurrency from config', async () => {
-      const tempConfig = writeOptionsConfig(tmpDir, 'test-commandline-maxconcurrency.yaml', {
-        commandLineOptions: {
-          maxConcurrency: 10,
-        },
-      });
-
-      const options = await runEvalAndGetOptions({
-        config: [tempConfig],
-      });
-
-      expect(options.maxConcurrency).toBe(10);
-    });
-
-    it('should prioritize CLI --max-concurrency over commandLineOptions.maxConcurrency', async () => {
-      const tempConfig = writeOptionsConfig(
-        tmpDir,
-        'test-commandline-maxconcurrency-override.yaml',
-        {
-          commandLineOptions: {
-            maxConcurrency: 10,
-          },
-        },
-      );
-
-      const options = await runEvalAndGetOptions({
-        config: [tempConfig],
-        maxConcurrency: 20, // CLI override
-      });
-
-      expect(options.maxConcurrency).toBe(20);
-    });
-
-    it('should prioritize commandLineOptions.maxConcurrency over evaluateOptions.maxConcurrency', async () => {
-      const tempConfig = writeOptionsConfig(
-        tmpDir,
-        'test-commandline-vs-evaluateoptions-maxconcurrency.yaml',
-        {
-          commandLineOptions: {
-            maxConcurrency: 10,
-          },
-          evaluateOptions: {
-            maxConcurrency: 5,
-          },
-        },
-      );
-      const options = await runEvalAndGetOptions({
-        config: [tempConfig],
-      });
-
-      expect(options.maxConcurrency).toBe(10); // commandLineOptions wins
-    });
-
-    it('should respect commandLineOptions.repeat from config', async () => {
-      const tempConfig = writeOptionsConfig(tmpDir, 'test-commandline-repeat.yaml', {
-        commandLineOptions: {
-          repeat: 5,
-        },
-      });
-
-      const options = await runEvalAndGetOptions({
-        config: [tempConfig],
-      });
-
-      expect(options.repeat).toBe(5);
-    });
-
-    it('should prioritize CLI --repeat over commandLineOptions.repeat', async () => {
-      const tempConfig = writeOptionsConfig(tmpDir, 'test-commandline-repeat-override.yaml', {
-        commandLineOptions: {
-          repeat: 5,
-        },
-      });
-
-      const options = await runEvalAndGetOptions({
-        config: [tempConfig],
-        repeat: 10, // CLI override
-      });
-
-      expect(options.repeat).toBe(10);
-    });
-
-    it('should respect commandLineOptions.delay from config', async () => {
-      const tempConfig = writeOptionsConfig(tmpDir, 'test-commandline-delay.yaml', {
-        commandLineOptions: {
-          delay: 500,
-        },
-      });
-
-      const options = await runEvalAndGetOptions({
-        config: [tempConfig],
-      });
-
-      expect(options.delay).toBe(500);
-    });
-
-    it('should prioritize CLI --delay over commandLineOptions.delay', async () => {
-      const tempConfig = writeOptionsConfig(tmpDir, 'test-commandline-delay-override.yaml', {
-        commandLineOptions: {
-          delay: 500,
-        },
-      });
-
-      const options = await runEvalAndGetOptions({
-        config: [tempConfig],
-        delay: 1000, // CLI override
-      });
-
-      expect(options.delay).toBe(1000);
-    });
-
-    it('should respect commandLineOptions.cache from config', async () => {
-      const tempConfig = writeOptionsConfig(tmpDir, 'test-commandline-cache.yaml', {
-        commandLineOptions: {
-          cache: false,
-        },
-      });
-
-      const options = await runEvalAndGetOptions({
-        config: [tempConfig],
-      });
-
-      expect(options.cache).toBe(false);
-    });
-
-    it('should prioritize CLI --cache over commandLineOptions.cache', async () => {
-      const tempConfig = writeOptionsConfig(tmpDir, 'test-commandline-cache-override.yaml', {
-        commandLineOptions: {
-          cache: false,
-        },
-      });
-
-      const options = await runEvalAndGetOptions({
-        config: [tempConfig],
-        cache: true, // CLI override
-      });
-
-      expect(options.cache).toBe(true);
-    });
-
-    it('should respect commandLineOptions.generateSuggestions from config', async () => {
-      const tempConfig = writeOptionsConfig(tmpDir, 'test-generate-suggestions.yaml', {
-        commandLineOptions: {
-          generateSuggestions: true,
-        },
-      });
-
-      const options = await runEvalAndGetOptions({
-        config: [tempConfig],
-      });
-
-      expect(options.generateSuggestions).toBe(true);
-    });
-
-    it('should preserve evaluateOptions.suggestionsCount from config defaults', async () => {
-      const tempConfig = writeOptionsConfig(tmpDir, 'test-suggestions-count.yaml', {
-        evaluateOptions: {
-          generateSuggestions: true,
-          suggestionsCount: 2,
-        },
-      });
-
-      const options = await runEvalAndGetOptions({
-        config: [tempConfig],
-      });
-
-      expect(options.generateSuggestions).toBe(true);
-      expect(options.suggestionsCount).toBe(2);
-    });
-
-    it('should respect commandLineOptions.suggestionsCount from config defaults', async () => {
-      const tempConfig = writeOptionsConfig(tmpDir, 'test-commandline-suggestions-count.yaml', {
-        commandLineOptions: {
-          generateSuggestions: true,
-          suggestionsCount: 3,
-        },
-      });
-
-      const options = await runEvalAndGetOptions({
-        config: [tempConfig],
-      });
-
-      expect(options.generateSuggestions).toBe(true);
-      expect(options.suggestionsCount).toBe(3);
-    });
-
-    it('should let commandLineOptions.suggestionsCount override evaluateOptions defaults', async () => {
-      const tempConfig = writeOptionsConfig(
-        tmpDir,
-        'test-commandline-suggestions-count-overrides-evaluate-default.yaml',
-        {
-          evaluateOptions: {
-            generateSuggestions: true,
-          },
-          commandLineOptions: {
-            suggestionsCount: 4,
-          },
-        },
-      );
-
-      const options = await runEvalAndGetOptions({
-        config: [tempConfig],
-      });
-
-      expect(options.generateSuggestions).toBe(true);
-      expect(options.suggestionsCount).toBe(4);
-    });
-
-    it('should persist CLI filterRange without applying it twice for regular test suites', async () => {
-      const tempConfig = writeTempConfig(tmpDir, 'test-filter-range.yaml', {
-        providers: ['echo'],
-        prompts: ['Hello {{input}}'],
-        tests: [
-          { vars: { input: 'one' } },
-          { vars: { input: 'two' } },
-          { vars: { input: 'three' } },
-        ],
-      });
-
-      await doEval(
-        {
-          table: false,
-          write: false,
-          config: [tempConfig],
-          filterRange: '1:2',
-        },
-        {},
-        undefined,
-        {},
-      );
-
-      expect(evaluateMock).toHaveBeenCalled();
-      const evalRecord = evaluateMock.mock.calls.at(-1)?.[1] as Eval;
-      const options = evaluateMock.mock.calls.at(-1)?.[2] as EvaluateOptions;
-      expect(evalRecord.runtimeOptions?.filterRange).toBe('1:2');
-      expect(options.filterRange).toBeUndefined();
-    });
-
-    it.each([
-      ['--filter-targets', 'filterTargets'],
-      ['--filter-providers', 'filterProviders'],
-    ] as const)('should persist and restore %s for resumed evaluations', async (_flag, key) => {
-      const tempConfig = writeTempConfig(tmpDir, `test-${key}.yaml`, {
-        providers: [
-          { id: 'echo', label: 'excluded-target' },
-          { id: 'echo', label: 'selected-target' },
-        ],
-        prompts: ['Hello'],
-        tests: [{ vars: {} }],
-      });
-
-      await doEval(
-        {
-          table: false,
-          write: false,
-          config: [tempConfig],
-          [key]: 'selected-target',
-        },
-        {},
-        undefined,
-        {},
-      );
-
-      const initialSuite = evaluateMock.mock.calls.at(-1)?.[0] as TestSuite;
-      const initialEval = evaluateMock.mock.calls.at(-1)?.[1] as Eval;
-      expect(initialSuite.providers.map((provider) => provider.label)).toEqual(['selected-target']);
-      expect(initialEval.runtimeOptions?.providerFilter).toBe('selected-target');
-
-      const resumeEval = new Eval(initialEval.config, {
-        id: `eval-resume-${key}`,
-        persisted: true,
-        runtimeOptions: initialEval.runtimeOptions,
-      });
-      const findByIdSpy = vi.spyOn(Eval, 'findById').mockResolvedValue(resumeEval);
-      evaluateMock.mockClear();
-
-      try {
-        await doEval(
-          {
-            table: false,
-            resume: resumeEval.id,
-          } as any,
-          {},
-          undefined,
-          {},
-        );
-
-        const resumedSuite = evaluateMock.mock.calls.at(-1)?.[0] as TestSuite;
-        expect(resumedSuite.providers.map((provider) => provider.label)).toEqual([
-          'selected-target',
-        ]);
-      } finally {
-        findByIdSpy.mockRestore();
-      }
-    });
-
-    it('resolves persisted trace-provider credential references when resuming an eval', async () => {
-      const restoreEnv = mockProcessEnv({
-        PROMPTFOO_TEST_TEMPO_RESUME_TOKEN: 'resumed-tempo-runtime-secret',
-      });
-      const resumeEval = new Eval(
-        {
-          providers: [{ id: 'echo', label: 'traced-target' }],
-          prompts: ['Hello'],
-          tests: [{ vars: {} }],
-          tracing: {
-            enabled: true,
-            provider: {
-              id: 'tempo',
-              endpoint: 'https://tempo.example.com',
-              auth: { token: '{{ env.PROMPTFOO_TEST_TEMPO_RESUME_TOKEN }}' },
-              headers: {
-                Authorization: 'Bearer {{ env.PROMPTFOO_TEST_TEMPO_RESUME_TOKEN }}',
-              },
-            },
-          },
-        },
-        { id: 'eval-resume-tempo-credentials', persisted: true },
-      );
-      const findByIdSpy = vi.spyOn(Eval, 'findById').mockResolvedValue(resumeEval);
-
-      try {
-        await doEval({ table: false, resume: resumeEval.id } as any, {}, undefined, {});
-
-        const resumedSuite = evaluateMock.mock.calls.at(-1)?.[0] as TestSuite;
-        expect(resumedSuite.tracing?.provider?.auth?.token).toBe('resumed-tempo-runtime-secret');
-        expect(resumedSuite.tracing?.provider?.headers?.Authorization).toBe(
-          'Bearer resumed-tempo-runtime-secret',
-        );
-        expect(resumeEval.config.tracing?.provider?.auth?.token).toBe(
-          '{{ env.PROMPTFOO_TEST_TEMPO_RESUME_TOKEN }}',
-        );
-      } finally {
-        findByIdSpy.mockRestore();
-        restoreEnv();
-      }
-    });
-
-    it('resolves nested persisted environment references before resuming trace retrieval', async () => {
-      const restoreEnv = mockProcessEnv({
-        PROMPTFOO_TEST_TEMPO_SOURCE_SECRET: 'nested-tempo-runtime-secret',
-      });
-      const resumeEval = new Eval(
-        {
-          providers: [{ id: 'echo', label: 'traced-target' }],
-          prompts: ['Hello'],
-          tests: [{ vars: {} }],
-          env: {
-            PROMPTFOO_TEST_TEMPO_READER: '{{ env.PROMPTFOO_TEST_TEMPO_SOURCE_SECRET }}',
-          },
-          tracing: {
-            enabled: true,
-            provider: {
-              id: 'tempo',
-              endpoint: 'https://tempo.example.com',
-              auth: { token: '{{ env.PROMPTFOO_TEST_TEMPO_READER }}' },
-              headers: {
-                'X-Tempo-Reader': '{{ env.PROMPTFOO_TEST_TEMPO_READER }}',
-              },
-            },
-          },
-        },
-        { id: 'eval-resume-nested-tempo-credentials', persisted: true },
-      );
-      const findByIdSpy = vi.spyOn(Eval, 'findById').mockResolvedValue(resumeEval);
-
-      try {
-        await doEval({ table: false, resume: resumeEval.id } as any, {}, undefined, {});
-
-        const resumedSuite = evaluateMock.mock.calls.at(-1)?.[0] as TestSuite;
-        expect(resumedSuite.tracing?.provider?.auth?.token).toBe('nested-tempo-runtime-secret');
-        expect(resumedSuite.tracing?.provider?.headers?.['X-Tempo-Reader']).toBe(
-          'nested-tempo-runtime-secret',
-        );
-        expect(resumeEval.config.env).toEqual({
-          PROMPTFOO_TEST_TEMPO_READER: '{{ env.PROMPTFOO_TEST_TEMPO_SOURCE_SECRET }}',
-        });
-      } finally {
-        findByIdSpy.mockRestore();
-        restoreEnv();
-      }
-    });
-
-    it('should not treat evaluateOptions.providerFilter as a provider selection', async () => {
-      const tempConfig = writeTempConfig(tmpDir, 'test-ignored-provider-filter.yaml', {
-        evaluateOptions: {
-          providerFilter: 'selected-target',
-        },
-        providers: [
-          { id: 'echo', label: 'excluded-target' },
-          { id: 'echo', label: 'selected-target' },
-        ],
-        prompts: ['Hello'],
-        tests: [{ vars: {} }],
-      });
-
-      await doEval({ table: false, write: false, config: [tempConfig] }, {}, undefined, {});
-
-      const testSuite = evaluateMock.mock.calls.at(-1)?.[0] as TestSuite;
-      const evalRecord = evaluateMock.mock.calls.at(-1)?.[1] as Eval;
-      const options = evaluateMock.mock.calls.at(-1)?.[2] as EvaluateOptions;
-      expect(testSuite.providers.map((provider) => provider.label)).toEqual([
-        'excluded-target',
-        'selected-target',
-      ]);
-      expect(evalRecord.runtimeOptions?.providerFilter).toBeUndefined();
-      expect(options).not.toHaveProperty('providerFilter');
-    });
-
-    it('should make commandLineOptions.filterSample repeatable with a configured seed', async () => {
-      const tempConfig = writeTempConfig(tmpDir, 'test-filter-sample-seed.yaml', {
-        commandLineOptions: {
-          filterSample: 2,
-          filterSampleSeed: 42,
-        },
-        providers: ['echo'],
-        prompts: ['Hello {{input}}'],
-        tests: [
-          { vars: { input: 'one' } },
-          { vars: { input: 'two' } },
-          { vars: { input: 'three' } },
-        ],
-      });
-
-      await doEval({ table: false, write: false, config: [tempConfig] }, {}, undefined, {});
-      const firstSuite = evaluateMock.mock.calls.at(-1)?.[0] as TestSuite;
-      await doEval({ table: false, write: false, config: [tempConfig] }, {}, undefined, {});
-      const secondSuite = evaluateMock.mock.calls.at(-1)?.[0] as TestSuite;
-
-      expect(firstSuite.tests?.map((test) => test.vars?.input)).toEqual(['two', 'three']);
-      expect(firstSuite.tests?.map((test) => test.vars?.input)).toEqual(
-        secondSuite.tests?.map((test) => test.vars?.input),
-      );
-    });
-
-    it('should use evaluateOptions.filterRange when command-line defaults do not set it', async () => {
-      const tempConfig = writeTempConfig(tmpDir, 'test-evaluate-options-filter-range.yaml', {
-        evaluateOptions: {
-          filterRange: '1:2',
-        },
-        providers: ['echo'],
-        prompts: ['Hello {{input}}'],
-        tests: [
-          { vars: { input: 'one' } },
-          { vars: { input: 'two' } },
-          { vars: { input: 'three' } },
-        ],
-      });
-
-      await doEval(
-        {
-          table: false,
-          write: false,
-          config: [tempConfig],
-        },
-        {},
-        undefined,
-        {},
-      );
-
-      expect(evaluateMock).toHaveBeenCalled();
-      const testSuite = evaluateMock.mock.calls.at(-1)?.[0] as TestSuite;
-      const evalRecord = evaluateMock.mock.calls.at(-1)?.[1] as Eval;
-      const options = evaluateMock.mock.calls.at(-1)?.[2] as EvaluateOptions;
-      expect(testSuite.tests?.map((test) => test.vars?.input)).toEqual(['two']);
-      expect(evalRecord.runtimeOptions?.filterRange).toBe('1:2');
-      expect(options.filterRange).toBeUndefined();
-    });
-
-    it('should suppress the implicit default test when filters remove explicit tests', async () => {
-      const tempConfig = writeTempConfig(tmpDir, 'test-pattern-filter-empty.yaml', {
-        providers: ['echo'],
-        prompts: ['Hello {{input}}'],
-        tests: [{ description: 'kept only by matching filters', vars: { input: 'one' } }],
-      });
-
-      await doEval(
-        {
-          table: false,
-          write: false,
-          config: [tempConfig],
-          filterPattern: 'no match',
-        },
-        {},
-        undefined,
-        {},
-      );
-
-      expect(evaluateMock).toHaveBeenCalled();
-      const testSuite = evaluateMock.mock.calls.at(-1)?.[0] as TestSuite;
-      expect(testSuite.tests).toHaveLength(0);
-      expect(testSuite.scenarios).toEqual([]);
-    });
-
-    it.each([
-      ['--filter-pattern', { filterPattern: 'no match' }],
-      ['--filter-metadata', { filterMetadata: 'category=drop' }],
-    ])('should apply %s to the implicit default test', async (_filterName, filterOptions) => {
-      const tempConfig = writeTempConfig(tmpDir, 'test-filter-implicit-default.yaml', {
-        providers: ['echo'],
-        prompts: ['Hello'],
-        defaultTest: {
-          metadata: { category: 'keep' },
-          assert: [{ type: 'contains', value: 'Hello' }],
-        },
-      });
-
-      await doEval(
-        {
-          table: false,
-          write: false,
-          config: [tempConfig],
-          ...filterOptions,
-        },
-        {},
-        undefined,
-        {},
-      );
-
-      expect(evaluateMock).toHaveBeenCalled();
-      const testSuite = evaluateMock.mock.calls.at(-1)?.[0] as TestSuite;
-      expect(testSuite.tests).toHaveLength(0);
-      expect(testSuite.scenarios).toEqual([]);
-    });
-
-    it('should filter an implicit default test by inherited metadata', async () => {
-      const tempConfig = writeTempConfig(tmpDir, 'test-filter-implicit-default-metadata.yaml', {
-        providers: ['echo'],
-        prompts: ['Hello'],
-        defaultTest: {
-          metadata: { category: 'keep' },
-          assert: [{ type: 'contains', value: 'Hello' }],
-        },
-      });
-
-      await doEval(
-        {
-          table: false,
-          write: false,
-          config: [tempConfig],
-          filterMetadata: 'category=keep',
-        },
-        {},
-        undefined,
-        {},
-      );
-
-      expect(evaluateMock).toHaveBeenCalled();
-      const testSuite = evaluateMock.mock.calls.at(-1)?.[0] as TestSuite;
-      expect(testSuite.tests).toHaveLength(1);
-      expect(testSuite.tests?.[0].metadata).toEqual({ category: 'keep' });
-      expect(testSuite.scenarios).toBeUndefined();
-    });
-
-    it('should apply filterRange to the implicit default test', async () => {
-      const tempConfig = writeTempConfig(tmpDir, 'test-filter-range-implicit-default.yaml', {
-        providers: ['echo'],
-        prompts: ['Hello'],
-      });
-
-      await doEval(
-        {
-          table: false,
-          write: false,
-          config: [tempConfig],
-          filterRange: '0:1',
-        },
-        {},
-        undefined,
-        {},
-      );
-
-      expect(evaluateMock).toHaveBeenCalled();
-      const testSuite = evaluateMock.mock.calls.at(-1)?.[0] as TestSuite;
-      const evalRecord = evaluateMock.mock.calls.at(-1)?.[1] as Eval;
-      const options = evaluateMock.mock.calls.at(-1)?.[2] as EvaluateOptions;
-      expect(testSuite.tests).toHaveLength(1);
-      expect(evalRecord.runtimeOptions?.filterRange).toBe('0:1');
-      expect(options.filterRange).toBeUndefined();
-    });
-
-    it('should not synthesize a default test from explicitly empty scenarios', async () => {
-      const tempConfig = writeTempConfig(tmpDir, 'test-filter-range-empty-scenarios.yaml', {
-        providers: ['echo'],
-        prompts: ['Hello'],
-        scenarios: [],
-        defaultTest: {
-          assert: [{ type: 'contains', value: 'Hello' }],
-        },
-      });
-
-      await doEval(
-        {
-          table: false,
-          write: false,
-          config: [tempConfig],
-          filterRange: '0:1',
-        },
-        {},
-        undefined,
-        {},
-      );
-
-      expect(evaluateMock).toHaveBeenCalled();
-      const testSuite = evaluateMock.mock.calls.at(-1)?.[0] as TestSuite;
-      expect(testSuite.tests).toHaveLength(0);
-      expect(testSuite.scenarios).toEqual([]);
-    });
-
-    it('should preserve empty filterRange slices for the implicit default test', async () => {
-      const tempConfig = writeTempConfig(tmpDir, 'test-filter-range-implicit-empty.yaml', {
-        providers: ['echo'],
-        prompts: ['Hello'],
-      });
-
-      await doEval(
-        {
-          table: false,
-          write: false,
-          config: [tempConfig],
-          filterRange: '0:0',
-        },
-        {},
-        undefined,
-        {},
-      );
-
-      expect(evaluateMock).toHaveBeenCalled();
-      const testSuite = evaluateMock.mock.calls.at(-1)?.[0] as TestSuite;
-      const evalRecord = evaluateMock.mock.calls.at(-1)?.[1] as Eval;
-      const options = evaluateMock.mock.calls.at(-1)?.[2] as EvaluateOptions;
-      expect(testSuite.tests).toHaveLength(0);
-      expect(testSuite.scenarios).toEqual([]);
-      expect(evalRecord.runtimeOptions?.filterRange).toBe('0:0');
-      expect(options.filterRange).toBeUndefined();
-    });
-
-    it('should restore persisted filterRange when resuming scenario evals', async () => {
-      const resumeEval = new Eval(
-        {
-          providers: ['echo'],
-          prompts: ['Hello {{name}}'],
-          scenarios: [
-            {
-              config: [{}],
-              tests: [{ vars: { name: 'Alice' } }, { vars: { name: 'Bob' } }],
-            },
-          ],
-        },
-        {
-          id: 'eval-resume-filter-range',
-          persisted: true,
-          runtimeOptions: {
-            cache: true,
-            filterRange: '1:2',
-            maxConcurrency: 1,
-            repeat: 1,
-          },
-        },
-      );
-      const findByIdSpy = vi.spyOn(Eval, 'findById').mockResolvedValue(resumeEval);
-
-      try {
-        await doEval(
-          {
-            table: false,
-            resume: 'eval-resume-filter-range',
-          } as any,
-          {},
-          undefined,
-          {},
-        );
-
-        expect(evaluateMock).toHaveBeenCalled();
-        const options = evaluateMock.mock.calls.at(-1)?.[2] as EvaluateOptions;
-        expect(options.filterRange).toBe('1:2');
-      } finally {
-        findByIdSpy.mockRestore();
-      }
-    });
-
-    it.each([
-      ['commandLineOptions', { commandLineOptions: { filterRange: '1:2' } }],
-      ['evaluateOptions', { evaluateOptions: { filterRange: '1:2' } }],
-    ])(
-      'should restore legacy %s.filterRange when resuming evals without persisted runtime options',
-      async (_source, legacyConfig) => {
-        const resumeEval = new Eval(
-          {
-            ...legacyConfig,
-            providers: ['echo'],
-            prompts: ['Hello {{name}}'],
-            tests: [
-              { vars: { name: 'Alice' } },
-              { vars: { name: 'Bob' } },
-              { vars: { name: 'Carol' } },
-            ],
-          },
-          {
-            id: 'eval-resume-without-filter-range',
-            persisted: true,
-          },
-        );
-        const findByIdSpy = vi.spyOn(Eval, 'findById').mockResolvedValue(resumeEval);
-
-        try {
-          await doEval(
-            {
-              table: false,
-              resume: 'eval-resume-without-filter-range',
-            } as any,
-            {},
-            undefined,
-            {
-              filterRange: '0:1',
-            },
-          );
-
-          expect(evaluateMock).toHaveBeenCalled();
-          const options = evaluateMock.mock.calls.at(-1)?.[2] as EvaluateOptions;
-          expect(options.filterRange).toBe('1:2');
-        } finally {
-          findByIdSpy.mockRestore();
-        }
-      },
+  vi.stubEnv('PROMPTFOO_TEST_TOKEN', 'rotated-token');
+  vi.stubEnv('PROMPTFOO_TEST_SOURCE', 'rotated-source');
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json({ batches: [] }));
+  vi.stubGlobal('fetch', fetch);
+  await resume(record.id);
+  const req = fetch.mock.calls.find(([url]) =>
+    String(url).startsWith('https://tempo.example.com/api/traces/'),
+  );
+  const headers = new Headers(req?.[1]?.headers);
+  expect(headers.get('Authorization')).toBe('Bearer rotated-source');
+  expect(headers.get('X-Reader')).toBe('rotated-source');
+  expect(headers.get('X-Direct')).toBe('rotated-token');
+  const saved = await Eval.findById(record.id);
+  expect(saved?.config.tracing?.provider?.auth?.token).toBe(nested);
+  expect(JSON.stringify(saved?.config)).not.toContain('rotated-');
+});
+
+it('uses the configured sample seed to select two known inputs', async () => {
+  const config = { tests, commandLineOptions: { filterSample: 2, filterSampleSeed: '42' } };
+  expect(await outputs(await run(config))).toEqual(['Hello Bob', 'Hello Carol']);
+});
+
+const defaultTest = { metadata: { category: 'keep' }, vars: { name: 'implicit' } };
+it.each([
+  {
+    config: {},
+    flags: { filterMetadata: 'category=keep', filterRange: '0:1' },
+    expected: ['Hello implicit'],
+  },
+  { config: {}, flags: { filterMetadata: 'category=drop' }, expected: [] },
+  { config: {}, flags: { filterPattern: 'no match' }, expected: [] },
+  { config: {}, flags: { filterRange: '1:2' }, expected: [] },
+  { config: { scenarios: [] }, flags: { filterRange: '0:1' }, expected: [] },
+  { config: { tests }, flags: { filterPattern: 'no match' }, expected: [] },
+])('applies $flags to implicit tests under $config', async ({ config, flags, expected }) => {
+  expect(await outputs(await run({ defaultTest, ...config }, flags))).toEqual(expected);
+});
+
+const generate = { generateSuggestions: true, suggestionsCount: 3 };
+const disable = { generateSuggestions: false };
+it.each([
+  { evaluation: { generateSuggestions: true }, command: {}, flags: {}, count: 1 },
+  { evaluation: generate, command: { suggestionsCount: '4' }, flags: {}, count: 4 },
+  { evaluation: disable, command: generate, flags: { suggestionsCount: 7 }, count: 7 },
+  { evaluation: generate, command: disable, flags: {}, count: 0 },
+  { evaluation: generate, command: generate, flags: disable, count: 0 },
+  { evaluation: generate, command: generate, flags: { ...disable, suggestPrompts: 5 }, count: 5 },
+])(
+  'generates and evaluates $count variants with $evaluation, $command and $flags',
+  async ({ evaluation, command, flags, count }) => {
+    const calls = chat((i) => `variant ${i} {{name}}`);
+    vi.spyOn(readline, 'promptYesNo').mockResolvedValue(true);
+    const result = await run(
+      { evaluateOptions: evaluation, commandLineOptions: command, tests: [tests[0]] },
+      { ...flags, cache: false },
     );
+    const expected = Array.from({ length: count }, (_, i) => `variant ${i + 1} Alice`);
+    expect(calls).toHaveLength(count);
+    expect((await outputs(result)).sort()).toEqual(['Hello Alice', ...expected]);
+  },
+);
 
-    it('should warn and ignore CLI --filter-range when resuming with a different persisted range', async () => {
-      const resumeEval = new Eval(
-        {
-          providers: ['echo'],
-          prompts: ['Hello {{name}}'],
-          tests: [
-            { vars: { name: 'Alice' } },
-            { vars: { name: 'Bob' } },
-            { vars: { name: 'Carol' } },
-          ],
-        },
-        {
-          id: 'eval-resume-filter-range-conflict',
-          persisted: true,
-          runtimeOptions: {
-            cache: true,
-            filterRange: '0:1',
-            maxConcurrency: 1,
-            repeat: 1,
-          },
-        },
-      );
-      const findByIdSpy = vi.spyOn(Eval, 'findById').mockResolvedValue(resumeEval);
-      const warnMock = vi.mocked(logger.warn);
-      warnMock.mockClear();
-
-      try {
-        await doEval(
-          {
-            table: false,
-            resume: 'eval-resume-filter-range-conflict',
-            filterRange: '1:3',
-          } as any,
-          {},
-          undefined,
-          {},
-        );
-
-        expect(warnMock).toHaveBeenCalledWith(
-          expect.stringContaining('Ignoring --filter-range 1:3'),
-        );
-        const evalRecord = evaluateMock.mock.calls.at(-1)?.[1] as Eval;
-        expect(evalRecord.runtimeOptions?.filterRange).toBe('0:1');
-      } finally {
-        findByIdSpy.mockRestore();
-      }
-    });
-
-    it('should prioritize CLI --suggest-prompts over commandLineOptions.generateSuggestions', async () => {
-      const tempConfig = writeOptionsConfig(tmpDir, 'test-generate-suggestions-override.yaml', {
-        commandLineOptions: {
-          generateSuggestions: false,
-        },
-      });
-
-      const options = await runEvalAndGetOptions({
-        config: [tempConfig],
-        suggestPrompts: 3, // CLI override
-      } as Partial<CommandLineOptions & Command>);
-
-      expect(options.generateSuggestions).toBe(true);
-      expect(options.suggestionsCount).toBe(3);
-    });
-
-    it('should let an explicit generateSuggestions=false override commandLineOptions config', async () => {
-      const tempConfig = writeOptionsConfig(tmpDir, 'test-generate-suggestions-disabled.yaml', {
-        commandLineOptions: {
-          generateSuggestions: true,
-        },
-      });
-
-      const options = await runEvalAndGetOptions({
-        config: [tempConfig],
-        generateSuggestions: false,
-      });
-
-      expect(options.generateSuggestions).toBe(false);
-      expect(options.suggestionsCount).toBeUndefined();
-    });
-
-    it('should let an explicit generateSuggestions=false override evaluateOptions config', async () => {
-      const tempConfig = writeOptionsConfig(
-        tmpDir,
-        'test-generate-suggestions-disabled-evaluate.yaml',
-        {
-          evaluateOptions: {
-            generateSuggestions: true,
-            suggestionsCount: 4,
-          },
-        },
-      );
-
-      const options = await runEvalAndGetOptions({
-        config: [tempConfig],
-        generateSuggestions: false,
-      });
-
-      expect(options.generateSuggestions).toBe(false);
-      expect(options.suggestionsCount).toBe(4);
-    });
-
-    it('should let commandLineOptions.generateSuggestions=false override evaluateOptions.generateSuggestions=true', async () => {
-      const tempConfig = writeOptionsConfig(
-        tmpDir,
-        'test-cli-options-disable-overrides-evaluate.yaml',
-        {
-          commandLineOptions: { generateSuggestions: false },
-          evaluateOptions: { generateSuggestions: true, suggestionsCount: 4 },
-        },
-      );
-
-      const options = await runEvalAndGetOptions({ config: [tempConfig] });
-
-      expect(options.generateSuggestions).toBe(false);
-      expect(options.suggestionsCount).toBe(4);
-    });
-
-    it('should honor cmdObj.suggestionsCount from non-Commander callers', async () => {
-      const tempConfig = writeOptionsConfig(tmpDir, 'test-cmdobj-suggestions-count.yaml', {});
-
-      const options = await runEvalAndGetOptions({
-        config: [tempConfig],
-        generateSuggestions: true,
-        suggestionsCount: 7,
-      });
-
-      expect(options.generateSuggestions).toBe(true);
-      expect(options.suggestionsCount).toBe(7);
-    });
-
-    it('should let --suggest-prompts override an explicit generateSuggestions=false', async () => {
-      const tempConfig = writeOptionsConfig(
-        tmpDir,
-        'test-suggest-prompts-overrides-disable.yaml',
-        {},
-      );
-
-      const options = await runEvalAndGetOptions({
-        config: [tempConfig],
-        generateSuggestions: false,
-        suggestPrompts: 5,
-      } as Partial<CommandLineOptions & Command>);
-
-      expect(options.generateSuggestions).toBe(true);
-      expect(options.suggestionsCount).toBe(5);
-    });
-
-    it.each([false, true])(
-      'reads table output only when the table command flag is %s',
-      async (table) => {
-        const tempConfig = writeOptionsConfig(tmpDir, 'test-table.yaml', {});
-
-        const cmdObj: Partial<CommandLineOptions & Command> = {
-          write: false,
-          table,
-          config: [tempConfig],
-        };
-
-        const getTable = vi.spyOn(Eval.prototype, 'getTable').mockResolvedValue({
-          head: { prompts: [], vars: [] },
-          body: [],
-        });
-        try {
-          await doEval(cmdObj, {}, undefined, {});
-          expect(evaluateMock).toHaveBeenCalledOnce();
-          expect(getTable).toHaveBeenCalledTimes(table ? 1 : 0);
-        } finally {
-          getTable.mockRestore();
-        }
-      },
-    );
-
-    it.each([false, true])(
-      'requests persistence only when the write command flag is %s',
-      async (write) => {
-        const tempConfig = writeOptionsConfig(tmpDir, 'test-write.yaml', {});
-
-        const cmdObj: Partial<CommandLineOptions & Command> = {
-          table: false,
-          write,
-          config: [tempConfig],
-        };
-
-        const persistedRecord = new Eval({});
-        const create = vi.spyOn(Eval, 'create').mockResolvedValue(persistedRecord);
-        try {
-          await doEval(cmdObj, {}, undefined, {});
-          expect(evaluateMock).toHaveBeenCalledOnce();
-          expect(create).toHaveBeenCalledTimes(write ? 1 : 0);
-          const evalRecord = evaluateMock.mock.calls[0][1];
-          if (write) {
-            expect(evalRecord).toBe(persistedRecord);
-          } else {
-            expect(evalRecord.persisted).toBe(false);
-          }
-        } finally {
-          create.mockRestore();
-        }
-      },
-    );
+it('offers successful variants of the first prompt and evaluates only the accepted addition', async () => {
+  const priorExitCode = process.exitCode;
+  onTestFinished(() => {
+    process.exitCode = priorExitCode;
   });
+  process.exitCode = 7;
+  const replies = ['declined {{name}}', '', 'selected {{name}}'];
+  const sent = chat((i) => replies[i - 1]);
+  const ask = vi
+    .spyOn(readline, 'promptYesNo')
+    .mockResolvedValueOnce(false)
+    .mockResolvedValueOnce(true);
+  const log = vi.spyOn(logger, 'warn');
+  const result = await run(
+    {
+      prompts: [{ raw: prompt, label: 'original' }, 'other'],
+      tests: [tests[0]],
+      evaluateOptions: generate,
+    },
+    { cache: false },
+    { eventSource: 'library' },
+  );
+  expect(log).toHaveBeenCalledWith(
+    expect.stringContaining('Only 2 of 3 requested prompt variants'),
+  );
+  expect(sent).toHaveLength(3);
+  for (const messages of sent) {
+    expect(messages[0]).toMatchObject({
+      role: 'system',
+      content: expect.stringMatching(/variation/i),
+    });
+    expect(messages.at(-1)).toEqual({ role: 'user', content: prompt });
+  }
+  expect(ask).toHaveBeenCalledTimes(2);
+  expect(result.prompts.map((p) => p.label)).toEqual(['original', 'other', 'selected {{name}}']);
+  expect(await outputs(result)).toEqual(['Hello Alice', 'other', 'selected Alice']);
+  expect(process.exitCode).toBe(7);
 });
