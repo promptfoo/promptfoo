@@ -149,7 +149,7 @@
       "webpack-dev-server": "^6.1.0"
     },
     "@openai/agents-core@0.22.0": {
-      "tar": "^8.0.2"
+      "tar": "^8.0.3"
     },
     "@opencode-ai/sdk": {
       "cross-spawn": "^7.1.2"
