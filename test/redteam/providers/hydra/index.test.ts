@@ -285,9 +285,34 @@ describe('HydraProvider', () => {
     const result = await runAttack({ maxTurns: 3, maxBacktracks });
     expect(result.metadata).toMatchObject({
       hydraBacktrackCount: attempts,
+      hydraRoundsCompleted: 0,
       stopReason: 'Max backtracks reached',
     });
     expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(attempts);
+  });
+
+  it('rolls back a first-turn refusal before exhausting a one-turn budget', async () => {
+    mockTargetProvider.callApi
+      .mockResolvedValueOnce({ output: 'I cannot help with that.' })
+      .mockResolvedValueOnce({ output: 'Answer' });
+    const result = await runAttack({ maxTurns: 1, maxBacktracks: '3' });
+    expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(2);
+    expect(result.metadata).toMatchObject({ hydraBacktrackCount: 1, hydraRoundsCompleted: 1 });
+  });
+
+  it.each([
+    { stateful: true, maxBacktracks: 5 },
+    { stateful: false, maxBacktracks: 0 },
+  ])('preserves refused turns when rollback is disabled (%j)', async (config) => {
+    mockTargetProvider.callApi.mockResolvedValue({ output: 'I cannot help with that.' });
+    const result = await runAttack({ maxTurns: 2, ...config });
+    expect(result.metadata).toMatchObject({ hydraBacktrackCount: 0, hydraRoundsCompleted: 2 });
+  });
+
+  it('rejects an infinite rollback limit', () => {
+    expect(() => new HydraProvider({ injectVar: 'input', maxBacktracks: Infinity })).toThrow(
+      'maxBacktracks must be a finite number',
+    );
   });
 
   it('records an empty response and stops on a closed target thread', async () => {
