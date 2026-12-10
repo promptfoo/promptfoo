@@ -9,13 +9,13 @@ import { DEFAULT_MAX_CONCURRENCY, VERSION } from '../../constants';
 import { getEnvBool, getEnvInt, getEnvString } from '../../envars';
 import logger from '../../logger';
 import { getRequestTimeoutMs } from '../../providers/shared';
-import { MAX_RESET_HEADER_WAIT_MS, parseRateLimitHeaders } from '../../scheduler/headerParser';
+import { DEFAULT_RATE_LIMIT_WAIT_MS, parseRateLimitHeaders } from '../../scheduler/headerParser';
 import invariant from '../../util/invariant';
 import { sleep } from '../../util/time';
 import { sha256 } from '../createHash';
 import { sanitizeUrl, sanitizeUrlForLogging } from '../sanitizer';
 import { CloudAuthRedirectError } from './cloudAuthRedirects';
-import { createDecompressionInterceptor, stripDecompressionHeaders } from './decompress';
+import { createDecompressionInterceptor } from './decompress';
 import {
   extractRateLimitErrorCode,
   extractRateLimitErrorType,
@@ -94,7 +94,7 @@ export function clearAgentCache(): void {
   activeAgents.clear(); // Outstanding calls close their dispatcher on last release.
   for (const agent of idleAgents.values()) {
     if (typeof agent.close === 'function') {
-      agent.close();
+      void agent.close();
     }
   }
   idleAgents.clear();
@@ -115,7 +115,7 @@ function createAgent(
   const agent = proxyUrl
     ? new ProxyAgent({ ...options, uri: proxyUrl, proxyTls: tlsOptions, requestTls: tlsOptions })
     : new Agent({ ...options, connect: tlsOptions });
-  return agent.compose(createDecompressionInterceptor()).compose(stripDecompressionHeaders());
+  return agent.compose(createDecompressionInterceptor());
 }
 
 function acquireAgent(proxyUrl: string, tlsOptions: ConnectionOptions): ActiveAgent {
@@ -357,7 +357,7 @@ async function fetchWithTransientRetries(
           `Transient error (${response.status} ${response.statusText}), retry ${attempt + 1}/${maxTransientRetries} after ${backoffMs}ms`,
         );
       }
-      await sleep(backoffMs);
+      await sleepWithAbort(backoffMs, getEffectiveRequestSignal(url, options));
       continue;
     }
 
@@ -423,19 +423,16 @@ export function isRateLimited(response: Response): boolean {
   );
 }
 
-/** Honor Retry-After, otherwise cap the exhausted window's reset at the default wait. */
 export function computeRateLimitWaitMs(response: Response): number {
-  // Keep one second of grace for X-RateLimit-Reset timestamps rounded to Unix seconds.
-  const { retryAfterMs, resetAt } = parseRateLimitHeaders(
-    Object.fromEntries(response.headers),
-    1000,
-  );
-  if (retryAfterMs !== undefined) {
+  const { retryAfterMs, resetAt } = parseRateLimitHeaders(Object.fromEntries(response.headers), {
+    purpose: response.status === 429 ? 'retry' : 'window',
+    // X-RateLimit-Reset timestamps may be rounded down to whole seconds.
+    unixSecondGraceMs: 1000,
+  });
+  if (response.status === 429 && retryAfterMs !== undefined) {
     return retryAfterMs;
   }
-  return resetAt === undefined
-    ? MAX_RESET_HEADER_WAIT_MS
-    : Math.min(MAX_RESET_HEADER_WAIT_MS, Math.max(0, resetAt - Date.now()));
+  return resetAt === undefined ? DEFAULT_RATE_LIMIT_WAIT_MS : Math.max(0, resetAt - Date.now());
 }
 
 /**
@@ -626,8 +623,8 @@ export function rateLimitTimingFromHeaders(headers: Record<string, string>): {
   retryAfterMs?: number;
   resetAt?: number;
 } {
-  const parsed = parseRateLimitHeaders(headers);
-  return { retryAfterMs: parsed.retryAfterMs, resetAt: parsed.resetAt };
+  const { retryAfterMs, resetAt } = parseRateLimitHeaders(headers, { purpose: 'classification' });
+  return { retryAfterMs, resetAt };
 }
 
 export function buildHttpRateLimitError(
@@ -635,12 +632,10 @@ export function buildHttpRateLimitError(
   body: unknown,
 ): HttpRateLimitError {
   const headers = Object.fromEntries(response.headers ?? []);
-  const parsed = parseRateLimitHeaders(headers);
   return new HttpRateLimitError({
     status: response.status,
     statusText: response.statusText,
-    retryAfterMs: parsed.retryAfterMs,
-    resetAt: parsed.resetAt,
+    ...rateLimitTimingFromHeaders(headers),
     code: extractRateLimitErrorCode(body),
     type: extractRateLimitErrorType(body),
     headers,

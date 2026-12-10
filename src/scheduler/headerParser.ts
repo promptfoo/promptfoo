@@ -47,7 +47,13 @@ const STANDARD_HEADERS = {
  */
 export function parseRateLimitHeaders(
   headers: Record<string, string>,
-  unixSecondGraceMs = 0,
+  {
+    purpose = 'window',
+    unixSecondGraceMs = 0,
+  }: {
+    purpose?: 'window' | 'retry' | 'classification';
+    unixSecondGraceMs?: number;
+  } = {},
 ): ParsedRateLimitHeaders {
   const result: ParsedRateLimitHeaders = {};
   const h = lowercaseKeys(headers);
@@ -94,77 +100,51 @@ export function parseRateLimitHeaders(
     }
   }
 
-  // --- Reset time ---
-  // Use the reset of the limit that ran out. The same header names can describe
-  // windows of different lengths: OpenAI reports two per-minute limits, while
-  // Groq's `-requests` headers describe a per-day limit and its `-tokens`
-  // headers a per-minute one. Taking the first reset header would let a
-  // day-long request window drive the wait for an exhausted token window.
-  //
-  // Retry-After only fills in when no reset header is present. Callers that
-  // know the response was rate limited give Retry-After precedence; on a
-  // successful response (where a proxy may add Retry-After), the limit reset
-  // headers describe the quota.
-  result.resetAt = selectResetAt([
-    {
-      remaining: result.remainingRequests,
-      resetAt: parseFirstReset(
-        h,
-        [
-          OPENAI_HEADERS.resetRequests,
-          ANTHROPIC_HEADERS.resetRequests,
-          STANDARD_HEADERS.resetAlt,
-          STANDARD_HEADERS.reset,
-        ],
-        unixSecondGraceMs,
-      ),
-    },
-    {
-      remaining: result.remainingTokens,
-      // Token limits bind before request limits on eval workloads, and a
-      // token-limited 429 may carry only the tokens reset.
-      resetAt: parseFirstReset(h, [OPENAI_HEADERS.resetTokens, ANTHROPIC_HEADERS.resetTokens]),
-    },
-  ]);
-  if (result.resetAt === undefined && result.retryAfterMs !== undefined) {
+  // Retry-After applies to a throttle. A proxy can also add it to successful
+  // responses, in which case the quota's own reset is authoritative.
+  if (purpose === 'retry' && result.retryAfterMs !== undefined) {
+    result.resetAt = Date.now() + result.retryAfterMs;
+    return result;
+  }
+
+  const requests = parseFirstReset(
+    h,
+    [
+      OPENAI_HEADERS.resetRequests,
+      ANTHROPIC_HEADERS.resetRequests,
+      STANDARD_HEADERS.resetAlt,
+      STANDARD_HEADERS.reset,
+    ],
+    unixSecondGraceMs,
+  );
+  const tokens = parseFirstReset(h, [OPENAI_HEADERS.resetTokens, ANTHROPIC_HEADERS.resetTokens]);
+  const resets = [
+    { remaining: result.remainingRequests, at: requests },
+    { remaining: result.remainingTokens, at: tokens },
+  ].filter(
+    (limit): limit is { remaining: number | undefined; at: number } => limit.at !== undefined,
+  );
+  const exhausted = resets.filter((limit) => limit.remaining === 0);
+  if (exhausted.length) {
+    // Every exhausted quota must refill. Never shorten a known deadline.
+    result.resetAt = Math.max(...exhausted.map(({ at }) => at));
+  } else if (resets.length) {
+    const times = resets.map(({ at }) => at);
+    // A short token window alone is not evidence that a hard request quota
+    // will recover. Classify errors before applying any cap to a retry.
+    result.resetAt = purpose === 'classification' ? Math.max(...times) : Math.min(...times);
+    if (purpose === 'retry') {
+      result.resetAt = Math.min(result.resetAt, Date.now() + DEFAULT_RATE_LIMIT_WAIT_MS);
+    }
+  } else if (result.retryAfterMs !== undefined) {
     result.resetAt = Date.now() + result.retryAfterMs;
   }
 
   return result;
 }
 
-/**
- * Longest wait that limit reset headers alone may impose: the same 60 seconds
- * promptfoo waits when a rate-limited response has no timing headers at all
- * (and the scheduler's default `maxDelayMs`). A reset header can shorten that
- * wait but never extend it, because the window it describes may not be the one
- * that ran out. Only an explicit Retry-After asks for longer.
- */
-export const MAX_RESET_HEADER_WAIT_MS = 60_000;
-
-/**
- * Choose the reset time for the exhausted limit.
- *
- * When some limits report zero remaining, every one of them must refill before a
- * request can succeed, so the latest of their resets applies. When none is known
- * to be exhausted (a 429 can leave a few tokens that are fewer than requested),
- * the earliest reset is the first point at which capacity returns.
- */
-function selectResetAt(
-  limits: Array<{ remaining?: number; resetAt?: number }>,
-): number | undefined {
-  const resets = limits.filter(
-    (limit): limit is { remaining?: number; resetAt: number } => limit.resetAt !== undefined,
-  );
-  if (resets.length === 0) {
-    return undefined;
-  }
-  const exhausted = resets.filter((limit) => limit.remaining === 0);
-  if (exhausted.length > 0) {
-    return Math.max(...exhausted.map((limit) => limit.resetAt));
-  }
-  return Math.min(...resets.map((limit) => limit.resetAt));
-}
+// An ambiguous reset may describe a different quota than the one that ran out.
+export const DEFAULT_RATE_LIMIT_WAIT_MS = 60_000;
 
 function parseFirstReset(
   headers: Record<string, string>,
