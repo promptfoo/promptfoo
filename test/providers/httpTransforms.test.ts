@@ -99,3 +99,39 @@ describe('request transforms', () => {
     await expect(transform('q', {})).rejects.toThrow('Failed to transform request');
   });
 });
+
+it.each([
+  ['multiline arrow', '(\n  json,\n  text\n) => json.data'],
+  ['parenthesis in literal', '(json, text = "(") => json.data'],
+  ['named function', 'function parse(json) { return json.data; }'],
+])('invokes a %s response handler', async (_, source) => {
+  const parser = await createTransformResponse(source);
+  const result = parser({ data: 'value' }, '');
+  expect(result.output).toBe('value');
+});
+
+it('keeps nested arrows inside a response object', async () => {
+  const parser = await createTransformResponse(
+    '({\n  output: json.items.map((item) => item.name),\n})',
+  );
+  const result = parser({ items: [{ name: 'a' }, { name: 'b' }] }, '');
+  expect(result.output).toEqual(['a', 'b']);
+});
+
+it.each([
+  ['multiline arrow', '(\n  prompt,\n  vars\n) => { return { text: prompt.toUpperCase() } }'],
+  ['parenthesis in literal', '(prompt, vars = ")") => ({ text: prompt.toUpperCase() })'],
+  ['named function', 'function build(prompt) { return { text: prompt.toUpperCase() } }'],
+])('invokes a %s request handler', async (_, source) => {
+  const transform = await createTransformRequest(source);
+  const result = await transform('hello', {} as any);
+  expect(result).toEqual({ text: 'HELLO' });
+});
+
+it('keeps nested arrows inside a request object', async () => {
+  const transform = await createTransformRequest(
+    '({\n  text: prompt,\n  items: vars.items.map((item) => item.toUpperCase()),\n})',
+  );
+  const result = await transform('hello', { items: ['a', 'b'] } as any);
+  expect(result).toEqual({ text: 'hello', items: ['A', 'B'] });
+});
