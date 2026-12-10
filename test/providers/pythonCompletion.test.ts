@@ -174,7 +174,9 @@ def call_classification_api(prompt, options):
     return {"classification": {item: i for i, item in enumerate(history)}}
 `,
   );
-  const provider = new PythonProvider(script, { config: { workers: 1 } });
+  const provider = new PythonProvider(script, {
+    config: { workers: 1, opaque: 'fake-config-marker' },
+  });
   await withCacheEnabled(false, async () => {
     expect((await provider.callApi('first')).output).toBe('first');
     await expect(provider.callApi('bad')).rejects.toThrow('invalid input');
@@ -184,7 +186,9 @@ def call_classification_api(prompt, options):
     });
   });
   for (const log of logs) {
-    expect(JSON.stringify(log.mock.calls)).not.toMatch(/private-marker|response\.json/);
+    expect(JSON.stringify(log.mock.calls)).not.toMatch(
+      /fake-config-marker|private-marker|response\.json/,
+    );
   }
 });
 

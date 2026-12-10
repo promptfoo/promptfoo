@@ -268,3 +268,15 @@ it('reads a hundred columns by sheet name and retains trailing empty cells', asy
   expect(Object.values(rows[0])).toEqual(data);
   expectRange(request(1).path, 'First');
 });
+
+it('preserves prototype-named columns when converting authenticated rows', async () => {
+  const { testCaseFromCsvRow } = await import('../src/csv');
+  const keys = ['__proto__', 'constructor', 'toString', 'name'];
+  const values = ['proto', 'ctor', 'str', 'normal'];
+  reply(metadata, { values: [keys, values] });
+  const [row] = await fetchCsvFromGoogleSheetAuthenticated(edit + '#gid=0');
+  for (const item of [row, testCaseFromCsvRow(row).vars!]) {
+    expect(Object.getPrototypeOf(item)).toBe(Object.prototype);
+    expect(Object.entries(item)).toEqual(keys.map((k, i) => [k, values[i]]));
+  }
+});

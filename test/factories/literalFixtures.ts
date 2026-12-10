@@ -1,8 +1,3 @@
-export const createConfigItem = (id: string) => ({
-  id,
-  config: {},
-});
-
 export const createAccuracyFilter = () => ({
   logicOperator: 'and',
   type: 'metric',
