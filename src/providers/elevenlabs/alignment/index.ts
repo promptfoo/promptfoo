@@ -94,7 +94,7 @@ export class ElevenLabsAlignmentProvider implements ApiProvider {
     });
 
     try {
-      const audioBuffer = await fs.readFile(audioFile);
+      const audioBuffer = await fs.readFile(path.resolve(this.config.basePath || '.', audioFile));
       const response = await this.client.upload<AlignmentResponse>(
         '/forced-alignment',
         audioBuffer,
@@ -276,6 +276,7 @@ export class ElevenLabsAlignmentProvider implements ApiProvider {
     const { config } = options;
 
     return {
+      basePath: config?.basePath,
       apiKey: config?.apiKey,
       apiKeyEnvar: config?.apiKeyEnvar || 'ELEVENLABS_API_KEY',
       baseUrl: config?.baseUrl,

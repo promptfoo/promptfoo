@@ -58,6 +58,7 @@ export class ElevenLabsSTTProvider implements ApiProvider {
       audioFormat: config?.audioFormat,
       referenceText: config?.referenceText,
       calculateWER: config?.calculateWER || false,
+      basePath: config?.basePath,
       baseUrl: config?.baseUrl || 'https://api.elevenlabs.io/v1',
       timeout: config?.timeout || 120000,
       retries: config?.retries ?? 3,
@@ -113,7 +114,10 @@ export class ElevenLabsSTTProvider implements ApiProvider {
 
     try {
       // Determine audio file path
-      const audioFilePath = this.resolveAudioFilePath(prompt, context);
+      const inputPath = this.resolveAudioFilePath(prompt, context);
+      const audioFilePath = inputPath
+        ? path.resolve(this.config.basePath || '.', inputPath)
+        : undefined;
 
       if (!audioFilePath) {
         throw new Error(

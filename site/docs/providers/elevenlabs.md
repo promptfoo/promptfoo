@@ -308,6 +308,8 @@ tests:
 
 Run each stage as a separate eval and pass the saved results to the next stage:
 
+Relative audio file paths for STT, alignment, and isolation resolve from the configuration file’s directory. Absolute paths are used unchanged.
+
 1. Use `elevenlabs:isolation` with the original audio path in `vars.audioFile`. Save the returned audio to a file such as `audio/cleaned.mp3`.
 2. Use `elevenlabs:stt` with `prompts: ['{{audioFile}}']` and `vars.audioFile: audio/cleaned.mp3`. Save the transcription text from the output.
 3. Use `elevenlabs:alignment` with the cleaned audio path in `vars.audioFile` and the transcription in `vars.transcript` to generate time-aligned output.

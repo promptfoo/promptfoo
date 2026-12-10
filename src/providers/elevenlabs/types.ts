@@ -5,6 +5,7 @@ export interface ElevenLabsBaseConfig {
   apiKey?: string;
   apiKeyEnvar?: string;
   baseUrl?: string;
+  basePath?: string;
   timeout?: number;
   cache?: boolean;
   cacheTTL?: number;
