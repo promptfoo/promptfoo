@@ -303,13 +303,13 @@ export const EvaluateOptionsSchema = z.object({
    * When reached, that specific test is marked as an error.
    * Default is 0 (no timeout).
    */
-  timeoutMs: z.number().nonnegative().optional(),
+  timeoutMs: z.number().nonnegative().or(z.literal(-1)).optional(),
   /**
    * Maximum total runtime in milliseconds for the entire evaluation process.
    * When reached, all remaining tests are marked as errors and the evaluation ends.
    * Default is 0 (no limit).
    */
-  maxEvalTimeMs: z.number().nonnegative().optional(),
+  maxEvalTimeMs: z.number().nonnegative().or(z.literal(-1)).optional(),
   isRedteam: z.boolean().optional(),
   /**
    * When true, suppresses informational output like "Starting evaluation" messages.
@@ -330,6 +330,8 @@ export type EvaluateOptions = z.infer<typeof EvaluateOptionsSchema> & {
 export type EvalRuntimeOptions = Partial<EvaluateOptions> & {
   /** @internal Normalized value of --filter-providers or --filter-targets. */
   providerFilter?: string;
+  /** @internal Older evaluations selected providers by result ID or label only. */
+  providerSelectorMode?: 'runtime-first';
 };
 
 const PromptMetricsSchema = z.object({
@@ -851,7 +853,7 @@ export type AssertionValueFunction = (
   context: AssertionValueFunctionContext,
 ) => AssertionValueFunctionResult | Promise<AssertionValueFunctionResult>;
 
-export type AssertionValue = string | string[] | number | object | AssertionValueFunction;
+export type AssertionValue = string | string[] | number | boolean | object | AssertionValueFunction;
 
 export type AssertionValueFunctionResult = boolean | number | GradingResult;
 
@@ -1540,6 +1542,8 @@ export interface ResultsFile {
   vars?: string[];
   // Included by readResult() in util.
   datasetId?: string | null;
+  /** Stored traces, present only when the evaluation has any. */
+  traces?: TraceData[];
 }
 
 // The eval results list returned by the server and used for the eval picker

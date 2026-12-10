@@ -1,304 +1,393 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { handleSearchRubric } from '../../src/assertions/searchRubric';
-import { matchesSearchRubric } from '../../src/matchers/search';
-import { createPassingGrade } from '../factories/literalFixtures';
+import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runAssertion } from '../../src/assertions/index';
+import { withCacheEnabled } from '../../src/cache';
+import * as providers from '../../src/providers/index';
+import { hasWebSearchCapability } from '../../src/providers/webSearchUtils';
 import { createMockProvider } from '../factories/provider';
+import { mockHttp } from '../providers/mockHttp';
 
-import type { Assertion, AssertionParams, GradingResult } from '../../src/types/index';
+import type {
+  ApiProvider,
+  Assertion,
+  GradingConfig,
+  ProviderResponse,
+} from '../../src/types/index';
 
-vi.mock('../../src/matchers/search');
+describe('search-rubric assertions', () => {
+  const criterion = { type: 'search-rubric', value: 'Weather in {{city}}' } as const;
+  const inverse = { ...criterion, type: 'not-search-rubric' } as const;
+  const usage = { total: 5, prompt: 3, completion: 2 };
 
-describe('handleSearchRubric', () => {
-  beforeEach(() => {
-    vi.resetAllMocks();
-  });
+  function searchProvider(response?: ProviderResponse) {
+    return createMockProvider({ id: 'openai:chat:gpt-4o-search-preview', response });
+  }
 
-  const mockMatchesSearchRubric = vi.mocked(matchesSearchRubric);
-
-  const defaultParams: AssertionParams = {
-    assertion: {
-      type: 'search-rubric',
-      value: 'test rubric',
-    } as Assertion,
-    baseType: 'search-rubric',
-    assertionValueContext: {
-      prompt: 'test prompt',
-      vars: {},
+  function grade(assertion: Assertion, provider?: GradingConfig['provider'], target?: ApiProvider) {
+    return runAssertion({
+      assertion,
+      provider: target,
       test: {
-        vars: {},
+        vars: { city: 'Tokyo', output: 'wrong output', rubric: 'wrong rubric' },
+        options: { provider },
       },
-      logProbs: undefined,
-      provider: undefined,
-      providerResponse: undefined,
-    },
-    inverse: false,
-    output: 'test output',
-    outputString: 'test output string',
-    test: {
-      vars: { city: 'Tokyo' },
-    },
-    providerResponse: {
-      output: 'The weather in Tokyo is sunny',
-    },
-  };
+      providerResponse: { output: 'Sunny' },
+    });
+  }
 
-  // Shared by the `not-search-rubric` cases below. Safe to reuse across tests:
-  // handleSearchRubric does not mutate its params.
-  const inverseParams: AssertionParams = {
-    ...defaultParams,
-    inverse: true,
-    renderedValue: 'Contains outdated information',
-  };
+  const send = mockHttp('OPENAI_');
+  aroundEach((test) => withCacheEnabled(false, test));
+  beforeEach(() => {
+    vi.stubEnv('OPENAI_API_KEY', 'openai-grader');
+    for (const key of [
+      'ANTHROPIC_API_KEY',
+      'GOOGLE_API_KEY',
+      'GEMINI_API_KEY',
+      'PALM_API_KEY',
+      'VERTEX_API_KEY',
+      'XAI_API_KEY',
+      'PERPLEXITY_API_KEY',
+      'CODEX_API_KEY',
+    ]) {
+      vi.stubEnv(key, undefined);
+    }
+    vi.stubEnv('GOOGLE_APPLICATION_CREDENTIALS', '');
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
 
   it.each([
-    { renderedValue: undefined },
-    { renderedValue: null },
-    { renderedValue: 123 },
-    { renderedValue: false },
-    { renderedValue: { rubric: 'test' } },
-    { renderedValue: ['test'] },
-  ])('rejects non-string rubric %j before calling the grader', async ({ renderedValue }) => {
-    const params = { ...defaultParams, renderedValue } as AssertionParams;
-
-    await expect(handleSearchRubric(params)).rejects.toThrow(
+    { value: undefined },
+    { value: 123 },
+    { value: { city: 'Tokyo' } },
+    { value: ['weather'] },
+  ])('rejects non-string criteria ($value) before grading', async ({ value }) => {
+    const provider = searchProvider();
+    await expect(grade({ ...criterion, value }, provider)).rejects.toThrow(
       'search-rubric assertion type must have a string value',
     );
-    expect(mockMatchesSearchRubric).not.toHaveBeenCalled();
+    expect(provider.callApi).not.toHaveBeenCalled();
   });
 
-  it('should call matchesSearchRubric with correct parameters', async () => {
-    const params: AssertionParams = {
-      ...defaultParams,
-      renderedValue: 'Contains accurate weather for Tokyo',
-    };
-
-    const expectedResult: GradingResult = {
-      pass: true,
-      score: 1,
-      reason: 'The output correctly states the weather in Tokyo',
-    };
-
-    mockMatchesSearchRubric.mockResolvedValue(expectedResult);
-
-    const result = await handleSearchRubric(params);
-
-    expect(result).toEqual(expectedResult);
-    expect(mockMatchesSearchRubric).toHaveBeenCalledWith(
-      'Contains accurate weather for Tokyo',
-      'The weather in Tokyo is sunny',
-      params.test.options,
-      { city: 'Tokyo' },
-      params.assertion,
-      undefined,
-      undefined, // providerCallContext
+  it('grades the rendered criterion and target output despite conflicting variables', async () => {
+    const provider = searchProvider({ output: '{"pass":true,"score":0.6,"reason":"Confirmed"}' });
+    const target = createMockProvider({ id: 'weather-bot' });
+    const result = await grade(
+      { ...criterion, rubricPrompt: '{{rubric}}: {{output}} ({{city}})', threshold: 0.8 },
+      provider,
+      target,
     );
-  });
-
-  it('should handle passing result', async () => {
-    const params: AssertionParams = {
-      ...defaultParams,
-      renderedValue: 'Correctly identifies Satya Nadella as CEO',
-    };
-
-    const expectedResult: GradingResult = {
-      pass: true,
-      score: 1,
-      reason: 'Web search confirmed Satya Nadella is the current CEO of Microsoft',
-    };
-
-    mockMatchesSearchRubric.mockResolvedValue(expectedResult);
-
-    const result = await handleSearchRubric(params);
-
-    expect(result.pass).toBe(true);
-    expect(result.score).toBe(1);
-  });
-
-  it('should handle failing result', async () => {
-    const params: AssertionParams = {
-      ...defaultParams,
-      renderedValue: 'States correct Bitcoin price within 5%',
-    };
-
-    const expectedResult: GradingResult = {
-      pass: false,
-      score: 0,
-      reason: 'The stated price is off by more than 50%',
-    };
-
-    mockMatchesSearchRubric.mockResolvedValue(expectedResult);
-
-    const result = await handleSearchRubric(params);
-
-    expect(result.pass).toBe(false);
-    expect(result.score).toBe(0);
-  });
-
-  it('should handle inverse assertion (not:search-rubric)', async () => {
-    const originalResult: GradingResult = {
-      pass: true,
-      score: 1,
-      reason: 'Information is current',
-    };
-
-    mockMatchesSearchRubric.mockResolvedValue(originalResult);
-
-    const result = await handleSearchRubric(inverseParams);
-
-    // Inverse should flip the pass value
-    expect(result.pass).toBe(false);
-    expect(result.reason).toContain('requires web search verification');
-  });
-
-  it('should invert score along with pass, not just pass/reason', async () => {
-    const originalResult: GradingResult = {
-      pass: true,
-      score: 0.9,
-      reason: 'Strong match',
-    };
-
-    mockMatchesSearchRubric.mockResolvedValue(originalResult);
-
-    const result = await handleSearchRubric(inverseParams);
-
-    expect(result.pass).toBe(false);
-    // A failed inverse assertion must not still carry the original high
-    // score into weighted/threshold aggregation.
-    expect(result.score).toBeCloseTo(0.1);
-  });
-
-  it('should clamp inverted score when grader emits an out-of-range score', async () => {
-    mockMatchesSearchRubric.mockResolvedValue({ pass: true, score: 5, reason: 'matched' });
-
-    const result = await handleSearchRubric(inverseParams);
-
-    expect(result.pass).toBe(false);
-    expect(result.score).toBe(0);
-  });
-
-  it('should treat NaN scores as 0 when inverting', async () => {
-    mockMatchesSearchRubric.mockResolvedValue({
-      pass: false,
-      score: Number.NaN,
-      reason: 'malformed',
+    const [prompt, context] = provider.callApi.mock.calls[0];
+    expect(context?.originalProvider).toBe(target);
+    expect(context?.vars).toMatchObject({
+      rubric: 'Weather in Tokyo',
+      output: 'Sunny',
+      city: 'Tokyo',
     });
-
-    const result = await handleSearchRubric(inverseParams);
-
-    expect(result.pass).toBe(true);
-    expect(result.score).toBe(1);
+    expect(prompt).toBe('Weather in Tokyo: Sunny (Tokyo)');
+    expect(result).toMatchObject({ pass: false, score: 0.6, reason: 'Confirmed' });
   });
 
-  it('should propagate grader failures verbatim instead of inverting them', async () => {
-    const graderFailure: GradingResult = {
-      pass: false,
-      score: 0,
-      reason: 'Search rubric evaluation failed: search unavailable',
-      metadata: { graderError: true },
-    };
-    mockMatchesSearchRubric.mockResolvedValue(graderFailure);
-
-    const result = await handleSearchRubric(inverseParams);
-
-    // A grader transport failure is not evidence about the criterion; it must
-    // not flip into a spurious pass (or a full inverted score) under `not-`.
-    // Assert literals rather than comparing to `graderFailure`: the early
-    // return hands back the matcher's own object, so an identity comparison
-    // would pass even if the inversion branch had rewritten it.
-    expect(result.pass).toBe(false);
-    expect(result.score).toBe(0);
-    expect(result.metadata?.graderError).toBe(true);
-    expect(result.reason).toBe('Search rubric evaluation failed: search unavailable');
-  });
-
-  it('should handle inverse assertion when original fails', async () => {
-    const originalResult: GradingResult = {
-      pass: false,
-      score: 0,
-      reason: 'Information is outdated',
-    };
-
-    mockMatchesSearchRubric.mockResolvedValue(originalResult);
-
-    const result = await handleSearchRubric(inverseParams);
-
-    // Inverse should flip the pass value
-    expect(result.pass).toBe(true);
-    expect(result.reason).toContain('does not require web search verification');
-  });
-
-  it.each([false, true])(
-    'preserves the full grader failure result (inverse=%s)',
-    async (inverse) => {
-      const params: AssertionParams = {
-        ...defaultParams,
-        assertion: {
-          ...defaultParams.assertion,
-          type: inverse ? 'not-search-rubric' : 'search-rubric',
-        },
-        inverse,
-        renderedValue: 'Contains outdated information',
-      };
-
-      const errorResult: GradingResult = {
-        assertion: params.assertion,
-        pass: false,
-        score: 0,
-        reason: 'Search rubric evaluation failed: Request timed out',
-        tokensUsed: { total: 5, prompt: 3, completion: 2 },
-        metadata: { graderError: true },
-      };
-
-      // Keep the expected result independent so an in-place mutation cannot hide a regression.
-      mockMatchesSearchRubric.mockResolvedValue(structuredClone(errorResult));
-
-      const result = await handleSearchRubric(params);
-
-      expect(result).toEqual(errorResult);
+  it.each([
+    ['gpt-4o-search-preview', 'legacy-gateway', undefined],
+    ['gpt-5-search-api', undefined, undefined],
+    ['github/openai/gpt-4o-mini-search-preview-2025-03-11', 'search-grader', undefined],
+    ['gpt-4.1', 'search-grader', 'openai/gpt-5-search-api-2025-10-14'],
+  ] as const)(
+    'grades with search model %s under alias %s and override %s',
+    async (nominal, alias, override) => {
+      const searchResults = ['https://example.org/weather'];
+      const verdict = { pass: true, score: 0.9, reason: 'Forecast agrees', searchResults };
+      send.mockResolvedValueOnce(
+        Response.json({
+          choices: [{ message: { role: 'assistant', content: JSON.stringify(verdict) } }],
+          usage: { prompt_tokens: 12, completion_tokens: 7, total_tokens: 19 },
+        }),
+      );
+      const route = 'openai:chat:' + nominal;
+      const apiBaseUrl = alias ? 'https://gateway.example/v1' : 'https://api.openai.com/v1';
+      const configured = alias
+        ? await providers.loadApiProvider(route, {
+            options: {
+              id: alias,
+              config: {
+                apiKey: 'openai-grader',
+                apiBaseUrl,
+                passthrough: override && { model: override },
+              },
+            },
+          })
+        : route;
+      const result = await grade(criterion, configured);
+      const [request] = send.mock.calls[0];
+      expect(request.url).toBe(apiBaseUrl + '/chat/completions');
+      expect(request.headers.get('authorization')).toBe('Bearer openai-grader');
+      const { model, messages } = await request.json();
+      expect(model).toBe(override || nominal);
+      expect(messages.at(-1).content).toContain('Weather in Tokyo');
+      expect(messages.at(-1).content).toContain('Sunny');
+      expect(result).toMatchObject({
+        pass: true,
+        score: 0.9,
+        reason: 'Forecast agrees',
+        tokensUsed: { total: 19, prompt: 12, completion: 7 },
+        metadata: { searchProvider: alias || 'openai:' + nominal, searchResults },
+      });
     },
   );
 
-  it('should pass provider to matchesSearchRubric', async () => {
-    const mockProvider = createMockProvider();
-
-    const params: AssertionParams = {
-      ...defaultParams,
-      renderedValue: 'test rubric',
-      provider: mockProvider as any,
-    };
-
-    const expectedResult: GradingResult = createPassingGrade(1, 'test');
-
-    mockMatchesSearchRubric.mockResolvedValue(expectedResult);
-
-    await handleSearchRubric(params);
-
-    // Verify provider is passed as the 6th argument
-    const calls = mockMatchesSearchRubric.mock.calls;
-    expect(calls[0][5]).toBe(mockProvider);
+  const approved = '{"pass":true,"reason":"Confirmed"}';
+  const rejected = '{"pass":false,"reason":"Forecast disagrees"}';
+  const search = { type: 'web_search' };
+  const preview = { type: 'web_search_preview' };
+  const google = { googleSearch: {} };
+  const anthropic = (type: string) => ({ type, name: 'web_search' });
+  const responses = (text: string) => ({
+    output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }],
   });
 
-  it('should handle test.options being passed correctly', async () => {
-    const params: AssertionParams = {
-      ...defaultParams,
-      renderedValue: 'test rubric',
-      test: {
-        vars: { city: 'New York' },
-        options: {
-          provider: 'anthropic:messages:claude-opus-4-6',
-        },
-      },
+  it.each([
+    ['openai:responses:gpt-5.4-2026-03-05', {}],
+    ['openai:responses:gpt-5-search-api', { tools: [{ type: 'code_interpreter' }] }],
+    ['openai:completion:gpt-5-search-api', {}],
+    ['openai:embedding:gpt-5-search-api', {}],
+    [
+      'openai:tts:gpt-4o-mini-search-preview-2025-03-11',
+      { apiBaseUrl: 'https://gateway.example/v1' },
+    ],
+    ['openai:chat:gpt-5-search-api', { passthrough: { model: 'gpt-4.1' }, tools: [preview] }],
+  ] as const)('chooses the default Responses search tool over %s with %j', async (id, config) => {
+    send.mockResolvedValueOnce(Response.json(responses(rejected)));
+    const result = await grade(criterion, { id, config });
+    const [request] = send.mock.calls[0];
+    expect(request.url).toBe('https://api.openai.com/v1/responses');
+    expect(await request.json()).toMatchObject({ model: 'gpt-6-sol', tools: [search] });
+    expect(result).toMatchObject({
+      pass: false,
+      score: 0,
+      reason: 'Forecast disagrees',
+      metadata: { searchProvider: 'openai:gpt-6-sol', searchResults: [] },
+    });
+  });
+
+  const mistyped = [
+    'web_search',
+    'web_search_',
+    'web_search_preview',
+    'web_search_2026020',
+    'web_search_202602099',
+    'web_search_20260209_extra',
+    undefined,
+    null,
+  ];
+  it.each([
+    ['perplexity:sonar', {}, true],
+    ['gemini:model', { tools: [google] }, true],
+    ['custom:model', { tools: [google] }, false],
+    ['google:model', { tools: [{ codeExecution: {} }] }, false],
+    ['xai:model', { search_parameters: { mode: 'on' } }, true],
+    ['xai:model', { search_parameters: { mode: 'off' }, tools: [search] }, false],
+    ['openai:responses:model', { tools: [search] }, true],
+    ['openai:codex-sdk', { web_search_mode: 'live' }, true],
+    ['openai:codex-sdk', { web_search_mode: 'cached' }, true],
+    ['openai:codex-sdk', { web_search_mode: 'disabled' }, false],
+    ['openai:codex:model', { web_search_enabled: true }, true],
+    ['custom:openai:codex-sdk', { web_search_mode: 'live' }, false],
+    ['anthropic:messages:model', { tools: [anthropic('web_search_20250305')] }, true],
+    ['anthropic:messages:model', { tools: [anthropic('web_search_20260318')] }, true],
+    [
+      'anthropic:messages:model',
+      { tools: mistyped.map((type) => ({ type, name: 'web_search' })) },
+      false,
+    ],
+  ] as const)(
+    'chooses between a supplied %s grader with %j and the default',
+    async (id, config, useCustom) => {
+      const custom = createMockProvider({ id, config, response: { output: approved } });
+      send.mockResolvedValueOnce(Response.json(responses(rejected)));
+      expect(await grade(criterion, custom)).toMatchObject({
+        pass: useCustom,
+        metadata: { searchProvider: useCustom ? id : 'openai:gpt-6-sol' },
+      });
+    },
+  );
+
+  it.each([
+    [
+      'anthropic:claude-sonnet-5',
+      { tools: [{ type: 'web_search_20260209', name: 'web_search' }] },
+      true,
+    ],
+    ['vertex:gemini-3.8-flash', { tools: [{ google_search: {} }] }, true],
+    ['palm:gemini-3.8-flash', { passthrough: { tools: [{ googleSearch: {} }] } }, true],
+    [
+      'google:interactions:gemini-4-argon',
+      { passthrough: { tools: [{ type: 'google_search' }] } },
+      true,
+    ],
+    ['google:interactions:gemini-4-argon', { tools: [{ google_search: {} }] }, false],
+    ['google:gemini-3.8-flash', { tools: [{ type: 'web_search' }] }, false],
+    ['openai:chat:gpt-4o', { tools: [{ type: 'web_search' }] }, false],
+    ['openai:responses:gpt-5.5', { tools: [{ type: 'web_search_2025_08_26' }] }, true],
+    ['openai:responses:gpt-5.5', { tools: [{ type: 'web_search_preview_2025_03_11' }] }, true],
+    [
+      'anthropic:claude-sonnet-5',
+      { extra_body: { tools: [{ type: 'web_search_20260209' }] } },
+      true,
+    ],
+    [
+      'openai:responses:gpt-5.5',
+      { tools: [{ type: 'web_search' }], passthrough: { tools: [] } },
+      false,
+    ],
+    ['openrouter:perplexity/sonar-pro', {}, true],
+    ['openai:responses:gpt-5.5', { tools: [{ type: 'web_search' }], tool_choice: 'none' }, false],
+    [
+      'anthropic:claude-sonnet-5',
+      { tools: [{ type: 'web_search_20260209' }], tool_choice: { type: 'none' } },
+      false,
+    ],
+    ['xai:grok-4.3', { search_parameters: { mode: 'on' } }, true],
+    ['xai:responses:grok-4.3', { tools: [{ type: 'web_search' }] }, true],
+  ])('recognizes search on aliased %s with config %j as %s', async (id, config, expected) => {
+    const provider = await providers.loadApiProvider(id, {
+      options: { id: 'openai:responses:grader', config },
+    });
+    expect(hasWebSearchCapability(provider)).toBe(expected);
+  });
+
+  it('accepts an object verdict from a search-capable custom adapter', async () => {
+    const output = { pass: true, score: 1, reason: 'Confirmed', searchResults: ['source'] };
+    const custom = {
+      ...createMockProvider({ id: 'custom', response: { output } }),
+      hasWebSearchCapability: () => true,
     };
+    expect(await grade(criterion, custom)).toMatchObject({
+      pass: true,
+      metadata: { searchProvider: 'custom', searchResults: ['source'] },
+    });
+    expect(send).not.toHaveBeenCalled();
+  });
 
-    const expectedResult: GradingResult = createPassingGrade(1, 'test');
+  it.each([undefined, 'google_search', 'googleSearch'])(
+    'uses grounded Gemini for search grading with tool spelling %s',
+    async (spelling) => {
+      const model = spelling ? 'gemini-2.5-pro' : 'gemini-3.8-flash';
+      vi.stubEnv('OPENAI_API_KEY', spelling ? 'competing-key' : undefined);
+      vi.stubEnv('GEMINI_API_KEY', 'google-fixture');
+      const provider = spelling
+        ? await providers.loadApiProvider('google:' + model, {
+            options: { id: 'grader', config: { tools: [{ [spelling]: {} }] } },
+          })
+        : undefined;
+      send.mockResolvedValueOnce(
+        Response.json({ candidates: [{ content: { parts: [{ text: approved }] } }] }),
+      );
+      expect(await grade(criterion, provider)).toMatchObject({
+        pass: true,
+        reason: 'Confirmed',
+        metadata: { searchProvider: spelling ? 'grader' : 'google:' + model },
+      });
+      expect(send).toHaveBeenCalledTimes(1);
+      const request = send.mock.calls[0][0];
+      expect(request.url).toContain(
+        'generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent',
+      );
+      expect((await request.json()).tools).toEqual([google]);
+    },
+  );
 
-    mockMatchesSearchRubric.mockResolvedValue(expectedResult);
+  describe('with an Azure text deployment configured', () => {
+    beforeEach(() => {
+      vi.stubEnv('OPENAI_API_KEY', undefined);
+      vi.stubEnv('AZURE_API_KEY', 'azure-grader');
+      vi.stubEnv('AZURE_DEPLOYMENT_NAME', 'text');
+      vi.stubEnv('AZURE_OPENAI_DEPLOYMENT_NAME', 'text');
+    });
+    it('selects a credentialed search provider when Azure has no default', async () => {
+      vi.stubEnv('GEMINI_API_KEY', 'fixture');
+      send.mockResolvedValueOnce(
+        Response.json({ candidates: [{ content: { parts: [{ text: approved }] } }] }),
+      );
+      expect(await grade(criterion)).toMatchObject({
+        pass: true,
+        metadata: { searchProvider: 'google:gemini-3.8-flash' },
+      });
+      expect(await send.mock.calls[0][0].json()).toMatchObject({ tools: [google] });
+    });
+    it('shows configuration guidance when no search credentials are available', async () => {
+      const load = vi.spyOn(providers, 'loadApiProvider');
+      await expect(grade(criterion)).rejects.toThrow(
+        'search-rubric requires a search-enabled grader',
+      );
+      expect(load).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+    });
+  });
 
-    await handleSearchRubric(params);
+  it('inverts a fenced negative verdict with a missing score', async () => {
+    const output = 'Search complete.\n```json\n{"pass": false, "reason": "Fact is incorrect"}\n```';
+    await expect(grade(inverse, searchProvider({ output }))).resolves.toMatchObject({
+      pass: true,
+      score: 1,
+      reason: expect.stringContaining(
+        'does not require web search verification: Fact is incorrect',
+      ),
+    });
+  });
 
-    // Verify the options and vars are passed correctly
-    const calls = mockMatchesSearchRubric.mock.calls;
-    expect(calls[0][2]).toEqual({ provider: 'anthropic:messages:claude-opus-4-6' });
-    expect(calls[0][3]).toEqual({ city: 'New York' });
+  it('inverts the score and explanation of a positive verdict', async () => {
+    const output = '{"pass":true,"score":0.75,"reason":"Sunny"}';
+    await expect(grade(inverse, searchProvider({ output }))).resolves.toMatchObject({
+      pass: false,
+      score: 0.25,
+      reason: expect.stringContaining('requires web search verification: Sunny'),
+    });
+  });
+
+  it.each([
+    { output: '{"pass":true,"score":5}', pass: false, score: 0 },
+    { output: '{"pass":false,"score":1e309}', pass: true, score: 1 },
+  ])('bounds the negated score for $output', async ({ output, pass, score }) => {
+    await expect(grade(inverse, searchProvider({ output }))).resolves.toMatchObject({
+      pass,
+      score,
+    });
+  });
+
+  it.each([
+    { assertion: criterion, output: undefined },
+    { assertion: inverse, output: '{"pass":false}' },
+  ])('$assertion.type preserves a timeout and its usage', async ({ assertion, output }) => {
+    const provider = searchProvider({ error: 'timed out', output, tokenUsage: usage });
+    await expect(grade(assertion, provider)).resolves.toMatchObject({
+      assertion,
+      pass: false,
+      score: 0,
+      reason: 'Search rubric evaluation failed: timed out',
+      metadata: { graderError: true, searchProvider: 'openai:chat:gpt-4o-search-preview' },
+      tokensUsed: usage,
+    });
+  });
+
+  it.each([
+    'service unavailable',
+    'verdict includes "pass": true',
+    '{}',
+    '{"score": 0}',
+    '{"pass": "false"}',
+    '{"pass": null}',
+  ])('keeps an unusable verdict from passing under negation (%s)', async (output) => {
+    await expect(
+      grade(inverse, searchProvider({ output, tokenUsage: usage })),
+    ).resolves.toMatchObject({
+      assertion: inverse,
+      pass: false,
+      score: 0,
+      reason: expect.stringContaining('boolean "pass"'),
+      metadata: { graderError: true, searchProvider: 'openai:chat:gpt-4o-search-preview' },
+      tokensUsed: usage,
+    });
   });
 });

@@ -1,1141 +1,662 @@
-import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
+import { context, diag, propagation, trace } from '@opentelemetry/api';
+import request from 'supertest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import cliState from '../../src/cliState';
 import { evaluate, runEval } from '../../src/evaluator';
 import logger from '../../src/logger';
+import { runDbMigrations } from '../../src/migrate';
+import Eval from '../../src/models/eval';
 import { nodeEvaluatorRuntime } from '../../src/node/evaluatorRuntime';
 import { resolveTracingOptions } from '../../src/redteam/providers/tracingOptions';
 import { getProviderCallTracingContext } from '../../src/scheduler/providerCallExecutionContext';
-import * as evaluatorTracing from '../../src/tracing/evaluatorTracing';
+import * as receiver from '../../src/tracing/evaluatorTracing';
+import * as sdk from '../../src/tracing/otelSdk';
+import { stopOTLPReceiver } from '../../src/tracing/otlpReceiver';
+import * as transport from '../../src/tracing/providers/fetch';
 import { getTraceStore } from '../../src/tracing/store';
+import * as traces from '../../src/tracing/traceContext';
+import * as time from '../../src/util/time';
 import { createMockProvider } from '../factories/provider';
-import { createDeferred } from '../util/utils';
+import { reservePort } from '../tracing/receiverPort';
+import { createDeferred, mockProcessEnv } from '../util/utils';
+import { evaluateSuite, toPrompt } from './helpers';
 
-import type { EvaluatorRuntime } from '../../src/evaluator/runtime';
-import type Eval from '../../src/models/eval';
-import type EvalResult from '../../src/models/evalResult';
-import type {
-  ApiProvider,
-  EvaluateOptions,
-  RunEvalOptions,
-  TestSuite,
-} from '../../src/types/index';
+import type { ApiProvider, RunEvalOptions, TestSuite } from '../../src/types';
 
-const createTraceProviderConfig = () => ({
-  id: 'mock-provider',
-  response: { output: 'Test response', tokenUsage: {} },
+const prompt = toPrompt('find books');
+const spanId = '1122334455667788';
+const remoteSpan = {
+  spanId,
+  name: 'catalog.lookup',
+  startTimeUnixNano: '1704067200000000000',
+  kind: 3,
+  attributes: [
+    { key: 'customer', value: { stringValue: 'alice' } },
+    { key: 'catalog', value: { stringValue: 'books' } },
+  ],
+};
+const redacted = { customer: '[REDACTED]', catalog: 'books' };
+const assertSpan = {
+  type: 'javascript' as const,
+  value:
+    'context.trace.spans.some(span => span.name === "catalog.lookup" && span.attributes.catalog === "books")',
+};
+const tracing = {
+  enabled: true,
+  provider: { id: 'tempo' as const, endpoint: 'https://tempo.example' },
+  queryDelay: 0,
+  otlp: { http: { enabled: false, port: 4318, redactAttributes: ['customer'] } },
+};
+const suite = (provider: ApiProvider): TestSuite => ({
+  providers: [provider],
+  prompts: [prompt],
+  tests: [{}],
+  tracing,
+});
+const store = getTraceStore();
+const spans = (traceId: string) => store.getSpans(traceId, { sanitizeAttributes: false });
+let restoreEnv: () => void;
+let evalId: string;
+
+beforeAll(async () => {
+  await runDbMigrations();
+  evalId = (await Eval.create({}, [prompt])).id;
+});
+beforeEach(() => {
+  restoreEnv = mockProcessEnv(
+    {},
+    { clearPrefixes: ['OTEL_', 'PROMPTFOO_OTEL_', 'PROMPTFOO_TRACING_'] },
+  );
+});
+afterEach(async () => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  await sdk.shutdownOtel();
+  await stopOTLPReceiver();
+  receiver.resetTracingState();
+  trace.disable();
+  context.disable();
+  propagation.disable();
+  diag.disable();
+  restoreEnv();
 });
 
-const createSerialOptions = () => ({
-  maxConcurrency: 1,
-});
+const host = '127.0.0.1';
 
-const createTracingContext = () => ({
-  tracingEnabled: true,
-  evaluationId: 'test-eval-id',
-});
-
-// Mock dependencies
-vi.mock('../../src/telemetry', () => ({
-  default: { record: vi.fn() },
-}));
-vi.mock('../../src/tracing/store');
-const mockFlushOtel = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
-const mockFetchTraceContext = vi.hoisted(() => vi.fn());
-const mockInitializeOtel = vi.hoisted(() => vi.fn());
-const mockShutdownOtel = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
-
-vi.mock('../../src/tracing/otelSdk', () => ({
-  flushOtel: mockFlushOtel,
-  initializeOtel: mockInitializeOtel,
-  shutdownOtel: mockShutdownOtel,
-}));
-
-vi.mock('../../src/tracing/otlpReceiver', () => ({
-  startOTLPReceiver: vi.fn(),
-  stopOTLPReceiver: vi.fn(),
-}));
-
-vi.mock('../../src/tracing/traceContext', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../src/tracing/traceContext')>()),
-  fetchTraceContext: mockFetchTraceContext,
-}));
-
-// Mock evaluatorTracing module
-vi.mock('../../src/tracing/evaluatorTracing', () => ({
-  generateTraceId: vi.fn(() => 'abcdef1234567890abcdef1234567890'),
-  generateSpanId: vi.fn(() => '0123456789abcdef'),
-  generateTraceparent: vi.fn((traceId, spanId) => `00-${traceId}-${spanId}-01`),
-  generateTraceContextIfNeeded: vi.fn(),
-  startOtlpReceiverIfNeeded: vi.fn(),
-  stopOtlpReceiverIfNeeded: vi.fn(),
-  isOtlpReceiverStarted: vi.fn(() => false),
-  isTracingEnabled: vi.fn((test) => test.metadata?.tracingEnabled === true),
-}));
-
-describe('evaluator trace integration', () => {
-  const mockTraceStore = {
-    createTrace: vi.fn(),
-    getTrace: vi.fn(),
-  };
-
-  const mockEval = {
-    id: 'test-eval-id',
-    addResult: vi.fn(),
-    addPrompts: vi.fn(),
-    fetchResultsByTestIdx: vi.fn(),
-    setVars: vi.fn(),
-    setDurationMs: vi.fn(),
-    results: [],
-    prompts: [],
-    persisted: false,
-    config: {
-      outputPath: undefined,
+it('ingests a child of the active target over OTLP HTTP, grades it, persists its linkage and releases the port', async () => {
+  const port = await reservePort();
+  vi.spyOn(time, 'sleep').mockResolvedValue(undefined);
+  let traceparent: string | undefined;
+  let endpoint;
+  const provider = createMockProvider({
+    async callApi(_, ctx) {
+      endpoint = cliState.activeOtlpReceiver;
+      traceparent = ctx?.traceparent;
+      const [, traceId, parentSpanId] = traceparent!.split('-');
+      const span = { ...remoteSpan, traceId, parentSpanId };
+      await request('http://' + host + ':' + port)
+        .post('/v1/traces')
+        .send({ resourceSpans: [{ scopeSpans: [{ spans: [span] }] }] })
+        .expect(200);
+      return { output: 'book found' };
     },
-  } as unknown as Eval;
-
-  beforeEach(() => {
-    vi.resetAllMocks();
-    vi.mocked(evaluatorTracing.startOtlpReceiverIfNeeded).mockResolvedValue(false);
-    (getTraceStore as Mock).mockReturnValue(mockTraceStore);
   });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
+  const http = {
+    port,
+    acceptFormats: [] as ('json' | 'protobuf')[],
+    redactAttributes: ['customer'],
+  };
+  const record = await evaluateSuite({
+    ...suite(provider),
+    tests: [{ assert: [assertSpan] }],
+    tracing: {
+      enabled: true,
+      otlp: { http },
+      failOnReceiverStartFailure: true,
+    } as TestSuite['tracing'],
   });
+  expect(endpoint).toEqual({ host, port, acceptFormats: ['json', 'protobuf'] });
+  expect(http).toEqual({ port, acceptFormats: [], redactAttributes: ['customer'] });
+  expect(traceparent).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
+  const [, traceId, parentSpanId] = traceparent!.split('-');
+  expect((await record.toEvaluateSummary()).results).toMatchObject([
+    { traceId, evaluationId: record.id, success: true, response: { output: 'book found' } },
+  ]);
+  expect(await store.getTrace(traceId)).toMatchObject({ evaluationId: record.id });
+  const stored = await spans(traceId);
+  expect(stored.find((s) => s.spanId === spanId)).toMatchObject({
+    parentSpanId,
+    attributes: redacted,
+  });
+  const root = stored.find((s) => s.name === 'promptfoo.test_case')!;
+  expect(stored.find((s) => s.spanId === parentSpanId)).toMatchObject({
+    parentSpanId: root.spanId,
+  });
+  expect(cliState.activeOtlpReceiver).toBeUndefined();
+  expect(sdk.isOtelInitialized()).toBe(false);
+  await reservePort(port);
+});
 
-  it.each([true, false])(
-    'honors the evaluation deadline while tracing startup is blocked (late acquisition=%s)',
-    async (acquired) => {
-      vi.useFakeTimers();
-      let finishStartup!: (value: boolean) => void;
-      const startup = new Promise<boolean>((resolve) => {
-        finishStartup = resolve;
+it('keeps no-write traces available for grading and export without writing or pruning SQLite', async () => {
+  const secret = 'private-test-variable';
+  const errors = vi.spyOn(logger, 'error');
+  const prune = vi.spyOn(store, 'deleteOldTraces');
+  const record = new Eval({ env: { PROMPTFOO_STRIP_TEST_VARS: 'true' } });
+  const provider = createMockProvider({
+    async callApi(_, ctx) {
+      const [, traceId, parentSpanId] = ctx!.traceparent!.split('-');
+      await store.addSpans(traceId, [
+        {
+          name: 'catalog.lookup',
+          startTime: 1,
+          spanId,
+          parentSpanId,
+          attributes: { catalog: 'books', authorization: 'private-attribute' },
+        },
+      ]);
+      return { output: 'book found' };
+    },
+  });
+  await evaluate(
+    {
+      ...suite(provider),
+      tests: [{ vars: { internal: secret }, assert: [assertSpan] }],
+      tracing: {
+        enabled: true,
+        storage: { retentionDays: 30 },
+        otlp: { http: { enabled: false } },
+      } as TestSuite['tracing'],
+    },
+    record,
+    { cache: false },
+  );
+
+  expect(JSON.stringify(errors.mock.calls)).not.toContain(secret);
+  expect(prune).not.toHaveBeenCalled();
+  const saved = await record.toResultsFile();
+  const [row] = saved.results.results;
+  expect(row).toMatchObject({ success: true, score: 1, evaluationId: record.id });
+  expect(saved.traces).toHaveLength(1);
+  expect(saved.traces?.[0]).toMatchObject({ traceId: row.traceId, evaluationId: record.id });
+  expect(saved.traces?.[0].spans.map((span) => span.name)).toEqual(
+    expect.arrayContaining(['catalog.lookup', 'promptfoo.test_case']),
+  );
+  expect(JSON.stringify(saved)).not.toContain('private-');
+  expect(await store.getTrace(row.traceId!)).toBeNull();
+  expect(await store.getTracesByEvaluation(record.id)).toEqual([]);
+});
+
+it.each(['config', 'tests'])(
+  'keeps no-write traces in memory when only scenario %s enables tracing',
+  async (source) => {
+    const record = new Eval({ env: { PROMPTFOO_STRIP_TEST_VARS: 'true' } });
+    const traced = { metadata: { tracingEnabled: true } };
+    const item = { vars: { internal: 'private-scenario-input' } };
+    await evaluate(
+      {
+        prompts: [prompt],
+        providers: [createMockProvider()],
+        scenarios: [
+          {
+            config: [source === 'config' ? traced : {}],
+            tests: [source === 'tests' ? { ...item, ...traced } : item],
+          },
+        ],
+      },
+      record,
+      { cache: false },
+    );
+    const saved = await record.toResultsFile();
+    const [row] = saved.results.results;
+    expect(row).toMatchObject({ success: true, evaluationId: record.id });
+    expect(saved.traces).toHaveLength(1);
+    expect(saved.traces?.[0]).toMatchObject({
+      traceId: row.traceId,
+      spans: expect.arrayContaining([expect.objectContaining({ name: 'promptfoo.test_case' })]),
+    });
+    expect(JSON.stringify(saved)).not.toContain('private-scenario-input');
+    expect(await store.getTrace(row.traceId!)).toBeNull();
+  },
+);
+
+it('leaves rows unlinked and assertions without trace data when tracing is disabled', async () => {
+  const provider = createMockProvider();
+  const record = await evaluateSuite({
+    ...suite(provider),
+    tracing: undefined,
+    tests: [{ assert: [{ type: 'javascript', value: '!context.trace' }] }],
+  });
+  const [row] = (await record.toEvaluateSummary()).results;
+  expect(row.success).toBe(true);
+  expect(row.traceId).toBeUndefined();
+  expect(row.evaluationId).toBeUndefined();
+  expect(await store.getTracesByEvaluation(record.id)).toEqual([]);
+});
+
+it('materializes receiver defaults before passing a direct caller suite to startup', async () => {
+  const start = vi.spyOn(receiver, 'startOtlpReceiverIfNeeded').mockResolvedValue(false);
+  const http = {};
+  const config = { ...tracing, otlp: { http } } as TestSuite['tracing'];
+  const record = await Eval.create({}, []);
+  await evaluate(
+    { providers: [], prompts: [], tests: [], tracing: config },
+    record,
+    {},
+    {
+      ...nodeEvaluatorRuntime,
+      resolveRuntimeTestSuite: (s) => s,
+    },
+  );
+  expect(start.mock.calls[0][0].tracing).toMatchObject({
+    provider: tracing.provider,
+    otlp: { http: { enabled: true, port: 4318, host, acceptFormats: ['json', 'protobuf'] } },
+  });
+  expect(http).toEqual({});
+});
+
+it.each([true, false])(
+  'releases only its own late receiver lease after the evaluation deadline (HTTP enabled: %s)',
+  async (enabled) => {
+    const port = await reservePort();
+    const provider = createMockProvider();
+    const input = (http: boolean): TestSuite => ({
+      ...suite(provider),
+      tracing: { enabled: true, otlp: { http: { enabled: http, port } } },
+    });
+    const start = receiver.startOtlpReceiverIfNeeded;
+    expect(await start(input(true), 'sibling')).toBe(true);
+    const entered = createDeferred<void>();
+    const resume = createDeferred<void>();
+    vi.spyOn(receiver, 'startOtlpReceiverIfNeeded').mockImplementationOnce(async (...args) => {
+      entered.resolve();
+      await resume.promise;
+      return start(...args);
+    });
+    const stop = vi.spyOn(receiver, 'stopOtlpReceiverIfNeeded');
+    const record = await Eval.create({}, [prompt]);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let failure: unknown;
+    const evaluation = evaluate(input(enabled), record, { maxEvalTimeMs: 25 }).catch((err) => {
+      failure = err;
+    });
+    try {
+      await entered.promise;
+      await vi.advanceTimersByTimeAsync(25);
+      vi.useRealTimers();
+      await vi.waitFor(() => expect(failure).toMatchObject({ name: 'AbortError' }));
+      expect(provider.callApi).not.toHaveBeenCalled();
+      expect(sdk.isOtelInitialized()).toBe(false);
+    } finally {
+      stop.mockClear();
+      vi.useRealTimers();
+      resume.resolve();
+      await evaluation;
+    }
+    await vi.waitFor(() => expect(stop).toHaveBeenCalledWith(enabled, record.id));
+    await stop.mock.results.at(-1)?.value;
+    expect(cliState.activeOtlpReceiver?.port).toBe(port);
+    await receiver.stopOtlpReceiverIfNeeded(true, 'sibling');
+    expect(cliState.activeOtlpReceiver).toBeUndefined();
+    await reservePort(port);
+  },
+);
+
+it.each(['receiver', 'sdk'])(
+  'closes writers and preserves the existing SDK when %s startup fails',
+  async (failure) => {
+    sdk.initializeOtel({ enabled: true, localExport: true, serviceName: 'other', debug: false });
+    if (failure === 'receiver') {
+      vi.spyOn(receiver, 'startOtlpReceiverIfNeeded').mockRejectedValue(
+        new Error('startup failed'),
+      );
+    } else {
+      vi.spyOn(sdk, 'initializeOtel').mockImplementation(() => {
+        throw new Error('startup failed');
       });
-      vi.mocked(evaluatorTracing.startOtlpReceiverIfNeeded).mockReturnValueOnce(startup);
-      vi.mocked(evaluatorTracing.stopOtlpReceiverIfNeeded).mockResolvedValue(undefined);
-      const settled = vi.fn();
-      const result = evaluate(
-        { providers: [], prompts: [], tests: [], tracing: { enabled: true } },
-        mockEval,
-        { maxEvalTimeMs: 25 },
-      )
-        .then(
-          (value) => ({ value }),
-          (error: unknown) => ({ error }),
-        )
-        .then((value) => {
-          settled(value);
-          return value;
-        });
-      try {
-        await vi.advanceTimersByTimeAsync(0);
-        expect(evaluatorTracing.startOtlpReceiverIfNeeded).toHaveBeenCalledOnce();
-        await vi.advanceTimersByTimeAsync(25);
-        expect(settled).toHaveBeenCalledOnce();
-        expect(await result).toMatchObject({
-          error: expect.objectContaining({ name: 'AbortError' }),
-        });
-        expect(mockInitializeOtel).not.toHaveBeenCalled();
-        finishStartup(acquired);
-        await vi.advanceTimersByTimeAsync(0);
-        expect(evaluatorTracing.stopOtlpReceiverIfNeeded).toHaveBeenCalledWith(
-          acquired,
-          mockEval.id,
-        );
-      } finally {
-        finishStartup(acquired);
-        await vi.runAllTimersAsync();
-        await result;
-        vi.useRealTimers();
+    }
+    const close = vi.fn();
+    const provider = createMockProvider();
+    await expect(
+      evaluate(
+        suite(provider),
+        await Eval.create({}, [prompt]),
+        {},
+        {
+          ...nodeEvaluatorRuntime,
+          createResultWriters: () => [{ write: vi.fn(), close }],
+        },
+      ),
+    ).rejects.toThrow('startup failed');
+    expect(close).toHaveBeenCalledOnce();
+    expect(sdk.isOtelInitialized()).toBe(true);
+    expect(provider.callApi).not.toHaveBeenCalled();
+  },
+);
+
+function tempoResponse(url: string) {
+  const traceId = url.split('/').pop()!;
+  return Response.json({ batches: [{ scopeSpans: [{ spans: [{ ...remoteSpan, traceId }] }] }] });
+}
+function network() {
+  return vi
+    .spyOn(transport, 'fetchWithProxy')
+    .mockImplementation(async (url) => tempoResponse(String(url)));
+}
+async function run(provider: ApiProvider, options: Partial<RunEvalOptions> = {}) {
+  const [row] = await runEval({
+    delay: 0,
+    evalId,
+    isRedteam: false,
+    prompt,
+    promptIdx: 1,
+    provider,
+    repeatIndex: 0,
+    test: { metadata: { evaluationId: evalId } },
+    testIdx: 7,
+    testSuite: suite(provider),
+    ...options,
+  });
+  return row;
+}
+
+describe('external trace collection', () => {
+  it('renders chained suite credentials, scopes them to tracing and grades a span from the matching Tempo request', async () => {
+    const http = network();
+    let scoped;
+    let keys: string[] = [];
+    const provider = createMockProvider({
+      callApi: async (_, ctx) => {
+        scoped = resolveTracingOptions({ strategyId: 'jailbreak', test: ctx?.test });
+        keys = Object.keys(ctx!);
+        return { output: 'answer' };
+      },
+    });
+    const auth = { token: '{{ env.READER }}' };
+    const headers = { 'X-Tempo-Reader': '{{ env.READER }}' };
+    const env = { READER: '{{ env.LOGIN }}', LOGIN: '{{ env.SOURCE }}', SOURCE: 'suite-secret' };
+    const record = await evaluateSuite({
+      ...suite(provider),
+      env: env as TestSuite['env'],
+      tests: [{ assert: [assertSpan] }],
+      tracing: { ...tracing, provider: { ...tracing.provider, auth, headers } },
+    });
+    const [row] = (await record.toEvaluateSummary()).results;
+    expect(row).toMatchObject({ success: true, evaluationId: record.id });
+    const [url, init] = http.mock.calls[0];
+    expect(url).toBe('https://tempo.example/api/traces/' + row.traceId);
+    const actual = new Headers(init?.headers);
+    expect(actual.get('authorization')).toBe('Bearer suite-secret');
+    expect(actual.get('X-Tempo-Reader')).toBe('suite-secret');
+    expect(scoped).toMatchObject({
+      provider: { auth: { token: 'suite-secret' } },
+      redactAttributes: ['customer'],
+      queryDelay: 0,
+    });
+    expect(keys).not.toContain('tracingConfig');
+    expect(auth.token).toBe('{{ env.READER }}');
+    expect(env.READER).toBe('{{ env.LOGIN }}');
+    expect((await spans(row.traceId!)).find((s) => s.spanId === spanId)).toMatchObject({
+      attributes: redacted,
+    });
+  });
+
+  it('records the overriding provider and exposes the test index without changing user variables', async () => {
+    network();
+    let index;
+    const provider = createMockProvider({ id: 'default' });
+    const custom = createMockProvider({
+      id: 'override',
+      callApi: async (_, ctx) => {
+        index = [ctx?.testIdx, getProviderCallTracingContext()?.testIndex];
+        return { output: 'custom' };
+      },
+    });
+    const vars = { value: 'public' };
+    const row = await run(provider, {
+      test: { metadata: { evaluationId: evalId }, vars, provider: custom },
+    });
+    expect(provider.callApi).not.toHaveBeenCalled();
+    expect(index).toEqual([7, 7]);
+    expect(vars).toEqual({ value: 'public' });
+    expect(row.response?.output).toBe('custom');
+    expect(await store.getTrace(row.traceId!)).toMatchObject({
+      evaluationId: evalId,
+      metadata: { providerId: 'override', testIdx: 7, promptIdx: 1 },
+    });
+  });
+
+  it('retries missing traces for trace-aware grading and flushes target spans before requesting them', async () => {
+    const http = network();
+    let local: string[] = [];
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    http.mockImplementation(async (url) => {
+      if (http.mock.calls.length === 1) {
+        local = (await spans(String(url).split('/').pop()!)).map((s) => s.name);
+      }
+      return http.mock.calls.length <= 5
+        ? new Response(null, { status: 404 })
+        : tempoResponse(String(url));
+    });
+    const pending = evaluateSuite({
+      ...suite(createMockProvider()),
+      tests: [{ assert: [assertSpan] }],
+    });
+    await vi.waitFor(() => expect(http).toHaveBeenCalledTimes(1));
+    for (let attempt = 2; attempt <= 6; attempt++) {
+      await vi.advanceTimersByTimeAsync(1000);
+      await vi.waitFor(() => expect(http).toHaveBeenCalledTimes(attempt));
+    }
+    const record = await pending;
+    expect(local).toContain('test-provider');
+    const [row] = (await record.toEvaluateSummary()).results;
+    const url = 'https://tempo.example/api/traces/' + row.traceId;
+    expect(http.mock.calls.map(([u]) => String(u))).toEqual(Array(6).fill(url));
+    expect(row.success).toBe(true);
+  });
+
+  it.each([{ error: 'target error' }, {}, { output: null }])(
+    'fetches once without grading retries after %j',
+    async (response) => {
+      const http = network().mockResolvedValueOnce(new Response(null, { status: 404 }));
+      const row = await run(createMockProvider({ response }), { test: { assert: [assertSpan] } });
+      expect(http).toHaveBeenCalledTimes(1);
+      expect(row.success).toBe(false);
+    },
+  );
+
+  const broken = () =>
+    createMockProvider({
+      callApi: async () => {
+        throw new Error('target offline');
+      },
+    });
+
+  it('collects a trace for a thrown target and links it to its error row', async () => {
+    network();
+    const row = await run(broken());
+    expect(row.error).toContain('target offline');
+    expect(row.evaluationId).toBe(evalId);
+    expect(await spans(row.traceId!)).toMatchObject([
+      { name: 'catalog.lookup', attributes: redacted },
+    ]);
+  });
+
+  it('preserves the target response or original error when external collection throws', async () => {
+    const fetch = vi
+      .spyOn(traces, 'fetchTraceContext')
+      .mockRejectedValue(new Error('external offline'));
+    const provider = createMockProvider({ response: { output: 'answer' } });
+    expect(await run(provider)).toMatchObject({ success: true, response: { output: 'answer' } });
+    const failure = await run(broken());
+    expect(failure.error).toContain('target offline');
+    expect(failure.error).not.toContain('external offline');
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a successful target when Tempo has no matching trace', async () => {
+    const http = network().mockResolvedValueOnce(new Response(null, { status: 404 }));
+    const row = await run(createMockProvider({ response: { output: 'answer' } }));
+    expect(row).toMatchObject({ success: true, response: { output: 'answer' } });
+    expect(await spans(row.traceId!)).toEqual([]);
+    expect(http).toHaveBeenCalledOnce();
+  });
+
+  it('skips external retrieval on cache hits, precomputed outputs, queue errors and canceled calls', async () => {
+    const http = network();
+    const provider = createMockProvider({ response: { output: 'cached', cached: true } });
+    expect((await run(provider)).response).toMatchObject({ cached: true, output: 'cached' });
+    expect((await run(provider, { test: { providerOutput: 'static' } })).response?.output).toBe(
+      'static',
+    );
+    const rateLimitRegistry = {
+      execute: vi.fn().mockRejectedValue(new Error('queue closed')),
+      dispose: vi.fn(),
+    };
+    expect((await run(provider, { rateLimitRegistry })).error).toContain('queue closed');
+    expect(provider.callApi).toHaveBeenCalledOnce();
+    const controller = new AbortController();
+    const aborting = createMockProvider({
+      callApi: async () => {
+        controller.abort();
+        return { output: 'done' };
+      },
+    });
+    await run(aborting, { abortSignal: controller.signal });
+    expect(aborting.callApi).toHaveBeenCalledOnce();
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it('releases the limiter and records target latency before external retrieval', async () => {
+    vi.useFakeTimers({ toFake: ['performance'] });
+    const order: string[] = [];
+    const rateLimitRegistry = {
+      execute: vi.fn(async (_p, invoke) => {
+        order.push('acquire');
+        const result = await invoke();
+        order.push('release');
+        return result;
+      }),
+      dispose: vi.fn(),
+    } satisfies NonNullable<RunEvalOptions['rateLimitRegistry']>;
+    const provider = createMockProvider({
+      callApi: async () => {
+        vi.advanceTimersByTime(50);
+        order.push('target');
+        return { output: 'answer' };
+      },
+    });
+    network().mockImplementationOnce(async (url) => {
+      vi.advanceTimersByTime(3000);
+      order.push('fetch');
+      return tempoResponse(String(url));
+    });
+    const row = await run(provider, { rateLimitRegistry });
+    expect(order).toEqual(['acquire', 'target', 'release', 'fetch']);
+    expect(row.latencyMs).toBe(50);
+  });
+});
+describe('cancellation during trace collection', () => {
+  function cancellable() {
+    const caller = new AbortController();
+    const pause = new AbortController();
+    const run = (testSuite: TestSuite) =>
+      evaluateSuite(testSuite, {
+        maxConcurrency: 1,
+        timeoutMs: -1,
+        maxEvalTimeMs: 0,
+        pauseSignal: pause.signal,
+        abortSignal: caller.signal,
+      });
+    return { caller, pause, run };
+  }
+
+  it.each(['success', 'completed error'])(
+    'keeps completed %s and accounting when CLI pause interrupts the default query delay',
+    async (outcome) => {
+      const { pause, run } = cancellable();
+      const response = {
+        output: 'completed',
+        ...(outcome === 'completed error' && {
+          error: 'tool diagnostic',
+          metadata: { errorOrigin: 'tool' },
+        }),
+        cost: 0.125,
+        tokenUsage: { total: 7, prompt: 4, completion: 3, numRequests: 1 },
+      };
+      const http = network();
+      const target = createMockProvider({ response });
+      const fetch = traces.fetchTraceContext;
+      const collection = vi.spyOn(traces, 'fetchTraceContext').mockImplementationOnce((...args) => {
+        const pending = fetch(...args);
+        pause.abort(new Error('CLI pause'));
+        return pending;
+      });
+      const record = await run({
+        ...suite(target),
+        tracing: { ...tracing, queryDelay: undefined },
+      });
+      expect(collection).toHaveBeenCalledOnce();
+      expect(http).not.toHaveBeenCalled();
+      expect(target.callApi).toHaveBeenCalledOnce();
+      const rows = (await record.toEvaluateSummary()).results;
+      expect(rows).toMatchObject([{ response, cost: 0.125, success: outcome === 'success' }]);
+      if (outcome === 'completed error') {
+        expect(rows[0].error).toContain('tool diagnostic');
       }
     },
   );
 
-  it('passes published tracing defaults to receiver startup for direct evaluator callers', async () => {
-    const provider = { id: 'tempo', endpoint: 'https://tempo.example.test' } as const;
-    const tracing = { enabled: true, otlp: { http: {} }, provider };
-    const testSuite: TestSuite = {
-      providers: [],
-      prompts: [],
-      tests: [],
-      tracing: tracing as TestSuite['tracing'],
-    };
-    const runtime: EvaluatorRuntime<Eval, EvalResult> = {
-      ...nodeEvaluatorRuntime,
-      resolveRuntimeTestSuite: (suite) => suite,
-    };
-
-    await evaluate(testSuite, mockEval, {}, runtime);
-
-    const evaluated = vi.mocked(evaluatorTracing.startOtlpReceiverIfNeeded).mock.calls[0][0];
-    expect(evaluated.tracing?.otlp?.http).toEqual({
-      enabled: true,
-      port: 4318,
-      host: '127.0.0.1',
-      acceptFormats: ['json', 'protobuf'],
-    });
-    expect(evaluated.tracing?.provider).toBe(provider);
-    expect(tracing.otlp.http).toEqual({});
-  });
-
-  it('should pass traceId through to assertions when tracing is enabled', async () => {
-    // Mock trace creation and retrieval
-    const testTraceId = 'abcdef1234567890abcdef1234567890';
-    mockTraceStore.createTrace.mockResolvedValue(undefined);
-    mockTraceStore.getTrace.mockResolvedValue({
-      traceId: testTraceId,
-      spans: [
-        {
-          spanId: 'test-span',
-          name: 'test.operation',
-          startTime: 1000,
-          endTime: 2000,
-        },
-      ],
-    });
-
-    // Mock generateTraceContextIfNeeded
-    vi.mocked(evaluatorTracing.generateTraceContextIfNeeded).mockResolvedValue({
-      traceparent: `00-${testTraceId}-0123456789abcdef-01`,
-      evaluationId: 'test-eval-id',
-      testCaseId: 'test-case-id',
-    });
-
-    const testSuite: TestSuite = {
-      providers: [createMockProvider(createTraceProviderConfig())],
-      prompts: [{ raw: 'Test prompt', label: 'test' }],
-      tests: [
-        {
-          vars: { input: 'test' },
-          metadata: createTracingContext(),
-          assert: [
-            {
-              type: 'javascript',
-              value: `
-                // Verify trace data is available
-                if (!context.trace) return false;
-                return context.trace.spans.length > 0 &&
-                       context.trace.spans[0].name === 'test.operation';
-              `,
-            },
-          ],
-        },
-      ],
-      tracing: {
-        enabled: true,
-        otlp: {
-          http: {
-            enabled: true,
-            port: 4318,
-            host: '0.0.0.0',
-            acceptFormats: ['protobuf'],
-          },
-        },
-      },
-    };
-
-    const options: EvaluateOptions = createSerialOptions();
-
-    // Run evaluation
-    await evaluate(testSuite, mockEval, options);
-
-    // Verify trace context was generated
-    expect(evaluatorTracing.generateTraceContextIfNeeded).toHaveBeenCalled();
-    expect(evaluatorTracing.startOtlpReceiverIfNeeded).toHaveBeenCalledWith(
-      testSuite,
-      'test-eval-id',
-    );
-
-    // Verify trace was fetched for assertion
-    expect(mockTraceStore.getTrace).toHaveBeenCalledWith(testTraceId, {
-      sanitizeAttributes: false,
-    });
-    expect(mockFlushOtel).toHaveBeenCalled();
-    expect(mockShutdownOtel).toHaveBeenCalledOnce();
-
-    // Verify result was added with passing assertion
-    expect(mockEval.addResult).toHaveBeenCalledWith(
-      expect.objectContaining({
-        success: true,
-        score: 1,
-      }),
-    );
-  });
-
-  it('closes writers but skips OTEL shutdown when initialization fails', async () => {
-    const writer = {
-      write: vi.fn().mockResolvedValue(undefined),
-      close: vi.fn().mockResolvedValue(undefined),
-    };
-    const runtime: EvaluatorRuntime<Eval, EvalResult> = {
-      createEvaluationStore: nodeEvaluatorRuntime.createEvaluationStore,
-      createResultWriters: vi.fn().mockReturnValue([writer]),
-    };
-    mockInitializeOtel.mockImplementationOnce(() => {
-      throw new Error('otel unavailable');
-    });
-
-    await expect(
-      evaluate(
-        {
-          providers: [],
-          prompts: [],
-          tests: [],
-          tracing: { enabled: true },
-        },
-        mockEval,
-        {},
-        runtime,
-      ),
-    ).rejects.toThrow('otel unavailable');
-
-    expect(writer.close).toHaveBeenCalledOnce();
-    expect(mockFlushOtel).not.toHaveBeenCalled();
-    expect(mockShutdownOtel).not.toHaveBeenCalled();
-  });
-
-  it('flushes and shuts down OTEL after successful tracing initialization', async () => {
-    await evaluate(
-      {
-        providers: [createMockProvider(createTraceProviderConfig())],
-        prompts: [{ raw: 'Test prompt', label: 'test' }],
-        tests: [{}],
-        tracing: { enabled: true },
-      },
-      mockEval,
-      {},
-    );
-
-    expect(mockInitializeOtel).toHaveBeenCalledOnce();
-    expect(mockFlushOtel).toHaveBeenCalledOnce();
-    expect(mockShutdownOtel).toHaveBeenCalledOnce();
-  });
-
-  it('should handle assertions gracefully when tracing is disabled', async () => {
-    // Mock generateTraceContextIfNeeded to return null when tracing is disabled
-    vi.mocked(evaluatorTracing.generateTraceContextIfNeeded).mockResolvedValue(null);
-
-    const testSuite: TestSuite = {
-      providers: [createMockProvider(createTraceProviderConfig())],
-      prompts: [{ raw: 'Test prompt', label: 'test' }],
-      tests: [
-        {
-          vars: { input: 'test' },
-          // No tracingEnabled in metadata
-          assert: [
-            {
-              type: 'javascript',
-              value: `
-                // Should pass when trace is undefined
-                return context.trace === undefined && output === 'Test response';
-              `,
-            },
-          ],
-        },
-      ],
-      // Tracing not enabled in test suite
-    };
-
-    const options: EvaluateOptions = createSerialOptions();
-
-    // Run evaluation
-    await evaluate(testSuite, mockEval, options);
-
-    // Verify trace was NOT created or fetched
-    expect(mockTraceStore.createTrace).not.toHaveBeenCalled();
-    expect(mockTraceStore.getTrace).not.toHaveBeenCalled();
-    expect(mockFlushOtel).not.toHaveBeenCalled();
-    expect(mockShutdownOtel).not.toHaveBeenCalled();
-
-    // Verify result was added with passing assertion
-    expect(mockEval.addResult).toHaveBeenCalledWith(
-      expect.objectContaining({
-        success: true,
-        score: 1,
-      }),
-    );
-  });
-
-  it('should extract traceId correctly from traceparent header', async () => {
-    const testTraceId = '0af7651916cd43dd8448eb211c80319c';
-    const testSpanId = 'b7ad6b7169203331';
-
-    // Mock the trace context generation
-    vi.mocked(evaluatorTracing.generateTraceContextIfNeeded).mockResolvedValue({
-      traceparent: `00-${testTraceId}-${testSpanId}-01`,
-      evaluationId: 'test-eval-id',
-      testCaseId: 'test-case-id',
-    });
-
-    mockTraceStore.createTrace.mockResolvedValue(undefined);
-    mockTraceStore.getTrace.mockResolvedValue({
-      traceId: testTraceId,
-      spans: [
-        {
-          spanId: 'test-span',
-          name: 'extracted.correctly',
-          startTime: 1000,
-          endTime: 2000,
-        },
-      ],
-    });
-
-    const testSuite: TestSuite = {
-      providers: [createMockProvider(createTraceProviderConfig())],
-      prompts: [{ raw: 'Test prompt', label: 'test' }],
-      tests: [
-        {
-          vars: { input: 'test' },
-          metadata: createTracingContext(),
-          assert: [
-            {
-              type: 'javascript',
-              value: `
-                // Verify the extracted traceId matches
-                return context.trace && context.trace.traceId === '${testTraceId}';
-              `,
-            },
-          ],
-        },
-      ],
-    };
-
-    const options: EvaluateOptions = createSerialOptions();
-
-    // Run evaluation
-    await evaluate(testSuite, mockEval, options);
-
-    // Verify trace was fetched with the correct traceId
-    expect(mockTraceStore.getTrace).toHaveBeenCalledWith(testTraceId, {
-      sanitizeAttributes: false,
-    });
-
-    // Verify result was added with passing assertion
-    expect(mockEval.addResult).toHaveBeenCalledWith(
-      expect.objectContaining({
-        success: true,
-      }),
-    );
-  });
-
-  it('should still run evaluator cleanup when receiver startup is fatal', async () => {
-    vi.mocked(evaluatorTracing.startOtlpReceiverIfNeeded).mockRejectedValueOnce(
-      new Error('receiver failed'),
-    );
-
-    const testSuite: TestSuite = {
-      providers: [],
-      prompts: [],
-      tests: [],
-      tracing: {
-        enabled: true,
-        failOnReceiverStartFailure: true,
-        otlp: {
-          http: {
-            enabled: true,
-            port: 4318,
-            host: '127.0.0.1',
-          },
-        },
-      },
-    };
-
-    await expect(evaluate(testSuite, mockEval, {})).rejects.toThrow('receiver failed');
-    expect(evaluatorTracing.stopOtlpReceiverIfNeeded).toHaveBeenCalled();
-    expect(mockFlushOtel).not.toHaveBeenCalled();
-    expect(mockShutdownOtel).not.toHaveBeenCalled();
-  });
-
-  describe('external trace collection after provider calls', () => {
-    const traceId = 'abcdef1234567890abcdef1234567890';
-    const providerConfig = { id: 'tempo' as const, endpoint: 'http://tempo:3200' };
-    const externalTrace = {
-      traceId,
-      fetchedAt: 123,
-      insights: [],
-      spans: [
-        {
-          spanId: '0123456789abcdef',
-          name: 'target.call',
-          kind: 'client',
-          startTime: 1000,
-          attributes: {},
-          status: { code: 'ok' as const },
-          depth: 0,
-          events: [],
-        },
-      ],
-    };
-    const tracingSuite: TestSuite = {
-      providers: [],
-      prompts: [],
-      tests: [],
-      tracing: {
-        enabled: true,
-        provider: providerConfig,
-        queryDelay: 750,
-        otlp: {
-          http: { enabled: true, port: 4318, redactAttributes: ['secret'] },
-        },
-      },
-    };
-
-    function createRunOptions(
-      provider: ApiProvider,
-      overrides: Partial<RunEvalOptions> = {},
-    ): RunEvalOptions {
-      return {
-        delay: 0,
-        evalId: 'test-eval-id',
-        isRedteam: false,
-        prompt: { raw: 'Test prompt', label: 'test' },
-        promptIdx: 0,
-        provider,
-        repeatIndex: 0,
-        test: {
-          metadata: { tracingEnabled: true, evaluationId: 'test-eval-id' },
-        },
-        testIdx: 0,
-        testSuite: tracingSuite,
-        ...overrides,
-      };
-    }
-
-    beforeEach(() => {
-      vi.mocked(evaluatorTracing.generateTraceContextIfNeeded).mockResolvedValue({
-        traceparent: `00-${traceId}-0123456789abcdef-01`,
-        evaluationId: 'test-eval-id',
-        testCaseId: 'test-case-id',
+  it.each(['caller', 'pause'])(
+    'handles %s cancellation of an in-flight Tempo request',
+    async (kind) => {
+      const { caller, pause, run } = cancellable();
+      const reason = new Error('cancelled by ' + kind);
+      const http = network().mockImplementationOnce(async () => {
+        (kind === 'caller' ? caller : pause).abort(reason);
+        throw reason;
       });
-      mockFetchTraceContext.mockResolvedValue(externalTrace);
-      mockTraceStore.getTrace.mockResolvedValue({
-        traceId,
-        evaluationId: 'test-eval-id',
-        testCaseId: 'test-case-id',
-        spans: externalTrace.spans,
-      });
-    });
-
-    it('fetches external traces before running trace-aware assertions', async () => {
-      const provider = createMockProvider({ response: { output: 'Target output' } });
-      const options = createRunOptions(provider);
-      options.test.assert = [{ type: 'javascript', value: 'Boolean(context.trace)' }];
-
-      const [result] = await runEval(options);
-
-      expect(result.success).toBe(true);
-      expect(mockFetchTraceContext).toHaveBeenCalledWith(
-        traceId,
-        expect.objectContaining({
-          providerConfig,
-          queryDelay: 750,
-          maxRetries: 5,
-          retryDelayMs: 1000,
-          redactAttributes: ['secret'],
-        }),
-      );
-      expect(mockFlushOtel).toHaveBeenCalledOnce();
-      expect(mockFlushOtel.mock.invocationCallOrder[0]).toBeLessThan(
-        mockFetchTraceContext.mock.invocationCallOrder[0],
-      );
-      expect(mockFetchTraceContext.mock.invocationCallOrder[0]).toBeLessThan(
-        mockTraceStore.getTrace.mock.invocationCallOrder[0],
-      );
-    });
-
-    it('attributes the trace to the provider override that handles the test', async () => {
-      const configuredProvider = createMockProvider({ id: 'configured-provider' });
-      const overrideProvider = createMockProvider({
-        id: 'override-provider',
-        response: { output: 'Override response' },
-      });
-      const options = createRunOptions(configuredProvider);
-      options.test.provider = overrideProvider;
-
-      const [result] = await runEval(options);
-
-      expect(result.response?.output).toBe('Override response');
-      expect(overrideProvider.callApi).toHaveBeenCalledOnce();
-      expect(configuredProvider.callApi).not.toHaveBeenCalled();
-      expect(evaluatorTracing.generateTraceContextIfNeeded).toHaveBeenCalledWith(
-        options.test,
-        undefined,
-        options.testIdx,
-        options.promptIdx,
-        options.testSuite,
-        expect.objectContaining({ providerId: 'override-provider' }),
-      );
-    });
-
-    it('passes the real evaluation test index to the active provider', async () => {
-      const provider = createMockProvider({ response: { output: 'Target output' } });
-      const options = createRunOptions(provider, { testIdx: 7 });
-
-      await runEval(options);
-
-      expect(provider.callApi).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.objectContaining({ testIdx: 7 }),
-        undefined,
-      );
-    });
-
-    it('scopes the real evaluation test index to grading without adding user variables', async () => {
-      let activeTestIndex: number | undefined;
-      const provider = createMockProvider({
-        callApi: async () => {
-          activeTestIndex = getProviderCallTracingContext()?.testIndex;
-          return { output: 'Target output' };
-        },
-      });
-      const options = createRunOptions(provider, { testIdx: 7 });
-      options.test.vars = { input: 'ordinary user variable' };
-
-      await runEval(options);
-
-      expect(activeTestIndex).toBe(7);
-      expect(options.test.vars).toEqual({ input: 'ordinary user variable' });
-    });
-
-    it('renders trace-provider credentials and suite environment overrides for programmatic evals', async () => {
-      const provider = createMockProvider({ response: { output: 'Target output' } });
-      const programmaticSuite: TestSuite = {
-        ...tracingSuite,
-        env: { TEMPO_READER_TOKEN: 'programmatic-tempo-secret' } as TestSuite['env'],
-        providers: [provider],
-        prompts: [{ raw: 'Test prompt', label: 'test' }],
-        tests: [{ metadata: { tracingEnabled: true, evaluationId: 'test-eval-id' } }],
-        tracing: {
-          ...tracingSuite.tracing!,
-          provider: {
-            ...providerConfig,
-            auth: { token: '{{ env.TEMPO_READER_TOKEN }}' },
-            headers: { 'X-Tempo-Reader': '{{ env.TEMPO_READER_TOKEN }}' },
-          },
-        },
-      };
-
-      await evaluate(programmaticSuite, mockEval, { maxConcurrency: 1 });
-
-      expect(mockFetchTraceContext).toHaveBeenCalledWith(
-        traceId,
-        expect.objectContaining({
-          providerConfig: expect.objectContaining({
-            auth: { token: 'programmatic-tempo-secret' },
-            headers: { 'X-Tempo-Reader': 'programmatic-tempo-secret' },
-          }),
-        }),
-      );
-      expect(programmaticSuite.tracing?.provider?.auth?.token).toBe('{{ env.TEMPO_READER_TOKEN }}');
-    });
-
-    it('resolves chained config-local credential references for programmatic evals', async () => {
-      const provider = createMockProvider({ response: { output: 'Target output' } });
-      const programmaticSuite: TestSuite = {
-        ...tracingSuite,
-        env: {
-          TEMPO_READER: '{{ env.TEMPO_INTERMEDIATE }}',
-          TEMPO_INTERMEDIATE: '{{ env.TEMPO_SOURCE_SECRET }}',
-          TEMPO_SOURCE_SECRET: 'programmatic-chained-secret',
-        } as TestSuite['env'],
-        providers: [provider],
-        prompts: [{ raw: 'Test prompt', label: 'test' }],
-        tests: [{ metadata: { tracingEnabled: true, evaluationId: 'test-eval-id' } }],
-        tracing: {
-          ...tracingSuite.tracing!,
-          provider: {
-            ...providerConfig,
-            auth: { token: '{{ env.TEMPO_READER }}' },
-            headers: { 'X-Tempo-Reader': '{{ env.TEMPO_READER }}' },
-          },
-        },
-      };
-
-      await evaluate(programmaticSuite, mockEval, { maxConcurrency: 1 });
-
-      expect(mockFetchTraceContext).toHaveBeenCalledWith(
-        traceId,
-        expect.objectContaining({
-          providerConfig: expect.objectContaining({
-            auth: { token: 'programmatic-chained-secret' },
-            headers: { 'X-Tempo-Reader': 'programmatic-chained-secret' },
-          }),
-        }),
-      );
-      expect(programmaticSuite.env).toEqual({
-        TEMPO_READER: '{{ env.TEMPO_INTERMEDIATE }}',
-        TEMPO_INTERMEDIATE: '{{ env.TEMPO_SOURCE_SECRET }}',
-        TEMPO_SOURCE_SECRET: 'programmatic-chained-secret',
-      });
-    });
-
-    it('makes request-scoped tracing configuration available without exposing it in provider context', async () => {
-      const requestProviderConfig = {
-        ...providerConfig,
-        auth: { token: 'request-scoped-secret' },
-      };
-      const capturedTracingOptions = vi.fn();
-      const provider = createMockProvider({
-        async callApi(_prompt, context) {
-          capturedTracingOptions(
-            resolveTracingOptions({ strategyId: 'jailbreak', test: context?.test }),
-          );
-          expect(context).not.toHaveProperty('tracingConfig');
-          return { output: 'Target output' };
-        },
-      });
-
-      const [result] = await runEval(
-        createRunOptions(provider, {
-          testSuite: {
-            ...tracingSuite,
-            tracing: { ...tracingSuite.tracing!, provider: requestProviderConfig },
-          },
-        }),
-      );
-
-      expect(result.success).toBe(true);
-      expect(capturedTracingOptions).toHaveBeenCalledWith(
-        expect.objectContaining({
-          provider: requestProviderConfig,
-          queryDelay: 750,
-          redactAttributes: ['secret'],
-        }),
-      );
-    });
-
-    it.each([
-      { name: 'provider-reported errors', response: { error: 'Target returned HTTP 500' } },
-      { name: 'missing output', response: {} },
-      { name: 'null output', response: { output: null } },
-    ])('fetches external traces for $name without grading retries', async ({ response }) => {
-      const provider = createMockProvider({ response });
-      const options = createRunOptions(provider);
-      options.test.assert = [{ type: 'trace-error-spans' }];
-
-      const [result] = await runEval(options);
-
-      expect(result.success).toBe(false);
-      expect(mockFetchTraceContext).toHaveBeenCalledWith(
-        traceId,
-        expect.objectContaining({ maxRetries: 0, queryDelay: 750 }),
-      );
-      expect(mockFlushOtel).not.toHaveBeenCalled();
-    });
-
-    it('fetches external traces when the provider throws', async () => {
-      const provider = createMockProvider({
-        callApi: async () => {
-          throw new Error('Target connection failed');
-        },
-      });
-
-      const [result] = await runEval(createRunOptions(provider));
-
-      expect(result.error).toContain('Target connection failed');
-      expect(result.traceId).toBe(traceId);
-      expect(mockFetchTraceContext).toHaveBeenCalledWith(
-        traceId,
-        expect.objectContaining({ maxRetries: 0, queryDelay: 750 }),
-      );
-    });
-
-    it('preserves the original provider error when trace collection also fails', async () => {
-      const warning = vi.spyOn(logger, 'warn').mockImplementation(() => logger);
-      const provider = createMockProvider({
-        callApi: async () => {
-          throw new Error('Original provider failure');
-        },
-      });
-      mockFetchTraceContext.mockRejectedValueOnce(new Error('Tempo unavailable'));
-
-      const [result] = await runEval(createRunOptions(provider));
-
-      expect(result.error).toContain('Original provider failure');
-      expect(result.error).not.toContain('Tempo unavailable');
-      expect(warning).toHaveBeenCalledWith(
-        '[Evaluator] Failed to fetch external traces: Error: Tempo unavailable',
-      );
-    });
-
-    it('preserves successful provider responses when trace collection fails', async () => {
-      const warning = vi.spyOn(logger, 'warn').mockImplementation(() => logger);
-      const provider = createMockProvider({ response: { output: 'Target output' } });
-      mockFetchTraceContext.mockRejectedValueOnce(new Error('Tempo unavailable'));
-
-      const [result] = await runEval(createRunOptions(provider));
-
-      expect(result.success).toBe(true);
-      expect(result.response?.output).toBe('Target output');
-      expect(warning).toHaveBeenCalledWith(
-        '[Evaluator] Failed to fetch external traces: Error: Tempo unavailable',
-      );
-    });
-
-    it('distinguishes missing external traces from successful fetches', async () => {
-      const debug = vi.spyOn(logger, 'debug').mockImplementation(() => logger);
-      const provider = createMockProvider({ response: { output: 'Target output' } });
-      mockFetchTraceContext.mockResolvedValueOnce(null);
-
-      await runEval(createRunOptions(provider));
-
-      expect(debug).toHaveBeenCalledWith(
-        `[Evaluator] No external traces found for traceId=${traceId}`,
-      );
-      expect(debug).not.toHaveBeenCalledWith(
-        `[Evaluator] Successfully fetched traces for traceId=${traceId}`,
-      );
-    });
-
-    it('skips external trace collection for cached provider responses', async () => {
-      const provider = createMockProvider({
-        response: { output: 'Cached output', cached: true },
-      });
-
-      const [result] = await runEval(createRunOptions(provider));
-
-      expect(result.response?.cached).toBe(true);
-      expect(mockFetchTraceContext).not.toHaveBeenCalled();
-    });
-
-    it('skips external trace collection when no provider is invoked', async () => {
-      const provider = createMockProvider();
-      const options = createRunOptions(provider);
-      options.test.providerOutput = 'Precomputed output';
-
-      const [result] = await runEval(options);
-
-      expect(result.response?.output).toBe('Precomputed output');
-      expect(provider.callApi).not.toHaveBeenCalled();
-      expect(mockFetchTraceContext).not.toHaveBeenCalled();
-    });
-
-    it('skips external trace collection after an evaluation is canceled', async () => {
-      const controller = new AbortController();
-      const provider = createMockProvider({
-        callApi: async () => {
-          controller.abort();
-          return { output: 'Target output' };
-        },
-      });
-
-      await runEval(createRunOptions(provider, { abortSignal: controller.signal }));
-
-      expect(mockFetchTraceContext).not.toHaveBeenCalled();
-    });
-
-    it.each(['success', 'completed error'] as const)(
-      'retains completed %s and accounting when CLI pause interrupts external traces',
-      async (outcome) => {
-        const caller = new AbortController();
-        const pause = new AbortController();
-        const reason = Object.assign(new Error('CLI paused during trace collection'), {
-          name: 'AbortError',
-        });
-        const entered = createDeferred<void>();
-        const release = createDeferred<void>();
-        const response = {
-          output: 'Completed target output',
-          ...(outcome === 'completed error' && {
-            error: 'Completed tool diagnostic',
-            metadata: { errorOrigin: 'tool' },
-          }),
-          cost: 0.125,
-          tokenUsage: { total: 7, prompt: 4, completion: 3, numRequests: 1 },
-        };
-        const provider = createMockProvider({ response });
-        let traceSignal: AbortSignal | undefined;
-        mockFetchTraceContext.mockImplementationOnce(
-          async (_traceId: string, options: { abortSignal?: AbortSignal }) => {
-            traceSignal = options.abortSignal;
-            expect(traceSignal).toBeDefined();
-            const signal = traceSignal!;
-            let onAbort!: () => void;
-            const aborted = new Promise<never>((_resolve, reject) => {
-              onAbort = () => reject(signal.reason);
-              signal.addEventListener('abort', onAbort, { once: true });
-            });
-            entered.resolve();
-            try {
-              await Promise.race([release.promise, aborted]);
-              return externalTrace;
-            } finally {
-              signal.removeEventListener('abort', onAbort);
-            }
-          },
-        );
-        const suite: TestSuite = {
-          ...tracingSuite,
-          providers: [provider],
-          prompts: [{ raw: 'Test prompt', label: 'test' }],
-          tests: [{ metadata: { tracingEnabled: true, evaluationId: 'test-eval-id' } }],
-        };
-        const pending = evaluate(suite, mockEval, {
-          abortSignal: caller.signal,
-          pauseSignal: pause.signal,
-          timeoutMs: 0,
-          maxEvalTimeMs: 0,
-          maxConcurrency: 1,
-          showProgressBar: false,
-        });
-        try {
-          await Promise.race([
-            entered.promise,
-            pending.then(() => {
-              throw new Error('Evaluation ended before the external trace boundary');
-            }),
-          ]);
-          expect(provider.callApi).toHaveBeenCalledTimes(1);
-          pause.abort(reason);
-          await pending;
-          expect(traceSignal?.reason).toBe(reason);
-          expect(caller.signal.aborted).toBe(false);
-          expect(
-            mockEval.addResult,
-            'Completed target must be recorded after CLI trace cancellation',
-          ).toHaveBeenCalledTimes(1);
-          const row = vi.mocked(mockEval.addResult).mock.calls[0][0];
-          expect(row.response).toMatchObject(response);
-          expect(row.cost).toBe(0.125);
-          expect(row.success).toBe(outcome === 'success');
-          if (outcome === 'completed error') {
-            expect(row.error).toContain('Completed tool diagnostic');
-          }
-          expect(provider.callApi).toHaveBeenCalledTimes(1);
-        } finally {
-          caller.abort(new Error('trace fixture cleanup'));
-          release.resolve();
-          await pending;
-        }
-      },
-    );
-
-    it('propagates cancellation during external trace collection', async () => {
-      const controller = new AbortController();
-      const provider = createMockProvider({ response: { output: 'Target output' } });
-      mockFetchTraceContext.mockImplementationOnce(async () => {
-        controller.abort();
-        throw new Error('cancelled by user');
-      });
-
-      const [result] = await runEval(
-        createRunOptions(provider, { abortSignal: controller.signal }),
-      );
-
-      expect(result.error).toContain('cancelled by user');
-      expect(mockFetchTraceContext).toHaveBeenCalledWith(
-        traceId,
-        expect.objectContaining({ abortSignal: controller.signal }),
-      );
-    });
-
-    it.each(['success', 'completed error'] as const)(
-      'retains completed %s when CLI pause cancels the real default trace query delay',
-      async (outcome) => {
-        const { fetchTraceContext } = await vi.importActual<
-          typeof import('../../src/tracing/traceContext')
-        >('../../src/tracing/traceContext');
-        vi.useFakeTimers();
-        const network = vi
-          .spyOn(globalThis, 'fetch')
-          .mockRejectedValue(new Error('Unexpected fetch'));
-        const debug = vi.spyOn(logger, 'debug').mockImplementation(() => logger);
-        const entered = createDeferred<void>();
-        const caller = new AbortController();
-        const pause = new AbortController();
-        const reason = new Error('CLI pause during the default trace query delay');
-        const response = {
-          output: 'Completed target output',
-          ...(outcome === 'completed error' && { error: 'Completed tool diagnostic' }),
-          cost: 0.125,
-          tokenUsage: { total: 7, prompt: 4, completion: 3, numRequests: 1 },
-        };
-        const provider = createMockProvider({ response });
-        let traceSignal: AbortSignal | undefined;
-        let traceError: unknown;
-        mockFetchTraceContext.mockImplementationOnce(
-          (...args: Parameters<typeof fetchTraceContext>) => {
-            traceSignal = args[1]?.abortSignal;
-            const trace = fetchTraceContext(...args).catch((error: unknown) => {
-              traceError = error;
-              throw error;
-            });
-            entered.resolve();
-            return trace;
-          },
-        );
-        const pending = evaluate(
-          {
-            ...tracingSuite,
-            tracing: { ...tracingSuite.tracing!, queryDelay: undefined },
-            providers: [provider],
-            prompts: [{ raw: 'Test prompt', label: 'test' }],
-            tests: [{ metadata: { tracingEnabled: true, evaluationId: 'test-eval-id' } }],
-          },
-          mockEval,
-          {
-            abortSignal: caller.signal,
-            pauseSignal: pause.signal,
-            timeoutMs: 0,
-            maxEvalTimeMs: 0,
-            maxConcurrency: 1,
-            showProgressBar: false,
-          },
-        );
-        try {
-          await Promise.race([
-            entered.promise,
-            pending.then(() => {
-              throw new Error('Evaluation ended before the real trace delay');
-            }),
-          ]);
-          expect(debug).toHaveBeenCalledWith(
-            '[TraceContext] Waiting 3000ms for spans to arrive at external backend',
-          );
-          expect(provider.callApi).toHaveBeenCalledTimes(1);
-          await vi.advanceTimersByTimeAsync(2999);
-          expect(mockEval.addResult).not.toHaveBeenCalled();
-          expect(network).not.toHaveBeenCalled();
-          pause.abort(reason);
-          await pending;
-          expect(traceSignal?.reason).toBe(reason);
-          expect(traceError).toBeInstanceOf(Error);
-          expect(traceError).not.toBe(reason);
-          expect(traceError).toMatchObject({ name: 'AbortError', cause: reason });
-          expect(caller.signal.aborted).toBe(false);
-          expect(mockEval.addResult).toHaveBeenCalledTimes(1);
-          const row = vi.mocked(mockEval.addResult).mock.calls[0][0];
-          expect(
-            row.response,
-            'Real trace delay cancellation must retain the completed target',
-          ).toMatchObject(response);
-          expect(row.cost).toBe(0.125);
-          expect(row.success).toBe(outcome === 'success');
-          if (outcome === 'completed error') {
-            expect(row.error).toContain('Completed tool diagnostic');
-          }
-          await vi.advanceTimersByTimeAsync(1);
-          expect(network).not.toHaveBeenCalled();
-          expect(provider.callApi).toHaveBeenCalledTimes(1);
-        } finally {
-          caller.abort(new Error('trace delay fixture cleanup'));
-          await pending;
-          vi.useRealTimers();
-        }
-      },
-    );
-
-    it.each([
-      'caller',
-      'deadline',
-      'unrelated abort',
-      'nested cause',
-      'plain cause object',
-    ] as const)('does not treat %s trace cancellation as owned CLI pause', async (kind) => {
-      const caller = new AbortController();
-      const pause = new AbortController();
-      const pauseReason = new Error('CLI pause');
-      const foreignReason = Object.assign(new Error(`Independent ${kind}`), {
-        name: kind === 'deadline' ? 'TimeoutError' : 'AbortError',
-      });
-      const provider = createMockProvider({ response: { output: 'Completed target output' } });
-      mockFetchTraceContext.mockImplementationOnce(async () => {
-        if (kind === 'caller' || kind === 'deadline') {
-          caller.abort(foreignReason);
-        }
-        pause.abort(pauseReason);
-        if (kind === 'plain cause object') {
-          throw { name: 'AbortError', cause: pauseReason };
-        }
-        const cause =
-          kind === 'nested cause'
-            ? new Error('Nested wrapper', { cause: pauseReason })
-            : foreignReason;
-        throw Object.assign(new Error(`Independent ${kind}`, { cause }), { name: 'AbortError' });
-      });
-      await evaluate(
-        {
-          ...tracingSuite,
-          providers: [provider],
-          prompts: [{ raw: 'Test prompt', label: 'test' }],
-          tests: [{ metadata: { tracingEnabled: true, evaluationId: 'test-eval-id' } }],
-        },
-        mockEval,
-        {
-          abortSignal: caller.signal,
-          pauseSignal: pause.signal,
-          timeoutMs: 0,
-          maxEvalTimeMs: 0,
-          maxConcurrency: 1,
-          showProgressBar: false,
-        },
-      );
-      expect(provider.callApi).toHaveBeenCalledTimes(1);
-      expect(mockEval.addResult).toHaveBeenCalledTimes(1);
-      expect(vi.mocked(mockEval.addResult).mock.calls[0][0].success).toBe(false);
-    });
-
-    it('does not include trace collection time in provider latency', async () => {
-      vi.useFakeTimers();
-      try {
-        const provider = createMockProvider({
-          callApi: async () => {
-            vi.advanceTimersByTime(50);
-            return { output: 'Target output' };
-          },
-        });
-        mockFetchTraceContext.mockImplementationOnce(async () => {
-          vi.advanceTimersByTime(3000);
-          return externalTrace;
-        });
-
-        const [result] = await runEval(createRunOptions(provider));
-
-        expect(result.latencyMs).toBe(50);
-      } finally {
-        vi.useRealTimers();
+      const target = createMockProvider({ response: { output: 'completed' } });
+      const record = await run(suite(target));
+      expect(http.mock.calls[0][1]?.signal?.reason).toBe(reason);
+      const [row] = (await record.toEvaluateSummary()).results;
+      expect(row.success).toBe(kind === 'pause');
+      if (kind === 'pause') {
+        expect(row.response?.output).toBe('completed');
       }
+    },
+  );
+
+  it.each([
+    'direct pause',
+    'caller first',
+    'deadline first',
+    'foreign cause',
+    'nested cause',
+    'plain object',
+  ])('distinguishes a CLI pause from independent cancellation (%s)', async (kind) => {
+    const { caller, pause, run } = cancellable();
+    const reason = new Error('paused');
+    const foreign = Object.assign(new Error('other'), {
+      name: kind === 'deadline first' ? 'TimeoutError' : 'AbortError',
     });
-
-    it('collects external traces after releasing the provider rate limiter', async () => {
-      let providerCallActive = false;
-      const rateLimitRegistry = {
-        execute: vi.fn(async (_provider, call) => {
-          providerCallActive = true;
-          try {
-            return await call();
-          } finally {
-            providerCallActive = false;
-          }
-        }),
-        dispose: vi.fn(),
-      } satisfies NonNullable<RunEvalOptions['rateLimitRegistry']>;
-      const provider = createMockProvider({ response: { output: 'Target output' } });
-      mockFetchTraceContext.mockImplementationOnce(async () => {
-        expect(providerCallActive).toBe(false);
-        return externalTrace;
-      });
-
-      const [result] = await runEval(createRunOptions(provider, { rateLimitRegistry }));
-
-      expect(result.success).toBe(true);
-      expect(rateLimitRegistry.execute).toHaveBeenCalledOnce();
-      expect(mockFetchTraceContext).toHaveBeenCalledOnce();
+    const fetch = vi.spyOn(traces, 'fetchTraceContext').mockImplementationOnce(async () => {
+      if (kind === 'caller first' || kind === 'deadline first') {
+        caller.abort(foreign);
+      }
+      pause.abort(reason);
+      if (kind === 'direct pause') {
+        throw reason;
+      }
+      if (kind === 'plain object') {
+        throw { name: 'AbortError', cause: reason };
+      }
+      const cause = kind === 'nested cause' ? new Error('nested', { cause: reason }) : foreign;
+      throw Object.assign(new Error('independent', { cause }), { name: 'AbortError' });
     });
-
-    it('does not fetch traces when the rate limiter fails before invoking the provider', async () => {
-      const rateLimitRegistry = {
-        execute: vi.fn(async () => {
-          throw new Error('Rate-limit queue failed');
-        }),
-        dispose: vi.fn(),
-      } satisfies NonNullable<RunEvalOptions['rateLimitRegistry']>;
-      const provider = createMockProvider({ response: { output: 'Target output' } });
-
-      const [result] = await runEval(createRunOptions(provider, { rateLimitRegistry }));
-
-      expect(result.error).toContain('Rate-limit queue failed');
-      expect(provider.callApi).not.toHaveBeenCalled();
-      expect(mockFetchTraceContext).not.toHaveBeenCalled();
-    });
+    const record = await run(suite(createMockProvider()));
+    expect(fetch).toHaveBeenCalledOnce();
+    expect((await record.toEvaluateSummary()).results).toMatchObject([
+      { success: kind === 'direct pause' },
+    ]);
   });
 });
