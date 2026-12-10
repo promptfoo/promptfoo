@@ -308,6 +308,12 @@ function ProviderConfigEditor({
         }
       }
     } else {
+      if (
+        field === 'apiBaseUrl' &&
+        (usesNativeGoogleTokenLimit(updatedTarget.id) || isVertexTextTarget(updatedTarget.id))
+      ) {
+        delete updatedTarget.config.apiHost;
+      }
       updatedTarget.config[field] = value;
     }
 
