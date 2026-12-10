@@ -17,6 +17,7 @@ import {
   loadProviderConfigsFromFile,
   normalizeProviderRef,
   readProviderConfigFile,
+  registerProviderDeclaration,
 } from '../util/providerRef';
 import { renderEnvOnlyInObject, renderGradingProviderConfig } from '../util/render';
 import { sanitizeObject } from '../util/sanitizer';
@@ -153,6 +154,10 @@ async function createApiProvider(
       : renderTemplate(options.config)
     : undefined;
   const renderedId = options.id ? renderTemplate(options.id) : undefined;
+  const ids =
+    renderedId && renderedId !== renderedProviderPath
+      ? [renderedProviderPath, renderedId]
+      : [renderedProviderPath];
   const mergedEnv = mergeProviderEnv(
     { id: renderedProviderPath, config: renderedConfig },
     env,
@@ -185,6 +190,13 @@ async function createApiProvider(
     },
     env: mergedEnv,
   };
+
+  // Extra names from a saved evaluation are selectors only, never adapter settings.
+  const aliases = providerOptions.config.__promptfooProviderAliases;
+  if (Array.isArray(aliases)) {
+    ids.push(...aliases.filter((id) => typeof id === 'string'));
+    delete providerOptions.config.__promptfooProviderAliases;
+  }
 
   // Validate linkedTargetId if present (Promptfoo Cloud feature)
   if (providerOptions.config?.linkedTargetId) {
@@ -250,6 +262,7 @@ async function createApiProvider(
     // Preserve the target already fetched above for per-evaluation grading context.
     provider.config ??= {};
     provider.config.linkedTargetId ??= renderedProviderPath;
+    registerProviderDeclaration(provider, ids);
     return provider;
   }
 
@@ -320,6 +333,7 @@ async function createApiProvider(
       if (!factory.isCustomModule) {
         recordProviderLoadPath(ret, renderedProviderPath);
       }
+      registerProviderDeclaration(ret, ids, renderedConfig ?? {});
       ret.transform = options.transform;
       ret.delay = options.delay;
       ret.inputs = options.inputs;
