@@ -38,8 +38,19 @@ it.each([
   ['suffix of an allowed host', { ...crossSite, Origin: 'https://trusted.example.invalid' }],
   ['different port of an allowed host', { Origin: 'https://trusted.example:9876' }],
 ] as const)('blocks %s', async (_name, headers) => {
-  onTestFinished(mockProcessEnv({ PROMPTFOO_CSRF_ALLOWED_ORIGINS: 'https://trusted.example' }));
-  await api.post('/api/dataset/generate').set('Host', host).set(headers).send({}).expect(403);
+  onTestFinished(
+    mockProcessEnv({
+      PROMPTFOO_CSRF_ALLOWED_HOSTS: 'viewer.example',
+      PROMPTFOO_CSRF_ALLOWED_ORIGINS: 'https://trusted.example',
+    }),
+  );
+  const response = await api
+    .post('/api/dataset/generate')
+    .set('Host', host)
+    .set(headers)
+    .send({})
+    .expect(403);
+  expect(response.body.error).toMatch(/^Cross-(site|origin)/);
 });
 
 const remoteClients = [
