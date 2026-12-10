@@ -15,17 +15,23 @@ import CodexSecurityConfiguration, {
 } from './CodexSecurityConfiguration';
 import CommonConfigurationOptions from './CommonConfigurationOptions';
 import CustomTargetConfiguration from './CustomTargetConfiguration';
-import { resolveGoogleTokenLimit } from './editGoogleTokenLimit';
 import FoundationModelConfiguration from './FoundationModelConfiguration';
 import HttpEndpointConfiguration from './HttpEndpointConfiguration';
 import {
+  getFoundationOpenAiTokenLimitField,
+  getVertexTokenLimit,
+  getVertexTokenRoute,
   isBedrockAgentProviderId,
   isLocalOpenAiProviderType,
   isOpenAiChatProviderId,
+  isVertexResponsesId,
+  isVertexTextTarget,
+  usesNativeGoogleTokenLimit,
+  usesResponsesTokenLimit,
   withLocalProviderType,
 } from './helpers';
 import { getProviderEditorKind, getVertexResponsesModelIdError } from './providerCatalog';
-import VertexConfiguration from './VertexConfiguration';
+import VertexConfiguration, { VertexTokenLimitField } from './VertexConfiguration';
 import WebSocketEndpointConfiguration from './WebSocketEndpointConfiguration';
 
 import type { ProviderOptions } from '../../types';
@@ -301,7 +307,10 @@ function ProviderConfigEditor({
         }
       }
     } else {
-      if (field === 'apiBaseUrl' && resolveGoogleTokenLimit(updatedTarget.id)?.googleStyle) {
+      if (
+        field === 'apiBaseUrl' &&
+        (usesNativeGoogleTokenLimit(updatedTarget.id) || isVertexTextTarget(updatedTarget.id))
+      ) {
         delete updatedTarget.config.apiHost;
       }
       updatedTarget.config[field] = value;
@@ -453,14 +462,43 @@ function ProviderConfigEditor({
       ) {
         errors.push('Temperature must be between 0 and 2');
       }
-      const googleLimit = resolveGoogleTokenLimit(provider.id, provider.config);
-      const maxTokens = googleLimit ? googleLimit.value : provider.config?.max_tokens;
-      if (maxTokens != null && maxTokens <= 0) {
-        errors.push(
-          googleLimit && googleLimit.key !== 'max_tokens'
-            ? 'Max output tokens must be greater than 0'
-            : 'Max tokens must be greater than 0',
-        );
+      const responsesLimit = usesResponsesTokenLimit(provider.id);
+      const tokenRoute = getVertexTokenRoute(provider.id, structuredProvider.config);
+      if (
+        isVertexResponsesId(provider.id) ||
+        (editorKind === 'vertex' &&
+          (provider.id?.startsWith('vertex:') || tokenRoute !== undefined)) ||
+        (editorKind === 'foundation' &&
+          (usesNativeGoogleTokenLimit(provider.id) || isVertexTextTarget(provider.id)))
+      ) {
+        const limit = getVertexTokenLimit(structuredProvider);
+        if (limit != null) {
+          if (responsesLimit) {
+            if (!Number.isSafeInteger(limit) || Number(limit) < 16) {
+              errors.push('Max output tokens must be an integer of at least 16');
+            }
+          } else if (
+            !(typeof limit === 'string' && containsNunjucksTemplate(limit)) &&
+            ((typeof limit !== 'number' && typeof limit !== 'string') ||
+              !Number.isSafeInteger(Number(limit)) ||
+              Number(limit) <= 0)
+          ) {
+            errors.push('Max tokens must be greater than 0 and a whole number');
+          }
+        }
+      } else {
+        // Use the normal cap shown by Foundation, including its legacy fallback.
+        const { config } = structuredProvider;
+        const field = getFoundationOpenAiTokenLimitField(tokenRoute);
+        const normalLimit = field === undefined ? undefined : config[field];
+        const limit = normalLimit === undefined ? config.max_tokens : normalLimit;
+        if (
+          (field === undefined && limit === null) ||
+          (limit != null &&
+            ((typeof limit !== 'number' && typeof limit !== 'string') || Number(limit) <= 0))
+        ) {
+          errors.push('Max tokens must be greater than 0');
+        }
       }
       // Validate that top_p is between 0 and 1 if provided
       if (
@@ -698,6 +736,14 @@ function ProviderConfigEditor({
 
       {editorKind === 'foundation' && (
         <FoundationModelConfiguration
+          tokenLimitField={(target) =>
+            isVertexTextTarget(target.id) || usesNativeGoogleTokenLimit(target.id) ? (
+              <VertexTokenLimitField
+                selectedTarget={target}
+                updateCustomTarget={updateCustomTarget}
+              />
+            ) : undefined
+          }
           selectedTarget={structuredProvider}
           updateCustomTarget={updateCustomTarget}
           providerType={providerType || ''}

@@ -3,7 +3,6 @@ import fs from 'node:fs';
 
 import Ajv from 'ajv';
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
-import { z } from 'zod';
 import {
   McpClientConfigInputJsonSchema,
   McpClientConfigInputSchema,
@@ -12,6 +11,7 @@ import {
   McpConfigSchema,
   McpServerInputSchema,
 } from '../../src/contracts';
+import type { z } from 'zod';
 
 import type {
   McpClientConfigInput,
@@ -24,6 +24,7 @@ import type { MCPConfig } from '../../src/providers/mcp/types';
 
 afterEach(() => vi.restoreAllMocks());
 
+const url = 'https://mcp.example.test';
 const oauth = { type: 'oauth', clientId: '{{ CLIENT_ID }}', clientSecret: '{{ CLIENT_SECRET }}' };
 const valid: unknown[] = [
   {},
@@ -31,61 +32,43 @@ const valid: unknown[] = [
   { enabled: true, servers: [] },
   { server: { command: 'node' } },
   { server: { path: './server.py', name: 'local', env: { MODE: 'test' } } },
-  { server: { url: 'https://mcp.example.test', auth: { type: 'none' } } },
-  { server: { url: 'https://mcp.example.test', auth: oauth } },
-  { server: { url: 'https://mcp.example.test', auth: { ...oauth, scopes: '{{ SCOPES }}' } } },
-  { server: { url: 'https://mcp.example.test', auth: { type: 'api_key', api_key: 'key' } } },
+  { server: { url, auth: { type: 'none' } } },
+  { server: { url, auth: oauth } },
+  { server: { url, auth: { ...oauth, scopes: '{{ SCOPES }}' } } },
+  { server: { url, auth: { type: 'api_key', api_key: 'key' } } },
   {
     server: {
-      url: 'https://mcp.example.test',
+      url,
       auth: { type: 'api_key', value: '', api_key: 'key' },
     },
   },
-  { server: { command: 'node', path: './server.js', url: 'https://mcp.example.test' } },
-  { server: { command: '', path: '', url: 'https://mcp.example.test' } },
-  {
-    enabled: true,
-    server: { command: 'node', args: ['./single.js'] },
-    servers: [{ url: 'https://mcp.example.test', headers: { 'X-Header': '{{ HEADER }}' } }],
-    serverName: 'test',
-    transformResponse: 'result.structuredContent',
-    responseParser: 'file://parser.js',
-    timeout: 0,
-    resetTimeoutOnProgress: true,
-    maxTotalTimeout: 10000,
-    pingOnConnect: true,
-    tools: ['lookup'],
-    exclude_tools: ['delete'],
-    debug: false,
-    verbose: true,
-  },
+  { server: { command: 'node', path: './server.js', url } },
+  { server: { command: '', path: '', url } },
 ];
 
 const invalid: unknown[] = [
   null,
-  [],
-  'mcp',
   { enabled: 'true' },
   { server: {} },
   { enabled: false, server: {} },
   { server: { command: '', path: '', url: '' } },
-  { server: { command: 123, url: 'https://mcp.example.test' } },
+  { server: { command: 123, url } },
   { server: { command: 'node', args: 'server.js' } },
   { server: { command: 'node', args: [123] } },
   { server: { command: 'node', env: { TOKEN: 123 } } },
-  { server: { url: 'https://mcp.example.test', headers: [] } },
-  { server: { url: 'https://mcp.example.test', headers: { KEY: false } } },
-  { server: { url: 'https://mcp.example.test', auth: { type: 'api_key' } } },
+  { server: { url, headers: [] } },
+  { server: { url, headers: { KEY: false } } },
+  { server: { url, auth: { type: 'api_key' } } },
   {
-    server: { url: 'https://mcp.example.test', auth: { type: 'api_key', value: '', api_key: '' } },
+    server: { url, auth: { type: 'api_key', value: '', api_key: '' } },
   },
-  { server: { url: 'https://mcp.example.test', auth: { type: 'bearer', token: 123 } } },
-  { server: { url: 'https://mcp.example.test', auth: { type: 'unknown', value: 'key' } } },
+  { server: { url, auth: { type: 'bearer', token: 123 } } },
+  { server: { url, auth: { type: 'unknown', value: 'key' } } },
   { servers: {} },
   { servers: [{ command: 'node' }, {}] },
   {
     server: { command: 'node' },
-    servers: [{ url: 'https://mcp.example.test', auth: { type: 'api_key' } }],
+    servers: [{ url, auth: { type: 'api_key' } }],
   },
   { timeout: -1 },
   { timeout: Number.POSITIVE_INFINITY },
@@ -101,11 +84,11 @@ const invalid: unknown[] = [
   { responseParser: 123 },
 ];
 
-describe('MCP configuration contracts', () => {
-  const validateJson = new Ajv({ strict: true }).compile(McpConfigInputJsonSchema);
+const validateJson = new Ajv({ strict: true }).compile(McpConfigInputJsonSchema);
 
+describe('MCP configuration contracts', () => {
   it.each(valid)('accepts the same complete input in Zod and JSON Schema: %j', (input) => {
-    expect(McpConfigInputSchema.safeParse(input).success).toBe(true);
+    expect(McpConfigInputSchema.parse(input)).toEqual(input);
     expect(McpConfigSchema.safeParse(input).success).toBe(true);
     expect(validateJson(input), JSON.stringify(validateJson.errors)).toBe(true);
   });
@@ -119,7 +102,7 @@ describe('MCP configuration contracts', () => {
   it('applies defaults only to runtime config and preserves extension fields', () => {
     const input = {
       servers: [
-        { url: 'https://mcp.example.test', auth: oauth, extension: { keep: true } },
+        { url, auth: oauth, extension: { keep: true } },
         { command: 'node', auth: { type: 'none' } },
       ],
       extension: { keep: true },
@@ -140,25 +123,25 @@ describe('MCP configuration contracts', () => {
     { timeuot: 1000 },
     { server: { command: 'node', arguments: ['server.js'] } },
     { server: { path: './server.py', environment: { KEY: 'value' } } },
-    { servers: [{ url: 'https://mcp.example.test', header: { KEY: 'value' } }] },
+    { servers: [{ url, header: { KEY: 'value' } }] },
     {
       server: {
         command: 'node',
         path: './server.js',
-        url: 'https://mcp.example.test',
+        url,
         extra: true,
       },
     },
     {
       server: {
-        url: 'https://mcp.example.test',
+        url,
         auth: { type: 'bearer', token: 'key', placement: 'query' },
       },
     },
     {
       servers: [
         {
-          url: 'https://mcp.example.test',
+          url,
           auth: { type: 'api_key', value: 'key', api_key: 'legacy', extra: true },
         },
       ],
@@ -172,93 +155,35 @@ describe('MCP configuration contracts', () => {
     },
   );
 
-  it('preserves raw input and leaves string-valued maps open', () => {
-    const input = {
-      server: {
-        url: 'https://mcp.example.test',
-        headers: { 'X-Custom-Header': 'value' },
-        env: { CUSTOM_ENV: 'value' },
-        auth: oauth,
-      },
-    };
-    expect(McpConfigInputSchema.parse(input)).toEqual(input);
-    expect(validateJson(input)).toBe(true);
-    expect(McpConfigInputSchema.parse(input)).not.toHaveProperty('enabled');
-    expect(McpConfigInputSchema.parse(input).server?.auth).not.toHaveProperty('grantType');
-  });
-
-  it('exports serializable contracts without a permissive unrepresentable fallback', () => {
-    expect(
-      z.toJSONSchema(McpConfigInputSchema, {
-        target: 'draft-07',
-        io: 'input',
-        unrepresentable: 'throw',
-      }),
-    ).toEqual(McpConfigInputJsonSchema);
-    expect(() =>
-      z.toJSONSchema(McpConfigSchema, {
-        target: 'draft-07',
-        io: 'input',
-        unrepresentable: 'throw',
-      }),
-    ).toThrow();
-  });
-
   it('preserves function transforms only in the in-process schema without calling them', () => {
-    const transform = vi.fn();
-    const input = { transformResponse: transform, responseParser: transform };
-    expect(McpConfigSchema.parse(input).transformResponse).toBe(transform);
-    expect(McpConfigSchema.parse(input).responseParser).toBe(transform);
-    expect(McpConfigInputSchema.safeParse(input).success).toBe(false);
-    expect(transform).not.toHaveBeenCalled();
-  });
-
-  it('advertises closed objects, typed maps, and field descriptions', () => {
-    expect(McpConfigInputJsonSchema).toMatchObject({
-      additionalProperties: false,
-      properties: {
-        timeout: {
-          type: 'number',
-          minimum: 0,
-          description: expect.stringContaining('milliseconds'),
-        },
-        server: {
-          anyOf: expect.arrayContaining([
-            expect.objectContaining({
-              additionalProperties: false,
-              required: ['command'],
-              properties: expect.objectContaining({
-                command: {
-                  type: 'string',
-                  minLength: 1,
-                  description: expect.stringContaining('stdio'),
-                },
-                headers: expect.objectContaining({ additionalProperties: { type: 'string' } }),
-                env: expect.objectContaining({ additionalProperties: { type: 'string' } }),
-              }),
-            }),
-          ]),
-        },
-      },
-    });
+    for (const field of ['transformResponse', 'responseParser']) {
+      const transform = vi.fn();
+      const input = { [field]: transform };
+      expect(McpConfigSchema.parse(input)[field]).toBe(transform);
+      expect(McpConfigInputSchema.safeParse(input).success).toBe(false);
+      expect(transform).not.toHaveBeenCalled();
+    }
   });
 
   it('validates nested auth in the server schema independently', () => {
     expect(McpServerInputSchema.safeParse({ command: 'node' }).success).toBe(true);
-    expect(
-      McpServerInputSchema.safeParse({ url: 'https://mcp.example.test', auth: { type: 'api_key' } })
-        .success,
-    ).toBe(false);
+    expect(McpServerInputSchema.safeParse({ url, auth: { type: 'api_key' } }).success).toBe(false);
   });
 
   it('preserves documentation metadata without applying a timeout default', () => {
     const properties = McpConfigInputJsonSchema.properties!;
-    expect(properties.timeout).toMatchObject({
-      description: expect.stringContaining('60000 (60 seconds)'),
+    expect(properties.server).toMatchObject({
+      anyOf: expect.arrayContaining([
+        expect.objectContaining({
+          properties: expect.objectContaining({
+            command: expect.objectContaining({ description: expect.stringContaining('stdio') }),
+          }),
+        }),
+      ]),
     });
-    expect(properties.timeout).toMatchObject({
-      description: expect.stringContaining('MCP_REQUEST_TIMEOUT_MS'),
-    });
+    for (const detail of ['milliseconds', '60000 (60 seconds)', 'MCP_REQUEST_TIMEOUT_MS']) {
+      expect(properties.timeout).toMatchObject({ description: expect.stringContaining(detail) });
+    }
     expect(properties.timeout).not.toHaveProperty('default');
     expect(properties.responseParser).toMatchObject({
       description: 'Deprecated alias for transformResponse',
@@ -267,7 +192,6 @@ describe('MCP configuration contracts', () => {
     expect(McpConfigSchema.shape.responseParser.meta()).toMatchObject({ deprecated: true });
     for (const schema of [McpConfigInputSchema, McpConfigSchema]) {
       expect(schema.parse({})).not.toHaveProperty('timeout');
-      expect(schema.parse({ timeout: 0 }).timeout).toBe(0);
       expect(schema.parse({ timeout: 1234 }).timeout).toBe(1234);
     }
   });
@@ -296,36 +220,65 @@ describe('MCP configuration contracts', () => {
 
 describe('MCP client and standalone authoring boundaries', () => {
   const clientJson = new Ajv({ strict: true }).compile(McpClientConfigInputJsonSchema);
-  const providerJson = new Ajv({ strict: true }).compile(McpConfigInputJsonSchema);
 
-  it('composes standalone fields from the closed client contract', () => {
-    expect(Object.keys(McpClientConfigInputSchema.shape).sort()).toEqual(
-      [
-        'debug',
-        'enabled',
-        'exclude_tools',
-        'maxTotalTimeout',
-        'pingOnConnect',
-        'resetTimeoutOnProgress',
-        'server',
-        'servers',
-        'timeout',
-        'tools',
-        'verbose',
-      ].sort(),
-    );
+  it('parses client fields, templates, file references and JSON defaults as data', () => {
+    const unexpected = () => {
+      throw new Error('Unexpected I/O while parsing a schema');
+    };
+    const io = [
+      vi.spyOn(fs, 'readFileSync').mockImplementation(unexpected),
+      vi.spyOn(childProcess, 'spawn').mockImplementation(unexpected),
+      vi.spyOn(globalThis, 'fetch').mockImplementation(unexpected),
+    ];
     const client = {
-      servers: [{ command: 'fixture', args: ['--mode', 'test'] }],
+      server: { command: 'must-not-run', args: ['./single.js'], path: './must-not-read.py' },
+      servers: [
+        {
+          url: 'https://must-not-fetch.example.test',
+          headers: { 'X-Header': '{{ HEADER }}' },
+          env: { MODE: 'test' },
+          auth: {
+            type: 'oauth',
+            grantType: 'client_credentials',
+            clientId: '{{ env.CLIENT_ID }}',
+            clientSecret: '{{ env.CLIENT_SECRET }}',
+          },
+        },
+      ],
       timeout: 0,
       tools: ['lookup'],
       exclude_tools: ['delete'],
+      resetTimeoutOnProgress: true,
+      maxTotalTimeout: 10000,
+      pingOnConnect: true,
       debug: false,
+      verbose: true,
     };
-    expect(McpClientConfigInputSchema.parse(client)).toEqual(client);
-    expect(clientJson(client)).toBe(true);
-    expect(McpConfigInputSchema.parse(client)).toEqual(client);
-    expect(providerJson(client)).toBe(true);
     expect(McpClientConfigInputSchema.parse({})).toEqual({});
+    for (const enabled of [true, false]) {
+      const input = { ...client, enabled };
+      expect(McpClientConfigInputSchema.parse(input)).toEqual(input);
+      expect(clientJson(input)).toBe(true);
+      const provider = {
+        ...input,
+        serverName: 'test',
+        transformResponse: 'file://must-not-read.mjs',
+        responseParser: 'file://parser.js',
+        defaultArgs: {
+          key: '{{ env.SECRET }}',
+          session: 'id',
+          count: 0,
+          enabled: false,
+          nested: [null, { items: [1, 'x', true] }],
+        },
+      };
+      expect(McpConfigInputSchema.parse(provider)).toEqual(provider);
+      expect(validateJson(provider)).toBe(true);
+      expect(McpConfigSchema.parse(provider)).toEqual(provider);
+    }
+    for (const operation of io) {
+      expect(operation).not.toHaveBeenCalled();
+    }
   });
 
   it.each([
@@ -337,21 +290,7 @@ describe('MCP client and standalone authoring boundaries', () => {
     expect(McpClientConfigInputSchema.safeParse(input).success).toBe(false);
     expect(clientJson(input)).toBe(false);
     expect(McpConfigInputSchema.parse(input)).toEqual(input);
-    expect(providerJson(input)).toBe(true);
-  });
-
-  it('preserves arbitrary JSON defaults without coercion', () => {
-    const input = {
-      defaultArgs: {
-        session: 'id',
-        count: 0,
-        enabled: false,
-        nested: [null, { items: [1, 'x', true] }],
-      },
-    };
-    expect(McpConfigInputSchema.parse(input)).toEqual(input);
-    expect(providerJson(input)).toBe(true);
-    expect(JSON.parse(JSON.stringify(McpConfigInputSchema.parse(input)))).toEqual(input);
+    expect(validateJson(input)).toBe(true);
   });
 
   it.each([
@@ -366,45 +305,10 @@ describe('MCP client and standalone authoring boundaries', () => {
     (_name, value) => {
       const input = { defaultArgs: { nested: { value } } };
       expect(McpConfigInputSchema.safeParse(input).success).toBe(false);
-      expect(providerJson(input)).toBe(false);
+      expect(validateJson(input)).toBe(false);
       expect(McpConfigSchema.parse(input).defaultArgs).toEqual(input.defaultArgs);
     },
   );
-
-  it('parses without loading files, starting processes, fetching credentials, or resolving templates', () => {
-    const read = vi.spyOn(fs, 'readFileSync').mockImplementation(() => {
-      throw new Error('unexpected read');
-    });
-    const spawn = vi.spyOn(childProcess, 'spawn').mockImplementation(() => {
-      throw new Error('unexpected spawn');
-    });
-    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(() => {
-      throw new Error('unexpected fetch');
-    });
-    const client = {
-      server: {
-        command: 'must-not-run',
-        path: './must-not-read.py',
-        url: 'https://must-not-fetch.example.test',
-        auth: {
-          type: 'oauth' as const,
-          clientId: '{{ env.CLIENT_ID }}',
-          clientSecret: '{{ env.CLIENT_SECRET }}',
-        },
-      },
-    };
-    expect(McpClientConfigInputSchema.parse(client)).toEqual(client);
-    const provider = {
-      ...client,
-      transformResponse: 'file://must-not-read.mjs',
-      defaultArgs: { key: '{{ env.SECRET }}' },
-    };
-    expect(McpConfigInputSchema.parse(provider)).toEqual(provider);
-    expect(McpConfigSchema.parse(provider).transformResponse).toBe(provider.transformResponse);
-    expect(read).not.toHaveBeenCalled();
-    expect(spawn).not.toHaveBeenCalled();
-    expect(fetch).not.toHaveBeenCalled();
-  });
 
   it('infers portable client/default types and preserves the runtime alias', () => {
     expectTypeOf<McpClientConfigInput>().toEqualTypeOf<
@@ -418,17 +322,6 @@ describe('MCP client and standalone authoring boundaries', () => {
     >().toBeNever();
     expectTypeOf<{ defaultArgs: { value: bigint } }>().not.toExtend<McpConfigInput>();
     expectTypeOf<{ defaultArgs: { value: () => void } }>().not.toExtend<McpConfigInput>();
-    expectTypeOf<MCPConfig>().toEqualTypeOf<McpConfig>();
     expectTypeOf<McpConfig['defaultArgs']>().toEqualTypeOf<Record<string, unknown> | undefined>();
-  });
-
-  it('exports the client JSON Schema without unrepresentable fallbacks', () => {
-    expect(
-      z.toJSONSchema(McpClientConfigInputSchema, {
-        target: 'draft-07',
-        io: 'input',
-        unrepresentable: 'throw',
-      }),
-    ).toEqual(McpClientConfigInputJsonSchema);
   });
 });

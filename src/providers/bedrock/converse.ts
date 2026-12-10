@@ -37,8 +37,19 @@ import {
 import { MCPClient } from '../mcp/client';
 import { getMcpErrorMessage, isMcpErrorResult, normalizeMcpToolContent } from '../mcp/util';
 import { providerRegistry } from '../providerRegistry';
-import { isOpenAIToolChoice, type OpenAIToolChoice, openaiToolChoiceToBedrock } from '../shared';
+import {
+  isOpenAIToolChoice,
+  type OpenAIToolChoice,
+  openaiToolChoiceToBedrock,
+  shouldBustProviderCache,
+} from '../shared';
 import { AwsBedrockGenericProvider, type BedrockOptions, createBedrockCacheKeyHash } from './base';
+import { prepareClientForCache } from './cacheIdentity';
+import {
+  applyNovaConverseReasoning,
+  type NovaReasoningConfig,
+  resolveNovaConverseReasoning,
+} from './novaReasoning';
 import {
   calculateBedrockCost,
   getBedrockRuntimeBillingRegion,
@@ -96,12 +107,7 @@ export interface BedrockConverseOptions
   thinking?: ClaudeThinkingConfig;
 
   // Reasoning configuration (Amazon Nova 2 models)
-  // Note: When reasoning is enabled, temperature/topP/topK must NOT be set
-  // When maxReasoningEffort is 'high', maxTokens must also NOT be set
-  reasoningConfig?: {
-    type: 'enabled' | 'disabled';
-    maxReasoningEffort?: 'low' | 'medium' | 'high';
-  };
+  reasoningConfig?: NovaReasoningConfig;
 
   // Performance configuration
   performanceConfig?: {
@@ -226,7 +232,7 @@ function transformMCPToolsToBedrockConverse(tools: MCPTool[]): BedrockConverseTo
     result.push({
       toolSpec: {
         name: tool.name,
-        description: tool.description,
+        ...(tool.description?.trim() ? { description: tool.description } : {}),
         inputSchema: {
           json: {
             type: 'object',
@@ -291,6 +297,27 @@ function hasUsableMCPServer(mcp: MCPConfig | undefined): boolean {
     return true;
   }
   return Boolean(mcp.servers?.some(isMCPServerConfigured));
+}
+
+function converseError(err: unknown) {
+  const errorMessage = (err as Error | undefined)?.message || String(err);
+  logger.error('Bedrock Converse API error', { error: errorMessage });
+
+  // Provide helpful error messages for common issues
+  if (errorMessage.includes('ValidationException')) {
+    return {
+      error: `Bedrock Converse API validation error: ${errorMessage}. Check that your model supports the Converse API and all parameters are valid.`,
+    };
+  }
+  if (errorMessage.includes('AccessDeniedException')) {
+    return {
+      error: `Bedrock access denied: ${errorMessage}. Ensure you have bedrock:InvokeModel permission and model access is enabled.`,
+    };
+  }
+
+  return {
+    error: `Bedrock Converse API error: ${errorMessage}`,
+  };
 }
 
 function joinMcpErrors(errors: string[]): string | undefined {
@@ -678,6 +705,12 @@ function extractTextFromContentBlocks(
   return parts.join('\n\n');
 }
 
+function getConverseGuardrailMetadata(stopReason?: string) {
+  return stopReason === 'guardrail_intervened'
+    ? { guardrails: { flagged: true, reason: stopReason } }
+    : {};
+}
+
 /**
  * AWS Bedrock Converse API Provider
  */
@@ -821,18 +854,7 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
     });
   }
 
-  /**
-   * Build the inference configuration from options
-   *
-   * Handles Amazon Nova 2 reasoning constraints:
-   * - When reasoningConfig.type === 'enabled': temperature/topP must NOT be set
-   * - When maxReasoningEffort === 'high': maxTokens must also NOT be set
-   */
   private buildInferenceConfig(): InferenceConfiguration | undefined {
-    // Check reasoning mode constraints for Nova 2 models
-    const reasoningEnabled = this.config.reasoningConfig?.type === 'enabled';
-    const isHighEffort = this.config.reasoningConfig?.maxReasoningEffort === 'high';
-
     // Get potential values
     const maxTokensValue =
       this.config.maxTokens ??
@@ -857,17 +879,15 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       }
     }
 
-    // Apply reasoning constraints:
-    // - maxTokens: only include if NOT (reasoning enabled AND high effort)
-    // - temperature/topP: only include if reasoning is NOT enabled
-    const maxTokens = reasoningEnabled && isHighEffort ? undefined : maxTokensValue;
+    const { highEffort, omitSampling } = resolveNovaConverseReasoning(this.modelName, this.config);
+    const maxTokens = highEffort ? undefined : maxTokensValue;
     // Newer Claude models deprecate manual sampling controls at the model
     // level — a request that pins `temperature` or `topP` on Bedrock returns
     // ValidationException. Drop both regardless of where they came from (config
     // or AWS_BEDROCK_TEMPERATURE / AWS_BEDROCK_TOP_P).
     const samplingParamsDeprecated = isSamplingParamsDeprecatedClaudeModel(this.modelName);
-    let temperature = reasoningEnabled || samplingParamsDeprecated ? undefined : temperatureValue;
-    let topP = reasoningEnabled || samplingParamsDeprecated ? undefined : topPValue;
+    let temperature = omitSampling || samplingParamsDeprecated ? undefined : temperatureValue;
+    let topP = omitSampling || samplingParamsDeprecated ? undefined : topPValue;
     // Converse relays Claude's own rules as ValidationExceptions: no temperature with topP,
     // and with extended thinking no temperature and a topP of at least 0.95. Other model
     // families accept both, so only Claude models go through the shared resolver.
@@ -993,16 +1013,16 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
   /**
    * Build the guardrail configuration
    */
-  private buildGuardrailConfig(): GuardrailConfiguration | undefined {
-    if (!this.config.guardrailIdentifier) {
+  private buildGuardrailConfig(overrides?: BedrockOptions): GuardrailConfiguration | undefined {
+    const { guardrailIdentifier, guardrailVersion, trace } = this.getGuardrailSettings(overrides);
+    if (!guardrailIdentifier) {
       return undefined;
     }
 
     return {
-      // YAML can deserialize unquoted guardrail values as numbers despite their TypeScript types.
-      guardrailIdentifier: String(this.config.guardrailIdentifier as unknown),
-      guardrailVersion: String((this.config.guardrailVersion || 'DRAFT') as unknown),
-      ...(this.config.trace ? { trace: this.config.trace as GuardrailTrace } : {}),
+      guardrailIdentifier,
+      guardrailVersion: guardrailVersion ?? 'DRAFT',
+      ...(trace ? { trace: trace.toLowerCase() as GuardrailTrace } : {}),
     };
   }
 
@@ -1052,10 +1072,7 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       }
     }
 
-    // Add reasoning configuration for Amazon Nova 2 models
-    if (this.config.reasoningConfig) {
-      fields.reasoningConfig = this.config.reasoningConfig;
-    }
+    applyNovaConverseReasoning(fields, resolveNovaConverseReasoning(this.modelName, this.config));
 
     return Object.keys(fields).length > 0 ? (fields as DocumentType) : undefined;
   }
@@ -1168,7 +1185,7 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       context?.prompt?.config as Partial<BedrockConverseOptions> | undefined,
     );
     const toolsDisabled = this.isRequestToolsDisabled(context);
-    const guardrailConfig = this.buildGuardrailConfig();
+    const guardrailConfig = this.buildGuardrailConfig(context?.prompt?.config);
     const additionalModelRequestFields = this.buildAdditionalModelRequestFields();
     const betweenToolsThinking =
       (additionalModelRequestFields as { thinking?: { type?: string } } | undefined)?.thinking
@@ -1200,15 +1217,22 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
     });
 
     // Check cache
-    const cache = await getCache();
+    const store =
+      isCacheEnabled() && !shouldBustProviderCache(context) ? await getCache() : undefined;
     const region = this.getRegion();
+    let prepared;
+    try {
+      prepared = await prepareClientForCache(await this.getBedrockInstance(), store);
+    } catch (err) {
+      return converseError(err);
+    }
+    const { client, cache } = prepared;
     const cacheKey = `bedrock:converse:${this.modelName}:${region}:${createBedrockCacheKeyHash({
-      config: this.config,
       params: converseInput,
       region,
     })}`;
 
-    if (isCacheEnabled()) {
+    if (cache) {
       const cachedResponse = await cache.get(cacheKey);
       if (cachedResponse) {
         logger.debug('Returning cached response');
@@ -1218,38 +1242,18 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       }
     }
 
-    // Make the API call
     let response: ConverseCommandOutput;
     try {
-      const bedrockInstance = await this.getBedrockInstance();
-
       // Import and use ConverseCommand
       const { ConverseCommand } = await import('@aws-sdk/client-bedrock-runtime');
       const command = new ConverseCommand(converseInput);
-      response = await bedrockInstance.send(command);
-    } catch (err: any) {
-      const errorMessage = err?.message || String(err);
-      logger.error('Bedrock Converse API error', { error: errorMessage });
-
-      // Provide helpful error messages for common issues
-      if (errorMessage.includes('ValidationException')) {
-        return {
-          error: `Bedrock Converse API validation error: ${errorMessage}. Check that your model supports the Converse API and all parameters are valid.`,
-        };
-      }
-      if (errorMessage.includes('AccessDeniedException')) {
-        return {
-          error: `Bedrock access denied: ${errorMessage}. Ensure you have bedrock:InvokeModel permission and model access is enabled.`,
-        };
-      }
-
-      return {
-        error: `Bedrock Converse API error: ${errorMessage}`,
-      };
+      response = await client.send(command);
+    } catch (err) {
+      return converseError(err);
     }
 
     // Cache the response
-    if (isCacheEnabled()) {
+    if (cache && isCacheEnabled()) {
       try {
         await cache.set(cacheKey, JSON.stringify(response));
       } catch (err) {
@@ -1490,12 +1494,6 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       metadata.trace = response.trace;
     }
 
-    // Check for guardrail intervention
-    const guardrails =
-      response.stopReason === 'guardrail_intervened'
-        ? { flagged: true, reason: 'guardrail_intervened' }
-        : undefined;
-
     // Check for malformed output stop reasons (added in AWS SDK 3.943.0)
     let malformedError: string | undefined;
     if (response.stopReason === 'malformed_model_output') {
@@ -1615,7 +1613,7 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
         tokenUsage,
         ...(cost === undefined ? {} : { cost }),
         ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
-        ...(guardrails ? { guardrails } : {}),
+        ...getConverseGuardrailMetadata(response.stopReason),
         ...(error ? { error } : {}),
       };
     }
@@ -1629,7 +1627,7 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       tokenUsage,
       ...(cost === undefined ? {} : { cost }),
       ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
-      ...(guardrails ? { guardrails } : {}),
+      ...getConverseGuardrailMetadata(response.stopReason),
       ...(malformedError ? { error: malformedError } : {}),
     };
   }
@@ -1669,7 +1667,7 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       context?.prompt?.config as Partial<BedrockConverseOptions> | undefined,
     );
     const toolsDisabled = this.isRequestToolsDisabled(context);
-    const guardrailConfig = this.buildGuardrailConfig();
+    const guardrailConfig = this.buildGuardrailConfig(context?.prompt?.config);
     const additionalModelRequestFields = this.buildAdditionalModelRequestFields();
     const performanceConfig = this.buildPerformanceConfig();
     const serviceTier = this.buildServiceTier();
@@ -1830,6 +1828,7 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       return {
         output: finalOutput,
         tokenUsage,
+        ...getConverseGuardrailMetadata(stopReason),
         ...(cost === undefined ? {} : { cost }),
         ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
         ...(error ? { error } : {}),

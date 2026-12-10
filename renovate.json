@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["local>promptfoo/renovate-config"],
+  "extends": ["local>promptfoo/renovate-config", "customManagers:githubActionsVersions"],
   "rebaseWhen": "behind-base-branch",
   "separateMajorMinor": true,
   "rangeStrategy": "auto",
@@ -16,7 +16,32 @@
       "before 3am on the 15th day of the month"
     ]
   },
-  "ignorePaths": ["examples/**/go.mod", "test/**/go.mod"],
+  "ignorePaths": ["test/**/go.mod"],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": [".github/workflows/docker.yml"],
+      "datasourceTemplate": "docker",
+      "matchStrings": [
+        "SYFT_IMAGE: (?<depName>ghcr.io/anchore/syft):(?<currentValue>v[\\d.]+)@(?<currentDigest>sha256:[0-9a-f]{64})"
+      ]
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["examples/redteam-api-top-10/app/mcp_client.py"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>npm|pypi) depName=(?<depName>\\S+)\\s+\\w+_VERSION\\s*=\\s*[\"'](?<currentValue>[^\"']+)[\"']"
+      ]
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["examples/claude-agent-sdk/mcp/promptfooconfig.yaml"],
+      "datasourceTemplate": "npm",
+      "matchStrings": [
+        "[\"'](?<depName>@h1deya/mcp-server-weather)@(?<currentValue>\\d+\\.\\d+\\.\\d+)[\"']"
+      ]
+    }
+  ],
   "customDatasources": {
     "promptfoo-agents": {
       "defaultRegistryUrlTemplate": "https://registry.npmjs.org/promptfoo",
@@ -64,12 +89,12 @@
     },
     {
       "description": "Group @inquirer packages together",
-      "matchPackagePatterns": ["^@inquirer/"],
+      "matchPackageNames": ["@inquirer/*"],
       "groupName": "@inquirer packages"
     },
     {
       "description": "Group Anthropic packages together across all dependency types",
-      "matchPackagePatterns": ["^@anthropic-ai/"],
+      "matchPackageNames": ["@anthropic-ai/*"],
       "matchDepTypes": [
         "dependencies",
         "devDependencies",
@@ -80,7 +105,7 @@
     },
     {
       "description": "Group AWS SDK packages together across all dependency types",
-      "matchPackagePatterns": ["^@aws-sdk/", "^@smithy/"],
+      "matchPackageNames": ["@aws-sdk/*", "@smithy/*"],
       "matchDepTypes": [
         "dependencies",
         "devDependencies",
@@ -91,7 +116,7 @@
     },
     {
       "description": "Group Azure packages together across all dependency types",
-      "matchPackagePatterns": ["^@azure/"],
+      "matchPackageNames": ["@azure/*"],
       "matchDepTypes": [
         "dependencies",
         "devDependencies",
@@ -102,12 +127,12 @@
     },
     {
       "description": "Group Storybook monorepo packages together",
-      "matchPackagePatterns": ["^@storybook/", "^storybook$", "^@chromatic-com/storybook"],
+      "matchPackageNames": ["@storybook/*", "storybook", "@chromatic-com/storybook*"],
       "groupName": "Storybook monorepo"
     },
     {
       "description": "Group Docusaurus packages together",
-      "matchPackagePatterns": ["^@docusaurus/"],
+      "matchPackageNames": ["@docusaurus/*"],
       "groupName": "Docusaurus packages"
     },
     {
@@ -135,7 +160,7 @@
     },
     {
       "description": "Group GitHub Actions packages together",
-      "matchPackagePatterns": ["^@actions/"],
+      "matchPackageNames": ["@actions/*"],
       "groupName": "GitHub Actions"
     },
     {
@@ -147,7 +172,7 @@
     },
     {
       "description": "Group IBM packages together across all dependency types",
-      "matchPackagePatterns": ["^@ibm-cloud/", "^ibm-cloud-sdk-core$"],
+      "matchPackageNames": ["@ibm-cloud/*", "ibm-cloud-sdk-core"],
       "matchDepTypes": [
         "dependencies",
         "devDependencies",
@@ -163,17 +188,17 @@
     },
     {
       "description": "Group MUI packages together",
-      "matchPackagePatterns": ["^@mui/", "^@emotion/"],
+      "matchPackageNames": ["@mui/*", "@emotion/*"],
       "groupName": "MUI packages"
     },
     {
       "description": "Group Octokit packages together",
-      "matchPackagePatterns": ["^@octokit/"],
+      "matchPackageNames": ["@octokit/*"],
       "groupName": "Octokit"
     },
     {
       "description": "Group OpenAI packages together across all dependency types",
-      "matchPackagePatterns": ["^@openai/", "^openai$"],
+      "matchPackageNames": ["@openai/*", "openai"],
       "matchDepTypes": [
         "dependencies",
         "devDependencies",
@@ -184,7 +209,7 @@
     },
     {
       "description": "Group fal.ai packages together across all dependency types",
-      "matchPackagePatterns": ["^@fal-ai/"],
+      "matchPackageNames": ["@fal-ai/*"],
       "matchDepTypes": [
         "dependencies",
         "devDependencies",
@@ -195,7 +220,7 @@
     },
     {
       "description": "Group langfuse packages together across all dependency types",
-      "matchPackagePatterns": ["^langfuse$"],
+      "matchPackageNames": ["langfuse"],
       "matchDepTypes": [
         "dependencies",
         "devDependencies",
@@ -206,7 +231,7 @@
     },
     {
       "description": "Group PostHog packages together across all dependency types",
-      "matchPackagePatterns": ["^posthog-"],
+      "matchPackageNames": ["posthog-*"],
       "matchDepTypes": [
         "dependencies",
         "devDependencies",
@@ -217,17 +242,17 @@
     },
     {
       "description": "Group OpenTelemetry packages together",
-      "matchPackagePatterns": ["^@opentelemetry/"],
+      "matchPackageNames": ["@opentelemetry/*"],
       "groupName": "OpenTelemetry"
     },
     {
       "description": "Group SWC packages together",
-      "matchPackagePatterns": ["^@swc/"],
+      "matchPackageNames": ["@swc/*"],
       "groupName": "SWC"
     },
     {
       "description": "Group TanStack packages together",
-      "matchPackagePatterns": ["^@tanstack/"],
+      "matchPackageNames": ["@tanstack/*"],
       "groupName": "TanStack packages"
     },
     {
@@ -237,12 +262,12 @@
     },
     {
       "description": "Group Testing Library packages together",
-      "matchPackagePatterns": ["^@testing-library/"],
+      "matchPackageNames": ["@testing-library/*"],
       "groupName": "Testing Library packages"
     },
     {
       "description": "Group Vitest packages together",
-      "matchPackagePatterns": ["^vitest$", "^@vitest/"],
+      "matchPackageNames": ["vitest", "@vitest/*"],
       "groupName": "Vitest"
     },
     {
@@ -252,7 +277,7 @@
     },
     {
       "description": "Keep Playwright packages in sync across all dependency types",
-      "matchPackagePatterns": ["^@playwright/", "^playwright$", "^playwright-"],
+      "matchPackageNames": ["@playwright/*", "playwright", "playwright-*"],
       "matchDepTypes": [
         "dependencies",
         "devDependencies",
@@ -263,7 +288,7 @@
     },
     {
       "description": "Keep React packages in sync",
-      "matchPackageNames": ["react", "react-dom", "@types/react", "@types/react-dom"],
+      "matchPackageNames": ["react", "react-dom", "react-is", "@types/react", "@types/react-dom"],
       "groupName": "React"
     },
     {
@@ -288,8 +313,8 @@
       "groupName": "dedent"
     },
     {
-      "description": "Group all @types packages together",
-      "matchPackagePatterns": ["^@types/"],
+      "description": "Group type definitions weekly, keeping React types with their runtimes",
+      "matchPackageNames": ["@types/*", "!@types/react", "!@types/react-dom"],
       "groupName": "Type definitions",
       "schedule": ["before 6am on Monday"]
     },
@@ -300,41 +325,34 @@
       "groupName": "ModelAudit schema generator"
     },
     {
-      "description": "ModelAudit schema generator: only modelaudit (the top-level package) drives updates. Its transitive pins (pydantic, pydantic-core, and typing helpers) are a matched set that must move together — pydantic enforces an exact pydantic-core pair at import time, and pydantic-core releases ahead of pydantic stable — so an independent bump of any one creates an incompatible pair. They are refreshed by regenerating the schema when modelaudit bumps.",
+      "description": "Only ModelAudit drives schema updates. Regenerate its transitive pins together to preserve exact pairs such as pydantic and pydantic-core.",
       "matchManagers": ["pip_requirements"],
       "matchFileNames": ["scripts/modelaudit_schema_requirements.txt"],
-      "matchPackageNames": [
-        "pydantic",
-        "pydantic-core",
-        "annotated-types",
-        "typing-extensions",
-        "typing-inspection"
-      ],
+      "matchPackageNames": ["!modelaudit"],
       "enabled": false
     },
     {
-      "description": "LLM provider packages: frequent updates with a ten-day stabilization window",
-      "matchPackagePatterns": [
-        "^@anthropic-ai/",
-        "^@aws-sdk/client-bedrock",
-        "^@aws-sdk/client-sagemaker",
-        "^@azure/ai-",
-        "^@azure/openai",
-        "^@fal-ai/",
-        "^@ibm-cloud/watsonx",
-        "^@modelcontextprotocol/",
-        "^@openai/",
-        "^google-auth-library$",
-        "^langfuse$",
-        "^openai$"
+      "description": "Propose LLM provider package updates on weekdays",
+      "matchPackageNames": [
+        "@anthropic-ai/*",
+        "@aws-sdk/client-bedrock*",
+        "@aws-sdk/client-sagemaker*",
+        "@azure/ai-*",
+        "@azure/openai*",
+        "@fal-ai/*",
+        "@ibm-cloud/watsonx*",
+        "@modelcontextprotocol/*",
+        "@openai/*",
+        "google-auth-library",
+        "langfuse",
+        "openai"
       ],
       "schedule": ["every weekday"],
-      "rangeStrategy": "bump",
-      "minimumReleaseAge": "10 days"
+      "rangeStrategy": "bump"
     },
     {
-      "description": "All npm packages: wait 10 days, a buffer above the 7-day Socket minimum release age floor",
-      "matchDatasources": ["npm"],
+      "description": "Wait 10 days for npm and Go module releases, above the 7-day Socket floor",
+      "matchDatasources": ["npm", "go"],
       "minimumReleaseAge": "10 days"
     },
     {
@@ -351,22 +369,16 @@
       "rangeStrategy": "replace"
     },
     {
-      "description": "@opencode-ai/sdk: weekly updates to reduce noise from daily releases",
-      "matchPackageNames": ["@opencode-ai/sdk"],
-      "schedule": ["before 6am on Monday"],
-      "minimumReleaseAge": "10 days"
-    },
-    {
-      "description": "AWS SDK packages: weekly updates to reduce noise",
-      "matchPackagePatterns": ["^@aws-sdk/", "^@smithy/"],
-      "schedule": ["before 6am on Monday"],
-      "minimumReleaseAge": "10 days"
-    },
-    {
-      "description": "Biome: weekly updates",
-      "matchPackageNames": ["@biomejs/biome"],
-      "schedule": ["before 6am on Monday"],
-      "minimumReleaseAge": "10 days"
+      "description": "Limit frequently released SDKs and dev tools to weekly updates",
+      "matchPackageNames": [
+        "@opencode-ai/sdk",
+        "@aws-sdk/*",
+        "@smithy/*",
+        "@biomejs/biome",
+        "hono",
+        "knip"
+      ],
+      "schedule": ["before 6am on Monday"]
     },
     {
       "description": "Hold Knip below 6.28 until existing public barrel re-exports have been audited; 6.28 changed ignoreExportsUsedInFile and flags 130 established exports",
@@ -374,71 +386,42 @@
       "allowedVersions": "<6.28.0"
     },
     {
-      "description": "Dev tooling: weekly updates (low urgency)",
-      "matchPackageNames": ["hono", "knip"],
-      "schedule": ["before 6am on Monday"],
-      "minimumReleaseAge": "10 days"
-    },
-    {
-      "description": "motion: monthly updates (animation library, low urgency)",
-      "matchPackageNames": ["motion"],
-      "schedule": ["before 6am on the first day of the month"],
-      "minimumReleaseAge": "10 days"
-    },
-    {
-      "description": "satori: monthly updates to reduce noise from frequent patch releases",
-      "matchPackageNames": ["satori"],
-      "schedule": ["before 6am on the first day of the month"],
-      "minimumReleaseAge": "10 days"
+      "description": "Update animation, image and CI tooling monthly",
+      "matchPackageNames": ["motion", "satori", "renovate", "wrangler"],
+      "schedule": ["before 6am on the first day of the month"]
     },
     {
       "description": "Vercel AI SDK: monthly updates to reduce noise from frequent patch releases",
       "matchPackageNames": ["ai"],
       "groupName": "Vercel AI SDK",
       "schedule": ["before 6am on the first day of the month"],
-      "rangeStrategy": "bump",
-      "minimumReleaseAge": "10 days"
+      "rangeStrategy": "bump"
     },
     {
-      "description": "Storybook: monthly updates to reduce noise from frequent patch releases",
-      "matchPackagePatterns": ["^@storybook/", "^storybook$", "^@chromatic-com/storybook"],
+      "description": "Bump frequently released packages monthly, preserving their individual groups",
+      "matchPackageNames": [
+        "@storybook/*",
+        "storybook",
+        "@chromatic-com/storybook*",
+        "posthog-*",
+        "undici",
+        "postcss",
+        "fast-xml-parser"
+      ],
       "schedule": ["before 6am on the first day of the month"],
-      "rangeStrategy": "bump",
-      "minimumReleaseAge": "10 days"
+      "rangeStrategy": "bump"
     },
     {
-      "description": "PostHog packages: monthly updates to reduce noise from frequent patch releases",
-      "matchPackagePatterns": ["^posthog-"],
-      "schedule": ["before 6am on the first day of the month"],
-      "rangeStrategy": "bump",
-      "minimumReleaseAge": "10 days"
-    },
-    {
-      "description": "undici: monthly updates to reduce noise",
-      "matchPackageNames": ["undici"],
-      "schedule": ["before 6am on the first day of the month"],
-      "rangeStrategy": "bump",
-      "minimumReleaseAge": "10 days"
-    },
-    {
-      "description": "postcss: monthly updates to reduce noise from frequent patch releases",
-      "matchPackageNames": ["postcss"],
-      "schedule": ["before 6am on the first day of the month"],
-      "rangeStrategy": "bump",
-      "minimumReleaseAge": "10 days"
-    },
-    {
-      "description": "fast-xml-parser: monthly updates to reduce noise from frequent patch releases",
-      "matchPackageNames": ["fast-xml-parser"],
-      "schedule": ["before 6am on the first day of the month"],
-      "rangeStrategy": "bump",
-      "minimumReleaseAge": "10 days"
-    },
-    {
-      "description": "Update Python dependencies monthly in separate branches for each example",
-      "matchManagers": ["pip_requirements", "pep621", "poetry"],
-      "matchFileNames": ["examples/**/requirements*.txt", "examples/**/pyproject.toml"],
+      "description": "Propose monthly updates for Python packages and MCP server pins per example. Adversarial tools require manual updates.",
+      "matchManagers": ["pip_requirements", "pep621", "poetry", "custom.regex"],
+      "matchFileNames": [
+        "examples/**/requirements*.txt",
+        "examples/**/pyproject.toml",
+        "examples/redteam-api-top-10/app/mcp_client.py",
+        "examples/claude-agent-sdk/mcp/promptfooconfig.yaml"
+      ],
       "additionalBranchPrefix": "{{packageFileDir}}-",
+      "automerge": false,
       "groupName": null,
       "rangeStrategy": "bump",
       "schedule": ["before 6am on the first day of the month"],
@@ -461,6 +444,29 @@
       "matchFileNames": ["examples/**/pyproject.toml"],
       "matchDepTypes": ["requires-python"],
       "enabled": false
+    },
+    {
+      "description": "Update example Go modules monthly within the supported Go version",
+      "matchManagers": ["gomod"],
+      "matchFileNames": ["examples/**/go.mod"],
+      "matchDepTypes": ["require"],
+      "constraintsFiltering": "strict",
+      "schedule": ["before 6am on the first day of the month"]
+    },
+    {
+      "description": "Review changes to the minimum Go version for examples separately",
+      "matchManagers": ["gomod"],
+      "matchFileNames": ["examples/**/go.mod"],
+      "matchDepTypes": ["golang", "toolchain"],
+      "enabled": false
+    },
+    {
+      "description": "Refresh the chart's first-party image digest weekly to avoid updates on every build",
+      "matchManagers": ["helm-values"],
+      "matchPackageNames": ["ghcr.io/promptfoo/promptfoo"],
+      "matchUpdateTypes": ["digest"],
+      "schedule": ["before 6am on Monday"],
+      "updateNotScheduled": false
     }
   ]
 }
