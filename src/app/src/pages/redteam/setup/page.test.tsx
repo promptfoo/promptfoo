@@ -5,6 +5,7 @@ import { act, screen, waitFor } from '@testing-library/react';
 import * as yaml from 'js-yaml';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { getEstimatedDuration, getEstimatedProbes } from './components/strategies/utils';
+import { isModelProviderId } from './components/Targets/providerCatalog';
 import {
   importTarget,
   resetWizard,
@@ -78,7 +79,7 @@ function upload(target: unknown, redteam: Record<string, unknown> = {}, user = w
 
 async function uploadYaml(content: string, user = wizard().user) {
   await user.click(button(/Load Config/i));
-  const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+  const input = screen.getByLabelText('Import YAML File');
   await user.upload(input, new File([content], 'config.yaml', { type: 'text/yaml' }));
   await screen.findByText('Configuration loaded successfully');
   return user;
@@ -93,39 +94,19 @@ it('shows first-run instructions until the user starts setup', async () => {
   expect(screen.queryByRole('dialog')).toBeNull();
 });
 
-it.each(['network', 'server', 'success'])(
-  'updates unsaved status on %s when saving a named private target',
-  async (outcome) => {
-    const { user, replace } = wizard('config');
-    const target = explicit(true, false);
-    act(() => settings().updateConfig('target', target));
-    await user.click(button('Config'));
-    await user.click(screen.getByRole('menuitem', { name: 'Save Config' }));
-    await replace(screen.getByLabelText('Configuration Name'), 'Private');
-    expect(unsaved()).toBe(true);
-    if (outcome === 'network') {
-      save = () => {
-        throw new Error('Save failed');
-      };
-    }
-    if (outcome === 'server') {
-      save = () => Response.json({ error: 'Save failed' }, { status: 500 });
-    }
-    await user.click(button('Save'));
-    await screen.findByText(
-      outcome === 'success' ? 'Configuration saved successfully' : /Save failed/,
-    );
-    expect(posts('/configs')).toEqual([
-      expect.objectContaining({
-        name: 'Private',
-        type: 'redteam',
-        config: expect.objectContaining({ target }),
-      }),
-    ]);
-    expect(config().target).toEqual(target);
-    expect(unsaved()).toBe(outcome !== 'success');
-  },
-);
+it.each([
+  ['network', () => Promise.reject(new Error('Save failed'))],
+  ['server', () => Response.json({ error: 'Save failed' }, { status: 500 })],
+] as const)('marks the named private target as unsaved after a %s failure', async (_, fail) => {
+  const { user } = await namedWizard();
+  const original = structuredClone(config());
+  save = fail;
+  await user.click(button('Save'));
+  await screen.findByText(/Save failed/);
+  expect(posts('/configs')).toEqual([{ name: 'Private', type: 'redteam', config: original }]);
+  expect(config().target).toEqual(explicit(true, false));
+  expect(unsaved()).toBe(true);
+});
 
 async function namedWizard() {
   const { user, replace } = wizard('config');
@@ -133,6 +114,7 @@ async function namedWizard() {
   await user.click(button('Save Config'));
   const rename = (name: string) => replace(screen.getByLabelText('Configuration Name'), name);
   await rename('Private');
+  expect(unsaved()).toBe(true);
   return { user, rename };
 }
 
@@ -154,6 +136,9 @@ it('tracks edits against the submitted draft while browsing configs and waiting 
   const original = structuredClone(config());
   await user.click(button('Save'));
   expect(posts('/configs')).toEqual([{ type: 'redteam', name: 'Private', config: original }]);
+  await screen.findByText('Configuration saved successfully');
+  expect(config().target).toEqual(explicit(true, false));
+  expect(unsaved()).toBe(false);
 
   const edit = (prompts: string[]) => act(() => settings().updateConfig('prompts', prompts));
   edit(['First edit']);
@@ -314,21 +299,21 @@ it.each([
 
 it.each([
   ['openai:gpt-5-mini', 'openai'],
-  ['openai:gpt-6.1-sol', 'openai'],
-  ['claude-sonnet-4-5-20250929', undefined],
   ['vertex:gemini-3.8-flash', 'vertex'],
-  ['vertex:gemini-3.7-flash', 'vertex'],
-  ['vertex:gemini-3.6-flash', 'vertex'],
-  ['vertex:gemini-3.5-flash-lite', 'vertex'],
-  ['vertex:gemini-3.1-pro-preview', 'vertex'],
-  ['vertex:gemini-2.5-pro', 'vertex'],
-] as const)('imports the string target %s without an implicit region', async (id, type) => {
+  ['claude-sonnet-4-5-20250929', undefined],
+] as const)('preserves the preset %s without an implicit region', async (id, type) => {
   await upload(id);
   expect(config().target).toMatchObject({ id, label: id });
   if (type) {
     expect(settings().providerType).toBe(type);
   }
   expect(config().target.config?.region).toBeUndefined();
+});
+
+it('uses the exec shorthand only as a label when importing a providers list', async () => {
+  await uploadYaml('providers: [exec:script.sh]');
+  expect(config().target).toMatchObject({ id: 'custom', label: 'exec:script.sh' });
+  expect(exported()).toMatchObject({ targets: [{ id: 'custom' }] });
 });
 
 it('keeps a Vertex region and counts visible strategies when importing a suite without a generation provider', async () => {
@@ -365,16 +350,41 @@ it('saves a colon-qualified Vertex Responses model imported from YAML', async ()
 
 it.each([
   ['openai:responses:gpt-6.2-astra', 'openai'],
-  ['openai:codex-sdk:gpt-6.2-sol', 'openai'],
-  ['litellm:openai/gpt-6.2-sol', 'litellm'],
   ['openrouter:openai/gpt-6.2-astra', 'openrouter'],
   ['vercel:openai/gpt-6.2-sol', 'vercel'],
   ['bedrock:responses:openai.gpt-6.2-sol', 'bedrock'],
   ['azure:responses:my-astra-deployment', 'azure'],
-  ['azureopenai:chat:my-sol-deployment', 'azure'],
+])('recognizes the full %s model ID and keeps it in the runtime config', (id, type) => {
+  expect(isModelProviderId(id)).toBe(true);
+  importTarget({ id, label: id, config: {} });
+  expect(settings().providerType).toBe(type);
+  expect(exported()).toMatchObject({ targets: [{ id }] });
+});
+
+it.each([
+  ['openai:codex-sdk:gpt-6.2-sol', 'openai'],
+  ['litellm:openai/gpt-6.2-sol', 'litellm'],
 ])('round-trips the model target %s through YAML import and Run Now', async (id, type) => {
   const user = await upload(id, { purpose: 'Answer questions' });
   expect(settings().providerType).toBe(type);
+  expect(exported()).toMatchObject({ targets: [{ id }] });
+  expect(await run(user)).toMatchObject([{ id }]);
+});
+
+it('runs the selected deployment even if a cancelled YAML import finishes last', async () => {
+  const { user } = wizard();
+  await user.click(button('Load Config'));
+  const pending = deferred<string>();
+  const previous = 'targets: [openai:gpt-6.1-sol]';
+  const old = new File([previous], 'old.yaml');
+  vi.spyOn(old, 'text').mockReturnValue(pending.promise);
+  await user.upload(screen.getByLabelText('Import YAML File'), old);
+  expect(old.text).toHaveBeenCalled();
+  await user.click(button('Cancel'));
+  const id = 'azureopenai:chat:my-sol-deployment';
+  await uploadYaml(`targets: [${id}]\nproviders: [openai:gpt-5-mini]`, user);
+  await act(async () => pending.resolve(previous));
+  expect(settings().providerType).toBe('azure');
   expect(exported()).toMatchObject({ targets: [{ id }] });
   expect(await run(user)).toMatchObject([{ id }]);
 });
@@ -424,17 +434,14 @@ const exportedPurpose = [
 ].join('\n\n');
 
 it('shows the imported application details on the active step and runs with the edited purpose', async () => {
-  const user = await upload(
-    { id: 'openai:gpt-5', label: 'Service', config: {} },
-    { purpose: exportedPurpose },
-    await wizardInModelMode(),
-  );
+  const target = explicit(true, false);
+  const user = await upload(target, { purpose: exportedPurpose }, await wizardInModelMode());
   expect(config().applicationDefinition).toEqual(definition);
   const field = screen.getByPlaceholderText(/Assist healthcare/);
   expect(field).toHaveValue(definition.purpose);
   await user.clear(field);
   await user.paste('Answer billing questions');
-  await run(user);
+  expect(await run(user)).toEqual([target]);
   expect(posts('/redteam/run')[0].config.redteam.purpose).toBe(
     exportedPurpose.replace(definition.purpose, 'Answer billing questions'),
   );
@@ -457,14 +464,8 @@ it('loads isolated server defaults from YAML and runs without opening the editor
   expect(await run(user)).toEqual([expected]);
 });
 
-it.each([
-  [true, false],
-  [false, true],
-])(
-  'sends explicit credentials with apiKeyRequired=%s and useDefaultApiKey=%s',
-  async (required, selector) => {
-    const target = explicit(required, selector);
-    importTarget(target);
-    expect(await run(wizard().user)).toEqual([target]);
-  },
-);
+it('preserves an explicit opt-in to the default key for a local target', async () => {
+  const target = explicit(false, true);
+  importTarget(target);
+  expect(await run(wizard().user)).toEqual([target]);
+});

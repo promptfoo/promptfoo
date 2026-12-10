@@ -1,3 +1,5 @@
+import { createHash } from 'crypto';
+
 import { fetchWithCache } from '../../cache';
 import logger from '../../logger';
 import { getNunjucksEngine } from '../../util/templates';
@@ -162,7 +164,7 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
     }
 
     if (usesGenerateContentApi(this.modelName)) {
-      return this.callGemini(prompt, context);
+      return this.callGemini(prompt, context, options);
     }
 
     // Legacy PaLM API path
@@ -262,7 +264,13 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
   /**
    * Call the Gemini API specifically.
    */
-  async callGemini(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
+  async callGemini(
+    prompt: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
+    const signal = options?.abortSignal;
+    signal?.throwIfAborted();
     const apiKey = this.getApiKey();
     if (!apiKey) {
       throw new Error(
@@ -373,29 +381,64 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
     let responseHeaders: unknown;
     let responseTimestamp: number | undefined;
     try {
-      const endpoint = this.getApiEndpoint(
-        config.streaming === true ? 'streamGenerateContent' : 'generateContent',
+      const apiBase = this.getApiBaseUrl();
+      const interaction = await this.prepareTextInteraction(
+        body,
+        config,
+        apiBase === 'https://generativelanguage.googleapis.com' && !this.config.apiVersion,
+        context,
       );
-      const headers = await this.getAuthHeaders();
-      const authDiscriminator = createAuthCacheDiscriminator(headers);
+      if (interaction && 'error' in interaction) {
+        return interaction;
+      }
+      const endpoint = interaction
+        ? `${apiBase}/v1beta/interactions`
+        : this.getApiEndpoint(
+            config.streaming === true ? 'streamGenerateContent' : 'generateContent',
+          );
+      const headers = { ...(await this.getAuthHeaders()), ...interaction?.headers };
+      const authDiscriminator = interaction ? undefined : createAuthCacheDiscriminator(headers);
+      const requestBody = JSON.stringify(interaction?.body ?? body);
+      const bust = shouldBustProviderCache(context) || !!interaction?.stateful;
+      const cacheOptions =
+        interaction && !bust
+          ? {
+              cacheKey: createHash('sha256')
+                .update(this.getInteractionCacheNamespace(headers))
+                .update(requestBody)
+                .digest('hex'),
+            }
+          : bust;
       const response = await fetchWithCache(
         endpoint,
         {
           method: 'POST',
           headers,
-          body: JSON.stringify(body),
+          signal,
+          body: requestBody,
           ...(authDiscriminator && { _authHash: authDiscriminator }),
         } as RequestInit,
         getRequestTimeoutMs(),
         'json',
-        shouldBustProviderCache(context),
+        cacheOptions,
       );
+      signal?.throwIfAborted();
+      // Cached headers retain the original response date for historical pricing.
+      responseTimestamp = Date.parse(response.headers?.date ?? '');
+      if (interaction) {
+        if (response.status >= 400) {
+          return {
+            error: `Gemini Interactions HTTP ${response.status}: ${JSON.stringify(response.data)}`,
+          };
+        }
+        const result = await interaction.read(response.data, response.headers, responseTimestamp);
+        return withResponseCacheMetadata({ ...result, raw: response.data }, response.cached);
+      }
       data = response.data as GeminiResponseData;
       cached = response.cached;
       responseHeaders = response.headers;
-      // Cached headers retain the original response date for historical pricing.
-      responseTimestamp = Date.parse(response.headers?.date ?? '');
     } catch (err) {
+      signal?.throwIfAborted();
       return {
         error: `API call error: ${String(err)}`,
       };
@@ -663,14 +706,15 @@ export class AIStudioEmbeddingProvider
 const DEFAULT_AI_STUDIO_MODEL = 'gemini-3.8-flash';
 
 export function getGoogleAiStudioProviders(env?: EnvOverrides) {
-  const gradingProvider = new AIStudioChatProvider(DEFAULT_AI_STUDIO_MODEL, { env });
+  const options = { env, preferInteractions: true };
+  const gradingProvider = new AIStudioChatProvider(DEFAULT_AI_STUDIO_MODEL, options);
   return {
     gradingJsonProvider: new AIStudioChatProvider(DEFAULT_AI_STUDIO_MODEL, {
-      env,
+      ...options,
       config: { generationConfig: { response_mime_type: 'application/json' } },
     }),
     gradingProvider,
-    llmRubricProvider: new AIStudioChatProvider(DEFAULT_AI_STUDIO_MODEL, { env }),
+    llmRubricProvider: new AIStudioChatProvider(DEFAULT_AI_STUDIO_MODEL, options),
     suggestionsProvider: gradingProvider,
     synthesizeProvider: gradingProvider,
   };

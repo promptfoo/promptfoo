@@ -62,19 +62,14 @@ const resourceContent = [
 ];
 const handshake = vi.fn();
 const listResources = vi.fn();
+const listTools = vi.fn();
 const servers: Server[] = [];
 
 function createTransport({ command }: { command: string }) {
   const [local, remote] = InMemoryTransport.createLinkedPair();
   const server = new Server({ name: command, version: '1' }, { capabilities: { tools: {} } });
   server.setRequestHandler(ListToolsRequestSchema, () => ({
-    tools: [
-      {
-        name: 'list_resources',
-        description: command,
-        inputSchema: { $schema: 'https://json-schema.org/draft/2020-12/schema', ...resourceSchema },
-      },
-    ],
+    tools: listTools(command),
   }));
   server.setRequestHandler(CallToolRequestSchema, ({ params }) =>
     listResources(command, params.name, params.arguments),
@@ -145,6 +140,16 @@ beforeEach(() => {
   servers.length = 0;
   handshake.mockReset();
   listResources.mockReset().mockResolvedValue({ content: resourceContent });
+  listTools.mockReset().mockImplementation((command: string) => [
+    {
+      name: 'list_resources',
+      description: command,
+      inputSchema: {
+        $schema: 'https://json-schema.org/draft/2020-12/schema',
+        ...resourceSchema,
+      },
+    },
+  ]);
 });
 
 afterEach(async () => {
@@ -1129,6 +1134,63 @@ describe('Converse MCP lifecycle and results', () => {
     expect(servers).toHaveLength(0);
   });
 
+  it('omits blank MCP tool descriptions from Converse toolSpec', async () => {
+    listTools.mockReturnValueOnce([
+      {
+        name: 'ping',
+        inputSchema: { type: 'object', properties: {} },
+      },
+      {
+        name: 'empty_desc',
+        description: '',
+        inputSchema: { type: 'object', properties: {} },
+      },
+      {
+        name: 'health_check',
+        description: '   ',
+        inputSchema: { type: 'object', properties: {} },
+      },
+      {
+        name: 'list_resources',
+        description: 'List available resources',
+        inputSchema: { type: 'object', properties: {} },
+      },
+    ]);
+    const result = await provider({ mcp }).callApi('Check status');
+    expect(result.error).toBeUndefined();
+    const tools = sentBody().toolConfig.tools;
+    expect(tools).toEqual([
+      {
+        toolSpec: {
+          name: 'ping',
+          inputSchema: { json: { type: 'object', properties: {} } },
+        },
+      },
+      {
+        toolSpec: {
+          name: 'empty_desc',
+          inputSchema: { json: { type: 'object', properties: {} } },
+        },
+      },
+      {
+        toolSpec: {
+          name: 'health_check',
+          inputSchema: { json: { type: 'object', properties: {} } },
+        },
+      },
+      {
+        toolSpec: {
+          name: 'list_resources',
+          description: 'List available resources',
+          inputSchema: { json: { type: 'object', properties: {} } },
+        },
+      },
+    ]);
+    for (const tool of tools.slice(0, 3)) {
+      expect(tool.toolSpec).not.toHaveProperty('description');
+    }
+  });
+
   it('serves disabled requests during a partial handshake and after it fails', async ({
     signal,
   }) => {
@@ -1203,6 +1265,17 @@ describe('Converse streaming', () => {
   });
   const toolStop = { messageStop: { stopReason: 'tool_use' } } as const;
   const resourceStart = start(1, 'r', 'list_resources');
+
+  it('applies a prompt guardrail and reports the streamed intervention', async () => {
+    const guardrailConfig = { guardrailIdentifier: 'guard', guardrailVersion: '2' };
+    stream({ messageStop: { stopReason: 'guardrail_intervened' } });
+    const result = await provider().callApiStreaming('Test', {
+      prompt: { raw: 'Test', label: 'Test', config: guardrailConfig },
+      vars: {},
+    });
+    expect(sentBody().guardrailConfig).toEqual(guardrailConfig);
+    expect(result.guardrails).toEqual({ flagged: true, reason: 'guardrail_intervened' });
+  });
 
   it('posts to ConverseStream, joins deltas, and bills mixed TTL usage from the final event', async () => {
     stream(

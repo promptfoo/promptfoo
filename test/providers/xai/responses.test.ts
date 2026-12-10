@@ -4,6 +4,7 @@ import path from 'node:path';
 import { aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import logger from '../../../src/logger';
 import { createXAIResponsesProvider } from '../../../src/providers/xai/responses';
+import { withFetchRetryContext } from '../../../src/util/fetch/retryContext';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
 import { mockHttp } from '../mockHttp';
 import { withCompletedCache, withoutCache } from '../openai/shared';
@@ -584,5 +585,41 @@ describe('streamed xAI Responses', () => {
     const result = await stream(['not-json', '[DONE]']);
     expect(result.error).toContain('xAI streaming response did not include output content');
     expect(result.output).toBeUndefined();
+  });
+});
+
+describe('thrown 502 handling', () => {
+  const genericSuffix = '\n\nIf this persists, verify your API key at https://x.ai/';
+
+  it.each([
+    'Error parsing response from http://localhost:25020/v1/responses: Unexpected token',
+    'Request timed out after 150200 ms',
+    'Request timed out after 502 ms',
+    'Error parsing response from http://localhost/502/v1/responses: HTTP 200 OK',
+    'prompt is too long: 502 tokens',
+    'prompt is too long: 15021 tokens',
+    'request_id: req_a5020f',
+  ])('does not report a bad gateway when "%s" merely contains 502', async (message) => {
+    post.mockRejectedValueOnce(new Error(message));
+
+    const result = await withFetchRetryContext(0, () => provider('grok-4.3').callApi('hello'));
+
+    expect(result.error).toBe(
+      `xAI API error: Request failed after 0 retries: Error: ${message}${genericSuffix}`,
+    );
+  });
+
+  it.each([
+    'Error parsing response from https://api.x.ai/v1/responses: Unexpected token. HTTP 502 Bad Gateway. Received text: Bad Gateway',
+    'HTTP 502',
+    'Request failed with status code 502',
+    'upstream returned 502: retry later',
+    'Bad Gateway',
+  ])('still reports a bad gateway for "%s"', async (message) => {
+    post.mockRejectedValueOnce(new Error(message));
+
+    const result = await withFetchRetryContext(0, () => provider('grok-4.3').callApi('hello'));
+
+    expect(result.error).toContain('502 Bad Gateway - This often indicates an invalid API key.');
   });
 });

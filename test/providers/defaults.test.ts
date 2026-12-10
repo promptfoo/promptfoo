@@ -43,7 +43,7 @@ const roles = [
 const embedding = 'openai:text-embedding-3-large';
 const moderation = 'openai:omni-moderation-latest';
 const googleModel = 'gemini-3.8-flash';
-const google = 'https://generativelanguage.googleapis.com/v1beta/models/';
+const google = 'https://generativelanguage.googleapis.com/v1beta/';
 const openai = 'https://api.openai.com/v1/';
 const azure = {
   AZURE_API_BASE_URL: 'https://azure.example',
@@ -255,12 +255,21 @@ it.each([
     mockProcessEnv({ GEMINI_API_KEY: 'ambient' });
   }
   const p = await defaults(source, { [key]: 'google-key' });
+  const interaction = {
+    status: 'completed',
+    steps: [{ type: 'model_output', content: [{ type: 'text', text: 'done' }] }],
+  };
+  const generated = { candidates: [{ content: { role: 'model', parts: [{ text: 'done' }] } }] };
   for (const role of [...roles, 'llmRubricProvider'] as const) {
-    send.mockResolvedValueOnce(
-      Response.json({ candidates: [{ content: { role: 'model', parts: [{ text: 'done' }] } }] }),
-    );
+    const jsonGrader = role === 'gradingJsonProvider';
+    send.mockResolvedValueOnce(Response.json(jsonGrader ? generated : interaction));
     expect((await p[role]!.callApi('Question')).output).toBe('done');
-    expect(request().url).toBe(google + googleModel + ':generateContent');
+    if (jsonGrader) {
+      expect(request().url).toBe(`${google}models/${googleModel}:generateContent`);
+    } else {
+      expect(request().url).toBe(google + 'interactions');
+      expect(await request().json()).toMatchObject({ model: googleModel });
+    }
     expect(request().headers.get('x-goog-api-key')).toBe('google-key');
   }
   expect(p.embeddingProvider.id()).toBe('vertex:gemini-embedding-001');
@@ -353,7 +362,7 @@ it.each(['scoped', 'process'] as const)(
 );
 
 const ai = { embedding: { values: [3, 4] }, usageMetadata: { promptTokenCount: 7 } };
-const googleEmbed = google + 'gemini-embedding-001:embedContent';
+const googleEmbed = google + 'models/gemini-embedding-001:embedContent';
 const voyage = 'https://api.voyageai.com/v1/embeddings';
 it.each([
   ['scoped', 'GEMINI_API_KEY', googleEmbed, ai],
