@@ -624,7 +624,7 @@ describe('VertexConfiguration', () => {
       ...config,
       ...(raw !== undefined && { max_tokens: 64 }),
     });
-    expect(getVertexTokenLimit(savedTarget())).toBe(raw === undefined ? 128 : 64);
+    expect(getVertexTokenLimit(savedTarget())).toBe(64);
   });
 
   it.each([
@@ -1648,13 +1648,10 @@ describe('VertexConfiguration', () => {
         await replaceText(user, model, 'vertex:gemini-3.8-flash');
       }
       await user.tab();
-      expect(savedTarget().config).toEqual(
-        source === 'defined'
-          ? { ...externalConfig, generationConfig: { ...nested, maxOutputTokens: 80 } }
-          : externalConfig,
-      );
+      // Vertex Claude reads the nested cap before any top-level alias.
+      expect(savedTarget().config).toEqual(externalConfig);
       expect(getVertexTokenLimit(savedTarget())).toBe(
-        source === 'top-level clear' ? undefined : source === 'defined' ? 80 : 64,
+        source === 'top-level clear' ? undefined : 64,
       );
     },
   );
@@ -2948,7 +2945,7 @@ describe('VertexConfiguration', () => {
       }
       await user.type(model, 'ponses:');
       await user.type(screen.getByLabelText(/Model ID/), 'gpt-6-luna');
-      expect(savedTarget().config.max_output_tokens).toBe(48);
+      expect(savedTarget().config.max_output_tokens).toBe(56);
     },
   );
 

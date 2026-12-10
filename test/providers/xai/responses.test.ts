@@ -728,6 +728,7 @@ describe('current Grok shorthand', () => {
         cost: 0,
         tokenUsage: { cached: 15, numRequests: 0, incurredTokenUsage: {} },
       });
+      expect(post).toHaveBeenCalledOnce();
     }));
 
   it.each([
