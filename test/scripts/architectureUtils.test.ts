@@ -14,10 +14,10 @@ import {
   findViolations,
   getLayerForFile,
   getSourceFiles,
-  resolveInternalModule,
   type LayerConfig,
   readEdgeBaseline,
   readLayerConfig,
+  resolveInternalModule,
   scanArchitectureSources,
 } from '../../scripts/architectureUtils';
 import { createTempDir, removeTempDir } from '../util/utils';

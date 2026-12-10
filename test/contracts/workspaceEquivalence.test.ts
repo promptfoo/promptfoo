@@ -19,6 +19,7 @@ import * as workspaceHttpSignature from '../../packages/contracts/src/providerCo
 import * as workspaceHttpTls from '../../packages/contracts/src/providerConfig/httpTls';
 import * as workspaceLiteLLM from '../../packages/contracts/src/providerConfig/litellm';
 import * as workspaceMcp from '../../packages/contracts/src/providerConfig/mcp';
+import * as workspaceOpenAI from '../../packages/contracts/src/providerConfig/openai';
 import * as workspaceProviderShared from '../../packages/contracts/src/providerConfig/shared';
 import * as workspaceVertexResponses from '../../packages/contracts/src/providerConfig/vertexResponses';
 import * as workspaceVertexResponsesModel from '../../packages/contracts/src/providerConfig/vertexResponsesModel';
@@ -50,6 +51,7 @@ import * as contractsHttpSignature from '../../src/contracts/providerConfig/http
 import * as contractsHttpTls from '../../src/contracts/providerConfig/httpTls';
 import * as contractsLiteLLM from '../../src/contracts/providerConfig/litellm';
 import * as contractsMcp from '../../src/contracts/providerConfig/mcp';
+import * as contractsOpenAI from '../../src/contracts/providerConfig/openai';
 import * as contractsProviderShared from '../../src/contracts/providerConfig/shared';
 import * as contractsVertexResponses from '../../src/contracts/providerConfig/vertexResponses';
 import * as contractsVertexResponsesModel from '../../src/contracts/providerConfig/vertexResponsesModel';
@@ -81,6 +83,7 @@ describe('contracts workspace compatibility', () => {
     ['providerConfig/shared', contractsProviderShared, workspaceProviderShared],
     ['index', contractsIndex, workspaceIndex],
     ['providerConfig/mcp', contractsMcp, workspaceMcp],
+    ['providerConfig/openai', contractsOpenAI, workspaceOpenAI],
     ['providerConfig/httpTls', contractsHttpTls, workspaceHttpTls],
     ['providerConfig/httpSignature', contractsHttpSignature, workspaceHttpSignature],
     ['providerConfig/httpMultipart', contractsHttpMultipart, workspaceHttpMultipart],
