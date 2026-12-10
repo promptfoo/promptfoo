@@ -3,6 +3,7 @@ import { devNull } from 'node:os';
 import { NodeHttpHandler } from '@smithy/node-http-handler';
 import { createCache } from 'cache-manager';
 import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runAssertion } from '../../../src/assertions';
 import * as cache from '../../../src/cache';
 import logger from '../../../src/logger';
 import { loadApiProvider } from '../../../src/providers';
@@ -122,6 +123,135 @@ async function request(model: string, config: Record<string, unknown> = {}, prom
   expect(result.error).toBeUndefined();
   return body();
 }
+
+describe('Bedrock Runtime settings', () => {
+  const endpoint = 'https://gateway.example';
+  const policy = { guardrailIdentifier: 'policy', guardrailVersion: 1 };
+
+  it.each(['AWS_ENDPOINT_URL_BEDROCK_RUNTIME', 'AWS_ENDPOINT_URL'])(
+    'requires an explicit HTTP destination when %s would otherwise be ignored',
+    async (key) => {
+      mockProcessEnv({ [key]: endpoint });
+      for (const model of [
+        'anthropic.claude-haiku-4-5',
+        'openai.gpt-oss-20b',
+        'openai.gpt-oss-120b',
+      ]) {
+        await expect(loadApiProvider(`bedrock:${model}`)).rejects.toThrow(
+          'configured AWS Runtime endpoint',
+        );
+        const api = model.startsWith('anthropic.') ? 'messages' : 'responses';
+        await expect(loadApiProvider(`bedrock:${api}:${model}`)).resolves.toBeDefined();
+      }
+      const options = { config: { apiBaseUrl: 'https://proxy.example/anthropic' } };
+      await expect(
+        loadApiProvider('bedrock:anthropic.claude-haiku-4-5', { options }),
+      ).resolves.toBeDefined();
+      mockProcessEnv({ AWS_IGNORE_CONFIGURED_ENDPOINT_URLS: 'true' });
+      await expect(loadApiProvider('bedrock:anthropic.claude-haiku-4-5')).resolves.toBeDefined();
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    'anthropic.claude-haiku-4-5',
+    'openai.gpt-oss-20b',
+    'openai.gpt-oss-120b',
+    'completion:openai.gpt-5.5',
+    'converse:xai.grok-4.3',
+    'messages:anthropic.claude-haiku-4-5',
+    'responses:openai.gpt-oss-120b',
+    'mantle:openai.gpt-oss-20b',
+  ])(
+    'rejects unsupported SDK settings before sending %s to a different destination',
+    async (model) => {
+      const fetch = vi
+        .spyOn(globalThis, 'fetch')
+        .mockRejectedValue(new Error('unexpected request'));
+      const load = (config: Record<string, unknown>) =>
+        loadApiProvider(`bedrock:${model}`, {
+          options: { config: { apiKey: 'fixture', ...config } },
+        });
+      await expect(load({ endpoint, ...policy })).rejects.toThrow(
+        'endpoint, guardrailIdentifier, guardrailVersion',
+      );
+      await expect(load({ endpoint })).rejects.toThrow('endpoint');
+      await expect(load({ endpoint, apiBaseUrl: 'https://other.example' })).rejects.toThrow(
+        'endpoint',
+      );
+      await expect(load(policy)).rejects.toThrow('guardrailIdentifier');
+      await expect(load({ guardrailVersion: 0 })).rejects.toThrow('guardrailVersion');
+      await expect(load({ trace: 'ENABLED' })).rejects.toThrow('trace');
+
+      const client = await load({});
+      await expect(client.callApi('Hi', context(policy))).rejects.toThrow('guardrailIdentifier');
+      await expect(client.callApi('Hi', context({ endpoint }))).rejects.toThrow('endpoint');
+      expect(fetch).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    'completion:anthropic.claude-haiku-4-5',
+    'global.anthropic.claude-haiku-4-5-20251001-v1:0',
+    'openai.gpt-oss-20b-1:0',
+  ])('keeps the proxy, both guardrail headers and intervention verdict for %s', async (model) => {
+    send.mockResolvedValueOnce(
+      reply({
+        content: [{ type: 'text', text: 'blocked' }],
+        ...chatResponse('blocked'),
+        'amazon-bedrock-guardrailAction': 'INTERVENED',
+      }),
+    );
+    const client = await loadApiProvider(`bedrock:${model}`, {
+      options: { config: { endpoint, ...policy, apiKey: 'fixture' } },
+    });
+    const providerResponse = await client.callApi('Hi');
+    expect(send.mock.lastCall![0]).toMatchObject({
+      hostname: 'gateway.example',
+      headers: {
+        'x-amzn-bedrock-guardrailidentifier': 'policy',
+        'x-amzn-bedrock-guardrailversion': '1',
+      },
+    });
+    expect(providerResponse.guardrails).toEqual({ flagged: true });
+    expect(
+      await runAssertion({ assertion: { type: 'guardrails' }, test: {}, providerResponse }),
+    ).toMatchObject({ pass: false, score: 0 });
+  });
+
+  it.each([undefined, 'UNKNOWN'])(
+    'rejects a required InvokeModel check with action %s without caching it',
+    async (action) => {
+      useCache();
+      const client = provider();
+      const payload = {
+        content: [{ type: 'text', text: 'answer' }],
+        usage: { input_tokens: 2, output_tokens: 3 },
+      };
+      send.mockResolvedValueOnce(reply({ ...payload, 'amazon-bedrock-guardrailAction': action }));
+      const providerResponse = await client.callApi('Hi', context(policy));
+      expect(providerResponse.error).toContain('amazon-bedrock-guardrailAction');
+      expect(providerResponse.output).toBeUndefined();
+      expect(providerResponse.tokenUsage).toMatchObject({ prompt: 2, completion: 3 });
+      for (const type of ['guardrails', 'not-guardrails'] as const) {
+        expect(
+          await runAssertion({ assertion: { type }, test: {}, providerResponse }),
+        ).toMatchObject({
+          pass: false,
+          score: 0,
+          reason: expect.stringContaining('required guardrail result'),
+        });
+      }
+      send.mockResolvedValueOnce(reply({ ...payload, 'amazon-bedrock-guardrailAction': 'NONE' }));
+      expect(await client.callApi('Hi', context(policy))).toMatchObject({
+        guardrails: { flagged: false },
+        output: 'answer',
+      });
+      expect(send).toHaveBeenCalledTimes(2);
+    },
+  );
+});
 
 describe('Bedrock InvokeModel', () => {
   it('uses the ambient chain and adaptive retries at the regional endpoint for incomplete credentials', async () => {

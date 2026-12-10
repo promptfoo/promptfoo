@@ -53,6 +53,21 @@ export const awsProviderFactories: ProviderFactory[] = [
 
       const isLegacyType = modelType === 'converse' || modelType === 'completion';
       const bareModelName = splits.slice(1).join(':');
+      // These shorthands moved from the native SDK to Mantle. Its HTTP clients
+      // cannot honor an AWS Runtime endpoint configured in the process environment.
+      if (
+        ['anthropic.claude-haiku-4-5', 'openai.gpt-oss-20b', 'openai.gpt-oss-120b'].includes(
+          bareModelName,
+        ) &&
+        !providerOptions.config?.apiBaseUrl &&
+        process.env.AWS_IGNORE_CONFIGURED_ENDPOINT_URLS !== 'true' &&
+        (process.env.AWS_ENDPOINT_URL_BEDROCK_RUNTIME || process.env.AWS_ENDPOINT_URL)
+      ) {
+        throw new Error(
+          'Automatic Bedrock Mantle routing cannot use the configured AWS Runtime endpoint. ' +
+            'Choose a Runtime model ID or explicitly select a compatible Mantle provider or apiBaseUrl.',
+        );
+      }
       if (textRoute && (bareModelName === 'xai.grok-4.7' || modelName === 'xai.grok-4.7')) {
         throw new Error(
           'Grok 4.7 requires a Bedrock Runtime inference profile. Use ' +
