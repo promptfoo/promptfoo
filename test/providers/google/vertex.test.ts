@@ -372,7 +372,7 @@ describe('Vertex Gemini', () => {
           'https://www.googleapis.com/auth/cloud-platform',
           'https://www.googleapis.com/auth/userinfo.email',
         ],
-        apiHost: 'config.example.com',
+        apiHost: 'config.example.com/',
         region: 'global',
         projectId: 'configured-project',
       },
@@ -747,7 +747,7 @@ describe('Vertex Gemini', () => {
     });
     const proxyProvider = new VertexChatProvider('gemini-pro', {
       config: { region: 'global' },
-      env: { VERTEX_API_HOST: 'vertex-proxy.example.test' },
+      env: { VERTEX_API_HOST: 'vertex-proxy.example.test//' },
     });
 
     reply(geminiText('public'));
@@ -761,7 +761,7 @@ describe('Vertex Gemini', () => {
     expect(send).toHaveBeenCalledTimes(2);
     expect(send.mock.calls.map(([request]) => request.url)).toEqual([
       expect.stringContaining('https://aiplatform.googleapis.com/'),
-      expect.stringContaining('https://vertex-proxy.example.test/'),
+      expect.stringContaining('https://vertex-proxy.example.test/v1'),
     ]);
   });
 
