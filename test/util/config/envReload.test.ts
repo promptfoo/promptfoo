@@ -879,7 +879,7 @@ describe('suite environment loading', () => {
   it('grades recorded model outputs verbatim while leaving normal prompt variables templated', async () => {
     const assertions = path.join(tempDir, 'assertions.yaml');
     const modelOutputs = path.join(tempDir, 'outputs.json');
-    const recorded = 'Hello {{ tags }}!\n';
+    const recorded = 'Hello {{ tags }}! Title: {{ env.REPORT_LABEL }}\n';
     writeFiles({
       'assertions.yaml': dump([
         {
@@ -891,8 +891,9 @@ describe('suite environment loading', () => {
     });
 
     const initial = await resolveConfigs({ assertions, modelOutputs }, {});
-    const replay = await reloadSnapshot(
-      sanitizeConfigForOutput(initial.config, { shouldStripMetadata: true }),
+    const saved = sanitizeConfigForOutput(initial.config, { shouldStripMetadata: true });
+    const replay = await load(
+      writeConfig('offline-replay', { ...saved, env: { REPORT_LABEL: 'December report' } }),
     );
     for (const { config, testSuite } of [initial, replay]) {
       const offline = await evaluateResolved(testSuite, new Eval(config), { cache: false });
