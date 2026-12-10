@@ -244,14 +244,16 @@ describe('runEval', () => {
   );
 
   it.each([
-    { native: '', expected: '' },
-    { native: undefined, expected: 'Display text' },
+    { native: '', output: 'Display text', expected: '' },
+    { native: undefined, output: 'Display text', expected: 'Display text' },
+    { native: undefined, output: false, expected: false },
+    { native: undefined, output: 0, expected: 0 },
   ])(
     'honors explicit empty conversation output and legacy fallback: %j',
-    async ({ native, expected }) => {
+    async ({ native, output, expected }) => {
       const conversations: EvalConversations = {};
       const provider = createMockProvider({
-        response: { output: 'Display text', conversationOutput: native },
+        response: { output, conversationOutput: native },
       });
       const result = await runRow({
         provider,

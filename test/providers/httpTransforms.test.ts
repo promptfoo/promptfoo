@@ -99,3 +99,14 @@ describe('request transforms', () => {
     await expect(transform('q', {})).rejects.toThrow('Failed to transform request');
   });
 });
+
+it.each([
+  { name: 'false', value: false },
+  { name: 'zero', value: 0 },
+  { name: 'an empty string', value: '' },
+])('should preserve parsed JSON $name when no parser is provided', async ({ value }) => {
+  const parser = await createTransformResponse(undefined);
+  const result = parser(value, JSON.stringify(value));
+
+  expect(result.output).toBe(value);
+});

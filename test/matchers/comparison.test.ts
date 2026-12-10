@@ -26,7 +26,15 @@ it('accepts a multi-digit verdict and keeps cached usage on every candidate', as
     });
   }
 });
-it.each(['no verdict', '2'])(
+it.each([0, 1])('accepts a JSON number as candidate index %i', async (output) => {
+  const grades = await compare({ output });
+  expect(grades.map((g) => g.pass)).toEqual([output === 0, output === 1]);
+});
+it('does not select the first candidate on a provider error with a zero output', async () => {
+  const grades = await compare({ error: 'offline', output: 0 });
+  expect(grades.every((g) => !g.pass && g.reason === 'offline')).toBe(true);
+});
+it.each(['no verdict', '2', 2, -1, 0.5])(
   'produces independent failed grades for %s with cached usage',
   async (output) => {
     const [one, two] = await compare({ output, cached: true, tokenUsage });
