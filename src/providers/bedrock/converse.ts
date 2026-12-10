@@ -30,7 +30,7 @@ import {
   normalizeClaudeThinkingConfig,
   resolveClaudeSamplingParams,
 } from '../anthropic/util';
-import { finishReasonFields } from '../finishReason';
+import { getFinishFields } from '../finishReason';
 import {
   executeProviderFunctionCallback,
   loadProviderCallbackFromFileUrl,
@@ -38,18 +38,30 @@ import {
 import { MCPClient } from '../mcp/client';
 import { getMcpErrorMessage, isMcpErrorResult, normalizeMcpToolContent } from '../mcp/util';
 import { providerRegistry } from '../providerRegistry';
-import { isOpenAIToolChoice, type OpenAIToolChoice, openaiToolChoiceToBedrock } from '../shared';
+import {
+  isOpenAIToolChoice,
+  type OpenAIToolChoice,
+  openaiToolChoiceToBedrock,
+  shouldBustProviderCache,
+} from '../shared';
 import { AwsBedrockGenericProvider, type BedrockOptions, createBedrockCacheKeyHash } from './base';
+import { prepareClientForCache } from './cacheIdentity';
+import {
+  applyNovaConverseReasoning,
+  type NovaReasoningConfig,
+  resolveNovaConverseReasoning,
+} from './novaReasoning';
 import {
   calculateBedrockCost,
   getBedrockRuntimeBillingRegion,
   isBedrockGrokRuntimeProfile,
 } from './pricing';
+import { isBedrockErgoModel } from './routing';
+import { getErgoFinishFields, omitErgoUnsupportedFields } from './util';
 import type {
   ContentBlock,
   ConverseCommandInput,
   ConverseCommandOutput,
-  ConverseStreamCommandInput,
   GuardrailConfiguration,
   GuardrailTrace,
   InferenceConfiguration,
@@ -89,7 +101,15 @@ export interface BedrockConverseOptions
   extends BedrockOptions,
     Pick<
       BedrockConverseConfigInput,
-      'maxTokens' | 'max_tokens' | 'temperature' | 'topP' | 'top_p' | 'stopSequences' | 'stop'
+      | 'maxTokens'
+      | 'max_tokens'
+      | 'temperature'
+      | 'topP'
+      | 'top_p'
+      | 'stopSequences'
+      | 'stop'
+      | 'inferenceModelType'
+      | 'reasoning_effort'
     > {
   // Inference configuration (standard Converse API params)
 
@@ -97,12 +117,7 @@ export interface BedrockConverseOptions
   thinking?: ClaudeThinkingConfig;
 
   // Reasoning configuration (Amazon Nova 2 models)
-  // Note: When reasoning is enabled, temperature/topP/topK must NOT be set
-  // When maxReasoningEffort is 'high', maxTokens must also NOT be set
-  reasoningConfig?: {
-    type: 'enabled' | 'disabled';
-    maxReasoningEffort?: 'low' | 'medium' | 'high';
-  };
+  reasoningConfig?: NovaReasoningConfig;
 
   // Performance configuration
   performanceConfig?: {
@@ -227,7 +242,7 @@ function transformMCPToolsToBedrockConverse(tools: MCPTool[]): BedrockConverseTo
     result.push({
       toolSpec: {
         name: tool.name,
-        description: tool.description,
+        ...(tool.description?.trim() ? { description: tool.description } : {}),
         inputSchema: {
           json: {
             type: 'object',
@@ -292,6 +307,27 @@ function hasUsableMCPServer(mcp: MCPConfig | undefined): boolean {
     return true;
   }
   return Boolean(mcp.servers?.some(isMCPServerConfigured));
+}
+
+function converseError(err: unknown) {
+  const errorMessage = (err as Error | undefined)?.message || String(err);
+  logger.error('Bedrock Converse API error', { error: errorMessage });
+
+  // Provide helpful error messages for common issues
+  if (errorMessage.includes('ValidationException')) {
+    return {
+      error: `Bedrock Converse API validation error: ${errorMessage}. Check that your model supports the Converse API and all parameters are valid.`,
+    };
+  }
+  if (errorMessage.includes('AccessDeniedException')) {
+    return {
+      error: `Bedrock access denied: ${errorMessage}. Ensure you have bedrock:InvokeModel permission and model access is enabled.`,
+    };
+  }
+
+  return {
+    error: `Bedrock Converse API error: ${errorMessage}`,
+  };
 }
 
 function joinMcpErrors(errors: string[]): string | undefined {
@@ -679,6 +715,12 @@ function extractTextFromContentBlocks(
   return parts.join('\n\n');
 }
 
+function getConverseGuardrailMetadata(stopReason?: string) {
+  return stopReason === 'guardrail_intervened'
+    ? { guardrails: { flagged: true, reason: stopReason } }
+    : {};
+}
+
 /**
  * AWS Bedrock Converse API Provider
  */
@@ -735,6 +777,10 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
 
   toString(): string {
     return `[AWS Bedrock Converse Provider ${this.modelName}]`;
+  }
+
+  private get isErgo(): boolean {
+    return isBedrockErgoModel(this.modelName, this.config.inferenceModelType);
   }
 
   private async initializeMCP(): Promise<void> {
@@ -822,24 +868,18 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
     });
   }
 
-  /**
-   * Build the inference configuration from options
-   *
-   * Handles Amazon Nova 2 reasoning constraints:
-   * - When reasoningConfig.type === 'enabled': temperature/topP must NOT be set
-   * - When maxReasoningEffort === 'high': maxTokens must also NOT be set
-   */
   private buildInferenceConfig(): InferenceConfiguration | undefined {
-    // Check reasoning mode constraints for Nova 2 models
-    const reasoningEnabled = this.config.reasoningConfig?.type === 'enabled';
-    const isHighEffort = this.config.reasoningConfig?.maxReasoningEffort === 'high';
-
     // Get potential values
     const maxTokensValue =
       this.config.maxTokens ??
       this.config.max_tokens ??
       getEnvInt('AWS_BEDROCK_MAX_TOKENS') ??
       undefined;
+
+    // Ergo accepts an output budget but rejects temperature, topP and stopSequences.
+    if (this.isErgo) {
+      return maxTokensValue === undefined ? undefined : { maxTokens: maxTokensValue };
+    }
 
     const temperatureValue =
       this.config.temperature ?? getEnvFloat('AWS_BEDROCK_TEMPERATURE') ?? undefined;
@@ -858,17 +898,15 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       }
     }
 
-    // Apply reasoning constraints:
-    // - maxTokens: only include if NOT (reasoning enabled AND high effort)
-    // - temperature/topP: only include if reasoning is NOT enabled
-    const maxTokens = reasoningEnabled && isHighEffort ? undefined : maxTokensValue;
+    const { highEffort, omitSampling } = resolveNovaConverseReasoning(this.modelName, this.config);
+    const maxTokens = highEffort ? undefined : maxTokensValue;
     // Newer Claude models deprecate manual sampling controls at the model
     // level — a request that pins `temperature` or `topP` on Bedrock returns
     // ValidationException. Drop both regardless of where they came from (config
     // or AWS_BEDROCK_TEMPERATURE / AWS_BEDROCK_TOP_P).
     const samplingParamsDeprecated = isSamplingParamsDeprecatedClaudeModel(this.modelName);
-    let temperature = reasoningEnabled || samplingParamsDeprecated ? undefined : temperatureValue;
-    let topP = reasoningEnabled || samplingParamsDeprecated ? undefined : topPValue;
+    let temperature = omitSampling || samplingParamsDeprecated ? undefined : temperatureValue;
+    let topP = omitSampling || samplingParamsDeprecated ? undefined : topPValue;
     // Converse relays Claude's own rules as ValidationExceptions: no temperature with topP,
     // and with extended thinking no temperature and a topP of at least 0.95. Other model
     // families accept both, so only Claude models go through the shared resolver.
@@ -890,22 +928,13 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       topP = sampling.top_p;
     }
 
-    // Only return config if at least one field is set
-    if (
-      maxTokens !== undefined ||
-      temperature !== undefined ||
-      topP !== undefined ||
-      stopSequences
-    ) {
-      return {
-        ...(maxTokens === undefined ? {} : { maxTokens }),
-        ...(temperature === undefined ? {} : { temperature }),
-        ...(topP === undefined ? {} : { topP }),
-        ...(stopSequences ? { stopSequences } : {}),
-      };
-    }
-
-    return undefined;
+    const config = {
+      ...(maxTokens === undefined ? {} : { maxTokens }),
+      ...(temperature === undefined ? {} : { temperature }),
+      ...(topP === undefined ? {} : { topP }),
+      ...(stopSequences ? { stopSequences } : {}),
+    };
+    return Object.keys(config).length ? config : undefined;
   }
 
   /**
@@ -994,25 +1023,39 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
   /**
    * Build the guardrail configuration
    */
-  private buildGuardrailConfig(): GuardrailConfiguration | undefined {
-    if (!this.config.guardrailIdentifier) {
+  private buildGuardrailConfig(overrides?: BedrockOptions): GuardrailConfiguration | undefined {
+    const { guardrailIdentifier, guardrailVersion, trace } = this.getGuardrailSettings(overrides);
+    if (!guardrailIdentifier) {
       return undefined;
     }
 
     return {
-      guardrailIdentifier: String(this.config.guardrailIdentifier),
-      guardrailVersion: String(this.config.guardrailVersion || 'DRAFT'),
-      ...(this.config.trace ? { trace: this.config.trace as GuardrailTrace } : {}),
+      guardrailIdentifier,
+      guardrailVersion: guardrailVersion ?? 'DRAFT',
+      ...(trace ? { trace: trace.toLowerCase() as GuardrailTrace } : {}),
     };
   }
 
   /**
    * Build additional model request fields (including thinking config and reasoningConfig)
    */
-  private buildAdditionalModelRequestFields(): DocumentType | undefined {
+  private buildAdditionalModelRequestFields(
+    reasoningEffort = this.config.reasoning_effort,
+  ): DocumentType | undefined {
     const fields: Record<string, unknown> = {
       ...(this.config.additionalModelRequestFields || {}),
     };
+    if (this.isErgo) {
+      omitErgoUnsupportedFields(fields);
+      if (reasoningEffort !== undefined) {
+        const reasoning = fields.reasoning;
+        fields.reasoning = {
+          ...(typeof reasoning === 'object' && !Array.isArray(reasoning) ? reasoning : {}),
+          effort: reasoningEffort,
+        };
+      }
+      return Object.keys(fields).length > 0 ? (fields as DocumentType) : undefined;
+    }
     // Converse has no typed effort option, but `output_config.effort` is a supported escape
     // hatch through these raw fields, so read it back out for the effort-capped thinking rules
     // (turning thinking off at `xhigh`/`max` is a 400 on Opus 5 and Sonnet 5.5).
@@ -1052,10 +1095,7 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       }
     }
 
-    // Add reasoning configuration for Amazon Nova 2 models
-    if (this.config.reasoningConfig) {
-      fields.reasoningConfig = this.config.reasoningConfig;
-    }
+    applyNovaConverseReasoning(fields, resolveNovaConverseReasoning(this.modelName, this.config));
 
     return Object.keys(fields).length > 0 ? (fields as DocumentType) : undefined;
   }
@@ -1148,31 +1188,25 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
     };
 
     // Wrap the API call in a span
-    return withGenAISpan(spanContext, () => this.callApiInternal(prompt, context), resultExtractor);
+    return withGenAISpan(
+      spanContext,
+      () => this.callApiInternal(prompt, inferenceConfig, context),
+      resultExtractor,
+    );
   }
 
-  /**
-   * Internal implementation of callApi without tracing wrapper.
-   */
-  private async callApiInternal(
+  private async buildConverseRequest(
     prompt: string,
+    inferenceConfig: InferenceConfiguration | undefined,
     context?: CallApiContextParams,
-  ): Promise<ProviderResponse> {
-    // Parse the prompt into messages
+  ) {
     const { messages, system } = parseConverseMessages(prompt);
-
-    // Build the request
-    const inferenceConfig = this.buildInferenceConfig();
-    const toolConfig = await this.buildToolConfig(
-      context?.vars,
-      context?.prompt?.config as Partial<BedrockConverseOptions> | undefined,
+    const promptConfig = context?.prompt?.config as Partial<BedrockConverseOptions> | undefined;
+    const toolConfig = await this.buildToolConfig(context?.vars, promptConfig);
+    const guardrailConfig = this.buildGuardrailConfig(promptConfig);
+    const additionalModelRequestFields = this.buildAdditionalModelRequestFields(
+      promptConfig?.reasoning_effort,
     );
-    const toolsDisabled = this.isRequestToolsDisabled(context);
-    const guardrailConfig = this.buildGuardrailConfig();
-    const additionalModelRequestFields = this.buildAdditionalModelRequestFields();
-    const betweenToolsThinking =
-      (additionalModelRequestFields as { thinking?: { type?: string } } | undefined)?.thinking
-        ?.type === 'between_tools';
     const performanceConfig = this.buildPerformanceConfig();
     const serviceTier = this.buildServiceTier();
 
@@ -1184,31 +1218,55 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       ...(toolConfig ? { toolConfig } : {}),
       ...(guardrailConfig ? { guardrailConfig } : {}),
       ...(additionalModelRequestFields ? { additionalModelRequestFields } : {}),
-      ...(this.config.additionalModelResponseFieldPaths
-        ? { additionalModelResponseFieldPaths: this.config.additionalModelResponseFieldPaths }
-        : {}),
       ...(performanceConfig ? { performanceConfig } : {}),
       ...(serviceTier ? { serviceTier } : {}),
     };
+    return { converseInput, toolsDisabled: this.isRequestToolsDisabled(context) };
+  }
+
+  private async callApiInternal(
+    prompt: string,
+    inferenceConfig: InferenceConfiguration | undefined,
+    context?: CallApiContextParams,
+  ): Promise<ProviderResponse> {
+    const { converseInput, toolsDisabled } = await this.buildConverseRequest(
+      prompt,
+      inferenceConfig,
+      context,
+    );
+    if (this.config.additionalModelResponseFieldPaths) {
+      converseInput.additionalModelResponseFieldPaths =
+        this.config.additionalModelResponseFieldPaths;
+    }
+    const betweenToolsThinking =
+      (converseInput.additionalModelRequestFields as { thinking?: { type?: string } } | undefined)
+        ?.thinking?.type === 'between_tools';
 
     logger.debug('Calling AWS Bedrock Converse API', {
       modelId: this.modelName,
-      messageCount: messages.length,
-      hasSystem: !!system,
-      hasTools: !!toolConfig,
+      messageCount: converseInput.messages?.length,
+      hasSystem: !!converseInput.system,
+      hasTools: !!converseInput.toolConfig,
       hasThinking: !!this.config.thinking,
     });
 
     // Check cache
-    const cache = await getCache();
+    const store =
+      isCacheEnabled() && !shouldBustProviderCache(context) ? await getCache() : undefined;
     const region = this.getRegion();
+    let prepared;
+    try {
+      prepared = await prepareClientForCache(await this.getBedrockInstance(), store);
+    } catch (err) {
+      return converseError(err);
+    }
+    const { client, cache } = prepared;
     const cacheKey = `bedrock:converse:${this.modelName}:${region}:${createBedrockCacheKeyHash({
-      config: this.config,
       params: converseInput,
       region,
     })}`;
 
-    if (isCacheEnabled()) {
+    if (cache) {
       const cachedResponse = await cache.get(cacheKey);
       if (cachedResponse) {
         logger.debug('Returning cached response');
@@ -1218,38 +1276,18 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       }
     }
 
-    // Make the API call
     let response: ConverseCommandOutput;
     try {
-      const bedrockInstance = await this.getBedrockInstance();
-
       // Import and use ConverseCommand
       const { ConverseCommand } = await import('@aws-sdk/client-bedrock-runtime');
       const command = new ConverseCommand(converseInput);
-      response = await bedrockInstance.send(command);
-    } catch (err: any) {
-      const errorMessage = err?.message || String(err);
-      logger.error('Bedrock Converse API error', { error: errorMessage });
-
-      // Provide helpful error messages for common issues
-      if (errorMessage.includes('ValidationException')) {
-        return {
-          error: `Bedrock Converse API validation error: ${errorMessage}. Check that your model supports the Converse API and all parameters are valid.`,
-        };
-      }
-      if (errorMessage.includes('AccessDeniedException')) {
-        return {
-          error: `Bedrock access denied: ${errorMessage}. Ensure you have bedrock:InvokeModel permission and model access is enabled.`,
-        };
-      }
-
-      return {
-        error: `Bedrock Converse API error: ${errorMessage}`,
-      };
+      response = await client.send(command);
+    } catch (err) {
+      return converseError(err);
     }
 
     // Cache the response
-    if (isCacheEnabled()) {
+    if (cache && isCacheEnabled()) {
       try {
         await cache.set(cacheKey, JSON.stringify(response));
       } catch (err) {
@@ -1408,6 +1446,47 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
     return { results, errors };
   }
 
+  private getBilling(
+    usage: ConverseCommandOutput['usage'],
+    serviceTier: BedrockConverseOptions['serviceTier'],
+  ) {
+    const {
+      inputTokens,
+      outputTokens,
+      cacheReadInputTokens = 0,
+      cacheWriteInputTokens = 0,
+    } = usage ?? {};
+    // Converse reports three disjoint input counts, each with its own billing rate.
+    // https://docs.aws.amazon.com/bedrock/latest/userguide/prompt-caching.html#prompt-caching-converse
+    const prompt =
+      inputTokens === undefined
+        ? undefined
+        : inputTokens + cacheReadInputTokens + cacheWriteInputTokens;
+    const tokenUsage: TokenUsage = {
+      prompt,
+      completion: outputTokens,
+      total: usage?.totalTokens || (prompt ?? 0) + (outputTokens ?? 0),
+      numRequests: 1,
+    };
+    if (cacheReadInputTokens || cacheWriteInputTokens) {
+      tokenUsage.completionDetails = {
+        cacheReadInputTokens,
+        cacheCreationInputTokens: cacheWriteInputTokens,
+      };
+    }
+    const cost = calculateBedrockCost(
+      this.modelName,
+      inputTokens,
+      outputTokens,
+      cacheReadInputTokens,
+      cacheWriteInputTokens,
+      getBedrockRuntimeBillingRegion(this.getRegion(), this.config.endpoint),
+      serviceTier,
+      getOneHourCacheWriteTokens(usage?.cacheDetails),
+    );
+    return { tokenUsage, cost };
+  }
+
   /**
    * Parse the Converse API response into ProviderResponse format
    */
@@ -1417,36 +1496,22 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
     betweenToolsThinking = false,
   ): Promise<ProviderResponse> {
     // Extract output text
-    const outputMessage = response.output?.message;
-    const content = outputMessage?.content || [];
+    const blocks = response.output?.message?.content || [];
+    // Ergo includes an opaque continuation token before even a JSON-only answer.
+    const content = this.isErgo
+      ? blocks.filter((block) => block.reasoningContent?.redactedContent === undefined)
+      : blocks;
+    const finishFields =
+      this.isErgo &&
+      getErgoFinishFields(
+        response.stopReason,
+        content.some((block) => block.text?.trim() || block.toolUse),
+      );
     const showThinking = this.config.showThinking !== false;
 
-    // Extract token usage
-    const usage = response.usage;
-    const promptTokens = usage?.inputTokens;
-    const completionTokens = usage?.outputTokens;
-    const totalTokens = usage?.totalTokens;
-    const cacheReadTokens = usage?.cacheReadInputTokens;
-    const cacheWriteTokens = usage?.cacheWriteInputTokens;
-    const cacheWrite1hTokens = getOneHourCacheWriteTokens(usage?.cacheDetails);
-
-    const tokenUsage: Partial<TokenUsage> = {
-      prompt: promptTokens,
-      completion: completionTokens,
-      total: totalTokens || (promptTokens || 0) + (completionTokens || 0),
-      numRequests: 1,
-    };
-
-    // Calculate cost
-    const cost = calculateBedrockCost(
-      this.modelName,
-      promptTokens,
-      completionTokens,
-      cacheReadTokens,
-      cacheWriteTokens,
-      getBedrockRuntimeBillingRegion(this.getRegion(), this.config.endpoint),
+    const { tokenUsage, cost } = this.getBilling(
+      response.usage,
       response.serviceTier?.type ? { type: response.serviceTier.type } : this.config.serviceTier,
-      cacheWrite1hTokens,
     );
 
     // Build metadata
@@ -1463,6 +1528,8 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
     }
 
     // Add cache token info
+    const cacheReadTokens = response.usage?.cacheReadInputTokens;
+    const cacheWriteTokens = response.usage?.cacheWriteInputTokens;
     if (cacheReadTokens !== undefined || cacheWriteTokens !== undefined) {
       metadata.cacheTokens = {
         read: cacheReadTokens,
@@ -1489,12 +1556,6 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
     if (response.trace) {
       metadata.trace = response.trace;
     }
-
-    // Check for guardrail intervention
-    const guardrails =
-      response.stopReason === 'guardrail_intervened'
-        ? { flagged: true, reason: 'guardrail_intervened' }
-        : undefined;
 
     // Check for malformed output stop reasons (added in AWS SDK 3.943.0)
     let malformedError: string | undefined;
@@ -1611,12 +1672,13 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       // take precedence since they're a model-level (not tool-level) failure.
       const error = malformedError ?? joinMcpErrors(mcpErrors);
       return {
+        ...finishFields,
         output: dispatchResults.join('\n'),
         tokenUsage,
         ...(cost === undefined ? {} : { cost }),
         ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
-        ...finishReasonFields(response.stopReason),
-        ...(guardrails ? { guardrails } : {}),
+        ...getFinishFields(response.stopReason),
+        ...getConverseGuardrailMetadata(response.stopReason),
         ...(error ? { error } : {}),
       };
     }
@@ -1626,12 +1688,13 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
     const output = extractTextFromContentBlocks(content, showThinking);
 
     return {
+      ...finishFields,
       output,
       tokenUsage,
       ...(cost === undefined ? {} : { cost }),
       ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
-      ...finishReasonFields(response.stopReason),
-      ...(guardrails ? { guardrails } : {}),
+      ...getFinishFields(response.stopReason),
+      ...getConverseGuardrailMetadata(response.stopReason),
       ...(malformedError ? { error: malformedError } : {}),
     };
   }
@@ -1661,42 +1724,20 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       return initErrorResponse;
     }
 
-    // Parse the prompt into messages
-    const { messages, system } = parseConverseMessages(prompt);
-
-    // Build the request (same as non-streaming)
-    const inferenceConfig = this.buildInferenceConfig();
-    const toolConfig = await this.buildToolConfig(
-      context?.vars,
-      context?.prompt?.config as Partial<BedrockConverseOptions> | undefined,
+    const { converseInput, toolsDisabled } = await this.buildConverseRequest(
+      prompt,
+      this.buildInferenceConfig(),
+      context,
     );
-    const toolsDisabled = this.isRequestToolsDisabled(context);
-    const guardrailConfig = this.buildGuardrailConfig();
-    const additionalModelRequestFields = this.buildAdditionalModelRequestFields();
-    const performanceConfig = this.buildPerformanceConfig();
-    const serviceTier = this.buildServiceTier();
-
-    const converseStreamInput: ConverseStreamCommandInput = {
-      modelId: this.modelName,
-      messages,
-      ...(system ? { system } : {}),
-      ...(inferenceConfig ? { inferenceConfig } : {}),
-      ...(toolConfig ? { toolConfig } : {}),
-      ...(guardrailConfig ? { guardrailConfig } : {}),
-      ...(additionalModelRequestFields ? { additionalModelRequestFields } : {}),
-      ...(performanceConfig ? { performanceConfig } : {}),
-      ...(serviceTier ? { serviceTier } : {}),
-    };
-
     logger.debug('Calling AWS Bedrock ConverseStream API', {
       modelId: this.modelName,
-      messageCount: messages.length,
+      messageCount: converseInput.messages?.length,
     });
 
     try {
       const bedrockInstance = await this.getBedrockInstance();
       const { ConverseStreamCommand } = await import('@aws-sdk/client-bedrock-runtime');
-      const command = new ConverseStreamCommand(converseStreamInput);
+      const command = new ConverseStreamCommand(converseInput);
       const response = await bedrockInstance.send(command);
 
       // Collect the full response while also providing a stream
@@ -1704,17 +1745,7 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       let reasoning = '';
       let stopReason: string | undefined;
       let billedTier = this.config.serviceTier;
-      let usage: {
-        inputTokens?: number;
-        outputTokens?: number;
-        totalTokens?: number;
-        cacheReadInputTokens?: number;
-        cacheWriteInputTokens?: number;
-        cacheDetails?: Array<{
-          ttl?: string;
-          inputTokens?: number;
-        }>;
-      } = {};
+      let usage: ConverseCommandOutput['usage'];
 
       // Track tool use blocks being streamed
       const toolUseBlocks = new Map<number, StreamingToolUseBlock>();
@@ -1806,23 +1837,7 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
         metadata.isModelError = true;
       }
 
-      const tokenUsage: Partial<TokenUsage> = {
-        prompt: usage.inputTokens,
-        completion: usage.outputTokens,
-        total: usage.totalTokens || (usage.inputTokens || 0) + (usage.outputTokens || 0),
-        numRequests: 1,
-      };
-
-      const cost = calculateBedrockCost(
-        this.modelName,
-        usage.inputTokens,
-        usage.outputTokens,
-        usage.cacheReadInputTokens,
-        usage.cacheWriteInputTokens,
-        getBedrockRuntimeBillingRegion(this.getRegion(), this.config.endpoint),
-        billedTier,
-        getOneHourCacheWriteTokens(usage.cacheDetails),
-      );
+      const { tokenUsage, cost } = this.getBilling(usage, billedTier);
 
       // Surface MCP failures via the response `error` field. If the model also
       // produced a malformed-output stop reason, that takes precedence since it
@@ -1830,11 +1845,14 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       const error = malformedError ?? joinMcpErrors(mcpErrors);
 
       return {
+        ...(this.isErgo &&
+          getErgoFinishFields(stopReason, Boolean(output.trim() || toolUseBlocks.size))),
         output: finalOutput,
         tokenUsage,
+        ...getConverseGuardrailMetadata(stopReason),
         ...(cost === undefined ? {} : { cost }),
         ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
-        ...finishReasonFields(stopReason),
+        ...getFinishFields(stopReason),
         ...(error ? { error } : {}),
       };
     } catch (err: any) {

@@ -1,7 +1,9 @@
 import { getBedrockGovCloudTextRates } from '../bedrock/openaiGovCloudPricing';
+import { getOpenAiSearchToolType } from '../nativeSearch';
 import { getGpt6Variant, isGpt6Model } from './gpt6';
 import {
   GPT_LONG_CONTEXT_THRESHOLD,
+  getOpenAICacheReadInputTokens,
   getOpenAICacheWriteInputTokens,
   isAzureOpenAiEndpoint,
   isOpenAiFirstPartyApiUrl,
@@ -1406,7 +1408,7 @@ export function extractOpenAIBillingUsage(rawUsage: any): OpenAIBillingUsage {
 
   return {
     totalInputTokens,
-    cachedInputTokens: getNumericValue(inputDetails.cached_tokens ?? usage.cached_input_tokens),
+    cachedInputTokens: getOpenAICacheReadInputTokens(usage) ?? 0,
     cacheWriteInputTokens: getOpenAICacheWriteInputTokens(usage) ?? 0,
     cacheWrite12hInputTokens: getNumericValue(
       inputDetails.cache_write_tokens_details?.ttl_12h_tokens,
@@ -1772,31 +1774,6 @@ type OpenAIToolCostConfig = ProviderConfig & {
   tools?: Array<{ type?: unknown } | undefined>;
 };
 
-function getWebSearchToolType(
-  config: OpenAIToolCostConfig,
-): 'web_search' | 'web_search_preview' | undefined {
-  if (!Array.isArray(config.tools)) {
-    return undefined;
-  }
-
-  const toolTypes = config.tools
-    .map((tool) => (typeof tool === 'object' && tool ? tool.type : undefined))
-    .filter(
-      (type): type is 'web_search' | 'web_search_preview' =>
-        type === 'web_search' || type === 'web_search_preview',
-    );
-
-  if (toolTypes.includes('web_search')) {
-    return 'web_search';
-  }
-
-  if (toolTypes.includes('web_search_preview')) {
-    return 'web_search_preview';
-  }
-
-  return undefined;
-}
-
 export function calculateObservableOpenAIToolCost(
   data: any,
   modelName: string,
@@ -1806,7 +1783,7 @@ export function calculateObservableOpenAIToolCost(
     return 0;
   }
 
-  const webSearchToolType = getWebSearchToolType(config);
+  const webSearchToolType = getOpenAiSearchToolType(config.tools);
   let total = 0;
   for (const item of data.output) {
     if (item?.type === 'web_search_call' && item.action?.type === 'search') {
