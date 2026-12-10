@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ElevenLabsClient } from '../../../../src/providers/elevenlabs/client';
 import { ElevenLabsTTSProvider } from '../../../../src/providers/elevenlabs/tts';
 import {
   createStreamingConnection,
@@ -78,6 +79,30 @@ describe('ElevenLabs streaming speech', () => {
       });
       expect(socket.readyState).toBe(2);
       expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it.each(['explicit', 'generated'])(
+    'sends the %s dictionary version to the socket',
+    async (source) => {
+      const upload = vi
+        .spyOn(ElevenLabsClient.prototype, 'post')
+        .mockResolvedValue({ id: 'terms', version_id: 'v2', name: 'terms' });
+      const pending = stream(
+        source === 'explicit'
+          ? { pronunciationDictionaryId: 'terms', pronunciationDictionaryVersionId: 'v1' }
+          : { pronunciationRules: [{ word: 'API', pronunciation: 'ay pee eye' }] },
+      );
+      const socket = await connect();
+      expect(upload).toHaveBeenCalledTimes(source === 'explicit' ? 0 : 1);
+      expect(socket.sent[0]).toMatchObject({
+        pronunciation_dictionary_locators: [
+          { pronunciation_dictionary_id: 'terms', version_id: source === 'explicit' ? 'v1' : 'v2' },
+        ],
+      });
+      socket.receive('', { audio: 'YQ==' });
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(await pending).toMatchObject({ audio: { data: 'YQ==' } });
     },
   );
 
