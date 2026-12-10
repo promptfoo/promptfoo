@@ -59,23 +59,6 @@ const JS_EXTENSIONS = new Set(['.js', '.mjs', '.cjs']);
 // Express middleware limits
 const REQUEST_SIZE_LIMIT = '100mb';
 
-/**
- * Middleware to set proper MIME types for JavaScript files.
- * This is necessary because some browsers (especially Arc) enforce strict MIME type checking
- * and will refuse to execute scripts with incorrect MIME types for security reasons.
- */
-export function setJavaScriptMimeType(
-  req: Request,
-  res: Response,
-  next: express.NextFunction,
-): void {
-  const ext = path.extname(req.path);
-  if (JS_EXTENSIONS.has(ext)) {
-    res.setHeader('Content-Type', 'application/javascript');
-  }
-  next();
-}
-
 import { ServerError, type ServerErrorPhase } from './errors';
 
 export function handleServerError(
@@ -361,14 +344,20 @@ export function createApp() {
   // Must come after the above routes (particularly /api/config) so it doesn't
   // overwrite dynamic routes.
 
-  // Configure proper MIME types for JavaScript files
-  app.use(setJavaScriptMimeType);
-
-  app.use(express.static(staticDir, { dotfiles: 'allow' }));
+  app.use(
+    express.static(staticDir, {
+      dotfiles: 'allow',
+      setHeaders(res, file) {
+        if (JS_EXTENSIONS.has(path.extname(file))) {
+          res.setHeader('Content-Type', 'application/javascript');
+        }
+      },
+    }),
+  );
 
   // Handle client routing, return all requests to the app
   app.get('/*splat', (_req: Request, res: Response): void => {
-    res.type('html').sendFile('index.html', { root: staticDir, dotfiles: 'allow' });
+    res.sendFile('index.html', { root: staticDir, dotfiles: 'allow' });
   });
   app.use(defaultErrorHandler);
   return app;
