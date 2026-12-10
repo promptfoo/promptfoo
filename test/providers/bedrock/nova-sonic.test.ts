@@ -671,8 +671,20 @@ it.each([true, false])(
   'preserves reported usage on a failed stream (usage reported: %s)',
   async (reported) => {
     const provider = new NovaSonicProvider();
-    const { result } = await stream(provider, reported ? [count(20, 10), malformed] : [malformed]);
-    expect(result.error).toBeDefined();
+    let authorization: string | undefined;
+    server.once(
+      'stream',
+      (channel: http2.ServerHttp2Stream, headers: http2.IncomingHttpHeaders) => {
+        authorization = headers.authorization;
+        channel.respond({ ':status': 200, 'content-type': 'application/vnd.amazon.eventstream' });
+        // A malformed response aborts the upload, so the server may never see request EOF.
+        channel.resume();
+        reply(reported ? [count(20, 10), malformed] : [malformed]).pipe(channel);
+      },
+    );
+    const result = await provider.callApi('AQI=');
+    expect(authorization).toMatch(/^AWS4-HMAC-SHA256 /);
+    expect(result.error).toContain('Failed to parse response');
     expect(result.output).toBeUndefined();
     expect(result.tokenUsage).toEqual(reported ? billed : { numRequests: 1 });
     expect(result.cost).toBeUndefined();
