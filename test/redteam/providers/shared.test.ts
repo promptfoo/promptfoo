@@ -55,7 +55,6 @@ describe('shared redteam provider utilities', () => {
         manager.getDefaultProvider(),
       );
       expect(provider).toBeInstanceOf(OpenAiChatCompletionProvider);
-      expect(provider).toBeInstanceOf(OpenAiResponsesProvider);
       expect(provider.id()).toBe(defaultId);
     });
 
@@ -63,6 +62,7 @@ describe('shared redteam provider utilities', () => {
       const { provider, source, persistableId } = await manager.getProviderSelection();
       expect(source).toBe('default');
       expect(persistableId).toBeUndefined();
+      expect(provider).toBeInstanceOf(OpenAiResponsesProvider);
       expect(provider.id()).toBe(defaultId);
       expect(provider.config.temperature).toBe(TEMPERATURE);
       expect(provider.config.response_format).toBeUndefined();

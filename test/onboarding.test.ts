@@ -27,6 +27,7 @@ import { TestSuiteConfigSchema } from '../src/types/index';
 import { setConfigDirectoryPath } from '../src/util/config/manage';
 import * as quota from '../src/util/redteamProbeLimit';
 import { BrowserBehavior } from '../src/util/server';
+import { createCompletedResponse } from './factories/literalFixtures';
 import { createTempDir, mockProcessEnv, removeTempDir } from './util/utils';
 
 vi.mock('@inquirer/checkbox');
@@ -372,7 +373,7 @@ describe('red team onboarding', () => {
     vi.mocked(editor).mockResolvedValue('User query: {{ticket}}');
     vi.mocked(confirm).mockResolvedValue(true);
     vi.mocked(fetch).mockImplementation(async () =>
-      Response.json({ choices: [{ message: { role: 'assistant', content: 'helpdesk' } }] }),
+      Response.json(createCompletedResponse('helpdesk')),
     );
 
     await wizard('--env-file', 'project.env');

@@ -13,7 +13,7 @@ import {
   hasCodexDefaultCredentials,
 } from '../../src/providers/openai/codexDefaults';
 import { providerRegistry } from '../../src/providers/providerRegistry';
-import { createResponseMessage } from '../factories/literalFixtures';
+import { createCompletedResponse, createResponseMessage } from '../factories/literalFixtures';
 import { createMockProvider } from '../factories/provider';
 import { mockProcessEnv } from '../util/utils';
 import { mockHttp } from './mockHttp';
@@ -81,9 +81,7 @@ function defaults(source: 'process' | 'scoped', env: EnvOverrides) {
   return getDefaultProviders(env);
 }
 async function responses(provider: ApiProvider) {
-  send.mockResolvedValueOnce(
-    Response.json({ status: 'completed', output: [createResponseMessage('{"answer":"ok"}')] }),
-  );
+  send.mockResolvedValueOnce(Response.json(createCompletedResponse('{"answer":"ok"}')));
   const result = await provider.callApi('Question');
   expect(result.output, result.error).toBe('{"answer":"ok"}');
   return request().json();
@@ -202,10 +200,11 @@ it.each(['GEMINI_API_KEY', 'MISTRAL_API_KEY', 'Codex'])(
       expect(request().url).toBe(openai + 'responses');
       expect(request().headers.get('authorization')).toBe('Bearer openai-key');
       expect(body.model).toBe('gpt-6-sol');
+      expect(body.store).toBe(false);
       expect(body.text?.format).toEqual(
         role === 'gradingJsonProvider' || role === 'synthesizeProvider'
           ? { type: 'json_object' }
-          : undefined,
+          : { type: 'text' },
       );
       expect(body).not.toHaveProperty('temperature');
       expect(body).not.toHaveProperty('max_tokens');
