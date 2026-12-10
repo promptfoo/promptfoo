@@ -13,7 +13,11 @@ Thresholds use the raw metric value. For cosine similarity and dot product, the 
 
 Embeddings must be non-empty arrays of finite numbers. Invalid embeddings or a non-finite result (`NaN` or infinity) fail the assertion with score 0, including for `not-similar`.
 
-By default, embeddings are computed via OpenAI's `text-embedding-3-large` model.
+Promptfoo uses the same embedding provider for the expected and actual text. With OpenAI defaults it uses `text-embedding-3-large`. With a Gemini API key and Google AI Studio defaults it uses `google:embedding:gemini-embedding-001`.
+
+When the default text provider has no embedding model, Promptfoo looks for an Azure embedding deployment with credentials, then a Gemini, Mistral, or Voyage API key, then Google Cloud Application Default Credentials. The final fallback is OpenAI and requires its own API key. For example, with Anthropic and Voyage keys, Claude grades text and Voyage computes similarity.
+
+For Vertex embeddings, set `GOOGLE_APPLICATION_CREDENTIALS` in the suite's `env` to select a credential file. Promptfoo checks that file when choosing the default and uses its account for both vectors. [Vertex authentication](/docs/providers/vertex#setup-and-authentication)
 
 Example:
 
@@ -105,7 +109,7 @@ The named metric retains the signed cosine value. Use [custom assertion scoring]
 
 ## Overriding the provider
 
-By default `similar` will use OpenAI. To specify the model that creates the embeddings, do one of the following:
+Pin the embedding model when comparing scores across runs or using stored vectors. You can set it for the test suite, a test, or an assertion.
 
 1. Use `test.options` or `defaultTest.options` to override the provider across the entire test suite. For example:
 

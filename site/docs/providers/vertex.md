@@ -20,23 +20,23 @@ TTS cost estimates include the [published promotional credits](https://cloud.goo
 
 ### OpenAI Models (Private Preview)
 
-Use `vertex:responses` with `config.model` for [OpenAI models on Google Cloud](https://openai.com/index/openai-models-google-cloud/). Access requires an approved Google Cloud project and a model enabled for that project; the announcement does not grant preview access.
+Use `vertex:<model>` for `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6-luna`, or `gpt-6-astra`. These IDs use the Responses API by default. Access requires an approved project with the selected model enabled for the [OpenAI private preview on Google Cloud](https://developers.openai.com/api/docs/guides/google-cloud).
 
 Authenticate with [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials), for example `gcloud auth application-default login`, then configure:
 
 ```yaml
 providers:
-  - id: vertex:responses
+  - id: vertex:gpt-6-luna
     config:
-      model: gpt-6-luna
       projectId: your-google-cloud-project
+      region: global
       max_output_tokens: 1024
       reasoning:
         effort: low
       store: false
 ```
 
-Replace `gpt-6-luna` with the exact model ID enabled for your preview. The existing `vertex:responses:<model>` form still works without `config.model`. If you specify the model more than once, the values must match. Neither prompt overrides nor `passthrough.model` can switch models.
+To select Responses explicitly, use `vertex:responses:<model>` or `vertex:responses` with `config.model`. Use one of these forms if your project has a preview model ID outside the list above. Any model specified in `config.model`, prompt overrides, or `passthrough.model` must match the selected model.
 
 The provider uses the global OpenAI publisher Responses endpoint and resolves Google OAuth headers for each HTTP attempt, refreshing credentials when needed. `GOOGLE_CLOUD_PROJECT`, `GOOGLE_PROJECT_ID`, and `VERTEX_PROJECT_ID` are alternatives to `config.projectId`. A non-global `region`, `VERTEX_REGION`, or `GOOGLE_CLOUD_LOCATION` is rejected; set `config.region: global` for this preview. For an endpoint supplied during onboarding or a customer gateway, set `config.apiBaseUrl` to the base URL before `/responses`.
 
@@ -44,9 +44,9 @@ Explicit credentials in `credentials`, `keyFilename`, or `googleAuthOptions` tak
 
 Use [Responses API options](./openai.md#responses-api) such as `max_output_tokens`, `reasoning`, `tools`, and `response_format`; availability of individual features depends on your preview endpoint. Responses are not cached locally because a Google Cloud project can contain multiple principals. Token usage is reported, but cost estimates require explicit `inputCost` / `outputCost` or `cost` values in dollars per token, since Google Cloud pricing and discounts can differ from OpenAI pricing. Estimates cover token costs only and exclude hosted-tool fees.
 
-To validate a serializable provider configuration, use `VertexResponsesProviderOptionsInputSchema` or `VertexResponsesProviderOptionsInputJsonSchema` from `promptfoo/contracts`. Both validate the two forms. Only Zod and the runtime can compare model names for equality. These contracts check configuration shape, not Google credentials, model enablement, or endpoint reachability.
+To validate the shape of a serializable provider configuration, use `VertexResponsesProviderOptionsInputSchema` or `VertexResponsesProviderOptionsInputJsonSchema` from `promptfoo/contracts`. Both support shorthand and explicit Responses IDs. Only Zod and the runtime can compare model names for equality.
 
-See the [Google Cloud OpenAI example](https://github.com/promptfoo/promptfoo/tree/main/examples/google-cloud-openai).
+Run `npx promptfoo@latest init --example google-cloud-openai` to start with a project-scoped eval. [Google Cloud OpenAI example](https://github.com/promptfoo/promptfoo/tree/main/examples/google-cloud-openai).
 
 ### Gemini Models
 
@@ -141,6 +141,10 @@ Google's [Vertex model lifecycle](https://docs.cloud.google.com/gemini-enterpris
 
 Use Gemini 3.8 Flash or a supported Flash-Lite model for new configurations. Migrate both targets and explicitly configured graders, and re-run your evals before switching. These dates apply to Vertex; the [Gemini API lifecycle](https://ai.google.dev/gemini-api/docs/deprecations) is separate. Check the linked schedule when changing a deployment because Google can extend retirement dates.
 :::
+
+### Gemini Robotics ER 2
+
+`vertex:gemini-robotics-er-2-preview` uses GenerateContent and defaults to the global endpoint. If your environment sets a region, set `config.region: global` on this provider. The explicit `vertex:chat:` form selects the same API. [Vertex model card](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/robotics-er-2) · [Robotics on the Gemini Developer API](./google.md#gemini-robotics-er)
 
 ### Claude Models
 
@@ -482,7 +486,7 @@ This approach:
 
 #### Option 4: Express Mode API Key (Quick Start) {#option-5-express-mode-api-key-quick-start}
 
-Vertex AI Express Mode provides simplified authentication using an API key. Just provide an API key and it works automatically.
+With `vertex:` Gemini IDs, Promptfoo selects Express Mode when it finds a `VERTEX_API_KEY` or `GOOGLE_API_KEY`. Use an Express Mode key issued for Vertex AI.
 
 1. Create an API key in the [Google Cloud Console](https://console.cloud.google.com/apis/credentials) or [Vertex AI Studio](https://console.cloud.google.com/vertex-ai)
 2. Set the environment variable:
@@ -493,10 +497,10 @@ export GOOGLE_API_KEY="your-express-mode-api-key"
 
 ```yaml
 providers:
-  - vertex:gemini-3-flash-preview
+  - vertex:gemini-3.8-flash
 ```
 
-Choose a model from the [Express mode model list](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/start/express-mode/overview#available_models_and_rate_limits).
+Model availability depends on your account. Google demonstrates Gemini 3.8 Flash with an Express Mode key for both APIs. [GenerateContent quickstart](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/start/express-mode/express-mode-api-quickstart#non-streaming-request) · [Interactions quickstart](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/capabilities/interactions/developer-guide#connect-api-key)
 
 Express mode benefits:
 
@@ -615,7 +619,9 @@ providers:
 
 ### 1. Basic Setup
 
-The examples below use standard Vertex AI authentication with ADC or a service account. Set `expressMode: false` in the provider config if an API key is also available. For API-key authentication, follow the [Express mode quickstart](#option-5-express-mode-api-key-quick-start) and its supported-model list.
+Run `promptfoo init` and choose **Google Vertex AI** for a Gemini comparison. The starter sets `region: global` on the targets and the rubric grader. Remove any models your account cannot access from `providers`. If your account lacks Gemini 3.8 Flash, set `defaultTest.options.provider.id` to an available `vertex:` Gemini text model for grading.
+
+The examples below use standard Vertex AI authentication with ADC or a service account. Set `expressMode: false` in the provider config if an API key is also available. For API-key authentication, follow the [Express Mode quickstart](#option-5-express-mode-api-key-quick-start).
 
 ```yaml title="promptfooconfig.yaml"
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
@@ -789,7 +795,7 @@ The Claude adapter sends non-streaming Messages requests to Vertex `rawPredict`.
 
 ### Default Grading Provider
 
-When Google credentials are configured (and no OpenAI/Anthropic keys are present), Vertex AI becomes the default provider for:
+When Promptfoo reaches Vertex in default provider selection, it uses `VERTEX_API_KEY` for Express mode or Google Cloud Application Default Credentials. OpenAI, configured Azure text deployments, Anthropic, and AI Studio take priority. Vertex embeddings require Google Cloud credentials. An Express key enables the following text operations.
 
 - Model grading
 - Suggestions
@@ -1435,6 +1441,7 @@ Feature support depends on the model. Gemini uses `generateContent` / `streamGen
 
 | Feature                  | Supported | Notes                                                                                     |
 | ------------------------ | --------- | ----------------------------------------------------------------------------------------- |
+| OpenAI Responses         | ✅        | `vertex:gpt-6-luna` with [preview access](#openai-models-private-preview)                 |
 | Chat completions         | ✅        | Gemini, Claude, and Llama; model-specific request formats                                 |
 | Embeddings               | ✅        | Text embeddings via `vertex:embedding:`                                                   |
 | Function calling / Tools | ✅        | Including MCP tools                                                                       |

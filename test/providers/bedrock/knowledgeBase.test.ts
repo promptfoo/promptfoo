@@ -326,7 +326,7 @@ it('does not cache a prewarmed client after its configured key is cleared', asyn
   await kb.getKnowledgeBaseClient();
   delete kb.config.apiKey;
   expect((await kb.callApi(question)).output).toBe(output);
-  expect(request().headers.Authorization).toBe('Bearer PRIVATE-bearer');
+  expect(request().headers.authorization).toContain('Credential=ambient-key/');
   expect(load).not.toHaveBeenCalled();
   expect(save).not.toHaveBeenCalled();
   expect(JSON.stringify(debug.mock.calls)).not.toContain('PRIVATE');
