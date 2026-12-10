@@ -1050,6 +1050,9 @@ export class A2AProvider implements ApiProvider {
         current = mergeStreamEvent(event, current);
       }
     }
+    if (events.length === 0) {
+      throw new Error('A2A stream ended without any events.');
+    }
     if (
       current.task?.id &&
       !isTerminalTask(current.task) &&
