@@ -89,8 +89,14 @@ export async function processConfigFileReferences(
     return result;
   }
 
-  // Handle objects
+  // Recurse through configuration mappings, preserving scalar/class instances
+  // such as Date and Buffer so their JSON representation reaches script providers.
   if (typeof config === 'object') {
+    const prototype = Object.getPrototypeOf(config);
+    // Object.prototype can come from another realm (for example a CommonJS config).
+    if (prototype !== null && Object.getPrototypeOf(prototype) !== null) {
+      return config;
+    }
     const entries: [string, unknown][] = [];
     for (const [key, value] of Object.entries(config)) {
       entries.push([key, await processConfigFileReferences(value, basePath)]);
