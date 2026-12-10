@@ -100,8 +100,14 @@ it('routes each default grading role to its scoped project and host in the globa
     expect((await provider.callApi(role)).output).toBe('graded');
     expect(lastRequest().url).toBe(`https://gateway.example.test/v1/projects/tenant${route}`);
   }
-  await other.gradingProvider.callApi('question');
-  expect(lastRequest().url).toBe(`https://aiplatform.googleapis.com/v1/projects/other${route}`);
+  reply({
+    status: 'completed',
+    steps: [{ type: 'model_output', content: [{ type: 'text', text: 'graded' }] }],
+  });
+  expect((await other.gradingProvider.callApi('question')).output).toBe('graded');
+  expect(lastRequest().url).toBe(
+    'https://aiplatform.googleapis.com/v1beta1/projects/other/locations/global/interactions',
+  );
 });
 
 function llamaReply(content: string) {

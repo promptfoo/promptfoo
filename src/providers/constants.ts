@@ -38,6 +38,12 @@ export function getGoogleProviderRoute(providerPath: string) {
   if (rest.length > 0) {
     const modelName = rest.join(':');
     switch (service) {
+      case 'chat':
+        return {
+          api: usesGenerateContentApi(modelName) ? 'generate-content' : 'generate-message',
+          modelName,
+          explicitService: true,
+        } as const;
       case 'interactions':
       case 'live':
       case 'image':
@@ -48,8 +54,7 @@ export function getGoogleProviderRoute(providerPath: string) {
         return { api: 'embedding' as const, modelName, explicitService: true };
     }
   }
-  // Unrecognized service prefixes also use the raw second segment. In particular,
-  // google:chat:<model> currently constructs the legacy model named "chat".
+  // Unrecognized service prefixes use the raw second segment.
   const modelName = service;
   const api = NATIVE_GOOGLE_INTERACTIONS_MODELS.has(modelName)
     ? 'interactions'

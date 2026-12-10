@@ -2237,7 +2237,7 @@ describe('VertexConfiguration', () => {
     ['google:gemini-3.5-transcribe', 64],
     ['google:gemini-robotics-er-2-preview', 64],
     ['google:interactions:gemini-omni-flash-preview', 64],
-    ['google:chat:gemini-omni-flash-preview', 32],
+    ['google:chat:chat-bison', 32],
     ['google:gemini-omni-1.1-flash-preview', 32],
     ['google:gemini-4-argon', 32],
   ])('edits and transfers the effective cap in a retained %s editor', async (id, expected) => {
@@ -2257,8 +2257,8 @@ describe('VertexConfiguration', () => {
     const cap = screen.getByLabelText('Max Tokens');
     expect(cap).toHaveValue(expected);
     await replaceText(user, cap, '72');
-    if (id === 'google:chat:gemini-omni-flash-preview') {
-      // The factory keeps the raw service segment: legacy model "chat" reads top-level only.
+    if (id === 'google:chat:chat-bison') {
+      // The legacy chat-bison model reads only the top-level limit.
       expect(savedTarget().config).toEqual({
         maxOutputTokens: 72,
         generationConfig: { maxOutputTokens: 64, max_output_tokens: 32, temperature: 0.4 },
