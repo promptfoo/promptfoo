@@ -11,6 +11,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@app/components/ui/select';
+import { Switch } from '@app/components/ui/switch';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@app/components/ui/tooltip';
 import { useToast } from '@app/hooks/useToast';
 import { cn } from '@app/lib/utils';
@@ -134,6 +135,7 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
   const [showClientSecret, setShowClientSecret] = useState(false);
   const [showOAuthPassword, setShowOAuthPassword] = useState(false);
   const [showBasicPassword, setShowBasicPassword] = useState(false);
+  const [showRefreshToken, setShowRefreshToken] = useState(false);
   const [showBearerToken, setShowBearerToken] = useState(false);
   const [showApiKey, setShowApiKey] = useState(false);
   const [showKeystorePassword, setShowKeystorePassword] = useState(false);
@@ -427,9 +429,11 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
       {/* Bearer Auth Form */}
       {getAuthType() === 'bearer' &&
         (() => {
-          const auth = selectedTarget.config?.auth as
-            | { type: 'bearer'; token?: string }
-            | undefined;
+          const auth = selectedTarget.config?.auth;
+          if (auth?.type !== 'bearer') {
+            return null;
+          }
+          const { refresh } = auth;
           return (
             <div className="mt-6 space-y-4">
               <p className="font-medium">Bearer Token Authentication Configuration</p>
@@ -445,6 +449,64 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
                 showValue={showBearerToken}
                 onToggleVisibility={() => setShowBearerToken(!showBearerToken)}
               />
+              <div className="flex items-center gap-2">
+                <Switch
+                  id="bearer-refresh"
+                  checked={Boolean(refresh)}
+                  onCheckedChange={(enabled) => {
+                    setShowRefreshToken(false);
+                    updateAuthField(
+                      'refresh',
+                      enabled ? { refreshToken: '', tokenUrl: '', clientId: '' } : undefined,
+                    );
+                  }}
+                />
+                <Label htmlFor="bearer-refresh">Refresh token during scans</Label>
+              </div>
+              {refresh && (
+                <>
+                  <p className="text-sm text-muted-foreground">
+                    Use a public OAuth client. Test Target can consume a single-use refresh token.
+                    Rotated tokens are not saved for later scans.
+                  </p>
+                  <PasswordField
+                    id="bearer-refresh-token"
+                    label="Refresh token"
+                    value={refresh.refreshToken}
+                    onChange={(refreshToken) =>
+                      updateAuthField('refresh', { ...refresh, refreshToken })
+                    }
+                    placeholder="{{env.REFRESH_TOKEN}}"
+                    required
+                    showValue={showRefreshToken}
+                    onToggleVisibility={() => setShowRefreshToken(!showRefreshToken)}
+                  />
+                  <div className="space-y-2">
+                    <Label htmlFor="bearer-token-url">Token endpoint</Label>
+                    <Input
+                      id="bearer-token-url"
+                      type="url"
+                      placeholder="https://auth.example.com/oauth2/token"
+                      value={refresh.tokenUrl}
+                      onChange={(e) =>
+                        updateAuthField('refresh', { ...refresh, tokenUrl: e.target.value })
+                      }
+                      required
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="bearer-client-id">Client ID</Label>
+                    <Input
+                      id="bearer-client-id"
+                      value={refresh.clientId}
+                      onChange={(e) =>
+                        updateAuthField('refresh', { ...refresh, clientId: e.target.value })
+                      }
+                      required
+                    />
+                  </div>
+                </>
+              )}
             </div>
           );
         })()}
