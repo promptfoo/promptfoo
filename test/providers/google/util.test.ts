@@ -307,7 +307,7 @@ describe('Gemini inline media', () => {
   });
 
   it('splits raw images and data URLs at the start, middle and end of text parts', async () => {
-    const url = 'data:image/png;base64,' + png;
+    const url = 'DaTa:image/png;base64,' + png;
     const prompt = JSON.stringify([
       {
         role: 'user',
