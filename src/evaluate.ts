@@ -1,9 +1,5 @@
 import * as path from 'path';
 
-import {
-  expandInlineAssertionIncludes,
-  expandScenarioAssertionIncludes,
-} from './assertions/expandAssertionFileRefs';
 import * as cache from './cache';
 import cliState from './cliState';
 import { evaluate as doEvaluate } from './evaluator';
@@ -25,7 +21,11 @@ import {
   resolveConfiguredProviderReference,
 } from './util/gradingProvider';
 import { readFilters, warnOnDegradedJsonlRecovery, writeMultipleOutputs } from './util/index';
-import { readTests } from './util/testCaseReader';
+import {
+  expandInlineAssertionIncludes,
+  expandScenarioAssertionIncludes,
+  readTests,
+} from './util/testCaseReader';
 import { INLINE_FUNCTION_LABEL, TRANSFORM_KEYS } from './util/transform';
 
 import type {
@@ -75,7 +75,7 @@ function withSerializableProvider<T extends Record<string, unknown>>(record: T):
   }
   return {
     ...record,
-    provider: toSerializableProviderRef(record.provider),
+    provider: toSerializableProviderRef(record.provider, 'grader'),
   };
 }
 
@@ -183,7 +183,10 @@ function createSerializableUnifiedConfig(
   const config = {
     ...testSuite,
     basePath: cliState.basePath,
-    providers: toSerializableProviderRef(testSuite.providers),
+    providers: toSerializableProviderRef(
+      isApiProvider(testSuite.providers) ? [testSuite.providers] : testSuite.providers,
+      'target',
+    ),
     defaultTest: toSerializableTestCase(testSuite.defaultTest, droppedRef),
     tests: Array.isArray(testSuite.tests)
       ? testSuite.tests.map((t) => toSerializableTestCase(t, droppedRef))

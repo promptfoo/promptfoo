@@ -3,8 +3,8 @@ import * as os from 'os';
 import * as path from 'path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { expandAssertionFileRefs } from '../../src/assertions/expandAssertionFileRefs';
 import cliState from '../../src/cliState';
+import { expandAssertionFileRefs } from '../../src/util/testCaseReader';
 
 import type { AssertionOrSet } from '../../src/types';
 
@@ -63,12 +63,15 @@ describe('expandAssertionFileRefs', () => {
     expect(result).toEqual([{ type: 'contains', value: 'expected' }]);
   });
 
-  it('rejects an empty assertion document instead of dropping the check', async () => {
-    writeFixture('assertions/empty.yaml', '# missing assertions\n');
-    const input = [{ value: 'file://assertions/empty.yaml' }] as AssertionOrSet[];
+  it.each(['# missing assertions', '[]'])(
+    'rejects an empty assertion document (%s)',
+    async (contents) => {
+      writeFixture('assertions/empty.yaml', contents);
+      const input = [{ value: 'file://assertions/empty.yaml' }] as AssertionOrSet[];
 
-    await expect(expandAssertionFileRefs(input)).rejects.toThrow('contains no assertions');
-  });
+      await expect(expandAssertionFileRefs(input)).rejects.toThrow('contains no assertions');
+    },
+  );
 
   it('rejects circular YAML values in included assertions', async () => {
     writeFixture('assertions/cyclic.yaml', '- type: is-json\n  value: &loop { nested: *loop }\n');

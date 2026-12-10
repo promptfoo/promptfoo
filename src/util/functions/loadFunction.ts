@@ -8,12 +8,6 @@ import { runPython } from '../../python/pythonUtils';
 import { isJavascriptFile, JAVASCRIPT_EXTENSIONS } from '../fileExtensions';
 
 export const functionCache: Record<string, Function> = {};
-const CALLABLE_FILE_EXTENSION_PATTERN = new RegExp(
-  `(?:${[...JAVASCRIPT_EXTENSIONS, '.py', '.rb']
-    .map((extension) => extension.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-    .join('|')}):`,
-  'i',
-);
 
 interface LoadFunctionOptions {
   filePath: string;
@@ -105,16 +99,22 @@ function normalizeFilePath(filePath: string): string {
   return filePath;
 }
 
+/** Gets the local path, preserving any export selector for the caller. */
+export function localFilePath(reference: string): string {
+  return reference.startsWith('file://')
+    ? normalizeFilePath(reference.slice('file://'.length))
+    : reference;
+}
+
 /**
  * Extracts the file path and optional function name from a `file://` URL.
  *
- * Splits at the first `:` that immediately follows a callable file extension
- * (JavaScript/TypeScript, `.py`, `.rb`) rather than at an arbitrary colon, so
- * Windows drive-letter prefixes (`C:`, `D:`, ...), colons inside directory or
- * file names, and namespace separators inside the function name itself (e.g.
- * Ruby's `MyModule::Nested.method`) are all preserved. Only callable files
- * support the named-export suffix, so colons in other valid POSIX paths remain
- * part of the path.
+ * Splits at the **last** `:` rather than the first so Windows drive-letter
+ * prefixes (`C:`, `D:`, ...) are preserved in `filePath`. The `lastColonIndex
+ * > 1` guard prevents splitting at a leading drive-letter colon (`file://C:`
+ * with no function name) or at the empty-path edge case (`file://:fn`). Only
+ * JavaScript and Python callback files support the named-export suffix, so
+ * colons in other valid POSIX paths remain part of the path.
  *
  * Examples:
  *   `file://callbacks.js`             → `{ filePath: 'callbacks.js' }`
@@ -122,7 +122,6 @@ function normalizeFilePath(filePath: string): string {
  *   `file://C:/cb.js:fn`              → `{ filePath: 'C:/cb.js', functionName: 'fn' }`
  *   `file://C:`                       → `{ filePath: 'C:' }` (drive-letter colon preserved)
  *   `file://2026-05-27T12:00:00.js`   → `{ filePath: '2026-05-27T12:00:00.js' }` (colon is part of path)
- *   `file://cb.rb:Mod::Nested.fn`     → `{ filePath: 'cb.rb', functionName: 'Mod::Nested.fn' }`
  *
  * @param fileUrl The `file://` URL.
  * @returns The file path and optional function name.
@@ -132,26 +131,27 @@ export function parseFileUrl(fileUrl: string): { filePath: string; functionName?
   if (!fileUrl.startsWith('file://')) {
     throw new Error('URL must start with file://');
   }
+  return splitScriptReference(localFilePath(fileUrl), ['.py']);
+}
 
-  const urlWithoutProtocol = fileUrl.slice('file://'.length);
-  const filenameStart =
-    Math.max(urlWithoutProtocol.lastIndexOf('/'), urlWithoutProtocol.lastIndexOf('\\')) + 1;
-  const functionSeparator = CALLABLE_FILE_EXTENSION_PATTERN.exec(
-    urlWithoutProtocol.slice(filenameStart),
-  );
+/** Prompts and script providers can also select functions in Go and Ruby files. */
+export function parsePromptScriptPath(filePath: string) {
+  return splitScriptReference(filePath, ['.py', '.go', '.rb']);
+}
 
-  if (functionSeparator?.index !== undefined) {
-    const separatorIndex =
-      filenameStart + functionSeparator.index + functionSeparator[0].length - 1;
-    return {
-      filePath: normalizeFilePath(urlWithoutProtocol.slice(0, separatorIndex)),
-      functionName: urlWithoutProtocol.slice(separatorIndex + 1),
-    };
+function splitScriptReference(reference: string, extensions: readonly string[]) {
+  const separator = reference.lastIndexOf(':');
+  if (separator > 1) {
+    // Colons can be part of a POSIX path. Split only after a supported script extension.
+    const filePath = reference.slice(0, separator);
+    if (
+      isJavascriptFile(filePath) ||
+      extensions.some((extension) => filePath.endsWith(extension))
+    ) {
+      return { filePath, functionName: reference.slice(separator + 1) };
+    }
   }
-
-  return {
-    filePath: normalizeFilePath(urlWithoutProtocol),
-  };
+  return { filePath: reference };
 }
 
 /**

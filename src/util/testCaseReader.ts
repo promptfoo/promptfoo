@@ -6,8 +6,7 @@ import { parse as parsePath } from 'path';
 import $RefParser from '@apidevtools/json-schema-ref-parser';
 import { parse as parseCsv } from 'csv-parse/sync';
 import dedent from 'dedent';
-import { escape as escapeGlob, globSync, hasMagic } from 'glob';
-import { expandAssertionFileRefs } from '../assertions/expandAssertionFileRefs';
+import { escape as escapeGlob, globSync, hasMagic } from 'glob/raw';
 import cliState from '../cliState';
 import { testCaseFromCsvRow } from '../csv';
 import { getEnvBool, getEnvString } from '../envars';
@@ -21,6 +20,7 @@ import { runPython } from '../python/pythonUtils';
 import telemetry from '../telemetry';
 import { isApiProvider } from '../types/providers';
 import { parseAzureBlobUri, readAzureBlobText, sanitizeAzureBlobUriForError } from './azureBlob';
+import { expandAssertionList } from './expandAssertionFileRefs';
 import { maybeLoadConfigFromExternalFile } from './file';
 import { isJavascriptFile } from './fileExtensions';
 import { renderEnvOnlyInObject } from './render';
@@ -28,9 +28,11 @@ import { getExcelWorkbookPath, parseXlsxFile } from './xlsx';
 import { loadYaml } from './yamlLoad';
 
 import type {
+  AssertionOrSet,
   CsvRow,
   EnvOverrides,
   ProviderOptions,
+  Scenario,
   TestCase,
   TestCaseWithVarsFile,
   TestSuiteConfig,
@@ -351,6 +353,7 @@ function parseLocalCsv(fileContent: string, delimiter: string, relaxQuotes: bool
     bom: true,
     delimiter,
     relax_quotes: relaxQuotes,
+    skip_empty_lines: true,
   });
 }
 
@@ -424,7 +427,10 @@ function parseJsonOrThrow(text: string, context: string): unknown {
 /** Parse the non-empty lines of a JSONL file into raw test cases. */
 function parseJsonlLines(fileContent: string, filePath: string): TestCase[] {
   const rows: TestCase[] = [];
-  for (const [lineIndex, line] of fileContent.split('\n').entries()) {
+  for (const [lineIndex, line] of fileContent
+    .replace(/^\uFEFF/, '')
+    .split('\n')
+    .entries()) {
     if (!line.trim()) {
       continue;
     }
@@ -472,26 +478,53 @@ async function preExpandAssertionsInRawContent(raw: unknown, baseDir: string): P
   }
   const rawObj = raw as Record<string, unknown>;
   if (Array.isArray(rawObj.assert)) {
-    const expanded = await expandAssertionFileRefs(rawObj.assert as any, { baseDir });
+    const expanded = await expandAssertionList(rawObj.assert, { baseDir });
     if (expanded) {
-      rawObj.assert = expanded as unknown as typeof rawObj.assert;
+      rawObj.assert = expanded;
     }
   }
 }
 
-async function expandTestCaseAssertionFileRefs(
-  testCases: TestCase[],
-  baseDir: string,
-): Promise<TestCase[]> {
-  return Promise.all(
-    testCases.map(async (testCase) => {
-      if (!testCase.assert) {
-        return testCase;
-      }
-      const assert = await expandAssertionFileRefs(testCase.assert, { baseDir });
-      return assert ? { ...testCase, assert } : testCase;
+export async function expandAssertionFileRefs(
+  assertions: AssertionOrSet[] | undefined,
+  { baseDir = cliState.basePath ?? process.cwd() }: { baseDir?: string } = {},
+) {
+  return (await expandAssertionList(assertions, { baseDir })) as AssertionOrSet[] | undefined;
+}
+
+export async function expandInlineAssertionIncludes<T>(value: T, baseDir?: string): Promise<T> {
+  if (!value || typeof value !== 'object') {
+    return value;
+  }
+  const assertions = (value as { assert?: unknown }).assert;
+  if (!Array.isArray(assertions)) {
+    return value;
+  }
+  const assert = await expandAssertionFileRefs(assertions as AssertionOrSet[], { baseDir });
+  return (assert ? { ...value, assert } : value) as T;
+}
+
+export async function expandScenarioAssertionIncludes(
+  scenario: Scenario,
+  baseDir?: string,
+): Promise<Scenario> {
+  return {
+    ...scenario,
+    ...(Array.isArray(scenario.config) && {
+      config: await Promise.all(
+        scenario.config.map((row) => expandInlineAssertionIncludes(row, baseDir)),
+      ),
     }),
-  );
+    ...(Array.isArray(scenario.tests) && {
+      tests: await Promise.all(
+        scenario.tests.map((row) => expandInlineAssertionIncludes(row, baseDir)),
+      ),
+    }),
+  };
+}
+
+function expandTestCaseAssertionFileRefs(testCases: TestCase[], baseDir: string) {
+  return Promise.all(testCases.map((test) => expandInlineAssertionIncludes(test, baseDir)));
 }
 
 async function loadTestWithVars(
@@ -779,7 +812,7 @@ async function loadTestsFromGlobWithEnv(
     } else if (testFile.endsWith('.json')) {
       const fileContent = await fsPromises.readFile(testFile, 'utf8');
       const rawContent = parseJsonOrThrow(
-        fileContent,
+        fileContent.replace(/^\uFEFF/, ''),
         `Failed to parse JSON test file ${testFile}`,
       );
       await preExpandAssertionsInRawContent(rawContent, path.dirname(testFile));
@@ -1040,7 +1073,7 @@ function collectNestedFileReferences(
     const raw = fs.readFileSync(testsFile, 'utf-8');
     const parsed =
       ext === 'json'
-        ? JSON.parse(raw)
+        ? JSON.parse(raw.replace(/^\uFEFF/, ''))
         : ext === 'jsonl'
           ? parseJsonlLines(raw, testsFile)
           : loadYaml(raw);
