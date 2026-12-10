@@ -74,18 +74,26 @@ function computeDepth(
   spanMap: Map<string, SpanData>,
   depthCache: Map<string, number>,
 ): number {
-  if (depthCache.has(span.spanId)) {
-    return depthCache.get(span.spanId)!;
+  const ancestors: string[] = [];
+  let current: SpanData | undefined = span;
+  let depth = -1;
+
+  while (current) {
+    const cachedDepth = depthCache.get(current.spanId);
+    if (cachedDepth !== undefined) {
+      depth = cachedDepth;
+      break;
+    }
+    // Revisiting a span before unwinding means this path has no finite root depth.
+    depthCache.set(current.spanId, Infinity);
+    ancestors.push(current.spanId);
+    current = current.parentSpanId ? spanMap.get(current.parentSpanId) : undefined;
   }
 
-  if (!span.parentSpanId || !spanMap.has(span.parentSpanId)) {
-    depthCache.set(span.spanId, 0);
-    return 0;
+  for (let i = ancestors.length - 1; i >= 0; i--) {
+    depthCache.set(ancestors[i], ++depth);
   }
-
-  const currentDepth = computeDepth(spanMap.get(span.parentSpanId)!, spanMap, depthCache) + 1;
-  depthCache.set(span.spanId, currentDepth);
-  return currentDepth;
+  return depth;
 }
 
 export class TraceStore {
@@ -177,11 +185,24 @@ export class TraceStore {
         return { stored: true };
       }
 
-      await db
-        .insert(spansTable)
-        .values(spanRecords)
-        .onConflictDoNothing({ target: [spansTable.traceId, spansTable.spanId] })
-        .run();
+      // Ten parameters per span must fit SQLite's portable limit of 999 per statement.
+      const batchSize = 90;
+      const insert = (offset: number) =>
+        db
+          .insert(spansTable)
+          .values(spanRecords.slice(offset, offset + batchSize))
+          .onConflictDoNothing({ target: [spansTable.traceId, spansTable.spanId] });
+
+      if (spanRecords.length <= batchSize) {
+        await insert(0).run();
+      } else {
+        // libSQL batches are atomic and retain the connection's lock retry policy.
+        const rest = [];
+        for (let offset = batchSize; offset < spanRecords.length; offset += batchSize) {
+          rest.push(insert(offset));
+        }
+        await db.batch([insert(0), ...rest]);
+      }
       logger.debug(
         `[TraceStore] Successfully added ${spanRecords.length} spans to trace ${traceId}`,
       );

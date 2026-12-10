@@ -1,441 +1,251 @@
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import * as cache from '../../../src/cache';
-import logger from '../../../src/logger';
-import { MCPClient } from '../../../src/providers/mcp/client';
+import { getEventListeners } from 'node:events';
+import { setImmediate as nextTurn } from 'node:timers/promises';
+
+import { CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OpenAiChatCompletionProvider } from '../../../src/providers/openai/chat';
-import { wrapProviderWithRateLimiting } from '../../../src/scheduler/providerWrapper';
-import { RateLimitRegistry } from '../../../src/scheduler/rateLimitRegistry';
-import { createDeferred, mockProcessEnv } from '../../util/utils';
+import { RateLimitRegistry, wrapProviderWithRateLimiting } from '../../../src/scheduler';
+import { createDeferred } from '../../util/utils';
+import { configure, connect, lookup, pauseConnection } from '../mcp/stdio';
+import { mockHttp } from '../mockHttp';
+import { withoutCache } from './shared';
 
-import type { ProviderResponse } from '../../../src/types/providers';
-
-function response(caller: string) {
-  return new Response(
-    JSON.stringify({
-      choices: [
-        {
-          message: {
-            role: 'assistant',
-            content: null,
-            tool_calls: [
-              {
-                id: `call-${caller}`,
-                type: 'function',
-                function: { name: 'lookup', arguments: JSON.stringify({ caller }) },
-              },
-            ],
-          },
-          finish_reason: 'tool_calls',
-        },
-      ],
-      usage: { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5 },
-    }),
-    { status: 200, headers: { 'content-type': 'application/json' } },
-  );
+function provider(...names: string[]) {
+  const servers = names.map((name) => ({ name, command: 'fixture-mcp-' + name }));
+  return new OpenAiChatCompletionProvider('fixture', {
+    config: { apiKey: 'key', maxRetries: 0, mcp: { enabled: true, servers } },
+  });
 }
 
-function observe(promise: Promise<ProviderResponse>) {
-  const state: { settled: boolean; value?: ProviderResponse; error?: unknown } = { settled: false };
-  const done = promise.then(
-    (value) => {
-      state.settled = true;
-      state.value = value;
-    },
-    (error: unknown) => {
-      state.settled = true;
-      state.error = error;
-    },
-  );
-  return { state, done };
+function expectClosed(count: number) {
+  expect(connect).toHaveBeenCalledTimes(count);
+  for (const [, server] of connect.mock.calls) {
+    expect(server.isConnected()).toBe(false);
+  }
 }
 
-// Let the public Chat/MCP promise continuations settle without releasing the held OAuth work.
-const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
+aroundEach(withoutCache);
+const http = mockHttp('OPENAI_');
+beforeEach(() => {
+  http.mockImplementation(async () =>
+    Response.json({ choices: [{ message: { content: 'Ready' } }] }),
+  );
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
-describe('Chat MCP caller lifetime', () => {
-  let restoreEnvironment: () => void;
-  let cacheWasEnabled: boolean;
-
-  beforeEach(() => {
-    restoreEnvironment = mockProcessEnv();
-    cacheWasEnabled = cache.isCacheEnabled();
-    cache.disableCache();
-    vi.spyOn(logger, 'error').mockImplementation(() => logger);
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, options) => {
-      const body = JSON.parse(options!.body as string);
-      return response(body.messages[0].content);
-    });
-    vi.spyOn(Client.prototype, 'connect').mockResolvedValue(undefined);
-    vi.spyOn(Client.prototype, 'listTools').mockResolvedValue({
-      tools: [{ name: 'lookup', inputSchema: { type: 'object' } }],
-    });
-    vi.spyOn(Client.prototype, 'close').mockResolvedValue(undefined);
-    vi.spyOn(StdioClientTransport.prototype, 'close').mockResolvedValue(undefined);
-    vi.spyOn(StreamableHTTPClientTransport.prototype, 'close').mockResolvedValue(undefined);
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-    restoreEnvironment();
-    if (cacheWasEnabled) {
-      cache.enableCache();
-    }
-  });
-
+describe('Chat MCP lifetime', () => {
   it.each([
-    { timing: 'cancelled wrapped', outcome: 'success', preAborted: false },
-    { timing: 'cancelled wrapped', outcome: 'failure', preAborted: false },
-    { timing: 'pre-aborted raw', outcome: 'success', preAborted: true },
-    { timing: 'pre-aborted raw', outcome: 'failure', preAborted: true },
-  ])(
-    'finishes $timing startup cleanup before its late $outcome and closes registered resources',
-    async ({ outcome, preAborted }) => {
-      const connection = createDeferred<void>();
-      const connecting = createDeferred<void>();
-      const closed = createDeferred<void>();
-      const connections: Array<{ client: Client; transport: unknown }> = [];
-      vi.mocked(Client.prototype.connect).mockImplementation(function (this: Client, transport) {
-        connections.push({ client: this, transport });
-        if (connections.length === 1) {
-          return Promise.resolve();
-        }
-        connecting.resolve();
-        return connection.promise;
-      });
-      // The stable connection and the late startup attempt both own resources.
-      const expectedClosures = 2;
-      vi.mocked(Client.prototype.close).mockImplementation(async () => {
-        if (vi.mocked(Client.prototype.close).mock.calls.length === expectedClosures) {
-          closed.resolve();
-        }
-      });
-      let mcp!: MCPClient;
-      const initialize = MCPClient.prototype.initialize;
-      vi.spyOn(MCPClient.prototype, 'initialize').mockImplementation(function (this: MCPClient) {
-        mcp = this;
-        return initialize.call(this);
-      });
-      const target = new OpenAiChatCompletionProvider('fixture', {
-        config: {
-          apiKey: 'fixture-key',
-          mcp: {
-            enabled: true,
-            servers: [
-              { name: 'stable', command: 'fixture-mcp-stable' },
-              { name: 'pending', command: 'fixture-mcp-pending' },
-            ],
-          },
-        },
-      });
-      const registry = new RateLimitRegistry({ maxConcurrency: 1 });
-      const wrapped = wrapProviderWithRateLimiting(target, registry);
+    ['active', 'success'],
+    ['pre-aborted', 'failure'],
+  ] as const)(
+    'cleans up abandoned startup for the %s caller after late %s',
+    async (timing, outcome) => {
+      connect.mockResolvedValueOnce(undefined);
+      const connection = pauseConnection();
+      const target = provider('stable', 'late');
       const controller = new AbortController();
-      const reason = new Error('stop waiting for MCP startup');
-      if (preAborted) {
-        await connecting.promise;
-        controller.abort(reason);
+      await connection.started;
+      if (timing === 'pre-aborted') {
+        controller.abort();
       }
-      const caller = observe(
-        (preAborted ? target : wrapped).callApi('fixture', undefined, {
-          abortSignal: controller.signal,
-        }),
-      );
-      if (!preAborted) {
-        await connecting.promise;
-        controller.abort(reason);
-      }
-      await caller.done;
-      let cleanupSettled = false;
-      let cleanupError: unknown;
-      const cleanup = target.cleanup().then(
-        () => {
-          cleanupSettled = true;
-        },
-        (error: unknown) => {
-          cleanupSettled = true;
-          cleanupError = error;
-        },
-      );
-
+      const pending = target.callApi('fixture', undefined, { abortSignal: controller.signal });
+      controller.abort();
       try {
-        await nextTurn();
-        expect(caller.state.error).toMatchObject({
-          name: 'AbortError',
-          message: reason.message,
-          cause: reason,
-        });
-        expect(Object.values(registry.getMetrics())).toEqual(
-          preAborted ? [] : [expect.objectContaining({ activeRequests: 0, failedRequests: 1 })],
-        );
-        expect(cleanupSettled).toBe(true);
-        expect(cleanupError).toBeUndefined();
-        expect(Client.prototype.close).not.toHaveBeenCalled();
-        expect(mcp.connectedServers).toEqual(['stable']);
-        await expect(target.cleanup()).resolves.toBeUndefined();
-
+        await expect(Promise.race([pending, nextTurn()])).rejects.toBe(controller.signal.reason);
+        expect(await Promise.race([target.cleanup(), nextTurn('waiting')])).toBeUndefined();
+        expect(await Promise.race([target.cleanup(), nextTurn('waiting')])).toBeUndefined();
         if (outcome === 'failure') {
-          connection.reject(new Error('late MCP connection failure'));
+          connection.reject(new Error('Failed connection'));
         } else {
           connection.resolve();
         }
-        await closed.promise;
         await nextTurn();
-        expect(cleanupError).toBeUndefined();
-        expect(caller.state.error).toMatchObject({ name: 'AbortError', cause: reason });
-        expect(Client.prototype.close).toHaveBeenCalledTimes(expectedClosures);
-        expect(StdioClientTransport.prototype.close).toHaveBeenCalledTimes(expectedClosures);
-        for (const { client, transport } of connections) {
-          expect(
-            vi.mocked(Client.prototype.close).mock.contexts.filter((x) => x === client),
-          ).toHaveLength(1);
-          expect(
-            vi
-              .mocked(StdioClientTransport.prototype.close)
-              .mock.contexts.filter((x) => x === transport),
-          ).toHaveLength(1);
-        }
-        expect(mcp.connectedServers).toEqual([]);
-        expect(mcp.getAllTools()).toEqual([]);
-        expect(globalThis.fetch).not.toHaveBeenCalled();
+        expectClosed(2);
+        expect(http).not.toHaveBeenCalled();
       } finally {
         connection.resolve();
-        await cleanup;
-        await mcp.cleanup();
-        registry.dispose();
+        await nextTurn();
       }
     },
   );
 
-  it('keeps normal cleanup awaited after another initialization caller survives', async () => {
-    const connection = createDeferred<void>();
-    const connecting = createDeferred<void>();
-    vi.mocked(Client.prototype.connect).mockImplementation(() => {
-      connecting.resolve();
-      return connection.promise;
-    });
-    vi.mocked(Client.prototype.listTools).mockResolvedValue({ tools: [] });
-    vi.mocked(globalThis.fetch).mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          choices: [{ message: { role: 'assistant', content: 'survived' }, finish_reason: 'stop' }],
-        }),
-      ),
-    );
-    const target = new OpenAiChatCompletionProvider('fixture', {
-      config: {
-        apiKey: 'fixture-key',
-        mcp: { enabled: true, server: { command: 'fixture-mcp' } },
-      },
-    });
+  it('keeps the replacement client and tools when abandoned initialization finishes late', async () => {
+    const old = pauseConnection();
+    const target = provider('mcp');
+    await old.started;
     const controller = new AbortController();
-    const stopped = observe(
-      target.callApi('cancelled', undefined, { abortSignal: controller.signal }),
-    );
-    await connecting.promise;
-    const survivor = observe(target.callApi('survivor'));
-    controller.abort('only the first caller stopped');
-    await stopped.done;
-    expect(stopped.state.error).toMatchObject({
-      name: 'AbortError',
-      cause: 'only the first caller stopped',
-    });
-    expect(survivor.state.settled).toBe(false);
-
-    const closing = createDeferred<void>();
-    const close = createDeferred<void>();
-    vi.mocked(Client.prototype.close).mockImplementation(() => {
-      closing.resolve();
-      return close.promise;
-    });
-    let cleanup: Promise<void> | undefined;
+    const pending = target.callApi('old', undefined, { abortSignal: controller.signal });
+    controller.abort();
     try {
-      connection.resolve();
-      await survivor.done;
-      expect(survivor.state.error).toBeUndefined();
-      expect(survivor.state.value).toMatchObject({ output: 'survived' });
-      expect(globalThis.fetch).toHaveBeenCalledOnce();
-      let cleanupSettled = false;
-      cleanup = target.cleanup().then(() => {
-        cleanupSettled = true;
+      await expect(Promise.race([pending, nextTurn()])).rejects.toBe(controller.signal.reason);
+      expect(await Promise.race([target.cleanup(), nextTurn('waiting')])).toBeUndefined();
+      configure.mockImplementationOnce((server) => {
+        server.registerTool('current', {}, lookup);
       });
-      await closing.promise;
+      expect((await target.callApi('new')).output).toBe('Ready');
+      old.resolve();
       await nextTurn();
-      expect(cleanupSettled).toBe(false);
+      expect(connect.mock.calls[1][1].isConnected()).toBe(true);
+      expect((await target.callApi('again')).output).toBe('Ready');
+      expect(http).toHaveBeenCalledTimes(2);
+      for (const [request] of http.mock.calls) {
+        expect((await request.json()).tools).toMatchObject([{ function: { name: 'current' } }]);
+      }
+    } finally {
+      old.resolve();
+      await target.cleanup();
+    }
+    expectClosed(2);
+  });
+
+  it.each([false, true])(
+    'releases a cancelled caller’s slot while a survivor waits on the same connection (signaled=%s)',
+    async (signaled) => {
+      const connection = pauseConnection();
+      const target = provider('shared');
+      const registry = new RateLimitRegistry({ maxConcurrency: 1 });
+      const wrapped = wrapProviderWithRateLimiting(target, registry);
+      const controller = new AbortController();
+      const cause = new Error('Stop waiting');
+      const pending = wrapped.callApi('first', undefined, { abortSignal: controller.signal });
+      await connection.started;
+      const survivorSignal = signaled ? new AbortController().signal : undefined;
+      const survivor = target.callApi('second', undefined, { abortSignal: survivorSignal });
+      try {
+        await nextTurn();
+        expect(Object.values(registry.getMetrics())).toMatchObject([{ activeRequests: 1 }]);
+        controller.abort(cause);
+        await expect(Promise.race([pending, nextTurn()])).rejects.toMatchObject({
+          name: 'AbortError',
+          cause,
+        });
+        expect(Object.values(registry.getMetrics())).toMatchObject([
+          { activeRequests: 0, failedRequests: 1 },
+        ]);
+        expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
+        expect(await Promise.race([survivor, nextTurn('waiting')])).toBe('waiting');
+        expect(http).not.toHaveBeenCalled();
+        connection.resolve();
+        expect((await survivor).output).toBe('Ready');
+        expect(http).toHaveBeenCalledOnce();
+        if (survivorSignal) {
+          expect(getEventListeners(survivorSignal, 'abort')).toHaveLength(0);
+        }
+      } finally {
+        connection.resolve();
+        await target.cleanup();
+        registry.dispose();
+      }
+      expectClosed(1);
+    },
+  );
+
+  it('can join startup after a pre-aborted caller and awaits initialized cleanup after a later cancellation', async () => {
+    const connection = pauseConnection();
+    const close = createDeferred<void>();
+    const target = provider('mcp');
+    const signal = AbortSignal.abort();
+    function stopped() {
+      return target.callApi('cancelled', undefined, { abortSignal: signal });
+    }
+    try {
+      await expect(Promise.race([stopped(), nextTurn()])).rejects.toBe(signal.reason);
+      const live = target.callApi('live');
+      connection.resolve();
+      expect((await live).output).toBe('Ready');
+      await expect(stopped()).rejects.toBe(signal.reason);
+      const transport = connect.mock.calls[0][2];
+      const release = transport.close.bind(transport);
+      vi.spyOn(transport, 'close').mockImplementationOnce(async () => {
+        await close.promise;
+        await release();
+        // The linked SDK peer calls close back during release. Count subsequent closes separately.
+        vi.mocked(transport.close).mockClear();
+      });
+      const cleanup = target.cleanup();
+      expect(await Promise.race([cleanup, nextTurn('waiting')])).toBe('waiting');
+      expect(transport.close).toHaveBeenCalledOnce();
       close.resolve();
       await cleanup;
-      expect(Client.prototype.connect).toHaveBeenCalledOnce();
-      expect(Client.prototype.close).toHaveBeenCalledOnce();
-      expect(StdioClientTransport.prototype.close).toHaveBeenCalledOnce();
+      await target.cleanup();
+      expect(transport.close).not.toHaveBeenCalled();
+      expectClosed(1);
+      expect(http).toHaveBeenCalledOnce();
     } finally {
       connection.resolve();
       close.resolve();
-      await survivor.done;
-      await cleanup;
-      await target.cleanup();
-    }
-  });
-
-  it('awaits initialized MCP cleanup after a later pre-aborted caller', async () => {
-    vi.mocked(Client.prototype.listTools).mockResolvedValue({ tools: [] });
-    vi.mocked(globalThis.fetch).mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          choices: [
-            { message: { role: 'assistant', content: 'initialized' }, finish_reason: 'stop' },
-          ],
-          usage: { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5 },
-        }),
-        { status: 200, headers: { 'content-type': 'application/json' } },
-      ),
-    );
-    const closing = createDeferred<void>();
-    const close = createDeferred<void>();
-    vi.mocked(Client.prototype.close).mockImplementation(() => {
-      closing.resolve();
-      return close.promise;
-    });
-    // Keep the original MCP cleanup promise observable even if Chat detaches it.
-    const mcpCleanup = vi.spyOn(MCPClient.prototype, 'cleanup');
-    const target = new OpenAiChatCompletionProvider('fixture', {
-      config: {
-        apiKey: 'fixture-key',
-        maxRetries: 0,
-        mcp: { enabled: true, server: { command: 'fixture-mcp' } },
-      },
-    });
-    const controller = new AbortController();
-    const reason = Object.assign(new Error('second caller was already cancelled'), {
-      name: 'AbortError',
-    });
-    let cleanup: Promise<void> | undefined;
-    let cleanupSettled = false;
-    let cleanupError: unknown;
-
-    try {
-      await expect(target.callApi('first')).resolves.toMatchObject({ output: 'initialized' });
-      expect(Client.prototype.connect).toHaveBeenCalledOnce();
-      expect(Client.prototype.listTools).toHaveBeenCalledOnce();
-      expect(globalThis.fetch).toHaveBeenCalledOnce();
-
-      controller.abort(reason);
-      const stopped = observe(
-        target.callApi('second', undefined, { abortSignal: controller.signal }),
-      );
-      await stopped.done;
-      expect(stopped.state.error).toBe(reason);
-      expect(stopped.state.value).toBeUndefined();
-      expect(globalThis.fetch).toHaveBeenCalledOnce();
-
-      cleanup = target.cleanup().then(
-        () => {
-          cleanupSettled = true;
-        },
-        (error: unknown) => {
-          cleanupSettled = true;
-          cleanupError = error;
-        },
-      );
-      await closing.promise;
       await nextTurn();
-      expect(cleanupSettled).toBe(false);
-      expect(cleanupError).toBeUndefined();
-      expect(mcpCleanup).toHaveBeenCalledOnce();
-      expect(Client.prototype.close).toHaveBeenCalledOnce();
-      expect(StdioClientTransport.prototype.close).toHaveBeenCalledOnce();
-
-      close.resolve();
-      await cleanup;
-      expect(cleanupSettled).toBe(true);
-      expect(cleanupError).toBeUndefined();
-      const cleanedClient = mcpCleanup.mock.contexts[0];
-      if (!(cleanedClient instanceof MCPClient)) {
-        throw new Error('Expected the original MCP client cleanup receiver');
-      }
-      expect(cleanedClient.connectedServers).toEqual([]);
-      expect(cleanedClient.getAllTools()).toEqual([]);
-      await expect(target.cleanup()).resolves.toBeUndefined();
-      expect(mcpCleanup).toHaveBeenCalledOnce();
-      expect(Client.prototype.connect).toHaveBeenCalledOnce();
-      expect(Client.prototype.close).toHaveBeenCalledOnce();
-      expect(StdioClientTransport.prototype.close).toHaveBeenCalledOnce();
-      expect(globalThis.fetch).toHaveBeenCalledOnce();
-      expect(stopped.state.error).toBe(reason);
-    } finally {
-      close.resolve();
-      await cleanup;
-      // Join the real closure even when the old public cleanup returned too soon.
-      await mcpCleanup.mock.results[0]?.value;
-      await target.cleanup();
     }
   });
 
-  it('releases registered resources after partial initialization fails and preserves that error', async () => {
-    const connected: Array<{ client: Client; transport: unknown }> = [];
-    const connectionFailure = new Error('second MCP connection failed');
-    vi.mocked(Client.prototype.connect).mockImplementation(async function (
-      this: Client,
-      transport,
-    ) {
-      connected.push({ client: this, transport });
-      if (connected.length === 2) {
-        throw connectionFailure;
-      }
-    });
-    let mcp!: MCPClient;
-    const initialize = MCPClient.prototype.initialize;
-    vi.spyOn(MCPClient.prototype, 'initialize').mockImplementation(function (this: MCPClient) {
-      mcp = this;
-      return initialize.call(this);
-    });
-    const target = new OpenAiChatCompletionProvider('fixture', {
-      config: {
-        apiKey: 'fixture-key',
-        mcp: {
-          enabled: true,
-          servers: [
-            { name: 'first', command: 'fixture-mcp-first' },
-            { name: 'second', command: 'fixture-mcp-second' },
-          ],
-        },
-      },
-    });
-    let initializationError: unknown;
+  it('observes failure of eager initialization with no remaining caller and surfaces it on reuse', async () => {
+    const connection = pauseConnection();
+    const target = provider('late');
+    const signal = AbortSignal.abort();
+    await expect(target.callApi('cancelled', undefined, { abortSignal: signal })).rejects.toBe(
+      signal.reason,
+    );
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
     try {
-      await target.callApi('fixture');
-    } catch (error) {
-      initializationError = error;
-    }
-    expect(initializationError).toBeInstanceOf(Error);
-    expect(String(initializationError)).toContain('second MCP connection failed');
-    expect(mcp.connectedServers).toEqual(['first']);
-    expect(mcp.hasInitialized).toBe(true);
-
-    try {
-      await expect(target.cleanup()).rejects.toBe(initializationError);
-      expect(StdioClientTransport.prototype.close).toHaveBeenCalledTimes(2);
-      expect(Client.prototype.close).toHaveBeenCalledTimes(2);
-      for (const { client, transport } of connected) {
-        expect(
-          vi.mocked(Client.prototype.close).mock.contexts.filter((value) => value === client),
-        ).toHaveLength(1);
-        expect(
-          vi
-            .mocked(StdioClientTransport.prototype.close)
-            .mock.contexts.filter((value) => value === transport),
-        ).toHaveLength(1);
-      }
-      expect(mcp.connectedServers).toEqual([]);
-      expect(mcp.hasInitialized).toBe(false);
-      expect(mcp.getAllTools()).toEqual([]);
-      await expect(target.cleanup()).resolves.toBeUndefined();
-      expect(Client.prototype.close).toHaveBeenCalledTimes(2);
-      expect(globalThis.fetch).not.toHaveBeenCalled();
+      await connection.started;
+      connection.reject(new Error('Late failure'));
+      await nextTurn();
+      expect(unhandled).not.toHaveBeenCalled();
+      await expect(target.callApi('retry')).rejects.toThrow('Late failure');
+      expect(http).not.toHaveBeenCalled();
     } finally {
-      // Release fixture state even when this regression is run against the old cleanup path.
-      await mcp.cleanup();
+      process.off('unhandledRejection', unhandled);
     }
+    await expect(target.cleanup()).rejects.toThrow('Late failure');
+    expectClosed(1);
   });
+
+  it('releases both servers after partial initialization fails and preserves the selected error', async () => {
+    connect
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('Second server failed'));
+    const target = provider('first', 'second');
+    const pending = target.callApi('fixture');
+    await expect(pending).rejects.toThrow('Second server failed');
+    const failure = await pending.catch((error: unknown) => error);
+    expect(connect.mock.calls[0][1].isConnected()).toBe(true);
+    expect(connect.mock.calls[1][1].isConnected()).toBe(false);
+    await expect(target.cleanup()).rejects.toBe(failure);
+    await target.cleanup();
+    expectClosed(2);
+    expect(http).not.toHaveBeenCalled();
+  });
+});
+
+it('records successful, malformed and rejected MCP calls in order', async ({ onTestFinished }) => {
+  connect.mockImplementationOnce(async (_, server) => {
+    server.server.setRequestHandler(CallToolRequestSchema, ({ params }) =>
+      lookup(params.arguments),
+    );
+  });
+  const content = [{ type: 'text', text: 'Found' }];
+  lookup.mockResolvedValueOnce({ content }).mockRejectedValueOnce(new Error('Offline'));
+  const name = 'lookup';
+  const input = { path: 'report' };
+  const calls = [
+    { id: 'ok', function: { name, arguments: JSON.stringify(input) } },
+    { call_id: 'broken', function: { name, arguments: '{oops' } },
+    { id: 'offline', function: { name, arguments: '{}' } },
+  ];
+  http.mockResolvedValueOnce(Response.json({ choices: [{ message: { tool_calls: calls } }] }));
+  const target = provider('files');
+  onTestFinished(() => target.cleanup());
+  const result = await target.callApi('Read');
+  const syntax = expect.stringContaining('SyntaxError');
+  const failure = 'MCP error -32603: Offline';
+  expect(lookup.mock.calls).toEqual([[input], [{}]]);
+  expect(result.output).toContain('MCP Tool Error (lookup): ' + failure);
+  expect(result.metadata?.toolCalls).toEqual([
+    { id: 'ok', name, input, output: JSON.stringify(content), is_error: false },
+    { id: 'broken', name, input: '{oops', output: syntax, is_error: true },
+    { id: 'offline', name, input: {}, output: failure, is_error: true },
+  ]);
 });
