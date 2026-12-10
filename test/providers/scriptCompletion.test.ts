@@ -6,7 +6,7 @@ import { getCache, isCacheEnabled } from '../../src/cache';
 import cliState from '../../src/cliState';
 import { loadApiProvider } from '../../src/providers';
 import { ScriptCompletionProvider } from '../../src/providers/scriptCompletion';
-import { createTempDir, mockProcessEnv, removeTempDir } from '../util/utils';
+import { createDeferred, createTempDir, mockProcessEnv, removeTempDir } from '../util/utils';
 
 vi.mock('../../src/cache', async (original) => ({
   ...(await original<typeof import('../../src/cache')>()),
@@ -111,4 +111,31 @@ it('skips caching a command with no hashable file', async () => {
   const first = await target.callApi(prompt);
   expect(first.output).toMatch(/^\d+$/);
   expect(cache.size).toBe(0);
+});
+
+it('waits for executable script cache writes and propagates failures', async () => {
+  write("console.log('ok')");
+  const provider = new ScriptCompletionProvider(script);
+  const cache = enableCache();
+  const writing = createDeferred<void>();
+  const finish = createDeferred<void>();
+  vi.spyOn(cache, 'set')
+    .mockImplementationOnce(() => {
+      writing.resolve();
+      return finish.promise as never;
+    })
+    .mockImplementationOnce(() => Promise.reject(new Error('cache write failed')) as never);
+  let settled = false;
+  const call = provider.callApi('slow').finally(() => {
+    settled = true;
+  });
+  await writing.promise;
+  await new Promise((resolve) => setImmediate(resolve));
+  try {
+    expect(settled).toBe(false);
+  } finally {
+    finish.resolve();
+  }
+  await expect(call).resolves.toMatchObject({ output: 'ok' });
+  await expect(provider.callApi('fail')).rejects.toThrow('cache write failed');
 });
