@@ -1,13 +1,13 @@
+import { getVertexResponsesModel } from '../../contracts/providerConfig/vertexResponsesModel';
+import {
+  GEMINI_ROBOTICS_STANDARD_MODEL,
+  getGoogleProviderRoute,
+  NATIVE_GOOGLE_INTERACTIONS_MODELS,
+} from '../constants';
+
 import type { ProviderFactory } from '../registryTypes';
 
 const GEMINI_DECISION_MODEL = 'gemini-decision-1';
-const GEMINI_ROBOTICS_STANDARD_MODEL = 'gemini-robotics-er-2-preview';
-const NATIVE_INTERACTIONS_MODELS = new Set([
-  'gemini-omni-flash-preview',
-  'gemini-omni-1.1-flash',
-  'gemini-3.5-transcribe',
-  GEMINI_ROBOTICS_STANDARD_MODEL,
-]);
 
 function isLiveOnlyModel(modelName: string): boolean {
   return (
@@ -24,7 +24,7 @@ function validateGoogleModelRoute(
 ): void {
   if (serviceType === 'responses' || (serviceType === undefined && modelName === 'responses')) {
     throw new Error(
-      'OpenAI Responses on Google Cloud requires vertex:responses:<model> and Google OAuth credentials.',
+      'For OpenAI on Google Cloud, use a supported ID such as vertex:gpt-6-luna or vertex:responses:<model> with Google OAuth credentials.',
     );
   }
   if (modelName === GEMINI_DECISION_MODEL) {
@@ -61,18 +61,18 @@ export const googleProviderFactories: ProviderFactory[] = [
   {
     test: (providerPath: string) => providerPath.startsWith('vertex:'),
     create: async (providerPath, providerOptions, context) => {
-      const splits = providerPath.split(':');
-      const firstPart = splits[1];
-      if (firstPart === 'responses') {
-        const modelName =
-          splits.length === 2 ? providerOptions.config?.model : splits.slice(2).join(':');
+      const openAiModel = getVertexResponsesModel(providerPath, providerOptions.config?.model);
+      if (openAiModel !== undefined) {
+        const id = providerOptions.id ?? providerPath;
         const { VertexResponsesProvider } = await import('../google/responses');
-        return new VertexResponsesProvider(modelName, {
+        return new VertexResponsesProvider(openAiModel, {
           ...providerOptions,
           // A bare route is not a unique runtime identity. Preserve explicit aliases.
-          id: providerOptions.id === 'vertex:responses' ? undefined : providerOptions.id,
+          id: id === 'vertex:responses' ? undefined : id,
         });
       }
+      const splits = providerPath.split(':');
+      const firstPart = splits[1];
       if (firstPart === 'decisions') {
         throw new Error(
           `The Gemini Decisions API requires the native Gemini API. Use google:decisions:${GEMINI_DECISION_MODEL}.`,
@@ -180,8 +180,8 @@ export const googleProviderFactories: ProviderFactory[] = [
       path === `google:${GEMINI_DECISION_MODEL}` ||
       path === `palm:${GEMINI_DECISION_MODEL}`,
     create: async (providerPath, providerOptions, context) => {
-      const [prefix, route, ...rest] = providerPath.split(':');
-      const modelName = route === 'decisions' ? rest.join(':') : route;
+      const [prefix] = providerPath.split(':');
+      const modelName = getGoogleProviderRoute(providerPath)!.modelName;
       if (modelName !== GEMINI_DECISION_MODEL) {
         throw new Error(
           `The Gemini Decisions API requires model "${GEMINI_DECISION_MODEL}". Use ${prefix}:decisions:${GEMINI_DECISION_MODEL}.`,
@@ -200,6 +200,7 @@ export const googleProviderFactories: ProviderFactory[] = [
       providerPath.startsWith('google:') || providerPath.startsWith('palm:'),
     create: async (providerPath, providerOptions, context) => {
       const splits = providerPath.split(':');
+      const route = getGoogleProviderRoute(providerPath)!;
 
       if (splits.length >= 3) {
         const serviceType = splits[1];
@@ -213,7 +214,7 @@ export const googleProviderFactories: ProviderFactory[] = [
           if (!modelName) {
             throw new Error(`Missing model name. Use ${splits[0]}:chat:<model>.`);
           }
-          if (NATIVE_INTERACTIONS_MODELS.has(modelName)) {
+          if (NATIVE_GOOGLE_INTERACTIONS_MODELS.has(modelName)) {
             throw new Error(
               `Model "${modelName}" requires Interactions. Use ${splits[0]}:${modelName}.`,
             );
@@ -225,10 +226,10 @@ export const googleProviderFactories: ProviderFactory[] = [
           });
         }
 
-        if (serviceType === 'interactions') {
+        if (route.explicitService && route.api === 'interactions') {
           const { AI_STUDIO_INTERACTIONS_TEXT_MODELS } = await import('../google/routing');
           if (
-            !NATIVE_INTERACTIONS_MODELS.has(modelName) &&
+            !NATIVE_GOOGLE_INTERACTIONS_MODELS.has(modelName) &&
             !AI_STUDIO_INTERACTIONS_TEXT_MODELS.has(modelName)
           ) {
             throw new Error(
@@ -246,15 +247,15 @@ export const googleProviderFactories: ProviderFactory[] = [
               ...(modelName === 'gemini-omni-1.1-flash' && { vertexai: false }),
             },
           });
-        } else if (serviceType === 'live') {
+        } else if (route.explicitService && route.api === 'live') {
           // This is a Live API request
           const { GoogleLiveProvider } = await import('../google/live');
           return new GoogleLiveProvider(modelName, providerOptions);
-        } else if (serviceType === 'image') {
+        } else if (route.explicitService && route.api === 'image') {
           // This is an Imagen image generation request
           const { GoogleImageProvider } = await import('../google/image');
           return new GoogleImageProvider(modelName, providerOptions);
-        } else if (serviceType === 'video') {
+        } else if (route.explicitService && route.api === 'video') {
           // This is a Veo video generation request
           const { GoogleVideoProvider } = await import('../google/video');
           return new GoogleVideoProvider(modelName, {
@@ -265,7 +266,7 @@ export const googleProviderFactories: ProviderFactory[] = [
               ...providerOptions.config,
             },
           });
-        } else if (serviceType === 'embedding' || serviceType === 'embeddings') {
+        } else if (route.explicitService && route.api === 'embedding') {
           if (!modelName) {
             throw new Error(
               `Missing model name for ${providerPath}. Use e.g. google:embedding:gemini-embedding-001.`,
@@ -277,10 +278,10 @@ export const googleProviderFactories: ProviderFactory[] = [
       }
 
       // Default to regular Google API
-      const modelName = splits[1];
+      const modelName = route.modelName;
       validateGoogleModelRoute(modelName);
 
-      if (NATIVE_INTERACTIONS_MODELS.has(modelName)) {
+      if (route.api === 'interactions') {
         const { GoogleInteractionsProvider } = await import('../google/interactions');
         return new GoogleInteractionsProvider(modelName, {
           ...providerOptions,
@@ -294,7 +295,7 @@ export const googleProviderFactories: ProviderFactory[] = [
       // Check if this is a Gemini native image generation model. Dispatch is on
       // the '-image' substring (e.g., gemini-2.5-flash-image, gemini-3.1-flash-image,
       // gemini-3.1-flash-lite-image, gemini-3-pro-image).
-      if (modelName.includes('-image') || modelName === 'gemini-nano-banana-2.1') {
+      if (route.api === 'gemini-image') {
         const { GeminiImageProvider } = await import('../google/gemini-image');
         return new GeminiImageProvider(modelName, providerOptions);
       }

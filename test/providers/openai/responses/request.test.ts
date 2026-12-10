@@ -7,6 +7,8 @@ import { loadApiProvider } from '../../../../src/providers';
 import { OpenAiChatCompletionProvider } from '../../../../src/providers/openai/chat';
 import { getOpenAiProviders } from '../../../../src/providers/openai/defaults';
 import { OpenAiResponsesProvider } from '../../../../src/providers/openai/responses';
+import { wrapProviderWithRateLimiting } from '../../../../src/scheduler/providerWrapper';
+import { RateLimitRegistry } from '../../../../src/scheduler/rateLimitRegistry';
 import * as createHash from '../../../../src/util/createHash';
 import { createChatCompletion, createResponseMessage } from '../../../factories/literalFixtures';
 import { createDeferred, mockProcessEnv } from '../../../util/utils';
@@ -915,6 +917,8 @@ describe('background recovery', () => {
       error: expect.stringContaining('Rate limit exceeded'),
       metadata: {
         rateLimitKind: 'rate_limit',
+        rateLimitRetryable: false,
+        responseId: 'job',
         http: { status: 429, headers: { 'retry-after': '120' } },
       },
     });
@@ -1143,6 +1147,245 @@ function replyAfter(ms: number, data: unknown, status = 200) {
   });
 }
 
+describe('background completion windows', () => {
+  it.each([
+    ['2h', 2, false],
+    ['8h', 8, false],
+    ['2h', 2, true],
+    ['8h', 8, true],
+  ] as const)(
+    'polls through the %s target after slow creation (%i hours, stale cache: %s)',
+    async (window, hours, stale) => {
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+      const provider = background({ background_options: { completion_window: window } });
+      if (stale) {
+        await persistQueuedJob(provider);
+        reply({}, 404);
+      }
+      const advance = (ms: number) =>
+        http.mockImplementationOnce(async () => {
+          vi.setSystemTime(Date.now() + ms);
+          return Response.json(queued());
+        });
+      advance(15 * 60 * 1000);
+      advance(hours * 60 * 60 * 1000);
+      reply(answer());
+      const pending = provider.callApi('Question');
+      await nextTurn();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(await pending).toMatchObject(fresh);
+      expect(requests()).toEqual([...(stale ? [pollJob] : []), createJob, pollJob, pollJob]);
+    },
+  );
+
+  it('backs off windowed polls and cancels a private job while waiting', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const start = Date.now();
+    const times: number[] = [];
+    http.mockImplementation(async ({ method }) => {
+      if (method === 'GET') {
+        times.push(Date.now() - start);
+      }
+      return Response.json(queued());
+    });
+    const controller = new AbortController();
+    const pending = background({
+      passthrough: { background_options: { completion_window: '8h' } },
+    }).callApi('Question', { ...context({}), bustCache: true }, { abortSignal: controller.signal });
+    await nextTurn();
+    await vi.advanceTimersByTimeAsync(62000);
+    expect(times).toEqual([0, 1000, 3000, 7000, 15000, 31000, 61000]);
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(requests().at(-1)).toBe(cancelJob);
+  });
+
+  it.each([
+    ['soonest', 600000, undefined],
+    ['8h', 300000, '300000'],
+  ] as const)(
+    'honors the deadline before replacing an expired %s job',
+    async (window, timeout, override) => {
+      vi.stubEnv('PROMPTFOO_EVAL_TIMEOUT_MS', override);
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+      const provider = background({ background_options: { completion_window: window } });
+      await persistQueuedJob(provider);
+      http.mockImplementationOnce(async () => {
+        vi.setSystemTime(Date.now() + timeout);
+        return Response.json({}, { status: 404 });
+      });
+      expect((await provider.callApi('Question')).error).toContain(
+        'timed out after ' + timeout + 'ms',
+      );
+      expect(requests()).toEqual([pollJob]);
+    },
+  );
+
+  it('does not resubmit a job after a rate-limited poll', async () => {
+    reply(queued());
+    http.mockResolvedValueOnce(
+      Response.json(
+        { error: { code: 'rate_limit_exceeded' } },
+        { status: 429, headers: { 'retry-after': '0' } },
+      ),
+    );
+    const registry = new RateLimitRegistry({ maxConcurrency: 1 });
+    try {
+      const result = await wrapProviderWithRateLimiting(
+        background({ maxRetries: 0 }),
+        registry,
+      ).callApi('Question');
+      expect(requests()).toEqual([createJob, pollJob]);
+      expect(result.metadata).toMatchObject({
+        rateLimitKind: 'rate_limit',
+        rateLimitRetryable: false,
+        responseId: 'job',
+        http: { status: 429 },
+      });
+    } finally {
+      registry.dispose();
+    }
+  });
+
+  it.each([
+    {},
+    { background_options: { completion_window: 'soonest' } },
+    ...['gateway.example', 'notapi.openai.com', 'api.openai.com.gateway.example'].map(
+      (apiHost) => ({ apiHost, background_options: { completion_window: '8h' as const } }),
+    ),
+  ] as const)('streams compatible background requests (%j)', async (config) => {
+    http.mockResolvedValueOnce(
+      new Response(event('response.completed', answer()) + 'data: [DONE]\n\n', {
+        headers: { 'Content-Type': 'text/event-stream' },
+      }),
+    );
+    const result = await background({ stream: true, maxRetries: 0, ...config }).callApi('Question');
+    expect(result.output).toBe('Answer');
+    const body = await request().json();
+    expect(body.stream).toBe(true);
+    if ('background_options' in config) {
+      expect(body.background_options).toEqual(config.background_options);
+    }
+  });
+  it.each([
+    ['2h', {}],
+    ['8h', { background: false }],
+    ['2h', { background: true, stream: true }],
+    ...[true, 'true', 'false', 0, null].map(
+      (stream) => ['8h', { background: true, passthrough: { stream } }] as const,
+    ),
+    ['2h', { background: true, passthrough: { background: 'true' } }],
+    ['8h', { background: true, passthrough: { background: false } }],
+    ['soonest', { passthrough: { background_options: { completion_window: '8h' } } }],
+  ] as const)(
+    'rejects incompatible OpenAI windows before dispatch (%s, %j)',
+    async (window, config) => {
+      const provider = new OpenAiResponsesProvider('gpt-6.2-sol', {
+        config: { apiKey: 'test-key', background_options: { completion_window: '{{ window }}' } },
+      });
+      await expect(
+        provider.callApi('Review', {
+          prompt: { raw: 'Review', label: 'Review', config },
+          vars: { window },
+        }),
+      ).rejects.toThrow(/completion_window.*background: true.*stream/);
+      expect(http).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    'eu.api.openai.com',
+    'mtls.api.openai.com',
+    'mtls-eu.api.openai.com.',
+    'westus.privatelink.api.openai.com',
+    'privatelink.enterprise.unified-1.api.openai.com',
+  ])('checks discounted windows on %s before dispatch', async (apiHost) => {
+    const provider = new OpenAiResponsesProvider('gpt-6.2-sol', {
+      config: { apiKey: 'test-key', apiHost, background_options: { completion_window: '2h' } },
+    });
+    await expect(provider.callApi('Review')).rejects.toThrow(/completion_window.*background: true/);
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it('dispatches a discounted window with explicit passthrough flags', async () => {
+    reply(answer('job', 'Ready'));
+    const background_options = { completion_window: '8h' } as const;
+    const provider = new OpenAiResponsesProvider('gpt-6.2-sol', {
+      config: {
+        apiKey: 'test-key',
+        background_options,
+        stream: true,
+        passthrough: { background: true, stream: false },
+      },
+    });
+    await expect(provider.callApi('Review')).resolves.toMatchObject({ output: 'Ready' });
+    expect(await request().json()).toMatchObject({
+      background_options,
+      background: true,
+      stream: false,
+    });
+  });
+
+  it('renders the same background options for a workflow and its linked follow-up', async () => {
+    const provider = new OpenAiResponsesProvider('gpt-6.2-sol', {
+      config: {
+        background_options: {
+          completion_window: '{{ window }}',
+          continuation_id: '{{ workflow_id }}',
+        },
+        previous_response_id: '{{ prior }}',
+      },
+    });
+    const prompt = {
+      raw: 'Review document',
+      label: 'Review document',
+      config: { background: true },
+    };
+    const vars = { window: '8h', workflow_id: 'review-17' };
+    const initial = await provider.getOpenAiBody(prompt.raw, { prompt, vars });
+    const followUp = await provider.getOpenAiBody('Summarize findings', {
+      prompt,
+      vars: { ...vars, prior: 'resp_review' },
+    });
+
+    for (const { body, config } of [initial, followUp]) {
+      expect(body.background).toBe(true);
+      expect(body.background_options).toEqual({
+        completion_window: '8h',
+        continuation_id: 'review-17',
+      });
+      expect(config.backgroundCompletionWindow).toBe('8h');
+    }
+    expect(initial.body).not.toHaveProperty('previous_response_id');
+    expect(followUp.body.previous_response_id).toBe('resp_review');
+  });
+
+  it('uses prompt background options over provider options and honors passthrough within each', async () => {
+    const legacy = { completion_window: '8h', continuation_id: '{{ literal }}' };
+    const soonest = { completion_window: 'soonest' };
+    const twoHour = { completion_window: '2h' } as const;
+    const provider = new OpenAiResponsesProvider('gpt-6.2-sol', {
+      config: {
+        background: true,
+        background_options: twoHour,
+        passthrough: { background_options: legacy },
+      },
+    });
+
+    for (const [config, expected] of [
+      [{}, legacy],
+      [{ background_options: soonest }, soonest],
+      [{ background_options: soonest, passthrough: { background_options: twoHour } }, twoHour],
+    ] as const) {
+      const { body } = await provider.getOpenAiBody('Review', {
+        prompt: { raw: 'Review', label: 'Review', config },
+        vars: { literal: 'rendered' },
+      });
+      expect(body.background_options).toEqual(expected);
+    }
+  });
+});
+
 describe('background deadlines', () => {
   beforeEach(() => {
     vi.stubEnv('PROMPTFOO_EVAL_TIMEOUT_MS', '10000');
@@ -1155,16 +1398,21 @@ describe('background deadlines', () => {
     });
   });
 
-  it('cancels private jobs at expiry even while waiting between polls', async () => {
-    replyAfter(8000, queued());
-    replyAfter(1500, { status: 'in_progress' });
-    reply({});
-    const pending = background().callApi('Question', { ...context({}), bustCache: true });
-    await nextTurn();
-    await vi.advanceTimersByTimeAsync(500);
-    expect((await pending).error).toMatch(/job.*timed out.*10000ms/);
-    expect(requests()).toEqual([createJob, pollJob, cancelJob]);
-  });
+  it.each([undefined, '8h'] as const)(
+    'cancels private jobs at expiry even while waiting between polls (%s)',
+    async (window) => {
+      replyAfter(8000, queued());
+      replyAfter(1500, { status: 'in_progress' });
+      reply({});
+      const pending = background(
+        window ? { background_options: { completion_window: window } } : {},
+      ).callApi('Question', { ...context({}), bustCache: true });
+      await nextTurn();
+      await vi.advanceTimersByTimeAsync(500);
+      expect((await pending).error).toMatch(/job.*timed out.*10000ms/);
+      expect(requests()).toEqual([createJob, pollJob, cancelJob]);
+    },
+  );
 
   it('limits a blocked poll and its retries to the budget left after creation', async () => {
     replyAfter(8000, queued());
