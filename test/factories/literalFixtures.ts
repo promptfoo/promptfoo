@@ -1,8 +1,3 @@
-export const createConfigItem = (id: string) => ({
-  id,
-  config: {},
-});
-
 export const createAccuracyFilter = () => ({
   logicOperator: 'and',
   type: 'metric',
@@ -48,6 +43,12 @@ export const createResponseMessage = (text: string) => ({
       text,
     },
   ],
+});
+
+export const createCompletedResponse = (text: string, input_tokens = 5, output_tokens = 5) => ({
+  status: 'completed',
+  output: [createResponseMessage(text)],
+  usage: { input_tokens, output_tokens, total_tokens: input_tokens + output_tokens },
 });
 
 export const createDebugContextFixture = (raw: string, label: string) => ({
