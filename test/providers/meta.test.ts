@@ -25,6 +25,7 @@ const request = () => http.mock.lastCall![0];
 const load = (path: string, config: Record<string, unknown> = {}) =>
   loadApiProvider(path, { options: { config } });
 const model = 'muse-spark-1.1';
+const ember = 'muse-ember-1.1';
 const newer = 'muse-spark-1.3';
 const contributor = 'muse-spark-1.3-contributor';
 const root = 'https://api.meta.ai/v1';
@@ -230,6 +231,14 @@ describe.each([
     );
   });
 
+  it('prices Ember 1.1 including cache reads on the selected endpoint', async () => {
+    const { result, body } = await send('meta:' + mode + ':' + ember);
+    expect(request().url).toBe(root + endpoint);
+    expect(request().headers.get('authorization')).toBe('Bearer meta-key');
+    expect(body.model).toBe(ember);
+    expect(result.cost).toBeCloseTo(0.0002178, 12);
+  });
+
   it('prices Muse 1.3 on a proxy and redacts its explicit key when serialized', async () => {
     const { provider, body, result } = await send('meta:' + mode + ':' + newer, {
       apiBaseUrl: mode === 'messages' ? 'https://meta-proxy.example' : proxy,
@@ -339,6 +348,21 @@ describe.each([
     expect(http).not.toHaveBeenCalled();
   });
 
+  it('checks max effort against the dispatched model after an override', async () => {
+    const { body, result } = await send(path, {
+      reasoning_effort: 'max',
+      passthrough: { model: ember },
+    });
+    expect(mode === 'chat' ? body.reasoning_effort : body.reasoning.effort).toBe('max');
+    expect(result.cost).toBeCloseTo(0.0002178, 12);
+    const provider = await load(path + ':' + ember, {
+      reasoning_effort: 'max',
+      passthrough: { model: contributor },
+    });
+    await expect(provider.callApi('hi')).rejects.toThrow(/reasoning_effort 'max'/);
+    expect(http).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps xhigh and explicit sampling for an unpriced model override', async () => {
     const unknown = mode === 'chat' ? 'muse-future' : 'muse-spark-1.2';
     const { body, result } = await send(path, {
@@ -440,6 +464,21 @@ it('rejects Responses logprobs includes before dispatch', async () => {
   const provider = await load('meta:', { include: ['message.output_text.logprobs'] });
   await expect(provider.callApi('hi')).rejects.toThrow(/logprobs/);
   expect(http).not.toHaveBeenCalled();
+});
+
+it('uses the same Ember 1.1 rates above 200K input tokens', async () => {
+  http.mockResolvedValueOnce(
+    Response.json({
+      ...payloads['/v1/responses'],
+      usage: {
+        input_tokens: 250000,
+        input_tokens_details: { cached_tokens: 50000 },
+        output_tokens: 1000,
+      },
+    }),
+  );
+  const { result } = await send('meta:' + ember);
+  expect(result.cost).toBeCloseTo(0.01445, 12);
 });
 
 it.each([{ input_tokens: 1000 }, { output_tokens: 500 }])(
