@@ -331,3 +331,20 @@ it('checks large unbalanced loop templates without catastrophic backtracking', (
   expect(performance.now() - start).toBeLessThan(1000);
   expect(result.requiredVariables).toEqual(['y']);
 });
+
+it.each(['starts-with', 'not-starts-with'] as const)(
+  'runs imported numeric %s prefixes',
+  (type) => {
+    const setup = { providers: ['echo'], prompts: ['hello'] };
+    for (const value of [0, 200, 'Infinity']) {
+      expect(
+        getSetupReadiness({ ...setup, tests: [{ assert: [{ type, value }] }] }).isReadyToRun,
+      ).toBe(true);
+    }
+    for (const value of ['', NaN, Infinity, -Infinity]) {
+      expect(
+        getSetupReadiness({ ...setup, tests: [{ assert: [{ type, value }] }] }).isReadyToRun,
+      ).toBe(false);
+    }
+  },
+);

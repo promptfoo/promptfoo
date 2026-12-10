@@ -3,17 +3,37 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import Anthropic from '@anthropic-ai/sdk';
+import { NodeHttpHandler } from '@smithy/node-http-handler';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as cache from '../../../src/cache';
 import { createDiskCache } from '../../../src/cache/storage';
 import { setEnvOverridesProvider } from '../../../src/envOverrides';
-import { createBedrockAnthropicMessagesProvider as createProvider } from '../../../src/providers/bedrock/anthropicMessages';
-import { AwsBedrockCompletionProvider } from '../../../src/providers/bedrock/index';
+import {
+  calculateAnthropicCost,
+  claudeThinkingConsumesTokens,
+} from '../../../src/providers/anthropic/util';
+import {
+  type BedrockAnthropicMessagesProvider,
+  createBedrockAnthropicMessagesProvider as createProvider,
+} from '../../../src/providers/bedrock/anthropicMessages';
+import {
+  AwsBedrockCompletionProvider,
+  BEDROCK_MODEL,
+  type BedrockClaudeMessagesCompletionOptions,
+  getHandlerForModel,
+} from '../../../src/providers/bedrock/index';
+import {
+  calculateBedrockCost,
+  calculateBedrockInvokeModelCost,
+} from '../../../src/providers/bedrock/pricing';
 import { awsProviderFactories } from '../../../src/providers/families/aws';
 import { mockProcessEnv } from '../../util/utils';
 import { installTracerSpy } from '../openai/tracing';
 
 const opus = 'anthropic.claude-opus-5';
+const haiku55 = 'anthropic.claude-haiku-5-5';
+const sonnet55 = 'anthropic.claude-sonnet-5-5';
+const opus55 = 'anthropic.claude-opus-5-5';
 const opus48 = 'anthropic.claude-opus-4-8';
 const fable = 'anthropic.claude-fable-5';
 const mythos = 'anthropic.claude-mythos-5';
@@ -99,6 +119,8 @@ describe('Bedrock Messages routes and request bodies', () => {
     [preview, 'ap-southeast-4', 'https://bedrock-mantle.ap-southeast-4.api.aws/anthropic'],
     ['anthropic.claude-opus-4-7', 'us-east-1', mantle],
     [opus48, 'us-east-1', mantle],
+    [opus55, 'us-east-1', mantle],
+    [opus55, 'eu-west-2', 'https://bedrock-runtime.eu-west-2.amazonaws.com/anthropic'],
     [`global.${fable51}`, 'us-west-2', runtime],
     [`global.${mythos51}`, 'us-west-2', runtime],
   ])('dispatches %s to its Messages host in %s', async (model, region, base) => {
@@ -288,6 +310,262 @@ describe('Opus 4.8 Messages billing', () => {
   );
 });
 
+describe('Claude 5.5 profiles and billing', () => {
+  it.each([
+    [haiku55, ['us', 'ca', 'eu', 'au', 'jp', 'global']],
+    [opus55, ['us', 'eu', 'au', 'jp', 'global']],
+    [sonnet55, ['us', 'eu', 'au', 'global']],
+  ] as const)('recognizes commercial Runtime profiles for %s', async (model, profiles) => {
+    for (const profile of profiles) {
+      const provider = await load(`bedrock:messages:${profile}.${model}`, { region: 'us-west-2' });
+      expect((provider as BedrockAnthropicMessagesProvider).getApiBaseUrl()).toBe(runtime);
+    }
+  });
+
+  it.each([haiku55, sonnet55])('requires a commercial profile for %s', async (model) => {
+    await expect(load(`bedrock:messages:${model}`, { region: 'us-east-1' })).rejects.toThrow(
+      `bedrock:messages:us.${model}`,
+    );
+  });
+
+  const east = 'us-gov-east-1';
+  const west = 'us-gov-west-1';
+  it.each([
+    [haiku55, 0.000018],
+    [sonnet55, 0.00036],
+    [opus55, 0.00072],
+  ] as const)('routes and bills GovCloud Messages for %s', async (model, messagesBill) => {
+    const profile = `us-gov.${model}`;
+    await expect(load(`bedrock:messages:${model}`, { region: east })).rejects.toThrow(
+      `bedrock:messages:${profile}`,
+    );
+    for (const [id, region, endpoint] of [
+      [model, west, gov],
+      [profile, east, 'https://bedrock-runtime.us-gov-east-1.amazonaws.com/anthropic'],
+      [profile, west, 'https://bedrock-runtime.us-gov-west-1.amazonaws.com/anthropic'],
+      [model, east, proxy],
+    ]) {
+      const provider = await load(`bedrock:messages:${id}`, {
+        apiKey,
+        region,
+        ...(endpoint === proxy && { apiBaseUrl: proxy }),
+      });
+      send.mockResolvedValueOnce(reply(id, { input_tokens: 100, output_tokens: 10 }));
+      const result = await provider.callApi('hello');
+      expect(sent().url).toBe(`${endpoint}/v1/messages`);
+      expect(sent().body.model).toBe(id);
+      expect(result.output).toBe('ok');
+      expect(result.cost).toBeCloseTo(messagesBill, 12);
+    }
+  });
+
+  // Native usage reports fresh input, output, cache reads and cache writes separately.
+  it.each([
+    [haiku55, 0.00002274, 0.000020845],
+    [sonnet55, 0.0004524, 0.0004147],
+    [opus55, 0.0009048, 0.0008294],
+  ] as const)('recognizes native GovCloud selectors for %s', async (model, bill, commercial) => {
+    const profile = `us-gov.${model}`;
+    const usage = [100, 10, 20, 30] as const;
+    for (const id of [
+      profile,
+      `arn:aws-us-gov:bedrock:${west}:123456789012:inference-profile/${profile}`,
+      `arn:aws-us-gov:bedrock:${east}::foundation-model/${model}`,
+    ]) {
+      const handler = getHandlerForModel(id, { inferenceModelType: 'claude' });
+      const params = await handler.params({}, 'hello', [], id);
+      expect(params.max_tokens).toBe(2048);
+      expect(params).not.toHaveProperty('temperature');
+      expect(claudeThinkingConsumesTokens(id, undefined)).toBe(true);
+      expect(calculateBedrockInvokeModelCost(id, ...usage)).toBeCloseTo(bill, 12);
+    }
+    expect(calculateBedrockCost(profile, ...usage, 'us-east-1')).toBeCloseTo(bill, 12);
+    expect(calculateBedrockCost(model, ...usage, east)).toBeCloseTo(bill, 12);
+    expect(calculateBedrockInvokeModelCost(model, ...usage, west)).toBeCloseTo(bill, 12);
+    expect(calculateBedrockCost(model, ...usage, 'us-east-1')).toBeCloseTo(commercial, 12);
+  });
+
+  it.each([
+    [{ inputCost: 0 }, 0.000006],
+    [{ outputCost: 0 }, 0.000012],
+    [{ cost: 0.1 }, 11],
+    [{ inputCost: 0.1, outputCost: 0.2 }, 12],
+  ] as const)('applies GovCloud prompt price overrides %j', async (rates, cost) => {
+    send.mockResolvedValueOnce(reply(haiku55, { input_tokens: 100, output_tokens: 10 }));
+    const provider = createProvider(haiku55, { config: { apiKey, region: 'us-gov-west-1' } });
+    expect((await provider.callApi('hello', prompt(rates))).cost).toBeCloseTo(cost, 12);
+  });
+
+  it.each([
+    [99_800, 0.0119982],
+    [99_801, 0.0599916],
+  ])(
+    'counts both cache meters toward the GovCloud Haiku threshold with %i fresh tokens',
+    async (fresh, bill) => {
+      const model = `us-gov.${haiku55}`;
+      send.mockResolvedValueOnce(
+        reply(model, {
+          input_tokens: fresh,
+          output_tokens: 10,
+          cache_read_input_tokens: 100,
+          cache_creation_input_tokens: 100,
+        }),
+      );
+      const provider = createProvider(model, { config: { apiKey, region: 'us-gov-east-1' } });
+      expect((await provider.callApi('hello')).cost).toBeCloseTo(bill, 12);
+      expect(calculateBedrockCost(model, fresh, 10, 100, 100)).toBeCloseTo(bill, 12);
+    },
+  );
+
+  it('keeps a GovCloud reply unpriced if input usage is missing', async () => {
+    send.mockResolvedValueOnce(reply(haiku55, { output_tokens: 10 }));
+    const provider = createProvider(haiku55, { config: { apiKey, region: 'us-gov-west-1' } });
+    const result = await provider.callApi('hello');
+    expect(result.output).toBe('ok');
+    expect(result.cost).toBeUndefined();
+  });
+
+  it.each([
+    [opus48, 36],
+    [opus, 36],
+    ['anthropic.claude-sonnet-5', 14.4],
+  ] as const)('keeps the GovCloud rate for %s', (model, bill) => {
+    expect(calculateBedrockCost(model, 1e6, 1e6, 0, 0, 'us-gov-west-1')).toBeCloseTo(bill, 12);
+  });
+
+  it.each([
+    ['global', 99_000, 0.00996],
+    ['global', 99_001, 0.0498005],
+    ['us', 99_000, 0.010956],
+    ['us', 99_001, 0.05478055],
+  ] as const)('bills %s Haiku with %i fresh tokens and 1000 cache reads', (geo, fresh, bill) => {
+    const model = `${geo}.${haiku55}`;
+    expect(calculateAnthropicCost(model, {}, fresh, 100, 1000)).toBeCloseTo(bill, 12);
+    expect(calculateBedrockInvokeModelCost(model, fresh, 100, 1000)).toBeCloseTo(bill, 12);
+  });
+
+  it('charges long-context rates on 1000 short and 1000 hour-long cache writes', () => {
+    const model = `global.${haiku55}`;
+    expect(calculateAnthropicCost(model, {}, 98_001, 100, 0, 2000, 1000)).toBeCloseTo(
+      0.0508755,
+      12,
+    );
+    expect(calculateAnthropicCost(model, { cost: 0 }, 98_001, 100, 0, 2000, 1000)).toBe(0);
+    expect(
+      calculateBedrockInvokeModelCost(model, 98_001, 100, 0, 2000, 'us-east-1', 1000),
+    ).toBeCloseTo(0.0508755, 12);
+  });
+
+  it('uses the reduced Sonnet 5.5 cache-read rate without changing Sonnet 5', () => {
+    expect(calculateBedrockCost(`global.${sonnet55}`, 0, 0, 1e6)).toBeCloseTo(0.1);
+    expect(calculateAnthropicCost(`global.${sonnet55}`, {}, 0, 0, 1e6)).toBeCloseTo(0.1);
+    expect(calculateBedrockCost('global.anthropic.claude-sonnet-5', 0, 0, 1e6)).toBeCloseTo(0.2);
+  });
+});
+
+describe('native Claude effort and thinking', () => {
+  const opus45 = 'anthropic.claude-opus-4-5-20251101-v1:0';
+  const arn = 'arn:aws:bedrock:us-east-1:123456789012:';
+  const opaque = `${arn}application-inference-profile/${opus45}`;
+  const beta = 'effort-2025-11-24';
+  const params = (model: string, config: BedrockClaudeMessagesCompletionOptions = {}) =>
+    BEDROCK_MODEL.CLAUDE_MESSAGES.params(config, 'hello', [], model);
+
+  it.each([
+    opus45,
+    `us.${opus45}`,
+    `${arn}inference-profile/us.${opus45}`,
+    `arn:aws:bedrock:us-east-1::foundation-model/${opus45}`,
+  ])('opts %s into the effort beta only when effort is configured', async (model) => {
+    expect(await params(model, { effort: 'medium' })).toMatchObject({
+      output_config: { effort: 'medium' },
+      anthropic_beta: [beta],
+    });
+    expect(await params(model)).not.toHaveProperty('anthropic_beta');
+  });
+
+  it.each(['us.anthropic.claude-opus-4-6-v1', `us.${haiku55}`, opaque])(
+    'does not guess the Opus 4.5 beta for %s',
+    async (model) =>
+      expect(await params(model, { effort: 'medium' })).not.toHaveProperty('anthropic_beta'),
+  );
+
+  it('retains explicit betas without adding duplicates or changing the input', async () => {
+    const flags = ['custom-beta', beta];
+    for (const model of [`us.${opus45}`, opaque]) {
+      const body = await params(model, { effort: 'low', anthropic_beta: flags });
+      expect(body.anthropic_beta).toEqual(['custom-beta', beta]);
+      expect(body.anthropic_beta).not.toBe(flags);
+    }
+    expect(flags).toEqual(['custom-beta', beta]);
+  });
+
+  it.each([
+    ['high', undefined, 1024, { type: 'disabled' }],
+    ['xhigh', undefined, 2048, undefined],
+    ['low', 'max', 512, undefined],
+  ] as const)(
+    'merges native Haiku effort %s and prompt effort %s before setting the cap',
+    async (effort, override, cap, thinking) => {
+      const invoke = vi.spyOn(NodeHttpHandler.prototype, 'handle').mockResolvedValue({
+        response: { statusCode: 200, headers: {}, body: Buffer.from(await reply(haiku55).text()) },
+      });
+      const config: BedrockClaudeMessagesCompletionOptions = {
+        region: 'us-east-1',
+        accessKeyId: 'local',
+        secretAccessKey: 'secret',
+        effort,
+        thinking: { type: 'disabled' },
+        ...(override && { max_tokens: 512 }),
+      };
+      const provider = new AwsBedrockCompletionProvider(`us.${haiku55}`, { config });
+      const result = await cache.withCacheEnabled(false, () =>
+        provider.callApi('hello', override ? prompt({ effort: override }) : undefined),
+      );
+      expect(result.output).toBe('ok');
+      const body = JSON.parse(String(invoke.mock.calls[0][0].body));
+      expect(body).toMatchObject({
+        anthropic_version: 'bedrock-2023-05-31',
+        max_tokens: cap,
+        output_config: { effort: override ?? effort },
+      });
+      expect(body.thinking).toEqual(thinking);
+      expect(body).not.toHaveProperty('temperature');
+    },
+  );
+
+  it('reports unavailable signing credentials without dispatching a native request', async () => {
+    const provider = new AwsBedrockCompletionProvider(`us.${haiku55}`);
+    const invoke = vi
+      .spyOn(NodeHttpHandler.prototype, 'handle')
+      .mockRejectedValue(new Error('unexpected request'));
+    vi.spyOn(provider, 'getCredentials').mockResolvedValue(async () => {
+      throw new Error('credentials expired');
+    });
+    const result = await cache.withCacheEnabled(false, () => provider.callApi('hello'));
+    expect(result.error).toContain('credentials expired');
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('keeps Haiku headroom with default and adaptive thinking', async () => {
+    const model = `us.${haiku55}`;
+    const defaults = await params(model);
+    expect(defaults).not.toHaveProperty('output_config');
+    expect(defaults).not.toHaveProperty('temperature');
+    expect(defaults.max_tokens).toBe(2048);
+    expect(
+      await params(model, {
+        effort: 'max',
+        thinking: { type: 'enabled', budget_tokens: 8192 },
+      }),
+    ).toMatchObject({
+      output_config: { effort: 'max' },
+      thinking: { type: 'adaptive' },
+      max_tokens: 2048,
+    });
+  });
+});
+
 describe('Bedrock Messages authentication', () => {
   const hostile = {
     aUtHoRiZaTiOn: 'Bearer unrelated',
@@ -410,7 +688,7 @@ describe('Bedrock Messages authentication', () => {
       'X-API-Key',
       'provider',
     ],
-    [proxy, 'Authorization', 'x-api-key', 'provider'],
+    ['http://127.0.0.1:9000/anthropic', 'Authorization', 'x-api-key', 'provider'],
   ] as const)(
     'allows explicit proxy credentials at %s via %s / %s (%s)',
     async (apiBaseUrl, auth, key, scope) => {

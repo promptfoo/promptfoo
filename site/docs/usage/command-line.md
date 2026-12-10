@@ -156,6 +156,16 @@ promptfoo eval --tag env=ci --tag run-id=$CI_RUN_ID
 
 For export examples and format-specific guidance, see [output formats](/docs/configuration/outputs).
 
+Use a `.jsonl` output path to review completed rows during a long eval:
+
+```sh
+promptfoo eval --output results.jsonl
+# In a second terminal, after the file appears:
+tail -f results.jsonl
+```
+
+On PowerShell, use `Get-Content results.jsonl -Wait` to follow the file. Read the final file after the eval completes for verdicts from comparison assertions such as `select-best`.
+
 Use `--filter-range` to shard or rerun a stable slice of test cases by index. The first test has index `0`, the `start` index is included, and the `end` index is excluded:
 
 ```sh

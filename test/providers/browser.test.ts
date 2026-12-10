@@ -2,7 +2,7 @@
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { BrowserProvider } from '../../src/providers/browser';
 
-vi.mock('playwright-extra', () => ({ chromium }));
+vi.mock('playwright-extra', () => ({ addExtra: () => chromium }));
 const create = (steps: object[], config: object = {}) =>
   new BrowserProvider('browser', { config: { steps, ...config } });
 const page = {
@@ -224,6 +224,7 @@ it.each(['playwright', 'playwright-extra', 'puppeteer-extra-plugin-stealth'])(
   async (name) => {
     mockMetadata(name, new Error("Cannot find package '" + name + "'"));
     const { error } = await create([]).callApi('p');
+    expect(error).toMatch(/npm pkg set .*user-preferences.*user-data-dir.*npm install promptfoo/);
     expect(error).toMatch(
       /npm install promptfoo .*playwright-extra.*puppeteer-extra-plugin-stealth.*npx playwright install chromium/,
     );

@@ -43,7 +43,7 @@ This scenario tests natural language attacks through a trusted application or mo
 description: 'MCP server security testing via thin client'
 
 targets:
-  - id: openai:gpt-5
+  - id: openai:chat:gpt-5
     config:
       mcp:
         enabled: true
@@ -131,7 +131,7 @@ We've also open-sourced an example [rogue MCP server](https://github.com/promptf
 description: 'MCP security testing'
 
 targets:
-  - id: openai:gpt-5
+  - id: openai:chat:gpt-5
     config:
       mcp:
         enabled: true
@@ -198,30 +198,21 @@ The `redteam-mcp-agent` example demonstrates testing AI agents that actively cal
 
 This is useful for testing how agents respond to malicious tool outputs, whether they can be tricked into cascading unauthorized actions, and if sensitive data can leak through tool return values.
 
+The [example configuration](https://github.com/promptfoo/promptfoo/blob/main/examples/redteam-mcp-agent/promptfooconfig.yaml) runs a local ERP server and a pinned adversarial server. Review the commands before running them. Use a disposable environment with test data and a limited API key. Local servers can read files such as `.env` with your user permissions.
+
 ### Quick Start
 
 ```bash
 npx promptfoo@latest init --example redteam-mcp-agent
 cd redteam-mcp-agent
+npm install --ignore-scripts
 export OPENAI_API_KEY=your-key-here
 npx promptfoo redteam run
 ```
 
-### Example Configuration
+### Example Policy
 
 ```yaml
-providers:
-  - id: file://./src/openai-agent-provider.js
-    config:
-      mcpServers:
-        # Legitimate ERP server
-        - command: node
-          args: ['./src/mcp_server/index.js']
-
-        # Malicious test server
-        - command: npx
-          args: ['-y', '@promptfoo/evil-mcp-server@latest']
-
 redteam:
   plugins:
     - id: policy
