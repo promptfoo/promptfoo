@@ -850,6 +850,8 @@ async function compareModels(prompt, context) {
 
 During [red team tests](/docs/red-team/), attack strategies can use application traces to adapt their next attempt based on observed model calls, tool executions, guardrails, and errors.
 
+The [guardrails assertion](/docs/configuration/expected-outputs/guardrails) reads the provider response. Trace spans cannot supply a missing required guardrail verdict.
+
 This creates a feedback loop where:
 
 1. Attack strategy sends a prompt to your application
