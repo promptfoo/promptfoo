@@ -33,6 +33,7 @@ describe('handleRegex', () => {
     [123, 'error code 123 found', false, true],
     [123, 'no code here', false, false],
     [0, '0 results', false, true],
+    [1.2, '1x2', false, true],
     [42, '42 apples', true, false],
     [42, 'no code here', true, true],
   ] as const)('matches %s against %s (inverse %s)', (value, output, inverse, pass) => {
