@@ -261,6 +261,15 @@ question,expectedAnswer
 
 Variables are automatically mapped from column headers.
 
+### CSV parsing options
+
+Two environment variables control how Promptfoo parses CSV test files:
+
+| Variable                  | Description                                                                                                                                                                                       | Default |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `PROMPTFOO_CSV_DELIMITER` | Field delimiter used when parsing CSV test files. Set it to a different character, such as `;`, when your data is not comma-separated.                                                            | `,`     |
+| `PROMPTFOO_CSV_STRICT`    | By default Promptfoo retries with relaxed quote handling when a strict parse fails, so slightly malformed quotes still load. Set it to `true` to parse strictly and surface those errors instead. | `false` |
+
 ### Excel (XLSX/XLS) Support
 
 Use an Excel Open XML workbook (`.xlsx`) for test cases. If you have an Excel 97–2003 workbook (`.xls`), open it in Excel or LibreOffice and save it as `.xlsx` before importing it.
