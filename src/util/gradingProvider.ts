@@ -3,7 +3,12 @@ import { type ApiProvider, isApiProvider, type ProviderTypeMap } from '../types/
 // The adapter path comes first, followed by the other names declared for this instance.
 export const providerDeclarations = new WeakMap<
   ApiProvider,
-  { ids: string[]; config: Record<string, unknown> }
+  {
+    ids: string[];
+    defaultApiKeyEnvar?: string;
+    defaultHeaders: ReadonlyMap<string, string>;
+    scopedApiKey?: string;
+  }
 >();
 
 type ProviderTypeValue = NonNullable<ProviderTypeMap[keyof ProviderTypeMap]>;
