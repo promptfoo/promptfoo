@@ -5,7 +5,7 @@ description: Configure Meta's Model API to evaluate Muse Ember and Muse Spark mo
 
 # Meta Model API
 
-The [Meta Model API](https://dev.meta.ai/) (public preview) serves Meta Superintelligence Labs' Muse reasoning models through an OpenAI-compatible API. The Meta provider extends the [OpenAI provider](/docs/providers/openai/) and supports its compatible options.
+The [Meta Model API](https://dev.meta.ai/) serves Muse reasoning models through an OpenAI-compatible API. The Meta provider extends the [OpenAI provider](/docs/providers/openai/) and supports its compatible options.
 
 :::note
 
@@ -23,16 +23,16 @@ providers:
   - id: meta:muse-ember-1.1
 ```
 
-`meta:<model>` defaults to the [Responses API](#responses-api) — Meta's full-feature surface and the one its docs recommend. Use `meta:chat:<model>` for the OpenAI-compatible chat completions endpoint, or `meta:messages:<model>` for the Anthropic-compatible [Messages API](#messages-api). If you omit the model, the provider defaults to `muse-spark-1.1`.
+`meta:<model>` defaults to the [Responses API](#responses-api) — Meta's full-feature surface and the one its docs recommend. Use `meta:chat:<model>` for the OpenAI-compatible chat completions endpoint, or `meta:messages:<model>` for the Anthropic-compatible [Messages API](#messages-api).
 
 ## Available Models
 
 Check the [models page](https://dev.meta.ai/docs/models) for available versions and capabilities.
 
-- [`muse-ember-1.1`](https://dev.meta.ai/docs/muse-ember) — a model for repeated tasks such as routing, tool calls, and document processing. It supports Responses, Chat Completions, and Messages with a 1,048,576-token context window.
+- [`muse-ember-1.1`](https://dev.meta.ai/docs/muse-ember) — supports Responses, Chat Completions, and Messages. Input rates stay flat across context lengths.
 - `muse-spark-1.3` — a model for coding and agentic workflows, with a 1,048,576-token context window, text/image/video/PDF input, tool calling, structured output, and search grounding.
 - `muse-spark-1.3-contributor` — the same model with discounted pricing. Selecting this ID permits Meta to use your prompts and completions to train future models.
-- `muse-spark-1.1` — original Muse Spark model, still supported.
+- `muse-spark-1.1` — the default when you omit the model ID.
 
 Both 1.3 IDs work with the Responses, Chat Completions, and Messages APIs. Meta notes that audio understanding in 1.3 is not fully supported and may produce degraded responses.
 
@@ -51,7 +51,7 @@ providers:
 
 The provider accepts compatible [OpenAI provider](/docs/providers/openai/) options. Notable behavior:
 
-- `reasoning_effort` — `minimal`, `low`, `medium`, `high`, or `xhigh`. [Some models](https://dev.meta.ai/docs/reasoning) also accept `max`, including Muse Ember 1.1 and Muse Spark 1.3 in Standard mode. Omit the setting to use the model default. Ember defaults to `max`. Muse models reject `none`. Reasoning tokens bill at the output rate and count toward the output cap.
+- `reasoning_effort` — `minimal`, `low`, `medium`, `high`, or `xhigh`. Muse Ember 1.1 defaults to `max`. Check [Meta’s reasoning guide](https://dev.meta.ai/docs/reasoning) for supported levels on each model. Reasoning tokens bill at the output rate and count toward the output cap.
 - `max_completion_tokens` — caps generation on the chat endpoint (Meta accepts `max_tokens` only as a deprecated alias; if you set it, the provider forwards it as the canonical `max_completion_tokens`). On the [Responses API](#responses-api) the cap is `max_output_tokens`, and the provider maps `max_completion_tokens`/`max_tokens` onto it. When unset, no cap is sent so reasoning can use the full output budget.
 - `temperature` — supported (0–2, API default 1.0). Promptfoo sends its deterministic default of `0` unless you override it.
 - `response_format` — structured output with guaranteed JSON schema matching.
