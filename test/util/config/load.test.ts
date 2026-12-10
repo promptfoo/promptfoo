@@ -65,6 +65,25 @@ afterEach(() => {
 });
 
 describe('combining configs', () => {
+  it('preserves endpoint precedence when multiple configs match a wildcard', async () => {
+    const alpha = file('alpha.yaml', {
+      ...basic,
+      env: { OPENAI_API_BASE_URL: 'https://alpha.invalid' },
+    });
+    const omega = file('omega.yaml', { env: { OPENAI_API_BASE_URL: 'https://omega.invalid' } });
+
+    // The previous CLI expanded a directory in reverse enumeration order.
+    // The last config wins. Keep an upgrade from silently changing the target.
+    const first = fs.readdirSync(directory, { withFileTypes: true })[0].name;
+    const wildcard = await resolve({ config: [path.join(directory, '*.yaml')] }, {});
+    expect(wildcard.testSuite.env?.OPENAI_API_BASE_URL).toBe(
+      first === 'alpha.yaml' ? 'https://alpha.invalid' : 'https://omega.invalid',
+    );
+
+    const explicit = await resolve({ config: [alpha, omega] }, {});
+    expect(explicit.testSuite.env?.OPENAI_API_BASE_URL).toBe('https://omega.invalid');
+  });
+
   it('resolves settings, filters, inline defaults and tests across config files in order', async () => {
     function source(name: string, options: { prefix?: string; suffix?: string }) {
       file(`${name}.cjs`, `module.exports = (value) => '${name} ' + value`);
