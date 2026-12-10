@@ -122,11 +122,11 @@ describe('METEOR matching', () => {
     expect(result.pass).toBe(!inverse);
   });
 
-  it.each([{ value: 42 }, { value: ['cat', 42] }])(
-    'rejects non-string reference values: $value',
+  it.each([{ value: Infinity }, { value: ['cat', NaN] }])(
+    'rejects non-finite reference values: $value',
     async ({ value }) => {
       await expect(score('cat', value)).rejects.toThrow(
-        '"meteor" assertion must have a string or array of strings value',
+        'Each meteor reference must be a string or finite number',
       );
     },
   );

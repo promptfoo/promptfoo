@@ -260,8 +260,8 @@ describe('ROUGE', () => {
   });
 
   it('rejects non-string references', async () => {
-    await expect(grade({ type: 'rouge-n', value: 123 }, '123')).rejects.toThrow(
-      '"rouge" assertion type must be a string value',
+    await expect(grade({ type: 'rouge-n', value: Infinity }, '123')).rejects.toThrow(
+      'Each rouge reference must be a string or finite number',
     );
   });
 });
@@ -369,3 +369,10 @@ describe('word count', () => {
     await expect(grade({ type: 'word-count', value }, 'two words')).rejects.toThrow(reason);
   });
 });
+
+it.each(['rouge-n', 'gleu', 'bleu'] as const)(
+  'compares a numeric %s reference as text',
+  async (type) => {
+    await expect(grade({ type, value: 42 }, '42')).resolves.toMatchObject({ pass: true, score: 1 });
+  },
+);
