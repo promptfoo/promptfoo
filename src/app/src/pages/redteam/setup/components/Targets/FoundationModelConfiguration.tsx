@@ -43,6 +43,7 @@ import {
   normalizeTokenLimitForTransfer,
   transferVertexTokenLimit,
   usesNativeGoogleTokenLimit,
+  usesVertexHostField,
   withVertexTokenLimit,
 } from './helpers';
 import ModelTokenLimitField from './ModelTokenLimitField';
@@ -310,10 +311,11 @@ const FoundationModelConfiguration = ({
     (field) => field !== tokenLimitKey && selectedTarget.config?.[field] !== undefined,
   );
   const tokenRoute = getVertexTokenRoute(selectedTarget.id, selectedTarget.config);
-  const useVertexHost = providerType === 'vertex' && tokenRoute !== 'interactions';
+  const useVertexHost = usesVertexHostField(selectedTarget.id, selectedTarget.config);
   const { apiHost, apiBaseUrl } = selectedTarget.config ?? {};
   const usesVertexEndpoint =
-    providerType === 'vertex' || (tokenRoute === 'interactions' && selectedTarget.config?.vertexai);
+    selectedTarget.id?.startsWith('vertex:') ||
+    (tokenRoute === 'interactions' && selectedTarget.config?.vertexai);
   const usesHostAlias =
     usesNativeGoogleTokenLimit(selectedTarget.id) || isVertexTextTarget(selectedTarget.id)
       ? apiHost && (!usesVertexEndpoint || !apiBaseUrl)

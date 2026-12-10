@@ -421,6 +421,64 @@ it.each(['bedrock:openai.gpt-oss-120b-1:0', 'bedrock:runtime:chat:us.openai.gpt-
   },
 );
 
+it.each(['vertex:gemini-2.5-flash', 'vertex:gpt-6.2-sol'])(
+  'saves the active route’s endpoint after editing the provider ID to %s',
+  async (id) => {
+    const { user, replace } = renderTarget('google', {
+      id: 'google:gemini-2.5-flash',
+      config: { apiHost: 'original.example' },
+    });
+    await user.click(button(/Advanced Configuration/));
+    await replace(model(), id);
+    expect(field('API Host')).toHaveValue('original.example');
+    await replace(field('API Host'), 'https://next.example/');
+    expect(saved().config).toMatchObject({ apiHost: 'next.example' });
+    expect(saved().config).not.toHaveProperty('apiBaseUrl');
+
+    await replace(model(), 'google:gemini-2.5-flash');
+    expect(field('API Base URL')).toHaveValue('https://next.example');
+    await replace(field('API Base URL'), 'https://last.example/proxy');
+    expect(saved().config).toMatchObject({ apiBaseUrl: 'https://last.example/proxy' });
+    expect(saved().config).not.toHaveProperty('apiHost');
+  },
+);
+
+it('keeps a gateway origin when switching from Google to native Vertex', async () => {
+  const { replace } = renderTarget('google', {
+    id: 'google:gemini-2.5-flash',
+    config: { apiBaseUrl: 'https://next.example:8443/' },
+  });
+  await replace(model(), 'vertex:gemini-2.5-flash');
+  expect(saved().config).toEqual({ apiHost: 'next.example:8443' });
+});
+
+it('requires a destination when a gateway path cannot move to the native Vertex host field', async () => {
+  const { user, replace, onNext } = renderTarget('vertex', {
+    id: 'vertex:gemini-robotics-er-2-preview',
+    config: { apiBaseUrl: 'https://proxy.example/tenant' },
+  });
+  await replace(model(), 'vertex:gemini-2.5-flash');
+  await user.click(button(/Next/));
+  expect(onNext).not.toHaveBeenCalled();
+  expect(screen.getByText(/requires an API Host/)).toBeVisible();
+  await user.click(button(/Advanced Configuration/));
+  await replace(field('API Host'), 'next.example');
+  expect(saved().config).toEqual({ apiHost: 'next.example' });
+  await user.click(button(/Next/));
+  expect(onNext).toHaveBeenCalledOnce();
+});
+
+it('preserves the configured Robotics gateway path when editing a Vertex URL', async () => {
+  const { user, replace } = renderTarget('vertex', {
+    id: 'vertex:gemini-robotics-er-2-preview',
+    config: { apiHost: 'unused.example', apiBaseUrl: 'https://proxy.example/project' },
+  });
+  await user.click(button(/Advanced Configuration/));
+  expect(field('API Base URL')).toHaveValue('https://proxy.example/project');
+  await replace(field('API Base URL'), 'https://proxy.example/other');
+  expect(saved().config).toEqual({ apiBaseUrl: 'https://proxy.example/other' });
+});
+
 it('refreshes the guide and model examples when a different provider is loaded', () => {
   renderTarget('openai', { id: 'openai:gpt-6.2-sol', config: {} });
   expect(screen.getByRole('link', { name: /OpenAI documentation/ })).toHaveAttribute(

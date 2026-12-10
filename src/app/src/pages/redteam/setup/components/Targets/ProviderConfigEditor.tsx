@@ -20,6 +20,7 @@ import FoundationModelConfiguration from './FoundationModelConfiguration';
 import HttpEndpointConfiguration from './HttpEndpointConfiguration';
 import {
   getFoundationOpenAiTokenLimitField,
+  getVertexHostFromBaseUrl,
   getVertexTokenLimit,
   getVertexTokenRoute,
   isBedrockAgentProviderId,
@@ -29,6 +30,7 @@ import {
   isVertexTextTarget,
   usesNativeGoogleTokenLimit,
   usesResponsesTokenLimit,
+  usesVertexHostField,
   withLocalProviderType,
 } from './helpers';
 import { getProviderEditorKind, getVertexResponsesModelIdError } from './providerCatalog';
@@ -236,6 +238,19 @@ function ProviderConfigEditor({
 
     if (field === 'id') {
       updatedTarget.id = value as string;
+      const { apiBaseUrl, apiHost } = updatedTarget.config;
+      if (
+        apiBaseUrl &&
+        !apiHost &&
+        usesVertexHostField(updatedTarget.id, updatedTarget.config) &&
+        getVertexTokenRoute(updatedTarget.id, updatedTarget.config) !== 'other'
+      ) {
+        const host = getVertexHostFromBaseUrl(apiBaseUrl);
+        if (host) {
+          updatedTarget.config.apiHost = host;
+          delete updatedTarget.config.apiBaseUrl;
+        }
+      }
       if (providerType === 'codex-security') {
         delete updatedTarget.config.model;
       }
@@ -462,6 +477,14 @@ function ProviderConfigEditor({
         (provider.config.temperature < 0 || provider.config.temperature > 2)
       ) {
         errors.push('Temperature must be between 0 and 2');
+      }
+      if (
+        structuredProvider.config.apiBaseUrl &&
+        usesVertexHostField(provider.id, structuredProvider.config)
+      ) {
+        errors.push(
+          'This Vertex model requires an API Host. Set the destination under Advanced Configuration before continuing.',
+        );
       }
       const responsesLimit = usesResponsesTokenLimit(provider.id);
       const tokenRoute = getVertexTokenRoute(provider.id, structuredProvider.config);

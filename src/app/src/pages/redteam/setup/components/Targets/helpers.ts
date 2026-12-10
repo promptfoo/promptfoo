@@ -1,5 +1,6 @@
 import { getVertexResponsesModel, vertexResponsesModelError } from '@promptfoo/contracts';
 import {
+  GEMINI_ROBOTICS_STANDARD_MODEL,
   getAzureChatTokenRoute,
   getGoogleProviderRoute,
   getOpenAiChatTokenRoute,
@@ -106,6 +107,27 @@ type VertexConfig = ProviderOptions['config'];
 
 export function isVertexTextTarget(id = '') {
   return id.startsWith('vertex:') && !/^vertex:(?:embeddings?|video)(?::|$)/.test(id);
+}
+
+/** Choose the endpoint field from the current ID, including in-place provider changes. */
+export function usesVertexHostField(id = '', config?: VertexConfig): boolean {
+  if (!id.startsWith('vertex:')) {
+    return false;
+  }
+  const route = getVertexTokenRoute(id, config);
+  if (route === 'responses') {
+    // A Responses base URL already includes the publisher path. A bare host does not.
+    return Boolean(config?.apiHost && !config?.apiBaseUrl);
+  }
+  return route !== 'interactions' && getNativeModelId(id) !== GEMINI_ROBOTICS_STANDARD_MODEL;
+}
+
+/** Only an HTTPS origin can be moved to apiHost without changing its meaning. */
+export function getVertexHostFromBaseUrl(value: unknown): string | undefined {
+  if (typeof value !== 'string' || !/^https:\/\/[^/?#@\\\s{}]+\/?$/i.test(value)) {
+    return undefined;
+  }
+  return URL.canParse(value) ? new URL(value).host : undefined;
 }
 
 export function usesNativeGoogleTokenLimit(id = '') {
