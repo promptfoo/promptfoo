@@ -123,7 +123,7 @@ const smokeCases: SmokeCase[] = [
   ['post', '/api/providers/test-session', 400, { body: {} }],
   ['post', '/api/redteam/generate-test', 400, { body: {} }],
   ['post', '/api/redteam/run', 400, { body: {} }],
-  ['post', '/api/redteam/cancel', 400],
+  ['post', '/api/redteam/cancel', 409, { body: { jobId: '00000000-0000-4000-8000-000000000000' } }],
   ['post', '/api/redteam/{taskId}', 400, { path: '/api/redteam/task-1', body: [] }],
   ['get', '/api/redteam/status', 200],
   ['get', '/api/traces/evaluation/{evaluationId}', 200, { path: '/api/traces/evaluation/eval-1' }],

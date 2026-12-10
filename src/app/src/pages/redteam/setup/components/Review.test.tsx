@@ -353,7 +353,11 @@ describe('Run Now', () => {
 
     expect(await screen.findByText('Probing member access', {}, { timeout: 5000 })).toBeVisible();
     await user.click(button('Cancel'));
-    expect(getCallApiMock()).toHaveBeenCalledWith(cancel.path, { method: 'POST' });
+    expect(getCallApiMock()).toHaveBeenCalledWith(cancel.path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jobId: 'new-job' }),
+    });
     expect(jobStore().jobId).toBeNull();
     expect(button('Run Now')).toBeDisabled();
   });
@@ -400,6 +404,7 @@ describe('validation during run preparation', () => {
     await user.click(screen.getByRole('tab', { name: 'Review' }));
     await user.click(button('Run Now'));
     await waitFor(() => expect(response).toHaveBeenCalled());
+    expect(button('Run Now')).toBeDisabled();
     await user.click(screen.getByRole('tab', { name: 'Target Config' }));
     return { resume, replace };
   }
@@ -476,6 +481,26 @@ describe('validation during run preparation', () => {
     await expectRunRejected(changed);
   });
 
+  it('handles a competing launch and never restarts after a stale cancellation', async () => {
+    const user = userEvent.setup();
+    mockCallApiRoutes([
+      noJob,
+      verified,
+      noJob,
+      { ...run, status: 409, response: { jobId: 'other-job' } },
+      { ...cancel, status: 409 },
+    ]);
+    render(review());
+    await user.click(button('Run Now'));
+    await user.click(await screen.findByRole('button', { name: 'Cancel Existing & Run New' }));
+    expect(getCallApiMock()).toHaveBeenCalledWith(
+      cancel.path,
+      expect.objectContaining({ body: JSON.stringify({ jobId: 'other-job' }) }),
+    );
+    expect(showToast).toHaveBeenCalledWith('The selected job is no longer running.', 'error');
+    expect(getCallApiMock().mock.calls.filter(([path]) => path === run.path)).toHaveLength(1);
+  });
+
   it('requires the originally confirmed target after cancelling an existing job', async () => {
     const user = userEvent.setup();
     mockCallApiRoutes([noJob, verified, serverJob, cancel, verified, noJob, run]);
@@ -485,7 +510,11 @@ describe('validation during run preparation', () => {
     act(() => configStore().updateConfig('target', unsafe));
     await user.click(restart);
     await expectRunRejected(changed);
-    expect(getCallApiMock()).toHaveBeenCalledWith(cancel.path, { method: 'POST' });
+    expect(getCallApiMock()).toHaveBeenCalledWith(cancel.path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jobId: 'server-job' }),
+    });
   });
 });
 
