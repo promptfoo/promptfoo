@@ -2126,7 +2126,7 @@ describe('VertexConfiguration', () => {
         maxOutputTokens: 34,
         generationConfig: { maxOutputTokens: 67, max_output_tokens: 56 },
       },
-      expected: 67,
+      expected: 56,
     },
     {
       model: 'live:gemini-live-2.5-flash-native-audio',

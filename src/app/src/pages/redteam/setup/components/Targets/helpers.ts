@@ -96,7 +96,6 @@ export function getVertexTokenRoute(id = '', config?: VertexConfig) {
     [
       'gemini-omni-flash-preview',
       'gemini-omni-1.1-flash-preview',
-      'gemini-robotics-er-2-preview',
     ].includes(model)
   ) {
     return 'interactions';

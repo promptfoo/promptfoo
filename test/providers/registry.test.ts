@@ -1284,7 +1284,7 @@ describe('Provider Registry', () => {
       'rejects incompatible standard Robotics ER 2 prefix %s',
       async (prefix) => {
         await expect(loadApiProvider(prefix + ':gemini-robotics-er-2-preview')).rejects.toThrow(
-          'Use google:gemini-robotics-er-2-preview',
+          `Use ${prefix.split(':')[0]}:gemini-robotics-er-2-preview`,
         );
       },
     );
@@ -1396,7 +1396,7 @@ describe('Provider Registry', () => {
       'vertex:chat:gemini-omni-flash-preview',
       'vertex:gemini-robotics-er-2-preview',
       'vertex:chat:gemini-robotics-er-2-preview',
-    ])('preserves Vertex Interactions option precedence for %s', async (providerPath) => {
+    ])('preserves Vertex model route and option precedence for %s', async (providerPath) => {
       const context = {
         basePath: '/context-base',
         env: { GOOGLE_CLOUD_PROJECT: 'context-project' },
@@ -1405,7 +1405,11 @@ describe('Provider Registry', () => {
         ...context,
         options: { config: { region: 'us-central1' } },
       });
-      expect(provider).toBeInstanceOf(GoogleInteractionsProvider);
+      expect(provider).toBeInstanceOf(
+        providerPath.endsWith('gemini-robotics-er-2-preview')
+          ? VertexChatProvider
+          : GoogleInteractionsProvider,
+      );
       expect(provider.id()).toBe(providerPath);
       expect(provider).toHaveProperty('env', context.env);
       expect(provider.config).toMatchObject({
@@ -1647,7 +1651,7 @@ describe('shared Google dispatch metadata', () => {
       'google:responses:gpt-6-luna',
       'OpenAI Responses on Google Cloud requires vertex:responses:<model>',
     ],
-    ['google:chat:gemini-robotics-er-2-preview', 'does not support google:chat:'],
+    ['google:chat:gemini-robotics-er-2-preview', 'Use google:gemini-robotics-er-2-preview'],
     ['palm:chat:gemini-3.5-transcribe', 'For file transcription, use palm:gemini-3.5-transcribe.'],
     ['google:chat:gemini-omni-flash-preview', 'requires Interactions'],
     ['google:interactions:unknown', 'does not support model "unknown"'],
