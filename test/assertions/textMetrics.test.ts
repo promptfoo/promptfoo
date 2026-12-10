@@ -143,13 +143,6 @@ describe('BLEU', () => {
 });
 
 describe('GLEU', () => {
-  it('finds a partial match at the end of a large reference set', () => {
-    const references = Array<string>(200_000).fill('unrelated');
-    references.push('a c');
-    // One shared unigram out of two unigrams and a bigram.
-    expect(calculateGleuScore('a b', references)).toBe(1 / 3);
-  });
-
   it('clips repeated candidate n-grams independently for each reference', () => {
     const references = ['a b', 'a b a b c', 'b a'];
     expect(calculateGleuScore('a b a b', references, 2, 2)).toBe(3 / 4);

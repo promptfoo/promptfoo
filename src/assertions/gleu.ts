@@ -65,10 +65,9 @@ export function calculateGleuScore(
     return 0;
   }
 
-  // Reuse the candidate counts across references without retaining every score.
+  // Reuse candidate counts without sharing clipped counts between references.
   const orders = new Map<number, { total: number; counts: Map<string, number> }>();
-  let bestScore = 0;
-  for (const reference of references) {
+  const referenceScores = references.map((reference) => {
     const referenceWords = tokenizeForGleu(reference);
 
     // For identical strings, return 1 directly
@@ -103,11 +102,10 @@ export function calculateGleuScore(
       longerTextTotal += Math.max(order.total, referenceNGrams.length);
     }
 
-    if (longerTextTotal > 0) {
-      bestScore = Math.max(bestScore, matchCount / longerTextTotal);
-    }
-  }
-  return bestScore;
+    return longerTextTotal === 0 ? 0 : matchCount / longerTextTotal;
+  });
+
+  return Math.max(...referenceScores);
 }
 
 /**
