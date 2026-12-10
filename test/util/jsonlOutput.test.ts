@@ -7,6 +7,7 @@ import { assert, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import logger from '../../src/logger';
 import Eval from '../../src/models/eval';
 import { ResultFailureReason } from '../../src/types/index';
+import { JsonlFileWriter } from '../../src/util/exportToFile/writeToFile';
 import { writeMultipleOutputs, writeOutput } from '../../src/util/output';
 import { createEvaluateResult } from '../factories/eval';
 import { createTempDir, removeTempDir } from './utils';
@@ -32,7 +33,7 @@ beforeEach(async () => {
   onTestFinished(() => {
     vi.restoreAllMocks();
   });
-  dir = createTempDir();
+  dir = fs.realpathSync.native(createTempDir());
   filename = path.join(dir, 'out.jsonl');
   onTestFinished(() => removeTempDir(dir));
   record = new Eval({});
@@ -242,14 +243,15 @@ it.each([true, false])(
   async (canRestore) => {
     fs.writeFileSync(filename, original);
     denySidecar();
+    const physical = await files.realpath(filename);
     const copy = files.copyFile;
     let backup = '';
     vi.spyOn(files, 'copyFile').mockImplementation(async (src, dst, mode) => {
-      if (src === filename) {
+      if (src === physical) {
         backup = String(dst);
         onTestFinished(() => removeTempDir(path.dirname(backup)));
       }
-      if (dst === filename) {
+      if (dst === physical) {
         if (src !== backup) {
           fs.writeFileSync(filename, 'partial');
           throw new Error('write failed');
@@ -292,4 +294,93 @@ it('reports the locations of a retained backup directory and populated sidecar a
   assert(typeof sidecar?.tempOutputPath === 'string');
   expect(fs.statSync(backup.tempDirectory).isDirectory()).toBe(true);
   expect(JSON.parse(read(sidecar.tempOutputPath)).response.output).toBe('new');
+});
+
+it('resolves dot-dot after following an intermediate symlink during a rewrite', async () => {
+  if (process.platform === 'win32') {
+    return;
+  }
+
+  const pivotPath = path.join(dir, 'pivot');
+  const physicalTarget = path.join(dir, 'real', 'nested', 'result.jsonl');
+  const lexicalBlocker = path.join(dir, 'nested');
+  fs.mkdirSync(path.dirname(physicalTarget), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'real', 'inner'), { recursive: true });
+  fs.writeFileSync(lexicalBlocker, 'keep this file');
+  fs.symlinkSync(path.join('real', 'inner'), pivotPath);
+  fs.symlinkSync(['pivot', '..', 'nested', 'result.jsonl'].join(path.sep), filename);
+
+  await writeOutput(filename, record, null);
+
+  expect(fs.lstatSync(filename).isSymbolicLink()).toBe(true);
+  expect(fs.readFileSync(physicalTarget, 'utf8')).toContain('"output":"new"');
+  expect(fs.readFileSync(lexicalBlocker, 'utf8')).toBe('keep this file');
+});
+
+it('rewrites an existing output through a symlink before dot-dot', async () => {
+  if (process.platform === 'win32') {
+    return;
+  }
+
+  const pivotPath = path.join(dir, 'pivot');
+  const outputPath = `${dir}${path.sep}${['pivot', '..', 'nested', 'result.jsonl'].join(path.sep)}`;
+  const physicalTarget = path.join(dir, 'real', 'nested', 'result.jsonl');
+  const lexicalBlocker = path.join(dir, 'nested');
+  fs.mkdirSync(path.dirname(physicalTarget), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'real', 'inner'), { recursive: true });
+  fs.writeFileSync(physicalTarget, '{"status":"existing"}\n');
+  fs.writeFileSync(lexicalBlocker, 'keep this file');
+  fs.symlinkSync(path.join('real', 'inner'), pivotPath);
+
+  await writeOutput(outputPath, record, null);
+
+  expect(fs.readFileSync(physicalTarget, 'utf8')).toContain('"output":"new"');
+  expect(fs.readFileSync(lexicalBlocker, 'utf8')).toBe('keep this file');
+});
+
+it('creates parents behind a dangling directory symlink during a rewrite', async () => {
+  if (process.platform === 'win32') {
+    return;
+  }
+
+  const directoryLink = path.join(dir, 'linked-dir');
+  const outputPath = path.join(directoryLink, 'result.jsonl');
+  const targetPath = path.join(dir, 'missing-parent', 'nested', 'result.jsonl');
+  fs.symlinkSync(
+    path.relative(path.dirname(directoryLink), path.dirname(targetPath)),
+    directoryLink,
+  );
+
+  await writeOutput(outputPath, record, null);
+
+  expect(fs.lstatSync(directoryLink).isSymbolicLink()).toBe(true);
+  expect(fs.readFileSync(targetPath, 'utf8')).toContain('"output":"new"');
+});
+
+it('streams and rewrites relative paths from a writable child directory', async () => {
+  const cwd = process.cwd();
+  const child = path.join(dir, 'inside');
+  // POSIX permits relative access from the cwd even if an ancestor stops
+  // granting search permission. Windows lacks this directory mode.
+  const restrictParent = process.platform !== 'win32';
+  fs.mkdirSync(child);
+  process.chdir(child);
+  try {
+    if (restrictParent) {
+      fs.chmodSync(dir, 0);
+    }
+    fs.writeFileSync('out.jsonl', '');
+    const writer = new JsonlFileWriter('out.jsonl');
+    await writer.write({ row: 1 });
+    await writer.close();
+    expect(JSON.parse(fs.readFileSync('out.jsonl', 'utf8'))).toEqual({ row: 1 });
+
+    await writeOutput('nested/final.jsonl', record, null);
+    expect(fs.existsSync('nested/final.jsonl')).toBe(true);
+  } finally {
+    if (restrictParent) {
+      fs.chmodSync(dir, 0o700);
+    }
+    process.chdir(cwd);
+  }
 });

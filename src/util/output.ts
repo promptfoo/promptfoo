@@ -26,6 +26,10 @@ import {
   ResultFailureReason,
 } from '../types';
 import { streamEvalCsv } from './eval/evalTableUtils';
+import {
+  createJsonlOutputDirectories,
+  resolveJsonlOutputPath,
+} from './exportToFile/resolveJsonlOutputPath';
 import invariant from './invariant';
 import { writeJunitXmlOutput } from './junit';
 import {
@@ -70,29 +74,6 @@ function isPermissionDeniedError(error: unknown): boolean {
     'code' in error &&
     (error.code === 'EACCES' || error.code === 'EPERM')
   );
-}
-
-async function resolveJsonlOutputPath(outputPath: string): Promise<string> {
-  try {
-    const stats = await fsPromises.lstat(outputPath);
-    if (!stats.isSymbolicLink()) {
-      return outputPath;
-    }
-
-    try {
-      return await fsPromises.realpath(outputPath);
-    } catch (error) {
-      if (isFileNotFoundError(error)) {
-        return path.resolve(path.dirname(outputPath), await fsPromises.readlink(outputPath));
-      }
-      throw error;
-    }
-  } catch (error) {
-    if (isFileNotFoundError(error)) {
-      return outputPath;
-    }
-    throw error;
-  }
 }
 
 async function appendJsonlResultBatch(
@@ -154,7 +135,7 @@ async function collectJsonlResultsAfterPersistenceFailure(streams: string[], eva
   for (const stream of streams) {
     let target = stream;
     try {
-      target = await resolveJsonlOutputPath(stream);
+      target = (await resolveJsonlOutputPath(stream)).targetPath;
       for (const result of await readStreamedJsonlResults(target)) {
         put(result);
       }
@@ -580,9 +561,12 @@ async function writeReport(
     `Unsupported output file format ${path.extname(outputPath).slice(1).toLowerCase()}. Please use one of: ${SUPPORTED_OUTPUT_FILE_FORMATS.join(', ')}.`,
   );
 
-  // Ensure the directory exists (mkdir with recursive is idempotent)
+  // JSONL resolves the full path before creating directories so dangling directory symlinks
+  // and paths containing symlink-relative `..` segments can be prepared safely.
   const outputDir = path.dirname(outputPath);
-  await fsPromises.mkdir(outputDir, { recursive: true });
+  if (outputExtension !== 'jsonl') {
+    await fsPromises.mkdir(outputDir, { recursive: true });
+  }
 
   if (outputExtension === 'junit.xml') {
     await writeJunitXmlOutput(outputPath, evalRecord);
@@ -663,13 +647,9 @@ async function writeReport(
     });
     await fsPromises.writeFile(outputPath, htmlOutput);
   } else if (outputExtension === 'jsonl') {
-    const jsonlOutputPath = await resolveJsonlOutputPath(outputPath);
-    if (jsonlOutputPath !== outputPath) {
-      // For a symlink, the mkdir above only ensured the link's own directory. Ensure the
-      // resolved target's directory exists too, so the sibling temp-file rewrite can land
-      // next to it (a symlink may point at a target in a not-yet-created directory).
-      await fsPromises.mkdir(path.dirname(jsonlOutputPath), { recursive: true });
-    }
+    const jsonlOutputPlan = await resolveJsonlOutputPath(outputPath);
+    await createJsonlOutputDirectories(jsonlOutputPlan);
+    const jsonlOutputPath = jsonlOutputPlan.targetPath;
     const outputMode = await getExistingFileMode(jsonlOutputPath);
     if (evalRecord.resultPersistenceFailed) {
       recovery ??= await collectJsonlResultsAfterPersistenceFailure([jsonlOutputPath], evalRecord);
