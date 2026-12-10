@@ -7,17 +7,17 @@ replicaCount: 1
 image:
   repository: ghcr.io/promptfoo/promptfoo
   pullPolicy: IfNotPresent
-  # Overrides the image tag whose default is the chart appVersion.
-  tag: v1.0.0
+  # Keep the default image immutable. Set a tag or tag@sha256:digest to override it.
+  tag: 'latest@sha256:50990e45a9e6330b659e4637a630be831117658e4bbcf65e9fc8f990312c2ebe'
 
-imagePullSecrets:
-  - name: <yourcred>
+imagePullSecrets: []
 nameOverride: ''
 fullnameOverride: ''
 
 serviceAccount:
   # Specifies whether a service account should be created
   create: true
+  automount: false
   annotations: {}
   # The name of the service account to use.
   # If not set and create is true, a name is generated using the fullname template
@@ -26,16 +26,16 @@ serviceAccount:
 podAnnotations: {}
 podLabels: {}
 
-podSecurityContext: {}
-# fsGroup: 2000
+podSecurityContext:
+  fsGroup: 101
+  seccompProfile:
+    type: RuntimeDefault
 
-securityContext: {}
-# capabilities:
-#   drop:
-#   - ALL
-# readOnlyRootFilesystem: true
-# runAsNonRoot: true
-# runAsUser: 1000
+# Use the non-root user from the image. Its numeric UID varies by Alpine release.
+securityContext:
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop: [ALL]
 
 service:
   type: ClusterIP

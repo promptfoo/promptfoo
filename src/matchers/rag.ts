@@ -38,7 +38,7 @@ export async function matchesAnswerRelevance(
   grading?: GradingConfig,
   providerCallContext?: CallApiContextParams,
 ): Promise<Omit<GradingResult, 'assertion'>> {
-  const defaults = await getDefaultProviders();
+  const defaults = await getDefaultProviders(undefined, { needsEmbeddings: true });
   const embeddingProvider = await getAndCheckProvider(
     'embedding',
     grading?.provider,
