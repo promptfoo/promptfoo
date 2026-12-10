@@ -1266,6 +1266,17 @@ describe('Converse streaming', () => {
   const toolStop = { messageStop: { stopReason: 'tool_use' } } as const;
   const resourceStart = start(1, 'r', 'list_resources');
 
+  it('applies a prompt guardrail and reports the streamed intervention', async () => {
+    const guardrailConfig = { guardrailIdentifier: 'guard', guardrailVersion: '2' };
+    stream({ messageStop: { stopReason: 'guardrail_intervened' } });
+    const result = await provider().callApiStreaming('Test', {
+      prompt: { raw: 'Test', label: 'Test', config: guardrailConfig },
+      vars: {},
+    });
+    expect(sentBody().guardrailConfig).toEqual(guardrailConfig);
+    expect(result.guardrails).toEqual({ flagged: true, reason: 'guardrail_intervened' });
+  });
+
   it('posts to ConverseStream, joins deltas, and bills mixed TTL usage from the final event', async () => {
     stream(
       text('Hello '),

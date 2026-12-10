@@ -1,6 +1,6 @@
 # google-vertex (Google Vertex AI Examples)
 
-The default eval uses Gemini to route support messages and checks the returned labels locally. The other configurations cover tool calls, images, search grounding, structured output, and partner models.
+The default eval classifies support messages with `vertex:gemini-3.8-flash` on the global endpoint. It sends an independent Interactions request for each message and checks the labels locally. The other configurations cover tool calls, images, search grounding, structured output, and partner models. [Vertex Gemini API selection](https://www.promptfoo.dev/docs/providers/vertex/#gemini-models)
 
 ## Run the eval
 
