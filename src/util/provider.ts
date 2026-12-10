@@ -1,6 +1,7 @@
 import path from 'path';
 
 import { isApiProvider, isProviderOptions, type TestCase } from '../types';
+import { excludedProviderIdentities } from './eval/filterProviders';
 import { providerDeclarations } from './gradingProvider';
 import { createReferenceMatcher } from './promptMatching';
 import { canonicalizeProviderId, normalizeProviderRef } from './providerRef';
@@ -117,22 +118,15 @@ function matchesBasenameScriptWildcard(ref: string, id: string, basePath: unknow
   return resolvedId.startsWith(resolvedRef.slice(0, -1));
 }
 
-/**
- * Checks if a provider reference matches a given provider.
- * Labels, configured IDs and runtime IDs support exact, wildcard and namespace matches.
- */
-export function doesProviderRefMatch(ref: string, provider: ApiProvider): boolean {
+function createProviderIdentityMatcher(ref: string) {
   const matches = createReferenceMatcher(ref);
-  if (matches(provider.label || undefined)) {
-    return true;
-  }
   const canonicalRef = canonicalizeProviderId(ref);
   // Normalize before removing the wildcard to preserve directory boundaries.
   const wildcard = ref.endsWith('*')
     ? createReferenceMatcher(normalizeWildcardPath(ref, canonicalRef))
     : undefined;
-  const matchesId = (id: string) => {
-    if (matches(id)) {
+  return (id: string, label?: string, basePath?: unknown) => {
+    if (matches(label || undefined) || matches(id)) {
       return true;
     }
     const canonicalId = canonicalizeProviderId(id);
@@ -143,10 +137,25 @@ export function doesProviderRefMatch(ref: string, provider: ApiProvider): boolea
     return (
       matches(normalized) ||
       wildcard(normalized) ||
-      matchesBasenameScriptWildcard(ref, id, provider.config?.basePath)
+      matchesBasenameScriptWildcard(ref, id, basePath)
     );
   };
-  return matchesId(provider.id()) || !!providerDeclarations.get(provider)?.ids.some(matchesId);
+}
+
+/** Labels, configured IDs and runtime IDs support exact, wildcard and namespace matches. */
+export function doesProviderRefMatch(
+  ref: string,
+  provider: ApiProvider,
+  includeAliases = true,
+): boolean {
+  const matches = createProviderIdentityMatcher(ref);
+  return (
+    matches(provider.id(), provider.label, provider.config?.basePath) ||
+    (includeAliases &&
+      !!providerDeclarations
+        .get(provider)
+        ?.ids.some((id) => matches(id, undefined, provider.config?.basePath)))
+  );
 }
 
 /**
@@ -155,11 +164,53 @@ export function doesProviderRefMatch(ref: string, provider: ApiProvider): boolea
 export function isProviderAllowed(
   provider: ApiProvider,
   allowedProviders: string[] | undefined,
+  matches: (ref: string, provider: ApiProvider) => boolean = doesProviderRefMatch,
 ): boolean {
-  return (
-    !Array.isArray(allowedProviders) ||
-    allowedProviders.some((ref) => doesProviderRefMatch(ref, provider))
-  );
+  return !Array.isArray(allowedProviders) || allowedProviders.some((ref) => matches(ref, provider));
+}
+
+/**
+ * Resolve each selector across the entire suite before applying prompt filters.
+ * A declared adapter path is a fallback. It must never add another recipient to
+ * a selector that already matched a label or result ID, including wildcards.
+ */
+export function createTestProviderFilter(
+  providers: ApiProvider[],
+  allowAliases: boolean,
+  originalProviders = providers,
+) {
+  const excluded = excludedProviderIdentities.get(originalProviders);
+  const selections = new Map<string, Set<ApiProvider>>();
+  function matches(ref: string, provider: ApiProvider) {
+    let selected = selections.get(ref);
+    if (!selected) {
+      const matchesIdentity = createProviderIdentityMatcher(ref);
+      selected = new Set(
+        providers.filter((p) => matchesIdentity(p.id(), p.label, p.config?.basePath)),
+      );
+      if (
+        !selected.size &&
+        !excluded?.some(({ id, label, basePath }) => matchesIdentity(id, label, basePath))
+      ) {
+        selected = new Set(
+          providers.filter((p) =>
+            providerDeclarations
+              .get(p)
+              ?.ids.some((id) => matchesIdentity(id, undefined, p.config?.basePath)),
+          ),
+        );
+        if (!allowAliases && selected.size > 0) {
+          throw new Error(
+            'Cannot resume evaluation because a provider selector only matches a declared alias. Start a new evaluation to use this selection.',
+          );
+        }
+      }
+      selections.set(ref, selected);
+    }
+    return selected.has(provider);
+  }
+  return (provider: ApiProvider, refs: string[] | undefined) =>
+    isProviderAllowed(provider, refs, matches);
 }
 
 /**

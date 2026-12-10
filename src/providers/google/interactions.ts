@@ -6,7 +6,7 @@ import { getNunjucksEngine } from '../../util/templates';
 import { sleep } from '../../util/time';
 import { resolveProviderEnv } from '../env';
 import { getRequestTimeoutMs, parseChatPrompt, waitForPromiseWithAbort } from '../shared';
-import { GoogleAuthManager } from './auth';
+import { GoogleAuthManager, usesVertexExpressMode } from './auth';
 import { GOOGLE_MODELS, getVertexApiHostForRegion } from './shared';
 import {
   calculateGoogleCost,
@@ -746,49 +746,6 @@ function getVertexInteractionsApiKey(
   return GoogleAuthManager.getApiKey(config, env, true).apiKey;
 }
 
-function usesVertexExpressInteractions(
-  config: GoogleProviderConfig,
-  env: EnvOverrides | undefined,
-  apiKey?: string,
-): boolean {
-  const hasOAuthConfig = Boolean(
-    config.credentials ||
-      config.keyFilename ||
-      config.googleAuthOptions?.keyFilename ||
-      config.googleAuthOptions?.keyFile ||
-      config.googleAuthOptions?.authClient ||
-      config.googleAuthOptions?.credentials,
-  );
-  const providerScopedRegion = config.region || env?.VERTEX_REGION || env?.GOOGLE_CLOUD_LOCATION;
-  const hasProviderScopedOAuthConfig = Boolean(
-    config.projectId ||
-      config.googleAuthOptions?.projectId ||
-      env?.VERTEX_PROJECT_ID ||
-      env?.GOOGLE_PROJECT_ID ||
-      env?.GOOGLE_CLOUD_PROJECT ||
-      (providerScopedRegion && providerScopedRegion !== 'global'),
-  );
-  const explicitlyRequestedExpress =
-    config.expressMode === true ||
-    Boolean(config.apiKey) ||
-    (Boolean(env?.VERTEX_API_KEY) && !hasProviderScopedOAuthConfig);
-  const effectiveRegion =
-    config.region || resolveProviderEnv(env, ['VERTEX_REGION', 'GOOGLE_CLOUD_LOCATION'])?.value;
-  const hasProjectScopedOAuthConfig = Boolean(
-    config.projectId ||
-      config.googleAuthOptions?.projectId ||
-      resolveProviderEnv(env, ['VERTEX_PROJECT_ID', 'GOOGLE_PROJECT_ID', 'GOOGLE_CLOUD_PROJECT'])
-        ?.value ||
-      (effectiveRegion && effectiveRegion !== 'global'),
-  );
-  return (
-    Boolean(apiKey) &&
-    config.expressMode !== false &&
-    !hasOAuthConfig &&
-    (explicitlyRequestedExpress || !hasProjectScopedOAuthConfig)
-  );
-}
-
 function mergeGoogleInteractionsRequestConfig(
   providerConfig: GoogleProviderConfig,
   promptConfig?: Partial<GoogleProviderConfig>,
@@ -1016,11 +973,7 @@ export class GoogleInteractionsProvider implements ApiProvider {
     const vertexApiKey = rawVertexApiKey
       ? getNunjucksEngine().renderString(rawVertexApiKey, {})
       : undefined;
-    if (
-      config.vertexai &&
-      vertexApiKey &&
-      usesVertexExpressInteractions(config, this.env, vertexApiKey)
-    ) {
+    if (config.vertexai && vertexApiKey && usesVertexExpressMode(config, this.env, vertexApiKey)) {
       const region = getVertexInteractionsRegion(config, this.env);
       if (region !== 'global') {
         return {
