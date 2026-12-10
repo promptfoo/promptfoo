@@ -195,7 +195,7 @@ describe('Converse billing', () => {
       output: 'Answer',
       tokenUsage: {
         prompt:
-          counts.inputTokens +
+          (counts.inputTokens ?? 0) +
           (counts.cacheReadInputTokens ?? 0) +
           (counts.cacheWriteInputTokens ?? 0),
         completion: counts.outputTokens,
