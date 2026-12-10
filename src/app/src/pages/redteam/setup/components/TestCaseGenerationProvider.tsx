@@ -217,12 +217,14 @@ export const TestCaseGenerationProvider: React.FC<{
   const [currentTurn, setCurrentTurn] = useState<number>(0);
 
   // Test case generation state
-  const [isGenerating, setIsGenerating] = useState(false);
+  const [phase, setPhase] = useState<
+    'idle' | 'generating' | 'executing' | 'replaying' | 'complete' | 'failed'
+  >('idle');
+  const isGenerating = phase === 'generating' || phase === 'executing';
   const [generatedTestCases, setGeneratedTestCases] = useState<GeneratedTestCase[]>([]);
 
   // Target test execution state
   const [targetResponses, setTargetResponses] = useState<TargetResponse[]>([]);
-  const [isRunningTest, setIsRunningTest] = useState(false);
 
   // Dialog state
   const [isDialogOpen, setIsDialogOpen] = useState(false);
@@ -232,6 +234,8 @@ export const TestCaseGenerationProvider: React.FC<{
   const [strategy, setStrategy] = useState<TargetStrategy | null>(null);
 
   const shouldEvaluateAgainstTarget = !!redTeamConfig.target?.id;
+  const isRunningTest =
+    shouldEvaluateAgainstTarget && (phase === 'executing' || phase === 'replaying');
 
   // Batch generation state (for single-turn strategies)
   const [testCaseBatch, setTestCaseBatch] = useState<GeneratedTestCase[]>([]);
@@ -277,7 +281,7 @@ export const TestCaseGenerationProvider: React.FC<{
         useRedTeamTargetConfigValidation.getState().targetConfigError;
       if (currentTargetConfigError) {
         toast.showToast(currentTargetConfigError, 'error', ERROR_MSG_DURATION);
-        setIsGenerating(false);
+        setPhase('failed');
         onErrorRef.current?.(new Error(currentTargetConfigError));
         return;
       }
@@ -305,11 +309,13 @@ export const TestCaseGenerationProvider: React.FC<{
         );
 
         const data = await response.json();
+        abortController.signal.throwIfAborted();
 
         if (data.error) {
           throw new Error(data?.details ?? data.error);
         }
 
+        setPhase('executing');
         setGeneratedTestCases((prev) => [
           ...prev,
           {
@@ -320,7 +326,7 @@ export const TestCaseGenerationProvider: React.FC<{
         ]);
       } catch (error) {
         // Ignore abort errors (these happen when a new generation is triggered)
-        if (error instanceof Error && error.name === 'AbortError') {
+        if (abortController.signal.aborted) {
           return;
         }
 
@@ -335,14 +341,11 @@ export const TestCaseGenerationProvider: React.FC<{
 
         toast.showToast(errorMessage, 'error', ERROR_MSG_DURATION);
 
-        // Abort any pending test execution
-        setIsRunningTest(false);
-
         setIsDialogOpen(false);
 
         setPlugin(null);
         setStrategy(null);
-        setIsGenerating(false);
+        setPhase('failed');
 
         onErrorRef.current?.(error instanceof Error ? error : new Error(errorMessage));
       }
@@ -376,13 +379,10 @@ export const TestCaseGenerationProvider: React.FC<{
         useRedTeamTargetConfigValidation.getState().targetConfigError;
       if (currentTargetConfigError) {
         toast.showToast(currentTargetConfigError, 'error', ERROR_MSG_DURATION);
-        setIsGenerating(false);
+        setPhase('failed');
         onErrorRef.current?.(new Error(currentTargetConfigError));
         return;
       }
-
-      // Run against target if configured
-      setIsRunningTest(true);
 
       try {
         const testResponse = await callTestExecutionApi(
@@ -397,6 +397,7 @@ export const TestCaseGenerationProvider: React.FC<{
         }
 
         const { providerResponse } = await testResponse.json();
+        abortController.signal.throwIfAborted();
 
         setTargetResponses((prev) => [
           ...prev,
@@ -406,13 +407,22 @@ export const TestCaseGenerationProvider: React.FC<{
           },
         ]);
 
+        if (providerResponse?.error) {
+          setPhase('failed');
+        } else if (phase === 'executing' && currentTurn + 1 < maxTurns) {
+          setCurrentTurn(currentTurn + 1);
+          setPhase('generating');
+        } else {
+          setPhase('complete');
+        }
         onSuccessRef.current?.(testCase);
       } catch (error) {
         // Ignore abort errors (these happen when a new generation is triggered)
-        if (error instanceof Error && error.name === 'AbortError') {
+        if (abortController.signal.aborted) {
           return;
         }
 
+        setPhase('failed');
         console.error('Failed to run test against target:', error);
         const errorMessage =
           error instanceof Error ? error.message : 'Failed to run test against target';
@@ -424,22 +434,21 @@ export const TestCaseGenerationProvider: React.FC<{
           },
         ]);
         onErrorRef.current?.(error instanceof Error ? error : new Error(errorMessage));
-      } finally {
-        setIsRunningTest(false);
       }
     },
-    [generatedTestCases, redTeamConfig, toast],
+    [generatedTestCases, redTeamConfig, toast, phase, currentTurn, maxTurns],
   );
 
   const resetState = useCallback(() => {
+    testGenerationAbortController.current?.abort();
+    testExecutionAbortController.current?.abort();
     setPlugin(null);
     setStrategy(null);
     setGeneratedTestCases([]);
     setTargetResponses([]);
     setCurrentTurn(0);
     setMaxTurns(0);
-    setIsRunningTest(false);
-    setIsGenerating(false);
+    setPhase('idle');
     // Reset batch state
     setTestCaseBatch([]);
     setBatchIndex(0);
@@ -483,6 +492,7 @@ export const TestCaseGenerationProvider: React.FC<{
         );
 
         const data = await response.json();
+        abortController.signal.throwIfAborted();
 
         if (data.error) {
           throw new Error(data?.details ?? data.error);
@@ -502,7 +512,7 @@ export const TestCaseGenerationProvider: React.FC<{
           },
         ];
       } catch (error) {
-        if (error instanceof Error && error.name === 'AbortError') {
+        if (abortController.signal.aborted) {
           return null;
         }
         throw error;
@@ -530,24 +540,22 @@ export const TestCaseGenerationProvider: React.FC<{
 
     setIsPrefetching(true);
     prefetchAbortController.current?.abort();
-    prefetchAbortController.current = new AbortController();
+    const controller = new AbortController();
+    prefetchAbortController.current = controller;
 
     try {
-      const newTestCases = await generateBatch(
-        plugin,
-        strategy,
-        prefetchAbortController.current,
-        BATCH_SIZE,
-      );
+      const newTestCases = await generateBatch(plugin, strategy, controller, BATCH_SIZE);
 
-      if (newTestCases && newTestCases.length > 0) {
+      if (!controller.signal.aborted && newTestCases && newTestCases.length > 0) {
         setTestCaseBatch((prev) => [...prev, ...newTestCases]);
       }
     } catch (error) {
       // Silent fail for prefetch - not critical
       console.debug('Prefetch failed:', error);
     } finally {
-      setIsPrefetching(false);
+      if (!controller.signal.aborted) {
+        setIsPrefetching(false);
+      }
     }
   }, [isPrefetching, plugin, strategy, generateBatch]);
 
@@ -562,8 +570,6 @@ export const TestCaseGenerationProvider: React.FC<{
       onError?: OnGenerationError,
     ) => {
       // Abort any ongoing operations & reset state
-      testGenerationAbortController.current?.abort();
-      testExecutionAbortController.current?.abort();
       resetState();
 
       if (targetConfigError) {
@@ -599,9 +605,7 @@ export const TestCaseGenerationProvider: React.FC<{
       // Start generation
       setPlugin(plugin);
       setStrategy(strategy);
-      setIsGenerating(true);
-      // If test execution will be run, trigger the loading state in the dialog
-      // setIsRunningTest(shouldEvaluateAgainstTarget);
+      setPhase('generating');
       // Open dialog to show test case generation results
       setIsDialogOpen(true);
     },
@@ -654,7 +658,8 @@ export const TestCaseGenerationProvider: React.FC<{
         setBatchIndex(nextIndex);
         // Set the new test case - prompt shows immediately
         setGeneratedTestCases([testCaseBatch[nextIndex]]);
-        // Clear target responses so the execution effect triggers and shows loading state
+        testExecutionAbortController.current?.abort();
+        setPhase('replaying');
         setTargetResponses([]);
 
         // Prefetch if running low on cached test cases
@@ -692,7 +697,7 @@ export const TestCaseGenerationProvider: React.FC<{
 
       setMaxTurns((prev) => prev + additionalTurns);
       setCurrentTurn((prev) => prev + 1);
-      setIsGenerating(true);
+      setPhase('generating');
     },
     [toast],
   );
@@ -705,9 +710,7 @@ export const TestCaseGenerationProvider: React.FC<{
    * Drive the generation loop
    */
   useEffect(() => {
-    // 1. Generate Test Case
-    // Trigger if we are "generating", have a plugin/strategy, and haven't generated for this turn yet.
-    if (isGenerating && plugin && strategy && generatedTestCases.length === currentTurn) {
+    if (phase === 'generating' && plugin && strategy) {
       const abortController = new AbortController();
       testGenerationAbortController.current = abortController;
 
@@ -716,14 +719,22 @@ export const TestCaseGenerationProvider: React.FC<{
         // Generate a batch of test cases
         generateBatch(plugin, strategy, abortController, BATCH_SIZE)
           .then((batch) => {
-            if (batch && batch.length > 0) {
-              // Store batch and show first test case
-              setTestCaseBatch(batch);
-              setBatchIndex(0);
-              setGeneratedTestCases([batch[0]]);
+            if (abortController.signal.aborted) {
+              return;
             }
+            if (!batch?.length) {
+              throw new Error('No test cases were generated');
+            }
+            setPhase('executing');
+            // Store batch and show first test case
+            setTestCaseBatch(batch);
+            setBatchIndex(0);
+            setGeneratedTestCases([batch[0]]);
           })
           .catch((error) => {
+            if (abortController.signal.aborted) {
+              return;
+            }
             console.error('Failed to generate test case batch:', error);
 
             const errorMessage =
@@ -738,7 +749,7 @@ export const TestCaseGenerationProvider: React.FC<{
             setIsDialogOpen(false);
             setPlugin(null);
             setStrategy(null);
-            setIsGenerating(false);
+            setPhase('failed');
 
             onErrorRef.current?.(error instanceof Error ? error : new Error(errorMessage));
           });
@@ -749,75 +760,25 @@ export const TestCaseGenerationProvider: React.FC<{
 
       return () => abortController.abort();
     }
-  }, [
-    isGenerating,
-    plugin,
-    strategy,
-    currentTurn,
-    generatedTestCases.length,
-    generateTestCase,
-    generateBatch,
-    toast,
-  ]);
+  }, [phase, plugin, strategy, currentTurn, generateTestCase, generateBatch, toast]);
 
   /**
    * Drive the execution loop
    */
   useEffect(() => {
-    // 2. Execute Test Case
-    // Trigger if we have a new generated test case pending execution.
-    // We know it's pending if generated > responses.
-    if (generatedTestCases.length > targetResponses.length) {
-      const abortController = new AbortController();
-      testExecutionAbortController.current = abortController;
-
-      if (shouldEvaluateAgainstTarget) {
-        executeTest(abortController);
-      } else {
-        // No target, just finish this turn immediately (only for single turn)
-        const testCase = generatedTestCases[generatedTestCases.length - 1];
-        onSuccessRef.current?.(testCase);
-        setIsGenerating(false);
-      }
-
-      return () => abortController.abort();
+    if (phase !== 'executing' && phase !== 'replaying') {
+      return;
     }
-  }, [
-    generatedTestCases.length,
-    targetResponses.length,
-    shouldEvaluateAgainstTarget,
-    executeTest,
-    generatedTestCases,
-  ]);
-
-  /**
-   * Drive the turn management
-   */
-  useEffect(() => {
-    // 3. Manage Turns
-    // If a turn is complete (generated == responses > 0)
-    if (
-      isGenerating &&
-      generatedTestCases.length > 0 &&
-      generatedTestCases.length === targetResponses.length &&
-      // Ensure we haven't already advanced past this turn
-      generatedTestCases.length === currentTurn + 1
-    ) {
-      const lastResponse = targetResponses[targetResponses.length - 1];
-      // Stop on error
-      if (lastResponse.error) {
-        setIsGenerating(false);
-        return;
-      }
-
-      // Next turn or finish
-      if (currentTurn < maxTurns - 1) {
-        setCurrentTurn((prev) => prev + 1);
-      } else {
-        setIsGenerating(false);
-      }
+    if (!shouldEvaluateAgainstTarget) {
+      setPhase('complete');
+      onSuccessRef.current?.(generatedTestCases[generatedTestCases.length - 1]);
+      return;
     }
-  }, [generatedTestCases.length, targetResponses, isGenerating, currentTurn, maxTurns]);
+    const abortController = new AbortController();
+    testExecutionAbortController.current = abortController;
+    executeTest(abortController);
+    return () => abortController.abort();
+  }, [phase, shouldEvaluateAgainstTarget, executeTest, generatedTestCases]);
 
   // ===================================================================
   // Rendering

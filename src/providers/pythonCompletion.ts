@@ -56,16 +56,19 @@ function applyFreshCallApiMetadata(apiType: ScriptApiType, result: any) {
   return result;
 }
 
+type PythonProviderState =
+  | { phase: 'idle' }
+  | { phase: 'loadingConfig'; pending: Promise<void> }
+  | { phase: 'starting'; pending: Promise<void>; pool: PythonWorkerPool }
+  | { phase: 'ready'; pool: PythonWorkerPool };
+
 export class PythonProvider implements ApiProvider {
   config: PythonProviderConfig;
 
   private scriptPath: string;
   private functionName: string | null;
-  private isInitialized: boolean = false;
-  private initializationPromise: Promise<void> | null = null;
-  private initializationGeneration = 0;
+  private state: PythonProviderState = { phase: 'idle' };
   public label: string | undefined;
-  private pool: PythonWorkerPool | null = null;
 
   constructor(
     runPath: string,
@@ -86,31 +89,17 @@ export class PythonProvider implements ApiProvider {
     return `python:${this.scriptPath}:${this.functionName || 'default'}`;
   }
 
-  /**
-   * Process any file:// references in the configuration and initialize worker pool
-   * This should be called after initialization
-   * @returns A promise that resolves when all file references have been processed
-   */
   public async initialize(): Promise<void> {
-    // If already initialized, return immediately
-    if (this.isInitialized) {
+    if (this.state.phase === 'ready') {
       return;
     }
-
-    // If initialization is in progress, return the existing promise
-    if (this.initializationPromise != null) {
-      return this.initializationPromise;
+    if (this.state.phase !== 'idle') {
+      return this.state.pending;
     }
 
-    const generation = ++this.initializationGeneration;
-    this.initializationPromise = (async () => {
-      let pool: PythonWorkerPool | undefined;
-      try {
-        const config = await processConfigFileReferences(
-          this.config,
-          this.options?.config.basePath || '',
-        );
-        if (generation !== this.initializationGeneration) {
+    const pending = processConfigFileReferences(this.config, this.options?.config.basePath || '')
+      .then(async (config) => {
+        if (this.state.phase !== 'loadingConfig' || this.state.pending !== pending) {
           throw new Error('Python provider initialization interrupted by cleanup');
         }
         this.config = config;
@@ -119,7 +108,7 @@ export class PythonProvider implements ApiProvider {
         const workerCount = this.getWorkerCount();
         const absPath = path.resolve(this.options?.config.basePath || '', this.scriptPath);
 
-        pool = new PythonWorkerPool(
+        const pool = new PythonWorkerPool(
           absPath,
           this.functionName || 'call_api',
           workerCount,
@@ -129,24 +118,25 @@ export class PythonProvider implements ApiProvider {
           ),
           this.config.timeout,
         );
-        this.pool = pool;
+        this.state = { phase: 'starting', pending, pool };
         providerRegistry.register(this);
 
         await pool.initialize();
-        if (generation !== this.initializationGeneration) {
+        if (this.state.phase !== 'starting' || this.state.pending !== pending) {
           throw new Error('Python provider initialization interrupted by cleanup');
         }
 
-        this.isInitialized = true;
+        this.state = { phase: 'ready', pool };
         logger.debug(`Initialized Python provider ${this.id()} with ${workerCount} workers`);
-      } catch (error) {
-        if (generation === this.initializationGeneration) {
-          this.initializationPromise = null;
-          if (pool && this.pool === pool) {
-            this.pool = null;
+      })
+      .catch(async (error) => {
+        const state = this.state;
+        if ('pending' in state && state.pending === pending) {
+          this.state = { phase: 'idle' };
+          if (state.phase === 'starting') {
             providerRegistry.unregister(this);
             try {
-              await pool.shutdown();
+              await state.pool.shutdown();
             } catch (shutdownError) {
               logger.warn('Failed to shut down a Python provider after initialization failed', {
                 error: shutdownError,
@@ -155,10 +145,9 @@ export class PythonProvider implements ApiProvider {
           }
         }
         throw error;
-      }
-    })();
-
-    return this.initializationPromise;
+      });
+    this.state = { phase: 'loadingConfig', pending };
+    return pending;
   }
 
   /**
@@ -228,10 +217,14 @@ export class PythonProvider implements ApiProvider {
     context: CallApiContextParams | undefined,
     apiType: ScriptApiType,
   ): Promise<any> {
-    if (!this.isInitialized || !this.pool) {
+    if (this.state.phase !== 'ready') {
       await this.initialize();
     }
 
+    const state = this.state;
+    if (state.phase !== 'ready') {
+      throw new Error('Python provider initialization interrupted by cleanup');
+    }
     const absPath = path.resolve(this.options?.config.basePath || '', this.scriptPath);
     logger.debug(`Computing file hash for script ${absPath}`);
     const fileHash = sha256(await fs.readFile(absPath, 'utf-8'));
@@ -282,7 +275,7 @@ export class PythonProvider implements ApiProvider {
 
       const functionName = this.functionName || apiType;
       // Use worker pool instead of runPython
-      const result = await this.pool!.execute(functionName, args);
+      const result = await state.pool.execute(functionName, args);
 
       validateScriptResult(apiType, functionName, result, 'Python');
 
@@ -304,23 +297,14 @@ export class PythonProvider implements ApiProvider {
   }
 
   async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
-    if (!this.isInitialized) {
-      await this.initialize();
-    }
     return this.executePythonScript(prompt, context, 'call_api');
   }
 
   async callEmbeddingApi(prompt: string): Promise<ProviderEmbeddingResponse> {
-    if (!this.isInitialized) {
-      await this.initialize();
-    }
     return this.executePythonScript(prompt, undefined, 'call_embedding_api');
   }
 
   async callClassificationApi(prompt: string): Promise<ProviderClassificationResponse> {
-    if (!this.isInitialized) {
-      await this.initialize();
-    }
     return this.executePythonScript(prompt, undefined, 'call_classification_api');
   }
 
@@ -329,13 +313,12 @@ export class PythonProvider implements ApiProvider {
   }
 
   async shutdown(): Promise<void> {
-    this.initializationGeneration++;
-    const initialization = this.initializationPromise;
-    this.initializationPromise = null;
-    this.isInitialized = false;
-    const pool = this.pool;
-    this.pool = null;
+    const state = this.state;
+    this.state = { phase: 'idle' };
     providerRegistry.unregister(this);
-    await Promise.all([pool?.shutdown(), initialization?.catch(() => {})]);
+    await Promise.all([
+      'pool' in state ? state.pool.shutdown() : undefined,
+      'pending' in state ? state.pending.catch(() => {}) : undefined,
+    ]);
   }
 }

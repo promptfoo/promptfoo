@@ -1,4 +1,4 @@
-import invariant from '../util/invariant';
+import { type JsonStringState, nextJsonStringState } from '../util/jsonStringState';
 
 import type { AssertionParams, GradingResult } from '../types/index';
 
@@ -18,10 +18,7 @@ function columnWidth(text: string): number {
 }
 
 function* jsonDelimiters(text: string): Generator<JsonDelimiter | null> {
-  let inString = false;
-  let escaped = false;
-  let fence = '';
-  let fenceContainer = 0;
+  let fence: { marker: string; container: number } | undefined;
   const containers: number[] = [];
   let lineStart = 0;
 
@@ -33,20 +30,20 @@ function* jsonDelimiters(text: string): Generator<JsonDelimiter | null> {
     lineStart = lineEnd + 1;
     const firstContent = content.search(/\S/);
     const indent = columnWidth(content.slice(0, Math.max(0, firstContent)));
-    if (fence && content && indent < fenceContainer) {
-      fence = '';
+    if (fence && content && indent < fence.container) {
+      fence = undefined;
       yield null;
     }
     if (fence) {
       const marker = /^[ \t]*(`{3,}|~{3,})/.exec(content);
       if (
         marker &&
-        indent <= fenceContainer + 3 &&
-        marker[1][0] === fence[0] &&
-        marker[1].length >= fence.length &&
+        indent <= fence.container + 3 &&
+        marker[1][0] === fence.marker[0] &&
+        marker[1].length >= fence.marker.length &&
         !content.slice(marker[0].length).trim()
       ) {
-        fence = '';
+        fence = undefined;
       }
       continue;
     }
@@ -66,29 +63,20 @@ function* jsonDelimiters(text: string): Generator<JsonDelimiter | null> {
       (list || indent <= container + 3) &&
       (marker[1][0] !== '`' || !fenceText.slice(marker[0].length).includes('`'))
     ) {
-      fence = marker[1];
-      fenceContainer = container;
+      fence = { marker: marker[1], container };
       yield null;
       continue;
     }
 
+    let state: JsonStringState = 'outside';
     for (let column = 0; column < content.length; column++) {
       const char = content[column];
       const index = offset + column;
-      if (inString) {
-        if (escaped) {
-          escaped = false;
-        } else if (char === '\\') {
-          escaped = true;
-        } else if (char === '"') {
-          inString = false;
-        }
+      state = nextJsonStringState(state, char);
+      if (state !== 'outside') {
         continue;
       }
-
-      if (char === '"') {
-        inString = true;
-      } else if (char === '{' || char === '[' || char === '}' || char === ']') {
+      if (char === '{' || char === '[' || char === '}' || char === ']') {
         yield {
           char,
           index,
@@ -99,9 +87,7 @@ function* jsonDelimiters(text: string): Generator<JsonDelimiter | null> {
     }
 
     // JSON strings cannot span literal newlines.
-    if (inString) {
-      inString = false;
-      escaped = false;
+    if (state !== 'outside') {
       yield null;
     }
   }
@@ -386,14 +372,15 @@ export const handleToolCallF1 = ({
       .map((name) => name.trim())
       .filter(Boolean);
   } else {
-    invariant(
-      false,
-      '"tool-call-f1" assertion requires a value: array of tool names or comma-separated string',
+    throw new Error(
+      'Invariant failed: "tool-call-f1" assertion requires a value: array of tool names or comma-separated string',
     );
   }
 
   if (expectedTools.length === 0) {
-    invariant(false, '"tool-call-f1" assertion requires at least one expected tool name');
+    throw new Error(
+      'Invariant failed: "tool-call-f1" assertion requires at least one expected tool name',
+    );
   }
 
   const expected = new Set(expectedTools);

@@ -551,6 +551,27 @@ describe('persistent turns', () => {
     expect(await turn(p, conversation)).not.toBe(ws);
   });
 
+  it('drops late tool output after a persistent turn closes and a new socket takes over', async () => {
+    const tool = createDeferred<string>();
+    const handler = vi.fn(() => tool.promise);
+    const p = provider({ tools: [nativeTool], functionCallHandler: handler });
+    const first = await startResponse(p, 'persistent');
+    callLookup(first.ws, [['late', 'A']]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(handler).toHaveBeenCalledOnce();
+    first.ws.disconnect(1011, 'closed mid-turn');
+    expect((await first.pending).error).toMatch(/closed mid-turn/);
+
+    const next = await startResponse(p, 'persistent');
+    const sent = next.ws.sent.length;
+    tool.resolve('stale output');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(next.ws.sent).toHaveLength(sent);
+    expect(toolOutputs(first.ws)).toEqual([]);
+    finish(next.ws);
+    await expect(next.pending).resolves.toMatchObject({ output: 'ok' });
+  });
+
   it('drops an unanswered turn and ignores late events from its socket', async () => {
     const p = provider({ websocketTimeout: 50 });
     const pending = p.callApi('hi', conversation);

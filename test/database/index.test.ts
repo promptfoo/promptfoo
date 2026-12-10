@@ -299,8 +299,14 @@ describe('transaction isolation', () => {
 
 it('closes once shared initialization settles and opens a fresh database on demand', async () => {
   const pending = Promise.all([getDb(), getDb()]);
-  await closeDbIfOpen();
-  await closeDbIfOpen();
+  const closing = closeDbIfOpen();
+  await expect(getDb()).rejects.toThrow('Database connection is closing');
+  await expect(
+    pending.then(([db]) => db.run('CREATE TABLE late_write (id INTEGER)')),
+  ).rejects.toMatchObject({
+    cause: { message: 'Database connection is closing' },
+  });
+  await Promise.all([closing, closeDbIfOpen()]);
   expect(isDbOpen()).toBe(false);
   for (const db of await pending) {
     await expect(db.get('SELECT 1')).rejects.toMatchObject({

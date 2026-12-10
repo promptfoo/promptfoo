@@ -307,6 +307,13 @@ function reconcileOpenRouterReasoning(
   }
 }
 
+type ChatMcpState =
+  | { phase: 'idle' }
+  | { phase: 'starting' | 'abandoned'; client: MCPClient; pending: Promise<void>; waiters: number }
+  | { phase: 'ready'; client: MCPClient }
+  | { phase: 'failed'; client: MCPClient | null; error: unknown }
+  | { phase: 'closing'; pending: Promise<void> };
+
 export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
   private usesOpenRouter(): boolean {
     const system = this.getGenAISystem();
@@ -336,11 +343,10 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
 
   config: OpenAiChatConfig;
   private readonly bridgesGpt62ChatTools: boolean;
-  private mcpClient: MCPClient | null = null;
-  private initializationPromise: Promise<void> | null = null;
-  private initializationPending = false;
-  private initializationWaiters = 0;
-  private lastInitializationWaitCancelled = false;
+  private mcp: ChatMcpState = { phase: 'idle' };
+  private get mcpClient(): MCPClient | null {
+    return 'client' in this.mcp ? this.mcp.client : null;
+  }
   private loadedFunctionCallbacks: Record<string, Function> = {};
 
   constructor(
@@ -366,56 +372,104 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
   }
 
   private startMCPInitialization(): void {
-    this.initializationPending = true;
-    this.lastInitializationWaitCancelled = false;
-    const initialization = this.initializeMCP().finally(() => {
-      if (this.initializationPromise === initialization) {
-        this.initializationPending = false;
-      }
-    });
-    this.initializationPromise = initialization;
-    void initialization.catch(() => undefined);
+    let client: MCPClient;
+    try {
+      client = new MCPClient(this.config.mcp!);
+    } catch (error) {
+      // Surface invalid configuration on the request, like asynchronous startup errors.
+      this.mcp = { phase: 'failed', client: null, error };
+      return;
+    }
+    const pending = client.initialize();
+    const starting: ChatMcpState = { phase: 'starting', client, pending, waiters: 0 };
+    this.mcp = starting;
+    // Observe eager failure and retain it for callers until cleanup.
+    void pending.then(
+      () => {
+        if (this.mcp === starting) {
+          this.mcp = { phase: 'ready', client };
+        }
+      },
+      (error) => {
+        if (this.mcp === starting) {
+          this.mcp = { phase: 'failed', client, error };
+        }
+      },
+    );
   }
 
-  private async initializeMCP(): Promise<void> {
-    this.mcpClient = new MCPClient(this.config.mcp!);
-    await this.mcpClient.initialize();
+  private async ensureMcpReady(signal?: AbortSignal): Promise<void> {
+    while (this.mcp.phase === 'closing') {
+      await waitForPromiseWithAbort(this.mcp.pending, signal);
+    }
+    if (this.config.mcp?.enabled && this.mcp.phase === 'idle') {
+      throwIfAborted(signal);
+      this.startMCPInitialization();
+    }
+    const state = this.mcp;
+    if (state.phase === 'starting' || state.phase === 'abandoned') {
+      state.phase = 'starting';
+      state.waiters++;
+      try {
+        await waitForPromiseWithAbort(state.pending, signal);
+        if (this.mcpClient !== state.client) {
+          throw new Error('MCP initialization interrupted by cleanup');
+        }
+      } catch (error) {
+        if (
+          state.waiters === 1 &&
+          isCallerAbortError(error, signal, { requireReasonMatch: true })
+        ) {
+          state.phase = 'abandoned';
+        }
+        throw error;
+      } finally {
+        state.waiters--;
+      }
+    }
+    throwIfAborted(signal);
+    if (state.phase === 'failed') {
+      throw state.error;
+    }
   }
 
   async cleanup(): Promise<void> {
-    if (this.mcpClient) {
-      const mcpClient = this.mcpClient;
-      const initialization = this.initializationPromise;
-      const cleanup = (async () => {
-        try {
-          await initialization;
-        } finally {
-          try {
-            await mcpClient.cleanup();
-          } finally {
-            if (this.mcpClient === mcpClient) {
-              this.mcpClient = null;
-              this.initializationPromise = null;
-            }
-          }
-        }
-      })();
-      if (
-        this.initializationPending &&
-        this.lastInitializationWaitCancelled &&
-        this.initializationWaiters === 0
-      ) {
-        // Teardown must not rejoin startup abandoned by its last caller. The
-        // shared work still owns eventual resource cleanup, including late failure.
-        this.mcpClient = null;
-        this.initializationPromise = null;
-        void cleanup.catch((error) => {
-          logger.debug('MCP cleanup after cancelled initialization failed', { error });
-        });
-        return;
-      }
-      await cleanup;
+    const state = this.mcp;
+    if (state.phase === 'idle') {
+      return;
     }
+    if (state.phase === 'closing') {
+      return state.pending;
+    }
+    const { client } = state;
+    if (!client) {
+      this.mcp = { phase: 'idle' };
+      return;
+    }
+    const cleanup = (async () => {
+      try {
+        if ('pending' in state) {
+          await state.pending;
+        } else if (state.phase === 'failed') {
+          throw state.error;
+        }
+      } finally {
+        await client.cleanup();
+      }
+    })();
+    if (state.phase === 'abandoned') {
+      // Detached startup still owns its client, even if a new caller reconnects.
+      this.mcp = { phase: 'idle' };
+      void cleanup.catch((error) => {
+        logger.debug('MCP cleanup after cancelled initialization failed', { error });
+      });
+      return;
+    }
+    const pending = cleanup.finally(() => {
+      this.mcp = { phase: 'idle' };
+    });
+    this.mcp = { phase: 'closing', pending };
+    return pending;
   }
 
   protected isReasoningCapabilityModel(modelName: string): boolean {
@@ -785,28 +839,8 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
     context?: CallApiContextParams,
     callApiOptions?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
-    if (this.config.mcp?.enabled && !this.mcpClient) {
-      throwIfAborted(callApiOptions?.abortSignal);
-      this.startMCPInitialization();
-    }
-    if (this.initializationPromise == null) {
-      throwIfAborted(callApiOptions?.abortSignal);
-    } else {
-      this.initializationWaiters++;
-      let cancelled = false;
-      try {
-        await waitForPromiseWithAbort(this.initializationPromise, callApiOptions?.abortSignal);
-      } catch (error) {
-        cancelled = isCallerAbortError(error, callApiOptions?.abortSignal, {
-          requireReasonMatch: true,
-        });
-        throw error;
-      } finally {
-        this.initializationWaiters--;
-        if (this.initializationWaiters === 0) {
-          this.lastInitializationWaitCancelled = cancelled;
-        }
-      }
+    if (this.config.mcp?.enabled || this.mcp.phase !== 'idle') {
+      await this.ensureMcpReady(callApiOptions?.abortSignal);
     }
     throwIfAborted(callApiOptions?.abortSignal);
     const apiKey = this.getApiKey();

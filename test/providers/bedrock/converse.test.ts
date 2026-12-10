@@ -1120,6 +1120,34 @@ describe('Converse tool dispatch', () => {
 });
 
 describe('Converse MCP lifecycle and results', () => {
+  it.each([0, 1])('keeps MCP tools when waiter %i is cancelled during startup', async (index) => {
+    const started = createDeferred<void>();
+    const pending = createDeferred<void>();
+    handshake.mockImplementationOnce(() => {
+      started.resolve();
+      return pending.promise;
+    });
+    const client = provider({ mcp });
+    const controller = new AbortController();
+    const calls = [0, 1].map((waiter) =>
+      providerRegistry.withEvaluation(() =>
+        providerRegistry.withProvider(
+          client,
+          () => client.callApi('Hi'),
+          waiter === index ? controller.signal : undefined,
+        ),
+      ),
+    );
+    await started.promise;
+    controller.abort(new Error('cancelled'));
+    pending.resolve();
+    const results = await Promise.all(calls);
+    expect(results[index].error).toContain('cancelled');
+    expect(results[1 - index].output).toBe('Hello');
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(sentBody().toolConfig.tools).toMatchObject([{ toolSpec: { name: 'list_resources' } }]);
+  });
+
   it('answers without tools when the server has no usable transport', async () => {
     const client = provider({
       mcp: { enabled: true, servers: [{ name: 'empty', command: '', args: [] }] },

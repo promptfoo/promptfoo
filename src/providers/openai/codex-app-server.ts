@@ -20,6 +20,7 @@ import {
   openTurnSpan,
   withGenAISpan,
 } from '../../tracing/genaiTracer';
+import { type JsonStringState, nextJsonStringState } from '../../util/jsonStringState';
 import { renderVarsInObject } from '../../util/render';
 import { normalizeFieldName, REDACTED, sanitizeObject } from '../../util/sanitizer';
 import { VERSION } from '../../version';
@@ -835,11 +836,12 @@ class CodexAppServerConnection {
   private lineInterface: readline.Interface;
   private nextRequestId = 1;
   private pending = new Map<JsonRpcId, PendingRequest>();
-  private closed = false;
+  private lifecycle:
+    | { phase: 'open' | 'failed' | 'closed' }
+    | { phase: 'closing'; pending: Promise<void> } = { phase: 'open' };
   private stderrChunks: string[] = [];
   private stderrTotalLength = 0;
   private bufferedJsonRpcLines: string[] = [];
-  private closePromise: Promise<void> | null = null;
 
   constructor(private readonly options: AppServerConnectionOptions) {
     this.instanceId = options.connectionInstanceId;
@@ -856,7 +858,7 @@ class CodexAppServerConnection {
     });
     this.process.on('error', (error) => this.handleProcessFailure(error));
     this.process.on('exit', (code, signal) => {
-      if (this.closed) {
+      if (this.isClosed()) {
         this.rejectPending(new Error('codex app-server process closed'));
       } else {
         this.handleProcessFailure(
@@ -869,7 +871,7 @@ class CodexAppServerConnection {
   }
 
   isClosed(): boolean {
-    return this.closed;
+    return this.lifecycle.phase !== 'open';
   }
 
   async initialize(config: CodexAppServerConfig): Promise<void> {
@@ -899,7 +901,7 @@ class CodexAppServerConnection {
       onResponse?: (result: unknown) => void;
     } = {},
   ): Promise<any> {
-    if (this.closed) {
+    if (this.isClosed()) {
       return Promise.reject(new Error('codex app-server connection is closed'));
     }
     if (options.abortSignal?.aborted) {
@@ -964,63 +966,67 @@ class CodexAppServerConnection {
   }
 
   async close(options: { graceful?: boolean } = {}): Promise<void> {
-    if (this.closePromise !== null) {
-      return this.closePromise;
+    if (this.lifecycle.phase === 'closed') {
+      return;
+    }
+    if (this.lifecycle.phase === 'closing') {
+      return this.lifecycle.pending;
     }
 
-    this.closePromise = new Promise<void>((resolve) => {
-      this.closed = true;
-      this.rejectPending(new Error('codex app-server connection closed'));
+    // A failed connection may still own a live child.
+    const { promise, resolve } = createDeferred<void>();
+    this.lifecycle = { phase: 'closing', pending: promise };
+    this.rejectPending(new Error('codex app-server connection closed'));
 
-      let terminateTimer: ReturnType<typeof setTimeout> | undefined;
-      let killTimer: ReturnType<typeof setTimeout> | undefined;
-      const finish = () => {
-        clearTimeout(terminateTimer);
-        clearTimeout(killTimer);
-        this.lineInterface.close();
-        resolve();
-      };
-      const terminate = () => {
-        killTimer = setTimeout(() => {
-          try {
-            if (this.process.exitCode === null) {
-              this.process.kill('SIGKILL');
-            }
-          } catch {
-            // Process may have already exited (ESRCH).
-          }
-          finish();
-        }, 1_000);
+    let terminateTimer: ReturnType<typeof setTimeout> | undefined;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+    const finish = () => {
+      clearTimeout(terminateTimer);
+      clearTimeout(killTimer);
+      this.process.off('exit', finish);
+      this.lineInterface.close();
+      this.lifecycle = { phase: 'closed' };
+      resolve();
+    };
+    const terminate = () => {
+      killTimer = setTimeout(() => {
         try {
-          this.process.kill('SIGTERM');
+          if (this.process.exitCode === null) {
+            this.process.kill('SIGKILL');
+          }
         } catch {
           // Process may have already exited (ESRCH).
-          finish();
         }
-      };
-
-      this.process.once('exit', finish);
-
-      if (this.process.killed || this.process.exitCode !== null) {
         finish();
-        return;
-      }
-
+      }, 1_000);
       try {
-        this.process.stdin.end();
-        if (options.graceful) {
-          // Stdio EOF makes Codex shut down normally and force-flush its batch span processor.
-          terminateTimer = setTimeout(terminate, getCodexTraceShutdownGraceMs(this.options.env));
-        } else {
-          terminate();
-        }
+        this.process.kill('SIGTERM');
       } catch {
-        // Process may have already exited (ESRCH)
+        // Process may have already exited (ESRCH).
         finish();
       }
-    });
+    };
 
-    return this.closePromise;
+    this.process.once('exit', finish);
+
+    if (this.process.killed || this.process.exitCode !== null) {
+      finish();
+      return;
+    }
+
+    try {
+      this.process.stdin.end();
+      if (options.graceful) {
+        // Stdio EOF makes Codex shut down normally and force-flush its batch span processor.
+        terminateTimer = setTimeout(terminate, getCodexTraceShutdownGraceMs(this.options.env));
+      } else {
+        terminate();
+      }
+    } catch {
+      // Process may have already exited (ESRCH)
+      finish();
+    }
+    return promise;
   }
 
   private handleLine(line: string, retryBufferedMessage = true): void {
@@ -1087,23 +1093,16 @@ class CodexAppServerConnection {
 
   private escapeStringNewlines(candidate: string): string {
     const parts: string[] = [];
-    let inString = false;
-    let escaped = false;
+    let state: JsonStringState = 'outside';
     let start = 0;
 
     for (let index = 0; index < candidate.length; index++) {
       const character = candidate[index];
-      if (inString && character === '\n' && !escaped) {
+      if (state === 'quoted' && character === '\n') {
         parts.push(candidate.slice(start, index), '\\n');
         start = index + 1;
       }
-      if (escaped) {
-        escaped = false;
-      } else if (inString && character === '\\') {
-        escaped = true;
-      } else if (character === '"') {
-        inString = !inString;
-      }
+      state = nextJsonStringState(state, character);
     }
 
     parts.push(candidate.slice(start));
@@ -1207,10 +1206,10 @@ class CodexAppServerConnection {
   }
 
   private handleProcessFailure(error: Error): void {
-    if (this.closed) {
+    if (this.isClosed()) {
       return;
     }
-    this.closed = true;
+    this.lifecycle = { phase: 'failed' };
     const stderr = this.getStderr().trim();
     const sanitizedStderr = stderr
       ? redactAppServerText(sanitizeObject(stderr, { context: 'Codex app-server stderr' }))
@@ -1228,7 +1227,7 @@ class CodexAppServerConnection {
   }
 
   private closeAfterRequestTimeout(method: string, error: Error): void {
-    if (this.closed) {
+    if (this.isClosed()) {
       return;
     }
 
@@ -1256,7 +1255,7 @@ class CodexAppServerConnection {
   }
 
   private send(message: JsonRpcMessage): void {
-    if (this.closed) {
+    if (this.isClosed()) {
       throw new Error('codex app-server connection is closed');
     }
     this.process.stdin.write(`${JSON.stringify(message)}\n`);

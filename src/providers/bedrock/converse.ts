@@ -34,9 +34,8 @@ import {
   executeProviderFunctionCallback,
   loadProviderCallbackFromFileUrl,
 } from '../functionCallbackUtils';
-import { MCPClient } from '../mcp/client';
+import { McpClientSession } from '../mcp/session';
 import { getMcpErrorMessage, isMcpErrorResult, normalizeMcpToolContent } from '../mcp/util';
-import { providerRegistry } from '../providerRegistry';
 import { isOpenAIToolChoice, type OpenAIToolChoice, openaiToolChoiceToBedrock } from '../shared';
 import { AwsBedrockGenericProvider, type BedrockOptions, createBedrockCacheKeyHash } from './base';
 import {
@@ -683,10 +682,15 @@ function extractTextFromContentBlocks(
  */
 export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implements ApiProvider {
   declare config: BedrockConverseOptions;
-  private mcpClient: MCPClient | null = null;
-  private initializationPromise: Promise<void> | null = null;
-  private mcpInitError: Error | null = null;
-  private registeredForShutdown = false;
+  private readonly mcp:
+    | { phase: 'disabled' }
+    | { phase: 'invalid'; message: string }
+    | { phase: 'configured'; session: McpClientSession } = { phase: 'disabled' };
+
+  private get mcpClient() {
+    return this.mcp.phase === 'configured' ? this.mcp.session.client : null;
+  }
+
   private loadedFunctionCallbacks: Record<string, Function> = {};
   private forcedToolChoiceRemovalWarned = false;
 
@@ -717,14 +721,11 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       });
     }
     if (this.config.mcp?.enabled && hasUsableMCPServer(this.config.mcp)) {
-      // Attach a sink-handler so a failed init never surfaces as an unhandled
-      // promise rejection if the provider is constructed but never invoked
-      // (e.g., during config validation or provider listing). The error is
-      // surfaced lazily when callApi/callApiStreaming awaits the promise.
-      this.initializationPromise = this.initializeMCP().catch((err) => {
-        this.mcpInitError = err instanceof Error ? err : new Error(String(err));
-        logger.error(`[Bedrock Converse] MCP initialization failed: ${this.mcpInitError.message}`);
-      });
+      try {
+        this.mcp = { phase: 'configured', session: new McpClientSession(this.config.mcp) };
+      } catch (error) {
+        this.mcp = { phase: 'invalid', message: errorMessage(error) };
+      }
     }
   }
 
@@ -736,61 +737,17 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
     return `[AWS Bedrock Converse Provider ${this.modelName}]`;
   }
 
-  private async initializeMCP(): Promise<void> {
-    if (!this.config.mcp) {
-      return;
-    }
-    this.mcpClient = new MCPClient(this.config.mcp);
-    // Register BEFORE awaiting initialize() so a partial init failure
-    // (e.g., one server connects, a later server fails) still gets cleaned
-    // up by `providerRegistry.shutdownAll()`. `cleanup()` is resilient to a
-    // rejected initializationPromise.
-    if (!this.registeredForShutdown) {
-      providerRegistry.register(this);
-      this.registeredForShutdown = true;
-    }
-    await this.mcpClient.initialize();
-  }
-
-  /**
-   * Called by `providerRegistry.shutdownAll()` from the evaluator. Delegates
-   * to `cleanup()` so external callers can use either name.
-   */
   async shutdown(): Promise<void> {
     await this.cleanup();
   }
 
-  /**
-   * Releases the MCP client and any spawned transport (e.g. stdio child
-   * processes). Safe to call multiple times and resilient to a failed init —
-   * partially-initialized state is still attempted to be torn down so we don't
-   * leak resources.
-   */
   async cleanup(): Promise<void> {
-    if (!this.mcpClient && this.initializationPromise == null) {
-      return;
-    }
-    if (this.initializationPromise != null) {
+    if (this.mcp.phase === 'configured') {
       try {
-        await this.initializationPromise;
-      } catch (err) {
-        logger.warn(
-          `[Bedrock Converse] MCP init had failed; cleaning up anyway: ${errorMessage(err)}`,
-        );
-      }
-    }
-    if (this.mcpClient) {
-      try {
-        await this.mcpClient.cleanup();
+        await this.mcp.session.cleanup();
       } catch (err) {
         logger.error(`[Bedrock Converse] MCP client cleanup failed: ${errorMessage(err)}`);
       }
-      this.mcpClient = null;
-    }
-    this.initializationPromise = null;
-    if (this.registeredForShutdown) {
-      providerRegistry.unregister(this);
-      this.registeredForShutdown = false;
     }
   }
 
@@ -1291,15 +1248,19 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
     if (this.isRequestToolsDisabled(context)) {
       return undefined;
     }
-    if (this.initializationPromise != null) {
-      await this.initializationPromise;
+    if (this.mcp.phase === 'invalid') {
+      return { error: `Bedrock Converse MCP initialization failed: ${this.mcp.message}` };
     }
-    if (!this.mcpInitError) {
-      return undefined;
+    if (this.mcp.phase === 'configured') {
+      try {
+        await this.mcp.session.initialize();
+      } catch (error) {
+        const message = errorMessage(error);
+        logger.error(`[Bedrock Converse] MCP initialization failed: ${message}`);
+        return { error: `Bedrock Converse MCP initialization failed: ${message}` };
+      }
     }
-    return {
-      error: `Bedrock Converse MCP initialization failed: ${this.mcpInitError.message}`,
-    };
+    return undefined;
   }
 
   /**

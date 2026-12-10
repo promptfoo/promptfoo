@@ -352,6 +352,10 @@ describe('Run Now', () => {
     expect(screen.queryByRole('tooltip')).toBeNull();
 
     expect(await screen.findByText('Probing member access', {}, { timeout: 5000 })).toBeVisible();
+    mockCallApiRoutes([{ ...cancel, status: 503 }, cancel]);
+    await user.click(button('Cancel'));
+    expect(jobStore().jobId).toBe('new-job');
+    expect(button('Running...')).toBeDisabled();
     await user.click(button('Cancel'));
     expect(getCallApiMock()).toHaveBeenCalledWith(cancel.path, { method: 'POST' });
     expect(jobStore().jobId).toBeNull();

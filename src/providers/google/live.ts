@@ -782,24 +782,23 @@ export class GoogleLiveProvider implements ApiProvider {
 
     return new Promise<ProviderResponse>((resolve) => {
       const isNativeAudioModel = this.modelName.includes('native-audio');
-      let isResolved = false;
+      let phase: 'streaming' | 'finalizing' | 'resolved' = 'streaming';
+      const isResolved = (): boolean => phase === 'resolved';
       let speechCompletionTimeout: ReturnType<typeof setTimeout> | undefined;
       let liveTranslateHardTimeout: ReturnType<typeof setTimeout> | undefined;
       let timeout: ReturnType<typeof setTimeout> | undefined;
       let cancelFinalStateRetrieval: ((reason: Error) => void) | undefined;
-      let statefulApiCleanupStarted = false;
       let armSpeechCompletion = () => {};
       let armLiveTranslateHardTimeout = () => {};
 
       const safeResolve = (response: ProviderResponse) => {
-        if (!isResolved) {
-          isResolved = true;
+        if (!isResolved()) {
+          phase = 'resolved';
           clearTimeout(timeout);
           clearTimeout(speechCompletionTimeout);
           clearTimeout(liveTranslateHardTimeout);
           cancelFinalStateRetrieval?.(new Error('Final state retrieval cancelled'));
-          if (statefulApi && !statefulApiCleanupStarted) {
-            statefulApiCleanupStarted = true;
+          if (statefulApi) {
             try {
               statefulApi.kill('SIGTERM');
             } catch (error) {
@@ -828,10 +827,8 @@ export class GoogleLiveProvider implements ApiProvider {
       let receivedMessageIndex = 0;
       let lastToolResponseMessageIndex = 0;
       let lastVideoFrameSentAt = 0;
-      let hasFinalized = false;
-      let speechInputEnded = false;
+      let recording: 'sending' | 'ended' | 'complete' = 'sending';
       let hasPendingInputTranscription = false;
-      let finalRecordingComplete = false;
 
       const requestedText = configuredResponseModalities?.includes('TEXT') ?? false;
       const responseModalities =
@@ -857,7 +854,7 @@ export class GoogleLiveProvider implements ApiProvider {
 
       const sendContentMessages = async (contentMessages: any[]) => {
         if (isSpeechStream) {
-          speechInputEnded = false;
+          recording = 'sending';
           hasPendingInputTranscription = false;
           clearTimeout(liveTranslateHardTimeout);
           liveTranslateHardTimeout = undefined;
@@ -868,14 +865,14 @@ export class GoogleLiveProvider implements ApiProvider {
             if (delayMs > 0) {
               await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
             }
-            if (isResolved) {
+            if (isResolved()) {
               return;
             }
             lastVideoFrameSentAt = Date.now();
           }
           ws.send(JSON.stringify(contentMessage));
           if (isSpeechStream && contentMessage.realtimeInput?.audioStreamEnd) {
-            speechInputEnded = true;
+            recording = 'ended';
             if (!isLiveTranscribe) {
               armLiveTranslateHardTimeout();
             }
@@ -921,7 +918,7 @@ export class GoogleLiveProvider implements ApiProvider {
       const liveTranslateHardDeadlineMs = effectiveTimeoutMs + speechCompletionGraceMs;
       const armIdleTimeout = () => {
         clearTimeout(timeout);
-        if (isResolved || hasFinalized) {
+        if (phase !== 'streaming') {
           return;
         }
         timeout = setTimeout(() => {
@@ -973,11 +970,11 @@ export class GoogleLiveProvider implements ApiProvider {
 
       const finalizeResponse = async () => {
         // Prevent multiple calls to finalizeResponse
-        if (hasFinalized || isResolved) {
+        if (phase !== 'streaming') {
           logger.debug('Response already finalized or resolved, skipping finalization');
           return;
         }
-        hasFinalized = true;
+        phase = 'finalizing';
         clearTimeout(speechCompletionTimeout);
         clearTimeout(liveTranslateHardTimeout);
 
@@ -995,7 +992,7 @@ export class GoogleLiveProvider implements ApiProvider {
         // if the request has already been resolved (e.g. by an early
         // onclose/timeout) — the caller has moved on and won't read the
         // result.
-        if (!isResolved && !toolsDisabled && config.functionToolStatefulApi) {
+        if (!isResolved() && !toolsDisabled && config.functionToolStatefulApi) {
           const controller = new AbortController();
           const finalStateTimeoutMs = config.timeoutMs || 30_000;
           let finalStateTimeout: ReturnType<typeof setTimeout> | undefined;
@@ -1018,13 +1015,13 @@ export class GoogleLiveProvider implements ApiProvider {
               fetchJson(url, { signal: controller.signal }),
               cancelled,
             ]);
-            if (isResolved) {
+            if (isResolved()) {
               return;
             }
             statefulApiState = state;
             logger.debug(`Stateful api state: ${JSON.stringify(statefulApiState)}`);
           } catch (err) {
-            if (!isResolved) {
+            if (!isResolved()) {
               logger.error('Error retrieving final state of api', { error: err });
             }
           } finally {
@@ -1033,7 +1030,7 @@ export class GoogleLiveProvider implements ApiProvider {
           }
         }
 
-        if (isResolved) {
+        if (isResolved()) {
           return;
         }
 
@@ -1300,7 +1297,7 @@ export class GoogleLiveProvider implements ApiProvider {
       };
 
       armSpeechCompletion = () => {
-        if (!isSpeechStream || !speechInputEnded || hasFinalized || isResolved) {
+        if (!isSpeechStream || recording === 'sending' || phase !== 'streaming') {
           return;
         }
         // Once output has started, the inactivity timeout and trailing-output grace timer
@@ -1451,7 +1448,7 @@ export class GoogleLiveProvider implements ApiProvider {
         // Once the request has been resolved (e.g. by an early onclose or
         // timeout), drop any in-flight messages so they don't trigger side
         // effects like stateful-API fetches after the caller has moved on.
-        if (isResolved) {
+        if (isResolved()) {
           return;
         }
         armIdleTimeout();
@@ -1490,7 +1487,7 @@ export class GoogleLiveProvider implements ApiProvider {
           const responseText = await new Response(responseData).text();
           // Re-check after the await: the request may have been resolved by an
           // onclose/timeout while we were parsing.
-          if (isResolved) {
+          if (isResolved()) {
             return;
           }
           const response = JSON.parse(responseText);
@@ -1573,8 +1570,8 @@ export class GoogleLiveProvider implements ApiProvider {
 
             if (isLiveTranscribe) {
               const { inputTranscription, interimInputTranscription, turnComplete } = serverContent;
-              if (turnComplete && speechInputEnded && contentIndex === contents.length) {
-                finalRecordingComplete = true;
+              if (turnComplete && recording !== 'sending' && contentIndex === contents.length) {
+                recording = 'complete';
               }
               // Final segments replace interim hypotheses, including an empty final on silence.
               if (inputTranscription) {
@@ -1681,7 +1678,7 @@ export class GoogleLiveProvider implements ApiProvider {
           } else if (response.toolCall?.functionCalls) {
             // Skip tool execution and tool_response sends if the request is
             // already resolved (e.g. via timeout/onclose).
-            if (isResolved) {
+            if (isResolved()) {
               return;
             }
             hasPendingToolFollowup = response.toolCall.functionCalls.some(
@@ -1753,7 +1750,7 @@ export class GoogleLiveProvider implements ApiProvider {
                   }
                   // The callback above may have awaited; bail before sending
                   // a tool_response if the request has since been resolved.
-                  if (isResolved) {
+                  if (isResolved()) {
                     return;
                   }
                   const functionResponse = {
@@ -1849,7 +1846,7 @@ export class GoogleLiveProvider implements ApiProvider {
       // receipt order so queued pre-tool-response IDLE frames remain stale.
       let messageQueue = Promise.resolve();
       ws.onmessage = (event) => {
-        if (isResolved) {
+        if (phase !== 'streaming') {
           return;
         }
         const messageIndex = ++receivedMessageIndex;
@@ -1884,14 +1881,14 @@ export class GoogleLiveProvider implements ApiProvider {
         );
         // Finalization closes the socket before awaiting final state. That expected
         // close must leave both the result and the stateful worker to the finalizer.
-        if (hasFinalized || isResolved) {
+        if (phase !== 'streaming') {
           return;
         }
-        if (isLiveTranscribe && speechInputEnded && event.code === 1000 && event.wasClean) {
+        if (isLiveTranscribe && recording !== 'sending' && event.code === 1000 && event.wasClean) {
           // The close can arrive while earlier transcript frames are still queued.
           try {
             await messageQueue;
-            if (finalRecordingComplete && !hasPendingInputTranscription) {
+            if (recording === 'complete' && !hasPendingInputTranscription) {
               await finalizeResponse();
               return;
             }

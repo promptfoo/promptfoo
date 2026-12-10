@@ -249,6 +249,24 @@ describe('preview generation', () => {
     }
   });
 
+  it('ignores a cancelled batch that finishes after a new preview', async () => {
+    const release = pendingGeneration();
+    const { user, result } = await preview();
+    await user.keyboard('{Escape}');
+    mockCallApiRoutes([{ ...generate, response: { testCases: [{ prompt: 'Fresh' }] } }]);
+    await act(() =>
+      result.current.generateTestCase(
+        { id: 'harmful:hate', config: {}, isStatic: false },
+        { id: 'basic', config: {}, isStatic: false },
+      ),
+    );
+    await idle();
+    expect(message(0)).toHaveTextContent('Fresh');
+    await act(async () => release());
+    expect(message(0)).toHaveTextContent('Fresh');
+    expect(result.current.isGenerating).toBe(false);
+  });
+
   it('uses the first batch while prefetch is pending and requests another batch after rejection', async () => {
     let reject!: (error: Error) => void;
     const pending = new Promise((_, fail) => {

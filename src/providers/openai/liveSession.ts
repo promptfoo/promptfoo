@@ -152,10 +152,11 @@ export class LiveSession {
   private timers = new Set<ReturnType<typeof setTimeout>>();
   private startupTimer?: ReturnType<typeof setTimeout>;
   private resolve!: (response: ProviderResponse) => void;
-  private done = false;
-  private started = false;
-  private closing = false;
-  private finalized = false;
+  private phase: 'starting' | 'active' | 'closing' | 'finished' = 'starting';
+
+  private get done(): boolean {
+    return this.phase === 'finished';
+  }
   private sessionId?: string;
   private error?: string;
   private guardrailReason?: string;
@@ -218,9 +219,9 @@ export class LiveSession {
       this.startupTimer = this.later(
         () =>
           this.fail(
-            this.started
-              ? 'GPT-Live timed out waiting for the opening instruction acknowledgment.'
-              : 'GPT-Live timed out waiting for session.started.',
+            this.phase === 'starting'
+              ? 'GPT-Live timed out waiting for session.started.'
+              : 'GPT-Live timed out waiting for the opening instruction acknowledgment.',
           ),
         this.options.websocketTimeout,
       );
@@ -388,7 +389,7 @@ export class LiveSession {
       );
     }
     const sendFrame = () => {
-      if (this.done || this.closing) {
+      if (this.phase !== 'active') {
         return;
       }
       if (this.captureEndFrame !== undefined && this.framesSent >= this.captureEndFrame) {
@@ -423,7 +424,7 @@ export class LiveSession {
 
   private handleEvent(event: LiveEvent): void {
     if (
-      !this.started &&
+      this.phase === 'starting' &&
       [
         'session.input_transcript.delta',
         'session.output_transcript.delta',
@@ -437,11 +438,11 @@ export class LiveSession {
     }
     switch (event.type) {
       case 'session.started':
-        if (this.started || !isBoundedProtocolId(event.session?.id)) {
+        if (this.phase !== 'starting' || !isBoundedProtocolId(event.session?.id)) {
           this.fail('Invalid GPT-Live session startup.');
           return;
         }
-        this.started = true;
+        this.phase = 'active';
         this.sessionId = event.session.id;
         if (this.options.audio.length) {
           this.clearStartupTimer();
@@ -464,10 +465,9 @@ export class LiveSession {
         );
         if (
           acknowledged &&
-          this.started &&
+          this.phase === 'active' &&
           event.client_event_id === OPENING_INSTRUCTION_ID &&
-          this.captureEndFrame === undefined &&
-          !this.closing
+          this.captureEndFrame === undefined
         ) {
           this.clearStartupTimer();
           this.send({
@@ -484,7 +484,7 @@ export class LiveSession {
         break;
       case 'session.input_transcript.delta':
       case 'session.output_transcript.delta':
-        if (this.closing) {
+        if (this.phase === 'closing') {
           return;
         }
         if (
@@ -513,7 +513,7 @@ export class LiveSession {
         });
         break;
       case 'session.output_audio.delta': {
-        if (this.closing) {
+        if (this.phase === 'closing') {
           return;
         }
         // Reject oversized base64 before allocating decoded audio or converting it to WAV.
@@ -539,7 +539,7 @@ export class LiveSession {
         this.readUsage(event);
         break;
       case 'session.delegation.created':
-        if (!this.started) {
+        if (this.phase === 'starting') {
           this.fail('GPT-Live received delegation before session.started.');
           return;
         }
@@ -552,16 +552,16 @@ export class LiveSession {
         this.handleApiError(event);
         break;
       case 'session.closed':
-        if (!this.started) {
+        if (this.phase === 'starting') {
           this.fail('GPT-Live session closed before session.started.');
           return;
         }
-        this.finalized = this.readUsage(event);
+        const finalUsageConfirmed = this.readUsage(event);
         this.reason = safeLabel(event.reason);
         if (this.reason === 'content') {
           this.guardrailReason = 'GPT-Live safety filter ended the session.';
         } else {
-          if (this.reason === 'close_requested' && !this.closing) {
+          if (this.reason === 'close_requested' && this.phase !== 'closing') {
             this.setError('GPT-Live session ended without a close request.');
           }
           if (this.reason !== 'close_requested' && this.reason !== 'remote_hangup') {
@@ -571,7 +571,7 @@ export class LiveSession {
             this.setError('GPT-Live session ended before input audio replay completed.');
           }
         }
-        this.finish();
+        this.finish(finalUsageConfirmed);
         break;
     }
   }
@@ -614,7 +614,7 @@ export class LiveSession {
       this.apiErrors.push(apiError);
     }
     const detail = describeApiError(apiError);
-    if (!this.started) {
+    if (this.phase === 'starting') {
       this.fail(`GPT-Live startup failed${detail}`);
       return;
     }
@@ -626,7 +626,7 @@ export class LiveSession {
         command.pending = false;
       }
       this.guardrailReason ??= `GPT-Live moderation ${rejected ?? 'interrupted the response'}${detail}`;
-    } else if (this.closing && command?.pending) {
+    } else if (this.phase === 'closing' && command?.pending) {
       // session.close cancels pending appends and queued work; those errors don't change the result.
       return;
     } else {
@@ -711,7 +711,7 @@ export class LiveSession {
       }
       return;
     }
-    if (this.closing) {
+    if (this.phase === 'closing') {
       this.setError(LATE_WORK_ERROR);
       return;
     }
@@ -769,7 +769,7 @@ export class LiveSession {
         if (typeof content !== 'string' || !content.trim()) {
           throw new Error('Invalid delegation result');
         }
-        if (!this.done && !this.closing) {
+        if (this.phase === 'active') {
           // Bound local buffering; the gateway separately enforces its 500-token append limit.
           if (Buffer.byteLength(content) > MAX_COMMENTARY_BYTES) {
             this.setError(
@@ -834,7 +834,7 @@ export class LiveSession {
         return;
       }
       this.backendResponseCount++;
-      if (this.closing && !this.backendTurns.has(delegationId)) {
+      if (this.phase === 'closing' && !this.backendTurns.has(delegationId)) {
         this.setError(LATE_WORK_ERROR);
       }
       this.backendTurns.set(delegationId, {
@@ -919,7 +919,7 @@ export class LiveSession {
       if (!turn?.calls.size) {
         return;
       }
-      if (this.closing) {
+      if (this.phase === 'closing') {
         // After session.close, function results can no longer continue the backend response.
         this.setError(LATE_WORK_ERROR);
         return;
@@ -946,7 +946,7 @@ export class LiveSession {
       const delegation = this.options.config.delegation;
       const tools = delegation?.type === 'responses' ? delegation.responses.tools : [];
       for (const call of calls) {
-        if (this.done || this.closing) {
+        if (this.phase !== 'active') {
           return;
         }
         if (
@@ -964,7 +964,7 @@ export class LiveSession {
         if (typeof output !== 'string') {
           throw new Error('Invalid function result');
         }
-        if (this.done || this.closing) {
+        if (this.phase !== 'active') {
           return;
         }
         if (Buffer.byteLength(output) > MAX_FUNCTION_RESULT_BYTES) {
@@ -978,7 +978,7 @@ export class LiveSession {
           item: { type: 'function_call_output', call_id: call.call_id, output },
         });
       }
-      if (!this.done && !this.closing) {
+      if (this.phase === 'active') {
         this.backendTurns.set(delegationId, { id: '', calls: new Map() });
         this.send({ type: 'response.create', event_id: this.registerCommand('response.create') });
       }
@@ -989,7 +989,7 @@ export class LiveSession {
     this.pendingHandlers++;
     void callback()
       .catch(() => {
-        if (!this.done && !this.closing) {
+        if (this.phase === 'active') {
           this.setError('GPT-Live backend handler failed.');
           this.closeSession();
         }
@@ -1062,10 +1062,10 @@ export class LiveSession {
   }
 
   private closeSession(): void {
-    if (this.closing || this.done) {
+    if (this.phase !== 'active') {
       return;
     }
-    this.closing = true;
+    this.phase = 'closing';
     this.clearStartupTimer();
     if (this.hasPendingWork()) {
       this.setError(PENDING_WORK_ERROR);
@@ -1086,11 +1086,11 @@ export class LiveSession {
     this.finish();
   }
 
-  private finish(): void {
+  private finish(finalUsageConfirmed = false): void {
     if (this.done) {
       return;
     }
-    this.done = true;
+    this.phase = 'finished';
     for (const timer of this.timers) {
       clearTimeout(timer);
     }
@@ -1100,7 +1100,7 @@ export class LiveSession {
     this.handlerController.abort();
     this.ws.terminate();
     this.proxyAgent?.destroy();
-    const safetyEnded = this.reason === 'content' && this.finalized;
+    const safetyEnded = this.reason === 'content' && finalUsageConfirmed;
     if (!safetyEnded && this.hasPendingWork()) {
       this.setError('GPT-Live session ended with backend work pending. Increase responseWindowMs.');
     }
@@ -1127,7 +1127,7 @@ export class LiveSession {
         'GPT-Live returned no transcript or audio. Increase responseWindowMs or check the prompt and input audio.',
       );
     }
-    if (!this.finalized) {
+    if (!finalUsageConfirmed) {
       this.setError('GPT-Live final session usage is unconfirmed.');
     }
     // gpt-live-1 and its dated snapshots share the published $0.05/minute rate.
@@ -1144,7 +1144,7 @@ export class LiveSession {
     }
     // Client backend costs and hosted tool fees are not reported by the Live session.
     let cost =
-      this.finalized &&
+      finalUsageConfirmed &&
       voiceCost !== undefined &&
       this.backendCost !== undefined &&
       !this.delegations.some((delegation) => delegation.target === 'client') &&
@@ -1198,7 +1198,7 @@ export class LiveSession {
         voiceSeconds: this.voiceSeconds,
         voiceCost,
         backendCost: this.backendCost,
-        finalUsageConfirmed: this.finalized,
+        finalUsageConfirmed,
         closeReason: this.reason === undefined ? undefined : this.redact(this.reason),
         backendResponses: this.backendResponses.map((response) => ({
           ...response,

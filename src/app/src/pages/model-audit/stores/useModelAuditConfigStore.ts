@@ -13,6 +13,13 @@ import type {
 // Re-export types for convenience
 export type { InstallationStatus, RecentScan };
 
+type RunningScan = { phase: 'running'; results: ScanResult | null };
+type ScanState =
+  | { phase: 'idle'; results: null }
+  | RunningScan
+  | { phase: 'complete'; results: ScanResult }
+  | { phase: 'failed'; results: ScanResult | null; error: string };
+
 interface ModelAuditConfigState {
   // Recent scans (persisted)
   recentScans: RecentScan[];
@@ -22,9 +29,7 @@ interface ModelAuditConfigState {
   scanOptions: ScanOptions;
 
   // Scan state
-  isScanning: boolean;
-  scanResults: ScanResult | null;
-  error: string | null;
+  scan: ScanState;
 
   // Installation status
   installationStatus: InstallationStatus;
@@ -44,9 +49,10 @@ interface ModelAuditConfigState {
   setScanOptions: (options: ScanOptions) => void;
 
   // Actions - Scan state
-  setIsScanning: (isScanning: boolean) => void;
-  setScanResults: (results: ScanResult | null) => void;
-  setError: (error: string | null) => void;
+  beginScan: () => RunningScan;
+  completeScan: (run: RunningScan, results: ScanResult) => boolean;
+  failScan: (run: RunningScan, error: string) => void;
+  clearScanError: () => void;
   startNewScan: () => void;
 
   // Actions - Installation status
@@ -71,14 +77,12 @@ export const DEFAULT_SCAN_OPTIONS: ScanOptions = {
 
 export const useModelAuditConfigStore = create<ModelAuditConfigState>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       // Initial state
       recentScans: [],
       paths: [],
       scanOptions: DEFAULT_SCAN_OPTIONS,
-      isScanning: false,
-      scanResults: null,
-      error: null,
+      scan: { phase: 'idle', results: null },
       installationStatus: {
         checking: false,
         installed: null,
@@ -135,10 +139,34 @@ export const useModelAuditConfigStore = create<ModelAuditConfigState>()(
       setScanOptions: (options) => set({ scanOptions: options }),
 
       // Actions - Scan state
-      setIsScanning: (isScanning) => set({ isScanning }),
-      setScanResults: (scanResults) => set({ scanResults, error: null }),
-      setError: (error) => set({ error }),
-      startNewScan: () => set({ paths: [], scanResults: null, error: null, isScanning: false }),
+      beginScan: () => {
+        const scan: RunningScan = { phase: 'running', results: get().scan.results };
+        set({ scan });
+        return scan;
+      },
+      completeScan: (run, results) => {
+        if (get().scan !== run) {
+          return false;
+        }
+        set({ scan: { phase: 'complete', results } });
+        return true;
+      },
+      failScan: (run, error) => {
+        if (get().scan === run) {
+          set({ scan: { phase: 'failed', results: run.results, error } });
+        }
+      },
+      clearScanError: () => {
+        const scan = get().scan;
+        if (scan.phase === 'failed') {
+          set({
+            scan: scan.results
+              ? { phase: 'complete', results: scan.results }
+              : { phase: 'idle', results: null },
+          });
+        }
+      },
+      startNewScan: () => set({ paths: [], scan: { phase: 'idle', results: null } }),
 
       // Actions - Installation status
       checkInstallation: async () => {

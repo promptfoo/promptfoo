@@ -12,12 +12,12 @@ import type { TestCase, TestSuite } from '../types/index';
 import type { InternalEvaluateOptions } from '../types/internal';
 import type { OTLPReceiverTracePolicy } from './otlpReceiver';
 
-// Shared OTLP receiver lifecycle state: whether it is started, the in-flight start/stop
-// promises that serialize concurrent callers, and a refcount of the evaluations using it.
-let otlpReceiverStarted = false;
-let otlpReceiverStartPromise: Promise<void> | null = null;
-let otlpReceiverStopPromise: Promise<void> | null = null;
-let otlpReceiverUsers = 0;
+type SharedReceiverState =
+  | { phase: 'stopped' }
+  | { phase: 'starting' | 'stopping'; pending: Promise<void> }
+  | { phase: 'running'; users: number };
+
+let receiver: SharedReceiverState = { phase: 'stopped' };
 const DEFAULT_OTLP_ACCEPT_FORMATS = ['json', 'protobuf'] as const;
 
 /**
@@ -25,10 +25,7 @@ const DEFAULT_OTLP_ACCEPT_FORMATS = ['json', 'protobuf'] as const;
  * This should be called between test runs to ensure clean state.
  */
 export function resetTracingState(): void {
-  otlpReceiverStarted = false;
-  otlpReceiverStartPromise = null;
-  otlpReceiverStopPromise = null;
-  otlpReceiverUsers = 0;
+  receiver = { phase: 'stopped' };
   cliState.setActiveOtlpReceiver();
   logger.debug('[EvaluatorTracing] Tracing state reset');
 }
@@ -63,7 +60,7 @@ export function generateTraceparent(
  * Check if the OTLP receiver has been started
  */
 export function isOtlpReceiverStarted(): boolean {
-  return otlpReceiverStarted;
+  return receiver.phase === 'running';
 }
 
 async function pruneTraceStoreIfNeeded(testSuite: TestSuite): Promise<void> {
@@ -148,29 +145,15 @@ export async function startOtlpReceiverIfNeeded(
         }
       : null;
 
-    if (otlpReceiverStopPromise !== null) {
-      await otlpReceiverStopPromise;
+    while (receiver.phase === 'starting' || receiver.phase === 'stopping') {
+      // The initiating evaluation applies its failure policy. A waiter may retry.
+      await receiver.pending.catch(() => undefined);
     }
-
-    while (true) {
-      if (otlpReceiverStarted) {
-        otlpReceiverUsers += 1;
-        logger.debug(
-          `[EvaluatorTracing] OTLP receiver already started; preserving active receiver defaults for ${otlpReceiverUsers} active evaluations`,
-        );
-        break;
-      }
-      const pendingStart = otlpReceiverStartPromise;
-      if (pendingStart === null) {
-        break;
-      }
-      try {
-        await pendingStart;
-      } catch {
-        // The initiating evaluation applies its failure policy. A waiter may retry below.
-      }
-    }
-    if (otlpReceiverStarted) {
+    if (receiver.phase === 'running') {
+      receiver.users += 1;
+      logger.debug(
+        `[EvaluatorTracing] OTLP receiver already started; preserving active receiver defaults for ${receiver.users} active evaluations`,
+      );
       await registerOtlpReceiverTracePolicyIfAvailable(tracePolicy);
       return true;
     }
@@ -195,17 +178,17 @@ export async function startOtlpReceiverIfNeeded(
         ...(tracePolicy ? { tracePolicy } : {}),
       });
       cliState.setActiveOtlpReceiver({ host, port, acceptFormats });
-      otlpReceiverStarted = true;
-      otlpReceiverUsers += 1;
+      receiver = { phase: 'running', users: 1 };
       logger.info(
         `[EvaluatorTracing] OTLP receiver successfully started on port ${port} for tracing`,
       );
     })();
-    otlpReceiverStartPromise = startPromise;
+    receiver = { phase: 'starting', pending: startPromise };
 
     try {
       await startPromise;
     } catch (error) {
+      receiver = { phase: 'stopped' };
       const message = error instanceof Error ? error.message : String(error);
       if (testSuite.tracing?.failOnReceiverStartFailure === true) {
         logger.error(
@@ -217,12 +200,10 @@ export async function startOtlpReceiverIfNeeded(
       }
       logger.error(`[EvaluatorTracing] Failed to start OTLP receiver: ${message}`);
       return false;
-    } finally {
-      otlpReceiverStartPromise = null;
     }
     return true;
   } else {
-    if (otlpReceiverStarted) {
+    if (receiver.phase === 'running') {
       logger.debug('[EvaluatorTracing] OTLP receiver already started, skipping initialization');
     } else {
       logger.debug('[EvaluatorTracing] Tracing not enabled or OTLP HTTP receiver not configured');
@@ -254,38 +235,35 @@ export async function stopOtlpReceiverIfNeeded(
     deregisterOTLPReceiverTracePolicy(evaluationId);
   }
 
-  if (otlpReceiverUsers > 0) {
-    otlpReceiverUsers -= 1;
+  if (receiver.phase === 'stopping') {
+    return receiver.pending;
   }
-  if (otlpReceiverUsers > 0) {
+  if (receiver.phase !== 'running') {
+    return;
+  }
+  if (receiver.users > 1) {
+    receiver.users -= 1;
     logger.debug(
-      `[EvaluatorTracing] Preserving OTLP receiver for ${otlpReceiverUsers} active evaluations`,
+      `[EvaluatorTracing] Preserving OTLP receiver for ${receiver.users} active evaluations`,
     );
     return;
   }
 
-  if (otlpReceiverStarted && !otlpReceiverStopPromise) {
-    otlpReceiverStarted = false;
-    const stopPromise = (async () => {
-      try {
-        logger.debug('[EvaluatorTracing] Stopping OTLP receiver');
-        const { stopOTLPReceiver } = await import('./otlpReceiver');
-        await stopOTLPReceiver();
-        cliState.setActiveOtlpReceiver();
-        logger.info('[EvaluatorTracing] OTLP receiver stopped successfully');
-      } catch (error) {
-        otlpReceiverStarted = true;
-        logger.error(`[EvaluatorTracing] Failed to stop OTLP receiver: ${error}`);
-      }
-    })();
-    otlpReceiverStopPromise = stopPromise;
-
+  const pending = (async () => {
     try {
-      await stopPromise;
-    } finally {
-      otlpReceiverStopPromise = null;
+      logger.debug('[EvaluatorTracing] Stopping OTLP receiver');
+      const { stopOTLPReceiver } = await import('./otlpReceiver');
+      await stopOTLPReceiver();
+      cliState.setActiveOtlpReceiver();
+      receiver = { phase: 'stopped' };
+      logger.info('[EvaluatorTracing] OTLP receiver stopped successfully');
+    } catch (error) {
+      receiver = { phase: 'running', users: 0 };
+      logger.error(`[EvaluatorTracing] Failed to stop OTLP receiver: ${error}`);
     }
-  }
+  })();
+  receiver = { phase: 'stopping', pending };
+  return pending;
 }
 
 /**

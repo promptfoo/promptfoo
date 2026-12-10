@@ -9,12 +9,14 @@ interface QueuedRequest {
   reject: (error: Error) => void;
 }
 
+type PoolState =
+  | { phase: 'idle' | 'ready' }
+  | { phase: 'starting' | 'shutdown'; pending: Promise<void> };
+
 export class PythonWorkerPool {
   private workers: PythonWorker[] = [];
   private queue: QueuedRequest[] = [];
-  private isInitialized: boolean = false;
-  private shuttingDown: boolean = false;
-  private shutdownPromise: Promise<void> | null = null;
+  private state: PoolState = { phase: 'idle' };
 
   constructor(
     private scriptPath: string,
@@ -25,13 +27,27 @@ export class PythonWorkerPool {
   ) {}
 
   async initialize(): Promise<void> {
-    if (this.shuttingDown) {
-      throw new Error('Worker pool shutting down');
+    switch (this.state.phase) {
+      case 'shutdown':
+        throw new Error('Worker pool shutting down');
+      case 'ready':
+        return;
+      case 'starting':
+        return this.state.pending;
+      case 'idle': {
+        const pending = this.startWorkers().catch((error) => {
+          if (this.state.phase === 'starting') {
+            this.state = { phase: 'idle' };
+          }
+          throw error;
+        });
+        this.state = { phase: 'starting', pending };
+        return pending;
+      }
     }
-    if (this.isInitialized) {
-      return;
-    }
+  }
 
+  private async startWorkers(): Promise<void> {
     // Validate worker count
     if (this.workerCount < 1) {
       throw new Error(`Invalid worker count: ${this.workerCount}. Must be at least 1.`);
@@ -55,7 +71,7 @@ export class PythonWorkerPool {
       this.pythonPath || 'python',
       typeof this.pythonPath === 'string',
     );
-    if (this.shuttingDown) {
+    if (this.state.phase !== 'starting') {
       throw new Error('Worker pool shutting down');
     }
 
@@ -77,19 +93,20 @@ export class PythonWorkerPool {
       await Promise.all(initPromises);
     } catch (error) {
       // Failed startup must release both ready and still-starting peers before retrying.
-      await Promise.all(this.workers.splice(0).map((worker) => worker.shutdown()));
+      await Promise.all(this.workers.map((worker) => worker.shutdown()));
+      this.workers = [];
       throw error;
     }
-    if (this.shuttingDown) {
+    if (this.state.phase !== 'starting') {
       throw new Error('Worker pool shutting down');
     }
-    this.isInitialized = true;
+    this.state = { phase: 'ready' };
     logger.debug(`Python worker pool initialized with ${this.workerCount} workers`);
   }
 
   // biome-ignore lint/suspicious/noExplicitAny: FIXME
   async execute(functionName: string, args: unknown[]): Promise<any> {
-    if (!this.isInitialized) {
+    if (this.state.phase !== 'ready') {
       throw new Error('Worker pool not initialized');
     }
 
@@ -146,13 +163,13 @@ export class PythonWorkerPool {
   }
 
   async shutdown(): Promise<void> {
-    this.shutdownPromise ??= this.shutdownWorkers();
-    return this.shutdownPromise;
+    if (this.state.phase !== 'shutdown') {
+      this.state = { phase: 'shutdown', pending: this.shutdownWorkers() };
+    }
+    return this.state.pending;
   }
 
   private async shutdownWorkers(): Promise<void> {
-    this.shuttingDown = true;
-    this.isInitialized = false;
     logger.debug(`Shutting down Python worker pool (${this.workers.length} workers)`);
 
     // Reject any queued requests

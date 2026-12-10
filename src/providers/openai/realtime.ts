@@ -168,6 +168,14 @@ type RealtimeUserContent =
       image_url: string;
     };
 
+type SocketConfig = { url: string; headers: Record<string, string> };
+
+type PersistentSocket =
+  | { phase: 'disconnected' }
+  | { phase: 'supplied'; socket: WebSocket }
+  | { phase: 'opening'; socket: WebSocket; config: SocketConfig; pending: Promise<void> }
+  | { phase: 'open'; socket: WebSocket; config?: SocketConfig; detach: () => void };
+
 export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
   static OPENAI_REALTIME_MODELS = OPENAI_REALTIME_MODELS;
 
@@ -175,18 +183,26 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
 
   config: OpenAiRealtimeOptions;
 
-  // Add persistent connection handling
-  persistentConnection: WebSocket | null = null;
+  private connection: PersistentSocket = { phase: 'disconnected' };
+
+  get persistentConnection(): WebSocket | null {
+    return this.connection.phase === 'disconnected' ? null : this.connection.socket;
+  }
+
+  set persistentConnection(socket: WebSocket | null) {
+    if (socket === this.persistentConnection) {
+      return;
+    }
+    this.tearDownPersistentConnection('socket replaced');
+    if (socket) {
+      this.connection = { phase: 'supplied', socket };
+    }
+  }
+
   previousItemId: string | null = null;
   assistantMessageIds: string[] = []; // Track assistant message IDs
   private activeTimeouts: Set<NodeJS.Timeout> = new Set();
 
-  // Resolves when persistentConnection reaches readyState OPEN. Concurrent
-  // callers wait on this promise rather than racing each other to send on a
-  // socket whose state is still CONNECTING.
-  private connectionReady: Promise<void> | null = null;
-  private connectionConfig: { url: string; headers: Record<string, string> } | undefined;
-  private persistentConnectionLifecycleCleanup: (() => void) | null = null;
   // Per-provider serialization queue. Concurrent calls on the same provider
   // instance share one socket; the OpenAI Realtime wire shape is not designed
   // to multiplex unrelated turns over a single connection (events for one
@@ -196,7 +212,6 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
   // Add audio state management
   private lastAudioItemId: string | null = null;
   private currentAudioBuffer: Buffer[] = [];
-  private isProcessingAudio: boolean = false;
   private audioTimeout: NodeJS.Timeout | null = null;
 
   private hasConfiguredTools(): boolean {
@@ -571,9 +586,13 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
   private async runToolCallRound(
     pendingFunctionCalls: ReadonlyArray<{ id: string; name: string; arguments: string }>,
     sendEvent: (event: Record<string, unknown>) => void,
+    finished: () => boolean,
   ): Promise<string[]> {
     const results: string[] = [];
     for (const call of pendingFunctionCalls) {
+      if (finished()) {
+        break;
+      }
       try {
         const result = await this.runFunctionCallHandlerWithTimeout(call.name, call.arguments);
         results.push(result);
@@ -728,7 +747,6 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
   private resetAudioState(): void {
     this.lastAudioItemId = null;
     this.currentAudioBuffer = [];
-    this.isProcessingAudio = false;
   }
 
   async getRealtimeSessionBody() {
@@ -1008,9 +1026,12 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
       // and restart it afterwards — without that, a slow functionCallHandler
       // can be killed by the outer timeout before we get to send the redacted
       // function_call_output and request the follow-up response.
+      let phase: 'starting' | 'receiving' | 'runningTools' | 'finished' = 'starting';
+      const finished = () => phase === 'finished';
       const startRequestTimeout = () =>
         setTimeout(() => {
           logger.error('WebSocket connection timed out');
+          phase = 'finished';
           ws.close();
           reject(new Error('WebSocket connection timed out'));
         }, this.config.websocketTimeout || 30000);
@@ -1019,7 +1040,6 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
       // Accumulators for response text and errors
       let responseText = '';
       let responseError = '';
-      let responseDone = false;
       let usage = null;
       const usageEvents: any[] = [];
 
@@ -1037,6 +1057,9 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
       let toolIterations = 0;
       const maxToolIterations = this.getMaxToolIterations();
       const sendEvent = (event: Record<string, unknown>) => {
+        if (finished()) {
+          return;
+        }
         if (!event.event_id) {
           event.event_id = this.generateEventId();
         }
@@ -1044,12 +1067,11 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
         ws.send(JSON.stringify(event));
       };
 
-      let initialPromptSent = false;
       const sendInitialPrompt = () => {
-        if (initialPromptSent) {
+        if (phase !== 'starting') {
           return;
         }
-        initialPromptSent = true;
+        phase = 'receiving';
         sendEvent({
           type: 'conversation.item.create',
           previous_item_id: null,
@@ -1074,12 +1096,16 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
           }
         } catch (error) {
           clearTimeout(timeout);
+          phase = 'finished';
           ws.close();
           reject(error);
         }
       });
 
       ws.on('message', async (data: Buffer) => {
+        if (finished()) {
+          return;
+        }
         try {
           const message = JSON.parse(data.toString()) as WebSocketMessage;
           logger.debug(`Received WebSocket message: ${message.type}`);
@@ -1263,7 +1289,9 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
               break;
 
             case 'response.done':
-              responseDone = true;
+              if (phase === 'runningTools') {
+                return;
+              }
               responseError = getRealtimeResponseError(message.response);
               usage = message.response?.usage ?? message.usage;
               if (usage) {
@@ -1278,6 +1306,7 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
               ) {
                 if (toolIterations >= maxToolIterations) {
                   clearTimeout(timeout);
+                  phase = 'finished';
                   ws.close();
                   reject(
                     this.toolIterationCapError(maxToolIterations, {
@@ -1287,13 +1316,21 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
                   );
                   return;
                 }
+                phase = 'runningTools';
                 toolIterations++;
                 // Pause the inactivity timeout while user code runs — handler
                 // execution time is not WebSocket inactivity, and a slow
                 // handler must not be killed by the outer timeout before the
                 // redacted function_call_output reaches the model.
                 clearTimeout(timeout);
-                const roundResults = await this.runToolCallRound(pendingFunctionCalls, sendEvent);
+                const roundResults = await this.runToolCallRound(
+                  pendingFunctionCalls,
+                  sendEvent,
+                  finished,
+                );
+                if (finished()) {
+                  return;
+                }
                 functionCallResults.push(...roundResults);
 
                 // Request a new response from the model using the function results
@@ -1309,7 +1346,7 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
                 audioFormat = 'wav';
                 hasAudioContent = false;
                 pendingFunctionCalls = [];
-                responseDone = false;
+                phase = 'receiving';
 
                 // Don't resolve the promise yet - wait for the final response
                 return;
@@ -1352,6 +1389,7 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
                 // rather than a placeholder masquerading as success.
               }
 
+              phase = 'finished';
               ws.close();
 
               // Usage may report audio tokens even when no audio delta arrived.
@@ -1439,6 +1477,7 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
 
               // Always close on errors to prevent hanging connections
               clearTimeout(timeout);
+              phase = 'finished';
               ws.close();
               reject(new Error(responseError));
               break;
@@ -1446,12 +1485,14 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
         } catch (err) {
           logger.error(`Error parsing WebSocket message: ${err}`);
           clearTimeout(timeout);
+          phase = 'finished';
           ws.close();
           reject(err);
         }
       });
 
       ws.on('error', (err) => {
+        phase = 'finished';
         logger.error(`WebSocket error: ${err.message}`);
         clearTimeout(timeout);
         reject(err);
@@ -1461,8 +1502,8 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
         logRealtimeClose(code, reason, timeout);
 
         // Only reject if we haven't received a completed response or error
-        const connectionClosedPrematurely = responseDone === false && responseError.length === 0;
-        if (connectionClosedPrematurely) {
+        if (!finished()) {
+          phase = 'finished';
           reject(
             new Error(
               `WebSocket closed unexpectedly with code ${code}: ${reason}. This may indicate a networking issue, firewall restriction, or API access limitation.`,
@@ -1473,31 +1514,15 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
     });
   }
 
-  /**
-   * Tear down all cached persistent-connection state so the next call to
-   * openPersistentConnection() creates a fresh socket. Centralizing this is
-   * load-bearing: leaving connectionReady resolved after the underlying socket
-   * has died makes openPersistentConnection() return immediately, after which
-   * setupMessageHandlers finds persistentConnection === null and the turn
-   * fails with "persistent WebSocket is not set" instead of reconnecting.
-   *
-   * We deliberately do NOT reset `inflightTurn` here. `persistentWebSocketRequest`
-   * always re-anchors `inflightTurn` to a `.catch(() => undefined)` wrapper, so
-   * the queue never holds a rejecting promise — already-queued turns will
-   * naturally proceed once the failed turn settles. Resetting `inflightTurn`
-   * to `Promise.resolve()` here would let a brand-new turn arriving after
-   * teardown bypass turns still awaiting the failed one, which reintroduces
-   * the same handler-interleaving race this PR aims to prevent.
-   */
+  /** Drop socket-scoped state. Keep inflightTurn so queued calls stay serialized. */
   private tearDownPersistentConnection(reason: string): void {
     if (this.persistentConnection != null) {
       logger.debug(`Tearing down persistent connection: ${reason}`);
     }
-    this.persistentConnectionLifecycleCleanup?.();
-    this.persistentConnectionLifecycleCleanup = null;
-    this.persistentConnection = null;
-    this.connectionReady = null;
-    this.connectionConfig = undefined;
+    if (this.connection.phase === 'open') {
+      this.connection.detach();
+    }
+    this.connection = { phase: 'disconnected' };
     // Realtime item IDs are scoped to the socket session. Reusing them after a
     // reconnect makes conversation.item.create point at a missing item.
     this.previousItemId = null;
@@ -1525,9 +1550,7 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
    * response, but Node treats an unhandled EventEmitter `error` as a process
    * exception.
    */
-  private installPersistentConnectionLifecycleHandlers(ws: WebSocket): void {
-    this.persistentConnectionLifecycleCleanup?.();
-
+  private installPersistentConnectionLifecycleHandlers(ws: WebSocket): () => void {
     const onIdleError = (error: Error) => {
       logger.error(`Persistent WebSocket error while idle: ${error}`);
       if (this.persistentConnection === ws) {
@@ -1544,7 +1567,7 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
 
     ws.on('error', onIdleError);
     ws.on('close', onIdleClose);
-    this.persistentConnectionLifecycleCleanup = () => {
+    return () => {
       ws.removeListener('error', onIdleError);
       ws.removeListener('close', onIdleClose);
     };
@@ -1569,28 +1592,19 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
         Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value]),
       ),
     };
-    if (this.connectionConfig && !isDeepStrictEqual(this.connectionConfig, connectionConfig)) {
-      this.cleanup();
-    }
-    // Reuse the cached promise only if the underlying socket is still live.
-    // After a disconnect, connectionReady can remain resolved while the
-    // socket has been nulled — returning it would skip reconnection and the
-    // next turn would fail in sendEvent.
-    if (this.connectionReady != null && this.isPersistentConnectionLive()) {
-      return this.connectionReady;
-    }
-    // Cache is stale; clear it so we create a fresh socket below.
-    if (this.connectionReady != null) {
-      this.tearDownPersistentConnection('cached connectionReady is stale');
-    }
-
-    // A pre-existing connection (e.g., one already opened by an earlier
-    // request, or a mock injected by a unit test) is treated as ready. The
-    // sendEvent guard inside setupMessageHandlers is the runtime safety net.
-    if (this.persistentConnection != null) {
-      this.installPersistentConnectionLifecycleHandlers(this.persistentConnection);
-      this.connectionReady = Promise.resolve();
-      return this.connectionReady;
+    const current = this.connection;
+    if (current.phase === 'opening' || current.phase === 'open') {
+      if (current.config && !isDeepStrictEqual(current.config, connectionConfig)) {
+        this.cleanup();
+      } else if (this.isPersistentConnectionLive()) {
+        return current.phase === 'opening' ? current.pending : Promise.resolve();
+      } else {
+        this.tearDownPersistentConnection('socket no longer live');
+      }
+    } else if (current.phase === 'supplied') {
+      const detach = this.installPersistentConnectionLifecycleHandlers(current.socket);
+      this.connection = { phase: 'open', socket: current.socket, detach };
+      return Promise.resolve();
     }
 
     logger.debug(`Opening persistent WebSocket: ${sanitizeUrlForLogging(wsUrl)}`);
@@ -1602,17 +1616,19 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
     };
 
     const ws = new WebSocket(wsUrl, wsOptions);
-    this.persistentConnection = ws;
-    this.connectionConfig = connectionConfig;
-
-    this.connectionReady = new Promise<void>((resolve, reject) => {
+    const pending = new Promise<void>((resolve, reject) => {
       const removeBeforeOpenListeners = () => {
         ws.removeListener('error', onErrorBeforeOpen);
         ws.removeListener('close', onCloseBeforeOpen);
       };
       const onOpen = () => {
         removeBeforeOpenListeners();
-        this.installPersistentConnectionLifecycleHandlers(ws);
+        if (this.persistentConnection !== ws) {
+          reject(new Error('Persistent WebSocket replaced before OPEN'));
+          return;
+        }
+        const detach = this.installPersistentConnectionLifecycleHandlers(ws);
+        this.connection = { phase: 'open', socket: ws, config: connectionConfig, detach };
         logger.debug('Persistent WebSocket reached OPEN');
         resolve();
       };
@@ -1627,7 +1643,7 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
       };
       // A handshake rejection can fire 'close' without a preceding 'error'
       // (e.g., server returns an HTTP error response). Without this listener
-      // connectionReady would dangle forever.
+      // startup would never settle.
       const onCloseBeforeOpen = (code: number, reason: Buffer) => {
         ws.removeListener('open', onOpen);
         ws.removeListener('error', onErrorBeforeOpen);
@@ -1643,7 +1659,8 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
       ws.once('close', onCloseBeforeOpen);
     });
 
-    return this.connectionReady;
+    this.connection = { phase: 'opening', socket: ws, config: connectionConfig, pending };
+    return pending;
   }
 
   /**
@@ -1688,6 +1705,7 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
     this.resetAudioState();
     const promptContent = this.normalizeRealtimePromptContent(prompt);
     // Snapshot before the await so a concurrent turn cannot mutate it under us.
+    const connection = this.persistentConnection;
     const previousItemIdAtTurnStart = this.previousItemId;
     const realtimeToolConfig = await this.getRealtimeToolConfigWithTimeout();
 
@@ -1699,9 +1717,7 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
         // unanswered response on the shared connection; without teardown the
         // stale handler keeps firing for every later turn's events, recreating
         // the event-interleaving bug this provider was hardened against.
-        if (cleanupMessageHandler) {
-          cleanupMessageHandler();
-        }
+        finishTurn();
         const conn = this.persistentConnection;
         this.tearDownPersistentConnection('response timeout');
         conn?.close();
@@ -1729,9 +1745,11 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
     // Accumulators for response text and errors
     let responseText = '';
     let responseError = '';
+    // Text and audio may drain in either order after response.done.
+    let phase: 'receiving' | 'runningTools' | 'draining' | 'finished' = 'receiving';
+    const finished = () => phase === 'finished';
     let textDone = false;
-    let audioDone = true; // Default to true, set to false when audio processing starts
-    let responseDone = false;
+    let audio: 'idle' | 'streaming' = 'idle';
     let _usage: {
       total_tokens?: number;
       prompt_tokens?: number;
@@ -1755,8 +1773,10 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
         event.event_id = this.generateEventId();
       }
 
-      const connection = this.persistentConnection;
-      if (!connection) {
+      if (finished()) {
+        return;
+      }
+      if (!connection || this.persistentConnection !== connection) {
         throw new Error(
           `Cannot send Realtime event ${event.type}: persistent WebSocket is not set.`,
         );
@@ -1776,16 +1796,15 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
       connection.send(JSON.stringify(event));
     };
 
-    // Store cleanup function for message handler
-    let cleanupMessageHandler: (() => void) | null = null;
+    let detachListeners: (() => void) | undefined;
+    const finishTurn = () => {
+      phase = 'finished';
+      clearRequestTimeout();
+      detachListeners?.();
+    };
 
     const resolveResponse = () => {
-      // Clean up message handler if it exists
-      if (cleanupMessageHandler) {
-        cleanupMessageHandler();
-      }
-
-      clearRequestTimeout();
+      finishTurn();
 
       // Leave responseText empty when no text and no audio. callApi() converts
       // the empty result into a ProviderResponse error rather than letting a
@@ -1841,19 +1860,24 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
 
     const checkAndResolve = () => {
       // Only resolve after the server confirms the response is complete.
-      if (responseDone && textDone && audioDone) {
+      if (phase === 'draining' && textDone && audio === 'idle') {
         resolveResponse();
       } else {
         logger.info(
-          `Waiting for completion - Response done: ${responseDone}, Text done: ${textDone}, Audio done: ${audioDone}`,
+          `Waiting for completion - Phase: ${phase}, Text done: ${textDone}, Audio: ${audio}`,
         );
       }
     };
 
     const messageHandler = async (data: Buffer) => {
+      if (finished()) {
+        return;
+      }
       try {
         const message = JSON.parse(data.toString()) as WebSocketMessage;
-        resetRequestTimeout();
+        if (phase !== 'runningTools') {
+          resetRequestTimeout();
+        }
 
         switch (message.type) {
           case 'conversation.item.created':
@@ -1898,10 +1922,7 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
 
           case 'response.audio.delta':
           case 'response.output_audio.delta':
-            if (!this.isProcessingAudio) {
-              this.isProcessingAudio = true;
-              audioDone = false;
-            }
+            audio = 'streaming';
 
             if (message.item_id !== this.lastAudioItemId) {
               this.lastAudioItemId = message.item_id;
@@ -1921,8 +1942,7 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
 
           case 'response.audio.done':
           case 'response.output_audio.done':
-            this.isProcessingAudio = false;
-            audioDone = true;
+            audio = 'idle';
             checkAndResolve();
             break;
 
@@ -1946,7 +1966,10 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
           }
 
           case 'response.done':
-            responseDone = true;
+            if (phase !== 'receiving') {
+              return;
+            }
+            phase = 'draining';
             responseError = getRealtimeResponseError(message.response);
             if (message.response?.usage || message.usage) {
               _usage = message.response?.usage ?? message.usage;
@@ -1964,14 +1987,11 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
 
             if (pendingFunctionCalls.length > 0 && this.config.functionCallHandler) {
               if (toolIterations >= maxToolIterations) {
-                clearRequestTimeout();
                 // Detach our message/error/close listeners — without this, the
                 // shared persistent socket keeps invoking this stale handler
                 // for every event on every subsequent turn, recreating the
                 // event-interleaving bug this PR was meant to fix.
-                if (cleanupMessageHandler) {
-                  cleanupMessageHandler();
-                }
+                finishTurn();
                 // The session still contains an unresolved function_call. Do
                 // not reuse that contaminated socket for later maintainContext
                 // turns; close it and force the next request to reconnect.
@@ -1986,11 +2006,19 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
                 );
                 return;
               }
+              phase = 'runningTools';
               toolIterations++;
               // Pause the inactivity timeout while user code runs — handler
               // execution time is not WebSocket inactivity.
               clearRequestTimeout();
-              const roundResults = await this.runToolCallRound(pendingFunctionCalls, sendEvent);
+              const roundResults = await this.runToolCallRound(
+                pendingFunctionCalls,
+                sendEvent,
+                finished,
+              );
+              if (finished()) {
+                return;
+              }
               functionCallResults.push(...roundResults);
 
               sendEvent({
@@ -2000,10 +2028,10 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
               responseText = '';
               responseError = '';
               textDone = false;
-              audioDone = true;
+              audio = 'idle';
               this.resetAudioState();
               pendingFunctionCalls = [];
-              responseDone = false;
+              phase = 'receiving';
               return;
             }
 
@@ -2012,11 +2040,8 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
             // we did see deltas, the explicit *.done event will (or already did)
             // arrive separately and chopping mid-stream would silently truncate
             // the transcript.
-            if (!this.isProcessingAudio) {
-              audioDone = true;
-              if (!textDone && responseText.length === 0) {
-                textDone = true;
-              }
+            if (audio === 'idle' && responseText.length === 0) {
+              textDone = true;
             }
             checkAndResolve();
             break;
@@ -2024,38 +2049,36 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
           case 'error':
             responseError = message.error?.message || message.message || 'Unknown WebSocket error';
             logger.error(`WebSocket error: ${responseError}`);
-            clearRequestTimeout();
             this.resetAudioState();
             // Detach our listeners on the shared socket; otherwise this stale
             // handler keeps firing for events from later turns.
-            if (cleanupMessageHandler) {
-              cleanupMessageHandler();
-            }
+            finishTurn();
             reject(new Error(responseError));
             break;
         }
       } catch (error) {
+        if (finished()) {
+          reject(error instanceof Error ? error : new Error(String(error)));
+          return;
+        }
         logger.error(`Error processing WebSocket message: ${error}`);
-        clearRequestTimeout();
         this.resetAudioState();
         // Detach our message/error/close listeners — the turn is failing and
         // we don't want a subsequent socket event to fire stale handlers
         // against an already-rejected promise (no harm functionally, but it
         // would re-trigger tearDown logic and produce confusing logs).
-        if (cleanupMessageHandler) {
-          cleanupMessageHandler();
-        }
+        finishTurn();
         reject(new Error(`Error processing WebSocket message: ${error}`));
       }
     };
 
     // Add message handler for this request
-    if (this.persistentConnection) {
-      const conn = this.persistentConnection;
+    if (connection) {
+      const conn = connection;
       conn.on('message', messageHandler);
       const onSocketError = (error: Error) => {
         logger.error(`WebSocket error: ${error}`);
-        clearTimeout(requestTimeout);
+        finishTurn();
         this.resetAudioState();
         if (this.persistentConnection === conn) {
           this.tearDownPersistentConnection(`socket error: ${error.message}`);
@@ -2064,12 +2087,11 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
       };
       // Without a 'close' listener here, an unexpected disconnect mid-turn
       // would leave the caller's promise pending until the request timeout
-      // fires; worse, connectionReady stays cached and subsequent turns
-      // would skip reconnection.
+      // fires.
       const onSocketClose = (code: number, reason: Buffer) => {
         const message = formatCloseMessage('Persistent WebSocket closed mid-turn', code, reason);
         logger.debug(message);
-        clearTimeout(requestTimeout);
+        finishTurn();
         this.resetAudioState();
         if (this.persistentConnection === conn) {
           this.tearDownPersistentConnection(`socket close mid-turn: code=${code}`);
@@ -2079,7 +2101,7 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
       conn.once('error', onSocketError);
       conn.once('close', onSocketClose);
 
-      cleanupMessageHandler = () => {
+      detachListeners = () => {
         conn.removeListener('message', messageHandler);
         conn.removeListener('error', onSocketError);
         conn.removeListener('close', onSocketClose);
@@ -2107,10 +2129,7 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
       // Setup can fail after the request timeout starts but before any turn
       // listener clears it. Do not let that stale timeout tear down a later
       // persistent socket after the failed call has already returned.
-      clearRequestTimeout();
-      if (cleanupMessageHandler) {
-        cleanupMessageHandler();
-      }
+      finishTurn();
       throw error;
     }
   }

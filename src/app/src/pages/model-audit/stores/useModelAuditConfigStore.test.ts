@@ -39,18 +39,19 @@ it('keeps scan preferences and recent paths when clearing the working draft', as
   const scanOptions = { blacklist: ['*.txt'], timeout: 7200, verbose: true };
   state().setPaths([pickle]);
   state().setScanOptions(scanOptions);
-  state().setError('old error');
-  state().setScanResults(result);
-  expect(state()).toMatchObject({ scanResults: result, error: null });
+  const stale = state().beginScan();
+  state().failScan(stale, 'old error');
+  const run = state().beginScan();
+  expect(state().completeScan(stale, result)).toBe(false);
+  expect(state().scan.phase).toBe('running');
+  expect(state().completeScan(run, result)).toBe(true);
+  expect(state().scan).toEqual({ phase: 'complete', results: result });
   state().addRecentScan([pickle]);
-  state().setIsScanning(true);
-  state().setError('interrupted');
-  expect(state()).toMatchObject({ isScanning: true, error: 'interrupted' });
+  state().failScan(state().beginScan(), 'interrupted');
+  expect(state().scan).toEqual({ phase: 'failed', results: result, error: 'interrupted' });
   const expected = {
     paths: [],
-    scanResults: null,
-    isScanning: false,
-    error: null,
+    scan: { phase: 'idle', results: null },
     scanOptions,
     recentScans: [{ paths: [pickle] }],
   };

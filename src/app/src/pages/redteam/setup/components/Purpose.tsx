@@ -155,28 +155,26 @@ export default function Purpose({ onNext, onBack }: PromptsProps) {
   // TARGET PURPOSE DISCOVERY ====================================================
   // =============================================================================
 
-  const [isDiscovering, setIsDiscovering] = useState(false);
-  const [discoveryError, setDiscoveryError] = useState<string | null>(null);
-  const [discoveryResult, setDiscoveryResult] = useState<TargetPurposeDiscoveryResult | null>(null);
-  const [showSlowDiscoveryMessage, setShowSlowDiscoveryMessage] = useState(false);
+  type DiscoveryState =
+    | { phase: 'idle' | 'discovering' | 'slow' }
+    | { phase: 'failed'; error: string }
+    | { phase: 'complete'; result: TargetPurposeDiscoveryResult };
+  const [discovery, setDiscovery] = useState<DiscoveryState>({ phase: 'idle' });
+  const isDiscovering = discovery.phase === 'discovering' || discovery.phase === 'slow';
+  const discoveryError = discovery.phase === 'failed' ? discovery.error : null;
+  const discoveryResult = discovery.phase === 'complete' ? discovery.result : null;
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: intentional
   const handleTargetPurposeDiscovery = React.useCallback(async () => {
     if (targetConfigError) {
-      setDiscoveryError(targetConfigError);
+      setDiscovery({ phase: 'failed', error: targetConfigError });
       return;
     }
 
     recordEvent('feature_used', { feature: 'redteam_config_target_test' });
+    setDiscovery({ phase: 'discovering' });
+    const slowDiscoveryTimeout = setTimeout(() => setDiscovery({ phase: 'slow' }), 5000);
     try {
-      setIsDiscovering(true);
-      setShowSlowDiscoveryMessage(false);
-
-      // Show slow discovery message after a few seconds
-      const slowDiscoveryTimeout = setTimeout(() => {
-        setShowSlowDiscoveryMessage(true);
-      }, 5000);
-
       const response = await callApi('/providers/discover', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -185,21 +183,20 @@ export default function Purpose({ onNext, onBack }: PromptsProps) {
 
       if (!response.ok) {
         const { error } = (await response.json()) as { error: string };
-        setDiscoveryError(error);
+        setDiscovery({ phase: 'failed', error });
         return;
       }
 
       const data = (await response.json()) as TargetPurposeDiscoveryResult;
-      setDiscoveryResult(data);
-
-      // Clear the timeout since discovery completed
-      clearTimeout(slowDiscoveryTimeout);
+      setDiscovery({ phase: 'complete', result: data });
     } catch (error) {
       console.error('Error during target purpose discovery:', error);
-      setDiscoveryError(error instanceof Error ? error.message : String(error));
+      setDiscovery({
+        phase: 'failed',
+        error: error instanceof Error ? error.message : String(error),
+      });
     } finally {
-      setIsDiscovering(false);
-      setShowSlowDiscoveryMessage(false);
+      clearTimeout(slowDiscoveryTimeout);
     }
   }, [config.target, targetConfigError]);
 
@@ -336,7 +333,7 @@ export default function Purpose({ onNext, onBack }: PromptsProps) {
                     {isDiscovering ? 'Discovering...' : 'Discover'}
                   </Button>
 
-                  {isDiscovering && showSlowDiscoveryMessage && (
+                  {discovery.phase === 'slow' && (
                     <Alert variant="info">
                       <Info className="size-4" />
                       <AlertContent>

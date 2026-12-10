@@ -296,7 +296,7 @@ it('retries a missing executable without starting workers before validation succ
   probe.mockRejectedValueOnce(new Error('missing'));
   await expect(workers.initialize()).rejects.toThrow('Python 3 not found');
   expect(children).toHaveLength(0);
-  await workers.initialize();
+  await Promise.all([workers.initialize(), workers.initialize()]);
   expect(children).toHaveLength(2);
   expect(probe).toHaveBeenCalledTimes(2);
 });
@@ -389,6 +389,7 @@ it.each(['error', 'timeout'])(
     const failed = expect(worker.initialize(python)).rejects.toThrow(
       cause === 'error' ? 'first failure' : 'within timeout',
     );
+    await vi.advanceTimersByTimeAsync(0);
     const child = children[0];
     child.kill.mockReturnValue(true);
     if (cause === 'error') {
@@ -684,6 +685,7 @@ it.each(['succeeds', 'fails'])(
     const ready = vi.fn();
     const worker = new PythonWorker('fixture.py', 'call_api', python, 10_000, ready);
     const failed = expect(worker.initialize(python)).rejects.toThrow(/shutting down/);
+    await vi.advanceTimersByTimeAsync(0);
     const child = children[0];
     child.kill.mockReturnValue(true);
     if (outcome === 'succeeds') {

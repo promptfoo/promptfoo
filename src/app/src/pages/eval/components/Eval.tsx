@@ -84,8 +84,7 @@ export default function Eval({ fetchId }: EvalOptions) {
   // State
   // ================================
 
-  const [loaded, setLoaded] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [loadState, setLoadState] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [recentEvals, setRecentEvals] = useState<ResultLightweightWithLabel[]>([]);
   const [defaultEvalId, setDefaultEvalId] = useState<string | undefined>(undefined);
   const isHydratingFiltersRef = useRef(false);
@@ -104,7 +103,7 @@ export default function Eval({ fetchId }: EvalOptions) {
     const resp = await callApi(`/results`, { cache: 'no-store' });
     if (!resp.ok) {
       if (reportFailure) {
-        setFailed(true);
+        setLoadState('failed');
       }
       return;
     }
@@ -120,7 +119,6 @@ export default function Eval({ fetchId }: EvalOptions) {
    * @param {boolean} isBackgroundUpdate - Whether this is a background update (e.g., from socket) that shouldn't show loading state
    * @returns {Boolean} Whether the eval was loaded successfully.
    */
-  // biome-ignore lint/correctness/useExhaustiveDependencies: intentional
   const loadEvalById = useCallback(
     async (id: string, isBackgroundUpdate = false) => {
       try {
@@ -147,7 +145,7 @@ export default function Eval({ fetchId }: EvalOptions) {
 
         if (!data) {
           if (!isBackgroundUpdate) {
-            setFailed(true);
+            setLoadState('failed');
           }
           return false;
         }
@@ -155,12 +153,12 @@ export default function Eval({ fetchId }: EvalOptions) {
       } catch (error) {
         console.error('Error loading eval:', error);
         if (!isBackgroundUpdate) {
-          setFailed(true);
+          setLoadState('failed');
         }
         return false;
       }
     },
-    [fetchEvalData, setFailed, setEvalId, filterMode],
+    [fetchEvalData, setEvalId, filterMode],
   );
 
   const clearEvalState = useCallback(() => {
@@ -168,7 +166,7 @@ export default function Eval({ fetchId }: EvalOptions) {
     setConfig(null);
     setEvalId('');
     setAuthor(null);
-    setLoaded(true);
+    setLoadState((state) => (state === 'loading' ? 'ready' : state));
   }, [setAuthor, setConfig, setEvalId, setTable]);
 
   /**
@@ -389,7 +387,7 @@ export default function Eval({ fetchId }: EvalOptions) {
           setDefaultEvalId(fetchId);
           // Load other recent eval runs
           fetchRecentFileEvals({ reportFailure: false });
-          // Note: setLoaded(true) is handled by the useEffect that watches for table updates
+          // Note: The ready transition is handled by the useEffect that watches for table updates
         }
       };
       run();
@@ -403,7 +401,7 @@ export default function Eval({ fetchId }: EvalOptions) {
           const success = await loadEvalById(defaultEvalId);
           if (success) {
             setDefaultEvalId(defaultEvalId);
-            // Note: setLoaded(true) is handled by the useEffect that watches for table updates
+            // Note: The ready transition is handled by the useEffect that watches for table updates
           }
         } else {
           // No evals exist - clear stale state and show empty state
@@ -507,28 +505,22 @@ export default function Eval({ fetchId }: EvalOptions) {
     description: 'View evaluation results',
   });
 
-  /**
-   * If and when a table is available, set loaded to true.
-   *
-   * Constructing the table is a time-expensive operation; therefore `setLoaded(true)` is not called
-   * immediately after the table store is populated. Otherwise, `loaded` will be true before
-   * the table is defined resulting in a race condition.
-   */
+  // Wait for the constructed table before rendering the first results.
   useEffect(() => {
-    if (table && !loaded) {
-      setLoaded(true);
+    if (table && loadState === 'loading') {
+      setLoadState('ready');
     }
-  }, [table, loaded]);
+  }, [table, loadState]);
 
   // ================================
   // Rendering
   // ================================
 
-  if (failed) {
+  if (loadState === 'failed') {
     return <div className="notice">404 Eval not found</div>;
   }
 
-  if (!loaded) {
+  if (loadState === 'loading') {
     return (
       <div className="notice">
         <div>
