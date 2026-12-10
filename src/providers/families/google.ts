@@ -4,6 +4,7 @@ import {
   getGoogleProviderRoute,
   NATIVE_GOOGLE_INTERACTIONS_MODELS,
 } from '../constants';
+import { GEMINI_4_LIVE_MODEL, isLiveTranslateModel } from '../google/liveModels';
 
 import type { ProviderFactory } from '../registryTypes';
 
@@ -11,7 +12,8 @@ const GEMINI_DECISION_MODEL = 'gemini-decision-1';
 
 function isLiveOnlyModel(modelName: string): boolean {
   return (
-    modelName === 'gemini-3.5-live-translate-preview' ||
+    modelName === GEMINI_4_LIVE_MODEL ||
+    isLiveTranslateModel(modelName) ||
     modelName === 'gemini-3.5-transcribe-live' ||
     modelName.startsWith('gemini-robotics-er-2-streaming-')
   );

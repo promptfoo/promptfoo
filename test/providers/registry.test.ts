@@ -1220,6 +1220,8 @@ describe('Provider Registry', () => {
       ['vertex:live:gemini-3.8-live-extended-thinking', VertexLiveProvider],
       ['google:live:gemini-live-2.5-flash-preview', GoogleLiveProvider],
       ['palm:live:gemini-3.8-live', GoogleLiveProvider],
+      ['google:live:gemini-4-live', GoogleLiveProvider],
+      ['google:live:gemini-4-live-translate', GoogleLiveProvider],
       ['google:live:gemini-3.8-live', GoogleLiveProvider],
       ['google:live:gemini-3.8-live-extended-thinking', GoogleLiveProvider],
       ['google:image:imagen-3.0-generate-002', GoogleImageProvider],
@@ -1288,26 +1290,28 @@ describe('Provider Registry', () => {
       'vertex:embeddings',
     ];
 
-    describe.each(['gemini-robotics-er-2-streaming-preview', 'gemini-3.5-live-translate-preview'])(
-      'Live-only model %s',
-      (model) => {
-        it('routes through the Vertex Live transport', async () => {
-          const route = 'vertex:live:' + model;
-          const provider = await loadApiProvider(route);
-          expect(provider.id()).toBe(route);
-          expect(provider).toBeInstanceOf(VertexLiveProvider);
-        });
+    describe.each([
+      'gemini-robotics-er-2-streaming-preview',
+      'gemini-3.5-live-translate-preview',
+      'gemini-4-live',
+      'gemini-4-live-translate',
+    ])('Live-only model %s', (model) => {
+      it('routes through the Vertex Live transport', async () => {
+        const route = 'vertex:live:' + model;
+        const provider = await loadApiProvider(route);
+        expect(provider.id()).toBe(route);
+        expect(provider).toBeInstanceOf(VertexLiveProvider);
+      });
 
-        it.each(['google', 'vertex', ...mediaPrefixes])(
-          'suggests a Live route for %s',
-          async (prefix) => {
-            await expect(loadApiProvider(prefix + ':' + model)).rejects.toThrow(
-              'Use google:live:' + model,
-            );
-          },
-        );
-      },
-    );
+      it.each(['google', 'vertex', ...mediaPrefixes])(
+        'suggests a Live route for %s',
+        async (prefix) => {
+          await expect(loadApiProvider(prefix + ':' + model)).rejects.toThrow(
+            'Use google:live:' + model,
+          );
+        },
+      );
+    });
 
     it.each(['google:live', 'vertex:live', ...mediaPrefixes])(
       'rejects incompatible standard Robotics ER 2 prefix %s',

@@ -1,3 +1,8 @@
+import {
+  GEMINI_4_LIVE_MODEL,
+  GEMINI_4_LIVE_TRANSLATE_MODEL,
+  GEMINI_LIVE_TRANSLATE_PREVIEW_MODEL,
+} from './liveModels';
 import { isVertexLlama4Model } from './vertexLlama';
 
 /**
@@ -47,6 +52,7 @@ export interface GoogleModel {
 // https://docs.cloud.google.com/vertex-ai/generative-ai/docs/learn/locations#generative_ai_models
 const VERTEX_GLOBAL_DEFAULT_MODELS = new Set([
   'gemini-robotics-er-2-preview',
+  GEMINI_4_LIVE_TRANSLATE_MODEL,
   'gemini-4-argon',
   'gemini-4-argon-cyber-permissive',
   'gemini-4-hydrogen',
@@ -297,7 +303,7 @@ export const GOOGLE_MODELS: GoogleModel[] = [
       videoOutput: 17.5 / 1e6,
     },
   ),
-  ...modelsWithCost(['gemini-3.5-live-translate-preview'], {
+  ...modelsWithCost([GEMINI_4_LIVE_TRANSLATE_MODEL, GEMINI_LIVE_TRANSLATE_PREVIEW_MODEL], {
     input: 3.5 / 1e6,
     output: 21.0 / 1e6,
     audioInput: 3.5 / 1e6,
@@ -347,7 +353,12 @@ export const GOOGLE_MODELS: GoogleModel[] = [
     ...(id === 'gemini-3.1-flash-lite-preview' ? {} : { vertexRegionalPremium: 1.1 }),
   })),
   ...modelsWithCost(
-    ['gemini-3.8-live', 'gemini-3.8-live-extended-thinking', 'gemini-3.1-flash-live-preview'],
+    [
+      GEMINI_4_LIVE_MODEL,
+      'gemini-3.8-live',
+      'gemini-3.8-live-extended-thinking',
+      'gemini-3.1-flash-live-preview',
+    ],
     {
       input: 0.75 / 1e6,
       output: 4.5 / 1e6,

@@ -98,6 +98,31 @@ describe('VertexLiveProvider', () => {
     expect(ws.close).toHaveBeenCalled();
   });
 
+  it('sends Gemini 4 Live Translate recordings to the global endpoint with an explicit stream end', async () => {
+    const provider = new VertexLiveProvider('gemini-4-live-translate', {
+      config: { generationConfig: { translationConfig: { targetLanguageCode: 'es' } } },
+    });
+    ws.respond(outputTranscript('Buenas.', { turnComplete: true }));
+    const result = await provider.callApi(
+      JSON.stringify([{ role: 'user', parts: [{ inlineData: pcm }] }]),
+    );
+    expect(WebSocket).toHaveBeenCalledWith(
+      expect.stringContaining('wss://aiplatform.googleapis.com/'),
+      expect.objectContaining({
+        headers: expect.objectContaining({ authorization: 'Bearer oauth-token' }),
+      }),
+    );
+    const [{ setup }, ...input] = ws.sent();
+    expect(setup.model).toBe(
+      'projects/adc-project/locations/global/publishers/google/models/gemini-4-live-translate',
+    );
+    expect(input).toEqual([
+      { realtimeInput: { audio: pcm } },
+      { realtimeInput: { audioStreamEnd: true } },
+    ]);
+    expect(result.output.text).toBe('Buenas.');
+  });
+
   it('uses realtime text on standard 3.8 Live', async () => {
     ws.respond(outputTranscript('Answer', { turnComplete: true }));
     const result = await new VertexLiveProvider('gemini-3.8-live', {}).callApi('Question');

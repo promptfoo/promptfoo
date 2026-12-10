@@ -472,6 +472,8 @@ describe('model selection and pricing', () => {
   });
 
   it.each([
+    ['gemini-4-live', 'provider'],
+    ['gemini-4-live-translate', 'prompt'],
     ['gemini-3.5-live-translate-preview', 'provider'],
     ['gemini-robotics-er-2-streaming-preview', 'prompt'],
   ])('rejects a %s override on the %s before dispatch', async (model, scope) => {

@@ -7,6 +7,7 @@ import { sleep } from '../../util/time';
 import { resolveProviderEnv } from '../env';
 import { getRequestTimeoutMs, parseChatPrompt, waitForPromiseWithAbort } from '../shared';
 import { GoogleAuthManager, usesVertexExpressMode } from './auth';
+import { GEMINI_4_LIVE_MODEL, isLiveTranslateModel } from './liveModels';
 import { GOOGLE_MODELS, getVertexApiHostForRegion } from './shared';
 import {
   calculateGoogleCost,
@@ -269,7 +270,8 @@ function hasSemanticInteractionInput(value: unknown): boolean {
 
 function getLiveOnlyModelRouteError(modelName: string): string | undefined {
   if (
-    modelName === 'gemini-3.5-live-translate-preview' ||
+    modelName === GEMINI_4_LIVE_MODEL ||
+    isLiveTranslateModel(modelName) ||
     modelName === 'gemini-3.5-transcribe-live' ||
     modelName.startsWith('gemini-robotics-er-2-streaming-')
   ) {

@@ -1,6 +1,6 @@
-# google-live (Gemini 3.8 Live)
+# google-live (Gemini 4 Live)
 
-Compare Gemini 3.8 Live and Extended Thinking by grading their spoken-response transcripts.
+Compare the same spoken answers from Gemini 4 Live with and without background reasoning.
 
 ## Run
 
@@ -13,6 +13,6 @@ npx promptfoo@latest eval --no-cache -j 1
 npx promptfoo@latest view
 ```
 
-Both models return audio and a transcript in `output.text`. Extended Thinking defaults to `LOW` and waits for background reasoning to finish before grading.
+Both configurations return audio and a transcript in `output.text`. The default mode completes at the end of each turn. With `thinkingLevel: LOW`, promptfoo waits for background reasoning to finish before grading the complete transcript.
 
 See the [Google Live provider docs](https://www.promptfoo.dev/docs/providers/google/#google-live-api) for audio input, multi-turn conversations, and tools.
