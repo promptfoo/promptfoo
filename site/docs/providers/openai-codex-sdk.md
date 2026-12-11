@@ -272,6 +272,7 @@ providers:
 
 Choose a model based on your eval's needs:
 
+- **GPT-6.3 Astra** (`gpt-6.3-astra`) - Use for complex coding and research if it appears in your Codex model picker.
 - **GPT-6.2 Astra** (`gpt-6.2-astra`) - Use for demanding reasoning and coding tasks.
 - **GPT-6.2 Sol** (`gpt-6.2-sol`) - Use for everyday coding and agent workflows.
 - **GPT-6 Luna** (`gpt-6-luna`) - Use for cost-sensitive, high-volume evals.
@@ -280,7 +281,7 @@ With ChatGPT sign-in, `gpt-5.4` and `gpt-5.4-mini` retired from Codex on August 
 
 If you omit `config.model`, the Codex CLI may choose an internal default model alias and the backend may resolve that alias to a different concrete model. The current Codex SDK turn payload exposed to Promptfoo includes `items`, `finalResponse`, and `usage`, but not the backend-resolved model name, so tracing and cost attribution use the requested `config.model` when present and otherwise leave `response.cost` undefined.
 
-GPT-6.2 Astra and Sol receive Standard API cost estimates when Codex reports input, output, and cache-write token counts. Batch, Flex, and Fast mode are not automatically inferred from Codex runtime settings. See the [OpenAI provider cost estimates](/docs/providers/openai#cost-estimates).
+[Cost estimates](/docs/providers/openai#cost-estimates) require input, output, and cache-write token counts. Promptfoo does not infer the service tier from Codex runtime settings.
 
 ### Mini Models
 

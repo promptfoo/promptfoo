@@ -551,9 +551,7 @@ Common use cases for caching:
 - Large context documents
 - Frequently used images
 
-Cache read and creation token counts are tracked in the response's token usage details.
-Cost estimates use the reported cache duration: five-minute writes cost 1.25 times
-the base input rate, and one-hour writes cost twice the base input rate.
+Promptfoo tracks cache reads and writes in token usage and uses the reported cache duration to estimate cost.
 
 See [Anthropic's Prompt Caching Guide](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) for more details on requirements, pricing, and best practices.
 
@@ -626,11 +624,7 @@ providers:
       effort: high
 ```
 
-Both models have a 1M-token context window, support up to 128K output tokens, and cost
-**$8 per million input tokens and $40 per million output tokens**. Cache reads cost $0.20 per
-million tokens, and promptfoo's cost estimates include cache pricing. Fast mode
-(`extra_body: { speed: fast }`) costs $16 / $80. Promptfoo applies these rates
-when Anthropic reports `usage.speed: fast`.
+Both models have a 1M-token context window and support up to 128K output tokens. Request Fast mode with `extra_body: { speed: fast }`. Promptfoo uses `usage.speed` to identify the mode Anthropic served.
 
 Promptfoo adjusts requests to these rules and logs a warning:
 
@@ -654,8 +648,7 @@ See [What's new in Claude Fable 5.2](https://platform.claude.com/docs/en/models/
 
 `claude-fable-5-1` and `claude-mythos-5-1` follow the same rules as Fable 5.2, with two
 exceptions: they also accept the `computer_20251124` tool, and on Fable 5.1 the thinking-replay
-rule applies only to accounts created on or after August 31, 2026. They cost $10 / $50 per million input / output tokens,
-with cache reads at $0.25. Mythos 5.1 requires Project Glasswing access and provider approval.
+rule applies only to accounts created on or after August 31, 2026. Mythos 5.1 requires Project Glasswing access and provider approval.
 
 ### Claude Fable 5 and Mythos 5 notes
 
@@ -667,9 +660,7 @@ Set `thinking: { type: 'adaptive', display: 'summarized' }` to include a readabl
 thinking summary; the default `display: 'omitted'` returns an empty thinking block,
 which Promptfoo excludes from the output.
 
-Both models use a 1M-token context window, support up to 128K output tokens, and are
-priced at $10 per million input tokens and $50 per million output tokens. Mythos 5
-access is limited through Project Glasswing and may require provider approval. Both model IDs are pinned.
+Both models use a 1M-token context window and support up to 128K output tokens. Mythos 5 access is limited through Project Glasswing and may require provider approval. Both model IDs are pinned.
 
 ### Claude Opus 5.5 notes
 
@@ -684,10 +675,7 @@ Its request rules match Fable 5.2's, and promptfoo adjusts requests to follow th
 - **Forced tool use and sampling controls are rejected.** Promptfoo omits `tool_choice` values
   of type `any` or `tool` (use `auto` or `none`) and all of `temperature`, `top_p`, and `top_k`.
 
-Opus 5.5 costs a flat **$4 per million input tokens and $20 per million output tokens** across
-its 1M-token context window. Cache reads cost **$0.20 per million tokens**, and promptfoo's cost
-estimates include that rate. Responses served in Anthropic's fast mode (`usage.speed: fast`) are
-estimated at its $8 / $40 rates.
+Opus 5.5 has a 1M-token context window.
 
 ```yaml title="promptfooconfig.yaml"
 providers:
@@ -721,10 +709,7 @@ handles for you:
   agentic work, then sweep downward — `low` and `medium` are unusually strong on this model
   and are the main cost and latency lever. See the [Effort Level](#effort-level) section.
 
-Opus 5 uses a 1M-token context window (both the default and the maximum) billed at a flat
-**$5 per million input / $25 per million output** — the same list rates as Opus 4.8, with no
-long-context surcharge above 200K tokens. Responses served in Anthropic's fast mode ($10 / $50,
-Claude API only) are estimated at those rates.
+Opus 5 uses its full 1M-token context window by default.
 
 ```yaml title="promptfooconfig.yaml"
 providers:
@@ -742,11 +727,7 @@ budgets to adaptive thinking. Set `thinking: { type: disabled }` with `effort: h
 or lower to disable thinking; at `xhigh` or `max`, promptfoo omits that setting.
 Unlike Opus 5.5 and Sonnet 5.5, it accepts forced `tool_choice`.
 
-Pricing depends on total input, including cache reads and writes: up to **100,000**
-input tokens costs **$0.10/$0.50 per million input/output tokens**; above that threshold,
-the entire request uses **$0.50/$2.50**. Cache reads cost 0.1 times the applicable input
-rate, and 5-minute/1-hour cache writes cost 1.25/2 times that rate. Promptfoo selects
-the tier from usage counters; explicit pricing overrides still take precedence.
+Promptfoo estimates costs from total input usage, including cache reads and writes. Explicit pricing overrides take precedence.
 
 ```yaml
 providers:
@@ -777,8 +758,7 @@ to its API requirements:
   `display: 'omitted'` those blocks are empty. Set `thinking: { type: 'adaptive', display: 'summarized' }`
   or use `between_tools` to keep that text in the output.
 
-Sonnet 5.5 costs **$2 per million input tokens and $10 per million output tokens** across its
-1M-token context window, with cache reads at $0.10 per million tokens.
+Sonnet 5.5 has a 1M-token context window.
 
 ```yaml title="promptfooconfig.yaml"
 providers:
@@ -806,7 +786,7 @@ from `low` through `max`. It does not support manual sampling controls:
   adaptive thinking. Pass `thinking: { type: 'disabled' }` to turn it off, and leave enough
   `max_tokens` headroom for thinking plus the visible response.
 
-Sonnet 5 uses a 1M-token context window billed at **$2 per million input / $10 per million output**, with no long-context surcharge above 200K tokens. Anthropic made these rates permanent on August 10, 2026, canceling the planned September increase. See [Anthropic's pricing documentation](https://platform.claude.com/docs/en/about-claude/pricing). The newer tokenizer can produce more tokens for the same text, so compare total request costs when migrating from Sonnet 4.6.
+Sonnet 5 has a 1M-token context window. Its tokenizer can produce more tokens for the same text, so compare total request costs when migrating from Sonnet 4.6.
 
 ### Claude Opus 4.8 notes
 
@@ -1260,15 +1240,12 @@ tests:
 - **Caching**: Promptfoo caches previous LLM requests by default.
 - **Token Usage Tracking**: Provides detailed information on the number of tokens used in each request, aiding in usage monitoring and optimization.
 - **Cost Calculation**: Estimates each request from its model and reported token usage.
-  For Claude 4.6 and later, U.S. inference adds 10% to token costs, including cache
-  reads and writes. The response's `usage.inference_geo` takes precedence over
-  `config.extra_body.inference_geo`. See
-  [Anthropic pricing](https://platform.claude.com/docs/en/about-claude/pricing#data-residency-pricing).
+  For Claude 4.6 and later, the estimate uses `usage.inference_geo` when available and falls back to `config.extra_body.inference_geo`. See [Anthropic pricing](https://platform.claude.com/docs/en/about-claude/pricing).
 - When Anthropic reports `usage.speed: fast`, or the model is a Microsoft Foundry fast
   deployment such as `claude-opus-5-5-fast`, promptfoo uses the fast-mode rates.
 - An explicit `inputCost` or `outputCost` replaces that direction's rate as given, with no
   fast-mode or U.S. surcharge; the other direction keeps both. A flat `cost` replaces both rates.
-- Web search adds $0.01 per search reported in `usage.server_tool_use.web_search_requests`.
+- Promptfoo includes the web searches reported in `usage.server_tool_use.web_search_requests` in the estimate.
 
 When using the Anthropic disk response cache across runs, assign each provider a distinct, non-secret `label`. Promptfoo uses that stable label to isolate cached responses without persisting API-key or OAuth-token fingerprints. Unlabeled providers receive an ephemeral per-instance namespace, which safely preserves repeated calls within a run without reusing responses across tenants or processes. Requests with custom headers bypass the disk response cache because those headers may contain tenant credentials.
 

@@ -203,6 +203,7 @@ checkContract(
     { passthrough: { callback: () => {} } },
     { passthrough: [] },
     { reasoning_effort: 'unknown' },
+    { reasoning: { experimental: { persistent: { deadline: '24h' } } } },
     { reasoning: { effort: 'unknown' } },
     { audio: { voice: { name: 'voice_123' } } },
     { prompt_cache_options: { ttl: '12h' } },
@@ -300,11 +301,16 @@ checkContract(
       tool_choice: { type: 'mcp', server_label: 'remote', name: 'lookup' },
     },
     {
+      tools: [{ type: 'clock' }],
+      reasoning: { experimental: { persistent: { deadline: '24h' } } },
+    },
+    {
       tools: [
         { type: 'web_search_2025_08_26' },
         { type: 'web_search_preview_2025_03_11' },
         { type: 'web_search', external_web_access: false, future: { keep: true } },
         { type: 'programmatic_tool_calling' },
+        { type: 'video_read', execution: 'server' },
         { type: 'code_interpreter', container: { type: 'auto', file_ids: ['id'] } },
         { type: 'file_search', vector_store_ids: ['id'], max_num_results: 5 },
         {
@@ -363,6 +369,7 @@ checkContract(
     { tools: [{ ...hosted, tunnel_id: 123 }] },
     { include: [123] },
     { access_programs: { cyber: 'unknown' } },
+    { reasoning: { experimental: { persistent: { deadline: '1h' } } } },
     { max_tokens: 32 },
     { max_completion_tokens: 32 },
     localMcp,
