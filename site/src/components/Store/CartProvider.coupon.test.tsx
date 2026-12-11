@@ -1,88 +1,68 @@
-import React from 'react';
+import { act, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, expect, it, vi } from 'vitest';
+import { renderStore } from '../../test/store';
 
-import { act, cleanup, render, screen } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createBrowserHistory, router } from '../../test/storeRouter';
-import { CartProvider, useCartContext } from './CartProvider';
-
-vi.mock('@docusaurus/router', async () => (await import('../../test/storeRouter')).router);
-
-function Coupon() {
-  const { couponCode } = useCartContext();
-  return <output aria-label="Coupon">{couponCode}</output>;
+const key = 'promptfoo_coupon_code';
+const route = () => location.pathname + location.search + location.hash;
+async function shop() {
+  const view = renderStore({ products: [] });
+  await screen.findByText('No products available.');
+  return view;
 }
-
-beforeEach(() => {
-  localStorage.clear();
-  window.history.replaceState(null, '', '/');
-});
 
 afterEach(() => {
-  cleanup();
-  vi.restoreAllMocks();
-  localStorage.clear();
-  window.history.replaceState(null, '', '/');
+  history.replaceState(null, '', '/');
 });
 
-function renderCoupon() {
-  const history = createBrowserHistory();
-  render(
-    <router.Router history={history}>
-      <CartProvider>
-        <Coupon />
-      </CartProvider>
-    </router.Router>,
-  );
-  return history;
-}
+it.each([
+  ['/store?coupon=save10#size-guide', '/store#size-guide'],
+  ['/discount-25%25/?coupon=save10', '/discount-25%25/'],
+  ['/s%2574ore/?coupon=save10', '/s%2574ore/'],
+  ['/store?coupon=save10&utm_source=mail#size-guide', '/store?utm_source=mail#size-guide'],
+])('shows the coupon and preserves the original history entry at %s', async (entry, remaining) => {
+  const state = { key: 'entry', position: 'store-entry', state: { existing: true } };
+  history.replaceState(state, '', entry);
+  const length = history.length;
+  await shop();
+  expect(screen.getByText('SAVE10')).toBeVisible();
+  expect(localStorage.getItem(key)).toBe('SAVE10');
+  expect(route()).toBe(remaining);
+  expect(history.state).toEqual(state);
+  expect(history.length).toBe(length);
+});
 
-describe('coupon URL cleanup', () => {
-  it.each([
-    ['/store?coupon=save10#size-guide', '/store#size-guide'],
-    ['/discount-25%25/?coupon=save10', '/discount-25%25/'],
-    ['/s%2574ore/?coupon=save10', '/s%2574ore/'],
-    ['/store?coupon=save10&utm_source=mail#size-guide', '/store?utm_source=mail#size-guide'],
-  ])('preserves the fragment when consuming %s on mount', (entry, expected) => {
-    const historyState = { key: 'entry', position: 'store-entry', state: { existing: true } };
-    window.history.replaceState(historyState, '', entry);
-    const historyLength = window.history.length;
-
-    renderCoupon();
-
-    expect(screen.getByLabelText('Coupon')).toHaveTextContent('SAVE10');
-    expect(localStorage.getItem('promptfoo_coupon_code')).toBe('SAVE10');
-    expect(window.location.pathname + window.location.search + window.location.hash).toBe(expected);
-    expect(window.history.state).toEqual(historyState);
-    expect(window.history.length).toBe(historyLength);
-  });
-
-  it('preserves encoded fragments and unrelated query values after client-side navigation', () => {
-    const history = renderCoupon();
-    const historyState = { position: 'new-route' };
-
-    act(() => {
-      history.push('/store?coupon=save20&campaign=summer#size%20guide', historyState);
+it('replaces the coupon after navigation, restores it on return and lets the buyer copy or dismiss it', async () => {
+  const user = userEvent.setup();
+  localStorage.setItem(key, 'SAVE10');
+  const view = await shop();
+  expect(screen.getByText('SAVE10')).toBeVisible();
+  act(() => {
+    view.history.push('/store?coupon=save20&campaign=summer#size%20guide', {
+      position: 'new-route',
     });
-
-    expect(screen.getByLabelText('Coupon')).toHaveTextContent('SAVE20');
-    // Docusaurus resets keyboard focus only for a PUSH transition.
-    expect(history.action).toBe('PUSH');
-    expect(history.location.search).toBe('?campaign=summer');
-    expect(window.location.search).toBe('?campaign=summer');
-    expect(window.location.hash).toBe('#size%20guide');
-    expect(window.history.state.state).toEqual(historyState);
   });
+  expect(screen.getByText('SAVE20')).toBeVisible();
+  expect(route()).toBe('/store?campaign=summer#size%20guide');
+  // Docusaurus resets focus only on PUSH.
+  expect(view.history.action).toBe('PUSH');
+  expect(view.history.location.search).toBe('?campaign=summer');
+  expect(history.state.state).toEqual({ position: 'new-route' });
+  view.unmount();
+  await shop();
+  await user.click(screen.getByRole('button', { name: 'Copy promo code' }));
+  expect(await navigator.clipboard.readText()).toBe('SAVE20');
+  await user.click(screen.getByRole('button', { name: 'Dismiss promo code' }));
+  expect(localStorage.getItem(key)).toBeNull();
+  expect(screen.queryByText('SAVE20')).toBeNull();
+});
 
-  it('preserves the fragment even when coupon storage is unavailable', () => {
-    window.history.replaceState(null, '', '/store?coupon=save10#size-guide');
-    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
-      throw new DOMException('Storage unavailable', 'SecurityError');
-    });
-
-    renderCoupon();
-
-    expect(screen.getByLabelText('Coupon')).toHaveTextContent('SAVE10');
-    expect(window.location.search).toBe('');
-    expect(window.location.hash).toBe('#size-guide');
+it('keeps the code available and preserves the fragment when storage rejects the coupon', async () => {
+  history.replaceState(null, '', '/store?coupon=save10#size-guide');
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    throw new DOMException('Storage unavailable', 'SecurityError');
   });
+  await shop();
+  expect(screen.getByText('SAVE10')).toBeVisible();
+  expect(route()).toBe('/store#size-guide');
 });

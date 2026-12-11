@@ -9,6 +9,7 @@
  * 2. VERTEX_API_KEY (Vertex mode only)
  * 3. GOOGLE_API_KEY (primary - Python SDK alignment)
  * 4. GEMINI_API_KEY (secondary)
+ * 5. PALM_API_KEY (legacy)
  */
 
 import { getEnvOverrides, getEnvString, getProviderEnvString } from '../../envars';
@@ -19,7 +20,7 @@ import { resolveProviderEnv } from '../env';
 import type { GoogleAuthOptions } from 'google-auth-library';
 
 import type { EnvOverrides } from '../../types/env';
-import type { CompletionOptions } from './types';
+import type { CompletionOptions, GoogleProviderConfig } from './types';
 
 // gcp-metadata emits a `MetadataLookupWarning` of the form
 // `received unexpected error = ${err.message} code = ${code}` when the optional ADC probe cannot
@@ -123,13 +124,53 @@ export interface ApiKeyResult {
   /** The resolved API key, or undefined if not found */
   apiKey: string | undefined;
   /** The source of the API key for debugging */
-  source:
-    | 'config'
-    | 'VERTEX_API_KEY'
-    | 'GOOGLE_API_KEY'
-    | 'GEMINI_API_KEY'
-    | 'PALM_API_KEY'
-    | 'none';
+  source: 'config' | 'VERTEX_API_KEY' | (typeof AI_STUDIO_API_KEYS)[number] | 'none';
+}
+
+export const AI_STUDIO_API_KEYS = ['GOOGLE_API_KEY', 'GEMINI_API_KEY', 'PALM_API_KEY'] as const;
+
+/** Keep project-scoped Vertex Interactions targets on OAuth across API changes. */
+export function usesVertexExpressMode(
+  config: GoogleProviderConfig,
+  env: EnvOverrides | undefined,
+  apiKey?: string,
+): boolean {
+  const hasOAuthConfig = Boolean(
+    config.credentials ||
+      config.keyFilename ||
+      config.googleAuthOptions?.keyFilename ||
+      config.googleAuthOptions?.keyFile ||
+      config.googleAuthOptions?.authClient ||
+      config.googleAuthOptions?.credentials,
+  );
+  const providerScopedRegion = config.region || env?.VERTEX_REGION || env?.GOOGLE_CLOUD_LOCATION;
+  const hasProviderScopedOAuthConfig = Boolean(
+    config.projectId ||
+      config.googleAuthOptions?.projectId ||
+      env?.VERTEX_PROJECT_ID ||
+      env?.GOOGLE_PROJECT_ID ||
+      env?.GOOGLE_CLOUD_PROJECT ||
+      (providerScopedRegion && providerScopedRegion !== 'global'),
+  );
+  const explicitlyRequestedExpress =
+    config.expressMode === true ||
+    Boolean(config.apiKey) ||
+    (Boolean(env?.VERTEX_API_KEY) && !hasProviderScopedOAuthConfig);
+  const effectiveRegion =
+    config.region || resolveProviderEnv(env, ['VERTEX_REGION', 'GOOGLE_CLOUD_LOCATION'])?.value;
+  const hasProjectScopedOAuthConfig = Boolean(
+    config.projectId ||
+      config.googleAuthOptions?.projectId ||
+      resolveProviderEnv(env, ['VERTEX_PROJECT_ID', 'GOOGLE_PROJECT_ID', 'GOOGLE_CLOUD_PROJECT'])
+        ?.value ||
+      (effectiveRegion && effectiveRegion !== 'global'),
+  );
+  return (
+    Boolean(apiKey) &&
+    config.expressMode !== false &&
+    !hasOAuthConfig &&
+    (explicitlyRequestedExpress || !hasProjectScopedOAuthConfig)
+  );
 }
 
 /**
@@ -150,8 +191,7 @@ export class GoogleAuthManager {
     );
   }
 
-  private static cachedHasDefaultCredentials: boolean | undefined;
-  private static pendingHasDefaultCredentials: Promise<boolean> | undefined;
+  private static adcProbe?: { keyFilename?: string; result: Promise<boolean> };
 
   /**
    * Get API key with proper priority order.
@@ -181,7 +221,7 @@ export class GoogleAuthManager {
 
     const keys = isVertexMode
       ? (['VERTEX_API_KEY', 'GOOGLE_API_KEY'] as const)
-      : (['GOOGLE_API_KEY', 'GEMINI_API_KEY', 'PALM_API_KEY'] as const);
+      : AI_STUDIO_API_KEYS;
     // Select the scope before the alias; an empty value masks that name in lower scopes.
     const masked = new Set<string>();
     for (const layer of [
@@ -570,45 +610,28 @@ export class GoogleAuthManager {
    *
    * @returns True if ADC is available
    */
-  static async hasDefaultCredentials(): Promise<boolean> {
-    if (this.cachedHasDefaultCredentials !== undefined) {
-      return this.cachedHasDefaultCredentials;
+  static async hasDefaultCredentials(env?: EnvOverrides): Promise<boolean> {
+    const keyFilename = this.getAdcFilename(env);
+    if (keyFilename !== undefined && !keyFilename.trim()) {
+      return false;
     }
-
-    if (!this.pendingHasDefaultCredentials) {
-      const probe = (async () => {
-        try {
-          await suppressExpectedGcpMetadataLookupWarning(() => this.getOAuthClient());
-          return true;
-        } catch {
-          return false;
-        }
-      })();
-      this.pendingHasDefaultCredentials = probe;
-
-      void probe
-        .then((result) => {
-          if (this.pendingHasDefaultCredentials === probe) {
-            this.cachedHasDefaultCredentials = result;
-          }
-          return result;
-        })
-        .finally(() => {
-          if (this.pendingHasDefaultCredentials === probe) {
-            this.pendingHasDefaultCredentials = undefined;
-          }
-        });
+    if (!this.adcProbe || this.adcProbe.keyFilename !== keyFilename) {
+      const result = suppressExpectedGcpMetadataLookupWarning(() =>
+        this.getOAuthClient({ keyFilename }),
+      ).then(
+        () => true,
+        () => false,
+      );
+      this.adcProbe = { keyFilename, result };
     }
-
-    return this.pendingHasDefaultCredentials;
+    return this.adcProbe.result;
   }
 
   /**
    * Clear internal auth detection caches (useful for testing).
    */
   static clearCache(): void {
-    this.cachedHasDefaultCredentials = undefined;
-    this.pendingHasDefaultCredentials = undefined;
+    this.adcProbe = undefined;
   }
 }
 
