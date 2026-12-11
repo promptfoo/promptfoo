@@ -292,12 +292,11 @@ export class XAIResponsesProvider implements ApiProvider {
   }
 
   protected getApiUrl(): string {
-    if (this.config.apiBaseUrl) {
-      return this.config.apiBaseUrl;
-    }
-    const envApiBaseUrl = resolveProviderEnv(this.env, ['XAI_API_BASE_URL'])?.value;
-    if (envApiBaseUrl) {
-      return envApiBaseUrl;
+    // Requests append `/responses`, so drop a trailing slash from a configured base URL.
+    const baseUrl =
+      this.config.apiBaseUrl || resolveProviderEnv(this.env, ['XAI_API_BASE_URL'])?.value;
+    if (baseUrl) {
+      return baseUrl.replace(/\/+$/, '');
     }
     if (this.config.region) {
       return `https://${this.config.region}.api.x.ai/v1`;
