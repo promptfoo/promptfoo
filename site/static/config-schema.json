@@ -3001,10 +3001,28 @@
           "type": "boolean"
         },
         "timeoutMs": {
-          "type": "number"
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0
+            },
+            {
+              "type": "number",
+              "const": -1
+            }
+          ]
         },
         "maxEvalTimeMs": {
-          "type": "number"
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0
+            },
+            {
+              "type": "number",
+              "const": -1
+            }
+          ]
         },
         "isRedteam": {
           "type": "boolean"
