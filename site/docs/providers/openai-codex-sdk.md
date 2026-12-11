@@ -272,6 +272,7 @@ providers:
 
 Choose a model based on your eval's needs:
 
+- **GPT-6.3 Astra** (`gpt-6.3-astra`) - Use for complex coding and research if it appears in your Codex model picker.
 - **GPT-6.2 Astra** (`gpt-6.2-astra`) - Use for demanding reasoning and coding tasks.
 - **GPT-6.2 Sol** (`gpt-6.2-sol`) - Use for everyday coding and agent workflows.
 - **GPT-6 Luna** (`gpt-6-luna`) - Use for cost-sensitive, high-volume evals.

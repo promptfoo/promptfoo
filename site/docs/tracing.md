@@ -115,20 +115,21 @@ by the grader appears in a child span. See [`is-refusal`](/docs/configuration/ex
 
 ### Example Trace Output
 
-When calling OpenAI's GPT-6 Luna through Chat Completions with `reasoning_effort: none`:
+Check `openai.api.type` to see which endpoint a shorthand provider uses. The span for `openai:gpt-4.1-mini` on OpenAI shows `responses`.
 
 ```
-Span: chat gpt-6-luna
+Span: chat gpt-4.1-mini
 ├─ gen_ai.provider.name: openai
+├─ openai.api.type: responses
 ├─ gen_ai.operation.name: chat
-├─ gen_ai.request.model: gpt-6-luna
+├─ gen_ai.request.model: gpt-4.1-mini
 ├─ gen_ai.request.max_tokens: 1000
 ├─ gen_ai.request.temperature: 0.7
 ├─ gen_ai.usage.input_tokens: 150
 ├─ gen_ai.usage.output_tokens: 85
 ├─ promptfoo.usage.total_tokens: 235
 ├─ gen_ai.response.finish_reasons: ["stop"]
-├─ promptfoo.provider.id: openai:chat:gpt-6-luna
+├─ promptfoo.provider.id: openai:gpt-4.1-mini
 └─ promptfoo.test.index: 0
 ```
 
@@ -264,6 +265,10 @@ Use trajectory assertions when your spans identify tools, commands, searches, re
 
 The three raw-span assertions accept `value.attributes` to select spans by exact attributes in addition to their name pattern. For example, `attributes: { 'gen_ai.tool.name': 'search' }` limits a count, duration, or error-rate check to the search tool even when every tool emits a span named `execute_tool`. All supplied attributes must match; missing attributes are excluded. See the [attribute-filter examples](/docs/configuration/expected-outputs/deterministic/#trace-span-count) for supported values and presence checks.
 
+Name patterns in these trace assertions and `trajectory:step-count` support `*` and `?` wildcards that also match line breaks, so multiline span names and command steps are included.
+
+For HTTP spans, `trace-error-spans` counts status codes of 400 or higher. It checks `http.response.status_code` first and falls back to `http.status_code`.
+
 ### Turn marker spans {#per-llm-turn-spans}
 
 Several first-party providers expose turn marker spans to trace assertions. Some markers correspond to internal model generations; Codex SDK and app-server markers correspond to the protocol turn exposed by those APIs. The span name and convention depend on the provider:
@@ -326,7 +331,7 @@ tracing:
   otlp:
     http:
       enabled: true # Defaults to true when an http block is present; false disables the receiver
-      # port: 4318   # Optional - defaults to 4318 (standard OTLP HTTP port)
+      # port: 4318   # Set to 0 to let the OS choose an available port.
       # host: '127.0.0.1'  # Optional - defaults to loopback
       # acceptFormats: ['json', 'protobuf']  # Optional - defaults to both
       # redactAttributes: ['tool.arguments', 'authorization']  # Replace matched values before storage
@@ -336,7 +341,7 @@ tracing:
     retentionDays: 30
 ```
 
-Omit `otlp.http` entirely if you do not want to start the built-in receiver. Tracing itself defaults to disabled unless you enable it.
+The receiver defaults to port 4318. With `port: 0`, the startup log and `/debug/status` report the assigned port. Omit `otlp.http` to run without the built-in receiver. Tracing itself defaults to disabled unless you enable it.
 
 `redactAttributes` is matched case-insensitively as a **substring** of each attribute
 key, so short patterns over-match: `token` also matches `gen_ai.usage.input_tokens`, and
@@ -608,6 +613,8 @@ Trace reads redact credential-like attribute keys such as authorization headers,
 
 Evaluation result exports and sharing also apply the eval's saved `PROMPTFOO_STRIP_*` settings to trace metadata, test variables, and Promptfoo request/response bodies. These settings do not change locally stored spans.
 
+With `--no-write` or `commandLineOptions.write: false`, Promptfoo keeps local traces in memory for assertions and exports. It skips SQLite trace storage and retention cleanup. Explicitly configured external OpenTelemetry exporters still receive spans.
+
 ### Exporting Traces
 
 Click the **Export Traces** button to download all traces for the current evaluation or test case as a JSON file. The export includes:
@@ -845,6 +852,8 @@ async function compareModels(prompt, context) {
 
 During [red team tests](/docs/red-team/), attack strategies can use application traces to adapt their next attempt based on observed model calls, tool executions, guardrails, and errors.
 
+The [guardrails assertion](/docs/configuration/expected-outputs/guardrails) reads the provider response. Trace spans cannot supply a missing required guardrail verdict.
+
 This creates a feedback loop where:
 
 1. Attack strategy sends a prompt to your application
@@ -933,6 +942,8 @@ redteam:
 Span names come from your application's instrumentation, so choose patterns that match the
 names in your traces. An explicit filter can also include an operation that Promptfoo would
 otherwise leave out.
+
+Depth-limited trace reads exclude spans whose parent chain contains a cycle while preserving unrelated valid branches. Reads without a depth limit retain these spans for inspection.
 
 ### Strategy-Specific Configuration
 

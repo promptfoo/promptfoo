@@ -130,6 +130,15 @@ describe('Bedrock Mantle routes', () => {
 });
 
 describe('Bedrock Anthropic Messages', () => {
+  it('uses the configured region for bare Haiku 4.5', async () => {
+    const model = 'anthropic.claude-haiku-4-5';
+    expect(await post(model, 'eu-west-1')).toEqual({
+      url: 'https://bedrock-mantle.eu-west-1.api.aws/anthropic/v1/messages',
+      model,
+      output: 'message',
+    });
+  });
+
   it.each([
     mythos,
     preview,

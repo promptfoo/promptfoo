@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   calculateOpenAIUsageCost,
+  extractOpenAIBillingUsage,
   type OpenAIProcessingTier,
 } from '../../../src/providers/openai/billing';
+import { getOpenAICompletionTokenDetails, getTokenUsage } from '../../../src/providers/openai/util';
 
 function catalogCost(
   model: string,
@@ -744,7 +746,31 @@ describe('mixed cache lifetimes', () => {
     },
   );
 
-  it.each(['gpt-6.2-astra', 'gpt-6.2-sol'])(
+  it.each([
+    [272_000, 2.2132],
+    [272_001, 4.406416],
+  ])(
+    'prices GPT-6.3 Astra cache reads and both write lifetimes at %i input tokens',
+    (input_tokens, standard) => {
+      const model = 'gpt-6.3-astra';
+      const usage = {
+        ...mixedCache,
+        input_tokens,
+        input_tokens_details: {
+          ...mixedCache.input_tokens_details,
+          cache_write_tokens_details: { ttl_12h_tokens: 50 },
+        },
+      };
+      expect(catalogCost(model, usage)).toBeCloseTo(standard, 10);
+      expect(catalogCost(model, usage, { serviceTier: 'fast' })).toBeCloseTo(standard * 2, 10);
+      expect(catalogCost(model, usage, { serviceTier: 'batch' })).toBeCloseTo(standard / 2, 10);
+      expect(catalogCost(model, usage, { apiUrl: eu })).toBeCloseTo(standard * 1.1, 10);
+      expect(catalogCost(model, usage, { serviceTier: 'ultrafast' })).toBeUndefined();
+      expect(catalogCost(model, usage, { completionWindow: '2h' })).toBeCloseTo(standard * 0.7, 10);
+    },
+  );
+
+  it.each(['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.3-astra'])(
     'requires explicit prices for unpublished %s rates',
     (model) => {
       for (const options of [
@@ -863,7 +889,7 @@ it.each([
   expect(catalogCost('gpt-6.1-sol', usage, { serviceTier: 'ultrafast' })).toBeCloseTo(cost, 10);
 });
 describe('background completion windows', () => {
-  it.each(['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna'])(
+  it.each(['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna'])(
     'discounts the catalog rates and preserves custom overrides for %s',
     (model) => {
       const usage = mixedCache;
@@ -893,4 +919,38 @@ describe('background completion windows', () => {
     });
     expect(catalogCost(model, usage, options)).toBe(withoutWindow);
   });
+});
+it('applies the cached-input discount to top-level cached_tokens (Moonshot-style usage)', () => {
+  // Some OpenAI-compatible APIs (e.g. Moonshot) report cached prompt tokens at
+  // the top level of usage instead of inside prompt_tokens_details. The token
+  // usage layer already surfaces them as cacheReadInputTokens; billing must
+  // discount them the same way as nested prompt_tokens_details.cached_tokens.
+  const topLevelCached = {
+    prompt_tokens: 1_000,
+    completion_tokens: 100,
+    total_tokens: 1_100,
+    cached_tokens: 800,
+  };
+  const nestedCached = {
+    prompt_tokens: 1_000,
+    completion_tokens: 100,
+    total_tokens: 1_100,
+    prompt_tokens_details: { cached_tokens: 800 },
+  };
+
+  const expected = (200 * 0.15 + 800 * 0.075 + 100 * 0.6) / 1e6;
+  expect(calculateOpenAIUsageCost('gpt-4o-mini', {}, topLevelCached)).toBeCloseTo(expected, 10);
+  expect(calculateOpenAIUsageCost('gpt-4o-mini', {}, nestedCached)).toBeCloseTo(expected, 10);
+  expect(extractOpenAIBillingUsage(topLevelCached).cachedInputTokens).toBe(800);
+});
+
+it.each([
+  [{ cached_input_tokens: 400, cached_tokens: 800 }, 400],
+  [{ prompt_tokens_details: { cached_tokens: 0 }, cached_tokens: 800 }, 0],
+])('uses the same cached count for billing and token reporting', (details, expected) => {
+  const usage = { prompt_tokens: 1000, completion_tokens: 100, ...details };
+
+  expect(extractOpenAIBillingUsage(usage).cachedInputTokens).toBe(expected);
+  expect(getTokenUsage({ usage }, false).completionDetails?.cacheReadInputTokens).toBe(expected);
+  expect(getOpenAICompletionTokenDetails(usage)?.cacheReadInputTokens ?? 0).toBe(expected);
 });
