@@ -484,6 +484,10 @@ type EnvVars = {
   VOYAGE_API_BASE_URL?: string;
   VOYAGE_API_KEY?: string;
 
+  // Vuto
+  VUTO_API_BASE_URL?: string;
+  VUTO_API_KEY?: string;
+
   // Watson X
   WATSONX_AI_APIKEY?: string;
   WATSONX_AI_AUTH_TYPE?: string;

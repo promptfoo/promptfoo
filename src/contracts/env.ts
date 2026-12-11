@@ -169,6 +169,8 @@ export const ProviderEnvOverridesSchema = z.object({
   VERTEX_REGION: z.string().optional(),
   VOYAGE_API_BASE_URL: z.string().optional(),
   VOYAGE_API_KEY: z.string().optional(),
+  VUTO_API_BASE_URL: z.string().optional(),
+  VUTO_API_KEY: z.string().optional(),
   WATSONX_AI_APIKEY: z.string().optional(),
   WATSONX_AI_AUTH_TYPE: z.string().optional(),
   WATSONX_AI_BEARER_TOKEN: z.string().optional(),
