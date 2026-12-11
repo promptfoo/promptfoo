@@ -128,6 +128,23 @@ describe('file:// var references in loaded configs', () => {
     );
   });
 
+  it('uses the declaring config root for file vars inside a nested external default', async () => {
+    const first = writeProject('first', { tests: [{ vars: { q: 'one' } }] });
+    const second = writeProject('second', { defaultTest: 'file://nested/defaults.yaml' });
+    fs.mkdirSync(path.join(second, 'nested'));
+    fs.writeFileSync(
+      path.join(second, 'nested', 'defaults.yaml'),
+      'vars:\n  doc: file://docs/a.txt\n',
+    );
+    const { config, testSuite } = await resolve({
+      config: [first, second].map((root) => path.join(root, 'promptfooconfig.json')),
+    });
+
+    for (const defaults of [config.defaultTest, testSuite.defaultTest]) {
+      expect((defaults as TestCase).vars?.doc).toBe(`file://${path.join(second, 'docs', 'a.txt')}`);
+    }
+  });
+
   it("pins the file vars in a scenario test file of another config's directory", async () => {
     const first = writeProject('first', {
       scenarios: [{ config: [{}], tests: 'file://scenario-tests.yaml' }],

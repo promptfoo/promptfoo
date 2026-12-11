@@ -20,6 +20,9 @@ function HistoryPageContent({ showDatasetColumn = true }: HistoryPageProps) {
       setError(null);
       try {
         const response = await callApi('/history');
+        if (!response.ok) {
+          throw new Error(`Server error (${response.status})`);
+        }
         const data = await response.json();
 
         if (data?.data) {

@@ -8,7 +8,6 @@ import dedent from 'dedent';
 import { globSync } from 'glob/raw';
 import Clone from 'rfdc';
 import { z } from 'zod';
-import { readAssertions } from '../../assertions/index';
 import { validateAssertions } from '../../assertions/validateAssertions';
 import cliState from '../../cliState';
 import { getEnvBool, isCI, isTemplateProcessEnvDisabled } from '../../envars';
@@ -18,6 +17,7 @@ import { readPrompts } from '../../prompts/index';
 import { loadApiProviders, resolveProviderConfigs } from '../../providers/index';
 import telemetry from '../../telemetry';
 import {
+  type Assertion,
   type CommandLineOptions,
   CommandLineOptionsSchema,
   EvaluateOptionsSchema,
@@ -35,13 +35,17 @@ import {
   UnifiedConfigSchema,
 } from '../../types/index';
 import { isApiProvider } from '../../types/providers';
-import { maybeLoadFromExternalFile, pathExists } from '../../util/file';
+import { localFilePath, maybeLoadFromExternalFile, pathExists } from '../../util/file';
 import { isJavascriptFile } from '../../util/fileExtensions';
 import { readFilters, renderEnvOnlyInObject } from '../../util/index';
 import invariant from '../../util/invariant';
 import { PromptSchema } from '../../validators/prompts';
 import { filterPrompts } from '../eval/filterPrompts';
-import { filterProviderConfigs, getProviderIdAndLabel } from '../eval/filterProviders';
+import {
+  excludedProviderIdentities,
+  filterProviderConfigs,
+  getProviderIdAndLabel,
+} from '../eval/filterProviders';
 import { filterTests } from '../eval/filterTests';
 import { promptfooCommand } from '../promptfooCommand';
 import { preserveTracingCredentialReferences } from '../sanitizer';
@@ -565,7 +569,7 @@ function resolveReferenceFromDirectory(directory: string, reference: string): st
     return reference;
   }
   const prefix = reference.startsWith('file://') ? 'file://' : '';
-  return prefix + path.resolve(directory, reference.slice(prefix.length));
+  return prefix + path.resolve(directory, localFilePath(reference));
 }
 
 async function readTestSources(
@@ -599,9 +603,12 @@ async function readTestSources(
 }
 
 /** Combines declarative config and keeps each test source's directory for loading and watch. */
-async function prepareCombinedConfig(
-  configPaths: string[],
-): Promise<{ config: UnifiedConfig; testSources: TestSource[]; promptBasePaths: string[] }> {
+async function prepareCombinedConfig(configPaths: string[]): Promise<{
+  config: UnifiedConfig;
+  testSources: TestSource[];
+  promptBasePaths: string[];
+  defaultTestBasePath?: string;
+}> {
   const configSources: { config: UnifiedConfig; basePath: string }[] = [];
   for (const configPath of configPaths) {
     const resolvedPath = path.resolve(process.cwd(), configPath);
@@ -876,6 +883,8 @@ async function prepareCombinedConfig(
     }
   }
 
+  // External defaults use the declaring config root, even when the file is nested.
+  let defaultTestBasePath: string | undefined;
   // Combine all configs into a single UnifiedConfig
   const combinedConfig: UnifiedConfig = {
     tags: configs.reduce((prev, curr) => ({ ...prev, ...curr.tags }), {}),
@@ -889,7 +898,8 @@ async function prepareCombinedConfig(
       const { config: curr, basePath } = source;
       // The last file default wins; inline defaults only merge when no file was selected.
       if (typeof curr.defaultTest === 'string') {
-        return makeTestAbsolute(basePath, curr.defaultTest) as string;
+        defaultTestBasePath = basePath;
+        return resolveConfigPath(basePath, curr.defaultTest);
       }
       // If prev is already a string (file reference), keep it
       if (typeof prev === 'string') {
@@ -952,6 +962,7 @@ async function prepareCombinedConfig(
 
   return {
     config: combinedConfig,
+    defaultTestBasePath,
     promptBasePaths: (Array.isArray(prompts) ? prompts : Object.keys(prompts)).map(
       (prompt) => promptBasePaths.get(prompt as string | Prompt) ?? configSources[0].basePath,
     ),
@@ -960,6 +971,18 @@ async function prepareCombinedConfig(
       basePath,
     })),
   };
+}
+
+async function readAssertions(filePath: string): Promise<Assertion[]> {
+  try {
+    const assertions = loadYaml(await fsPromises.readFile(filePath, 'utf-8')) as Assertion[];
+    if (!Array.isArray(assertions) || assertions[0]?.type === undefined) {
+      throw new Error('Assertions file must be an array of assertion objects');
+    }
+    return assertions;
+  } catch (err) {
+    throw new Error(`Failed to read assertions from ${filePath}:\n${err}`);
+  }
 }
 
 /**
@@ -981,13 +1004,15 @@ export async function resolveConfigs(
   let fileConfig: Partial<UnifiedConfig> = {};
   let testSources: TestSource[] | undefined;
   let promptBasePaths: string[] | undefined;
+  let defaultTestBasePath: string | undefined;
   let defaultConfig = _defaultConfig;
   const configPaths = cmdObj.config;
   let promptReferenceSources: PromptReferenceSource[] = [];
   if (configPaths) {
     const prepared = await prepareCombinedConfig(configPaths);
-    fileConfig = prepared.config;
     promptBasePaths = prepared.promptBasePaths;
+    defaultTestBasePath = prepared.defaultTestBasePath;
+    fileConfig = prepared.config;
     testSources = cmdObj.tests || cmdObj.vars || cmdObj.assertions ? [] : prepared.testSources;
     promptReferenceSources = await readPromptReferenceSources(configPaths);
     // The user has provided a config file, so we do not want to use the default config.
@@ -1004,6 +1029,7 @@ export async function resolveConfigs(
           type,
           testSources,
           promptBasePaths,
+          defaultTestBasePath,
         ),
       ),
     ),
@@ -1041,6 +1067,7 @@ async function resolveLoadedConfig(
   type?: 'DatasetGeneration' | 'AssertionGeneration',
   testSources?: TestSource[],
   promptBasePaths?: string[],
+  defaultTestBasePath?: string,
 ) {
   const configPaths = cmdObj.config;
   // Standalone assertion mode
@@ -1052,25 +1079,15 @@ async function resolveLoadedConfig(
       throw new ConfigResolutionError('You must provide --model-outputs when using --assertions');
     }
     const modelOutputs = JSON.parse(
-      await fsPromises.readFile(path.join(process.cwd(), cmdObj.modelOutputs), 'utf8'),
+      await fsPromises.readFile(path.resolve(cmdObj.modelOutputs), 'utf8'),
     ) as string[] | { output: string; tags?: string[] }[];
     const assertions = await readAssertions(cmdObj.assertions);
     fileConfig.prompts = ['{{output}}'];
     fileConfig.providers = ['echo'];
-    fileConfig.tests = modelOutputs.map((output) => {
-      if (typeof output === 'string') {
-        return {
-          vars: {
-            output,
-          },
-          assert: assertions,
-        };
-      }
+    fileConfig.tests = modelOutputs.map((entry) => {
+      const { output, tags } = typeof entry === 'string' ? { output: entry } : entry;
       return {
-        vars: {
-          output: output.output,
-          ...(output.tags === undefined ? {} : { tags: output.tags.join(', ') }),
-        },
+        vars: { output, ...(tags === undefined ? {} : { tags: tags.join(', ') }) },
         assert: assertions,
       };
     });
@@ -1113,6 +1130,9 @@ async function resolveLoadedConfig(
         }
       : authoredTracing;
 
+  const outputPath = fileConfig.outputPath || defaultConfig.outputPath;
+  const hasOutputPath = Array.isArray(outputPath) ? outputPath.some(Boolean) : Boolean(outputPath);
+
   const config: Omit<UnifiedConfig, 'commandLineOptions'> = {
     basePath,
     tags: fileConfig.tags || defaultConfig.tags,
@@ -1126,7 +1146,8 @@ async function resolveLoadedConfig(
       ? false
       : (fileConfig.sharing ?? defaultConfig.sharing),
     derivedMetrics: fileConfig.derivedMetrics || defaultConfig.derivedMetrics,
-    outputPath: cmdObj.output || fileConfig.outputPath || defaultConfig.outputPath,
+    outputPath:
+      cmdObj.output ?? (hasOutputPath ? outputPath : (commandLineOptions?.output ?? outputPath)),
     extensions: [
       ...(cmdObj.extension || []),
       ...(fileConfig.extensions || defaultConfig.extensions || []),
@@ -1187,7 +1208,13 @@ async function resolveLoadedConfig(
   const runtimeEnv = stringifyEnvValues(config.env);
 
   config.defaultTest = processedDefaultTest
-    ? await readTestConfig(processedDefaultTest, basePath, true, runtimeEnv)
+    ? await readTestConfig(
+        processedDefaultTest,
+        defaultTestBasePath ?? basePath,
+        true,
+        runtimeEnv,
+        basePath,
+      )
     : undefined;
   const parsedDefaultTest = config.defaultTest
     ? await readTest(clone(config.defaultTest), basePath, true, runtimeEnv)
@@ -1210,7 +1237,12 @@ async function resolveLoadedConfig(
   // Filter providers BEFORE instantiation to avoid loading providers that won't be used.
   // Filtering on resolved configs allows matching by provider id/label from file-based providers.
   const filterOption = cmdObj.filterProviders || cmdObj.filterTargets;
-  const filteredProviderConfigs = filterProviderConfigs(cliFilteredProviderConfigs, filterOption);
+  const excluded: ReturnType<typeof getProviderIdAndLabel>[] = [];
+  const filteredProviderConfigs = filterProviderConfigs(
+    cliFilteredProviderConfigs,
+    filterOption,
+    excluded,
+  );
 
   if (
     filterOption &&
@@ -1250,6 +1282,9 @@ async function resolveLoadedConfig(
     env: runtimeEnv,
     basePath,
   });
+  if (excluded.length) {
+    excludedProviderIdentities.set(parsedProviders, excluded);
+  }
   const testConfigs = await readTestSources(
     testSources?.length
       ? testSources

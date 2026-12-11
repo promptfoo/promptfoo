@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 import { escape as escapeGlob, hasMagic } from 'glob/raw';
+import { localFilePath } from './functions/loadFunction';
 
 import type { TestCase } from '../types/index';
 
@@ -38,7 +39,7 @@ export function mapVarFileReferences(
 
 /** Pin a file var while escaping only the directory injected into an authored glob. */
 export function pinVarFileReference(reference: string, basePath: string): string {
-  const filePath = reference.slice('file://'.length);
+  const filePath = localFilePath(reference);
   const resolved = path.resolve(basePath, filePath);
   if (
     fs.existsSync(resolved) ||

@@ -339,12 +339,30 @@ function parseLocalCsv(fileContent: string, delimiter: string, relaxQuotes: bool
     bom: true,
     delimiter,
     relax_quotes: relaxQuotes,
+    skip_empty_lines: true,
   });
 }
 
 async function readLocalCsvRows(resolvedVarsPath: string): Promise<CsvRow[]> {
-  const fileContent = await fsPromises.readFile(resolvedVarsPath, 'utf-8');
-  return parseCsvRows(fileContent);
+  const fileBytes = await fsPromises.readFile(resolvedVarsPath);
+  return parseCsvRows(decodeUtf8CsvFile(fileBytes, resolvedVarsPath));
+}
+
+/**
+ * Decodes a local CSV test file as strict UTF-8.
+ *
+ * Decoding with the 'utf-8' encoding name replaces invalid bytes with U+FFFD, so a CSV saved in
+ * a legacy code page (Excel's default "CSV (Comma delimited)" on Windows) would load as corrupted
+ * text whose assertions still match.
+ */
+function decodeUtf8CsvFile(fileBytes: Uint8Array, filePath: string): string {
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(fileBytes);
+  } catch {
+    throw new Error(
+      `CSV test file ${filePath} is not valid UTF-8. Save it with UTF-8 encoding (in Excel: "CSV UTF-8 (Comma delimited)"), or use the .xlsx file directly.`,
+    );
+  }
 }
 
 function parseCsvRows(fileContent: string): CsvRow[] {
@@ -412,7 +430,10 @@ function parseJsonOrThrow(text: string, context: string): unknown {
 /** Parse the non-empty lines of a JSONL file into raw test cases. */
 function parseJsonlLines(fileContent: string, filePath: string): TestCase[] {
   const rows: TestCase[] = [];
-  for (const [lineIndex, line] of fileContent.split('\n').entries()) {
+  for (const [lineIndex, line] of fileContent
+    .replace(/^\uFEFF/, '')
+    .split('\n')
+    .entries()) {
     if (!line.trim()) {
       continue;
     }
@@ -462,15 +483,53 @@ export async function readTest(
   );
 }
 
+function prepareRowForSuite(row: TestCase, pinTo?: string): TestCase {
+  if (isRemoteTestCase(row)) {
+    return row;
+  }
+  const vars = mapVarFileReferences(row.vars, (value) => {
+    const reference = renderEnvOnlyInObject(value);
+    return pinTo === undefined ? reference : pinVarFileReference(reference, pinTo);
+  });
+  const providerId = typeof row.provider === 'string' ? row.provider : row.provider?.id;
+  // Provider construction happens later from the suite directory, so retain this
+  // row's origin unless an imported file already supplied a more specific one.
+  if (
+    pinTo !== undefined &&
+    typeof providerId === 'string' &&
+    !isApiProvider(row.provider) &&
+    !row.metadata?.__promptfoo?.providerBasePath
+  ) {
+    return {
+      ...row,
+      vars,
+      metadata: {
+        ...row.metadata,
+        __promptfoo: {
+          ...row.metadata?.__promptfoo,
+          providerBasePath: path.resolve(pinTo),
+        },
+      },
+    };
+  }
+  return vars === row.vars ? row : { ...row, vars };
+}
+
 /** Read a replayable test row without constructing its provider. */
 export async function readTestConfig(
   test: string | TestCaseWithVarsFile,
   basePath: string = cliState.basePath || '',
   isDefaultTest: boolean = false,
   env: EnvOverrides | undefined = cliState.env,
+  suiteBasePath: string = basePath,
 ): Promise<TestCase> {
   return cliState.withBasePath(basePath, () =>
-    cliState.withEnv(env, () => readTestWithEnv(test, basePath, isDefaultTest, env, false)),
+    cliState.withEnv(env, async () => {
+      const row = await readTestWithEnv(test, basePath, isDefaultTest, env, false);
+      return path.resolve(basePath) === path.resolve(suiteBasePath)
+        ? row
+        : prepareRowForSuite(row, basePath);
+    }),
   );
 }
 
@@ -703,7 +762,7 @@ async function loadTestsFromGlobWithEnv(
     } else if (testFile.endsWith('.json')) {
       const fileContent = await fsPromises.readFile(testFile, 'utf8');
       const rawContent = parseJsonOrThrow(
-        fileContent,
+        fileContent.replace(/^\uFEFF/, ''),
         `Failed to parse JSON test file ${testFile}`,
       );
       testCases = maybeLoadConfigFromExternalFile(rawContent) as TestCase[];
@@ -764,37 +823,7 @@ export async function readTestConfigs(
     cliState.withEnv(env, async () => {
       const rows = await readTestsWithEnv(tests, basePath, env, false, testsBasePath);
       const pinTo = path.resolve(basePath) === path.resolve(suiteBasePath) ? undefined : basePath;
-      return rows.map((row) => {
-        if (isRemoteTestCase(row)) {
-          return row;
-        }
-        const vars = mapVarFileReferences(row.vars, (value) => {
-          const reference = renderEnvOnlyInObject(value);
-          return pinTo === undefined ? reference : pinVarFileReference(reference, pinTo);
-        });
-        const providerId = typeof row.provider === 'string' ? row.provider : row.provider?.id;
-        // Provider construction happens later from the suite directory, so retain this
-        // row's origin unless an imported file already supplied a more specific one.
-        if (
-          pinTo !== undefined &&
-          typeof providerId === 'string' &&
-          !isApiProvider(row.provider) &&
-          !row.metadata?.__promptfoo?.providerBasePath
-        ) {
-          return {
-            ...row,
-            vars,
-            metadata: {
-              ...row.metadata,
-              __promptfoo: {
-                ...row.metadata?.__promptfoo,
-                providerBasePath: path.resolve(basePath),
-              },
-            },
-          };
-        }
-        return vars === row.vars ? row : { ...row, vars };
-      });
+      return rows.map((row) => prepareRowForSuite(row, pinTo));
     }),
   );
 }
@@ -1028,7 +1057,7 @@ function collectNestedFileReferences(
     const raw = fs.readFileSync(testsFile, 'utf-8');
     const parsed =
       ext === 'json'
-        ? JSON.parse(raw)
+        ? JSON.parse(raw.replace(/^\uFEFF/, ''))
         : ext === 'jsonl'
           ? parseJsonlLines(raw, testsFile)
           : loadYaml(raw);

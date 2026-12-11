@@ -4,6 +4,7 @@ import deepEqual from 'fast-deep-equal';
 import cliState from '../cliState';
 import logger from '../logger';
 import { type EvaluateResult, type TestCase } from '../types';
+import { localFilePath } from './functions/loadFunction';
 import { providerToIdentifier } from './provider';
 import { mapVarFileReferences } from './varFileReferences';
 
@@ -134,8 +135,7 @@ export function resultIsForTestCase(result: EvaluateResult, testCase: TestCase):
   const normalizeFileVars = (vars: Vars | undefined) =>
     mapVarFileReferences(
       vars,
-      (reference) =>
-        `file://${path.resolve(cliState.basePath || '', reference.slice('file://'.length))}`,
+      (reference) => `file://${path.resolve(cliState.basePath || '', localFilePath(reference))}`,
     );
   const doVarsMatch =
     varsMatch(testVars, resultVars) ||
