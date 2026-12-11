@@ -1,11 +1,11 @@
 import { z } from 'zod';
+import { GEMINI_4_MODELS } from './shared';
 
 import type { GoogleProviderConfig } from './types';
 
 /** Text models enabled for per-request API selection on both Google services. */
 export const PREFER_INTERACTIONS_MODELS = new Set([
-  'gemini-4-argon',
-  'gemini-4-hydrogen',
+  ...GEMINI_4_MODELS.map(({ id }) => id),
   'gemini-3.8-flash',
 ]);
 
@@ -25,8 +25,11 @@ export const AI_STUDIO_INTERACTIONS_TEXT_MODELS = new Set([
 ]);
 export const VERTEX_INTERACTIONS_MODELS = new Set([
   ...SHARED_INTERACTIONS_MODELS,
+  'gemini-4-carbon-cyber-permissive',
+  'gemini-4-neon-cyber-permissive',
   'gemini-3.7-flash',
   'gemini-3.5-flash',
+  'gemini-omni-1.2-flash',
   'gemini-omni-flash-preview',
   'gemini-omni-1.1-flash-preview',
 ]);
