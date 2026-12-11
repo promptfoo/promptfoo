@@ -1,6 +1,8 @@
-import { TraceFlags, trace } from '@opentelemetry/api';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { INVALID_SPAN_CONTEXT, TraceFlags, trace } from '@opentelemetry/api';
+import { afterEach, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
+import { runDbMigrations } from '../../src/migrate';
+import Eval from '../../src/models/eval';
 import {
   getConfiguredTracingEndpoint,
   getConfiguredTracingExport,
@@ -10,222 +12,149 @@ import {
   isActiveTracingExport,
   waitForNativeTraceExport,
 } from '../../src/providers/tracing';
-import * as traceStore from '../../src/tracing/store';
+import { getTraceStore } from '../../src/tracing/store';
 import { createOtlpOptions } from '../factories/literalFixtures';
 
-describe('provider tracing integration', () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-    cliState.setActiveOtlpReceiver();
-  });
+import type { ConfiguredTracingExport } from '../../src/providers/tracing';
 
-  it('does not enable SDK telemetry without an active span', () => {
-    vi.spyOn(trace, 'getActiveSpan').mockReturnValue(undefined);
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  vi.useRealTimers();
+  cliState.setActiveOtlpReceiver();
+});
 
-    expect(hasActiveTracingSpan()).toBe(false);
-  });
-
-  it('ignores invalid active spans when deciding whether to enable SDK telemetry', () => {
-    vi.spyOn(trace, 'getActiveSpan').mockReturnValue(
-      trace.wrapSpanContext({
-        traceId: '00000000000000000000000000000000',
-        spanId: '0000000000000000',
-        traceFlags: TraceFlags.NONE,
-      }),
-    );
-
-    expect(hasActiveTracingSpan()).toBe(false);
-  });
-
-  it('recognizes usable parent spans for native SDK telemetry', () => {
-    vi.spyOn(trace, 'getActiveSpan').mockReturnValue(
-      trace.wrapSpanContext({
-        traceId: '0123456789abcdef0123456789abcdef',
-        spanId: '0123456789abcdef',
-        traceFlags: TraceFlags.SAMPLED,
-      }),
-    );
-
-    expect(hasActiveTracingSpan()).toBe(true);
-  });
-
-  it('distinguishes an explicitly configured receiver from the default collector', () => {
-    expect(getConfiguredTracingEndpoint()).toBeUndefined();
-    expect(getTracingEndpoint()).toBe('http://127.0.0.1:4318');
-  });
-
-  it('uses the receiver scoped to the current evaluation', async () => {
-    await cliState.withRequestTracingConfig(
-      { enabled: true, otlp: { http: { enabled: true, host: '127.0.0.2', port: 14318 } } },
-      async () => {
-        expect(getConfiguredTracingEndpoint()).toBe('http://127.0.0.2:14318');
-        expect(getTracingEndpoint()).toBe('http://127.0.0.2:14318');
-      },
-    );
-
-    expect(getConfiguredTracingEndpoint()).toBeUndefined();
-  });
-
-  it('uses the active shared receiver when another evaluation requests different settings', async () => {
-    cliState.setActiveOtlpReceiver({
-      host: '127.0.0.2',
-      port: 14318,
-      acceptFormats: ['protobuf'],
-    });
-
-    await cliState.withRequestTracingConfig(
-      {
-        enabled: true,
-        otlp: {
-          http: { enabled: true, host: '127.0.0.3', port: 24318, acceptFormats: ['json'] },
-        },
-      },
-      async () => {
-        expect(getConfiguredTracingExport()).toEqual({
-          endpoint: 'http://127.0.0.2:14318',
-          format: 'protobuf',
-        });
-      },
-    );
-  });
-
-  it('uses the default receiver host when an evaluation omits it', async () => {
-    await cliState.withRequestTracingConfig(
-      { enabled: true, otlp: { http: { enabled: true, port: 4318 } } },
-      async () => {
-        expect(getConfiguredTracingEndpoint()).toBe('http://127.0.0.1:4318');
-      },
-    );
-  });
-
-  it('does not expose disabled HTTP receivers as configured export destinations', async () => {
-    await cliState.withRequestTracingConfig(
-      { enabled: true, otlp: { http: { enabled: false, port: 4318 } } },
-      async () => {
-        expect(getConfiguredTracingEndpoint()).toBeUndefined();
-        expect(getConfiguredTracingExport()).toBeUndefined();
-      },
-    );
-  });
-
-  it('selects protobuf for receivers that do not accept JSON', async () => {
-    await cliState.withRequestTracingConfig(
-      {
-        enabled: true,
-        otlp: { http: { enabled: true, port: 14318, acceptFormats: ['protobuf'] } },
-      },
-      async () => {
-        expect(getConfiguredTracingExport()).toEqual({
-          endpoint: 'http://127.0.0.1:14318',
-          format: 'protobuf',
-        });
-      },
-    );
-  });
-
-  it('prefers JSON when receivers accept both export formats', async () => {
-    await cliState.withRequestTracingConfig(
-      {
-        enabled: true,
-        otlp: { http: { enabled: true, port: 4318, acceptFormats: ['protobuf', 'json'] } },
-      },
-      async () => {
-        expect(getConfiguredTracingExport()).toEqual({
-          endpoint: 'http://127.0.0.1:4318',
-          format: 'json',
-        });
-      },
-    );
-  });
-
-  it.each(['::1', '[::1]'])('formats IPv6 receiver host %s as a valid URL', async (host) => {
-    await cliState.withRequestTracingConfig(
-      { enabled: true, otlp: { http: { enabled: true, host, port: 14318 } } },
-      async () => {
-        expect(getConfiguredTracingEndpoint()).toBe('http://[::1]:14318');
-      },
-    );
-  });
-
-  it('recognizes only supported exports to the current evaluation receiver', async () => {
-    cliState.setActiveOtlpReceiver({
-      host: '::1',
-      port: 14318,
-      acceptFormats: ['protobuf'],
-    });
-
-    await cliState.withRequestTracingConfig(
-      {
-        enabled: true,
-        otlp: { http: { enabled: true, host: '::1', port: 14318 } },
-      },
-      async () => {
-        expect(isActiveTracingExport('http://[::1]:14318', 'http/protobuf')).toBe(true);
-        expect(isActiveTracingExport('http://[::1]:14318/v1/traces', 'http/protobuf')).toBe(true);
-        expect(isActiveTracingExport('http://[::1]:14318', 'http/json')).toBe(false);
-        expect(isActiveTracingExport('https://collector.example.com', 'http/protobuf')).toBe(false);
-        expect(isActiveTracingExport('http://[::1]:14318/custom-traces', 'http/protobuf')).toBe(
-          false,
-        );
-      },
-    );
-  });
-
-  it('does not borrow another evaluation receiver without owning a lease', () => {
-    cliState.setActiveOtlpReceiver(createOtlpOptions());
-
-    expect(isActiveTracingExport('http://127.0.0.1:4318', 'http/json')).toBe(false);
-  });
-
-  it.each(['http://localhost:4318', 'http://127.0.0.1:4318/', 'http://127.0.0.1:4318/v1/traces/'])(
-    'recognizes equivalent local receiver endpoint %s',
-    async (endpoint) => {
-      cliState.setActiveOtlpReceiver(createOtlpOptions());
-
-      await cliState.withRequestTracingConfig(
-        { enabled: true, otlp: { http: { enabled: true, port: 4318 } } },
-        async () => {
-          expect(isActiveTracingExport(endpoint, 'http/json')).toBe(true);
-        },
-      );
-    },
+it('enables SDK telemetry for a valid active parent', () => {
+  const active = vi.spyOn(trace, 'getActiveSpan');
+  active.mockReturnValue(undefined);
+  expect(hasActiveTracingSpan()).toBe(false);
+  active.mockReturnValue(trace.wrapSpanContext(INVALID_SPAN_CONTEXT));
+  expect(hasActiveTracingSpan()).toBe(false);
+  active.mockReturnValue(
+    trace.wrapSpanContext({
+      traceId: '0123456789abcdef0123456789abcdef',
+      spanId: '0123456789abcdef',
+      traceFlags: TraceFlags.SAMPLED,
+    }),
   );
+  expect(hasActiveTracingSpan()).toBe(true);
+});
 
-  it('waits until subprocess spans are stored under the provider span', async () => {
-    const getTrace = vi
-      .fn()
-      .mockResolvedValueOnce({ spans: [{ spanId: 'wrapper', parentSpanId: undefined }] })
-      .mockResolvedValueOnce({ spans: [{ spanId: 'native', parentSpanId: 'provider-span' }] });
-    vi.spyOn(traceStore, 'getTraceStore').mockReturnValue({
-      getTrace,
-    } as unknown as ReturnType<typeof traceStore.getTraceStore>);
+const http = { enabled: true, port: 14318 };
+type Receiver = typeof http & {
+  host?: string;
+  acceptFormats?: ConfiguredTracingExport['format'][];
+};
+function withReceiver<T>(receiver: Receiver, read: () => T) {
+  return cliState.withRequestTracingConfig({ enabled: true, otlp: { http: receiver } }, async () =>
+    read(),
+  );
+}
 
-    await expect(
-      waitForNativeTraceExport('trace-id', 'provider-span', {
-        OTEL_TRACES_EXPORT_INTERVAL: '10',
-        OTEL_EXPORTER_OTLP_TRACES_TIMEOUT: '100',
-      }),
-    ).resolves.toBe(true);
-    expect(getTrace).toHaveBeenCalledTimes(2);
+it('uses the configured endpoint inside an evaluation and the default collector after it ends', async () => {
+  await withReceiver({ ...http, host: '127.0.0.2' }, () => {
+    expect(getConfiguredTracingEndpoint()).toBe('http://127.0.0.2:14318');
+    expect(getTracingEndpoint()).toBe('http://127.0.0.2:14318');
   });
+  expect(getConfiguredTracingEndpoint()).toBeUndefined();
+  expect(getTracingEndpoint()).toBe('http://127.0.0.1:4318');
+});
 
-  it('times out when no native spans reach the receiver', async () => {
-    vi.spyOn(traceStore, 'getTraceStore').mockReturnValue({
-      getTrace: vi.fn().mockResolvedValue({ spans: [] }),
-    } as unknown as ReturnType<typeof traceStore.getTraceStore>);
+it('defaults the host to loopback and prefers JSON when both formats are available', async () => {
+  const both = await withReceiver(
+    { ...http, acceptFormats: ['protobuf', 'json'] },
+    getConfiguredTracingExport,
+  );
+  expect(both).toEqual({ endpoint: 'http://127.0.0.1:14318', format: 'json' });
+});
 
-    await expect(
-      waitForNativeTraceExport('trace-id', 'provider-span', {
-        OTEL_TRACES_EXPORT_INTERVAL: '1',
-        OTEL_EXPORTER_OTLP_TRACES_TIMEOUT: '1',
-      }),
-    ).resolves.toBe(false);
+it('exposes a port 0 receiver only after it has a bound port', async () => {
+  await withReceiver({ ...http, port: 0 }, () => {
+    expect(getConfiguredTracingExport()).toBeUndefined();
+    cliState.setActiveOtlpReceiver({
+      host: '127.0.0.1',
+      port: 49321,
+      acceptFormats: ['json', 'protobuf'],
+    });
+    expect(getConfiguredTracingEndpoint()).toBe('http://127.0.0.1:49321');
   });
+});
 
-  it('uses the same service name as the Promptfoo OpenTelemetry configuration', () => {
-    vi.stubEnv('PROMPTFOO_OTEL_SERVICE_NAME', 'support-agent-evals');
+it.each(['::1', '[::1]'])('brackets IPv6 host %s once', async (host) => {
+  expect(await withReceiver({ ...http, host }, getConfiguredTracingEndpoint)).toBe(
+    'http://[::1]:14318',
+  );
+});
 
-    expect(getTracingServiceName()).toBe('support-agent-evals');
+it('requires an evaluation lease before using a shared receiver', async () => {
+  cliState.setActiveOtlpReceiver(createOtlpOptions());
+  const isActive = () => isActiveTracingExport('http://127.0.0.1:4318', 'http/json');
+  expect(isActive()).toBe(false);
+  await withReceiver({ ...http, enabled: false }, () => {
+    expect(getConfiguredTracingExport()).toBeUndefined();
+    expect(isActive()).toBe(false);
   });
+  await withReceiver(http, () => {
+    expect(isActiveTracingExport('http://localhost:4318', 'http/json')).toBe(true);
+    expect(isActiveTracingExport('http://127.0.0.1:4318/', 'http/json')).toBe(true);
+    expect(isActiveTracingExport('http://127.0.0.1:4318/v1/traces/', 'http/json')).toBe(true);
+  });
+});
+
+it('selects the running receiver and suppresses spans only for supported exports to it', async () => {
+  cliState.setActiveOtlpReceiver({ host: '::1', port: 24318, acceptFormats: ['protobuf'] });
+  const endpoint = 'http://[::1]:24318';
+  await withReceiver({ ...http, host: '127.0.0.3', acceptFormats: ['json'] }, () => {
+    expect(getConfiguredTracingExport()).toEqual({ endpoint, format: 'protobuf' });
+    expect(isActiveTracingExport(endpoint, 'http/protobuf')).toBe(true);
+    expect(isActiveTracingExport(endpoint + '/v1/traces', 'http/protobuf')).toBe(true);
+    expect(isActiveTracingExport(endpoint, 'http/json')).toBe(false);
+    for (const other of [
+      'https://[::1]:24318',
+      'http://[::1]:14318',
+      'http://collector.example.com:24318',
+      endpoint + '/custom-traces',
+    ]) {
+      expect(isActiveTracingExport(other, 'http/protobuf'), other).toBe(false);
+    }
+  });
+});
+
+it('waits until the requested trace contains a child of the provider span', async () => {
+  await runDbMigrations();
+  const evaluation = await Eval.create({}, []);
+  const store = getTraceStore();
+  const traceId = 'evaluation';
+  await store.createTrace({ traceId, evaluationId: evaluation.id, testCaseId: 'case' });
+  const span = { spanId: 'provider', name: 'provider', startTime: 100 };
+  await store.addSpans(traceId, [span]);
+
+  vi.useFakeTimers();
+  const env = { OTEL_TRACES_EXPORT_INTERVAL: '100', OTEL_EXPORTER_OTLP_TRACES_TIMEOUT: '100' };
+  const received = vi.fn();
+  const waiting = waitForNativeTraceExport(traceId, 'provider', env).then(received);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(received).not.toHaveBeenCalled();
+  await store.addSpans(traceId, [{ ...span, spanId: 'native', parentSpanId: 'provider' }]);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(received).toHaveBeenCalledWith(true);
+  await waiting;
+});
+
+it('times out when the receiver has no native span', async () => {
+  vi.spyOn(getTraceStore(), 'getTrace').mockResolvedValue(null);
+  vi.useFakeTimers();
+  const received = vi.fn();
+  const waiting = waitForNativeTraceExport('trace', 'provider', {
+    OTEL_TRACES_EXPORT_INTERVAL: '10',
+    OTEL_EXPORTER_OTLP_TRACES_TIMEOUT: '20',
+  }).then(received);
+  await vi.advanceTimersByTimeAsync(30);
+  expect(received).toHaveBeenCalledWith(false);
+  await waiting;
+});
+
+it('groups native spans with the configured service', () => {
+  vi.stubEnv('PROMPTFOO_OTEL_SERVICE_NAME', 'support-agent-evals');
+  expect(getTracingServiceName()).toBe('support-agent-evals');
 });
