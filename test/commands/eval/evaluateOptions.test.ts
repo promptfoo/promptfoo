@@ -129,6 +129,25 @@ it('carries file runtime defaults into the evaluation and expands repeats', asyn
   expect(await outputs(record)).toHaveLength(3);
 });
 
+it.each([
+  [7500, 1000, 7500],
+  [undefined, 1000, 1000],
+  [undefined, 0, 0],
+  [undefined, undefined, 30000],
+] as const)(
+  'resolves the caller timeout %s before the configured value %s',
+  async (timeoutMs, configured, expected) => {
+    const record = await run(
+      { evaluateOptions: { timeoutMs: configured } },
+      { write: false },
+      { eventSource: 'mcp', timeoutMs, defaultTimeoutMs: 30000 },
+    );
+    expect(record.runtimeOptions?.timeoutMs).toBe(expected);
+    expect(record.runtimeOptions).not.toHaveProperty('defaultTimeoutMs');
+    expect(await outputs(record)).toHaveLength(1);
+  },
+);
+
 it('reports instability and its interval alongside a group with a cache hit and an error', async () => {
   const info = vi.spyOn(logger, 'info');
   vi.spyOn(EchoProvider.prototype, 'callApi').mockImplementation(async (input, context) => {

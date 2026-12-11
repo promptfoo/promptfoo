@@ -942,7 +942,7 @@ describe('watch mode', () => {
     expect(target.mock.calls.map(([prompt]) => prompt)).toEqual(['after edit']);
   });
 
-  it('keeps overlapping watch runs tied to their own config, options and outputs', async () => {
+  it.each([undefined, 999])('isolates watch reloads with caller timeout %s', async (caller) => {
     const { change } = observeWatch();
     const output = (name: string) => path.join(directory, name + '.json');
     function edit(name: string, timeoutMs?: number) {
@@ -995,7 +995,7 @@ describe('watch mode', () => {
     await run(
       { watch: true, config: [config], grader: 'file://grader.js' },
       {},
-      { timeoutMs: 999 },
+      { timeoutMs: caller, defaultTimeoutMs: 999 },
     );
     const started = createDeferred<void>();
     const release = createDeferred<void>();
@@ -1035,7 +1035,7 @@ describe('watch mode', () => {
       expect(row.gradingResult.componentResults).toMatchObject([
         { pass: true, score: 0.5, reason: 'graded by ' + name },
       ]);
-      expect(timeout.error).toContain(`timed out after ${timeoutMs}ms`);
+      expect(timeout.error).toContain(`timed out after ${caller ?? timeoutMs}ms`);
       expect(row.response.output).toBe(stripped ? '[output stripped]' : 'hello');
       expect(row.vars).toEqual(stripped ? {} : { name });
       expect(row.metadata).toEqual(stripped ? {} : expect.objectContaining({ name }));
