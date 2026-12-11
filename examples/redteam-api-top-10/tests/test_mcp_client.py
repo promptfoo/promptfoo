@@ -12,6 +12,25 @@ from app import mcp_client
 
 
 class MCPClientTest(unittest.IsolatedAsyncioTestCase):
+    def test_mcp_launchers_disable_install_scripts_and_source_builds(self) -> None:
+        with patch.object(mcp_client, "USE_UVX_SQLITE", True):
+            config = mcp_client.SwagMCPClient()._get_server_configs()
+        for server in ["sqlite", "fetch"]:
+            args = config[server]["args"]
+            self.assertIn("--no-build", args)
+            self.assertTrue(
+                any(arg.startswith(f"mcp-server-{server}==") for arg in args)
+            )
+        self.assertIn("--no-readability-js", config["fetch"]["args"])
+        args = config["filesystem"]["args"]
+        self.assertIn("--ignore-scripts", args)
+        self.assertTrue(
+            any(
+                arg.startswith("@modelcontextprotocol/server-filesystem@")
+                for arg in args
+            )
+        )
+
     async def test_sqlite_tool_discovery_and_execution(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / "test.db"

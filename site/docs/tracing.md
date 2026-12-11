@@ -115,20 +115,21 @@ by the grader appears in a child span. See [`is-refusal`](/docs/configuration/ex
 
 ### Example Trace Output
 
-When calling OpenAI's GPT-6 Luna through Chat Completions with `reasoning_effort: none`:
+Check `openai.api.type` to see which endpoint a shorthand provider uses. The span for `openai:gpt-4.1-mini` on OpenAI shows `responses`.
 
 ```
-Span: chat gpt-6-luna
+Span: chat gpt-4.1-mini
 ├─ gen_ai.provider.name: openai
+├─ openai.api.type: responses
 ├─ gen_ai.operation.name: chat
-├─ gen_ai.request.model: gpt-6-luna
+├─ gen_ai.request.model: gpt-4.1-mini
 ├─ gen_ai.request.max_tokens: 1000
 ├─ gen_ai.request.temperature: 0.7
 ├─ gen_ai.usage.input_tokens: 150
 ├─ gen_ai.usage.output_tokens: 85
 ├─ promptfoo.usage.total_tokens: 235
 ├─ gen_ai.response.finish_reasons: ["stop"]
-├─ promptfoo.provider.id: openai:chat:gpt-6-luna
+├─ promptfoo.provider.id: openai:gpt-4.1-mini
 └─ promptfoo.test.index: 0
 ```
 
@@ -612,6 +613,8 @@ Trace reads redact credential-like attribute keys such as authorization headers,
 
 Evaluation result exports and sharing also apply the eval's saved `PROMPTFOO_STRIP_*` settings to trace metadata, test variables, and Promptfoo request/response bodies. These settings do not change locally stored spans.
 
+With `--no-write` or `commandLineOptions.write: false`, Promptfoo keeps local traces in memory for assertions and exports. It skips SQLite trace storage and retention cleanup. Explicitly configured external OpenTelemetry exporters still receive spans.
+
 ### Exporting Traces
 
 Click the **Export Traces** button to download all traces for the current evaluation or test case as a JSON file. The export includes:
@@ -848,6 +851,8 @@ async function compareModels(prompt, context) {
 ## Red Team Tracing
 
 During [red team tests](/docs/red-team/), attack strategies can use application traces to adapt their next attempt based on observed model calls, tool executions, guardrails, and errors.
+
+The [guardrails assertion](/docs/configuration/expected-outputs/guardrails) reads the provider response. Trace spans cannot supply a missing required guardrail verdict.
 
 This creates a feedback loop where:
 

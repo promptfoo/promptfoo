@@ -96,7 +96,9 @@ These IDs select the same provider:
 
 A model in the ID takes precedence over the provider's `config.model`. To compare models, add one provider entry per model.
 
-Check [Codex model availability](https://learn.chatgpt.com/docs/models) for your account. For repeatable comparisons, specify a model and reasoning effort. Try `gpt-6.2-sol` for everyday coding, `gpt-6.2-astra` for demanding tasks, or `gpt-6-luna` for lower cost. If you omit the model, Codex's configured default can change between runs.
+Check [Codex model availability](https://learn.chatgpt.com/docs/models) for your account. For repeatable comparisons, specify a model and reasoning effort. If you omit the model, Codex's configured default can change between runs.
+
+Try `gpt-6.2-sol` for everyday coding, `gpt-6.2-astra` for demanding tasks, or `gpt-6-luna` for lower cost. If your Codex model picker lists `gpt-6.3-astra`, try it for complex coding and research.
 
 ```yaml
 providers:

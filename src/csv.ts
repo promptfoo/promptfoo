@@ -121,7 +121,6 @@ export function assertionFromString(expected: string): Assertion {
       type === 'context-relevance' ||
       type === 'cost' ||
       type === 'latency' ||
-      type === 'levenshtein' ||
       type === 'perplexity-score' ||
       type === 'perplexity' ||
       type === 'rouge-l' ||
@@ -298,7 +297,12 @@ export function testCaseFromCsvRow(row: CsvRow): TestCase {
         );
       }
     } else {
-      vars[key] = value;
+      Object.defineProperty(vars, key, {
+        value,
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
     }
   }
 

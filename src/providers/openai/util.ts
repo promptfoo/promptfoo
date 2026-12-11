@@ -603,7 +603,7 @@ const OPENAI_CHAT_AND_RETIRED_MODELS: OpenAIModelInfo[] = [
     input: 1.75 / 1e6,
     output: 14 / 1e6,
   }),
-  ...modelsWithCost(['gpt-6.2-astra'], {
+  ...modelsWithCost(['gpt-6.2-astra', 'gpt-6.3-astra'], {
     input: 8 / 1e6,
     output: 40 / 1e6,
     longContext: {
@@ -1857,12 +1857,53 @@ function transcriptionModelsWithCost(
   return ids.map((id) => ({ id, cost: { ...cost } }));
 }
 
-export function flattenResponseTool<T>(tool: T): T | Record<string, unknown> {
+function flattenTool<T>(
+  tool: T,
+  migratedKind?: 'definition' | 'choice',
+): T | Record<string, unknown> {
   const record = getRecord(tool);
-  const definition = getRecord(record?.function);
-  if (record?.type !== 'function' || !definition) {
+  if (migratedKind === 'choice' && record?.type === 'allowed_tools') {
+    const { allowed_tools, ...rest } = record;
+    const allowed = getRecord(allowed_tools);
+    if (Array.isArray(allowed?.tools)) {
+      return {
+        ...rest,
+        ...allowed,
+        tools: allowed.tools.map((choice) => flattenTool(choice, 'choice')),
+      };
+    }
+  }
+  if (record?.type !== 'function' && !(migratedKind && record?.type === 'custom')) {
     return tool;
   }
-  const { function: _definition, ...rest } = record;
-  return { ...rest, ...definition };
+  const { [record.type]: nested, ...rest } = record;
+  const definition = getRecord(nested);
+  if (!definition) {
+    return tool;
+  }
+  const flattened = { ...rest, ...definition };
+  // Chat function parameters are optional unless the schema explicitly opts into strict mode.
+  if (record.type === 'function' && migratedKind === 'definition') {
+    flattened.strict ??= false;
+  }
+  return flattened;
+}
+
+export function flattenResponseTool<T>(tool: T) {
+  return flattenTool(tool);
+}
+
+export function getResponseToolFields(
+  fields: { tools?: unknown; tool_choice?: unknown },
+  fromChat = false,
+) {
+  const { tools, tool_choice } = fields;
+  return {
+    ...(Array.isArray(tools) && {
+      tools: tools.map((tool) => flattenTool(tool, fromChat ? 'definition' : undefined)),
+    }),
+    ...(tool_choice
+      ? { tool_choice: flattenTool(tool_choice, fromChat ? 'choice' : undefined) }
+      : {}),
+  };
 }
