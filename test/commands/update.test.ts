@@ -2,6 +2,7 @@ import { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { updateCommand } from '../../src/commands/update';
 import logger from '../../src/logger';
+import { updatePromptfoo } from '../../src/updates';
 import { getInstallationInfo, getUpdateMessage } from '../../src/updates/installationInfo';
 import { runNpmUpdate } from '../../src/updates/updateCommandUtils';
 import { mockProcessEnv } from '../util/utils';
@@ -34,7 +35,7 @@ afterEach(() => {
 });
 async function run(args: string[], env: NodeJS.ProcessEnv = {}) {
   const program = new Command();
-  updateCommand(program, env);
+  updateCommand(program, (options) => updatePromptfoo(options, env));
   await program.parseAsync(['node', 'promptfoo', 'update', ...args]);
 }
 

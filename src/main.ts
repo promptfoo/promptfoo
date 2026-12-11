@@ -45,8 +45,7 @@ import { redteamGenerateCommand } from './redteam/commands/generate';
 import { pluginsCommand as redteamPluginsCommand } from './redteam/commands/plugins';
 import { redteamRunCommand } from './redteam/commands/run';
 import { ServerError } from './server/errors';
-import { checkForUpdates } from './updates';
-import { getInitialProcessEnvironment } from './updates/initialProcessEnvironment';
+import { checkForUpdates, updatePromptfoo } from './updates';
 import { loadDefaultConfig } from './util/config/default';
 import { ConfigResolutionError, logConfigResolutionError } from './util/config/load';
 import { printErrorInformation } from './util/errors/index';
@@ -54,7 +53,6 @@ import { formatLibsqlBindingErrorMessage } from './util/libsqlBindingErrors';
 import { VERSION } from './version';
 
 async function main() {
-  const startupEnvironment = getInitialProcessEnvironment();
   const argv = process.argv.slice(2);
   setupEnvFilesFromArgv(argv);
   initializeRunLogging();
@@ -102,7 +100,7 @@ async function main() {
   modelScanCommand(program);
   optimizeCommand(program, defaultConfig, defaultConfigPath);
   setupRetryCommand(program);
-  updateCommand(program, startupEnvironment);
+  updateCommand(program, updatePromptfoo);
   validateCommand(program, defaultConfig, defaultConfigPath);
   void showCommand(program);
 

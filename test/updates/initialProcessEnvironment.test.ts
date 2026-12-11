@@ -27,3 +27,16 @@ it('captures launch settings before importing environment-file configuration', a
   snapshot.PROMPTFOO_DISABLE_UPDATE = 'false';
   expect(getInitialProcessEnvironment().PROMPTFOO_DISABLE_UPDATE).toBe('true');
 });
+
+it.each([
+  ['--env-file', 'update', 'eval'],
+  ['eval', '--filter-pattern', 'update'],
+])('does not keep a launch snapshot when update is an argument: %j', async (...argv) => {
+  vi.resetModules();
+  vi.spyOn(process, 'argv', 'get').mockReturnValue(['node', 'promptfoo', ...argv]);
+  restoreEnvironment = mockProcessEnv({ PROMPTFOO_DISABLE_UPDATE: 'true' });
+  const { getInitialProcessEnvironment } = await import(
+    '../../src/updates/initialProcessEnvironment'
+  );
+  expect(Object.keys(getInitialProcessEnvironment())).toEqual([]);
+});

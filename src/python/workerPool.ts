@@ -32,7 +32,11 @@ export class PythonWorkerPool {
       return;
     }
 
-    // Validate worker count
+    // Validate before interpreter lookup or allocation: NaN would create an empty
+    // pool, and Infinity would never finish the worker-construction loop.
+    if (!Number.isSafeInteger(this.workerCount)) {
+      throw new Error(`Worker count must be a positive safe integer (got ${this.workerCount}).`);
+    }
     if (this.workerCount < 1) {
       throw new Error(`Invalid worker count: ${this.workerCount}. Must be at least 1.`);
     }

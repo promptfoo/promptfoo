@@ -70,9 +70,16 @@ export class AzureRealtimeProvider extends AzureGenericProvider {
         ? (getProviderEnvString(this.env, promptConfig.apiKeyEnvar) ??
           getEnvString(promptConfig.apiKeyEnvar as EnvVarKey))
         : undefined);
+    const promptEndpoint =
+      promptConfig?.apiBaseUrl !== undefined || promptConfig?.apiHost !== undefined;
+    if (promptEndpoint && !promptApiKey?.trim()) {
+      throwConfigurationError(
+        'A prompt-level Azure realtime endpoint requires its own apiKey or apiKeyEnvar.',
+      );
+    }
     const effectiveApiKey = promptApiKey ?? this.getApiKey();
 
-    if (promptApiKey) {
+    if (promptApiKey && !promptEndpoint) {
       // A prompt-level API key can stand in for provider credentials, but keep a trace of
       // provider-auth failures so a later rejection isn't a dead end for debugging.
       await this.ensureInitialized().catch((err) => {
@@ -81,7 +88,7 @@ export class AzureRealtimeProvider extends AzureGenericProvider {
           { error: err instanceof Error ? err.message : String(err) },
         );
       });
-    } else {
+    } else if (!promptEndpoint) {
       await this.ensureInitialized();
     }
 
@@ -124,8 +131,9 @@ export class AzureRealtimeProvider extends AzureGenericProvider {
       azureApiKeyAuth: Boolean(effectiveApiKey),
       maintainContext: hasConversationId && (effectiveConfig.maintainContext ?? true),
       headers: {
-        ...inheritedAuthHeaders,
-        ...effectiveConfig.headers,
+        // Custom headers can carry credentials under arbitrary names.
+        ...(!promptEndpoint && inheritedAuthHeaders),
+        ...(promptEndpoint ? promptConfig?.headers : effectiveConfig.headers),
         ...(effectiveApiKey ? { 'api-key': effectiveApiKey } : {}),
       },
     };

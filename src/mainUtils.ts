@@ -8,6 +8,7 @@ import { closeDbIfOpen } from './database/index';
 import logger, { closeLogger, setLogLevel } from './logger';
 import { providerRegistry } from './providers/providerRegistry';
 import telemetry from './telemetry';
+import { getRequestedCommand } from './updates/initialProcessEnvironment';
 import { clearAgentCache } from './util/fetch/index';
 import { setupEnv } from './util/index';
 import type { Command } from 'commander';
@@ -100,26 +101,6 @@ export function setupEnvFilesFromArgv(argv: string[] = process.argv.slice(2)): v
   }
 
   telemetry.initialize();
-}
-
-function getRequestedCommand(argv: string[]): string | undefined {
-  for (let index = 0; index < argv.length; index++) {
-    const arg = argv[index];
-    if (arg === '--') {
-      return argv[index + 1];
-    }
-    if (arg === '--env-file' || arg === '--env-path') {
-      index++;
-    } else if (
-      !/^-[v]+$/.test(arg) &&
-      arg !== '--verbose' &&
-      !arg.startsWith('--env-file=') &&
-      !arg.startsWith('--env-path=')
-    ) {
-      return arg;
-    }
-  }
-  return undefined;
 }
 
 export function shouldSkipDefaultConfigLoading(argv: string[] = process.argv.slice(2)): boolean {
