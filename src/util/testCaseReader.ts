@@ -20,6 +20,7 @@ import { runPython } from '../python/pythonUtils';
 import telemetry from '../telemetry';
 import { isApiProvider } from '../types/providers';
 import { parseAzureBlobUri, readAzureBlobText, sanitizeAzureBlobUriForError } from './azureBlob';
+import { expandAssertionList } from './expandAssertionFileRefs';
 import { maybeLoadConfigFromExternalFile } from './file';
 import { isJavascriptFile } from './fileExtensions';
 import { renderEnvOnlyInObject } from './render';
@@ -27,9 +28,11 @@ import { getExcelWorkbookPath, parseXlsxFile } from './xlsx';
 import { loadYaml } from './yamlLoad';
 
 import type {
+  AssertionOrSet,
   CsvRow,
   EnvOverrides,
   ProviderOptions,
+  Scenario,
   TestCase,
   TestCaseWithVarsFile,
   TestSuiteConfig,
@@ -211,7 +214,10 @@ async function readLocalStandaloneTestsFile(
     telemetry.record('feature_used', {
       feature: 'js tests file',
     });
-    return readJavascriptTestCases(pathWithoutFunction, maybeFunctionName, finalConfig);
+    return expandTestCaseAssertionFileRefs(
+      await readJavascriptTestCases(pathWithoutFunction, maybeFunctionName, finalConfig),
+      path.dirname(pathWithoutFunction),
+    );
   }
   if (getExcelWorkbookPath(pathWithoutFunction)) {
     telemetry.record('feature_used', {
@@ -223,7 +229,10 @@ async function readLocalStandaloneTestsFile(
     telemetry.record('feature_used', {
       feature: 'python tests file',
     });
-    return readPythonTestCases(pathWithoutFunction, maybeFunctionName, finalConfig);
+    return expandTestCaseAssertionFileRefs(
+      await readPythonTestCases(pathWithoutFunction, maybeFunctionName, finalConfig),
+      path.dirname(pathWithoutFunction),
+    );
   }
 
   if (fileExtension === 'csv') {
@@ -236,13 +245,19 @@ async function readLocalStandaloneTestsFile(
     telemetry.record('feature_used', {
       feature: 'json tests file',
     });
-    return readJsonTestCases(resolvedVarsPath);
+    return expandTestCaseAssertionFileRefs(
+      await readJsonTestCases(resolvedVarsPath),
+      path.dirname(resolvedVarsPath),
+    );
   }
   if (fileExtension === 'jsonl') {
     telemetry.record('feature_used', {
       feature: 'jsonl tests file',
     });
-    return readJsonlTestCases(resolvedVarsPath);
+    return expandTestCaseAssertionFileRefs(
+      await readJsonlTestCases(resolvedVarsPath),
+      path.dirname(resolvedVarsPath),
+    );
   }
   if (fileExtension === 'yaml' || fileExtension === 'yml') {
     telemetry.record('feature_used', {
@@ -458,6 +473,77 @@ function parseYamlTestCases(fileContent: string): TestCase[] {
   return testCases.map(withDefaultDescription);
 }
 
+/**
+ * Walk a raw test-case payload (parsed from YAML) and expand any
+ * `file://*.yaml|json` include entries inside `assert` arrays in place,
+ * anchored at `baseDir`. Called BEFORE `maybeLoadConfigFromExternalFile`
+ * so the generic loader does not preload assertion-include files with the
+ * wrong base directory.
+ */
+async function preExpandAssertionsInRawContent(raw: unknown, baseDir: string): Promise<void> {
+  if (!raw) {
+    return;
+  }
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      await preExpandAssertionsInRawContent(item, baseDir);
+    }
+    return;
+  }
+  if (typeof raw !== 'object') {
+    return;
+  }
+  const rawObj = raw as Record<string, unknown>;
+  if (Array.isArray(rawObj.assert)) {
+    const expanded = await expandAssertionList(rawObj.assert, { baseDir });
+    if (expanded) {
+      rawObj.assert = expanded;
+    }
+  }
+}
+
+export async function expandAssertionFileRefs(
+  assertions: AssertionOrSet[] | undefined,
+  { baseDir = cliState.basePath ?? process.cwd() }: { baseDir?: string } = {},
+) {
+  return (await expandAssertionList(assertions, { baseDir })) as AssertionOrSet[] | undefined;
+}
+
+export async function expandInlineAssertionIncludes<T>(value: T, baseDir?: string): Promise<T> {
+  if (!value || typeof value !== 'object') {
+    return value;
+  }
+  const assertions = (value as { assert?: unknown }).assert;
+  if (!Array.isArray(assertions)) {
+    return value;
+  }
+  const assert = await expandAssertionFileRefs(assertions as AssertionOrSet[], { baseDir });
+  return (assert ? { ...value, assert } : value) as T;
+}
+
+export async function expandScenarioAssertionIncludes(
+  scenario: Scenario,
+  baseDir?: string,
+): Promise<Scenario> {
+  return {
+    ...scenario,
+    ...(Array.isArray(scenario.config) && {
+      config: await Promise.all(
+        scenario.config.map((row) => expandInlineAssertionIncludes(row, baseDir)),
+      ),
+    }),
+    ...(Array.isArray(scenario.tests) && {
+      tests: await Promise.all(
+        scenario.tests.map((row) => expandInlineAssertionIncludes(row, baseDir)),
+      ),
+    }),
+  };
+}
+
+function expandTestCaseAssertionFileRefs(testCases: TestCase[], baseDir: string) {
+  return Promise.all(testCases.map((test) => expandInlineAssertionIncludes(test, baseDir)));
+}
+
 async function loadTestWithVars(
   testCase: TestCaseWithVarsFile,
   testBasePath: string,
@@ -532,10 +618,25 @@ async function readTestWithEnv(
     const testFilePath = path.resolve(sourceBasePath, test);
     effectiveBasePath = path.dirname(testFilePath);
     const rawContent = loadYaml(await fsPromises.readFile(testFilePath, 'utf-8'));
+    // Expand `file://*.yaml|json` assertion includes BEFORE the generic loader
+    // preloads them (which would happen with the wrong baseDir).
+    await preExpandAssertionsInRawContent(rawContent, effectiveBasePath);
     const rawTestCase = maybeLoadConfigFromExternalFile(rawContent) as TestCaseWithVarsFile;
     testCase = await loadTestWithVars(rawTestCase, effectiveBasePath);
   } else {
     testCase = await loadTestWithVars(test, sourceBasePath);
+  }
+
+  // Expand `file://*.yaml|json` include entries in the assertion list using
+  // the test file's directory as the base for relative refs. For inline tests
+  // this is a no-op (pre-expansion above already handled file-backed ones).
+  if (testCase.assert) {
+    const expandedAssert = await expandAssertionFileRefs(testCase.assert, {
+      baseDir: effectiveBasePath,
+    });
+    if (expandedAssert) {
+      testCase.assert = expandedAssert;
+    }
   }
 
   const providerId =
@@ -716,11 +817,13 @@ async function loadTestsFromGlobWithEnv(
       testCases = await readStandaloneTestsFile(testFile, basePath);
     } else if (testFile.endsWith('.yaml') || testFile.endsWith('.yml')) {
       const rawContent = loadYaml(await fsPromises.readFile(testFile, 'utf-8'));
+      await preExpandAssertionsInRawContent(rawContent, path.dirname(testFile));
       testCases = maybeLoadConfigFromExternalFile(rawContent) as TestCase[];
       testCases = await _deref(testCases, testFile);
     } else if (testFile.endsWith('.jsonl')) {
       const fileContent = await fsPromises.readFile(testFile, 'utf-8');
       const rawCases = parseJsonlLines(fileContent, testFile);
+      await preExpandAssertionsInRawContent(rawCases, path.dirname(testFile));
       testCases = maybeLoadConfigFromExternalFile(rawCases) as TestCase[];
       testCases = await _deref(testCases, testFile);
     } else if (testFile.endsWith('.json')) {
@@ -729,6 +832,7 @@ async function loadTestsFromGlobWithEnv(
         fileContent.replace(/^\uFEFF/, ''),
         `Failed to parse JSON test file ${testFile}`,
       );
+      await preExpandAssertionsInRawContent(rawContent, path.dirname(testFile));
       testCases = maybeLoadConfigFromExternalFile(rawContent) as TestCase[];
       testCases = await _deref(testCases, testFile);
     } else {

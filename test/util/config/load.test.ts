@@ -11,6 +11,7 @@ import Eval from '../../../src/models/eval';
 import { withCloudProviderResolver } from '../../../src/util/cloud';
 import {
   ConfigResolutionError,
+  combineConfigs,
   logConfigResolutionError,
   maybeReadConfig,
   readConfig,
@@ -1004,4 +1005,33 @@ it('isolates an empty runtime scenario list from its authored and saved configs'
   testSuite.scenarios!.push({ config: [], tests: [] });
   expect(authored.scenarios).toEqual([]);
   expect(config.scenarios).toEqual([]);
+});
+
+it('expands test and scenario assertions from each declaring directory', async () => {
+  const files = ['a', 'b'].map((name) => {
+    const base = path.join(directory, name);
+    fs.mkdirSync(base);
+    fs.writeFileSync(
+      path.join(base, 'checks.json'),
+      JSON.stringify([{ type: 'equals', value: name }]),
+    );
+    const row = { assert: [{ value: 'file://checks.json' }] };
+    const file = path.join(base, 'config.json');
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        providers: ['echo'],
+        prompts: ['hi'],
+        tests: [row],
+        scenarios: [{ config: [row], tests: [row] }],
+      }),
+    );
+    return file;
+  });
+  const combined = await combineConfigs(files);
+  const expected = ['a', 'b'].map((value) => ({ assert: [{ type: 'equals', value }] }));
+  expect(combined.tests).toMatchObject(expected);
+  expect(combined.scenarios).toMatchObject(
+    expected.map((row) => ({ config: [row], tests: [row] })),
+  );
 });

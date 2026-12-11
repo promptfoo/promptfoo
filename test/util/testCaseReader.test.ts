@@ -558,3 +558,20 @@ describe('remote tests', () => {
     await expect(result).rejects.not.toThrow('SECRETSIG');
   });
 });
+
+it.each(['json', 'jsonl', 'cjs'])(
+  'expands included assertions relative to the %s test file',
+  async (ext) => {
+    const dir = createTempDir();
+    onTestFinished(() => removeTempDir(dir));
+    fs.mkdirSync(path.join(dir, 'cases'));
+    fs.writeFileSync(path.join(dir, 'cases', 'checks.yaml'), '- type: contains\n  value: expected');
+    const row = JSON.stringify({ assert: [{ value: 'file://checks.yaml' }] });
+    const name = 'cases/tests.' + ext;
+    const data =
+      ext === 'jsonl' ? row : (ext === 'cjs' ? 'module.exports = () => ' : '') + '[' + row + ']';
+    fs.writeFileSync(path.join(dir, name), data);
+    const tests = await readTests(name, dir);
+    expect(tests[0].assert).toEqual([{ type: 'contains', value: 'expected' }]);
+  },
+);
