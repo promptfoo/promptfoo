@@ -12,6 +12,8 @@ import { sha256 } from '../util/createHash';
 import { pathExists } from '../util/file';
 import { safeJsonStringify } from '../util/json';
 import { parseProviderScript } from './scriptBasedProvider';
+import { sanitizeScriptContext } from './scriptContext';
+import { buildScriptArgs } from './scriptResult';
 
 import type {
   ApiProvider,
@@ -79,13 +81,20 @@ export class GolangProvider implements ApiProvider {
     logger.debug(`Found module root at ${moduleRoot}`);
     logger.debug(`Computing file hash for script ${absPath}`);
     const fileHash = sha256(await fs.readFile(absPath, 'utf-8'));
-    const cacheKey = `golang:${this.scriptPath}:${apiType}:${fileHash}:${prompt}:${JSON.stringify(
-      this.options,
-    )}:${JSON.stringify(context?.vars)}`;
+    const {
+      value: scriptContext,
+      vars,
+      usesCustomSerialization,
+    } = sanitizeScriptContext('GolangProvider', context);
+    const cacheKey = usesCustomSerialization
+      ? undefined
+      : `golang:${this.scriptPath}:${apiType}:${fileHash}:${prompt}:${JSON.stringify(
+          this.options,
+        )}:${JSON.stringify(vars)}`;
     const cache = await getCache();
     let cachedResult;
 
-    if (isCacheEnabled()) {
+    if (cacheKey !== undefined && isCacheEnabled()) {
       cachedResult = (await cache.get(cacheKey)) as string;
     }
 
@@ -94,17 +103,7 @@ export class GolangProvider implements ApiProvider {
       logger.debug(`Returning cached ${apiType} result for script ${absPath}`);
       return { ...JSON.parse(cachedResult), cached: true };
     } else {
-      if (context) {
-        // Remove properties not useful in Golang and non-serializable objects
-        // These can contain circular references (e.g., Timeout objects) that break JSON serialization
-        delete context.getCache;
-        delete context.logger;
-        delete context.filters; // NunjucksFilterMap contains functions
-        delete context.originalProvider; // ApiProvider object with methods
-      }
-
-      const args =
-        apiType === 'call_api' ? [prompt, this.options, context] : [prompt, this.options];
+      const args = buildScriptArgs(apiType, prompt, this.options, scriptContext);
       const jsonArgs = safeJsonStringify(args) || '[]';
       logger.debug(`Running Golang script ${absPath} with scriptPath ${this.scriptPath}`);
       const functionName = this.functionName || apiType;
@@ -208,7 +207,7 @@ export class GolangProvider implements ApiProvider {
         abortSignal?.throwIfAborted();
         const result = JSON.parse(stdout);
 
-        if (isCacheEnabled() && !('error' in result)) {
+        if (cacheKey !== undefined && isCacheEnabled() && !('error' in result)) {
           await cache.set(cacheKey, JSON.stringify(result));
         }
         return result;

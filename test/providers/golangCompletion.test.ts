@@ -13,6 +13,8 @@ import { GolangProvider } from '../../src/providers/golangCompletion';
 import * as files from '../../src/util/file';
 import { createTempDir, removeTempDir } from '../util/utils';
 
+import type { CallApiContextParams } from '../../src/types/providers';
+
 type Execute = (
   file: string,
   args: string[],
@@ -111,6 +113,54 @@ describe('GolangProvider', () => {
       named.callApi(prompt, context),
     );
     expect(result).toEqual({ output: 'answer' });
+  });
+
+  it.each([false, true])('preserves reused caller context (frozen: %s)', async (frozen) => {
+    const originalProvider = { id: () => 'original', callApi: vi.fn() };
+    Object.assign(originalProvider, { self: originalProvider });
+    const context: CallApiContextParams = {
+      prompt: { raw: 'hello', label: 'greeting' },
+      vars: { name: 'Ada' },
+      evaluationId: 'context-eval',
+      getCache: vi.fn(),
+      logger: { debug: vi.fn() } as unknown as CallApiContextParams['logger'],
+      filters: { upper: (value: string) => value.toUpperCase() },
+      originalProvider,
+    };
+    context.test = { metadata: { context } };
+    const originalContext = { ...context };
+    if (frozen) {
+      Object.freeze(context);
+    }
+
+    for (const prompt of ['first turn', 'second turn']) {
+      await expect(provider.callApi(prompt, context)).resolves.toEqual({ output: 'answer' });
+      expect(Object.keys(context)).toEqual(Object.keys(originalContext));
+      for (const key of [
+        'prompt',
+        'vars',
+        'evaluationId',
+        'getCache',
+        'logger',
+        'filters',
+        'originalProvider',
+        'test',
+      ] as const) {
+        expect(context[key]).toBe(originalContext[key]);
+      }
+    }
+    const executions = execute.mock.calls.filter(([command]) =>
+      /golang_wrapper(?:\.exe)?$/.test(command),
+    );
+    expect(executions).toHaveLength(2);
+    for (const [, args] of executions) {
+      expect(JSON.parse(args[2])[2]).toEqual({
+        prompt: context.prompt,
+        vars: context.vars,
+        evaluationId: 'context-eval',
+        test: { metadata: {} },
+      });
+    }
   });
 
   it('keeps script arguments out of logs and execution errors', async () => {

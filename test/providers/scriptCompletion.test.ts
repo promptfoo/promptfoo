@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { getCache, isCacheEnabled } from '../../src/cache';
 import cliState from '../../src/cliState';
+import { winstonLogger } from '../../src/logger';
 import { loadApiProvider } from '../../src/providers';
 import { ScriptCompletionProvider } from '../../src/providers/scriptCompletion';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../util/utils';
@@ -110,5 +111,51 @@ it('skips caching a command with no hashable file', async () => {
   const target = new ScriptCompletionProvider('node -e "console.log(process.pid)"');
   const first = await target.callApi(prompt);
   expect(first.output).toMatch(/^\d+$/);
+  expect(cache.size).toBe(0);
+});
+
+it.each([false, true])('preserves reused caller context (frozen: %s)', async (frozen) => {
+  write('console.log(process.argv.at(-1))');
+  const target = new ScriptCompletionProvider(script);
+  const originalProvider = { id: () => 'original', callApi: vi.fn() };
+  Object.assign(originalProvider, { self: originalProvider });
+  const context = {
+    prompt: { raw: 'hello', label: 'greeting' },
+    vars: { name: 'Ada' },
+    evaluationId: 'context-eval',
+    getCache: vi.fn(),
+    logger: winstonLogger,
+    filters: { upper: (value: string) => value.toUpperCase() },
+    originalProvider,
+    test: { metadata: {} },
+  };
+  Object.assign(context.test.metadata, { context });
+  const original = { ...context };
+  if (frozen) {
+    Object.freeze(context);
+  }
+  for (const turn of ['first turn', 'second turn']) {
+    const result = await target.callApi(turn, context);
+    expect(JSON.parse(result.output)).toEqual({
+      prompt: context.prompt,
+      vars: context.vars,
+      evaluationId: context.evaluationId,
+      test: { metadata: {} },
+    });
+    expect(Object.keys(context)).toEqual(Object.keys(original));
+    for (const key of Object.keys(original) as (keyof typeof original)[]) {
+      expect(context[key]).toBe(original[key]);
+    }
+  }
+});
+
+it('does not replay a cached result instead of a custom context projection', async () => {
+  const cache = enableCache();
+  write('console.log(process.argv.at(-1))');
+  const target = new ScriptCompletionProvider(script);
+  for (const projection of [false, true]) {
+    const context = { prompt: { raw: '', label: '' }, vars: {}, toJSON: () => projection };
+    expect(await target.callApi('same prompt', context)).toEqual({ output: String(projection) });
+  }
   expect(cache.size).toBe(0);
 });
