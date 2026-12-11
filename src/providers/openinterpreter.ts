@@ -9,6 +9,7 @@ import {
   CodexAppServerConfigSchema,
   OpenAICodexAppServerProvider,
 } from './openai/codex-app-server';
+import { FRAMEWORK_PROMPT_OPTION_KEYS } from './promptOptionKeys';
 import { providerRegistry } from './providerRegistry';
 
 import type { EnvOverrides } from '../types/env';
@@ -21,23 +22,6 @@ import type {
 import type { CodexAppServerConfig, CodexAppServerRequestPolicy } from './openai/codex-app-server';
 
 const MAX_INLINE_IMAGE_CHARS = 5_000_000;
-const FRAMEWORK_PROMPT_OPTION_KEYS = new Set([
-  'prefix',
-  'suffix',
-  'postprocess',
-  'transform',
-  'transformVars',
-  'storeOutputAs',
-  'rubricPrompt',
-  'provider',
-  'factuality',
-  'disableVarExpansion',
-  'disableConversationVar',
-  'disableDefaultAsserts',
-  'runSerially',
-  'repeat',
-  'redteamGraderExamples',
-]);
 const NUMERIC_PROMPT_OPTION_KEYS = new Set([
   'thread_pool_size',
   'request_timeout_ms',
