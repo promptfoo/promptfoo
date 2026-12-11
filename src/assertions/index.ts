@@ -387,10 +387,7 @@ function renderAssertionTemplateValue(value: unknown, vars: Record<string, VarVa
   }
   if (value && typeof value === 'object') {
     return Object.fromEntries(
-      Object.entries(value).map(([key, child]) => [
-        key,
-        renderAssertionTemplateValue(child, vars),
-      ]),
+      Object.entries(value).map(([key, child]) => [key, renderAssertionTemplateValue(child, vars)]),
     );
   }
   return value;
