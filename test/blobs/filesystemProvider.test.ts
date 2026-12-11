@@ -1,32 +1,25 @@
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { FilesystemBlobStorageProvider } from '../../src/blobs/filesystemProvider';
 import { createTempDir, removeTempDir } from '../util/utils';
 
 describe('FilesystemBlobStorageProvider', () => {
-  let tempDir: string | undefined;
-
-  afterEach(() => {
-    removeTempDir(tempDir);
-    tempDir = undefined;
+  let tempDir: string;
+  let provider: FilesystemBlobStorageProvider;
+  beforeEach(() => {
+    tempDir = createTempDir();
+    provider = new FilesystemBlobStorageProvider({ basePath: path.join(tempDir, 'blobs') });
   });
-
-  it('stores and retrieves blobs by hash', async () => {
-    tempDir = createTempDir('promptfoo-blobs-');
-    const provider = new FilesystemBlobStorageProvider({ basePath: tempDir });
-
-    const data = Buffer.from('blob-data');
-    const { ref } = await provider.store(data, 'application/octet-stream');
-
-    const stored = await provider.getByHash(ref.hash);
-    expect(stored.data.toString('utf8')).toBe('blob-data');
-  });
+  afterEach(() => removeTempDir(tempDir));
+  async function files() {
+    const { ref } = await provider.store(Buffer.from('data'), 'text/plain');
+    const filePath = provider.getFilePath(ref.hash);
+    return { ref, filePath, metadataPath: filePath + '.meta.json' };
+  }
 
   it('reads managed videos within a byte budget', async () => {
-    tempDir = createTempDir('promptfoo-blobs-');
-    const provider = new FilesystemBlobStorageProvider({ basePath: tempDir });
     const data = Buffer.from('video fixture');
     const { ref } = await provider.store(data, 'video/mp4');
     await expect(provider.getByHashBounded(ref.hash, data.length)).resolves.toMatchObject({ data });
@@ -36,33 +29,10 @@ describe('FilesystemBlobStorageProvider', () => {
     await expect(provider.getByHash(ref.hash)).resolves.toMatchObject({ data });
   });
 
-  it('deduplicates identical blobs', async () => {
-    tempDir = createTempDir('promptfoo-blobs-');
-    const provider = new FilesystemBlobStorageProvider({ basePath: tempDir });
-
-    const data = Buffer.from('same');
-    const first = await provider.store(data, 'application/octet-stream');
-    const second = await provider.store(data, 'application/octet-stream');
-
-    expect(first.ref.hash).toBe(second.ref.hash);
-    expect(second.deduplicated).toBe(true);
-  });
-
-  it('rejects invalid hashes and prevents path traversal', async () => {
-    tempDir = createTempDir('promptfoo-blobs-');
-    const provider = new FilesystemBlobStorageProvider({ basePath: tempDir });
-
-    await expect(provider.exists('../../etc/passwd')).resolves.toBe(false);
-    await expect(provider.getByHash('../../etc/passwd')).rejects.toThrow(/invalid blob hash/i);
-  });
   it.each(['data', 'metadata'] as const)(
     'reports a real %s deletion error',
     async (failureTarget) => {
-      tempDir = createTempDir('promptfoo-blobs-');
-      const provider = new FilesystemBlobStorageProvider({ basePath: tempDir });
-      const { ref } = await provider.store(Buffer.from('data'), 'text/plain');
-      const filePath = path.join(tempDir, ref.hash.slice(0, 2), ref.hash.slice(2, 4), ref.hash);
-      const metadataPath = `${filePath}.meta.json`;
+      const { ref, filePath, metadataPath } = await files();
       const failingPath = failureTarget === 'data' ? filePath : metadataPath;
       await fs.unlink(failingPath);
       await fs.mkdir(failingPath);
@@ -82,11 +52,7 @@ describe('FilesystemBlobStorageProvider', () => {
   it.each(['none', 'data', 'metadata'] as const)(
     'deletes remaining files when %s is already missing',
     async (missing) => {
-      tempDir = createTempDir('promptfoo-blobs-');
-      const provider = new FilesystemBlobStorageProvider({ basePath: tempDir });
-      const { ref } = await provider.store(Buffer.from('data'), 'text/plain');
-      const filePath = path.join(tempDir, ref.hash.slice(0, 2), ref.hash.slice(2, 4), ref.hash);
-      const metadataPath = `${filePath}.meta.json`;
+      const { ref, filePath, metadataPath } = await files();
       if (missing !== 'none') {
         await fs.unlink(missing === 'data' ? filePath : metadataPath);
       }
@@ -98,10 +64,7 @@ describe('FilesystemBlobStorageProvider', () => {
     },
   );
 
-  it('keeps invalid-hash deletion a no-op without touching other files', async () => {
-    tempDir = createTempDir('promptfoo-blobs-');
-    const basePath = path.join(tempDir, 'blobs');
-    const provider = new FilesystemBlobStorageProvider({ basePath });
+  it('refuses reads and ignores deletes for invalid hashes', async () => {
     const protectedPath = path.join(tempDir, 'protected');
     await fs.writeFile(protectedPath, 'retained');
 
@@ -113,6 +76,8 @@ describe('FilesystemBlobStorageProvider', () => {
       'a'.repeat(63),
       'g'.repeat(64),
     ]) {
+      await expect(provider.exists(hash)).resolves.toBe(false);
+      await expect(provider.getByHash(hash)).rejects.toThrow(/invalid blob hash/i);
       await expect(provider.deleteByHash(hash)).resolves.toBeUndefined();
     }
     expect(await fs.readFile(protectedPath, 'utf8')).toBe('retained');

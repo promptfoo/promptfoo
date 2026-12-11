@@ -1,8 +1,7 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import path from 'node:path';
 
-import { eq, inArray } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   getBlobByHash,
@@ -13,242 +12,23 @@ import {
   setBlobStorageProvider,
   storeBlob,
 } from '../../src/blobs';
-import { FilesystemBlobStorageProvider } from '../../src/blobs/filesystemProvider';
 import { getDb } from '../../src/database';
 import { blobAssetsTable, blobReferencesTable, evalsTable } from '../../src/database/tables';
 import { runDbMigrations } from '../../src/migrate';
-import { createDeferred, createTempDir, mockProcessEnv, removeTempDir } from '../util/utils';
+import { createDeferred } from '../util/utils';
+import { prepareBlobStore } from './localStore';
 
 import type { BlobStorageProvider } from '../../src/blobs';
+import type { FilesystemBlobStorageProvider } from '../../src/blobs/filesystemProvider';
 
-describe('blob share authorization', () => {
-  const evalId = `eval-${randomUUID()}`;
-  const otherEvalId = `eval-${randomUUID()}`;
-  const trustedHash = 'a'.repeat(64);
-  const unclassifiedHash = 'b'.repeat(64);
-  const importedHash = 'c'.repeat(64);
-  const otherEvalHash = 'd'.repeat(64);
-  const hashes = [trustedHash, unclassifiedHash, importedHash, otherEvalHash];
-
-  beforeAll(async () => {
-    await runDbMigrations();
-  });
-
-  beforeEach(async () => {
-    const db = await getDb();
-    await db.insert(evalsTable).values([
-      { id: evalId, config: {}, results: {} },
-      { id: otherEvalId, config: {}, results: {} },
-    ]);
-    await db.insert(blobAssetsTable).values(
-      hashes.map((hash) => ({
-        hash,
-        mimeType: 'image/png',
-        provider: 'filesystem',
-        sizeBytes: 1,
-      })),
-    );
-    await db.insert(blobReferencesTable).values([
-      {
-        id: randomUUID(),
-        blobHash: trustedHash,
-        evalId,
-        testIdx: 0,
-        promptIdx: 1,
-        kind: 'image',
-        location: 'response.output',
-      },
-      {
-        id: randomUUID(),
-        blobHash: unclassifiedHash,
-        evalId,
-        location: 'response.output',
-      },
-      {
-        id: randomUUID(),
-        blobHash: importedHash,
-        evalId,
-        location: 'import',
-      },
-      {
-        id: randomUUID(),
-        blobHash: otherEvalHash,
-        evalId: otherEvalId,
-        kind: 'image',
-        location: 'response.output',
-      },
-    ]);
-  });
-
-  afterEach(async () => {
-    const db = await getDb();
-    await db
-      .delete(blobReferencesTable)
-      .where(inArray(blobReferencesTable.evalId, [evalId, otherEvalId]));
-    await db.delete(blobAssetsTable).where(inArray(blobAssetsTable.hash, hashes));
-    await db.delete(evalsTable).where(inArray(evalsTable.id, [evalId, otherEvalId]));
-  });
-
-  it('requires classified provenance for the exact result when grading', async () => {
-    await expect(
-      isBlobAllowedForShare(trustedHash, evalId, { testIdx: 0, promptIdx: 1 }),
-    ).resolves.toBe(true);
-    await expect(
-      isBlobAllowedForShare(trustedHash, evalId, { testIdx: 1, promptIdx: 1 }),
-    ).resolves.toBe(false);
-    await expect(
-      isBlobAllowedForShare(trustedHash, evalId, { testIdx: 0, promptIdx: 2 }),
-    ).resolves.toBe(false);
-    await expect(
-      isBlobAllowedForShare(importedHash, evalId, { testIdx: 0, promptIdx: 1 }),
-    ).resolves.toBe(false);
-  });
-
-  it('allows only trusted references associated with the local eval', async () => {
-    await expect(isBlobAllowedForShare(trustedHash, evalId)).resolves.toBe(true);
-    await expect(isBlobAllowedForShare(importedHash, evalId)).resolves.toBe(true);
-    await expect(isBlobAllowedForShare(unclassifiedHash, evalId)).resolves.toBe(false);
-    await expect(isBlobAllowedForShare(otherEvalHash, evalId)).resolves.toBe(false);
-  });
-
-  it('does not authorize a trusted hash after its eval association is removed', async () => {
-    const db = await getDb();
-    await db.delete(blobReferencesTable).where(eq(blobReferencesTable.blobHash, trustedHash));
-
-    await expect(isBlobAllowedForShare(trustedHash, evalId)).resolves.toBe(false);
-  });
-
-  it('reads local bytes only for share-authorized references', async () => {
-    setBlobStorageProvider({
-      providerId: 'test-stub',
-      store: async () => {
-        throw new Error('not implemented');
-      },
-      getByHash: async (hash: string) => ({
-        data: Buffer.from('trusted-bytes'),
-        metadata: {
-          createdAt: '2026-06-08T00:00:00.000Z',
-          key: hash,
-          mimeType: 'image/png',
-          provider: 'test-stub',
-          sizeBytes: 13,
-        },
-      }),
-      exists: async () => true,
-      deleteByHash: async () => {},
-      getUrl: async () => null,
-    });
-
-    try {
-      await expect(getShareAuthorizedBlob(unclassifiedHash, evalId)).resolves.toBeNull();
-      await expect(getShareAuthorizedBlob(otherEvalHash, evalId)).resolves.toBeNull();
-
-      const blob = await getShareAuthorizedBlob(trustedHash, evalId);
-      expect(blob?.data.toString()).toBe('trusted-bytes');
-    } finally {
-      resetBlobStorageProvider();
-    }
-  });
-});
-
-describe('recordBlobReference provenance upgrades', () => {
-  const evalId = `eval-${randomUUID()}`;
-  const hash = 'e'.repeat(64);
-
-  const stubProvider: BlobStorageProvider = {
-    providerId: 'test-stub',
-    store: async () => {
-      throw new Error('not implemented');
-    },
-    getByHash: async () => {
-      throw new Error('not implemented');
-    },
-    exists: async () => true,
-    deleteByHash: async () => {},
-    getUrl: async () => null,
-  };
-
-  beforeAll(async () => {
-    await runDbMigrations();
-  });
-
-  beforeEach(async () => {
-    setBlobStorageProvider(stubProvider);
-    const db = await getDb();
-    await db.insert(evalsTable).values([{ id: evalId, config: {}, results: {} }]);
-    await db
-      .insert(blobAssetsTable)
-      .values([{ hash, mimeType: 'image/png', provider: 'filesystem', sizeBytes: 1 }]);
-  });
-
-  afterEach(async () => {
-    resetBlobStorageProvider();
-    const db = await getDb();
-    await db.delete(blobReferencesTable).where(eq(blobReferencesTable.evalId, evalId));
-    await db.delete(blobAssetsTable).where(eq(blobAssetsTable.hash, hash));
-    await db.delete(evalsTable).where(eq(evalsTable.id, evalId));
-  });
-
-  async function getReferenceRows() {
-    const db = await getDb();
-    return db.select().from(blobReferencesTable).where(eq(blobReferencesTable.evalId, evalId));
-  }
-
-  it('upgrades an unclassified reference once the blob is independently classified', async () => {
-    await recordBlobReference(hash, { evalId, location: 'response.output' });
-    await expect(isBlobAllowedForShare(hash, evalId)).resolves.toBe(false);
-
-    await recordBlobReference(hash, { evalId, kind: 'image', location: 'response.images[0].data' });
-
-    await expect(isBlobAllowedForShare(hash, evalId)).resolves.toBe(true);
-    const rows = await getReferenceRows();
-    expect(rows).toHaveLength(1);
-    expect(rows[0].kind).toBe('image');
-  });
-
-  it('does not authorize re-recorded scan references that carry no kind', async () => {
-    await recordBlobReference(hash, { evalId, location: 'response.output' });
-    await recordBlobReference(hash, { evalId, location: 'response.metadata' });
-
-    await expect(isBlobAllowedForShare(hash, evalId)).resolves.toBe(false);
-    const rows = await getReferenceRows();
-    expect(rows).toHaveLength(1);
-    expect(rows[0].kind).toBeNull();
-  });
-
-  it('does not downgrade a classified reference when re-recorded without a kind', async () => {
-    await recordBlobReference(hash, { evalId, kind: 'image', location: 'response.output' });
-    await recordBlobReference(hash, { evalId, location: 'response.metadata' });
-
-    await expect(isBlobAllowedForShare(hash, evalId)).resolves.toBe(true);
-    const rows = await getReferenceRows();
-    expect(rows).toHaveLength(1);
-    expect(rows[0].kind).toBe('image');
-  });
-
-  it('upgrades a scan reference to import provenance', async () => {
-    await recordBlobReference(hash, { evalId, location: 'response.output' });
-    await expect(isBlobAllowedForShare(hash, evalId)).resolves.toBe(false);
-
-    await recordBlobReference(hash, { evalId, location: 'import' });
-
-    await expect(isBlobAllowedForShare(hash, evalId)).resolves.toBe(true);
-    const rows = await getReferenceRows();
-    expect(rows).toHaveLength(1);
-    expect(rows[0].location).toBe('import');
-  });
-});
-
-describe('storeBlob persistence failures with shared files', () => {
+describe('blob persistence and authorization', () => {
   const data = Buffer.from('shared blob rollback fixture');
   const mimeType = 'application/octet-stream';
   const hash = createHash('sha256').update(data).digest('hex');
-  const firstEvalId = `eval-${randomUUID()}`;
-  const secondEvalId = `eval-${randomUUID()}`;
-  const missingEvalId = `missing-${randomUUID()}`;
-  let tempDir: string;
+  const firstEvalId = 'local';
+  const secondEvalId = 'other';
+  const missingEvalId = 'missing';
   let provider: FilesystemBlobStorageProvider;
-  let restoreEnv: () => void;
   let db: Awaited<ReturnType<typeof getDb>>;
   let transactionError: unknown;
 
@@ -257,15 +37,8 @@ describe('storeBlob persistence failures with shared files', () => {
   });
 
   beforeEach(async () => {
-    tempDir = createTempDir('promptfoo-blob-rollback-');
-    restoreEnv = mockProcessEnv({ PROMPTFOO_CONFIG_DIR: tempDir });
-    provider = new FilesystemBlobStorageProvider({ basePath: path.join(tempDir, 'blobs') });
-    setBlobStorageProvider(provider);
+    provider = await prepareBlobStore();
     db = await getDb();
-    await db.insert(evalsTable).values([
-      { id: firstEvalId, config: {}, results: {} },
-      { id: secondEvalId, config: {}, results: {} },
-    ]);
     transactionError = undefined;
     const transaction = db.transaction.bind(db);
     vi.spyOn(db, 'transaction').mockImplementation((callback, config) =>
@@ -276,21 +49,12 @@ describe('storeBlob persistence failures with shared files', () => {
     );
   });
 
-  afterEach(async () => {
+  afterEach(() => {
     vi.restoreAllMocks();
-    resetBlobStorageProvider();
-    try {
-      await db.delete(blobReferencesTable).where(eq(blobReferencesTable.blobHash, hash));
-      await db.delete(blobAssetsTable).where(eq(blobAssetsTable.hash, hash));
-      await db.delete(evalsTable).where(inArray(evalsTable.id, [firstEvalId, secondEvalId]));
-    } finally {
-      restoreEnv();
-      removeTempDir(tempDir);
-    }
   });
 
   async function snapshotFiles() {
-    const filePath = path.join(tempDir, 'blobs', hash.slice(0, 2), hash.slice(2, 4), hash);
+    const filePath = provider.getFilePath(hash);
     return {
       bytes: await readFile(filePath),
       metadata: await readFile(`${filePath}.meta.json`, 'utf8'),
@@ -317,6 +81,25 @@ describe('storeBlob persistence failures with shared files', () => {
     expect(transactionError).toBeDefined();
     expect(error).toBe(transactionError);
   }
+
+  it('requires the exact result coordinates when grading a stored blob', async () => {
+    const result = { testIdx: 0, promptIdx: 1 };
+    await storeBlob(data, 'video/mp4', {
+      evalId: firstEvalId,
+      ...result,
+      kind: 'video',
+      location: 'response.video',
+    });
+    await storeBlob(data, 'video/mp4', { evalId: secondEvalId, location: 'import' });
+    await expect(isBlobAllowedForShare(hash, firstEvalId, result)).resolves.toBe(true);
+    await expect(isBlobAllowedForShare(hash, firstEvalId, { ...result, testIdx: 1 })).resolves.toBe(
+      false,
+    );
+    await expect(
+      isBlobAllowedForShare(hash, firstEvalId, { ...result, promptIdx: 2 }),
+    ).resolves.toBe(false);
+    await expect(isBlobAllowedForShare(hash, secondEvalId, result)).resolves.toBe(false);
+  });
 
   it('preserves already shared files when a later reference transaction fails', async () => {
     await storeBlob(data, mimeType, { evalId: firstEvalId, location: 'import' });
@@ -459,6 +242,26 @@ describe('storeBlob persistence failures with shared files', () => {
     expect((await snapshotRows()).assets[0].mimeType).toBe('image/png');
   });
 
+  it('upgrades repeated untrusted scans only on independent classification and retains it on later scans', async () => {
+    await storeBlob(data, mimeType);
+    const scan = () =>
+      recordBlobReference(hash, { evalId: firstEvalId, location: 'response.output' });
+    await scan();
+    await scan();
+    expect((await snapshotRows()).references).toMatchObject([{ kind: null }]);
+    expect(await getShareAuthorizedBlob(hash, firstEvalId)).toBeNull();
+    await recordBlobReference(hash, {
+      evalId: firstEvalId,
+      location: 'response.images[0].data',
+      kind: 'image',
+    });
+    await scan();
+    expect((await snapshotRows()).references).toMatchObject([{ kind: 'image' }]);
+    expect((await getShareAuthorizedBlob(hash, firstEvalId))?.data).toEqual(data);
+    await db.delete(blobReferencesTable).where(eq(blobReferencesTable.evalId, firstEvalId));
+    expect(await getShareAuthorizedBlob(hash, firstEvalId)).toBeNull();
+  });
+
   it('preserves asset-first import storage without granting unclassified access', async () => {
     const stored = await storeBlob(data, mimeType);
     const files = await snapshotFiles();
@@ -477,7 +280,7 @@ describe('storeBlob persistence failures with shared files', () => {
     await expect(getShareAuthorizedBlob(hash, firstEvalId)).resolves.toBeNull();
     await recordBlobReference(hash, { evalId: firstEvalId, location: 'import' });
 
-    expect((await snapshotRows()).references).toHaveLength(1);
+    expect((await snapshotRows()).references).toMatchObject([{ location: 'import' }]);
     expect((await getShareAuthorizedBlob(hash, firstEvalId))?.data).toEqual(data);
     await expect(getShareAuthorizedBlob(hash, secondEvalId)).resolves.toBeNull();
     expect(await snapshotFiles()).toEqual(files);

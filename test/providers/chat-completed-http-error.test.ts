@@ -1,197 +1,123 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
 import { OpenRouterProvider } from '../../src/providers/openrouter';
 import { SnowflakeCortexProvider } from '../../src/providers/snowflake';
-import { withFetchRetryContext } from '../../src/util/fetch/retryContext';
-import { createDeferred, mockProcessEnv } from '../util/utils';
+import { createDeferred } from '../util/utils';
+import { withoutCache } from './openai/shared';
 
-const errorPayload = { error: { message: 'upstream unavailable', code: 'server_error' } };
-const successPayload = {
-  choices: [{ message: { role: 'assistant', content: 'fixture output' }, finish_reason: 'stop' }],
-  usage: { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5 },
-};
-const responseHeaders = { 'content-type': 'application/json', 'x-request-id': 'completed-fixture' };
+const headers = { 'content-type': 'application/json', 'x-request-id': 'completed-fixture' };
 const context = { prompt: { raw: 'fixture', label: 'fixture' }, vars: {}, bustCache: true };
-const providerOptions = {
-  config: {
-    apiBaseUrl: 'https://completed-http.fixture.test/v1',
-    apiKey: 'fixture-key',
-    maxRetries: 0,
-  },
-};
+const config = { apiBaseUrl: 'https://completed-http.fixture.test/v1', apiKey: 'fixture-key' };
+let controller: AbortController;
 
-describe.each([
-  { name: 'Chat', type: OpenAiChatCompletionProvider, hasHttpMetadata: true },
-  { name: 'OpenRouter', type: OpenRouterProvider, hasHttpMetadata: true },
-  { name: 'Snowflake', type: SnowflakeCortexProvider, hasHttpMetadata: false },
-])('$name completed HTTP response cancellation', ({ type, hasHttpMetadata }) => {
-  let restoreEnvironment: () => void;
-  let target: OpenAiChatCompletionProvider;
-
-  beforeEach(() => {
-    restoreEnvironment = mockProcessEnv();
-    target = new type('fixture-model', providerOptions);
-    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected fixture request'));
-  });
-
-  afterEach(async () => {
-    await target.cleanup();
-    vi.restoreAllMocks();
-    restoreEnvironment();
-  });
-
-  it.each([false, true])(
-    'preserves a fully read 503 response when abort after body completion is %s',
-    async (abortAfterBody) => {
-      const controller = new AbortController();
-      const events: string[] = [];
-      const response = new Response(JSON.stringify(errorPayload), {
-        status: 503,
-        statusText: 'Service Unavailable',
-        headers: responseHeaders,
-      });
-      const read = response.text.bind(response);
-      // Only the transport fixture is replaced. The real Response body completes
-      // before cancellation, then the real cache/fetch/provider stack resumes.
-      response.text = async () => {
-        const text = await read();
-        events.push('body complete');
-        if (abortAfterBody) {
-          controller.abort(new Error('caller stopped after completed HTTP failure'));
-          events.push('caller aborted');
-        }
-        return text;
-      };
-      vi.mocked(globalThis.fetch).mockResolvedValueOnce(response);
-
-      const result = await withFetchRetryContext(0, () =>
-        target.callApi('fixture', context, { abortSignal: controller.signal }),
-      );
-
-      expect(result).toEqual({
-        error: `API error: 503 Service Unavailable\n${JSON.stringify(errorPayload)}`,
-        ...(hasHttpMetadata
-          ? {
-              metadata: {
-                http: { status: 503, statusText: 'Service Unavailable', headers: responseHeaders },
-              },
-            }
-          : {}),
-      });
-      expect(events).toEqual(
-        abortAfterBody ? ['body complete', 'caller aborted'] : ['body complete'],
-      );
-      expect(response.bodyUsed).toBe(true);
-      expect(controller.signal.aborted).toBe(abortAfterBody);
-      expect(globalThis.fetch).toHaveBeenCalledOnce();
-    },
-  );
-
-  it.each(['AbortError', 'AbortException'])(
-    'still rejects a completed 200 response with the caller %s identity',
-    async (name) => {
-      const controller = new AbortController();
-      const reason = Object.assign(new Error('caller stopped after HTTP success'), { name });
-      const response = new Response(JSON.stringify(successPayload), { status: 200 });
-      const read = response.text.bind(response);
-      response.text = async () => {
-        const text = await read();
-        controller.abort(reason);
-        return text;
-      };
-      vi.mocked(globalThis.fetch).mockResolvedValueOnce(response);
-
-      await expect(
-        withFetchRetryContext(0, () =>
-          target.callApi('fixture', context, { abortSignal: controller.signal }),
-        ),
-      ).rejects.toBe(reason);
-      expect(response.bodyUsed).toBe(true);
-      expect(globalThis.fetch).toHaveBeenCalledOnce();
-    },
-  );
-
-  it('still cancels an incomplete body without resubmitting the request', async () => {
-    const reading = createDeferred<void>();
-    const controller = new AbortController();
-    const reason = new DOMException('caller stopped during body reading', 'AbortError');
-    vi.mocked(globalThis.fetch).mockImplementationOnce(async (_url, options) => {
-      const response = new Response(
-        new ReadableStream({
-          start(stream) {
-            options!.signal!.addEventListener('abort', () => stream.error(reason), { once: true });
-          },
-        }),
-        { status: 200 },
-      );
-      const read = response.text.bind(response);
-      response.text = () => {
-        reading.resolve();
-        return read();
-      };
-      return response;
-    });
-    const pending = withFetchRetryContext(0, () =>
-      target.callApi('fixture', context, { abortSignal: controller.signal }),
-    );
-    const rejected = expect(pending).rejects.toBe(reason);
-    await reading.promise;
-    controller.abort(reason);
-    await rejected;
-    expect(globalThis.fetch).toHaveBeenCalledOnce();
-  });
+aroundEach(withoutCache);
+beforeEach(() => {
+  controller = new AbortController();
+  vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected request'));
+  vi.stubEnv('PROMPTFOO_RETRY_5XX', 'false');
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
-describe('Chat completed HTTP refusal', () => {
-  let restoreEnvironment: () => void;
-
-  beforeEach(() => {
-    restoreEnvironment = mockProcessEnv();
-    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected fixture request'));
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-    restoreEnvironment();
-  });
-
-  it.each([false, true])(
-    'preserves the existing refusal shape after body abort=%s',
-    async (abort) => {
-      const controller = new AbortController();
-      const payload = { error: { code: 'invalid_prompt', message: 'upstream rejected input' } };
-      const response = new Response(JSON.stringify(payload), {
-        status: 400,
-        statusText: 'Bad Request',
-        headers: responseHeaders,
-      });
-      const read = response.text.bind(response);
-      response.text = async () => {
-        const text = await read();
-        if (abort) {
-          controller.abort(new Error('caller stopped after completed refusal'));
+function completed(payload: object, status: number, statusText: string, reason?: Error) {
+  const stream = new ReadableStream(
+    {
+      start(stream) {
+        stream.enqueue(Buffer.from(JSON.stringify(payload)));
+      },
+      pull(stream) {
+        stream.close();
+        if (reason) {
+          controller.abort(reason);
         }
-        return text;
-      };
-      vi.mocked(globalThis.fetch).mockResolvedValueOnce(response);
-      const target = new OpenAiChatCompletionProvider('fixture-model', providerOptions);
-      try {
-        const result = await target.callApi('fixture', context, { abortSignal: controller.signal });
-        expect(result).toEqual({
-          output: `API error: 400 Bad Request\n${JSON.stringify(payload)}`,
-          tokenUsage: undefined,
-          cached: false,
-          latencyMs: expect.any(Number),
-          isRefusal: true,
-          guardrails: { flagged: true, flaggedInput: true },
-          metadata: { http: { status: 400, statusText: 'Bad Request', headers: responseHeaders } },
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  vi.mocked(fetch).mockResolvedValueOnce(new Response(stream, { status, statusText, headers }));
+}
+
+const providers = [OpenAiChatCompletionProvider, OpenRouterProvider, SnowflakeCortexProvider];
+async function call(Provider: (typeof providers)[number]) {
+  const provider = new Provider('fixture-model', { config });
+  try {
+    return await provider.callApi('fixture', context, { abortSignal: controller.signal });
+  } finally {
+    await provider.cleanup();
+    expect(fetch).toHaveBeenCalledOnce();
+  }
+}
+
+describe.each(providers.map((Provider) => [Provider.name, Provider] as const))(
+  '%s direct API cancellation',
+  (_, Provider) => {
+    it.each([false, true])(
+      'returns a completed 503 diagnostic (abort at EOF=%s)',
+      async (abort) => {
+        const payload = { error: { message: 'upstream unavailable', code: 'server_error' } };
+        completed(payload, 503, 'Service Unavailable', abort ? new Error('stop') : undefined);
+        await expect(call(Provider)).resolves.toEqual({
+          error: 'API error: 503 Service Unavailable\n' + JSON.stringify(payload),
+          metadata:
+            Provider === SnowflakeCortexProvider
+              ? undefined
+              : { http: { status: 503, statusText: 'Service Unavailable', headers } },
         });
         expect(controller.signal.aborted).toBe(abort);
-        expect(response.bodyUsed).toBe(true);
-        expect(globalThis.fetch).toHaveBeenCalledOnce();
-      } finally {
-        await target.cleanup();
-      }
-    },
-  );
-});
+      },
+    );
+
+    it.each(['AbortError', 'AbortException'])(
+      'rejects a completed 200 with the caller %s',
+      async (name) => {
+        const reason = Object.assign(new Error('stop after success'), { name });
+        completed({ choices: [{ message: { content: 'success' } }] }, 200, 'OK', reason);
+        await expect(call(Provider)).rejects.toBe(reason);
+      },
+    );
+
+    it('cancels an unfinished body without resubmitting the request', async () => {
+      const reading = createDeferred<void>();
+      const reason = new DOMException('cancelled during read', 'AbortError');
+      vi.mocked(fetch).mockImplementationOnce(async (_url, options) => {
+        const signal = options!.signal!;
+        return new Response(
+          new ReadableStream(
+            {
+              start(stream) {
+                signal.addEventListener('abort', () => stream.error(signal.reason), { once: true });
+              },
+              pull() {
+                reading.resolve();
+              },
+            },
+            { highWaterMark: 0 },
+          ),
+        );
+      });
+      const request = call(Provider);
+      await reading.promise;
+      controller.abort(reason);
+      await expect(request).rejects.toBe(reason);
+    });
+  },
+);
+
+it.each([false, true])(
+  'Chat preserves an unbilled 400 refusal (abort at EOF=%s)',
+  async (abort) => {
+    const payload = { error: { code: 'invalid_prompt', message: 'upstream rejected input' } };
+    completed(payload, 400, 'Bad Request', abort ? new Error('stop') : undefined);
+    await expect(call(OpenAiChatCompletionProvider)).resolves.toEqual({
+      output: 'API error: 400 Bad Request\n' + JSON.stringify(payload),
+      cached: false,
+      latencyMs: expect.any(Number),
+      isRefusal: true,
+      guardrails: { flagged: true, flaggedInput: true },
+      metadata: { http: { status: 400, statusText: 'Bad Request', headers } },
+    });
+    expect(controller.signal.aborted).toBe(abort);
+  },
+);

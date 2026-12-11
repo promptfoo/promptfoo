@@ -4,27 +4,9 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const fsPromisesMock = vi.hoisted(() => ({
-  actualReadFile: undefined as undefined | typeof fs.readFile,
-  readFileSpy: vi.fn(),
-}));
-
-function getActualReadFile(): typeof fs.readFile {
-  if (!fsPromisesMock.actualReadFile) {
-    throw new Error('readFile mock not initialized');
-  }
-  return fsPromisesMock.actualReadFile;
-}
-
-vi.mock('node:fs/promises', async () => {
-  const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
-  fsPromisesMock.actualReadFile = actual.readFile.bind(actual);
-  fsPromisesMock.readFileSpy.mockImplementation(getActualReadFile());
-
-  return {
-    ...actual,
-    readFile: fsPromisesMock.readFileSpy,
-  };
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof fs>();
+  return { ...actual, readFile: vi.fn(actual.readFile) };
 });
 
 import { readFile } from '../../../src/util/agent/fsOperations';
@@ -33,13 +15,11 @@ describe('agent fsOperations readFile', () => {
   let rootDir: string;
 
   beforeEach(async () => {
-    fsPromisesMock.readFileSpy.mockReset();
-    fsPromisesMock.readFileSpy.mockImplementation(getActualReadFile());
     rootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'agent-fs-operations-'));
   });
 
   afterEach(async () => {
-    vi.clearAllMocks();
+    vi.resetAllMocks();
     await fs.rm(rootDir, { recursive: true, force: true });
   });
 
@@ -63,7 +43,7 @@ describe('agent fsOperations readFile', () => {
 
     const result = await readFile('large.txt', rootDir);
 
-    expect(fsPromisesMock.readFileSpy).not.toHaveBeenCalled();
+    expect(fs.readFile).not.toHaveBeenCalled();
     expect(result).toBe(
       oversizedContent.slice(0, maxFileSize) +
         `\n\n[truncated — file is ${oversizedContent.length} bytes]`,

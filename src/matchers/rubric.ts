@@ -46,14 +46,6 @@ const MULTIMODAL_GRADING_INSTRUCTION =
   'The evaluated output includes the attached image(s). Treat the attached image(s) as primary evidence in <Output>. Inspect the visual content directly, and do not infer visual traits, demographics, safety issues, or rubric failures from the user prompt or from any base64/data URI text.';
 const BLOB_HASH_REGEX = /^[a-f0-9]{64}$/i;
 const BLOB_URI_REGEX = /promptfoo:\/\/blob\/([a-f0-9]{64})/i;
-const RESPONSES_PROVIDER_CLASS_NAMES = new Set([
-  'AzureResponsesProvider',
-  'BedrockOpenAiResponsesProvider',
-  'GroqResponsesProvider',
-  'OpenAiResponsesProvider',
-  'OpenClawResponsesProvider',
-  'XAIResponsesProvider',
-]);
 
 export class LlmRubricProviderError extends Error {
   constructor(message: string) {
@@ -177,7 +169,7 @@ type MultimodalPromptPart =
       inlineData: { mimeType: string; data: string };
     };
 
-type MultimodalPromptFormat = 'anthropic' | 'google' | 'openai' | 'responses';
+type MultimodalPromptFormat = ReturnType<NonNullable<ApiProvider['getImageInputFormat']>>;
 
 type ChatMessageLike = {
   role?: unknown;
@@ -431,8 +423,11 @@ function appendMediaToContent(
 
 function getMultimodalPromptFormat(provider: ApiProvider): MultimodalPromptFormat {
   try {
+    if (provider.getImageInputFormat) {
+      return provider.getImageInputFormat();
+    }
     const providerId = provider.id();
-    if (isResponsesCompatibleProvider(provider, providerId)) {
+    if (/(^|:)responses(?::|$)/i.test(providerId)) {
       return 'responses';
     }
     if (isAnthropicCompatibleProviderId(providerId)) {
@@ -448,24 +443,21 @@ function getMultimodalPromptFormat(provider: ApiProvider): MultimodalPromptForma
   return 'openai';
 }
 
-function isResponsesCompatibleProvider(provider: ApiProvider, providerId: string): boolean {
-  const className = provider.constructor?.name;
-  return (
-    /(^|:)responses(?::|$)/i.test(providerId) ||
-    (className !== undefined && RESPONSES_PROVIDER_CLASS_NAMES.has(className))
-  );
-}
-
 function isAnthropicCompatibleProviderId(providerId: string): boolean {
   return (
     /(^|:)anthropic(?::|$)/i.test(providerId) ||
-    /^bedrock:(?:converse:|kb:)?(?:[^:]*\.)?anthropic\.claude/i.test(providerId) ||
-    /^vertex:claude/i.test(providerId)
+    /^bedrock:(?:(?:converse|kb|messages|completion):)?(?:[^:]*\.)?anthropic\.claude/i.test(
+      providerId,
+    ) ||
+    /^vertex:(?:chat:)?claude/i.test(providerId)
   );
 }
 
 function isGoogleCompatibleProviderId(providerId: string): boolean {
-  return /^google(?::|$)/i.test(providerId) || /^vertex:(?:chat:)?gemini/i.test(providerId);
+  return (
+    /^(?:google|palm)(?::|$)/i.test(providerId) ||
+    /^vertex:(?:(?:chat|interactions):)?gemini/i.test(providerId)
+  );
 }
 
 function buildTextPart(text: string, format: MultimodalPromptFormat): MultimodalPromptPart {
@@ -850,13 +842,15 @@ function normalizeVideoRubricResponse(
   };
 }
 
-function parseJsonGradingResponse(
+export function parseJsonGradingResponse(
   label: string,
   resp: ProviderResponse,
-  strictVideo = false,
-): { parsed?: Partial<GradingResult>; failure?: Omit<GradingResult, 'assertion'> } {
+): {
+  parsed?: Partial<GradingResult> & Record<string, unknown>;
+  failure?: Omit<GradingResult, 'assertion'>;
+} {
   const failWithTokens = (reason: string) => graderFailureFromResponse(reason, resp);
-  if (strictVideo) {
+  if (label === 'video-rubric') {
     const raw = parseVideoRubricResponse(resp);
     if (!raw) {
       return { failure: failWithTokens('video-rubric requires one complete JSON object') };
@@ -959,7 +953,9 @@ function deriveVerdictFromGrader(
   let pass =
     typeof parsed.pass === 'boolean'
       ? parsed.pass
-      : /^(true|yes|pass|y)$/i.test(String(parsed.pass));
+      : parsed.pass === 1 ||
+        parsed.pass === '1' ||
+        /^(true|yes|pass|y)$/i.test(String(parsed.pass));
   const numericScore = Number(parsed.score);
   const score =
     typeof parsed.score === 'number'
@@ -1079,7 +1075,7 @@ export async function runJsonGradingPrompt({
     }
     return graderFailureFromResponse(resp.error || 'No output', resp);
   }
-  const { parsed, failure } = parseJsonGradingResponse(label, resp, Boolean(video));
+  const { parsed, failure } = parseJsonGradingResponse(label, resp);
   if (!parsed) {
     return failure as Omit<GradingResult, 'assertion'>;
   }
