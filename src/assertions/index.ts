@@ -378,6 +378,24 @@ function applyAssertionWeight(result: GradingResult, weight: number | undefined)
   return weight === 0 ? { ...result, pass: true } : result;
 }
 
+function renderAssertionTemplateValue(value: unknown, vars: Record<string, VarValue>): unknown {
+  if (typeof value === 'string') {
+    return nunjucks.renderString(value, vars);
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => renderAssertionTemplateValue(item, vars));
+  }
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, child]) => [
+        key,
+        renderAssertionTemplateValue(child, vars),
+      ]),
+    );
+  }
+  return value;
+}
+
 /**
  * Execute a single assertion against provider output.
  *
@@ -529,6 +547,16 @@ async function runAssertionInternal({
         }
       } else {
         renderedValue = loadValue(renderedValue);
+        if (
+          baseType.startsWith('trajectory:') &&
+          renderedValue &&
+          typeof renderedValue === 'object'
+        ) {
+          renderedValue = renderAssertionTemplateValue(
+            renderedValue,
+            resolvedVars,
+          ) as AssertionValue;
+        }
       }
     } else if (isPackagePath(renderedValue)) {
       const basePath = cliState.basePath || '';
@@ -559,8 +587,17 @@ async function runAssertionInternal({
         }
         return nunjucks.renderString(v, resolvedVars);
       }
+      if (baseType.startsWith('trajectory:') && v && typeof v === 'object') {
+        return renderAssertionTemplateValue(v, resolvedVars);
+      }
       return v;
     });
+  } else if (
+    baseType.startsWith('trajectory:') &&
+    renderedValue &&
+    typeof renderedValue === 'object'
+  ) {
+    renderedValue = renderAssertionTemplateValue(renderedValue, resolvedVars) as AssertionValue;
   }
 
   // Centralized script output resolution

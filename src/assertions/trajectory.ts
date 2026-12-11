@@ -1,7 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 
 import { isGraderFailure, matchesTrajectoryGoalSuccess } from '../matchers/llmGrading';
-import { renderVarsInObject } from '../util/render';
 import { sanitizeObject } from '../util/sanitizer';
 import { matchesPattern } from './traceUtils';
 import {
@@ -54,24 +53,6 @@ function applyInverse(pass: boolean, inverse: boolean) {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function resolveTrajectoryValue(params: AssertionParams): unknown {
-  const value = params.renderedValue ?? params.assertion.value;
-  const vars = params.assertionValueContext.vars;
-  if (params.valueFromScript !== undefined || !vars) {
-    return value;
-  }
-
-  if (isRecord(value)) {
-    return renderVarsInObject(value, vars);
-  }
-
-  if (Array.isArray(value)) {
-    return value.map((item) => (isRecord(item) ? renderVarsInObject(item, vars) : item));
-  }
-
-  return value;
 }
 
 const ENV_TEMPLATE_PATTERN =
@@ -196,7 +177,7 @@ function resolveToolMatchers(
 export const handleTrajectoryToolUsed = (params: AssertionParams): GradingResult => {
   const trace = getTraceOrThrow(params);
   const steps = extractTrajectorySteps(trace).filter((step) => step.type === 'tool');
-  const expected = resolveToolMatchers(resolveTrajectoryValue(params));
+  const expected = resolveToolMatchers(params.renderedValue ?? params.assertion.value);
 
   if (expected.kind === 'list') {
     if (expected.matchers.length === 0) {
@@ -487,7 +468,7 @@ function resolveToolArgsMatchValue(value: unknown) {
 export const handleTrajectoryToolSequence = (params: AssertionParams): GradingResult => {
   const trace = getTraceOrThrow(params);
   const toolSteps = extractTrajectorySteps(trace).filter((step) => step.type === 'tool');
-  const value = resolveSequenceValue(resolveTrajectoryValue(params));
+  const value = resolveSequenceValue(params.renderedValue ?? params.assertion.value);
   const expectedMatchers = value.steps.map((step, index) => {
     const matcher = normalizeTrajectoryMatcher(step, 'tool');
     requireNamedTrajectoryMatcher(matcher, 'trajectory:tool-sequence', index);
@@ -558,14 +539,14 @@ export const handleTrajectoryToolSequence = (params: AssertionParams): GradingRe
 export const handleTrajectoryToolArgsMatch = (params: AssertionParams): GradingResult => {
   const trace = getTraceOrThrow(params);
   const toolSteps = extractTrajectorySteps(trace).filter((step) => step.type === 'tool');
-  const rawValue = params.renderedValue ?? params.assertion.value;
+  const rawValue = params.assertion.value;
   const rawExpectedArgs = isRecord(rawValue)
     ? Object.prototype.hasOwnProperty.call(rawValue, 'args')
       ? rawValue.args
       : rawValue.arguments
     : undefined;
   const { matcher, expectedArgs, mode, defaults, ignore } = resolveToolArgsMatchValue(
-    resolveTrajectoryValue(params),
+    params.renderedValue ?? params.assertion.value,
   );
   const matcherLabel = matcher.pattern || matcher.name || '*';
   const actualTools = toolSteps.map(formatTrajectoryStep);
@@ -641,7 +622,7 @@ function resolveStepCountValue(value: unknown): TrajectoryCountValue {
 export const handleTrajectoryStepCount = (params: AssertionParams): GradingResult => {
   const trace = getTraceOrThrow(params);
   const steps = extractTrajectorySteps(trace);
-  const matcher = resolveStepCountValue(resolveTrajectoryValue(params));
+  const matcher = resolveStepCountValue(params.renderedValue ?? params.assertion.value);
 
   const { min, max } = matcher;
   if (min === undefined && max === undefined) {
@@ -698,7 +679,7 @@ export const handleTrajectoryGoalSuccess = async (
   params: AssertionParams,
 ): Promise<GradingResult> => {
   const trace = getTraceOrThrow(params);
-  const { goal } = resolveGoalSuccessValue(resolveTrajectoryValue(params));
+  const { goal } = resolveGoalSuccessValue(params.renderedValue ?? params.assertion.value);
   const trajectory = summarizeTrajectoryForJudge(trace);
   const result = await matchesTrajectoryGoalSuccess(
     goal,
