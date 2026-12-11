@@ -57,7 +57,7 @@ export type OpenAIBillingUsage = {
   imageOutputTokens: number;
 };
 
-const GPT_6_3_ASTRA_MODELS = ['gpt-6.3-astra', 'gpt-6.3-astra-healthcare'];
+const GPT_6_3_ASTRA_MODELS = new Set(['gpt-6.3-astra', 'gpt-6.3-astra-healthcare']);
 const GPT_6_2_MODELS = new Set(['gpt-6.2-astra', 'gpt-6.2-sol']);
 const BACKGROUND_WINDOW_MODELS = new Set([
   'gpt-6.3-astra',
@@ -949,7 +949,7 @@ function getBedrockTextRates(
     runtimeProfile?.model ??
     (endpoint?.service === 'mantle' ? modelId.replace(/^openai\./, '') : modelId);
   // No Bedrock rates are published for GPT-6.3 Astra.
-  if (GPT_6_3_ASTRA_MODELS.includes(billingModelName)) {
+  if (GPT_6_3_ASTRA_MODELS.has(billingModelName)) {
     return null;
   }
   const profile = runtimeProfile?.scope ?? options.bedrockProfile;
@@ -1091,7 +1091,8 @@ export function calculateOpenAIUsageCostFromTokenUsage(
   // Summarized Codex usage omits the endpoint, region, and effective Bedrock service tier.
   if (
     modelName.startsWith('openai.') &&
-    (['gpt-6-astra', 'gpt-6.1-sol', ...GPT_6_3_ASTRA_MODELS].includes(billingModelName) ||
+    (['gpt-6-astra', 'gpt-6.1-sol'].includes(billingModelName) ||
+      GPT_6_3_ASTRA_MODELS.has(billingModelName) ||
       GPT_6_2_MODELS.has(billingModelName))
   ) {
     return undefined;
@@ -1646,15 +1647,13 @@ export function calculateOpenAIUsageCost(
       : usage.totalInputTokens * (inputRate ?? 0) + usage.totalOutputTokens * (outputRate ?? 0);
   }
   const tier = normalizeServiceTier(options.serviceTier);
+  const inputOverride = config.inputCost ?? config.cost;
   // Healthcare lists Standard and Fast prices, but only Standard has cache-write rates.
   // https://developers.openai.com/api/docs/pricing#healthcare-model-configurations
   if (
     modelName === 'gpt-6.3-astra-healthcare' &&
     (tier === 'batch' ||
-      (tier === 'fast' &&
-        usage.cacheWriteInputTokens > 0 &&
-        config.inputCost === undefined &&
-        config.cost === undefined))
+      (tier === 'fast' && usage.cacheWriteInputTokens > 0 && inputOverride === undefined))
   ) {
     return calculateCustomUsageCost(usage, config, options.cachedResponse);
   }
@@ -1707,9 +1706,8 @@ export function calculateOpenAIUsageCost(
     return undefined;
   }
 
-  const textInputCost = config.inputCost ?? config.cost ?? rates.text.input;
-  const cacheWriteInputCost =
-    config.inputCost ?? config.cost ?? rates.text.cacheWriteInput ?? textInputCost;
+  const textInputCost = inputOverride ?? rates.text.input;
+  const cacheWriteInputCost = inputOverride ?? rates.text.cacheWriteInput ?? textInputCost;
   // Bedrock Daybreak supports prompt caching only on Responses. Chat Completions
   // reports prompt_tokens and can omit cache-write counts entirely.
   const isBedrockDaybreakChat =

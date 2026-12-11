@@ -84,7 +84,7 @@ export function registerRunEvaluationTool(server: McpServer) {
         .describe(
           dedent`
             Filter to specific providers by ID.
-            Examples: "openai:gpt-6.3-astra", ["openai:gpt-6.3-astra", "anthropic:claude-sonnet-5"]
+            Examples: "openai:gpt-5.6", ["openai:gpt-5.6", "anthropic:claude-sonnet-5"]
           `,
         ),
       maxConcurrency: z

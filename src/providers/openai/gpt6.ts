@@ -41,12 +41,7 @@ export function getGpt6Variant(modelName: unknown): Gpt6Variant | undefined {
 }
 
 export function isGpt62Or63(variant: Gpt6Variant | undefined): boolean {
-  return (
-    variant === '6.2-astra' ||
-    variant === '6.2-sol' ||
-    variant === '6.3-astra' ||
-    variant === '6.3-astra-healthcare'
-  );
+  return variant !== undefined && (variant.startsWith('6.2-') || variant.startsWith('6.3-'));
 }
 
 export function isGpt6Model(modelName: unknown): boolean {

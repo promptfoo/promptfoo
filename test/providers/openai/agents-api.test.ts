@@ -416,6 +416,7 @@ describe('OpenAiAgentsApiProvider', () => {
   });
 
   it.each([
+    ['openai:agents-api:gpt-6-astra', 'gpt-6-astra'],
     ['openai:agents-api:gpt-6.3-astra', 'gpt-6.3-astra'],
     ['openai:agents-api', 'gpt-5.6'],
   ])(

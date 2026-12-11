@@ -2965,7 +2965,7 @@ describe('VertexConfiguration', () => {
 
     await replaceText(user, model, id);
     expect(screen.getByLabelText('Vertex AI API')).toHaveValue('responses');
-    expect(screen.getByLabelText(/Model ID/)).toHaveValue(id.split(':').at(-1));
+    expect(screen.getByLabelText(/Model ID/)).toHaveValue(id.split(':').pop());
     expect(savedTarget()).toEqual({
       id,
       config: { region: 'global', store: false },

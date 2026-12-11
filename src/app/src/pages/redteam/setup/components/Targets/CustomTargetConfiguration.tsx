@@ -67,7 +67,7 @@ const getProviderConfig = (providerType?: string): ProviderConfig => {
     vercel: {
       title: 'Vercel AI Gateway',
       helpText:
-        'Use a gateway model ID such as vercel:openai/gpt-6.3-astra. Set AI_GATEWAY_API_KEY on the Promptfoo server.',
+        'Use a gateway model ID such as vercel:openai/gpt-6.2-astra. Set AI_GATEWAY_API_KEY on the Promptfoo server.',
     },
     together: {
       title: 'Together AI',

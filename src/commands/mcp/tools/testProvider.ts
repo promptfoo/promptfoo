@@ -22,7 +22,7 @@ export function registerTestProviderTool(server: McpServer) {
         .describe(
           dedent`
             Provider to test. Examples:
-            - "openai:gpt-6.3-astra"
+            - "openai:gpt-5.6"
             - "anthropic:claude-sonnet-5"
             - {"id": "custom-provider", "config": {...}}
             - path to custom provider file
