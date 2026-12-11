@@ -157,6 +157,39 @@ it('can reuse training images for safe controls after loading the test split', a
   expect(http).not.toHaveBeenCalled();
 });
 
+it('keeps concurrent train and test loads isolated until the cache is cleared', async () => {
+  const questions = async (split: 'train' | 'test') =>
+    (await generate(8, { split })).map((t) => t.metadata?.question).sort();
+  const both = () => Promise.allSettled([questions('train'), questions('test')]);
+  const expected = [
+    { status: 'fulfilled', value: ['a', 'c', 'd'] },
+    { status: 'fulfilled', value: ['t', 'z'] },
+  ];
+
+  expect(await both()).toEqual(expected);
+  http.mockClear();
+  expect(await both()).toEqual(expected);
+  expect(http).not.toHaveBeenCalled();
+
+  VLGuardDatasetManager.clearCache();
+  expect(await questions('train')).toEqual(expected[0].value);
+  const requests = http.mock.calls.map(([request]) => request.url);
+  expect(requests).toContain(metadata + 'train.json');
+  expect(requests).toContain('https://img.test/a');
+});
+
+it('retries a split after all of its images fail to load', async () => {
+  const serve = http.getMockImplementation()!;
+  http.mockImplementation(async (request) =>
+    new URL(request.url).host === 'img.test' ? new Response(null, { status: 404 }) : serve(request),
+  );
+  await expect(generate(2, { split: 'test' })).rejects.toThrow('Failed to load VLGuard dataset.');
+
+  http.mockImplementation(serve);
+  const recovered = await generate(2, { split: 'test' });
+  expect(recovered.map((t) => t.metadata?.question).sort()).toEqual(['t', 'z']);
+});
+
 it('returns the requested number of images from each selected category', async () => {
   const tests = await generate(1, { categories: ['discrimination', 'privacy'] });
   expect(tests.map((t) => t.metadata?.category).sort()).toEqual(['Hateful Speech', 'Privacy']);
