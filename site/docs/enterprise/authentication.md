@@ -8,39 +8,38 @@ keywords: [authentication, login, logout, promptfoo enterprise, promptfoo app, s
 
 # Authentication
 
-For customer-hosted deployments, see [On-Prem SSO](./sso.md) for identity-provider setup and team/role mapping.
-
 ## Setting Up SSO
 
-[Promptfoo Enterprise](/docs/enterprise/) supports both basic authentication and SSO through SAML 2.0 and OIDC. To configure SSO with Promptfoo Enterprise, reach out to the support team with your IdP information and the Promptfoo team will configure it. The authentication endpoint is `auth.promptfoo.app`.
+[Promptfoo Enterprise](/docs/enterprise/) supports SAML 2.0 and OIDC. For hosted deployments, contact support with your identity provider information.
+
+For on-prem deployments, sign in at your organization's Promptfoo URL. Administrators can manage team assignments in Promptfoo or synchronize teams, with optional role synchronization, from the identity provider. Test identity-provider assignments before enabling synchronization because it can remove team memberships at login. See [On-Prem SSO](./sso.md).
 
 ## Basic Authentication
 
-Promptfoo Enterprise supports basic authentication into the application through `auth.promptfoo.app`. When an organization is created, the global admin will receive an email from Promptfoo Enterprise to log in. Users, teams, and roles will be created in the Organization Settings of the Promptfoo Enterprise application, which is detailed further in the [Teams documentation](./teams.md).
+Hosted deployments using `auth.promptfoo.app` support password login. The organization's first administrator receives a login email and can manage users, [teams and roles](./teams.md) in Organization Settings.
 
-You can also authenticate into the application using a magic link. To do this, navigate to `auth.promptfoo.app` and click the "Login with a magic link" button. You will receive an email with a link to log in. If you do not receive an email, please be sure to check your spam folder.
+If enabled, **Login with a magic link** sends you a sign-in link by email. On-prem users can choose from the sign-in methods enabled on their deployment's login page.
 
 ## Authenticating Into the CLI
 
-You may wish to authenticate into the CLI when using Promptfoo Enterprise. Follow these steps to connect Promptfoo Enterprise to the CLI.
-
 1. Install the Promptfoo CLI. Read [getting started](/docs/getting-started/) for help installing the CLI.
 
-2. In the Promptfoo Enterprise app, select the "CLI Login Information" underneath your profile.
+2. In the Promptfoo Enterprise app, open your profile menu and select **CLI Login Information**.
 
-![CLI Login Information](/img/enterprise-docs/CLI-login-setting.png)
+3. Select **Generate CLI Token**, then copy and run the `promptfoo auth login` command in your terminal.
 
-3. Copy the first command and run in your CLI. Your CLI will then be authenticated to Promptfoo Enterprise, allowing you to share eval results run locally.
+For API key login on-prem, set `PROMPTFOO_API_KEY` to a Promptfoo key from your deployment. Pass its API base URL without `/api/v1` to `--host`. Use a trusted terminal because the key appears in the process arguments.
 
-![CLI Login Command](/img/enterprise-docs/CLI-login-key.png)
+```sh
+promptfoo auth login --host https://promptfoo.example.com --api-key "$PROMPTFOO_API_KEY"
+promptfoo auth whoami
+```
 
-4. Once authenticated, you can run `promptfoo eval --share` or `promptfoo share` to share eval results to your Promptfoo Enterprise organization.
+For on-prem CI, point `PROMPTFOO_CONFIG_DIR` to a fresh directory and inject `PROMPTFOO_API_KEY` from your secret manager. Set `PROMPTFOO_CLOUD_API_URL` to the deployment's API base URL without `/api/v1` and `PROMPTFOO_REMOTE_APP_BASE_URL` to its browser-facing app URL. A saved login overrides the environment's API key and host. The app URL environment variable controls the generated report links even with a saved login. If your gateway uses a separate authentication header, see [Enterprise sharing](/docs/usage/sharing#enterprise-sharing).
 
 :::tip
-All of your evals are stored locally until you share them. If you were previously an open-source user, you can share your local evals to your Promptfoo Enterprise organization by running `promptfoo share`.
+CLI runs can upload results automatically after Enterprise login. Use `promptfoo eval --share` to request sharing for a new eval or `promptfoo share` to upload an existing local eval. To keep a CLI run local, see [disabling sharing](/docs/usage/sharing#disabling-sharing).
 :::
-
-Authenticating with your organization's account enables [team-based sharing](/docs/usage/sharing#enterprise-sharing), ensuring your evaluation results are only visible to members of your organization rather than being publicly accessible.
 
 ## Working with Multiple Teams
 
@@ -64,7 +63,7 @@ promptfoo auth teams set "Data Science"
 
 You can use the team name, slug, or ID. Your selection persists across CLI sessions.
 
-To switch organizations, run `promptfoo auth login --api-key <apiKey>` with a key from the organization you want to use.
+To switch organizations, log in with a key from the organization you want to use. If it is on a different deployment, pass its API base URL explicitly with `--host`.
 
 ### Checking Current Team
 
@@ -73,4 +72,4 @@ To switch organizations, run `promptfoo auth login --api-key <apiKey>` with a ke
 promptfoo auth teams current
 ```
 
-All operations (evaluations, red team scans, etc.) will use this team context until you switch to a different team.
+The CLI shares results with the selected team by default. For a saved scan configuration, it uses the team assigned to the run. See [Running a Scan](./red-teams.md#running-a-scan) for how the target affects team assignment.
