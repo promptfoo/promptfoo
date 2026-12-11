@@ -761,7 +761,7 @@ promptfoo auth teams set engineering
 promptfoo auth teams set team_12345
 ```
 
-Your team selection is remembered across CLI sessions and applies to all promptfoo operations including evals and red team testing.
+Your team selection persists across CLI sessions and is the default when sharing local results. Saved cloud scans use the [team assigned by the server](/docs/enterprise/authentication/#checking-current-team).
 
 If your saved team is no longer accessible, promptfoo falls back to the oldest team in your current organization. It never switches organizations on its own. To use another organization, run `promptfoo auth login --api-key <apiKey>` with a key from that organization.
 
