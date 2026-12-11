@@ -135,3 +135,12 @@ describe('long-running Responses', () => {
     expect((await sentBody()).tools).toEqual([{ type: 'web_search_preview' }]);
   });
 });
+
+it.each(['chat-latest', 'openai/chat-latest', 'vendor/chat-latest'])(
+  'sends %s without reasoning options',
+  async (model) => {
+    const body = await send(responses({ reasoning_effort: 'medium', temperature: 0.7 }, model));
+    expect(body).toMatchObject({ model, temperature: 0.7 });
+    expect(body).not.toHaveProperty('reasoning');
+  },
+);

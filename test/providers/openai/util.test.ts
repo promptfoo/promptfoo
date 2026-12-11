@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { calculateOpenAIUsageCost } from '../../../src/providers/openai/billing';
 import {
   assertOpenAiApiModel,
+  calculateOpenAICost,
   failApiCall,
   OPENAI_CHAT_MODELS,
   OPENAI_DEEP_RESEARCH_MODELS,
@@ -264,4 +265,17 @@ it.each([
     new Headers(),
   );
   expect(isProviderResponseRateLimited(failApiCall(error), undefined)).toBe(retryable);
+});
+
+it('keeps chat-latest at its catalog rates for normal and long prompts', () => {
+  expect(OPENAI_CHAT_MODELS.some((model) => model.id === 'chat-latest')).toBe(true);
+  for (const [input, output] of [
+    [1000, 500],
+    [300_000, 1000],
+  ] as const) {
+    expect(calculateOpenAICost('chat-latest', {}, input, output)).toBeCloseTo(
+      (input * 5 + output * 30) / 1e6,
+      10,
+    );
+  }
 });

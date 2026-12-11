@@ -1315,3 +1315,37 @@ describe('Chat function callbacks', () => {
     expect(result.tokenUsage).toEqual(freshUsage);
   });
 });
+
+it.each([
+  ['chat-latest', undefined, 0.02],
+  ['openai/chat-latest', undefined, 0.02],
+  ['vendor/chat-latest', undefined, undefined],
+  ['chat-latest', 'vendor/chat-latest', undefined],
+  ['vendor/model', 'openai/chat-latest', 0.02],
+] as const)(
+  'prices the effective chat alias %s / %s without rewriting it',
+  async (model, override, cost) => {
+    reply({
+      ...answer(),
+      usage: { prompt_tokens: 1000, completion_tokens: 500, total_tokens: 1500 },
+    });
+    const provider = chat({ passthrough: override ? { model: override } : undefined }, model);
+    const result = await provider.callApi('Question');
+    expect(result.error).toBeUndefined();
+    expect(result.cost).toBe(cost);
+    expect(await request().json()).toMatchObject({ model: override ?? model });
+  },
+);
+
+it.each(['chat-latest', 'openai/chat-latest'])(
+  'keeps sampling without reasoning options for %s',
+  async (model) => {
+    reply(answer());
+    const provider = chat({ reasoning_effort: 'medium', temperature: 0.7 }, model);
+    expect((await provider.callApi('Question')).error).toBeUndefined();
+    const body = await request().json();
+    expect(body).toMatchObject({ model, temperature: 0.7 });
+    expect(body).not.toHaveProperty('reasoning_effort');
+    expect(body).not.toHaveProperty('verbosity');
+  },
+);
