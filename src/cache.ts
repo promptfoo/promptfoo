@@ -70,6 +70,16 @@ export function getCacheTtlMs(): number {
 }
 
 /**
+ * Resolve the on-disk cache directory from configuration.
+ *
+ * Independent of whether caching is currently enabled so maintenance
+ * operations (such as clearing) can still reach persisted responses.
+ */
+function getCacheDirectory() {
+  return getEnvString('PROMPTFOO_CACHE_PATH') || path.join(getConfigDirectoryPath(), 'cache');
+}
+
+/**
  * Get the cache instance with optional namespace isolation.
  *
  * @returns The current cache instance (namespace-aware if inside withCacheNamespace)
@@ -96,8 +106,7 @@ function getCacheInstance() {
     let diskCache: Cache | undefined;
 
     if (cacheType === 'disk' && enabled) {
-      cachePath =
-        getEnvString('PROMPTFOO_CACHE_PATH') || path.join(getConfigDirectoryPath(), 'cache');
+      cachePath = getCacheDirectory();
 
       if (!fs.existsSync(cachePath)) {
         logger.info(`Creating cache folder at ${cachePath}.`);
@@ -629,8 +638,7 @@ export function claimCacheKeyOnce(cacheKey: string): boolean {
   }
 
   if (cacheType === 'disk' && getEffectiveCacheEnabled()) {
-    const cachePath =
-      getEnvString('PROMPTFOO_CACHE_PATH') || path.join(getConfigDirectoryPath(), 'cache');
+    const cachePath = getCacheDirectory();
     const claimsPath = path.join(cachePath, 'claims');
     try {
       fs.mkdirSync(claimsPath, { recursive: true });
@@ -671,9 +679,7 @@ export async function claimBackgroundUsageOnce(
   const scopedCacheKey = getScopedCacheKey(cacheKey);
   let claimed: boolean;
   if (cacheType === 'disk' && getEffectiveCacheEnabled()) {
-    const cachePath =
-      getEnvString('PROMPTFOO_CACHE_PATH') || path.join(getConfigDirectoryPath(), 'cache');
-    const claimsPath = path.join(cachePath, 'claims');
+    const claimsPath = path.join(getCacheDirectory(), 'claims');
     const hash = sha256(scopedCacheKey);
     if (fs.existsSync(path.join(claimsPath, hash))) {
       return false;
@@ -751,15 +757,21 @@ function serializeFetchResponse(
   headers: Record<string, string> | undefined,
   latencyMs: number | undefined,
   sanitizeResponse?: CacheOptions['sanitizeResponse'],
+  validatedJson?: string,
 ): SerializedFetchResponse {
   const sanitized = getSanitizedResponse(data, statusText, headers, sanitizeResponse);
-  return JSON.stringify({
-    data: sanitized.data,
+  const metadata = {
     status,
     statusText: sanitized.statusText,
     headers: sanitized.headers,
     latencyMs,
-  });
+  };
+  if (validatedJson !== undefined && !sanitizeResponse) {
+    // The body already passed JSON.parse. Embed it in the same cache envelope:
+    // re-stringifying its numbers would turn an overflowing exponent into null.
+    return `{"data":${validatedJson},${JSON.stringify(metadata).slice(1)}`;
+  }
+  return JSON.stringify({ data: sanitized.data, ...metadata });
 }
 
 function deserializeFetchResponse<T>(
@@ -904,7 +916,7 @@ async function prepareFetchResponse(
   isIdempotent: boolean,
   format: 'json' | 'text',
   logEnabled: boolean,
-  sanitizeResponse?: CacheOptions['sanitizeResponse'],
+  { sanitizeResponse, canCacheResponse }: CacheOptions,
   onRateLimitBackoff?: (observation: FetchRateLimitObservation) => void,
 ): Promise<PreparedFetchResponse> {
   const result = await fetchAndReadBody(
@@ -937,9 +949,10 @@ async function prepareFetchResponse(
     Object.fromEntries(response.headers.entries()),
     fetchLatencyMs,
     sanitizeResponse,
+    format === 'json' ? responseText : undefined,
   );
 
-  if (!response.ok) {
+  if (!response.ok || (canCacheResponse && !canCacheResponse(parsedData))) {
     return { response: serializedResponse, cacheable: false };
   }
 
@@ -1152,7 +1165,7 @@ export async function fetchWithCache<T = unknown>(
       isIdempotent,
       format,
       logEnabled,
-      sanitizeResponse,
+      cacheOptions,
       (observation) => {
         rateLimitBackoff.latest = observation;
         for (const observer of rateLimitBackoff.observers) {
@@ -1271,8 +1284,10 @@ export async function clearCache() {
   const result = await getCacheInstance().clear();
   claimedCacheKeys.clear();
   if (cacheType === 'disk') {
-    const cachePath =
-      getEnvString('PROMPTFOO_CACHE_PATH') || path.join(getConfigDirectoryPath(), 'cache');
+    const cachePath = getCacheDirectory();
+    // The active instance may be a memory cache when caching is disabled, so
+    // its clear() does not touch persisted responses. Remove the disk file too.
+    fs.rmSync(path.join(cachePath, 'cache.json'), { force: true });
     fs.rmSync(path.join(cachePath, 'claims'), { force: true, recursive: true });
   }
   return result;

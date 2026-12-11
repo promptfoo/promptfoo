@@ -83,6 +83,19 @@ describe('persistent cache claims', () => {
     expect(await cache.claimBackgroundUsageOnce('legacy')).toBe(true);
   });
 
+  it('surfaces directory failures without recording the claim in memory', async () => {
+    const mkdir = vi.spyOn(fs, 'mkdirSync').mockImplementation(() => {
+      throw Object.assign(new Error('Permission denied'), { code: 'EACCES' });
+    });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await expect(cache.claimBackgroundUsageOnce('read-only-claim')).rejects.toThrow(
+        'Failed to persist a one-time cache claim',
+      );
+    }
+    mkdir.mockRestore();
+    expect(await cache.claimBackgroundUsageOnce('read-only-claim')).toBe(true);
+  });
+
   it('does not claim in memory when the durable index cannot be opened', async () => {
     const claimsPath = path.join(cachePath, 'claims');
     fs.mkdirSync(claimsPath);
