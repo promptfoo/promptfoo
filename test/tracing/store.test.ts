@@ -1,6 +1,6 @@
 import { eq, inArray, sql } from 'drizzle-orm';
 import { beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { getDb } from '../../src/database';
+import * as database from '../../src/database';
 import { spansTable, tracesTable } from '../../src/database/tables';
 import logger from '../../src/logger';
 import { runDbMigrations } from '../../src/migrate';
@@ -12,6 +12,18 @@ describe('TraceStore', () => {
     await runDbMigrations();
   });
   const store = new TraceStore();
+
+  it('does not create a database for a missing evaluation', async () => {
+    const lookup = vi.spyOn(database, 'getDbIfExists').mockResolvedValueOnce(null);
+    const open = vi.spyOn(database, 'getDb');
+    onTestFinished(() => {
+      lookup.mockRestore();
+      open.mockRestore();
+    });
+    expect(await store.getTracesByEvaluation('missing')).toEqual([]);
+    expect(lookup).toHaveBeenCalledOnce();
+    expect(open).not.toHaveBeenCalled();
+  });
 
   it('scopes traces by evaluation and spans by trace, preserving their fields', async () => {
     const evaluation = await Eval.create({}, []);
@@ -46,7 +58,7 @@ describe('TraceStore', () => {
     await store.addSpans('retry', [retry]);
     await store.addSpans('foreign', [{ ...root, name: 'other request' }]);
 
-    const db = await getDb();
+    const db = await database.getDb();
     expect(await db.select().from(spansTable).where(eq(spansTable.spanId, 'child'))).toMatchObject([
       { traceId: 'order', ...child },
     ]);
@@ -194,7 +206,7 @@ describe('TraceStore', () => {
       vi.useRealTimers();
     });
     const { id: evaluationId } = await Eval.create({}, []);
-    const db = await getDb();
+    const db = await database.getDb();
     const cutoff = Date.parse('2025-01-01T00:00:00Z');
     const timestamps = {
       'legacy-old': '2024-12-31 23:59:59',

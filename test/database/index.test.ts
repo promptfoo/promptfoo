@@ -5,6 +5,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
+import { Sqlite3Client } from '@libsql/client/sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
 import {
@@ -297,6 +298,27 @@ describe('transaction isolation', () => {
   });
 });
 
+it('closes and evicts a client when initialization fails', async () => {
+  let failedClient: Sqlite3Client | undefined;
+  const execute = vi.spyOn(Sqlite3Client.prototype, 'execute').mockImplementationOnce(function (
+    this: Sqlite3Client,
+  ) {
+    failedClient = this;
+    return Promise.reject(new Error('Injected initialization failure'));
+  });
+  try {
+    await expect(getDb()).rejects.toThrow('Injected initialization failure');
+    expect(failedClient?.closed).toBe(true);
+    expect(isDbOpen()).toBe(false);
+  } finally {
+    execute.mockRestore();
+  }
+
+  const reopened = await getDb();
+  expect(isDbOpen()).toBe(true);
+  expect(reopened.$client).not.toBe(failedClient);
+});
+
 it('closes once shared initialization settles and opens a fresh database on demand', async () => {
   const pending = Promise.all([getDb(), getDb()]);
   await closeDbIfOpen();
@@ -356,7 +378,7 @@ it.each(['terminal', 'begin', 'callback', 'script'])(
   (mode) => runProbe(lockRecoveryProbe, mode),
 );
 
-it.each(['reconnect-failure', 'configuration-failure'])(
-  'rejects later statements and transactions after %s',
+it.each(['reconnect-failure', 'configuration-failure', 'close-failure'])(
+  'rejects stale statements and transactions after %s but reopens on demand',
   (mode) => runProbe(lockRecoveryProbe, mode),
 );
