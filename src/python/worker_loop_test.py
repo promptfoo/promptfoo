@@ -781,6 +781,132 @@ async def call_api(prompt, options, context):
             [{"type": "result", "data": {"output": "running"}}] * 2,
         )
 
+    def test_recovers_request_descendants_created_between_calls(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            marker = directory / "between-call-descendants.json"
+            source = """
+import asyncio
+import atexit
+import json
+import threading
+from pathlib import Path
+
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+release = asyncio.Event()
+started = threading.Event()
+children_started = threading.Event()
+children = {}
+flushed = []
+request_task = None
+thread = None
+methods_restored_between_calls = None
+
+async def child(name):
+    children[name] = asyncio.current_task()
+    if len(children) == 2:
+        children_started.set()
+    try:
+        await asyncio.Future()
+    finally:
+        await asyncio.sleep(0)
+        flushed.append(name + " child")
+
+async def parent(name):
+    try:
+        await release.wait()
+        asyncio.create_task(child(name))
+        await asyncio.Future()
+    finally:
+        await asyncio.sleep(0)
+        flushed.append(name + " parent")
+
+provider_task = loop.create_task(parent("provider"))
+
+async def warm(prompt, options, context):
+    global request_task
+    request_task = loop.create_task(parent("request"))
+    await asyncio.sleep(0)
+    return {"output": "request-started"}
+
+def move(prompt, options, context):
+    global thread
+    def drive():
+        asyncio.set_event_loop(loop)
+        loop.call_soon(started.set)
+        loop.run_forever()
+    thread = threading.Thread(target=drive, daemon=True)
+    thread.start()
+    if not started.wait(5):
+        raise RuntimeError("provider loop did not start")
+    return {"output": "provider-thread-running"}
+
+async def again(prompt, options, context):
+    global methods_restored_between_calls
+    methods_restored_between_calls = all(
+        name not in vars(loop) for name in ("create_task", "call_soon", "run_in_executor")
+    )
+    loop.call_soon_threadsafe(release.set)
+    async def wait_for_children():
+        while not children_started.is_set():
+            await asyncio.sleep(0.001)
+    await asyncio.wait_for(wait_for_children(), 5)
+    return {"output": "replacement-loop" if asyncio.get_running_loop() is not loop else "borrowed-loop"}
+
+@atexit.register
+def observe_then_provider_cleanup():
+    state = {
+        "request_parent_done": request_task.done(),
+        "request_child_done": children["request"].done(),
+        "flushed": sorted(flushed),
+        "provider_parent_pending": not provider_task.done(),
+        "provider_child_pending": not children["provider"].done(),
+        "provider_loop_running": loop.is_running(),
+        "provider_loop_open": not loop.is_closed(),
+        "provider_registration_preserved": asyncio.get_event_loop() is loop,
+        "methods_restored_between_calls": methods_restored_between_calls,
+    }
+    loop.call_soon_threadsafe(loop.stop)
+    thread.join(5)
+    if thread.is_alive():
+        raise RuntimeError("provider thread did not stop")
+    pending = asyncio.all_tasks(loop)
+    for task in pending:
+        task.cancel()
+    loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+    loop.close()
+    Path(__MARKER__).write_text(json.dumps(state), encoding="utf-8")
+""".replace("__MARKER__", repr(str(marker)))
+            results = self.run_worker(
+                directory,
+                source,
+                calls=[(name, ["test", {}, {}]) for name in ("warm", "move", "again")],
+            )
+            state = json.loads(marker.read_text(encoding="utf-8"))
+        self.assertEqual(
+            results,
+            [
+                {"type": "result", "data": {"output": "request-started"}},
+                {"type": "result", "data": {"output": "provider-thread-running"}},
+                {"type": "result", "data": {"output": "replacement-loop"}},
+            ],
+        )
+        self.assertEqual(
+            state,
+            {
+                "request_parent_done": True,
+                "request_child_done": True,
+                "flushed": ["request child", "request parent"],
+                "provider_parent_pending": True,
+                "provider_child_pending": True,
+                "provider_loop_running": True,
+                "provider_loop_open": True,
+                "provider_registration_preserved": True,
+                "methods_restored_between_calls": True,
+            },
+        )
+
     def test_drains_request_work_on_running_borrowed_loops(self) -> None:
         for names in (("warm", "move", "again"), ("warm", "move"), ("move",)):
             with self.subTest(calls=names), tempfile.TemporaryDirectory() as temp:
@@ -4322,6 +4448,119 @@ atexit.register(cleanup)
                 "request_timers_cancelled": True,
                 "provider_timer_preserved": True,
                 "scheduler_restored": True,
+            },
+        )
+
+    @unittest.skipUnless(
+        hasattr(asyncio.events, "_ThreadSafeHandle"),
+        "Native threadsafe handle locking is unavailable",
+    )
+    def test_threadsafe_callback_execution_does_not_invert_handle_locks(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            results = self.run_worker(
+                directory,
+                """
+import __main__ as worker
+import asyncio
+import atexit
+import contextvars
+import json
+import threading
+from pathlib import Path
+
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+native_handle = asyncio.events._ThreadSafeHandle
+execution_started = threading.Event()
+inspection_started = threading.Event()
+producer_done = threading.Event()
+producer = None
+selected = False
+observed = {}
+provider_timer = loop.call_later(3600, lambda: None)
+
+class ControlledHandle(native_handle):
+    def __init__(self, *args, **kwargs):
+        global selected
+        super().__init__(*args, **kwargs)
+        self.controlled = threading.current_thread() is producer and not selected
+        if self.controlled:
+            selected = True
+
+    def cancelled(self):
+        if self.controlled and threading.current_thread() is producer:
+            assert execution_started.wait(5), "the loop did not start the callback"
+            inspection_started.set()
+        return super().cancelled()
+
+    def _run(self):
+        if not self.controlled:
+            return super()._run()
+        # Native _ThreadSafeHandle also holds this lock around the callback.
+        # Force the producer's cancellation check to overlap that execution.
+        with self._lock:
+            execution_started.set()
+            assert inspection_started.wait(5), "the producer did not inspect the handle"
+            return super()._run()
+
+asyncio.events._ThreadSafeHandle = ControlledHandle
+
+async def call_api(prompt, options, context):
+    global producer
+    completed = asyncio.Event()
+
+    def callback():
+        observed["callback_ran"] = True
+        completed.set()
+
+    def produce(post):
+        try:
+            handle = post(callback)
+            observed["callback_ran_before_post_return"] = observed.get("callback_ran", False)
+            with worker._request_callbacks_lock:
+                observed["executed_handle_retained"] = handle in worker._request_callbacks
+        finally:
+            producer_done.set()
+
+    producer = threading.Thread(
+        target=contextvars.copy_context().run,
+        args=(produce, loop.call_soon_threadsafe),
+        daemon=True,
+    )
+    producer.start()
+    await asyncio.wait_for(completed.wait(), 5)
+    while not producer_done.is_set():
+        await asyncio.sleep(0)
+    producer.join()
+    return {"output": prompt}
+
+@atexit.register
+def finish():
+    asyncio.events._ThreadSafeHandle = native_handle
+    observed["provider_timer_cancelled"] = provider_timer.cancelled()
+    observed["provider_loop_open"] = not loop.is_closed()
+    observed["threadsafe_scheduler_restored"] = "call_soon_threadsafe" not in vars(loop)
+    Path(__file__).with_name("exit.json").write_text(json.dumps(observed))
+    loop.close()
+""",
+                ["threadsafe callback"],
+            )
+            observed = json.loads((directory / "exit.json").read_text())
+
+        self.assertEqual(
+            results,
+            [{"type": "result", "data": {"output": "threadsafe callback"}}],
+        )
+        self.assertEqual(
+            observed,
+            {
+                "callback_ran": True,
+                "callback_ran_before_post_return": True,
+                "executed_handle_retained": False,
+                "provider_timer_cancelled": False,
+                "provider_loop_open": True,
+                "threadsafe_scheduler_restored": True,
             },
         )
 

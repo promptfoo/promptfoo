@@ -216,6 +216,8 @@ export const GeminiSharedConfigInputSchema = Sampling.extend({
   mcp: McpClientConfigInputSchema.optional(),
   useAssistantRole: z.boolean().optional(),
   streaming: z.boolean().optional(),
+  store: z.boolean().optional(),
+  previousInteractionId: z.string().optional(),
 });
 
 export const GoogleAiStudioConfigInputSchema = GeminiSharedConfigInputSchema.extend({
@@ -255,7 +257,9 @@ export const GoogleAiStudioProviderOptionsInputSchema = Options.extend({
   id: z
     .string()
     .regex(
-      new RegExp(`^(?:google|palm):(?!gemini-(?:omni-1\\.1-flash|3\\.5-transcribe)$)${Model}$`),
+      new RegExp(
+        `^(?:google|palm):(?:chat:)?(?!gemini-(?:omni-1\\.1-flash|3\\.5-transcribe)$)${Model}$`,
+      ),
     ),
   config: GoogleAiStudioConfigInputSchema.optional(),
 });
@@ -263,7 +267,11 @@ export const VertexGeminiProviderOptionsInputSchema = Options.extend({
   // Vertex routes the Omni 1.1 preview to Interactions; AI Studio keeps it on GenerateContent.
   id: z
     .string()
-    .regex(new RegExp(`^vertex:(?:chat:)?(?!gemini-omni-1\\.1-flash-preview$)${Model}$`)),
+    .regex(
+      new RegExp(
+        `^vertex:(?:chat:)?(?!gemini-omni-1\\.1-flash-preview$)(?:${Model}|gemini-robotics-er-2-preview)$`,
+      ),
+    ),
   config: VertexGeminiConfigInputSchema.optional(),
 });
 export const GeminiProviderOptionsInputSchema = z.union([

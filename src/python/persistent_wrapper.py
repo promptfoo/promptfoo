@@ -789,9 +789,13 @@ def _track_request_callbacks(loop):
         if requested and task is None:
             # A threadsafe callback can execute before its scheduling thread gets
             # here. Register it only if the execution/registration handshake is open.
+            # Native threadsafe handles hold their own lock while running the
+            # callback. Read cancellation before taking the registry lock so its
+            # execution handshake cannot invert those two locks.
+            cancelled = handle.cancelled()
             with _request_callbacks_lock:
                 handle_ref = weakref.ref(handle)
-                if not executed and not handle.cancelled():
+                if not executed and not cancelled:
                     _request_callbacks[handle] = loop
         return handle
 
@@ -854,9 +858,65 @@ def _track_request_callbacks(loop):
                     yield
     finally:
         with _request_callbacks_lock:
-            for handle in _snapshot_request_registry(_request_callbacks):
-                if handle.cancelled():
-                    del _request_callbacks[handle]
+            pending = [
+                (handle, _request_callbacks.get(handle))
+                for handle in _snapshot_request_registry(_request_callbacks)
+            ]
+        for handle, owner in pending:
+            if handle.cancelled():
+                with _request_callbacks_lock:
+                    if _request_callbacks.get(handle) is owner:
+                        _request_callbacks.pop(handle, None)
+
+
+def _snapshot_task_owners(loop):
+    """Recover native task execution contexts before protecting provider work."""
+    tasks = asyncio.all_tasks(loop) - _request_tasks
+    unknown = tasks.difference(_provider_tasks)
+    contexts = {}
+    missing = set()
+    get_context = getattr(_native_task_type, "get_context", None)
+    python_task_type = getattr(asyncio.tasks, "_PyTask", ())
+    for task in unknown:
+        context = None
+        if get_context is not None and isinstance(task, _native_task_type):
+            context = get_context(task)
+        elif isinstance(task, python_task_type):
+            context = getattr(task, "_context", None)
+        if isinstance(context, contextvars.Context):
+            contexts[task] = context
+        else:
+            missing.add(task)
+    if missing:
+        for handle in list(getattr(loop, "_ready", ())):
+            task = _task_execution_owner(getattr(handle, "_callback", None))
+            if task in missing:
+                context = _handle_context(handle)
+                if isinstance(context, contextvars.Context):
+                    contexts.setdefault(task, context)
+        seen_waiters = set()
+        for task in missing:
+            waiter = getattr(task, "_fut_waiter", None)
+            if not isinstance(waiter, asyncio.Future) or id(waiter) in seen_waiters:
+                continue
+            seen_waiters.add(id(waiter))
+            for item in list(getattr(waiter, "_callbacks", None) or ()):
+                if not isinstance(item, tuple) or len(item) != 2:
+                    continue
+                callback, context = item
+                owner = _task_execution_owner(callback)
+                if (
+                    owner in missing
+                    and getattr(owner, "_fut_waiter", None) is waiter
+                    and isinstance(context, contextvars.Context)
+                ):
+                    contexts.setdefault(owner, context)
+    for task, context in contexts.items():
+        if context.get(_request_scope, False):
+            _remember_request_task(
+                task, finalizing=context.get(_request_finalizer_submit, False)
+            )
+    _provider_tasks.update(tasks - _request_tasks)
 
 
 @contextlib.contextmanager
@@ -864,7 +924,7 @@ def _track_request_tasks(loop):
     """Track task creation and execution while preserving provider replacements."""
     # Snapshot task identities before the request can temporarily mark a Context
     # shared with provider work. Weak references do not prolong provider lifetimes.
-    _provider_tasks.update(asyncio.all_tasks(loop) - _request_tasks)
+    _snapshot_task_owners(loop)
     previous_create_task = loop.create_task
 
     def create_task(coro, **kwargs):
@@ -1375,18 +1435,21 @@ def _cancel_request_callbacks(loop):
             )
             if owner is loop
         ]
-        handles = []
-        for handle in pending:
-            context = _handle_context(handle)
-            if (
-                not handle.cancelled()
-                and isinstance(context, contextvars.Context)
-                and context.get(_request_finalizer_submit, False)
-            ):
-                # A GC finalizer can re-enter while this snapshot is allocated.
-                # Let its submission create the aclose Task before the next drain.
+    handles = []
+    for handle in pending:
+        context = _handle_context(handle)
+        if (
+            not handle.cancelled()
+            and isinstance(context, contextvars.Context)
+            and context.get(_request_finalizer_submit, False)
+        ):
+            # A GC finalizer can re-enter while this snapshot is allocated.
+            # Let its submission create the aclose Task before the next drain.
+            continue
+        with _request_callbacks_lock:
+            if _request_callbacks.get(handle) is not loop:
                 continue
-            del _request_callbacks[handle]
+            _request_callbacks.pop(handle, None)
             handles.append(handle)
     # Cancelling releases callback arguments, whose finalizers can schedule work.
     # Never run those provider finalizers while holding the registry lock.

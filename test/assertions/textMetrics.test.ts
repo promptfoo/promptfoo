@@ -49,6 +49,25 @@ it.each([
 );
 
 describe('BLEU', () => {
+  it('pools complementary references for each n-gram', async () => {
+    const value = ['a b c d e X', 'Y b c d e f'];
+    await expectPerfect({ type: 'bleu', value, threshold: 0.9 }, 'a b c d e f');
+    expect(await grade({ type: 'not-bleu', value, threshold: 1 }, 'a b c d e f')).toMatchObject({
+      pass: false,
+      score: 0,
+      reason: 'BLEU score 1.0000 is greater than or equal to threshold 1',
+    });
+  });
+
+  it('clips repetitions to the minimum of the candidate and largest reference counts', () => {
+    const weights = [1, 0, 0, 0];
+    expect(calculateBleuScore('the the the', ['a the', 'b the'], weights)).toBeCloseTo(1 / 3);
+    expect(calculateBleuScore('the the the', ['the the cat', 'the dog dog'], weights)).toBeCloseTo(
+      2 / 3,
+    );
+    expect(calculateBleuScore('the cat dog', ['the the the'], weights)).toBeCloseTo(1 / 3);
+  });
+
   it('scores a perfect short translation using only available orders', async () => {
     const assertion = { type: 'bleu', value: ['red', 'BLUE', 'green'], threshold: 1 } as const;
     await expectPerfect(assertion, 'blue');
@@ -388,4 +407,19 @@ it.each(['。', '．', '.。．'])('normalizes trailing full stops %s in either 
   expect(calculateGleuScore(sentence, [sentence + suffix])).toBe(1);
   expect(calculateGleuScore(suffix, [suffix])).toBe(0);
   expect(calculateGleuScore('北京。今天下雨', [sentence])).toBe(0);
+});
+
+it.each(['word-count', 'not-word-count'] as const)('%s rejects invalid bounds', async (type) => {
+  for (const value of [
+    { min: null },
+    { max: 'invalid' },
+    { min: true },
+    { max: Infinity },
+    { min: NaN },
+    { min: 0, max: null },
+  ]) {
+    await expect(grade({ type, value }, 'hello world')).rejects.toThrow(
+      'min/max must be finite numbers',
+    );
+  }
 });
