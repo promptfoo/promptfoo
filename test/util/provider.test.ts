@@ -1,8 +1,13 @@
 import * as path from 'path';
 
 import { describe, expect, it } from 'vitest';
+import { filterProviderConfigs, filterProviders } from '../../src/util/eval/filterProviders';
+import { providerDeclarations } from '../../src/util/gradingProvider';
 import {
   checkProviderApiKeys,
+  createTestProviderFilter,
+  getProviderDescription,
+  getProviderIdentifier,
   isAnthropicProvider,
   isGoogleProvider,
   isOpenAiProvider,
@@ -16,6 +21,46 @@ import { createMockProvider } from '../factories/provider';
 describe('normalizeProviderRef', () => {
   const key = 'openai:responses:gpt-5.4';
   const config = { temperature: 0.2 };
+
+  it('uses scalar labels for options, maps, function IDs and filters before loading', () => {
+    const numeric = { id: 'echo', label: 2.5 };
+    expect(normalizeProviderRef(numeric)).toMatchObject({ kind: 'options', label: '2.5' });
+    expect(normalizeProviderRef({ echo: { label: true } })).toMatchObject({
+      kind: 'map',
+      label: 'true',
+    });
+    const fn = async () => ({ output: 'ok' });
+    Object.assign(fn, { label: 3 });
+    expect(normalizeProviderRef(fn)).toMatchObject({ kind: 'function', id: '3', label: '3' });
+    expect(normalizeProviderRef({ id: '', label: 0 }, { index: 1 })).toMatchObject({
+      kind: 'unknown',
+      id: '0',
+      label: '0',
+    });
+    const providers = [numeric, { id: 'echo', label: 3 }] as unknown as Parameters<
+      typeof filterProviderConfigs
+    >[0];
+    expect(filterProviderConfigs(providers, '^2\\.5$')).toEqual([numeric]);
+    expect(filterProviderConfigs(fn, '^3$')).toBe(fn);
+    expect(filterProviderConfigs(fn, '^4$')).toEqual([]);
+  });
+
+  it('ignores non-scalar labels', () => {
+    for (const label of [null, ['x'], { name: 'x' }]) {
+      expect(normalizeProviderRef({ id: 'echo', label }).label).toBeUndefined();
+    }
+  });
+
+  it('matches numeric labels on an already loaded provider without changing the instance', () => {
+    const provider = createMockProvider({ id: 'echo', label: 2.5 as unknown as string });
+    expect(isProviderAllowed(provider, ['2.5'])).toBe(true);
+    expect(isProviderAllowed(provider, ['2.*'])).toBe(true);
+    expect(isProviderAllowed(provider, ['3'])).toBe(false);
+    expect(getProviderIdentifier(provider)).toBe('2.5');
+    expect(getProviderDescription(provider)).toBe('2.5 (echo)');
+    expect(filterProviders([provider], '^2[.]5$')).toEqual([provider]);
+    expect(provider.label).toBe(2.5);
+  });
 
   it('loads the map key even when the nested options set a different id', () => {
     const options = { id: 'custom', label: 'Fast', config };
@@ -131,6 +176,36 @@ describe('isProviderAllowed', () => {
       isProviderAllowed(provider, ['openai:gpt', 'gpt-4', 'team:f', 'fast', 'anthropic:*']),
     ).toBe(false);
   });
+
+  it.each([0, false])('matches label %s alongside configured and runtime IDs', (label) => {
+    const target = createMockProvider({ id: 'runtime:model', label: label as unknown as string });
+    providerDeclarations.set(target, { ids: ['configured:model'], defaultHeaders: new Map() });
+    for (const ref of [String(label), 'configured:model', 'configured:*', 'runtime:model']) {
+      expect(isProviderAllowed(target, [ref]), ref).toBe(true);
+    }
+    expect(isProviderAllowed(target, ['absent'])).toBe(false);
+    expect(target.label).toBe(label);
+  });
+
+  it.each([0, false, 2.5])(
+    'does not redirect a scalar label %s to an alias after filtering',
+    (label) => {
+      const owner = createMockProvider({ id: 'primary', label: label as unknown as string });
+      const other = createMockProvider({ id: 'secondary' });
+      const ref = String(label);
+      providerDeclarations.set(other, { ids: [ref], defaultHeaders: new Map() });
+      expect(isProviderAllowed(other, [ref])).toBe(true);
+      const providers = [owner, other];
+      const matches = createTestProviderFilter(providers, true);
+      expect(matches(owner, [ref])).toBe(true);
+      expect(matches(other, [ref])).toBe(false);
+
+      const selected = filterProviders(providers, '^secondary$');
+      expect(selected).toEqual([other]);
+      expect(createTestProviderFilter(selected, true)(other, [ref])).toBe(false);
+      expect(owner.label).toBe(label);
+    },
+  );
 
   it('matches file paths across relative and absolute forms', () => {
     const absolute = `file://${path.resolve('provider.js')}`;
