@@ -2,15 +2,20 @@ import logger from '../logger';
 import { OpenAiChatCompletionProvider } from './openai/chat';
 import { OpenAiEmbeddingProvider } from './openai/embedding';
 
-import type { ProviderOptions } from '../types/index';
+import type { CallApiContextParams, CallApiOptionsParams, ProviderOptions } from '../types/index';
 
 const KNOWN_MODELS = new Set([
+  // Qwen4
+  'qwen4-max',
+
   // Qwen3.8
   'qwen3.8-max',
   'qwen3.8-max-0902',
   'qwen3.8-max-2026-09-02',
   'qwen3.8-flash',
   'qwen3.8-omni-flash',
+  'qwen3.8-2.4t-a95b',
+  'qwen3.8-27b',
 
   // Qwen3.7
   'qwen3.7-max',
@@ -30,10 +35,12 @@ const KNOWN_MODELS = new Set([
   'qwen3.6-flash',
   'qwen3.6-flash-2026-04-16',
   'qwen3.6-35b-a3b',
+  'qwen3.6-27b',
 
   // Qwen3.5
   'qwen3.5-plus',
   'qwen3.5-plus-2026-02-15',
+  'qwen3.5-plus-2026-04-20',
   'qwen3.5-flash',
   'qwen3.5-flash-2026-02-23',
   'qwen3.5-397b-a17b',
@@ -61,6 +68,8 @@ const KNOWN_MODELS = new Set([
   'qwen-plus-2025-07-14',
   'qwen-plus-2025-04-28',
   'qwen-plus-2025-01-25',
+  'qwen-plus-2025-01-12',
+  'qwen-plus-2024-12-20',
 
   // Qwen-Flash
   'qwen-flash',
@@ -82,6 +91,10 @@ const KNOWN_MODELS = new Set([
   // Qwen-Omni
   'qwen3-omni-flash',
   'qwen3-omni-flash-2025-09-15',
+  'qwen3.5-omni-plus',
+  'qwen3.5-omni-plus-2026-03-15',
+  'qwen3.5-omni-flash',
+  'qwen3.5-omni-flash-2026-03-15',
 
   // Qwen-Omni-Realtime
   'qwen3-omni-flash-realtime',
@@ -102,6 +115,9 @@ const KNOWN_MODELS = new Set([
 
   // Qwen-VL-OCR
   'qwen-vl-ocr',
+  'qwen-vl-ocr-2025-11-20',
+  'qwen-vl-ocr-2024-10-28',
+  'qwen3.5-ocr',
 
   // Qwen3-ASR
   'qwen3-asr-flash',
@@ -133,6 +149,13 @@ const KNOWN_MODELS = new Set([
   // Qwen-MT
   'qwen-mt-plus',
   'qwen-mt-turbo',
+  'qwen-mt-flash',
+  'qwen-mt-lite',
+
+  // Qwen-Character
+  'qwen-plus-character',
+  'qwen-plus-character-ja',
+  'qwen-flash-character',
 
   // Qwen data mining
   'qwen-doc-turbo',
@@ -179,6 +202,11 @@ const KNOWN_MODELS = new Set([
   'qwen3-vl-8b-thinking',
   'qwen3-vl-8b-instruct',
 
+  // Qwen2-VL open-source
+  'qwen2-vl-72b-instruct',
+  'qwen2-vl-7b-instruct',
+  'qwen2-vl-2b-instruct',
+
   // Qwen2.5-Math
   'qwen2.5-math-72b-instruct',
   'qwen2.5-math-7b-instruct',
@@ -189,7 +217,9 @@ const KNOWN_MODELS = new Set([
   'qwen3-coder-30b-a3b-instruct',
 
   // DeepSeek
+  'deepseek-v4.1-flash-1017',
   'deepseek-v4.1-flash',
+  'deepseek-v4-flash-0731',
   'deepseek-v4-pro-0813',
   'deepseek-v4-pro',
   'deepseek-v4-flash',
@@ -207,13 +237,32 @@ const KNOWN_MODELS = new Set([
   'deepseek-r1-distill-llama-70b',
 
   // Kimi
+  'kimi-k3.1-pro',
   'kimi-k3',
+  'kimi/kimi-k3',
+  'kimi-k2.7-code',
   'kimi-k2.6',
+  'kimi-k2.5',
   'moonshot-kimi-k2-instruct',
 
   // GLM
+  'glm-5.3',
+  'glm-5.3-prime',
   'ZHIPU/GLM-5.3',
   'glm-5.2',
+  'glm-5.2-fast-preview',
+  'ZHIPU/GLM-5.2',
+  'glm-5.1',
+  'glm-5',
+
+  // MiniMax
+  'MiniMax-M2.5',
+
+  // MindLab
+  'mindlab/macaron-v1.1-venti-pro',
+  'mindlab/macaron-v1.1-venti',
+  'mindlab/macaron-v1.1-coding-venti',
+  'mindlab/macaron-v1-tall',
 
   // Image generation
   'qwen-image-plus',
@@ -245,6 +294,40 @@ function getAlibabaProviderOptions(modelName: string, options: ProviderOptions) 
   };
 }
 
+/**
+ * Models that count reasoning toward max_tokens by default, like Qwen4.
+ * https://www.alibabacloud.com/help/en/model-studio/api-compatibility-upgrade-notice
+ * https://www.alibabacloud.com/help/en/model-studio/qwen-api-via-openai-chat-completions
+ */
+const SHARED_OUTPUT_LIMIT_MODELS = new Set([
+  'deepseek-v4.1-flash',
+  'deepseek-v4-pro',
+  'deepseek-v4-pro-0813',
+  'deepseek-v4-flash-0731',
+  'glm-5.3',
+  'glm-5.2',
+]);
+
+function countsReasoningInMaxTokens(modelName: string): boolean {
+  return /^qwen4(?:[.-]|$)/.test(modelName) || SHARED_OUTPUT_LIMIT_MODELS.has(modelName);
+}
+
+// The aliases compete across layers. An explicit null clears an inherited limit.
+function requestedTokenLimit(...layers: unknown[]) {
+  for (const layer of layers) {
+    if (!layer || typeof layer !== 'object') {
+      continue;
+    }
+    for (const field of ['max_completion_tokens', 'max_tokens'] as const) {
+      const value = (layer as Record<string, unknown>)[field];
+      if (value !== undefined) {
+        return { field, value };
+      }
+    }
+  }
+  return undefined;
+}
+
 export class AlibabaChatCompletionProvider extends OpenAiChatCompletionProvider {
   protected override getGenAISystem(): string {
     return 'alibaba';
@@ -252,6 +335,62 @@ export class AlibabaChatCompletionProvider extends OpenAiChatCompletionProvider 
 
   constructor(modelName: string, options: ProviderOptions = {}) {
     super(modelName, getAlibabaProviderOptions(modelName, options));
+  }
+
+  // These models think by default. Treating them as reasoning models forwards
+  // reasoning_effort and max_completion_tokens, and skips the base max_tokens
+  // default (1024), which would also cap the reasoning.
+  protected override isReasoningModel(modelName = this.getCapabilityModelName()): boolean {
+    return countsReasoningInMaxTokens(modelName) || super.isReasoningModel(modelName);
+  }
+
+  protected override isReasoningCapabilityModel(modelName: string): boolean {
+    return countsReasoningInMaxTokens(modelName) || super.isReasoningCapabilityModel(modelName);
+  }
+
+  // They accept temperature in thinking mode.
+  protected override supportsTemperature(modelName = this.getCapabilityModelName()): boolean {
+    return countsReasoningInMaxTokens(modelName) || super.supportsTemperature(modelName);
+  }
+
+  protected override supportsTemperatureForCapabilityModel(modelName: string): boolean {
+    return (
+      countsReasoningInMaxTokens(modelName) ||
+      super.supportsTemperatureForCapabilityModel(modelName)
+    );
+  }
+
+  override async getOpenAiBody(
+    prompt: string,
+    context?: CallApiContextParams,
+    callApiOptions?: CallApiOptionsParams,
+  ) {
+    const result = await super.getOpenAiBody(prompt, context, callApiOptions);
+    const { body, config } = result;
+    if (typeof body.model !== 'string' || !countsReasoningInMaxTokens(body.model)) {
+      return result;
+    }
+
+    const promptConfig = context?.prompt?.config;
+    const limit = requestedTokenLimit(
+      promptConfig?.passthrough,
+      promptConfig,
+      config.passthrough,
+      config,
+    );
+    if (!limit) {
+      return result;
+    }
+
+    // With a separate thinking budget, GLM-5.2's max_tokens caps only the answer.
+    const answerOnly =
+      body.model === 'glm-5.2' && body.thinking_budget != null && limit.field === 'max_tokens';
+    delete body.max_tokens;
+    delete body.max_completion_tokens;
+    if (limit.value !== null) {
+      body[answerOnly ? 'max_tokens' : 'max_completion_tokens'] = limit.value;
+    }
+    return result;
   }
 }
 
