@@ -1,4 +1,5 @@
 import { HIDDEN_METADATA_KEYS } from '@app/constants';
+import useApiConfig from '@app/stores/apiConfig';
 import { callApi } from '@app/utils/api';
 import { getRiskCategorySeverityMap } from '@promptfoo/presentation/redteamConfig';
 import { Severity } from '@promptfoo/redteam/constants';
@@ -213,6 +214,8 @@ interface FetchEvalOptions {
 
 type EvalTableQuery = {
   evalId: string;
+  apiBaseUrl: string | undefined;
+  comparisonEvalIds: string[];
   options: Required<
     Pick<FetchEvalOptions, 'pageIndex' | 'pageSize' | 'filterMode' | 'searchText' | 'filters'>
   >;
@@ -307,6 +310,12 @@ interface TableState {
   fetchEvalData: (id: string, options?: FetchEvalOptions) => Promise<EvalTableDTO | null>;
   activeEvalQuery: EvalTableQuery | null;
   isFetching: boolean;
+  tableError: { status?: number } | null;
+  tableSource: {
+    apiBaseUrl: string | undefined;
+    evalId: string;
+    comparisonEvalIds: string[];
+  } | null;
   isStreaming: boolean;
   setIsStreaming: (isStreaming: boolean) => void;
 
@@ -561,14 +570,25 @@ export const useTableStore = create<TableState>()(
     setVersion: (version: number) => set(() => ({ version })),
 
     table: null,
+    tableSource: null,
+    tableError: null,
 
     /**
      * Note: This method is only used when ratings are updated; therefore filters
      * are not updated.
      */
     setTable: (table: EvaluateTable | null) => {
+      if (!table) {
+        foregroundEvalRequest = null;
+      }
       set((prevState) => ({
         table,
+        ...(!table && {
+          activeEvalQuery: null,
+          tableSource: null,
+          tableError: null,
+          isFetching: false,
+        }),
         highlightedResultsCount: computeHighlightCount(table),
         userRatedResultsCount: computeUserRatedCount(table),
         filters: prevState.filters,
@@ -611,20 +631,26 @@ export const useTableStore = create<TableState>()(
         filters = [],
       } = options;
 
+      const { apiBaseUrl } = useApiConfig.getState();
+      const { comparisonEvalIds } = useResultsViewSettingsStore.getState();
       const query: EvalTableQuery = {
         evalId: id,
+        apiBaseUrl,
+        comparisonEvalIds,
         options: { pageIndex, pageSize, filterMode, searchText, filters },
       };
+      const isActiveQuery = (activeQuery: EvalTableQuery) =>
+        get().activeEvalQuery === activeQuery && useApiConfig.getState().apiBaseUrl === apiBaseUrl;
       const pendingForeground = foregroundEvalRequest;
       if (
         skipLoadingState &&
-        pendingForeground?.query.evalId === id &&
-        JSON.stringify(pendingForeground.query.options) === JSON.stringify(query.options)
+        pendingForeground &&
+        JSON.stringify(pendingForeground.query) === JSON.stringify(query)
       ) {
         // Let the selected page commit before refreshing it. A failed refresh
         // must not discard an otherwise successful foreground page load.
         await pendingForeground.settled;
-        if (get().activeEvalQuery !== pendingForeground.query) {
+        if (!isActiveQuery(pendingForeground.query)) {
           return null;
         }
       }
@@ -639,16 +665,12 @@ export const useTableStore = create<TableState>()(
         foregroundEvalRequest = request;
       }
 
-      const { comparisonEvalIds } = useResultsViewSettingsStore.getState();
-
       // Cancel any existing metadata keys request and reset state for new eval
-      const currentState = get();
-      if (currentState.currentMetadataKeysRequest) {
-        currentState.currentMetadataKeysRequest.abort();
-      }
+      get().currentMetadataKeysRequest?.abort();
 
       set({
         activeEvalQuery: query,
+        tableError: null,
         isFetching: skipLoadingState ? get().isFetching : true,
         shouldHighlightSearchText: false,
         // Clear previous metadata keys to prevent memory accumulation
@@ -696,59 +718,64 @@ export const useTableStore = create<TableState>()(
           );
         });
 
-        // Remove the origin as it was only added to satisfy the URL constructor.
-        const resp = await callApi(url.toString().replace(window.location.origin, ''));
+        const resp = await callApi(url.pathname + url.search);
 
-        if (resp.ok) {
-          const data = (await resp.json()) as EvalTableDTO;
-
-          // Build async options
-          const [redteamOptions, policyIdToNameMap] = await Promise.all([
-            buildRedteamFilterOptions(data.config, data.table),
-            extractPolicyIdToNameMap(data.config?.redteam?.plugins ?? []),
-          ]);
-
-          // A socket refresh or page change may have started a newer request.
-          if (get().activeEvalQuery !== query) {
-            return data;
-          }
-
-          set((prevState) => ({
-            table: data.table,
-            filteredResultsCount: data.filteredCount,
-            totalResultsCount: data.totalCount,
-            highlightedResultsCount: computeHighlightCount(data.table),
-            userRatedResultsCount: computeUserRatedCount(data.table),
-            config: data.config,
-            version: data.version,
-            author: data.author,
-            evalId: skipSettingEvalId ? get().evalId : id,
-            shouldHighlightSearchText: searchText !== '',
-            // Store filtered metrics from backend (null when no filters or feature disabled)
-            filteredMetrics: data.filteredMetrics || null,
-            // Store evaluation-level stats including durationMs
-            stats: data.stats || null,
-            filters: {
-              ...prevState.filters,
-              options: {
-                metric: computeAvailableMetrics(data.table),
-                metadata: [],
-                ...redteamOptions,
-              },
-              policyIdToNameMap,
-            },
-          }));
-
-          // Metadata keys will be fetched lazily when user opens metadata filter dropdown
-
-          return data;
+        if (!isActiveQuery(query)) {
+          return null;
+        }
+        if (!resp.ok) {
+          set({ tableError: { status: resp.status } });
+          return null;
         }
 
-        return null;
+        const data = (await resp.json()) as EvalTableDTO;
+
+        // Build async options
+        const [redteamOptions, policyIdToNameMap] = await Promise.all([
+          buildRedteamFilterOptions(data.config, data.table),
+          extractPolicyIdToNameMap(data.config?.redteam?.plugins ?? []),
+        ]);
+
+        // A socket refresh or page change may have started a newer request.
+        if (!isActiveQuery(query)) {
+          return null;
+        }
+
+        set((prevState) => ({
+          table: data.table,
+          tableSource: { apiBaseUrl, evalId: id, comparisonEvalIds },
+          filteredResultsCount: data.filteredCount,
+          totalResultsCount: data.totalCount,
+          highlightedResultsCount: computeHighlightCount(data.table),
+          userRatedResultsCount: computeUserRatedCount(data.table),
+          config: data.config,
+          version: data.version,
+          author: data.author,
+          evalId: skipSettingEvalId ? get().evalId : id,
+          shouldHighlightSearchText: searchText !== '',
+          // Store filtered metrics from backend (null when no filters or feature disabled)
+          filteredMetrics: data.filteredMetrics || null,
+          // Store evaluation-level stats including durationMs
+          stats: data.stats || null,
+          filters: {
+            ...prevState.filters,
+            options: {
+              metric: computeAvailableMetrics(data.table),
+              metadata: [],
+              ...redteamOptions,
+            },
+            policyIdToNameMap,
+          },
+        }));
+
+        // Metadata keys will be fetched lazily when user opens metadata filter dropdown
+
+        return data;
       } catch (error) {
         console.error('Error fetching eval data:', error);
-        if (get().activeEvalQuery === query) {
+        if (isActiveQuery(query)) {
           set({
+            tableError: {},
             isStreaming: false,
             metadataKeysLoading: false,
             currentMetadataKeysRequest: null,
