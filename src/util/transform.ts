@@ -3,6 +3,7 @@ import { importModule } from '../esm';
 import logger from '../logger';
 import { runPython } from '../python/pythonUtils';
 import { isJavascriptFile } from './fileExtensions';
+import { localFilePath } from './functions/loadFunction';
 import { safeJoin } from './pathUtils';
 import { getProcessShim } from './processShim';
 import { isSafeMode, SafeModeError } from './safeMode';
@@ -114,9 +115,7 @@ function getPythonTransformFunction(
  * @throws Error if the file format is unsupported.
  */
 async function getFileTransformFunction(filePath: string): Promise<Function> {
-  const [actualFilePath, functionName] = parseFilePathAndFunctionName(
-    filePath.slice('file://'.length),
-  );
+  const [actualFilePath, functionName] = parseFilePathAndFunctionName(localFilePath(filePath));
 
   const fullPath = safeJoin(cliState.basePath || '', actualFilePath);
 

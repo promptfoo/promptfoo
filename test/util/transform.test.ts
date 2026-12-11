@@ -1,8 +1,9 @@
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
+import * as esm from '../../src/esm';
 import {
   getTransformErrorMessage,
   getTransformLabel,
@@ -152,4 +153,18 @@ describe('file transforms', () => {
     expect(await transform(ref, 'Hello ', context)).toBe('Hello Ada');
     expect(await transform(ref + ':count', { count: 4 }, context)).toBe(7);
   });
+});
+
+it('loads a named transform from a canonical Windows URL', async () => {
+  const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+  const load = vi.spyOn(esm, 'importModule').mockResolvedValue({ convert: () => 'converted' });
+  try {
+    expect(await transform('file:///C:/path/transform.js:convert', 'hello', context)).toBe(
+      'converted',
+    );
+    expect(load).toHaveBeenCalledWith('C:/path/transform.js');
+  } finally {
+    load.mockRestore();
+    platform.mockRestore();
+  }
 });
