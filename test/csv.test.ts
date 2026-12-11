@@ -10,6 +10,16 @@ describe.each([
   ['Node.js', parseCsv],
   ['browser', parseBrowserCsv],
 ] as const)('%s CSV parsing', (_name, parse) => {
+  it.each(['first,last', 'quoted"name', 'line\nbreak', 'carriage\rreturn', '\uFEFFfirst'])(
+    'round-trips CSV header %j',
+    (name) => {
+      const vars = [{ [name]: 'Ada', ordinary: 'control' }];
+      const csv = serializeObjectArrayAsCSV(vars);
+
+      expect(parse(csv, { columns: true, bom: true })).toEqual(vars);
+    },
+  );
+
   it.each([
     [
       false,
@@ -125,7 +135,6 @@ describe('CSV expectation syntax', () => {
       'context-relevance',
       'cost',
       'latency',
-      'levenshtein',
       'perplexity-score',
       'perplexity',
       'rouge-l',
@@ -144,7 +153,9 @@ describe('CSV expectation syntax', () => {
       value: 'cosine similarity text',
       threshold: 0.8,
     });
-    expect(parseExpectation('bleu:answer')).not.toHaveProperty('threshold');
+    for (const type of ['bleu', 'levenshtein', 'not-levenshtein']) {
+      expect(parseExpectation(type + ':answer')).toEqual({ type, value: 'answer' });
+    }
   });
 
   it('keeps explicit thresholds with and without defaults and for colon-qualified metrics', () => {
