@@ -817,6 +817,16 @@ defaultTest:
           apiHost: 'embedding-models.openai.azure.com'
 ```
 
+If both resources belong to the same tenant, set `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, and `AZURE_TENANT_ID` once to share a [service principal](#service-principal). Give it the `Cognitive Services OpenAI User` role on both resources, since `answer-relevance` uses both deployments. Remove any Azure API keys available to the graders, since keys take precedence.
+
+If Azure reports a token tenant mismatch, run this command for each grader resource's subscription, even if your target provider succeeded. Compare the subscription's home tenant with the grader's `azureTenantId`, or with `AZURE_TENANT_ID` if the grader doesn't set it.
+
+```sh
+az account show --subscription '<resource-subscription-id>' --query homeTenantId --output tsv
+```
+
+If `homeTenantId` is empty, check the subscription's directory in the Azure portal. For cross-tenant access, the CLI's `tenantId` can refer to the tenant used to access the subscription.
+
 ### Similarity
 
 The `similar` assertion type requires an embedding model such as `text-embedding-3-large` or `text-embedding-3-small`. Be sure to specify a deployment with an embedding model, not a chat model, when overriding the grader.
