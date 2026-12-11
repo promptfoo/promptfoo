@@ -4,8 +4,6 @@ import { resolveProviderEnv } from './env';
 import { OpenAiChatCompletionProvider } from './openai/chat';
 import { serializeProvider } from './serialization';
 
-import type { EnvOverrides } from '../contracts/env';
-
 type VutoProviderOptions = NonNullable<
   ConstructorParameters<typeof OpenAiChatCompletionProvider>[1]
 >;
@@ -93,7 +91,7 @@ export function createVutoProvider(
     /** @deprecated Use `providerOptions` instead. */
     config?: VutoProviderOptions;
     id?: string;
-    env?: EnvOverrides;
+    env?: VutoProviderOptions['env'];
   } = {},
 ): VutoProvider {
   const splits = providerPath.split(':');
