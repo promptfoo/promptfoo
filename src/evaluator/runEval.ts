@@ -305,6 +305,23 @@ function createRunEvalState({
 const EVAL_RUNTIME_VAR_KEYS = ['__evalId', '__evalStepId', '__repeatIndex'] as const;
 type EvalRuntimeVars = Partial<Record<(typeof EVAL_RUNTIME_VAR_KEYS)[number], Vars[string]>>;
 
+function warnOnRuntimeVarCollisions(vars: Vars, warned?: Set<string>) {
+  const collidingReservedVars = EVAL_RUNTIME_VAR_KEYS.filter(
+    (name) => Object.prototype.hasOwnProperty.call(vars, name) && !warned?.has(name),
+  );
+  if (collidingReservedVars.length === 0) {
+    return;
+  }
+  for (const name of collidingReservedVars) {
+    warned?.add(name);
+  }
+  logger.warn(
+    'Vars collide with reserved promptfoo runtime vars. Runtime values overwrite supplied ' +
+      'values when available. Reserved names are removed before grading. Rename the supplied vars.',
+    { collidingReservedVars },
+  );
+}
+
 function getEvalRuntimeVars({
   evalId,
   promptIndex,
@@ -1340,6 +1357,7 @@ export async function runEvalInternal(
   }: RunEvalOptions,
   orchestrationOptions: Pick<InternalEvaluateOptions, 'abortSignal' | 'pauseSignal'> & {
     evaluationPersisted?: boolean;
+    warnedReservedRuntimeVars?: Set<string>;
   } = {
     abortSignal,
   },
@@ -1359,6 +1377,8 @@ export async function runEvalInternal(
     vars: state.vars,
   });
   Object.assign(state.vars, registers);
+  // Grading omits reserved keys even if no runtime value is available.
+  warnOnRuntimeVarCollisions(state.vars, orchestrationOptions.warnedReservedRuntimeVars);
   Object.assign(
     state.vars,
     getEvalRuntimeVars({

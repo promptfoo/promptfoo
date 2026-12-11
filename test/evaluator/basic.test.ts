@@ -2,7 +2,8 @@ import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { beforeAll, expect, it } from 'vitest';
+import { beforeAll, expect, it, onTestFinished, vi } from 'vitest';
+import logger from '../../src/logger';
 import { runDbMigrations } from '../../src/migrate';
 import { createMockProvider } from '../factories/provider';
 import { removeTempDir } from '../util/utils';
@@ -30,6 +31,29 @@ it('renders literal text and nested variables and preserves the prompt label and
   expect((await record.toEvaluateSummary()).results).toMatchObject([
     { prompt: { raw, label: prompt.label }, response: { output: 'Test output' } },
   ]);
+});
+
+it('groups reserved names once per evaluation across concurrent repeats', async () => {
+  const warn = vi.spyOn(logger, 'warn').mockImplementation(() => logger);
+  onTestFinished(() => warn.mockRestore());
+  const provider = createMockProvider();
+  for (let run = 0; run < 2; run++) {
+    await evaluateSuite(
+      {
+        providers: [provider],
+        prompts: [toPrompt('{{__evalStepId}} one'), toPrompt('{{__evalStepId}} two')],
+        tests: [{ vars: { __evalStepId: 'private step', __repeatIndex: 123 } }],
+      },
+      { repeat: 2, maxConcurrency: 4 },
+    );
+  }
+  expect(provider.callApi).toHaveBeenCalledTimes(8);
+  const warnings = warn.mock.calls.filter(([message]) => message.includes('reserved'));
+  expect(warnings).toHaveLength(2);
+  for (const [, context] of warnings) {
+    expect(context).toEqual({ collidingReservedVars: ['__evalStepId', '__repeatIndex'] });
+  }
+  expect(JSON.stringify(warnings)).not.toContain('private step');
 });
 
 it('reads a file variable before dispatch and records the rendered prompt', async () => {
