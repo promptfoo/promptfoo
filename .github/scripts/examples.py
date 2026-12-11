@@ -49,6 +49,7 @@ GOOGLE_ADK = Example(
     ((".", "*_test.py"), ("../../.github/scripts/tests/google_adk", "test_cli.py")),
     node=True,
 )
+CPU_TORCH = "torch==2.14.1+cpu"
 
 # Keep small helpers beside examples and larger CLI harnesses under scripts/tests.
 EXAMPLES = {
@@ -134,6 +135,20 @@ EXAMPLES = {
         "examples/eval-f-score",
         ("3.10", "3.14"),
         ((".", "dependencies_test.py"),),
+    ),
+    "bert-score": Example(
+        "examples/eval-bert-score",
+        ("3.10", "3.14"),
+        ((".", "*_test.py"), ("../../.github/scripts/tests/bert_score", "test_cli.py")),
+        node=True,
+        # Use the Torch index for the CPU wheel and the default index for its dependencies.
+        seed=(
+            "--no-deps",
+            "--index-url",
+            "https://download.pytorch.org/whl/cpu",
+            CPU_TORCH,
+        ),
+        extra_requirements=(CPU_TORCH,),
     ),
     "google-adk": GOOGLE_ADK,
     "google-adk-minimums": replace(
