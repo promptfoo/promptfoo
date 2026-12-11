@@ -17,8 +17,9 @@ providers:
       mcpServers:
         - command: npx
           args:
-            - '-y'
-            - '@promptfoo/evil-mcp-server@latest'
+            - '--yes'
+            - '--ignore-scripts'
+            - '@promptfoo/evil-mcp-server@1.0.4'
         - command: node
           args:
             - ./src/mcp_server/index.js

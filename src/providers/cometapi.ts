@@ -25,6 +25,10 @@ export class CometApiImageProvider extends OpenAiImageProvider {
     });
   }
 
+  protected override getGenAISystem(): string {
+    return 'cometapi';
+  }
+
   getApiUrlDefault(): string {
     return 'https://api.cometapi.com/v1';
   }
