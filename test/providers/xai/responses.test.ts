@@ -65,6 +65,19 @@ describe('xAI Responses requests', () => {
     expect(body).not.toHaveProperty('reasoning');
   });
 
+  it.each([
+    ['config', { apiBaseUrl: 'https://proxy.example/v1/' }, {}],
+    ['environment', {}, { XAI_API_BASE_URL: 'https://proxy.example/v1//' }],
+  ])('joins the %s base URL ending in a slash to /responses once', async (_source, config, env) => {
+    const responses = createXAIResponsesProvider('xai:responses:grok-4.7', {
+      config,
+      env: { XAI_API_KEY: 'scoped-key', ...env },
+    });
+    const result = await responses.callApi('hello');
+    expect(result.error).toBeUndefined();
+    expect(request().url).toBe('https://proxy.example/v1/responses');
+  });
+
   it('loads a prompt-selected tool file and returns the callback result', async () => {
     const tool = {
       type: 'function',
@@ -538,6 +551,14 @@ describe('streamed xAI Responses', () => {
       expect.objectContaining({ type: 'reasoning', encrypted_content: 'opaque-payload' }),
     );
     expect(result.tokenUsage).toEqual({ prompt: 10, completion: 5, total: 15, numRequests: 1 });
+  });
+
+  it('joins a base URL ending in a slash to /responses once', async () => {
+    const result = await stream([delta('answer'), completed(message('answer')), '[DONE]'], {
+      apiBaseUrl: 'https://proxy.example/v1/',
+    });
+    expect(request().url).toBe('https://proxy.example/v1/responses');
+    expect(result.output).toBe('answer');
   });
 
   it('assembles plain and nested deltas without including reasoning summaries', async () => {
