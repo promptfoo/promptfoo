@@ -907,6 +907,306 @@ def observe_then_provider_cleanup():
             },
         )
 
+    def test_starts_running_loop_cleanup_before_waiting_on_current_loop(self) -> None:
+        for names in (("warm", "move", "again"), ("warm", "move"), ("move",)):
+            with self.subTest(calls=names), tempfile.TemporaryDirectory() as temp:
+                directory = Path(temp)
+                marker = directory / "cross-loop-finalizers.json"
+                source = """
+import asyncio
+import atexit
+import json
+import threading
+from pathlib import Path
+
+root = Path(__MARKER__).parent
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+request_task = None
+current_task = None
+current_loop = None
+old_flushed = None
+thread = None
+started = threading.Event()
+
+
+async def provider_job():
+    await asyncio.Event().wait()
+
+
+provider_task = loop.create_task(provider_job())
+
+
+async def old_request_job():
+    try:
+        await asyncio.Event().wait()
+    finally:
+        await asyncio.sleep(0.01)
+        (root / 'old-flushed.txt').write_text('flushed')
+        if current_loop is not None:
+            current_loop.call_soon_threadsafe(old_flushed.set)
+
+
+async def current_request_job():
+    try:
+        await asyncio.Event().wait()
+    finally:
+        (root / 'current-finalizing.txt').write_text('waiting')
+        await old_flushed.wait()
+        await asyncio.sleep(0.01)
+        (root / 'current-flushed.txt').write_text('flushed')
+
+
+async def warm(prompt, options, context):
+    global request_task
+    request_task = asyncio.create_task(old_request_job())
+    await asyncio.sleep(0)
+    return {'output': 'old-request-started'}
+
+
+def move(prompt, options, context):
+    global thread
+
+    def drive():
+        asyncio.set_event_loop(loop)
+        loop.call_soon(started.set)
+        loop.run_forever()
+
+    thread = threading.Thread(target=drive, daemon=True)
+    thread.start()
+    if not started.wait(5):
+        raise RuntimeError('provider loop did not start')
+    return {'output': 'provider-thread-running'}
+
+
+async def again(prompt, options, context):
+    global current_task, current_loop, old_flushed
+    current_loop = asyncio.get_running_loop()
+    old_flushed = asyncio.Event()
+    current_task = asyncio.create_task(current_request_job())
+    await asyncio.sleep(0)
+    return {'output': 'replacement-loop' if current_loop is not loop else 'borrowed-loop'}
+
+
+@atexit.register
+def observe_then_provider_cleanup():
+    state = {
+        'old_flush_finished_before_provider_exit': (root / 'old-flushed.txt').exists(),
+        'current_flush_finished_before_provider_exit': (root / 'current-flushed.txt').exists(),
+        'old_request_done': request_task.done() if request_task is not None else None,
+        'current_request_done': current_task.done() if current_task is not None else None,
+        'provider_task_done': provider_task.done(),
+        'provider_loop_running': loop.is_running(),
+        'provider_loop_closed': loop.is_closed(),
+        'provider_registration_preserved': asyncio.get_event_loop() is loop,
+        'provider_methods_restored': all(name not in vars(loop) for name in (
+            'create_task', 'call_soon', 'call_at', 'call_soon_threadsafe', 'run_in_executor',
+        )),
+    }
+    Path(__MARKER__).write_text(json.dumps(state), encoding="utf-8")
+    loop.call_soon_threadsafe(loop.stop)
+    thread.join(5)
+    if thread.is_alive():
+        raise RuntimeError('provider thread did not stop')
+    pending = asyncio.all_tasks(loop)
+    for task in pending:
+        task.cancel()
+    loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+    loop.close()
+
+""".replace("__MARKER__", repr(str(marker)))
+                results = self.run_worker(
+                    directory,
+                    source,
+                    calls=[(name, ["test", {}, {}]) for name in names],
+                )
+                state = json.loads(marker.read_text(encoding="utf-8"))
+                outputs = {
+                    "warm": "old-request-started",
+                    "move": "provider-thread-running",
+                    "again": "replacement-loop",
+                }
+                self.assertEqual(
+                    results,
+                    [
+                        {"type": "result", "data": {"output": outputs[name]}}
+                        for name in names
+                    ],
+                )
+                self.assertEqual(
+                    state,
+                    {
+                        "old_flush_finished_before_provider_exit": "warm" in names,
+                        "current_flush_finished_before_provider_exit": "again" in names,
+                        "old_request_done": True if "warm" in names else None,
+                        "current_request_done": True if "again" in names else None,
+                        "provider_task_done": False,
+                        "provider_loop_running": True,
+                        "provider_loop_closed": False,
+                        "provider_registration_preserved": True,
+                        "provider_methods_restored": True,
+                    },
+                )
+
+    def test_reports_a_stopped_loop_while_another_cleanup_depends_on_it(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            marker = directory / "stopped-cross-loop.json"
+            source = """
+import asyncio
+import atexit
+import json
+import threading
+from pathlib import Path
+
+root = Path(__MARKER__).parent
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+request_task = None
+current_task = None
+current_loop = None
+old_flushed = None
+thread = None
+started = threading.Event()
+
+
+async def provider_job():
+    await asyncio.Event().wait()
+
+
+provider_task = loop.create_task(provider_job())
+
+
+async def old_request_job():
+    try:
+        await asyncio.Event().wait()
+    finally:
+        loop.call_soon(loop.stop)
+        await asyncio.sleep(0.01)
+        (root / 'old-flushed.txt').write_text('flushed')
+        if current_loop is not None:
+            current_loop.call_soon_threadsafe(old_flushed.set)
+
+
+async def current_request_job():
+    try:
+        await asyncio.Event().wait()
+    finally:
+        (root / 'current-finalizing.txt').write_text('waiting')
+        await old_flushed.wait()
+        await asyncio.sleep(0.01)
+        (root / 'current-flushed.txt').write_text('flushed')
+
+
+async def warm(prompt, options, context):
+    global request_task
+    request_task = asyncio.create_task(old_request_job())
+    await asyncio.sleep(0)
+    return {'output': 'old-request-started'}
+
+
+def move(prompt, options, context):
+    global thread
+
+    def drive():
+        asyncio.set_event_loop(loop)
+        loop.call_soon(started.set)
+        loop.run_forever()
+
+    thread = threading.Thread(target=drive, daemon=True)
+    thread.start()
+    if not started.wait(5):
+        raise RuntimeError('provider loop did not start')
+    return {'output': 'provider-thread-running'}
+
+
+async def again(prompt, options, context):
+    global current_task, current_loop, old_flushed
+    current_loop = asyncio.get_running_loop()
+    old_flushed = asyncio.Event()
+    current_task = asyncio.create_task(current_request_job())
+    await asyncio.sleep(0)
+    return {'output': 'replacement-loop' if current_loop is not loop else 'borrowed-loop'}
+
+
+@atexit.register
+def observe_then_provider_cleanup():
+    state = {
+        'old_flush_finished_before_provider_exit': (root / 'old-flushed.txt').exists(),
+        'current_flush_finished_before_provider_exit': (root / 'current-flushed.txt').exists(),
+        'old_request_done': request_task.done() if request_task is not None else None,
+        'current_request_done': current_task.done() if current_task is not None else None,
+        'provider_task_done': provider_task.done(),
+        'provider_loop_running': loop.is_running(),
+        'provider_loop_closed': loop.is_closed(),
+        'provider_registration_preserved': asyncio.get_event_loop() is loop,
+        'provider_methods_restored': all(name not in vars(loop) for name in (
+            'create_task', 'call_soon', 'call_at', 'call_soon_threadsafe', 'run_in_executor',
+        )),
+    }
+    Path(__MARKER__).write_text(json.dumps(state), encoding="utf-8")
+    if loop.is_running():
+        loop.call_soon_threadsafe(loop.stop)
+    thread.join(5)
+    if thread.is_alive():
+        raise RuntimeError('provider thread did not stop')
+    pending = asyncio.all_tasks(loop)
+    for task in pending:
+        task.cancel()
+    loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+    loop.close()
+
+""".replace("__MARKER__", repr(str(marker)))
+            script = directory / "provider.py"
+            script.write_text(source, encoding="utf-8")
+            commands = []
+            responses = []
+            for index, name in enumerate(("warm", "move", "again")):
+                request = directory / f"request-{index}.json"
+                response = directory / f"response-{index}.json"
+                request.write_text(json.dumps(["test", {}, {}]), encoding="utf-8")
+                commands.append(f"CALL|{name}|{request}|{response}\n")
+                responses.append(response)
+            environment = os.environ.copy()
+            environment["PROMPTFOO_ENABLE_OTEL"] = "false"
+            completed = subprocess.run(
+                [
+                    sys.executable,
+                    str(Path(__file__).with_name("persistent_wrapper.py")),
+                    str(script),
+                    "warm",
+                ],
+                input="".join(commands) + "SHUTDOWN\n",
+                capture_output=True,
+                text=True,
+                env=environment,
+                check=False,
+                timeout=20,
+            )
+            self.assertEqual(completed.returncode, 1, completed.stderr)
+            self.assertEqual(completed.stdout.count("DONE|"), 3, completed.stdout)
+            self.assertIn(
+                "Provider event loop stopped before request cleanup completed",
+                completed.stderr,
+            )
+            self.assertNotIn("Task was destroyed", completed.stderr)
+            self.assertNotIn("was never awaited", completed.stderr)
+            self.assertNotIn("Exception ignored in atexit", completed.stderr)
+            self.assertEqual(
+                [json.loads(path.read_text(encoding="utf-8")) for path in responses],
+                [
+                    {"type": "result", "data": {"output": "old-request-started"}},
+                    {"type": "result", "data": {"output": "provider-thread-running"}},
+                    {"type": "result", "data": {"output": "replacement-loop"}},
+                ],
+            )
+            state = json.loads(marker.read_text(encoding="utf-8"))
+            self.assertTrue(state["current_request_done"])
+            self.assertFalse(state["provider_task_done"])
+            self.assertFalse(state["provider_loop_running"])
+            self.assertFalse(state["provider_loop_closed"])
+            self.assertTrue(state["provider_registration_preserved"])
+
     def test_drains_request_work_on_running_borrowed_loops(self) -> None:
         for names in (("warm", "move", "again"), ("warm", "move"), ("move",)):
             with self.subTest(calls=names), tempfile.TemporaryDirectory() as temp:
@@ -3319,6 +3619,170 @@ async def call_api(prompt, options, context):
                 }
             ],
         )
+
+    @unittest.skipUnless(os.name == "posix", "requires Unix signal handlers")
+    def test_removes_running_loop_signals_on_the_main_thread(self) -> None:
+        import signal
+
+        for names in (("warm", "move", "again"), ("warm", "move"), ("move",)):
+            with self.subTest(calls=names), tempfile.TemporaryDirectory() as temp:
+                directory = Path(temp)
+                source = """
+import asyncio
+import __main__ as worker
+import signal
+import atexit
+import json
+import threading
+from pathlib import Path
+
+root = Path(__DIRECTORY__)
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+request_task = None
+current_task = None
+signal_removed = threading.Event()
+thread = None
+started = threading.Event()
+request_signal = signal.SIGUSR1
+provider_signal = signal.SIGUSR2
+removed = []
+loop.add_signal_handler(provider_signal, lambda: None)
+original_remove = loop.remove_signal_handler
+
+def observe_remove(sig):
+    removed.append({
+        "signal": int(sig),
+        "on_main_thread": threading.current_thread() is threading.main_thread(),
+        "request_scope": worker._request_scope.get(),
+    })
+    result = original_remove(sig)
+    if sig == request_signal:
+        signal_removed.set()
+    return result
+
+loop.remove_signal_handler = observe_remove
+
+
+async def provider_job():
+    await asyncio.Event().wait()
+
+provider_task = loop.create_task(provider_job())
+
+async def request_job():
+    try:
+        await asyncio.Event().wait()
+    finally:
+        await asyncio.sleep(0.01)
+        (root / 'request-flushed.txt').write_text('flushed')
+
+async def warm(prompt, options, context):
+    global request_task
+    loop.add_signal_handler(request_signal, lambda: None)
+    request_task = asyncio.create_task(request_job())
+    await asyncio.sleep(0)
+    return {'output': 'request-started'}
+
+def move(prompt, options, context):
+    global thread
+    def drive():
+        asyncio.set_event_loop(loop)
+        loop.call_soon(started.set)
+        loop.run_forever()
+    thread = threading.Thread(target=drive, daemon=True)
+    thread.start()
+    if not started.wait(5):
+        raise RuntimeError('provider loop did not start')
+    return {'output': 'provider-thread-running'}
+
+async def current_request_job():
+    try:
+        await asyncio.Event().wait()
+    finally:
+        while not signal_removed.is_set():
+            await asyncio.sleep(0.001)
+        (root / 'signal-dependent-flushed.txt').write_text('flushed')
+
+async def again(prompt, options, context):
+    global current_task
+    current_task = asyncio.create_task(current_request_job())
+    await asyncio.sleep(0)
+    return {'output': 'replacement-loop' if asyncio.get_running_loop() is not loop else 'borrowed-loop'}
+
+@atexit.register
+def observe_then_provider_cleanup():
+    state = {
+        'request_flush_finished_before_provider_exit': (root / 'request-flushed.txt').exists(),
+        'request_done': request_task.done() if request_task is not None else None,
+        'current_done': current_task.done() if current_task is not None else None,
+        'current_signal_dependency_flushed': (root / 'signal-dependent-flushed.txt').exists(),
+        'request_signal_registered': request_signal in loop._signal_handlers,
+        'request_os_handler_restored': signal.getsignal(request_signal) == signal.SIG_DFL,
+        'provider_signal_registered': provider_signal in loop._signal_handlers,
+        'provider_os_handler_retained': signal.getsignal(provider_signal) != signal.SIG_DFL,
+        'provider_remove_method_preserved': loop.remove_signal_handler is observe_remove,
+        'removals': removed.copy(),
+        'provider_task_done': provider_task.done(),
+        'provider_loop_running': loop.is_running(),
+        'provider_loop_closed': loop.is_closed(),
+        'provider_registration_preserved': asyncio.get_event_loop() is loop,
+    }
+    (root / 'exit-observation.json').write_text(json.dumps(state))
+    loop.call_soon_threadsafe(loop.stop)
+    thread.join(5)
+    if thread.is_alive():
+        raise RuntimeError('provider thread did not stop')
+    pending = asyncio.all_tasks(loop)
+    for task in pending:
+        task.cancel()
+    loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+    loop.close()
+""".replace("__DIRECTORY__", repr(str(directory)))
+                results = self.run_worker(
+                    directory,
+                    source,
+                    calls=[(name, ["test", {}, {}]) for name in names],
+                )
+                state = json.loads((directory / "exit-observation.json").read_text())
+            outputs = {
+                "warm": "request-started",
+                "move": "provider-thread-running",
+                "again": "replacement-loop",
+            }
+            self.assertEqual(
+                results,
+                [
+                    {"type": "result", "data": {"output": outputs[name]}}
+                    for name in names
+                ],
+            )
+            self.assertEqual(
+                state,
+                {
+                    "request_flush_finished_before_provider_exit": "warm" in names,
+                    "request_done": True if "warm" in names else None,
+                    "current_done": True if "again" in names else None,
+                    "current_signal_dependency_flushed": "again" in names,
+                    "request_signal_registered": False,
+                    "request_os_handler_restored": True,
+                    "provider_signal_registered": True,
+                    "provider_os_handler_retained": True,
+                    "provider_remove_method_preserved": True,
+                    "removals": [
+                        {
+                            "signal": int(signal.SIGUSR1),
+                            "on_main_thread": True,
+                            "request_scope": True,
+                        }
+                    ]
+                    if "warm" in names
+                    else [],
+                    "provider_task_done": False,
+                    "provider_loop_running": True,
+                    "provider_loop_closed": False,
+                    "provider_registration_preserved": True,
+                },
+            )
 
     @unittest.skipUnless(os.name == "posix", "requires Unix signal handlers")
     def test_removes_request_signal_handlers_before_provider_exit(self) -> None:

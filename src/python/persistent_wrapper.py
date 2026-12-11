@@ -31,6 +31,7 @@ import importlib.util
 import inspect
 import json
 import os
+import queue
 import sys
 import threading
 import time
@@ -94,6 +95,9 @@ class _WeakIdentityDictionary(MutableMapping):
 _tracer = None
 _tracing_enabled = False
 _worker_mode = False
+_main_thread_signal_removals = queue.SimpleQueue()
+_main_thread_signal_lock = threading.RLock()
+_main_thread_signal_bridge_active = False
 _worker_loop = None
 _owns_worker_loop = False
 _retired_worker_loops = []
@@ -1096,6 +1100,44 @@ def _track_request_signal_handlers(loop):
         yield
 
 
+def _remove_request_signal_handler(loop, sig, handle):
+    """Keep OS signal changes on the main thread and disposal on the loop thread."""
+
+    def remove():
+        handlers = getattr(loop, "_signal_handlers", None)
+        if isinstance(handlers, dict) and handlers.get(sig) is handle:
+            return loop.remove_signal_handler(sig)
+        return False
+
+    if threading.current_thread() is threading.main_thread():
+        return remove()
+    completion = concurrent.futures.Future()
+    context = contextvars.copy_context()
+    with _main_thread_signal_lock:
+        queued = _main_thread_signal_bridge_active
+        if queued:
+            _main_thread_signal_removals.put((completion, context, remove))
+    if not queued:
+        return remove()
+    return completion.result()
+
+
+def _service_main_thread_signal_removals():
+    while True:
+        try:
+            completion, context, remove = _main_thread_signal_removals.get_nowait()
+        except queue.Empty:
+            return
+        if not completion.set_running_or_notify_cancel():
+            continue
+        try:
+            result = context.run(remove)
+        except BaseException as error:
+            completion.set_exception(error)
+        else:
+            completion.set_result(result)
+
+
 def _cancel_request_event_handles(loop, pending):
     """Retire one still-owned registration before draining new cleanup."""
     while True:
@@ -1126,7 +1168,7 @@ def _cancel_request_event_handles(loop, pending):
         if direction is None:
             handlers = getattr(loop, "_signal_handlers", None)
             if isinstance(handlers, dict) and handlers.get(fd) is handle:
-                loop.remove_signal_handler(fd)
+                _remove_request_signal_handler(loop, fd, handle)
             # Native removal does not cancel a queued Handle or release its
             # arguments. Old queued identities remain ours after replacement.
             handle.cancel()
@@ -1618,15 +1660,21 @@ async def _shutdown_running_request_work():
         await _shutdown_request_work()
 
 
-def _drain_running_request_loop(loop):
-    """Wait for request cleanup without taking over a provider's running loop."""
+def _submit_running_request_loop(loop):
+    """Start request cleanup without taking over a provider's running loop."""
     cleanup = _shutdown_running_request_work()
     try:
         completion = asyncio.run_coroutine_threadsafe(cleanup, loop)
     except BaseException:
         cleanup.close()
         raise
+    return completion
+
+
+def _wait_running_request_loop(loop, completion):
+    """Wait after cleanup has been started on every running borrowed loop."""
     while True:
+        _service_main_thread_signal_removals()
         try:
             completion.result(timeout=0.1)
             return
@@ -1640,8 +1688,53 @@ def _drain_running_request_loop(loop):
                 )
 
 
+def _run_main_thread_cleanup(loop, cleanup, running_cleanups):
+    """Drain this loop while detecting failed or stopped background cleanup."""
+    if not running_cleanups:
+        return loop.run_until_complete(cleanup)
+    future = asyncio.ensure_future(cleanup, loop=loop)
+    failure = None
+    poll_handle = None
+
+    def poll():
+        nonlocal failure, poll_handle
+        try:
+            _service_main_thread_signal_removals()
+            for running_loop, completion in running_cleanups:
+                if completion.done():
+                    completion.result()
+                elif not running_loop.is_running():
+                    completion.cancel()
+                    raise RuntimeError(
+                        "Provider event loop stopped before request cleanup completed"
+                    )
+        except BaseException as error:
+            failure = error
+            future.cancel()
+            return
+        if not future.done():
+            poll_handle = loop.call_later(0.05, poll, context=contextvars.Context())
+
+    poll()
+    try:
+        try:
+            result = loop.run_until_complete(future)
+        except asyncio.CancelledError:
+            if failure is not None:
+                raise failure
+            raise
+        if failure is not None:
+            raise failure
+        return result
+    finally:
+        if poll_handle is not None:
+            poll_handle.cancel()
+        _service_main_thread_signal_removals()
+
+
 def main():
     global _worker_mode, _worker_loop, _owns_worker_loop, _provider_loop
+    global _main_thread_signal_bridge_active
     if len(sys.argv) < 3:
         print(
             "Usage: persistent_wrapper.py <script_path> <function_name>",
@@ -1679,13 +1772,26 @@ def main():
         loop = _worker_loop
         owns_loop = _owns_worker_loop
         try:
+            with _main_thread_signal_lock:
+                _main_thread_signal_bridge_active = (
+                    threading.current_thread() is threading.main_thread()
+                )
             _remember_provider_loop()
             cleanup_loops = [(loop, owns_loop), *_retired_worker_loops]
+            running_cleanups = []
+            for cleanup_loop, _cleanup_owned in cleanup_loops:
+                if (
+                    cleanup_loop is not None
+                    and not cleanup_loop.is_closed()
+                    and cleanup_loop.is_running()
+                ):
+                    running_cleanups.append(
+                        (cleanup_loop, _submit_running_request_loop(cleanup_loop))
+                    )
             for cleanup_loop, cleanup_owned in cleanup_loops:
                 if cleanup_loop is None or cleanup_loop.is_closed():
                     continue
-                if cleanup_loop.is_running():
-                    _drain_running_request_loop(cleanup_loop)
+                if any(running is cleanup_loop for running, _ in running_cleanups):
                     continue
                 asyncio.set_event_loop(cleanup_loop)
                 try:
@@ -1695,7 +1801,9 @@ def main():
                             if cleanup_owned
                             else _shutdown_request_work()
                         )
-                        cleanup_loop.run_until_complete(cleanup)
+                        _run_main_thread_cleanup(
+                            cleanup_loop, cleanup, running_cleanups
+                        )
                 finally:
                     if (
                         cleanup_owned
@@ -1703,7 +1811,12 @@ def main():
                         and not cleanup_loop.is_running()
                     ):
                         cleanup_loop.close()
+            for cleanup_loop, completion in running_cleanups:
+                _wait_running_request_loop(cleanup_loop, completion)
         finally:
+            with _main_thread_signal_lock:
+                _main_thread_signal_bridge_active = False
+            _service_main_thread_signal_removals()
             try:
                 _remember_provider_loop()
             finally:
