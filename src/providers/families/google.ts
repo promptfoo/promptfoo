@@ -55,6 +55,19 @@ function validateGoogleModelRoute(
       `Use ${prefix}:${modelName}. Vertex uses global GenerateContent and the Gemini Developer API uses Interactions.`,
     );
   }
+  if (modelName.startsWith('lyria-realtime')) {
+    throw new Error(
+      `Model "${modelName}" streams music through the Lyria RealTime API, which promptfoo does not support. Use google:lyria-3.5 or google:lyria-3-clip-preview to generate songs.`,
+    );
+  }
+  if (prefix === 'vertex' && modelName.startsWith('lyria')) {
+    throw new Error(
+      `Model "${modelName}" is not available through the vertex: provider. Vertex AI serves Lyria 3 through its Interactions API and Lyria 2 through predict. Use google:lyria-3.5 or google:lyria-3-clip-preview with a Gemini API key.`,
+    );
+  }
+  if (modelName.startsWith('lyria') && serviceType && serviceType !== 'chat') {
+    throw new Error('For music generation, use ' + prefix + ':' + modelName + '.');
+  }
 }
 
 // Every provider class is imported lazily inside its factory so that merely
@@ -281,7 +294,7 @@ export const googleProviderFactories: ProviderFactory[] = [
 
       // Default to regular Google API
       const modelName = route.modelName;
-      validateGoogleModelRoute(modelName);
+      validateGoogleModelRoute(modelName, undefined, splits[0]);
 
       if (route.api === 'interactions') {
         const { GoogleInteractionsProvider } = await import('../google/interactions');

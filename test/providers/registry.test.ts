@@ -1638,6 +1638,22 @@ describe('shared Google dispatch metadata', () => {
     ['gemma-4-31b-it', 'generate-content', 'AIStudioChatProvider', 'gemma-4-31b-it', false],
     ['codegemma-fixture', 'generate-content', 'AIStudioChatProvider', 'codegemma-fixture', false],
     ['paligemma-fixture', 'generate-content', 'AIStudioChatProvider', 'paligemma-fixture', false],
+    ['lyria-3.5', 'generate-content', 'AIStudioChatProvider', 'lyria-3.5', false],
+    [
+      'lyria-3-clip-preview',
+      'generate-content',
+      'AIStudioChatProvider',
+      'lyria-3-clip-preview',
+      false,
+    ],
+    [
+      'lyria-3-pro-preview',
+      'generate-content',
+      'AIStudioChatProvider',
+      'lyria-3-pro-preview',
+      false,
+    ],
+    ['chat:lyria-3.5', 'generate-content', 'AIStudioChatProvider', 'lyria-3.5', true],
     ['chat-bison', 'generate-message', 'AIStudioChatProvider', 'chat-bison', false],
     ['chat:gemini-3.8-flash', 'generate-content', 'AIStudioChatProvider', 'gemini-3.8-flash', true],
     [
@@ -1738,6 +1754,40 @@ describe('shared Google dispatch metadata', () => {
     expect(getGoogleProviderRoute(id)).toBeDefined();
     await expect(loadApiProvider(id)).rejects.toThrow(error);
   });
+
+  it.each(['google', 'palm', 'google:chat', 'google:live', 'vertex', 'vertex:live'])(
+    'rejects Lyria RealTime on %s',
+    async (prefix) => {
+      await expect(loadApiProvider(prefix + ':lyria-realtime-exp')).rejects.toThrow(
+        'Lyria RealTime API, which promptfoo does not support. Use google:lyria-3.5',
+      );
+    },
+  );
+
+  it.each([
+    'vertex:lyria-3.5',
+    'vertex:lyria-3-clip-preview',
+    'vertex:lyria-3-pro-preview',
+    'vertex:chat:lyria-3.5',
+    'vertex:interactions:lyria-3-pro-preview',
+    'vertex:lyria-002',
+    'vertex:live:lyria-3.5',
+  ])('rejects unsupported Vertex music selector %s', async (id) => {
+    await expect(loadApiProvider(id)).rejects.toThrow(
+      'is not available through the vertex: provider. Vertex AI serves Lyria 3 through its Interactions API',
+    );
+  });
+
+  it.each(['live', 'image', 'video', 'embedding', 'embeddings', 'interactions'])(
+    'rejects Lyria on the unrelated %s adapter',
+    async (route) => {
+      for (const prefix of ['google', 'palm']) {
+        await expect(loadApiProvider(prefix + ':' + route + ':lyria-3.5')).rejects.toThrow(
+          'use ' + prefix + ':lyria-3.5',
+        );
+      }
+    },
+  );
 
   it('leaves other provider families outside Google dispatch metadata', () => {
     expect(getGoogleProviderRoute('vertex:gemini-3.8-flash')).toBeUndefined();
