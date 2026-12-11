@@ -99,6 +99,7 @@ beforeEach(() => {
 
 afterEach(() => {
   process.exitCode = originalExitCode;
+  vi.resetAllMocks();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
 });
@@ -123,13 +124,41 @@ describe('auth login', () => {
     expect(openAuthBrowser).not.toHaveBeenCalled();
   });
 
+  it.each([
+    '',
+    'https://api.example.com/tenant?copied=true',
+    'https://api.example.com/tenant#settings',
+    'https://api.example.com/tenant?',
+    'https://api.example.com/tenant#',
+    'https://fixture-user:fixture-password@api.example.com',
+    'file:///tmp/api',
+    'api.example.com',
+  ])('rejects invalid API base %s before validating or saving credentials', async (host) => {
+    cloudConfig.setApiKey('previous');
+    const saved = readGlobalConfig();
+    await login('--host', host);
+    expect(process.exitCode).toBe(1);
+    expect(messages('error')).toContain(
+      'Authentication failed: --host must be an HTTP(S) base URL without credentials, a query, or a fragment.',
+    );
+    expect(fetch).not.toHaveBeenCalled();
+    expect(readGlobalConfig()).toEqual(saved);
+  });
+
   const publicHost = 'https://api.promptfoo.app/tenant';
+  const localHost = 'http://127.0.0.1:15500/tenant';
   const origin = 'https://reports.example/api';
   const explicit = ['--auth-header-name', 'X-Key'];
   const remote = ['--host', publicHost + '///', ...explicit];
   it.each([
     { host: origin, savedHeader: 'X-Saved', flags: explicit, expected: 'X-Key' },
     { host: publicHost, savedHeader: 'Authorization', flags: remote, expected: 'X-Key' },
+    {
+      host: localHost,
+      savedHeader: undefined,
+      flags: ['--host', localHost + '///', '--auth-header-name', 'X-Promptfoo-Api-Key'],
+      expected: 'X-Promptfoo-Api-Key',
+    },
     { host: origin, savedHeader: 'X-Saved', flags: [], expected: 'X-Saved' },
     { host: origin, savedHeader: undefined, flags: [], expected: 'X-Env' },
   ])(
