@@ -43,7 +43,7 @@ import {
 import { FalImageGenerationProvider } from './fal';
 import { createGitHubProvider } from './github/index';
 import { GolangProvider } from './golangCompletion';
-import { determineGoogleVertexMode } from './google/auth';
+import { determineGoogleVertexMode, usesNativeGoogleInteractionsAuth } from './google/auth';
 import { GroqProvider, GroqResponsesProvider } from './groq/index';
 import { HeliconeGatewayProvider } from './helicone';
 import { HttpProvider } from './http';
@@ -138,13 +138,14 @@ function getProviderEnvAliasGroups(
   config?: ProviderOptions['config'],
   env?: ProviderOptions['env'],
 ): readonly (readonly string[])[] {
-  const isGeminiImage = /^(?:google|palm):(?:image:)?(?:[^:]*-image|gemini-nano-banana-2\.1$)/.test(
-    providerPath,
-  );
+  const isGeminiImage =
+    /^(?:google|palm):(?:image:)?(?:[^:]*-image|gemini-nano-banana-(?:2\.1|3)$)/.test(providerPath);
   if (
     (isGeminiImage && determineGoogleVertexMode(config ?? {}, env)) ||
     (config?.vertexai === true &&
-      /^(?:google|palm):(?:interactions:)?gemini-omni-flash-preview$/.test(providerPath))
+      /^(?:google|palm):(?:interactions:)?gemini-omni-(?:flash-preview|1\.2-flash)$/.test(
+        providerPath,
+      ))
   ) {
     return [
       ['VERTEX_API_KEY', 'GOOGLE_API_KEY'],
@@ -220,11 +221,7 @@ function getProviderEnvAliasGroups(
         : ['VERTEX_REGION', 'GOOGLE_CLOUD_LOCATION'],
     ];
   }
-  if (
-    /^(?:google|palm):(?:interactions:)?(?:gemini-omni-flash-preview|gemini-omni-1\.1-flash|gemini-3\.5-transcribe|gemini-robotics-er-2-preview)$/.test(
-      providerPath,
-    )
-  ) {
+  if (usesNativeGoogleInteractionsAuth(providerPath)) {
     return [['GOOGLE_API_KEY', 'GEMINI_API_KEY', 'PALM_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY']];
   }
   if (/^(?:google|palm):/.test(providerPath)) {
