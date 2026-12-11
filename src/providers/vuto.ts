@@ -64,7 +64,7 @@ export class VutoProvider extends OpenAiChatCompletionProvider {
     // The shared provider only forwards reasoning_effort for recognized OpenAI
     // model names. All Vuto models support it while retaining max_tokens.
     if (!Object.prototype.hasOwnProperty.call(config.passthrough ?? {}, 'reasoning_effort')) {
-      const reasoningEffort = renderVarsInObject(config.reasoning_effort, context?.vars);
+      const reasoningEffort = renderVarsInObject(config.reasoning_effort, context?.vars ?? {});
       if (reasoningEffort) {
         body.reasoning_effort = reasoningEffort;
       }

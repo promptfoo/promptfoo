@@ -202,6 +202,14 @@ it('honors VUTO_API_BASE_URL env override and config apiBaseUrl', async () => {
   expect(sent().url).toBe('https://override.vuto.example/v2/chat/completions');
 });
 
+it('renders reasoning_effort templates when callApi is invoked without context', async () => {
+  const provider = await loadApiProvider(`vuto:${model}`, {
+    options: { config: { reasoning_effort: '{{ effort | default("low") }}' } },
+  });
+  await provider.callApi('ping');
+  expect(await sent().json()).toMatchObject({ reasoning_effort: 'low' });
+});
+
 it.each(['vuto:', 'vuto:chat', 'vuto:chat:'])('rejects missing model name for %s', (path) => {
   expect(() => createVutoProvider(path)).toThrow(/Vuto provider requires a model name/);
 });
