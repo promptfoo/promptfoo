@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { Command } from 'commander';
@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
 import { generateAssertionsCommand } from '../../src/commands/generate/assertions';
 import { generateDatasetCommand } from '../../src/commands/generate/dataset';
+import * as configLoader from '../../src/util/config/load';
 import { createMockProvider } from '../factories/provider';
 import { createTempDir, removeTempDir } from '../util/utils';
 
@@ -41,6 +42,7 @@ beforeEach(() => {
 afterEach(() => {
   removeTempDir(directory);
   model.callApi.mockReset();
+  vi.restoreAllMocks();
 });
 
 const outputs = {
@@ -103,6 +105,71 @@ it('appends generated tests to the config with --write', async () => {
   expect(readYaml(configPath)).toEqual({ ...config, tests: [existingTest, ...tests] });
 });
 
+async function expectInvalidOptions(
+  command: 'assertions' | 'dataset',
+  options: string[],
+  expected: string,
+) {
+  const resolve = vi.spyOn(configLoader, 'resolveConfigs');
+  await expect(run(command, '-c', configPath, ...options)).rejects.toThrow(expected);
+  expect(resolve).not.toHaveBeenCalled();
+  expect(model.callApi).not.toHaveBeenCalled();
+  expect(readdirSync(directory)).toEqual(['config.yaml']);
+  expect(readYaml(configPath)).toEqual(config);
+}
+
+describe.each([
+  ['assertions', '--numAssertions'],
+  ['dataset', '--numPersonas'],
+  ['dataset', '--numTestCasesPerPersona'],
+] as const)('generate %s %s', (command, option) => {
+  it.each([
+    '0',
+    '-1',
+    '1.5',
+    '2invalid',
+    'NaN',
+    '',
+    '1001',
+    '9007199254740991',
+    '9007199254740992',
+  ])('rejects %j before reading the config or calling a model', async (value) => {
+    await expectInvalidOptions(
+      command,
+      [option + '=' + value, '-o', outputPath],
+      `Option ${option} must be a positive integer`,
+    );
+  });
+});
+
+it('limits the product of persona and test case counts before generating', async () => {
+  await expectInvalidOptions(
+    'dataset',
+    ['--numPersonas', '10', '--numTestCasesPerPersona', '101'],
+    'at most 1000 test cases',
+  );
+});
+
+it.each([
+  ['dataset', ['--numPersonas', '10', '--numTestCasesPerPersona', '100']],
+  ['assertions', ['--numAssertions', '1000']],
+] as const)('accepts exactly 1000 for %s', async (command, options) => {
+  model.callApi.mockRejectedValueOnce(new Error('Reached synthesis'));
+  await expect(run(command, '-c', configPath, ...options)).rejects.toThrow('Reached synthesis');
+  expect(model.callApi).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ['assertions', 'assertions.csv'],
+  ['dataset', 'dataset.json'],
+] as const)('rejects an unsupported %s extension before synthesis', async (command, name) => {
+  await expectInvalidOptions(
+    command,
+    ['-o', path.join(directory, name)],
+    'Unsupported output file type',
+  );
+});
+
 describe.each(['assertions', 'dataset'] as const)('generate %s', (command) => {
   it('reports a missing config', async () => {
     await expect(run(command)).rejects.toThrow('Could not find a config file');
@@ -110,9 +177,11 @@ describe.each(['assertions', 'dataset'] as const)('generate %s', (command) => {
 
   it.each(['output.txt', 'output'])('rejects unsupported output %s', async (name) => {
     const file = path.join(directory, name);
-    await expect(run(command, '-c', configPath, '-o', file)).rejects.toThrow(
-      `Unsupported output file type: ${file}`,
-    );
+    await expectInvalidOptions(command, ['-o', file], `Unsupported output file type: ${file}`);
+  });
+
+  it.each([['--output='], ['--output']])('rejects an empty filename for %s', async (flag) => {
+    await expectInvalidOptions(command, [flag], 'Unsupported output file type');
   });
 
   it('leaves the config intact if synthesis fails', async () => {
