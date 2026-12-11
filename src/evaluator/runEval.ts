@@ -1351,9 +1351,10 @@ export async function runEvalInternal(
     vars: state.vars,
   });
   Object.assign(state.vars, registers);
-  for (const [name, { outputs }] of Object.entries(columnRegisters ?? {})) {
-    if (promptIndex in outputs) {
-      state.vars[name] = outputs[promptIndex];
+  for (const [name, { testIdx, outputs, previous }] of Object.entries(columnRegisters ?? {})) {
+    const stored = testIdx === testIndex ? previous : outputs;
+    if (promptIndex in stored) {
+      state.vars[name] = stored[promptIndex];
     }
   }
   Object.assign(
@@ -1540,7 +1541,11 @@ export async function runEvalInternal(
             registers[name] = ret.response.output;
             if (columnRegisters) {
               if (columnRegisters[name]?.testIdx !== testIndex) {
-                columnRegisters[name] = { testIdx: testIndex, outputs: {} };
+                columnRegisters[name] = {
+                  testIdx: testIndex,
+                  outputs: {},
+                  previous: columnRegisters[name]?.outputs ?? {},
+                };
               }
               columnRegisters[name].outputs[promptIndex] = ret.response.output;
             }

@@ -337,6 +337,31 @@ describe('evaluator prompt and provider routing', () => {
     ]);
   });
 
+  it('reads the prior turn from the same column when every turn stores its output', async () => {
+    const a = target('one', 'A');
+    const b = target('two', 'B');
+    await evaluateSuite({
+      providers: [a, b],
+      prompts: [toPrompt('{{input}}')],
+      defaultTest: { options: { storeOutputAs: 'answer' } },
+      tests: [
+        { vars: { input: 'first' } },
+        { vars: { input: 'second {{answer}}' } },
+        { vars: { input: 'third {{answer}}' } },
+      ],
+    });
+    expect(a.callApi.mock.calls.map(([prompt]) => prompt)).toEqual([
+      'first',
+      'second A first',
+      'third A second A first',
+    ]);
+    expect(b.callApi.mock.calls.map(([prompt]) => prompt)).toEqual([
+      'first',
+      'second B first',
+      'third B second B first',
+    ]);
+  });
+
   it('hands storeOutputAs values between columns that run different tests', async () => {
     const a = target('one', 'A');
     const b = target('two', 'B');
