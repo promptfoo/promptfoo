@@ -64,3 +64,8 @@ Create the name of the service account to use
 {{- define "promptfoo.image" -}}
 {{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}
 {{- end }}
+
+{{- define "promptfoo.imagePullPolicy" -}}
+{{- $tag := .Values.image.tag | default .Chart.AppVersion | toString -}}
+{{- .Values.image.pullPolicy | default (eq $tag "latest" | ternary "Always" "IfNotPresent") -}}
+{{- end }}
