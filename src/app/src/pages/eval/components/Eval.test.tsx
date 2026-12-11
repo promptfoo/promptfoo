@@ -1,5 +1,8 @@
+import type { ComponentProps } from 'react';
+
 import { ToastProvider } from '@app/contexts/ToastContext';
 import useApiConfig from '@app/stores/apiConfig';
+import { deferred } from '@app/tests/apiMocks';
 import { renderWithProviders } from '@app/utils/testutils';
 import { act, cleanup, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -9,8 +12,14 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import EvalPage from '../page';
 import { useResultsViewSettingsStore, useTableStore } from './store';
 
-// The grid manages its own pagination requests and detail hashes.
-vi.mock('./ResultsTable', () => ({ default: () => null }));
+// Exercise the grid's own refetch in the display-mode test only.
+let renderGrid = false;
+vi.mock('./ResultsTable', async (importOriginal) => {
+  const { default: Grid } = await importOriginal<typeof import('./ResultsTable')>();
+  return {
+    default: (props: ComponentProps<typeof Grid>) => (renderGrid ? <Grid {...props} /> : null),
+  };
+});
 
 type Signal = { evalId: string } | { deletedEvalIds: string[] } | null;
 const socket = {
@@ -58,6 +67,7 @@ function deferTable() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  renderGrid = false;
   socket.handlers.clear();
   recents = ['first'];
   table.mockReset().mockImplementation(async (id) => result('Results for ' + id));
@@ -140,6 +150,49 @@ it('shows the loading notice until the pinned table arrives', async () => {
   expect(screen.getByText('Waiting for eval data')).toBeVisible();
   await act(async () => finish('Fetched'));
   expectResults('first', 'Fetched');
+});
+
+it('reports a missing eval when its initial load and same-view socket refresh both fail', async () => {
+  const first = deferred<Response>();
+  table
+    .mockReturnValueOnce(first.promise)
+    .mockResolvedValueOnce(Response.json({}, { status: 404 }));
+  await visit();
+  let pending!: Promise<void>;
+  await act(async () => {
+    pending = socket.handlers.get('init')!({ evalId: 'first' });
+  });
+  expect(state().isStreaming).toBe(true);
+  await act(async () => {
+    first.resolve(Response.json({}, { status: 404 }));
+    await pending;
+  });
+  expect(table).toHaveBeenCalledTimes(2);
+  expect(screen.getByText('404 Eval not found')).toBeVisible();
+  expect(screen.queryByText('Waiting for eval data')).not.toBeInTheDocument();
+  await send({ evalId: 'first' });
+  expectResults('first');
+});
+
+it('keeps a newer table when the initial request fails late', async () => {
+  const first = deferred<Response>();
+  table.mockReturnValueOnce(first.promise);
+  await visit();
+  await act(async () => {
+    await state().fetchEvalData('first', { filterMode: 'failures' });
+  });
+  await act(async () => first.resolve(Response.json({}, { status: 404 })));
+  expectResults('first');
+  expect(screen.queryByText('404 Eval not found')).not.toBeInTheDocument();
+});
+
+it('ignores an old page failure after navigation', async () => {
+  const first = deferred<Response>();
+  table.mockReturnValueOnce(first.promise);
+  await visit();
+  await go('/eval/next');
+  await act(async () => first.resolve(Response.json({}, { status: 404 })));
+  expectResults('next');
 });
 
 it('reports a missing pinned evaluation', async () => {
@@ -292,9 +345,90 @@ it('does not restore a deleted eval when its earlier socket reload resolves late
   expectEmpty();
 });
 
+it('keeps search on initial load and issues just the grid request for a display change', async () => {
+  renderGrid = true;
+  await visit('/eval/first?search=four');
+  expect(table).toHaveBeenCalledOnce();
+  expect(table.mock.calls[0][1].searchParams.get('search')).toBe('four');
+  table.mockClear();
+  await go('/eval/first?search=four&mode=failures');
+  await waitFor(() => expect(table).toHaveBeenCalledOnce());
+  const query = table.mock.calls[0][1].searchParams;
+  expect(query.get('search')).toBe('four');
+  expect(query.get('filterMode')).toBe('failures');
+  expect(io).toHaveBeenCalledOnce();
+  expect(socket.disconnect).not.toHaveBeenCalled();
+  table.mockClear();
+  await send({ evalId: 'first' });
+  expect(table).toHaveBeenCalledOnce();
+  expect(table.mock.calls[0][1].searchParams.toString()).toBe(query.toString());
+});
+
+it.each(['route', 'endpoint'])(
+  'drops a socket decision that waited across a change of %s',
+  async (change) => {
+    await visit();
+    const list = deferred<Response>();
+    vi.mocked(globalThis.fetch).mockImplementationOnce(() => list.promise);
+    let pending!: Promise<void>;
+    await act(async () => {
+      pending = update({ deletedEvalIds: ['first'] });
+    });
+    if (change === 'route') {
+      await go('/eval/next');
+    } else {
+      await act(async () => useApiConfig.getState().setApiBaseUrl('/proxy'));
+    }
+    table.mockClear();
+    await act(async () => {
+      list.resolve(
+        Response.json({
+          data: ['older', 'next', 'first'].map((evalId) => ({
+            evalId,
+            label: evalId,
+            passRate: 1,
+            createdAt: new Date(2026, 0, 17).getTime(),
+          })),
+        }),
+      );
+      await pending;
+    });
+    const id = change === 'route' ? 'next' : 'first';
+    expect(location.pathname).toBe('/eval/' + id);
+    expectResults(id);
+    expect(table).not.toHaveBeenCalled();
+    // The header reads the selected eval's date from the recent list. A route
+    // change keeps this endpoint's list, but a new endpoint must not use it.
+    expect(screen.queryAllByText('Jan 17, 2026').length > 0).toBe(change === 'route');
+  },
+);
+
+it('discards signals queued by a connection after it is replaced', async () => {
+  await visit();
+  const list = deferred<Response>();
+  vi.mocked(globalThis.fetch).mockImplementationOnce(() => list.promise);
+  let pending!: Promise<void>;
+  let queued!: Promise<void>;
+  await act(async () => {
+    pending = update({ evalId: 'other' });
+    queued = update(null);
+  });
+  await act(async () => useApiConfig.getState().setApiBaseUrl('/proxy'));
+  await act(async () => {
+    list.resolve(Response.json({ data: [] }));
+    await Promise.all([pending, queued]);
+  });
+  expectResults('first');
+  expect(location.pathname).toBe('/eval/first');
+});
+
 it('uses the new filter mode on the same socket and reconnects and refetches after changing servers', async () => {
   await visit();
   await go('/eval/first?mode=failures');
+  // Model the query committed by the grid before the socket refresh.
+  await act(async () => {
+    await state().fetchEvalData('first', { filterMode: 'failures' });
+  });
   table.mockClear();
   await send({ evalId: 'first' });
   expect(table.mock.calls[0][1].searchParams.get('filterMode')).toBe('failures');
