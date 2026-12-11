@@ -586,13 +586,13 @@ tests:
       headline: 'Articles about {{ env.TOPIC }}'
 ```
 
-Environment variables are resolved at config load time (not runtime) and can control file paths and API keys—only use them in trusted environments.
+Environment references in config templates are resolved when the config loads. Built-in providers also read environment settings when they run. Only use trusted environment values in templates, which can set file paths and credentials.
 
 :::warning
 
 Avoid copying secrets into `config.env` with templates like `ANTHROPIC_API_KEY: '{{ env.ANTHROPIC_API_KEY }}'`. This resolves the secret into the eval config object and may appear in exported results.
 
-If a secret is already present in your shell environment (or loaded via `--env-file`), prefer reading it directly from process env and keep `config.env` for non-sensitive flags.
+Use `config.env` for non-sensitive settings. The CLI can load credentials from an env file into the process environment. The [Node API scopes env files to the invocation](/docs/usage/node-package#provider-functions).
 
 :::
 
