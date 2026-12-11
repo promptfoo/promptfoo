@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runAssertion } from '../../src/assertions/index';
 import { handleTrajectoryToolArgsMatch } from '../../src/assertions/trajectory';
 import { createTrace, runTraceAssertion } from '../factories/trace';
@@ -532,11 +532,9 @@ it('counts multiline commands that match a wildcard', async () => {
 });
 
 describe('template variable rendering', () => {
-  const runWithVars = (
-    assertion: Assertion,
-    vars: Record<string, any>,
-    customTrace = trace,
-  ) =>
+  afterEach(() => vi.unstubAllEnvs());
+
+  const runWithVars = (assertion: Assertion, vars: Record<string, any>, customTrace = trace) =>
     runAssertion({
       assertion,
       test: { vars },
@@ -705,22 +703,13 @@ describe('template variable rendering', () => {
   });
 
   it('respects PROMPTFOO_DISABLE_TEMPLATING', async () => {
-    const prev = process.env.PROMPTFOO_DISABLE_TEMPLATING;
-    process.env.PROMPTFOO_DISABLE_TEMPLATING = 'true';
-    try {
-      const customTrace = createTrace([toolSpan('search_orders', '{"order_id":"{{ order_id }}"}')]);
-      const assertion: Assertion = {
-        type: 'trajectory:tool-args-match',
-        value: { name: 'search_orders', args: { order_id: '{{ order_id }}' } },
-      };
-      const result = await runWithVars(assertion, { order_id: '123' }, customTrace);
-      expect(result).toMatchObject(verdict(true, '"order_id":"{{ order_id }}"'));
-    } finally {
-      if (prev === undefined) {
-        delete process.env.PROMPTFOO_DISABLE_TEMPLATING;
-      } else {
-        process.env.PROMPTFOO_DISABLE_TEMPLATING = prev;
-      }
-    }
+    vi.stubEnv('PROMPTFOO_DISABLE_TEMPLATING', 'true');
+    const customTrace = createTrace([toolSpan('search_orders', '{"order_id":"{{ order_id }}"}')]);
+    const assertion: Assertion = {
+      type: 'trajectory:tool-args-match',
+      value: { name: 'search_orders', args: { order_id: '{{ order_id }}' } },
+    };
+    const result = await runWithVars(assertion, { order_id: '123' }, customTrace);
+    expect(result).toMatchObject(verdict(true, '"order_id":"{{ order_id }}"'));
   });
 });
