@@ -98,7 +98,7 @@ For file transcription, see [audio transcription](#audio-transcription). For Age
 
 OpenAI has deprecated the Daybreak Blue and Red model aliases. Select a model your project can access and set the [Daybreak access program](#daybreak-access-programs) on a Responses request. The Daybreak shorthand IDs continue to select Responses on native OpenAI endpoints. See the [Blue](https://developers.openai.com/api/docs/models/gpt-daybreak-blue-latest) and [Red](https://developers.openai.com/api/docs/models/gpt-daybreak-red-latest) model cards.
 
-Projects with trusted access can use `openai:gpt-rosalind-research` or `openai:gpt-5.6-cyber` on the native Responses endpoint. For Rosalind Research and Discovery, Standard input, cached input, and output cost $5, $0.50, and $25 per million tokens respectively. See [OpenAI pricing](https://developers.openai.com/api/docs/pricing).
+Projects with trusted access can use `openai:gpt-rosalind-research` or `openai:gpt-5.6-cyber` on the native Responses endpoint.
 
 Promptfoo requires an explicit endpoint for Rosalind Discovery on native OpenAI hosts. Select `openai:responses:gpt-rosalind-discovery` or `openai:chat:gpt-rosalind-discovery` for an endpoint your project supports.
 
@@ -320,8 +320,6 @@ providers:
 
 GPT-6.2 Astra and Sol support US data residency on Ultrafast. GPT-6.1 Sol Ultrafast supports US and EU data residency and global processing. GPT-6 Astra Ultrafast supports US data residency and global processing. Access and rate limits depend on the project. See the [Ultrafast guide](https://developers.openai.com/api/docs/guides/ultrafast-mode).
 
-GPT-6.2 Astra and Sol Ultrafast cost three times their Standard token rates through February 28, 2027, and six times starting March 1, 2027 (Pacific time). GPT-6 Astra and GPT-6.1 Sol Ultrafast cost six times their Standard token rates. Promptfoo uses the returned service tier to estimate cost when available. For models without published Ultrafast rates, estimates require explicit `inputCost` and `outputCost`. See [Ultrafast pricing](https://developers.openai.com/api/docs/pricing?latest-pricing=ultrafast).
-
 ### Connection settings
 
 <Link id="using-with-azure" />
@@ -379,29 +377,9 @@ Built-in OpenAI API requests include `X-OpenAI-Originator: promptfoo`. Override 
 
 ### Cost estimates
 
-Promptfoo uses returned token usage and its model pricing catalog to estimate costs. Estimates can be incomplete for new models, tools, or gateways that omit usage. Check [OpenAI's usage dashboard](https://platform.openai.com/usage) for billed usage.
+Promptfoo estimates costs from reported usage, model, service tier, and region. Missing usage or pricing can leave an estimate incomplete. Check [OpenAI pricing](https://developers.openai.com/api/docs/pricing) for current rates and [your usage dashboard](https://platform.openai.com/usage) for billed usage.
 
-Current standard rates in USD per million tokens, for requests with up to 272,000 input tokens:
-
-| Model         | Input | Cached input | Cache writes | Output |
-| ------------- | ----- | ------------ | ------------ | ------ |
-| GPT-6 Luna    | $0.10 | $0.01        | $0.125       | $0.50  |
-| GPT-6 Sol     | $2    | $0.20        | $2.50        | $10    |
-| GPT-6.1 Terra | $1    | $0.05        | $1.25        | $5     |
-| GPT-6.1 Sol   | $2    | $0.10        | $2.50        | $10    |
-| GPT-6 Astra   | $10   | $1           | $12.50       | $50    |
-| GPT-6.2 Sol   | $2    | $0.10        | $2.50        | $10    |
-| GPT-6.2 Astra | $8    | $0.40        | $10          | $40    |
-
-Above 272,000 input tokens, input, cached-input, and cache-write rates double and output rates increase by 50%. Batch costs half the standard rates, as does Flex for models with published Flex pricing. Fast mode (`fast` or `priority`) costs twice the standard rates. Regional processing adds 10%. Fast mode supports EU data residency on GPT-6.2 Astra, GPT-6.2 Sol, GPT-6.1 Sol, GPT-6.1 Terra, and GPT-6 Luna. Cache-write prices in this table assume 30-minute retention. For 12-hour retention the write price doubles. See [OpenAI pricing](https://developers.openai.com/api/docs/pricing).
-
-For Responses API evals that can wait, see [discounted background completion windows](#discounted-background-completion-windows).
-
-For Chat Completions and Responses, set `inputCost` and `outputCost` to override rates in **dollars per token**, not per million tokens. For audio, use `audioInputCost` and `audioOutputCost`. The older `cost` and `audioCost` options are shared input/output fallbacks. These settings affect Promptfoo's estimates, not API billing.
-
-Cost estimates follow the published rates for the selected model, service tier, and region. GPT-5.6 costs remain unset when cache-write usage is missing. GPT-5.5 Pro Batch and Flex costs above 272,000 input tokens also remain unset because OpenAI has not published those rates. Fine-tuned models use their published fine-tuned inference rates; Promptfoo does not infer Flex or Fast discounts for them.
-
-For Daybreak on `api.openai.com`, standard estimates follow the [current alias pricing](https://developers.openai.com/api/docs/pricing): Blue uses Sol's rates above; Red uses $12.50 input, $1.25 cached input, $15.625 cache writes, and $75 output per million tokens. Red's model card limits input to 272,000 tokens; its pricing table has no long-context rates. Estimates require cache-write usage and remain unset for other tiers, regional endpoints, gateways, or unsupported usage unless complete explicit rates apply. These alias relationships were verified September 11, 2026 and may change as the aliases move.
+For Chat Completions and Responses, set `inputCost` and `outputCost` in dollars per token to override the estimate. For audio, use `audioInputCost` and `audioOutputCost`. The older `cost` and `audioCost` options are shared input and output fallbacks.
 
 ### Generating multiple responses
 
@@ -489,7 +467,6 @@ The selected program is available in the provider response's `raw.access_program
 | `metadata`             | Attach string key/value metadata.                                                                             |
 | `truncation`           | Use `disabled` to fail on excess context, or `auto` to let OpenAI truncate it.                                |
 | `background`           | Create a background response. Promptfoo polls its ID until it finishes or times out.                          |
-| `background_options`   | Set a [completion window](#discounted-background-completion-windows) and optional continuation ID.            |
 | `stream`               | Request streaming; Promptfoo collects the stream into the eval result.                                        |
 
 The provider response's `raw` field contains the Responses object, including `id` and `output` items. Its `metadata` includes extracted annotations and HTTP metadata. Use these fields when you need to inspect tool results or continue a conversation.
@@ -500,23 +477,9 @@ A failed foreground generation returned with HTTP 200 retains reported token usa
 
 </details>
 
-### Discounted background completion windows
+<a id="discounted-background-completion-windows"></a>
 
-Set `background_options.completion_window` to `2h` for 30% off Standard model token rates or `8h` for 40% off. OpenAI aims to finish the initial response within the selected window after accepting the request. The public beta supports GPT-6.2 Astra, GPT-6.2 Sol, GPT-6.1 Terra, and GPT-6 Luna. [OpenAI background mode](https://developers.openai.com/api/docs/guides/background#use-discounted-completion-windows)
-
-```yaml
-providers:
-  - id: openai:responses:gpt-6.2-sol
-    config:
-      background: true
-      service_tier: default
-      background_options:
-        completion_window: 8h
-```
-
-Use `background: true` with streaming disabled. Set `service_tier: default` to select the required Standard processing. With `auto`, the request qualifies only if OpenAI selects Standard. Omit `completion_window` or use `soonest` for regular background processing. Keep the eval running while Promptfoo polls for the result. [Timeouts](#timeout-configuration)
-
-Choose a unique `background_options.continuation_id` for each multi-step workflow. You can supply the ID from a test variable with `continuation_id: '{{workflow}}'`. Reuse it with the same project, model, and window to make follow-ups eligible for higher queue priority. [Follow-up requests](https://developers.openai.com/api/docs/guides/background#run-a-workflow-with-follow-up-requests)
+Set `background_options.completion_window` to use [OpenAI background mode](https://developers.openai.com/api/docs/guides/background#use-discounted-completion-windows).
 
 In a two-test eval with one prompt and one provider, set `previous_response_id: '{{prior}}'` in the provider config to carry conversation history forward. On the first test, set `options.transform: context.metadata.responseId` and `options.storeOutputAs: prior`. This makes the response ID the first test's output and the second test's `prior` variable. [Storing outputs between tests](/docs/configuration/chat#using-storeoutputas)
 
@@ -1192,11 +1155,7 @@ Set `PROMPTFOO_RETRY_5XX=true` to retry HTTP server errors. Check the error and 
 
 <Link id="gpt-5-pro-timeout-configuration" />
 
-For a `2h` or `8h` background completion window, Promptfoo waits up to the requested window plus 10 minutes after OpenAI accepts the job. The default timeout for other background responses, deep research models, and GPT-5 Pro variants is 10 minutes. Set `PROMPTFOO_EVAL_TIMEOUT_MS` to override these defaults and include submission time in the timeout. This command allows up to nine hours per eval step.
-
-```sh
-PROMPTFOO_EVAL_TIMEOUT_MS=32400000 npx promptfoo@latest eval --no-cache
-```
+Background responses, deep research models, and GPT-5 Pro variants default to a 10-minute timeout. A specified completion window extends that timeout by the window's duration. Set `PROMPTFOO_EVAL_TIMEOUT_MS` to override the timeout and include submission time.
 
 For regular requests, `REQUEST_TIMEOUT_MS` sets the timeout, which defaults to 5 minutes. See [background caching and cancellation](#prompt-caching-and-included-tool-results) before relying on an interrupted run to cancel upstream work.
 
