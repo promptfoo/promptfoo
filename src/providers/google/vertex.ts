@@ -152,6 +152,32 @@ function getVertexLlamaRegionError(modelName: string, region: string): string | 
   return `${availabilitySubject} only available in the ${requiredRegion} region. Current region: ${region}. Please set region: '${requiredRegion}' in your configuration.`;
 }
 
+function mergeVertexLlamaConfig(
+  providerConfig?: GoogleProviderConfig['llamaConfig'],
+  promptConfig?: GoogleProviderConfig['llamaConfig'],
+): GoogleProviderConfig['llamaConfig'] {
+  if (!promptConfig) {
+    return providerConfig;
+  }
+  const providerSafety = providerConfig?.safetySettings;
+  const promptSafety = promptConfig.safetySettings;
+  const safetySettings =
+    providerSafety || promptSafety
+      ? {
+          ...providerSafety,
+          ...(promptSafety?.enabled === undefined ? {} : { enabled: promptSafety.enabled }),
+          ...(promptSafety?.llama_guard_settings === undefined
+            ? {}
+            : { llama_guard_settings: promptSafety.llama_guard_settings }),
+        }
+      : undefined;
+  return {
+    ...providerConfig,
+    ...promptConfig,
+    ...(safetySettings ? { safetySettings } : {}),
+  };
+}
+
 function getVertexLlamaSafetyRequestConfig(
   modelName: string,
   llamaConfig: GoogleProviderConfig['llamaConfig'],
@@ -1505,7 +1531,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
     const promptConfig = context?.prompt?.config as Partial<GoogleProviderConfig> | undefined;
     const safetyRequestConfig = getVertexLlamaSafetyRequestConfig(
       this.modelName,
-      promptConfig?.llamaConfig ?? this.config.llamaConfig,
+      mergeVertexLlamaConfig(this.config.llamaConfig, promptConfig?.llamaConfig),
     );
     if ('error' in safetyRequestConfig) {
       return { error: safetyRequestConfig.error };

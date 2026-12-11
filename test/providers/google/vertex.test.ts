@@ -1533,22 +1533,27 @@ describe('Vertex Llama', () => {
     const legacyProvider = new VertexChatProvider(legacy, {
       config: {
         region: 'us-central1',
-        llamaConfig: { safetySettings: { enabled: true } },
+        llamaConfig: {
+          safetySettings: { enabled: false, llama_guard_settings: { mode: 'strict' } },
+        },
       },
     });
-    const promptGuard = { enabled: false, llama_guard_settings: { mode: 'off' } };
     reply(llamaReply('legacy-ok'));
     const legacyResponse = await legacyProvider.callApi('question', {
       prompt: {
         raw: 'question',
-        label: 'override',
-        config: { llamaConfig: { safetySettings: promptGuard } },
+        label: 'partial-override',
+        config: {
+          llamaConfig: { safetySettings: { llama_guard_settings: { mode: 'custom' } } },
+        },
       },
       vars: {},
     });
     expect(legacyResponse.output).toBe('legacy-ok');
     expect((await sentBody()).extra_body).toEqual({
-      google: { model_safety_settings: promptGuard },
+      google: {
+        model_safety_settings: { enabled: false, llama_guard_settings: { mode: 'custom' } },
+      },
     });
 
     send.mockClear();
