@@ -23,6 +23,7 @@ import {
   normalizeInteractionCitation,
   parseInteractionInput,
   revisionHeader,
+  waitForPoll,
 } from './interactions';
 import { GOOGLE_MODELS } from './shared';
 import {
@@ -186,14 +187,6 @@ function getInteractionErrorMessage(data: AgentInteractionResponse): string | un
     ...(Array.isArray(data.errors) ? data.errors.map((error) => error?.message) : []),
   ].filter((message): message is string => typeof message === 'string' && message.length > 0);
   return messages.length > 0 ? messages.join('; ') : undefined;
-}
-
-function waitForPoll(ms: number, signal?: AbortSignal): Promise<void> {
-  let timer: NodeJS.Timeout;
-  const elapsed = new Promise<void>((resolve) => {
-    timer = setTimeout(resolve, ms);
-  });
-  return waitForPromiseWithAbort(elapsed, signal).finally(() => clearTimeout(timer));
 }
 
 async function readInteractionResponse(response: Response): Promise<AgentRequestResult> {

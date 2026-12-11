@@ -11,7 +11,7 @@ import dedent from 'dedent';
 import { getUserEmail, setUserEmail } from '../../globalConfig/accounts';
 import { readGlobalConfig, writeGlobalConfigPartial } from '../../globalConfig/globalConfig';
 import logger from '../../logger';
-import { GEMINI_TARGET_MODELS, getVertexModelDefaultRegion } from '../../providers/google/shared';
+import { getGeminiTargetModels, getVertexModelDefaultRegion } from '../../providers/google/shared';
 import telemetry, { type EventProperties } from '../../telemetry';
 import { promptfooCommand } from '../../util/promptfooCommand';
 import { extractVariablesFromTemplate, getNunjucksEngine } from '../../util/templates';
@@ -361,7 +361,7 @@ export async function redteamInit(directory: string | undefined) {
         value: 'anthropic:messages:claude-haiku-4-5',
       },
       ...['google', 'vertex'].flatMap((provider) =>
-        GEMINI_TARGET_MODELS.map(({ id, name }) => ({
+        getGeminiTargetModels(provider).map(({ id, name }) => ({
           name: `Google${provider === 'vertex' ? ' Vertex' : ''} ${name}`,
           value: `${provider}:${id}`,
         })),
