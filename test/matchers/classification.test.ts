@@ -256,3 +256,41 @@ it('aborts an in-flight classifier transport request without returning a verdict
     await pending.catch(() => {});
   }
 });
+
+it.each([NaN, Infinity, -0.1, 1.1, '1', null])('fails closed for score %j', async (invalid) => {
+  const provider = classifier({
+    classification: { low: invalid as number, high: 1 },
+    cached: true,
+    tokenUsage: { total: 3 },
+  });
+  for (const type of ['classifier', 'not-classifier'] as const) {
+    for (const value of ['high', undefined]) {
+      expect(await grade(provider, { type, value, threshold: 0.5 })).toMatchObject({
+        pass: false,
+        score: 0,
+        metadata: { graderError: true, cachedResponse: true },
+        tokensUsed: { total: 3 },
+      });
+    }
+  }
+});
+
+it('rejects partial errors, arrays and inherited labels', async () => {
+  for (const response of [
+    { classification: scores, error: 'Partial result' },
+    { classification: [0.9] },
+  ]) {
+    const provider = classifier(response as ProviderClassificationResponse);
+    expect(await grade(provider, { type: 'not-classifier', value: 'missing' })).toMatchObject({
+      pass: false,
+      metadata: { graderError: true },
+    });
+  }
+  expect(
+    await grade(classifier({ classification: scores }), {
+      type: 'classifier',
+      value: 'constructor',
+      threshold: 0.5,
+    }),
+  ).toMatchObject({ pass: false, score: 0 });
+});

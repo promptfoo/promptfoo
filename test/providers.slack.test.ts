@@ -167,7 +167,10 @@ describe('Slack conversation history', () => {
   ] as const)('reports an exhausted %s wait', async (responseStrategy, error) => {
     reply(posted);
     transport.mockImplementation(async () => Response.json({ ok: true, messages: [] }));
-    await expect(ask({ responseStrategy, waitForUser: target })).resolves.toEqual({ error });
+    await expect(ask({ responseStrategy, waitForUser: target })).resolves.toEqual({
+      error,
+      metadata: { rateLimitRetryable: false },
+    });
   });
 
   it('requires waitForUser with the user strategy', async () => {
@@ -179,8 +182,16 @@ describe('Slack conversation history', () => {
 });
 
 describe('Slack failures', () => {
+  it('does not replay an unconfirmed post', async () => {
+    reply({});
+    await expect(ask()).resolves.toEqual({
+      error: 'Slack may have posted the message. Check the channel before retrying.',
+      metadata: { rateLimitRetryable: false },
+    });
+    expect(transport).toHaveBeenCalledOnce();
+  });
+
   it.each([
-    [{}, 'Failed to post message to Slack'],
     [{ ok: false, error: 'ratelimited' }, 'Slack API rate limit exceeded. Please try again later.'],
     [
       { ok: false, error: 'channel_not_found' },
@@ -204,7 +215,10 @@ describe('Slack failures', () => {
     'propagates %s polling errors from the resolved conversation',
     async (responseStrategy, code, error) => {
       reply(posted, { ok: false, error: code });
-      await expect(ask({ responseStrategy, waitForUser: target })).resolves.toEqual({ error });
+      await expect(ask({ responseStrategy, waitForUser: target })).resolves.toEqual({
+        error,
+        metadata: { rateLimitRetryable: false },
+      });
       await expectHistory(conversation);
     },
   );
