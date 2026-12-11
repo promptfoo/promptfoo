@@ -6,6 +6,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import {
   getShareAuthorizedBlob,
   isBlobAllowedForShare,
+  isEvalPersisted,
   recordBlobReference,
   setBlobStorageProvider,
   storeBlob,
@@ -79,6 +80,11 @@ describe('blob persistence and authorization', () => {
     expect(transactionError).toBeDefined();
     expect(error).toBe(transactionError);
   }
+
+  it('reports whether an eval can own stored media', async () => {
+    await expect(isEvalPersisted(firstEvalId)).resolves.toBe(true);
+    await expect(isEvalPersisted(missingEvalId)).resolves.toBe(false);
+  });
 
   it('preserves already shared files when a later reference transaction fails', async () => {
     await storeBlob(data, mimeType, { evalId: firstEvalId, location: 'import' });
