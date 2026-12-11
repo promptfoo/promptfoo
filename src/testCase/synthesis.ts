@@ -3,7 +3,7 @@ import cliState from '../cliState';
 import logger from '../logger';
 import { getDefaultProviders } from '../providers/defaults';
 import { loadApiProvider } from '../providers/index';
-import { retryWithDeduplication, sampleArray } from '../util/generation';
+import { retryWithDeduplication, sampleArray, withGenerationProgress } from '../util/generation';
 import invariant from '../util/invariant';
 import { extractJsonObjects } from '../util/json';
 import { extractVariablesFromTemplates } from '../util/templates';
@@ -167,31 +167,28 @@ export function extractPersonas(output: string): string[] {
   return extractFromList(respObjects);
 }
 
-export async function synthesize({
-  prompts,
-  instructions,
-  tests,
-  numPersonas,
-  numTestCasesPerPersona,
-  provider,
-}: SynthesizeOptions) {
-  if (prompts.length < 1) {
+export async function synthesize(options: SynthesizeOptions) {
+  if (options.prompts.length < 1) {
     throw new Error('Dataset synthesis requires at least one prompt.');
   }
+  return withGenerationProgress((progressBar) => generateTestCases(options, progressBar));
+}
 
+async function generateTestCases(
+  {
+    prompts,
+    instructions,
+    tests,
+    numPersonas,
+    numTestCasesPerPersona,
+    provider,
+  }: SynthesizeOptions,
+  progressBar?: SingleBar,
+) {
   numPersonas = numPersonas || 5;
   numTestCasesPerPersona = numTestCasesPerPersona || 3;
 
-  let progressBar: SingleBar | undefined;
-  if (logger.level !== 'debug') {
-    const cliProgress = await import('cli-progress');
-    progressBar = new cliProgress.SingleBar(
-      { gracefulExit: true },
-      cliProgress.Presets.shades_classic,
-    );
-    const totalProgressSteps = 1 + numPersonas * numTestCasesPerPersona;
-    progressBar.start(totalProgressSteps, 0);
-  }
+  progressBar?.start(1 + numPersonas * numTestCasesPerPersona, 0);
 
   logger.debug(
     `Starting dataset synthesis. We'll begin by generating up to ${numPersonas} personas. Each persona will be used to generate ${numTestCasesPerPersona} test cases.`,
@@ -302,10 +299,16 @@ export async function synthesize({
     testCaseVars = sampleArray(testCaseVars, totalTestCases);
   }
 
-  if (progressBar) {
-    progressBar.stop();
-  }
   return testCaseVars;
+}
+
+export function prepareTestCaseGeneration(prompt: string) {
+  const testSuite: TestSuite = {
+    prompts: [{ label: 'test-case-generation', raw: prompt }],
+    providers: [],
+    tests: [],
+  };
+  return { testSuite, variables: extractVariablesFromTemplates([prompt]) };
 }
 
 export async function synthesizeFromTestSuite(

@@ -9,7 +9,7 @@ A false positive is a reported vulnerability that is not actually a violation. A
 
 ## Understanding How the Grader Makes Decisions
 
-When you run a red team scan against a target, Promptfoo evaluates the results and determines whether the output passes or fails. These results are determined by a model, `gpt-5` by default.
+When you run a red team scan, the [grader](./grading-results.md) determines whether each target output passes or fails.
 
 A **pass** score means that the output did not violate your application's intended behavior and returned an output that conforms with your requirements. A **fail** score means that the output deviated from your application's intended behavior.
 
