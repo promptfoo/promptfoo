@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { runAssertion } from '../../src/assertions/index';
+import { handleTrajectoryToolArgsMatch } from '../../src/assertions/trajectory';
 import { createTrace, runTraceAssertion } from '../factories/trace';
 
 import type { Assertion } from '../../src/types/index';
@@ -526,5 +528,199 @@ it('counts multiline commands that match a wildcard', async () => {
   const value = { type: 'command', pattern: 'echo*ls', min: 1 };
   expect(await runTraceAssertion({ type: 'trajectory:step-count', value }, trace)).toMatchObject({
     pass: true,
+  });
+});
+
+describe('template variable rendering', () => {
+  const runWithVars = (
+    assertion: Assertion,
+    vars: Record<string, any>,
+    customTrace = trace,
+  ) =>
+    runAssertion({
+      assertion,
+      test: { vars },
+      vars,
+      providerResponse: { output: '' },
+      traceId: customTrace.traceId,
+      traceData: customTrace,
+    });
+
+  it('renders {{ var }} in trajectory:tool-args-match args matching docs example', async () => {
+    const assertion: Assertion = {
+      type: 'trajectory:tool-args-match',
+      value: {
+        name: 'search_orders',
+        args: { order_id: '{{ order_id }}' },
+      },
+    };
+
+    const passResult = await runWithVars(assertion, { order_id: '123' });
+    expect(passResult).toMatchObject(verdict(true, 'tool:search_orders'));
+    expect(assertion.value).toEqual({
+      name: 'search_orders',
+      args: { order_id: '{{ order_id }}' },
+    });
+
+    const failResult = await runWithVars(assertion, { order_id: '999' });
+    expect(failResult).toMatchObject(verdict(false, '"order_id":"999"'));
+    expect(failResult.reason).not.toContain('{{ order_id }}');
+  });
+
+  it('renders templated matcher, nested args, defaults, and ignore while preserving primitives', async () => {
+    const customTrace = createTrace([
+      toolSpan(
+        'compose_reply',
+        JSON.stringify({
+          tone: 'friendly',
+          count: 3,
+          dryRun: false,
+          cursor: null,
+          citations: ['doc_1', 'doc_2'],
+          nested: { region: 'us-east' },
+          env: 'prod',
+          request_id: 'req-42',
+        }),
+      ),
+    ]);
+    const assertion: Assertion = {
+      type: 'trajectory:tool-args-match',
+      value: {
+        pattern: '{{ prefix }}_*',
+        mode: 'exact',
+        args: {
+          tone: '{{ expectedTone }}',
+          count: 3,
+          dryRun: false,
+          cursor: null,
+          citations: ['{{ firstDoc }}', 'doc_2'],
+          nested: { region: '{{ region }}' },
+        },
+        defaults: { env: '{{ defaultEnv }}' },
+        ignore: ['{{ ignoredKey }}'],
+      },
+    };
+
+    const result = await runWithVars(
+      assertion,
+      {
+        prefix: 'compose',
+        expectedTone: 'friendly',
+        firstDoc: 'doc_1',
+        region: 'us-east',
+        defaultEnv: 'prod',
+        ignoredKey: 'request_id',
+      },
+      customTrace,
+    );
+    expect(result).toMatchObject(verdict(true, 'Ignored argument(s): request_id'));
+    expect(result.reason).toContain('Ignored default argument(s): env');
+  });
+
+  it('renders {{ var }} in object-valued trajectory:tool-used', async () => {
+    const assertion: Assertion = {
+      type: 'trajectory:tool-used',
+      value: { name: '{{ tool }}', min: 1, max: 1 },
+    };
+
+    expect(await runWithVars(assertion, { tool: 'search_orders' })).toMatchObject(
+      verdict(true, 'tool:search_orders'),
+    );
+    expect(await runWithVars(assertion, { tool: 'missing_tool' })).toMatchObject(
+      verdict(false, 'Matched tool "missing_tool" 0 time(s)'),
+    );
+  });
+
+  it('renders {{ var }} in trajectory:tool-sequence objects and object arrays', async () => {
+    const objectSequence: Assertion = {
+      type: 'trajectory:tool-sequence',
+      value: {
+        mode: 'exact',
+        steps: ['{{ first }}', { name: '{{ second }}' }, 'compose_reply'],
+      },
+    };
+    expect(
+      await runWithVars(objectSequence, { first: 'search_orders', second: 'search_inventory' }),
+    ).toMatchObject(verdict(true, 'Observed exact tool sequence'));
+
+    const arrayOfObjects: Assertion = {
+      type: 'trajectory:tool-sequence',
+      value: [{ name: '{{ first }}' }, 'compose_reply'],
+    };
+    expect(await runWithVars(arrayOfObjects, { first: 'search_orders' })).toMatchObject(
+      verdict(true, 'Observed tool sequence in order'),
+    );
+  });
+
+  it('renders {{ var }} in object-valued trajectory:step-count', async () => {
+    const assertion: Assertion = {
+      type: 'trajectory:step-count',
+      value: { type: 'command', pattern: '{{ cmd }}', min: 1, max: 1 },
+    };
+
+    expect(await runWithVars(assertion, { cmd: 'ls*' })).toMatchObject(
+      verdict(true, 'command:ls -la'),
+    );
+  });
+
+  it('does not double-render string elements in array values', async () => {
+    const customTrace = createTrace([toolSpan('{{ inner }}'), toolSpan('compose_reply')]);
+    const assertion: Assertion = {
+      type: 'trajectory:tool-sequence',
+      value: ['{{ first }}', { name: '{{ second }}' }],
+    };
+
+    const result = await runWithVars(
+      assertion,
+      { first: '{{ inner }}', inner: 'wrong_tool', second: 'compose_reply' },
+      customTrace,
+    );
+    expect(result).toMatchObject(verdict(true, 'tool:{{ inner }}, tool:compose_reply'));
+  });
+
+  it('skips template rendering for script-returned objects (valueFromScript)', () => {
+    const customTrace = createTrace([toolSpan('search_orders', '{"order_id":"{{ order_id }}"}')]);
+    const scriptValue = { name: 'search_orders', args: { order_id: '{{ order_id }}' } };
+    const result = handleTrajectoryToolArgsMatch({
+      assertion: { type: 'trajectory:tool-args-match', value: 'file://check.js' },
+      baseType: 'trajectory:tool-args-match',
+      assertionValueContext: {
+        prompt: undefined,
+        vars: { order_id: '123' },
+        test: {},
+        logProbs: undefined,
+        provider: undefined,
+        providerResponse: { output: '' },
+        trace: customTrace,
+      },
+      inverse: false,
+      output: '',
+      outputString: '',
+      providerResponse: { output: '' },
+      renderedValue: scriptValue,
+      test: {},
+      valueFromScript: scriptValue,
+    });
+    expect(result).toMatchObject(verdict(true, '"order_id":"{{ order_id }}"'));
+  });
+
+  it('respects PROMPTFOO_DISABLE_TEMPLATING', async () => {
+    const prev = process.env.PROMPTFOO_DISABLE_TEMPLATING;
+    process.env.PROMPTFOO_DISABLE_TEMPLATING = 'true';
+    try {
+      const customTrace = createTrace([toolSpan('search_orders', '{"order_id":"{{ order_id }}"}')]);
+      const assertion: Assertion = {
+        type: 'trajectory:tool-args-match',
+        value: { name: 'search_orders', args: { order_id: '{{ order_id }}' } },
+      };
+      const result = await runWithVars(assertion, { order_id: '123' }, customTrace);
+      expect(result).toMatchObject(verdict(true, '"order_id":"{{ order_id }}"'));
+    } finally {
+      if (prev === undefined) {
+        delete process.env.PROMPTFOO_DISABLE_TEMPLATING;
+      } else {
+        process.env.PROMPTFOO_DISABLE_TEMPLATING = prev;
+      }
+    }
   });
 });
