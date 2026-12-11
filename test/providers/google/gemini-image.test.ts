@@ -517,6 +517,18 @@ describe('image configuration and pricing', () => {
     expect((await body()).generationConfig.imageConfig).toEqual({ imageSize });
   });
 
+  it('prices the raw Nano Banana resolution sent over REST instead of the shorthand default', async () => {
+    const generation = { image_config: { image_size: '8K' }, response_modalities: ['IMAGE'] };
+    const result = await draw(banana3, {
+      imageSize: '1K',
+      passthrough: { generation_config: generation },
+    });
+    expect(result.cost).toBe(0.3402);
+    const requestBody = await body();
+    expect(requestBody.generationConfig).toEqual(generation);
+    expect(requestBody).not.toHaveProperty('generation_config');
+  });
+
   it('preserves nested resolution when overriding the aspect ratio', async () => {
     const result = await draw(model, {
       imageAspectRatio: '16:9',
@@ -555,6 +567,18 @@ describe('image configuration and pricing', () => {
     [banana3, { imageSize: '1920x1080', imageAspectRatio: '16:9' }, 'aspectRatio'],
     [banana3, { temperature: 0 }, 'does not support temperature'],
     [banana3, { generationConfig: { topP: 1 } }, 'does not support topP'],
+    [banana3, { passthrough: { generation_config: { top_p: 0 } } }, 'does not support top_p'],
+    [
+      banana3,
+      { passthrough: { generationConfig: { response_logprobs: false } } },
+      'does not support response_logprobs',
+    ],
+    [
+      banana3,
+      { passthrough: { generation_config: { image_config: { image_size: '512px' } } } },
+      'only supports imageSize',
+    ],
+    [banana3, { passthrough: { generationConfig: {}, generation_config: {} } }, 'Specify only one'],
     [banana3, { passthrough: { generationConfig: { seed: 0 } } }, 'does not support seed'],
     [banana, { temperature: 0 }, 'does not support temperature'],
     [banana, { generationConfig: { topK: 1 } }, 'does not support topK'],

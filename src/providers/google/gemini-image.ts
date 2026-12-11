@@ -228,13 +228,35 @@ export class GeminiImageProvider implements ApiProvider {
     ) {
       delete config.imageAspectRatio;
     }
+    // The REST API accepts both spellings. Use one generation config for the
+    // actual request, validation, and fallback pricing.
+    if (config.passthrough?.generation_config !== undefined) {
+      const { generation_config, ...rest } = config.passthrough;
+      if (rest.generationConfig !== undefined) {
+        return {
+          error:
+            'Specify only one of passthrough.generationConfig and passthrough.generation_config',
+        };
+      }
+      config.passthrough = { ...rest, generationConfig: generation_config };
+    }
     const sizeError = this.validateImageSize(config);
     if (sizeError) {
       return { error: sizeError };
     }
 
     if (GEMINI_NANO_BANANA_MODELS.has(this.modelName)) {
-      const unsupported = ['temperature', 'topP', 'topK', 'seed', 'logprobs', 'responseLogprobs'];
+      const unsupported = [
+        'temperature',
+        'topP',
+        'top_p',
+        'topK',
+        'top_k',
+        'seed',
+        'logprobs',
+        'responseLogprobs',
+        'response_logprobs',
+      ];
       const overridesGenerationConfig = Object.prototype.hasOwnProperty.call(
         config.passthrough ?? {},
         'generationConfig',
@@ -762,10 +784,20 @@ export class GeminiImageProvider implements ApiProvider {
    */
   private getImageConfig(config: GoogleProviderConfig) {
     if (Object.prototype.hasOwnProperty.call(config.passthrough ?? {}, 'generationConfig')) {
-      return (
-        (config.passthrough?.generationConfig as GoogleProviderConfig['generationConfig'])
-          ?.imageConfig ?? {}
-      );
+      const generation = config.passthrough?.generationConfig as
+        | Record<string, unknown>
+        | undefined;
+      type ImageConfig = NonNullable<
+        NonNullable<GoogleProviderConfig['generationConfig']>['imageConfig']
+      >;
+      const image = (generation?.imageConfig ?? generation?.image_config) as
+        | (ImageConfig & { image_size?: string; aspect_ratio?: string })
+        | undefined;
+      return {
+        imageSize: image?.imageSize ?? image?.image_size,
+        aspectRatio: image?.aspectRatio ?? image?.aspect_ratio,
+        task: image?.task,
+      };
     }
     return {
       ...config.generationConfig?.imageConfig,
