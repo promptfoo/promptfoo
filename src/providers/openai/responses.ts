@@ -1,5 +1,5 @@
 import {
-  claimCacheKeyOnce,
+  claimBackgroundUsageOnce,
   type FetchWithCacheResult,
   fetchWithCache,
   getScopedCacheKey,
@@ -258,10 +258,19 @@ type BackgroundRequest = {
   hasDiscountedWindow: boolean;
   signal?: AbortSignal;
 };
+type DeferredBackgroundCache = Pick<
+  FetchWithCacheResult<OpenAIResponsesResponse>,
+  'deleteFromCache' | 'updateCache'
+>;
+type BackgroundCreationResult = FetchWithCacheResult<OpenAIResponsesResponse> & {
+  requiresAttribution?: boolean;
+};
+
 const inFlightBackgroundCreations = new Map<
   string,
   {
     promise: Promise<FetchWithCacheResult<OpenAIResponsesResponse>>;
+    deferredCache?: DeferredBackgroundCache;
     subscribers: number;
     billed: boolean;
   }
@@ -270,6 +279,7 @@ const inFlightBackgroundResponses = new Map<
   string,
   {
     promise: Promise<BackgroundResponseResult>;
+    committing: boolean;
     controller: AbortController;
     subscribers: number;
     billed: boolean;
@@ -367,6 +377,8 @@ function getBackgroundCacheIdentity(
   const hasSensitiveBody = hasSensitiveBackgroundCacheValue(parsedBody);
   const key = sha256(
     JSON.stringify({
+      // Older workers use marker files; keep their pending jobs in a separate cache.
+      version: 2,
       url: hasSensitiveUrlPath ? '[sensitive]' : sanitizedUrl,
       method: request.method,
       headers: cacheHeaders,
@@ -420,8 +432,12 @@ async function cancelBackgroundResponse(
   }
 }
 
+function isPendingBackgroundResponse(data: OpenAIResponsesResponse): boolean {
+  return data.status === 'queued' || data.status === 'in_progress';
+}
+
 async function pollBackgroundResponse(
-  initial: OpenAIResponsesResponse,
+  response: BackgroundResponseResult,
   url: string,
   request: BackgroundRequest,
   timeout: number,
@@ -429,6 +445,7 @@ async function pollBackgroundResponse(
   deadline: number,
   cancelOnStop: boolean,
 ): Promise<BackgroundResponseResult> {
+  const { data: initial, status, statusText, headers } = response;
   if (!initial.id) {
     return {
       data: initial,
@@ -436,6 +453,10 @@ async function pollBackgroundResponse(
       statusText: 'Error',
       error: 'Background response is missing its response ID.',
     };
+  }
+
+  if (!isPendingBackgroundResponse(initial)) {
+    return { data: initial, status, statusText, headers };
   }
 
   let intervalMs = 0;
@@ -485,7 +506,7 @@ async function pollBackgroundResponse(
           cancelled: shouldCancel,
         };
       }
-      if (data.status !== 'queued' && data.status !== 'in_progress') {
+      if (!isPendingBackgroundResponse(data)) {
         return { data, status, statusText, headers };
       }
     }
@@ -513,12 +534,13 @@ async function createBackgroundResponseWithCancellation(
   timeout: number,
   bustCache: boolean | undefined,
   maxRetries: number | undefined,
-): Promise<FetchWithCacheResult<OpenAIResponsesResponse>> {
+  deferredCache?: DeferredBackgroundCache,
+): Promise<BackgroundCreationResult> {
   const signal = request.signal;
   const cacheIdentity = getBackgroundCacheIdentity(url, request);
   const canCoalesce = isCacheEnabled() && !bustCache && cacheIdentity.coalescable;
   const effectiveCacheOptions = cacheIdentity.cacheable
-    ? { bust: bustCache, cacheKey: cacheIdentity.key }
+    ? { bust: deferredCache ? true : bustCache, cacheKey: cacheIdentity.key }
     : true;
   const cacheKey = getScopedCacheKey(cacheIdentity.key);
   let inFlight = canCoalesce ? inFlightBackgroundCreations.get(cacheKey) : undefined;
@@ -535,8 +557,33 @@ async function createBackgroundResponseWithCancellation(
       'json',
       effectiveCacheOptions,
       maxRetries,
-    );
-    inFlight = { promise, subscribers: 0, billed: false };
+    ).then(async (created) => {
+      // Keep pending jobs resumable even if creation loses its last subscriber.
+      if (
+        deferredCache?.updateCache &&
+        created.status >= 200 &&
+        created.status < 300 &&
+        isPendingBackgroundResponse(created.data)
+      ) {
+        try {
+          await deferredCache.updateCache(
+            created.data,
+            created.status,
+            created.statusText,
+            created.headers,
+          );
+        } catch (error) {
+          // No subscriber can resume this accepted replacement without its ID.
+          if (created.data.id) {
+            await cancelBackgroundResponse(created.data.id, url, request);
+            throw new BackgroundPollError(created.data.id, error);
+          }
+          throw error;
+        }
+      }
+      return created;
+    });
+    inFlight = { promise, deferredCache, subscribers: 0, billed: false };
     if (canCoalesce) {
       inFlightBackgroundCreations.set(cacheKey, inFlight);
       void promise
@@ -566,11 +613,7 @@ async function createBackgroundResponseWithCancellation(
         if (inFlight.subscribers > 0) {
           return;
         }
-        if (
-          !canCoalesce &&
-          created.data.id &&
-          (created.data.status === 'queued' || created.data.status === 'in_progress')
-        ) {
+        if (!canCoalesce && created.data.id && isPendingBackgroundResponse(created.data)) {
           await cancelBackgroundResponse(created.data.id, url, request);
         }
         await created.deleteFromCache?.();
@@ -595,12 +638,21 @@ async function createBackgroundResponseWithCancellation(
   });
 
   try {
-    const created = await Promise.race([inFlight.promise, cancellation]);
+    const fetched = await Promise.race([inFlight.promise, cancellation]);
+    const created = inFlight.deferredCache
+      ? {
+          ...fetched,
+          ...inFlight.deferredCache,
+          requiresAttribution: fetched.status >= 200 && fetched.status < 300,
+        }
+      : fetched;
     if (
       created.cached ||
       created.status < 200 ||
       created.status >= 300 ||
-      (created.data.status !== 'completed' && created.data.status !== 'incomplete')
+      (inFlight.deferredCache
+        ? isPendingBackgroundResponse(created.data)
+        : created.data.status !== 'completed' && created.data.status !== 'incomplete')
     ) {
       return created;
     }
@@ -616,18 +668,20 @@ async function createBackgroundResponseWithCancellation(
 }
 
 async function resolveBackgroundResponse(
-  initial: OpenAIResponsesResponse,
+  initial: BackgroundResponseResult,
   url: string,
   request: BackgroundRequest,
   timeout: number,
   maxRetries: number | undefined,
   cached: boolean,
   deleteFromCache: (() => Promise<void>) | undefined,
+  updateCache: FetchWithCacheResult<OpenAIResponsesResponse>['updateCache'],
   cancelOnStop: boolean,
   callDeadline?: number,
+  onCommit?: () => void,
 ): Promise<BackgroundResponseResult> {
-  const pollDeadline = callDeadline ?? Date.now() + timeout;
-  const polled = await pollBackgroundResponse(
+  let pollDeadline = callDeadline ?? Date.now() + timeout;
+  let polled = await pollBackgroundResponse(
     initial,
     url,
     request,
@@ -636,70 +690,97 @@ async function resolveBackgroundResponse(
     pollDeadline,
     cancelOnStop,
   );
-  if (!cached || !polled.error || (polled.status !== 404 && polled.status !== 410)) {
-    return polled;
+  if (cached && polled.error && (polled.status === 404 || polled.status === 410)) {
+    await deleteFromCache?.();
+    const remainingMs = pollDeadline - Date.now();
+    if (remainingMs <= 0) {
+      return getBackgroundTimeoutResult(initial.data, timeout);
+    }
+    request.signal?.throwIfAborted();
+    const retried = await createBackgroundResponseWithCancellation(
+      url,
+      request,
+      remainingMs,
+      cancelOnStop,
+      maxRetries,
+      { deleteFromCache, updateCache },
+    );
+    if (retried.status < 200 || retried.status >= 300) {
+      return {
+        data: retried.data,
+        status: retried.status,
+        statusText: retried.statusText,
+        headers: retried.headers,
+        error: `API error: ${retried.status} ${retried.statusText}\n${JSON.stringify(retried.data)}`,
+        retried: true,
+      };
+    }
+
+    pollDeadline = callDeadline ?? Date.now() + timeout;
+    polled = isPendingBackgroundResponse(retried.data)
+      ? await pollBackgroundResponse(
+          retried,
+          url,
+          request,
+          timeout,
+          maxRetries,
+          pollDeadline,
+          cancelOnStop,
+        )
+      : {
+          data: retried.data,
+          status: retried.status,
+          statusText: retried.statusText,
+          headers: retried.headers,
+          shared: retried.cached,
+        };
+    polled.retried = true;
   }
 
-  await deleteFromCache?.();
-  const remainingMs = pollDeadline - Date.now();
-  if (remainingMs <= 0) {
-    return getBackgroundTimeoutResult(initial, timeout);
+  if (
+    !polled.error &&
+    (polled.data.status === 'completed' || polled.data.status === 'incomplete') &&
+    !cancelOnStop &&
+    isCacheEnabled()
+  ) {
+    const billingIdentity = getBackgroundCacheIdentity(url, request, polled.data.id);
+    if (billingIdentity.cacheable) {
+      // Finish attribution before releasing any subscriber of the shared operation.
+      try {
+        polled.shared = !(await claimBackgroundUsageOnce(
+          `openai:background-billing:${billingIdentity.key}`,
+          { signal: request.signal, deadline: pollDeadline, onCommit },
+        ));
+      } catch (error) {
+        if (!request.signal?.aborted && Date.now() >= pollDeadline) {
+          // Only attribution timed out. A later subscriber can reuse the terminal response.
+          return {
+            ...polled,
+            polledResponseId: polled.data.id,
+            error: `Background response ${polled.data.id} timed out after ${timeout}ms.`,
+            timedOut: true,
+          };
+        }
+        throw error;
+      }
+    }
   }
-  request.signal?.throwIfAborted();
-  const retried = await createBackgroundResponseWithCancellation(
-    url,
-    request,
-    remainingMs,
-    cancelOnStop,
-    maxRetries,
-  );
-  if (retried.status < 200 || retried.status >= 300) {
-    return {
-      data: retried.data,
-      status: retried.status,
-      statusText: retried.statusText,
-      headers: retried.headers,
-      error: `API error: ${retried.status} ${retried.statusText}\n${JSON.stringify(retried.data)}`,
-      retried: true,
-    };
-  }
-
-  if (retried.data.status === 'queued' || retried.data.status === 'in_progress') {
-    return {
-      ...(await pollBackgroundResponse(
-        retried.data,
-        url,
-        request,
-        timeout,
-        maxRetries,
-        callDeadline ?? Date.now() + timeout,
-        cancelOnStop,
-      )),
-      retried: true,
-    };
-  }
-
-  return {
-    data: retried.data,
-    status: retried.status,
-    statusText: retried.statusText,
-    headers: retried.headers,
-    retried: true,
-  };
+  return polled;
 }
 
 async function coalesceBackgroundResponse(
-  initial: OpenAIResponsesResponse,
+  initial: BackgroundResponseResult,
   url: string,
   request: BackgroundRequest,
   timeout: number,
   maxRetries: number | undefined,
   cached: boolean,
   deleteFromCache: (() => Promise<void>) | undefined,
+  updateCache: FetchWithCacheResult<OpenAIResponsesResponse>['updateCache'],
   cancelOnStop: boolean,
   callDeadline?: number,
 ): Promise<BackgroundResponseResult> {
-  const cacheIdentity = getBackgroundCacheIdentity(url, request, initial.id);
+  const cacheIdentity = getBackgroundCacheIdentity(url, request, initial.data.id);
   if (!cacheIdentity.coalescable) {
     return resolveBackgroundResponse(
       initial,
@@ -709,6 +790,7 @@ async function coalesceBackgroundResponse(
       maxRetries,
       cached,
       deleteFromCache,
+      updateCache,
       cancelOnStop,
       callDeadline,
     );
@@ -726,10 +808,14 @@ async function coalesceBackgroundResponse(
       maxRetries,
       cached,
       deleteFromCache,
+      updateCache,
       cancelOnStop,
       callDeadline,
+      () => {
+        inFlight!.committing = true;
+      },
     );
-    inFlight = { promise, controller, subscribers: 0, billed: false };
+    inFlight = { promise, controller, subscribers: 0, billed: false, committing: false };
     inFlightBackgroundResponses.set(cacheKey, inFlight);
     void promise
       .finally(() => {
@@ -751,6 +837,9 @@ async function coalesceBackgroundResponse(
     released = true;
     inFlight.subscribers--;
     if (inFlight.subscribers === 0 && callerSignal?.aborted) {
+      if (inFlightBackgroundResponses.get(cacheKey) === inFlight) {
+        inFlightBackgroundResponses.delete(cacheKey);
+      }
       inFlight.controller.abort(callerSignal.reason);
       return true;
     }
@@ -761,8 +850,15 @@ async function coalesceBackgroundResponse(
       return;
     }
     onAbort = () => {
-      if (release() && cancelOnStop) {
-        void deleteFromCache?.();
+      if (release()) {
+        // A successful commit is irreversible. Let the last subscriber receive
+        // its billed result. The shared abort still stops retries if COMMIT fails.
+        if (inFlight.committing) {
+          return;
+        }
+        if (cancelOnStop) {
+          void deleteFromCache?.();
+        }
       }
       reject(getAbortError(callerSignal));
     };
@@ -780,13 +876,14 @@ async function coalesceBackgroundResponse(
       }
       release();
       return await coalesceBackgroundResponse(
-        result.data,
+        result,
         url,
         request,
         timeout,
         maxRetries,
         cached,
         deleteFromCache,
+        updateCache,
         cancelOnStop,
         subscriberDeadline,
       );
@@ -1576,16 +1673,10 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     let statusText = 'Error';
     let cached = false;
     let deleteFromCache: (() => Promise<void>) | undefined;
-    let updateCache:
-      | ((
-          data: OpenAIResponsesResponse,
-          status: number,
-          statusText: string,
-          headers?: Record<string, string>,
-        ) => Promise<void>)
-      | undefined;
+    let updateCache: FetchWithCacheResult<OpenAIResponsesResponse>['updateCache'];
     let responseHeaders: Record<string, string> | undefined;
     let pollingBackground = false;
+    let requiresBackgroundAttribution: boolean | undefined;
     let latencyMs: number | undefined;
     let multiAgent = false;
     try {
@@ -1606,9 +1697,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
       );
       // Default discounted windows start when OpenAI accepts the job.
       const callDeadline =
-        body.background && !body.stream && (windowMs === 0 || evalTimeout > 0)
-          ? Date.now() + timeout
-          : undefined;
+        body.background && (windowMs === 0 || evalTimeout > 0) ? Date.now() + timeout : undefined;
       const hasCustomHeader = (name: string) =>
         Object.keys(customHeaders).some((header) => header.toLowerCase() === name);
       const buildHeaders = (key: string | undefined) => ({
@@ -1808,16 +1897,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
           clearTimeout(timeoutHandle);
         }
       } else {
-        ({
-          data,
-          cached,
-          status,
-          statusText,
-          deleteFromCache,
-          updateCache,
-          latencyMs,
-          headers: responseHeaders,
-        } = body.background
+        const response: BackgroundCreationResult = body.background
           ? await createBackgroundResponseWithCancellation(
               url,
               request,
@@ -1839,7 +1919,18 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
               bustCache,
               config.maxRetries,
               ...observers,
-            ));
+            );
+        ({
+          data,
+          cached,
+          status,
+          statusText,
+          deleteFromCache,
+          updateCache,
+          latencyMs,
+          headers: responseHeaders,
+          requiresAttribution: requiresBackgroundAttribution,
+        } = response);
       }
 
       const policyResponse = this.getPolicyResponse(
@@ -1851,7 +1942,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
         multiAgent,
         responseHeaders,
       );
-      if (policyResponse) {
+      if (policyResponse && !requiresBackgroundAttribution) {
         return policyResponse;
       }
       if (status < 200 || status >= 300) {
@@ -1900,20 +1991,21 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
         };
       }
 
-      if (body.background && (data.status === 'queued' || data.status === 'in_progress')) {
+      if (body.background && (requiresBackgroundAttribution || isPendingBackgroundResponse(data))) {
         pollingBackground = true;
         const cancelOnStop =
           !isCacheEnabled() ||
           Boolean(bustCache) ||
           !getBackgroundCacheIdentity(url, request, data.id).cacheable;
         const polled = await coalesceBackgroundResponse(
-          data,
+          { data, status, statusText, headers: responseHeaders },
           url,
           request,
           timeout,
           config.maxRetries,
           cached,
           deleteFromCache,
+          updateCache,
           cancelOnStop,
           callDeadline,
         );
@@ -1923,12 +2015,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
           !polled.error &&
           (polled.data.status === 'completed' || polled.data.status === 'incomplete')
         ) {
-          const billingIdentity = getBackgroundCacheIdentity(url, request, polled.data.id);
-          cached =
-            billingIdentity.cacheable &&
-            isCacheEnabled() &&
-            !bustCache &&
-            !claimCacheKeyOnce(`openai:background-billing:${billingIdentity.key}`);
+          cached = false;
         }
         data = polled.data;
         status = polled.status;

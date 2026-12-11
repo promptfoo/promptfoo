@@ -1,7 +1,7 @@
 import { setImmediate as nextTurn } from 'node:timers/promises';
 
 import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { withCacheNamespace } from '../../../../src/cache';
+import * as cache from '../../../../src/cache';
 import cliState from '../../../../src/cliState';
 import { loadApiProvider } from '../../../../src/providers';
 import { OpenAiChatCompletionProvider } from '../../../../src/providers/openai/chat';
@@ -747,7 +747,7 @@ describe('background identity and charges', () => {
     });
     const results = await Promise.all(
       ['repeat:0', 'repeat:1'].map((ns) =>
-        withCacheNamespace(ns, () => provider.callApi('Question')),
+        cache.withCacheNamespace(ns, () => provider.callApi('Question')),
       ),
     );
     expect(results.map((r) => r.output).sort()).toEqual(['1', '2']);
@@ -869,6 +869,449 @@ async function persistQueuedJob(provider: OpenAiResponsesProvider) {
   expect(requests()).toEqual([createJob, pollJob]);
   http.mockClear();
 }
+
+describe('background usage attribution', () => {
+  it.each([401, 403])(
+    'preserves a null %s response and its headers on creation and replacement',
+    async (status) => {
+      const provider = background();
+      for (const replacement of [false, true]) {
+        if (replacement) {
+          http.mockClear();
+          await persistQueuedJob(provider);
+          reply({}, 410);
+        }
+        http.mockResolvedValueOnce(
+          Response.json(null, {
+            status,
+            statusText: 'Denied',
+            headers: { 'x-request-id': 'request-1' },
+          }),
+        );
+        const result = await provider.callApi('Question');
+        expect(result.error).toContain(`API error: ${status} Denied`);
+        expect(result.metadata?.http).toMatchObject({
+          status,
+          headers: { 'x-request-id': 'request-1' },
+        });
+        expect(requests()).toEqual(replacement ? [pollJob, createJob] : [createJob]);
+      }
+    },
+  );
+
+  it('bills a shared terminal policy response only once', async () => {
+    const provider = background({
+      apiBaseUrl: gateway,
+      apiKeyRequired: false,
+      headers: { Authorization: '' },
+      cost: 0.002,
+    });
+    reply(queued());
+    reply({
+      id: 'job',
+      model: 'gpt-4.1',
+      status: 'failed',
+      error_type: 'refusal',
+      error: { code: 'policy_violation', message: 'The provider declined this request.' },
+      usage: { ...usage, cost: 0.004 },
+    });
+    const results = await Promise.all([provider.callApi('Question'), provider.callApi('Question')]);
+    expect(requests()).toEqual([`POST ${gateway}/responses`, `GET ${gateway}/responses/job`]);
+    expect(results.every((result) => result.isRefusal && !result.error)).toBe(true);
+    expect(results.find((result) => !result.cached)?.cost).toBeGreaterThan(0);
+    expect(results.find((result) => result.cached)?.cost).toBe(0);
+    expect(results.find((result) => result.cached)?.tokenUsage?.cached).toBe(usage.total_tokens);
+  });
+
+  it.each(['claimed', 'replay', 'failure'])('waits for the shared claim: %s', async (outcome) => {
+    const provider = background();
+    const entered = createDeferred<void>();
+    const result = createDeferred<boolean>();
+    const claim = vi.spyOn(cache, 'claimBackgroundUsageOnce').mockImplementation(() => {
+      entered.resolve();
+      return result.promise;
+    });
+    reply(queued());
+    reply(answer());
+    const delivered = vi.fn();
+    const pending = Promise.all(
+      [0, 1].map(async () => {
+        const response = await provider.callApi('Question');
+        delivered();
+        return response;
+      }),
+    );
+    await entered.promise;
+    await nextTurn();
+    expect(delivered).not.toHaveBeenCalled();
+    if (outcome === 'failure') {
+      result.reject(new Error('Claim storage unavailable'));
+    } else {
+      result.resolve(outcome === 'claimed');
+    }
+    const results = await pending;
+    expect(claim).toHaveBeenCalledOnce();
+    expect(requests()).toEqual([createJob, pollJob]);
+    if (outcome === 'failure') {
+      for (const response of results) {
+        expect(response.error).toContain('Claim storage unavailable');
+        expect(response.output).toBeUndefined();
+        expect(response.tokenUsage).toBeUndefined();
+      }
+    } else if (outcome === 'claimed') {
+      expectShared(results);
+    } else {
+      expect(results).toMatchObject([cached, cached]);
+    }
+  });
+
+  it.each([false, true])(
+    'only releases a pending claim when the last subscriber leaves: %s',
+    async (both) => {
+      const provider = background();
+      const entered = createDeferred<AbortSignal>();
+      const claim = createDeferred<boolean>();
+      vi.spyOn(cache, 'claimBackgroundUsageOnce').mockImplementationOnce((_key, options) => {
+        const signal = options!.signal!;
+        entered.resolve(signal);
+        signal.addEventListener('abort', () => claim.reject(signal.reason), { once: true });
+        return claim.promise;
+      });
+      reply(queued());
+      reply(answer());
+      const controllers = [new AbortController(), new AbortController()];
+      const pending = Promise.allSettled(
+        controllers.map(({ signal }) =>
+          provider.callApi('Question', undefined, { abortSignal: signal }),
+        ),
+      );
+      const signal = await entered.promise;
+      controllers[0].abort();
+      expect(signal.aborted).toBe(false);
+      if (both) {
+        controllers[1].abort();
+        expect(signal.aborted).toBe(true);
+      } else {
+        claim.resolve(true);
+      }
+      const [first, second] = await pending;
+      const cancelled = { status: 'rejected', reason: { name: 'AbortError' } };
+      expect(first).toMatchObject(cancelled);
+      expect(second).toMatchObject(both ? cancelled : { status: 'fulfilled', value: fresh });
+    },
+  );
+
+  it('starts a new claim while an aborted one is still settling', async () => {
+    const provider = background();
+    const entered = createDeferred<void>();
+    const delayed = createDeferred<boolean>();
+    const claim = vi
+      .spyOn(cache, 'claimBackgroundUsageOnce')
+      .mockImplementationOnce(() => {
+        entered.resolve();
+        return delayed.promise;
+      })
+      .mockResolvedValueOnce(true);
+    reply(queued());
+    reply(answer());
+    reply(answer());
+    const controller = new AbortController();
+    const first = provider.callApi('Question', undefined, { abortSignal: controller.signal });
+    await entered.promise;
+    controller.abort();
+    await expect(first).rejects.toMatchObject({ name: 'AbortError' });
+    try {
+      await expect(provider.callApi('Question')).resolves.toMatchObject(fresh);
+      expect(claim).toHaveBeenCalledTimes(2);
+    } finally {
+      delayed.resolve(false);
+    }
+  });
+
+  it('delivers committed usage even if the final subscriber cancels on commit', async () => {
+    const controller = new AbortController();
+    vi.spyOn(cache, 'claimBackgroundUsageOnce').mockImplementationOnce(async (_key, options) => {
+      options?.onCommit?.();
+      controller.abort();
+      return true;
+    });
+    reply(queued());
+    reply(answer());
+    await expect(
+      background().callApi('Question', undefined, { abortSignal: controller.signal }),
+    ).resolves.toMatchObject(fresh);
+    expect(controller.signal.aborted).toBe(true);
+  });
+
+  it('isolates dynamic authentication across requests with the same job ID', async () => {
+    class Gateway extends OpenAiResponsesProvider {
+      protected override getRequestAuthentication() {
+        return async () => ({ 'X-Account': this.id() });
+      }
+    }
+    const claim = vi.spyOn(cache, 'claimBackgroundUsageOnce');
+    http.mockImplementation(async (req) =>
+      Response.json(
+        req.method === 'POST' ? queued() : answer('job', req.headers.get('x-account')!),
+      ),
+    );
+    const accounts = ['first', 'second'];
+    const results = await Promise.all(
+      accounts.map((id) =>
+        new Gateway('gpt-4.1', { id, config: { background: true, headers: project } }).callApi(
+          'Question',
+        ),
+      ),
+    );
+    expect(results.map((result) => result.output)).toEqual(accounts);
+    expect(requests()).toHaveLength(4);
+    expect(claim).not.toHaveBeenCalled();
+  });
+});
+
+describe('background replacement ownership', () => {
+  it('cancels an accepted replacement if saving its ID fails', async () => {
+    const provider = background();
+    await persistQueuedJob(provider);
+    reply({}, 410);
+    reply(queued('replacement'));
+    reply({ id: 'replacement', status: 'cancelled' });
+    vi.spyOn(cache.getCache().stores[0], 'set').mockRejectedValueOnce(
+      new Error('Storage unavailable'),
+    );
+
+    const result = await provider.callApi('Question');
+    expect(result.error).toContain('Storage unavailable');
+    expect(result.metadata).toMatchObject({ responseId: 'replacement', rateLimitRetryable: false });
+    expect(result.output).toBeUndefined();
+    expect(requests()).toEqual([pollJob, createJob, 'POST /responses/replacement/cancel']);
+  });
+
+  it.each(['queued', 'completed'])(
+    'shares a %s replacement and waits for its claim',
+    async (status) => {
+      const provider = background();
+      await persistQueuedJob(provider);
+      reply({}, 404);
+      const held = holdRequest(http);
+      const entered = createDeferred<void>();
+      const claim = createDeferred<boolean>();
+      const attribute = cache.claimBackgroundUsageOnce;
+      const attribution = vi
+        .spyOn(cache, 'claimBackgroundUsageOnce')
+        .mockImplementation(async (key, options) => {
+          entered.resolve();
+          await claim.promise;
+          return attribute(key, options);
+        });
+      const delivered = vi.fn();
+      const call = async () => {
+        const response = await provider.callApi('Question');
+        delivered();
+        return response;
+      };
+      const first = call();
+      await held.started;
+      const second = call();
+      await nextTurn();
+      if (status === 'queued') {
+        http.mockImplementation(async (req) => {
+          expect(req.method).toBe('GET');
+          expect(req.url).toBe(endpoint + '/replacement');
+          return Response.json(answer('replacement'));
+        });
+        held.reply(queued('replacement'));
+      } else {
+        held.reply(answer('replacement'));
+      }
+      await entered.promise;
+      await nextTurn();
+      expect(delivered).not.toHaveBeenCalled();
+      expect(requests().filter((path) => path === createJob)).toHaveLength(1);
+      claim.resolve(true);
+      expectShared(await Promise.all([first, second]));
+      expect(attribution).toHaveBeenCalled();
+      expect(await provider.callApi('Question')).toMatchObject(cached);
+      expect(requests().filter((path) => path === createJob)).toHaveLength(1);
+    },
+  );
+
+  it('leaves a queued replacement resumable if both subscribers cancel during creation', async () => {
+    const provider = background();
+    await persistQueuedJob(provider);
+    reply({}, 410);
+    const held = holdRequest(http);
+    const controllers = [new AbortController(), new AbortController()];
+    const call = (controller: AbortController) =>
+      provider.callApi('Question', undefined, { abortSignal: controller.signal });
+    const first = call(controllers[0]);
+    await held.started;
+    const pending = Promise.allSettled([first, call(controllers[1])]);
+    await nextTurn();
+    for (const controller of controllers) {
+      controller.abort();
+    }
+    expect((await pending).every((result) => result.status === 'rejected')).toBe(true);
+    const stored = vi.spyOn(cache.getCache().stores[0], 'set');
+    held.reply(queued('replacement'));
+    await vi.waitFor(() => expect(stored).toHaveBeenCalled());
+    reply(answer('replacement'));
+    expect(await provider.callApi('Question')).toMatchObject(fresh);
+    expect(requests()).toEqual([pollJob, createJob, pollReplacement]);
+  });
+
+  it.each(['storage failure', 'deadline'])(
+    'does not cache a terminal replacement after claim %s',
+    async (failure) => {
+      const provider = background();
+      vi.stubEnv('PROMPTFOO_EVAL_TIMEOUT_MS', '1000');
+      vi.useFakeTimers({ toFake: ['Date'] });
+      await persistQueuedJob(provider);
+      reply({}, 410);
+      reply(answer('replacement'));
+      const claim = vi.spyOn(cache, 'claimBackgroundUsageOnce').mockImplementationOnce(async () => {
+        if (failure === 'deadline') {
+          vi.setSystemTime(Date.now() + 1001);
+        }
+        throw new Error('Claim unavailable');
+      });
+      const failed = await provider.callApi('Question');
+      expect(failed.error).toContain(failure === 'deadline' ? 'timed out' : 'Claim unavailable');
+      expect(failed.output).toBeUndefined();
+      expect(claim).toHaveBeenCalledOnce();
+      reply(answer('retry'));
+      expect(await provider.callApi('Question')).toMatchObject(fresh);
+      expect(requests()).toEqual([pollJob, createJob, createJob]);
+    },
+  );
+
+  it('does not publish a terminal replacement until its claim succeeds', async () => {
+    const provider = background();
+    await persistQueuedJob(provider);
+    reply({}, 404);
+    reply(answer('replacement'));
+    const entered = createDeferred<void>();
+    const claim = createDeferred<boolean>();
+    vi.spyOn(cache, 'claimBackgroundUsageOnce').mockImplementationOnce(() => {
+      entered.resolve();
+      return claim.promise;
+    });
+    const first = provider.callApi('Question');
+    await entered.promise;
+    reply(answer('concurrent', 'Independent'));
+    const concurrent = await provider.callApi('Question');
+    claim.reject(new Error('Claim unavailable'));
+    expect((await first).error).toContain('Claim unavailable');
+    expect(concurrent).toMatchObject({ ...fresh, output: 'Independent' });
+    expect(await provider.callApi('Question')).toMatchObject({ ...cached, output: 'Independent' });
+    expect(requests()).toEqual([pollJob, createJob, createJob]);
+  });
+});
+
+it('ignores queued work from the previous background billing format', async () => {
+  const provider = background({ maxRetries: 0 });
+  const hash = vi.spyOn(createHash, 'sha256');
+  http.mockRejectedValueOnce(new Error('No job accepted'));
+  expect((await provider.callApi('Question')).error).toContain('No job accepted');
+  const identity = hash.mock.calls
+    .map(([input]) => {
+      try {
+        return JSON.parse(String(input)) as Record<string, unknown> | null;
+      } catch {
+        return undefined;
+      }
+    })
+    .find((entry) => entry?.url === endpoint && 'body' in entry);
+  if (!identity) {
+    throw new Error('Expected a background creation cache identity');
+  }
+  expect(identity).toHaveProperty('version');
+  delete identity.version;
+  const key = 'fetch:v3:' + createHash.sha256(JSON.stringify(identity));
+  const pending = JSON.stringify({
+    data: queued('legacy'),
+    status: 200,
+    statusText: 'OK',
+    headers: {},
+  });
+  await cache.getCache().set(key, pending);
+  http.mockClear();
+  reply(answer('new'));
+  expect(await provider.callApi('Question')).toMatchObject(fresh);
+  expect(requests()).toEqual([createJob]);
+  expect(await cache.getCache().get(key)).toBe(pending);
+});
+
+it.each([false, true])(
+  'passes the original deadline to attribution when stream is %s',
+  async (stream) => {
+    vi.stubEnv('PROMPTFOO_EVAL_TIMEOUT_MS', '4000');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const started = Date.now();
+    const claim = vi.spyOn(cache, 'claimBackgroundUsageOnce').mockResolvedValueOnce(true);
+    http.mockImplementationOnce(async () => {
+      vi.setSystemTime(started + 250);
+      if (!stream) {
+        return Response.json(queued());
+      }
+      return new Response(
+        `data: ${JSON.stringify({ type: 'response.created', response: queued() })}\n\ndata: [DONE]\n\n`,
+        { headers: { 'Content-Type': 'text/event-stream' } },
+      );
+    });
+    reply(answer());
+    const result = await background({ stream }).callApi('Question', undefined, {
+      abortSignal: new AbortController().signal,
+    });
+    expect(result.error).toBeUndefined();
+    expect(claim.mock.calls[0][1]?.deadline).toBe(started + 4000);
+    expect(claim.mock.calls[0][1]?.signal?.aborted).toBe(false);
+  },
+);
+
+it('retries only attribution for a later subscriber and preserves the response headers', async () => {
+  vi.stubEnv('PROMPTFOO_EVAL_TIMEOUT_MS', '100');
+  vi.useFakeTimers({ toFake: ['Date'] });
+  const started = Date.now();
+  const entered = createDeferred<void>();
+  const claim = createDeferred<boolean>();
+  const attribution = vi
+    .spyOn(cache, 'claimBackgroundUsageOnce')
+    .mockImplementationOnce(() => {
+      entered.resolve();
+      return claim.promise;
+    })
+    .mockResolvedValueOnce(true);
+  const provider = background();
+  reply(queued());
+  http.mockResolvedValueOnce(
+    Response.json(answer(), {
+      status: 201,
+      statusText: 'Created',
+      headers: { 'x-request-id': 'request-1', 'x-ratelimit-remaining-requests': '7' },
+    }),
+  );
+  const early = provider.callApi('Question');
+  await entered.promise;
+  vi.setSystemTime(started + 50);
+  const late = provider.callApi('Question');
+  await nextTurn();
+  vi.setSystemTime(started + 100);
+  claim.reject(new Error('Timed out'));
+  expect((await early).error).toContain('timed out after 100ms');
+  const completed = await late;
+  expect(completed).toMatchObject(fresh);
+  expect(completed.metadata?.http).toMatchObject({
+    status: 201,
+    statusText: 'Created',
+    headers: { 'x-request-id': 'request-1', 'x-ratelimit-remaining-requests': '7' },
+  });
+  expect(attribution.mock.calls.map(([, options]) => options?.deadline)).toEqual([
+    started + 100,
+    started + 150,
+  ]);
+  expect(requests()).toEqual([createJob, pollJob]);
+});
 
 describe('background recovery', () => {
   it.each([
