@@ -3,6 +3,7 @@ import { getCache, isCacheEnabled } from '../../cache';
 import { getEnvFloat, getEnvInt, getEnvString } from '../../envars';
 import logger from '../../logger';
 import { maybeLoadToolsFromExternalFile } from '../../util/index';
+import { isSafeTokenCount } from '../../util/numeric';
 import { createEmptyTokenUsage } from '../../util/tokenUsageUtils';
 import {
   clampMaxTokensForThinkingBudget,
@@ -69,17 +70,38 @@ function invokeModelError(err: unknown) {
   };
 }
 
+function novaTokenCount(value: unknown): number | undefined {
+  const count = typeof value === 'string' && value.trim() ? Number(value) : value;
+  return isSafeTokenCount(count) ? count : undefined;
+}
+
 function getNovaTokenUsage(responseJson: any): TokenUsage {
   const usage = responseJson?.usage;
   if (!usage) {
     return missingBedrockTokenUsage();
   }
 
+  const input = novaTokenCount(usage.inputTokens);
+  const cacheReadInputTokens = novaTokenCount(usage.cacheReadInputTokenCount);
+  const cacheCreationInputTokens = novaTokenCount(usage.cacheWriteInputTokenCount);
+  // Missing cache meters mean no caching. A malformed meter is not zero.
+  if (
+    (usage.cacheReadInputTokenCount !== undefined && cacheReadInputTokens === undefined) ||
+    (usage.cacheWriteInputTokenCount !== undefined && cacheCreationInputTokens === undefined)
+  ) {
+    return missingBedrockTokenUsage();
+  }
   return {
-    prompt: coerceStrToNum(usage.inputTokens),
-    completion: coerceStrToNum(usage.outputTokens),
-    total: coerceStrToNum(usage.totalTokens),
+    prompt:
+      input === undefined
+        ? undefined
+        : input + (cacheReadInputTokens ?? 0) + (cacheCreationInputTokens ?? 0),
+    completion: novaTokenCount(usage.outputTokens),
+    total: novaTokenCount(usage.totalTokens),
     numRequests: 1,
+    ...(cacheReadInputTokens !== undefined || cacheCreationInputTokens !== undefined
+      ? { completionDetails: { cacheReadInputTokens, cacheCreationInputTokens } }
+      : {}),
   };
 }
 
@@ -2668,10 +2690,12 @@ function getBillableInvokeTokens(
   const cacheWriteInputTokens =
     tokenUsage.completionDetails?.cacheCreationInputTokens ??
     coerceStrToNum(openAiCache ? details?.cache_write_tokens : usage?.cache_creation_input_tokens);
-  // Billing needs uncached input. OpenAI reports a total, while Claude reports it separately.
+  // Claude and Nova report uncached input separately. OpenAI reports a total.
   let prompt = tokenUsage.prompt;
   if (model === BEDROCK_MODEL.CLAUDE_MESSAGES) {
     prompt = coerceStrToNum(usage?.input_tokens ?? usage?.prompt_tokens);
+  } else if (model === BEDROCK_MODEL.AMAZON_NOVA || model === BEDROCK_MODEL.AMAZON_NOVA_2) {
+    prompt = novaTokenCount(usage?.inputTokens);
   } else if (openAiCache && prompt !== undefined) {
     prompt = Math.max(prompt - (cacheReadInputTokens ?? 0) - (cacheWriteInputTokens ?? 0), 0);
   }

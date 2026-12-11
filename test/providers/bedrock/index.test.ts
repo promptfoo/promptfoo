@@ -603,6 +603,48 @@ describe('Bedrock InvokeModel', () => {
   describe('native model protocols', () => {
     const nova = 'amazon.nova-pro-v1:0';
     const nova2 = 'us.amazon.nova-2-lite-v1:0';
+    const novaOutput = { message: { role: 'assistant', content: [{ text: 'Hello' }] } };
+
+    it.each([
+      ['global.amazon.nova-2-lite-v1:0', 0.001565],
+      [nova2, 0.0017215],
+    ] as const)('counts cached tokens once for %s', async (model, cost) => {
+      const result = await invoke(model, {
+        output: novaOutput,
+        usage: {
+          inputTokens: 1000,
+          outputTokens: 500,
+          totalTokens: 1800,
+          cacheReadInputTokenCount: '200',
+          cacheWriteInputTokenCount: 100,
+        },
+      });
+      expect(result.output).toBe('Hello');
+      expect(result.cost).toBeCloseTo(cost, 10);
+      expect(result.tokenUsage).toMatchObject({
+        prompt: 1300,
+        completion: 500,
+        total: 1800,
+        completionDetails: { cacheReadInputTokens: 200, cacheCreationInputTokens: 100 },
+      });
+    });
+
+    it.each([
+      { cacheReadInputTokenCount: 'not-a-number' },
+      { cacheWriteInputTokenCount: -1 },
+      { cacheReadInputTokenCount: ' ' },
+      { cacheWriteInputTokenCount: 1.5 },
+    ])('does not price malformed Nova cache usage %j', async (cache) => {
+      const result = await invoke(nova2, {
+        output: novaOutput,
+        usage: { inputTokens: 1000, outputTokens: 500, ...cache },
+      });
+      expect(result.output).toBe('Hello');
+      expect(result.cost).toBeUndefined();
+      expect(result.tokenUsage?.prompt).toBeUndefined();
+      expect(result.tokenUsage?.numRequests).toBe(1);
+    });
+
     describe.each([nova, nova2])('%s token limits', (model) => {
       it.each([
         [{ maxTokens: 256 }, '512', 256],

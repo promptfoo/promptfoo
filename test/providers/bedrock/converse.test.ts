@@ -225,6 +225,8 @@ describe('Converse billing', () => {
     ['google.gemma-3-27b-it', 0.23, 0.38],
     // These previously stale US prices were reconciled with the AWS Price List on 2026-09-01.
     ['amazon.nova-premier-v1:0', 2.5, 12.5],
+    ['global.amazon.nova-2-lite-v1:0', 0.3, 2.5],
+    ['us.amazon.nova-2-lite-v1:0', 0.33, 2.75],
     ['amazon.nova-2-lite-v1:0', 0.33, 2.75],
     ['meta.llama3-1-70b-instruct-v1:0', 0.72, 0.72],
     ['meta.llama3-2-11b-instruct-v1:0', 0.16, 0.16],
@@ -267,6 +269,16 @@ describe('Converse billing', () => {
   const sonnet4 = 'global.anthropic.claude-sonnet-4-20250514-v1:0';
   const grok = 'us.xai.grok-4.6';
   it.each([
+    ['global.amazon.nova-2-lite-v1:0', tokens(1000, 500, 200, 100), 0.001565],
+    ['us.amazon.nova-2-lite-v1:0', tokens(1000, 500, 200, 100), 0.0017215],
+    ['us.openai.gpt-5.6-sol', tokens(1000, 500), 0.0154],
+    ['us.openai.gpt-5.6-sol', tokens(1000, 500, 200), 0.015488],
+    ['us.openai.gpt-5.6-sol', tokens(1000, 500, 0, 100), 0.01595],
+    ['global.openai.gpt-5.6-sol', tokens(1000, 500), 0.014],
+    ['global.openai.gpt-5.6-terra', tokens(1000, 500), 0.008],
+    ['global.openai.gpt-5.6-luna', tokens(1000, 500), 0.0008],
+    ['global.openai.gpt-5.6-sol', tokens(1000, 500, 200), 0.01408],
+    ['global.openai.gpt-5.6-sol', tokens(1000, 500, 0, 100), 0.0145],
     ['amazon.nova-lite-v1:0', usage, 0.000018],
     ['global.anthropic.claude-opus-4-8', cacheUsage, 0.002625],
     ['anthropic.claude-fable-5', cacheUsage, 0.005775],
