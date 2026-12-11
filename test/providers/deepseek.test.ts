@@ -223,6 +223,29 @@ describe('DeepSeek request selection and pricing', () => {
     expect(http).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    ['provider config', { reasoning_effort: 'high' }, undefined, 'high'],
+    ['passthrough', { passthrough: { reasoning_effort: 'max' } }, undefined, 'max'],
+    ['prompt config', {}, { reasoning_effort: 'low' }, 'low'],
+  ] as const)(
+    'lets %s select the shorthand reasoning effort',
+    async (_, config, prompt, effort) => {
+      await send(await provider(config, ''), mixed, prompt);
+      const body = await request().json();
+      expect(body).toMatchObject({ model, reasoning_effort: effort });
+      expect(body).not.toHaveProperty('thinking');
+    },
+  );
+
+  it('keeps shorthand thinking disabled when the effort callback returns undefined', async () => {
+    const effort = vi.fn(() => undefined);
+    await send(await provider({ reasoning_effort: effort }, ''));
+    const body = await request().json();
+    expect(effort).toHaveBeenCalledOnce();
+    expect(body).not.toHaveProperty('reasoning_effort');
+    expect(body.thinking).toEqual(disabled);
+  });
+
   it('honors shorthand thinking and passthrough effort and cap', async () => {
     const passthrough = { thinking, reasoning_effort: 'low', max_tokens: 2048 };
     await send(await provider({ passthrough }, ''));
