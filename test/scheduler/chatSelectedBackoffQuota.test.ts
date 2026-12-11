@@ -45,11 +45,13 @@ function limited(responseHeaders: Record<string, string> = headers, code = 'rate
   );
 }
 
-function softLimit() {
-  return success('limited', {
-    'x-ratelimit-remaining-requests': '0',
-    'x-ratelimit-reset-requests': '2s',
-  });
+const exhausted = {
+  'x-ratelimit-remaining-requests': '0',
+  'x-ratelimit-reset-requests': '2s',
+};
+
+function headerLimit() {
+  return Response.json({ error: { message: 'throttled' } }, { status: 403, headers: exhausted });
 }
 
 beforeEach(() => {
@@ -143,7 +145,7 @@ function expectIdle(registry: RateLimitRegistry, completed: number, failed: numb
 describe('Chat fetch backoff and queued requests', () => {
   const variants = [
     { name: '429 Retry-After', response: () => limited({ 'retry-after': '2' }) },
-    { name: '200 exhausted requests', response: softLimit },
+    { name: '403 exhausted requests', response: headerLimit },
   ];
 
   it.each(variants)(
@@ -180,13 +182,38 @@ describe('Chat fetch backoff and queued requests', () => {
     expectIdle(registry, 2, 0);
   });
 
-  it('never retries soft exhaustion with maxRetries zero', async () => {
-    const { call } = bypass(await load({ maxRetries: 0 }));
-    responses.push(softLimit());
-    const callA = call('A');
-    await advanceTo(2500);
-    expectSent([0, 'A']);
-    await expect(callA).resolves.toMatchObject({ error: expect.stringContaining('Rate limited') });
+  it.each([0, 1])(
+    'returns the last successful result and holds the next call with %i retries',
+    async (maxRetries) => {
+      const { call, registry } = bypass(await load({ maxRetries }));
+      responses.push(success('accepted', exhausted));
+      const first = call('A');
+      await advanceTo(0);
+      await expect(first).resolves.toMatchObject({ output: 'accepted' });
+      const second = call('B');
+      await advanceTo(1999);
+      expectSent([0, 'A']);
+      await advanceTo(2000);
+      await expect(second).resolves.toMatchObject({ output: 'answer B' });
+      expectSent([0, 'A'], [2000, 'B']);
+      expectIdle(registry, 2, 0);
+    },
+  );
+
+  it('does not restart an expired quota window after reading a slow response body', async () => {
+    const { call } = bypass(await load());
+    const slow = success('accepted', exhausted);
+    const text = slow.text.bind(slow);
+    vi.spyOn(slow, 'text').mockImplementation(() => {
+      vi.setSystemTime(start + 2500);
+      return text();
+    });
+    responses.push(slow);
+    await expect(call('A')).resolves.toMatchObject({ output: 'accepted' });
+    const next = call('B');
+    await advanceTo(5000);
+    await expect(next).resolves.toMatchObject({ output: 'answer B' });
+    expectSent([0, 'A'], [2500, 'B']);
   });
 
   it.each([

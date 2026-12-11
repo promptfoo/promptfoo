@@ -221,7 +221,7 @@ describe('Chat quota while waiting for a tool', () => {
     },
   );
 
-  it('retains metadata and existing final-header learning for an uncancelled cache hit', async () => {
+  it('retains cached metadata without restarting the expired quota window', async () => {
     await warmCache();
     held.mockResolvedValueOnce('cached');
     await expect(request('A')).resolves.toMatchObject({
@@ -229,10 +229,10 @@ describe('Chat quota while waiting for a tool', () => {
       cached: true,
       metadata: { http: { status: 200, statusText: 'OK', headers: quotaHeaders } },
     });
-    expect(learned).toHaveBeenCalledOnce();
+    expect(learned).not.toHaveBeenCalled();
     vi.mocked(fetch).mockResolvedValueOnce(success());
     const second = request('B');
-    await expectDispatchAfter(60_000);
+    await expectDispatchAfter(0);
     await expect(second).resolves.toMatchObject({ output: 'live', cached: false });
   });
 });
