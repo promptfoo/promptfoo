@@ -132,6 +132,45 @@ describe('trajectory:tool-sequence', () => {
     expect(await runTraceAssertion({ type, value }, calls)).toMatchObject({ pass: true, score: 1 });
   });
 
+  it('ignores OTEL GenAI and tool metadata attributes when extracting tool names', async () => {
+    const calls = createTrace([
+      {
+        name: 'chat gpt-4o',
+        attributes: {
+          'gen_ai.operation.name': 'chat',
+          'gen_ai.request.tool_choice': 'auto',
+          'gen_ai.tool.type': 'function',
+          'gen_ai.tool.call.id': 'call_chat',
+          'tool.description': 'Select a tool',
+          'tool.error': 'none',
+        },
+      },
+      {
+        name: 'mcp inventory/search_inventory',
+        attributes: {
+          'gen_ai.tool.call.id': 'call_123',
+        },
+      },
+      {
+        name: 'execute_tool',
+        attributes: {
+          'gen_ai.tool.call.name': 'lookup_order',
+        },
+      },
+      {
+        name: 'invoke',
+        attributes: {
+          'app.tool': 'compose_reply',
+        },
+      },
+    ]);
+    const value = {
+      mode: 'exact',
+      steps: ['search_inventory', 'lookup_order', 'compose_reply'],
+    };
+    expect(await runTraceAssertion({ type, value }, calls)).toMatchObject({ pass: true, score: 1 });
+  });
+
   it('uses timestamp order and retains input order for tied timestamps (#8140)', async () => {
     const calls = createTrace([
       { ...toolSpan('finalize'), startTime: 20 },
@@ -197,6 +236,76 @@ describe('trajectory:tool-args-match', () => {
       expect(result.reason).toContain('"include_history":false');
     },
   );
+
+  it('ignores OTEL token/usage, OpenInference MIME, and schema keys in extractToolArgs', async () => {
+    const otelUsageTrace = createTrace([
+      {
+        name: 'execute_tool',
+        attributes: {
+          'gen_ai.tool.name': 'search_orders',
+          'gen_ai.usage.input_tokens': 150,
+          'gen_ai.usage.cache_read.input_tokens': 40,
+          'mcp.arguments': '{"order_id":"123"}',
+        },
+      },
+    ]);
+    expect(
+      await runTraceAssertion(
+        { type, value: { name: 'search_orders', mode: 'exact', args: { order_id: '123' } } },
+        otelUsageTrace,
+      ),
+    ).toMatchObject(verdict(true, 'tool:search_orders'));
+
+    const missingArgsWithUsageTrace = createTrace([
+      {
+        name: 'execute_tool',
+        attributes: {
+          'gen_ai.tool.name': 'search_orders',
+          'gen_ai.usage.input_tokens': 42,
+        },
+      },
+    ]);
+    expect(
+      await runTraceAssertion(
+        { type, value: { name: 'search_orders', args: { order_id: '123' } } },
+        missingArgsWithUsageTrace,
+      ),
+    ).toMatchObject(verdict(false, 'no arguments were captured'));
+
+    const openInferenceTrace = createTrace([
+      {
+        name: 'search_orders',
+        attributes: {
+          'tool.name': 'search_orders',
+          'input.mime_type': 'application/json',
+          'input.value': '{"order_id":"123"}',
+        },
+      },
+    ]);
+    expect(
+      await runTraceAssertion(
+        { type, value: { name: 'search_orders', mode: 'exact', args: { order_id: '123' } } },
+        openInferenceTrace,
+      ),
+    ).toMatchObject(verdict(true, 'tool:search_orders'));
+
+    const schemaTrace = createTrace([
+      {
+        name: 'search_orders',
+        attributes: {
+          'gen_ai.tool.name': 'search_orders',
+          'tool.input_schema': '{"type":"object"}',
+          'langfuse.observation.input': '{"order_id":"123"}',
+        },
+      },
+    ]);
+    expect(
+      await runTraceAssertion(
+        { type, value: { name: 'search_orders', mode: 'exact', args: { order_id: '123' } } },
+        schemaTrace,
+      ),
+    ).toMatchObject(verdict(true, 'tool:search_orders'));
+  });
 
   it.each([
     [['doc_1', 'doc_2'], true],
