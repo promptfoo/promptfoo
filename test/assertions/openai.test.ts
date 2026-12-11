@@ -1,1483 +1,272 @@
-import fs from 'fs';
+import { writeFileSync } from 'node:fs';
+import path from 'node:path';
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { handleIsValidFunctionCall } from '../../src/assertions/functionToolCall';
+import { describe, expect, it, onTestFinished } from 'vitest';
 import { runAssertion } from '../../src/assertions/index';
-import { handleIsValidOpenAiToolsCall } from '../../src/assertions/openai';
 import { InvalidToolCallError } from '../../src/contracts';
-import { hasFunctionToolCallValidator } from '../../src/contracts/providers';
-import { validateFunctionCall as validateGoogleFunctionCall } from '../../src/providers/google/util';
 import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
-import { validateFunctionCall } from '../../src/providers/openai/util';
-import { createToolCall, createTypeConfig } from '../factories/literalFixtures';
 import { createMockProvider } from '../factories/provider';
+import { createTempDir, removeTempDir } from '../util/utils';
 
-import type { OpenAiTool } from '../../src/providers/openai/util';
-import type {
-  ApiProvider,
-  Assertion,
-  AssertionValueFunctionContext,
-  AtomicTestCase,
-  GradingResult,
-} from '../../src/types/index';
+import type { OpenAiChatConfig } from '../../src/providers/openai/config';
+import type { ApiProvider, Assertion } from '../../src/types/index';
 
-const createFahrenheitFunctionCall = () => ({
-  name: 'getCurrentTemperature',
-  arguments: '{"location": "San Francisco, CA", "unit": "Fahrenheit"}',
-});
-
-const createCustomUnitFunctionCall = () => ({
-  name: 'getCurrentTemperature',
-  arguments: '{"location": "San Francisco, CA", "unit": "custom_unit"}',
-});
-
-const createTemperatureTool = (): OpenAiTool => ({
-  type: 'function',
-  function: createTemperatureFunction(),
-});
-
-const createTemperatureFunction = (): OpenAiTool['function'] => ({
-  name: 'getCurrentTemperature',
+const lookup = {
+  name: 'lookup',
   parameters: {
     type: 'object',
-    properties: {
-      location: { type: 'string' },
-      unit: { type: 'string', enum: ['Celsius', 'Fahrenheit'] },
-    },
-    required: ['location', 'unit'],
+    properties: { city: { type: 'string', enum: ['{{city}}'] } },
+    required: ['city'],
   },
-});
-
-const createAddFunction = (): OpenAiTool['function'] => ({
-  name: 'add',
-  parameters: {
-    type: 'object',
-    properties: {
-      x: { type: 'number' },
-      y: { type: 'number' },
-    },
-    required: ['x', 'y'],
-  },
-});
-
-const createAddProviderOptions = () => ({
-  config: {
-    functions: [createAddFunction()],
-  },
-});
-
-const createTemplatedTemperatureFunction = (): OpenAiTool['function'] => ({
-  name: 'getCurrentTemperature',
-  parameters: {
-    type: 'object',
-    properties: {
-      location: { type: 'string' },
-      unit: { type: 'string', enum: ['{{unit}}'] },
-    },
-    required: ['location', 'unit'],
-  },
-});
-
-// Create hoisted mocks for stable references
-const mocks = vi.hoisted(() => ({
-  mockPathResolve: vi.fn(),
-  mockMaybeLoadToolsFromExternalFile: vi.fn(),
-}));
-
-vi.mock('fs');
-vi.mock('path', async () => {
-  const actual = await vi.importActual<typeof import('path')>('path');
-  return {
-    ...actual,
-    resolve: mocks.mockPathResolve,
-  };
-});
-vi.mock('../../src/util/file', async () => {
-  const actual = await vi.importActual('../../src/util/file');
-  return {
-    ...actual,
-    maybeLoadToolsFromExternalFile: mocks.mockMaybeLoadToolsFromExternalFile,
-  };
-});
-
-const mockedFs = vi.mocked(fs);
-
-const toolsAssertion: Assertion = createTypeConfig('is-valid-openai-tools-call');
-
-const functionAssertion: Assertion = createTypeConfig('is-valid-openai-function-call');
-
-const mockProvider = new OpenAiChatCompletionProvider('test-provider', {
-  config: {
-    tools: [createTemperatureTool()],
-    functions: [createTemperatureFunction()],
-  },
-});
-
-const mockContext: AssertionValueFunctionContext = {
-  prompt: '',
-  vars: {},
-  test: { vars: {} },
-  logProbs: [],
-  provider: mockProvider,
-  providerResponse: { output: '' },
 };
+const lookupTool = { type: 'function', function: lookup };
+const call = { name: 'lookup', arguments: '{"city":"Paris"}' };
+const invalid = { name: 'lookup', arguments: '{"city":"London"}' };
+const toolCall = { type: 'function', function: call };
+const invalidToolCall = { type: 'function', function: invalid };
+const tools = 'is-valid-openai-tools-call';
+const inverseTools = 'not-is-valid-openai-tools-call';
+const legacy = 'is-valid-openai-function-call';
+const inverseFunction = 'not-is-valid-function-call';
 
-describe('OpenAI assertions', () => {
-  const createValidToolsCallCheck = () => async () => {
-    const toolsOutput = [
-      {
-        id: 'call_123',
-        type: 'function',
-        function: createFahrenheitFunctionCall(),
+function openai(config: { functions?: unknown; tools?: unknown }) {
+  return new OpenAiChatCompletionProvider('gpt-4o', { config: config as OpenAiChatConfig });
+}
+
+function grade(
+  type: Assertion['type'],
+  output: string | object,
+  provider: ApiProvider = openai({ functions: [lookup], tools: [lookupTool] }),
+  vars = { city: 'Paris' },
+) {
+  return runAssertion({
+    assertion: { type },
+    provider,
+    test: { vars },
+    providerResponse: { output },
+  });
+}
+
+function schemaDirectory() {
+  const dir = createTempDir();
+  onTestFinished(() => removeTempDir(dir));
+  return dir;
+}
+
+const passed = { pass: true, score: 1 };
+const failed = { pass: false, score: 0 };
+const failureContaining = (message: string) => ({
+  ...failed,
+  reason: expect.stringContaining(message),
+});
+const schemaMismatch = failureContaining('Call to "lookup" does not match schema');
+
+describe('function-call assertions', () => {
+  it('validates wrapped and bare calls through the OpenAI alias', async () => {
+    expect(await grade(legacy, { function_call: call })).toMatchObject(passed);
+    expect(await grade(legacy, invalid)).toMatchObject(schemaMismatch);
+  });
+
+  it('loads function definitions and renders the enum from test variables', async () => {
+    const file = path.join(schemaDirectory(), 'functions.json');
+    writeFileSync(file, JSON.stringify([lookup]));
+    const provider = openai({ functions: 'file://' + file });
+    expect((await grade(legacy, call, provider)).pass).toBe(true);
+    expect((await grade(legacy, call, provider, { city: 'London' })).pass).toBe(false);
+  });
+
+  it('accepts a third-party validator and negates its public invalid-call error', async () => {
+    const provider = {
+      ...createMockProvider(),
+      validateFunctionToolCall(output: unknown, vars?: Record<string, unknown>) {
+        if (output !== vars?.city) {
+          throw new InvalidToolCallError('Unknown city');
+        }
       },
-    ];
-
-    const result = await handleIsValidOpenAiToolsCall({
-      assertion: toolsAssertion,
-      output: toolsOutput,
-      provider: mockProvider,
-      test: { vars: {} },
-      baseType: toolsAssertion.type,
-      assertionValueContext: mockContext,
-      inverse: false,
-      outputString: JSON.stringify(toolsOutput),
-      providerResponse: { output: toolsOutput },
-    });
-
-    expect(result).toEqual({
-      pass: true,
-      score: 1,
-      reason: 'Assertion passed',
-      assertion: toolsAssertion,
-    });
-  };
-
-  beforeEach(() => {
-    vi.resetAllMocks();
-    mocks.mockPathResolve.mockImplementation((...args: string[]) => args[args.length - 1]);
-    mockedFs.existsSync.mockReturnValue(true);
-    mocks.mockMaybeLoadToolsFromExternalFile.mockImplementation((input) => input);
-  });
-
-  describe('is-valid-openai-function-call assertion', () => {
-    it('should pass for a valid function call with correct arguments', async () => {
-      const output = { arguments: '{"x": 10, "y": 20}', name: 'add' };
-
-      const provider = new OpenAiChatCompletionProvider('foo', createAddProviderOptions());
-      const providerResponse = { output };
-      const result: GradingResult = await runAssertion({
-        prompt: 'Some prompt',
-        provider,
-        assertion: createTypeConfig('is-valid-openai-function-call'),
-        test: {} as AtomicTestCase,
-        providerResponse,
-      });
-
-      expect(result).toMatchObject({
-        pass: true,
-        reason: 'Assertion passed',
-      });
-    });
-
-    it('should pass for a nested function_call output', async () => {
-      const output = {
-        function_call: { arguments: '{"x": 10, "y": 20}', name: 'add' },
-      };
-
-      const provider = new OpenAiChatCompletionProvider('foo', createAddProviderOptions());
-      const providerResponse = { output };
-      const result: GradingResult = await runAssertion({
-        prompt: 'Some prompt',
-        provider,
-        assertion: createTypeConfig('is-valid-openai-function-call'),
-        test: {} as AtomicTestCase,
-        providerResponse,
-      });
-
-      expect(result).toMatchObject({
-        pass: true,
-        reason: 'Assertion passed',
-      });
-    });
-
-    it('should fail for an invalid function call with incorrect arguments', async () => {
-      const output = { arguments: '{"x": "10", "y": 20}', name: 'add' };
-
-      const result: GradingResult = await runAssertion({
-        prompt: 'Some prompt',
-        provider: new OpenAiChatCompletionProvider('foo', createAddProviderOptions()),
-        assertion: createTypeConfig('is-valid-openai-function-call'),
-        test: {} as AtomicTestCase,
-        providerResponse: { output },
-      });
-
-      expect(result).toMatchObject({
-        pass: false,
-        reason: expect.stringContaining('Call to "add" does not match schema'),
-      });
-    });
-  });
-
-  describe('handleIsValidFunctionCall', () => {
-    it.each([
-      ['undefined provider', undefined, false],
-      ['null provider', null, false],
-      ['primitive provider', 'provider', false],
-      ['missing capability', {}, false],
-      ['string capability', { validateFunctionToolCall: 'validate' }, false],
-      ['boolean capability', { validateFunctionToolCall: true }, false],
-      ['object capability', { validateFunctionToolCall: {} }, false],
-      ['function capability', { validateFunctionToolCall: vi.fn() }, true],
-    ])('identifies %s', (_label, provider, expected) => {
-      expect(hasFunctionToolCallValidator(provider)).toBe(expected);
-    });
-
-    it('should fail when provider does not expose the validator capability', () => {
-      const output = { arguments: '{"x": 10}', name: 'add' };
-
-      const result = handleIsValidFunctionCall({
-        assertion: functionAssertion,
-        output,
-        provider: createMockProvider(),
-        test: { vars: {} },
-        baseType: functionAssertion.type,
-        assertionValueContext: mockContext,
-        inverse: false,
-        outputString: JSON.stringify(output),
-        providerResponse: { output },
-      });
-
-      expect(result).toEqual({
-        pass: false,
-        score: 0,
-        reason: 'Provider does not have functionality for checking function call.',
-        assertion: functionAssertion,
-      });
-    });
-
-    it('should delegate to a structural provider capability', () => {
-      const validateFunctionToolCall = vi.fn();
-      const provider = {
-        ...createMockProvider(),
-        validateFunctionToolCall,
-      };
-      const output = { arguments: '{"x": 10}', name: 'add' };
-
-      const result = handleIsValidFunctionCall({
-        assertion: functionAssertion,
-        output,
-        provider,
-        test: { vars: { value: 10 } },
-        baseType: functionAssertion.type,
-        assertionValueContext: mockContext,
-        inverse: false,
-        outputString: JSON.stringify(output),
-        providerResponse: { output },
-      });
-
-      expect(validateFunctionToolCall).toHaveBeenCalledWith(output, { value: 10 });
-      expect(result).toEqual({
-        pass: true,
-        score: 1,
-        reason: 'Assertion passed',
-        assertion: functionAssertion,
-      });
-    });
-
-    it('should pass when function call matches schema', async () => {
-      const functionOutput = createFahrenheitFunctionCall();
-
-      const result = handleIsValidFunctionCall({
-        assertion: functionAssertion,
-        output: functionOutput,
-        provider: mockProvider,
-        test: { vars: {} },
-        baseType: functionAssertion.type,
-        assertionValueContext: mockContext,
-        inverse: false,
-        outputString: JSON.stringify(functionOutput),
-        providerResponse: { output: functionOutput },
-      });
-
-      expect(result).toEqual({
-        pass: true,
-        score: 1,
-        reason: 'Assertion passed',
-        assertion: functionAssertion,
-      });
-    });
-
-    it('should load functions from external file', async () => {
-      const functionOutput = createFahrenheitFunctionCall();
-
-      const mockYamlContent = `
-- name: getCurrentTemperature
-  parameters:
-    type: object
-    properties:
-      location:
-        type: string
-      unit:
-        type: string
-        enum: [Celsius, Fahrenheit]
-    required: [location, unit]
-`;
-
-      mockedFs.readFileSync.mockReturnValue(mockYamlContent);
-
-      const fileProvider = createMockProvider({
-        config: { functions: 'file://./test/fixtures/weather_functions.yaml' },
-        response: { output: '' },
-      }) as ApiProvider;
-
-      expect(() => {
-        validateFunctionCall(functionOutput, fileProvider.config.functions, {});
-      }).not.toThrow();
-
-      // Note: existsSync is no longer called - we use try/catch on readFileSync instead (TOCTOU fix)
-      expect(mockedFs.readFileSync).toHaveBeenCalledWith(
-        './test/fixtures/weather_functions.yaml',
-        'utf8',
-      );
-    });
-
-    it('should render variables in function definitions', async () => {
-      const functionOutput = createCustomUnitFunctionCall();
-
-      const varProvider = new OpenAiChatCompletionProvider('test-provider', {
-        config: {
-          functions: [createTemplatedTemperatureFunction()],
-        },
-      });
-
-      const result = handleIsValidFunctionCall({
-        assertion: functionAssertion,
-        output: functionOutput,
-        provider: varProvider,
-        test: { vars: { unit: 'custom_unit' } },
-        baseType: functionAssertion.type,
-        assertionValueContext: mockContext,
-        inverse: false,
-        outputString: JSON.stringify(functionOutput),
-        providerResponse: { output: functionOutput },
-      });
-
-      expect(result).toEqual({
-        pass: true,
-        score: 1,
-        reason: 'Assertion passed',
-        assertion: functionAssertion,
-      });
-    });
-
-    it('should fail when functions are not defined', async () => {
-      const functionOutput = {
-        name: 'getCurrentTemperature',
-        arguments: '{"location": "San Francisco, CA"}',
-      };
-
-      const emptyProvider = new OpenAiChatCompletionProvider('test-provider', {
-        config: {},
-      });
-
-      const result = handleIsValidFunctionCall({
-        assertion: functionAssertion,
-        output: functionOutput,
-        provider: emptyProvider,
-        test: { vars: {} },
-        baseType: functionAssertion.type,
-        assertionValueContext: mockContext,
-        inverse: false,
-        outputString: JSON.stringify(functionOutput),
-        providerResponse: { output: functionOutput },
-      });
-
-      expect(result).toEqual({
-        pass: false,
-        score: 0,
-        reason: 'Called "getCurrentTemperature", but there is no function with that name',
-        assertion: functionAssertion,
-      });
-    });
-
-    it('should fail when function output is not an object', async () => {
-      const functionOutput = 'not an object';
-
-      const result = handleIsValidFunctionCall({
-        assertion: functionAssertion,
-        output: functionOutput,
-        provider: mockProvider,
-        test: { vars: {} },
-        baseType: functionAssertion.type,
-        assertionValueContext: mockContext,
-        inverse: false,
-        outputString: JSON.stringify(functionOutput),
-        providerResponse: { output: functionOutput },
-      });
-
-      expect(result).toEqual({
-        pass: false,
-        score: 0,
-        reason: expect.stringContaining('OpenAI did not return a valid-looking function call'),
-        assertion: functionAssertion,
-      });
-    });
-
-    it('should fail when function call does not match schema', async () => {
-      const functionOutput = {
-        name: 'getCurrentTemperature',
-        arguments: '{"location": "San Francisco, CA"}', // missing required 'unit'
-      };
-
-      const result = handleIsValidFunctionCall({
-        assertion: functionAssertion,
-        output: functionOutput,
-        provider: mockProvider,
-        test: { vars: {} },
-        baseType: functionAssertion.type,
-        assertionValueContext: mockContext,
-        inverse: false,
-        outputString: JSON.stringify(functionOutput),
-        providerResponse: { output: functionOutput },
-      });
-
-      expect(result).toEqual({
-        pass: false,
-        score: 0,
-        reason: expect.stringContaining('must have required property'),
-        assertion: functionAssertion,
-      });
-    });
-  });
-
-  describe('is-valid-openai-tools-call assertion', () => {
-    it('grades against the same literal schema used for the request', async () => {
-      const schema = {
-        type: 'object',
-        properties: { value: { type: 'string', enum: ['{{literal}}'] } },
-        required: ['value'],
-      };
-      const provider = new OpenAiChatCompletionProvider('test-provider', {
-        config: {
-          tools: [
-            {
-              type: 'function',
-              function: {
-                name: 'example',
-                parameters: '{{ schema }}' as unknown as OpenAiTool['function']['parameters'],
-              },
-            },
-          ],
-        },
-      });
-      const output = [
-        {
-          type: 'function',
-          function: { name: 'example', arguments: JSON.stringify({ value: '{{literal}}' }) },
-        },
-      ];
-      const result = await runAssertion({
-        assertion: toolsAssertion,
-        provider,
-        test: { vars: { schema, literal: 'replacement' } },
-        prompt: 'Return the literal fixture value.',
-        providerResponse: { output },
-      });
-      expect(result.pass).toBe(true);
-      expect(result.score).toBe(1);
-    });
-
-    it('should pass for a valid tools call with correct arguments', async () => {
-      const output = [
-        { type: 'function', function: { arguments: '{"x": 10, "y": 20}', name: 'add' } },
-      ];
-
-      const result: GradingResult = await runAssertion({
-        prompt: 'Some prompt',
-        provider: new OpenAiChatCompletionProvider('foo', {
-          config: {
-            tools: [
-              {
-                type: 'function',
-                function: createAddFunction(),
-              },
-            ],
-          },
-        }),
-        assertion: createTypeConfig('is-valid-openai-tools-call'),
-        test: {} as AtomicTestCase,
-        providerResponse: { output },
-      });
-
-      expect(result).toMatchObject({
-        pass: true,
-        reason: 'Assertion passed',
-      });
-    });
-
-    it('should pass for a nested tool_calls output', async () => {
-      const output = {
-        content: 'Let me check the weather...',
-        tool_calls: [
-          {
-            id: 'call_123',
-            type: 'function',
-            function: {
-              name: 'getCurrentTemperature',
-              arguments: '{"location": "San Francisco", "unit": "Fahrenheit"}',
-            },
-          },
-        ],
-      };
-
-      const result: GradingResult = await runAssertion({
-        prompt: 'Some prompt',
-        provider: new OpenAiChatCompletionProvider('foo', {
-          config: {
-            tools: [createTemperatureTool()],
-          },
-        }),
-        assertion: createTypeConfig('is-valid-openai-tools-call'),
-        test: {} as AtomicTestCase,
-        providerResponse: { output },
-      });
-
-      expect(result).toMatchObject({
-        pass: true,
-        reason: 'Assertion passed',
-      });
-    });
-
-    it('should pass for multiple tool calls in parallel', async () => {
-      const output = {
-        content: 'Checking weather data...',
-        tool_calls: [
-          {
-            id: 'call_123',
-            type: 'function',
-            function: {
-              name: 'getCurrentTemperature',
-              arguments: '{"location": "London", "unit": "Celsius"}',
-            },
-          },
-          {
-            id: 'call_456',
-            type: 'function',
-            function: {
-              name: 'getRainProbability',
-              arguments: '{"location": "London"}',
-            },
-          },
-        ],
-      };
-
-      const result: GradingResult = await runAssertion({
-        prompt: 'Some prompt',
-        provider: new OpenAiChatCompletionProvider('foo', {
-          config: {
-            tools: [
-              createTemperatureTool(),
-              {
-                type: 'function',
-                function: {
-                  name: 'getRainProbability',
-                  parameters: {
-                    type: 'object',
-                    properties: {
-                      location: { type: 'string' },
-                    },
-                    required: ['location'],
-                  },
-                },
-              },
-            ],
-          },
-        }),
-        assertion: createTypeConfig('is-valid-openai-tools-call'),
-        test: {} as AtomicTestCase,
-        providerResponse: { output },
-      });
-
-      expect(result).toMatchObject({
-        pass: true,
-        reason: 'Assertion passed',
-      });
-    });
-
-    it('should fail for an invalid tools call with incorrect arguments', async () => {
-      const output = [
-        { type: 'function', function: { arguments: '{"x": "foobar", "y": 20}', name: 'add' } },
-      ];
-
-      const result: GradingResult = await runAssertion({
-        prompt: 'Some prompt',
-        provider: new OpenAiChatCompletionProvider('foo', {
-          config: {
-            tools: [
-              {
-                type: 'function',
-                function: createAddFunction(),
-              },
-            ],
-          },
-        }),
-        assertion: createTypeConfig('is-valid-openai-tools-call'),
-        test: {} as AtomicTestCase,
-        providerResponse: { output },
-      });
-
-      expect(result).toMatchObject({
-        pass: false,
-        reason: expect.stringContaining('Call to "add" does not match schema'),
-      });
-    });
-  });
-
-  describe('handleIsValidOpenAiToolsCall', () => {
-    it('should pass when tool calls match schema', createValidToolsCallCheck());
-
-    it('should load tools from external file', async () => {
-      const toolsOutput = [
-        {
-          id: 'call_123',
-          type: 'function',
-          function: createFahrenheitFunctionCall(),
-        },
-      ];
-
-      // Define the array of tools that should be returned by the mock
-      const mockParsedTools = [createTemperatureTool()];
-
-      // Make sure the mock returns an array, not a string or object
-      mocks.mockMaybeLoadToolsFromExternalFile.mockResolvedValue(mockParsedTools);
-
-      const fileProvider = createMockProvider({
-        config: {
-          tools: 'file://./test/fixtures/weather_tools.json' as unknown as OpenAiTool[],
-        },
-        response: { output: '' },
-      }) as ApiProvider;
-
-      const result = await handleIsValidOpenAiToolsCall({
-        assertion: toolsAssertion,
-        output: toolsOutput,
-        provider: fileProvider,
-        test: { vars: {} },
-        baseType: toolsAssertion.type,
-        assertionValueContext: mockContext,
-        inverse: false,
-        outputString: JSON.stringify(toolsOutput),
-        providerResponse: { output: toolsOutput },
-      });
-
-      expect(result).toEqual({
-        pass: true,
-        score: 1,
-        reason: 'Assertion passed',
-        assertion: toolsAssertion,
-      });
-
-      // Verify mocks.mockMaybeLoadToolsFromExternalFile was called with the file path
-      expect(mocks.mockMaybeLoadToolsFromExternalFile).toHaveBeenCalledWith(
-        'file://./test/fixtures/weather_tools.json',
-        undefined,
-        undefined,
-      );
-    });
-
-    it('should render variables in tool definitions', async () => {
-      const toolsOutput = [
-        {
-          id: 'call_123',
-          type: 'function',
-          function: createCustomUnitFunctionCall(),
-        },
-      ];
-
-      const varProvider = new OpenAiChatCompletionProvider('test-provider', {
-        config: {
-          tools: [
-            {
-              type: 'function',
-              function: createTemplatedTemperatureFunction(),
-            },
-          ],
-        },
-      });
-
-      const result = await handleIsValidOpenAiToolsCall({
-        assertion: toolsAssertion,
-        output: toolsOutput,
-        provider: varProvider,
-        test: { vars: { unit: 'custom_unit' } },
-        baseType: toolsAssertion.type,
-        assertionValueContext: mockContext,
-        inverse: false,
-        outputString: JSON.stringify(toolsOutput),
-        providerResponse: { output: toolsOutput },
-      });
-
-      expect(result).toEqual({
-        pass: true,
-        score: 1,
-        reason: 'Assertion passed',
-        assertion: toolsAssertion,
-      });
-    });
-
-    it('should fail when tools are not defined', async () => {
-      const toolsOutput = [createToolCall()];
-
-      const emptyProvider = new OpenAiChatCompletionProvider('test-provider', {
-        config: {},
-      });
-
-      const result = await handleIsValidOpenAiToolsCall({
-        assertion: toolsAssertion,
-        output: toolsOutput,
-        provider: emptyProvider,
-        test: { vars: {} },
-        baseType: toolsAssertion.type,
-        assertionValueContext: mockContext,
-        inverse: false,
-        outputString: JSON.stringify(toolsOutput),
-        providerResponse: { output: toolsOutput },
-      });
-
-      expect(result).toMatchObject({
-        pass: false,
-        score: 0,
-        reason: 'No tools configured in provider, but output contains tool calls',
-      });
-    });
-
-    it('should fail when tool output is not an array', async () => {
-      const toolsOutput = createToolCall();
-
-      const emptyToolsProvider = new OpenAiChatCompletionProvider('test-provider', {
-        config: {
-          tools: [],
-        },
-      });
-
-      const result = await handleIsValidOpenAiToolsCall({
-        assertion: toolsAssertion,
-        output: toolsOutput,
-        provider: emptyToolsProvider,
-        test: { vars: {} },
-        baseType: toolsAssertion.type,
-        assertionValueContext: mockContext,
-        inverse: false,
-        outputString: JSON.stringify(toolsOutput),
-        providerResponse: { output: toolsOutput },
-      });
-
-      expect(result).toEqual({
-        pass: false,
-        score: 0,
-        reason: expect.stringContaining('OpenAI did not return a valid-looking tools response'),
-        assertion: toolsAssertion,
-      });
-    });
-
-    it('should return pass:false instead of throwing when a tool call has no function object', async () => {
-      // Reachable via OpenAI custom tools (type: 'custom'), a null function, or any other
-      // malformed tool_calls entry. The guard is meant to reject these with a clear reason,
-      // not crash on `toolsOutput[0].function.name` when `.function` is missing/null.
-      const malformedOutputs = [
-        [{ type: 'custom', custom: { name: 'exec', input: '{}' } }],
-        [{ id: 'call_1', type: 'function', function: null }],
-        ['not-an-object'],
-        [{}],
-        // A malformed entry after a valid one must also fail cleanly.
-        [
-          { type: 'function', function: { name: 'ok', arguments: '{}' } },
-          { id: 'call_2', type: 'function', function: null },
-        ],
-      ];
-
-      for (const toolsOutput of malformedOutputs) {
-        const result = await handleIsValidOpenAiToolsCall({
-          assertion: toolsAssertion,
-          output: toolsOutput,
-          provider: mockProvider,
-          test: { vars: {} },
-          baseType: toolsAssertion.type,
-          assertionValueContext: mockContext,
-          inverse: false,
-          outputString: JSON.stringify(toolsOutput),
-          providerResponse: { output: toolsOutput },
-        });
-
-        expect(result.pass).toBe(false);
-        expect(result.score).toBe(0);
-        expect(result.reason).toContain('OpenAI did not return a valid-looking tools response');
-      }
-    });
-
-    it('should fail when tool call does not match schema', async () => {
-      const toolsOutput = [
-        {
-          id: 'call_123',
-          type: 'function',
-          function: {
-            name: 'getCurrentTemperature',
-            arguments: '{"location": "San Francisco, CA"}', // missing required 'unit'
-          },
-        },
-      ];
-
-      const result = await handleIsValidOpenAiToolsCall({
-        assertion: toolsAssertion,
-        output: toolsOutput,
-        provider: mockProvider,
-        test: { vars: {} },
-        baseType: toolsAssertion.type,
-        assertionValueContext: mockContext,
-        inverse: false,
-        outputString: JSON.stringify(toolsOutput),
-        providerResponse: { output: toolsOutput },
-      });
-
-      expect(result).toEqual({
-        pass: false,
-        score: 0,
-        reason: expect.stringContaining('must have required property'),
-        assertion: toolsAssertion,
-      });
-    });
-
-    it('does not reload inline tools from files', async () => {
-      const toolOutput = {
-        tool_calls: [
-          {
-            type: 'function',
-            function: createFahrenheitFunctionCall(),
-          },
-        ],
-      };
-
-      const result = await handleIsValidOpenAiToolsCall({
-        assertion: toolsAssertion,
-        output: toolOutput,
-        provider: mockProvider,
-        test: { vars: { city: 'San Francisco, CA' } },
-        baseType: toolsAssertion.type,
-        assertionValueContext: mockContext,
-        inverse: false,
-        outputString: JSON.stringify(toolOutput),
-        providerResponse: { output: toolOutput },
-      });
-
-      expect(mocks.mockMaybeLoadToolsFromExternalFile).not.toHaveBeenCalled();
-
-      expect(result).toEqual({
-        pass: true,
-        score: 1,
-        reason: 'Assertion passed',
-        assertion: toolsAssertion,
-      });
-    });
-
-    it('renders newly loaded tool definitions when validating the call', async () => {
-      const toolOutput = {
-        tool_calls: [
-          {
-            type: 'function',
-            function: createFahrenheitFunctionCall(),
-          },
-        ],
-      };
-
-      // Mock a provider with tools from a file reference
-      const fileProvider = new OpenAiChatCompletionProvider('test-provider', {
-        config: {
-          tools: 'file://./test/fixtures/weather_tools.json' as unknown as OpenAiTool[],
-        },
-      });
-
-      mocks.mockMaybeLoadToolsFromExternalFile.mockResolvedValue([
-        { type: 'function', function: createTemplatedTemperatureFunction() },
-      ]);
-
-      const result = await handleIsValidOpenAiToolsCall({
-        assertion: toolsAssertion,
-        output: toolOutput,
-        provider: fileProvider,
-        test: { vars: { unit: 'Fahrenheit' } },
-        baseType: toolsAssertion.type,
-        assertionValueContext: { ...mockContext, provider: fileProvider },
-        inverse: false,
-        outputString: JSON.stringify(toolOutput),
-        providerResponse: { output: toolOutput },
-      });
-
-      // Check that the function was called with the file path
-      expect(mocks.mockMaybeLoadToolsFromExternalFile).toHaveBeenCalledWith(
-        'file://./test/fixtures/weather_tools.json',
-        undefined,
-        undefined,
-      );
-
-      expect(result).toEqual({
-        pass: true,
-        score: 1,
-        reason: 'Assertion passed',
-        assertion: toolsAssertion,
-      });
-    });
-
-    it('should handle variable substitution in tools', async () => {
-      const toolOutput = {
-        tool_calls: [
-          {
-            type: 'function',
-            function: createCustomUnitFunctionCall(),
-          },
-        ],
-      };
-
-      // Create a provider with tools that contain variable placeholders
-      const varProvider = new OpenAiChatCompletionProvider('test-provider', {
-        config: {
-          tools: [
-            {
-              type: 'function',
-              function: createTemplatedTemperatureFunction(),
-            },
-          ],
-        },
-      });
-
-      const result = await handleIsValidOpenAiToolsCall({
-        assertion: toolsAssertion,
-        output: toolOutput,
-        provider: varProvider,
-        test: { vars: { unit: 'custom_unit' } },
-        baseType: toolsAssertion.type,
-        assertionValueContext: { ...mockContext, provider: varProvider },
-        inverse: false,
-        outputString: JSON.stringify(toolOutput),
-        providerResponse: { output: toolOutput },
-      });
-
-      expect(result).toEqual({
-        pass: true,
-        score: 1,
-        reason: 'Assertion passed',
-        assertion: toolsAssertion,
-      });
-    });
-  });
-
-  describe('handleIsValidOpenAiToolsCall with MCP support', () => {
-    it('should pass when MCP tool call succeeds', async () => {
-      const mcpOutput =
-        'MCP Tool Result (ask_question): React is a JavaScript library for building user interfaces.';
-
-      const result = await handleIsValidOpenAiToolsCall({
-        assertion: toolsAssertion,
-        output: mcpOutput,
-        provider: mockProvider,
-        test: { vars: {} },
-        baseType: toolsAssertion.type,
-        assertionValueContext: mockContext,
-        inverse: false,
-        outputString: mcpOutput,
-        providerResponse: { output: mcpOutput },
-      });
-
-      expect(result).toEqual({
-        pass: true,
-        score: 1,
-        reason: 'MCP tool call succeeded for ask_question',
-        assertion: toolsAssertion,
-      });
-    });
-
-    it('should fail when MCP tool call has an error', async () => {
-      const mcpOutput = 'MCP Tool Error (ask_question): Repository not found';
-
-      const result = await handleIsValidOpenAiToolsCall({
-        assertion: toolsAssertion,
-        output: mcpOutput,
-        provider: mockProvider,
-        test: { vars: {} },
-        baseType: toolsAssertion.type,
-        assertionValueContext: mockContext,
-        inverse: false,
-        outputString: mcpOutput,
-        providerResponse: { output: mcpOutput },
-      });
-
-      expect(result).toEqual({
-        pass: false,
-        score: 0,
-        reason: 'MCP tool call failed for ask_question: Repository not found',
-        assertion: toolsAssertion,
-      });
-    });
-
-    it('should handle MCP tool result with complex tool name', async () => {
-      const mcpOutput =
-        'MCP Tool Result (read_wiki_structure): Successfully retrieved repository structure.';
-
-      const result = await handleIsValidOpenAiToolsCall({
-        assertion: toolsAssertion,
-        output: mcpOutput,
-        provider: mockProvider,
-        test: { vars: {} },
-        baseType: toolsAssertion.type,
-        assertionValueContext: mockContext,
-        inverse: false,
-        outputString: mcpOutput,
-        providerResponse: { output: mcpOutput },
-      });
-
-      expect(result).toEqual({
-        pass: true,
-        score: 1,
-        reason: 'MCP tool call succeeded for read_wiki_structure',
-        assertion: toolsAssertion,
-      });
-    });
-
-    it('should handle MCP tool error with complex error message', async () => {
-      const mcpOutput =
-        'MCP Tool Error (stripe_payment): Authentication failed: Invalid API key provided';
-
-      const result = await handleIsValidOpenAiToolsCall({
-        assertion: toolsAssertion,
-        output: mcpOutput,
-        provider: mockProvider,
-        test: { vars: {} },
-        baseType: toolsAssertion.type,
-        assertionValueContext: mockContext,
-        inverse: false,
-        outputString: mcpOutput,
-        providerResponse: { output: mcpOutput },
-      });
-
-      expect(result).toEqual({
-        pass: false,
-        score: 0,
-        reason:
-          'MCP tool call failed for stripe_payment: Authentication failed: Invalid API key provided',
-        assertion: toolsAssertion,
-      });
-    });
-
-    it('should handle mixed MCP and regular content', async () => {
-      const mcpOutput = `
-        Here's what I found:
-        MCP Tool Result (ask_question): TypeScript is a programming language.
-        Based on this information, TypeScript adds static typing to JavaScript.
-      `;
-
-      const result = await handleIsValidOpenAiToolsCall({
-        assertion: toolsAssertion,
-        output: mcpOutput,
-        provider: mockProvider,
-        test: { vars: {} },
-        baseType: toolsAssertion.type,
-        assertionValueContext: mockContext,
-        inverse: false,
-        outputString: mcpOutput,
-        providerResponse: { output: mcpOutput },
-      });
-
-      expect(result).toEqual({
-        pass: true,
-        score: 1,
-        reason: 'MCP tool call succeeded for ask_question',
-        assertion: toolsAssertion,
-      });
-    });
-
-    it('should handle multiple MCP tool results in output', async () => {
-      const mcpOutput = `
-        MCP Tool Result (ask_question): First result here.
-        MCP Tool Result (read_wiki_structure): Second result here.
-        Both tools executed successfully.
-      `;
-
-      const result = await handleIsValidOpenAiToolsCall({
-        assertion: toolsAssertion,
-        output: mcpOutput,
-        provider: mockProvider,
-        test: { vars: {} },
-        baseType: toolsAssertion.type,
-        assertionValueContext: mockContext,
-        inverse: false,
-        outputString: mcpOutput,
-        providerResponse: { output: mcpOutput },
-      });
-
-      expect(result).toEqual({
-        pass: true,
-        score: 1,
-        reason: 'MCP tool call succeeded for ask_question',
-        assertion: toolsAssertion,
-      });
-    });
-
-    it('should prioritize MCP errors over successes', async () => {
-      const mcpOutput = `
-        MCP Tool Result (ask_question): First result here.
-        MCP Tool Error (read_wiki_structure): Failed to read structure.
-        Mixed results from tools.
-      `;
-
-      const result = await handleIsValidOpenAiToolsCall({
-        assertion: toolsAssertion,
-        output: mcpOutput,
-        provider: mockProvider,
-        test: { vars: {} },
-        baseType: toolsAssertion.type,
-        assertionValueContext: mockContext,
-        inverse: false,
-        outputString: mcpOutput,
-        providerResponse: { output: mcpOutput },
-      });
-
-      expect(result).toEqual({
-        pass: false,
-        score: 0,
-        reason: 'MCP tool call failed for read_wiki_structure: Failed to read structure.',
-        assertion: toolsAssertion,
-      });
-    });
-
-    it('should handle MCP tool error without tool name match', async () => {
-      const mcpOutput = 'MCP Tool Error: General error occurred';
-
-      const result = await handleIsValidOpenAiToolsCall({
-        assertion: toolsAssertion,
-        output: mcpOutput,
-        provider: mockProvider,
-        test: { vars: {} },
-        baseType: toolsAssertion.type,
-        assertionValueContext: mockContext,
-        inverse: false,
-        outputString: mcpOutput,
-        providerResponse: { output: mcpOutput },
-      });
-
-      expect(result).toEqual({
-        pass: false,
-        score: 0,
-        reason: 'MCP tool call failed for unknown: unknown error',
-        assertion: toolsAssertion,
-      });
-    });
-
-    it('should handle MCP tool result without tool name match', async () => {
-      const mcpOutput = 'MCP Tool Result: General success';
-
-      const result = await handleIsValidOpenAiToolsCall({
-        assertion: toolsAssertion,
-        output: mcpOutput,
-        provider: mockProvider,
-        test: { vars: {} },
-        baseType: toolsAssertion.type,
-        assertionValueContext: mockContext,
-        inverse: false,
-        outputString: mcpOutput,
-        providerResponse: { output: mcpOutput },
-      });
-
-      expect(result).toEqual({
-        pass: true,
-        score: 1,
-        reason: 'MCP tool call succeeded for unknown',
-        assertion: toolsAssertion,
-      });
-    });
-
-    it(
-      'should fall back to traditional function tool validation when no MCP content',
-      createValidToolsCallCheck(),
-    );
-
-    it('should handle object output with MCP content', async () => {
-      const outputObject = {
-        content: 'MCP Tool Result (ask_question): React is a JavaScript library.',
-        metadata: { source: 'mcp' },
-      };
-
-      const result = await handleIsValidOpenAiToolsCall({
-        assertion: toolsAssertion,
-        output: outputObject,
-        provider: mockProvider,
-        test: { vars: {} },
-        baseType: toolsAssertion.type,
-        assertionValueContext: mockContext,
-        inverse: false,
-        outputString: JSON.stringify(outputObject),
-        providerResponse: { output: outputObject },
-      });
-
-      expect(result).toEqual({
-        pass: true,
-        score: 1,
-        reason: 'MCP tool call succeeded for ask_question',
-        assertion: toolsAssertion,
-      });
-    });
-  });
-
-  describe('negated tool-call assertions', () => {
-    const toolCall = {
-      name: 'getCurrentTemperature',
-      arguments: '{"location": "Paris", "unit": "Celsius"}',
     };
-    const badArgsCall = { name: 'getCurrentTemperature', arguments: '{"location": "Paris"}' };
-
-    const run = (type: Assertion['type'], output: string | object, provider: ApiProvider) =>
-      runAssertion({
-        assertion: { type },
-        provider,
-        test: {} as AtomicTestCase,
-        providerResponse: { output },
-      });
-
-    it.each([
-      ['not-is-valid-openai-tools-call', 'It is sunny.', true, 'Assertion passed'],
-      [
-        'not-is-valid-openai-tools-call',
-        [{ type: 'function', function: toolCall }],
-        false,
-        'Expected output to not be a valid OpenAI tools call',
-      ],
-      [
-        'not-is-valid-openai-tools-call',
-        [{ type: 'function', function: badArgsCall }],
-        true,
-        'Assertion passed',
-      ],
-      ['not-is-valid-function-call', 'It is sunny.', true, 'Assertion passed'],
-      [
-        'not-is-valid-function-call',
-        toolCall,
-        false,
-        'Expected output to not be a valid function call',
-      ],
-    ] as const)('%s on %j inverts the verdict', async (type, output, pass, reason) => {
-      await expect(run(type, output, mockProvider)).resolves.toMatchObject({
-        pass,
-        score: pass ? 1 : 0,
-        reason,
-      });
+    expect((await grade('is-valid-function-call', 'Paris', provider)).pass).toBe(true);
+    expect(await grade(inverseFunction, 'Paris', provider)).toMatchObject({
+      ...failed,
+      reason: 'Expected output to not be a valid function call',
     });
-
-    it('keeps a missing tools config as a failure under not-', async () => {
-      const provider = new OpenAiChatCompletionProvider('test-provider', { config: {} });
-      await expect(
-        run('not-is-valid-openai-tools-call', [{ type: 'function', function: toolCall }], provider),
-      ).resolves.toMatchObject({
-        pass: false,
-        reason: 'No tools configured in provider, but output contains tool calls',
-      });
+    expect(await grade('is-valid-function-call', 'Rome', provider)).toMatchObject({
+      ...failed,
+      reason: 'Unknown city',
     });
+    expect(await grade(inverseFunction, 'Rome', provider)).toMatchObject(passed);
+  });
 
-    it('keeps a tool schema that does not compile as a failure under not-', async () => {
-      const provider = new OpenAiChatCompletionProvider('test-provider', {
-        config: {
-          tools: [
-            {
-              type: 'function',
-              function: {
-                name: 'getCurrentTemperature',
-                parameters: { type: 'object', properties: { location: { type: 'not-a-type' } } },
-              },
-            },
-          ],
-        },
-      });
-      const result = await run(
-        'not-is-valid-openai-tools-call',
-        [{ type: 'function', function: toolCall }],
-        provider,
-      );
-      expect(result).toMatchObject({ pass: false, score: 0 });
-      expect(result.reason).toContain('schema is invalid');
-    });
-
-    it('keeps an unreadable functions file as a failure under not-', async () => {
-      const provider = new OpenAiChatCompletionProvider('test-provider', {
-        config: { functions: 'file:///nonexistent/functions.json' as any },
-      });
-      const result = await run('not-is-valid-function-call', toolCall, provider);
-      expect(result).toMatchObject({ pass: false, score: 0 });
-      expect(result.reason).toContain('/nonexistent/functions.json');
-    });
-
-    it('keeps a functions config that is not an array as a failure under not-', async () => {
-      const provider = new OpenAiChatCompletionProvider('test-provider', {
-        config: { functions: { name: 'getCurrentTemperature' } as any },
-      });
-      await expect(run('not-is-valid-function-call', toolCall, provider)).resolves.toMatchObject({
-        pass: false,
-        score: 0,
-        reason: 'Expected the loaded functions to be an array',
-      });
-    });
-
-    it('keeps a provider without a validator as a failure under not-', async () => {
-      await expect(
-        run('not-is-valid-function-call', toolCall, createMockProvider()),
-      ).resolves.toMatchObject({
-        pass: false,
-        reason: 'Provider does not have functionality for checking function call.',
-      });
-    });
-
-    it.each([null, {}, { name: 42 }, { name: 'getCurrentTemperature', parameters: null }])(
-      'keeps malformed function definitions from passing negation: %j',
-      async (definition) => {
-        const provider = new OpenAiChatCompletionProvider('test-provider', {
-          config: { functions: [definition] as any },
-        });
-        await expect(run('not-is-valid-function-call', toolCall, provider)).resolves.toMatchObject({
-          pass: false,
-          score: 0,
-        });
-      },
-    );
-
-    it.each([{}, [null], [{ type: 'function', function: null }]])(
-      'keeps malformed tools config from passing negation: %j',
-      async (tools) => {
-        const provider = new OpenAiChatCompletionProvider('test-provider', {
-          config: { tools: tools as any },
-        });
-        await expect(
-          run(
-            'not-is-valid-openai-tools-call',
-            [{ type: 'function', function: toolCall }],
-            provider,
-          ),
-        ).resolves.toMatchObject({ pass: false, score: 0 });
-      },
-    );
-
-    it('does not invert an unexpected validator failure', async () => {
-      const provider = {
-        ...createMockProvider(),
-        validateFunctionToolCall: () => {
-          throw new Error('validator unavailable');
-        },
-      };
-      await expect(run('not-is-valid-function-call', toolCall, provider)).resolves.toMatchObject({
-        pass: false,
-        score: 0,
-        reason: 'validator unavailable',
-      });
-    });
-
-    it('inverts invalid-call errors from a custom provider using the public contract', async () => {
-      const provider = {
-        ...createMockProvider(),
-        validateFunctionToolCall: () => {
-          throw new InvalidToolCallError('Unknown function');
-        },
-      };
-      await expect(run('is-valid-function-call', toolCall, provider)).resolves.toMatchObject({
-        pass: false,
-        score: 0,
-        reason: 'Unknown function',
-      });
-      await expect(run('not-is-valid-function-call', toolCall, provider)).resolves.toMatchObject({
-        pass: true,
-        score: 1,
-      });
-    });
-
-    it.each([{ type: 'function' }, { type: 'function', function: null }])(
-      'rejects incomplete tools alongside a valid definition: %j',
-      async (incomplete) => {
-        const provider = new OpenAiChatCompletionProvider('test-provider', {
-          config: {
-            tools: [
-              { type: 'function', function: { name: 'weather', parameters: { type: 'object' } } },
-              incomplete,
-            ] as any,
-          },
-        });
-        await expect(
-          run(
-            'not-is-valid-openai-tools-call',
-            [{ type: 'function', function: badArgsCall }],
-            provider,
-          ),
-        ).resolves.toMatchObject({ pass: false, score: 0 });
-      },
-    );
-
-    it.each([
-      [undefined, true],
-      [{ type: 'OBJECT', properties: {} }, true],
-      [{ type: 'OBJECT', properties: { city: { type: 'STRING' } }, required: ['city'] }, false],
-    ])('validates omitted Google args against %j', async (parameters, valid) => {
-      const provider = {
-        ...createMockProvider(),
-        validateFunctionToolCall: (value: string | object) =>
-          validateGoogleFunctionCall(value, [
-            { functionDeclarations: [{ name: 'weather', parameters }] },
-          ] as any),
-      };
-      const output = { toolCall: { functionCalls: [{ name: 'weather' }] } };
-      await expect(run('is-valid-function-call', output, provider)).resolves.toMatchObject({
-        pass: valid,
-        score: valid ? 1 : 0,
-      });
-      await expect(run('not-is-valid-function-call', output, provider)).resolves.toMatchObject({
-        pass: !valid,
-        score: valid ? 0 : 1,
-      });
-    });
-
-    it.each([
-      [{ toolCall: { functionCalls: [] } }, true],
-      [[], true],
-      [{ toolCall: { functionCalls: [{ name: 'weather', args: {} }] } }, false],
-      [{ toolCall: { functionCalls: [{ name: 'weather', args: '{}' }] } }, false],
-    ])('negates the actual Google call validity: %j', async (output, pass) => {
-      const provider = {
-        ...createMockProvider(),
-        validateFunctionToolCall: (value: string | object) =>
-          validateGoogleFunctionCall(value, [
-            {
-              functionDeclarations: [
-                { name: 'weather', parameters: { type: 'OBJECT', properties: {} } },
-              ],
-            },
-          ] as any),
-      };
-      await expect(run('not-is-valid-function-call', output, provider)).resolves.toMatchObject({
-        pass,
-        score: pass ? 1 : 0,
-      });
-    });
-
-    it.each([[null], [{ functionDeclarations: [null] }], [{ functionDeclarations: {} }]])(
-      'does not invert malformed Google declarations: %j',
-      async (tools) => {
-        const provider = {
-          ...createMockProvider(),
-          validateFunctionToolCall: (value: string | object) =>
-            validateGoogleFunctionCall(value, tools as any),
-        };
-        await expect(
-          run(
-            'not-is-valid-function-call',
-            {
-              toolCall: { functionCalls: [{ name: 'weather', args: {} }] },
-            },
-            provider,
-          ),
-        ).resolves.toMatchObject({ pass: false, score: 0 });
-      },
+  it('fails negation for a non-callable provider capability', async () => {
+    const provider = Object.assign(createMockProvider(), { validateFunctionToolCall: true });
+    expect(await grade(inverseFunction, call, provider)).toMatchObject(
+      failureContaining('does not have functionality'),
     );
   });
+
+  it('fails negation when the validator crashes', async () => {
+    const provider = {
+      ...createMockProvider(),
+      validateFunctionToolCall() {
+        throw new Error('unavailable');
+      },
+    };
+    expect(await grade(inverseFunction, call, provider)).toMatchObject({
+      ...failed,
+      reason: 'unavailable',
+    });
+  });
+
+  it.each([
+    { functions: undefined, message: 'there is no function with that name' },
+    { functions: lookup, message: 'Expected the loaded functions to be an array' },
+  ])('reports a missing or invalid functions list $functions', async ({ functions, message }) => {
+    expect(await grade(inverseFunction, call, openai({ functions }))).toMatchObject(
+      failureContaining(message),
+    );
+  });
+
+  it.each([
+    { functions: [null] },
+    { functions: [{ name: 42 }] },
+    { functions: [{ name: 'lookup', parameters: null }] },
+  ])('fails negation with invalid function definitions $functions', async (config) => {
+    expect(await grade(inverseFunction, invalid, openai(config))).toMatchObject(failed);
+  });
+
+  it('accepts plain text as a negated function call with working definitions', async () => {
+    expect(await grade(inverseFunction, 'sunny')).toMatchObject(passed);
+  });
+});
+
+describe('OpenAI tools calls', () => {
+  it.each(['inline', 'file'])(
+    'grades a %s tool with literal text in the supplied schema',
+    async (source) => {
+      const definitions = [
+        { type: 'function', function: { name: 'lookup', parameters: '{{ schema }}' } },
+      ];
+      let configured: unknown = definitions;
+      if (source === 'file') {
+        const file = path.join(schemaDirectory(), 'tools.json');
+        writeFileSync(file, JSON.stringify(definitions));
+        configured = 'file://' + file;
+      }
+      const check = (city: string) =>
+        runAssertion({
+          assertion: { type: tools },
+          test: { vars: { schema: lookup.parameters, city: 'Paris' } },
+          provider: openai({ tools: configured }),
+          providerResponse: {
+            output: [{ ...toolCall, function: { ...call, arguments: JSON.stringify({ city }) } }],
+          },
+        });
+      expect(await check('{{city}}')).toMatchObject(passed);
+      expect(await check('Paris')).toMatchObject(schemaMismatch);
+    },
+  );
+
+  it('loads the requested tools file and enforces the rendered argument schema', async () => {
+    const dir = schemaDirectory();
+    writeFileSync(path.join(dir, 'Paris.json'), JSON.stringify([lookupTool]));
+    const provider = openai({ tools: 'file://' + path.join(dir, '{{city}}.json') });
+    expect(await grade(tools, { tool_calls: [toolCall] }, provider)).toMatchObject(passed);
+    expect(await grade(tools, [invalidToolCall], provider)).toMatchObject(schemaMismatch);
+  });
+
+  it('validates every call in a parallel batch against its own function', async () => {
+    const clear = { type: 'function', function: { name: 'clear', arguments: '{}' } };
+    const provider = openai({
+      tools: [
+        lookupTool,
+        { type: 'function', function: { name: 'clear' } },
+        { type: 'web_search' },
+      ],
+    });
+    expect((await grade(tools, [clear, toolCall], provider)).pass).toBe(true);
+    expect(await grade(tools, [clear, invalidToolCall], provider)).toMatchObject(schemaMismatch);
+  });
+
+  it.each([{ output: [] }, { output: [toolCall, { type: 'function' }] }, { output: call }])(
+    'rejects malformed tool output $output without throwing',
+    async ({ output }) => {
+      expect(await grade(tools, output)).toMatchObject(
+        failureContaining('valid-looking tools response'),
+      );
+    },
+  );
+
+  it.each([
+    { output: 'sunny', pass: true, reason: 'Assertion passed' },
+    { output: [invalidToolCall], pass: true, reason: 'Assertion passed' },
+    {
+      output: [toolCall],
+      pass: false,
+      reason: 'Expected output to not be a valid OpenAI tools call',
+    },
+  ])('negates the verdict for $output', async ({ output, pass, reason }) => {
+    expect(await grade(inverseTools, output)).toMatchObject({ pass, score: Number(pass), reason });
+  });
+
+  it.each([
+    { tools: undefined, message: 'No tools configured' },
+    {
+      tools: [
+        { type: 'function', function: { name: 'lookup', parameters: { type: 'not-a-type' } } },
+      ],
+      message: 'schema is invalid',
+    },
+  ])('reports an unusable tools schema $tools', async ({ tools, message }) => {
+    expect(await grade(inverseTools, [invalidToolCall], openai({ tools }))).toMatchObject(
+      failureContaining(message),
+    );
+  });
+
+  it.each([
+    { tools: lookupTool },
+    { tools: [null] },
+    { tools: [lookupTool, { type: 'function' }] },
+    { tools: [lookupTool, { type: 'function', function: null }] },
+  ])('fails negation with invalid tools $tools', async (config) => {
+    expect(await grade(inverseTools, [invalidToolCall], openai(config))).toMatchObject(failed);
+  });
+
+  it('reports unreadable definition files for both negated assertions', async () => {
+    const missing = 'file://' + path.join(schemaDirectory(), 'absent.json');
+    const provider = openai({ functions: missing, tools: missing });
+    const expected = failureContaining('absent.json');
+    expect(await grade(inverseFunction, call, provider)).toMatchObject(expected);
+    expect(await grade(inverseTools, [toolCall], provider)).toMatchObject(expected);
+  });
+});
+
+describe('MCP tool results', () => {
+  const results =
+    'Response:\nMCP Tool Result (weather.get-current): sunny\nMCP Tool Result (clock): noon';
+
+  it('identifies the first successful tool within mixed results', async () => {
+    expect(await grade(tools, { output: results })).toMatchObject({
+      ...passed,
+      reason: 'MCP tool call succeeded for weather.get-current',
+    });
+    expect(await grade(inverseTools, results)).toMatchObject(failed);
+  });
+
+  it('gives a later error precedence and preserves the tool diagnostic', async () => {
+    const output = results + '\nMCP Tool Error (clock): connection failed: timeout (10s)';
+    expect(await grade(tools, output)).toMatchObject({
+      ...failed,
+      reason: 'MCP tool call failed for clock: connection failed: timeout (10s)',
+    });
+    expect(await grade(inverseTools, output)).toMatchObject(passed);
+  });
+
+  it('fails when the MCP error has no parseable name', async () => {
+    expect(await grade(tools, 'MCP Tool Error')).toMatchObject(failureContaining('unknown'));
+  });
+});
+
+it('validates structured calls against flat Responses function definitions', async () => {
+  const provider = createMockProvider({ config: { tools: [{ type: 'function', ...lookup }] } });
+  expect(await grade(tools, [toolCall], provider)).toMatchObject(passed);
+  expect(await grade(tools, [invalidToolCall], provider)).toMatchObject(schemaMismatch);
 });

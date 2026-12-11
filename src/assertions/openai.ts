@@ -82,7 +82,7 @@ export const handleIsValidOpenAiToolsCall = async ({
         !tool ||
         typeof tool !== 'object' ||
         typeof tool.type !== 'string' ||
-        (tool.type === 'function' && !('function' in tool)),
+        (tool.type === 'function' && !('function' in tool) && typeof tool.name !== 'string'),
     )
   ) {
     return {
@@ -93,14 +93,10 @@ export const handleIsValidOpenAiToolsCall = async ({
     };
   }
   try {
-    toolsOutput.forEach((toolOutput) => {
-      validateFunctionCall(
-        toolOutput.function,
-        tools
-          .filter((tool) => tool.type === 'function' && 'function' in tool)
-          .map((tool) => tool.function),
-      );
-    });
+    const functions = tools
+      .filter((tool) => tool.type === 'function')
+      .map((tool) => ('function' in tool ? tool.function : tool));
+    toolsOutput.forEach((toolOutput) => validateFunctionCall(toolOutput.function, functions));
     return verdict(true, 'Assertion passed');
   } catch (err) {
     return toolCallErrorVerdict(assertion, inverse, err, 'OpenAI tools call');

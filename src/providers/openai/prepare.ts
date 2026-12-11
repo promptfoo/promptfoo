@@ -5,7 +5,9 @@ import {
   renderStructuredConfig,
 } from '../../util/file';
 import { renderVarsInObject } from '../../util/render';
+import { parseResponsesPrompt } from '../responses/input';
 import { waitForPromiseWithAbort } from '../shared';
+import { OpenAiChatOnlyRequestError } from './routing';
 
 import type { VarValue } from '../../types/shared';
 
@@ -33,11 +35,81 @@ const Tools = z.array(z.looseObject({ type: z.string() }));
 
 export type PreparedOpenAiResponseFormat = z.output<typeof ResponseFormat>;
 
+/** Chat applies these provider settings after passthrough, including explicit store: false. */
+export function getChatRequestAttributes(config: {
+  user?: string;
+  metadata?: Record<string, string>;
+  store?: boolean;
+}) {
+  return {
+    ...(config.user && { user: config.user }),
+    ...(config.metadata && { metadata: config.metadata }),
+    ...(config.store !== undefined && { store: config.store }),
+  };
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 function isFileReference(value: unknown): value is string {
   return typeof value === 'string' && value.startsWith('file://');
+}
+
+/** Translate tool history carried in a Chat message into individual Responses input items. */
+function expandChatToolHistory(message: unknown, customCalls: Set<string>): unknown[] {
+  if (!isRecord(message) || (message.type !== undefined && message.type !== 'message')) {
+    return [message];
+  }
+  if (message.role === 'tool' && typeof message.tool_call_id === 'string') {
+    const type = customCalls.has(message.tool_call_id)
+      ? 'custom_tool_call_output'
+      : 'function_call_output';
+    return [{ type, call_id: message.tool_call_id, output: message.content }];
+  }
+  if (
+    message.role === 'function' ||
+    ['function_call', 'name', 'audio', 'refusal'].some((key) => key in message)
+  ) {
+    throw new OpenAiChatOnlyRequestError();
+  }
+  if (message.role !== 'assistant' || !Array.isArray(message.tool_calls)) {
+    return [message];
+  }
+  const { tool_calls, ...rest } = message;
+  const items: unknown[] = message.content ? [rest] : [];
+  for (const call of tool_calls) {
+    if (!isRecord(call) || typeof call.id !== 'string') {
+      throw new Error('Expected a tool call with an id.');
+    }
+    if (call.type === 'custom' && isRecord(call.custom)) {
+      customCalls.add(call.id);
+      items.push({
+        type: 'custom_tool_call',
+        call_id: call.id,
+        name: call.custom.name,
+        input: call.custom.input,
+      });
+    } else if (call.type === 'function' && isRecord(call.function)) {
+      items.push({
+        type: 'function_call',
+        call_id: call.id,
+        name: call.function.name,
+        arguments: call.function.arguments,
+      });
+    } else {
+      throw new OpenAiChatOnlyRequestError();
+    }
+  }
+  return items;
+}
+
+export function prepareOpenAiResponsesInput(prompt: string, preserveChatDefaults: boolean) {
+  const input = parseResponsesPrompt(prompt, preserveChatDefaults);
+  if (!preserveChatDefaults || typeof input === 'string') {
+    return input;
+  }
+  const customCalls = new Set<string>();
+  return input.flatMap((message) => expandChatToolHistory(message, customCalls));
 }
 
 /** Render authored values once. Loaded files are new authored input, not rendered output. */
@@ -78,6 +150,24 @@ export function prepareOpenAiResponseFormat(value: unknown, vars: Record<string,
   return ResponseFormat.parse(loaded);
 }
 
+export function getResponsesTextFormat(
+  format: PreparedOpenAiResponseFormat | undefined,
+  fromChat = false,
+) {
+  if (format?.type !== 'json_schema') {
+    return { type: format?.type === 'json_object' ? 'json_object' : 'text' };
+  }
+  const nested = format.json_schema;
+  return {
+    type: 'json_schema',
+    name: nested?.name || format.name || 'response_schema',
+    schema: format.schema || nested?.schema,
+    strict: fromChat && nested ? (nested.strict ?? false) : true,
+    ...(fromChat && nested?.description !== undefined && { description: nested.description }),
+  };
+}
+
+// Without vars, the tool assertion is validating definitions already rendered by the loader.
 export function prepareOpenAiFunctions(value: unknown, vars?: Record<string, VarValue>) {
   const loaded = loadAndRender(value, vars);
   if (loaded !== undefined && !Array.isArray(loaded)) {
