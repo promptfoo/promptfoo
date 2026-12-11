@@ -199,8 +199,9 @@ function rethrowIfInterrupted(error: unknown, signal?: AbortSignal): void {
 }
 
 /**
- * Run `git add --ignore-errors`, which adds every path it can read and exits with status 1
- * when it had to skip some. Returns whether any path was skipped.
+ * Return whether Git skipped paths. Even with --ignore-errors, a malformed nested
+ * repository can abort the new-file batch (128). Keep the tracked edits already
+ * staged by --update; the caller compares the index with the requested paths.
  */
 async function addReadablePaths(
   args: string[],
@@ -210,7 +211,12 @@ async function addReadablePaths(
     await git(args, options);
     return false;
   } catch (error) {
-    if (error instanceof Error && 'code' in error && error.code === 1) {
+    rethrowIfInterrupted(error, options.signal);
+    if (
+      error instanceof Error &&
+      'code' in error &&
+      (error.code === 1 || (options.input !== undefined && error.code === 128))
+    ) {
       return true;
     }
     throw error;
