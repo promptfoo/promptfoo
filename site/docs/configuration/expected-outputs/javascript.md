@@ -484,3 +484,7 @@ If the function returns a plain `boolean` or `number`, the standard failure mess
 ## Other assertion types
 
 For more info on assertions, see [Test assertions](/docs/configuration/expected-outputs).
+
+## CPU-bound graders and deadlines
+
+JavaScript assertions run in the eval process. An infinite synchronous loop blocks its event loop, so wrapping that computation in `Promise.race` with a timer cannot interrupt it. For a hard deadline, run the computation in a separate process and enforce the timeout from the parent. The [JavaScript grader timeout example](https://github.com/promptfoo/promptfoo/tree/main/examples/javascript-grader-timeout) demonstrates this with a passing case, a normal grading failure, and an intentionally looping worker. The timeout appears as a failed assertion with a `Custom function threw error` message; inspect that message to distinguish grader failure from a model-quality verdict. Process separation alone is not a security sandbox.
