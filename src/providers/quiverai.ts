@@ -1,13 +1,14 @@
 import { fetchWithCache } from '../cache';
-import { getEnvString } from '../envars';
+import { getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
-import { fetchWithProxy } from '../util/fetch/index';
+import { fetchWithProxy, sleepWithAbort } from '../util/fetch/index';
 import { getRequestTimeoutMs } from './shared';
 
 import type { EnvOverrides } from '../types/env';
 import type {
   ApiProvider,
   CallApiContextParams,
+  CallApiOptionsParams,
   ProviderOptions,
   ProviderResponse,
 } from '../types/providers';
@@ -113,7 +114,11 @@ export class QuiverAiProvider implements ApiProvider {
     const { config, id, env, mode = 'generation' } = options;
     this.modelName = modelName;
     this.mode = mode;
-    this.apiKey = config?.apiKey || env?.QUIVERAI_API_KEY || getEnvString('QUIVERAI_API_KEY') || '';
+    this.apiKey =
+      config?.apiKey ||
+      getProviderEnvString(env, 'QUIVERAI_API_KEY') ||
+      getEnvString('QUIVERAI_API_KEY') ||
+      '';
     this.apiBaseUrl = config?.apiBaseUrl || QUIVERAI_API_BASE_URL;
     if (id) {
       this.id = () => id;
@@ -144,7 +149,11 @@ export class QuiverAiProvider implements ApiProvider {
     };
   }
 
-  async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
+  async callApi(
+    prompt: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
     if (!this.apiKey) {
       return {
         error:
@@ -157,6 +166,7 @@ export class QuiverAiProvider implements ApiProvider {
       ...context?.prompt?.config,
     };
 
+    options?.abortSignal?.throwIfAborted();
     const useStream = config.stream !== false;
 
     let body: Record<string, unknown>;
@@ -168,10 +178,11 @@ export class QuiverAiProvider implements ApiProvider {
 
     try {
       if (useStream) {
-        return await this.callApiStreaming(body);
+        return await this.callApiStreaming(body, options?.abortSignal);
       }
-      return await this.callApiNonStreaming(body, context);
+      return await this.callApiNonStreaming(body, context, options?.abortSignal);
     } catch (error) {
+      options?.abortSignal?.throwIfAborted();
       logger.error(`QuiverAI API call error: ${error}`);
       return { error: `QuiverAI API call error: ${error}` };
     }
@@ -208,6 +219,7 @@ export class QuiverAiProvider implements ApiProvider {
   private async callApiNonStreaming(
     body: Record<string, unknown>,
     context?: CallApiContextParams,
+    abortSignal?: AbortSignal,
   ): Promise<ProviderResponse> {
     const { data, cached, status, statusText } = await fetchWithCache(
       this.getApiUrl(),
@@ -215,6 +227,7 @@ export class QuiverAiProvider implements ApiProvider {
         method: 'POST',
         headers: this.getHeaders(),
         body: JSON.stringify(body),
+        ...(abortSignal && { signal: abortSignal }),
       },
       getRequestTimeoutMs(),
       'json',
@@ -242,7 +255,10 @@ export class QuiverAiProvider implements ApiProvider {
     };
   }
 
-  private async callApiStreaming(body: Record<string, unknown>): Promise<ProviderResponse> {
+  private async callApiStreaming(
+    body: Record<string, unknown>,
+    abortSignal?: AbortSignal,
+  ): Promise<ProviderResponse> {
     let lastResp: Response | undefined;
 
     for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
@@ -255,7 +271,9 @@ export class QuiverAiProvider implements ApiProvider {
           method: 'POST',
           headers: this.getHeaders(),
           body: JSON.stringify(body),
-          signal: controller.signal,
+          signal: abortSignal
+            ? AbortSignal.any([controller.signal, abortSignal])
+            : controller.signal,
         });
 
         // Retry on 429 rate_limit_exceeded. Transient 5xx (502/503/504/524) are
@@ -271,12 +289,12 @@ export class QuiverAiProvider implements ApiProvider {
             `QuiverAI: rate limited, retry ${attempt + 1}/${MAX_RETRIES} in ${waitMs}ms`,
           );
           await lastResp.body?.cancel();
-          await new Promise((resolve) => setTimeout(resolve, waitMs));
+          await sleepWithAbort(waitMs, abortSignal);
           continue;
         }
 
         if (!lastResp.ok) {
-          return await handleStreamingError(lastResp);
+          return await handleStreamingError(lastResp, abortSignal);
         }
 
         if (!lastResp.body) {
@@ -291,7 +309,7 @@ export class QuiverAiProvider implements ApiProvider {
       }
     }
 
-    return handleStreamingError(lastResp!);
+    return handleStreamingError(lastResp!, abortSignal);
   }
 }
 
@@ -309,11 +327,15 @@ async function isNonRetryable429(resp: Response): Promise<boolean> {
   }
 }
 
-async function handleStreamingError(resp: Response): Promise<ProviderResponse> {
+async function handleStreamingError(
+  resp: Response,
+  abortSignal?: AbortSignal,
+): Promise<ProviderResponse> {
   try {
     const errData = (await resp.json()) as QuiverAiErrorResponse;
     return { error: formatError(errData) };
   } catch {
+    abortSignal?.throwIfAborted();
     return { error: `QuiverAI API error: HTTP ${resp.status}` };
   }
 }

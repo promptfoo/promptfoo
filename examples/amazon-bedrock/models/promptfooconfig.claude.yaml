@@ -10,12 +10,6 @@ providers:
       max_tokens: 2048
       region: us-east-2
       inferenceModelType: claude
-  - id: bedrock:us.anthropic.claude-opus-4-1-20250805-v1:0
-    label: Claude Opus 4.1
-    config:
-      temperature: 1
-      max_tokens: 2048
-      region: us-west-2
   # These models omit unsupported sampling controls.
   - id: bedrock:global.anthropic.claude-opus-5-5
     label: Claude Opus 5.5
@@ -24,6 +18,11 @@ providers:
       region: us-east-1
   - id: bedrock:global.anthropic.claude-sonnet-5-5
     label: Claude Sonnet 5.5
+    config:
+      max_tokens: 2048
+      region: us-east-1
+  - id: bedrock:global.anthropic.claude-haiku-5-5
+    label: Claude Haiku 5.5
     config:
       max_tokens: 2048
       region: us-east-1
@@ -37,6 +36,7 @@ providers:
     config:
       max_tokens: 2048
       region: us-west-2
+  # For Mantle Messages, use bedrock:anthropic.claude-haiku-4-5 in a supported region.
   - id: bedrock:us.anthropic.claude-haiku-4-5-20251001-v1:0
     label: Claude Haiku 4.5
     config:

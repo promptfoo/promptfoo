@@ -1,23 +1,28 @@
 import logger from '../../logger';
+import { isCallerAbortError } from '../../util/fetch/requestSignal';
+import { preserveResponseHeadersObserverErrorResponse } from '../../util/fetch/responseHeadersObserver';
 import { renderVarsInObject } from '../../util/index';
 import invariant from '../../util/invariant';
 import { type OpenAiChatCompletionCostData, OpenAiChatCompletionProvider } from '../openai/chat';
+import { assertChatHasNoResponseHistory } from '../openai/routing';
+import { serializeProvider } from '../serialization';
 import {
   clampCachedTokens,
   getOpenAIChatOutputLimitFromEnv,
   getOpenAICompletionTokenLimitFromEnv,
   resolveDirectTestVariable,
+  throwIfAborted,
 } from '../shared';
 
-import type { ApiProvider, ProviderOptions } from '../../types/index';
+import type { CallApiContextParams, ProviderOptions } from '../../types/index';
 import type { OpenAiCompletionOptions } from '../openai/types';
 
 /**
  * xAI Agent Tools API - server-side tool types.
  *
  * Agent tools run through the Responses API. This chat-completions provider keeps
- * support for legacy `search_parameters`; new tool-enabled configs should use
- * `xai:responses:<model>` instead.
+ * support for legacy `search_parameters`. Current models use Responses by
+ * default via `xai:<model>`.
  *
  * See: https://docs.x.ai/developers/tools/overview
  */
@@ -103,33 +108,48 @@ type XAIModelCost = {
 
 type XAIModel = {
   id: string;
+  responses?: boolean;
   cost: XAIModelCost;
   aliases?: string[];
 };
 
-type XAIConfig = {
+export type XAIServiceTier = 'default' | 'priority';
+
+export function assertXAIServiceTier(serviceTier: unknown): void {
+  if (serviceTier !== undefined && serviceTier !== 'default' && serviceTier !== 'priority') {
+    throw new Error('Invalid xAI service_tier. Use "default" or "priority".');
+  }
+}
+
+type XAIConfig = Omit<OpenAiCompletionOptions, 'service_tier'> & {
   region?: string;
   reasoning_effort?: 'none' | 'low' | 'medium' | 'high' | 'xhigh';
+  service_tier?: XAIServiceTier;
   search_parameters?: Record<string, any>;
   /** xAI Agent Tools - server-side tools for agentic workflows */
   agent_tools?: XAIAgentTool[];
-} & OpenAiCompletionOptions &
-  XAICostConfig;
+} & XAICostConfig;
 
-type XAIProviderOptions = Omit<ProviderOptions, 'config'> & {
-  config?: {
-    config?: XAIConfig;
-  };
+// Pricing is sourced from https://docs.x.ai/developers/pricing. Response billing
+// uses the same $1e-10 scale in `usage.cost_in_usd_ticks`.
+const GROK_43_AND_420_LONG_CONTEXT_COST = {
+  threshold: 200_000,
+  input: 2.5 / 1e6,
+  output: 5 / 1e6,
+  cache_read: 0.4 / 1e6,
 };
 
-// Pricing here is sourced from xAI's `/v1/language-models/<id>` endpoint, which
-// reports USD cents per 100M tokens (equivalent to $1e-10 per-token increments).
-// Response billing uses the same scale in `usage.cost_in_usd_ticks`.
 export const XAI_CHAT_MODELS: XAIModel[] = [
-  // Grok 4.7 (500K context): https://docs.x.ai/developers/release-notes
-  {
-    id: 'grok-4.7',
-    cost: {
+  ...modelsWithCost(
+    [
+      // Grok 4.7 (500K context): https://docs.x.ai/developers/release-notes
+      { id: 'grok-4.7', responses: true },
+      // Grok 4.6 Models (500K context).
+      // xAI publishes no aliases for this id — `grok-4.6-latest` 404s on
+      // /v1/language-models — so none are listed here.
+      { id: 'grok-4.6', responses: true },
+    ],
+    {
       input: 2.0 / 1e6,
       output: 6.0 / 1e6,
       cache_read: 0.5 / 1e6,
@@ -140,27 +160,11 @@ export const XAI_CHAT_MODELS: XAIModel[] = [
         cache_read: 1.0 / 1e6,
       },
     },
-  },
-  // Grok 4.6 Models (500K context).
-  // xAI publishes no aliases for this id — `grok-4.6-latest` 404s on
-  // /v1/language-models — so none are listed here.
-  {
-    id: 'grok-4.6',
-    cost: {
-      input: 2.0 / 1e6,
-      output: 6.0 / 1e6,
-      cache_read: 0.5 / 1e6,
-      longContext: {
-        threshold: 200_000,
-        input: 4.0 / 1e6,
-        output: 12.0 / 1e6,
-        cache_read: 1.0 / 1e6,
-      },
-    },
-  },
+  ),
   // Grok 4.5 Models (500K context)
   {
     id: 'grok-4.5',
+    responses: true,
     cost: {
       input: 2.0 / 1e6,
       output: 6.0 / 1e6,
@@ -177,98 +181,92 @@ export const XAI_CHAT_MODELS: XAIModel[] = [
     },
     aliases: ['grok-4.5-latest', 'grok-build-latest'],
   },
-  // Grok 4.20 Models
-  {
-    id: 'grok-4.20-0309-reasoning',
-    cost: {
-      input: 1.25 / 1e6,
-      output: 2.5 / 1e6,
-      cache_read: 0.2 / 1e6,
-    },
-    aliases: [
-      'grok-4.20',
-      'grok-4.20-reasoning',
-      'grok-4.20-reasoning-latest',
-      'grok-4.20-0309',
-      'grok-4.20-beta',
-      'grok-4.20-beta-0309',
-      'grok-4.20-beta-0309-reasoning',
-      'grok-4.20-beta-latest',
-      'grok-4.20-beta-latest-reasoning',
-      'grok-4.20-beta-reasoning',
-      'grok-4.20-experimental-beta-0304',
-      'grok-4.20-experimental-beta-0304-reasoning',
-      'grok-4.20-experimental-beta-latest',
-      'grok-4.20-experimental-beta-reasoning-latest',
-      'grok-4.20-reasoning-gv2',
+  ...modelsWithCost(
+    [
+      // Grok 4.20 Models
+      {
+        id: 'grok-4.20-0309-reasoning',
+        responses: true,
+        aliases: [
+          'grok-4.20',
+          'grok-4.20-reasoning',
+          'grok-4.20-reasoning-latest',
+          'grok-4.20-0309',
+          'grok-4.20-beta',
+          'grok-4.20-beta-0309',
+          'grok-4.20-beta-0309-reasoning',
+          'grok-4.20-beta-latest',
+          'grok-4.20-beta-latest-reasoning',
+          'grok-4.20-beta-reasoning',
+          'grok-4.20-experimental-beta-0304',
+          'grok-4.20-experimental-beta-0304-reasoning',
+          'grok-4.20-experimental-beta-latest',
+          'grok-4.20-experimental-beta-reasoning-latest',
+          'grok-4.20-reasoning-gv2',
+        ],
+      },
+      {
+        id: 'grok-4.20-0309-non-reasoning',
+        responses: true,
+        aliases: [
+          'grok-4.20-non-reasoning',
+          'grok-4.20-non-reasoning-latest',
+          'grok-4.20-beta-non-reasoning',
+          'grok-4.20-beta-latest-non-reasoning',
+          'grok-4.20-beta-0309-non-reasoning',
+          'grok-4.20-experimental-beta-0304-non-reasoning',
+          'grok-4.20-experimental-beta-non-reasoning-latest',
+          'grok-4.20-non-reasoning-gv2',
+        ],
+      },
+      {
+        id: 'grok-4.20-multi-agent-0309',
+        responses: true,
+        aliases: [
+          'grok-4.20-multi-agent',
+          'grok-4.20-multi-agent-latest',
+          'grok-4.20-multi-agent-beta-latest',
+          'grok-4.20-multi-agent-beta-0309',
+          'grok-4.20-multi-agent-experimental-beta-0304',
+          'grok-4.20-multi-agent-experimental-beta-latest',
+        ],
+      },
+      // Grok 4.3 Models
+      {
+        id: 'grok-4.3',
+        responses: true,
+        aliases: ['grok-4.3-latest', 'grok-latest'],
+      },
     ],
-  },
-  {
-    id: 'grok-4.20-0309-non-reasoning',
-    cost: {
+    {
       input: 1.25 / 1e6,
       output: 2.5 / 1e6,
       cache_read: 0.2 / 1e6,
+      longContext: GROK_43_AND_420_LONG_CONTEXT_COST,
     },
-    aliases: [
-      'grok-4.20-non-reasoning',
-      'grok-4.20-non-reasoning-latest',
-      'grok-4.20-beta-non-reasoning',
-      'grok-4.20-beta-latest-non-reasoning',
-      'grok-4.20-beta-0309-non-reasoning',
-      'grok-4.20-experimental-beta-0304-non-reasoning',
-      'grok-4.20-experimental-beta-non-reasoning-latest',
-      'grok-4.20-non-reasoning-gv2',
+  ),
+  ...modelsWithCost(
+    [
+      // Grok 4.1 Fast Models (2M context window)
+      {
+        id: 'grok-4-1-fast-reasoning',
+        aliases: ['grok-4-1-fast', 'grok-4-1-fast-latest', 'grok-4-1-fast-reasoning-latest'],
+      },
+      {
+        id: 'grok-4-1-fast-non-reasoning',
+        aliases: ['grok-4-1-fast-non-reasoning-latest'],
+      },
     ],
-  },
-  {
-    id: 'grok-4.20-multi-agent-0309',
-    cost: {
-      input: 1.25 / 1e6,
-      output: 2.5 / 1e6,
-      cache_read: 0.2 / 1e6,
-    },
-    aliases: [
-      'grok-4.20-multi-agent',
-      'grok-4.20-multi-agent-latest',
-      'grok-4.20-multi-agent-beta-latest',
-      'grok-4.20-multi-agent-beta-0309',
-      'grok-4.20-multi-agent-experimental-beta-0304',
-      'grok-4.20-multi-agent-experimental-beta-latest',
-    ],
-  },
-  // Grok 4.3 Models
-  {
-    id: 'grok-4.3',
-    cost: {
-      input: 1.25 / 1e6,
-      output: 2.5 / 1e6,
-      cache_read: 0.2 / 1e6,
-    },
-    aliases: ['grok-4.3-latest', 'grok-latest'],
-  },
-  // Grok 4.1 Fast Models (2M context window)
-  {
-    id: 'grok-4-1-fast-reasoning',
-    cost: {
+    {
       input: 0.2 / 1e6,
       output: 0.5 / 1e6,
       cache_read: 0.05 / 1e6,
     },
-    aliases: ['grok-4-1-fast', 'grok-4-1-fast-latest', 'grok-4-1-fast-reasoning-latest'],
-  },
-  {
-    id: 'grok-4-1-fast-non-reasoning',
-    cost: {
-      input: 0.2 / 1e6,
-      output: 0.5 / 1e6,
-      cache_read: 0.05 / 1e6,
-    },
-    aliases: ['grok-4-1-fast-non-reasoning-latest'],
-  },
+  ),
   // Grok Build Models
   {
     id: 'grok-build-0.1',
+    responses: true,
     cost: {
       input: 1.0 / 1e6,
       output: 2.0 / 1e6,
@@ -282,114 +280,101 @@ export const XAI_CHAT_MODELS: XAIModel[] = [
     },
     aliases: ['grok-code-fast-1', 'grok-code-fast', 'grok-code-fast-1-0825'],
   },
-  // Grok-4 Fast Models (2M context window)
-  {
-    id: 'grok-4-fast-reasoning',
-    cost: {
+  ...modelsWithCost(
+    [
+      // Grok-4 Fast Models (2M context window)
+      {
+        id: 'grok-4-fast-reasoning',
+        aliases: ['grok-4-fast', 'grok-4-fast-latest', 'grok-4-fast-reasoning-latest'],
+      },
+      {
+        id: 'grok-4-fast-non-reasoning',
+        aliases: ['grok-4-fast-non-reasoning-latest'],
+      },
+    ],
+    {
       input: 0.2 / 1e6,
       output: 0.5 / 1e6,
       cache_read: 0.05 / 1e6,
     },
-    aliases: ['grok-4-fast', 'grok-4-fast-latest', 'grok-4-fast-reasoning-latest'],
-  },
-  {
-    id: 'grok-4-fast-non-reasoning',
-    cost: {
-      input: 0.2 / 1e6,
-      output: 0.5 / 1e6,
-      cache_read: 0.05 / 1e6,
-    },
-    aliases: ['grok-4-fast-non-reasoning-latest'],
-  },
-  // Grok-4 Models
-  {
-    id: 'grok-4-0709',
-    cost: {
+  ),
+  ...modelsWithCost(
+    [
+      // Grok-4 Models
+      {
+        id: 'grok-4-0709',
+        aliases: ['grok-4', 'grok-4-latest'],
+      },
+      // Grok-3 Models
+      {
+        id: 'grok-3-beta',
+        aliases: ['grok-3', 'grok-3-latest'],
+      },
+      {
+        id: 'grok-3-fast-beta',
+        aliases: ['grok-3-fast', 'grok-3-fast-latest'],
+      },
+    ],
+    {
       input: 3.0 / 1e6,
       output: 15.0 / 1e6,
       cache_read: 0.75 / 1e6,
     },
-    aliases: ['grok-4', 'grok-4-latest'],
-  },
-  // Grok-3 Models
-  {
-    id: 'grok-3-beta',
-    cost: {
-      input: 3.0 / 1e6,
-      output: 15.0 / 1e6,
-      cache_read: 0.75 / 1e6,
-    },
-    aliases: ['grok-3', 'grok-3-latest'],
-  },
-  {
-    id: 'grok-3-fast-beta',
-    cost: {
-      input: 3.0 / 1e6,
-      output: 15.0 / 1e6,
-      cache_read: 0.75 / 1e6,
-    },
-    aliases: ['grok-3-fast', 'grok-3-fast-latest'],
-  },
-  {
-    id: 'grok-3-mini-beta',
-    cost: {
+  ),
+  ...modelsWithCost(
+    [
+      {
+        id: 'grok-3-mini-beta',
+        aliases: ['grok-3-mini', 'grok-3-mini-latest'],
+      },
+      {
+        id: 'grok-3-mini-fast-beta',
+        aliases: ['grok-3-mini-fast', 'grok-3-mini-fast-latest'],
+      },
+    ],
+    {
       input: 0.3 / 1e6,
       output: 0.5 / 1e6,
       cache_read: 0.075 / 1e6,
     },
-    aliases: ['grok-3-mini', 'grok-3-mini-latest'],
-  },
-  {
-    id: 'grok-3-mini-fast-beta',
-    cost: {
-      input: 0.3 / 1e6,
-      output: 0.5 / 1e6,
-      cache_read: 0.075 / 1e6,
-    },
-    aliases: ['grok-3-mini-fast', 'grok-3-mini-fast-latest'],
-  },
-  // Grok-2 Models
-  {
-    id: 'grok-2-1212',
-    cost: {
+  ),
+  ...modelsWithCost(
+    [
+      // Grok-2 Models
+      {
+        id: 'grok-2-1212',
+        aliases: ['grok-2', 'grok-2-latest'],
+      },
+      {
+        id: 'grok-2-vision-1212',
+        aliases: ['grok-2-vision', 'grok-2-vision-latest'],
+      },
+    ],
+    {
       input: 2.0 / 1e6,
       output: 10.0 / 1e6,
     },
-    aliases: ['grok-2', 'grok-2-latest'],
-  },
-  {
-    id: 'grok-2-vision-1212',
-    cost: {
-      input: 2.0 / 1e6,
-      output: 10.0 / 1e6,
-    },
-    aliases: ['grok-2-vision', 'grok-2-vision-latest'],
-  },
-  // Legacy models
-  {
-    id: 'grok-beta',
-    cost: {
+  ),
+  ...modelsWithCost(
+    [
+      // Legacy models
+      { id: 'grok-beta' },
+      { id: 'grok-vision-beta' },
+    ],
+    {
       input: 5.0 / 1e6,
       output: 15.0 / 1e6,
     },
-  },
-  {
-    id: 'grok-vision-beta',
-    cost: {
-      input: 5.0 / 1e6,
-      output: 15.0 / 1e6,
-    },
-  },
+  ),
 ];
 
-// xAI's May 15, 2026 (12:00 PM PT) retirement email confirms the following
-// behaviour for the listed legacy chat slugs: requests continue to work after
+// xAI's May 15, 2026 migration guide confirms the following behaviour for the
+// listed legacy chat slugs: requests continue to work after
 // the cutoff but redirect to grok-4.3 (low reasoning effort for the reasoning
 // variants, none for the non-reasoning variants) and are billed at standard
 // grok-4.3 pricing ($1.25 / 1M input, $2.50 / 1M output). The set mirrors
-// every id/alias pair xAI lists on `/v1/language-models` for the retired
-// models so that any spelling a user might have in their config maps to the
-// correct post-retirement billing target.
+// the retired model families that share that target. Grok Code Fast is excluded:
+// its aliases route to Grok Build 0.1 instead.
 const GROK_43_REDIRECTED_CHAT_MODELS = new Set([
   // grok-4-1-fast-{reasoning,non-reasoning} family
   'grok-4-1-fast-reasoning',
@@ -459,6 +444,14 @@ export const GROK_45_MODELS: ReadonlySet<string> = new Set([
 ]);
 
 export class XAIRequestConfigError extends Error {}
+
+export function omitUnsupportedXAISampling(model: string, body: Record<string, unknown>) {
+  if (GROK_4_MODELS.includes(model)) {
+    delete body.presence_penalty;
+    delete body.frequency_penalty;
+    delete body.stop;
+  }
+}
 
 export function validateXAIReasoningEffort(
   modelName: string,
@@ -572,6 +565,13 @@ export const GROK_REASONING_MODELS = [
   'grok-3-mini-fast-latest',
 ];
 
+const GROK_BUILD_CHAT_MODELS = new Set([
+  'grok-build-0.1',
+  'grok-code-fast-1',
+  'grok-code-fast',
+  'grok-code-fast-1-0825',
+]);
+
 // Grok-4+ models that have specific sampling-parameter restrictions.
 export const GROK_4_MODELS = [
   // Grok 4.7 rejects presence_penalty, frequency_penalty, and stop.
@@ -626,6 +626,11 @@ export const GROK_4_MODELS = [
   'grok-4-1-fast-reasoning-latest',
   'grok-4-1-fast-non-reasoning',
   'grok-4-1-fast-non-reasoning-latest',
+  // Grok Build and retired Grok Code Fast aliases
+  'grok-build-0.1',
+  'grok-code-fast-1',
+  'grok-code-fast',
+  'grok-code-fast-1-0825',
   // Grok 4 Fast
   'grok-4-fast-reasoning',
   'grok-4-fast',
@@ -662,6 +667,8 @@ export function calculateXAICost(
      * reasoning), so it must NOT set this flag or reasoning is double-counted.
      */
     reasoningBilledSeparately?: boolean;
+    /** The response-confirmed processing tier. Priority processing doubles catalog token rates. */
+    serviceTier?: XAIServiceTier;
   },
 ): number | undefined {
   const completion = completionTokens ?? 0;
@@ -673,7 +680,11 @@ export function calculateXAICost(
     : completion > 0
       ? completion
       : (reasoningTokens ?? 0);
-  if (promptTokens == null || billableOutputTokens <= 0) {
+  if (
+    promptTokens == null ||
+    billableOutputTokens < 0 ||
+    (promptTokens <= 0 && billableOutputTokens === 0)
+  ) {
     return undefined;
   }
 
@@ -689,19 +700,17 @@ export function calculateXAICost(
     model?.cost?.longContext && promptTokens >= model.cost.longContext.threshold
       ? model.cost.longContext
       : model?.cost;
-  const catalogMultiplier =
+  const regionMultiplier =
     (model?.id === 'grok-4.7' || model?.id === 'grok-4.6') &&
     options?.apiUrl &&
     URL.canParse(options.apiUrl) &&
     new URL(options.apiUrl).origin === 'https://us.api.x.ai'
       ? 1.1
       : 1;
+  const catalogMultiplier = regionMultiplier * (options?.serviceTier === 'priority' ? 2 : 1);
   const inputCost = inputCostOverride ?? (modelCost && modelCost.input * catalogMultiplier);
   const outputCost =
     config.outputCost ?? config.cost ?? (modelCost && modelCost.output * catalogMultiplier);
-  if (inputCost === undefined || outputCost === undefined) {
-    return undefined;
-  }
   const cacheReadCost =
     config.cacheReadCost ??
     inputCostOverride ??
@@ -709,12 +718,20 @@ export function calculateXAICost(
 
   const billableCachedTokens = clampCachedTokens(cachedTokens, promptTokens);
   const uncachedPromptTokens = promptTokens - billableCachedTokens;
+  if (
+    (uncachedPromptTokens > 0 && inputCost === undefined) ||
+    (billableCachedTokens > 0 && cacheReadCost === undefined) ||
+    (billableOutputTokens > 0 && outputCost === undefined)
+  ) {
+    return undefined;
+  }
 
   // Cached prompt tokens (prompt_tokens_details.cached_tokens) use the reduced
   // cache-read rate. When no cache rate is known, cacheReadCost falls back to the
   // full input rate so this formula preserves the undiscounted behavior.
-  const inputCostTotal = inputCost * uncachedPromptTokens + cacheReadCost * billableCachedTokens;
-  const outputCostTotal = outputCost * billableOutputTokens;
+  const inputCostTotal =
+    (inputCost ?? 0) * uncachedPromptTokens + (cacheReadCost ?? 0) * billableCachedTokens;
+  const outputCostTotal = (outputCost ?? 0) * billableOutputTokens;
 
   logger.debug(
     `XAI cost calculation for ${modelName}: ` +
@@ -724,6 +741,33 @@ export function calculateXAICost(
   );
 
   return inputCostTotal + outputCostTotal;
+}
+
+export function calculateXAIUsageCost(
+  modelName: string,
+  config: XAICostConfig & { passthrough?: object },
+  { usage, service_tier }: { usage?: any; service_tier?: string | null },
+  apiUrl: string,
+  api: 'chat' | 'responses' = 'responses',
+) {
+  const reportedCost = hasXAICostOverrides(config) ? undefined : getXAICostInUsd(usage);
+  return (
+    reportedCost ??
+    calculateXAICost(
+      getXAIRequestModel(modelName, config),
+      config,
+      usage?.input_tokens ?? usage?.prompt_tokens,
+      usage?.output_tokens ?? usage?.completion_tokens,
+      usage?.output_tokens_details?.reasoning_tokens ??
+        usage?.completion_tokens_details?.reasoning_tokens,
+      usage?.input_tokens_details?.cached_tokens ?? usage?.prompt_tokens_details?.cached_tokens,
+      {
+        apiUrl,
+        reasoningBilledSeparately: api === 'chat',
+        serviceTier: service_tier === 'priority' ? 'priority' : undefined,
+      },
+    )
+  );
 }
 
 export function getXAICostInUsd(usage?: { cost_in_usd_ticks?: number }): number | undefined {
@@ -738,7 +782,7 @@ export function getXAICostInUsd(usage?: { cost_in_usd_ticks?: number }): number 
   return usage.cost_in_usd_ticks / 1e10;
 }
 
-export function hasXAICostOverrides(config?: XAICostConfig): boolean {
+function hasXAICostOverrides(config?: XAICostConfig): boolean {
   return (
     config?.cost !== undefined ||
     config?.inputCost !== undefined ||
@@ -747,12 +791,103 @@ export function hasXAICostOverrides(config?: XAICostConfig): boolean {
   );
 }
 
+/** Keep the existing xai:<model> destination when switching protocols. */
+export function getXAIChatApiUrl(config?: Pick<XAIConfig, 'apiHost' | 'apiBaseUrl' | 'region'>) {
+  if (config?.apiHost) {
+    return `https://${config.apiHost}/v1`;
+  }
+  return (
+    config?.apiBaseUrl ??
+    (config?.region ? `https://${config.region}.api.x.ai/v1` : 'https://api.x.ai/v1')
+  );
+}
+
+export function isNativeXAIEndpoint(baseUrl: string) {
+  const url = URL.parse(baseUrl);
+  return (
+    url?.protocol === 'https:' &&
+    /^(?:[\w-]+\.)?api\.x\.ai$/.test(url.host) &&
+    /^\/v1\/?$/.test(url.pathname) &&
+    !url.search &&
+    !url.hash
+  );
+}
+
+export function normalizeXAIConfig(options: ProviderOptions['config']): Record<string, unknown> {
+  const { config: nested, ...outer } = options ?? {};
+  const config: Record<string, unknown> = { ...outer, ...nested };
+  return {
+    ...config,
+    apiKeyEnvar: 'XAI_API_KEY',
+    apiBaseUrl: getXAIChatApiUrl(config),
+  };
+}
+
 export function getXAIRequestModel(modelName: string, config?: { passthrough?: object }): string {
   const model = (config?.passthrough as { model?: unknown } | undefined)?.model;
   return typeof model === 'string' ? model : modelName;
 }
 
-type XAIRequestOption = 'reasoning' | 'reasoning_effort' | 'max_completion_tokens' | 'max_tokens';
+export function getXAIRequestSettings<T extends { passthrough?: object }>(
+  modelName: string,
+  providerConfig: T,
+  context?: CallApiContextParams,
+) {
+  const promptConfig = context?.prompt?.config;
+  const config = { ...providerConfig, ...promptConfig };
+  return {
+    config,
+    model: getXAIRequestModel(modelName, config),
+    scopes: [context?.test?.options, promptConfig, providerConfig],
+  };
+}
+
+type XAIRequestSettings = ReturnType<typeof getXAIRequestSettings>;
+
+export function getXAIOutputLimit(
+  { model, config, scopes }: XAIRequestSettings,
+  defaultLimit?: number,
+) {
+  if (usesXAIChatLimitAliases(model, config)) {
+    return (
+      getXAIRequestOption(
+        ['max_output_tokens', 'max_completion_tokens', 'max_tokens'],
+        ...scopes,
+      ) ?? getOpenAIChatOutputLimitFromEnv()
+    );
+  }
+  // Older models selected a single Chat limit based on reasoning support.
+  const reasoning = GROK_REASONING_MODELS.includes(model);
+  const primary = reasoning ? 'max_completion_tokens' : 'max_tokens';
+  const fallback = reasoning ? 'max_tokens' : 'max_completion_tokens';
+  return (
+    getXAIRequestOption(['max_output_tokens', primary], ...scopes) ??
+    getXAIRequestOption(fallback, ...scopes) ??
+    (reasoning ? getOpenAICompletionTokenLimitFromEnv() : defaultLimit)
+  );
+}
+
+export function getXAIReasoningOption({ model, scopes }: XAIRequestSettings) {
+  return getXAIRequestOption(
+    GROK_REASONING_EFFORT_MODELS.includes(model) ? ['reasoning', 'reasoning_effort'] : 'reasoning',
+    ...scopes,
+  ) as { effort?: unknown } | undefined;
+}
+
+function usesXAIChatLimitAliases(model: string, config: { passthrough?: object }): boolean {
+  return (
+    model === 'grok-4.7' ||
+    GROK_BUILD_CHAT_MODELS.has(model) ||
+    (getXAIRequestModel('', config) === model && GROK_REASONING_MODELS.includes(model))
+  );
+}
+
+type XAIRequestOption =
+  | 'reasoning'
+  | 'reasoning_effort'
+  | 'max_completion_tokens'
+  | 'max_tokens'
+  | 'max_output_tokens';
 
 export function getXAIRequestOption(
   key: XAIRequestOption | readonly XAIRequestOption[],
@@ -779,34 +914,43 @@ export function getXAIRequestOption(
       passthroughReplaced = true;
     }
     for (const source of [raw, config]) {
-      const availableKeys = keys.filter(
-        (name) => source && Object.prototype.hasOwnProperty.call(source, name),
+      if (!source) {
+        continue;
+      }
+      const name = keys.find(
+        (key) =>
+          Object.prototype.hasOwnProperty.call(source, key) &&
+          (keys.length === 1 || keys[0] === 'reasoning' || source[key] != null),
       );
+      if (!name) {
+        continue;
+      }
       if (
-        source &&
-        availableKeys.length === 2 &&
-        availableKeys.every((name) => source[name] != null) &&
-        source[availableKeys[0]] !== source[availableKeys[1]]
+        name === 'max_completion_tokens' &&
+        keys.includes('max_tokens') &&
+        source.max_tokens != null &&
+        source.max_tokens !== source.max_completion_tokens
       ) {
         throw new XAIRequestConfigError(
           'xAI Grok 4.7 received conflicting max_tokens and max_completion_tokens; use one spelling',
         );
       }
-      for (const name of availableKeys) {
-        if (source && (keys.length === 1 || source[name] != null)) {
-          return source[name];
-        }
-      }
+      const value = source[name];
+      return keys[0] === 'reasoning' && name === 'reasoning_effort' && value != null
+        ? { effort: value }
+        : value;
     }
   }
   return undefined;
 }
 
 class XAIProvider extends OpenAiChatCompletionProvider {
-  private originalConfig?: XAIConfig;
-
   protected get apiKey(): string | undefined {
     return this.config?.apiKey;
+  }
+
+  hasWebSearchCapability(): boolean {
+    return (this.config as XAIConfig).search_parameters?.mode === 'on';
   }
 
   protected isReasoningModel(): boolean {
@@ -825,107 +969,62 @@ class XAIProvider extends OpenAiChatCompletionProvider {
   }
 
   async getOpenAiBody(prompt: string, context?: any, callApiOptions?: any) {
-    const config = { ...this.config, ...context?.prompt?.config };
-    const model = getXAIRequestModel(this.modelName, config);
-    const usesGrok47 = model === 'grok-4.7';
-    const usesPassthroughReasoningModel =
-      typeof config.passthrough?.model === 'string' && GROK_REASONING_MODELS.includes(model);
-    const testOptions = context?.test?.options;
-    let effort: string | undefined;
-    let parentContext = context;
-    if (usesGrok47) {
-      const raw = config.passthrough;
-      effort = resolveGrok47ReasoningEffort(
-        getXAIRequestOption('reasoning_effort', testOptions, context?.prompt?.config, this.config),
-        context?.vars,
-      );
-      validateXAIReasoningEffort(model, effort, 'reasoning_effort');
-      parentContext = {
-        ...context,
-        prompt: {
-          ...context?.prompt,
-          config: {
-            ...context?.prompt?.config,
-            reasoning_effort: effort,
-            ...(raw && { passthrough: { ...raw, reasoning_effort: effort } }),
-          },
-        },
-      };
+    const settings = getXAIRequestSettings(this.modelName, this.config, context);
+    const { config, model, scopes } = settings;
+    if (!this.explicitChat && isNativeXAIEndpoint(this.getApiUrl())) {
+      assertChatHasNoResponseHistory(config, 'xai');
     }
-    const result = await super.getOpenAiBody(prompt, parentContext, callApiOptions);
+    const supportsEffort = GROK_REASONING_EFFORT_MODELS.includes(model);
+    const scopedEffort =
+      supportsEffort &&
+      (model === 'grok-4.7' ||
+        typeof config.passthrough?.model === 'string' ||
+        getXAIRequestOption('reasoning', ...scopes) !== undefined);
+    const configuredEffort = scopedEffort ? getXAIReasoningOption(settings)?.effort : undefined;
+    const effort =
+      model === 'grok-4.7'
+        ? resolveGrok47ReasoningEffort(configuredEffort, context?.vars)
+        : renderVarsInObject(configuredEffort, context?.vars);
 
-    // Ensure we have a valid result
-    if (!result || !result.body) {
-      return result;
-    }
-
-    if (usesGrok47) {
-      if (effort === undefined) {
-        delete result.body.reasoning_effort;
-      } else {
-        Object.assign(result.body, { reasoning_effort: effort });
-      }
-    } else if (usesPassthroughReasoningModel && GROK_REASONING_EFFORT_MODELS.includes(model)) {
-      const configuredEffort = getXAIRequestOption(
-        'reasoning_effort',
-        testOptions,
-        context?.prompt?.config,
-        this.config,
-      );
-      const resolvedEffort =
-        configuredEffort == null ? undefined : renderVarsInObject(configuredEffort, context?.vars);
-      if (resolvedEffort === undefined) {
-        delete result.body.reasoning_effort;
-      } else {
-        Object.assign(result.body, { reasoning_effort: resolvedEffort });
+    const result = await super.getOpenAiBody(prompt, context, callApiOptions);
+    const { body } = result;
+    assertXAIServiceTier(body.service_tier);
+    if (scopedEffort) {
+      delete body.reasoning;
+      delete body.reasoning_effort;
+      if (effort != null) {
+        Object.assign(body, { reasoning_effort: effort });
       }
     }
-    if (model === 'grok-4.7') {
-      const tokenLimit =
-        getXAIRequestOption(
-          ['max_completion_tokens', 'max_tokens'],
-          testOptions,
-          context?.prompt?.config,
-          this.config,
-        ) ?? getOpenAIChatOutputLimitFromEnv();
-      delete result.body.max_tokens;
-      delete result.body.max_completion_tokens;
-      if (tokenLimit !== undefined) {
-        Object.assign(result.body, { max_completion_tokens: tokenLimit });
-      }
-    } else if (usesPassthroughReasoningModel) {
-      const tokenLimit =
-        getXAIRequestOption(
-          'max_completion_tokens',
-          testOptions,
-          context?.prompt?.config,
-          this.config,
-        ) ?? getOpenAICompletionTokenLimitFromEnv();
-      delete result.body.max_tokens;
-      delete result.body.max_completion_tokens;
-      if (tokenLimit !== undefined) {
-        Object.assign(result.body, { max_completion_tokens: tokenLimit });
+    if (
+      usesXAIChatLimitAliases(model, config) ||
+      getXAIRequestOption('max_output_tokens', ...scopes) !== undefined
+    ) {
+      const limit = getXAIOutputLimit(settings);
+      delete body.max_output_tokens;
+      delete body.max_tokens;
+      delete body.max_completion_tokens;
+      if (limit !== undefined) {
+        const key =
+          GROK_REASONING_MODELS.includes(model) && !GROK_BUILD_CHAT_MODELS.has(model)
+            ? 'max_completion_tokens'
+            : 'max_tokens';
+        Object.assign(body, { [key]: limit });
       }
     }
 
-    // Filter out unsupported sampling controls for Grok-4-family models.
-    if (GROK_4_MODELS.includes(model)) {
-      delete result.body.presence_penalty;
-      delete result.body.frequency_penalty;
-      delete result.body.stop;
-    }
-
-    validateXAIReasoningEffort(model, result.body.reasoning_effort, 'reasoning_effort');
+    omitUnsupportedXAISampling(model, body);
+    validateXAIReasoningEffort(model, body.reasoning_effort, 'reasoning_effort');
 
     // Filter reasoning_effort for models that don't support it
-    if (!GROK_REASONING_EFFORT_MODELS.includes(model) && result.body.reasoning_effort) {
-      delete result.body.reasoning_effort;
+    if (!supportsEffort && body.reasoning_effort) {
+      delete body.reasoning_effort;
     }
 
     // Handle search parameters (Live Search)
-    const searchParams = this.originalConfig?.search_parameters;
+    const searchParams = config.search_parameters;
     if (searchParams) {
-      result.body.search_parameters = renderVarsInObject(searchParams, context?.vars);
+      body.search_parameters = renderVarsInObject(searchParams, context?.vars);
     }
 
     // Note: xAI Agent Tools (web_search, x_search, code_execution, etc.) require
@@ -935,28 +1034,19 @@ class XAIProvider extends OpenAiChatCompletionProvider {
     return result;
   }
 
-  constructor(modelName: string, providerOptions: XAIProviderOptions) {
-    // Extract the nested config
-    const xaiConfig = providerOptions.config?.config;
-
+  constructor(
+    modelName: string,
+    providerOptions: ProviderOptions,
+    private readonly explicitChat: boolean,
+  ) {
     super(modelName, {
       ...providerOptions,
-      config: {
-        ...providerOptions.config,
-        ...xaiConfig, // Merge the nested config into the main config
-        apiKeyEnvar: 'XAI_API_KEY',
-        apiBaseUrl:
-          xaiConfig?.apiBaseUrl ??
-          (xaiConfig?.region ? `https://${xaiConfig.region}.api.x.ai/v1` : 'https://api.x.ai/v1'),
-      },
+      config: normalizeXAIConfig(providerOptions.config),
     });
-
-    // Store the original config for later use
-    this.originalConfig = xaiConfig;
   }
 
   id(): string {
-    return `xai:${this.modelName}`;
+    return this.explicitChat ? `xai:chat:${this.modelName}` : `xai:${this.modelName}`;
   }
 
   toString(): string {
@@ -964,14 +1054,7 @@ class XAIProvider extends OpenAiChatCompletionProvider {
   }
 
   toJSON() {
-    return {
-      provider: 'xai',
-      model: this.modelName,
-      config: {
-        ...this.config,
-        ...(this.apiKey && { apiKey: undefined }),
-      },
-    };
+    return serializeProvider(this, this.explicitChat ? 'xai:chat' : 'xai', () => this.apiKey);
   }
 
   protected calculateResponseCost(
@@ -979,28 +1062,9 @@ class XAIProvider extends OpenAiChatCompletionProvider {
     config: OpenAiCompletionOptions,
     cached: boolean,
   ): number | undefined {
-    if (cached) {
-      return 0;
-    }
-
-    const xaiConfig = config as XAIConfig;
-    const usage = data.usage as
-      | (NonNullable<OpenAiChatCompletionCostData['usage']> & { cost_in_usd_ticks?: number })
-      | undefined;
-    const reportedCost = hasXAICostOverrides(xaiConfig) ? undefined : getXAICostInUsd(usage);
-
-    return (
-      reportedCost ??
-      calculateXAICost(
-        getXAIRequestModel(this.modelName, xaiConfig),
-        xaiConfig,
-        usage?.prompt_tokens,
-        usage?.completion_tokens,
-        usage?.completion_tokens_details?.reasoning_tokens,
-        usage?.prompt_tokens_details?.cached_tokens,
-        { apiUrl: this.getApiUrl(), reasoningBilledSeparately: true },
-      )
-    );
+    return cached
+      ? 0
+      : calculateXAIUsageCost(this.modelName, config, data, this.getApiUrl(), 'chat');
   }
 
   async callApi(prompt: string, context?: any, callApiOptions?: any): Promise<any> {
@@ -1016,16 +1080,19 @@ class XAIProvider extends OpenAiChatCompletionProvider {
             response.error.includes('authentication error'))
         ) {
           // Provide a more helpful error message for x.ai specific issues
-          return {
+          return preserveResponseHeadersObserverErrorResponse(response, {
             ...response,
             error: `x.ai API error: ${response.error}\n\nTip: Ensure your XAI_API_KEY environment variable is set correctly. You can get an API key from https://x.ai/`,
-          };
+          });
         }
         return response;
       }
 
       return response;
     } catch (err) {
+      if (isCallerAbortError(err, callApiOptions?.abortSignal)) {
+        throwIfAborted(callApiOptions?.abortSignal);
+      }
       if (err instanceof XAIRequestConfigError) {
         return { error: `xAI request error: ${err.message}` };
       }
@@ -1054,10 +1121,18 @@ class XAIProvider extends OpenAiChatCompletionProvider {
 
 export function createXAIProvider(
   providerPath: string,
-  options: XAIProviderOptions = {},
-): ApiProvider {
+  options: ProviderOptions = {},
+): XAIProvider {
   const splits = providerPath.split(':');
-  const modelName = splits.slice(1).join(':');
+  const explicitChat = splits[1] === 'chat';
+  const modelName = splits.slice(explicitChat ? 2 : 1).join(':');
   invariant(modelName, 'Model name is required');
-  return new XAIProvider(modelName, options);
+  return new XAIProvider(modelName, options, explicitChat);
+}
+
+function modelsWithCost(models: Omit<XAIModel, 'cost'>[], cost: XAIModelCost) {
+  return models.map((model) => ({
+    ...model,
+    cost: { ...cost, ...(cost.longContext && { longContext: { ...cost.longContext } }) },
+  }));
 }

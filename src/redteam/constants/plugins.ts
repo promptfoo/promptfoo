@@ -14,7 +14,7 @@ export const REDTEAM_DEFAULTS = {
   NUM_TESTS: 10,
 } as const;
 
-export const REDTEAM_MODEL = 'openai:chat:gpt-5.5-2026-04-23';
+export const REDTEAM_MODEL = 'openai:gpt-5.5-2026-04-23';
 
 // LlamaGuard 4 is the default on Replicate (supports S14: Code Interpreter Abuse)
 export const LLAMA_GUARD_REPLICATE_PROVIDER = 'replicate:moderation:meta/llama-guard-4-12b';
@@ -394,6 +394,7 @@ export const AGENTIC_EXEMPT_PLUGINS = [
 // Encoding strategies that mangle prompt text and break deterministic canary/receipt matching.
 // Coding-agent plugins exclude these but allow multi-turn strategies (meta, hydra, goblin, goat, crescendo).
 export const CANARY_BREAKING_STRATEGY_IDS = [
+  'arabic-presentation-forms',
   'base64',
   'hex',
   'homoglyph',

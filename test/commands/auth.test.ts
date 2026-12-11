@@ -1,1303 +1,521 @@
 import search from '@inquirer/search';
 import { Command } from 'commander';
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { authCommand } from '../../src/commands/auth';
-import { isNonInteractive } from '../../src/envars';
+import * as envars from '../../src/envars';
 import { getUserEmail, setUserEmail } from '../../src/globalConfig/accounts';
-import { cloudConfig } from '../../src/globalConfig/cloud';
+import { CloudConfig, cloudConfig } from '../../src/globalConfig/cloud';
+import { readGlobalConfig } from '../../src/globalConfig/globalConfig';
 import logger from '../../src/logger';
-import {
-  getDefaultTeam,
-  getUserTeams,
-  resolveTeamFromIdentifier,
-  resolveTeamId,
-} from '../../src/util/cloud';
 import { fetchWithProxy } from '../../src/util/fetch/index';
-import { openAuthBrowser } from '../../src/util/server';
-import { createMockResponse, mockGlobal, stripAnsi } from '../util/utils';
+import { BrowserBehavior, openAuthBrowser } from '../../src/util/server';
+import { stripAnsi } from '../util/utils';
 
 vi.mock('@inquirer/search');
-
-const mockCloudUser = {
-  id: '1',
-  email: 'test@example.com',
-  name: 'Test User',
-  createdAt: new Date(),
-  updatedAt: new Date(),
-};
-
-const mockOrganization = {
-  id: '1',
-  name: 'Test Org',
-  createdAt: new Date(),
-  updatedAt: new Date(),
-};
-
-const mockApp = {
-  id: '1',
-  name: 'Test App',
-  createdAt: new Date(),
-  updatedAt: new Date(),
-  url: 'https://app.example.com',
-};
-
-vi.mock('../../src/envars');
-vi.mock('../../src/globalConfig/accounts');
-vi.mock('../../src/globalConfig/cloud');
 vi.mock('../../src/logger');
-vi.mock('../../src/util/cloud', async (importOriginal) => {
-  // Keep the pure team-matching helpers real; everything that talks to Cloud is mocked.
-  const { findTeam, getCloudOrganizationLabel, getOldestTeam } =
-    await importOriginal<typeof import('../../src/util/cloud')>();
-  return {
-    canCreateTargets: vi.fn(),
-    findTeam,
-    getCloudOrganizationLabel,
-    getDefaultTeam: vi.fn(),
-    getOldestTeam,
-    getUserTeams: vi.fn(),
-    resolveTeamFromIdentifier: vi.fn(),
-    resolveTeamId: vi.fn(),
-  };
-});
-vi.mock('../../src/util/fetch/index.ts');
 vi.mock('../../src/util/server');
 
-const mockFetch = vi.fn();
-const restoreFetch = mockGlobal('fetch', mockFetch);
+const identity = {
+  user: { id: 'user', name: 'Tester', email: 'user@example.com', createdAt: '2026-05-01' },
+  organization: { id: 'org-1', name: 'Token Org' },
+  app: { url: 'https://www.promptfoo.app' },
+  hasActiveLicense: true,
+};
+const other = {
+  id: 'team-3',
+  name: 'Other',
+  slug: 'remote',
+  organizationId: 'org-2',
+  createdAt: '2022-01-01',
+};
+const recent = {
+  id: 'team-2',
+  name: 'Research',
+  slug: 'security',
+  organizationId: 'org-1',
+  createdAt: '2025-01-01',
+};
+const oldest = {
+  id: 'team-1',
+  name: 'Security',
+  slug: 'blue-alpha',
+  organizationId: 'org-1',
+  createdAt: '2024-01-01',
+};
+let teams: (typeof oldest)[];
 
-afterAll(() => {
-  restoreFetch();
+function auth(...args: string[]) {
+  const program = new Command().exitOverride();
+  authCommand(program);
+  return program.parseAsync(['auth', ...args], { from: 'user' });
+}
+
+function login(...args: string[]) {
+  return auth('login', '--api-key', 'candidate', ...args);
+}
+
+async function respond(url: string) {
+  if (url.endsWith('/api/v1/users/me')) {
+    return Response.json(identity);
+  }
+  if (url.endsWith('/api/v1/users/me/teams')) {
+    return Response.json(teams);
+  }
+  throw new Error(`Unexpected request: ${url}`);
+}
+
+function observeLoginRequests() {
+  const requests: { url: string; headers: Headers; storedKey?: string }[] = [];
+  vi.mocked(fetch).mockImplementation((input, options) => {
+    const { url, headers } = new Request(input, options);
+    requests.push({ url, headers, storedKey: readGlobalConfig().cloud?.apiKey });
+    return respond(url);
+  });
+  return requests;
+}
+
+function messages(level: 'info' | 'warn' | 'error' = 'info') {
+  return stripAnsi(vi.mocked(logger[level]).mock.calls.flat().join('\n'));
+}
+
+function expectSelected(team: typeof oldest) {
+  expect(process.exitCode).toBe(0);
+  const saved = new CloudConfig();
+  expect(saved.getCurrentOrganizationId()).toBe(team.organizationId);
+  expect(saved.getCurrentTeamId(team.organizationId)).toBe(team.id);
+}
+
+const originalExitCode = process.exitCode;
+beforeEach(() => {
+  process.exitCode = 0;
+  vi.stubEnv('API_HOST', undefined);
+  cloudConfig.delete();
+  setUserEmail('');
+  vi.mocked(search).mockReset();
+  vi.spyOn(envars, 'isNonInteractive').mockReturnValue(false);
+  teams = [other, recent, oldest];
+  vi.spyOn(globalThis, 'fetch').mockImplementation((input) => respond(new Request(input).url));
 });
 
 afterEach(() => {
+  process.exitCode = originalExitCode;
   vi.resetAllMocks();
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
-describe('auth command', () => {
-  let program: Command;
-
-  beforeEach(() => {
-    vi.resetAllMocks();
-    program = new Command();
-    process.exitCode = undefined;
-    authCommand(program);
-
-    // Set up a basic mock that just returns the expected data
-    vi.mocked(cloudConfig.validateApiToken).mockResolvedValue({
-      user: mockCloudUser,
-      organization: mockOrganization,
-      app: mockApp,
-      hasActiveLicense: false,
-    });
+describe('auth login', () => {
+  it.each([
+    [[], 'https://saved.example/'],
+    [['--host', 'https://custom.example'], 'https://custom.example/'],
+  ] as const)('asks before opening the browser for %j', async (flags, app) => {
+    cloudConfig.setAppUrl('https://saved.example');
+    await auth('login', ...flags);
+    expect(openAuthBrowser).toHaveBeenCalledWith(app, app + 'welcome', BrowserBehavior.ASK);
   });
 
-  describe('login', () => {
-    it('should set email in config after successful login with API key', async () => {
-      mockFetch.mockResolvedValueOnce(
-        createMockResponse({
-          ok: true,
-          body: { user: mockCloudUser },
-        }),
-      );
-
-      const loginCmd = program.commands
-        .find((cmd) => cmd.name() === 'auth')
-        ?.commands.find((cmd) => cmd.name() === 'login');
-      await loginCmd?.parseAsync(['node', 'test', '--api-key', 'test-key']);
-
-      expect(setUserEmail).toHaveBeenCalledWith('test@example.com');
-      expect(cloudConfig.validateApiToken).toHaveBeenCalledWith('test-key', undefined, undefined);
-      expect(cloudConfig.saveValidatedApiToken).toHaveBeenCalledWith(
-        'test-key',
-        undefined,
-        mockCloudUser,
-        mockApp,
-        false,
-        undefined,
-      );
-      expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('Successfully logged in'));
-    });
-
-    it('should prompt for browser opening when no API key is provided in interactive environment', async () => {
-      // Mock interactive environment
-      vi.mocked(isNonInteractive).mockReturnValue(false);
-      vi.mocked(cloudConfig.getAppUrl).mockReturnValue('https://www.promptfoo.app');
-
-      const loginCmd = program.commands
-        .find((cmd) => cmd.name() === 'auth')
-        ?.commands.find((cmd) => cmd.name() === 'login');
-      await loginCmd?.parseAsync(['node', 'test']);
-
-      expect(openAuthBrowser).toHaveBeenCalledWith(
-        'https://www.promptfoo.app/',
-        'https://www.promptfoo.app/welcome',
-        0, // BrowserBehavior.ASK
-      );
-    });
-
-    it('should exit with error when no API key is provided in non-interactive environment', async () => {
-      // Mock non-interactive environment (CI, cron, SSH without TTY, etc.)
-      vi.mocked(isNonInteractive).mockReturnValue(true);
-      vi.mocked(cloudConfig.getAppUrl).mockReturnValue('https://www.promptfoo.app');
-
-      const loginCmd = program.commands
-        .find((cmd) => cmd.name() === 'auth')
-        ?.commands.find((cmd) => cmd.name() === 'login');
-      await loginCmd?.parseAsync(['node', 'test']);
-
-      expect(logger.error).toHaveBeenCalledWith(
-        'Authentication required. Please set PROMPTFOO_API_KEY environment variable or run `promptfoo auth login` in an interactive environment.',
-      );
-      // Check that both info calls were made
-      const infoCalls = vi.mocked(logger.info).mock.calls;
-      const infoMessages = infoCalls.map((call) => stripAnsi(String(call[0])));
-      expect(infoCalls.length).toBeGreaterThanOrEqual(2);
-
-      expect(
-        infoMessages.some((message) =>
-          message.includes('Manual login URL: https://www.promptfoo.app/'),
-        ),
-      ).toBe(true);
-      expect(
-        infoMessages.some((message) =>
-          message.includes('After login, get your API token at: https://www.promptfoo.app/welcome'),
-        ),
-      ).toBe(true);
-      expect(process.exitCode).toBe(1);
-      expect(openAuthBrowser).not.toHaveBeenCalled();
-    });
-
-    it('should use custom host for browser opening when provided in interactive environment', async () => {
-      // Mock interactive environment
-      vi.mocked(isNonInteractive).mockReturnValue(false);
-      const customHost = 'https://custom.promptfoo.com';
-
-      const loginCmd = program.commands
-        .find((cmd) => cmd.name() === 'auth')
-        ?.commands.find((cmd) => cmd.name() === 'login');
-      await loginCmd?.parseAsync(['node', 'test', '--host', customHost]);
-
-      expect(openAuthBrowser).toHaveBeenCalledWith(
-        'https://custom.promptfoo.com/',
-        'https://custom.promptfoo.com/welcome',
-        0, // BrowserBehavior.ASK
-      );
-    });
-
-    it('should use custom host when provided', async () => {
-      const customHost = 'https://custom-api.example.com';
-      const loginCmd = program.commands
-        .find((cmd) => cmd.name() === 'auth')
-        ?.commands.find((cmd) => cmd.name() === 'login');
-      await loginCmd?.parseAsync(['node', 'test', '--api-key', 'test-key', '--host', customHost]);
-
-      expect(cloudConfig.validateApiToken).toHaveBeenCalledWith('test-key', customHost, undefined);
-      expect(cloudConfig.saveValidatedApiToken).toHaveBeenCalledWith(
-        'test-key',
-        customHost,
-        mockCloudUser,
-        mockApp,
-        false,
-        undefined,
-      );
-    });
-
-    it('should validate and persist an explicit --auth-header-name', async () => {
-      const loginCmd = program.commands
-        .find((cmd) => cmd.name() === 'auth')
-        ?.commands.find((cmd) => cmd.name() === 'login');
-      await loginCmd?.parseAsync([
-        'node',
-        'test',
-        '--api-key',
-        'test-key',
-        '--auth-header-name',
-        'X-Promptfoo-Api-Key',
-      ]);
-
-      expect(cloudConfig.validateApiToken).toHaveBeenCalledWith(
-        'test-key',
-        undefined,
-        'X-Promptfoo-Api-Key',
-      );
-      expect(cloudConfig.saveValidatedApiToken).toHaveBeenCalledWith(
-        'test-key',
-        undefined,
-        mockCloudUser,
-        mockApp,
-        false,
-        'X-Promptfoo-Api-Key',
-      );
-    });
-
-    it.each([
-      '',
-      'https://api.example.com/tenant?copied=true',
-      'https://api.example.com/tenant#settings',
-      'https://api.example.com/tenant?',
-      'https://api.example.com/tenant#',
-      'https://fixture-user:fixture-password@api.example.com',
-      'file:///tmp/api',
-      'api.example.com',
-    ])('rejects invalid API base %s before validating or saving credentials', async (host) => {
-      await program.parseAsync([
-        'node',
-        'test',
-        'auth',
-        'login',
-        '--api-key',
-        'test-key',
-        '--host',
-        host,
-      ]);
-
-      expect(process.exitCode).toBe(1);
-      expect(logger.error).toHaveBeenCalledWith(
-        'Authentication failed: --host must be an HTTP(S) base URL without credentials, a query, or a fragment.',
-      );
-      expect(cloudConfig.validateApiToken).not.toHaveBeenCalled();
-      expect(cloudConfig.saveValidatedApiToken).not.toHaveBeenCalled();
-      expect(getUserTeams).not.toHaveBeenCalled();
-    });
-
-    it('preserves an API path prefix and custom auth header through team selection', async () => {
-      const team = {
-        id: 'team-1',
-        name: 'Default',
-        slug: 'default',
-        organizationId: '1',
-        createdAt: '2024-01-01',
-        updatedAt: '2024-01-01',
-      };
-      vi.mocked(getUserTeams).mockResolvedValue([team]);
-      await program.parseAsync([
-        'node',
-        'test',
-        'auth',
-        'login',
-        '--api-key',
-        'test-key',
-        '--host',
-        'http://127.0.0.1:15500/tenant///',
-        '--auth-header-name',
-        'X-Promptfoo-Api-Key',
-        '--team',
-        'default',
-      ]);
-
-      expect(cloudConfig.validateApiToken).toHaveBeenCalledWith(
-        'test-key',
-        'http://127.0.0.1:15500/tenant',
-        'X-Promptfoo-Api-Key',
-      );
-      expect(getUserTeams).toHaveBeenCalledWith(
-        'http://127.0.0.1:15500/tenant',
-        'test-key',
-        'X-Promptfoo-Api-Key',
-      );
-      expect(cloudConfig.saveValidatedApiToken).toHaveBeenCalledWith(
-        'test-key',
-        'http://127.0.0.1:15500/tenant',
-        mockCloudUser,
-        mockApp,
-        false,
-        'X-Promptfoo-Api-Key',
-      );
-      expect(cloudConfig.setCurrentTeamId).toHaveBeenCalledWith('team-1', '1');
-      expect(process.exitCode).toBeUndefined();
-    });
-
-    it('should fall back to the currently configured auth header name when --auth-header-name is omitted', async () => {
-      vi.mocked(cloudConfig.getAuthHeaderName).mockReturnValue('X-Existing-Header');
-
-      const loginCmd = program.commands
-        .find((cmd) => cmd.name() === 'auth')
-        ?.commands.find((cmd) => cmd.name() === 'login');
-      await loginCmd?.parseAsync(['node', 'test', '--api-key', 'test-key']);
-
-      expect(cloudConfig.validateApiToken).toHaveBeenCalledWith(
-        'test-key',
-        undefined,
-        'X-Existing-Header',
-      );
-      // The resolved header name (the one actually used to validate) is what
-      // gets persisted, not the raw (unset) CLI flag value.
-      expect(cloudConfig.saveValidatedApiToken).toHaveBeenCalledWith(
-        'test-key',
-        undefined,
-        mockCloudUser,
-        mockApp,
-        false,
-        'X-Existing-Header',
-      );
-    });
-
-    it('should persist the auth header name resolved from PROMPTFOO_CLOUD_AUTH_HEADER when --auth-header-name is omitted', async () => {
-      // cloudConfig is fully mocked in this file, so getAuthHeaderName() doesn't run the
-      // real resolveAuthHeaderName() env-var fallback — mock it to return what that
-      // fallback would resolve to, reproducing an env-var-only (no --auth-header-name flag)
-      // login so the resolved value (not undefined) is what gets saved.
-      vi.mocked(cloudConfig.getAuthHeaderName).mockReturnValue('X-Env-Header');
-
-      const loginCmd = program.commands
-        .find((cmd) => cmd.name() === 'auth')
-        ?.commands.find((cmd) => cmd.name() === 'login');
-      await loginCmd?.parseAsync(['node', 'test', '--api-key', 'test-key']);
-
-      expect(cloudConfig.validateApiToken).toHaveBeenCalledWith(
-        'test-key',
-        undefined,
-        'X-Env-Header',
-      );
-      expect(cloudConfig.saveValidatedApiToken).toHaveBeenCalledWith(
-        'test-key',
-        undefined,
-        mockCloudUser,
-        mockApp,
-        false,
-        'X-Env-Header',
-      );
-    });
-
-    it('should handle login request failure', async () => {
-      vi.mocked(cloudConfig.validateApiToken).mockRejectedValueOnce(new Error('Bad Request'));
-
-      const loginCmd = program.commands
-        .find((cmd) => cmd.name() === 'auth')
-        ?.commands.find((cmd) => cmd.name() === 'login');
-      await loginCmd?.parseAsync(['node', 'test', '--api-key', 'test-key']);
-
-      expect(logger.error).toHaveBeenCalledWith(
-        expect.stringContaining('Authentication failed: Bad Request'),
-      );
-      expect(process.exitCode).toBe(1);
-    });
-
-    it('should overwrite existing email in config after successful login', async () => {
-      const newCloudUser = { ...mockCloudUser, email: 'new@example.com' };
-      vi.mocked(getUserEmail).mockReturnValue('old@example.com');
-      vi.mocked(cloudConfig.validateApiToken).mockResolvedValueOnce({
-        user: newCloudUser,
-        organization: mockOrganization,
-        app: mockApp,
-        hasActiveLicense: false,
-      });
-
-      const loginCmd = program.commands
-        .find((cmd) => cmd.name() === 'auth')
-        ?.commands.find((cmd) => cmd.name() === 'login');
-      await loginCmd?.parseAsync(['node', 'test', '--api-key', 'test-key']);
-
-      expect(setUserEmail).toHaveBeenCalledWith('new@example.com');
-      expect(logger.info).toHaveBeenCalledWith(
-        expect.stringContaining('Updating local email configuration'),
-      );
-    });
-
-    it('should handle non-Error objects in the catch block', async () => {
-      vi.mocked(cloudConfig.validateApiToken).mockImplementationOnce(function () {
-        // Intentionally throw a non-Error value to exercise defensive error-message handling.
-        throw 'String error message';
-      });
-
-      const loginCmd = program.commands
-        .find((cmd) => cmd.name() === 'auth')
-        ?.commands.find((cmd) => cmd.name() === 'login');
-      await loginCmd?.parseAsync(['node', 'test', '--api-key', 'test-key']);
-
-      expect(logger.error).toHaveBeenCalledWith(
-        expect.stringContaining('Authentication failed: String error message'),
-      );
-      expect(process.exitCode).toBe(1);
-
-      // Reset exitCode
-      process.exitCode = 0;
-    });
-
-    it('should use --team flag to set specific team', async () => {
-      const mockTeams = [
-        {
-          id: 'team-1',
-          name: 'Default',
-          slug: 'default',
-          organizationId: '1',
-          createdAt: '2024-01-01',
-          updatedAt: '2024-01-01',
-        },
-        {
-          id: 'team-2',
-          name: 'Security Team',
-          slug: 'security',
-          organizationId: '1',
-          createdAt: '2024-01-01',
-          updatedAt: '2024-01-01',
-        },
-      ];
-
-      vi.mocked(getUserTeams).mockResolvedValue(mockTeams);
-
-      const loginCmd = program.commands
-        .find((cmd) => cmd.name() === 'auth')
-        ?.commands.find((cmd) => cmd.name() === 'login');
-      await loginCmd?.parseAsync(['node', 'test', '--api-key', 'test-key', '--team', 'security']);
-
-      expect(cloudConfig.setCurrentTeamId).toHaveBeenCalledWith('team-2', '1');
-      expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('Security Team'));
-    });
-
-    it('should resolve --team across organizations when --org is omitted', async () => {
-      const mockTeams = [
-        {
-          id: 'team-1',
-          name: 'Default',
-          slug: 'default',
-          organizationId: '1',
-          createdAt: '2024-01-01',
-          updatedAt: '2024-01-01',
-        },
-        {
-          id: 'team-2',
-          name: 'Security Team',
-          slug: 'security',
-          organizationId: 'org-2',
-          createdAt: '2024-01-02',
-          updatedAt: '2024-01-02',
-        },
-      ];
-
-      vi.mocked(getUserTeams).mockResolvedValue(mockTeams);
-
-      const loginCmd = program.commands
-        .find((cmd) => cmd.name() === 'auth')
-        ?.commands.find((cmd) => cmd.name() === 'login');
-      await loginCmd?.parseAsync(['node', 'test', '--api-key', 'test-key', '--team', 'security']);
-
-      expect(cloudConfig.setCurrentOrganization).toHaveBeenCalledWith('org-2');
-      expect(cloudConfig.cacheTeams).toHaveBeenCalledWith([mockTeams[1]], 'org-2');
-      expect(cloudConfig.setCurrentTeamId).toHaveBeenCalledWith('team-2', 'org-2');
-      expect(logger.warn).not.toHaveBeenCalled();
-    });
-
-    it('should use the custom host when resolving --team before saving API key login', async () => {
-      const customHost = 'https://api.promptfoo.example';
-      const mockTeams = [
-        {
-          id: 'team-1',
-          name: 'Default',
-          slug: 'default',
-          organizationId: '1',
-          createdAt: '2024-01-01',
-          updatedAt: '2024-01-01',
-        },
-        {
-          id: 'team-2',
-          name: 'Security Team',
-          slug: 'security',
-          organizationId: 'org-2',
-          createdAt: '2024-01-02',
-          updatedAt: '2024-01-02',
-        },
-      ];
-
-      vi.mocked(getUserTeams).mockResolvedValue(mockTeams);
-
-      const loginCmd = program.commands
-        .find((cmd) => cmd.name() === 'auth')
-        ?.commands.find((cmd) => cmd.name() === 'login');
-      await loginCmd?.parseAsync([
-        'node',
-        'test',
-        '--api-key',
-        'test-key',
-        '--host',
-        customHost,
-        '--team',
-        'security',
-      ]);
-
-      expect(getUserTeams).toHaveBeenCalledWith(customHost, 'test-key', undefined);
-      expect(cloudConfig.setCurrentOrganization).toHaveBeenCalledWith('org-2');
-      expect(cloudConfig.cacheTeams).toHaveBeenCalledWith([mockTeams[1]], 'org-2');
-      expect(cloudConfig.setCurrentTeamId).toHaveBeenCalledWith('team-2', 'org-2');
-    });
-
-    it('should scope team selection and current organization to --org', async () => {
-      const mockTeams = [
-        {
-          id: 'team-1',
-          name: 'Default',
-          slug: 'default',
-          organizationId: '1',
-          createdAt: '2024-01-01',
-          updatedAt: '2024-01-01',
-        },
-        {
-          id: 'team-2',
-          name: 'Security Team',
-          slug: 'security',
-          organizationId: 'org-2',
-          createdAt: '2024-01-02',
-          updatedAt: '2024-01-02',
-        },
-      ];
-
-      vi.mocked(getUserTeams).mockResolvedValue(mockTeams);
-
-      const loginCmd = program.commands
-        .find((cmd) => cmd.name() === 'auth')
-        ?.commands.find((cmd) => cmd.name() === 'login');
-      await loginCmd?.parseAsync(['node', 'test', '--api-key', 'test-key', '--org', 'org-2']);
-
-      expect(cloudConfig.setCurrentOrganization).toHaveBeenCalledWith('org-2');
-      expect(cloudConfig.cacheTeams).toHaveBeenCalledWith([mockTeams[1]], 'org-2');
-      expect(cloudConfig.setCurrentTeamId).toHaveBeenCalledWith('team-2', 'org-2');
-    });
-
-    it('should prefer an exact team name over a slug match when --org and --team are provided', async () => {
-      const mockTeams = [
-        {
-          id: 'team-1',
-          name: 'Slug Match',
-          slug: 'shared',
-          organizationId: 'org-2',
-          createdAt: '2024-01-01',
-          updatedAt: '2024-01-01',
-        },
-        {
-          id: 'team-2',
-          name: 'Shared',
-          slug: 'shared-name',
-          organizationId: 'org-2',
-          createdAt: '2024-01-02',
-          updatedAt: '2024-01-02',
-        },
-      ];
-
-      vi.mocked(getUserTeams).mockResolvedValue(mockTeams);
-
-      const loginCmd = program.commands
-        .find((cmd) => cmd.name() === 'auth')
-        ?.commands.find((cmd) => cmd.name() === 'login');
-      await loginCmd?.parseAsync([
-        'node',
-        'test',
-        '--api-key',
-        'test-key',
-        '--org',
-        'org-2',
-        '--team',
-        'shared',
-      ]);
-
-      expect(cloudConfig.setCurrentTeamId).toHaveBeenCalledWith('team-2', 'org-2');
-    });
-
-    it.each([
-      { flags: [], organizationId: '1', warn: true },
-      { flags: ['--org', '1'], organizationId: '1', warn: false },
-      { flags: ['--org', 'org-2'], organizationId: 'org-2', warn: false },
-      { flags: ['--team', 'security'], organizationId: 'org-2', warn: false },
-    ])(
-      'requires an explicit switch when the key organization has no teams: $flags',
-      async ({ flags, organizationId, warn }) => {
-        const mockTeams = [
-          {
-            id: 'team-2',
-            name: 'Security Team',
-            slug: 'security',
-            organizationId: 'org-2',
-            createdAt: '2024-01-02',
-            updatedAt: '2024-01-02',
-          },
-        ];
-
-        vi.mocked(getUserTeams).mockResolvedValue(mockTeams);
-        vi.mocked(cloudConfig.getCurrentTeamId).mockReturnValue('team-2');
-
-        await program.parseAsync([
-          'node',
-          'test',
-          'auth',
-          'login',
-          '--api-key',
-          'test-key',
-          ...flags,
-        ]);
-
-        expect(cloudConfig.setCurrentOrganization).toHaveBeenCalledTimes(1);
-        expect(cloudConfig.setCurrentOrganization).toHaveBeenCalledWith(organizationId);
-        expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('Successfully logged in'));
-        if (organizationId === '1') {
-          expect(cloudConfig.cacheTeams).toHaveBeenCalledWith([], '1');
-          expect(cloudConfig.setCurrentTeamId).not.toHaveBeenCalled();
-          expect(cloudConfig.clearCurrentTeamId).not.toHaveBeenCalled();
-          expect(search).not.toHaveBeenCalled();
-          expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('Test Org'));
-        } else {
-          expect(cloudConfig.cacheTeams).toHaveBeenCalledWith(mockTeams, 'org-2');
-          expect(cloudConfig.setCurrentTeamId).toHaveBeenCalledWith('team-2', 'org-2');
-          expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('org-2'));
-        }
-        if (warn) {
-          expect(logger.warn).toHaveBeenCalledWith(
-            expect.stringContaining('promptfoo auth login --api-key <apiKey>'),
-          );
-        } else {
-          expect(logger.warn).not.toHaveBeenCalled();
-        }
-      },
-    );
-
-    it('should fail login when --org does not match any accessible team organization', async () => {
-      vi.mocked(getUserTeams).mockResolvedValue([
-        {
-          id: 'team-1',
-          name: 'Default',
-          slug: 'default',
-          organizationId: '1',
-          createdAt: '2024-01-01',
-          updatedAt: '2024-01-01',
-        },
-      ]);
-
-      const loginCmd = program.commands
-        .find((cmd) => cmd.name() === 'auth')
-        ?.commands.find((cmd) => cmd.name() === 'login');
-      await loginCmd?.parseAsync(['node', 'test', '--api-key', 'test-key', '--org', 'missing-org']);
-
-      expect(logger.error).toHaveBeenCalledWith(
-        expect.stringContaining(
-          "Authentication failed: Organization 'missing-org' not found in your accessible teams.",
-        ),
-      );
-      expect(cloudConfig.saveValidatedApiToken).not.toHaveBeenCalled();
-      expect(setUserEmail).not.toHaveBeenCalled();
-      expect(process.exitCode).toBe(1);
-    });
-
-    it('should reject unknown --org when no teams are returned', async () => {
-      vi.mocked(getUserTeams).mockResolvedValue([]);
-
-      const loginCmd = program.commands
-        .find((cmd) => cmd.name() === 'auth')
-        ?.commands.find((cmd) => cmd.name() === 'login');
-      await loginCmd?.parseAsync(['node', 'test', '--api-key', 'test-key', '--org', 'missing-org']);
-
-      expect(logger.error).toHaveBeenCalledWith(
-        expect.stringContaining(
-          "Authentication failed: Organization 'missing-org' not found in your accessible teams. Available organizations: 1",
-        ),
-      );
-      expect(cloudConfig.saveValidatedApiToken).not.toHaveBeenCalled();
-      expect(setUserEmail).not.toHaveBeenCalled();
-      expect(process.exitCode).toBe(1);
-    });
-
-    it('should auto-select single team without prompting', async () => {
-      const mockTeams = [
-        {
-          id: 'team-1',
-          name: 'Only Team',
-          slug: 'only',
-          organizationId: '1',
-          createdAt: '2024-01-01',
-          updatedAt: '2024-01-01',
-        },
-      ];
-
-      vi.mocked(getUserTeams).mockResolvedValue(mockTeams);
-
-      const loginCmd = program.commands
-        .find((cmd) => cmd.name() === 'auth')
-        ?.commands.find((cmd) => cmd.name() === 'login');
-      await loginCmd?.parseAsync(['node', 'test', '--api-key', 'test-key']);
-
-      expect(search).not.toHaveBeenCalled();
-      expect(cloudConfig.setCurrentTeamId).toHaveBeenCalledWith('team-1', '1');
-      expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('Only Team'));
-    });
-
-    it('should prompt for team selection when multiple teams exist in interactive mode', async () => {
-      const mockTeams = [
-        {
-          id: 'team-1',
-          name: 'Default',
-          slug: 'default',
-          organizationId: '1',
-          createdAt: '2024-01-01',
-          updatedAt: '2024-01-01',
-        },
-        {
-          id: 'team-2',
-          name: 'Security Team',
-          slug: 'security-alpha',
-          organizationId: '1',
-          createdAt: '2024-01-01',
-          updatedAt: '2024-01-01',
-        },
-      ];
-
-      vi.mocked(getUserTeams).mockResolvedValue(mockTeams);
-      vi.mocked(isNonInteractive).mockReturnValue(false);
-      vi.mocked(search).mockResolvedValue('team-2');
-
-      const loginCmd = program.commands
-        .find((cmd) => cmd.name() === 'auth')
-        ?.commands.find((cmd) => cmd.name() === 'login');
-      await loginCmd?.parseAsync(['node', 'test', '--api-key', 'test-key']);
-
-      expect(search).toHaveBeenCalledWith({
-        message: 'Select a team to use:',
-        source: expect.any(Function),
-      });
-
-      const source = vi.mocked(search).mock.calls[0]?.[0].source;
-      const signal = new AbortController().signal;
-      await expect(source?.(undefined, { signal })).resolves.toEqual([
-        expect.objectContaining({ name: 'Default', value: 'team-1', description: 'default' }),
-        expect.objectContaining({
-          name: 'Security Team',
-          value: 'team-2',
-          description: 'security-alpha',
-        }),
-      ]);
-      await expect(source?.('sec', { signal })).resolves.toEqual([
-        expect.objectContaining({
-          name: 'Security Team',
-          value: 'team-2',
-          description: 'security-alpha',
-        }),
-      ]);
-      await expect(source?.('alpha', { signal })).resolves.toEqual([
-        expect.objectContaining({
-          name: 'Security Team',
-          value: 'team-2',
-          description: 'security-alpha',
-        }),
-      ]);
-      await expect(source?.('DEFAULT', { signal })).resolves.toEqual([
-        expect.objectContaining({ name: 'Default', value: 'team-1', description: 'default' }),
-      ]);
-      expect(cloudConfig.setCurrentTeamId).toHaveBeenCalledWith('team-2', '1');
-    });
-
-    it('should use default team with warning in non-interactive mode when multiple teams exist', async () => {
-      const mockTeams = [
-        {
-          id: 'team-1',
-          name: 'Default',
-          slug: 'default',
-          organizationId: '1',
-          createdAt: '2024-01-02',
-          updatedAt: '2024-01-01',
-        },
-        {
-          id: 'team-2',
-          name: 'Security Team',
-          slug: 'security',
-          organizationId: '1',
-          createdAt: '2024-01-01',
-          updatedAt: '2024-01-01',
-        },
-      ];
-
-      vi.mocked(getUserTeams).mockResolvedValue(mockTeams);
-      vi.mocked(isNonInteractive).mockReturnValue(true);
-
-      const loginCmd = program.commands
-        .find((cmd) => cmd.name() === 'auth')
-        ?.commands.find((cmd) => cmd.name() === 'login');
-      await loginCmd?.parseAsync(['node', 'test', '--api-key', 'test-key']);
-
-      expect(search).not.toHaveBeenCalled();
-      expect(cloudConfig.setCurrentTeamId).toHaveBeenCalledWith('team-2', '1');
-      expect(logger.warn).toHaveBeenCalledWith(
-        expect.stringContaining('You have access to 2 teams'),
-      );
-      expect(logger.info).toHaveBeenCalledWith(
-        expect.stringContaining('promptfoo auth teams set <team>'),
-      );
-    });
-
-    it("restores the organization's saved team instead of prompting or picking the oldest", async () => {
-      vi.mocked(getUserTeams).mockResolvedValue([
-        {
-          id: 'oldest',
-          name: 'Oldest',
-          slug: 'oldest',
-          organizationId: '1',
-          createdAt: '2023-01-01',
-          updatedAt: '2023-01-01',
-        },
-        {
-          id: 'saved',
-          name: 'Saved',
-          slug: 'saved',
-          organizationId: '1',
-          createdAt: '2024-01-01',
-          updatedAt: '2024-01-01',
-        },
-      ]);
-      vi.mocked(cloudConfig.getCurrentTeamId).mockImplementation((organizationId) =>
-        organizationId === '1' ? 'saved' : undefined,
-      );
-
-      await program.parseAsync(['node', 'test', 'auth', 'login', '--api-key', 'test-key']);
-
-      expect(search).not.toHaveBeenCalled();
-      expect(logger.warn).not.toHaveBeenCalled();
-      expect(cloudConfig.setCurrentTeamId).toHaveBeenCalledWith('saved', '1');
-    });
-
-    it('prefers the key organization when --team matches a name in several organizations', async () => {
-      vi.mocked(getUserTeams).mockResolvedValue([
-        {
-          id: 'other-default',
-          name: 'Default',
-          slug: 'default',
-          organizationId: 'org-2',
-          createdAt: '2023-01-01',
-          updatedAt: '2023-01-01',
-        },
-        {
-          id: 'own-default',
-          name: 'Default',
-          slug: 'default',
-          organizationId: '1',
-          createdAt: '2024-01-01',
-          updatedAt: '2024-01-01',
-        },
-      ]);
-
-      await program.parseAsync([
-        'node',
-        'test',
-        'auth',
-        'login',
-        '--api-key',
-        'k',
-        '--team',
-        'default',
-      ]);
-
-      expect(cloudConfig.setCurrentOrganization).toHaveBeenLastCalledWith('1');
-      expect(cloudConfig.setCurrentTeamId).toHaveBeenCalledWith('own-default', '1');
-    });
-
-    it('uses the oldest team without prompting after an interactive login finds a stale saved selection', async () => {
-      vi.mocked(isNonInteractive).mockReturnValue(false);
-      vi.mocked(cloudConfig.getCurrentTeamId).mockReturnValue('removed');
-      vi.mocked(getUserTeams).mockResolvedValue([
-        {
-          id: 'newer',
-          name: 'Newer',
-          slug: 'newer',
-          organizationId: '1',
-          createdAt: '2024-01-01',
-          updatedAt: '2024-01-01',
-        },
-        {
-          id: 'oldest',
-          name: 'Oldest',
-          slug: 'oldest',
-          organizationId: '1',
-          createdAt: '2023-01-01',
-          updatedAt: '2023-01-01',
-        },
-      ]);
-
-      await program.parseAsync(['node', 'test', 'auth', 'login', '--api-key', 'key']);
-
-      expect(search).not.toHaveBeenCalled();
-      expect(cloudConfig.setCurrentTeamId).toHaveBeenCalledWith('oldest', '1');
-    });
-
-    it.each(['name', 'slug'] as const)(
-      'prefers an exact team ID in another organization over a local %s',
-      async (field) => {
-        const team = { createdAt: '2024-01-01', updatedAt: '2024-01-01' };
-        vi.mocked(getUserTeams).mockResolvedValue([
-          {
-            ...team,
-            id: 'local',
-            name: 'Local',
-            slug: 'local',
-            organizationId: '1',
-            [field]: 'target-id',
-          },
-          { ...team, id: 'target-id', name: 'Target', slug: 'target', organizationId: 'org-2' },
-        ]);
-
-        await program.parseAsync([
-          'node',
-          'test',
-          'auth',
-          'login',
-          '--api-key',
-          'k',
-          '--team',
-          'target-id',
-        ]);
-
-        expect(cloudConfig.setCurrentOrganization).toHaveBeenLastCalledWith('org-2');
-        expect(cloudConfig.setCurrentTeamId).toHaveBeenCalledWith('target-id', 'org-2');
-      },
-    );
-
-    it('should fall back to default team when user cancels interactive selection', async () => {
-      const mockTeams = [
-        {
-          id: 'team-1',
-          name: 'Default',
-          slug: 'default',
-          organizationId: '1',
-          createdAt: '2024-01-02',
-          updatedAt: '2024-01-01',
-        },
-        {
-          id: 'team-2',
-          name: 'Security Team',
-          slug: 'security',
-          organizationId: '1',
-          createdAt: '2024-01-01',
-          updatedAt: '2024-01-01',
-        },
-      ];
-
-      vi.mocked(getUserTeams).mockResolvedValue(mockTeams);
-      vi.mocked(isNonInteractive).mockReturnValue(false);
-      vi.mocked(search).mockRejectedValue(new Error('User cancelled'));
-
-      const loginCmd = program.commands
-        .find((cmd) => cmd.name() === 'auth')
-        ?.commands.find((cmd) => cmd.name() === 'login');
-      await loginCmd?.parseAsync(['node', 'test', '--api-key', 'test-key']);
-
-      expect(cloudConfig.setCurrentTeamId).toHaveBeenCalledWith('team-2', '1');
-      expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('(default)'));
-    });
+  it('prints manual login instructions in a non-interactive terminal', async () => {
+    vi.mocked(envars.isNonInteractive).mockReturnValue(true);
+    await auth('login');
+    expect(process.exitCode).toBe(1);
+    expect(messages('error')).toContain('PROMPTFOO_API_KEY');
+    expect(messages()).toContain('Manual login URL: https://www.promptfoo.app/');
+    expect(messages()).toContain('https://www.promptfoo.app/welcome');
+    expect(openAuthBrowser).not.toHaveBeenCalled();
   });
 
-  describe('teams', () => {
-    const runTeamsCommand = async (...args: string[]) => {
-      const output: string[] = [];
-      for (const level of ['info', 'warn', 'error'] as const) {
-        vi.mocked(logger[level]).mockImplementation((message) => {
-          output.push(stripAnsi(String(message)));
-        });
+  it.each([
+    '',
+    'https://api.example.com/tenant?copied=true',
+    'https://api.example.com/tenant#settings',
+    'https://api.example.com/tenant?',
+    'https://api.example.com/tenant#',
+    'https://fixture-user:fixture-password@api.example.com',
+    'file:///tmp/api',
+    'api.example.com',
+  ])('rejects invalid API base %s before validating or saving credentials', async (host) => {
+    cloudConfig.setApiKey('previous');
+    const saved = readGlobalConfig();
+    await login('--host', host);
+    expect(process.exitCode).toBe(1);
+    expect(messages('error')).toContain(
+      'Authentication failed: --host must be an HTTP(S) base URL without credentials, a query, or a fragment.',
+    );
+    expect(fetch).not.toHaveBeenCalled();
+    expect(readGlobalConfig()).toEqual(saved);
+  });
+
+  const publicHost = 'https://api.promptfoo.app/tenant';
+  const localHost = 'http://127.0.0.1:15500/tenant';
+  const origin = 'https://reports.example/api';
+  const explicit = ['--auth-header-name', 'X-Key'];
+  const remote = ['--host', publicHost + '///', ...explicit];
+  it.each([
+    { host: origin, savedHeader: 'X-Saved', flags: explicit, expected: 'X-Key' },
+    { host: publicHost, savedHeader: 'Authorization', flags: remote, expected: 'X-Key' },
+    {
+      host: localHost,
+      savedHeader: undefined,
+      flags: ['--host', localHost + '///', '--auth-header-name', 'X-Promptfoo-Api-Key'],
+      expected: 'X-Promptfoo-Api-Key',
+    },
+    { host: origin, savedHeader: 'X-Saved', flags: [], expected: 'X-Saved' },
+    { host: origin, savedHeader: undefined, flags: [], expected: 'X-Env' },
+  ])(
+    'rotates to $host with candidate header $expected after validating the user and team',
+    async ({ host, savedHeader, flags, expected }) => {
+      vi.stubEnv('PROMPTFOO_CLOUD_AUTH_HEADER', 'X-Env');
+      cloudConfig.setApiHost(origin + '///');
+      cloudConfig.setApiKey('previous');
+      if (savedHeader) {
+        cloudConfig.setAuthHeaderName(savedHeader);
       }
-      await program.parseAsync(['node', 'test', 'auth', 'teams', ...args]);
-      return output;
-    };
+      cloudConfig.setAppUrl('https://old.example');
+      cloudConfig.setSharing(false);
+      setUserEmail('previous@example.com');
+      expect(readGlobalConfig().cloud?.apiHost).toBe(origin);
+      const requests = observeLoginRequests();
+      await fetchWithProxy(origin + '/api/v1/users/me');
+      expect(requests[0].headers.get(savedHeader ?? 'X-Env')).toBe('Bearer previous');
+      requests.length = 0;
 
-    beforeEach(() => {
-      vi.mocked(cloudConfig.isEnabled).mockReturnValue(true);
-      vi.mocked(cloudConfig.getCurrentOrganizationId).mockReturnValue('org-1');
+      await login('--team', 'remote', ...flags);
+      vi.stubEnv('PROMPTFOO_CLOUD_AUTH_HEADER', undefined);
+      const saved = new CloudConfig();
+      expect(saved.getApiHost()).toBe(host);
+      expect(saved.getAuthHeaders()).toEqual({ [expected]: 'Bearer candidate' });
+      expect(saved.getAppUrl()).toBe(identity.app.url);
+      expect(saved.getSharing()).toBe(true);
+      expect(getUserEmail()).toBe(identity.user.email);
+      expectSelected(other);
+      expect(messages()).toContain('Updating local email configuration');
+      expect(messages()).toContain('Organization: org-2');
+      expect(messages()).toContain('Team: Other');
+      expect(messages().match(/Successfully logged in/g)).toHaveLength(1);
+
+      await auth('teams', 'list');
+      const userUrl = host + '/api/v1/users/me';
+      const teamsUrl = userUrl + '/teams';
+      expect(requests.map(({ url, storedKey }) => [url, storedKey])).toEqual(
+        expect.arrayContaining([
+          [userUrl, 'previous'],
+          [teamsUrl, 'previous'],
+          [teamsUrl, 'candidate'],
+        ]),
+      );
+      for (const { url, headers } of requests) {
+        expect(url.startsWith(host + '/')).toBe(true);
+        expect(headers.get(expected)).toBe('Bearer candidate');
+        expect(headers.has('Authorization')).toBe(false);
+        if (expected !== 'X-Saved') {
+          expect(headers.has('X-Saved')).toBe(false);
+        }
+      }
+    },
+  );
+
+  it('requires lookup for an explicit team and warns on unavailable optional selection', async () => {
+    cloudConfig.setApiKey('previous');
+    const saved = readGlobalConfig();
+    vi.mocked(fetch).mockImplementation(async (url) => {
+      if (String(url).endsWith('/teams')) {
+        return new Response(null, { status: 500, statusText: 'Internal Server Error' });
+      }
+      return Response.json(identity);
     });
 
-    describe('current', () => {
-      it('shows the team resolved by the shared fallback, which never switches organizations', async () => {
-        vi.mocked(cloudConfig.getCurrentTeamId).mockReturnValue('saved');
-        vi.mocked(resolveTeamId).mockResolvedValue({ id: 'saved', name: 'Saved' });
+    await login('--team', oldest.id);
+    expect(process.exitCode).toBe(1);
+    expect(messages('error')).toContain('Internal Server Error');
+    expect(readGlobalConfig()).toEqual(saved);
 
-        expect(await runTeamsCommand('current')).toEqual(['Current team: Saved']);
-        expect(resolveTeamId).toHaveBeenCalledWith();
-        expect(cloudConfig.setCurrentOrganization).not.toHaveBeenCalled();
-      });
+    process.exitCode = 0;
+    await login();
+    expect(process.exitCode).toBe(0);
+    expect(messages('warn')).toContain('Internal Server Error');
+    expect(new CloudConfig().getApiKey()).toBe('candidate');
+    expect(new CloudConfig().getCurrentOrganizationId()).toBe(identity.organization.id);
+  });
 
-      it('reports a failed lookup without touching the saved selection', async () => {
-        vi.mocked(cloudConfig.getCurrentTeamId).mockReturnValue('saved');
-        vi.mocked(resolveTeamId).mockRejectedValue(new Error('Service Unavailable'));
+  it.each(['identity unavailable', 'Failed to validate API token: Unauthorized'])(
+    'reports %s and preserves the previous login',
+    async (reason) => {
+      cloudConfig.setApiKey('previous');
+      setUserEmail('previous@example.com');
+      const saved = readGlobalConfig();
+      if (reason === 'identity unavailable') {
+        vi.mocked(fetch).mockRejectedValue(reason);
+      } else {
+        vi.mocked(fetch).mockResolvedValue(
+          new Response('rejected', { status: 401, statusText: 'Unauthorized' }),
+        );
+      }
+      await login();
+      expect(messages('error')).toContain('Authentication failed: ' + reason);
+      expect(cloudConfig.getApiKey()).toBe('previous');
+      expect(process.exitCode).toBe(1);
+      expect(readGlobalConfig()).toEqual(saved);
+    },
+  );
 
-        expect(await runTeamsCommand('current')).toEqual([
-          'Failed to get current team: Service Unavailable',
-        ]);
+  it.each([
+    { flags: ['--org', 'missing'], list: [other], error: 'Available organizations: org-1, org-2' },
+    { flags: ['--org', 'missing'], list: [], error: 'Available organizations: org-1' },
+    {
+      flags: ['--org', 'org-2', '--team', 'Security'],
+      list: [other, oldest],
+      error: "Team 'Security' not found in organization 'org-2'",
+    },
+  ])('rejects inaccessible $flags before updating credentials', async ({ flags, list, error }) => {
+    teams = list;
+    cloudConfig.setApiKey('previous');
+    setUserEmail('previous@example.com');
+    const saved = readGlobalConfig();
+    await login(...flags);
+    expect(process.exitCode).toBe(1);
+    expect(messages('error')).toContain(error);
+    expect(readGlobalConfig()).toEqual(saved);
+  });
+});
+
+describe('login team selection', () => {
+  it.each([
+    { flags: ['--org', 'org-2'], selected: other },
+    { flags: ['--org', 'org-1', '--team', 'security'], selected: oldest },
+    { flags: ['--team', 'security'], selected: oldest },
+    { flags: ['--team', other.id], selected: other },
+  ])(
+    'resolves $flags by organization and by ID before name before slug',
+    async ({ flags, selected }) => {
+      teams = [
+        { ...other, name: oldest.name },
+        recent,
+        oldest,
+        { ...recent, id: 'local-collision', name: other.id, slug: other.id },
+      ];
+      cloudConfig.setCurrentTeamId(recent.id, 'org-1');
+      cloudConfig.setCurrentOrganization('org-2');
+      await login(...flags);
+      expectSelected(selected);
+      expect(search).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([{ flags: [] }, { flags: ['--org', 'org-1'] }])(
+    'stays in the empty token organization for $flags',
+    async ({ flags }) => {
+      teams = [other];
+      cloudConfig.setCurrentOrganization('org-2');
+      cloudConfig.setCurrentTeamId(recent.id, 'org-1');
+      cloudConfig.setCurrentTeamId(other.id, 'org-2');
+      await login(...flags);
+      const saved = new CloudConfig();
+      expect(saved.getCurrentOrganizationId()).toBe('org-1');
+      expect(saved.getCurrentTeamId('org-1')).toBe(recent.id);
+      expect(saved.getCurrentTeamId('org-2')).toBe(other.id);
+      expect(search).not.toHaveBeenCalled();
+      expect(messages()).toContain('Organization: Token Org');
+      expect(messages()).toContain('Successfully logged in');
+      if (flags.length === 0) {
+        expect(messages('warn')).toContain('promptfoo auth login --api-key <apiKey>');
+      } else {
+        expect(messages('warn')).toBe('');
+      }
+    },
+  );
+
+  it.each([{ flags: ['--org', 'org-2'] }, { flags: ['--team', 'remote'] }])(
+    'uses $flags to switch away from the empty token organization',
+    async ({ flags }) => {
+      teams = [other];
+      await login(...flags);
+      expectSelected(other);
+      expect(messages()).toContain('Organization: org-2');
+      expect(messages('warn')).toBe('');
+    },
+  );
+
+  it('selects the only team in the token organization automatically', async () => {
+    teams = [other, recent];
+    await login();
+    expectSelected(recent);
+    expect(messages()).toContain('Team: Research');
+    expect(search).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [recent.id, recent, [oldest, recent]],
+    ['removed', oldest, [recent, oldest]],
+  ] as const)(
+    'restores saved team %s or takes the oldest if removed',
+    async (saved, expected, available) => {
+      cloudConfig.setCurrentOrganization('org-2');
+      cloudConfig.setCurrentTeamId(saved, 'org-1');
+      teams = [other, ...available];
+      await login();
+      expectSelected(expected);
+      expect(messages()).toContain('Team: ' + expected.name);
+      expect(search).not.toHaveBeenCalled();
+      expect(messages('warn')).toBe('');
+    },
+  );
+
+  it('searches the organization by name and slug and saves the chosen team', async () => {
+    teams = [other, oldest, recent];
+    vi.mocked(search).mockResolvedValue(recent.id);
+    await login();
+    expectSelected(recent);
+    const { source } = vi.mocked(search).mock.calls[0][0];
+    const context = { signal: new AbortController().signal };
+    const research = expect.objectContaining({
+      value: recent.id,
+      name: recent.name,
+      description: recent.slug,
+    });
+    const security = expect.objectContaining({
+      value: oldest.id,
+      name: oldest.name,
+      description: oldest.slug,
+    });
+    expect(await source(undefined, context)).toEqual(expect.arrayContaining([research, security]));
+    expect(await source(other.name, context)).toEqual([]);
+    expect(await source(' SEARCH ', context)).toEqual([research]);
+    expect(await source('ALPHA', context)).toEqual([security]);
+  });
+
+  it('warns about the oldest team selected without a terminal', async () => {
+    vi.mocked(envars.isNonInteractive).mockReturnValue(true);
+    await login();
+    expectSelected(oldest);
+    expect(search).not.toHaveBeenCalled();
+    expect(messages('warn')).toContain("2 teams. Using 'Security'");
+    expect(messages()).toContain('promptfoo auth teams set <team>');
+  });
+
+  it('selects the oldest team when the user cancels', async () => {
+    vi.mocked(search).mockRejectedValue(new Error('cancelled'));
+    await login();
+    expectSelected(oldest);
+    expect(messages()).toContain('Security (default)');
+  });
+});
+
+describe('auth teams', () => {
+  beforeEach(() => {
+    cloudConfig.setApiKey('key');
+    cloudConfig.setCurrentOrganization('org-1');
+  });
+
+  it('replaces a stale selection with the oldest accessible team in the same organization', async () => {
+    cloudConfig.setCurrentTeamId(other.id, 'org-1');
+    await auth('teams', 'current');
+    expectSelected(oldest);
+    expect(messages()).toContain('Current team: Security');
+  });
+
+  it('keeps the selected team when lookup fails', async () => {
+    cloudConfig.setCurrentTeamId(recent.id, 'org-1');
+    const saved = readGlobalConfig();
+    vi.mocked(fetch).mockResolvedValue(
+      new Response(null, { status: 500, statusText: 'Internal Server Error' }),
+    );
+    await auth('teams', 'current');
+    expect(process.exitCode).toBe(1);
+    expect(messages('error')).toContain('Internal Server Error');
+    expect(readGlobalConfig()).toEqual(saved);
+  });
+
+  it('skips lookup without a selected team', async () => {
+    await auth('teams', 'current');
+    expect(messages()).toContain('No team currently selected');
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('switches organizations when needed and keeps each selected team', async () => {
+    await auth('teams', 'set', 'Research');
+    expectSelected(recent);
+    expect(messages()).toBe('Switched to team: Research');
+    await auth('teams', 'set', 'remote');
+    expectSelected(other);
+    expect(new CloudConfig().getCurrentTeamId('org-1')).toBe(recent.id);
+    expect(messages()).toContain('Switched to team: Other (organization org-2)');
+  });
+});
+
+it('auth logout clears the credentials and email, then reports an absent session', async () => {
+  cloudConfig.setApiKey('key');
+  setUserEmail(identity.user.email);
+  await auth('logout');
+  expect(new CloudConfig().isEnabled()).toBe(false);
+  expect(getUserEmail()).toBeNull();
+  expect(messages()).toContain('Successfully logged out');
+  const saved = readGlobalConfig();
+  await auth('logout');
+  expect(messages()).toContain('already logged out');
+  expect(readGlobalConfig()).toEqual(saved);
+});
+
+describe('auth whoami', () => {
+  it('displays the live user with the selected organization even if its team becomes unavailable', async () => {
+    setUserEmail('stale@example.com');
+    cloudConfig.setApiKey('key');
+    cloudConfig.setAuthHeaderName('X-Key');
+    cloudConfig.setCurrentOrganization('org-2');
+    await auth('whoami');
+    expect(messages()).toContain('API URL: https://api.promptfoo.app');
+    expect(messages()).toContain('Auth header: X-Key');
+    expect(messages()).toContain('User: user@example.com');
+    expect(messages()).toContain('Organization: org-2');
+    expect(messages()).not.toContain('Token Org');
+    expect(messages()).toContain('Current Team: Other');
+    teams = [oldest];
+    vi.mocked(logger.info).mockClear();
+    await auth('whoami');
+    expect(messages()).toContain('Organization: org-2');
+    expect(messages()).not.toContain('Token Org');
+    expect(messages('warn')).toContain('Could not determine current team');
+    expect(messages('warn')).toContain("No accessible teams in organization 'org-2'");
+    expect(process.exitCode).toBe(0);
+  });
+
+  it.each([
+    { email: 'user@example.com', key: 'key-canary', path: '01234567-89ab-4cde-8fab-0123456789ab' },
+    { email: '', key: 'key-canary', path: '%74oken_privateTenantCredential123' },
+    { email: 'previous@example.com', key: undefined, path: '%74oken_privateTenantCredential123' },
+  ])(
+    'prints safe auth settings with email "$email" and key "$key"',
+    async ({ email, key, path }) => {
+      setUserEmail(email);
+      vi.stubEnv('PROMPTFOO_API_KEY', key);
+      cloudConfig.setApiHost(
+        `https://user-canary:pass-canary@api.example.com/v1/${path}?token=query-canary`,
+      );
+      cloudConfig.setAuthHeaderName('X-Key');
+      vi.mocked(fetch).mockResolvedValue(
+        new Response(null, { status: 401, statusText: 'Unauthorized' }),
+      );
+      await auth('whoami');
+      expect(messages()).toContain('api.example.com/v1/%5BREDACTED%5D');
+      expect(messages()).toContain('Auth header: X-Key');
+      expect(messages() + messages('error') + messages('warn')).not.toMatch(
+        /canary|privateTenantCredential123|01234567/,
+      );
+      if (email && key) {
         expect(process.exitCode).toBe(1);
-        expect(cloudConfig.clearCurrentTeamId).not.toHaveBeenCalled();
-        expect(cloudConfig.setCurrentTeamId).not.toHaveBeenCalled();
-      });
+        expect(messages('error')).toContain('Unauthorized');
+      } else {
+        expect(messages()).toContain('Not logged in. Run promptfoo auth login');
+        expect(fetch).not.toHaveBeenCalled();
+      }
+    },
+  );
 
-      it('does not query teams when no team is currently selected', async () => {
-        expect(await runTeamsCommand('current')).toEqual(['No team currently selected']);
-        expect(resolveTeamId).not.toHaveBeenCalled();
-      });
-    });
-
-    describe('set', () => {
-      it.each([
-        { organizationId: 'org-1', output: 'Switched to team: Chosen' },
-        { organizationId: 'org-2', output: 'Switched to team: Chosen (organization org-2)' },
-      ])(
-        'makes a team in $organizationId the active selection',
-        async ({ organizationId, output }) => {
-          vi.mocked(resolveTeamFromIdentifier).mockResolvedValue({
-            id: 'chosen',
-            name: 'Chosen',
-            organizationId,
-            createdAt: '2024-01-01',
-          });
-
-          expect(await runTeamsCommand('set', 'chosen')).toEqual([output]);
-          expect(cloudConfig.setCurrentOrganization).toHaveBeenCalledWith(organizationId);
-          expect(cloudConfig.setCurrentTeamId).toHaveBeenCalledWith('chosen', organizationId);
-        },
-      );
-    });
-  });
-
-  describe('logout', () => {
-    it('should unset email and delete cloud config after logout', async () => {
-      vi.mocked(getUserEmail).mockReturnValue('test@example.com');
-      vi.mocked(cloudConfig.getApiKey).mockReturnValue('api-key');
-
-      const logoutCmd = program.commands
-        .find((cmd) => cmd.name() === 'auth')
-        ?.commands.find((cmd) => cmd.name() === 'logout');
-      await logoutCmd?.parseAsync(['node', 'test']);
-
-      expect(cloudConfig.delete).toHaveBeenCalledWith();
-      expect(setUserEmail).toHaveBeenCalledWith('');
-      expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('Successfully logged out'));
-    });
-
-    it('should show "already logged out" message when no session exists', async () => {
-      vi.mocked(getUserEmail).mockReturnValue(null);
-      vi.mocked(cloudConfig.getApiKey).mockReturnValue(undefined);
-
-      const logoutCmd = program.commands
-        .find((cmd) => cmd.name() === 'auth')
-        ?.commands.find((cmd) => cmd.name() === 'logout');
-      await logoutCmd?.parseAsync(['node', 'test']);
-
-      expect(cloudConfig.delete).not.toHaveBeenCalled();
-      expect(setUserEmail).not.toHaveBeenCalled();
-      expect(logger.info).toHaveBeenCalledWith(
-        expect.stringContaining("You're already logged out"),
-      );
-    });
-  });
-
-  describe('whoami', () => {
-    beforeEach(() => {
-      vi.mocked(cloudConfig.getApiHost).mockReturnValue('https://api.example.com');
-      vi.mocked(cloudConfig.getAuthHeaderName).mockReturnValue('Authorization');
-    });
-
-    it('should show user info when logged in', async () => {
-      vi.mocked(getUserEmail).mockReturnValue('test@example.com');
-      vi.mocked(cloudConfig.getApiKey).mockReturnValue('test-api-key');
-      vi.mocked(cloudConfig.getApiHost).mockReturnValue('https://api.example.com');
-      vi.mocked(cloudConfig.getAppUrl).mockReturnValue('https://app.example.com');
-
-      vi.mocked(getDefaultTeam).mockResolvedValueOnce({
-        id: 'team-1',
-        name: 'Default Team',
-        organizationId: 'org-1',
-        createdAt: '2023-01-01T00:00:00Z',
-      });
-
-      vi.mocked(fetchWithProxy).mockResolvedValueOnce(
-        createMockResponse({
-          ok: true,
-          body: {
-            user: mockCloudUser,
-            organization: mockOrganization,
-          },
-        }),
-      );
-
-      const whoamiCmd = program.commands
-        .find((cmd) => cmd.name() === 'auth')
-        ?.commands.find((cmd) => cmd.name() === 'whoami');
-      await whoamiCmd?.parseAsync(['node', 'test']);
-
-      expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('Currently logged in as:'));
-      const messages = vi
-        .mocked(logger.info)
-        .mock.calls.map(([message]) => stripAnsi(String(message)))
-        .join('\n');
-      expect(messages).toContain('API URL: https://api.example.com');
-      expect(messages).toContain('Auth header: Authorization');
-    });
-
-    it.each([true, false])(
-      'shows the selected organization when team lookup succeeds: %s',
-      async (teamExists) => {
-        vi.mocked(getUserEmail).mockReturnValue(mockCloudUser.email);
-        vi.mocked(cloudConfig.getApiKey).mockReturnValue('test-key');
-        vi.mocked(cloudConfig.getCurrentOrganizationId).mockReturnValue('org-2');
-        vi.mocked(fetchWithProxy).mockResolvedValueOnce(
-          createMockResponse({
-            ok: true,
-            body: { user: mockCloudUser, organization: mockOrganization },
-          }),
-        );
-        if (teamExists) {
-          vi.mocked(resolveTeamId).mockResolvedValue({ id: 'team-2', name: 'Selected team' });
-        } else {
-          vi.mocked(resolveTeamId).mockRejectedValue(new Error('Team unavailable'));
-        }
-
-        await program.parseAsync(['node', 'test', 'auth', 'whoami']);
-
-        const messages = vi
-          .mocked(logger.info)
-          .mock.calls.map(([message]) => stripAnsi(String(message)))
-          .join('\n');
-        expect(messages).toContain('Organization: org-2');
-        expect(messages).not.toContain(mockOrganization.name);
-        if (teamExists) {
-          expect(messages).toContain('Current Team: Selected team');
-        } else {
-          expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('Team unavailable'));
-        }
-      },
-    );
-
-    it('shows effective auth settings on failure without exposing URL credentials or the API key', async () => {
-      vi.mocked(getUserEmail).mockReturnValue('test@example.com');
-      vi.mocked(cloudConfig.getApiKey).mockReturnValue('synthetic-cloud-secret');
-      vi.mocked(cloudConfig.getApiHost).mockReturnValue(
-        'https://gateway-user:gateway-password@api.example.com/v1/01234567-89ab-4cde-8fab-0123456789ab?token=synthetic-query-secret',
-      );
-      vi.mocked(cloudConfig.getAuthHeaderName).mockReturnValue('X-Promptfoo-Api-Key');
-      vi.mocked(fetchWithProxy).mockResolvedValueOnce(
-        createMockResponse({ ok: false, status: 401, statusText: 'Unauthorized' }),
-      );
-
-      const whoamiCmd = program.commands
-        .find((cmd) => cmd.name() === 'auth')
-        ?.commands.find((cmd) => cmd.name() === 'whoami');
-      await whoamiCmd?.parseAsync(['node', 'test']);
-
-      const messages = vi
-        .mocked(logger.info)
-        .mock.calls.map(([message]) => stripAnsi(String(message)))
-        .join('\n');
-      expect(messages).toContain('api.example.com');
-      expect(messages).toContain('/v1/%5BREDACTED%5D');
-      expect(messages).toContain('Auth header: X-Promptfoo-Api-Key');
-      expect(messages).not.toContain('gateway-user');
-      expect(messages).not.toContain('gateway-password');
-      expect(messages).not.toContain('synthetic-query-secret');
-      expect(messages).not.toContain('synthetic-cloud-secret');
-      expect(messages).not.toContain('01234567-89ab-4cde-8fab-0123456789ab');
-      expect(process.exitCode).toBe(1);
-      process.exitCode = 0;
-    });
-
-    it.each([undefined, 'synthetic-env-key'])(
-      'shows safe auth settings without a saved email (API key: %s)',
-      async (apiKey) => {
-        vi.mocked(getUserEmail).mockReturnValue(null);
-        vi.mocked(cloudConfig.getApiKey).mockReturnValue(apiKey);
-        vi.mocked(cloudConfig.getApiHost).mockReturnValue(
-          'https://gateway-user:gateway-password@api.example.com/v1/%74oken_privateTenantCredential123?token=synthetic-query-secret',
-        );
-        vi.mocked(cloudConfig.getAuthHeaderName).mockReturnValue('X-Promptfoo-Api-Key');
-
-        const whoamiCmd = program.commands
-          .find((cmd) => cmd.name() === 'auth')
-          ?.commands.find((cmd) => cmd.name() === 'whoami');
-        await whoamiCmd?.parseAsync(['node', 'test']);
-
-        const messages = vi
-          .mocked(logger.info)
-          .mock.calls.map(([message]) => stripAnsi(String(message)))
-          .join('\n');
-        expect(messages).toContain('API URL:');
-        expect(messages).toContain('api.example.com');
-        expect(messages).toContain('/v1/%5BREDACTED%5D');
-        expect(messages).toContain('Auth header: X-Promptfoo-Api-Key');
-        expect(messages).toContain('Not logged in');
-        expect(messages).toContain('promptfoo auth login');
-        expect(messages).not.toContain('gateway-user');
-        expect(messages).not.toContain('gateway-password');
-        expect(messages).not.toContain('synthetic-query-secret');
-        expect(messages).not.toContain('synthetic-env-key');
-        expect(messages).not.toContain('privateTenantCredential123');
-        expect(fetchWithProxy).not.toHaveBeenCalled();
-      },
-    );
-
-    it('should handle API error', async () => {
-      vi.mocked(getUserEmail).mockReturnValue('test@example.com');
-      vi.mocked(cloudConfig.getApiKey).mockReturnValue('test-api-key');
-      vi.mocked(cloudConfig.getApiHost).mockReturnValue('https://api.example.com');
-
-      vi.mocked(fetchWithProxy).mockResolvedValueOnce(
-        createMockResponse({
-          ok: false,
-          statusText: 'Internal Server Error',
-        }),
-      );
-
-      const whoamiCmd = program.commands
-        .find((cmd) => cmd.name() === 'auth')
-        ?.commands.find((cmd) => cmd.name() === 'whoami');
-      await whoamiCmd?.parseAsync(['node', 'test']);
-
-      expect(logger.error).toHaveBeenCalledWith(
-        expect.stringContaining(
-          'Failed to get user info: Failed to fetch user info: Internal Server Error',
-        ),
-      );
-      expect(process.exitCode).toBe(1);
-
-      process.exitCode = 0;
-    });
-
-    it('should handle failed API response with empty body', async () => {
-      vi.mocked(getUserEmail).mockReturnValue('test@example.com');
-      vi.mocked(cloudConfig.getApiKey).mockReturnValue('test-api-key');
-      vi.mocked(cloudConfig.getApiHost).mockReturnValue('https://api.example.com');
-
-      // Mock response with an empty body to exercise error-body fallback handling.
-      vi.mocked(fetchWithProxy).mockResolvedValueOnce(
-        createMockResponse({
-          ok: false,
-          statusText: 'Internal Server Error',
-          // Providing no body or an empty body
-        }),
-      );
-
-      const whoamiCmd = program.commands
-        .find((cmd) => cmd.name() === 'auth')
-        ?.commands.find((cmd) => cmd.name() === 'whoami');
-      await whoamiCmd?.parseAsync(['node', 'test']);
-
-      expect(logger.error).toHaveBeenCalledWith(
-        expect.stringContaining(
-          'Failed to get user info: Failed to fetch user info: Internal Server Error',
-        ),
-      );
-      expect(process.exitCode).toBe(1);
-
-      // Reset exitCode
-      process.exitCode = 0;
-    });
-
-    it('should handle non-Error object in the catch block', async () => {
-      vi.mocked(getUserEmail).mockReturnValue('test@example.com');
-      vi.mocked(cloudConfig.getApiKey).mockReturnValue('test-api-key');
-      vi.mocked(cloudConfig.getApiHost).mockReturnValue('https://api.example.com');
-
-      // Intentionally throw a non-Error value to exercise defensive error-message handling.
-      vi.mocked(fetchWithProxy).mockImplementationOnce(function () {
-        throw 'String error from fetch';
-      });
-
-      const whoamiCmd = program.commands
-        .find((cmd) => cmd.name() === 'auth')
-        ?.commands.find((cmd) => cmd.name() === 'whoami');
-      await whoamiCmd?.parseAsync(['node', 'test']);
-
-      expect(logger.error).toHaveBeenCalledWith('Failed to get user info: String error from fetch');
-      expect(process.exitCode).toBe(1);
-
-      // Reset exitCode
-      process.exitCode = 0;
-    });
+  it('reports non-Error transport failures', async () => {
+    setUserEmail(identity.user.email);
+    cloudConfig.setApiKey('key');
+    vi.mocked(fetch).mockRejectedValue('lookup unavailable');
+    await auth('whoami');
+    expect(messages('error')).toContain('Failed to get user info: lookup unavailable');
+    expect(process.exitCode).toBe(1);
   });
 });

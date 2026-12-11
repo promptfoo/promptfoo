@@ -2,7 +2,7 @@
 # runs the Docker container, performs a health check to ensure the application
 # is running correctly, and then publishes the image to GitHub Container Registry
 # if all checks pass. This action is triggered by the release-please workflow,
-# published human-created releases, workflow dispatch, pull requests to main that
+# published human-created releases, workflow dispatch, pull requests that
 # modify the Docker/runtime update contract, and matching pushes to main.
 
 name: Test and Publish Multi-arch Docker Image
@@ -32,11 +32,16 @@ on:
     types:
       - published
   pull_request:
-    branches:
-      - main
-    paths:
+    # Include stacked PRs so their final images receive the same runtime checks.
+    paths: &runtime-paths
       - '.github/workflows/docker.yml'
+      - '.github/assets/promptfooconfig.yaml'
       - 'Dockerfile'
+      - '.dockerignore'
+      - '.nvmrc'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'scripts/testDockerImage.js'
       - 'src/envars.ts'
       - 'src/server/routes/version*.ts'
       - 'src/types/api/version.ts'
@@ -45,14 +50,7 @@ on:
   push:
     branches:
       - main
-    paths:
-      - '.github/workflows/docker.yml'
-      - 'Dockerfile'
-      - 'src/envars.ts'
-      - 'src/server/routes/version*.ts'
-      - 'src/types/api/version.ts'
-      - 'src/updates.ts'
-      - 'src/updates/**'
+    paths: *runtime-paths
 
 concurrency:
   # Reusable workflow calls inherit the caller's github.workflow value. Keep this
@@ -64,13 +62,13 @@ env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
   RELEASE_TAG: ${{ inputs.tag_name || github.event.release.tag_name || '' }}
-  SOURCE_REF: ${{ inputs.tag_name || github.event.release.tag_name || github.ref }}
+  SOURCE_REF: ${{ inputs.tag_name || github.event.release.tag_name || github.sha }}
   BUILD_VERSION: ${{ inputs.tag_name || github.event.release.tag_name || github.ref_name }}
   BUILD_DATE: ${{ github.event_name == 'pull_request' && github.event.pull_request.updated_at || github.event_name == 'release' && github.event.release.published_at || github.event.head_commit.timestamp || github.event.repository.updated_at }}
   # Fallback release paths build a specific tag outside release-please.yml.
   IS_RELEASE_FALLBACK: ${{ (github.event_name == 'workflow_dispatch' && inputs.tag_name != '') || github.event_name == 'release' }}
 
-permissions:
+permissions: &read-only-permissions
   contents: read
 
 jobs:
@@ -80,11 +78,13 @@ jobs:
     if: github.event_name != 'release' || github.event.release.author.type != 'Bot'
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    permissions:
-      contents: read
+    permissions: *read-only-permissions
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
 
     steps:
-      - name: Validate release tag
+      - &validate-release-tag
+        name: Validate release tag
         if: github.event_name == 'release' || env.RELEASE_TAG != ''
         run: |
           if [[ ! "$RELEASE_TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]]; then
@@ -103,7 +103,7 @@ jobs:
           df -h
 
       - name: Checkout repository
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ env.SOURCE_REF }}
           persist-credentials: false
@@ -113,14 +113,12 @@ jobs:
         id: source
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@ce360397dd3f832beb865e1373c09c0e9f86d70a # v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4
+      - &set-up-docker-buildx
+        name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
       - name: Build official Docker image for testing
-        uses: docker/build-push-action@f9f3042f7e2789586610d6e8b85c8f03e5195baf # v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:buildcache-linux-amd64
           context: .
@@ -133,9 +131,10 @@ jobs:
             BUILD_DATE=${{ env.BUILD_DATE }}
             GIT_SHA=${{ steps.source.outputs.sha }}
             PROMPTFOO_OFFICIAL_DOCKER_IMAGE=1
+            OS_PACKAGE_REFRESH=${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Build custom Docker image for contract testing
-        uses: docker/build-push-action@f9f3042f7e2789586610d6e8b85c8f03e5195baf # v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:buildcache-linux-amd64
           context: .
@@ -148,11 +147,60 @@ jobs:
             BUILD_DATE=${{ env.BUILD_DATE }}
             GIT_SHA=${{ steps.source.outputs.sha }}
             PROMPTFOO_OFFICIAL_DOCKER_IMAGE=0
+            INCLUDE_NPM=true
+            OS_PACKAGE_REFRESH=${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Test final-image runtime dependencies
+        run: |
+          docker run --rm --network none -i \
+            -e PROMPTFOO_TEST_NODE_VERSION="$(cat .nvmrc)" \
+            -e PROMPTFOO_TEST_PRODUCTION_DEPS=1 \
+            local-test-image:official node --input-type=module < scripts/testDockerImage.js
+          docker run --rm --network none -i \
+            -e PROMPTFOO_TEST_NODE_VERSION="$(cat .nvmrc)" \
+            -e PROMPTFOO_TEST_PRODUCTION_DEPS=1 \
+            -e PROMPTFOO_TEST_INCLUDE_NPM=1 \
+            local-test-image:custom node --input-type=module < scripts/testDockerImage.js
+
+      # Include OS packages and bundled tools absent from the npm lockfiles.
+      # Give the scanner the saved image only, without access to the Docker socket.
+      - name: Inventory the official runtime image
+        env:
+          SYFT_IMAGE: ghcr.io/anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a
+        run: |
+          archive="$RUNNER_TEMP/image.tar"
+          trap 'rm -f "$archive"' EXIT
+          docker image save local-test-image:official > "$archive"
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt=no-new-privileges \
+            --user "$(id -u):$(id -g)" --tmpfs /tmp:mode=1777 -e HOME=/tmp -e SYFT_CHECK_FOR_APP_UPDATE=false \
+            -v "$archive:/image.tar:ro" "$SYFT_IMAGE" docker-archive:/image.tar -o syft-json \
+            > "$RUNNER_TEMP/runtime-amd64.syft.json"
+          jq -e 'any(.artifacts[]; .type == "apk") and any(.artifacts[]; .type == "npm")' \
+            "$RUNNER_TEMP/runtime-amd64.syft.json"
+
+      - name: Save Docker dependency inventory
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: sbom-docker
+          path: ${{ runner.temp }}/runtime-amd64.syft.json
+          if-no-files-found: error
+          retention-days: 30
+
+      # The registry cache replays the base stage, so only the final-stage upgrade is fresh.
+      - name: Verify OS packages are current
+        run: |
+          # Fetch the indexes first: a simulated upgrade does not refresh them itself.
+          plan="$(docker run --rm --user 0 local-test-image:official sh -c 'apk update --quiet && apk upgrade --simulate')"
+          echo "$plan"
+          if grep -q Upgrading <<< "$plan"; then
+            echo "::error::The image is missing Alpine package upgrades"
+            exit 1
+          fi
 
       - name: Run Docker containers for testing
         run: |
-          docker run -d --name promptfoo-container -p 3000:3000 local-test-image:official
-          docker run -d --name promptfoo-custom-container -p 3001:3000 local-test-image:custom
+          docker run -d --name promptfoo-container -p 127.0.0.1:3000:3000 local-test-image:official
+          docker run -d --name promptfoo-custom-container -p 127.0.0.1:3001:3000 local-test-image:custom
 
       - name: Run health check
         run: |
@@ -213,39 +261,16 @@ jobs:
             .updateCommands.isCustomContainer == true
           '
 
-      - name: Use Node
-        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6
-        with:
-          node-version-file: '.nvmrc'
-          cache: 'npm'
-
-      # Node 24 ships with npm 11.6.2 which has a lockfile compatibility bug (npm/cli#8669)
-      - name: Upgrade npm
-        run: npm install -g npm@11.11.0 --registry=https://registry.npmjs.org/
-
-      - name: run promptfoo eval
-        id: eval
-        env:
-          PROMPTFOO_REMOTE_API_BASE_URL: http://localhost:3000
-          PROMPTFOO_SHARING_APP_BASE_URL: http://localhost:3000
+      # Use a separate container so local eval writes cannot mask a failed upload.
+      - name: Share an eval from the packaged CLI
         run: |
-          npm install --registry=https://registry.npmjs.org/
-          npm run local -- eval -c .github/assets/promptfooconfig.yaml --share
-
-      - name: Test that the eval results are uploaded
-        run: |
-          response=$(curl -s http://localhost:3000/api/results)
-          echo "Response: $response"
-
-          # Use jq to extract the array length
-          count=$(echo "$response" | jq '.data | length')
-          echo "Array Length: $count"
-
-          # Check if the count is exactly 1
-          if [ "$count" -ne 1 ]; then
-            echo "Error: Expected 1 entry, but got $count"
-            exit 1
-          fi
+          docker run --rm -i --network container:promptfoo-container \
+            -e PROMPTFOO_DISABLE_TELEMETRY=1 \
+            -e PROMPTFOO_REMOTE_API_BASE_URL=http://localhost:3000 \
+            -e PROMPTFOO_SHARING_APP_BASE_URL=http://localhost:3000 \
+            local-test-image:official sh -ec 'cat > /tmp/config.yaml; promptfoo eval -c /tmp/config.yaml --no-cache --share' \
+            < .github/assets/promptfooconfig.yaml
+          curl -fsS http://localhost:3000/api/results | jq -e '.data | length == 1'
 
       - name: Stop and remove Docker container
         if: always()
@@ -274,40 +299,27 @@ jobs:
       contents: read
       packages: write
     steps:
-      - name: Validate release tag
-        if: github.event_name == 'release' || env.RELEASE_TAG != ''
-        run: |
-          if [[ ! "$RELEASE_TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]]; then
-            echo "::error::RELEASE_TAG '$RELEASE_TAG' is empty or invalid"
-            exit 1
-          fi
+      - *validate-release-tag
 
       - name: Checkout repository
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: ${{ env.SOURCE_REF }}
+          ref: ${{ needs.test.outputs.sha }}
+          persist-credentials: false
 
-      # github.sha is the trigger SHA; SOURCE_REF can point checkout at a different tag.
-      - name: Resolve source commit
-        id: source
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@ce360397dd3f832beb865e1373c09c0e9f86d70a # v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4
+      - *set-up-docker-buildx
 
       - name: Docker meta
         id: meta
-        uses: docker/metadata-action@80c7e94dd9b9319bd5eb7a0e0fe9291e23a2a2e9 # v6
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           labels: |
-            org.opencontainers.image.revision=${{ steps.source.outputs.sha }}
+            org.opencontainers.image.revision=${{ needs.test.outputs.sha }}
 
-      - name: Log in to the Container registry
-        uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4
+      - &log-in-to-the-container-registry
+        name: Log in to the Container registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -315,7 +327,7 @@ jobs:
 
       - name: Build and push multi-arch Docker image
         id: build
-        uses: docker/build-push-action@f9f3042f7e2789586610d6e8b85c8f03e5195baf # v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:buildcache-${{ matrix.platforms.digest-suffix }}
           cache-to: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:buildcache-${{ matrix.platforms.digest-suffix }},mode=max
@@ -326,8 +338,9 @@ jobs:
           build-args: |
             BUILD_VERSION=${{ env.BUILD_VERSION }}
             BUILD_DATE=${{ env.BUILD_DATE }}
-            GIT_SHA=${{ steps.source.outputs.sha }}
+            GIT_SHA=${{ needs.test.outputs.sha }}
             PROMPTFOO_OFFICIAL_DOCKER_IMAGE=${{ github.repository == 'promptfoo/promptfoo' && '1' || '0' }}
+            OS_PACKAGE_REFRESH=${{ github.run_id }}-${{ github.run_attempt }}
           outputs: |
             type=image,push-by-digest=true,name-canonical=true,push=true,annotation-index.org.opencontainers.image.description=promptfoo is a tool for testing evaluating and red-teaming LLM apps.
 
@@ -338,7 +351,7 @@ jobs:
           touch "${{ runner.temp }}/digests/${digest#sha256:}"
 
       - name: Upload digest
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: digests-${{ matrix.platforms.digest-suffix }}
           path: ${{ runner.temp }}/digests/*
@@ -355,25 +368,19 @@ jobs:
       manifest_digest: ${{ steps.inspect.outputs.digest }}
     steps:
       - name: Download digests
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: ${{ runner.temp }}/digests
           pattern: digests-*
           merge-multiple: true
 
-      - name: Log in to the Container registry
-        uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+      - *log-in-to-the-container-registry
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4
+      - *set-up-docker-buildx
 
       - name: Docker meta
         id: meta
-        uses: docker/metadata-action@80c7e94dd9b9319bd5eb7a0e0fe9291e23a2a2e9 # v6
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           # Fallback release builds publish immutable version tags only so moving aliases stay on normal release paths.
@@ -422,12 +429,7 @@ jobs:
       packages: write
 
     steps:
-      - name: Log in to the Container registry
-        uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+      - *log-in-to-the-container-registry
 
       - name: Attest Build Provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4

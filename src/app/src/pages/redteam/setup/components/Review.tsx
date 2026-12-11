@@ -24,33 +24,32 @@ import { Spinner } from '@app/components/ui/spinner';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@app/components/ui/tooltip';
 import { EVAL_ROUTES, REDTEAM_ROUTES } from '@app/constants/routes';
 import { useApiHealth } from '@app/hooks/useApiHealth';
-import { useEmailVerification } from '@app/hooks/useEmailVerification';
-import { useEvalHistoryRefresh } from '@app/hooks/useEvalHistoryRefresh';
 import { useTelemetry } from '@app/hooks/useTelemetry';
 import { useToast } from '@app/hooks/useToast';
 import { cn } from '@app/lib/utils';
 import YamlEditor from '@app/pages/eval-creator/components/YamlEditor';
 import { useRedteamJobStore } from '@app/stores/redteamJobStore';
 import { callApi } from '@app/utils/api';
+import { checkEmailStatus } from '@app/utils/emailVerification';
 import { isFoundationModelProvider } from '@promptfoo/providers/constants';
 import { REDTEAM_DEFAULTS, strategyDisplayNames } from '@promptfoo/redteam/constants';
 import {
   isValidPolicyObject,
   makeDefaultPolicyName,
 } from '@promptfoo/redteam/plugins/policy/utils';
-import { getUnifiedConfig } from '@promptfoo/redteam/sharedFrontend';
 import isEqual from 'fast-deep-equal';
 import { BarChart2, ChevronDown, Eye, Info, Play, Save, Search, Sliders, X } from 'lucide-react';
 import { Link } from 'react-router';
 import { useRedTeamConfig } from '../hooks/useRedTeamConfig';
 import { useRedTeamTargetConfigValidation } from '../hooks/useRedTeamTargetConfigValidation';
-import { generateOrderedYaml } from '../utils/yamlHelpers';
+import { generateOrderedYaml, getRuntimeRedteamConfig } from '../utils/yamlHelpers';
 import DefaultTestVariables from './DefaultTestVariables';
 import { EmailVerificationDialog } from './EmailVerificationDialog';
 import EstimationsDisplay from './EstimationsDisplay';
 import { LogViewer } from './LogViewer';
 import PageWrapper from './PageWrapper';
 import { RunOptionsContent } from './RunOptions';
+import { getVertexResponsesModelIdError } from './Targets/providerCatalog';
 import type { PluginConfig, Policy, PolicyObject, RedteamPlugin } from '@promptfoo/redteam/types';
 import type { Job, RedteamRunOptions } from '@promptfoo/types';
 
@@ -164,14 +163,14 @@ export default function Review({
   navigateToPurpose,
 }: ReviewProps) {
   const { config, updateConfig } = useRedTeamConfig();
-  const { targetConfigError } = useRedTeamTargetConfigValidation();
+  const { targetConfigError: targetDraftError } = useRedTeamTargetConfigValidation();
+  const targetConfigError = targetDraftError ?? getVertexResponsesModelIdError(config.target);
   const { recordEvent } = useTelemetry();
   const {
     data: { status: apiHealthStatus },
     isLoading: isCheckingApiHealth,
   } = useApiHealth();
   const { jobId: savedJobId, setJob, clearJob, _hasHydrated } = useRedteamJobStore();
-  const { signalEvalCompleted } = useEvalHistoryRefresh();
   const pollIntervalRef = useRef<number | null>(null);
   const [isYamlDialogOpen, setIsYamlDialogOpen] = React.useState(false);
   const yamlContent = useMemo(() => generateOrderedYaml(config), [config]);
@@ -189,7 +188,6 @@ export default function Review({
   const confirmedRunTargetRef = useRef<ProviderOptions | null>(null);
   const [emailVerificationMessage, setEmailVerificationMessage] = useState('');
   const [emailVerificationError, setEmailVerificationError] = useState<string | null>(null);
-  const { checkEmailStatus } = useEmailVerification();
   const [isPurposeExpanded, setIsPurposeExpanded] = useState(false);
   const [isTestInstructionsExpanded, setIsTestInstructionsExpanded] = useState(false);
   const [isRunOptionsExpanded, setIsRunOptionsExpanded] = useState(true);
@@ -524,8 +522,6 @@ export default function Review({
 
             if (status.status === 'complete' && status.result && status.evalId) {
               setEvalId(status.evalId);
-              signalEvalCompleted();
-
               recordEvent('funnel', {
                 type: 'redteam',
                 step: 'webui_evaluation_completed',
@@ -552,7 +548,7 @@ export default function Review({
 
       pollIntervalRef.current = interval;
     },
-    [clearJob, recordEvent, showToast, signalEvalCompleted],
+    [clearJob, recordEvent, showToast],
   );
 
   const handleRunWithSettings = async () => {
@@ -594,7 +590,7 @@ export default function Review({
     const { targetConfigError: latestTargetConfigError } =
       useRedTeamTargetConfigValidation.getState();
     const runTargetValidationError = getRunTargetValidationError(
-      latestTargetConfigError,
+      latestTargetConfigError ?? getVertexResponsesModelIdError(latestConfig.target),
       confirmedTarget,
       latestConfig.target,
     );
@@ -653,7 +649,7 @@ export default function Review({
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          config: getUnifiedConfig(latestConfig),
+          config: getRuntimeRedteamConfig(latestConfig),
           force: forceRegeneration,
           verbose: latestConfig.target.config?.verbose,
           maxConcurrency,
@@ -986,22 +982,9 @@ export default function Review({
                   <Info className="size-4 shrink-0 text-muted-foreground" />
                   <h3 className="min-w-0 text-lg font-semibold">Application Details</h3>
                 </div>
-                {config.purpose && (
-                  <Badge
-                    variant="outline"
-                    className={cn(
-                      'text-xs',
-                      config.purpose.length < 100
-                        ? 'border-amber-500 text-amber-600'
-                        : 'border-green-500 text-green-600',
-                    )}
-                  >
-                    {config.purpose.length < 100 ? 'Needs more detail' : 'Configured'}
-                  </Badge>
-                )}
-                {!config.purpose && (
-                  <Badge variant="outline" className="border-destructive text-xs text-destructive">
-                    Not configured
+                {!config.purpose?.trim() && !isFoundationModelProvider(config.target.id) && (
+                  <Badge variant="outline" className="text-xs">
+                    No details added
                   </Badge>
                 )}
               </div>
@@ -1036,14 +1019,12 @@ export default function Review({
                   </div>
                 )}
 
-                {(!config.purpose?.trim() || config.purpose.length < 100) &&
-                !isFoundationModelProvider(config.target.id) ? (
+                {!config.purpose?.trim() && !isFoundationModelProvider(config.target.id) ? (
                   <div className="mb-4">
                     <Alert variant="warning">
                       <AlertContent>
                         <AlertDescription>
-                          Application details are required to generate a high quality red team. Go
-                          to the Application Details section and add a purpose.{' '}
+                          Describe what your application does so Promptfoo can tailor its tests.{' '}
                           <Link
                             className="underline"
                             target="_blank"

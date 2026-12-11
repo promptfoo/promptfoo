@@ -8,6 +8,24 @@ sidebar_label: GitHub Models
 
 # GitHub Models
 
+<a id="key-features"></a>
+<a id="authentication"></a>
+<a id="available-models"></a>
+<a id="model-categories"></a>
+<a id="configuration-examples"></a>
+<a id="basic-usage"></a>
+<a id="with-configuration"></a>
+<a id="multiple-models"></a>
+<a id="model-selection-guidelines"></a>
+<a id="authentication-and-access"></a>
+<a id="authentication-methods"></a>
+<a id="rate-limits-and-pricing"></a>
+<a id="api-information"></a>
+<a id="advanced-features"></a>
+<a id="model-naming"></a>
+<a id="example-usage-in-code"></a>
+<a id="see-also"></a>
+
 :::warning Retired service
 
 [GitHub retired GitHub Models on July 30, 2026](https://docs.github.com/en/github-models), including the inference API. The `github:` provider now reports a retirement error, and `GITHUB_TOKEN` no longer selects a default grader. GitHub Copilot is a separate service.
@@ -22,9 +40,12 @@ Replace `github:` with a [provider](./index.md) that hosts the model you need. G
 ```yaml
 providers:
   # Before: - id: github:openai/gpt-4o
-  - id: azure:chat:my-deployment-name
+  - id: azure:responses:my-deployment-name
     config:
       apiHost: my-resource.openai.azure.com
+      apiVersion: v1
+      omitDefaults: true
+      store: false
 ```
 
 ## See also

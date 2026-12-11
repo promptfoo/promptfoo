@@ -10,7 +10,8 @@
 
 import crypto from 'crypto';
 
-import { io, type Socket } from 'socket.io-client';
+import { io, NodeWebSocket, type Socket } from 'socket.io-client';
+import WebSocket from 'ws';
 import logger from '../../logger';
 import { resolveBaseAuthCredentials } from './agentAuth';
 
@@ -22,11 +23,18 @@ import type {
 } from '../../types/agent';
 import type { SocketAuthCredentials } from '../../types/codeScan';
 
+// Published consumers don't inherit our npm overrides. Use our patched ws while
+// retaining the Socket.IO Node transport's Buffer delivery and compression.
+class AgentWebSocket extends NodeWebSocket {
+  override createSocket(...args: Parameters<NodeWebSocket['createSocket']>) {
+    return new WebSocket(...args);
+  }
+}
+
 // Import cloud config for default host resolution
 let cloudConfig: { getApiHost(): string } | undefined;
 try {
-  const cloudModule = await import('../../globalConfig/cloud');
-  cloudConfig = cloudModule.cloudConfig;
+  cloudConfig = (await import('../../globalConfig/cloud')).cloudConfig;
 } catch (error: unknown) {
   // Only swallow MODULE_NOT_FOUND — other errors indicate real problems
   if (error instanceof Error && 'code' in error && (error as any).code === 'MODULE_NOT_FOUND') {
@@ -120,7 +128,9 @@ export async function createAgentClient<
     };
 
     const socket = io(host, {
-      transports: ['websocket'],
+      // A cached manager for another namespace could already use a different transport.
+      forceNew: true,
+      transports: [AgentWebSocket],
       reconnection: true,
       reconnectionDelay: 500,
       reconnectionDelayMax: 10000,
@@ -140,7 +150,7 @@ export async function createAgentClient<
       settled = true;
       clearTimeout(timeoutId);
 
-      const client: AgentClient<TStartSchema, TCompleteSchema> = {
+      resolve({
         sessionId,
 
         start(payload: InferSchema<TStartSchema>): void {
@@ -176,9 +186,7 @@ export async function createAgentClient<
         },
 
         socket,
-      };
-
-      resolve(client);
+      });
     });
 
     socket.on('connect_error', (error) => {

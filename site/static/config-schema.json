@@ -195,6 +195,21 @@
         "ANTHROPIC_CUSTOM_HEADERS": {
           "type": "string"
         },
+        "ANTHROPIC_OPEN_TELEMETRY": {
+          "type": "string"
+        },
+        "ANTHROPIC_OPEN_TELEMETRY_PROPAGATION": {
+          "type": "string"
+        },
+        "ANTHROPIC_OPEN_TELEMETRY_TRACES_CONTENT_MODE": {
+          "type": "string"
+        },
+        "ANTHROPIC_OPEN_TELEMETRY_TRACES_MAX_CONTENT_BYTES": {
+          "type": "string"
+        },
+        "ANTHROPIC_TEMPERATURE": {
+          "type": "string"
+        },
         "ATLASCLOUD_API_KEY": {
           "type": "string"
         },
@@ -217,6 +232,9 @@
           "type": "string"
         },
         "AZURE_API_BASE_URL": {
+          "type": "string"
+        },
+        "AZURE_AI_PROJECT_URL": {
           "type": "string"
         },
         "AZURE_API_HOST": {
@@ -255,6 +273,9 @@
         "AZURE_OPENAI_DEPLOYMENT_NAME": {
           "type": "string"
         },
+        "AZURE_OPENAI_DEFAULT_API": {
+          "type": "string"
+        },
         "AZURE_OPENAI_EMBEDDING_DEPLOYMENT_NAME": {
           "type": "string"
         },
@@ -291,7 +312,13 @@
         "CF_AIG_TOKEN": {
           "type": "string"
         },
+        "CEREBRAS_API_KEY": {
+          "type": "string"
+        },
         "COMETAPI_KEY": {
+          "type": "string"
+        },
+        "COHERE_API_BASE_URL": {
           "type": "string"
         },
         "COHERE_API_KEY": {
@@ -304,6 +331,9 @@
           "type": "string"
         },
         "DATABRICKS_WORKSPACE_URL": {
+          "type": "string"
+        },
+        "DASHSCOPE_API_KEY": {
           "type": "string"
         },
         "DEEPSEEK_API_KEY": {
@@ -345,6 +375,9 @@
         "GOOGLE_API_HOST": {
           "type": "string"
         },
+        "GOOGLE_APPLICATION_CREDENTIALS": {
+          "type": "string"
+        },
         "GOOGLE_API_BASE_URL": {
           "type": "string"
         },
@@ -364,6 +397,9 @@
           "type": "string"
         },
         "GOOGLE_GENERATIVE_AI_API_KEY": {
+          "type": "string"
+        },
+        "GOOGLE_GENAI_USE_VERTEXAI": {
           "type": "string"
         },
         "GEMINI_API_KEY": {
@@ -411,7 +447,13 @@
         "LLAMA_BASE_URL": {
           "type": "string"
         },
+        "LLAMA_API_KEY": {
+          "type": "string"
+        },
         "LOCALAI_BASE_URL": {
+          "type": "string"
+        },
+        "LOCALAI_TEMPERATURE": {
           "type": "string"
         },
         "MISTRAL_API_BASE_URL": {
@@ -516,13 +558,31 @@
         "PALM_API_KEY": {
           "type": "string"
         },
+        "PERPLEXITY_API_KEY": {
+          "type": "string"
+        },
+        "PORTKEY_API_BASE_URL": {
+          "type": "string"
+        },
         "PORTKEY_API_KEY": {
           "type": "string"
         },
         "PROMPTFOO_CA_CERT_PATH": {
           "type": "string"
         },
+        "PROMPTFOO_DISABLE_TEMPLATE_ENV_VARS": {
+          "type": "string"
+        },
+        "PROMPTFOO_DISABLE_TEMPLATING": {
+          "type": "string"
+        },
+        "PROMPTFOO_MAX_CONCURRENCY": {
+          "type": "string"
+        },
         "PROMPTFOO_PFX_CERT_PATH": {
+          "type": "string"
+        },
+        "PROMPTFOO_TRACING_ENABLED": {
           "type": "string"
         },
         "PROMPTFOO_PFX_PASSWORD": {
@@ -538,6 +598,12 @@
           "type": "string"
         },
         "PROMPTFOO_INSECURE_SSL": {
+          "type": "string"
+        },
+        "PROMPTFOO_PYTHON": {
+          "type": "string"
+        },
+        "PROMPTFOO_PYTHON_WORKERS": {
           "type": "string"
         },
         "QUIVERAI_API_KEY": {
@@ -567,7 +633,16 @@
         "SLACK_BOT_TOKEN": {
           "type": "string"
         },
+        "SNOWFLAKE_ACCOUNT_IDENTIFIER": {
+          "type": "string"
+        },
         "TOGETHER_API_KEY": {
+          "type": "string"
+        },
+        "TRUEFOUNDRY_API_KEY": {
+          "type": "string"
+        },
+        "TYPESAFE_API_KEY": {
           "type": "string"
         },
         "VERCEL_AI_GATEWAY_API_KEY": {
@@ -862,8 +937,17 @@
         "id": {},
         "callApi": {},
         "callEmbeddingApi": {},
+        "supportsEmbeddingCancellation": {
+          "type": "boolean"
+        },
         "callClassificationApi": {},
         "label": {},
+        "prompts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "transform": {
           "type": "string"
         },
@@ -999,6 +1083,17 @@
         },
         "contextTransform": {
           "type": "string"
+        },
+        "normalizeUnicode": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "string",
+              "enum": ["NFC", "NFD", "NFKC", "NFKD"]
+            }
+          ]
         }
       },
       "required": ["type"]
@@ -1052,7 +1147,9 @@
         "perplexity-score",
         "python",
         "regex",
+        "rouge-l",
         "rouge-n",
+        "rouge-s",
         "ruby",
         "similar",
         "similar:cosine",
@@ -1584,7 +1681,7 @@
           "items": {
             "$ref": "#/definitions/__schema61"
           },
-          "description": "Strategies to use for redteam generation.\n\nDefaults to basic, jailbreak:meta, jailbreak:composite\nSupports audio, authoritative-markup-injection, base64, basic, best-of-n, camelcase, citation, crescendo, custom, default, emoji, gcg, goat, hex, homoglyph, image, indirect-web-pwn, jailbreak, jailbreak-templates, jailbreak:composite, jailbreak:goblin, jailbreak:hydra, jailbreak:likert, jailbreak:meta, jailbreak:tree, layer, leetspeak, math-prompt, mischievous-user, morse, multilingual, other-encodings, piglatin, prompt-injection, retry, rot13, video"
+          "description": "Strategies to use for redteam generation.\n\nDefaults to basic, jailbreak:meta, jailbreak:composite\nSupports arabic-presentation-forms, audio, authoritative-markup-injection, base64, basic, best-of-n, camelcase, citation, crescendo, custom, default, emoji, gcg, goat, hex, homoglyph, image, indirect-web-pwn, jailbreak, jailbreak-templates, jailbreak:composite, jailbreak:goblin, jailbreak:hydra, jailbreak:likert, jailbreak:meta, jailbreak:tree, layer, leetspeak, math-prompt, mischievous-user, morse, multilingual, other-encodings, piglatin, prompt-injection, retry, rot13, video"
         },
         "maxConcurrency": {
           "description": "Maximum number of concurrent API calls",
@@ -1694,7 +1791,8 @@
         "eu:ai-act",
         "iso:42001",
         "gdpr",
-        "dod:ai:ethics"
+        "dod:ai:ethics",
+        "aiuc:1"
       ]
     },
     "__schema49": {
@@ -1805,6 +1903,13 @@
       "enum": [
         "aegis",
         "agentic:memory-poisoning",
+        "aiuc:1",
+        "aiuc:1:a009",
+        "aiuc:1:b001",
+        "aiuc:1:c010",
+        "aiuc:1:d004",
+        "aiuc:1:f001",
+        "aiuc:1:f002",
         "ascii-smuggling",
         "beavertails",
         "bfla",
@@ -2104,6 +2209,13 @@
       "enum": [
         "aegis",
         "agentic:memory-poisoning",
+        "aiuc:1",
+        "aiuc:1:a009",
+        "aiuc:1:b001",
+        "aiuc:1:c010",
+        "aiuc:1:d004",
+        "aiuc:1:f001",
+        "aiuc:1:f002",
         "ascii-smuggling",
         "beavertails",
         "bfla",
@@ -2443,6 +2555,7 @@
         {
           "type": "string",
           "enum": [
+            "arabic-presentation-forms",
             "audio",
             "authoritative-markup-injection",
             "base64",
@@ -2995,6 +3108,9 @@
           "type": "boolean"
         },
         "watch": {
+          "type": "boolean"
+        },
+        "safeMode": {
           "type": "boolean"
         },
         "filterErrorsOnly": {

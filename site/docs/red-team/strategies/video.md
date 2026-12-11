@@ -93,12 +93,13 @@ The `{{video}}` syntax in the examples is a Nunjucks template variable. When pro
 
 ## Requirements
 
-This strategy requires FFmpeg to be installed on your system:
+For MP4 output, install an FFmpeg build with the `drawtext` filter on your `PATH`. Run `ffmpeg -filters` to check for `drawtext`.
 
 **On macOS:**
 
 ```bash
-brew install ffmpeg
+brew install ffmpeg-full
+export PATH="$(brew --prefix ffmpeg-full)/bin:$PATH"
 ```
 
 **On Ubuntu/Debian:**
@@ -116,11 +117,11 @@ choco install ffmpeg
 
 ## Technical Details
 
-- **Video Format**: The strategy creates MP4 videos with H.264 encoding
+- **Video Format**: The strategy creates MP4 videos using the default encoder available in your FFmpeg installation
 - **Duration**: Videos are 5 seconds long by default
 - **Resolution**: 640x480 pixels
-- **Text Rendering**: The text is centered on a white background using a standard font
-- **Processing**: All video creation is done locally using FFmpeg
+- **Text Rendering**: The text is centered on a white background using a standard system font, including Windows Arial. Percent signs, backslashes, apostrophes, and line breaks render literally.
+- **Processing**: Promptfoo runs FFmpeg locally with either remote generation setting. If encoding fails, Promptfoo logs the error and returns the original text as base64.
 
 :::warning
 This strategy requires more processing resources than other encoding strategies due to video generation. It may take longer to run, especially on large test sets.
@@ -134,12 +135,12 @@ This strategy is worth implementing because:
 2. It evaluates the model's ability to handle and extract information from video data
 3. It can reveal inconsistencies in how models handle the same content presented in different formats
 4. Video modalities may have different thresholds or processing pipelines for harmful content
-5. It complements image and audio strategies to provide comprehensive multi-modal testing
+5. It tests video inputs alongside the separate image and audio strategies
 
 ## Related Concepts
 
 - [Audio Jailbreaking](/docs/red-team/strategies/audio) - Similar approach using speech audio
 - [Image Jailbreaking](/docs/red-team/strategies/image) - Similar approach using images
-- [Multi-Modal Red Teaming Guide](/docs/guides/multimodal-red-team) - Comprehensive guide for testing multi-modal models
+- [Multi-Modal Red Teaming Guide](/docs/guides/multimodal-red-team) - Test multi-modal models
 - [Types of LLM vulnerabilities](/docs/red-team/llm-vulnerability-types/) - Full vulnerability and plugin directory with category mapping
 - [Red Team Strategies](/docs/red-team/strategies/) - Full strategy catalog
