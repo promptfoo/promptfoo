@@ -224,3 +224,39 @@ it('copies the pending edit and downloads it under the filename used in the CLI 
     'success',
   );
 });
+
+it('notifies the parent when edits are saved or discarded', async () => {
+  const onDirtyChange = vi.fn();
+  const { user, replace } = openEditor({ onDirtyChange });
+  expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+  await replace('description: Draft');
+  expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+  await user.click(button('Save'));
+  expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+  await replace('description: Another draft');
+  expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+  await user.click(button('Discard Changes'));
+  expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+});
+
+it('preserves the previous config and the unsaved text if storage rejects Save', async () => {
+  useStore.getState().setConfig({ description: 'Before' });
+  const previous = config();
+  const { user, editor, replace, showToast } = openEditor();
+  await replace('description: After');
+  const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    throw new DOMException('Quota exceeded', 'QuotaExceededError');
+  });
+  try {
+    await user.click(button('Save'));
+  } finally {
+    write.mockRestore();
+  }
+  expect(config()).toBe(previous);
+  expect(editor).toHaveValue('description: After');
+  expect(button('Save')).toBeEnabled();
+  expect(showToast).toHaveBeenCalledWith(expect.stringContaining('browser storage'), 'error');
+  await user.click(button('Save'));
+  expect(config().description).toBe('After');
+  expect(button('Save')).toBeDisabled();
+});

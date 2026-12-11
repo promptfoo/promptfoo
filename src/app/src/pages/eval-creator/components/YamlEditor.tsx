@@ -11,13 +11,18 @@ import { cn } from '@app/lib/utils';
 import { useStore } from '@app/stores/evalConfig';
 import { loadYaml } from '@promptfoo/util/yamlLoad';
 import * as yaml from 'js-yaml';
-import { validateYamlConfigDraft } from './yamlConfigValidation';
+import {
+  persistYamlConfigDraft,
+  SAVE_CONFIG_ERROR,
+  validateYamlConfigDraft,
+} from './yamlConfigValidation';
 import 'prismjs/themes/prism.css';
 
 interface YamlEditorProps {
   initialConfig?: unknown;
   readOnly?: boolean;
   initialYaml?: string;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 // Schema comment that should always be at the top of the YAML file
@@ -39,16 +44,21 @@ const formatYamlWithSchema = (config: unknown): string => {
   return ensureSchemaComment(yamlContent);
 };
 
-const YamlEditorComponent = ({ initialConfig, readOnly = false, initialYaml }: YamlEditorProps) => {
+const YamlEditorComponent = ({
+  initialConfig,
+  readOnly = false,
+  initialYaml,
+  onDirtyChange,
+}: YamlEditorProps) => {
   const [code, setCode] = React.useState('');
   const [originalCode, setOriginalCode] = React.useState('');
   const [parseError, setParseError] = React.useState<string | null>(null);
-  const [hasUnsavedChanges, setHasUnsavedChanges] = React.useState(false);
+  const hasUnsavedChanges = code !== originalCode;
   const textareaId = React.useId();
   const editorContainerRef = React.useRef<HTMLDivElement>(null);
   const { showToast } = useToast();
 
-  const { getTestSuite, updateConfig } = useStore();
+  const getTestSuite = useStore((state) => state.getTestSuite);
 
   const parseAndUpdateStore = (yamlContent: string) => {
     try {
@@ -56,17 +66,18 @@ const YamlEditorComponent = ({ initialConfig, readOnly = false, initialYaml }: Y
       const contentForParsing = yamlContent.replace(YAML_SCHEMA_COMMENT, '').trim();
       const validation = validateYamlConfigDraft(loadYaml(contentForParsing));
 
-      if (validation.success) {
-        updateConfig(validation.config);
-
-        setParseError(null);
-        showToast('Configuration saved successfully', 'success');
-        return true;
-      } else {
+      if (!validation.success) {
         setParseError(validation.error);
         showToast(validation.error, 'error');
         return false;
       }
+      setParseError(null);
+      if (!persistYamlConfigDraft(validation.config, 'update')) {
+        showToast(SAVE_CONFIG_ERROR, 'error');
+        return false;
+      }
+      showToast('Configuration saved successfully', 'success');
+      return true;
     } catch (err) {
       const errorMsg = `Failed to parse YAML: ${err instanceof Error ? err.message : String(err)}`;
       console.error(errorMsg, err);
@@ -80,13 +91,11 @@ const YamlEditorComponent = ({ initialConfig, readOnly = false, initialYaml }: Y
     const success = parseAndUpdateStore(code);
     if (success) {
       setOriginalCode(code);
-      setHasUnsavedChanges(false);
     }
   };
 
   const handleCancel = () => {
     setCode(originalCode);
-    setHasUnsavedChanges(false);
     setParseError(null);
     showToast('Changes discarded', 'info');
   };
@@ -136,10 +145,9 @@ const YamlEditorComponent = ({ initialConfig, readOnly = false, initialYaml }: Y
     // Deliberately omitting getTestSuite from dependencies to avoid potential re-render loops
   }, [initialYaml, initialConfig]);
 
-  // Track unsaved changes
   React.useEffect(() => {
-    setHasUnsavedChanges(code !== originalCode);
-  }, [code, originalCode]);
+    onDirtyChange?.(hasUnsavedChanges);
+  }, [hasUnsavedChanges, onDirtyChange]);
 
   React.useEffect(() => {
     // react-simple-code-editor does not expose arbitrary textarea props directly.
