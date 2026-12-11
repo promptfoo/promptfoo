@@ -624,7 +624,7 @@ describe('Responses requests', () => {
     ['gpt-live-transcribe', /Realtime.*session/],
     ['gpt-live-transcribe-2026-09-01', /Realtime.*session/],
     ['gpt-live-1', /openai:live:/],
-    ['gpt-live-1-2026-09-01', /openai:live:/],
+    ['gpt-live-1-9999-99-99', /openai:live:/],
   ] as const)('rejects incompatible prompt override %s before dispatch', async (model, reason) => {
     await expect(
       responses().callApi('Question', context({ passthrough: { model } })),

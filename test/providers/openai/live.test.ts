@@ -412,9 +412,64 @@ describe('OpenAiLiveProvider', () => {
     expect(JSON.stringify(response)).not.toContain('fixture-key');
   });
 
-  it.each([false, true])(
-    'bounds output by the capture window despite a late instruction (acknowledged: %s)',
-    async (ack) => {
+  it.each([500, 1200])(
+    'retains audio during a %ims wait for the opening acknowledgment',
+    async (waitMs) => {
+      const { finish, socket } = await open(
+        provider({ websocketTimeout: 2000, responseWindowMs: 200 }),
+      );
+      start(socket, { ack: false });
+      const delta = Buffer.alloc(4800, 1).toString('base64');
+      // Each chunk covers 100 ms, including the wait before the response window.
+      for (let elapsed = 0; elapsed < waitMs + 200; elapsed += 100) {
+        if (elapsed === waitMs) {
+          acknowledgeInstruction(socket);
+          text(socket, ' Paris.');
+        }
+        socket.receive('session.output_audio.delta', { delta });
+        await vi.advanceTimersByTimeAsync(100);
+      }
+      expect(socket.sent.at(-1)?.type).toBe('session.close');
+      socket.receive('session.output_audio.delta', { delta });
+      const response = await finish(2);
+      expect(response.error).toBeUndefined();
+      expect(response.output).toBe(' Paris.');
+      expect(Buffer.from(response.audio!.data!, 'base64')).toHaveLength(44 + (waitMs + 200) * 48);
+      expect(response.cost).toBeCloseTo((2 * 0.05) / 60, 8);
+    },
+  );
+
+  it('keeps a final chunk that crosses the recorded capture end during delegation', async () => {
+    // A 50 ms clip plus the 100 ms response window rounds up to eight 20 ms frames.
+    const { finish, socket } = await capture(responsesConfig, audioPrompt(Buffer.alloc(2400)));
+    const delta = Buffer.alloc(4800, 1).toString('base64');
+    socket.receive('session.output_audio.delta', { delta });
+    await vi.advanceTimersByTimeAsync(40);
+    delegateResponses(socket);
+    responseCreated(socket);
+    responseCompleted(socket, { usage });
+    await vi.advanceTimersByTimeAsync(60);
+    socket.receive('session.output_audio.delta', { delta });
+    text(socket, ' It shipped.');
+    await vi.advanceTimersByTimeAsync(60);
+    expect(socket.events('session.input_audio.append')).toHaveLength(8);
+    expect(socket.sent.at(-1)?.type).toBe('session.close');
+    const response = await finish(1);
+    expect(response.error).toBeUndefined();
+    expect(response.output).toBe(' It shipped.');
+    expect(response.metadata?.delegations).toHaveLength(1);
+    expect(response.metadata?.backendResponses).toHaveLength(1);
+    expect(Buffer.from(response.audio!.data!, 'base64')).toHaveLength(44 + 200 * 48);
+    expect(response.cost).toBeTypeOf('number');
+  });
+
+  it.each([
+    { elapsed: 0, frames: 1, ack: false },
+    { elapsed: 900, frames: 46, ack: false },
+    { elapsed: 900, frames: 46, ack: true },
+  ])(
+    'rejects audio over one second ahead at $elapsed ms (acknowledged: $ack)',
+    async ({ elapsed, frames, ack }) => {
       const { result, socket } = await open(
         provider({
           websocketTimeout: 1000,
@@ -422,12 +477,13 @@ describe('OpenAiLiveProvider', () => {
         }),
       );
       start(socket, { ack: false });
-      await vi.advanceTimersByTimeAsync(900);
+      await vi.advanceTimersByTimeAsync(elapsed);
       if (ack) {
         acknowledgeInstruction(socket);
       }
+      expect(socket.events('session.input_audio.append')).toHaveLength(frames);
       socket.receive('session.output_audio.delta', {
-        delta: Buffer.alloc(1600).toString('base64'),
+        delta: Buffer.alloc(8 * (frames * 20 + 1000) + 1).toString('base64'),
       });
       expect(socket.readyState).toBe(3);
       const response = await result;
@@ -1338,29 +1394,40 @@ describe('OpenAiLiveProvider', () => {
     expect(response.metadata?.transcript).toHaveLength(1);
   });
 
-  it.each([
-    [{ type: 'audio/pcm', rate: 16_000 }, 3_200, 3_244],
-    [{ type: 'audio/pcm', rate: 24_000 }, 4_800, 4_844],
-    [{ type: 'audio/pcmu', rate: 8_000 }, 800, 1_644],
-    [{ type: 'audio/pcma', rate: 8_000 }, 800, 1_644],
-  ] as const)(
-    'retains exactly 100ms of %j output when more audio arrives',
-    async (format, limit, wavBytes) => {
+  describe.each([
+    { type: 'audio/pcm', rate: 16_000 },
+    { type: 'audio/pcm', rate: 24_000 },
+    { type: 'audio/pcmu', rate: 8_000 },
+    { type: 'audio/pcma', rate: 8_000 },
+  ] as const)('$type at $rate Hz', (format) => {
+    it.each([false, true])('allows exactly one second of lead (overflow: %s)', async (overflow) => {
       const { finish, socket } = await capture({ audio: { format } });
+      await vi.advanceTimersByTimeAsync(80);
+      expect(socket.events('session.input_audio.append')).toHaveLength(5);
+      // Five frames give a 100 ms timeline. Even one extra byte past the lead is too much.
+      const samples = (format.rate * 1100) / 1000;
+      const limit = samples * (format.type === 'audio/pcm' ? 2 : 1);
       socket.receive('session.output_audio.delta', {
         delta: Buffer.alloc(limit).toString('base64'),
       });
-      socket.receive('session.output_audio.delta', { delta: 'AQ==' });
+      if (overflow) {
+        socket.receive('session.output_audio.delta', { delta: 'AQ==' });
+      }
+      await vi.advanceTimersByTimeAsync(20);
       const response = await finish();
-      expect(response.error).toBe('GPT-Live audio exceeded the capture limit.');
+      expect(response.error).toBe(
+        overflow ? 'GPT-Live audio exceeded the capture limit.' : undefined,
+      );
       const wav = Buffer.from(response.audio!.data!, 'base64');
-      expect(wav).toHaveLength(wavBytes);
+      expect(wav).toHaveLength(44 + samples * 2);
       expect(wav.readUInt32LE(24)).toBe(format.rate);
-    },
-  );
+    });
+  });
 
   it('bounds the number of tiny output audio chunks', async () => {
     const { finish, socket } = await capture({ responseWindowMs: 100_000 });
+    // Allow enough streamed audio for the chunk count, not the byte budget, to be limiting.
+    await vi.advanceTimersByTimeAsync(2000);
     for (let index = 0; index <= 50_000; index++) {
       socket.receive('session.output_audio.delta', { delta: 'AAA=' });
     }
