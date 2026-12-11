@@ -20,6 +20,7 @@ import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import EvalResult from '../../src/models/evalResult';
 import { getTraceStore } from '../../src/tracing/store';
+import * as output from '../../src/util/output';
 import {
   createCompletedPrompt,
   createEvaluateResult,
@@ -224,6 +225,58 @@ it.each(['process', 'saved config'])(
     expect(saved).not.toHaveProperty('blobAssets');
   },
 );
+
+it.each([
+  [new RangeError('Invalid string length'), true],
+  [new RangeError('Cannot create a string longer than 0x1fffffe8 characters'), true],
+  [
+    Object.assign(new RangeError('String exceeds the engine limit'), {
+      code: 'ERR_STRING_TOO_LONG',
+    }),
+    true,
+  ],
+  [new TypeError('Invalid string length'), false],
+  [new RangeError('Maximum call stack size exceeded'), false],
+] as const)(
+  'reserves JSONL guidance for console string limits: %s',
+  async (error, suggestJsonl) => {
+    const record = await Eval.create({}, [], { author: null });
+    const data = {
+      ...(await output.createOutputData(record, null)),
+      toJSON() {
+        throw error;
+      },
+    };
+    vi.spyOn(output, 'createOutputData').mockResolvedValueOnce(data);
+    const write = vi.spyOn(output, 'writeOutput');
+    const log = vi.spyOn(logger, 'error');
+    const stringify = vi.spyOn(JSON, 'stringify');
+
+    await run('eval', record.id);
+
+    expect(stringify).toHaveBeenCalledWith(data, null, 2);
+    expect(write).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledWith(
+      suggestJsonl
+        ? 'Eval too large for console output. Export rows with --output output.jsonl instead.'
+        : `Failed to export eval: ${error}`,
+    );
+    expect(process.exitCode).toBe(1);
+  },
+);
+
+it('preserves a file export error even when it mentions the string limit', async () => {
+  const record = await Eval.create({}, [], { author: null });
+  const error = new RangeError('Invalid string length');
+  vi.spyOn(output, 'writeOutput').mockRejectedValueOnce(error);
+  const log = vi.spyOn(logger, 'error');
+
+  await run('eval', record.id, '--output', filename);
+
+  expect(log).toHaveBeenCalledWith(`Failed to export eval: ${error}`);
+  expect(process.exitCode).toBe(1);
+  expect(fs.existsSync(filename)).toBe(false);
+});
 
 it('exits with a diagnostic and no file for an unknown ID or unsupported format', async () => {
   const error = vi.spyOn(logger, 'error');
