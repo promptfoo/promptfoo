@@ -208,6 +208,12 @@ describe('prompt files', () => {
     expect(await load(file)).toEqual([{ raw: content, label: file + ': ' + content }]);
   });
 
+  it('ignores whitespace-only JSONL rows without changing the remaining prompt or label', async () => {
+    const record = '  {"message":"hello"}  ';
+    write('single.jsonl', '  \r\n' + record + '\r\n\t\r\n');
+    expect(await load('single.jsonl')).toEqual([{ raw: record, label: 'single.jsonl' }]);
+  });
+
   it('removes the leading BOM from JSONL while preserving record text and ignoring empty lines', async () => {
     write('rows.jsonl', '\uFEFF{ "first": "A" }\r\n\r\n{"second":"B"}\r\n');
     write('one.jsonl', '{"last":1}\n');
