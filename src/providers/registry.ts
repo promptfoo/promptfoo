@@ -126,11 +126,11 @@ import { createXAITextProvider } from './xai/text';
 import { createXAIVideoProvider } from './xai/video';
 import { createXAIVoiceProvider } from './xai/voice';
 
-import type { LoadApiProviderContext } from '../types/index';
-import type { ApiProvider, ProviderOptions } from '../types/providers';
+import type { ApiProvider, LoadApiProviderContext, ProviderOptions } from '../types/index';
 import type { ProviderFactory, ProviderFamily } from './registryTypes';
 
-const CODEX_CLI_PROVIDER_PATH = /^openai:(?:codex|codex-sdk|codex-app-server|codex-desktop)(?::|$)/;
+const CODEX_CLI_PROVIDER_PATH =
+  /^openai:(?:codex|codex-sdk|codex-app-server|codex-desktop|codex-plugin)(?::|$)/;
 
 /** Aliases read together by these providers must keep their original scope priority. */
 function getProviderEnvAliasGroups(
@@ -1137,6 +1137,31 @@ export const providerMap: ProviderFactory[] = [
       // Default to completion provider
       const modelName = splits.slice(1).join(':');
       return new OllamaCompletionProvider(modelName, providerOptions);
+    },
+  },
+  {
+    test: (providerPath: string) =>
+      providerPath === 'openai:codex-plugin' || providerPath.startsWith('openai:codex-plugin:'),
+    create: async (
+      providerPath: string,
+      providerOptions: ProviderOptions,
+      context: LoadApiProviderContext,
+    ) => {
+      const { OpenAICodexPluginProvider } = await import('./openai/codex-plugin');
+      const modelName = providerPath.split(':').slice(2).join(':');
+      const codexModel = modelName || getConfiguredOpenAiModel(providerOptions);
+
+      return new OpenAICodexPluginProvider({
+        ...providerOptions,
+        id: providerOptions.id ?? providerPath,
+        config: codexModel
+          ? {
+              ...providerOptions.config,
+              model: codexModel,
+            }
+          : providerOptions.config,
+        env: mergeProviderEnv(providerPath, context.env, providerOptions.env),
+      });
     },
   },
   {

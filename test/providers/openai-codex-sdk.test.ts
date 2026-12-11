@@ -464,6 +464,20 @@ describe('OpenAICodexSDKProvider', () => {
       });
     });
 
+    it('reports skill calls from Codex plugin cache directories', async () => {
+      const home = '/tmp/promptfoo-codex-home';
+      const skillPath = `${home}/plugins/cache/promptfoo-eval/demo-plugin/0.1.7/skills/demo-skill/SKILL.md`;
+      reply.mockReturnValue(
+        answer('ok', undefined, [command('plugin', `/bin/zsh -lc 'cat ${skillPath}'`)]),
+      );
+      const provider = createProvider({ cli_env: { CODEX_HOME: home } });
+      const result = await provider.callApi('Use the plugin skill');
+
+      expect(result.metadata?.skillCalls).toEqual([
+        { name: 'demo-skill', path: skillPath, source: 'heuristic' },
+      ]);
+    });
+
     it('ignores listings, globs and skills outside configured roots', async () => {
       reply.mockReturnValue(
         answer('ok', undefined, [
