@@ -51,6 +51,8 @@ tests:
       - type: max-score
 ```
 
+To create [named metrics](../index.md#defining-named-metrics), set `metric` on the assertions that supply the scores. Named-metric aggregation skips `max-score`. For each scored output, `max-score` records `maxScore`, `assertionCount`, and `totalWeight` in the row's `gradingResult.namedScores`.
+
 ## Configuration options
 
 ### Aggregation method

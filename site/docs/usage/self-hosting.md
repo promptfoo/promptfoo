@@ -377,6 +377,8 @@ When configured correctly, your self-hosted server handles requests like:
 - **API Endpoint**: `http://your-server:3000/api/eval`
 - **Web UI Link**: `http://your-server:3000/eval/{evalId}`
 
+For direct chunked uploads, send the v4 payload to `POST /api/eval` with `config`, `results: []`, and `prompts` containing complete metrics for each prompt. Then append scored rows with `POST /api/eval/{id}/results`. Appending rows preserves the stored prompt metrics. Legacy v3 summaries omit appended rows.
+
 ## Advanced Configuration
 
 ### Eval Storage Path

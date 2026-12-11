@@ -579,6 +579,8 @@ export function createServerOpenApiRegistry() {
     operationId: 'addEvalResults',
     tags: ['Eval'],
     summary: 'Append results to an evaluation',
+    description:
+      'Appends rows to an existing evaluation and preserves stored prompt metrics. For chunked uploads, send complete prompt metrics in the v4 payload to POST /api/eval. Legacy v3 summaries omit appended rows.',
     request: {
       params: EvalSchemas.AddResults.Params,
       body: jsonBody(EvalSchemas.AddResults.Request),
