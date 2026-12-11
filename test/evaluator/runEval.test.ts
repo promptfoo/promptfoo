@@ -347,6 +347,18 @@ describe('runEval', () => {
     });
   });
 
+  it('stores and later reuses template-like output as data', async () => {
+    const registers = {};
+    const output = 'answer is {{7*7}}';
+    await runRow({
+      registers,
+      provider: createMockProvider({ response: { output } }),
+      test: { options: { storeOutputAs: 'answer' } },
+    });
+    const next = await runRow({ registers, prompt: toPrompt('Using {{answer}}') });
+    expect(next.response?.output).toBe('Using ' + output);
+  });
+
   it('renders a stored transformed output in the next turn', async () => {
     const registers = {};
     await runRow({
