@@ -258,3 +258,25 @@ it.each([
     ]);
   },
 );
+
+it.each([
+  { override: undefined, expected: ['first'] },
+  { override: 2, expected: ['first', 'second'] },
+])(
+  'executes the configured first N plain tests with override $override',
+  async ({ override, expected }) => {
+    const record = await doEval(
+      { write: false, share: false, table: false, filterFirstN: override },
+      {
+        providers: ['echo'],
+        prompts: ['{{input}}'],
+        commandLineOptions: { filterFirstN: 1 },
+        tests: ['first', 'second', 'third'].map((input) => ({ vars: { input } })),
+      },
+      undefined,
+      {},
+    );
+    const results = (await record.getResults()).sort((a, b) => a.testIdx - b.testIdx);
+    expect(results.map((result) => result.response?.output)).toEqual(expected);
+  },
+);
