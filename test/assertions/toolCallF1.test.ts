@@ -50,6 +50,10 @@ describe('tool-call-f1', () => {
     expect(result.score).toBeCloseTo(0.8, 3);
     expect(result.reason).toContain('Precision=0.667, Recall=1.000');
     expect((await grade(output, both, { threshold: 0.8 })).pass).toBe(true);
+
+    const inverse = await grade(output, both, { threshold: 0.5, inverse: true });
+    expect(inverse.pass).toBe(false);
+    expect(inverse.score).toBeCloseTo(0.2, 3);
   });
 
   it('trims comma-separated names and penalizes missing calls through recall', async () => {
@@ -64,6 +68,10 @@ describe('tool-call-f1', () => {
     const result = await grade(output, 'get_weather');
     expect(result).toMatchObject({ pass: false, score: 0 });
     expect(result.reason).toContain('Precision=0.000, Recall=0.000');
+    expect(await grade(output, 'get_weather', { inverse: true })).toMatchObject({
+      pass: true,
+      score: 1,
+    });
     expect(await grade(output, 'get_weather', { threshold: 0 })).toMatchObject({
       pass: true,
       score: 0,
@@ -74,14 +82,14 @@ describe('tool-call-f1', () => {
     const output = { tool_calls: [weather, flight] };
     const expected = ['call_taxi', 'get_weather', 'plan_route'];
     const inverse = await grade(output, expected, { threshold: 0.4, inverse: true });
-    expect(inverse).toMatchObject({ pass: false, score: 0.4 });
+    expect(inverse).toMatchObject({ pass: false, score: 0.6 });
     expect(inverse.reason).toContain(
       'Expected: [call_taxi, get_weather, plan_route], Called: [book_flight, get_weather]',
     );
     expect(inverse.reason).toContain('Precision=0.500, Recall=0.333');
     expect(await grade(output, expected, { threshold: 0.41, inverse: true })).toMatchObject({
       pass: true,
-      score: 0.4,
+      score: 0.6,
     });
   });
 
@@ -89,11 +97,29 @@ describe('tool-call-f1', () => {
     // not-tool-call-f1 fails when F1 >= threshold, and the default threshold is 1, so F1 can
     // only equal it.
     const result = await grade({ tool_calls: [weather] }, 'get_weather', { inverse: true });
-    expect(result.pass).toBe(false);
+    expect(result).toMatchObject({ pass: false, score: 0 });
     expect(result.reason).toMatch(/^Tool Call F1 score 1\.000 is at or above threshold 1\. /);
     expect((await grade({ tool_calls: [weather, flight] }, 'get_weather')).reason).toMatch(
       /^Tool Call F1 score 0\.667 is below threshold 1\. /,
     );
+  });
+
+  it('uses the inverted score when a test threshold overrides individual assertions', async () => {
+    const result = await runAssertions({
+      test: {
+        threshold: 0.5,
+        assert: [
+          { type: 'not-tool-call-f1', value: 'get_weather', weight: 3 },
+          { type: 'tool-call-f1', value: 'get_weather', weight: 1 },
+        ],
+      },
+      providerResponse: { output: { tool_calls: [weather] } },
+    });
+    expect(result.componentResults).toMatchObject([
+      { pass: false, score: 0 },
+      { pass: true, score: 1 },
+    ]);
+    expect(result).toMatchObject({ pass: false, score: 0.25 });
   });
 
   it('requires expected tools', async () => {
