@@ -33,6 +33,7 @@ import { SetupSection } from '../SetupSection';
 import BedrockAuthentication from './BedrockAuthentication';
 import {
   getFoundationOpenAiTokenLimitField,
+  getVertexEndpointField,
   getVertexTokenLimit,
   getVertexTokenRoute,
   hasNativeTokenLimitFallback,
@@ -310,10 +311,16 @@ const FoundationModelConfiguration = ({
     (field) => field !== tokenLimitKey && selectedTarget.config?.[field] !== undefined,
   );
   const tokenRoute = getVertexTokenRoute(selectedTarget.id, selectedTarget.config);
-  const useVertexHost = providerType === 'vertex' && tokenRoute !== 'interactions';
+  const [editingHostId, setEditingHostId] = useState<string>();
+  const endpointField = getVertexEndpointField(
+    selectedTarget.id,
+    selectedTarget.config,
+    editingHostId,
+  );
   const { apiHost, apiBaseUrl } = selectedTarget.config ?? {};
   const usesVertexEndpoint =
-    providerType === 'vertex' || (tokenRoute === 'interactions' && selectedTarget.config?.vertexai);
+    selectedTarget.id?.startsWith('vertex:') ||
+    (tokenRoute === 'interactions' && selectedTarget.config?.vertexai);
   const usesHostAlias =
     usesNativeGoogleTokenLimit(selectedTarget.id) || isVertexTextTarget(selectedTarget.id)
       ? apiHost && (!usesVertexEndpoint || !apiBaseUrl)
@@ -1091,12 +1098,32 @@ const FoundationModelConfiguration = ({
               </div>
             )}
 
-            {useVertexHost && (
+            {endpointField === 'fixed' && (apiHost || apiBaseUrl) && (
+              <div className="space-y-2">
+                <p className="text-sm text-muted-foreground">
+                  This model connects directly to Google Cloud. Remove the custom endpoint to
+                  continue or select a model that supports it.
+                </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
+                    const { apiBaseUrl: _url, apiHost: _host, ...config } = selectedTarget.config;
+                    updateCustomTarget('config', config);
+                  }}
+                >
+                  Remove custom endpoint
+                </Button>
+              </div>
+            )}
+            {endpointField === 'host' && (
               <div className="space-y-2">
                 <Label htmlFor="vertex-api-host">API Host</Label>
                 <Input
                   id="vertex-api-host"
                   value={selectedTarget.config?.apiHost ?? ''}
+                  onFocus={() => setEditingHostId(selectedTarget.id)}
+                  onBlur={() => setEditingHostId(undefined)}
                   onChange={(event) => {
                     const host = event.target.value
                       .trim()
@@ -1115,7 +1142,7 @@ const FoundationModelConfiguration = ({
                 </p>
               </div>
             )}
-            {!useVertexHost && (!isBedrock || isBedrockHttpApi) && (
+            {endpointField === 'baseUrl' && (!isBedrock || isBedrockHttpApi) && (
               <div className="space-y-2">
                 <Label htmlFor="api-base-url">API Base URL</Label>
                 <Input
