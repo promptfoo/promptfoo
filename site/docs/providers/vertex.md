@@ -251,7 +251,7 @@ Use `vertex:<model-id>` with a hosted Llama model. You can include the `meta/` p
 
 #### Llama Configuration Example
 
-Set sampling options at the top level or in `generationConfig`. A nested setting takes precedence over the same top-level setting.
+Set sampling options at the top level or in `generationConfig`. A nested setting takes precedence over the same top-level setting. A setting in a prompt's `config` overrides the provider's value.
 
 ```yaml
 providers:

@@ -1489,6 +1489,87 @@ describe('Vertex Llama', () => {
     },
   );
 
+  it.each([
+    {
+      name: 'top-level prompt overrides over provider generationConfig, including zero',
+      promptConfig: { maxOutputTokens: 0, temperature: 0 },
+      expected: { max_tokens: 0, temperature: 0, top_p: 0.9, top_k: 40 },
+    },
+    {
+      name: 'nested prompt generationConfig over prompt top-level aliases',
+      promptConfig: {
+        maxOutputTokens: 500,
+        temperature: 0.8,
+        generationConfig: { maxOutputTokens: 128, topP: 0.5, topK: 10 },
+      },
+      expected: { max_tokens: 128, temperature: 0.8, top_p: 0.5, top_k: 10 },
+    },
+  ])('honors prompt-level Llama sampling options ($name)', async ({ promptConfig, expected }) => {
+    const spans = installTracerSpy();
+    const client = new VertexChatProvider(scout, {
+      config: {
+        region: 'us-east5',
+        generationConfig: { maxOutputTokens: 250, temperature: 0.7, topP: 0.9, topK: 40 },
+      },
+    });
+    reply(llamaReply('ok'));
+
+    const response = await client.callApi('hi', {
+      prompt: { raw: 'hi', label: 'test', config: promptConfig },
+      vars: {},
+    });
+
+    expect(response.output).toBe('ok');
+    expect(await sentBody()).toMatchObject(expected);
+    expect(spans.at(-1)?.attributes).toMatchObject({
+      'gen_ai.request.max_tokens': expected.max_tokens,
+      'gen_ai.request.temperature': expected.temperature,
+      'gen_ai.request.top_p': expected.top_p,
+      'gen_ai.request.top_k': expected.top_k,
+    });
+  });
+
+  it('honors prompt-level llamaConfig overrides and validates them on Llama 4', async () => {
+    const legacyProvider = new VertexChatProvider(legacy, {
+      config: {
+        region: 'us-central1',
+        llamaConfig: {
+          safetySettings: { enabled: false, llama_guard_settings: { mode: 'strict' } },
+        },
+      },
+    });
+    reply(llamaReply('legacy-ok'));
+    const legacyResponse = await legacyProvider.callApi('question', {
+      prompt: {
+        raw: 'question',
+        label: 'partial-override',
+        config: {
+          llamaConfig: { safetySettings: { llama_guard_settings: { mode: 'custom' } } },
+        },
+      },
+      vars: {},
+    });
+    expect(legacyResponse.output).toBe('legacy-ok');
+    expect((await sentBody()).extra_body).toEqual({
+      google: {
+        model_safety_settings: { enabled: false, llama_guard_settings: { mode: 'custom' } },
+      },
+    });
+
+    send.mockClear();
+    const scoutProvider = new VertexChatProvider(scout, { config: { region: 'us-east5' } });
+    const scoutResponse = await scoutProvider.callApi('question', {
+      prompt: {
+        raw: 'question',
+        label: 'invalid-guard',
+        config: { llamaConfig: { safetySettings: { enabled: true } } },
+      },
+      vars: {},
+    });
+    expect(scoutResponse.error).toMatch(/does not support Llama Guard/i);
+    expect(send).not.toHaveBeenCalled();
+  });
+
   const legacy = 'llama-3.3-70b-instruct-maas';
   const scout = 'llama-4-scout-17b-16e-instruct-maas';
   const maverick = 'llama-4-maverick-17b-128e-instruct-maas';
