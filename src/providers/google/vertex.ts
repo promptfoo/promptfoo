@@ -267,6 +267,17 @@ function getClaudeScopeSampling(config?: Partial<GoogleProviderConfig>) {
   };
 }
 
+/** Llama sampling for one config scope; nested `generationConfig` wins over top-level fields. */
+function getLlamaScopeSampling(config?: Partial<GoogleProviderConfig>) {
+  const generationConfig = config?.generationConfig;
+  return {
+    max_tokens: generationConfig?.maxOutputTokens ?? config?.maxOutputTokens,
+    temperature: generationConfig?.temperature ?? config?.temperature,
+    top_p: generationConfig?.topP ?? config?.topP,
+    top_k: generationConfig?.topK ?? config?.topK,
+  };
+}
+
 /** Claude tools and tool choice, dropping a forced choice where Claude would reject it. */
 async function getClaudeToolOptions(
   modelName: string,
@@ -458,13 +469,12 @@ export class VertexChatProvider extends GoogleGenericProvider {
           ? 'vertex:llama'
           : 'vertex:palm2';
 
+    const promptConfig = context?.prompt?.config as Partial<GoogleProviderConfig> | undefined;
     const requestedSampling =
       system === 'vertex:llama'
-        ? this.getLlamaSamplingOptions()
+        ? this.getLlamaSamplingOptions(promptConfig)
         : system === 'vertex:anthropic'
-          ? this.getClaudeSamplingOptions(
-              context?.prompt?.config as Partial<GoogleProviderConfig> | undefined,
-            )
+          ? this.getClaudeSamplingOptions(promptConfig)
           : undefined;
     const spanContext: GenAISpanContext = {
       system,
@@ -1465,13 +1475,15 @@ export class VertexChatProvider extends GoogleGenericProvider {
     }
   }
 
-  private getLlamaSamplingOptions() {
-    const generationConfig = this.config.generationConfig;
+  /** Resolves nested and top-level options within each scope, then lets the prompt override per field. */
+  private getLlamaSamplingOptions(promptConfig?: Partial<GoogleProviderConfig>) {
+    const provider = getLlamaScopeSampling(this.config);
+    const prompt = getLlamaScopeSampling(promptConfig);
     return {
-      max_tokens: generationConfig?.maxOutputTokens ?? this.config.maxOutputTokens ?? 1024,
-      temperature: generationConfig?.temperature ?? this.config.temperature,
-      top_p: generationConfig?.topP ?? this.config.topP,
-      top_k: generationConfig?.topK ?? this.config.topK,
+      max_tokens: prompt.max_tokens ?? provider.max_tokens ?? 1024,
+      temperature: prompt.temperature ?? provider.temperature,
+      top_p: prompt.top_p ?? provider.top_p,
+      top_k: prompt.top_k ?? provider.top_k,
     };
   }
 
@@ -1490,9 +1502,10 @@ export class VertexChatProvider extends GoogleGenericProvider {
       },
     ]);
 
+    const promptConfig = context?.prompt?.config as Partial<GoogleProviderConfig> | undefined;
     const safetyRequestConfig = getVertexLlamaSafetyRequestConfig(
       this.modelName,
-      this.config.llamaConfig,
+      promptConfig?.llamaConfig ?? this.config.llamaConfig,
     );
     if ('error' in safetyRequestConfig) {
       return { error: safetyRequestConfig.error };
@@ -1502,7 +1515,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
       model: getVertexLlamaWireId(this.modelName),
       messages,
       stream: false,
-      ...this.getLlamaSamplingOptions(),
+      ...this.getLlamaSamplingOptions(promptConfig),
       ...safetyRequestConfig.bodyFields,
     };
 
