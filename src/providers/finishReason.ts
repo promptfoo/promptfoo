@@ -1,6 +1,11 @@
 import { normalizeFinishReason } from '../util/finishReason';
 import type OpenAI from 'openai';
 
+export function finishReasonFields(raw?: string | null) {
+  const finishReason = normalizeFinishReason(raw);
+  return finishReason ? { finishReason } : {};
+}
+
 export function getFinishFields(reason?: string, emptyLengthError?: string, answer?: unknown) {
   const finishReason = normalizeFinishReason(reason);
   if (finishReason === 'length' && emptyLengthError) {

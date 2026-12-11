@@ -13,6 +13,7 @@
  * - OpenAI: `function_call` (legacy) → `tool_calls` (current), Responses `max_output_tokens` → `length`
  * - Anthropic: `end_turn` → `stop`, `stop_sequence` → `stop`, `max_tokens` → `length`, `tool_use` → `tool_calls`, `refusal` → `content_filter`, `pause_turn` → `pause_turn`
  * - Vercel AI SDK: `tool-calls` → `tool_calls`, `content-filter` → `content_filter`
+ * - IBM watsonx.ai text generation: `eos_token` → `stop`, `token_limit` → `length` (`max_tokens` and `stop_sequence` as above)
  *
  * @example
  * ```typescript
@@ -49,6 +50,10 @@ export const FINISH_REASON_MAP: Record<string, string> = {
   // Vercel AI SDK - unified values use hyphens
   'tool-calls': 'tool_calls', // Tool/function was called
   'content-filter': 'content_filter', // Content filtering triggered
+
+  // IBM watsonx.ai - text generation stop_reason values
+  eos_token: 'stop', // End of sequence token encountered
+  token_limit: 'length', // Model token limit reached
 };
 
 /**
