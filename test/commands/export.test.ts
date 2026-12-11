@@ -288,14 +288,17 @@ it('identifies a missing log directory or an empty one and tells the user how to
   expect(fs.existsSync(filename + '.gz')).toBe(false);
 });
 
-it.each(['invalid', '0'])('rejects --count %s before writing the archive', async (count) => {
-  const error = vi.spyOn(logger, 'error');
-  fs.writeFileSync(path.join(dir, 'promptfoo-debug-a.log'), 'debug');
-  await run('logs', '--count', count, '--output', filename + '.gz');
-  expect(process.exitCode).toBe(1);
-  expect(error).toHaveBeenCalledWith(expect.stringContaining('positive number'));
-  expect(fs.existsSync(filename + '.gz')).toBe(false);
-});
+it.each(['invalid', '0', '', '2files', '1e3', '1.5', '9007199254740992'])(
+  'rejects --count %s before writing the archive',
+  async (count) => {
+    const error = vi.spyOn(logger, 'error');
+    fs.writeFileSync(path.join(dir, 'promptfoo-debug-a.log'), 'debug');
+    await run('logs', '--count', count, '--output', filename + '.gz');
+    expect(process.exitCode).toBe(1);
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('positive integer'));
+    expect(fs.existsSync(filename + '.gz')).toBe(false);
+  },
+);
 
 function logTransfer(count: number, bytes = Buffer.alloc(0)) {
   const paths = Array.from({ length: count }, (_, i) =>

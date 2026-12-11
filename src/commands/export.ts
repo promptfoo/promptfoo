@@ -7,7 +7,7 @@ import zlib from 'zlib';
 import logger from '../logger';
 import Eval from '../models/eval';
 import telemetry from '../telemetry';
-import { getLogDirectory, getLogFiles } from '../util/logs';
+import { getLogDirectory, getLogFiles, parseLogCount } from '../util/logs';
 import { createOutputData, writeOutput } from '../util/output';
 import type { Command } from 'commander';
 
@@ -182,10 +182,10 @@ export function exportCommand(program: Command) {
 
         // Determine how many files to include
         let logFiles = allLogFiles;
-        if (cmdObj.count) {
-          const count = parseInt(cmdObj.count, 10);
-          if (isNaN(count) || count <= 0) {
-            logger.error('Count must be a positive number');
+        if (cmdObj.count !== undefined) {
+          const count = parseLogCount(cmdObj.count);
+          if (count === undefined) {
+            logger.error('Count must be a positive integer');
             process.exitCode = 1;
             return;
           }
