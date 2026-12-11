@@ -29,6 +29,7 @@ providers:
 | [OpenAI](./openai.md)                                   | GPT-6 Luna, Sol, Astra, and other OpenAI models                  | `openai:gpt-6-luna` or `openai:gpt-6-sol`                                                                             |
 | [Anthropic](./anthropic.md)                             | Claude models                                                    | `anthropic:messages:claude-opus-5-5`                                                                                  |
 | [Claude Agent SDK](./claude-agent-sdk.md)               | Claude Agent SDK                                                 | `anthropic:claude-agent-sdk`                                                                                          |
+| [Claude Managed Agents](./claude-managed-agents.md)     | Hosted Claude agents and dynamic workflows                       | `anthropic:managed-agents`                                                                                            |
 | [HTTP](./http.md)                                       | Generic HTTP-based providers                                     | `https://api.example.com/v1/chat/completions`                                                                         |
 | [A2A](./a2a.md)                                         | Agent2Agent HTTP+JSON agents                                     | `a2a:https://agent.example.com/a2a/v1`                                                                                |
 | [Javascript](./custom-api.md)                           | Custom - JavaScript file                                         | `file://path/to/custom_provider.js`                                                                                   |
@@ -51,7 +52,7 @@ providers:
 | [AWS Bedrock](./aws-bedrock.md)                         | AWS-hosted models from various providers                         | `bedrock:us.anthropic.claude-opus-5`                                                                                  |
 | [AWS Bedrock Agents](./bedrock-agents.md)               | Amazon Bedrock Agents for orchestrating AI workflows             | `bedrock-agent:YOUR_AGENT_ID`                                                                                         |
 | [Amazon SageMaker](./sagemaker.md)                      | Models deployed on SageMaker endpoints                           | `sagemaker:custom:my-endpoint-name`                                                                                   |
-| [Azure OpenAI](./azure.md)                              | Azure-hosted OpenAI models                                       | `azure:chat:my-deployment-name`                                                                                       |
+| [Azure OpenAI](./azure.md)                              | Azure-hosted OpenAI models                                       | `azure:responses:my-deployment-name`                                                                                  |
 | [Cerebras](./cerebras.md)                               | High-performance inference API for Llama models                  | `cerebras:llama-4-scout-17b-16e-instruct`                                                                             |
 | [Cloudflare AI](./cloudflare-ai.md)                     | Cloudflare's OpenAI-compatible AI platform                       | `cloudflare-ai:@cf/deepseek-ai/deepseek-r1-distill-qwen-32b`                                                          |
 | [Cloudflare AI Gateway](./cloudflare-gateway.md)        | Route requests through Cloudflare AI Gateway                     | `cloudflare-gateway:openai:gpt-5.2`                                                                                   |
@@ -69,7 +70,7 @@ providers:
 | [FlexAI](./flexai.md)                                   | OpenAI-compatible chat and embedding models                      | `openai:chat:DeepSeek-V4-Flash-0731`                                                                                  |
 | [Google AI Studio](./google.md)                         | Gemini, Gemma, Live API, image and video generation              | `google:gemini-3.8-flash`, `google:gemini-nano-banana-2.1`, `google:interactions:gemini-omni-1.2-flash`               |
 | [Gemini Decisions](./google.md#gemini-decisions-api)    | Yes/no probabilities, classifications, and ordered scores        | `google:decisions:gemini-decision-1`                                                                                  |
-| [Google Vertex AI](./vertex.md)                         | Google Cloud models, Live API, and Veo video                     | `vertex:gemini-3.8-flash`, `vertex:live:gemini-3.8-live`, `vertex:video:veo-3.1-generate-001`                         |
+| [Google Vertex AI](./vertex.md)                         | Google Cloud models, OpenAI Responses, Live API, and Veo video   | `vertex:gemini-3.8-flash`, `vertex:gpt-6-luna`                                                                        |
 | [Groq](./groq.md)                                       | High-performance inference API                                   | `groq:openai/gpt-oss-120b`                                                                                            |
 | [Helicone AI Gateway](./helicone.md)                    | Self-hosted AI gateway for unified provider access               | `helicone:openai/gpt-5`, `helicone:anthropic/claude-sonnet-5`                                                         |
 | [Hyperbolic](./hyperbolic.md)                           | OpenAI-compatible Llama 3 provider                               | `hyperbolic:meta-llama/Llama-3.3-70B-Instruct`                                                                        |
@@ -148,7 +149,7 @@ Providers are specified using various syntax options:
    ```yaml
    - id: openai:gpt-5
      config:
-       max_completion_tokens: 150
+       max_output_tokens: 2048
    ```
 
 3. File-based configuration:
@@ -156,7 +157,7 @@ Providers are specified using various syntax options:
    Load a single provider:
 
    ```yaml title="provider.yaml"
-   id: openai:chat:gpt-5
+   id: openai:gpt-5
    ```
 
    Or multiple providers:
@@ -164,7 +165,7 @@ Providers are specified using various syntax options:
    ```yaml title="providers.yaml"
    - id: openai:gpt-5
      config:
-       temperature: 0.7
+       reasoning: { effort: low }
    - id: anthropic:messages:claude-opus-5
      config:
        max_tokens: 1000
@@ -199,6 +200,8 @@ providers:
 For providers that support `env` overrides, values are resolved in this order:
 provider `env`, evaluation `env`, `--env-file`, then shell variables. Explicit provider
 `config` values take priority. See each provider's documentation for supported settings.
+
+To run a test against a subset of your providers, copy their IDs or labels into that test's `providers` list. [Filtering tests by provider](/docs/configuration/test-cases#filtering-tests-by-provider)
 
 ### Overriding Pricing
 
@@ -275,23 +278,21 @@ Many providers support these common configuration options:
 
 - `temperature`: Controls randomness (0.0 to 1.0)
 - `max_tokens`: Maximum number of tokens to generate
-- `max_completion_tokens`: Output token cap for OpenAI reasoning models such as GPT-5
+- `max_output_tokens` limits output tokens, including reasoning tokens, for the OpenAI Responses API
+- `max_completion_tokens` limits output tokens for OpenAI Chat Completions
 - `top_p`: Nucleus sampling parameter
 - `frequency_penalty`: Penalizes frequent tokens
 - `presence_penalty`: Penalizes new tokens based on presence in text
 - `stop`: Sequences where the API will stop generating further tokens
 
-Example:
+On OpenAI, `openai:gpt-5` uses the [Responses API](./openai.md#responses-api) by default. To evaluate Chat Completions, specify `openai:chat:gpt-5`.
 
 ```yaml
 providers:
   - id: openai:gpt-5
     config:
-      max_completion_tokens: 150
-      top_p: 0.9
-      frequency_penalty: 0.5
-      presence_penalty: 0.5
-      stop: ["\n", 'Human:', 'AI:']
+      max_output_tokens: 2048
+      reasoning: { effort: low }
 ```
 
 ## Model Context Protocol (MCP)
@@ -304,7 +305,7 @@ Enable MCP for a provider by adding the `mcp` block to your provider's configura
 
 ```yaml
 providers:
-  - id: openai:gpt-5
+  - id: openai:chat:gpt-5
     config:
       mcp:
         enabled: true
@@ -320,7 +321,7 @@ You can connect a single provider to multiple MCP servers:
 
 ```yaml
 providers:
-  - id: openai:gpt-5
+  - id: openai:chat:gpt-5
     config:
       mcp:
         enabled: true

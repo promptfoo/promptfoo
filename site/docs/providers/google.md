@@ -9,9 +9,31 @@ The `google` provider calls Gemini and hosted Gemma models through Google AI Stu
 
 If you are using Vertex AI instead of Google AI Studio, see the [`vertex` provider](/docs/providers/vertex).
 
+## Choosing a Gemini text API
+
+Start with `google:<model>` for Gemini text evals. For `gemini-3.8-flash`, `gemini-4-hydrogen`, and `gemini-4-argon`, promptfoo selects an API for each rendered request on Google's endpoint. This applies to text graders too. The `palm:` prefix accepts the same selectors. [Google's Interactions guide](https://aistudio.google.com/docs/interactions-overview)
+
+| Provider ID                            | API selection                                                                                           |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `google:gemini-3.8-flash`              | Interactions for compatible text and inline media. GenerateContent for requests that need its features. |
+| `google:chat:gemini-3.8-flash`         | GenerateContent for every request.                                                                      |
+| `google:interactions:gemini-3.8-flash` | Synchronous Interactions for every request.                                                             |
+
+**Interactions** supports system instructions, conversations, inline images, audio, video, PDFs, `maxOutputTokens`, stop sequences, and thinking levels. For example, promptfoo loads a `file://` system instruction as text before selecting the API. [Gemini and Gemma arithmetic example](https://github.com/promptfoo/promptfoo/tree/main/examples/google-aistudio-gemini)
+
+**GenerateContent** handles tools, grounding, MCP, streaming, safety settings, guardrails assertions, response schemas, media references such as `fileData.fileUri`, custom headers, and gateways on the shorthand route. [Function calling example](https://github.com/promptfoo/promptfoo/tree/main/examples/google-aistudio-tools)
+
+The explicit Interactions selector also supports `gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-pro-preview`, `gemini-3.1-flash-lite`, and `gemini-3-flash-preview`.
+
+### Stored conversations
+
+On shorthand, independent Interactions requests send `store: false`. The explicit `:interactions:` selector uses Google's storage default when you omit `store`. Set `store: false` for independent evals on that selector. [Google's storage policy](https://aistudio.google.com/docs/interactions-overview#data-storage-retention)
+
+To continue a conversation, set `store: true` on the first request and pass the returned `metadata.interactionId` as `previousInteractionId` on the follow-up. Stored turns bypass promptfoo's local cache. Promptfoo reports an error before submission if a stored turn also requires GenerateContent.
+
 ## Authentication
 
-To use the Google AI Studio API, you need to authenticate using an API key. Follow these steps:
+Run `promptfoo init` and choose **Google AI Studio** to generate a Gemini comparison. The targets and the rubric grader use `google:` IDs and share your AI Studio key.
 
 ### 1. Get an API Key
 
@@ -28,17 +50,17 @@ You have three options for providing your API key:
 
 #### Option 1: Environment Variable (Recommended)
 
-Set the `GOOGLE_API_KEY` environment variable:
+The starter uses `GEMINI_API_KEY`. Promptfoo also accepts `GOOGLE_API_KEY` and prefers it when both are set in the same environment.
 
 ```bash
 # Using export (Linux/macOS)
-export GOOGLE_API_KEY="your_api_key_here"
+export GEMINI_API_KEY="your_api_key_here"
 
 # Using set (Windows Command Prompt)
-set GOOGLE_API_KEY=your_api_key_here
+set GEMINI_API_KEY=your_api_key_here
 
 # Using $env (Windows PowerShell)
-$env:GOOGLE_API_KEY="your_api_key_here"
+$env:GEMINI_API_KEY="your_api_key_here"
 ```
 
 #### Option 2: .env File (Recommended for Development)
@@ -47,7 +69,7 @@ Create a `.env` file in your project root:
 
 ```bash
 # .env
-GOOGLE_API_KEY=your_api_key_here
+GEMINI_API_KEY=your_api_key_here
 ```
 
 Promptfoo automatically loads environment variables from `.env` files in your project directory. Make sure to add `.env` to your `.gitignore` file.
@@ -63,7 +85,7 @@ providers:
       apiKey: your_api_key_here
 ```
 
-**Note:** Avoid hardcoding API keys in configuration files that might be committed to version control. The API key is automatically detected from the `GOOGLE_API_KEY` environment variable, so you typically don't need to specify it in the config.
+For AI Studio text and embeddings, Promptfoo detects `GOOGLE_API_KEY`, `GEMINI_API_KEY`, and the legacy `PALM_API_KEY` in that order within each environment scope. Use an environment variable to keep your key out of version control.
 
 If you need to explicitly reference an environment variable in your config, use Nunjucks template syntax:
 
@@ -90,14 +112,14 @@ In addition to authentication, you can configure:
 - `GOOGLE_API_HOST` - Override the Google API host (defaults to `generativelanguage.googleapis.com`)
 - `GOOGLE_API_BASE_URL` - Override the Google API base URL (defaults to `https://generativelanguage.googleapis.com`; a trailing slash is optional)
 
-Example with custom host:
+For a custom AI Studio endpoint, set `config.apiBaseUrl` to the base URL. If you also set `config.apiHost`, the hostname takes precedence. Editing **API Base URL** in the target editor replaces both settings with `config.apiBaseUrl`. The editor saves **Max Tokens** as `config.maxOutputTokens` for new Gemini targets.
 
 ```yaml
 providers:
   - id: google:gemini-3.8-flash
     config:
-      apiHost: custom.googleapis.com
       apiBaseUrl: https://custom.googleapis.com
+      maxOutputTokens: 1024
 ```
 
 For promptfoo's built-in cost estimates, Google providers also support `config.cost`,
@@ -288,7 +310,7 @@ A model ID selects a provider route; it does not enable every operation offered 
 | `generateContent`                                             | Chat, multimodal input, structured output, thinking, tools, and [speech output](https://ai.google.dev/gemini-api/docs/generate-content/speech-generation) |
 | `embedContent`                                                | Text strings through `google:embedding:`; multimodal embedding inputs are not exposed                                                                     |
 | Live WebSocket API                                            | Finite text/audio eval sessions, transcripts, and function callbacks through `google:live:`                                                               |
-| Interactions API                                              | File transcription, Gemini 4 Argon and Hydrogen, Gemini Omni video, and Gemini Robotics ER                                                                |
+| Interactions API                                              | [Gemini text models](#choosing-a-gemini-text-api), file transcription, Gemini Omni video, and Gemini Robotics ER                                          |
 | [Decisions API](#gemini-decisions-api)                        | Yes/no probabilities, classifications, and ordered scores through `google:decisions:gemini-decision-1`                                                    |
 | Video generation                                              | Gemini Omni uses Interactions (`google:gemini-omni-1.2-flash`). For Veo, use the Vertex long-running prediction API (`vertex:video:`).                    |
 | Native Gemini images                                          | Model-specific image provider; the legacy `google:image:` prefix instead selects Imagen's prediction format                                               |
@@ -389,7 +411,7 @@ Use distinct serving models when comparing results. Google can redirect a Gemini
 - `google:gemini-3.5-flash-lite` - Fast, cost-efficient Gemini 3.5 model for high-volume agentic workflows ($0.30/1M input, $2.50/1M output)
 - `google:live:gemini-3.5-live-translate-preview` - Gemini 3.5 Live Translate for real-time audio-to-audio translation with text transcripts ($3.50/1M audio input, $21/1M audio output)
 - `google:gemini-omni-1.2-flash` - [Gemini Omni 1.2 Flash](#video-generation-models-gemini-omni-flash) for conversational video generation, editing, and extension via the Interactions API ($1.50/1M input, $9/1M text output, $12/1M video output)
-- `google:gemini-omni-1.1-flash` - Previous Gemini Omni Flash model; Google routes its requests to `gemini-omni-1.2-flash` from December 3, 2026
+- `google:gemini-omni-1.1-flash` - Google has routed requests for this older model to `gemini-omni-1.2-flash` since December 10, 2026.
 - `google:gemini-3.1-pro-preview` - Gemini 3.1 Pro preview with improved reasoning and performance ($2/1M input, $12/1M output; $4/$18 above 200K)
 - `google:gemini-3.1-pro-preview-customtools` - Gemini 3.1 Pro preview variant for custom tools with the same pricing as Gemini 3.1 Pro
 - `google:gemini-3.1-flash-lite` - Gemini 3.1 Flash-Lite GA model optimized for high-volume, low-latency tasks ($0.25/1M text/image/video input, $1.50/1M output)
@@ -484,7 +506,7 @@ Gemini 4 models ignore `temperature`, `topP`, and `topK`, and the Gemini API rej
 
 `maxOutputTokens` limits thinking and the answer together, so a low limit can end a response with `MAX_TOKENS` before any answer text is produced. For Argon, Google recommends raising limits below 32,768 to at least 32,768 and a client timeout of at least 15 minutes for `HIGH` thinking, which you can set with `REQUEST_TIMEOUT_MS=900000`.
 
-Gemini 4 models support implicit caching only, so do not set `cachedContent`. They do not support the Live API or audio and image output. To call them through the Interactions API, use `google:interactions:gemini-4-argon` or `google:interactions:gemini-4-hydrogen`. Promptfoo sends synchronous Interactions requests, so background execution and long decoding beyond 65,536 output tokens are not available.
+Gemini 4 models support implicit caching only, so do not set `cachedContent`. They do not support the Live API or audio and image output. Promptfoo sends synchronous Interactions requests, so background execution and long decoding beyond 65,536 output tokens are not available. See [Gemini text API selection](#choosing-a-gemini-text-api).
 
 For Vertex AI, including the allowlisted Argon Cyber Permissive variant, see [Vertex Gemini models](/docs/providers/vertex#gemini-models).
 
@@ -579,7 +601,7 @@ Set `config.passthrough.generation_config.transcription_config` to pass Google's
 
 ### Video Generation Models (Gemini Omni Flash)
 
-Use `google:gemini-omni-1.2-flash` to generate video with native audio through the Gemini Interactions API. It generates 3 to 15 seconds of video (3 to 10 seconds for first- and last-frame interpolation and for each extension turn, up to 30 seconds in total) and accepts up to 6 reference images. The Gemini API retired `gemini-omni-flash-preview`. On Vertex AI, use the same model ID, `vertex:gemini-omni-1.2-flash`, with `region: global` and your Vertex project credentials; Vertex deprecated `vertex:gemini-omni-1.1-flash-preview`. [Gemini Omni model card](https://ai.google.dev/gemini-api/docs/models/gemini-omni-flash) · [Vertex Omni model card](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/omni-1-2-flash)
+Use `google:gemini-omni-1.2-flash` to generate video with native audio through the Gemini Interactions API. It generates 3 to 15 seconds of video (3 to 10 seconds for first- and last-frame interpolation and for each extension turn, up to 30 seconds in total) and accepts up to 6 reference images. The Gemini API retired `gemini-omni-flash-preview`. On Vertex AI, use the same model ID, `vertex:gemini-omni-1.2-flash`, with `region: global` and your Vertex project credentials. Vertex deprecated `vertex:gemini-omni-1.1-flash-preview`. [Gemini Omni model card](https://ai.google.dev/gemini-api/docs/models/gemini-omni-flash) · [Vertex Omni model card](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/omni-1-2-flash)
 
 ```yaml
 providers:
@@ -596,11 +618,13 @@ prompts:
   - 'Generate a short video of autumn leaves floating down a stream.'
 ```
 
-Without `duration`, Google generates a 10-second video. `resolution` accepts `360p`, `720p` (default), `1080p`, or `4k`. A `passthrough.response_format` replaces the format that Promptfoo builds from `aspectRatio`, so set `aspect_ratio` inside it. Google rejects durations outside the model's range; `gemini-omni-1.1-flash` accepts 3 to 10 seconds.
+Without `duration`, Google generates a 10-second video. `resolution` accepts `360p`, `720p` (default), `1080p`, or `4k`. A `passthrough.response_format` replaces the format that Promptfoo builds from `aspectRatio`, so set `aspect_ratio` inside it. Google rejects durations outside the model’s range.
 
-Promptfoo stores the generated video in blob storage. To edit it in a later Gemini API request, set `store: true` on the first request and pass the returned `metadata.interactionId` as `previousInteractionId` on the next. Vertex supports single requests through this adapter.
+Promptfoo saves the generated video in blob storage. For Omni 1.2 on both services, requests default to `store: false`. To edit a video across turns, set `store: true` on both requests and pass the first response’s `metadata.interactionId` as `previousInteractionId` on the second request.
 
-Promptfoo prices each response from the token counts the API reports. Gemini Omni 1.2 Flash costs $1.50/1M input tokens, $9/1M text and thinking output tokens, and $12/1M video output tokens. A second of video uses 1,931 output tokens at 360p, 5,792 at 720p, 8,688 at 1080p, and 17,376 at 4K, so 720p costs about $0.07 per second. `gemini-omni-1.1-flash` bills video output at $17.50/1M tokens until December 3, 2026, when Google routes it to `gemini-omni-1.2-flash` at 1.2 rates. [Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing#gemini-omni-1.2-flash)
+On Vertex, `passthrough.response_format` takes an array of formats. For [upscaling](https://docs.cloud.google.com/gemini/platform/models/video/upscale-videos), set `passthrough.generation_config.video_config.task` to `upscale` and specify the target resolution in the video format.
+
+Promptfoo prices each response from the token counts the API reports. Gemini Omni 1.2 Flash costs $1.50/1M input tokens, $9/1M text and thinking output tokens, and $12/1M video output tokens. A second of video uses 1,931 output tokens at 360p, 5,792 at 720p, 8,688 at 1080p, and 17,376 at 4K, so 720p costs about $0.07 per second. `gemini-omni-1.1-flash` bills video output at $17.50/1M tokens until December 10, 2026, when Google routes it to `gemini-omni-1.2-flash` at 1.2 rates. [Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing#gemini-omni-1.2-flash)
 
 ### Gemini Robotics ER
 
@@ -613,8 +637,10 @@ capabilities:
 | `google:gemini-robotics-er-2-preview`                | Interactions | Text   | Caching, batch, code execution, file search, Maps/Search grounding, JSON, URL context |
 | `google:live:gemini-robotics-er-2-streaming-preview` | Live         | Text   | Real-time streaming, function calling, Search grounding, thinking                     |
 
-Promptfoo automatically routes the standard ID to the Interactions API. Managed Interactions-native
-tools can be supplied through `passthrough.tools`:
+The standard `google:` ID uses the Gemini Developer API's Interactions endpoint.
+For a Google Cloud project, use `vertex:gemini-robotics-er-2-preview` with global GenerateContent. [Vertex Robotics setup](./vertex.md#gemini-robotics-er-2)
+
+Supply managed Interactions tools through `passthrough.tools`.
 
 ```yaml
 providers:
@@ -988,7 +1014,7 @@ providers:
 
 ### Overriding Providers
 
-Set the text grader and similarity embedding provider under `defaultTest.options.provider`. Choose a text model that supports chat-formatted prompts.
+When AI Studio supplies the default text grader, similarity assertions use `google:embedding:gemini-embedding-001` with the same API key. Set the text grader and embedding model under `defaultTest.options.provider` to override them.
 
 ```yaml
 defaultTest:

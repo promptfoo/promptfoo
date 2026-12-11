@@ -46,6 +46,7 @@ export interface GoogleModel {
 // global-only availability or global as the broadly available endpoint:
 // https://docs.cloud.google.com/vertex-ai/generative-ai/docs/learn/locations#generative_ai_models
 const VERTEX_GLOBAL_DEFAULT_MODELS = new Set([
+  'gemini-robotics-er-2-preview',
   'gemini-4-argon',
   'gemini-4-argon-cyber-permissive',
   'gemini-4-hydrogen',
@@ -102,6 +103,26 @@ export function getVertexApiHostForRegion(region: string): string {
   }
 
   return `${region}-aiplatform.googleapis.com`;
+}
+
+/** Validate provider-owned destinations before requesting credentials or attaching headers. */
+export function getVertexGatewayUrl(value: string, kind: 'host' | 'baseUrl'): string {
+  const input = /^https?:\/\//i.test(value) ? value : `https://${value}`;
+  const url = URL.parse(input);
+  if (
+    !url ||
+    !/^https?:\/\/[^/]/i.test(input) ||
+    /[?#\\\s]/.test(value) ||
+    url.username ||
+    url.password ||
+    (kind === 'host' && (url.protocol !== 'https:' || url.pathname.replace(/\/+$/, ''))) ||
+    (value.includes('://') && !/^https?:\/\//i.test(value))
+  ) {
+    throw new Error(
+      'Invalid Vertex endpoint. Use apiHost for a hostname or apiBaseUrl for a gateway URL without credentials, query or fragment.',
+    );
+  }
+  return url.href.replace(/\/+$/, '');
 }
 
 const GEMINI_4_ARGON_COST = {
@@ -267,6 +288,12 @@ export const GOOGLE_MODELS: GoogleModel[] = [
     audioInput: 2 / 1e6,
     output: 12 / 1e6,
   }),
+  ...modelsWithCost(['gemini-omni-1.2-flash'], {
+    input: 1.5 / 1e6,
+    output: 9.0 / 1e6,
+    audioInput: 1.5 / 1e6,
+    videoOutput: 12.0 / 1e6,
+  }),
   ...modelsWithCost(
     ['gemini-omni-flash-preview', 'gemini-omni-1.1-flash', 'gemini-omni-1.1-flash-preview'],
     {
@@ -276,12 +303,6 @@ export const GOOGLE_MODELS: GoogleModel[] = [
       videoOutput: 17.5 / 1e6,
     },
   ),
-  ...modelsWithCost(['gemini-omni-1.2-flash'], {
-    input: 1.5 / 1e6,
-    output: 9.0 / 1e6,
-    audioInput: 1.5 / 1e6,
-    videoOutput: 12.0 / 1e6,
-  }),
   ...modelsWithCost(['gemini-3.5-live-translate-preview'], {
     input: 3.5 / 1e6,
     output: 21.0 / 1e6,

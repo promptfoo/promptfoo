@@ -120,7 +120,7 @@ The following CLI flags have been **removed** and replaced by environment variab
 
 ## Remote Model Scanning
 
-ModelAudit can scan models directly from various remote sources without manual downloading.
+ModelAudit can scan models directly from remote sources without manual downloading.
 
 ### HuggingFace
 
@@ -413,7 +413,7 @@ Example SARIF output structure:
 
 ```json
 {
-  "$schema": "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/Schemata/sarif-schema-2.1.0.json",
+  "$schema": "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/main/sarif-2.1/schema/sarif-schema-2.1.0.json",
   "version": "2.1.0",
   "runs": [
     {
