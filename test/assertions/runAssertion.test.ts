@@ -73,7 +73,7 @@ describe('runAssertion', () => {
       {
         latencyMs,
         ...response
-      }: Pick<ProviderResponse, 'cost' | 'logProbs'> & { latencyMs?: number },
+      }: Pick<ProviderResponse, 'cost' | 'logProbs' | 'streamingMetrics'> & { latencyMs?: number },
     ) {
       return runAssertion({
         assertion,
@@ -92,6 +92,17 @@ describe('runAssertion', () => {
       ['not-cost', 0.01, { cost: 0.02 }],
     ] as const)('%s threshold %s accepts %j', async (type, threshold, sample) => {
       expect(await measure({ type, threshold }, sample)).toMatchObject({ pass: true, score: 1 });
+    });
+
+    it.each([
+      [50, false, 'Time to first token 50ms must exceed threshold 100ms'],
+      [150, true, 'TTFT assertion passed: 150ms > 100ms'],
+    ] as const)('inverts the TTFT comparison for %ims', async (timeToFirstToken, pass, reason) => {
+      const result = await measure(
+        { type: 'not-ttft', threshold: 100 },
+        { streamingMetrics: { timeToFirstToken } },
+      );
+      expect(result).toMatchObject({ pass, reason, score: pass ? 1 : 0 });
     });
 
     const atCutoff = { logProbs: [-Math.log(5)] };

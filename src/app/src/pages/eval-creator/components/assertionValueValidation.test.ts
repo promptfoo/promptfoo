@@ -45,7 +45,15 @@ it('requires a threshold field for cost and latency', () => {
   expect(error('cost', undefined, -1)).toMatch(/maximum cost/);
   expect(error('cost', undefined, 0)).toBeUndefined();
   expect(error('latency')).toMatch(/maximum latency/);
+  expect(error('not-latency')).toMatch(/maximum latency/);
   expect(error('latency', undefined, 500)).toBeUndefined();
+});
+
+it.each(['ttft', 'not-ttft'] as const)('requires a non-negative threshold for %s', (type) => {
+  expect(error(type)).toMatch(/TTFT threshold/);
+  expect(error(type, undefined, -1)).toMatch(/TTFT threshold/);
+  expect(error(type, undefined, 0)).toBeUndefined();
+  expect(error(type, undefined, 500)).toBeUndefined();
 });
 
 it('validates text, RAG, rubric and perplexity thresholds on the normalized scale', () => {
