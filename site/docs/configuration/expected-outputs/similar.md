@@ -13,9 +13,9 @@ Thresholds use the raw metric value. For cosine similarity and dot product, the 
 
 Embeddings must be non-empty arrays of finite numbers. Invalid embeddings or a non-finite result (`NaN` or infinity) fail the assertion with score 0, including for `not-similar`.
 
-Promptfoo uses the same embedding provider for the expected and actual text. With OpenAI defaults it uses `text-embedding-3-large`. With a Gemini API key and Google AI Studio defaults it uses `google:embedding:gemini-embedding-001`.
+Promptfoo uses the same embedding model for the expected and actual text. It selects a model from your [configured credentials](/docs/configuration/expected-outputs/model-graded/#multiple-graders), independently of the text grader. For example, with Anthropic and Voyage keys, Claude grades text and Voyage computes similarity.
 
-When the default text provider has no embedding model, Promptfoo looks for an Azure embedding deployment with credentials, then a Gemini, Mistral, or Voyage API key, then Google Cloud Application Default Credentials. The final fallback is OpenAI and requires its own API key. For example, with Anthropic and Voyage keys, Claude grades text and Voyage computes similarity.
+An OpenAI key selects `text-embedding-3-large`. With a Gemini key and no higher-priority embedding provider, Promptfoo uses `google:embedding:gemini-embedding-001`.
 
 For Vertex embeddings, set `GOOGLE_APPLICATION_CREDENTIALS` in the suite's `env` to select a credential file. Promptfoo checks that file when choosing the default and uses its account for both vectors. [Vertex authentication](/docs/providers/vertex#setup-and-authentication)
 

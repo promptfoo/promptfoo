@@ -403,7 +403,13 @@ complete Qwen, GPT-OSS, and GLM examples.
 
 ### Multiple graders
 
-Some assertions (such as `answer-relevance`) use multiple types of providers. To override both the embedding and text providers separately, you can do something like this:
+Some assertions, such as `answer-relevance`, use both text and embedding providers.
+Promptfoo selects embeddings independently of the text grader, using configured credentials in this order:
+OpenAI, Azure with an explicit embedding deployment, Google AI Studio, Mistral, Voyage, then Google Vertex
+with Application Default Credentials. Set `AZURE_OPENAI_EMBEDDING_DEPLOYMENT_NAME` for Azure embeddings, including Azure CLI authentication.
+If none is available, assertions that need embeddings return a configuration error.
+
+For other embedding providers, including Bedrock and GitHub, set an explicit override. You can choose separate `text` and `embedding` providers:
 
 ```yaml
 defaultTest:
