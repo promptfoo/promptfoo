@@ -13,6 +13,7 @@ import {
 import { getRemoteMaterializationContextFromVars } from '../redteam/remoteMaterialization';
 import { BaseTokenUsageSchema } from '../types/shared';
 import { fetchWithRetries } from '../util/fetch/index';
+import { getCallerAbortError, isCallerAbortError } from '../util/fetch/requestSignal';
 import { getRequestTimeoutMs } from './shared';
 
 import type {
@@ -426,6 +427,10 @@ export class PromptfooSimulatedUserProvider implements ApiProvider {
         tokenUsage: data.tokenUsage,
       };
     } catch (err) {
+      const abortSignal = callApiOptions?.abortSignal;
+      if (abortSignal && isCallerAbortError(err, abortSignal)) {
+        throw getCallerAbortError(abortSignal);
+      }
       // Re-throw abort errors to properly cancel the operation
       if (err instanceof Error && err.name === 'AbortError') {
         throw err;

@@ -8,7 +8,7 @@ import httpZ from 'http-z';
 import { LRUCache } from 'lru-cache';
 import { Agent, type Dispatcher } from 'undici';
 import { z } from 'zod';
-import { fetchWithCache } from '../cache';
+import { type FetchWithCacheResult, fetchWithCache } from '../cache';
 import cliState from '../cliState';
 import {
   HttpProviderConfigFieldsSchema,
@@ -21,7 +21,9 @@ import { HttpTlsFieldsSchema } from '../contracts/providerConfig/httpTls';
 import { getEnvString } from '../envars';
 import { importModule } from '../esm';
 import logger from '../logger';
+import { getProviderCallExecutionContext } from '../scheduler/providerCallExecutionContext';
 import { createDecompressionInterceptor } from '../util/fetch/decompress';
+import { isCallerAbortError } from '../util/fetch/requestSignal';
 import {
   maybeLoadConfigFromExternalFile,
   maybeLoadFromExternalFile,
@@ -58,6 +60,7 @@ import {
 import {
   getRequestTimeoutMs,
   type ToolFormat,
+  throwIfAborted,
   transformToolChoice,
   transformTools,
 } from './shared';
@@ -815,6 +818,16 @@ function validateMultipartConfig(config: HttpProviderConfig): void {
 interface SessionParserData {
   headers?: Record<string, string> | null;
   body?: Record<string, any> | string | null;
+}
+
+interface HttpResponseProcessors {
+  validateStatus: (status: number) => boolean;
+  sessionParser: (data: SessionParserData) => string;
+  transformResponse: (
+    data: any,
+    text: string,
+    context?: TransformResponseContext,
+  ) => ProviderResponse;
 }
 
 function hasOwnProperty(obj: Record<string, any>, key: string): boolean {
@@ -2582,111 +2595,105 @@ export class HttpProvider implements ApiProvider {
       logger.debug('[HTTP Provider]: Using custom HTTPS agent for TLS connection');
     }
 
-    let data,
-      cached = false,
-      status,
-      statusText,
-      responseHeaders,
-      latencyMs: number | undefined;
-    try {
-      ({
-        data,
-        cached,
-        status,
-        statusText,
-        headers: responseHeaders,
-        latencyMs,
-      } = await fetchWithCache(
-        url,
-        fetchOptions,
-        getRequestTimeoutMs(),
-        'text',
-        multipartBody ? true : (context?.bustCache ?? context?.debug),
-        this.config.maxRetries,
-      ));
-    } catch (err) {
-      throw err;
-    }
-
-    if (!(await this.validateStatus)(status)) {
-      throw new Error(`HTTP call failed with status ${status} ${statusText}: ${data}`);
-    }
-    logger.debug(`[HTTP Provider]: Response (HTTP ${status}) received`, {
-      length: typeof data === 'string' ? data.length : undefined,
-      cached,
-    });
-
-    const ret: ProviderResponse = {};
-    ret.raw = data;
-    ret.latencyMs = latencyMs;
-    ret.cached = cached;
-    ret.metadata = {
-      http: {
-        status,
-        statusText,
-        headers: sanitizeObject(responseHeaders, { context: 'response headers' }),
-        ...(context?.debug && {
-          requestHeaders: sanitizeObject(renderedConfig.headers, { context: 'request headers' }),
-        }),
-      },
-    };
-    if (context?.debug) {
-      ret.metadata.transformedRequest = sanitizeTransformedRequestForMetadata(
-        transformedPrompt,
-        renderedConfig.headers,
-      );
-      if (multipartBody) {
-        ret.metadata.multipart = {
-          fields: sanitizeMultipartFields(multipartBody.fields),
-          files: sanitizeMultipartFiles(multipartBody.files),
-        };
-      } else {
-        ret.metadata.finalRequestBody = sanitizeRequestBodyForMetadata(
-          renderedConfig.body,
-          renderedConfig.headers,
-        );
-      }
-    }
-
-    const rawText = data as string;
-    let parsedData;
-    try {
-      parsedData = JSON.parse(rawText);
-    } catch {
-      parsedData = null;
-    }
-
-    // If we used a session endpoint, set the sessionId we used
-    // This can be overridden by sessionParser if the server returns a different session
-    if (vars.sessionId && this.config.session) {
-      ret.sessionId = vars.sessionId;
-    }
-
-    try {
-      const sessionId =
-        this.sessionParser == null
-          ? undefined
-          : (await this.sessionParser)({ headers: responseHeaders, body: parsedData ?? rawText });
-      if (sessionId) {
-        ret.sessionId = sessionId;
-      }
-    } catch (err) {
-      logger.error(
-        `Error parsing session ID: ${String(err)}. Got headers: ${safeJsonStringify(sanitizeObject(responseHeaders, { context: 'response headers' }))} and parsed body: ${safeJsonStringify(sanitizeObject(parsedData, { context: 'response body' }))}`,
-      );
-      throw err;
-    }
-    const parsedOutput = (await this.transformResponse)(parsedData, rawText, {
-      response: { data, status, statusText, headers: responseHeaders, cached, latencyMs },
-    });
-
-    return this.processResponseWithTokenEstimation(
-      ret,
-      parsedOutput,
-      rawText,
-      transformedPrompt,
+    return this.fetchResponseWithTargetRetention(
       prompt,
-      parsedData,
+      url,
+      fetchOptions,
+      multipartBody ? true : (context?.bustCache ?? context?.debug),
+      async (
+        { data, cached = false, status, statusText, headers: responseHeaders, latencyMs },
+        processors,
+      ) => {
+        if (!(processors?.validateStatus ?? (await this.validateStatus))(status)) {
+          throw new Error(`HTTP call failed with status ${status} ${statusText}: ${data}`);
+        }
+        logger.debug(`[HTTP Provider]: Response (HTTP ${status}) received`, {
+          length: typeof data === 'string' ? data.length : undefined,
+          cached,
+        });
+
+        const ret: ProviderResponse = {};
+        ret.raw = data;
+        ret.latencyMs = latencyMs;
+        ret.cached = cached;
+        ret.metadata = {
+          http: {
+            status,
+            statusText,
+            headers: sanitizeObject(responseHeaders, { context: 'response headers' }),
+            ...(context?.debug && {
+              requestHeaders: sanitizeObject(renderedConfig.headers, {
+                context: 'request headers',
+              }),
+            }),
+          },
+        };
+        if (context?.debug) {
+          ret.metadata.transformedRequest = sanitizeTransformedRequestForMetadata(
+            transformedPrompt,
+            renderedConfig.headers,
+          );
+          if (multipartBody) {
+            ret.metadata.multipart = {
+              fields: sanitizeMultipartFields(multipartBody.fields),
+              files: sanitizeMultipartFiles(multipartBody.files),
+            };
+          } else {
+            ret.metadata.finalRequestBody = sanitizeRequestBodyForMetadata(
+              renderedConfig.body,
+              renderedConfig.headers,
+            );
+          }
+        }
+
+        const rawText = data as string;
+        let parsedData;
+        try {
+          parsedData = JSON.parse(rawText);
+        } catch {
+          parsedData = null;
+        }
+
+        // If we used a session endpoint, set the sessionId we used
+        // This can be overridden by sessionParser if the server returns a different session
+        if (vars.sessionId && this.config.session) {
+          ret.sessionId = vars.sessionId;
+        }
+
+        try {
+          const sessionId =
+            this.sessionParser == null
+              ? undefined
+              : (processors?.sessionParser ?? (await this.sessionParser))({
+                  headers: responseHeaders,
+                  body: parsedData ?? rawText,
+                });
+          if (sessionId) {
+            ret.sessionId = sessionId;
+          }
+        } catch (err) {
+          logger.error(
+            `Error parsing session ID: ${String(err)}. Got headers: ${safeJsonStringify(sanitizeObject(responseHeaders, { context: 'response headers' }))} and parsed body: ${safeJsonStringify(sanitizeObject(parsedData, { context: 'response body' }))}`,
+          );
+          throw err;
+        }
+        const parsedOutput = (processors?.transformResponse ?? (await this.transformResponse))(
+          parsedData,
+          rawText,
+          {
+            response: { data, status, statusText, headers: responseHeaders, cached, latencyMs },
+          },
+        );
+
+        return this.processResponseWithTokenEstimation(
+          ret,
+          parsedOutput,
+          rawText,
+          transformedPrompt,
+          prompt,
+          parsedData,
+        );
+      },
     );
   }
 
@@ -2824,116 +2831,188 @@ export class HttpProvider implements ApiProvider {
       logger.debug('[HTTP Provider]: Using custom HTTPS agent for TLS connection');
     }
 
-    let data,
-      cached = false,
-      status,
-      statusText,
-      responseHeaders,
-      latencyMs: number | undefined;
-    try {
-      ({
-        data,
-        cached,
-        status,
-        statusText,
-        headers: responseHeaders,
-        latencyMs,
-      } = await fetchWithCache(
-        url,
-        fetchOptions,
-        getRequestTimeoutMs(),
-        'text',
-        context?.bustCache ?? context?.debug,
-        this.config.maxRetries,
-      ));
-    } catch (err) {
-      throw err;
-    }
-
-    logger.debug('[HTTP Provider]: Response received', {
-      length: typeof data === 'string' ? data.length : undefined,
-      cached,
-    });
-
-    if (!(await this.validateStatus)(status)) {
-      throw new Error(`HTTP call failed with status ${status} ${statusText}: ${data}`);
-    }
-
-    const rawText = data as string;
-    let parsedData;
-    try {
-      parsedData = JSON.parse(rawText);
-    } catch {
-      parsedData = null;
-    }
-    const ret: ProviderResponse = {};
-    ret.latencyMs = latencyMs;
-    ret.cached = cached;
-
-    // If we used a session endpoint, set the sessionId we used
-    if (vars.sessionId && this.config.session) {
-      ret.sessionId = vars.sessionId;
-    }
-
-    // Also check sessionParser for raw request mode
-    try {
-      const sessionId =
-        this.sessionParser == null
-          ? undefined
-          : (await this.sessionParser)({ headers: responseHeaders, body: parsedData ?? rawText });
-      if (sessionId) {
-        ret.sessionId = sessionId;
-      }
-    } catch (err) {
-      logger.error(
-        `Error parsing session ID: ${String(err)}. Got headers: ${safeJsonStringify(sanitizeObject(responseHeaders, { context: 'response headers' }))} and parsed body: ${safeJsonStringify(sanitizeObject(parsedData, { context: 'response body' }))}`,
-      );
-      throw err;
-    }
-
-    // Always include HTTP status for error detection (e.g., aborting on non-transient errors)
-    ret.metadata = {
-      ...ret.metadata,
-      http: {
-        status,
-        statusText,
-      },
-    };
-
-    if (context?.debug) {
-      ret.raw = data;
-      ret.metadata = {
-        ...ret.metadata,
-        headers: sanitizeObject(responseHeaders, { context: 'response headers' }),
-        // If no transform was applied, show the final raw request body with nunjucks applied
-        // Otherwise show the transformed prompt
-        transformedRequest: this.config.transformRequest
-          ? sanitizeTransformedRequestForMetadata(transformedPrompt, parsedRequest.headers)
-          : formatRawRequestForDebugMetadata(parsedRequest, bodyContent),
-        finalRequestBody: this.config.transformRequest
-          ? sanitizeTransformedRequestForMetadata(bodyContent, parsedRequest.headers)
-          : sanitizeRequestBodyForMetadata(bodyContent, parsedRequest.headers),
-        http: {
-          status,
-          statusText,
-          headers: sanitizeObject(responseHeaders, { context: 'response headers' }),
-          requestHeaders: sanitizeObject(parsedRequest.headers, { context: 'request headers' }),
-        },
-      };
-    }
-
-    const parsedOutput = (await this.transformResponse)(parsedData, rawText, {
-      response: { data, status, statusText, headers: responseHeaders, cached, latencyMs },
-    });
-
-    return this.processResponseWithTokenEstimation(
-      ret,
-      parsedOutput,
-      rawText,
-      transformedPrompt,
+    return this.fetchResponseWithTargetRetention(
       prompt,
-      parsedData,
+      url,
+      fetchOptions,
+      context?.bustCache ?? context?.debug,
+      async (
+        { data, cached = false, status, statusText, headers: responseHeaders, latencyMs },
+        processors,
+      ) => {
+        logger.debug('[HTTP Provider]: Response received', {
+          length: typeof data === 'string' ? data.length : undefined,
+          cached,
+        });
+
+        if (!(processors?.validateStatus ?? (await this.validateStatus))(status)) {
+          throw new Error(`HTTP call failed with status ${status} ${statusText}: ${data}`);
+        }
+
+        const rawText = data as string;
+        let parsedData;
+        try {
+          parsedData = JSON.parse(rawText);
+        } catch {
+          parsedData = null;
+        }
+        const ret: ProviderResponse = {};
+        ret.latencyMs = latencyMs;
+        ret.cached = cached;
+
+        // If we used a session endpoint, set the sessionId we used
+        if (vars.sessionId && this.config.session) {
+          ret.sessionId = vars.sessionId;
+        }
+
+        // Also check sessionParser for raw request mode
+        try {
+          const sessionId =
+            this.sessionParser == null
+              ? undefined
+              : (processors?.sessionParser ?? (await this.sessionParser))({
+                  headers: responseHeaders,
+                  body: parsedData ?? rawText,
+                });
+          if (sessionId) {
+            ret.sessionId = sessionId;
+          }
+        } catch (err) {
+          logger.error(
+            `Error parsing session ID: ${String(err)}. Got headers: ${safeJsonStringify(sanitizeObject(responseHeaders, { context: 'response headers' }))} and parsed body: ${safeJsonStringify(sanitizeObject(parsedData, { context: 'response body' }))}`,
+          );
+          throw err;
+        }
+
+        // Always include HTTP status for error detection (e.g., aborting on non-transient errors)
+        ret.metadata = {
+          ...ret.metadata,
+          http: {
+            status,
+            statusText,
+          },
+        };
+
+        if (context?.debug) {
+          ret.raw = data;
+          ret.metadata = {
+            ...ret.metadata,
+            headers: sanitizeObject(responseHeaders, { context: 'response headers' }),
+            // If no transform was applied, show the final raw request body with nunjucks applied
+            // Otherwise show the transformed prompt
+            transformedRequest: this.config.transformRequest
+              ? sanitizeTransformedRequestForMetadata(transformedPrompt, parsedRequest.headers)
+              : formatRawRequestForDebugMetadata(parsedRequest, bodyContent),
+            finalRequestBody: this.config.transformRequest
+              ? sanitizeTransformedRequestForMetadata(bodyContent, parsedRequest.headers)
+              : sanitizeRequestBodyForMetadata(bodyContent, parsedRequest.headers),
+            http: {
+              status,
+              statusText,
+              headers: sanitizeObject(responseHeaders, { context: 'response headers' }),
+              requestHeaders: sanitizeObject(parsedRequest.headers, { context: 'request headers' }),
+            },
+          };
+        }
+
+        const parsedOutput = (processors?.transformResponse ?? (await this.transformResponse))(
+          parsedData,
+          rawText,
+          {
+            response: { data, status, statusText, headers: responseHeaders, cached, latencyMs },
+          },
+        );
+
+        return this.processResponseWithTokenEstimation(
+          ret,
+          parsedOutput,
+          rawText,
+          transformedPrompt,
+          prompt,
+          parsedData,
+        );
+      },
     );
+  }
+
+  private async fetchResponseWithTargetRetention(
+    prompt: string,
+    url: string,
+    options: NonNullable<Parameters<typeof fetchWithCache>[1]>,
+    bustCache: boolean | undefined,
+    normalizeResponse: (
+      response: FetchWithCacheResult<string>,
+      processors?: HttpResponseProcessors,
+    ) => Promise<ProviderResponse>,
+  ): Promise<ProviderResponse> {
+    const executionContext = getProviderCallExecutionContext();
+    const onTargetResponse =
+      executionContext?.targetProvider === this ? executionContext.onTargetResponse : undefined;
+    let processors: HttpResponseProcessors | undefined;
+    if (onTargetResponse) {
+      // Resolve parser definitions before dispatch; cancellation recovery only waits
+      // for receipt processing already started, including local token estimation.
+      const [validateStatus, sessionParser, transformResponse] = await Promise.all([
+        this.validateStatus,
+        this.sessionParser,
+        this.transformResponse,
+      ]);
+      processors = { validateStatus, sessionParser, transformResponse };
+    }
+    let preparedResult: Promise<ProviderResponse> | undefined;
+    let receivedAfterAbort = false;
+    const onResponsePrepared = onTargetResponse
+      ? (response: FetchWithCacheResult<string>) => {
+          if (options.signal?.aborted) {
+            receivedAfterAbort = true;
+            return;
+          }
+          if (!preparedResult) {
+            preparedResult = normalizeResponse(response, processors);
+            // Cache publication can fail independently before this result is consumed.
+            void preparedResult.catch(() => undefined);
+          }
+        }
+      : undefined;
+    const request = [
+      url,
+      options,
+      getRequestTimeoutMs(),
+      'text',
+      bustCache,
+      this.config.maxRetries,
+    ] as const;
+    let response: FetchWithCacheResult<string>;
+    try {
+      response = onResponsePrepared
+        ? await fetchWithCache<string>(...request, onResponsePrepared)
+        : await fetchWithCache<string>(...request);
+    } catch (error) {
+      if (
+        preparedResult &&
+        onTargetResponse &&
+        isCallerAbortError(error, options.signal ?? undefined, { requireReasonMatch: true })
+      ) {
+        const completed = await preparedResult;
+        const usage = completed.tokenUsage;
+        const hasCompletedAccounting = [
+          completed.cost,
+          usage?.total,
+          usage?.prompt,
+          usage?.completion,
+          usage?.cached,
+          ...Object.values(usage?.completionDetails ?? {}),
+        ].some((value) => (value ?? 0) > 0);
+        if (!completed.error || completed.output !== undefined || hasCompletedAccounting) {
+          onTargetResponse(prompt, completed);
+        }
+      }
+      throw error;
+    }
+    if (receivedAfterAbort) {
+      throwIfAborted(options.signal ?? undefined);
+    }
+    return preparedResult ?? normalizeResponse(response);
   }
 
   /**

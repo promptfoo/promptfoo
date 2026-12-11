@@ -1,11 +1,22 @@
 import logger, { isDebugEnabled } from '../logger';
 import { getSessionId } from '../redteam/util';
+import {
+  getProviderCallExecutionContext,
+  type TargetResponseMetadata,
+  withProviderCallExecutionContext,
+  withTargetProviderCall,
+} from '../scheduler/providerCallExecutionContext';
+import { getCallerAbortError, isCallerAbortError } from '../util/fetch/requestSignal';
 import { maybeLoadConfigFromExternalFile } from '../util/file';
 import invariant from '../util/invariant';
 import { safeJsonStringify } from '../util/json';
 import { getNunjucksEngine } from '../util/templates';
-import { sleep } from '../util/time';
-import { accumulateResponseTokenUsage, createEmptyTokenUsage } from '../util/tokenUsageUtils';
+import { sleep, sleepWithAbort } from '../util/time';
+import {
+  accumulateResponseTokenUsage,
+  accumulateTokenUsage,
+  createEmptyTokenUsage,
+} from '../util/tokenUsageUtils';
 import { PromptfooSimulatedUserProvider } from './promptfoo';
 
 import type {
@@ -198,7 +209,9 @@ export class SimulatedUser implements ApiProvider {
   private async sendMessageToUser(
     messages: Message[],
     userProvider: PromptfooSimulatedUserProvider,
+    abortSignal?: AbortSignal,
   ): Promise<{ messages: Message[]; response: ProviderResponse }> {
+    abortSignal?.throwIfAborted();
     logger.debug('[SimulatedUser] Sending message to simulated user provider');
 
     const flippedMessages = messages.map((message) => {
@@ -208,7 +221,10 @@ export class SimulatedUser implements ApiProvider {
       };
     });
 
-    const response = await userProvider.callApi(JSON.stringify(flippedMessages));
+    const userPrompt = JSON.stringify(flippedMessages);
+    const response = abortSignal
+      ? await userProvider.callApi(userPrompt, undefined, { abortSignal })
+      : await userProvider.callApi(userPrompt);
 
     // Propagate error from remote generation disable check
     if (response.error) {
@@ -247,7 +263,9 @@ export class SimulatedUser implements ApiProvider {
     messages: Message[],
     targetProvider: ApiProvider,
     context: CallApiContextParams,
+    abortSignal?: AbortSignal,
   ): Promise<ProviderResponse> {
+    abortSignal?.throwIfAborted();
     invariant(context?.prompt?.raw, 'Expected context.prompt.raw to be set');
 
     // Include the assistant's prompt/instructions as a system message
@@ -270,7 +288,165 @@ export class SimulatedUser implements ApiProvider {
 
     logger.debug(`[SimulatedUser] Sending message to target provider: ${targetPrompt}`);
 
-    const response = await targetProvider.callApi(targetPrompt, context);
+    const executionContext = getProviderCallExecutionContext();
+    // A simulation driver may own the target scope; auxiliary calls deliberately clear it.
+    const isTargetCall = Boolean(executionContext?.targetProvider);
+    const onTargetResponse = isTargetCall ? executionContext?.onTargetResponse : undefined;
+    const targetResponses: {
+      prompt: string;
+      response: ProviderResponse;
+      metadata?: TargetResponseMetadata;
+    }[] = [];
+    let published = 0;
+    let settled = false;
+    let abortFlushScheduled = false;
+    let abortFlushStarted = false;
+    const publishTargetResponses = () => {
+      while (published < targetResponses.length) {
+        const { prompt: completedPrompt, response, metadata } = targetResponses[published++];
+        if (metadata) {
+          onTargetResponse?.(completedPrompt, response, metadata);
+        } else {
+          onTargetResponse?.(completedPrompt, response);
+        }
+      }
+    };
+    const scheduleAbortFlush = () => {
+      if (abortFlushScheduled || settled) {
+        return;
+      }
+      abortFlushScheduled = true;
+      // Let a target already fulfilling this turn finish its aggregate first,
+      // but publish partial work before the scheduler's setImmediate rejection.
+      queueMicrotask(() =>
+        process.nextTick(() => {
+          if (!settled) {
+            abortFlushStarted = true;
+            publishTargetResponses();
+          }
+        }),
+      );
+    };
+    const call = () =>
+      abortSignal
+        ? targetProvider.callApi(targetPrompt, context, { abortSignal })
+        : targetProvider.callApi(targetPrompt, context);
+    const invokeTarget = () =>
+      isTargetCall ? withTargetProviderCall(targetProvider, call) : call();
+    if (onTargetResponse) {
+      abortSignal?.addEventListener('abort', scheduleAbortFlush, { once: true });
+    }
+    let response: ProviderResponse;
+    let completedTargetResponses: typeof targetResponses = [];
+    let completedErrorResponses: typeof targetResponses | undefined;
+    const captureCompletedResponses = (response: ProviderResponse) => {
+      if (published !== 0) {
+        return;
+      }
+      if (!response.error && response.cost === undefined) {
+        completedTargetResponses = targetResponses.slice();
+      } else if (response.error && targetResponses.length > 0) {
+        completedErrorResponses = targetResponses.slice();
+      }
+    };
+    const publishErrorResponses = (
+      errorResponse: ProviderResponse,
+      completedResponses: typeof targetResponses,
+    ) => {
+      const represented = completedResponses.some(
+        (completed) => completed.response === errorResponse && completed.metadata?.aggregateOnly,
+      );
+      const terminalIndex = completedResponses
+        .map((completed) => completed.response)
+        .lastIndexOf(errorResponse);
+      const prefixScope = {};
+      for (const [index, completed] of completedResponses.entries()) {
+        const metadata =
+          represented || index === terminalIndex
+            ? completed.metadata
+            : {
+                ...completed.metadata,
+                scopes: [prefixScope, ...(completed.metadata?.scopes ?? [])],
+              };
+        onTargetResponse?.(completed.prompt, completed.response, metadata);
+      }
+      if (represented) {
+        return;
+      }
+      if (terminalIndex < 0) {
+        onTargetResponse?.(targetPrompt, errorResponse);
+      }
+      // The terminal error keeps its own replacement semantics. Only afterwards
+      // mark it represented, preserving earlier work for enclosing composites.
+      onTargetResponse?.(targetPrompt, errorResponse, {
+        aggregateOnly: true,
+        retains: [prefixScope, ...(completedResponses[terminalIndex]?.metadata?.retains ?? [])],
+      });
+    };
+    try {
+      response = onTargetResponse
+        ? await withProviderCallExecutionContext(
+            {
+              ...executionContext,
+              onTargetResponse: (completedPrompt, completedResponse, metadata) => {
+                if (settled) {
+                  return;
+                }
+                targetResponses.push({
+                  prompt: completedPrompt,
+                  response: completedResponse,
+                  metadata,
+                });
+                // Inner targets may publish after our abort listener has run.
+                if (abortSignal?.aborted) {
+                  if (abortFlushStarted) {
+                    publishTargetResponses();
+                  } else {
+                    scheduleAbortFlush();
+                  }
+                }
+              },
+            },
+            invokeTarget,
+          )
+        : await invokeTarget();
+      captureCompletedResponses(response);
+    } catch (error) {
+      // Some targets create a fresh abort error. Keep the caller's reason linked
+      // so a CLI pause can retain responses from earlier completed turns.
+      if (abortSignal && isCallerAbortError(error, abortSignal)) {
+        publishTargetResponses();
+        throw getCallerAbortError(abortSignal);
+      }
+      throw error;
+    } finally {
+      settled = true;
+      abortSignal?.removeEventListener('abort', scheduleAbortFlush);
+      targetResponses.length = 0;
+    }
+    // The evaluator must retain completed work if a pause interrupts the delay
+    // or the next turn. A successful aggregate replaces its nested snapshots,
+    // unless cancellation already published them before this call settled.
+    const hasKnownChildCosts = completedTargetResponses.some(
+      ({ response: child, metadata }) =>
+        !metadata?.aggregateOnly && (child.cost !== undefined || child.incurredCost !== undefined),
+    );
+    if (completedErrorResponses) {
+      publishErrorResponses(response, completedErrorResponses);
+    } else if (hasKnownChildCosts) {
+      // Reconcile through the existing recorder so nested replacements and
+      // cached costs are respected without changing the public return value.
+      const costScope = {};
+      for (const completed of completedTargetResponses) {
+        onTargetResponse?.(completed.prompt, completed.response, {
+          ...completed.metadata,
+          scopes: [costScope, ...(completed.metadata?.scopes ?? [])],
+        });
+      }
+      onTargetResponse?.(targetPrompt, response, { scopes: [costScope], replaces: costScope });
+    } else if (published === 0) {
+      onTargetResponse?.(targetPrompt, response);
+    }
 
     if (response.sessionId) {
       context = context ?? { vars: {}, prompt: { raw: '', label: 'target' } };
@@ -279,7 +455,16 @@ export class SimulatedUser implements ApiProvider {
 
     if (targetProvider.delay) {
       logger.debug(`[SimulatedUser] Sleeping for ${targetProvider.delay}ms`);
-      await sleep(targetProvider.delay);
+      if (abortSignal) {
+        try {
+          await sleepWithAbort(targetProvider.delay, abortSignal);
+        } catch (error) {
+          abortSignal.throwIfAborted();
+          throw error;
+        }
+      } else {
+        await sleep(targetProvider.delay);
+      }
     }
 
     if (isDebugEnabled()) {
@@ -291,8 +476,109 @@ export class SimulatedUser implements ApiProvider {
   async callApi(
     prompt: string,
     context?: CallApiContextParams,
-    _callApiOptions?: CallApiOptionsParams,
+    callApiOptions?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
+    const abortSignal = callApiOptions?.abortSignal;
+    abortSignal?.throwIfAborted();
+    const executionContext = getProviderCallExecutionContext();
+    const onTargetResponse = executionContext?.onTargetResponse;
+    if (!onTargetResponse || !executionContext?.targetProvider) {
+      return this.callConversation(prompt, context, callApiOptions);
+    }
+    const responseScope = {};
+    const userUsageScope = {};
+    const userUsageResponse: ProviderResponse = {};
+    let userTokenUsage: TokenUsage | undefined;
+    let allUserResponsesCached = true;
+    let hasCompletedTarget = false;
+    const reportedResponseScopes = new WeakMap<ProviderResponse, readonly object[]>();
+    let retainedScopes: readonly object[] | undefined;
+    let published = false;
+    const publishUserUsage = () => {
+      if (!hasCompletedTarget || !userTokenUsage) {
+        return;
+      }
+      // Save completed generation before another request can outlive cancellation.
+      // The final conversation replaces this supplement together with its targets.
+      onTargetResponse(prompt, userUsageResponse, {
+        scopes: [responseScope],
+        aggregateOnly: true,
+        additionalUsage: {
+          scope: userUsageScope,
+          tokenUsage: structuredClone(userTokenUsage),
+          cached: allUserResponsesCached,
+        },
+      });
+    };
+    const response = await withProviderCallExecutionContext(
+      {
+        ...executionContext,
+        onTargetResponse: (targetPrompt, response, metadata) => {
+          published = true;
+          if (metadata?.retains) {
+            reportedResponseScopes.set(response, metadata.retains);
+          } else {
+            reportedResponseScopes.delete(response);
+          }
+          onTargetResponse(targetPrompt, response, {
+            ...metadata,
+            scopes: [responseScope, ...(metadata?.scopes ?? [])],
+          });
+          if (!metadata?.aggregateOnly) {
+            hasCompletedTarget = true;
+            publishUserUsage();
+          }
+        },
+      },
+      () =>
+        this.callConversation(
+          prompt,
+          context,
+          callApiOptions,
+          (targetResponse) => {
+            retainedScopes = reportedResponseScopes.get(targetResponse);
+          },
+          (usage, cached) => {
+            userTokenUsage ??= createEmptyTokenUsage();
+            accumulateTokenUsage(userTokenUsage, usage);
+            allUserResponsesCached &&= cached;
+            publishUserUsage();
+          },
+        ),
+    );
+    if (published) {
+      // Reconcile every returned conversation with its observed turns. An enclosing
+      // strategy can be cancelled after this call has already completed.
+      onTargetResponse(prompt, response, {
+        scopes: [responseScope],
+        // Normal errors keep per-turn evidence so a retry can retire only an empty
+        // rate-limit response without discarding completed output or paid work.
+        ...(response.error && !abortSignal?.aborted
+          ? {
+              aggregateOnly: true,
+              ...(userTokenUsage && {
+                additionalUsage: {
+                  scope: userUsageScope,
+                  tokenUsage: structuredClone(userTokenUsage),
+                  cached: allUserResponsesCached,
+                },
+              }),
+            }
+          : { replaces: responseScope }),
+        ...(retainedScopes && { retains: retainedScopes }),
+      });
+    }
+    return response;
+  }
+
+  private async callConversation(
+    prompt: string,
+    context?: CallApiContextParams,
+    callApiOptions?: CallApiOptionsParams,
+    onTargetError?: (response: ProviderResponse) => void,
+    onSimulatedUserUsage?: (usage: TokenUsage, cached: boolean) => void,
+  ): Promise<ProviderResponse> {
+    const abortSignal = callApiOptions?.abortSignal;
     invariant(context?.originalProvider, 'Expected originalProvider to be set');
     const targetProvider = context.originalProvider;
 
@@ -336,12 +622,19 @@ export class SimulatedUser implements ApiProvider {
       logger.debug(
         '[SimulatedUser] Initial messages end with user message, getting agent response first',
       );
-      agentResponse = await this.sendMessageToAgent(prompt, messages, targetProvider, context);
+      agentResponse = await this.sendMessageToAgent(
+        prompt,
+        messages,
+        targetProvider,
+        context,
+        abortSignal,
+      );
 
       this.accumulateTargetTokenUsage(tokenUsage, agentResponse);
 
       // Check for errors from agent response
       if (agentResponse.error) {
+        onTargetError?.(agentResponse);
         return {
           error: agentResponse.error,
           tokenUsage,
@@ -355,9 +648,12 @@ export class SimulatedUser implements ApiProvider {
       logger.debug(`[SimulatedUser] Turn ${i + 1} of ${maxTurns}`);
 
       // The simulated-user provider generates the next attack turn and may signal completion.
-      const userResult = await this.sendMessageToUser(messages, userProvider);
+      const userResult = await this.sendMessageToUser(messages, userProvider, abortSignal);
 
-      this.accumulateSimulatedUserTokenUsage(tokenUsage, userResult.response);
+      const userTokenUsage = createEmptyTokenUsage();
+      this.accumulateSimulatedUserTokenUsage(userTokenUsage, userResult.response);
+      accumulateTokenUsage(tokenUsage, userTokenUsage);
+      onSimulatedUserUsage?.(userTokenUsage, userResult.response.cached === true);
 
       // Check for errors from remote generation disable
       if (userResult.response.error) {
@@ -386,12 +682,14 @@ export class SimulatedUser implements ApiProvider {
         messagesToUser,
         targetProvider,
         context,
+        abortSignal,
       );
 
       this.accumulateTargetTokenUsage(tokenUsage, agentResponse);
 
       // Check for errors from agent response
       if (agentResponse.error) {
+        onTargetError?.(agentResponse);
         return {
           error: agentResponse.error,
           tokenUsage,

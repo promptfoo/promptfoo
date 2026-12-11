@@ -49,6 +49,7 @@ export async function executeProviderFunctionCallback({
   cache,
   logPrefix,
   abortSignal,
+  onCompleted,
 }: {
   functionName: string;
   args: string;
@@ -60,8 +61,12 @@ export async function executeProviderFunctionCallback({
   logPrefix?: string;
   /** Stops this caller's wait without stopping callback code that has already started. */
   abortSignal?: AbortSignal;
+  /** Observe a fulfilled callback while this caller still owns its wait. */
+  onCompleted?: (result: string) => void;
 }): Promise<string> {
   const prefix = logPrefix ? `${logPrefix} ` : '';
+  let completed: { result: unknown } | undefined;
+  let observing = true;
   try {
     throwIfAborted(abortSignal);
     const resolved = resolveCallback({
@@ -81,24 +86,28 @@ export async function executeProviderFunctionCallback({
     logger.debug(`${prefix}Executing function '${functionName}' with args: ${args}`);
     const result = await withGenAIToolSpan({ name: functionName, arguments: args, callId }, () => {
       throwIfAborted(abortSignal);
-      return waitForPromiseWithAbort(Promise.resolve(callback(args)), abortSignal);
+      const pending = Promise.resolve(callback(args));
+      if (onCompleted) {
+        void pending.then(
+          (result) => {
+            if (observing) {
+              completed = { result };
+            }
+          },
+          () => {},
+        );
+      }
+      return waitForPromiseWithAbort(pending, abortSignal);
     });
     throwIfAborted(abortSignal);
-
-    if (result === undefined || result === null) {
-      return '';
-    }
-    if (typeof result === 'object') {
-      try {
-        return JSON.stringify(result);
-      } catch (error) {
-        logger.warn(`Error stringifying result from function '${functionName}': ${error}`);
-        return String(result);
-      }
-    }
-    return String(result);
+    const output = formatCallbackResult(result, functionName);
+    onCompleted?.(output);
+    return output;
   } catch (error: any) {
     if (isCallerAbortError(error, abortSignal, { requireReasonMatch: true })) {
+      if (completed) {
+        onCompleted?.(formatCallbackResult(completed.result, functionName));
+      }
       throwIfAborted(abortSignal);
     }
     logger.error(
@@ -106,7 +115,24 @@ export async function executeProviderFunctionCallback({
     );
     // Re-thrown so the caller can apply its own fallback behavior.
     throw error;
+  } finally {
+    observing = false;
   }
+}
+
+function formatCallbackResult(result: unknown, functionName: string): string {
+  if (result === undefined || result === null) {
+    return '';
+  }
+  if (typeof result === 'object') {
+    try {
+      return JSON.stringify(result);
+    } catch (error) {
+      logger.warn(`Error stringifying result from function '${functionName}': ${error}`);
+      return String(result);
+    }
+  }
+  return String(result);
 }
 
 /** Adapts configured callbacks and MCP tools to provider function-call formats. */

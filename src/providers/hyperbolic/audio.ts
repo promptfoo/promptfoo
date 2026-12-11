@@ -1,5 +1,5 @@
 import { getEnvString, getProviderEnvString } from '../../envars';
-import { requestHyperbolicJson } from './transport';
+import { type HyperbolicJsonResponse, requestHyperbolicJson } from './transport';
 
 import type { EnvOverrides } from '../../types/env';
 import type {
@@ -129,43 +129,48 @@ export class HyperbolicAudioProvider implements ApiProvider {
       }
     }
 
-    const result = await requestHyperbolicJson<{ audio?: string }>(
+    const toResponse = ({
+      data,
+      cached,
+      latencyMs,
+    }: HyperbolicJsonResponse<{ audio?: string }>): ProviderResponse => {
+      try {
+        if (!data.audio) {
+          return {
+            error: 'No audio data returned from API',
+          };
+        }
+
+        const cost = cached ? 0 : this.calculateAudioCost(prompt.length);
+
+        return {
+          output: data.audio,
+          cached,
+          latencyMs,
+          cost,
+          isBase64: true,
+          audio: {
+            data: data.audio,
+            format: this.isHyperbolicApi() ? 'mp3' : 'wav',
+          },
+        };
+      } catch (err) {
+        return {
+          error: `API error: ${String(err)}: ${JSON.stringify(data)}`,
+        };
+      }
+    };
+
+    const result = await requestHyperbolicJson(
       `${this.getApiUrl()}${endpoint}`,
       apiKey,
       body,
       context,
       callApiOptions?.abortSignal,
+      undefined,
+      { provider: this, prompt, toResponse },
     );
-    if (!result.ok) {
-      return { error: result.error };
-    }
-    const { data, cached, latencyMs } = result;
-
-    try {
-      if (!data.audio) {
-        return {
-          error: 'No audio data returned from API',
-        };
-      }
-
-      const cost = cached ? 0 : this.calculateAudioCost(prompt.length);
-
-      return {
-        output: data.audio,
-        cached,
-        latencyMs,
-        cost,
-        isBase64: true,
-        audio: {
-          data: data.audio,
-          format: this.isHyperbolicApi() ? 'mp3' : 'wav',
-        },
-      };
-    } catch (err) {
-      return {
-        error: `API error: ${String(err)}: ${JSON.stringify(data)}`,
-      };
-    }
+    return result.ok ? toResponse(result) : { error: result.error };
   }
 }
 

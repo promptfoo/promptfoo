@@ -369,25 +369,38 @@ describe('cancellation', () => {
     ['text', {}],
     ['structured', structured],
     ['stream', streaming],
-  ] as const)('forwards abort and discards a late %s reply', async (_mode, config) => {
-    const caller = new AbortController();
-    const reason = new Error('cancelled');
-    // Cancel after the SDK has finished processing the reply, before promptfoo publishes it.
-    vi.spyOn(processor, 'onEnd').mockImplementation((span) => {
-      if (span.parentSpanContext?.spanId === parentId) {
-        caller.abort(reason);
-      }
-    });
-    send.mockResolvedValueOnce(
-      config === streaming ? stream(deltas('Late')) : reply('{"answer":"Late"}'),
-    );
-    const write = vi.spyOn(getCache(), 'set');
-    expect(await provider(config).callApi(prompt, context, { abortSignal: caller.signal })).toEqual(
-      { error: 'Request aborted' },
-    );
-    expect(request().signal.reason).toBe(reason);
-    expect(write).not.toHaveBeenCalled();
-  });
+  ] as const)(
+    'retains a fulfilled %s reply when cancellation arrives during SDK telemetry',
+    async (mode, config) => {
+      const caller = new AbortController();
+      const reason = new Error('cancelled');
+      // Cancel after the SDK has finished processing the reply, before promptfoo publishes it.
+      vi.spyOn(processor, 'onEnd').mockImplementation((span) => {
+        if (span.parentSpanContext?.spanId === parentId) {
+          caller.abort(reason);
+        }
+      });
+      send.mockResolvedValueOnce(
+        config === streaming ? stream(deltas('Late')) : reply('{"answer":"Late"}'),
+      );
+      const write = vi.spyOn(getCache(), 'set');
+      expect(
+        await provider(config).callApi(prompt, context, { abortSignal: caller.signal }),
+      ).toEqual({
+        output:
+          mode === 'text'
+            ? '{"answer":"Late"}'
+            : mode === 'structured'
+              ? { answer: 'Late' }
+              : 'Late',
+        cost: undefined,
+        finishReason: 'stop',
+        tokenUsage,
+      });
+      expect(request().signal.reason).toBe(reason);
+      expect(write).toHaveBeenCalledOnce();
+    },
+  );
 
   it('forwards the embedding abort reason and rejects with it', async () => {
     const caller = new AbortController();
@@ -431,26 +444,36 @@ describe('cancellation', () => {
     expect(write).not.toHaveBeenCalled();
   });
 
-  it.each(['caller abort', 'timeout'])('prioritizes %s over a structured refusal', async (stop) => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    const caller = new AbortController();
-    send.mockImplementationOnce(async () => {
-      if (stop === 'caller abort') {
-        caller.abort();
-      } else {
-        vi.advanceTimersByTime(100);
-      }
-      return reply('Declined', 'content-filter');
-    });
-    const p = provider({ ...structured, timeout: 100 });
-    expect(await p.callApi(prompt, undefined, { abortSignal: caller.signal })).toEqual({
-      error: stop === 'caller abort' ? 'Request aborted' : 'Request timed out after 100ms',
-    });
-    expect(vi.getTimerCount()).toBe(0);
-  });
+  it.each(['caller abort', 'timeout'])(
+    'preserves a completed structured refusal during %s',
+    async (stop) => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const caller = new AbortController();
+      send.mockImplementationOnce(async () => {
+        if (stop === 'caller abort') {
+          caller.abort();
+        } else {
+          vi.advanceTimersByTime(100);
+        }
+        return reply('Declined', 'content-filter');
+      });
+      const p = provider({ ...structured, timeout: 100 });
+      const write = vi.spyOn(getCache(), 'set');
+      expect(await p.callApi(prompt, undefined, { abortSignal: caller.signal })).toEqual({
+        output: 'Declined',
+        cost: undefined,
+        finishReason: 'content_filter',
+        isRefusal: true,
+        guardrails: { flagged: true },
+        tokenUsage,
+      });
+      expect(write).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
 
   it.each(['timeout', 'caller abort'])(
-    'stops draining a held-open error stream on %s',
+    'retains the original stream error while stopping its held-open drain on %s',
     async (stop) => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       const caller = new AbortController();
@@ -475,6 +498,7 @@ describe('cancellation', () => {
         return new Response(body, { headers: streamHeaders });
       });
       const p = provider({ ...streaming, timeout: 100 });
+      const write = vi.spyOn(getCache(), 'set');
       const pending = p.callApi(prompt, undefined, { abortSignal: caller.signal });
       const signal = await reading.promise;
       await vi.advanceTimersByTimeAsync(99);
@@ -486,8 +510,9 @@ describe('cancellation', () => {
       }
       expect(signal.aborted).toBe(true);
       expect(await pending).toEqual({
-        error: stop === 'caller abort' ? 'Request aborted' : 'API call error: Stream failed',
+        error: 'API call error: Stream failed',
       });
+      expect(write).not.toHaveBeenCalled();
     },
   );
 });

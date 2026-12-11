@@ -10,6 +10,8 @@ import cliState from '../cliState';
 import { getEnvString, getProcessEnv } from '../envars';
 import { importModule } from '../esm';
 import logger, { getLogLevel } from '../logger';
+import { getProviderCallExecutionContext } from '../scheduler/providerCallExecutionContext';
+import { getCallerAbortError, isCallerAbortError } from '../util/fetch/requestSignal';
 import {
   cacheResponse,
   generateCacheKey,
@@ -1983,8 +1985,14 @@ export class OpenCodeSDKProvider implements ApiProvider {
   }
 
   private handleCallError(error: unknown, callOptions?: CallApiOptionsParams): ProviderResponse {
+    const executionContext = getProviderCallExecutionContext();
+    const signal = callOptions?.abortSignal;
+    if (executionContext?.onTargetResponse && signal && isCallerAbortError(error, signal)) {
+      throw getCallerAbortError(signal);
+    }
     const isAbort =
-      (error instanceof Error && error.name === 'AbortError') || callOptions?.abortSignal?.aborted;
+      (error instanceof Error && error.name === 'AbortError') ||
+      (!executionContext?.onTargetResponse && signal?.aborted);
 
     if (isAbort) {
       logger.warn('OpenCode SDK call aborted');
@@ -2081,6 +2089,9 @@ export class OpenCodeSDKProvider implements ApiProvider {
       }
 
       if (callOptions?.abortSignal?.aborted) {
+        if (getProviderCallExecutionContext()?.onTargetResponse) {
+          throw getCallerAbortError(callOptions.abortSignal);
+        }
         return { error: 'OpenCode SDK call aborted before it started' };
       }
 
@@ -2097,6 +2108,9 @@ export class OpenCodeSDKProvider implements ApiProvider {
           const session = await this.getOrCreateSession(config, workingDir);
           ephemeralSession = session.ephemeralSession;
           if (callOptions?.abortSignal?.aborted) {
+            if (getProviderCallExecutionContext()?.onTargetResponse) {
+              throw getCallerAbortError(callOptions.abortSignal);
+            }
             return { error: 'OpenCode SDK call aborted before it started' };
           }
 
@@ -2142,6 +2156,16 @@ export class OpenCodeSDKProvider implements ApiProvider {
           }
 
           if (abortSignal?.aborted) {
+            const executionContext = getProviderCallExecutionContext();
+            if (executionContext?.onTargetResponse) {
+              if (executionContext.targetProvider === this) {
+                executionContext.onTargetResponse(
+                  prompt,
+                  this.buildProviderResponse(config, response, session.sessionId, []),
+                );
+              }
+              throw getCallerAbortError(abortSignal);
+            }
             return { error: 'OpenCode SDK call aborted' };
           }
 
@@ -2163,9 +2187,6 @@ export class OpenCodeSDKProvider implements ApiProvider {
                 `[OpenCode SDK] Could not fetch session history for skill tracking: ${e}`,
               );
             }
-            if (abortSignal?.aborted) {
-              return { error: 'OpenCode SDK call aborted' };
-            }
           }
 
           const providerResponse = this.buildProviderResponse(
@@ -2174,6 +2195,16 @@ export class OpenCodeSDKProvider implements ApiProvider {
             session.sessionId,
             allSessionParts,
           );
+          if (abortSignal?.aborted) {
+            const executionContext = getProviderCallExecutionContext();
+            if (executionContext?.onTargetResponse) {
+              if (executionContext.targetProvider === this) {
+                executionContext.onTargetResponse(prompt, providerResponse);
+              }
+              throw getCallerAbortError(abortSignal);
+            }
+            return { error: 'OpenCode SDK call aborted' };
+          }
           await cacheResponse(cacheResult, providerResponse, 'OpenCode SDK');
           logger.debug(`OpenCode SDK response: ${providerResponse.output.slice(0, 100)}...`);
           return providerResponse;

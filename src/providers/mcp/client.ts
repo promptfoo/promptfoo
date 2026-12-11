@@ -138,6 +138,32 @@ function getEffectiveRequestOptions(config: MCPConfig): MCPRequestOptions | unde
   return options;
 }
 
+function normalizeToolResult(result: Awaited<ReturnType<Client['callTool']>>): MCPToolResult {
+  // Handle different content types appropriately
+  let content = '';
+  if (result?.content) {
+    if (typeof result.content === 'string') {
+      // Try to parse JSON first, fall back to raw string
+      try {
+        const parsed = JSON.parse(result.content);
+        content = typeof parsed === 'string' ? parsed : JSON.stringify(parsed);
+      } catch {
+        content = result.content;
+      }
+    } else if (Buffer.isBuffer(result.content)) {
+      content = result.content.toString();
+    } else {
+      content = JSON.stringify(result.content);
+    }
+  }
+
+  return {
+    content,
+    ...(result.isError ? { isError: true } : {}),
+    raw: result,
+  };
+}
+
 export class MCPClient {
   private clients: Map<string, Client> = new Map();
   private tools: Map<string, MCPTool[]> = new Map();
@@ -432,11 +458,13 @@ export class MCPClient {
     name: string,
     args: Record<string, unknown>,
     signal?: AbortSignal,
+    /** Observe a fulfilled tool while this caller still owns its wait. */
+    onCompleted?: (result: MCPToolResult) => void,
   ): Promise<MCPToolResult> {
     signal?.throwIfAborted();
     return await withGenAIToolSpan(
       { name, arguments: sanitizeMcpToolData(args), resultFormat: 'mcp' },
-      () => this.callToolInternal(name, args, signal),
+      () => this.callToolInternal(name, args, signal, ...(onCompleted ? [onCompleted] : [])),
     );
   }
 
@@ -444,6 +472,7 @@ export class MCPClient {
     name: string,
     args: Record<string, unknown>,
     signal?: AbortSignal,
+    onCompleted?: (result: MCPToolResult) => void,
   ): Promise<MCPToolResult> {
     const timeoutOptions = getEffectiveRequestOptions(this.config);
     const requestOptions = signal ? { ...timeoutOptions, signal } : timeoutOptions;
@@ -460,21 +489,31 @@ export class MCPClient {
         disconnectedServers.push(serverKey);
         continue;
       }
+      let completed: Awaited<ReturnType<Client['callTool']>> | undefined;
+      let observing = true;
       try {
         const finished = new AbortController();
         const requestSignal = signal ? AbortSignal.any([signal, finished.signal]) : finished.signal;
         let result;
         try {
-          result = await waitForPromiseWithAbort(
-            oauthRequestSignal.run(requestSignal, () =>
-              client.callTool(
-                { name, arguments: args },
-                undefined, // use default result schema
-                requestOptions,
-              ),
+          const pending = oauthRequestSignal.run(requestSignal, () =>
+            client.callTool(
+              { name, arguments: args },
+              undefined, // use default result schema
+              requestOptions,
             ),
-            signal,
           );
+          if (onCompleted) {
+            void pending.then(
+              (result) => {
+                if (observing) {
+                  completed = result;
+                }
+              },
+              () => {},
+            );
+          }
+          result = await waitForPromiseWithAbort(pending, signal);
         } finally {
           // A timeout can reject the SDK request while a shared token refresh is still pending.
           // Stop that request's eventual send without cancelling other callers' refreshes.
@@ -484,31 +523,14 @@ export class MCPClient {
           signal?.throwIfAborted();
         }
 
-        // Handle different content types appropriately
-        let content = '';
-        if (result?.content) {
-          if (typeof result.content === 'string') {
-            // Try to parse JSON first, fall back to raw string
-            try {
-              const parsed = JSON.parse(result.content);
-              content = typeof parsed === 'string' ? parsed : JSON.stringify(parsed);
-            } catch {
-              content = result.content;
-            }
-          } else if (Buffer.isBuffer(result.content)) {
-            content = result.content.toString();
-          } else {
-            content = JSON.stringify(result.content);
-          }
-        }
-
-        return {
-          content,
-          ...(result.isError ? { isError: true } : {}),
-          raw: result,
-        };
+        const response = normalizeToolResult(result);
+        onCompleted?.(response);
+        return response;
       } catch (error) {
         if (isCallerAbortError(error, signal, { requireReasonMatch: true })) {
+          if (completed) {
+            onCompleted?.(normalizeToolResult(completed));
+          }
           throw signal!.reason;
         }
         const errorMessage = error instanceof Error ? error.message : String(error);
@@ -519,6 +541,8 @@ export class MCPClient {
           content: '',
           error: errorMessage,
         };
+      } finally {
+        observing = false;
       }
     }
 

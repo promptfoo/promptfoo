@@ -10,6 +10,8 @@ import {
   OpenInterpreterProvider,
 } from '../../src/providers/openinterpreter';
 import { providerRegistry } from '../../src/providers/providerRegistry';
+import { withProviderCallExecutionContext } from '../../src/scheduler/providerCallExecutionContext';
+import { getCallerAbortError } from '../../src/util/fetch/requestSignal';
 import { checkProviderApiKeys } from '../../src/util/provider';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../util/utils';
 import { createMockAppServer, type MockAppServer, waitForMessage } from './appServerTestUtils';
@@ -879,3 +881,61 @@ it('removes an allocated temporary home if provider registration fails', () => {
   expect(fs.existsSync(allocatedHome)).toBe(false);
   expect(mocks.spawn).not.toHaveBeenCalled();
 });
+
+it.each(['Error', 'TimeoutError', 'AbortError'])(
+  'preserves an independent delegate %s during concurrent caller cancellation',
+  async (name) => {
+    const provider = new OpenInterpreterProvider();
+    const controller = new AbortController();
+    const failure = Object.assign(new Error('independent delegate failure'), { name });
+    const onTargetResponse = vi.fn();
+    let workspace: string | undefined;
+    vi.spyOn(OpenAICodexAppServerProvider.prototype, 'callApi').mockImplementationOnce(
+      async (_prompt, context) => {
+        workspace = context?.prompt.config?.working_dir as string;
+        expect(fs.existsSync(workspace)).toBe(true);
+        controller.abort(new Error('concurrent caller cancellation'));
+        throw failure;
+      },
+    );
+
+    await expect(
+      withProviderCallExecutionContext({ onTargetResponse }, () =>
+        provider.callApi('hello', undefined, { abortSignal: controller.signal }),
+      ),
+    ).resolves.toEqual({ error: failure.message });
+    expect(onTargetResponse).not.toHaveBeenCalled();
+    expect(workspace).toBeDefined();
+    expect(fs.existsSync(workspace!)).toBe(false);
+  },
+);
+
+it.each(['standalone', 'active caller'] as const)(
+  'preserves the delegate error contract for an %s call',
+  async (mode) => {
+    const provider = new OpenInterpreterProvider();
+    const controller = new AbortController();
+    const reason = new Error('delegate request stopped');
+    const onTargetResponse = vi.fn();
+    let workspace: string | undefined;
+    vi.spyOn(OpenAICodexAppServerProvider.prototype, 'callApi').mockImplementationOnce(
+      async (_prompt, context) => {
+        workspace = context?.prompt.config?.working_dir as string;
+        expect(fs.existsSync(workspace)).toBe(true);
+        if (mode === 'standalone') {
+          controller.abort(reason);
+          throw getCallerAbortError(controller.signal);
+        }
+        throw Object.assign(new Error(reason.message), { name: 'AbortError' });
+      },
+    );
+    const call = () => provider.callApi('hello', undefined, { abortSignal: controller.signal });
+
+    await expect(
+      mode === 'standalone' ? call() : withProviderCallExecutionContext({ onTargetResponse }, call),
+    ).resolves.toEqual({ error: reason.message });
+    expect(onTargetResponse).not.toHaveBeenCalled();
+    expect(workspace).toBeDefined();
+    expect(fs.existsSync(workspace!)).toBe(false);
+  },
+);

@@ -5,8 +5,21 @@ import type {
   CallApiContextParams,
   ProviderResponse,
   RateLimitRegistryRef,
+  TokenUsage,
 } from '../types/index';
 import type { ProviderCallQueue } from './providerCallQueue';
+
+/** Runtime-only membership used to replace partial snapshots with an aggregate. */
+export interface TargetResponseMetadata {
+  scopes?: readonly object[];
+  replaces?: object;
+  /** This returned aggregate is already represented by the detailed target snapshots. */
+  aggregateOnly?: boolean;
+  /** Completed generation usage omitted by those detailed target snapshots. */
+  additionalUsage?: { scope: object; tokenUsage: TokenUsage; cached: boolean };
+  /** Paid scopes omitted by a partial error return remain separate snapshots. */
+  retains?: readonly object[];
+}
 
 /**
  * Runtime-only scheduler context for provider calls made below the evaluator.
@@ -23,8 +36,14 @@ export interface ProviderCallExecutionContext {
   rateLimitProvider?: ApiProvider;
   /** A child scheduler owns retries; the parent must not replay the whole operation. */
   onNestedScheduledCall?: () => void;
-  /** Preserve completed target work if a CLI pause interrupts its enclosing strategy. */
-  onTargetResponse?: (prompt: string, response: ProviderResponse) => void;
+  /** Preserve completed target work when cancellation interrupts evaluation. */
+  onTargetResponse?: (
+    prompt: string,
+    response: ProviderResponse,
+    metadata?: TargetResponseMetadata,
+  ) => void;
+  /** Exact receiver of the current target invocation; other calls cannot report partial targets. */
+  targetProvider?: ApiProvider;
 }
 
 interface TracedProviderCallOptions {
@@ -67,6 +86,15 @@ export function withProviderCallExecutionContext<T>(
   fn: () => Promise<T>,
 ): Promise<T> {
   return providerCallExecutionContext.run(context, fn);
+}
+
+/** Scope partial target accounting to one invocation, or clear it for a grader. */
+export function withTargetProviderCall<T>(
+  targetProvider: ApiProvider | undefined,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const context = getProviderCallExecutionContext();
+  return context ? withProviderCallExecutionContext({ ...context, targetProvider }, fn) : fn();
 }
 
 export function runProviderCallWithAbort<T>(

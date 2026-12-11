@@ -1,4 +1,4 @@
-import { APIError } from '@anthropic-ai/sdk';
+import { APIError, APIUserAbortError } from '@anthropic-ai/sdk';
 import {
   getCache,
   getCacheClearGeneration,
@@ -8,12 +8,14 @@ import {
 } from '../../cache';
 import { getEnvInt, getEnvString, parseEnvFloat } from '../../envars';
 import logger from '../../logger';
+import { getProviderCallExecutionContext } from '../../scheduler/providerCallExecutionContext';
 import {
   buildChatSpanContext,
   GenAIAttributes,
   type GenAISpanResult,
   withGenAISpan,
 } from '../../tracing/genaiTracer';
+import { getCallerAbortError, isCallerAbortError } from '../../util/fetch/requestSignal';
 import {
   maybeLoadResponseFormatFromExternalFile,
   maybeLoadToolsFromExternalFile,
@@ -478,7 +480,13 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
           ],
         });
       } catch (err) {
-        signal?.throwIfAborted();
+        if (signal?.aborted) {
+          if (err instanceof APIUserAbortError || isCallerAbortError(err, signal)) {
+            throw getCallerAbortError(signal);
+          }
+          // A concurrent caller pause must not replace an independent SDK failure.
+          throw err;
+        }
         // Keep the paused output rather than failing a row that already has a partial answer.
         logger.warn(
           `Could not resume a paused Claude turn, so the output may be incomplete: ${err instanceof Error ? err.message : String(err)}`,
@@ -1302,6 +1310,14 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
         ? { ...response, metadata: { ...response.metadata, ...mcpMetadata } }
         : response;
     } catch (err) {
+      const signal = options?.abortSignal;
+      const callerAbort =
+        signal?.aborted && (err instanceof APIUserAbortError || isCallerAbortError(err, signal));
+      // An interrupted first request has no completed work to persist. Keep
+      // known caller cancellation resumable without discarding paid partial turns.
+      if (callerAbort && responses.length === 0) {
+        throw getCallerAbortError(signal);
+      }
       logger.error(
         `Anthropic Messages API call error: ${err instanceof Error ? err.message : String(err)}`,
       );
@@ -1311,6 +1327,31 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
         error = `API call error: ${errorDetails.error.message}, status ${err.status}, type ${errorDetails.error.type}`;
       }
       const lastResponse = responses[responses.length - 1];
+      const executionContext = getProviderCallExecutionContext();
+      const onTargetResponse = callerAbort ? executionContext?.onTargetResponse : undefined;
+      if (lastResponse && onTargetResponse && signal) {
+        if (executionContext?.targetProvider === this) {
+          // The evaluator can retain paid partial work along with earlier target turns.
+          // Notify before rejecting, so enclosing strategies do not record this call twice.
+          const partialMessage = toCachedMessage(
+            withMergedAnthropicUsage(
+              { ...lastResponse, content: responses.flatMap((response) => response.content) },
+              responses,
+            ),
+            responses,
+          );
+          const partialResponse = this.buildMessageResponse(
+            partialMessage,
+            config,
+            processedOutputFormat,
+            false,
+          );
+          onTargetResponse(prompt, { ...partialResponse, error });
+        }
+        // Strategy generation and grading must still stop on caller cancellation,
+        // without recording their output or spending as target work.
+        throw getCallerAbortError(signal);
+      }
       return {
         error,
         ...(lastResponse

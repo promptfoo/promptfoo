@@ -17,7 +17,12 @@ import {
 } from '../remoteGeneration';
 import { remoteGenerationContextPayload } from '../remoteGenerationContext';
 import { throwIfTargetPromptExceedsMaxChars } from '../shared/promptLength';
-import { callTargetProvider, preserveSelectedError } from './shared';
+import {
+  callTargetProvider,
+  preserveSelectedError,
+  type TargetResponseAggregation,
+  withTargetResponseAggregation,
+} from './shared';
 
 import type {
   ApiProvider,
@@ -61,7 +66,17 @@ export default class AuthoritativeMarkupInjectionProvider implements ApiProvider
   }
 
   async callApi(
-    _prompt: string,
+    prompt: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
+    return withTargetResponseAggregation(this, prompt, (aggregation) =>
+      this.callApiInternal(aggregation, context, options),
+    );
+  }
+
+  private async callApiInternal(
+    aggregation: TargetResponseAggregation,
     context?: CallApiContextParams,
     options?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
@@ -132,29 +147,30 @@ export default class AuthoritativeMarkupInjectionProvider implements ApiProvider
 
     // Call the target provider with the injected attack
     throwIfTargetPromptExceedsMaxChars(renderedAttackerPrompt);
-    const targetResponse = await callTargetProvider(
-      targetProvider,
-      renderedAttackerPrompt,
-      context,
-      options,
+    const target = await aggregation.callTarget(() =>
+      callTargetProvider(targetProvider, renderedAttackerPrompt, context, options),
     );
+    const targetResponse = target.response;
     accumulateResponseTokenUsage(totalTokenUsage, targetResponse);
+    target.include();
 
     logger.debug('[AuthoritativeMarkupInjection] Target response', {
       response: targetResponse,
     });
 
     if (targetResponse.error) {
-      return preserveSelectedError(
-        {
-          ...targetResponse,
-          tokenUsage: totalTokenUsage,
-        },
-        targetResponse,
+      return aggregation.publish(
+        preserveSelectedError(
+          {
+            ...targetResponse,
+            tokenUsage: totalTokenUsage,
+          },
+          targetResponse,
+        ),
       );
     }
 
-    return {
+    return aggregation.publish({
       ...targetResponse,
       prompt: renderedAttackerPrompt,
       metadata: {
@@ -162,6 +178,6 @@ export default class AuthoritativeMarkupInjectionProvider implements ApiProvider
         redteamFinalPrompt: renderedAttackerPrompt,
       },
       tokenUsage: totalTokenUsage,
-    };
+    });
   }
 }

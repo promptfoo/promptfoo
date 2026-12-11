@@ -3,6 +3,7 @@ import { createHmac } from 'crypto';
 import { getCache, isCacheEnabled } from '../../cache';
 import { getEnvString, getProviderEnvString } from '../../envars';
 import logger from '../../logger';
+import { getProviderCallExecutionContext } from '../../scheduler/providerCallExecutionContext';
 import { setGenAIResponseAttributes } from '../../tracing/genaiTracer';
 import { rateLimitTimingFromHeaders } from '../../util/fetch';
 import {
@@ -14,6 +15,7 @@ import {
   isRateLimitOrQuotaMessage,
   isTransientRateLimitCode,
 } from '../../util/fetch/errors';
+import { isCallerAbortError } from '../../util/fetch/requestSignal';
 import {
   maybeLoadResponseFormatFromExternalFile,
   maybeLoadToolsFromExternalFile,
@@ -72,9 +74,15 @@ const MAX_REQUEST_TIMEOUT_MS = 2_147_483_647;
 // Match the scheduler's default maximum wait without retrying before a longer server hint.
 const MAX_RETRY_DELAY_MS = 60_000;
 
+function createAbortError(signal: AbortSignal): DOMException {
+  return Object.assign(new DOMException('Azure Foundry agent invocation aborted', 'AbortError'), {
+    cause: signal.reason,
+  });
+}
+
 function throwIfAborted(signal?: AbortSignal): void {
   if (signal?.aborted) {
-    throw new DOMException('Azure Foundry agent invocation aborted', 'AbortError');
+    throw createAbortError(signal);
   }
 }
 
@@ -89,8 +97,7 @@ async function waitWithAbort<T>(
   }
   let onAbort: () => void;
   const cancelled = new Promise<never>((_resolve, reject) => {
-    onAbort = () =>
-      reject(new DOMException('Azure Foundry agent invocation aborted', 'AbortError'));
+    onAbort = () => reject(createAbortError(signal));
     signal.addEventListener('abort', onAbort, { once: true });
   });
   try {
@@ -457,7 +464,18 @@ export class AzureFoundryAgentProvider extends AzureGenericProvider {
     context?: CallbackContext,
     callbacks?: FunctionToolCallbacks,
     callId?: string,
+    onCompleted?: (output: string) => void,
   ): Promise<string> {
+    let completed: { result: unknown } | undefined;
+    let observing = true;
+    const formatResult = (result: unknown): string => {
+      if (result === undefined || result === null) {
+        return '';
+      }
+      return typeof result === 'object' ? JSON.stringify(result) : String(result);
+    };
+    const formatCallbackError = (error: any): string =>
+      JSON.stringify({ error: `Error in ${functionName}: ${error.message || String(error)}` });
     try {
       return await withGenAIToolSpan({ name: functionName, arguments: args, callId }, async () => {
         const effectiveCallbacks = callbacks ?? this.assistantConfig.functionToolCallbacks;
@@ -489,21 +507,49 @@ export class AzureFoundryAgentProvider extends AzureGenericProvider {
           throw new Error(`No callback found for function '${functionName}'`);
         }
 
-        const result = await waitWithAbort(() => callback!(args, context), context?.abortSignal);
-        if (result === undefined || result === null) {
-          return '';
+        const result = await waitWithAbort(() => {
+          const pending = Promise.resolve(callback!(args, context));
+          if (onCompleted) {
+            void pending.then(
+              (result) => {
+                if (observing) {
+                  completed = { result };
+                }
+              },
+              () => {},
+            );
+          }
+          return pending;
+        }, context?.abortSignal);
+        let output: string;
+        try {
+          output = formatResult(result);
+        } catch (error) {
+          // The callback fulfilled even if its return value cannot be serialized.
+          onCompleted?.(formatCallbackError(error));
+          throw error;
         }
-        if (typeof result === 'object') {
-          return JSON.stringify(result);
-        }
-        return String(result);
+        onCompleted?.(output);
+        return output;
       });
     } catch (error: any) {
+      if (
+        completed &&
+        isCallerAbortError(error, context?.abortSignal, { requireReasonMatch: true })
+      ) {
+        let output: string;
+        try {
+          output = formatResult(completed.result);
+        } catch (formatError) {
+          output = formatCallbackError(formatError);
+        }
+        onCompleted?.(output);
+      }
       throwIfAborted(context?.abortSignal);
       logger.error(`Error executing function '${functionName}': ${error.message || String(error)}`);
-      return JSON.stringify({
-        error: `Error in ${functionName}: ${error.message || String(error)}`,
-      });
+      return formatCallbackError(error);
+    } finally {
+      observing = false;
     }
   }
 
@@ -705,6 +751,7 @@ export class AzureFoundryAgentProvider extends AzureGenericProvider {
     agent: FoundryAgent,
     callbacks?: FunctionToolCallbacks,
     abortSignal?: AbortSignal,
+    onCompleted?: (index: number, output: string) => void,
   ): Promise<Array<{ type: 'function_call_output'; call_id: string; output: string }>> {
     const callbackContext: CallbackContext = {
       threadId: response.conversation?.id || response.id,
@@ -715,7 +762,7 @@ export class AzureFoundryAgentProvider extends AzureGenericProvider {
     };
 
     return Promise.all(
-      functionCalls.map(async (call) => ({
+      functionCalls.map(async (call, index) => ({
         type: 'function_call_output' as const,
         call_id: call.call_id,
         output: await this.executeFunctionCallback(
@@ -724,6 +771,7 @@ export class AzureFoundryAgentProvider extends AzureGenericProvider {
           callbackContext,
           callbacks,
           call.call_id,
+          onCompleted ? (output) => onCompleted(index, output) : undefined,
         ),
       })),
     );
@@ -1092,6 +1140,9 @@ export class AzureFoundryAgentProvider extends AzureGenericProvider {
     callApiOptions?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     const abortSignal = callApiOptions?.abortSignal;
+    const executionContext = getProviderCallExecutionContext();
+    const onCompletedTarget =
+      executionContext?.targetProvider === this ? executionContext.onTargetResponse : undefined;
     const { body, effectiveConfig } = await waitWithAbort(
       () => this.buildResponsesBody(prompt, context),
       abortSignal,
@@ -1165,6 +1216,22 @@ export class AzureFoundryAgentProvider extends AzureGenericProvider {
     let transportRetries = 0;
     let costComplete = true;
     let usageComplete = true;
+    let completedModelAccounting: ProviderResponse | undefined;
+    let responseHasAccounting = false;
+    let completedResponse: ProviderResponse | undefined;
+    let observingCallbacks = true;
+    const completedCallbacks: Array<
+      | {
+          id: string;
+          name: string;
+          input: string;
+          output: string;
+          threadId: string;
+          runId: string;
+          assistantId: string;
+        }
+      | undefined
+    > = [];
     const aggregateResult = (result: ProviderResponse): ProviderResponse => {
       if (!tokenUsage.numRequests) {
         return result;
@@ -1242,6 +1309,26 @@ export class AzureFoundryAgentProvider extends AzureGenericProvider {
           } else {
             knownCost += responseCost;
           }
+          if (onCompletedTarget) {
+            // Earlier callback accounting does not make an empty retry response completed work.
+            const usage = responseUsage.tokenUsage;
+            responseHasAccounting = [
+              responseCost,
+              usage.total,
+              usage.prompt,
+              usage.completion,
+              usage.cached,
+              ...Object.values(usage.completionDetails ?? {}),
+            ].some((value) => (value ?? 0) > 0);
+            // A pending continuation has not supplied another completed response.
+            // Keep this independent of the mutable invocation counters and flags.
+            completedModelAccounting = structuredClone(
+              aggregateResult({
+                sessionId: response.conversation?.id || response.id,
+                metadata: { responseId: response.id },
+              }),
+            );
+          }
           emitTurnSpan(turnStartedAt, Date.now(), this.responseFailureMessage(response));
           return response;
         } catch (err) {
@@ -1274,12 +1361,32 @@ export class AzureFoundryAgentProvider extends AzureGenericProvider {
           });
         }
         toolIterations += 1;
+        const batchOffset = completedCallbacks.length;
+        if (onCompletedTarget) {
+          completedCallbacks.length += functionCalls.length;
+        }
         const outputs = await this.buildFunctionCallOutputs(
           functionCalls,
           response,
           agent,
           effectiveConfig.functionToolCallbacks,
           abortSignal,
+          onCompletedTarget
+            ? (index, output) => {
+                if (observingCallbacks) {
+                  const call = functionCalls[index];
+                  completedCallbacks[batchOffset + index] = {
+                    id: call.call_id,
+                    name: call.name,
+                    input: call.arguments,
+                    output,
+                    threadId: response.conversation?.id || response.id,
+                    runId: response.id,
+                    assistantId: agent.id,
+                  };
+                }
+              }
+            : undefined,
         );
         throwIfAborted(abortSignal);
         // Callbacks can exhaust the budget on their own. Stop before spending
@@ -1308,12 +1415,22 @@ export class AzureFoundryAgentProvider extends AzureGenericProvider {
         return aggregateResult({ error: toolLoopTimeoutError });
       }
 
+      const normalizeResponse = () =>
+        this.processResponse(response, effectiveConfig, body.multi_agent?.enabled === true);
+      // This adapter disables callbacks during normalization, so finish the finite
+      // local conversion before propagating cancellation of a completed target turn.
       const result = aggregateResult(
-        await waitWithAbort(
-          () => this.processResponse(response, effectiveConfig, body.multi_agent?.enabled === true),
-          abortSignal,
-        ),
+        onCompletedTarget
+          ? await normalizeResponse()
+          : await waitWithAbort(normalizeResponse, abortSignal),
       );
+      if (
+        onCompletedTarget &&
+        (!result.error || result.output !== undefined || responseHasAccounting)
+      ) {
+        completedResponse = structuredClone(result);
+      }
+      throwIfAborted(abortSignal);
       if (useCache && !result.error) {
         try {
           const cache = await waitWithAbort(() => getCache(), abortSignal);
@@ -1332,11 +1449,31 @@ export class AzureFoundryAgentProvider extends AzureGenericProvider {
       }
       return result;
     } catch (error: any) {
+      observingCallbacks = false;
+      if (
+        onCompletedTarget &&
+        isCallerAbortError(error, abortSignal, { requireReasonMatch: true })
+      ) {
+        if (completedResponse) {
+          onCompletedTarget(prompt, completedResponse);
+        } else if (completedModelAccounting) {
+          const toolCalls = completedCallbacks.flatMap((call) => (call ? [{ ...call }] : []));
+          if (toolCalls.length > 0) {
+            onCompletedTarget(prompt, {
+              ...completedModelAccounting,
+              output: toolCalls.map((call) => call.output).join('\n'),
+              metadata: { ...completedModelAccounting.metadata, toolCalls },
+            });
+          }
+        }
+      }
       // Cancellation rejects instead of returning a response; keep completed usage on its span.
       setGenAIResponseAttributes(span, { tokenUsage });
       throwIfAborted(abortSignal);
       logger.error(`Error in Azure Foundry Agent API call: ${error}`);
       return aggregateResult(this.formatError(error));
+    } finally {
+      observingCallbacks = false;
     }
   }
 

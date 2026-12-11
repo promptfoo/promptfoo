@@ -5,7 +5,9 @@ import { getCache, isCacheEnabled } from '../cache';
 import { getEnvOverrides, getEnvString, getProviderEnvString } from '../envars';
 import { getExplicitProviderEnv } from '../envOverrides';
 import logger from '../logger';
+import { getProviderCallExecutionContext } from '../scheduler/providerCallExecutionContext';
 import { sha256 } from '../util/createHash';
+import { getCallerAbortError, isCallerAbortError } from '../util/fetch/requestSignal';
 import { normalizeFinishReason } from '../util/finishReason';
 import { getRequestTimeoutMs, parseChatPrompt } from './shared';
 import { hasActiveTracingSpan } from './tracing';
@@ -263,19 +265,35 @@ function createTimeoutController(
   };
 }
 
-/**
- * Handles common error cases and returns appropriate ProviderResponse.
- */
+function isRequestAbortError(error: unknown, signal?: AbortSignal): boolean {
+  // The Gateway adapter wraps transport aborts in its error's cause.
+  return (
+    isCallerAbortError(error, signal) ||
+    (error instanceof Error &&
+      isCallerAbortError((error as Error & { cause?: unknown }).cause, signal))
+  );
+}
+
+/** Handles common errors while preserving evaluation cancellation reasons. */
 function handleApiError(
   error: unknown,
   timeoutMs: number,
   context: string,
   abortSignal?: AbortSignal,
+  requestSignal?: AbortSignal,
 ): ProviderResponse {
   const errorMessage = error instanceof Error ? error.message : String(error);
 
-  if (abortSignal?.aborted) {
-    return { error: 'Request aborted' };
+  if (isRequestAbortError(error, requestSignal)) {
+    // AbortSignal.any keeps the first reason. A later caller abort must not turn
+    // an owned request timeout, or an unrelated provider failure, into a pause.
+    if (abortSignal?.aborted && requestSignal?.reason === abortSignal.reason) {
+      if (getProviderCallExecutionContext()?.onTargetResponse) {
+        throw getCallerAbortError(abortSignal);
+      }
+      return { error: 'Request aborted' };
+    }
+    return { error: `Request timed out after ${timeoutMs}ms` };
   }
 
   if (error instanceof Error && error.name === 'AbortError') {
@@ -370,12 +388,15 @@ export class VercelAiProvider implements ApiProvider {
       });
 
       let output = '';
+      let finished = false;
       for await (const part of result.fullStream) {
         if (part.type === 'text-delta') {
           output += part.text;
         } else if (part.type === 'error') {
           // Drain under the request deadline so the SDK can finish its telemetry spans.
           streamError ??= part;
+        } else if (part.type === 'finish') {
+          finished = true;
         }
       }
       if (streamError) {
@@ -386,7 +407,9 @@ export class VercelAiProvider implements ApiProvider {
         result.finishReason,
         result.providerMetadata,
       ]);
-      signal.throwIfAborted();
+      if (!finished) {
+        signal.throwIfAborted();
+      }
 
       logger.debug('Vercel AI Gateway streaming response received', {
         model: this.modelName,
@@ -406,6 +429,7 @@ export class VercelAiProvider implements ApiProvider {
         timeout,
         'streaming API call',
         abortSignal,
+        signal,
       );
     } finally {
       cleanup();
@@ -418,6 +442,9 @@ export class VercelAiProvider implements ApiProvider {
     options?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     if (options?.abortSignal?.aborted) {
+      if (getProviderCallExecutionContext()?.onTargetResponse) {
+        throw getCallerAbortError(options.abortSignal);
+      }
       return { error: 'Request aborted' };
     }
     const config = { ...this.config, apiKey: resolveApiKey(this.config, this.env) };
@@ -516,8 +543,7 @@ export class VercelAiProvider implements ApiProvider {
           : {}),
       });
 
-      signal.throwIfAborted();
-
+      // A fulfilled SDK request has completed; preserve it if a pause races with settlement.
       logger.debug('Vercel AI Gateway response received', {
         model: this.modelName,
         usage: result.usage,
@@ -532,8 +558,8 @@ export class VercelAiProvider implements ApiProvider {
       };
       return { ...response, output: config.responseSchema ? result.output : result.text };
     } catch (error) {
-      if (signal.aborted) {
-        return handleApiError(signal.reason, timeout, 'API call', abortSignal);
+      if (isRequestAbortError(error, signal)) {
+        return { ...response, ...handleApiError(error, timeout, 'API call', abortSignal, signal) };
       }
       if (sdk?.NoObjectGeneratedError.isInstance(error)) {
         response = {
@@ -550,7 +576,7 @@ export class VercelAiProvider implements ApiProvider {
       ) {
         return response;
       }
-      return { ...response, ...handleApiError(error, timeout, 'API call', abortSignal) };
+      return { ...response, ...handleApiError(error, timeout, 'API call', abortSignal, signal) };
     } finally {
       cleanup();
     }

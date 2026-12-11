@@ -8,6 +8,7 @@ import {
   getProviderCallExecutionContext,
   getProviderCallTracingContext,
   runProviderCallWithAbort,
+  withTargetProviderCall,
 } from '../scheduler/providerCallExecutionContext';
 import { createProviderRateLimitOptions, isRateLimitWrapped } from '../scheduler/providerWrapper';
 
@@ -89,7 +90,9 @@ export function callGradingProvider<T extends ProviderResponse>(
       provider,
       async () => {
         const invokeProvider = (context: CallApiContextParams | undefined) =>
-          onResponseHeaders ? invoke(context, onResponseHeaders) : invoke(context);
+          withTargetProviderCall(undefined, () =>
+            onResponseHeaders ? invoke(context, onResponseHeaders) : invoke(context),
+          );
         return tracingContext
           ? (tracingContext.withProviderSpan(
               { provider, callContext, operationName, role: 'grader', promptLabel: label },

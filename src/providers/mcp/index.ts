@@ -1,5 +1,9 @@
 import { type McpConfigParsed, McpConfigSchema } from '../../contracts/providerConfig/mcp';
 import logger from '../../logger';
+import {
+  getProviderCallExecutionContext,
+  runProviderCallWithAbort,
+} from '../../scheduler/providerCallExecutionContext';
 import { loadTransformModule } from '../transformUtils';
 import { McpClientSession } from './session';
 import { createTransformResponse, type MCPTransformResponseContext } from './transforms';
@@ -12,7 +16,7 @@ import type {
   ProviderResponse,
 } from '../../types/index';
 import type { MCPClient } from './client';
-import type { MCPConfig } from './types';
+import type { MCPConfig, MCPToolResult } from './types';
 
 interface MCPProviderOptions {
   config?: MCPConfig;
@@ -132,24 +136,11 @@ export class MCPProvider implements ApiProvider {
         argumentNames: Object.keys(finalArgs),
       });
 
-      // Call the MCP tool
-      const result = signal
-        ? await this.mcpClient.callTool(toolName, finalArgs, signal)
-        : await this.mcpClient.callTool(toolName, finalArgs);
-      signal?.throwIfAborted();
-
-      if (result.error) {
-        return {
-          error: `MCP tool error: ${result.error}`,
-          raw: result,
-        };
-      }
-
-      return this.transformToolResult(result, {
-        toolName,
-        toolArgs: finalArgs,
-        originalPayload: toolCallData,
-      });
+      return this.callApiTool(
+        prompt,
+        { toolName, toolArgs: finalArgs, originalPayload: toolCallData },
+        signal,
+      );
     } catch (error) {
       signal?.throwIfAborted();
       const errorMessage = error instanceof Error ? error.message : String(error);
@@ -157,6 +148,82 @@ export class MCPProvider implements ApiProvider {
       return {
         error: `MCP Provider error: ${errorMessage}`,
       };
+    }
+  }
+
+  private async callApiTool(
+    prompt: string,
+    context: MCPTransformResponseContext,
+    signal?: AbortSignal,
+  ): Promise<ProviderResponse> {
+    const executionContext = getProviderCallExecutionContext();
+    const onTargetResponse =
+      executionContext?.targetProvider === this ? executionContext.onTargetResponse : undefined;
+    const responseScope = {};
+    let completedResponse: ProviderResponse | undefined;
+    let settled = false;
+    let published = false;
+    let transforming = false;
+    const publishCompleted = () => {
+      if (!published && completedResponse) {
+        published = true;
+        onTargetResponse?.(prompt, completedResponse, { scopes: [responseScope] });
+      }
+    };
+    const onAbort = () => {
+      // Let an already-fulfilling transform return its final response first, but
+      // retain the completed tool before the scheduler stops waiting for one.
+      queueMicrotask(() =>
+        process.nextTick(() => {
+          if (!settled) {
+            publishCompleted();
+          }
+        }),
+      );
+    };
+    if (onTargetResponse) {
+      signal?.addEventListener('abort', onAbort, { once: true });
+    }
+    try {
+      const result = onTargetResponse
+        ? await this.mcpClient.callTool(context.toolName, context.toolArgs, signal, (result) => {
+            completedResponse = this.toolResponse(result, context, { output: result.content });
+          })
+        : signal
+          ? await this.mcpClient.callTool(context.toolName, context.toolArgs, signal)
+          : await this.mcpClient.callTool(context.toolName, context.toolArgs);
+      signal?.throwIfAborted();
+
+      if (result.error) {
+        return { error: `MCP tool error: ${result.error}`, raw: result };
+      }
+      transforming = true;
+      const response = onTargetResponse
+        ? await runProviderCallWithAbort(() => this.transformToolResult(result, context), signal)
+        : await this.transformToolResult(result, context);
+      if (published) {
+        // A later nextTick can finish the transform after the raw tool snapshot
+        // was published. Replace only this invocation's fallback, including usage.
+        onTargetResponse?.(prompt, response, {
+          scopes: [responseScope],
+          replaces: responseScope,
+        });
+      }
+      return response;
+    } catch (error) {
+      if (signal?.aborted) {
+        publishCompleted();
+      }
+      if (transforming) {
+        throw error;
+      }
+      signal?.throwIfAborted();
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      logger.error('MCP Provider error', { error: errorMessage });
+      return { error: `MCP Provider error: ${errorMessage}` };
+    } finally {
+      settled = true;
+      signal?.removeEventListener('abort', onAbort);
     }
   }
 
@@ -223,6 +290,14 @@ export class MCPProvider implements ApiProvider {
       context,
     );
 
+    return this.toolResponse(result, context, transformedResponse);
+  }
+
+  private toolResponse(
+    result: MCPToolResult,
+    context: MCPTransformResponseContext,
+    transformedResponse: ProviderResponse,
+  ): ProviderResponse {
     return {
       ...transformedResponse,
       raw: transformedResponse.raw ?? result.raw ?? result,
