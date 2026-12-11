@@ -2142,7 +2142,20 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "properties": { "pass": { "type": "boolean" }, "score": { "type": "number" } },
+                "properties": {
+                  "pass": { "type": "boolean" },
+                  "score": { "type": "number" },
+                  "componentResults": {
+                    "type": ["array", "null"],
+                    "items": {
+                      "type": "object",
+                      "properties": { "pass": { "type": "boolean" } },
+                      "required": ["pass"],
+                      "additionalProperties": {}
+                    },
+                    "description": "Omit to retain existing components. Send null or an empty array to clear them."
+                  }
+                },
                 "required": ["pass", "score"],
                 "additionalProperties": {}
               }

@@ -268,6 +268,10 @@ export const SubmitRatingRequestSchema = z
   .object({
     pass: z.boolean(),
     score: z.number(),
+    componentResults: z
+      .array(z.object({ pass: z.boolean() }).passthrough())
+      .nullish()
+      .describe('Omit to retain existing components. Send null or an empty array to clear them.'),
   })
   .passthrough();
 
