@@ -165,11 +165,12 @@ if (invokedAsCli && requestsStructuredCodeScanOutput(process.argv.slice(2))) {
   Object.assign(process.env, { LOG_LEVEL: 'error', PROMPTFOO_LOG_TO_STDERR: 'true' });
 }
 
-// Update argv[1] so isMainModule() in main.ts correctly detects CLI execution.
-// Trade-off: This permanently changes argv[1] for the process lifetime.
-// Any code reading argv[1] will see the synthetic main.js path, not entrypoint.js.
-process.argv[1] = fileURLToPath(new URL('./main.js', import.meta.url));
-await import('./main.js');
+const { printStandaloneVersion } = await import('./commands/version.js');
+if (!printStandaloneVersion(process.argv.slice(2))) {
+  // Point argv[1] at main so its isMainModule() check detects CLI execution.
+  process.argv[1] = fileURLToPath(new URL('./main.js', import.meta.url));
+  await import('./main.js');
+}
 
 // Required for top-level await - makes this file an ES module
 export {};

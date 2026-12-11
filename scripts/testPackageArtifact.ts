@@ -315,10 +315,11 @@ function assertExportsResolve(
   );
 }
 
-export function runInstalledBinVersion(
+export function runInstalledBin(
   consumerDir: string,
   configDir: string,
   binName: 'promptfoo' | 'pf',
+  args: ['--version'] | ['list', 'evals'],
 ): string {
   const binPath = path.join(
     consumerDir,
@@ -342,13 +343,13 @@ export function runInstalledBinVersion(
         : '.\\node_modules\\.bin\\pf.cmd';
     return run(
       process.env.ComSpec || 'cmd.exe',
-      ['/d', '/s', '/c', command, '--version'],
+      ['/d', '/s', '/c', command, ...args],
       consumerDir,
       envOverrides,
     );
   }
 
-  return run(binPath, ['--version'], consumerDir, envOverrides);
+  return run(binPath, args, consumerDir, envOverrides);
 }
 
 function assertProviderTypeDocumentation(installedPackageDir: string): void {
@@ -1645,21 +1646,19 @@ async function main(): Promise<void> {
     }
 
     for (const binName of ['promptfoo', 'pf'] as const) {
+      assert.equal(
+        runInstalledBin(consumerDir, configDir, binName, ['--version']).trim(),
+        packResult.version,
+      );
       if (values.profile === 'omit-optional') {
-        // The CLI currently initializes SQLite before handling --version. Omission removes
-        // libsql's native platform package: verify its actionable failure, not a crash.
+        // A database command must explain how to restore the missing native SQLite package.
         assert.throws(
-          () => runInstalledBinVersion(consumerDir, configDir, binName),
+          () => runInstalledBin(consumerDir, configDir, binName, ['list', 'evals']),
           (error: unknown) =>
             error instanceof Error &&
             (error.cause as { status?: number })?.status === 1 &&
             error.message.includes('could not load its SQLite dependency') &&
             error.message.includes('Required package: @libsql/'),
-        );
-      } else {
-        assert.equal(
-          runInstalledBinVersion(consumerDir, configDir, binName).trim(),
-          packResult.version,
         );
       }
     }
