@@ -239,6 +239,8 @@ export interface RunEvalOptions {
 
   conversations?: EvalConversations;
   registers?: EvalRegisters;
+  /** Registers stored by this results column, which take precedence over `registers`. */
+  columnRegisters?: EvalRegisters;
   isRedteam: boolean;
 
   concurrency?: number;

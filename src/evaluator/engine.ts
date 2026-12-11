@@ -1179,6 +1179,11 @@ async function buildRunEvalOptions({
     });
   }
 
+  const columnRegisters: Record<number, EvalRegisters> = {};
+  for (const step of runEvalOptions) {
+    step.columnRegisters = columnRegisters[step.promptIdx] ??= {};
+  }
+
   return runEvalOptions;
 }
 
