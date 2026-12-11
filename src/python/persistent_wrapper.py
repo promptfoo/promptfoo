@@ -905,12 +905,12 @@ def _track_request_io_watchers(loop):
     transports = getattr(loop, "_transports", None)
     if isinstance(transports, weakref.WeakValueDictionary):
         # Existing transports belong to the provider unless an earlier request
-        # already registered their native readers. Keep that origin across calls.
+        # already registered their native I/O. Keep that origin across calls.
         for transport in list(transports.values()):
             if isinstance(transport, asyncio.BaseTransport):
                 _transport_request_owners.setdefault(transport, False)
 
-    def reader_transport(fd, callback):
+    def registered_transport(fd, callback, direction):
         transport = getattr(callback, "__self__", None)
         if (
             isinstance(transports, weakref.WeakValueDictionary)
@@ -918,10 +918,20 @@ def _track_request_io_watchers(loop):
             and isinstance(transport, asyncio.BaseTransport)
             and transports.get(fd) is transport
             and inspect.ismethod(callback)
-            and getattr(callback, "__func__", None)
-            is getattr(type(transport), "_read_ready", None)
         ):
-            return transport
+            names = (
+                ("_read_ready",)
+                if direction == 0
+                else ("_write_ready", "_sendto_ready")
+            )
+            for name in names:
+                native_callback = getattr(transport, name, None)
+                if (
+                    inspect.ismethod(native_callback)
+                    and native_callback.__self__ is transport
+                    and native_callback.__func__ is callback.__func__
+                ):
+                    return transport
         return None
 
     def observe(add, direction):
@@ -930,10 +940,10 @@ def _track_request_io_watchers(loop):
             # slots before adding an I/O handle to retain their cleanup order.
             _remember_request_signal_handles(loop)
             requested = _request_scope.get() or _remember_creating_request_task(loop)
-            transport = reader_transport(fd, callback) if direction == 0 else None
+            transport = registered_transport(fd, callback, direction)
             if transport is not None:
-                # A provider stream may resume reading inside a request after
-                # backpressure. Its replacement reader keeps transport ownership.
+                # Backpressure may re-register provider I/O inside a request.
+                # The replacement Handle keeps the transport's ownership.
                 requested = _transport_request_owners.setdefault(transport, requested)
             token = (
                 _request_scope.set(requested)

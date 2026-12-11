@@ -2521,6 +2521,112 @@ def finish():
                     self.assert_io_watcher_cleanup(direction, mode, False)
 
     @unittest.skipUnless(os.name == "posix", "requires a Unix selector loop")
+    def test_preserves_provider_transport_writers_after_request_backpressure(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            marker = directory / "transport-write-backpressure.json"
+            source = """
+import asyncio
+import atexit
+import json
+import socket
+from pathlib import Path
+
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+provider_socket, provider_peer = socket.socketpair()
+request_socket, request_peer = socket.socketpair()
+for sock in (provider_socket, request_socket):
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+provider_peer.setblocking(False)
+request_peer.setblocking(False)
+provider_reader, provider_writer = loop.run_until_complete(
+    asyncio.open_connection(sock=provider_socket)
+)
+request_writer = None
+payload = b"x" * (1024 * 1024)
+
+async def call_api(prompt, options, context):
+    global request_writer
+    request_reader, request_writer = await asyncio.open_connection(sock=request_socket)
+    provider_writer.write(payload)
+    request_writer.write(payload)
+    return {
+        "output": "buffered",
+        "provider_backpressure": provider_writer.transport.get_write_buffer_size() > 0,
+        "request_backpressure": request_writer.transport.get_write_buffer_size() > 0,
+    }
+
+def writer_registered(writer):
+    fd = writer.transport.get_extra_info("socket").fileno()
+    try:
+        return loop._selector.get_key(fd).data[1] is not None
+    except KeyError:
+        return False
+
+async def receive_provider_payload():
+    received = bytearray()
+    while len(received) < len(payload):
+        received.extend(await loop.sock_recv(provider_peer, 65536))
+    return bytes(received)
+
+async def flush_provider():
+    receiver = loop.create_task(receive_provider_payload())
+    try:
+        await asyncio.wait_for(provider_writer.drain(), 0.5)
+        return await asyncio.wait_for(receiver, 0.5) == payload
+    except asyncio.TimeoutError:
+        return False
+    finally:
+        receiver.cancel()
+        await asyncio.gather(receiver, return_exceptions=True)
+
+@atexit.register
+def cleanup():
+    state = {
+        "provider_writer_registered": writer_registered(provider_writer),
+        "request_writer_registered": writer_registered(request_writer),
+        "loop_open": not loop.is_closed(),
+    }
+    try:
+        state["provider_payload_flushed"] = loop.run_until_complete(flush_provider())
+    finally:
+        provider_writer.transport.abort()
+        request_writer.transport.abort()
+        loop.run_until_complete(asyncio.gather(provider_writer.wait_closed(), request_writer.wait_closed()))
+        provider_peer.close()
+        request_peer.close()
+        loop.close()
+        Path(__MARKER__).write_text(json.dumps(state), encoding="utf-8")
+""".replace("__MARKER__", repr(str(marker)))
+            results = self.run_worker(directory, source, ["first"])
+            state = json.loads(marker.read_text(encoding="utf-8"))
+        self.assertEqual(
+            results,
+            [
+                {
+                    "type": "result",
+                    "data": {
+                        "output": "buffered",
+                        "provider_backpressure": True,
+                        "request_backpressure": True,
+                    },
+                }
+            ],
+        )
+        self.assertEqual(
+            state,
+            {
+                "provider_writer_registered": True,
+                "request_writer_registered": False,
+                "loop_open": True,
+                "provider_payload_flushed": True,
+            },
+        )
+
+    @unittest.skipUnless(os.name == "posix", "requires a Unix selector loop")
     def test_preserves_provider_transport_readers_after_request_resumption(
         self,
     ) -> None:
