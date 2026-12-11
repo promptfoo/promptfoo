@@ -1,0 +1,7 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Select assertions from test input
+prompts:
+  - '{{candidate}}'
+providers:
+  - echo
+tests: file://tests.cjs
