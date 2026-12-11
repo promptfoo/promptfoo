@@ -579,8 +579,7 @@ Error: 401 Unauthorized
 **Solution**: Verify your API key is correctly set:
 
 ```bash
-echo $MISTRAL_API_KEY
-# Should output your key, not empty
+node -p "process.env.MISTRAL_API_KEY ? 'MISTRAL_API_KEY is set' : 'MISTRAL_API_KEY is missing'"
 ```
 
 #### Rate Limiting

@@ -11,9 +11,9 @@ import { getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
 import { extractGenAIResponse, type GenAISpanContext, withGenAISpan } from '../tracing/genaiTracer';
 import { maybeLoadToolsFromExternalFile } from '../util';
-import { isNonTransientHttpStatus } from '../util/fetch/errors';
-import { isSafeTokenCount } from '../util/numeric';
+import { HttpRateLimitError, isNonTransientHttpStatus } from '../util/fetch/errors';
 import { resolveProviderEnv } from './env';
+import { getOpenAICacheReadInputTokens } from './openai/util';
 import { calculateCost, clampCachedTokens, getRequestTimeoutMs, parseChatPrompt } from './shared';
 
 import type { EnvVarKey } from '../envars';
@@ -567,9 +567,15 @@ function buildMistralChatParams(
 }
 
 /** Prompt tokens Mistral served from its prompt cache (`usage.prompt_tokens_details.cached_tokens`). */
-function getMistralCachedPromptTokens(usage: any): number | undefined {
-  const cachedTokens = usage?.prompt_tokens_details?.cached_tokens;
-  return isSafeTokenCount(cachedTokens) ? cachedTokens : undefined;
+function getMistralCachedPromptTokens(usage: any): number {
+  const prompt = usage?.prompt_tokens;
+  if (!Number.isSafeInteger(prompt) || prompt <= 0) {
+    return 0;
+  }
+  const cached = getOpenAICacheReadInputTokens({
+    prompt_tokens_details: usage.prompt_tokens_details,
+  });
+  return clampCachedTokens(cached, prompt);
 }
 
 function getTokenUsage(data: any, cached: boolean): Partial<TokenUsage> {
@@ -622,13 +628,9 @@ function calculateMistralCost(
   promptTokens?: number,
   completionTokens?: number,
   promptAudioSeconds?: unknown,
-  cachedPromptTokens?: number,
+  billableCachedTokens = 0,
 ): number | undefined {
   const models = [...MISTRAL_CHAT_MODELS, ...MISTRAL_EMBEDDING_MODELS];
-  const billableCachedTokens =
-    typeof promptTokens === 'number' && Number.isFinite(promptTokens)
-      ? clampCachedTokens(cachedPromptTokens, promptTokens)
-      : 0;
   let tokenCost = calculateCost(
     modelName,
     config,
@@ -822,6 +824,19 @@ export class MistralChatCompletionProvider implements ApiProvider {
         )) as unknown as MistralFetchResult;
       }));
     } catch (err) {
+      // The transport throws on a 429. Retain its quota classification for the scheduler.
+      if (err instanceof HttpRateLimitError) {
+        const { message, http } = formatMistralHttpError(
+          err.status,
+          err.statusText,
+          err.body,
+          apiKey,
+        );
+        return {
+          error: `Mistral API error ${message}`,
+          metadata: { http, rateLimitKind: err.kind },
+        };
+      }
       return {
         error: `API call error: ${safeErrorText(String(err), apiKey)}`,
       };
@@ -848,7 +863,7 @@ export class MistralChatCompletionProvider implements ApiProvider {
       return { error: 'Malformed response data: missing Mistral message' };
     }
 
-    const message = data.choices[0].message;
+    const { message, finish_reason: finishReason } = data.choices[0];
     const normalizedContent = normalizeMistralContent(message.content);
     let output: MistralNormalizedContent;
     if (normalizedContent && message.tool_calls?.length) {
@@ -859,9 +874,11 @@ export class MistralChatCompletionProvider implements ApiProvider {
       output = normalizedContent;
     }
 
+    const tokenUsage = getTokenUsage(data, cached);
     const result: ProviderResponse = {
       output,
-      tokenUsage: getTokenUsage(data, cached),
+      ...(finishReason && { finishReason }),
+      tokenUsage,
       cached,
       cost: calculateMistralCost(
         this.modelName,
@@ -869,7 +886,7 @@ export class MistralChatCompletionProvider implements ApiProvider {
         data.usage?.prompt_tokens,
         data.usage?.completion_tokens,
         data.usage?.prompt_audio_seconds,
-        getMistralCachedPromptTokens(data.usage),
+        tokenUsage.completionDetails?.cacheReadInputTokens,
       ),
       ...(data.choices.length > 1 && {
         metadata: {
