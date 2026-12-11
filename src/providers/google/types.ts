@@ -1,6 +1,8 @@
+import type Anthropic from '@anthropic-ai/sdk';
 import type { GoogleAuthOptions } from 'google-auth-library';
 
-import type { ClaudeEffort } from '../anthropic/types';
+import type { GoogleAiStudioConfigInput } from '../../contracts/providerConfig/google';
+import type { AnthropicMessageOptions, ClaudeEffort } from '../anthropic/types';
 import type { MCPConfig } from '../mcp/types';
 
 /**
@@ -149,11 +151,9 @@ export interface Tool {
     disabledSafetyPolicies?: string[];
   };
 
-  // Note: These snake_case properties are supported but should be accessed with type assertions
-  // Type definitions included for documentation purposes only
-  // google_search_retrieval?: GoogleSearchRetrieval;
-  // code_execution?: object;
-  // google_search?: object;
+  google_search_retrieval?: GoogleSearchRetrieval;
+  code_execution?: object;
+  google_search?: object;
 }
 
 export type ClaudeThinkingConfig =
@@ -179,7 +179,11 @@ export interface GoogleSpeechConfig {
   languageCode?: string;
 }
 
-export interface CompletionOptions {
+export interface CompletionOptions
+  extends Pick<
+    GoogleAiStudioConfigInput,
+    'temperature' | 'maxOutputTokens' | 'topP' | 'topK' | 'stopSequences'
+  > {
   apiKey?: string;
   apiKeyRequired?: boolean;
   apiHost?: string;
@@ -229,17 +233,15 @@ export interface CompletionOptions {
   context?: string;
   examples?: { input: string; output: string }[];
   safetySettings?: { category: string; threshold?: string; probability?: string }[];
-  stopSequences?: string[];
-  temperature?: number;
-  maxOutputTokens?: number;
   max_tokens?: number; // Alternative format for Claude models
-  topP?: number;
   top_p?: number; // Alternative format for Claude models
-  topK?: number;
   top_k?: number; // Alternative format for Claude models
+  stop_sequences?: string[]; // Alternative format for Claude models
   thinking?: ClaudeThinkingConfig; // Extended thinking for Claude models
   showThinking?: boolean; // Whether to include thinking output for Claude models
   effort?: ClaudeEffort; // Reasoning depth for Claude models
+  output_format?: AnthropicMessageOptions['output_format']; // Structured output for Claude models
+  output_config?: AnthropicMessageOptions['output_config']; // Native Claude output settings
 
   // Imagen image generation options
   n?: number; // Number of images to generate
@@ -580,9 +582,12 @@ export interface ClaudeRequest {
   temperature?: number;
   top_p?: number;
   top_k?: number;
+  stop_sequences?: string[];
+  tools?: Anthropic.Messages.ToolUnion[];
+  tool_choice?: Anthropic.Messages.ToolChoice;
   system?: Array<{ type: string; text: string }>;
   thinking?: ClaudeThinkingConfig;
-  output_config?: { effort?: ClaudeEffort };
+  output_config?: Anthropic.Messages.OutputConfig;
   messages: ClaudeMessage[];
 }
 

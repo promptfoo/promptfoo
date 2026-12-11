@@ -49,6 +49,8 @@ const VERTEX_GLOBAL_DEFAULT_MODELS = new Set([
   'gemini-4-carbon',
   'gemini-4-carbon-cyber-permissive',
   'gemini-4-neon',
+  'gemini-4-neon-cyber-permissive',
+  'gemini-robotics-er-2-preview',
   'gemini-4-argon',
   'gemini-4-argon-cyber-permissive',
   'gemini-4-hydrogen',
@@ -98,7 +100,12 @@ export const GEMINI_4_MODELS = [
 export const GEMINI_4_XHIGH_MODELS = ['gemini-4-neon', 'gemini-4-hydrogen'] as const;
 
 // Gemini models offered by `promptfoo redteam init`. All use the global Vertex endpoint.
-export const GEMINI_TARGET_MODELS = [...GEMINI_4_MODELS, ...GEMINI_FLASH_MODELS] as const;
+const GEMINI_TARGET_MODELS = [...GEMINI_4_MODELS, ...GEMINI_FLASH_MODELS] as const;
+
+export function getGeminiTargetModels(provider: string) {
+  // AI Studio redirects Argon to Carbon. Vertex serves both independently.
+  return GEMINI_TARGET_MODELS.filter(({ id }) => provider === 'vertex' || id !== 'gemini-4-argon');
+}
 
 export function getVertexApiHostForRegion(region: string): string {
   if (region === 'global') {
@@ -112,7 +119,34 @@ export function getVertexApiHostForRegion(region: string): string {
   return `${region}-aiplatform.googleapis.com`;
 }
 
-// Gemini 4 Carbon and Argon share these rates.
+/** Validate provider-owned destinations before requesting credentials or attaching headers. */
+export function getVertexGatewayUrl(value: string, kind: 'host' | 'baseUrl'): string {
+  const input = /^https?:\/\//i.test(value) ? value : `https://${value}`;
+  const url = URL.parse(input);
+  if (
+    !url ||
+    !/^https?:\/\/[^/]/i.test(input) ||
+    /[?#\\\s]/.test(value) ||
+    url.username ||
+    url.password ||
+    (kind === 'host' && (url.protocol !== 'https:' || url.pathname.replace(/\/+$/, ''))) ||
+    (value.includes('://') && !/^https?:\/\//i.test(value))
+  ) {
+    throw new Error(
+      'Invalid Vertex endpoint. Use apiHost for a hostname or apiBaseUrl for a gateway URL without credentials, query or fragment.',
+    );
+  }
+  return url.href.replace(/\/+$/, '');
+}
+
+const GEMINI_4_NEON_COST = {
+  input: 3 / 1e6,
+  output: 15 / 1e6,
+  cacheRead: 0.15 / 1e6,
+  priorityMultiplier: 1.8,
+  flexMultiplier: 0.5,
+};
+
 const GEMINI_4_ARGON_COST = {
   input: 4.0 / 1e6,
   output: 20.0 / 1e6,
@@ -159,7 +193,7 @@ export const GOOGLE_MODELS: GoogleModel[] = [
   // Gemini 4 Carbon receives a 50% discount through 2026-11-30.
   {
     id: 'gemini-4-carbon',
-    cost: { ...GEMINI_4_ARGON_COST },
+    cost: GEMINI_4_ARGON_COST,
     introductoryPricing: { expiresAt: Date.UTC(2026, 11, 1), multiplier: 0.5 },
     vertexRegionalPremium: 1.1,
   },
@@ -171,13 +205,12 @@ export const GOOGLE_MODELS: GoogleModel[] = [
   },
   {
     id: 'gemini-4-neon',
-    cost: {
-      input: 3.0 / 1e6,
-      output: 15.0 / 1e6,
-      cacheRead: 0.15 / 1e6,
-      priorityMultiplier: 1.8,
-      flexMultiplier: 0.5,
-    },
+    cost: GEMINI_4_NEON_COST,
+    vertexRegionalPremium: 1.1,
+  },
+  {
+    id: 'gemini-4-neon-cyber-permissive',
+    vertexCost: GEMINI_4_NEON_COST,
     vertexRegionalPremium: 1.1,
   },
   // Gemini 4 Argon receives a 50% discount through 2026-11-30.
