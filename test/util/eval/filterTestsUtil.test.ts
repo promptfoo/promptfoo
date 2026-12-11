@@ -107,10 +107,29 @@ it('selects no assertion failures when only errors are present', async () => {
   expect(await filterTests(suite, { failingOnly })).toEqual([]);
 });
 
-it('selects no cases from invalid JSON', async () => {
-  const failing = resultsFile([]);
-  writeFileSync(failing, '{');
-  expect(await filterTests(suite, { failing })).toEqual([]);
+it.each([
+  ['failing', '{'],
+  ['failingOnly', '{'],
+  ['errorsOnly', '{'],
+  ['failing', '{}'],
+  ['failing', '{"results":{"results":null}}'],
+] as const)('rejects invalid result files for %s (%s)', async (flag, contents) => {
+  const file = resultsFile([]);
+  writeFileSync(file, contents);
+  await expect(filterTests(suite, { [flag]: file })).rejects.toThrow(
+    'Could not load evaluation results from',
+  );
+});
+
+it('rejects a missing results file', async () => {
+  const missing = path.join(path.dirname(resultsFile([])), 'missing.json');
+  await expect(filterTests(suite, { failing: missing })).rejects.toThrow(
+    'Could not load evaluation results from',
+  );
+});
+
+it('selects no cases from a valid empty results file', async () => {
+  expect(await filterTests(suite, { failing: resultsFile([]) })).toEqual([]);
 });
 
 it('reruns current cases with their saved session, custom state or supplied history (#5770, #7071)', async () => {
