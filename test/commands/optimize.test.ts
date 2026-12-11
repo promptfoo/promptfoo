@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import * as timers from 'node:timers/promises';
 
 import { Command } from 'commander';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -9,6 +10,8 @@ import logger from '../../src/logger';
 import telemetry from '../../src/telemetry';
 import { createCompletedResponse } from '../factories/literalFixtures';
 import { mockHttp } from '../providers/mockHttp';
+
+vi.mock('node:timers/promises', async (load) => ({ ...(await load<typeof timers>()) }));
 
 const http = mockHttp('OPENAI_');
 
@@ -54,12 +57,12 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+function suggestionRequests() {
+  return http.mock.calls.filter(([req]) => req.url.includes('/responses'));
+}
+
 function authorizations() {
-  return new Set(
-    http.mock.calls
-      .filter(([req]) => req.url.includes('/responses'))
-      .map(([req]) => req.headers.get('authorization')),
-  );
+  return new Set(suggestionRequests().map(([req]) => req.headers.get('authorization')));
 }
 
 function cli(config?: string, ...args: string[]) {
@@ -131,3 +134,75 @@ it('reports the available indices on an out-of-range selection', async () => {
   expect(logger.error).toHaveBeenCalledWith(expect.stringMatching(/Provider index 2.*0-1/));
   expect(process.exitCode).toBe(1);
 });
+
+it.each([0, 25])(
+  'uses command options including a %i ms delay over eval defaults',
+  async (delay) => {
+    // The command supplies an abort signal, so Echo uses the cancellable timer.
+    const sleep = vi.spyOn(timers, 'setTimeout').mockResolvedValue(undefined);
+    const tests = Array.from({ length: 5 }, (_, i) => ({ vars: { row: String(i) } }));
+    writeFileSync(
+      defaultConfig,
+      JSON.stringify({
+        providers: ['echo'],
+        prompts: [`start ${delay} {{row}}`],
+        tests,
+        defaultTest: { assert: [{ type: 'contains', value: 'answer' }] },
+        evaluateOptions: { maxConcurrency: 7, repeat: 1, delay: 100, filterRange: '0:4' },
+        commandLineOptions: {
+          maxConcurrency: 3,
+          repeat: 2,
+          delay,
+          filterRange: '1:3',
+          generateSuggestions: true,
+          suggestionsCount: 2,
+        },
+      }),
+    );
+    vi.stubEnv('OPENAI_API_KEY', 'fixture');
+    await cli(defaultConfig);
+    expect(process.exitCode).toBeUndefined();
+    expect(logger.info).toHaveBeenCalledWith(
+      `Best search: start ${delay} {{row}} [optimized 1] (4)`,
+    );
+    expect(telemetry.record).toHaveBeenCalledWith(
+      'command_used',
+      expect.objectContaining({ name: 'optimize', searchTestCount: 2, validationTestCount: 0 }),
+    );
+    // Two selected rows, each repeated twice for baseline and both candidate prompts.
+    expect(sleep.mock.calls.map(([ms]) => ms)).toEqual(delay ? Array(12).fill(delay) : []);
+    for (const [, , options] of sleep.mock.calls) {
+      expect(options?.signal).toBeInstanceOf(AbortSignal);
+    }
+    expect(suggestionRequests()).toHaveLength(2);
+  },
+);
+
+it.each(['SIGINT', 'SIGTERM'] as const)(
+  'cancels suggestions and restores listeners on %s',
+  async (signal) => {
+    writeFileSync(
+      defaultConfig,
+      JSON.stringify({
+        providers: ['echo'],
+        prompts: ['cancel ' + signal],
+        tests: [{ assert: [{ type: 'contains', value: 'answer' }] }],
+      }),
+    );
+    vi.stubEnv('OPENAI_API_KEY', 'fixture');
+    const before = process.listeners(signal);
+    const other = signal === 'SIGINT' ? 'SIGTERM' : 'SIGINT';
+    const otherBefore = process.listeners(other);
+    http.mockImplementationOnce(async () => {
+      const cancel = process.listeners(signal).find((fn) => !before.includes(fn));
+      cancel?.(signal);
+      return Response.json(createCompletedResponse('{"candidates":[{"prompt":"late answer"}]}'));
+    });
+    await cli(defaultConfig);
+    expect(process.exitCode).toBe(signal === 'SIGINT' ? 130 : 143);
+    expect(logger.error).toHaveBeenCalledWith('Operation cancelled');
+    expect(logger.info).not.toHaveBeenCalledWith('late answer');
+    expect(process.listeners(signal)).toEqual(before);
+    expect(process.listeners(other)).toEqual(otherBefore);
+  },
+);
