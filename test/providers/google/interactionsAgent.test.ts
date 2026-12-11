@@ -252,6 +252,21 @@ describe('GoogleInteractionsAgentProvider', () => {
     });
   });
 
+  it.each([
+    ['queued', 'in_progress'],
+    ['in_progress', 'queued'],
+  ])('polls a task moving from %s to %s without creating it twice', async (initial, next) => {
+    mockFetch
+      .mockResolvedValueOnce(jsonResponse({ id: 'interaction-1', status: initial }))
+      .mockResolvedValueOnce(jsonResponse({ id: 'interaction-1', status: next }))
+      .mockResolvedValueOnce(jsonResponse(completedReport));
+
+    const result = await settle(researchAgent().callApi('Research TPUs'));
+    expect(result.output).toContain('TPU v1');
+    expect(getCount()).toBe(2);
+    expect(postCount()).toBe(1);
+  });
+
   it('returns immediately when the create response is already complete', async () => {
     mockFetch.mockResolvedValueOnce(jsonResponse(completedReport));
     const provider = researchAgent();
@@ -483,36 +498,39 @@ describe('GoogleInteractionsAgentProvider', () => {
     expect(postCount()).toBe(1);
   });
 
-  it('cancels a task whose create response arrives after the caller aborts', async () => {
-    const controller = new AbortController();
-    let releaseCreate: (response: Response) => void = () => {};
-    mockFetch.mockImplementation((url) => {
-      if (String(url).endsWith('/cancel')) {
-        return Promise.resolve(jsonResponse({ id: 'interaction-late', status: 'cancelled' }));
-      }
-      return new Promise<Response>((resolve) => {
-        releaseCreate = resolve;
+  it.each(['in_progress', 'queued'])(
+    'cancels a %s task whose create response arrives after the caller aborts',
+    async (status) => {
+      const controller = new AbortController();
+      let releaseCreate: (response: Response) => void = () => {};
+      mockFetch.mockImplementation((url) => {
+        if (String(url).endsWith('/cancel')) {
+          return Promise.resolve(jsonResponse({ id: 'interaction-late', status: 'cancelled' }));
+        }
+        return new Promise<Response>((resolve) => {
+          releaseCreate = resolve;
+        });
       });
-    });
-    const provider = researchAgent();
+      const provider = researchAgent();
 
-    const call = provider.callApi('Research TPUs', undefined, { abortSignal: controller.signal });
-    await vi.advanceTimersByTimeAsync(0);
-    expect(mockFetch).toHaveBeenCalledTimes(1);
-    // Google may already have the request, so the create is not tied to the caller's signal.
-    expect(requestAt(0).init?.signal).toBeUndefined();
-    controller.abort();
-    await expect(call).rejects.toMatchObject({ name: 'AbortError' });
+      const call = provider.callApi('Research TPUs', undefined, { abortSignal: controller.signal });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      // Google may already have the request, so the create is not tied to the caller's signal.
+      expect(requestAt(0).init?.signal).toBeUndefined();
+      controller.abort();
+      await expect(call).rejects.toMatchObject({ name: 'AbortError' });
 
-    releaseCreate(jsonResponse({ id: 'interaction-late', status: 'in_progress' }));
-    await vi.runAllTimersAsync();
-    expect(mockFetch).toHaveBeenCalledWith(
-      `${ENDPOINT}/interaction-late/cancel`,
-      expect.objectContaining({ method: 'POST' }),
-      expect.any(Number),
-    );
-    expect(postCount()).toBe(1);
-  });
+      releaseCreate(jsonResponse({ id: 'interaction-late', status }));
+      await vi.runAllTimersAsync();
+      expect(mockFetch).toHaveBeenCalledWith(
+        `${ENDPOINT}/interaction-late/cancel`,
+        expect.objectContaining({ method: 'POST' }),
+        expect.any(Number),
+      );
+      expect(postCount()).toBe(1);
+    },
+  );
 
   it('does not send a request when already aborted', async () => {
     const controller = new AbortController();
@@ -690,6 +708,21 @@ describe('GoogleInteractionsAgentProvider', () => {
     });
     return response;
   }
+
+  it('charges create backoff and the next response body to the same deadline', async () => {
+    mockFetch
+      .mockResolvedValueOnce(rateLimited())
+      .mockImplementationOnce(async (_url, _options, timeout) => stalledResponse(Number(timeout)));
+    const started = Date.now();
+    const result = await settle(researchAgent({ maxPollTimeMs: 5000 }).callApi('Research TPUs'));
+
+    expect(mockFetch.mock.calls.map(([, , timeout]) => timeout)).toEqual([5000, 3000]);
+    expect(Date.now() - started).toBe(5000);
+    expect(result.error).toContain('Request timed out after 3000 ms');
+    expect(result.metadata?.rateLimitRetryable).toBe(false);
+    expect(postCount()).toBe(2);
+    expect(getCount()).toBe(0);
+  });
 
   it('bounds a stalled create response body by the request timeout', async () => {
     mockFetch.mockImplementation(async () => stalledResponse(30_000));

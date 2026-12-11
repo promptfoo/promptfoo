@@ -1,34 +1,43 @@
 import logger from '../../logger';
-import { computeRateLimitWaitMs, fetchWithTimeout } from '../../util/fetch/index';
-import { getCallerAbortError } from '../../util/fetch/requestSignal';
-import { readWithResponseDeadline } from '../../util/fetch/responseDeadline';
-import { sanitizeUrl } from '../../util/sanitizer';
-import { getRequestTimeoutMs, throwIfAborted, waitForPromiseWithAbort } from '../shared';
+import {
+  computeRateLimitWaitMs,
+  fetchWithTimeout,
+  readResponseTextWithDeadline,
+} from '../../util/fetch/index';
+import { getSafeProviderId } from '../providerLogging';
+import {
+  getCallerAbortError,
+  getRequestTimeoutMs,
+  throwIfAborted,
+  waitForPromiseWithAbort,
+} from '../shared';
 import {
   calculateExplicitInteractionCost,
-  getInteractionModalityTokenCount,
-  getInteractionsEndpoint,
+  countModalityTokens,
   getModelOutputContent,
   hasSemanticInteractionInput,
   type InteractionResponse,
   interactionFields,
+  latestInteractionSteps,
   mergeGoogleInteractionsRequestConfig,
   normalizeInteractionCitation,
   parseInteractionInput,
+  revisionHeader,
 } from './interactions';
 import { GOOGLE_MODELS } from './shared';
 import {
   calculateGoogleCost,
+  getGoogleApiBaseUrl,
   getNativeGeminiApiKey,
   normalizeGoogleServiceTier,
   resolveGoogleToolConfig,
 } from './util';
 
-import type { EnvOverrides } from '../../types/env';
 import type {
   ApiProvider,
   CallApiContextParams,
   CallApiOptionsParams,
+  EnvOverrides,
   ProviderResponse,
 } from '../../types/index';
 import type { GoogleProviderConfig } from './types';
@@ -92,7 +101,6 @@ const CANCEL_TIMEOUT_MS = 10_000;
 const MAX_POLL_BACKOFF_MS = 60_000;
 // A 429 means Google did not create the task, so the create request can be sent again.
 const MAX_CREATE_RATE_LIMIT_RETRIES = 3;
-const INTERACTIONS_API_REVISION = '2026-05-20';
 
 // Fields promptfoo owns on agent requests. `store` is validated separately because background
 // execution requires stored interactions.
@@ -168,6 +176,10 @@ function getAgentConfigError(
   return undefined;
 }
 
+function isPendingInteraction(status: string | undefined): boolean {
+  return status === 'queued' || status === 'in_progress';
+}
+
 function getInteractionErrorMessage(data: AgentInteractionResponse): string | undefined {
   const messages = [
     data.error?.message,
@@ -185,8 +197,7 @@ function waitForPoll(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 async function readInteractionResponse(response: Response): Promise<AgentRequestResult> {
-  // fetchWithTimeout stops its timer when headers arrive; keep the request deadline for the body.
-  const body = await readWithResponseDeadline(response, () => response.text());
+  const body = await readResponseTextWithDeadline(response);
   let data: AgentInteractionResponse | undefined;
   try {
     data = body ? (JSON.parse(body) as AgentInteractionResponse) : {};
@@ -284,7 +295,7 @@ export class GoogleInteractionsAgentProvider implements ApiProvider {
       return this.errorResponse(
         created.data,
         interactionId,
-        `Gemini agent interaction ${interactionId} failed while waiting for completion: ${String(err)}. Retrieve it with GET ${sanitizeUrl(interactionUrl)}.`,
+        `Gemini agent interaction ${interactionId} failed while waiting for completion: ${String(err)}. Retrieve it with GET ${getSafeProviderId(interactionUrl)}.`,
         request.billing,
       );
     }
@@ -362,10 +373,10 @@ export class GoogleInteractionsAgentProvider implements ApiProvider {
         ...extraFields,
         background: true,
       },
-      endpoint: getInteractionsEndpoint(config, this.env),
+      endpoint: `${getGoogleApiBaseUrl(config, this.env)}/v1beta/interactions`,
       headers: {
         'Content-Type': 'application/json',
-        'Api-Revision': INTERACTIONS_API_REVISION,
+        ...revisionHeader,
         'x-goog-api-key': apiKey,
         ...config.headers,
       },
@@ -388,6 +399,13 @@ export class GoogleInteractionsAgentProvider implements ApiProvider {
     const body = JSON.stringify(request.body);
     for (let attempt = 0; ; attempt++) {
       throwIfAborted(signal);
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        return {
+          error: 'Gemini agent deadline expired before the create request could be sent.',
+          metadata: { agent: this.agentId, rateLimitRetryable: false },
+        };
+      }
       // The request itself is not tied to the caller's signal: once Google receives it, the task
       // exists, and its ID is needed to cancel it.
       const pending = fetchWithTimeout(
@@ -398,7 +416,7 @@ export class GoogleInteractionsAgentProvider implements ApiProvider {
           body,
           disableTransientRetries: true,
         },
-        getRequestTimeoutMs(),
+        Math.min(getRequestTimeoutMs(), remaining),
       ).then(readInteractionResponse);
 
       let created: AgentRequestResult;
@@ -408,7 +426,7 @@ export class GoogleInteractionsAgentProvider implements ApiProvider {
         if (signal?.aborted) {
           void pending
             .then((late) =>
-              late.ok && late.data.id && late.data.status === 'in_progress'
+              late.ok && late.data.id && isPendingInteraction(late.data.status)
                 ? this.cancelInteraction(
                     `${request.endpoint}/${encodeURIComponent(late.data.id)}`,
                     request.headers,
@@ -468,8 +486,8 @@ export class GoogleInteractionsAgentProvider implements ApiProvider {
     let consecutiveFailures = 0;
     let lastFailure: string | undefined;
     let pollCount = 0;
-    const retrieveHint = `Retrieve it with GET ${sanitizeUrl(interactionUrl)}.`;
-    while (data.status === 'in_progress') {
+    const retrieveHint = `Retrieve it with GET ${getSafeProviderId(interactionUrl)}.`;
+    while (isPendingInteraction(data.status)) {
       // Status checks are idempotent, so transient failures back off until the deadline.
       const delay = Math.min(
         request.pollIntervalMs * 2 ** consecutiveFailures,
@@ -583,11 +601,11 @@ export class GoogleInteractionsAgentProvider implements ApiProvider {
 
     const imageModalities = ['image', 'document', 'video'];
     const audioInputTokens =
-      getInteractionModalityTokenCount(usage.input_tokens_by_modality, ['audio']) +
-      getInteractionModalityTokenCount(usage.tool_use_tokens_by_modality, ['audio']);
+      countModalityTokens(usage.input_tokens_by_modality, ['audio']) +
+      countModalityTokens(usage.tool_use_tokens_by_modality, ['audio']);
     const imageInputTokens =
-      getInteractionModalityTokenCount(usage.input_tokens_by_modality, imageModalities) +
-      getInteractionModalityTokenCount(usage.tool_use_tokens_by_modality, imageModalities);
+      countModalityTokens(usage.input_tokens_by_modality, imageModalities) +
+      countModalityTokens(usage.tool_use_tokens_by_modality, imageModalities);
     const cost =
       pricingModel && GOOGLE_MODELS.some((model) => model.id === pricingModel)
         ? calculateGoogleCost(
@@ -597,12 +615,12 @@ export class GoogleInteractionsAgentProvider implements ApiProvider {
             outputTokens + thoughtTokens,
             false,
             audioInputTokens,
-            getInteractionModalityTokenCount(usage.output_tokens_by_modality, ['audio']),
-            getInteractionModalityTokenCount(usage.output_tokens_by_modality, ['video']),
+            countModalityTokens(usage.output_tokens_by_modality, ['audio']),
+            countModalityTokens(usage.output_tokens_by_modality, ['video']),
             imageInputTokens,
             cachedTokens,
-            getInteractionModalityTokenCount(usage.cached_tokens_by_modality, ['audio']),
-            getInteractionModalityTokenCount(usage.cached_tokens_by_modality, imageModalities),
+            countModalityTokens(usage.cached_tokens_by_modality, ['audio']),
+            countModalityTokens(usage.cached_tokens_by_modality, imageModalities),
             normalizeGoogleServiceTier(data.service_tier ?? billing.serviceTier) as
               | 'standard'
               | 'priority'
@@ -676,7 +694,7 @@ export class GoogleInteractionsAgentProvider implements ApiProvider {
       );
     }
 
-    const outputContent = getModelOutputContent(data);
+    const outputContent = getModelOutputContent(latestInteractionSteps(data));
     const output = outputContent
       .filter((part) => part.type === 'text' && typeof part.text === 'string')
       .map((part) => part.text)

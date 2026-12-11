@@ -5,11 +5,13 @@ import { fetchWithTimeout } from '../../util/fetch/index';
 import { getNunjucksEngine } from '../../util/templates';
 import { sleep } from '../../util/time';
 import { resolveProviderEnv } from '../env';
-import { getRequestTimeoutMs } from '../shared';
-import { GoogleAuthManager } from './auth';
+import { getRequestTimeoutMs, parseChatPrompt, waitForPromiseWithAbort } from '../shared';
+import { GoogleAuthManager, usesVertexExpressMode } from './auth';
 import { GOOGLE_MODELS, getVertexApiHostForRegion } from './shared';
 import {
   calculateGoogleCost,
+  getGoogleApiBaseUrl,
+  getGoogleResponseServiceTier,
   getNativeGeminiApiKey,
   mergeGoogleCompletionOptions,
   parseConfigResponseSchema,
@@ -17,11 +19,18 @@ import {
   resolveGoogleToolConfig,
 } from './util';
 
-import type { EnvOverrides } from '../../types/env';
-import type { ApiProvider, CallApiContextParams, ProviderResponse } from '../../types/index';
+import type {
+  ApiProvider,
+  CallApiContextParams,
+  CallApiOptionsParams,
+  EnvOverrides,
+  ProviderResponse,
+} from '../../types/index';
 import type { CompletionOptions, GoogleProviderConfig } from './types';
 
-export type InteractionContent = {
+export const revisionHeader = { 'Api-Revision': '2026-05-20' };
+
+type InteractionContent = {
   type?: string;
   text?: string;
   data?: string;
@@ -94,31 +103,31 @@ function getInteractionText(value: unknown): string[] {
 }
 
 export function parseInteractionInput(
-  prompt: string,
+  prompt: string | Record<string, unknown>,
   extractSystemInstructions: boolean,
 ): ParsedInteractionInput {
+  const yaml =
+    typeof prompt === 'string' && prompt.trimStart().startsWith('- role:')
+      ? parseChatPrompt<unknown>(prompt, undefined)
+      : undefined;
   try {
-    const parsedPrompt = JSON.parse(prompt) as unknown;
-    const promptEnvelope =
+    const parsedPrompt: unknown =
+      typeof prompt === 'string' ? (yaml ?? JSON.parse(prompt)) : prompt;
+    const envelope =
       parsedPrompt && typeof parsedPrompt === 'object' && !Array.isArray(parsedPrompt)
-        ? (parsedPrompt as {
-            system_instruction?: unknown;
-            systemInstruction?: unknown;
-          })
+        ? (parsedPrompt as Record<string, unknown>)
         : undefined;
-    const envelopeSystemInstruction = getInteractionText(
-      promptEnvelope?.system_instruction ?? promptEnvelope?.systemInstruction,
+    const systemInstructions = getInteractionText(
+      envelope?.system_instruction ?? envelope?.systemInstruction,
     );
-    const parsed =
-      parsedPrompt &&
-      typeof parsedPrompt === 'object' &&
-      !Array.isArray(parsedPrompt) &&
-      Array.isArray((parsedPrompt as { contents?: unknown }).contents)
-        ? (parsedPrompt as { contents: unknown[] }).contents
+    const turns = Array.isArray(envelope?.contents)
+      ? envelope.contents
+      : envelope && 'role' in envelope
+        ? [envelope]
         : parsedPrompt;
-    if (Array.isArray(parsed)) {
-      const systemInstructions = [...envelopeSystemInstruction];
-      const input = parsed.flatMap((content): unknown[] => {
+    let input: ParsedInteractionInput['input'] = envelope ?? prompt;
+    if (Array.isArray(turns)) {
+      input = turns.flatMap((content): unknown[] => {
         if (!content || typeof content !== 'object') {
           return [content];
         }
@@ -149,7 +158,9 @@ export function parseInteractionInput(
                 ? 'video'
                 : mimeType.startsWith('audio/')
                   ? 'audio'
-                  : 'image';
+                  : mimeType.toLowerCase() === 'application/pdf'
+                    ? 'document'
+                    : 'image';
               return inlineData
                 ? { type, mime_type: mimeType, data: inlineData.data }
                 : {
@@ -229,28 +240,10 @@ export function parseInteractionInput(
           hasSystemInstruction: true,
         };
       }
-      return {
-        input,
-        ...(systemInstructions.length > 0
-          ? {
-              systemInstruction: systemInstructions.join('\n'),
-              hasSystemInstruction: true,
-            }
-          : {}),
-      };
     }
-    return {
-      input:
-        parsed && typeof parsed === 'object'
-          ? (parsed as unknown[] | Record<string, unknown>)
-          : prompt,
-      ...(envelopeSystemInstruction.length > 0
-        ? {
-            systemInstruction: envelopeSystemInstruction.join('\n'),
-            hasSystemInstruction: true,
-          }
-        : {}),
-    };
+    return systemInstructions.length
+      ? { input, systemInstruction: systemInstructions.join('\n'), hasSystemInstruction: true }
+      : { input };
   } catch {
     return { input: prompt };
   }
@@ -432,23 +425,36 @@ function normalizeInteractionGenerationConfig(
   return { config };
 }
 
+function getInteractionGenerationLayers(
+  config: CompletionOptions | undefined,
+  resetToolChoice = false,
+): unknown[] {
+  return [
+    {
+      ...(config?.maxOutputTokens !== undefined && { max_output_tokens: config.maxOutputTokens }),
+      ...(config?.temperature !== undefined && { temperature: config.temperature }),
+      ...(config?.topP !== undefined && { top_p: config.topP }),
+      ...(config?.stopSequences !== undefined && { stop_sequences: config.stopSequences }),
+      ...(config?.seed !== undefined && { seed: config.seed }),
+      ...(resetToolChoice && { tool_choice: 'auto' }),
+      ...config?.generationConfig,
+    },
+    config?.passthrough?.generationConfig,
+    config?.passthrough?.generation_config,
+  ];
+}
+
 function normalizeInteractionGenerationLayers(
   layers: unknown[],
   allowSamplingControls = false,
 ): NormalizedInteractionGenerationConfig {
-  const hasLaterThinkingLevel = new Array<boolean>(layers.length);
-  let laterThinkingLevelFound = false;
-  for (let index = layers.length - 1; index >= 0; index--) {
-    hasLaterThinkingLevel[index] = laterThinkingLevelFound;
-    laterThinkingLevelFound ||= hasInteractionThinkingLevel(layers[index]);
-  }
-
+  const lastThinkingLayer = layers.map(hasInteractionThinkingLevel).lastIndexOf(true);
   const config: Record<string, unknown> = {};
   for (const [index, layer] of layers.entries()) {
     const normalizedLayer = normalizeInteractionGenerationConfig(
       layer,
       allowSamplingControls,
-      hasLaterThinkingLevel[index] ?? false,
+      index < lastThinkingLayer,
     );
     if (normalizedLayer.error) {
       return normalizedLayer;
@@ -562,7 +568,7 @@ export function calculateExplicitInteractionCost(
   return charges.reduce((total, [tokens, rate]) => total + tokens * (rate ?? 0), 0);
 }
 
-export function getInteractionModalityTokenCount(
+export function countModalityTokens(
   details: Array<{ modality?: string; tokens?: number }> | undefined,
   modalities: string[],
 ): number {
@@ -571,14 +577,17 @@ export function getInteractionModalityTokenCount(
     .reduce((total, detail) => total + Math.max(detail.tokens ?? 0, 0), 0);
 }
 
-export function getModelOutputContent(data: InteractionResponse): InteractionContent[] {
-  const steps = data.steps || [];
-  const latestUserInput = steps.map((step) => step.type).lastIndexOf('user_input');
+export function latestInteractionSteps(data: InteractionResponse) {
+  const steps = data.steps ?? [];
+  return steps.slice(steps.map((step) => step.type).lastIndexOf('user_input') + 1);
+}
+
+export function getModelOutputContent(steps: InteractionStep[]): InteractionContent[] {
   const latestToolStep = steps
     .map((step) => step.type?.endsWith('_call') || step.type?.endsWith('_result'))
     .lastIndexOf(true);
   return steps
-    .slice(Math.max(latestUserInput, latestToolStep) + 1)
+    .slice(latestToolStep + 1)
     .filter((step) => step.type === 'model_output')
     .flatMap((step) => step.content || []);
 }
@@ -683,7 +692,7 @@ export function normalizeInteractionCitation(
 }
 
 function getInteractionGroundingMetadata(
-  data: InteractionResponse,
+  latestSteps: InteractionStep[],
   outputContent: InteractionContent[],
 ): Record<string, unknown> {
   const annotations = outputContent.flatMap((part) =>
@@ -698,9 +707,6 @@ function getInteractionGroundingMetadata(
     );
   });
 
-  const steps = data.steps || [];
-  const latestUserInput = steps.map((step) => step.type).lastIndexOf('user_input');
-  const latestSteps = steps.slice(latestUserInput + 1);
   const interactionToolCalls = latestSteps.filter((step) => step.type?.endsWith('_call'));
   const interactionToolResults = latestSteps.filter((step) => step.type?.endsWith('_result'));
 
@@ -710,33 +716,6 @@ function getInteractionGroundingMetadata(
     ...(interactionToolCalls.length > 0 ? { interactionToolCalls } : {}),
     ...(interactionToolResults.length > 0 ? { interactionToolResults } : {}),
   };
-}
-
-export function getInteractionsEndpoint(config: CompletionOptions, env?: EnvOverrides): string {
-  const endpointFromHost = (apiHost: string) => {
-    const normalizedHost = /^https?:\/\//i.test(apiHost) ? apiHost : `https://${apiHost}`;
-    return `${normalizedHost.replace(/\/$/, '')}/v1beta/interactions`;
-  };
-
-  if (config.apiHost) {
-    return endpointFromHost(config.apiHost);
-  }
-  if (config.apiBaseUrl) {
-    return `${config.apiBaseUrl.replace(/\/$/, '')}/v1beta/interactions`;
-  }
-
-  const endpoint = resolveProviderEnv(env, [
-    'GOOGLE_API_HOST',
-    'PALM_API_HOST',
-    'GOOGLE_API_BASE_URL',
-  ]);
-  if (endpoint?.name === 'GOOGLE_API_BASE_URL') {
-    return `${endpoint.value.replace(/\/$/, '')}/v1beta/interactions`;
-  }
-  if (endpoint) {
-    return endpointFromHost(endpoint.value);
-  }
-  return 'https://generativelanguage.googleapis.com/v1beta/interactions';
 }
 
 function getVertexInteractionsRegion(config: GoogleProviderConfig, env?: EnvOverrides): string {
@@ -749,8 +728,8 @@ function getVertexInteractionsRegion(config: GoogleProviderConfig, env?: EnvOver
 
 function getVertexInteractionsEndpoint(
   config: GoogleProviderConfig,
-  projectId: string,
   env?: EnvOverrides,
+  projectId?: string,
 ): string {
   const region = getVertexInteractionsRegion(config, env);
   const configuredHost =
@@ -759,20 +738,10 @@ function getVertexInteractionsEndpoint(
     resolveProviderEnv(env, ['VERTEX_API_HOST'])?.value ||
     getVertexApiHostForRegion(region);
   const host = /^https?:\/\//i.test(configuredHost) ? configuredHost : `https://${configuredHost}`;
-  return `${host.replace(/\/$/, '')}/v1beta1/projects/${encodeURIComponent(projectId)}/locations/${encodeURIComponent(region)}/interactions`;
-}
-
-function getVertexExpressInteractionsEndpoint(
-  config: GoogleProviderConfig,
-  env?: EnvOverrides,
-): string {
-  const configuredHost =
-    config.apiBaseUrl ||
-    config.apiHost ||
-    resolveProviderEnv(env, ['VERTEX_API_HOST'])?.value ||
-    'aiplatform.googleapis.com';
-  const host = /^https?:\/\//i.test(configuredHost) ? configuredHost : `https://${configuredHost}`;
-  return `${host.replace(/\/$/, '')}/v1beta1/interactions`;
+  const scope = projectId
+    ? `/projects/${encodeURIComponent(projectId)}/locations/${encodeURIComponent(region)}`
+    : '';
+  return `${host.replace(/\/+$/, '')}/v1beta1${scope}/interactions`;
 }
 
 function getVertexInteractionsApiKey(
@@ -780,49 +749,6 @@ function getVertexInteractionsApiKey(
   env?: EnvOverrides,
 ): string | undefined {
   return GoogleAuthManager.getApiKey(config, env, true).apiKey;
-}
-
-function usesVertexExpressInteractions(
-  config: GoogleProviderConfig,
-  env: EnvOverrides | undefined,
-  apiKey?: string,
-): boolean {
-  const hasOAuthConfig = Boolean(
-    config.credentials ||
-      config.keyFilename ||
-      config.googleAuthOptions?.keyFilename ||
-      config.googleAuthOptions?.keyFile ||
-      config.googleAuthOptions?.authClient ||
-      config.googleAuthOptions?.credentials,
-  );
-  const providerScopedRegion = config.region || env?.VERTEX_REGION || env?.GOOGLE_CLOUD_LOCATION;
-  const hasProviderScopedOAuthConfig = Boolean(
-    config.projectId ||
-      config.googleAuthOptions?.projectId ||
-      env?.VERTEX_PROJECT_ID ||
-      env?.GOOGLE_PROJECT_ID ||
-      env?.GOOGLE_CLOUD_PROJECT ||
-      (providerScopedRegion && providerScopedRegion !== 'global'),
-  );
-  const explicitlyRequestedExpress =
-    config.expressMode === true ||
-    Boolean(config.apiKey) ||
-    (Boolean(env?.VERTEX_API_KEY) && !hasProviderScopedOAuthConfig);
-  const effectiveRegion =
-    config.region || resolveProviderEnv(env, ['VERTEX_REGION', 'GOOGLE_CLOUD_LOCATION'])?.value;
-  const hasProjectScopedOAuthConfig = Boolean(
-    config.projectId ||
-      config.googleAuthOptions?.projectId ||
-      resolveProviderEnv(env, ['VERTEX_PROJECT_ID', 'GOOGLE_PROJECT_ID', 'GOOGLE_CLOUD_PROJECT'])
-        ?.value ||
-      (effectiveRegion && effectiveRegion !== 'global'),
-  );
-  return (
-    Boolean(apiKey) &&
-    config.expressMode !== false &&
-    !hasOAuthConfig &&
-    (explicitlyRequestedExpress || !hasProjectScopedOAuthConfig)
-  );
 }
 
 /** Prompt overrides win across both config names and their wire-format aliases. */
@@ -872,6 +798,27 @@ export function mergeGoogleInteractionsRequestConfig(
 }
 
 export class GoogleInteractionsProvider implements ApiProvider {
+  getImageInputFormat(): 'google' {
+    return 'google';
+  }
+
+  hasWebSearchCapability(): boolean {
+    const tools = this.config.passthrough?.tools;
+    if (
+      resolveGoogleToolConfig(this.config).toolsDisabled ||
+      !Array.isArray(tools) ||
+      !tools.some((tool) => tool?.type === 'google_search')
+    ) {
+      return false;
+    }
+    const { config } = normalizeInteractionGenerationLayers(
+      getInteractionGenerationLayers(this.config),
+    );
+    const choice = config.tool_choice;
+    const mode = choice && typeof choice === 'object' && 'mode' in choice ? choice.mode : choice;
+    return typeof mode !== 'string' || mode.toLowerCase() !== 'none';
+  }
+
   modelName: string;
   config: GoogleProviderConfig;
   env?: EnvOverrides;
@@ -896,7 +843,21 @@ export class GoogleInteractionsProvider implements ApiProvider {
     return `[Google Interactions Provider ${this.modelName}]`;
   }
 
-  async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
+  async callApi(
+    prompt: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
+    const signal = options?.abortSignal;
+    signal?.throwIfAborted();
+    return waitForPromiseWithAbort(this.callInteraction(prompt, context, signal), signal);
+  }
+
+  private async callInteraction(
+    prompt: string,
+    context?: CallApiContextParams,
+    signal?: AbortSignal,
+  ): Promise<ProviderResponse> {
     const promptConfig = context?.prompt?.config as Partial<GoogleProviderConfig> | undefined;
     const config = mergeGoogleInteractionsRequestConfig(this.config, promptConfig);
     if (this.modelName === 'gemini-omni-1.1-flash') {
@@ -931,6 +892,17 @@ export class GoogleInteractionsProvider implements ApiProvider {
       'gemini-omni-1.1-flash',
       'gemini-omni-1.1-flash-preview',
     ].includes(capabilityModel);
+    // Video requests normalize passthrough stream and background flags to synchronous mode.
+    if (
+      config.streaming ||
+      (!isVideoModel &&
+        (mergedPassthrough.stream === true || mergedPassthrough.background === true))
+    ) {
+      return {
+        error:
+          'Promptfoo supports synchronous Gemini Interactions. For streaming on GenerateContent models, use a :chat: provider with streaming: true.',
+      };
+    }
     const allowSamplingControls = config.vertexai && isVideoModel;
     const {
       input: interactionInput,
@@ -1015,11 +987,7 @@ export class GoogleInteractionsProvider implements ApiProvider {
     const vertexApiKey = rawVertexApiKey
       ? getNunjucksEngine().renderString(rawVertexApiKey, {})
       : undefined;
-    if (
-      config.vertexai &&
-      vertexApiKey &&
-      usesVertexExpressInteractions(config, this.env, vertexApiKey)
-    ) {
+    if (config.vertexai && vertexApiKey && usesVertexExpressMode(config, this.env, vertexApiKey)) {
       const region = getVertexInteractionsRegion(config, this.env);
       if (region !== 'global') {
         return {
@@ -1027,10 +995,10 @@ export class GoogleInteractionsProvider implements ApiProvider {
         };
       }
       apiKey = vertexApiKey;
-      endpoint = getVertexExpressInteractionsEndpoint(config, this.env);
+      endpoint = getVertexInteractionsEndpoint(config, this.env);
       headers = {
         'Content-Type': 'application/json',
-        'Api-Revision': '2026-05-20',
+        ...revisionHeader,
         'x-goog-api-key': vertexApiKey,
         ...config.headers,
       };
@@ -1063,14 +1031,14 @@ export class GoogleInteractionsProvider implements ApiProvider {
             error: 'Gemini Interactions on Vertex AI could not obtain an OAuth access token.',
           };
         }
-        endpoint = getVertexInteractionsEndpoint(config, projectId, this.env);
+        endpoint = getVertexInteractionsEndpoint(config, this.env, projectId);
         const { authorization, ...authHeaders } =
           typeof client.getRequestHeaders === 'function'
             ? Object.fromEntries((await client.getRequestHeaders(endpoint)).entries())
             : {};
         headers = {
           'Content-Type': 'application/json',
-          'Api-Revision': '2026-05-20',
+          ...revisionHeader,
           Authorization: authorization || `Bearer ${token}`,
           ...authHeaders,
           ...config.headers,
@@ -1088,61 +1056,24 @@ export class GoogleInteractionsProvider implements ApiProvider {
             'Gemini Interactions API requires an API key. Set GOOGLE_API_KEY, GOOGLE_GENERATIVE_AI_API_KEY, GEMINI_API_KEY, or PALM_API_KEY, or add apiKey to the provider config.',
         };
       }
-      endpoint = getInteractionsEndpoint(config, this.env);
+      endpoint = `${getGoogleApiBaseUrl(config, this.env)}/v1beta/interactions`;
       headers = {
         'Content-Type': 'application/json',
-        'Api-Revision': '2026-05-20',
+        ...revisionHeader,
         'x-goog-api-key': apiKey,
         ...config.headers,
       };
     }
-    const providerGenerationConfigValue = {
-      ...(this.config.maxOutputTokens === undefined
-        ? {}
-        : { max_output_tokens: this.config.maxOutputTokens }),
-      ...(allowSamplingControls && this.config.temperature !== undefined
-        ? { temperature: this.config.temperature }
-        : {}),
-      ...(allowSamplingControls && this.config.topP !== undefined
-        ? { top_p: this.config.topP }
-        : {}),
-      ...(this.config.stopSequences === undefined
-        ? {}
-        : { stop_sequences: this.config.stopSequences }),
-      ...(this.config.seed === undefined ? {} : { seed: this.config.seed }),
-      ...(this.config.generationConfig || {}),
-    };
-    const promptToolMode = resolveGoogleToolConfig(promptConfig || {}).toolConfig
-      ?.functionCallingConfig?.mode;
-    const promptGenerationConfigValue = {
-      ...(promptConfig?.maxOutputTokens === undefined
-        ? {}
-        : { max_output_tokens: promptConfig.maxOutputTokens }),
-      ...(allowSamplingControls && promptConfig?.temperature !== undefined
-        ? { temperature: promptConfig.temperature }
-        : {}),
-      ...(allowSamplingControls && promptConfig?.topP !== undefined
-        ? { top_p: promptConfig.topP }
-        : {}),
-      ...(promptConfig?.stopSequences === undefined
-        ? {}
-        : { stop_sequences: promptConfig.stopSequences }),
-      ...(promptConfig?.seed === undefined ? {} : { seed: promptConfig.seed }),
-      // An explicit prompt AUTO policy replaces inherited native tool choices.
-      // Native options on this prompt retain their normal layer precedence.
-      ...(!isVideoModel && !isTranscriptionModel && promptToolMode === 'AUTO'
-        ? { tool_choice: 'auto' }
-        : {}),
-      ...(promptConfig?.generationConfig || {}),
-    };
+    // An explicit prompt AUTO policy replaces inherited native tool choices.
+    const resetToolChoice =
+      !isVideoModel &&
+      !isTranscriptionModel &&
+      resolveGoogleToolConfig(promptConfig || {}).toolConfig?.functionCallingConfig?.mode ===
+        'AUTO';
     const normalizedGenerationConfig = normalizeInteractionGenerationLayers(
       [
-        providerGenerationConfigValue,
-        providerPassthrough.generationConfig,
-        providerPassthrough.generation_config,
-        promptGenerationConfigValue,
-        promptPassthrough.generationConfig,
-        promptPassthrough.generation_config,
+        ...getInteractionGenerationLayers(this.config),
+        ...getInteractionGenerationLayers(promptConfig, resetToolChoice),
       ],
       allowSamplingControls,
     );
@@ -1346,6 +1277,7 @@ export class GoogleInteractionsProvider implements ApiProvider {
     };
 
     let data: InteractionResponse;
+    signal?.throwIfAborted();
     let cached: boolean;
     let httpStatus: number;
     let httpStatusText: string;
@@ -1359,6 +1291,7 @@ export class GoogleInteractionsProvider implements ApiProvider {
         endpoint,
         {
           method: 'POST',
+          signal,
           headers,
           body: JSON.stringify(body),
         } as RequestInit,
@@ -1394,8 +1327,9 @@ export class GoogleInteractionsProvider implements ApiProvider {
         };
       }
       if (pollCount > 0) {
-        await sleep(Math.min(1_000, pollTimeoutMs - elapsed));
+        await waitForPromiseWithAbort(sleep(Math.min(1_000, pollTimeoutMs - elapsed)), signal);
       }
+      signal?.throwIfAborted();
       try {
         ({
           data,
@@ -1403,7 +1337,7 @@ export class GoogleInteractionsProvider implements ApiProvider {
           statusText: httpStatusText,
         } = (await fetchWithCache(
           `${endpoint}/${encodeURIComponent(data.id)}`,
-          { method: 'GET', headers } as RequestInit,
+          { method: 'GET', headers, signal } as RequestInit,
           Math.max(pollTimeoutMs - (Date.now() - pollStartedAt), 1),
           'json',
           true,
@@ -1423,21 +1357,113 @@ export class GoogleInteractionsProvider implements ApiProvider {
         };
       }
     }
-    if (data.status && data.status !== 'completed') {
+    signal?.throwIfAborted();
+    return GoogleInteractionsProvider.readResult(data, {
+      config: billingConfig,
+      effectiveModel,
+      isTranscriptionModel,
+      cached,
+      region: config.vertexai ? getVertexInteractionsRegion(config, this.env) : undefined,
+      videoRequest: isVideoModel
+        ? { endpoint, headers, apiKey, prompt, context, signal }
+        : undefined,
+    });
+  }
+
+  /** Prepare a request that passed canUseTextInteractions, retaining its caller's transport. */
+  static fromGenerateContent(
+    model: string,
+    request: Record<string, unknown>,
+    config: GoogleProviderConfig,
+    region?: string,
+  ) {
+    const { input, systemInstruction } = parseInteractionInput(request, true);
+    const generationConfig = normalizeInteractionGenerationConfig(request.generationConfig).config;
+    const previousId = config.previousInteractionId;
+    const store = config.store ?? !!previousId;
+    return {
+      headers: revisionHeader,
+      stateful: store || !!previousId,
+      body: {
+        model,
+        input,
+        ...(systemInstruction && { system_instruction: systemInstruction }),
+        // Keep the normalized request (and therefore its cache identity) independent
+        // of the order in which the author supplied generation settings.
+        generation_config: Object.fromEntries(
+          Object.entries(generationConfig).sort(([left], [right]) => left.localeCompare(right)),
+        ),
+        store,
+        ...(previousId && { previous_interaction_id: previousId }),
+      },
+      read(raw: unknown, responseHeaders?: unknown, pricingTime?: number) {
+        return GoogleInteractionsProvider.readResult(raw as InteractionResponse, {
+          effectiveModel: model,
+          config,
+          region,
+          cached: false,
+          responseHeaders,
+          pricingTime,
+          fromGenerateContent: true,
+        });
+      },
+    };
+  }
+
+  private static async readResult(
+    data: InteractionResponse,
+    options: {
+      config: GoogleProviderConfig;
+      effectiveModel: string;
+      isTranscriptionModel?: boolean;
+      cached: boolean;
+      region?: string;
+      responseHeaders?: unknown;
+      pricingTime?: number;
+      fromGenerateContent?: boolean;
+      videoRequest?: {
+        endpoint: string;
+        headers: Record<string, string>;
+        apiKey?: string;
+        prompt: string;
+        context?: CallApiContextParams;
+        signal?: AbortSignal;
+      };
+    },
+  ): Promise<ProviderResponse> {
+    if (!data || typeof data !== 'object') {
+      return { error: 'Empty or invalid Gemini interaction response', raw: data };
+    }
+    const { config, effectiveModel, cached, isTranscriptionModel, videoRequest } = options;
+    const catalogModelName = effectiveModel.replace(/^models\//, '');
+    const hasCatalogModel = GOOGLE_MODELS.some((model) => model.id === catalogModelName);
+    const serviceTier = getGoogleResponseServiceTier(
+      options.responseHeaders,
+      undefined,
+      config.vertexai,
+    );
+    if (data.error?.message) {
+      return { error: `Gemini Interactions API error: ${data.error.message}`, raw: data };
+    }
+    // A GenerateContent caller receives any text emitted before its token cap.
+    if (
+      data.status &&
+      data.status !== 'completed' &&
+      !(options.fromGenerateContent && data.status === 'incomplete')
+    ) {
       return { error: `Gemini interaction did not complete (status: ${data.status})`, raw: data };
     }
 
-    const latestUserInput = (data.steps || []).map((step) => step.type).lastIndexOf('user_input');
-    const latestOutputError = (data.steps || [])
-      .slice(latestUserInput + 1)
-      .filter((step) => step.type === 'model_output')
-      .find((step) => step.error?.message)?.error?.message;
+    const latestSteps = latestInteractionSteps(data);
+    const latestOutputError = latestSteps.find(
+      (step) => step.type === 'model_output' && step.error?.message,
+    )?.error?.message;
     if (latestOutputError) {
       return { error: `Gemini Interactions API error: ${latestOutputError}`, raw: data };
     }
 
-    const outputContent = getModelOutputContent(data);
-    const groundingMetadata = getInteractionGroundingMetadata(data, outputContent);
+    const outputContent = getModelOutputContent(latestSteps);
+    const groundingMetadata = getInteractionGroundingMetadata(latestSteps, outputContent);
     const lastTextIndex = outputContent.map((part) => part.type === 'text').lastIndexOf(true);
     const lastNonTextIndex = outputContent
       .slice(0, lastTextIndex)
@@ -1453,56 +1479,43 @@ export class GoogleInteractionsProvider implements ApiProvider {
     const promptTokens = (usage?.total_input_tokens ?? 0) + (usage?.total_tool_use_tokens ?? 0);
     const outputTokens = usage?.total_output_tokens ?? 0;
     const thoughtTokens = usage?.total_reasoning_tokens ?? usage?.total_thought_tokens ?? 0;
-    const audioInputTokens =
-      getInteractionModalityTokenCount(usage?.input_tokens_by_modality, ['audio']) +
-      getInteractionModalityTokenCount(usage?.tool_use_tokens_by_modality, ['audio']);
-    // Video *input* (e.g. a prior video being edited) is billed at the image rate,
-    // matching the standard Gemini path's IMAGE/VIDEO/DOCUMENT input grouping.
-    const imageInputTokens =
-      getInteractionModalityTokenCount(usage?.input_tokens_by_modality, [
-        'image',
-        'document',
-        'video',
-      ]) +
-      getInteractionModalityTokenCount(usage?.tool_use_tokens_by_modality, [
-        'image',
-        'document',
-        'video',
-      ]);
-    const cachedAudioTokens = getInteractionModalityTokenCount(usage?.cached_tokens_by_modality, [
-      'audio',
-    ]);
-    const cachedImageTokens = getInteractionModalityTokenCount(usage?.cached_tokens_by_modality, [
-      'image',
-      'document',
-      'video',
-    ]);
-    const audioOutputTokens = getInteractionModalityTokenCount(usage?.output_tokens_by_modality, [
-      'audio',
-    ]);
-    const videoTokens = getInteractionModalityTokenCount(usage?.output_tokens_by_modality, [
-      'video',
-    ]);
+    // Video and document inputs are billed at the image rate.
+    const imageModalities = ['image', 'document', 'video'];
+    const inputCount = (modalities: string[]) =>
+      countModalityTokens(usage?.input_tokens_by_modality, modalities) +
+      countModalityTokens(usage?.tool_use_tokens_by_modality, modalities);
+    const audioInputTokens = inputCount(['audio']);
+    const imageInputTokens = inputCount(imageModalities);
+    const cachedAudioTokens = countModalityTokens(usage?.cached_tokens_by_modality, ['audio']);
+    const cachedImageTokens = countModalityTokens(
+      usage?.cached_tokens_by_modality,
+      imageModalities,
+    );
+    const audioOutputTokens = countModalityTokens(usage?.output_tokens_by_modality, ['audio']);
+    const videoTokens = countModalityTokens(usage?.output_tokens_by_modality, ['video']);
+    const { fromGenerateContent } = options;
+    const missingCounts = usage?.total_input_tokens == null || usage?.total_output_tokens == null;
     const tokenUsage = {
-      prompt: promptTokens,
-      completion: outputTokens,
-      total: usage?.total_tokens ?? promptTokens + outputTokens + thoughtTokens,
-      cached: usage?.total_cached_tokens ?? 0,
+      prompt: fromGenerateContent && usage?.total_input_tokens == null ? undefined : promptTokens,
+      completion: fromGenerateContent ? usage?.total_output_tokens : outputTokens,
+      total:
+        usage?.total_tokens ??
+        (fromGenerateContent && missingCounts
+          ? undefined
+          : promptTokens + outputTokens + thoughtTokens),
+      cached: usage?.total_cached_tokens ?? (fromGenerateContent ? undefined : 0),
       numRequests: 1,
       ...(thoughtTokens > 0 ? { completionDetails: { reasoning: thoughtTokens } } : {}),
     };
     // Opaque gateway aliases retain the provider's request capabilities, but their
     // prices must come from explicit configuration rather than an assumed model mapping.
-    const missingTranscriptionUsage =
-      isTranscriptionModel &&
-      (usage?.total_input_tokens == null || usage?.total_output_tokens == null);
-    const skipCost = cached || missingTranscriptionUsage;
+    const skipCost = cached || (missingCounts && (isTranscriptionModel || fromGenerateContent));
     const cost = skipCost
       ? undefined
       : hasCatalogModel
         ? calculateGoogleCost(
             catalogModelName,
-            billingConfig,
+            config,
             promptTokens,
             outputTokens + thoughtTokens,
             config.vertexai,
@@ -1513,11 +1526,13 @@ export class GoogleInteractionsProvider implements ApiProvider {
             usage?.total_cached_tokens,
             cachedAudioTokens,
             cachedImageTokens,
+            serviceTier,
+            options.region,
             undefined,
-            config.vertexai ? getVertexInteractionsRegion(config, this.env) : undefined,
+            options.pricingTime,
           )
         : calculateExplicitInteractionCost(
-            billingConfig,
+            config,
             promptTokens,
             outputTokens + thoughtTokens,
             audioInputTokens,
@@ -1526,19 +1541,37 @@ export class GoogleInteractionsProvider implements ApiProvider {
             imageInputTokens,
           );
 
-    if (!isVideoModel) {
+    if (!videoRequest) {
       if (!text) {
-        return { error: 'Gemini interaction did not return text output', raw: data };
+        return {
+          error: 'Gemini interaction did not return text output',
+          raw: data,
+          ...(fromGenerateContent && {
+            tokenUsage,
+            cost,
+            metadata: { interactionId: data.id, status: data.status },
+          }),
+        };
       }
+      const signatures = latestSteps.flatMap((step) =>
+        step.type === 'thought' && typeof step.signature === 'string' ? [step.signature] : [],
+      );
       return {
         output: text,
         cached,
         tokenUsage,
         cost,
-        metadata: { interactionId: data.id, status: data.status, ...groundingMetadata },
+        metadata: {
+          interactionId: data.id,
+          status: data.status,
+          ...groundingMetadata,
+          ...(serviceTier && { serviceTier }),
+          ...(signatures.length > 0 && { thoughtSignatures: signatures }),
+        },
       };
     }
 
+    const { endpoint, headers, apiKey, prompt, context, signal } = videoRequest;
     const video = [...outputContent].reverse().find((part) => part.type === 'video');
     if (!video?.data && !video?.uri) {
       return { error: 'Gemini interaction did not return video output', raw: data };
@@ -1582,6 +1615,7 @@ export class GoogleInteractionsProvider implements ApiProvider {
             {
               method: 'GET',
               headers: downloadHeaders,
+              signal,
               redirect: 'manual',
             },
             getRequestTimeoutMs(),
@@ -1605,6 +1639,7 @@ export class GoogleInteractionsProvider implements ApiProvider {
               {
                 method: 'GET',
                 ...(redirectUrl.origin === downloadUrl.origin ? { headers: downloadHeaders } : {}),
+                signal,
                 redirect: 'manual',
               },
               getRequestTimeoutMs(),
@@ -1630,6 +1665,7 @@ export class GoogleInteractionsProvider implements ApiProvider {
       }
     }
     if (videoBuffer) {
+      signal?.throwIfAborted();
       try {
         ({ ref: blobRef } = await storeBlob(videoBuffer, video.mime_type || 'video/mp4', {
           evalId: context?.evaluationId,
