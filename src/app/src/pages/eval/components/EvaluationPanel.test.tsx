@@ -218,3 +218,49 @@ it('discards malformed set counts and keeps adjacent results with different desc
   expect(rows()[0]).not.toHaveTextContent('invalid');
   expect(rows()[4]).toHaveTextContent('different child');
 });
+
+describe('graded JSON comparison', () => {
+  it('displays the exact graded JSON pair, independent of the assertion template', () => {
+    render(
+      <EvaluationPanel
+        gradingResults={[
+          {
+            pass: false,
+            score: 0,
+            reason: 'Different names',
+            assertion: {
+              type: 'equals',
+              value: 'file://expected.json',
+              transform: 'output.record',
+            },
+            metadata: {
+              jsonComparison: { expected: '{"name":"Jane"}', actual: '{"name":"John"}' },
+            },
+          },
+        ]}
+      />,
+    );
+    expect(screen.getByText('expected: "Jane"')).toBeInTheDocument();
+    expect(screen.getByText('actual: "John"')).toBeInTheDocument();
+  });
+
+  it.each(['equals', 'not-equals', 'is-json'] as const)(
+    'keeps ordinary %s results readable without comparison metadata',
+    (type) => {
+      render(
+        <EvaluationPanel
+          gradingResults={[
+            {
+              pass: false,
+              score: 0,
+              reason: 'Mismatch',
+              assertion: { type, value: { name: 'Jane' } },
+            },
+          ]}
+        />,
+      );
+      expect(screen.getByText('Mismatch')).toBeInTheDocument();
+      expect(screen.queryByText(/difference.*found/)).not.toBeInTheDocument();
+    },
+  );
+});

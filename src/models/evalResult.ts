@@ -483,7 +483,11 @@ export default class EvalResult {
       error: this.error || undefined,
       gradingResult: shouldStripGradingResult
         ? null
-        : projectGradingResult(fields.gradingResult, shouldStripPromptText),
+        : projectGradingResult(
+            fields.gradingResult,
+            shouldStripPromptText,
+            shouldStripResponseOutput || shouldStripMetadata,
+          ),
       id: this.id,
       latencyMs: this.latencyMs,
       namedScores: this.namedScores,

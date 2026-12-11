@@ -10,6 +10,7 @@ import { writeCsvToGoogleSheet } from '../../src/googleSheets';
 import logger from '../../src/logger';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
+import { sanitizeResultForJsonlArtifact } from '../../src/models/evalResult';
 import { getTraceStore } from '../../src/tracing/store';
 import { type EvaluateResult, ResultFailureReason } from '../../src/types/index';
 import { readConfig } from '../../src/util/config/load';
@@ -309,6 +310,54 @@ it('isolates a failing provider serializer and keeps sibling references when str
   expect(json).not.toContain('private-');
   expect(broken.runtimeOnly).toBe('private-state');
 });
+
+it.each(['PROMPTFOO_STRIP_RESPONSE_OUTPUT', 'PROMPTFOO_STRIP_METADATA'] as const)(
+  'omits JSON comparisons from output projections when %s is enabled',
+  async (flag) => {
+    const gradingResult = {
+      pass: false,
+      score: 0,
+      reason: 'Mismatch',
+      assertion: { type: 'equals' as const, value: {} },
+      metadata: { jsonComparison: { expected: '{}', actual: '{"value":"comparison-private"}' } },
+    };
+    const record = new Eval({ env: { [flag]: 'true' } });
+    await add(record, {
+      gradingResult: {
+        ...gradingResult,
+        componentResults: [
+          gradingResult,
+          {
+            ...gradingResult,
+            assertion: { type: 'javascript', value: 'false' },
+            metadata: { jsonComparison: { expected: 'custom', actual: 'custom' } },
+          },
+        ],
+      },
+    });
+    expect(await artifact('json', record)).not.toContain('comparison-private');
+    const strip = {
+      shouldStripPromptText: false,
+      shouldStripTestVars: false,
+      shouldStripGradingResult: false,
+      shouldStripResponseOutput: flag === 'PROMPTFOO_STRIP_RESPONSE_OUTPUT',
+      shouldStripMetadata: flag === 'PROMPTFOO_STRIP_METADATA',
+    };
+    const projected = record.results[0].toEvaluateResult(strip);
+    expect(projected.gradingResult?.reason).toBe('Mismatch');
+    expect(projected.gradingResult?.componentResults?.[0].metadata?.jsonComparison).toBeUndefined();
+    expect(projected.gradingResult?.componentResults?.[1].metadata?.jsonComparison).toEqual({
+      expected: 'custom',
+      actual: 'custom',
+    });
+    const jsonl = sanitizeResultForJsonlArtifact(record.results[0], strip);
+    expect(await artifact('jsonl', record)).not.toContain('comparison-private');
+    expect(JSON.stringify(jsonl)).not.toContain('comparison-private');
+    expect(record.results[0].gradingResult?.metadata?.jsonComparison).toEqual(
+      gradingResult.metadata.jsonComparison,
+    );
+  },
+);
 
 const flags = (enabled: boolean) => ({
   PROMPTFOO_STRIP_PROMPT_TEXT: String(enabled),
