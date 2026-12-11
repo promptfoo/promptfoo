@@ -40,8 +40,8 @@ export class VutoProvider extends OpenAiChatCompletionProvider {
     return resolveProviderApiKey(this.config, this.env, ['VUTO_API_KEY']);
   }
 
-  override getApiUrl(): string {
-    return this.config.apiBaseUrl || VUTO_API_BASE_URL;
+  override getApiUrlDefault(): string {
+    return VUTO_API_BASE_URL;
   }
 
   protected override getMissingApiKeyErrorMessage(): string {

@@ -200,6 +200,12 @@ it('honors VUTO_API_BASE_URL env override and config apiBaseUrl', async () => {
   });
   await cfgProvider.callApi('ping');
   expect(sent().url).toBe('https://override.vuto.example/v2/chat/completions');
+
+  const hostProvider = await loadApiProvider(`vuto:${model}`, {
+    options: { config: { apiHost: 'gateway.vuto.example' } },
+  });
+  await hostProvider.callApi('ping');
+  expect(sent().url).toBe('https://gateway.vuto.example/v1/chat/completions');
 });
 
 it('renders reasoning_effort templates when callApi is invoked without context', async () => {
