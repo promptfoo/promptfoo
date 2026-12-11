@@ -30,12 +30,10 @@ The Vercel provider uses the format: `vercel:<provider>/<model>`
 
 ```yaml
 providers:
-  - vercel:openai/gpt-6.3-astra
+  - vercel:openai/gpt-4o-mini
   - vercel:anthropic/claude-sonnet-5
   - vercel:google/gemini-2.5-flash
 ```
-
-Use `vercel:openai/gpt-6.3-astra-fast` for Fast mode. GPT-6.3 Astra does not support Ultrafast.
 
 ### Embedding Models
 

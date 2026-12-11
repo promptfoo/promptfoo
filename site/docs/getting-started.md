@@ -299,7 +299,7 @@ You can also output a [spreadsheet](https://docs.google.com/spreadsheets/d/1nano
 
 ### Model quality
 
-In [this next example](https://github.com/promptfoo/promptfoo/tree/main/examples/compare-openai-models), we compare GPT-6 Luna, GPT-6 Sol, and GPT-6.3 Astra on 15 riddles, each with an answer check. The full run makes 45 model calls plus grading calls. Cost and latency assertions check completed responses; they do not cap spending or stop slow requests.
+The [model comparison example](https://github.com/promptfoo/promptfoo/tree/main/examples/compare-openai-models) checks each model's answers to the same riddles. A full run makes one call per model per riddle, plus grading calls. Cost and latency assertions run after each response. They cannot cap spending or cancel slow requests.
 
 You can quickly set up this example by running:
 

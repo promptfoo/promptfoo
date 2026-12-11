@@ -20,7 +20,7 @@ See [Vertex AI pricing](https://cloud.google.com/gemini-enterprise-agent-platfor
 
 ### OpenAI Models {#openai-models-private-preview}
 
-Use `vertex:<model>` for `gpt-6.3-astra`, `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6-luna`, or `gpt-6-astra`. These IDs use the Responses API by default. Your project needs approval and access to the selected model on [Google Cloud](https://developers.openai.com/api/docs/guides/google-cloud).
+Choose a model enabled for your [Google Cloud project](https://developers.openai.com/api/docs/guides/google-cloud). Use `vertex:responses:<model>` to call the Responses API. Promptfoo also recognizes shorthand IDs such as `vertex:gpt-6.3-astra`.
 
 Authenticate with [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials), for example `gcloud auth application-default login`, then configure:
 
@@ -36,13 +36,13 @@ providers:
       store: false
 ```
 
-To select Responses explicitly, use `vertex:responses:<model>` or `vertex:responses` with `config.model`. Use one of these forms if your project has a preview model ID outside the list above. Any model specified in `config.model`, prompt overrides, or `passthrough.model` must match the selected model.
+You can also use `vertex:responses` with `config.model`. Any model specified in `config.model`, prompt overrides, or `passthrough.model` must match the selected model.
 
-The provider uses the global OpenAI publisher Responses endpoint and resolves Google OAuth headers for each HTTP attempt, refreshing credentials when needed. `GOOGLE_CLOUD_PROJECT`, `GOOGLE_PROJECT_ID`, and `VERTEX_PROJECT_ID` are alternatives to `config.projectId`. A non-global `region`, `VERTEX_REGION`, or `GOOGLE_CLOUD_LOCATION` is rejected; set `config.region: global` for this route. For an endpoint supplied during onboarding or a customer gateway, set `config.apiBaseUrl` to the base URL before `/responses`.
+The provider uses the global OpenAI publisher Responses endpoint and refreshes Google OAuth credentials as needed. `GOOGLE_CLOUD_PROJECT`, `GOOGLE_PROJECT_ID`, and `VERTEX_PROJECT_ID` are alternatives to `config.projectId`. If `VERTEX_REGION` or `GOOGLE_CLOUD_LOCATION` specifies another region, set `config.region: global`. For a custom endpoint or gateway, set `config.apiBaseUrl` to the base URL before `/responses`.
 
 Explicit credentials in `credentials`, `keyFilename`, or `googleAuthOptions` take precedence. To select a different credential file for each provider, set `GOOGLE_APPLICATION_CREDENTIALS` in the provider’s `env`. Each background job retains its own credentials for polling and cancellation. Gemini API keys and `OPENAI_API_KEY` do not authenticate this route. `google:responses:` and `palm:responses:` are unsupported.
 
-Use [Responses API options](./openai.md#responses-api) such as `max_output_tokens`, `reasoning`, `tools`, and `response_format`; availability of individual features depends on your preview endpoint. Responses are not cached locally because a Google Cloud project can contain multiple principals. Token usage is reported, but cost estimates require explicit `inputCost` / `outputCost` or `cost` values in dollars per token, since Google Cloud pricing and discounts can differ from OpenAI pricing. Estimates cover token costs only and exclude hosted-tool fees.
+Use [Responses API options](./openai.md#responses-api) such as `max_output_tokens`, `reasoning`, `tools`, and `response_format` when your endpoint supports them. Responses are not cached locally because a Google Cloud project can contain multiple principals. Token usage is reported, but cost estimates require explicit `inputCost` / `outputCost` or `cost` values in dollars per token, since Google Cloud pricing and discounts can differ from OpenAI pricing. Estimates cover token costs only and exclude hosted-tool fees.
 
 To validate the shape of a serializable provider configuration, use `VertexResponsesProviderOptionsInputSchema` or `VertexResponsesProviderOptionsInputJsonSchema` from `promptfoo/contracts`. Both support shorthand and explicit Responses IDs. Only Zod and the runtime can compare model names for equality.
 
@@ -1430,7 +1430,7 @@ Feature support depends on the model. Gemini uses `generateContent` / `streamGen
 
 | Feature                  | Supported | Notes                                                                                     |
 | ------------------------ | --------- | ----------------------------------------------------------------------------------------- |
-| OpenAI Responses         | ✅        | `vertex:gpt-6.3-astra` with [project access](#openai-models-private-preview)              |
+| OpenAI Responses         | ✅        | [OpenAI models](#openai-models-private-preview) enabled for your project                  |
 | Chat completions         | ✅        | Gemini, Claude, and Llama; model-specific request formats                                 |
 | Embeddings               | ✅        | Text embeddings via `vertex:embedding:`                                                   |
 | Function calling / Tools | ✅        | Including MCP tools                                                                       |

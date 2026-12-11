@@ -18,7 +18,7 @@ OpenRouter's catalog changes quickly. These are popular model IDs that work well
 
 | Model ID                                                                                                   | Context (tokens) | Good for                           |
 | ---------------------------------------------------------------------------------------------------------- | ---------------: | ---------------------------------- |
-| [openai/gpt-6.3-astra](https://openrouter.ai/openai/gpt-6.3-astra)                                         |        1,050,000 | Complex reasoning and coding       |
+| [openai/gpt-6.2-astra](https://openrouter.ai/openai/gpt-6.2-astra)                                         |        1,050,000 | Complex reasoning and coding       |
 | [openai/gpt-6.2-sol](https://openrouter.ai/openai/gpt-6.2-sol)                                             |        1,050,000 | Multistep agent workflows          |
 | [anthropic/claude-opus-5.5](https://openrouter.ai/anthropic/claude-opus-5.5)                               |        1,000,000 | Long-running agentic workflows     |
 | [openai/gpt-6-luna](https://openrouter.ai/openai/gpt-6-luna)                                               |        1,050,000 | Fast, lower-cost OpenAI evals      |

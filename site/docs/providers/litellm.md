@@ -49,7 +49,7 @@ providers:
   - id: litellm:chat:gpt-5-mini
 ```
 
-Use `litellm:gpt-6.3-astra`, `litellm:gpt-6.2-astra`, or `litellm:gpt-6.2-sol` when your proxy exposes those models. For function tools, use a proxy that [routes Chat Completions to the Responses API](https://github.com/BerriAI/litellm/blob/main/litellm/responses/bridge_check.py).
+Use the model name exposed by your proxy, such as `litellm:gpt-6.3-astra`. If the model requires Responses for function tools, configure the proxy to forward those Chat Completions requests to the Responses API.
 
 #### Completion models
 
