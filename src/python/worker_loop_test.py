@@ -2415,8 +2415,24 @@ def finish():
                 with self.subTest(direction=direction, mode=mode):
                     self.assert_io_watcher_cleanup(direction, mode, False)
 
+    @unittest.skipUnless(os.name == "posix", "requires a Unix selector loop")
+    def test_tracks_io_watchers_in_factory_selected_eager_contexts(self) -> None:
+        if not hasattr(asyncio, "eager_task_factory"):
+            self.skipTest("Eager task execution requires Python 3.12")
+        for direction in ("reader", "writer"):
+            for mode in ("request", "provider_replace"):
+                with self.subTest(direction=direction, mode=mode):
+                    self.assert_io_watcher_cleanup(
+                        direction, mode, False, factory_context=True
+                    )
+
     def assert_io_watcher_cleanup(
-        self, direction: str, mode: str, replace_method: bool
+        self,
+        direction: str,
+        mode: str,
+        replace_method: bool,
+        *,
+        factory_context: bool = False,
     ) -> None:
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
@@ -2507,6 +2523,31 @@ async def call_api(prompt, options, context):
         setattr(loop, private_name, provider_override)
     return {"output": "registered", "add_result": result}
 
+factory_observed = {}
+if __FACTORY_CONTEXT__:
+    selected_context = contextvars.Context()
+    request_coroutine = None
+    previous_call_api = call_api
+
+    def factory(task_loop, coroutine, **kwargs):
+        selected = coroutine is request_coroutine
+        if selected:
+            factory_observed["no_caller_context"] = kwargs.get("context") is None
+            kwargs["context"] = selected_context
+            kwargs["eager_start"] = True
+        task = asyncio.Task(coroutine, loop=task_loop, **kwargs)
+        if selected:
+            factory_observed["context_identity"] = task.get_context() is selected_context
+            factory_observed["context_keys"] = sorted(variable.name for variable in selected_context)
+        return task
+
+    loop.set_task_factory(factory)
+
+    async def call_api(prompt, options, context):
+        global request_coroutine
+        request_coroutine = previous_call_api(prompt, options, context)
+        return await loop.create_task(request_coroutine)
+
 @atexit.register
 def finish():
     data = loop._selector.get_key(left).data
@@ -2522,6 +2563,7 @@ def finish():
         ),
         "other_method_restored": "_add_" + opposite not in vars(loop),
         "loop_open": not loop.is_closed(),
+        "factory": factory_observed,
     }
     state["cancelled_remove_result"] = (
         remove(left.fileno()) if __MODE__ in ("cancel_before", "cancel_after") else None
@@ -2549,6 +2591,7 @@ def finish():
                 .replace("__DIRECTION__", repr(direction))
                 .replace("__MODE__", repr(mode))
                 .replace("__REPLACE_METHOD__", repr(replace_method))
+                .replace("__FACTORY_CONTEXT__", repr(factory_context))
             )
             results = self.run_worker(directory, source, ["first"])
             state = json.loads(marker.read_text(encoding="utf-8"))
@@ -2570,6 +2613,13 @@ def finish():
                 "method_preserved": True,
                 "other_method_restored": True,
                 "loop_open": True,
+                "factory": {
+                    "no_caller_context": True,
+                    "context_identity": True,
+                    "context_keys": [],
+                }
+                if factory_context
+                else {},
                 "cancelled_remove_result": False
                 if mode in ("cancel_before", "cancel_after")
                 else None,
@@ -4624,7 +4674,9 @@ atexit.register(cleanup)
         if not hasattr(asyncio, "eager_task_factory"):
             self.skipTest("Eager task execution requires Python 3.12")
         for eager in (False, True):
-            for scheduling in ("direct", "callback"):
+            for scheduling in ("direct", "callback", "io"):
+                if scheduling == "io" and os.name != "posix":
+                    continue
                 with (
                     self.subTest(eager=eager, scheduling=scheduling),
                     tempfile.TemporaryDirectory() as temp,
@@ -4636,12 +4688,16 @@ import asyncio
 import atexit
 import contextvars
 import json
+import socket
 from pathlib import Path
 
 loop = asyncio.new_event_loop()
 asyncio.set_event_loop(loop)
 selected_context = contextvars.Context()
 provider_context = contextvars.Context()
+left, right = socket.socketpair()
+left.setblocking(False)
+right.setblocking(False)
 ready = loop.create_future()
 provider_ready = loop.create_future()
 request_coroutine = None
@@ -4684,6 +4740,9 @@ async def request_child():
         cancelled.append("child")
 
 def start_child():
+    if __SCHEDULING__ == "io":
+        loop.remove_reader(left)
+        left.recv(1)
     request_children.append(loop.create_task(request_child()))
 
 async def background():
@@ -4692,6 +4751,9 @@ async def background():
         provider_context.run(loop.call_soon, provider_callback, provider_ready)
         if __SCHEDULING__ == "direct":
             start_child()
+        elif __SCHEDULING__ == "io":
+            loop.add_reader(left, start_child)
+            right.send(b"x")
         else:
             loop.call_soon(start_child)
         await asyncio.Future()
@@ -4722,6 +4784,8 @@ def cleanup():
     for task in remaining:
         task.cancel()
     loop.run_until_complete(asyncio.gather(*remaining, return_exceptions=True))
+    left.close()
+    right.close()
     loop.close()
     Path(__MARKER__).write_text(json.dumps(observed), encoding="utf-8")
 

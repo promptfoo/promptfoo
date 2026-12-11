@@ -903,8 +903,18 @@ def _track_request_io_watchers(loop):
             # Signal registration has no private creation hook. Observe its actual
             # slots before adding an I/O handle to retain their cleanup order.
             _remember_request_signal_handles(loop)
-            requested = _request_scope.get()
-            handle = add(fd, callback, *args)
+            eager_request = (
+                not _request_scope.get() and _remember_creating_request_task(loop)
+            )
+            token = _request_scope.set(True) if eager_request else None
+            try:
+                # Native watchers copy the execution Context. Retain proven eager
+                # ownership in that copy without replacing callbacks or arguments.
+                requested = _request_scope.get()
+                handle = add(fd, callback, *args)
+            finally:
+                if token is not None:
+                    _request_scope.reset(token)
             if not isinstance(handle, asyncio.Handle):
                 return handle
             get_context = getattr(asyncio.Handle, "get_context", None)
