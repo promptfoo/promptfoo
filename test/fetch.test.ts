@@ -449,10 +449,38 @@ it('aborts a stalled transport when its request times out', async () => {
 });
 
 describe('fetchWithRetries', () => {
+  it.each([
+    'X-RateLimit-Remaining',
+    'x-ratelimit-remaining-requests',
+    'x-ratelimit-remaining-tokens',
+  ])('returns a successful POST with %s: 0 without replaying it', async (header) => {
+    const response = Response.json(
+      { answer: 'last slot' },
+      { headers: { [header]: '0', 'x-ratelimit-reset-requests': '60s' } },
+    );
+    transport.mockResolvedValueOnce(response);
+    const observe = vi.fn();
+
+    const result = await fetchWithRetries(endpoint, { method: 'POST' }, 1000, 4, observe);
+
+    expect(result.status).toBe(200);
+    expect(await result.json()).toEqual({ answer: 'last slot' });
+    expect(dispatchTimes).toEqual([0]);
+    expect(Date.now()).toBe(start);
+    expect(observe).not.toHaveBeenCalled();
+  });
+
+  it('also keeps a bodyless success at the end of a quota window', async () => {
+    const response = new Response(null, { status: 204, headers: { 'X-RateLimit-Remaining': '0' } });
+    transport.mockResolvedValueOnce(response);
+    expect(await fetchWithRetries(endpoint, {}, 1000, 0)).toBe(response);
+    expect(dispatchTimes).toEqual([0]);
+  });
+
   it.each<[number, Record<string, string>, number]>([
-    [200, { 'X-RateLimit-Remaining': '0' }, 60_000],
-    [200, { 'x-ratelimit-remaining-requests': '0', 'x-ratelimit-reset-requests': '5' }, 5000],
-    [200, { 'x-ratelimit-remaining-tokens': '0', 'x-ratelimit-reset-tokens': '500ms' }, 500],
+    [403, { 'X-RateLimit-Remaining': '0' }, 60_000],
+    [403, { 'x-ratelimit-remaining-requests': '0', 'x-ratelimit-reset-requests': '5' }, 5000],
+    [403, { 'x-ratelimit-remaining-tokens': '0', 'x-ratelimit-reset-tokens': '500ms' }, 500],
     [429, { 'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': '1704067247' }, 48_000],
     [429, { 'Retry-After': '15' }, 15_000],
     [429, {}, 60_000],
@@ -774,7 +802,7 @@ describe('rate-limit backoff observations', () => {
   it.each<{ status: number; headers: Record<string, string> }>([
     { status: 429, headers: { 'retry-after': '5' } },
     {
-      status: 200,
+      status: 403,
       headers: { 'x-ratelimit-remaining-requests': '0', 'x-ratelimit-reset-requests': '5s' },
     },
   ])(
@@ -809,7 +837,7 @@ describe('rate-limit backoff observations', () => {
     const observe = vi.fn();
     transport.mockImplementationOnce(async () => {
       owner.abort(stopped);
-      return rateLimit(200, { 'x-ratelimit-remaining-requests': '0' });
+      return rateLimit(403, { 'x-ratelimit-remaining-requests': '0' });
     });
     await expect(
       fetchWithRetries(endpoint, { signal: owner.signal }, 10000, 1, observe),
@@ -977,7 +1005,7 @@ describe('rate-limit backoff observations', () => {
     const options = { signal: owner.signal };
     const observe = vi.fn();
     transport.mockImplementation(async (target) =>
-      rateLimit(200, {
+      rateLimit(403, {
         'x-ratelimit-remaining-requests': '0',
         'x-ratelimit-reset-requests': target === endpoint ? '5s' : '90s',
       }),
@@ -991,7 +1019,7 @@ describe('rate-limit backoff observations', () => {
     owner.abort();
     await pending;
     expect(observe).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ status: 200, resetAt: start + 5000 }),
+      expect.objectContaining({ status: 403, resetAt: start + 5000 }),
     );
     expect(transport).toHaveBeenCalledTimes(2);
   });
