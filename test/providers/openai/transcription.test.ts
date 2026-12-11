@@ -54,6 +54,7 @@ describe('audio uploads', () => {
       id: 'captions',
       config: {
         apiKey: 'test-key',
+        basePath: dir,
         language: 'es',
         prompt: 'A negotiation',
         temperature: 0.5,
@@ -73,7 +74,10 @@ describe('audio uploads', () => {
         segments: [{ ...segment, id: 0, tokens: [42] }],
       }),
     );
-    const result = await provider.callApi(`  ${file}  `, context({ temperature: 0 }));
+    const result = await provider.callApi(
+      `  ${path.basename(file)}  `,
+      context({ temperature: 0 }),
+    );
     const { url, method, headers } = request();
     expect(url).toBe('https://api.openai.com/v1/audio/transcriptions');
     expect(method).toBe('POST');
@@ -385,7 +389,9 @@ describe('transcription failures', () => {
   });
   it('names a missing local file and stops before upload', async () => {
     const missing = path.join(dir, 'absent.wav');
-    expect((await create(full).callApi(missing)).error).toBe(`Audio file not found: ${missing}`);
+    expect((await create(full, { basePath: path.join(dir, 'other') }).callApi(missing)).error).toBe(
+      `Audio file not found: ${missing}`,
+    );
     expect(fetchAudio).not.toHaveBeenCalled();
   });
   it('reports a missing transcript', async () => {
