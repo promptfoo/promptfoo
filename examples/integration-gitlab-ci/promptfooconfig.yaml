@@ -1,0 +1,26 @@
+# Minimal eval config shipped with the GitLab CI example.
+# Replace prompts, providers and tests with your own — the CI template only
+# needs a path in PROMPTFOO_CONFIG.
+description: GitLab CI template example
+
+prompts:
+  - |
+    Answer in one short sentence.
+    Question: {{question}}
+
+providers:
+  - openai:gpt-5.4-mini
+
+tests:
+  - vars:
+      question: What is promptfoo?
+    assert:
+      - type: contains
+        value: prompt
+      - type: latency
+        threshold: 15000
+  - vars:
+      question: Name one thing a CI pipeline should check about a prompt.
+    assert:
+      - type: not-contains
+        value: 'I cannot'
