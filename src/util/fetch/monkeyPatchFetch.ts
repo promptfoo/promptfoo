@@ -285,7 +285,8 @@ export async function monkeyPatchFetch(
     return response;
   } catch (e) {
     if (logEnabled) {
-      void logRequestResponse({
+      // There is no response body to read. Record the request before its error.
+      await logRequestResponse({
         url: urlString,
         requestBody: opts.body,
         requestMethod: opts.method || 'GET',
