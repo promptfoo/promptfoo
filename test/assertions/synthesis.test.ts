@@ -1,5 +1,7 @@
+import { SingleBar } from 'cli-progress';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { synthesize } from '../../src/assertions/synthesis';
+import { getDefaultProviders } from '../../src/providers/defaults';
 import { loadApiProvider } from '../../src/providers/index';
 import { createMockProvider } from '../factories/provider';
 
@@ -7,7 +9,29 @@ vi.mock('../../src/providers', () => ({
   loadApiProvider: vi.fn(),
 }));
 
+vi.mock('../../src/providers/defaults', () => ({ getDefaultProviders: vi.fn() }));
+
 describe('synthesize', () => {
+  it.each(['questions', 'assertions'])('stops progress when generating %s fails', async (stage) => {
+    using start = vi.spyOn(SingleBar.prototype, 'start').mockImplementation(() => {});
+    using stop = vi.spyOn(SingleBar.prototype, 'stop').mockImplementation(() => {});
+    const callApi = createMockProvider().callApi;
+    if (stage === 'assertions') {
+      callApi.mockResolvedValueOnce({
+        output: { questions: [{ label: 'Metric', question: 'Ok?' }] },
+      });
+    }
+    callApi.mockRejectedValue(new Error('generation failed'));
+    vi.mocked(loadApiProvider).mockResolvedValue(createMockProvider({ callApi }));
+
+    await expect(
+      synthesize({ provider: 'mock-provider', prompts: ['Answer'], tests: [], numQuestions: 1 }),
+    ).rejects.toThrow('generation failed');
+
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
   const options = {
     provider: 'mock-provider',
     prompts: ['Answer the question'],
@@ -17,6 +41,26 @@ describe('synthesize', () => {
 
   afterEach(() => {
     vi.mocked(loadApiProvider).mockReset();
+    vi.mocked(getDefaultProviders).mockReset();
+  });
+
+  it('keeps the default provider settings while requesting plain text for conversion', async () => {
+    const config = { store: false, apiVersion: 'v1', response_format: { type: 'json_object' } };
+    const synthesizeProvider = createMockProvider({ config });
+    synthesizeProvider.callApi
+      .mockResolvedValueOnce({
+        output: { questions: [{ label: 'Greeting', question: 'Says hi?' }] },
+      })
+      .mockResolvedValueOnce({ output: 'None' });
+    vi.mocked(getDefaultProviders, { partial: true }).mockResolvedValue({ synthesizeProvider });
+
+    await synthesize({ prompts: ['Hello'], tests: [], numQuestions: 1 });
+
+    expect(synthesizeProvider.config).toBe(config);
+    expect(synthesizeProvider.callApi.mock.calls[1][1]?.prompt.config).toHaveProperty(
+      'response_format',
+      undefined,
+    );
   });
 
   it('supplies application prompts, existing assertions and the requested count, then converts the generated question', async () => {

@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../../../src/cliState';
+import { OpenAiChatCompletionProvider } from '../../../src/providers/openai/chat';
+import { OpenAiResponsesProvider } from '../../../src/providers/openai/responses';
 import {
   ATTACKER_MODEL,
   ATTACKER_MODEL_SMALL,
@@ -48,18 +50,29 @@ describe('shared redteam provider utilities', () => {
     const defaultId = `openai:${ATTACKER_MODEL}`;
     const smallId = `openai:${ATTACKER_MODEL_SMALL}`;
 
+    it('uses Chat for the default attacker on a custom OpenAI endpoint', async () => {
+      const provider = await cliState.withEnv({ OPENAI_API_HOST: 'gateway.example.test' }, () =>
+        manager.getDefaultProvider(),
+      );
+      expect(provider).toBeInstanceOf(OpenAiChatCompletionProvider);
+      expect(provider.id()).toBe(defaultId);
+    });
+
     it('uses the built-in attacker by default and honors small-model and JSON requests', async () => {
       const { provider, source, persistableId } = await manager.getProviderSelection();
       expect(source).toBe('default');
       expect(persistableId).toBeUndefined();
+      expect(provider).toBeInstanceOf(OpenAiResponsesProvider);
       expect(provider.id()).toBe(defaultId);
       expect(provider.config.temperature).toBe(TEMPERATURE);
       expect(provider.config.response_format).toBeUndefined();
 
       const small = await manager.getProvider({ preferSmallModel: true });
+      expect(small).toBeInstanceOf(OpenAiResponsesProvider);
       expect(small.id()).toBe(smallId);
       expect(small.config.response_format).toBeUndefined();
       const json = await manager.getProvider({ jsonOnly: true });
+      expect(json).toBeInstanceOf(OpenAiResponsesProvider);
       expect(json.id()).toBe(defaultId);
       expect(json.config.response_format).toEqual({ type: 'json_object' });
     });

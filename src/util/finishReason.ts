@@ -95,7 +95,6 @@ export function normalizeFinishReason(raw?: string | null): string | undefined {
     return undefined;
   }
 
-  // Normalize to lowercase for consistent mapping
   const key = trimmed.toLowerCase();
   return Object.prototype.hasOwnProperty.call(FINISH_REASON_MAP, key)
     ? FINISH_REASON_MAP[key]
