@@ -125,6 +125,7 @@ export const googleProviderFactories: ProviderFactory[] = [
           : splits.slice(1).join(':');
       if (
         explicitServiceType === 'interactions' ||
+        modelName === 'gemini-omni-1.2-flash' ||
         modelName === 'gemini-omni-flash-preview' ||
         modelName === 'gemini-omni-1.1-flash-preview' ||
         modelName === GEMINI_ROBOTICS_STANDARD_MODEL

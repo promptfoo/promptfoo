@@ -333,6 +333,12 @@ export const GOOGLE_MODELS: GoogleModel[] = [
     audioInput: 2 / 1e6,
     output: 12 / 1e6,
   }),
+  ...modelsWithCost(['gemini-omni-1.2-flash'], {
+    input: 1.5 / 1e6,
+    output: 9.0 / 1e6,
+    audioInput: 1.5 / 1e6,
+    videoOutput: 12.0 / 1e6,
+  }),
   ...modelsWithCost(
     ['gemini-omni-flash-preview', 'gemini-omni-1.1-flash', 'gemini-omni-1.1-flash-preview'],
     {

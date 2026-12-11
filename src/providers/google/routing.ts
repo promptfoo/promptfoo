@@ -29,6 +29,7 @@ export const VERTEX_INTERACTIONS_MODELS = new Set([
   'gemini-4-neon-cyber-permissive',
   'gemini-3.7-flash',
   'gemini-3.5-flash',
+  'gemini-omni-1.2-flash',
   'gemini-omni-flash-preview',
   'gemini-omni-1.1-flash-preview',
 ]);

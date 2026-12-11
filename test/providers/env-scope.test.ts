@@ -698,6 +698,8 @@ describe('provider environment scopes', () => {
   });
 
   it.each([
+    'google:gemini-omni-1.2-flash',
+    'palm:interactions:gemini-omni-1.2-flash',
     'google:gemini-omni-flash-preview',
     'palm:interactions:gemini-omni-1.1-flash',
     'google:interactions:gemini-robotics-er-2-preview',

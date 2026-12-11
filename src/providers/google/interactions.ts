@@ -1,6 +1,7 @@
 import { storeBlob } from '../../blobs';
 import { fetchWithCache } from '../../cache';
 import logger from '../../logger';
+import { toDataUri } from '../../util/dataUrl';
 import { fetchWithTimeout } from '../../util/fetch/index';
 import { getNunjucksEngine } from '../../util/templates';
 import { sleep } from '../../util/time';
@@ -873,6 +874,7 @@ export class GoogleInteractionsProvider implements ApiProvider {
       'gemini-omni-flash-preview',
       'gemini-omni-1.1-flash',
       'gemini-omni-1.1-flash-preview',
+      'gemini-omni-1.2-flash',
     ].includes(capabilityModel);
     // Video requests normalize passthrough stream and background flags to synchronous mode.
     if (
@@ -938,7 +940,8 @@ export class GoogleInteractionsProvider implements ApiProvider {
         )
       : false;
     const hasMcpTools = !toolsDisabled && config.mcp?.enabled === true;
-    if (config.vertexai && isVideoModel && previousInteractionId) {
+    const isOmni12 = capabilityModel === 'gemini-omni-1.2-flash';
+    if (config.vertexai && isVideoModel && !isOmni12 && previousInteractionId) {
       return {
         error:
           'Gemini Omni on Vertex AI does not support previousInteractionId. Use the Google AI Studio route for conversational video editing.',
@@ -1228,7 +1231,8 @@ export class GoogleInteractionsProvider implements ApiProvider {
       promptPassthrough.store ??
       promptConfig?.store ??
       providerPassthrough.store ??
-      this.config.store;
+      this.config.store ??
+      (isOmni12 ? false : undefined);
     const providerSafetySettings =
       providerPassthrough.safety_settings ??
       (this.config.safetySettings
@@ -1663,22 +1667,33 @@ export class GoogleInteractionsProvider implements ApiProvider {
         return { error: `Failed to download Gemini interaction video: ${String(err)}` };
       }
     }
+    // An in-memory evaluation has a correlation ID but no row to own a blob.
+    // Keep the video in the result without writing bytes or a database reference.
+    let inlineUrl: string | undefined;
     if (videoBuffer) {
       signal?.throwIfAborted();
-      try {
-        ({ ref: blobRef } = await storeBlob(videoBuffer, video.mime_type || 'video/mp4', {
-          evalId: context?.evaluationId,
-          kind: 'video',
-          location: 'response.video',
-          promptIdx: context?.promptIdx,
-          testIdx: context?.testIdx,
-        }));
-      } catch (err) {
-        return { error: `Failed to store Gemini interaction video: ${String(err)}` };
+      if (context?.evaluationPersisted === false) {
+        const mime =
+          video.mime_type && /^video\/[\w.+-]+$/i.test(video.mime_type)
+            ? video.mime_type
+            : 'video/mp4';
+        inlineUrl = toDataUri(mime, videoBuffer.toString('base64'));
+      } else {
+        try {
+          ({ ref: blobRef } = await storeBlob(videoBuffer, video.mime_type || 'video/mp4', {
+            evalId: context?.evaluationId,
+            kind: 'video',
+            location: 'response.video',
+            promptIdx: context?.promptIdx,
+            testIdx: context?.testIdx,
+          }));
+        } catch (err) {
+          return { error: `Failed to store Gemini interaction video: ${String(err)}` };
+        }
       }
     }
 
-    const videoUrl = blobRef?.uri ?? video.uri;
+    const videoUrl = inlineUrl ?? blobRef?.uri ?? video.uri;
     const sanitizedPrompt = prompt
       .replace(/\r?\n|\r/g, ' ')
       .replace(/\[/g, '(')
@@ -1686,7 +1701,9 @@ export class GoogleInteractionsProvider implements ApiProvider {
       .slice(0, 50);
 
     return {
-      output: text || `[Video: ${sanitizedPrompt}](${videoUrl})`,
+      output:
+        text ||
+        (inlineUrl ? `[Video: ${sanitizedPrompt}]` : `[Video: ${sanitizedPrompt}](${videoUrl})`),
       cached,
       tokenUsage,
       cost,

@@ -31,6 +31,7 @@ useVideoStore();
 const robotics = 'gemini-robotics-er-2-preview';
 const preview = 'gemini-omni-flash-preview';
 const stable = 'gemini-omni-1.1-flash';
+const omni12 = 'gemini-omni-1.2-flash';
 const studio = 'https://generativelanguage.googleapis.com/v1beta/interactions';
 const express = 'https://aiplatform.googleapis.com/v1beta1/interactions';
 const revision = '2026-05-20';
@@ -74,10 +75,12 @@ describe('model selection and pricing', () => {
   it.each([
     [preview, undefined],
     [stable, undefined],
+    [omni12, undefined],
     [robotics, preview],
   ] as const)(
     'sends the native video request and prices the latest %s result',
     async (selector, override) => {
+      vi.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 10, 15));
       const model = override ?? selector;
       const target = await loadApiProvider('google:' + selector, {
         options: {
@@ -172,9 +175,80 @@ describe('model selection and pricing', () => {
         numRequests: 1,
         completionDetails: { reasoning: 20 },
       });
-      expect(result.cost).toBeCloseTo(0.00998, 12);
+      expect(result.cost).toBeCloseTo(model === omni12 ? 0.00723 : 0.00998, 12);
     },
   );
+
+  it.each(['google:', 'vertex:', 'vertex:interactions:'])(
+    'keeps %s Omni 1.2 stateless by default',
+    async (prefix) => {
+      const vertex = prefix.startsWith('vertex');
+      const format = { type: 'video', duration: '3s', resolution: '360p' };
+      const target = await loadApiProvider(prefix + omni12, {
+        options: {
+          config: { apiKey: key, passthrough: { response_format: vertex ? [format] : format } },
+        },
+      });
+      reply({
+        ...complete(output(video)),
+        usage: {
+          total_input_tokens: 18,
+          total_output_tokens: 5793,
+          total_thought_tokens: 427,
+          output_tokens_by_modality: [{ modality: 'video', tokens: 5793 }],
+        },
+      });
+      const result = await target.callApi('Generate a three-second clip');
+      expectApiKey(vertex ? express : studio, key);
+      expect(await body()).toMatchObject({
+        model: omni12,
+        store: false,
+        response_format: vertex ? [format] : format,
+      });
+      expect(result.cost).toBeCloseTo(0.073386, 12);
+    },
+  );
+
+  it('returns Omni video inline for --no-write without creating a blob or referencing an unsaved eval', async () => {
+    reply(complete(output(video)));
+    const result = await provider(omni12).callApi('Draw', {
+      ...context({}),
+      evaluationId: 'not-in-the-database',
+      evaluationPersisted: false,
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.output).toBe('[Video: Draw]');
+    expect(result.video?.url).toBe('data:video/webm;base64,AP9BgA==');
+    expect(result.video?.blobRef).toBeUndefined();
+    await expectNoAssets();
+  });
+
+  it('sends a stateful Vertex Omni 1.2 upscale using the preceding interaction', async () => {
+    const response_format = [{ type: 'video', resolution: '1080p' }];
+    const generation_config = { video_config: { task: 'upscale' } };
+    const target = await loadApiProvider('vertex:' + omni12, {
+      options: { config: { projectId: 'owner', store: true } },
+    });
+    reply(complete(output(video)));
+    const result = await target.callApi(
+      'Upsample video.',
+      context({
+        previousInteractionId: 'turn-1',
+        passthrough: { response_format, generation_config },
+      }),
+    );
+    expectOAuth(
+      'https://aiplatform.googleapis.com/v1beta1/projects/owner/locations/global/interactions',
+    );
+    expect(await body()).toMatchObject({
+      model: omni12,
+      store: true,
+      previous_interaction_id: 'turn-1',
+      response_format,
+      generation_config,
+    });
+    expect(result.metadata?.interactionId).toBe('turn-2');
+  });
 
   const sampling = { temperature: 0, topP: 0.7 };
   const vertexModel = 'gemini-omni-1.1-flash-preview';

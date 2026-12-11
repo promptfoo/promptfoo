@@ -10,6 +10,7 @@ export const GEMINI_ROBOTICS_STANDARD_MODEL = 'gemini-robotics-er-2-preview';
 
 // Bare google:<model> IDs for these models default to the native Interactions API.
 export const NATIVE_GOOGLE_INTERACTIONS_MODELS = new Set([
+  'gemini-omni-1.2-flash',
   'gemini-omni-flash-preview',
   'gemini-omni-1.1-flash',
   'gemini-3.5-transcribe',
