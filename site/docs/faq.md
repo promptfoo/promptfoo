@@ -57,11 +57,7 @@ By default, eval results are stored locally. Inputs and outputs may leave your m
 
 ### Do you collect any PII?
 
-We do not collect PII through product analytics. The email or user identifier associated with your local Promptfoo environment may be sent to the relevant Promptfoo-operated endpoint when you sign in to Promptfoo Cloud, share evals, invoke a Cloud-backed feature, or set `PROMPTFOO_DISABLE_TELEMETRY` (which records a one-time opt-out acknowledgment so opt-out usage can be measured). See the [security policy](https://github.com/promptfoo/promptfoo/blob/main/SECURITY.md) for the full list of Cloud-backed features and the data each one sends.
-
-### Why do I still see one request after setting `PROMPTFOO_DISABLE_TELEMETRY`?
-
-When the CLI or local server first records an event with telemetry disabled, it can send an opt-out acknowledgment to `r.promptfoo.app` once per process. Account, update, and other hosted requests have separate controls.
+When CLI or backend product analytics are enabled, telemetry events include your local Promptfoo user ID and, if configured, your email address. Signing in to Promptfoo Cloud, sharing evals, and using Cloud-backed features can also send account identifiers to Promptfoo-operated endpoints. See the [security policy](https://github.com/promptfoo/promptfoo/blob/main/SECURITY.md) for the full list of Cloud-backed features and the data each one sends.
 
 ### How do I disable telemetry in the Web UI?
 

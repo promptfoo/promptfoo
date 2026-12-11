@@ -149,20 +149,16 @@ it('initializes direct instances eagerly and supports a deferred identity', asyn
   ]);
 });
 
-it('sends only the one-time disabled notification on opt-out', async () => {
+it.each(['1', 'true'])('sends no telemetry with PROMPTFOO_DISABLE_TELEMETRY=%s', async (value) => {
   const load = vi.spyOn(Module.prototype, 'require');
-  vi.stubEnv('PROMPTFOO_DISABLE_TELEMETRY', '1');
-  const { default: telemetry } = await import('../src/telemetry');
+  vi.stubEnv('PROMPTFOO_DISABLE_TELEMETRY', value);
+  const { default: telemetry, Telemetry } = await import('../src/telemetry');
+  new Telemetry().record('eval_ran', { value: 'private-marker' });
   telemetry.record('eval_ran', { value: 'private-marker' });
   telemetry.record('command_used', { name: 'private-marker' });
   await telemetry.shutdown();
   expect(load).not.toHaveBeenCalledWith('posthog-node');
-  expect(request).toHaveBeenCalledOnce();
-  const payloads = jsonPosts(report);
-  expect(payloads).toMatchObject([
-    { event: 'feature_used', meta: { feature: 'telemetry disabled' } },
-  ]);
-  expect(JSON.stringify(payloads)).not.toContain('private-marker');
+  expect(request).not.toHaveBeenCalled();
 });
 
 it('keeps the SDK unloaded during testing and unused shutdown, allowing later use', async () => {
