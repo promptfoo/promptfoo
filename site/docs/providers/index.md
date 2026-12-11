@@ -205,21 +205,7 @@ To run a test against a subset of your providers, copy their IDs or labels into 
 
 ### Overriding Pricing
 
-For providers with built-in token pricing, you can override promptfoo's cost estimates in
-`config`:
-
-```yaml
-providers:
-  - id: openai:gpt-4o
-    config:
-      inputCost: 0.0000025
-      outputCost: 0.00001
-```
-
-Use `inputCost` and `outputCost` when a provider charges different prompt and completion
-rates. The legacy `cost` option remains a shared fallback that applies the same value to
-both directions. OpenAI audio-capable models also support `audioInputCost` and
-`audioOutputCost`, with `audioCost` as the shared fallback.
+To override a provider's cost estimate, set `config.inputCost` and `config.outputCost` in USD per token. Use `config.cost` for a single rate. OpenAI audio models also accept `audioInputCost` and `audioOutputCost`, with `audioCost` as the shared fallback.
 
 ## Custom Integrations
 

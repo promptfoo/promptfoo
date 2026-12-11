@@ -196,7 +196,7 @@ Rubrics, `levels`, `instructions`, and label descriptions can be strings, object
 
 Responses are cached like those of other providers; use `--no-cache` to force fresh calls. Promptfoo backs off and retries `429 Too Many Requests` and `529 Overloaded` responses, honoring `Retry-After`.
 
-When Jev is the provider under test, Promptfoo reports cost for `jev-1.13.0` at TypeSafe's [published price](https://docs.typesafe.ai/models) of $0.042 per million input tokens. Output tokens are free.
+When Jev is the provider under test, Promptfoo estimates `jev-1.13.0` costs from input usage and [TypeSafe's published pricing](https://docs.typesafe.ai/models).
 
 ## Limitations
 

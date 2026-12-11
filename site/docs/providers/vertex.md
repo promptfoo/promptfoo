@@ -16,7 +16,7 @@ Use `vertex:` for the supported Vertex inference paths listed below. Use `google
 
 For Gemini speech generation, use `vertex:gemini-3.8-flash-tts` or `vertex:gemini-3.8-flash-lite-tts` with `config.region: global`. These models use `generateContent` (or `streamGenerateContent` with `streaming: true`) and return audio in `providerResponse.audio`. See [speech configuration](/docs/providers/google#text-to-speech) for single- and two-speaker voices. System instructions are unsupported; put delivery instructions in `speechMetadata.style`. They are [Preview on Vertex](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/3-8-flash-tts); check project access before use.
 
-TTS cost estimates include the [published promotional credits](https://cloud.google.com/gemini-enterprise-agent-platform/generative-ai/pricing) through December 31, 2026, followed by the standard rates.
+See [Vertex AI pricing](https://cloud.google.com/gemini-enterprise-agent-platform/generative-ai/pricing) for current TTS charges.
 
 ### OpenAI Models (Private Preview)
 
@@ -58,15 +58,15 @@ Promptfoo can replay independent shorthand interactions from its local cache acr
 
 **Gemini 4:**
 
-- `vertex:gemini-4-carbon` - Strongest Gemini 4 reasoning model for complex software engineering, scientific reasoning, and cybersecurity defense ($4/1M input, $20/1M output on the global endpoint)
-- `vertex:gemini-4-carbon-cyber-permissive` - Allowlisted Fairwind variant of Carbon for cyber defense ($4/1M input, $20/1M output on the global endpoint)
-- `vertex:gemini-4-neon` - Frontier Gemini 4 model with fast end-to-end task completion for software engineering, knowledge work, and science workflows ($3/1M input, $15/1M output on the global endpoint)
-- `vertex:gemini-4-neon-cyber-permissive` - Allowlisted Fairwind variant of Neon for cyber defense ($3/1M input, $15/1M output on the global endpoint)
-- `vertex:gemini-4-hydrogen` - Fast Gemini 4 model for everyday coding, agentic workflows, multimodal analysis, and tool use ($1.50/1M input, $7.50/1M output on the global endpoint)
-- `vertex:gemini-4-argon` - Efficient Gemini 4 reasoning model for complex coding, knowledge work, and agentic workflows ($4/1M input, $20/1M output on the global endpoint)
-- `vertex:gemini-4-argon-cyber-permissive` - Allowlisted Fairwind variant of Argon for cyber defense ($4/1M input, $20/1M output on the global endpoint)
+- `vertex:gemini-4-carbon` - Strongest Gemini 4 reasoning model for complex software engineering, scientific reasoning, and cybersecurity defense
+- `vertex:gemini-4-carbon-cyber-permissive` - Allowlisted Fairwind variant of Carbon for cyber defense
+- `vertex:gemini-4-neon` - Frontier Gemini 4 model with fast end-to-end task completion for software engineering, knowledge work, and science workflows
+- `vertex:gemini-4-neon-cyber-permissive` - Allowlisted Fairwind variant of Neon for cyber defense
+- `vertex:gemini-4-hydrogen` - Fast Gemini 4 model for everyday coding, agentic workflows, multimodal analysis, and tool use
+- `vertex:gemini-4-argon` - Efficient Gemini 4 reasoning model for complex coding, knowledge work, and agentic workflows
+- `vertex:gemini-4-argon-cyber-permissive` - Allowlisted Fairwind variant of Argon for cyber defense
 
-[Gemini 4 Carbon](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/4-carbon), [Gemini 4 Neon](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/4-neon), [Gemini 4 Hydrogen](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/4-hydrogen), and [Gemini 4 Argon](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/4-argon) are available on the `global` endpoint, which promptfoo uses by default, and on the `us` and `eu` multi-regions. Regional endpoints such as `us-central1` do not serve Gemini 4 models. On [Vertex](https://cloud.google.com/gemini-enterprise-agent-platform/generative-ai/pricing), Carbon and Argon cost $4/1M input and $20/1M output on the global endpoint. The `us` and `eu` multi-regions add 10%, Priority requests cost 1.8 times the standard rate, and Batch requests cost half. Promptfoo includes the multi-region premium and service tier in cost estimates, and prices Flex requests at the Batch rate.
+[Gemini 4 Carbon](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/4-carbon), [Gemini 4 Neon](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/4-neon), [Gemini 4 Hydrogen](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/4-hydrogen), and [Gemini 4 Argon](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/4-argon) are available on the `global` endpoint, which promptfoo uses by default, and on the `us` and `eu` multi-regions. Regional endpoints such as `us-central1` do not serve Gemini 4 models.
 
 Vertex returns a 400 error for penalties, `MINIMAL` thinking, and any `thinkingBudget`, including `0`. See [Gemini 4](/docs/providers/google#gemini-4) for thinking levels and the parameters promptfoo removes or rejects on both APIs. Explicit context caching is not supported. For Carbon and Argon, Google documents a 32,768-token output limit for non-streaming requests and 65,536 tokens for streaming requests, so set `streaming: true` for longer responses. A Neon or Hydrogen response can contain up to 65,536 output tokens either way.
 
@@ -84,28 +84,20 @@ Google's Fairwind Program requires separate approval for each cyber model. [Neon
 
 **Gemini 3.8:**
 
-- `vertex:gemini-3.8-flash` - Latest Gemini Flash model for coding and agentic workflows ($0.75/1M input, $3.75/1M output through December 31, 2026)
+- `vertex:gemini-3.8-flash` - Latest Gemini Flash model for coding and agentic workflows
 
 **Gemini 3.7:**
 
-- `vertex:gemini-3.7-flash` - Previous-generation Gemini Flash model for coding, multimodal reasoning, and agentic workflows ($0.75/1M input, $3.75/1M output through December 31, 2026)
+- `vertex:gemini-3.7-flash` - Previous-generation Gemini Flash model for coding, multimodal reasoning, and agentic workflows
 
 **Gemini 3.6:**
 
-- `vertex:gemini-3.6-flash` - Previous-generation Gemini Flash model for coding and agentic tasks ($0.75/1M input, $3.75/1M output through December 31, 2026)
+- `vertex:gemini-3.6-flash` - Previous-generation Gemini Flash model for coding and agentic tasks
 
 **Gemini 3.5:**
 
-- `vertex:gemini-3.5-flash` - Gemini 3.5 Flash for agentic and coding tasks ($1.50/1M input, $9/1M output)
-- `vertex:gemini-3.5-flash-lite` - Low-latency Gemini 3.5 model for high-volume agentic tasks ($0.30/1M input, $2.50/1M output on the global endpoint)
-
-For the lowest token prices, choose `config.region: global` for Gemini 3.8 Flash,
-3.7 Flash, 3.6 Flash, and 3.5 Flash-Lite. The optional `us` and `eu` multi-regions
-carry a 10% premium for Gemini 3.8 Flash,
-3.7 Flash, 3.6 Flash, 3.5 Flash, and 3.5 Flash-Lite. Promptfoo includes this
-premium in cost calculations. Gemini 3.8 Flash, 3.7 Flash, and 3.6 Flash introductory pricing
-ends December 31, 2026; their published standard rates are $1.50/1M input and
-$7.50/1M output starting January 1, 2027.
+- `vertex:gemini-3.5-flash` - Gemini 3.5 Flash for agentic and coding tasks
+- `vertex:gemini-3.5-flash-lite` - Low-latency Gemini 3.5 model for high-volume agentic tasks
 
 These models ignore the deprecated `temperature`, `topP`, and `topK` sampling
 controls, which promptfoo removes automatically. Configure reasoning with
@@ -114,13 +106,13 @@ controls, which promptfoo removes automatically. Configure reasoning with
 
 **Gemini 3.1:**
 
-- `vertex:gemini-3.1-pro-preview` - Improved reasoning and performance ($2/1M input, $12/1M output; $4/$18 above 200K)
-- `vertex:gemini-3.1-pro-preview-customtools` - Custom-tools variant with the same pricing as Gemini 3.1 Pro
-- `vertex:gemini-3.1-flash-lite` - GA cost-efficient model optimized for high-volume agentic tasks ($0.25/1M text/image/video input, $1.50/1M output on the global endpoint; non-global endpoints add 10%)
+- `vertex:gemini-3.1-pro-preview` - Improved reasoning and performance
+- `vertex:gemini-3.1-pro-preview-customtools` - Custom-tools variant
+- `vertex:gemini-3.1-flash-lite` - GA cost-efficient model optimized for high-volume agentic tasks
 
 **Gemini 3.0 (Preview):**
 
-- `vertex:gemini-3-flash-preview` - Frontier intelligence with Pro-grade reasoning at Flash-level speed, thinking, and grounding ($0.50/1M input, $3/1M output)
+- `vertex:gemini-3-flash-preview` - Frontier intelligence with Pro-grade reasoning at Flash-level speed, thinking, and grounding
 
 Promptfoo defaults the Gemini 4 and Gemini 3 models above to the `global` endpoint. An explicit `config.region`,
 `GOOGLE_CLOUD_LOCATION`, or `VERTEX_REGION` still takes precedence. Check each model's
@@ -156,9 +148,9 @@ Use `vertex:<model-id>` with the ID published for Google-managed Claude. Copy da
 
 **Claude 5:**
 
-- `vertex:claude-fable-5-2` - Claude Fable 5.2 with always-on adaptive thinking, $8/$40 per MTok, and $0.20/MTok cache reads
+- `vertex:claude-fable-5-2` - Claude Fable 5.2 with always-on adaptive thinking
 - `vertex:claude-mythos-5-2` - Claude Mythos 5.2 (provider approval required)
-- `vertex:claude-fable-5-1` - Claude Fable 5.1 with always-on adaptive thinking and $0.25/MTok cache reads
+- `vertex:claude-fable-5-1` - Claude Fable 5.1 with always-on adaptive thinking
 - `vertex:claude-mythos-5-1` - Claude Mythos 5.1 (provider approval required)
 - `vertex:claude-fable-5` - Claude Fable 5 with a 1M-token context window and always-on adaptive thinking
 
@@ -167,11 +159,7 @@ Claude models, including Fable/Mythos 5, Opus 5.5, Sonnet 5.5, Opus 5, Sonnet 5,
 For the other Claude models it applies the rules the Anthropic API enforces, with a warning: no
 `temperature` alongside `top_p`, and with extended thinking no `temperature` or `top_k` and a `top_p`
 of at least 0.95.
-Regional and multi-region Vertex endpoints carry a
-[10% price premium](https://cloud.google.com/blog/products/ai-machine-learning/global-endpoint-for-claude-models-generally-available-on-vertex-ai)
-over the global endpoint for Claude 4.5 and later models (Sonnet 4.5+, Haiku 4.5,
-Opus 4.5+, and the Claude 5 models including Sonnet 5); promptfoo includes that
-premium in cost calculations unless `config.region` is `global`.
+For Claude 4.5 and later, Promptfoo uses `config.region` when estimating costs.
 
 Some Claude models require provider data sharing in addition to Model Garden access. If a request returns a 403 asking for `PublisherModelConfig.data_sharing_enabled_provider`, review the terms on the model card and enable sharing for that model in your project. For example, for Fable 5:
 
@@ -191,7 +179,7 @@ The `claude-mythos-5`, `claude-mythos-5-1`, and `claude-mythos-5-2` IDs require 
 
 **Claude Opus 5.5:**
 
-- `vertex:claude-opus-5-5` - Claude Opus 5.5, priced at $4 / $20 per million input / output tokens, with a 1M-token context window. Use `config.region: global` for the global endpoint. Thinking is always on: promptfoo removes `thinking: { type: 'disabled' }` and turns manual thinking budgets into adaptive thinking. When `effort` is unset, the API uses `medium` instead of `high`.
+- `vertex:claude-opus-5-5` - Claude Opus 5.5 with a 1M-token context window. Use `config.region: global` for the global endpoint. Thinking is always on: promptfoo removes `thinking: { type: 'disabled' }` and turns manual thinking budgets into adaptive thinking. When `effort` is unset, the API uses `medium` instead of `high`.
 
 **Claude Opus 5:**
 
@@ -199,11 +187,11 @@ The `claude-mythos-5`, `claude-mythos-5-1`, and `claude-mythos-5-2` IDs require 
 
 **Claude Sonnet 5.5:**
 
-- `vertex:claude-sonnet-5-5` - Claude Sonnet 5.5, priced at $2 / $10 per million input / output tokens, with a 1M-token context window. Use `config.region: global` for the global endpoint. Thinking is on by default and `thinking: { type: 'disabled' }` is rejected, so promptfoo sends `thinking: { type: 'between_tools' }` instead (no up-front thinking, accepted at `effort` `high` or below) and turns manual thinking budgets into adaptive thinking.
+- `vertex:claude-sonnet-5-5` - Claude Sonnet 5.5 with a 1M-token context window. Use `config.region: global` for the global endpoint. Thinking is on by default and `thinking: { type: 'disabled' }` is rejected, so promptfoo sends `thinking: { type: 'between_tools' }` instead (no up-front thinking, accepted at `effort` `high` or below) and turns manual thinking budgets into adaptive thinking.
 
 **Claude Haiku 5.5:**
 
-- `vertex:claude-haiku-5-5` - Claude Haiku 5.5, with a 1M-token context window. Promptfoo estimates its cost at Anthropic's rates: $0.10 / $0.50 per million input / output tokens, or $0.50 / $2.50 for the whole request when the prompt, cache reads and writes included, is over 100K tokens. Thinking is on by default and can be disabled only at `effort` `high` or below. When `effort` is unset, the API uses `medium`.
+- `vertex:claude-haiku-5-5` - Claude Haiku 5.5, with a 1M-token context window. Thinking is on by default and can be disabled only at `effort` `high` or below. When `effort` is unset, the API uses `medium`.
 
 **Claude Sonnet 5:**
 
@@ -599,7 +587,7 @@ region supported by your model. Voice dialogue on Vertex Live and prediction-bas
 Different models are available in different regions. Common regions include:
 
 - `global` - Default for Gemini 4 and Gemini 3 chat models with either OAuth or API-key authentication. Supported by Gemini 4 Carbon, 4 Neon, 4 Hydrogen, 4 Argon, 3.8 Flash, 3.7 Flash, 3.6 Flash, and 3.5 Flash-Lite
-- `us`, `eu` - Multi-region endpoints supported by the same models (10% pricing premium)
+- `us`, `eu` - Multi-region endpoints supported by the same models
 - `us-central1` - Default for prediction-based text embeddings and Vertex Live voice dialogue; model availability varies
 - `us-east4` - Additional capacity
 - `us-east5` - Claude models available
@@ -1186,16 +1174,7 @@ providers:
           thinkingLevel: MINIMAL
 ```
 
-| Model                        | Tier       | Input / 1M | Output and reasoning / 1M | Cached input / 1M |
-| ---------------------------- | ---------- | ---------: | ------------------------: | ----------------: |
-| Gemini 3.8 / 3.7 / 3.6 Flash | Standard   |      $0.75 |                     $3.75 |            $0.075 |
-| Gemini 3.8 / 3.7 / 3.6 Flash | Flex/Batch |     $0.375 |                    $1.875 |           $0.0375 |
-| Gemini 3.8 / 3.7 / 3.6 Flash | Priority   |      $1.35 |                     $6.75 |            $0.135 |
-| Gemini 3.5 Flash-Lite        | Standard   |      $0.30 |                     $2.50 |             $0.03 |
-| Gemini 3.5 Flash-Lite        | Flex/Batch |      $0.15 |                     $1.25 |            $0.015 |
-| Gemini 3.5 Flash-Lite        | Priority   |      $0.54 |                     $4.50 |            $0.054 |
-
-Gemini 3.8, 3.7, and 3.6 Flash rates above include introductory pricing through December 31, 2026; those rates double on January 1, 2027. Promptfoo applies that scheduled change automatically. All rates above are for `global`; multiply them by 1.1 for `us` or `eu`. Cache-storage and grounding-query charges are separate. See [Vertex AI pricing](https://cloud.google.com/vertex-ai/generative-ai/pricing).
+See [Vertex AI pricing](https://cloud.google.com/vertex-ai/generative-ai/pricing) for current charges.
 
 Promptfoo can reference an existing explicit Vertex cache with `passthrough`; cache creation and lifecycle management remain outside the provider:
 
