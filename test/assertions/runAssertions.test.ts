@@ -266,3 +266,90 @@ describe('runAssertions with PROMPTFOO_ASSERTIONS_MAX_CONCURRENCY', () => {
     expect(await peakConcurrency()).toBe(1);
   });
 });
+
+import * as generation from '../../src/redteam/remoteGeneration';
+import * as remoteGrading from '../../src/remoteGrading';
+
+it.each([
+  { type: 'similar', refs: ['far', 'near', 'unused'], pass: true, score: 1 },
+  { type: 'similar', refs: ['far', 'closer'], pass: false, score: 0.5 },
+  { type: 'not-similar', refs: ['far', 'near', 'unused'], pass: false, score: 0 },
+  { type: 'not-similar', refs: ['far', 'closer'], pass: true, score: 0.5 },
+] as const)(
+  'counts all evaluated comparisons for $type (pass=$pass)',
+  async ({ type, refs, pass, score }) => {
+    const callSimilarityApi = vi.fn(async (reference: string) => ({
+      similarity: reference === 'near' ? 1 : reference === 'closer' ? 0.5 : 0,
+      tokenUsage:
+        reference === 'far'
+          ? { total: 3, prompt: 3, numRequests: 1 }
+          : { total: 5, prompt: 5, cached: 2, numRequests: 1 },
+    }));
+    const provider = Object.assign(createMockProvider(), { callSimilarityApi });
+    const result = await runAssertions({
+      prompt: 'Some prompt',
+      provider,
+      test: {
+        options: { provider },
+        assert: [{ type, value: [...refs] }],
+      },
+      providerResponse: { output: 'output' },
+    });
+
+    expect(callSimilarityApi.mock.calls.map(([reference]) => reference)).toEqual(refs.slice(0, 2));
+    const tokensUsed = { total: 8, prompt: 8, cached: 2, numRequests: 2 };
+    expect(result).toMatchObject({ pass, score, tokensUsed });
+    expect(result.componentResults?.[0]).toMatchObject({ tokensUsed });
+  },
+);
+
+it.each([
+  { firstCached: false, secondCached: true, cachedTotal: 5, incurredTotal: 3 },
+  { firstCached: true, secondCached: false, cachedTotal: 3, incurredTotal: 5 },
+  { firstCached: true, secondCached: true, cachedTotal: 8, incurredTotal: 0 },
+])(
+  'preserves usage when the first comparison is cached=$firstCached and the second cached=$secondCached',
+  async ({ firstCached, secondCached, cachedTotal, incurredTotal }) => {
+    const makeGrade = (pass: boolean, total: number, cached: boolean) => ({
+      pass,
+      score: pass ? 1 : 0,
+      reason: 'remote result',
+      tokensUsed: cached
+        ? { total: 0, cached: total, numRequests: 0 }
+        : { total, prompt: total, numRequests: 1 },
+      metadata: cached ? { cachedResponse: true } : undefined,
+    });
+    const previousConfig = cliState.config;
+    cliState.config = { redteam: {} };
+    const remote = vi.spyOn(generation, 'shouldGenerateRemote').mockReturnValue(true);
+    const grade = vi
+      .spyOn(remoteGrading, 'doRemoteGrading')
+      .mockResolvedValueOnce(makeGrade(false, 3, firstCached))
+      .mockResolvedValueOnce(makeGrade(true, 5, secondCached));
+
+    try {
+      const result = await runAssertions({
+        prompt: 'Some prompt',
+        provider: createMockProvider(),
+        test: { assert: [{ type: 'similar', value: ['far', 'match', 'unused'] }] },
+        providerResponse: { output: 'output' },
+      });
+      expect(grade).toHaveBeenCalledTimes(2);
+      const tokensUsed = {
+        total: 8,
+        cached: cachedTotal,
+        numRequests: 2,
+        incurredTokenUsage: { total: incurredTotal, numRequests: incurredTotal > 0 ? 1 : 0 },
+      };
+      expect(result).toMatchObject({ pass: true, score: 1, tokensUsed });
+      expect(result.componentResults?.[0]).toMatchObject({ tokensUsed });
+      expect(result.componentResults?.[0].metadata?.cachedResponse).toBe(
+        firstCached && secondCached ? true : undefined,
+      );
+    } finally {
+      cliState.config = previousConfig;
+      remote.mockRestore();
+      grade.mockRestore();
+    }
+  },
+);
