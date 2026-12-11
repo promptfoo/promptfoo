@@ -1,6 +1,6 @@
 import logger from '../logger';
 import { MULTI_INPUT_VAR } from '../redteam/constants';
-import { getGraderById } from '../redteam/graders';
+import { GRADERS, getGraderById } from '../redteam/graders';
 import {
   getGradingAssertionHash,
   getGradingInputHash,
@@ -23,6 +23,9 @@ import type {
   GradingResult,
   ProviderResponse,
 } from '../types/index';
+
+// Only the built-in labels are safe telemetry categories, not arbitrary IDs added at runtime.
+export const BUILT_IN_GRADER_IDS = Object.freeze(Object.keys(GRADERS));
 
 /**
  * Analyzes grader errors in the redteam history.
