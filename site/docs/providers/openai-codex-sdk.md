@@ -266,7 +266,7 @@ Select a model available to your account and sign-in method. See [installation](
 providers:
   - id: openai:codex-sdk
     config:
-      model: gpt-6.2-sol
+      model: gpt-6.3-astra
       model_reasoning_effort: max
 ```
 

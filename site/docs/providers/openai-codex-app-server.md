@@ -15,7 +15,7 @@ For CI and straightforward automation, prefer the [OpenAI Codex SDK provider](./
 ```yaml
 providers:
   - openai:codex-app-server
-  - openai:codex-app-server:gpt-6.2-astra
+  - openai:codex-app-server:gpt-6.3-astra
   - openai:codex-app-server:gpt-6.2-sol
   - openai:codex-app-server:gpt-6-luna
   - openai:codex-desktop
@@ -24,7 +24,7 @@ providers:
 
 `openai:codex-desktop` is an alias for the same app-server protocol. Promptfoo starts its own `codex app-server` process; it does not attach to an already-running Codex Desktop app process.
 
-Use [Codex 0.169.1](https://github.com/openai/codex/releases/tag/rust-v0.169.1) or later for a bundled model catalog with GPT-6.2 Astra and Sol. Both support reasoning efforts from `low` through `ultra` in Codex.
+Use `gpt-6.3-astra` if it appears in your Codex model picker. Use [Codex 0.169.1](https://github.com/openai/codex/releases/tag/rust-v0.169.1) or later for a bundled model catalog with GPT-6.2 Astra and Sol. Both support reasoning efforts from `low` through `ultra` in Codex.
 
 For [GPT-6 Astra](/docs/providers/openai#gpt-6-astra), use Codex 0.153.1 or later and an account with Astra access. For [Sol and Luna](/docs/providers/openai#gpt-6-sol-and-luna), use [Codex 0.156.1 or later](https://github.com/openai/codex/releases/tag/rust-v0.156.1) and an account with access. This release bundles the model metadata used to select reasoning levels. Codex `ultra` is available for Sol, but not Luna; it is not a direct Responses API reasoning value.
 

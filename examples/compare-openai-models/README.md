@@ -1,6 +1,6 @@
 # compare-openai-models (OpenAI Model Comparison)
 
-This example compares `gpt-6-luna`, `gpt-6-sol`, and `gpt-6-astra` on riddles with the same `low` reasoning effort. Astra requires model access on your OpenAI account.
+Compare `gpt-6-luna`, `gpt-6-sol`, and `gpt-6.3-astra` on riddles at `low` reasoning effort. Your OpenAI account needs access to Astra.
 
 ## Usage
 

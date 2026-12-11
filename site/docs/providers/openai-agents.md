@@ -52,7 +52,7 @@ providers:
     config:
       agent:
         name: Customer Support Agent
-        model: gpt-6.2-sol
+        model: gpt-6.3-astra
         instructions: You are a helpful customer support agent.
       maxTurns: 10
 ```

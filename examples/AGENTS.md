@@ -56,7 +56,7 @@ Note: Quotes around `'{{env.VAR}}'` are required in YAML to prevent parsing issu
 
 Use current model identifiers (see `site/docs/providers/` for full list):
 
-- OpenAI: `openai:gpt-6-sol`, `openai:gpt-6-luna`, `openai:gpt-6-astra`
+- OpenAI: `openai:gpt-6-sol`, `openai:gpt-6-luna`, `openai:gpt-6.3-astra`
 - Anthropic: `anthropic:messages:claude-opus-5-5`, `anthropic:messages:claude-sonnet-5`, `anthropic:messages:claude-haiku-4-5-20251001`
   - Claude 4.7+ and the Claude 5 family reject `temperature`/`top_p`/`top_k` and `thinking.budget_tokens`. Use `effort` (`low`–`max`) and `thinking: { type: adaptive }` instead.
 - Google: `google:gemini-3.1-pro-preview`, `google:gemini-2.5-flash`

@@ -13,7 +13,7 @@ cd openai-responses
 
 ### Basic Responses API (`promptfooconfig.yaml`)
 
-Basic example showing how to use the Responses API with GPT-6 Sol, Luna, and Astra, plus a GPT-4.1 comparison model.
+Compare structured outputs from GPT-6 Sol, GPT-6 Luna, GPT-6.3 Astra, and GPT-4.1.
 
 ### External Response Format (`promptfooconfig.external-format.yaml`)
 
@@ -29,7 +29,7 @@ Uses `functionToolCallbacks` to run an `addNumbers` function locally when the mo
 
 ### Reasoning Models (`promptfooconfig.reasoning.yaml`)
 
-Compare GPT-6 Sol, Luna, and Astra using explicit reasoning effort settings.
+Compare reasoning effort across GPT-6 Sol, GPT-6 Luna, and GPT-6.3 Astra.
 
 ### GPT-5.1 (`promptfooconfig.gpt-5.1.yaml`)
 
@@ -56,9 +56,9 @@ Example comparing GPT-5.5 standard and pro models with different Responses API r
 
 Example comparing the Sol, Terra, and Luna tiers. The `gpt-5.6` alias routes to Sol. All tiers support `max` reasoning; Codex `ultra` is available for Sol and Terra rather than as a Responses API reasoning value.
 
-### GPT-6 Astra (`promptfooconfig.gpt-6-astra.yaml`)
+### GPT-6.3 Astra (`promptfooconfig.gpt-6-astra.yaml`)
 
-Example using Astra with Responses, `high` reasoning, and structured output. Requires an OpenAI account with Astra access. Astra supports `low`, `medium`, `high`, `xhigh`, and `max` reasoning; tool calling requires Responses. See the [provider documentation](https://www.promptfoo.dev/docs/providers/openai/#gpt-6-astra) for pricing and hosting availability.
+Use [GPT-6.3 Astra](https://www.promptfoo.dev/docs/providers/openai/#gpt-63-astra) with `high` reasoning effort and structured output to choose a shipping option. Tool calling requires Responses.
 
 ### Image Processing (`promptfooconfig.image.yaml`)
 
@@ -122,7 +122,7 @@ npx promptfoo@latest eval -c promptfooconfig.gpt-5.5.yaml --no-cache
 # GPT-5.6 example
 npx promptfoo@latest eval -c promptfooconfig.gpt-5.6.yaml --no-cache
 
-# GPT-6 Astra example
+# GPT-6.3 Astra example
 npx promptfoo@latest eval -c promptfooconfig.gpt-6-astra.yaml --no-cache
 
 # Image input example
@@ -139,7 +139,7 @@ npx promptfoo@latest eval -c promptfooconfig.prompt-cache.yaml --no-cache
 ## Prerequisites
 
 - OpenAI API key set in the `OPENAI_API_KEY` environment variable
-- Model access for every configured provider; the basic, function-calling, and reasoning examples include GPT-6 Astra
+- Model access for every configured provider; the basic, function-calling, and reasoning examples include GPT-6.3 Astra
 - For MCP examples: Access to remote MCP servers (some may require authentication)
 
 ## Notes
