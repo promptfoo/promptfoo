@@ -379,6 +379,8 @@ it.each([
   [openai, { type: 'image_generation' }],
   [openai, { type: 'local_shell' }],
   [openai, { type: 'apply_patch' }],
+  [openai, { type: 'clock' }],
+  [openai, { type: 'video_read', execution: 'server' }],
   [anthropic, { type: 'web_search_20250305', name: 'web_search' }],
   [anthropic, { type: 'web_fetch_20260309', name: 'web_fetch' }],
   [anthropic, { type: 'memory_20250818', name: 'memory' }],

@@ -1010,12 +1010,9 @@ providers:
       apiKey: '{{env.AWS_BEARER_TOKEN_BEDROCK}}'
 ```
 
-The `us.` profile keeps routing within its geography and adds the 10% regional premium;
-`global.` permits worldwide routing at the base rate. The Messages route uses
+The `us.` profile keeps requests within its geography. The `global.` profile permits worldwide routing. The Messages route uses
 `https://bedrock-runtime.<region>.amazonaws.com/anthropic` and accepts a Bedrock
 API key or generates one from AWS credentials. The Mythos models require provider approval.
-Fable and Mythos 5.2 cost $8 / $40 per million input / output tokens before the premium, 5.1
-costs $10 / $50, and cache reads cost 2.5% of the input rate.
 
 Fable 5.1 also supports Mantle in **GovCloud West**: use
 `bedrock:messages:anthropic.claude-fable-5-1` with `region: us-gov-west-1`.
@@ -1059,9 +1056,7 @@ aws bedrock put-account-data-retention --mode provider_data_share --region us-ea
 
 Both models use always-on adaptive thinking, so promptfoo omits sampling controls,
 converts manual thinking budgets (`thinking: { type: 'enabled', budget_tokens: N }`)
-to adaptive thinking, and omits `thinking: { type: 'disabled' }`. Regional and geo
-endpoints cost 10% more than the global endpoint; Promptfoo applies that premium when
-calculating costs.
+to adaptive thinking, and omits `thinking: { type: 'disabled' }`. Promptfoo accounts for the selected endpoint when estimating costs.
 
 ```yaml
 config:
@@ -1358,12 +1353,7 @@ using the AWS credential chain.
 
 :::note
 
-For Grok 4.6 Runtime inference profiles, promptfoo estimates standard costs using the
-[AWS model card](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-xai-grok-4-6.html):
-`us.` profiles cost $2.20 input / $6.60 output / $0.55 cached input per million tokens;
-`global.` profiles cost $2 / $6 / $0.50. Other service tiers and cache writes have no estimate.
-These rates do not establish whether an API route or region is available. Mantle paths do not
-currently estimate Grok 4.6 costs.
+Promptfoo estimates standard token costs for [Grok 4.6 Runtime inference profiles](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-xai-grok-4-6.html). Estimates exclude cache writes, other service tiers, and Mantle requests.
 
 :::
 
@@ -1392,10 +1382,7 @@ providers:
   `reasoning: { effort }`) and surfaces reasoning token counts in `tokenUsage`.
 - Grok accepts an explicit `temperature`. When you omit it, promptfoo does not inject the OpenAI
   provider default, so Bedrock uses Grok's model default instead.
-- Grok 4.3 has a **1-million-token context window**. Promptfoo estimates cost using AWS's
-  published Bedrock rates: $1.25 per 1M input tokens, $0.20 per 1M cached input tokens, and $2.50
-  per 1M output tokens. Cost remains unset for non-Standard service tiers because AWS does not
-  publish those rates.
+- Grok 4.3 has a **1-million-token context window**. Promptfoo estimates costs only for the Standard tier.
 
 :::
 
@@ -1450,8 +1437,7 @@ requires a supported US, India, or global inference profile on both Runtime APIs
 model IDs and foundation-model ARNs are rejected before transport. Kimi supports Priority
 and Flex on the US, India, and global profiles, including Converse and InvokeModel.
 For US/global Kimi K3 and [Grok 4.6](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-xai-grok-4-6.html)
-inference profiles, Runtime Chat and Responses cost estimates use Priority at 1.75× Standard
-and Flex at 0.5× Standard. Unpublished Grok cache-write rates remain unknown.
+inference profiles, Runtime Chat and Responses estimates account for Priority and Flex. Grok cache-write costs remain unknown.
 
 Runtime cost estimates for GPT-6.1 Sol US/global inference profiles include its published
 Ultrafast rates. To request Ultrafast through Responses, set `service_tier: ultrafast`; see
@@ -1881,6 +1867,10 @@ defaultTest:
 
 For InvokeModel and Converse, set `guardrailIdentifier` and `guardrailVersion` in the provider config. A prompt function can also return these fields and `trace` in its `config` to choose settings for a specific prompt. Empty or omitted fields inherit the provider settings. [Prompt functions with configuration](/docs/configuration/prompts#function-with-configuration)
 
+Bedrock's Messages, Chat Completions, and Responses adapters reject these SDK settings and `endpoint`. For a compatible HTTP proxy, use `apiBaseUrl`. To keep native guardrails and a Runtime endpoint, choose a Runtime model ID such as `bedrock:global.anthropic.claude-haiku-4-5-20251001-v1:0` or `bedrock:openai.gpt-oss-20b-1:0`.
+
+The bare Haiku 4.5 and GPT OSS 20B and 120B IDs require an explicit HTTP route or `apiBaseUrl` when the SDK uses `AWS_ENDPOINT_URL_BEDROCK_RUNTIME`, `AWS_ENDPOINT_URL`, or a shared AWS profile’s `endpoint_url`. If a shared AWS configuration or credentials file exists, install `@aws-sdk/client-bedrock-runtime` to check those settings or select the HTTP route explicitly.
+
 For example:
 
 ```yaml
@@ -1911,7 +1901,7 @@ tests:
       - type: guardrails
 ```
 
-An intervention can block, replace, or mask content. If the policy requires a hard block, also assert on the returned content or native assessment. Clean built-in Bedrock responses may omit `guardrails`, so a benign `guardrails` assertion can pass through the default-unflagged fallback without proving the configured guardrail ran.
+An intervention can block, replace, or mask content. If the policy requires a hard block, also assert on the returned content or native assessment. With a configured guardrail, InvokeModel requires an action of `INTERVENED` or `NONE`. Converse and ConverseStream require a stop reason. A missing result produces a provider error. An ordinary Converse stop can omit `guardrails` and needs no trace.
 
 Use `--no-cache` after editing a `DRAFT` guardrail, since its version string stays the same. Before relying on the assertion in CI, export a known intervention with `--no-cache -o output.json` and verify `response.guardrails`. See [Testing AWS Bedrock Guardrails](/docs/guides/testing-guardrails#testing-aws-bedrock-guardrails) for direct ApplyGuardrail testing and response semantics.
 

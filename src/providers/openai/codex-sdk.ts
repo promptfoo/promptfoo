@@ -680,6 +680,7 @@ export class OpenAICodexSDKProvider implements ApiProvider {
   private cleanupGeneration = 0;
 
   static OPENAI_MODELS = [
+    'gpt-6.3-astra',
     'gpt-6.2-astra',
     'gpt-6.2-sol',
     'gpt-6-astra',
