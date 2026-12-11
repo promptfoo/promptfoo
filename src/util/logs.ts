@@ -7,6 +7,14 @@ import { getEnvString } from '../envars';
 import logger from '../logger';
 import { getConfigDirectoryPath } from './config/manage';
 
+export function parseLogCount(value: string): number | undefined {
+  if (!/^\d+$/.test(value)) {
+    return undefined;
+  }
+  const count = Number(value);
+  return Number.isSafeInteger(count) && count > 0 ? count : undefined;
+}
+
 export interface LogFileInfo {
   name: string;
   path: string;
