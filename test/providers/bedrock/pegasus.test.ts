@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { getCache, isCacheEnabled } from '../../../src/cache';
+import { afterEach, aroundEach, describe, expect, it, vi } from 'vitest';
+import { withCacheEnabled } from '../../../src/cache';
 import {
   AwsBedrockCompletionProvider,
   BEDROCK_MODEL,
@@ -7,11 +7,8 @@ import {
 } from '../../../src/providers/bedrock/index';
 import { awsProviderFactories } from '../../../src/providers/families/aws';
 
-vi.mock('../../../src/cache', async (importOriginal) => ({
-  ...(await importOriginal()),
-  getCache: vi.fn(),
-  isCacheEnabled: vi.fn(),
-}));
+aroundEach((run) => withCacheEnabled(false, run));
+afterEach(() => vi.restoreAllMocks());
 
 const factory = awsProviderFactories.find((candidate) => candidate.test('bedrock:'))!;
 const PROFILE = 'us.twelvelabs.pegasus-1-5-v1:0';
@@ -30,13 +27,6 @@ function context(vars: Record<string, string>) {
 }
 
 describe('TwelveLabs Pegasus 1.5 on Bedrock InvokeModel', () => {
-  beforeEach(() => {
-    vi.resetAllMocks();
-    vi.restoreAllMocks();
-    vi.mocked(isCacheEnabled).mockReturnValue(false);
-    vi.mocked(getCache).mockResolvedValue({ get: vi.fn(), set: vi.fn() } as any);
-  });
-
   it.each([PROFILE, 'global.twelvelabs.pegasus-1-5-v1:0'])('routes %s to Pegasus', (model) => {
     expect(getHandlerForModel(model)).toBe(BEDROCK_MODEL.TWELVELABS_PEGASUS);
   });
@@ -49,6 +39,31 @@ describe('TwelveLabs Pegasus 1.5 on Bedrock InvokeModel', () => {
     await expect(factory.create(`bedrock:converse:${bare}`, {}, {} as never)).rejects.toThrow(
       'requires a cross-region inference profile',
     );
+  });
+
+  it.each(['converse', 'runtime:chat', 'runtime:responses'])(
+    'rejects the %s route before dispatch',
+    async (mode) => {
+      for (const id of [
+        PROFILE,
+        'global.twelvelabs.pegasus-1-5-v1:0',
+        'arn:aws:bedrock:us-east-1:123456789012:inference-profile/' + PROFILE,
+      ]) {
+        await expect(factory.create('bedrock:' + mode + ':' + id, {}, {})).rejects.toThrow(
+          'Pegasus 1.5 requires InvokeModel',
+        );
+      }
+    },
+  );
+
+  it.each(['chat', 'responses'])('checks the runtime %s passthrough model', async (mode) => {
+    await expect(
+      factory.create(
+        'bedrock:runtime:' + mode + ':us.moonshotai.kimi-k3.1',
+        { config: { passthrough: { model: PROFILE } } },
+        {},
+      ),
+    ).rejects.toThrow('Pegasus 1.5 requires InvokeModel');
   });
 
   it('loads the profile through the default bedrock: selector', async () => {
@@ -172,20 +187,40 @@ describe('TwelveLabs Pegasus 1.5 on Bedrock InvokeModel', () => {
     });
   });
 
+  async function expectRejectedMedia(mediaSource: unknown, message: string) {
+    const config = { region: 'us-east-1', mediaSource };
+    const provider = new AwsBedrockCompletionProvider(PROFILE, { config });
+    const invoke = mockInvoke(provider, { message: 'unused' });
+    await expect(provider.callApi('Describe', context({}))).rejects.toThrow(message);
+    expect(invoke).not.toHaveBeenCalled();
+  }
+
   it.each([
     ['no media source', undefined],
     ['an empty base64 string', { base64String: '' }],
     ['a video template whose var is missing', { base64String: '{{ video }}' }],
     ['an S3 location without a URI', { s3Location: { bucketOwner: '123456789012' } }],
+    ['a blank URI', { s3Location: { uri: '   ', bucketOwner: '123456789012' } }],
   ])('rejects %s before invoking Bedrock', async (_label, mediaSource) => {
-    const provider = new AwsBedrockCompletionProvider(PROFILE, {
-      config: { region: 'us-east-1', mediaSource } as any,
-    });
-    const invokeModel = mockInvoke(provider, { message: 'unused' });
-    await expect(provider.callApi('Describe', context({}))).rejects.toThrow(
+    await expectRejectedMedia(
+      mediaSource,
       'TwelveLabs Pegasus requires config.mediaSource with a non-empty base64String or s3Location.uri.',
     );
-    expect(invokeModel).not.toHaveBeenCalled();
+  });
+
+  const uri = 's3://fixture-bucket/clip.mp4';
+  it.each([undefined, '', '   ', '{{ owner }}'])(
+    'rejects a missing S3 bucket owner (%s) before invoking Bedrock',
+    async (bucketOwner) => {
+      await expectRejectedMedia({ s3Location: { uri, bucketOwner } }, 's3Location.bucketOwner');
+    },
+  );
+
+  it('rejects ambiguous video sources', async () => {
+    await expectRejectedMedia(
+      { base64String: 'AAAA', s3Location: { uri, bucketOwner: '123456789012' } },
+      'only one video source',
+    );
   });
 
   it.each([

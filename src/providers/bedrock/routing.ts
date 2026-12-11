@@ -11,10 +11,50 @@ export type BedrockApiMode =
   | 'runtime-chat'
   | 'runtime-responses';
 
-export function getBedrockRuntimeModelError(
-  mode: 'runtime-chat' | 'runtime-responses',
+const SYSTEM_PROFILE_ARN_PREFIX = /^arn:[^:]+:bedrock:[^:]+:[^:]*:inference-profile\//;
+const FOUNDATION_MODEL_ARN_PREFIX = /^arn:[^:]+:bedrock:[^:]*:[^:]*:foundation-model\//;
+
+export function isBedrockErgoProfile(modelName: string): boolean {
+  const id = modelName.replace(SYSTEM_PROFILE_ARN_PREFIX, '');
+  return id === 'us.amazon.ergo-1.0' || id === 'global.amazon.ergo-1.0';
+}
+
+export function isBedrockErgoModel(modelName: string, inferenceModelType?: string): boolean {
+  return (
+    isBedrockErgoProfile(modelName) ||
+    (inferenceModelType === 'ergo' && modelName.includes(':application-inference-profile/'))
+  );
+}
+
+export function assertBedrockModelRoute(mode: BedrockApiMode, modelName: string): void {
+  const error = getBedrockModelRouteError(mode, modelName);
+  if (error) {
+    throw new Error(error);
+  }
+}
+
+export function getBedrockModelRouteError(
+  mode: BedrockApiMode,
   modelName: string,
 ): string | undefined {
+  const foundationModel = modelName.replace(FOUNDATION_MODEL_ARN_PREFIX, '');
+  const profileModel = foundationModel.replace(SYSTEM_PROFILE_ARN_PREFIX, '');
+  const isFoundationModelArn = foundationModel !== modelName;
+  if (mode !== 'invoke' && /^(?:us|global)\.twelvelabs\.pegasus-1-5-v1:0$/.test(profileModel)) {
+    return 'TwelveLabs Pegasus 1.5 requires InvokeModel. Use bedrock:' + profileModel + '.';
+  }
+  if (/^(?:[^:/]+\.)?amazon\.ergo-1\.0$/.test(profileModel)) {
+    if (mode === 'chat' || mode === 'responses' || mode === 'messages') {
+      const api = mode === 'chat' ? 'chat' : 'responses';
+      return `Ergo 1.0 requires Bedrock Runtime. Use bedrock:runtime:${api}:us.amazon.ergo-1.0 or bedrock:runtime:${api}:global.amazon.ergo-1.0.`;
+    }
+    if (!isBedrockErgoProfile(modelName)) {
+      return 'Ergo 1.0 requires a cross-region inference profile. Use us.amazon.ergo-1.0 or global.amazon.ergo-1.0.';
+    }
+  }
+  if (mode !== 'runtime-chat' && mode !== 'runtime-responses') {
+    return undefined;
+  }
   if (modelName.includes(':application-inference-profile/')) {
     return 'Bedrock Runtime Chat and Responses do not support application inference profiles. Use a foundation model or system inference profile.';
   }
@@ -24,15 +64,6 @@ export function getBedrockRuntimeModelError(
   ) {
     return 'GPT OSS does not support Bedrock Runtime Responses. Use Runtime Chat or Mantle Responses.';
   }
-  const foundationModel = modelName.replace(
-    /^arn:[^:]+:bedrock:[^:]+:[^:]*:foundation-model\//,
-    '',
-  );
-  const profileModel = foundationModel.replace(
-    /^arn:[^:]+:bedrock:[^:]+:[^:]*:inference-profile\//,
-    '',
-  );
-  const isFoundationModelArn = foundationModel !== modelName;
   if (
     /^(?:[^:/]+\.)?zai\.glm-5\.3$/.test(profileModel) &&
     (isFoundationModelArn || !/^(?:us|global)\.zai\.glm-5\.3$/.test(profileModel))
@@ -220,11 +251,15 @@ export function getBedrockTextRoute(id: string):
   if ((explicitMode || parts.length === 0) && isBedrockMantleResponsesModel(modelId)) {
     return { apiMode: 'responses', modelId };
   }
-  if (!explicitMode && requiresBedrockAnthropicMessagesModel(modelId)) {
-    return { apiMode: 'messages', modelId };
+  if (requiresBedrockAnthropicMessagesModel(modelId) || modelId === 'anthropic.claude-haiku-4-5') {
+    return { apiMode: explicitMode ?? 'messages', modelId };
   }
   if (explicitMode) {
     return { apiMode: explicitMode, modelId };
+  }
+  // The base GPT OSS models have distinct Mantle and versioned Runtime IDs.
+  if (modelId === 'openai.gpt-oss-20b' || modelId === 'openai.gpt-oss-120b') {
+    return { apiMode: 'responses', modelId };
   }
   // Do not interpret specialized providers (kb, agents, embeddings, etc.) as text models.
   // Native model IDs may contain version colons; application profile ARNs contain several.
