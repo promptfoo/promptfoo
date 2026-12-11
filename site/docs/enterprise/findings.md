@@ -85,6 +85,7 @@ There are several ways to share findings outside of the Promptfoo application:
 
 ## See Also
 
+- [Media Storage](./media-storage.md) - Configure external storage for generated eval media in Enterprise On-Prem.
 - [Running Red Teams](./red-teams.md)
 - [Service Accounts](./service-accounts.md)
 - [Authentication](./authentication.md)
