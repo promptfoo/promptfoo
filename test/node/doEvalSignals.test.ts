@@ -7,7 +7,7 @@ import cliState from '../../src/cliState';
 import logger from '../../src/logger';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
-import { doEval, terminateOnSigterm } from '../../src/node/doEval';
+import { doEval, terminateAfterCleanup } from '../../src/node/doEval';
 import { EchoProvider } from '../../src/providers/echo';
 import { providerRegistry } from '../../src/providers/providerRegistry';
 import { sleepWithAbort } from '../../src/scheduler/cancellation';
@@ -363,45 +363,53 @@ it('records a host-cancelled target as an error in an embedded evaluation', asyn
   ]);
 });
 
-it('flushes spans and drains active calls before re-raising SIGTERM during the JSON export', async () => {
-  const flushed = createDeferred<void>();
-  const drained = createDeferred<void>();
-  const closed = createDeferred<void>();
-  const flush = vi.spyOn(otel, 'flushOtel').mockReturnValue(flushed.promise);
-  const drain = vi.spyOn(providerRegistry, 'shutdownForProcess').mockReturnValue(drained.promise);
-  const shutdown = vi.spyOn(otel, 'shutdownOtel').mockReturnValue(closed.promise);
-  const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
-  const summary = Eval.prototype.toEvaluateSummary;
-  vi.spyOn(Eval.prototype, 'toEvaluateSummary').mockImplementationOnce(async function (this: Eval) {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    const tick = () => vi.advanceTimersByTimeAsync(0);
-    try {
-      process.emit('SIGTERM');
-      await tick();
-      expect(flush).toHaveBeenCalledOnce();
-      expect(drain).not.toHaveBeenCalled();
-      flushed.resolve();
-      await tick();
-      expect(drain).toHaveBeenCalledOnce();
-      expect(shutdown).not.toHaveBeenCalled();
-      drained.resolve();
-      await tick();
-      expect(shutdown).toHaveBeenCalledOnce();
-      expect(kill).not.toHaveBeenCalled();
-    } finally {
-      flushed.resolve();
-      drained.resolve();
-      closed.resolve();
-      await tick();
-      vi.useRealTimers();
-    }
-    return summary.call(this);
-  });
-  const json = path.join(directory, 'out.json');
-  await doEval({ ...command, write: false, output: [json] }, base, undefined, cli);
-  expect(kill).toHaveBeenCalledExactlyOnceWith(process.pid, 'SIGTERM');
-  expect(process.listenerCount('SIGTERM')).toBe(0);
-});
+it.each(['SIGTERM', 'SIGINT'] as const)(
+  'flushes spans and drains active calls before re-raising %s during the JSON export',
+  async (signal) => {
+    const flushed = createDeferred<void>();
+    const drained = createDeferred<void>();
+    const closed = createDeferred<void>();
+    const flush = vi.spyOn(otel, 'flushOtel').mockReturnValue(flushed.promise);
+    const drain = vi.spyOn(providerRegistry, 'shutdownForProcess').mockReturnValue(drained.promise);
+    const shutdown = vi.spyOn(otel, 'shutdownOtel').mockReturnValue(closed.promise);
+    const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
+    const summary = Eval.prototype.toEvaluateSummary;
+    vi.spyOn(Eval.prototype, 'toEvaluateSummary').mockImplementationOnce(async function (
+      this: Eval,
+    ) {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const tick = () => vi.advanceTimersByTimeAsync(0);
+      try {
+        expect(process.listenerCount('SIGTERM')).toBe(1);
+        expect(process.listenerCount('SIGINT')).toBe(1);
+        process.emit(signal, signal);
+        await tick();
+        expect(flush).toHaveBeenCalledOnce();
+        expect(drain).not.toHaveBeenCalled();
+        flushed.resolve();
+        await tick();
+        expect(drain).toHaveBeenCalledOnce();
+        expect(shutdown).not.toHaveBeenCalled();
+        drained.resolve();
+        await tick();
+        expect(shutdown).toHaveBeenCalledOnce();
+        expect(kill).not.toHaveBeenCalled();
+      } finally {
+        flushed.resolve();
+        drained.resolve();
+        closed.resolve();
+        await tick();
+        vi.useRealTimers();
+      }
+      return summary.call(this);
+    });
+    const json = path.join(directory, 'out.json');
+    await doEval({ ...command, write: false, output: [json] }, base, undefined, cli);
+    expect(kill).toHaveBeenCalledExactlyOnceWith(process.pid, signal);
+    expect(process.listenerCount('SIGTERM')).toBe(0);
+    expect(process.listenerCount('SIGINT')).toBe(0);
+  },
+);
 
 it.each(['provider drain', 'tracing shutdown'])(
   're-raises at the shared deadline when %s stalls',
@@ -411,9 +419,7 @@ it.each(['provider drain', 'tracing shutdown'])(
     const drained = createDeferred<void>();
     vi.spyOn(providerRegistry, 'shutdownForProcess').mockReturnValue(drained.promise);
     const shutdown = vi.spyOn(otel, 'shutdownOtel').mockReturnValue(new Promise(() => {}));
-    terminateOnSigterm();
-
-    process.emit('SIGTERM');
+    const cleanup = terminateAfterCleanup('SIGTERM');
     await vi.advanceTimersByTimeAsync(1_500);
     if (stalled === 'tracing shutdown') {
       drained.resolve();
@@ -421,6 +427,7 @@ it.each(['provider drain', 'tracing shutdown'])(
     await vi.advanceTimersByTimeAsync(1_499);
     expect(kill).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
+    await cleanup;
     expect(shutdown).toHaveBeenCalledTimes(stalled === 'tracing shutdown' ? 1 : 0);
     expect(kill).toHaveBeenCalledExactlyOnceWith(process.pid, 'SIGTERM');
   },

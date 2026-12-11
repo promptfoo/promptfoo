@@ -28,7 +28,7 @@ import { neverGenerateRemote } from '../redteam/remoteGeneration';
 import { createShareableUrl, isSharingEnabled } from '../share';
 import { generateTable } from '../table';
 import telemetry from '../telemetry';
-import { flushOtel, shutdownOtel } from '../tracing/otelSdk';
+import { deferOtelSigintShutdown, flushOtel, shutdownOtel } from '../tracing/otelSdk';
 import { EMAIL_OK_STATUS } from '../types/email';
 import { isCliEventSource } from '../types/eventSource';
 import { CommandLineOptionsSchema, MAX_SUGGESTIONS_COUNT, TestSuiteSchema } from '../types/index';
@@ -216,37 +216,33 @@ function watchUntilTerminated(watcher: FSWatcher): Promise<void> {
   });
 }
 
-/** How long a CLI eval waits for provider and tracing cleanup after SIGTERM before it ends. */
+/** How long a CLI eval waits for provider and tracing cleanup before re-raising a signal. */
 export const SIGTERM_CLEANUP_TIMEOUT_MS = 3_000;
 
-async function cleanupOnSigterm(): Promise<void> {
+async function drainOnSignal(signal: NodeJS.Signals): Promise<void> {
   // Flush buffered spans first, then keep tracing open for calls that settle during the drain.
   await flushOtel();
   try {
     await providerRegistry.shutdownForProcess();
   } catch (error) {
-    logger.debug('Provider cleanup failed during SIGTERM', { error });
+    logger.debug(`Provider cleanup failed during ${signal}`, { error });
   }
   await shutdownOtel();
 }
 
-/** CLI evals own process termination. Library hosts keep their own SIGTERM policy. */
-export function terminateOnSigterm(): () => void {
-  const onSigterm = async () => {
-    let timer: NodeJS.Timeout | undefined;
-    const timeout = new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, SIGTERM_CLEANUP_TIMEOUT_MS);
-    });
-    try {
-      await Promise.race([cleanupOnSigterm(), timeout]);
-    } finally {
-      clearTimeout(timer);
-      process.removeAllListeners('SIGTERM');
-      process.kill(process.pid, 'SIGTERM');
-    }
-  };
-  process.once('SIGTERM', onSigterm);
-  return () => process.removeListener('SIGTERM', onSigterm);
+/** Restore normal signal termination after CLI-owned cleanup. */
+export async function terminateAfterCleanup(signal: NodeJS.Signals): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, SIGTERM_CLEANUP_TIMEOUT_MS);
+  });
+  try {
+    await Promise.race([drainOnSignal(signal), timeout]);
+  } finally {
+    clearTimeout(timer);
+    process.removeAllListeners(signal);
+    process.kill(process.pid, signal);
+  }
 }
 
 function resolveSuggestionOptions(
@@ -359,6 +355,14 @@ async function doEvalWithEnv(
   // Set once watch mode starts watching; awaited before doEval returns so the CLI does
   // not shut down underneath the watcher.
   let watchTermination: Promise<void> | undefined;
+  // Saved evaluations handle Ctrl-C as a resumable pause.
+  const terminateOnInterrupt = isCliInvocation && cmdObj.write === false;
+  let activeRuns = 0;
+  let restoreOtelSigint: (() => void) | undefined;
+  let signalCleanup: Promise<void> | undefined;
+  const onTerminate = (signal: NodeJS.Signals) => {
+    signalCleanup ??= terminateAfterCleanup(signal);
+  };
 
   const runEvaluationWithEnv = async (
     runEnv: EnvOverrides,
@@ -1310,9 +1314,14 @@ async function doEvalWithEnv(
     const runCommand = { ...cmdObj };
     const runDefaults = { ...defaultConfig };
     const runOptions = { ...evaluateOptions };
-    // Ending the process on SIGTERM is CLI policy too; library hosts keep control of their own.
-    // Keep it until the whole run settles, including sharing and output files after evaluate().
-    const removeSigtermHandler = isCliInvocation ? terminateOnSigterm() : undefined;
+    // Watch reruns can overlap. Share one pair of handlers until the last run settles.
+    if (isCliInvocation && activeRuns++ === 0) {
+      process.once('SIGTERM', onTerminate);
+      if (terminateOnInterrupt) {
+        restoreOtelSigint = deferOtelSigintShutdown();
+        process.once('SIGINT', onTerminate);
+      }
+    }
     try {
       return await cliState.withSafeMode(
         Boolean(runCommand.safeMode || runDefaults.commandLineOptions?.safeMode),
@@ -1337,13 +1346,24 @@ async function doEvalWithEnv(
           ),
       );
     } finally {
-      removeSigtermHandler?.();
+      if (isCliInvocation && --activeRuns === 0) {
+        process.removeListener('SIGTERM', onTerminate);
+        if (terminateOnInterrupt) {
+          process.removeListener('SIGINT', onTerminate);
+        }
+        restoreOtelSigint?.();
+      }
     }
   };
 
-  const result = await runEvaluation(true /* initialization */);
-  if (watchTermination) {
-    await watchTermination;
+  try {
+    const result = await runEvaluation(true /* initialization */);
+    if (watchTermination) {
+      await watchTermination;
+    }
+    return result;
+  } finally {
+    // A settling evaluation or closed watcher can finish before signal cleanup does.
+    await signalCleanup;
   }
-  return result;
 }
