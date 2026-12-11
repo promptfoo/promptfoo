@@ -17,6 +17,7 @@ import {
 import { renderVarsInObject } from '../../util/render';
 import {
   isCredentialHeader,
+  isPublicKeyHeader,
   sanitizeObject,
   sanitizeUrlEncodedString,
   sanitizeUrlForLogging,
@@ -35,6 +36,7 @@ import { getRequestTimeoutMs } from '../shared';
 import { decodeUrlComponent } from '../urlEncoding';
 import { calculateOpenAIUsageCost } from './billing';
 import { hasHeaderOverride, OpenAiGenericProvider } from './index';
+import { isLiveCredentialHeader } from './liveSession';
 import { appendOpenAiApiPath, assertOpenAiApiModel, hasSensitiveOpenAiCacheString } from './util';
 
 import type { EnvOverrides } from '../../contracts/env';
@@ -463,11 +465,44 @@ export class OpenAiDecisionsProvider extends OpenAiGenericProvider {
     context?: CallApiContextParams,
     options?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
-    const config: DecisionsOptions = { ...this.config, ...context?.prompt?.config };
+    const promptConfig = context?.prompt?.config;
+    const promptSelectsEndpoint =
+      promptConfig?.apiBaseUrl !== undefined || promptConfig?.apiHost !== undefined;
+    const config: DecisionsOptions = {
+      ...this.config,
+      ...(promptConfig?.apiBaseUrl !== undefined && { apiHost: undefined }),
+      ...(promptConfig?.apiHost !== undefined && { apiBaseUrl: undefined }),
+      ...(!promptSelectsEndpoint &&
+        promptConfig?.apiKeyEnvar !== undefined && { apiKey: undefined }),
+      ...(promptConfig?.apiKey !== undefined && { apiKeyEnvar: undefined }),
+      ...promptConfig,
+    };
+    if (promptSelectsEndpoint) {
+      // Prompt endpoints can use their own literal credentials. Environment selectors
+      // belong to the operator, including when an endpoint override is empty.
+      config.apiKeyEnvar = this.config.apiKeyEnvar;
+      config.headers =
+        promptConfig?.headers ??
+        Object.fromEntries(
+          Object.entries(this.config.headers ?? {}).filter(
+            ([name, value]) =>
+              name.toLowerCase() !== 'openai-organization' &&
+              !isCredentialHeader(name, value) &&
+              (isPublicKeyHeader(name) || !isLiveCredentialHeader(name)),
+          ),
+        );
+      if (
+        !promptConfig?.organization &&
+        !hasHeaderOverride(config.headers, 'OpenAI-Organization')
+      ) {
+        config.headers = { ...config.headers, 'OpenAI-Organization': '' };
+      }
+    }
+    const suppressApiKey = promptSelectsEndpoint && !promptConfig?.apiKey;
     const label = context?.prompt?.label;
     if (context?.isGrading) {
       if (label === 'llm-rubric') {
-        return this.grade(prompt, config, context, options);
+        return this.grade(prompt, config, context, options, suppressApiKey);
       }
       return {
         error: `OpenAI Decisions cannot grade \`${label}\` assertions. Use \`llm-rubric\` or \`classifier\`.`,
@@ -481,7 +516,7 @@ export class OpenAiDecisionsProvider extends OpenAiGenericProvider {
         // Brackets also begin ordinary text, such as log prefixes and Markdown checklists.
       }
     }
-    return this.ask(input, config, context, options);
+    return this.ask(input, config, context, options, suppressApiKey);
   }
 
   async callClassificationApi(
@@ -535,6 +570,7 @@ export class OpenAiDecisionsProvider extends OpenAiGenericProvider {
     config: DecisionsOptions,
     context: CallApiContextParams,
     options?: CallApiOptionsParams,
+    suppressApiKey = false,
   ): Promise<ProviderResponse> {
     const rubric = readTextDecisionRubric(prompt, context.vars, 'OpenAI Decisions');
     if ('error' in rubric) {
@@ -556,7 +592,13 @@ export class OpenAiDecisionsProvider extends OpenAiGenericProvider {
     const question: z.infer<typeof questionSchema> = levels?.success
       ? { name: 'grade', type: 'score', instructions, levels: levels.data }
       : { name: 'grade', type: 'predicate', instructions };
-    const result = await this.ask(input, { ...config, questions: [question] }, context, options);
+    const result = await this.ask(
+      input,
+      { ...config, questions: [question] },
+      context,
+      options,
+      suppressApiKey,
+    );
     if (result.error) {
       return result;
     }
@@ -585,12 +627,16 @@ export class OpenAiDecisionsProvider extends OpenAiGenericProvider {
     config: DecisionsOptions,
     context?: CallApiContextParams,
     options?: CallApiOptionsParams,
+    suppressApiKey = false,
   ): Promise<ProviderResponse> {
     options?.abortSignal?.throwIfAborted();
     const apiKey = this.getApiKey(config);
     if ((config.apiKeyRequired ?? true) && !apiKey) {
       throw new Error(this.getMissingApiKeyErrorMessage(config));
     }
+    // A prompt-level endpoint without its own key source still requires a configured
+    // key, but that key belongs to the provider endpoint and is not sent.
+    const sendApiKey = suppressApiKey ? undefined : apiKey;
 
     let body: z.infer<typeof requestSchema>;
     try {
@@ -626,7 +672,7 @@ export class OpenAiDecisionsProvider extends OpenAiGenericProvider {
         traceparent: context?.traceparent,
         requestBody: typeof input === 'string' ? input : JSON.stringify(input),
       },
-      () => this.callDecisions(body, config, apiKey, context, options),
+      () => this.callDecisions(body, config, sendApiKey, context, options),
       extractProviderResponseAttributes,
     );
   }

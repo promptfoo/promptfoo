@@ -458,17 +458,19 @@ function isSafeTracingCredentialTemplate(value: unknown): value is string {
   return typeof value === 'string' && SAFE_TRACING_CREDENTIAL_TEMPLATE.test(value.trim());
 }
 
+const PUBLIC_KEY_ROLE = /^x?(?:(?:idempotency|cache|routing|partition|public)key|secwebsocketkey)$/;
+
+export function isPublicKeyHeader(name: string): boolean {
+  return PUBLIC_KEY_ROLE.test(name.replace(/[-_\s]/g, '').toLowerCase());
+}
+
 export function isCredentialHeader(name: string, value: string): boolean {
   const normalizedName = name.replace(/[-_\s]/g, '').toLowerCase();
   // These key roles identify requests, routing, or public material rather than authenticate.
   // Exempt only name inference; credential-shaped values still take precedence below.
-  const publicKeyRole =
-    /^x?(?:(?:idempotency|cache|routing|partition|public)key|secwebsocketkey)$/.test(
-      normalizedName,
-    );
   return (
     isSecretField(normalizedName) ||
-    (!publicKeyRole && normalizedName.endsWith('key')) ||
+    (!PUBLIC_KEY_ROLE.test(normalizedName) && normalizedName.endsWith('key')) ||
     /session(?:access|id)?$/.test(normalizedName) ||
     /(?:api|access|subscription)key|auth|token|password|passwd|secret|credential|cookie|jwt/.test(
       normalizedName,
