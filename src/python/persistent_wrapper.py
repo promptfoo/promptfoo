@@ -1096,7 +1096,27 @@ def _track_request_signal_handlers(loop):
                 _request_event_handles.setdefault(handle, (loop, None, None))
         return previous(handle)
 
-    with _replace_loop_method(loop, "_add_callback_signalsafe", add_callback):
+    add_signal_handler = getattr(loop, "add_signal_handler", None)
+
+    def register(*args, **kwargs):
+        requested = _request_scope.get() or _remember_creating_request_task(loop)
+        token = (
+            _request_scope.set(True) if requested and not _request_scope.get() else None
+        )
+        try:
+            return add_signal_handler(*args, **kwargs)
+        finally:
+            if token is not None:
+                _request_scope.reset(token)
+
+    with contextlib.ExitStack() as tracking:
+        tracking.enter_context(
+            _replace_loop_method(loop, "_add_callback_signalsafe", add_callback)
+        )
+        if callable(add_signal_handler):
+            tracking.enter_context(
+                _replace_loop_method(loop, "add_signal_handler", register)
+            )
         yield
 
 

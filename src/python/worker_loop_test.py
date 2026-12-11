@@ -3785,6 +3785,182 @@ def observe_then_provider_cleanup():
             )
 
     @unittest.skipUnless(os.name == "posix", "requires Unix signal handlers")
+    def test_tracks_public_signals_in_factory_selected_eager_contexts(self) -> None:
+        if not hasattr(asyncio, "eager_task_factory"):
+            self.skipTest("Eager task execution requires Python 3.12")
+        for replace_public in (False, True):
+            with (
+                self.subTest(replace_public=replace_public),
+                tempfile.TemporaryDirectory() as temp,
+            ):
+                directory = Path(temp)
+                marker = directory / "public-eager-signals.json"
+                source = """
+import asyncio
+import atexit
+import contextvars
+import json
+import os
+import signal
+from pathlib import Path
+
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+selected_context = contextvars.Context()
+provider_context = contextvars.Context()
+events = []
+request_coroutine = None
+request_parent = None
+provider_handle = None
+request_result = None
+provider_result = None
+observed_arguments = []
+
+
+async def provider_work():
+    try:
+        await asyncio.Future()
+    finally:
+        events.append('provider cancelled')
+
+
+provider_task = loop.create_task(provider_work())
+request_callback = provider_task.cancel
+request_argument = ['request argument']
+provider_argument = ['provider argument']
+native_add = loop.add_signal_handler
+native_remove = loop.remove_signal_handler
+
+
+def provider_callback(argument):
+    events.append('provider callback' if argument is provider_argument else 'wrong argument')
+
+
+def observed_add(sig, callback, *args, **kwargs):
+    if callback is request_callback:
+        observed_arguments.append(
+            sig == signal.SIGWINCH and len(args) == 1 and args[0] is request_argument and not kwargs
+        )
+    elif callback is provider_callback:
+        observed_arguments.append(
+            sig == signal.SIGUSR2 and len(args) == 1 and args[0] is provider_argument and not kwargs
+        )
+    return native_add(sig, callback, *args, **kwargs)
+
+
+def provider_override(*args, **kwargs):
+    return native_add(*args, **kwargs)
+
+
+loop.add_signal_handler = observed_add
+
+
+def factory(task_loop, coroutine, **kwargs):
+    if coroutine is request_coroutine:
+        kwargs['context'] = selected_context
+        kwargs['eager_start'] = True
+    return asyncio.Task(coroutine, loop=task_loop, **kwargs)
+
+
+loop.set_task_factory(factory)
+
+
+async def background():
+    global provider_handle, request_result, provider_result
+    request_result = loop.add_signal_handler(signal.SIGWINCH, request_callback, request_argument)
+    provider_result = provider_context.run(
+        loop.add_signal_handler, signal.SIGUSR2, provider_callback, provider_argument,
+    )
+    provider_handle = loop._signal_handlers[signal.SIGUSR2]
+    if __REPLACE_PUBLIC__:
+        loop.add_signal_handler = provider_override
+    await asyncio.Future()
+
+
+async def call_api(prompt, options, context):
+    global request_coroutine, request_parent
+    request_coroutine = background()
+    request_parent = loop.create_task(request_coroutine)
+    await asyncio.sleep(0)
+    return {'output': prompt, 'request_result': request_result, 'provider_result': provider_result}
+
+
+async def drive():
+    for _ in range(8):
+        await asyncio.sleep(0)
+
+
+@atexit.register
+def cleanup():
+    state = {
+        'request_parent_done': request_parent.done(),
+        'request_signal_registered': signal.SIGWINCH in loop._signal_handlers,
+        'provider_signal_preserved': loop._signal_handlers.get(signal.SIGUSR2) is provider_handle,
+        'provider_pending_before': not provider_task.done(),
+        'selected_context_identity': request_parent.get_context() is selected_context,
+        'selected_context_keys': sorted(variable.name for variable in selected_context),
+        'provider_context_keys': sorted(variable.name for variable in provider_context),
+        'factory_preserved': loop.get_task_factory() is factory,
+        'arguments_preserved': observed_arguments,
+        'public_method_preserved': loop.add_signal_handler is (
+            provider_override if __REPLACE_PUBLIC__ else observed_add
+        ),
+        'queue_method_restored': '_add_callback_signalsafe' not in vars(loop),
+        'loop_open': not loop.is_closed(),
+    }
+    try:
+        os.kill(os.getpid(), signal.SIGWINCH)
+        loop._add_callback_signalsafe(provider_handle)
+        loop.run_until_complete(drive())
+        state['provider_pending_after'] = not provider_task.done()
+        state['events'] = sorted(events)
+    finally:
+        native_remove(signal.SIGWINCH)
+        native_remove(signal.SIGUSR2)
+        provider_task.cancel()
+        loop.run_until_complete(asyncio.gather(provider_task, return_exceptions=True))
+        loop.close()
+        Path(__MARKER__).write_text(json.dumps(state), encoding='utf-8')
+
+""".replace("__MARKER__", repr(str(marker))).replace(
+                    "__REPLACE_PUBLIC__", repr(replace_public)
+                )
+                results = self.run_worker(directory, source, ["first"])
+                state = json.loads(marker.read_text(encoding="utf-8"))
+                self.assertEqual(
+                    results,
+                    [
+                        {
+                            "type": "result",
+                            "data": {
+                                "output": "first",
+                                "request_result": None,
+                                "provider_result": None,
+                            },
+                        }
+                    ],
+                )
+                self.assertEqual(
+                    state,
+                    {
+                        "request_parent_done": True,
+                        "request_signal_registered": False,
+                        "provider_signal_preserved": True,
+                        "provider_pending_before": True,
+                        "provider_pending_after": True,
+                        "selected_context_identity": True,
+                        "selected_context_keys": [],
+                        "provider_context_keys": [],
+                        "factory_preserved": True,
+                        "arguments_preserved": [True, True],
+                        "public_method_preserved": True,
+                        "queue_method_restored": True,
+                        "loop_open": True,
+                        "events": ["provider callback"],
+                    },
+                )
+
+    @unittest.skipUnless(os.name == "posix", "requires Unix signal handlers")
     def test_removes_request_signal_handlers_before_provider_exit(self) -> None:
         for mode in (
             "request",
