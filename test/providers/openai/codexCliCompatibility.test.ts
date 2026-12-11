@@ -254,6 +254,8 @@ describe('checkCodexCliCompatibility', () => {
       probe.stderr.end();
 
       await expect(probe.result).resolves.toBeUndefined();
+      expect(mockExecFile).not.toHaveBeenCalled();
+      expect(probe.child.kill).not.toHaveBeenCalled();
       expect(vi.getTimerCount()).toBe(0);
     });
 
@@ -282,26 +284,41 @@ describe('checkCodexCliCompatibility', () => {
       await expect(probe.result).rejects.toThrow('reports 0.131.0');
     });
 
-    it('keeps an abort after zero exit authoritative', async () => {
-      const controller = new AbortController();
-      const probe = startWindowsProbe(controller.signal);
-      probe.stdout.write('codex-cli 0.130.0');
-      probe.exit(0);
-      controller.abort();
-
-      await expect(probe.result).rejects.toMatchObject({ name: 'AbortError' });
-      expect(vi.getTimerCount()).toBe(0);
-    });
-
-    it.each(['stdout', 'stderr'] as const)(
-      'keeps %s overflow after zero exit authoritative',
-      async (stream) => {
-        const probe = startWindowsProbe();
+    it.each(['abort', 'stdout', 'stderr'] as const)(
+      'reports unverified tree cleanup for %s after the direct child exits without targeting its PID',
+      async (trigger) => {
+        const controller = new AbortController();
+        const probe = startWindowsProbe(controller.signal);
         probe.stdout.write('codex-cli 0.130.0');
         probe.exit(0);
-        probe[stream].write('x'.repeat(1024 * 1024 + 1));
+        if (trigger === 'abort') {
+          controller.abort();
+        } else {
+          probe[trigger].write('x'.repeat(1024 * 1024 + 1));
+        }
 
-        await expect(probe.result).rejects.toThrow(`${stream} exceeded`);
+        await expect(probe.result).rejects.toMatchObject({
+          name: trigger === 'abort' ? 'AbortError' : 'CodexCliCompatibilityError',
+          cause: {
+            name: 'CodexCliCleanupError',
+            cleanup: {
+              phase: 'preflight',
+              code: 'DIRECT_CHILD_EXITED',
+              directChildExitedAtStart: true,
+              directChildExitedAtFailure: true,
+            },
+            cause: {
+              message: expect.stringContaining(
+                trigger === 'abort' ? 'aborted' : `${trigger} exceeded`,
+              ),
+            },
+          },
+        });
+        if (trigger !== 'abort') {
+          await expect(probe.result).rejects.toThrow(trigger + ' exceeded');
+        }
+        expect(mockExecFile).not.toHaveBeenCalled();
+        expect(probe.child.kill).not.toHaveBeenCalled();
         expect(vi.getTimerCount()).toBe(0);
       },
     );
@@ -690,9 +707,13 @@ describe('checkCodexCliCompatibility', () => {
       await vi.advanceTimersByTimeAsync(10_000);
       expect(mockExecFile).not.toHaveBeenCalled();
       expect(probe.child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL');
-      await expect(probe.result).rejects.toThrow(
-        'Cannot locate the Windows system directory for Codex version cleanup',
-      );
+      await expect(probe.result).rejects.toMatchObject({
+        cause: {
+          name: 'CodexCliCleanupError',
+          cleanup: { phase: 'preflight', code: 'INVALID_SYSTEM_ROOT' },
+          cause: { message: expect.stringContaining('timed out after 10000ms') },
+        },
+      });
       await expect(probe.result).rejects.toHaveProperty(
         'message',
         expect.not.stringContaining('SYNTHETIC_ROOT'),
@@ -706,13 +727,24 @@ describe('checkCodexCliCompatibility', () => {
       controller.abort();
       expect(mockExecFile).not.toHaveBeenCalled();
       expect(probe.child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL');
-      await expect(probe.result).rejects.toMatchObject({ name: 'AbortError' });
+      await expect(probe.result).rejects.toMatchObject({
+        name: 'AbortError',
+        cause: {
+          name: 'CodexCliCleanupError',
+          cleanup: { phase: 'preflight', code: 'INVALID_SYSTEM_ROOT' },
+          cause: { name: 'AbortError' },
+        },
+      });
+      await expect(probe.result).rejects.toHaveProperty(
+        'cause.message',
+        expect.not.stringContaining('relative'),
+      );
     });
 
     it.each(['callback', 'synchronous'] as const)(
       'falls back only to the owned child after a %s utility startup error',
       async (mode) => {
-        const error = new Error('taskkill ENOENT');
+        const error = Object.assign(new Error('taskkill ENOENT'), { code: 'ENOENT' });
         if (mode === 'synchronous') {
           mockExecFile.mockImplementation(() => {
             throw error;
@@ -728,7 +760,88 @@ describe('checkCodexCliCompatibility', () => {
         expect(mockExecFile).toHaveBeenCalledTimes(1);
         expect(mockExecFile.mock.calls[0][0]).toBe('C:\\Windows\\System32\\taskkill.exe');
         expect(probe.child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL');
-        await expect(probe.result).rejects.toThrow('taskkill ENOENT');
+        await expect(probe.result).rejects.toMatchObject({
+          cause: {
+            cleanup: { code: 'ENOENT', phase: mode === 'synchronous' ? 'spawn' : 'callback' },
+          },
+        });
+      },
+    );
+
+    it.each([
+      { code: 5, killed: false, signal: null, exitedFirst: false, exitsAfterCallback: false },
+      { code: 5, killed: false, signal: null, exitedFirst: false, exitsAfterCallback: true },
+      { code: 5, killed: false, signal: null, exitedFirst: true },
+      { code: null, killed: true, signal: 'SIGKILL', exitedFirst: false },
+      { code: null, killed: true, signal: 'SIGKILL', exitedFirst: true },
+    ])(
+      'preserves failed tree cleanup evidence ($code, $signal, exited first: $exitedFirst)',
+      async ({ code, killed, signal, exitedFirst, exitsAfterCallback }) => {
+        const probe = startProbe();
+        const settled = vi.fn();
+        void probe.result.then(settled, settled);
+        probe.stdout.write('x'.repeat(1024 * 1024 + 1));
+        if (exitedFirst) {
+          probe.exit(null, 'SIGKILL');
+          probe.stdout.destroy();
+          probe.stderr.destroy();
+          await vi.advanceTimersByTimeAsync(0);
+          expect(settled).not.toHaveBeenCalled();
+        }
+        await vi.advanceTimersByTimeAsync(325);
+        cleanupCallbacks[0](
+          Object.assign(new Error('SYNTHETIC_PRIVATE_UTILITY_OUTPUT'), {
+            code,
+            killed,
+            signal,
+            stdout: 'SYNTHETIC_PRIVATE_UTILITY_OUTPUT',
+            stderr: 'SYNTHETIC_PRIVATE_UTILITY_OUTPUT',
+          }),
+        );
+        if (exitsAfterCallback) {
+          probe.exit(null, 'SIGKILL');
+        }
+        await vi.advanceTimersByTimeAsync(0);
+
+        await expect(probe.result).rejects.toMatchObject({
+          name: 'CodexCliCompatibilityError',
+          cause: {
+            name: 'CodexCliCleanupError',
+            cleanup: {
+              phase: 'callback',
+              code,
+              killed,
+              signal,
+              elapsedMs: 325,
+              directChildExitedAtStart: false,
+              directChildExitedAtFailure: exitedFirst,
+            },
+            cause: { message: expect.stringContaining('stdout exceeded') },
+          },
+        });
+        await expect(probe.result).rejects.toThrow(/stdout exceeded.*process-tree cleanup failed/);
+        const error = await probe.result.catch((err: unknown) => err);
+        expect(error).toBeInstanceOf(Error);
+        const cause = Object.getOwnPropertyDescriptor(error, 'cause')?.value;
+        expect(error).toHaveProperty(
+          'message',
+          expect.not.stringContaining('SYNTHETIC_PRIVATE_UTILITY_OUTPUT'),
+        );
+        expect(cause).toHaveProperty(
+          'message',
+          expect.not.stringContaining('SYNTHETIC_PRIVATE_UTILITY_OUTPUT'),
+        );
+        expect(Object.getOwnPropertyDescriptor(error, 'cause')).toMatchObject({
+          enumerable: false,
+          value: expect.any(Error),
+        });
+        expect(Object.getOwnPropertyDescriptor(cause, 'cause')).toMatchObject({
+          enumerable: false,
+          value: expect.objectContaining({ message: expect.stringContaining('stdout exceeded') }),
+        });
+        expect(probe.child.kill).toHaveBeenCalledTimes(exitedFirst || exitsAfterCallback ? 0 : 1);
+        expect(mockExecFile).toHaveBeenCalledTimes(1);
+        expect(vi.getTimerCount()).toBe(0);
       },
     );
 
@@ -741,9 +854,15 @@ describe('checkCodexCliCompatibility', () => {
       probe.exit(null, 'SIGKILL');
       await vi.advanceTimersByTimeAsync(0);
       expect(settled).not.toHaveBeenCalled();
-      cleanupCallbacks[0](new Error('process already exited'));
+      cleanupCallbacks[0](Object.assign(new Error('process already exited'), { code: 5 }));
 
-      await expect(probe.result).rejects.toMatchObject({ name: 'AbortError' });
+      await expect(probe.result).rejects.toMatchObject({
+        name: 'AbortError',
+        cause: {
+          name: 'CodexCliCleanupError',
+          cleanup: { code: 5, directChildExitedAtFailure: true },
+        },
+      });
       expect(probe.child.kill).not.toHaveBeenCalled();
     });
 

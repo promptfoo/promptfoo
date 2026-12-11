@@ -1022,6 +1022,29 @@ describe('OpenAICodexSDKProvider', () => {
       expect(requests[0].executable).toBe('/custom/path/to/codex');
     });
 
+    it('logs only cleanup details while preserving the preflight abort response', async () => {
+      const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+      const cleanup = new compatibility.CodexCliCleanupError({
+        phase: 'callback',
+        code: 5,
+        killed: false,
+        signal: null,
+        elapsedMs: 25,
+        directChildExitedAtStart: false,
+        directChildExitedAtFailure: true,
+      });
+      mockCompatibilityPreflight.mockRejectedValueOnce(
+        Object.assign(new DOMException('private detail', 'AbortError'), { cause: cleanup }),
+      );
+      const provider = createProvider({ codex_path_override: '/custom/codex' });
+      await expect(provider.callApi('Test prompt')).resolves.toEqual({
+        error: 'OpenAI Codex SDK call aborted',
+      });
+      expect(warn).toHaveBeenCalledWith('Codex CLI process-tree cleanup failed', cleanup.cleanup);
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('private detail');
+      expect(requests).toHaveLength(0);
+    });
+
     it('should not start compatibility preflight after aborting during SDK import', async () => {
       const sdkImport = createDeferred<{ Codex: typeof Codex }>();
       const mockImportModule = vi.spyOn(esm, 'importModule').mockReturnValueOnce(sdkImport.promise);

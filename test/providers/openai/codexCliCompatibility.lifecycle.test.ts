@@ -8,6 +8,16 @@ import { pathToFileURL } from 'node:url';
 import { describe, expect, it, type TestContext, vi } from 'vitest';
 import { checkCodexCliCompatibility } from '../../../src/providers/openai/codexCliCompatibility';
 
+// Repeat the native Windows overflow checks without changing their deadline.
+const cleanupAttempts = Array.from(
+  { length: process.platform === 'win32' ? 5 : 1 },
+  (_, i) => i + 1,
+);
+const heapOptions =
+  process.env.NODE_OPTIONS?.split(/\s+/)
+    .filter((option) => /^--max[-_](old|semi)[-_]space[-_]size=\d+$/.test(option))
+    .join(' ') ?? '';
+
 // This executable runs directly under the probe or as the child of a Node wrapper.
 const worker = `
 import fs from 'node:fs';
@@ -48,7 +58,7 @@ const child = spawn(process.execPath, [path.join(directory, '..', 'worker.mjs')]
   {
     env: {
       ...process.env,
-      NODE_OPTIONS: '',
+      NODE_OPTIONS: process.env.CODEX_PREFLIGHT_TEST_NODE_OPTIONS || '',
       CODEX_PREFLIGHT_PARENTS: JSON.stringify({ wrapper: process.pid, supervisor: process.ppid }),
     },
     stdio: 'inherit',
@@ -188,7 +198,13 @@ describe('Codex compatibility probe process ownership', () => {
         Object.entries({
           PATH: process.env.PATH,
           SystemRoot: process.env.SystemRoot,
-          NODE_OPTIONS: `--import=${pathToFileURL(mode.startsWith('direct-') ? workerPath : preloadPath).href}`,
+          NODE_OPTIONS: [
+            heapOptions,
+            `--import=${pathToFileURL(mode.startsWith('direct-') ? workerPath : preloadPath).href}`,
+          ]
+            .filter(Boolean)
+            .join(' '),
+          CODEX_PREFLIGHT_TEST_NODE_OPTIONS: heapOptions,
           CODEX_PREFLIGHT_TEST_DIR: caseDirectory,
           CODEX_PREFLIGHT_TEST_MODE: mode,
         }).filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
@@ -266,6 +282,7 @@ process.exit(${diagnostic ? 2 : 0});
       await waitUntil(aborted.settled);
     }
     await expect(aborted.result).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(aborted.result).rejects.not.toHaveProperty('cause.cleanup');
     await expectGone(ctx, stopped, direct);
     expect(isPresent(active.wrapper)).toBe(true);
     if (!direct) {
@@ -276,11 +293,16 @@ process.exit(${diagnostic ? 2 : 0});
     await expectGone(ctx, active, direct);
   });
 
-  it.for(['stdout', 'stderr'])('reaps a direct CLI on %s overflow', async (stream, ctx) => {
+  it.for(
+    cleanupAttempts.flatMap((attempt) =>
+      ['stdout', 'stderr'].map((stream) => ({ stream, attempt })),
+    ),
+  )('reaps a direct CLI on $stream overflow (attempt $attempt)', async ({ stream }, ctx) => {
     const probe = probes(ctx).start('direct-overflow-' + stream);
     const owned = await ready(probe.caseDirectory);
     fs.writeFileSync(path.join(probe.caseDirectory, 'release'), 'overflow');
     await expect(probe.result).rejects.toThrow(`${stream} exceeded`);
+    await expect(probe.result).rejects.not.toHaveProperty('cause.cleanup');
     await expectGone(ctx, owned, true);
   });
 
@@ -342,7 +364,11 @@ process.exit(${diagnostic ? 2 : 0});
     const owner = spawn(process.execPath, ['--input-type=module', '-e', ownerScript], {
       detached: process.platform !== 'win32',
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
+      env: {
+        PATH: process.env.PATH,
+        SystemRoot: process.env.SystemRoot,
+        NODE_OPTIONS: heapOptions,
+      },
     });
     owners.push(owner);
     owner.stdout?.resume();
@@ -370,12 +396,16 @@ process.exit(${diagnostic ? 2 : 0});
     await expectGone(ctx, owned);
   });
 
-  it('terminates the owned tree when captured output exceeds the limit', async (ctx) => {
-    const probe = probes(ctx).start('overflow');
-    const owned = await ready(probe.caseDirectory);
-    await expect(probe.result).rejects.toThrow('stdout exceeded');
-    await expectGone(ctx, owned);
-  });
+  it.for(cleanupAttempts)(
+    'terminates the owned tree on output overflow (attempt %i)',
+    async (_, ctx) => {
+      const probe = probes(ctx).start('overflow');
+      const owned = await ready(probe.caseDirectory);
+      await expect(probe.result).rejects.toThrow('stdout exceeded');
+      await expect(probe.result).rejects.not.toHaveProperty('cause.cleanup');
+      await expectGone(ctx, owned);
+    },
+  );
 
   // Each probe owns its directory and process tree. Keep the real ten-second
   // capture window, including when a wrapper exits but a child retains its pipes.
@@ -390,6 +420,7 @@ process.exit(${diagnostic ? 2 : 0});
       const owned = await ready(probe.caseDirectory);
       if (error) {
         await ctx.expect(probe.result).rejects.toThrow(error);
+        await ctx.expect(probe.result).rejects.not.toHaveProperty('cause.cleanup');
       } else {
         await ctx.expect(probe.result).resolves.toBeUndefined();
       }
