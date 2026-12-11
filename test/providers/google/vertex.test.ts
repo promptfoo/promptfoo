@@ -657,6 +657,10 @@ describe('Vertex Gemini', () => {
   });
 
   it.each([
+    'gemini-4-carbon',
+    'gemini-4-neon',
+    'gemini-4-carbon-cyber-permissive',
+    'gemini-4-neon-cyber-permissive',
     'gemini-4-argon',
     'gemini-4-argon-cyber-permissive',
     'gemini-4-hydrogen',

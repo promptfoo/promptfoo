@@ -32,6 +32,7 @@ import { InvalidToolSchemaError } from '../toolSchemaError';
 import { loadCredentials } from './auth';
 import {
   GEMINI_4_MODELS,
+  GEMINI_4_XHIGH_MODELS,
   GEMINI_FLASH_MODELS,
   GOOGLE_MODELS,
   type GoogleModel,
@@ -413,6 +414,34 @@ export function removeGoogleFunctionDeclarations(tools: unknown): Tool[] {
   });
 }
 
+// Check the effective model after resolving redirects or Interactions model overrides.
+export function getGeminiThinkingError(
+  modelName: string,
+  thinkingLevel: unknown,
+  hasBudget = false,
+  requestedModelName = modelName,
+): string | undefined {
+  const isGemini4 = GEMINI_4_MODELS.some(({ id }) => modelName.startsWith(id));
+  if (
+    !isGemini4 &&
+    !modelName.startsWith('gemini-3.8-flash') &&
+    !modelName.startsWith('gemini-3.7-flash') &&
+    modelName !== 'gemini-flash-latest'
+  ) {
+    return undefined;
+  }
+  const supportsXhigh = GEMINI_4_XHIGH_MODELS.some((id) => modelName.startsWith(id));
+  const levels = supportsXhigh ? 'LOW, MEDIUM, HIGH, or XHIGH' : 'LOW, MEDIUM, or HIGH';
+  if (hasBudget) {
+    return `${requestedModelName} does not support thinkingBudget. Use thinkingLevel (${levels}).`;
+  }
+  const level = typeof thinkingLevel === 'string' ? thinkingLevel.toUpperCase() : undefined;
+  if (level === 'MINIMAL' || (level === 'XHIGH' && !supportsXhigh)) {
+    return `${requestedModelName} does not support ${level} thinking. Use ${levels}.`;
+  }
+  return undefined;
+}
+
 /**
  * Gemini 4 and current Gemini Flash models ignore sampling parameters and reject penalties
  * and candidate counts. Remove typed and passthrough spellings.
@@ -457,38 +486,19 @@ export function removeDeprecatedGeminiGenerationParams<T>(
     delete sanitized[field];
   }
 
-  if (
-    isGemini4 ||
-    modelName.startsWith('gemini-3.8-flash') ||
-    modelName.startsWith('gemini-3.7-flash') ||
-    modelName === 'gemini-flash-latest'
-  ) {
-    const supportedThinkingLevels = modelName.startsWith('gemini-4-hydrogen')
-      ? 'LOW, MEDIUM, HIGH, or XHIGH'
-      : 'LOW, MEDIUM, or HIGH';
-    for (const config of [sanitized.thinkingConfig, sanitized.thinking_config]) {
-      const thinkingConfig = config as
-        | {
-            thinkingBudget?: unknown;
-            thinking_budget?: unknown;
-            thinkingLevel?: unknown;
-            thinking_level?: unknown;
-          }
-        | undefined;
-      if (
-        thinkingConfig?.thinkingBudget !== undefined ||
-        thinkingConfig?.thinking_budget !== undefined
-      ) {
-        throw new Error(
-          `${requestedModelName} does not support thinkingBudget. Use thinkingLevel (${supportedThinkingLevels}).`,
-        );
-      }
-      const thinkingLevel = thinkingConfig?.thinkingLevel ?? thinkingConfig?.thinking_level;
-      if (typeof thinkingLevel === 'string' && thinkingLevel.toUpperCase() === 'MINIMAL') {
-        throw new Error(
-          `${requestedModelName} does not support MINIMAL thinking. Use ${supportedThinkingLevels}.`,
-        );
-      }
+  for (const config of [sanitized.thinkingConfig, sanitized.thinking_config]) {
+    if (!config || typeof config !== 'object') {
+      continue;
+    }
+    const thinking = config as Record<string, unknown>;
+    const error = getGeminiThinkingError(
+      modelName,
+      thinking.thinkingLevel ?? thinking.thinking_level,
+      thinking.thinkingBudget !== undefined || thinking.thinking_budget !== undefined,
+      requestedModelName,
+    );
+    if (error) {
+      throw new Error(error);
     }
   }
 
@@ -652,6 +662,7 @@ function applyGoogleRegionalPremium(
 // Google keeps these Gemini API IDs callable while changing the model that serves them.
 // Vertex has a separate lifecycle. https://ai.google.dev/gemini-api/docs/changelog
 const GEMINI_API_REDIRECTS = [
+  { id: 'gemini-4-argon', target: 'gemini-4-carbon', from: Date.UTC(2026, 11, 15) },
   { id: 'gemini-3.5-flash', target: 'gemini-3.6-flash', from: Date.UTC(2026, 9, 8) },
   { id: 'gemini-3.7-flash', target: 'gemini-3.8-flash', from: Date.UTC(2026, 9, 8) },
   { id: 'gemini-2.5-pro', target: 'gemini-3.8-flash', from: Date.UTC(2026, 11, 1) },

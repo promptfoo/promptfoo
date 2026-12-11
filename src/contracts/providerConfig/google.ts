@@ -30,7 +30,7 @@ const Sampling = z.strictObject({
   topP: z.number().optional(),
   topK: z.number().optional(),
 });
-// Model support varies (XHIGH is Gemini 4 Hydrogen only); the Gemini API accepts either case.
+// Model support varies (XHIGH is available on Gemini 4 Hydrogen and Neon); the Gemini API accepts either case.
 const ThinkingLevel = z.enum([
   'MINIMAL',
   'LOW',

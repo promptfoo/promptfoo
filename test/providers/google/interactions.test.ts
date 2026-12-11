@@ -306,13 +306,45 @@ describe('model selection and pricing', () => {
       expect(http).not.toHaveBeenCalled();
     },
   );
-  it('sends Gemini 4 Hydrogen XHIGH thinking as xhigh without sampling fields', async () => {
+  it.each([
+    ['gemini-4-carbon', 'XHIGH'],
+    ['gemini-4-argon', 'XHIGH'],
+    ['gemini-4-carbon', 'MINIMAL'],
+    ['gemini-4-neon', 'MINIMAL'],
+  ] as const)('rejects %s thinking level %s before dispatch', async (model, level) => {
+    const result = await provider(model, {
+      generationConfig: { thinkingConfig: { thinkingLevel: level } },
+    }).callApi('Hello');
+    expect(result.error).toContain(`${model} does not support ${level}`);
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it('validates the effective model and the final native thinking override', async () => {
+    const result = await provider('gemini-4-neon', {
+      generationConfig: { thinkingLevel: 'low' },
+    }).callApi(
+      'Hello',
+      context({
+        passthrough: {
+          model: 'models/gemini-4-carbon',
+          generation_config: { thinking_level: 'xhigh' },
+        },
+      }),
+    );
+    expect(result.error).toContain('gemini-4-carbon does not support XHIGH');
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['gemini-4-hydrogen', 0.000858],
+    ['gemini-4-neon', 0.001716],
+  ] as const)('sends %s XHIGH thinking as xhigh without sampling fields', async (model, cost) => {
     reply({
       status: 'completed',
       steps: [{ type: 'model_output', content: [{ type: 'text', text: '130' }] }],
       usage: { total_input_tokens: 47, total_output_tokens: 7, total_thought_tokens: 98 },
     });
-    const provider = new GoogleInteractionsProvider('gemini-4-hydrogen', {
+    const provider = new GoogleInteractionsProvider(model, {
       config: {
         apiKey: 'test-key',
         generationConfig: {
@@ -328,10 +360,10 @@ describe('model selection and pricing', () => {
     const result = await provider.callApi('What is 13 * 10?');
 
     const sent = await body();
-    expect(sent.model).toBe('gemini-4-hydrogen');
+    expect(sent.model).toBe(model);
     expect(sent.generation_config).toEqual({ thinking_level: 'xhigh' });
     expect(result.output).toBe('130');
-    expect(result.cost).toBeCloseTo(0.000858, 12);
+    expect(result.cost).toBeCloseTo(cost, 12);
   });
 
   it('uses Robotics capabilities and pricing when the prompt overrides an Omni deployment', async () => {

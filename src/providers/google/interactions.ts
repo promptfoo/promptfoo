@@ -10,6 +10,7 @@ import { GoogleAuthManager, usesVertexExpressMode } from './auth';
 import { GOOGLE_MODELS, getVertexApiHostForRegion } from './shared';
 import {
   calculateGoogleCost,
+  getGeminiThinkingError,
   getGoogleApiBaseUrl,
   getGoogleResponseServiceTier,
   getNativeGeminiApiKey,
@@ -1065,6 +1066,13 @@ export class GoogleInteractionsProvider implements ApiProvider {
     );
     if (normalizedGenerationConfig.error) {
       return { error: normalizedGenerationConfig.error };
+    }
+    const thinkingError = getGeminiThinkingError(
+      capabilityModel,
+      normalizedGenerationConfig.config.thinking_level,
+    );
+    if (thinkingError) {
+      return { error: thinkingError };
     }
     if (isVideoModel) {
       // Omni does not support stop sequences, including aliases from any config layer.
