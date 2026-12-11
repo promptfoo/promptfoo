@@ -1315,6 +1315,24 @@
               }
             }
           },
+          "404": {
+            "description": "Evaluation not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": { "type": "string" },
+                    "details": {},
+                    "suggestion": { "type": "string" },
+                    "success": { "type": "boolean", "enum": [false] }
+                  },
+                  "required": ["error"],
+                  "additionalProperties": {}
+                }
+              }
+            }
+          },
           "500": {
             "description": "Server error",
             "content": {
@@ -5081,7 +5099,10 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "properties": { "email": { "type": ["string", "null"], "format": "email" } },
+                  "properties": {
+                    "email": { "type": ["string", "null"], "format": "email" },
+                    "telemetryEnabled": { "type": "boolean" }
+                  },
                   "required": ["email"]
                 }
               }
