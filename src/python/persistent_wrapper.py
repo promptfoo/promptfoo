@@ -96,6 +96,7 @@ _tracing_enabled = False
 _worker_mode = False
 _worker_loop = None
 _owns_worker_loop = False
+_retired_worker_loops = []
 _provider_loop = None
 _request_scope = contextvars.ContextVar("promptfoo_request_scope", default=False)
 _request_context_probe = contextvars.ContextVar("promptfoo_request_context_probe")
@@ -113,6 +114,7 @@ _wrap_executor_future = asyncio.wrap_future
 _request_asyncgens = weakref.WeakKeyDictionary()
 _request_callbacks = _WeakIdentityDictionary()
 _request_event_handles = weakref.WeakKeyDictionary()
+_transport_request_owners = _WeakIdentityDictionary()
 _request_callbacks_lock = threading.RLock()
 _native_asyncgen_finalizer_code = getattr(
     getattr(asyncio.BaseEventLoop, "_asyncgen_finalizer_hook", None), "__code__", None
@@ -367,6 +369,8 @@ def _ensure_worker_loop():
         _worker_loop = current
         _owns_worker_loop = False
     if _worker_loop is None or _worker_loop.is_closed() or _worker_loop.is_running():
+        if _worker_loop is not None and not _worker_loop.is_closed():
+            _retired_worker_loops.append((_worker_loop, _owns_worker_loop))
         _worker_loop = asyncio.new_event_loop()
         _owns_worker_loop = True
     asyncio.set_event_loop(_worker_loop)
@@ -898,17 +902,46 @@ def _track_request_io_watchers(loop):
         yield
         return
 
+    transports = getattr(loop, "_transports", None)
+    if isinstance(transports, weakref.WeakValueDictionary):
+        # Existing transports belong to the provider unless an earlier request
+        # already registered their native readers. Keep that origin across calls.
+        for transport in list(transports.values()):
+            if isinstance(transport, asyncio.BaseTransport):
+                _transport_request_owners.setdefault(transport, False)
+
+    def reader_transport(fd, callback):
+        transport = getattr(callback, "__self__", None)
+        if (
+            isinstance(transports, weakref.WeakValueDictionary)
+            and isinstance(fd, int)
+            and isinstance(transport, asyncio.BaseTransport)
+            and transports.get(fd) is transport
+            and inspect.ismethod(callback)
+            and getattr(callback, "__func__", None)
+            is getattr(type(transport), "_read_ready", None)
+        ):
+            return transport
+        return None
+
     def observe(add, direction):
         def register(fd, callback, *args):
             # Signal registration has no private creation hook. Observe its actual
             # slots before adding an I/O handle to retain their cleanup order.
             _remember_request_signal_handles(loop)
-            eager_request = (
-                not _request_scope.get() and _remember_creating_request_task(loop)
+            requested = _request_scope.get() or _remember_creating_request_task(loop)
+            transport = reader_transport(fd, callback) if direction == 0 else None
+            if transport is not None:
+                # A provider stream may resume reading inside a request after
+                # backpressure. Its replacement reader keeps transport ownership.
+                requested = _transport_request_owners.setdefault(transport, requested)
+            token = (
+                _request_scope.set(requested)
+                if requested != _request_scope.get()
+                else None
             )
-            token = _request_scope.set(True) if eager_request else None
             try:
-                # Native watchers copy the execution Context. Retain proven eager
+                # Native watchers copy the execution Context. Retain the proven
                 # ownership in that copy without replacing callbacks or arguments.
                 requested = _request_scope.get()
                 handle = add(fd, callback, *args)
@@ -1506,6 +1539,34 @@ def _traced_call(method_callable, args, function_name):
         return call_method(method_callable, args)
 
 
+async def _shutdown_running_request_work():
+    """Track and drain request cleanup on the provider loop's running thread."""
+    with _track_request_tasks(asyncio.get_running_loop()):
+        await _shutdown_request_work()
+
+
+def _drain_running_request_loop(loop):
+    """Wait for request cleanup without taking over a provider's running loop."""
+    cleanup = _shutdown_running_request_work()
+    try:
+        completion = asyncio.run_coroutine_threadsafe(cleanup, loop)
+    except BaseException:
+        cleanup.close()
+        raise
+    while True:
+        try:
+            completion.result(timeout=0.1)
+            return
+        except concurrent.futures.TimeoutError:
+            if completion.done():
+                raise
+            if not loop.is_running():
+                completion.cancel()
+                raise RuntimeError(
+                    "Provider event loop stopped before request cleanup completed"
+                )
+
+
 def main():
     global _worker_mode, _worker_loop, _owns_worker_loop, _provider_loop
     if len(sys.argv) < 3:
@@ -1546,19 +1607,29 @@ def main():
         owns_loop = _owns_worker_loop
         try:
             _remember_provider_loop()
-            if loop is not None and not loop.is_closed() and not loop.is_running():
-                asyncio.set_event_loop(loop)
+            cleanup_loops = [(loop, owns_loop), *_retired_worker_loops]
+            for cleanup_loop, cleanup_owned in cleanup_loops:
+                if cleanup_loop is None or cleanup_loop.is_closed():
+                    continue
+                if cleanup_loop.is_running():
+                    _drain_running_request_loop(cleanup_loop)
+                    continue
+                asyncio.set_event_loop(cleanup_loop)
                 try:
-                    with _track_request_tasks(loop):
+                    with _track_request_tasks(cleanup_loop):
                         cleanup = (
                             _shutdown_async_work()
-                            if owns_loop
+                            if cleanup_owned
                             else _shutdown_request_work()
                         )
-                        loop.run_until_complete(cleanup)
+                        cleanup_loop.run_until_complete(cleanup)
                 finally:
-                    if owns_loop and not loop.is_closed() and not loop.is_running():
-                        loop.close()
+                    if (
+                        cleanup_owned
+                        and not cleanup_loop.is_closed()
+                        and not cleanup_loop.is_running()
+                    ):
+                        cleanup_loop.close()
         finally:
             try:
                 _remember_provider_loop()
@@ -1569,6 +1640,7 @@ def main():
                 _worker_mode = False
                 _worker_loop = None
                 _owns_worker_loop = False
+                _retired_worker_loops.clear()
                 _provider_loop = None
                 _request_tasks.clear()
                 _provider_tasks.clear()
@@ -1578,6 +1650,7 @@ def main():
                 with _request_callbacks_lock:
                     _request_callbacks.clear()
                     _request_event_handles.clear()
+                    _transport_request_owners.clear()
                 if provider_loop is not None and not provider_loop.is_closed():
                     if _current_loop() is not provider_loop:
                         asyncio.set_event_loop(provider_loop)

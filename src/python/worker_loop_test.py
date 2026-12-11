@@ -781,6 +781,111 @@ async def call_api(prompt, options, context):
             [{"type": "result", "data": {"output": "running"}}] * 2,
         )
 
+    def test_drains_request_work_on_running_borrowed_loops(self) -> None:
+        for names in (("warm", "move", "again"), ("warm", "move"), ("move",)):
+            with self.subTest(calls=names), tempfile.TemporaryDirectory() as temp:
+                directory = Path(temp)
+                marker = directory / "running-borrowed-loop.json"
+                source = """
+import asyncio
+import atexit
+import json
+import threading
+from pathlib import Path
+
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+request_task = None
+thread = None
+started = threading.Event()
+flushed = False
+
+async def provider_job():
+    await asyncio.Event().wait()
+
+provider_task = loop.create_task(provider_job())
+
+async def request_job():
+    global flushed
+    try:
+        await asyncio.Event().wait()
+    finally:
+        await asyncio.sleep(0)
+        flushed = True
+
+async def warm(prompt, options, context):
+    global request_task
+    request_task = asyncio.create_task(request_job())
+    await asyncio.sleep(0)
+    return {"output": "request-started"}
+
+def move(prompt, options, context):
+    global thread
+    def drive():
+        asyncio.set_event_loop(loop)
+        loop.call_soon(started.set)
+        loop.run_forever()
+    thread = threading.Thread(target=drive, daemon=True)
+    thread.start()
+    if not started.wait(5):
+        raise RuntimeError("provider loop did not start")
+    return {"output": "provider-thread-running"}
+
+async def again(prompt, options, context):
+    await asyncio.sleep(0)
+    return {"output": "replacement-loop" if asyncio.get_running_loop() is not loop else "borrowed-loop"}
+
+@atexit.register
+def observe_then_provider_cleanup():
+    state = {
+        "request_flushed": flushed,
+        "request_done": request_task.done() if request_task is not None else None,
+        "provider_task_pending": not provider_task.done(),
+        "provider_loop_running": loop.is_running(),
+        "provider_loop_open": not loop.is_closed(),
+        "provider_registration_preserved": asyncio.get_event_loop() is loop,
+    }
+    loop.call_soon_threadsafe(loop.stop)
+    thread.join(5)
+    if thread.is_alive():
+        raise RuntimeError("provider thread did not stop")
+    pending = asyncio.all_tasks(loop)
+    for task in pending:
+        task.cancel()
+    loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+    loop.close()
+    Path(__MARKER__).write_text(json.dumps(state), encoding="utf-8")
+""".replace("__MARKER__", repr(str(marker)))
+                results = self.run_worker(
+                    directory,
+                    source,
+                    calls=[(name, ["test", {}, {}]) for name in names],
+                )
+                state = json.loads(marker.read_text(encoding="utf-8"))
+                outputs = {
+                    "warm": "request-started",
+                    "move": "provider-thread-running",
+                    "again": "replacement-loop",
+                }
+                self.assertEqual(
+                    results,
+                    [
+                        {"type": "result", "data": {"output": outputs[name]}}
+                        for name in names
+                    ],
+                )
+                self.assertEqual(
+                    state,
+                    {
+                        "request_flushed": "warm" in names,
+                        "request_done": True if "warm" in names else None,
+                        "provider_task_pending": True,
+                        "provider_loop_running": True,
+                        "provider_loop_open": True,
+                        "provider_registration_preserved": True,
+                    },
+                )
+
     def test_borrowed_loop_drains_request_tasks_and_preserves_provider_work(
         self,
     ) -> None:
@@ -2414,6 +2519,133 @@ def finish():
             for mode in ("cancel_before", "cancel_after"):
                 with self.subTest(direction=direction, mode=mode):
                     self.assert_io_watcher_cleanup(direction, mode, False)
+
+    @unittest.skipUnless(os.name == "posix", "requires a Unix selector loop")
+    def test_preserves_provider_transport_readers_after_request_resumption(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            marker = directory / "transport-resumption.json"
+            source = """
+import asyncio
+import atexit
+import json
+import socket
+from pathlib import Path
+
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+provider_socket, provider_peer = socket.socketpair()
+request_socket, request_peer = socket.socketpair()
+provider_children = []
+request_reader = None
+request_writer = None
+
+async def provider_work():
+    await asyncio.Future()
+
+class ProviderProtocol(asyncio.StreamReaderProtocol):
+    def data_received(self, data):
+        if data == b"later":
+            provider_children.append(loop.create_task(provider_work()))
+        super().data_received(data)
+
+async def initialize_provider():
+    reader = asyncio.StreamReader(limit=1)
+    protocol = ProviderProtocol(reader)
+    transport, _ = await loop.create_connection(lambda: protocol, sock=provider_socket)
+    writer = asyncio.StreamWriter(transport, protocol, reader, loop)
+    provider_peer.send(b"buffer")
+    while not reader._paused:
+        await asyncio.sleep(0)
+    return reader, writer
+
+provider_reader, provider_writer = loop.run_until_complete(initialize_provider())
+provider_transport = provider_writer.transport
+provider_fd = provider_transport.get_extra_info("socket").fileno()
+
+async def call_api(prompt, options, context):
+    global request_reader, request_writer
+    data = await provider_reader.readexactly(6)
+    request_reader, request_writer = await asyncio.open_connection(sock=request_socket, limit=1)
+    request_peer.send(b"buffer")
+    while not request_reader._paused:
+        await asyncio.sleep(0)
+    return {"output": data.decode(), "request_paused": request_reader._paused}
+
+async def call_embedding_api(prompt, options):
+    data = await request_reader.readexactly(6)
+    provider_peer.send(b"later")
+    later = await provider_reader.readexactly(5)
+    await asyncio.sleep(0)
+    return {"embedding": [len(data), len(later)]}
+
+def reader_registered(fd):
+    try:
+        return loop._selector.get_key(fd).data[0] is not None
+    except KeyError:
+        return False
+
+@atexit.register
+def cleanup():
+    request_fd = request_writer.transport.get_extra_info("socket").fileno()
+    state = {
+        "provider_reader_registered": reader_registered(provider_fd),
+        "request_reader_registered": reader_registered(request_fd),
+        "provider_children_pending": len(provider_children) == 1 and not provider_children[0].done(),
+        "provider_transport_identity": provider_reader._transport is provider_transport,
+        "loop_open": not loop.is_closed(),
+    }
+    provider_peer.send(b"exit")
+    try:
+        state["exit_read"] = loop.run_until_complete(
+            asyncio.wait_for(provider_reader.readexactly(4), 0.5)
+        ).decode()
+    except asyncio.TimeoutError:
+        state["exit_read"] = "timed out"
+    finally:
+        for task in provider_children:
+            task.cancel()
+        loop.run_until_complete(asyncio.gather(*provider_children, return_exceptions=True))
+        provider_writer.close()
+        request_writer.close()
+        loop.run_until_complete(asyncio.gather(provider_writer.wait_closed(), request_writer.wait_closed()))
+        provider_peer.close()
+        request_peer.close()
+        loop.close()
+        Path(__MARKER__).write_text(json.dumps(state), encoding="utf-8")
+""".replace("__MARKER__", repr(str(marker)))
+            results = self.run_worker(
+                directory,
+                source,
+                calls=[
+                    ("call_api", ["first", {}, {}]),
+                    ("call_embedding_api", ["second", {}]),
+                ],
+            )
+            state = json.loads(marker.read_text(encoding="utf-8"))
+        self.assertEqual(
+            results,
+            [
+                {
+                    "type": "result",
+                    "data": {"output": "buffer", "request_paused": True},
+                },
+                {"type": "result", "data": {"embedding": [6, 5]}},
+            ],
+        )
+        self.assertEqual(
+            state,
+            {
+                "provider_reader_registered": True,
+                "request_reader_registered": False,
+                "provider_children_pending": True,
+                "provider_transport_identity": True,
+                "loop_open": True,
+                "exit_read": "exit",
+            },
+        )
 
     @unittest.skipUnless(os.name == "posix", "requires a Unix selector loop")
     def test_tracks_io_watchers_in_factory_selected_eager_contexts(self) -> None:
