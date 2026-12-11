@@ -21,6 +21,8 @@ import {
 } from '../models/evalResult';
 import {
   type CsvRow,
+  type EvaluateResult,
+  type EvaluateTableOutput,
   type ExportedBlobAsset,
   type OutputFile,
   ResultFailureReason,
@@ -35,9 +37,9 @@ import {
 } from './outputFormats';
 import { sanitizeConfigForOutput, sanitizeRuntimeOptions } from './sanitizer';
 import { getNunjucksEngine } from './templates';
+import { writeVerdictOutput } from './verdict';
 
 import type Eval from '../models/eval';
-import type { EvaluateResult, EvaluateTableOutput } from '../types';
 
 export interface OutputOptions {
   includeMedia?: boolean;
@@ -586,6 +588,8 @@ async function writeReport(
 
   if (outputExtension === 'junit.xml') {
     await writeJunitXmlOutput(outputPath, evalRecord);
+  } else if (outputExtension === 'verdict.json') {
+    await writeVerdictOutput(outputPath, evalRecord);
   } else if (outputExtension === 'csv') {
     // Use streamEvalCsv for memory-efficient CSV generation
     // This produces the same format as WebUI CSV exports
