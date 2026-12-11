@@ -31,8 +31,8 @@ assert:
 ### Fields
 
 - `value` - Required. Expected answer/ground truth
-- `context` - Optional. Retrieved text (in vars or via `contextTransform`). If omitted,
-  `context-recall` uses the prompt as context.
+- `context` - Optional. Supply nonempty text through `vars.context` or `contextTransform`.
+  The prompt is used only when both are omitted.
 - `threshold` - Optional. Minimum score 0-1 (default: 0.5)
 
 ### Full example
