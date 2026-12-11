@@ -2,15 +2,17 @@ import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { expect, it, onTestFinished, vi } from 'vitest';
+import cliState from '../../../src/cliState';
 import { runDbMigrations } from '../../../src/migrate';
 import Eval from '../../../src/models/eval';
 import { doEval } from '../../../src/node/doEval';
 import { ResultFailureReason } from '../../../src/types/results';
+import { resultIsForTestCase } from '../../../src/util/comparison';
 import { filterTests } from '../../../src/util/eval/filterTests';
 import { createEvaluateResult } from '../../factories/eval';
 import { createTempDir, removeTempDir } from '../utils';
 
-import type { EvaluateResult, Vars } from '../../../src/types/index';
+import type { EvaluateResult, TestCase, Vars } from '../../../src/types/index';
 
 const { ASSERT, ERROR, NONE } = ResultFailureReason;
 const passed = { vars: { input: 'passed' } };
@@ -256,5 +258,69 @@ it.each([
       expected,
       generated,
     ]);
+  },
+);
+
+it.each(['suite', 'suite [acme]'])(
+  'matches legacy absolute file vars against authored vars in %s without changing either',
+  (name) => {
+    const base = path.join(process.cwd(), name);
+    const authored = {
+      doc: 'file://doc.txt',
+      files: ['file://other.txt', { source: 'file://data.txt' }],
+    };
+    const legacy = {
+      doc: `file://${path.join(base, 'doc.txt')}`,
+      files: [`file://${path.join(base, 'other.txt')}`, { source: 'file://data.txt' }],
+    };
+    const originalAuthored = structuredClone(authored);
+    const originalLegacy = structuredClone(legacy);
+
+    expect(
+      cliState.withBasePath(base, () =>
+        resultIsForTestCase(createEvaluateResult({ vars: legacy }), { vars: authored }),
+      ),
+    ).toBe(true);
+    expect(authored).toEqual(originalAuthored);
+    expect(legacy).toEqual(originalLegacy);
+  },
+);
+
+it.each([
+  [{ doc: 'file:///first/doc.txt' }, { doc: 'file:///second/doc.txt' }],
+  [{ doc: './doc.txt' }, { doc: path.resolve('doc.txt') }],
+  [
+    { meta: { source: 'file://doc.txt' } },
+    { meta: { source: `file://${path.resolve('doc.txt')}` } },
+  ],
+  [{ doc: 'file://sets/[ab]/*.txt' }, { doc: 'file://sets/[[]ab[]]/*.txt' }],
+])('does not conflate distinct paths, data, or patterns %#', (authored, saved) => {
+  expect(resultIsForTestCase(createEvaluateResult({ vars: saved }), { vars: authored })).toBe(
+    false,
+  );
+});
+
+it.each(['suite', 'suite [acme]'])(
+  'uses current assertions when filtering legacy absolute file vars in %s',
+  async (name) => {
+    const base = path.join(process.cwd(), name);
+    const current: TestCase = {
+      vars: { doc: 'file://doc.txt' },
+      assert: [{ type: 'equals', value: 'corrected' }],
+    };
+    const saved: TestCase = {
+      vars: { doc: `file://${path.join(base, 'doc.txt')}` },
+      assert: [{ type: 'equals', value: 'obsolete' }],
+    };
+    const file = resultsFile([
+      { vars: saved.vars, testCase: saved, success: false, failureReason: ASSERT },
+    ]);
+    const filtered = await cliState.withBasePath(base, () =>
+      filterTests({ prompts: [], providers: [], tests: [current] }, { failing: file }),
+    );
+    expect(filtered).toEqual([current]);
+    expect(filtered[0]).toBe(current);
+    expect(current.vars?.doc).toBe('file://doc.txt');
+    expect(saved.vars?.doc).toBe(`file://${path.join(base, 'doc.txt')}`);
   },
 );

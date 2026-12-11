@@ -1,3 +1,5 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { isDeepStrictEqual } from 'util';
 
 import async from 'async';
@@ -69,7 +71,7 @@ import { createDefaultPromptMetrics, updatePromptResultCounts } from '../util/ev
 import { isNonTransientHttpStatus } from '../util/fetch/errors';
 import { filterByRange } from '../util/filterRange';
 import { warnEmptyFilterRange } from '../util/filterRangeWarn';
-import { loadFunction, parseFileUrl } from '../util/functions/loadFunction';
+import { loadFunction, localFilePath, parseFileUrl } from '../util/functions/loadFunction';
 import {
   buildConfiguredProviderMap,
   isProviderTypeMap,
@@ -324,17 +326,17 @@ export function generateVarCombinations(
     let values: Array<string | object> = [];
 
     if (typeof vars[key] === 'string' && vars[key].startsWith('file://')) {
-      const filePath = vars[key].slice('file://'.length);
+      const filePath = localFilePath(vars[key]);
 
       // For glob patterns, we need to resolve the base directory and use relative patterns
       const basePath = cliState.basePath || '';
-      const filePaths =
-        globSync(filePath, {
-          cwd: basePath || process.cwd(),
-          windowsPathsNoEscape: true,
-        }) || [];
+      // A path that exists is a literal file, even when a directory name contains glob
+      // characters such as brackets.
+      const filePaths = fs.existsSync(path.resolve(basePath || process.cwd(), filePath))
+        ? [filePath]
+        : globSync(filePath, { cwd: basePath || process.cwd(), windowsPathsNoEscape: true }) || [];
 
-      values = filePaths.map((path: string) => `file://${path}`);
+      values = filePaths.map((matchedPath: string) => `file://${matchedPath}`);
       if (values.length === 0) {
         throw new Error(
           `No files found for variable ${key} at path ${filePath} in directory ${basePath || process.cwd()}`,
