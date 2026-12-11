@@ -6382,6 +6382,146 @@ atexit.register(cleanup)
             },
         )
 
+    def test_tracks_children_in_eager_python_task_contexts(self) -> None:
+        if not hasattr(asyncio, "eager_task_factory"):
+            self.skipTest("Eager task execution requires Python 3.12")
+        for eager in (False, True):
+            for scheduling in ("direct", "callback"):
+                with (
+                    self.subTest(eager=eager, scheduling=scheduling),
+                    tempfile.TemporaryDirectory() as temp,
+                ):
+                    directory = Path(temp)
+                    marker = directory / "eager-python-task-context.json"
+                    source = """
+import asyncio
+import atexit
+import contextvars
+import json
+from pathlib import Path
+
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+selected_context = contextvars.Context()
+provider_context = contextvars.Context()
+ready = loop.create_future()
+provider_ready = loop.create_future()
+request_coroutine = None
+request_parent = None
+request_children = []
+provider_children = []
+cancelled = []
+observed_factory = {}
+
+async def provider_work():
+    await asyncio.Future()
+
+provider_task = asyncio.Task(provider_work(), loop=loop, context=selected_context)
+loop.run_until_complete(asyncio.sleep(0))
+
+def factory(task_loop, coroutine, **kwargs):
+    selected = coroutine is request_coroutine
+    if selected:
+        observed_factory["no_caller_context"] = kwargs.get("context") is None
+        kwargs["context"] = selected_context
+        kwargs["eager_start"] = __EAGER__
+    task_type = asyncio.tasks._PyTask if selected else asyncio.Task
+    task = task_type(coroutine, loop=task_loop, **kwargs)
+    if selected:
+        observed_factory["context_identity"] = task.get_context() is selected_context
+        observed_factory["coroutine_identity"] = task.get_coro() is request_coroutine
+    return task
+
+loop.set_task_factory(factory)
+
+def provider_callback(future):
+    provider_children.append(loop.create_task(provider_work()))
+
+provider_ready.add_done_callback(provider_callback, context=selected_context)
+
+async def request_child():
+    ready.set_result(None)
+    try:
+        await asyncio.Future()
+    finally:
+        await asyncio.sleep(0)
+        cancelled.append("child")
+
+def start_child():
+    request_children.append(loop.create_task(request_child()))
+
+async def background():
+    try:
+        provider_ready.set_result(None)
+        provider_context.run(loop.call_soon, provider_callback, provider_ready)
+        if __SCHEDULING__ == "direct":
+            start_child()
+        else:
+            loop.call_soon(start_child)
+        await asyncio.Future()
+    finally:
+        await asyncio.sleep(0)
+        cancelled.append("parent")
+
+async def call_api(prompt, options, context):
+    global request_coroutine, request_parent
+    request_coroutine = background()
+    request_parent = loop.create_task(request_coroutine)
+    await ready
+    await asyncio.sleep(0)
+    return {"output": prompt}
+
+def cleanup():
+    observed = {
+        "parent_done": request_parent.done(),
+        "children_done": len(request_children) == 1 and request_children[0].done(),
+        "request_cancelled": sorted(cancelled),
+        "provider_pending": not provider_task.done(),
+        "provider_children_pending": len(provider_children) == 2 and all(not child.done() for child in provider_children),
+        "factory_preserved": loop.get_task_factory() is factory,
+        "context_keys": sorted(variable.name for variable in selected_context),
+        "provider_context_keys": sorted(variable.name for variable in provider_context),
+        "factory": observed_factory,
+    }
+    remaining = [provider_task, *provider_children, *request_children]
+    for task in remaining:
+        task.cancel()
+    loop.run_until_complete(asyncio.gather(*remaining, return_exceptions=True))
+    loop.close()
+    Path(__MARKER__).write_text(json.dumps(observed), encoding="utf-8")
+
+atexit.register(cleanup)
+"""
+                    source = (
+                        source.replace("__MARKER__", repr(str(marker)))
+                        .replace("__EAGER__", repr(eager))
+                        .replace("__SCHEDULING__", repr(scheduling))
+                    )
+                    results = self.run_worker(directory, source, ["context"])
+                    observed = json.loads(marker.read_text(encoding="utf-8"))
+                    self.assertEqual(
+                        results,
+                        [{"type": "result", "data": {"output": "context"}}],
+                    )
+                    self.assertEqual(
+                        observed,
+                        {
+                            "parent_done": True,
+                            "children_done": True,
+                            "request_cancelled": ["child", "parent"],
+                            "provider_pending": True,
+                            "provider_children_pending": True,
+                            "factory_preserved": True,
+                            "context_keys": [],
+                            "provider_context_keys": [],
+                            "factory": {
+                                "no_caller_context": True,
+                                "context_identity": True,
+                                "coroutine_identity": True,
+                            },
+                        },
+                    )
+
     def test_tracks_children_in_factory_selected_eager_contexts(self) -> None:
         if not hasattr(asyncio, "eager_task_factory"):
             self.skipTest("Eager task execution requires Python 3.12")

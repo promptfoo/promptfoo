@@ -496,31 +496,49 @@ def _remember_creating_request_task(loop):
     frames = getattr(_request_task_creation, "frames", ())
     if not frames:
         return False
-    task = asyncio.current_task(loop=loop)
-    if task is None:
-        return False
+    current = asyncio.current_task(loop=loop)
+    candidates = [current] if current is not None else []
+    python_task_type = getattr(asyncio.tasks, "_PyTask", ())
+    python_current = getattr(asyncio.tasks, "_current_tasks", None)
+    if type(python_current) is dict:
+        # Python 3.14 keeps Python Tasks separate from the native current-task
+        # getter. Match the loop by identity without imposing new hash behavior.
+        for owner, task in python_current.copy().items():
+            if (
+                owner is loop
+                and isinstance(task, python_task_type)
+                and task is not current
+            ):
+                candidates.append(task)
+                break
     for owner, coroutine, provider_tasks, finalizing in reversed(frames):
-        if (
-            owner is loop
-            and task.get_coro() is coroutine
-            and (provider_tasks is None or task not in provider_tasks)
-        ):
-            get_context = getattr(_native_task_type, "get_context", None)
-            if get_context is None or not isinstance(task, _native_task_type):
-                return False
-            # current_task also stays the same inside another Context.run().
-            # Only its actual execution Context establishes eager provenance.
-            task_context = get_context(task)
-            marker = object()
-            token = _request_context_probe.set(marker)
-            try:
-                same_context = task_context.get(_request_context_probe) is marker
-            finally:
-                _request_context_probe.reset(token)
-            if not same_context:
-                return False
-            _remember_request_task(task, finalizing=finalizing)
-            return True
+        for task in candidates:
+            if (
+                owner is loop
+                and task.get_coro() is coroutine
+                and (provider_tasks is None or task not in provider_tasks)
+            ):
+                get_context = getattr(_native_task_type, "get_context", None)
+                if get_context is not None and isinstance(task, _native_task_type):
+                    task_context = get_context(task)
+                elif isinstance(task, python_task_type):
+                    task_context = getattr(task, "_context", None)
+                else:
+                    return False
+                if not isinstance(task_context, contextvars.Context):
+                    return False
+                # current_task also stays the same inside another Context.run().
+                # Only its actual execution Context establishes eager provenance.
+                marker = object()
+                token = _request_context_probe.set(marker)
+                try:
+                    same_context = task_context.get(_request_context_probe) is marker
+                finally:
+                    _request_context_probe.reset(token)
+                if not same_context:
+                    return False
+                _remember_request_task(task, finalizing=finalizing)
+                return True
     return False
 
 
