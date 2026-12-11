@@ -51,43 +51,46 @@ Get started quickly using a pre-built image.
 
 ### 1. Pull the Image
 
-Pull the latest image or pin to a specific version (e.g., `0.109.1`):
+Pin a release so you can check the image and its permissions before an upgrade. The examples use `0.126.0`; substitute the same release throughout.
 
 ```bash
-# Pull latest
-docker pull ghcr.io/promptfoo/promptfoo:latest
+docker pull ghcr.io/promptfoo/promptfoo:0.126.0
 
-# Or pull a specific version
-# docker pull ghcr.io/promptfoo/promptfoo:0.109.1
-
-# You can verify image authenticity with:
-# gh attestation verify oci://ghcr.io/promptfoo/promptfoo:latest --owner promptfoo
+# Optional image provenance check
+gh attestation verify oci://ghcr.io/promptfoo/promptfoo:0.126.0 --owner promptfoo
 ```
 
 ### 2. Run the Container
+
+:::note Linux bind mounts
+
+With rootful Docker and no user namespace remapping, check the effective user and group IDs of the image you will run. Use these values to prepare a **new, dedicated** data directory.
+
+```bash
+image=ghcr.io/promptfoo/promptfoo:0.126.0
+uid=$(docker run --rm --network none --entrypoint id "$image" -u)
+gid=$(docker run --rm --network none --entrypoint id "$image" -g)
+sudo install -d -m 700 -o "${uid:?}" -g "${gid:?}" ./promptfoo_data
+```
+
+On SELinux hosts, append `:Z` to the bind mount in Docker or Compose for a private label. Use this only on a dedicated directory because it relabels the files inside.
+
+For rootless Docker or user namespace remapping, mount a new named volume with `-v promptfoo_data:/home/promptfoo/.promptfoo`. Docker Desktop for Mac needs only `mkdir -p ./promptfoo_data` for a bind mount.
+
+:::
 
 Run the container, mapping a local directory for data persistence:
 
 ```bash
 docker run -d \
   --name promptfoo_container \
-  -p 3000:3000 \
-  -v /path/to/local_promptfoo:/home/promptfoo/.promptfoo \
-  -e OPENAI_API_KEY=sk-abc123 \
-  ghcr.io/promptfoo/promptfoo:latest
+  -p 127.0.0.1:3000:3000 \
+  -v "$PWD/promptfoo_data:/home/promptfoo/.promptfoo" \
+  -e OPENAI_API_KEY \
+  ghcr.io/promptfoo/promptfoo:0.126.0
 ```
 
-:::info
-`~/.promptfoo/` is the default data directory.
-:::
-
-**Key Parameters:**
-
-- **`-d`**: Run in detached mode (background).
-- **`--name promptfoo_container`**: Assign a name to the container.
-- **`-p 3000:3000`**: Map host port 3000 to container port 3000.
-- **`-v /path/to/local_promptfoo:/home/promptfoo/.promptfoo`**: Maps the container's data directory (`/home/promptfoo/.promptfoo`, containing `promptfoo.db`) to your local filesystem. Replace `/path/to/local_promptfoo` with your preferred host path (e.g., `./promptfoo_data`). **Data will be lost if this volume mapping is omitted.**
-- **`-e OPENAI_API_KEY=sk-abc123`**: Example of setting an environment variable. Add necessary API keys here so users can run evals directly from the web UI. Replace `sk-abc123` with your actual key.
+The mount preserves the SQLite database and media when you replace the container. Export `OPENAI_API_KEY` in your shell only if you want the server to use it. The port binds to loopback because the server has no built-in authentication. For remote access, put an authenticated TLS proxy in front of both the UI and API.
 
 Access the UI at `http://localhost:3000`.
 
@@ -100,13 +103,11 @@ For managing multi-container setups or defining configurations declaratively, us
 Create a `docker-compose.yml` file in your project directory:
 
 ```yaml title="docker-compose.yml"
-version: '3.8'
-
 services:
   promptfoo_container: # Consistent service and container name
-    image: ghcr.io/promptfoo/promptfoo:latest # Or pin to a specific version tag
+    image: ghcr.io/promptfoo/promptfoo:0.126.0
     ports:
-      - '3000:3000' # Map host port 3000 to container port 3000
+      - '127.0.0.1:3000:3000'
     volumes:
       # Map host directory to container data directory for persistence
       # Create ./promptfoo_data on your host first!
@@ -114,30 +115,14 @@ services:
     environment:
       # Optional: Adjust chunk size for large evals (See Troubleshooting)
       - PROMPTFOO_SHARE_CHUNK_SIZE=10
-      # Add other necessary environment variables (e.g., API keys)
-      - OPENAI_API_KEY=your_key_here
-      # Example: Google API Key
-      # - GOOGLE_API_KEY=your_google_key_here
-# Optional: Define a named volume managed by Docker (alternative to host path mapping)
-# volumes:
-#   promptfoo_data:
-#     driver: local
-# If using a named volume, change the service volume mapping to:
-#     volumes:
-#       - promptfoo_data:/home/promptfoo/.promptfoo
+      - OPENAI_API_KEY
 ```
 
-:::info Using Host Paths vs. Named Volumes
-The example above uses a host path mapping (`./promptfoo_data:/home/promptfoo/.promptfoo`) which clearly maps to a directory you create. Alternatively, you can use Docker named volumes (uncomment the `volumes:` section and adjust the service `volumes:`).
-:::
+For a Docker-managed volume, use `promptfoo_data:/home/promptfoo/.promptfoo` and declare `volumes: { promptfoo_data: {} }` at the top level of the Compose file.
 
 ### 2. Create Host Directory (if using host path)
 
-If you used `./promptfoo_data` in the `volumes` mapping, create it:
-
-```bash
-mkdir -p ./promptfoo_data
-```
+Prepare `./promptfoo_data` using the [bind mount instructions](#2-run-the-container) for your host. On SELinux hosts, use `./promptfoo_data:/home/promptfoo/.promptfoo:Z`.
 
 ### 3. Run with Docker Compose
 
@@ -161,94 +146,38 @@ docker compose down
 
 ## Method 3: Using Kubernetes with Helm
 
-:::warning
-Helm support is currently experimental. Please report any issues you encounter.
-:::
+:::warning Check the rendered Ingress
 
-Deploy promptfoo to Kubernetes using the provided Helm chart located within the main promptfoo repository.
+The experimental chart (version `0.2.0`) always renders a Traefik Ingress, even with `service.type: ClusterIP` and `ingress.enabled: false`. The server has no built-in authentication. For a private installation, use the loopback-only Docker or Compose examples above instead. Do not deploy the chart as-is for private access.
 
-:::info
-Keep `replicaCount: 1` (the default) as the self-hosted server uses a local SQLite database and in-memory job queue that cannot be shared across multiple replicas.
 :::
 
 ### Prerequisites
 
-- A Kubernetes cluster (e.g., Minikube, K3s, GKE, EKS, AKS)
-- Helm v3 installed (`brew install helm` or see [Helm docs](https://helm.sh/docs/intro/install/))
-- `kubectl` configured to connect to your cluster
-- Git installed
+To inspect the chart locally, use Git and [Helm](https://helm.sh/docs/intro/install/). You don't need a cluster.
 
 ### Installation
 
-1. **Clone the promptfoo Repository:**
-   If you haven't already, clone the main promptfoo repository:
+Before considering an installation, render the manifests from the repository root. These commands don't deploy anything:
 
-   ```bash
-   git clone https://github.com/promptfoo/promptfoo.git
-   cd promptfoo
-   ```
+```bash
+git clone https://github.com/promptfoo/promptfoo.git
+cd promptfoo
+helm show chart ./helm/chart/promptfoo
+helm template my-promptfoo ./helm/chart/promptfoo
+```
 
-2. **Install the Chart:**
-   From the root of the cloned repository, install the chart using its local path. Provide a release name (e.g., `my-promptfoo`):
-   ```bash
-   # Install using the default values
-   helm install my-promptfoo ./helm/chart/promptfoo
-   ```
+Check the Ingress, Service, and Deployment in the output. Keep `replicaCount: 1` because the local SQLite database and in-memory job queue cannot be shared across replicas.
 
 ### Configuration
 
-The Helm chart uses PersistentVolumeClaims (PVCs) for data persistence. By default, it creates a PVC named `promptfoo` requesting 1Gi of storage using the default StorageClass.
-
-Customize the installation using a `values.yaml` file or `--set` flags.
-The chart pins the image by digest. Setting `image.tag` replaces the entire pin for both the server and the Helm test. Use `<tag>@sha256:<digest>` to pin another image.
-
-**Example (`my-values.yaml`):**
-
-```yaml title="my-values.yaml"
-persistentVolumeClaims:
-  - name: promptfoo
-    size: 10Gi # Increase storage size
-    # Optional: Specify a StorageClass if the default is not suitable
-    # storageClassName: my-ssd-storage
-
-service:
-  type: LoadBalancer # Expose via LoadBalancer (adjust based on your cluster/needs)
-
-# Optional: Configure ingress if you have an ingress controller
-# ingress:
-#   enabled: true
-#   className: "nginx" # Or your ingress controller class
-#   hosts:
-#     - host: promptfoo.example.com
-#       paths:
-#         - path: /
-#           pathType: ImplementationSpecific
-#   tls: []
-#   #  - secretName: promptfoo-tls
-#   #    hosts:
-#   #      - promptfoo.example.com
-```
-
-Install with custom values:
-
-```bash
-# Ensure you are in the root of the cloned promptfoo repository
-helm install my-promptfoo ./helm/chart/promptfoo -f my-values.yaml
-```
-
-Or use `--set` for quick changes:
-
-```bash
-# Ensure you are in the root of the cloned promptfoo repository
-helm install my-promptfoo ./helm/chart/promptfoo \
-  --set service.type=NodePort
-```
-
-Refer to the [chart's `values.yaml`](https://github.com/promptfoo/promptfoo/blob/main/helm/chart/promptfoo/values.yaml) for all available options.
+The [chart values](https://github.com/promptfoo/promptfoo/blob/main/helm/chart/promptfoo/values.yaml) pin the image by digest. Setting `image.tag` replaces the entire pin for both the server and the Helm test. Use `<tag>@sha256:<digest>` to pin another image.
 
 ### Persistence Considerations
 
-Ensure your Kubernetes cluster has a default StorageClass configured, or explicitly specify a `storageClassName` in your values that supports `ReadWriteOnce` access mode for the PVC.
+The chart uses `persistentVolumesClaims` to request a `1Gi` volume named `promptfoo` from the StorageClass named `default`. If you override that list, specify the full entry, including `accessModes: [ReadWriteOnce]` and a `storageClassName` available in your cluster. Keep the claim name in sync with `volumes`.
+
+The chart sets `podSecurityContext.fsGroup: 101`. Check the [group ID of your image](#2-run-the-container) and verify that your volume driver supports group ownership.
 
 ## Alternative: Building from Source
 
@@ -319,8 +248,8 @@ Use the same `docker run` command as in Method 1, but replace the image name:
 ```bash
 docker run -d \
   --name promptfoo_custom_container \
-  -p 3000:3000 \
-  -v /path/to/local_promptfoo:/home/promptfoo/.promptfoo \
+  -p 127.0.0.1:3000:3000 \
+  -v "$PWD/promptfoo_data:/home/promptfoo/.promptfoo" \
   promptfoo:custom
 ```
 
@@ -391,18 +320,16 @@ By default, promptfoo externalizes large binary outputs (for example, images/aud
 
 You can override the default internal configuration directory (`/home/promptfoo/.promptfoo`) using the `PROMPTFOO_CONFIG_DIR` environment variable. If set, promptfoo uses this path _inside the container_ for both configuration files and the `promptfoo.db` database. You still need to map this custom path to a persistent volume.
 
-**Example:** Store data in `/app/data` inside the container, mapped to `./my_custom_data` on the host.
+To use `/app/data`, follow the [bind mount instructions](#2-run-the-container) for your host, replacing `./promptfoo_data` with `./my_custom_data`.
 
 ```bash
-# Create host directory
-mkdir -p ./my_custom_data
-
-# Run container
-docker run -d --name promptfoo_container -p 3000:3000 \
-  -v ./my_custom_data:/app/data \
+docker run -d --name promptfoo_container -p 127.0.0.1:3000:3000 \
+  -v "$PWD/my_custom_data:/app/data" \
   -e PROMPTFOO_CONFIG_DIR=/app/data \
-  ghcr.io/promptfoo/promptfoo:latest
+  ghcr.io/promptfoo/promptfoo:0.126.0
 ```
+
+Unlike the default data directory, a new custom mount path is not pre-owned by the container user. Named volumes mounted at custom paths also need writable ownership or permissions.
 
 ### Provider Customization
 
@@ -436,17 +363,27 @@ providers:
 
 **Docker deployment:**
 
+For a rootful Linux bind mount, first [create the data directory](#2-run-the-container) and keep the same shell open to reuse `uid` and `gid`. Install the file before starting the container and export `INTERNAL_API_KEY` in your shell.
+
 ```bash
+sudo install -o "${uid:?}" -g "${gid:?}" -m 600 ui-providers.yaml ./promptfoo_data/ui-providers.yaml
+
 docker run -d \
   --name promptfoo_container \
-  -p 3000:3000 \
-  -v ./promptfoo_data:/home/promptfoo/.promptfoo \
-  -e INTERNAL_API_KEY=your-key \
-  ghcr.io/promptfoo/promptfoo:latest
+  -p 127.0.0.1:3000:3000 \
+  -v "$PWD/promptfoo_data:/home/promptfoo/.promptfoo" \
+  -e INTERNAL_API_KEY \
+  ghcr.io/promptfoo/promptfoo:0.126.0
+```
 
-# Place ui-providers.yaml in ./promptfoo_data/
+On Docker Desktop for Mac, create the directory before copying the file:
+
+```bash
+mkdir -p ./promptfoo_data
 cp ui-providers.yaml ./promptfoo_data/
 ```
+
+If the container is already running, restart it after replacing the configuration file.
 
 **Kubernetes ConfigMap:**
 
@@ -470,7 +407,7 @@ spec:
     spec:
       containers:
         - name: promptfoo
-          image: ghcr.io/promptfoo/promptfoo:latest
+          image: ghcr.io/promptfoo/promptfoo:0.126.0
           volumeMounts:
             - name: config
               mountPath: /home/promptfoo/.promptfoo/ui-providers.yaml
@@ -642,6 +579,12 @@ The server component is optional; you can run evals locally or in CI/CD without 
 **Problem**: Evals disappear after `docker compose down` or container restarts.
 
 **Solution**: This indicates missing or incorrect volume mapping. Ensure your `docker run` command or `docker-compose.yml` correctly maps a host directory or named volume to `/home/promptfoo/.promptfoo` (or your `PROMPTFOO_CONFIG_DIR` if set) inside the container. Review the `volumes:` section in the examples above.
+
+### Container Exits With "Unable to open connection to local database"
+
+**Problem**: The container stops right after starting, and `docker logs` shows `Unable to open connection to local database /home/promptfoo/.promptfoo/promptfoo.db: 14`.
+
+The server needs write access to the database and its directory. Stop the container and back up the data before changing permissions. [Check the effective IDs and SELinux label](#2-run-the-container) for the image you deployed, then fix permissions on the dedicated data directory and its files. For a new installation, you can use a named volume at `/home/promptfoo/.promptfoo`.
 
 ### Results Not Appearing in Self-Hosted UI
 
