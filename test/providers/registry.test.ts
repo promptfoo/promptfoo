@@ -1200,12 +1200,16 @@ describe('Provider Registry', () => {
     it.each(['google', 'palm', 'vertex'])(
       'requires the Live route for %s transcription',
       async (prefix) => {
-        const model = 'gemini-3.5-transcribe-live';
-        await expect(loadApiProvider(prefix + ':' + model)).rejects.toThrow(
-          'requires google:live:' + model + ' or vertex:live:' + model,
+        for (const model of ['gemini-3.5-transcribe-live', 'gemini-transcribe-live-1']) {
+          await expect(loadApiProvider(prefix + ':' + model)).rejects.toThrow(
+            'requires google:live:' + model + ' or vertex:live:' + model,
+          );
+          const provider = await loadApiProvider(prefix + ':live:' + model);
+          expect(provider.id()).toBe((prefix === 'palm' ? 'google' : prefix) + ':live:' + model);
+        }
+        await expect(loadApiProvider(`${prefix}:live:gemini-transcribe-1`)).rejects.toThrow(
+          `For file transcription, use ${prefix}:gemini-transcribe-1.`,
         );
-        const provider = await loadApiProvider(prefix + ':live:' + model);
-        expect(provider.id()).toBe((prefix === 'palm' ? 'google' : prefix) + ':live:' + model);
       },
     );
     it('rejects a Vertex Live route without a model', async () => {
@@ -1220,13 +1224,21 @@ describe('Provider Registry', () => {
       ['vertex:live:gemini-3.8-live-extended-thinking', VertexLiveProvider],
       ['google:live:gemini-live-2.5-flash-preview', GoogleLiveProvider],
       ['palm:live:gemini-3.8-live', GoogleLiveProvider],
+      ['google:live:gemini-4-live', GoogleLiveProvider],
+      ['google:live:gemini-4-live-translate', GoogleLiveProvider],
       ['google:live:gemini-3.8-live', GoogleLiveProvider],
       ['google:live:gemini-3.8-live-extended-thinking', GoogleLiveProvider],
       ['google:image:imagen-3.0-generate-002', GoogleImageProvider],
       ['google:gemini-2.5-flash-image', GeminiImageProvider],
       ['google:gemini-nano-banana-2.1', GeminiImageProvider],
       ['palm:gemini-nano-banana-2.1', GeminiImageProvider],
+      ['google:gemini-nano-banana-3', GeminiImageProvider],
+      ['palm:gemini-nano-banana-3', GeminiImageProvider],
       ['google:gemini-3-pro-image', GeminiImageProvider],
+      ['google:gemini-omni-1.2-flash', GoogleInteractionsProvider],
+      ['palm:gemini-omni-1.2-flash', GoogleInteractionsProvider],
+      ['vertex:gemini-omni-1.2-flash', GoogleInteractionsProvider],
+      ['vertex:chat:gemini-omni-1.2-flash', GoogleInteractionsProvider],
       ['google:gemini-omni-1.1-flash', GoogleInteractionsProvider],
       ['palm:gemini-omni-1.1-flash', GoogleInteractionsProvider],
       ['palm:gemini-omni-flash-preview', GoogleInteractionsProvider],
@@ -1240,10 +1252,18 @@ describe('Provider Registry', () => {
       ['google:gemini-3.5-transcribe', GoogleInteractionsProvider],
       ['palm:gemini-3.5-transcribe', GoogleInteractionsProvider],
       ['google:interactions:gemini-3.5-transcribe', GoogleInteractionsProvider],
+      ['google:interactions:gemini-transcribe-1', GoogleInteractionsProvider],
+      ['vertex:gemini-transcribe-1', VertexChatProvider],
       ['google:gemini-omni-1.1-flash-preview', AIStudioChatProvider],
       ['palm:gemini-omni-1.1-flash-preview', AIStudioChatProvider],
+      ['google:gemini-4-carbon', AIStudioChatProvider],
+      ['google:gemini-4-neon', AIStudioChatProvider],
       ['google:gemini-4-argon', AIStudioChatProvider],
       ['google:gemini-4-hydrogen', AIStudioChatProvider],
+      ['vertex:gemini-4-carbon', VertexChatProvider],
+      ['vertex:gemini-4-neon', VertexChatProvider],
+      ['vertex:gemini-4-carbon-cyber-permissive', VertexChatProvider],
+      ['vertex:gemini-4-neon-cyber-permissive', VertexChatProvider],
       ['vertex:gemini-4-argon', VertexChatProvider],
       ['vertex:gemini-4-hydrogen', VertexChatProvider],
       ['google:gemini-3.8-flash', AIStudioChatProvider],
@@ -1288,26 +1308,28 @@ describe('Provider Registry', () => {
       'vertex:embeddings',
     ];
 
-    describe.each(['gemini-robotics-er-2-streaming-preview', 'gemini-3.5-live-translate-preview'])(
-      'Live-only model %s',
-      (model) => {
-        it('routes through the Vertex Live transport', async () => {
-          const route = 'vertex:live:' + model;
-          const provider = await loadApiProvider(route);
-          expect(provider.id()).toBe(route);
-          expect(provider).toBeInstanceOf(VertexLiveProvider);
-        });
+    describe.each([
+      'gemini-robotics-er-2-streaming-preview',
+      'gemini-3.5-live-translate-preview',
+      'gemini-4-live',
+      'gemini-4-live-translate',
+    ])('Live-only model %s', (model) => {
+      it('routes through the Vertex Live transport', async () => {
+        const route = 'vertex:live:' + model;
+        const provider = await loadApiProvider(route);
+        expect(provider.id()).toBe(route);
+        expect(provider).toBeInstanceOf(VertexLiveProvider);
+      });
 
-        it.each(['google', 'vertex', ...mediaPrefixes])(
-          'suggests a Live route for %s',
-          async (prefix) => {
-            await expect(loadApiProvider(prefix + ':' + model)).rejects.toThrow(
-              'Use google:live:' + model,
-            );
-          },
-        );
-      },
-    );
+      it.each(['google', 'vertex', ...mediaPrefixes])(
+        'suggests a Live route for %s',
+        async (prefix) => {
+          await expect(loadApiProvider(prefix + ':' + model)).rejects.toThrow(
+            'Use google:live:' + model,
+          );
+        },
+      );
+    });
 
     it.each(['google:live', 'vertex:live', ...mediaPrefixes])(
       'rejects incompatible standard Robotics ER 2 prefix %s',
@@ -1337,14 +1359,23 @@ describe('Provider Registry', () => {
     it.each([
       ['google:interactions:gemini-robotics-er-2-preview', true],
       ['palm:interactions:gemini-robotics-er-2-preview', true],
+      ['google:interactions:gemini-omni-1.2-flash', true],
+      ['palm:interactions:gemini-omni-1.2-flash', true],
+      ['vertex:interactions:gemini-omni-1.2-flash', true],
       ['google:interactions:gemini-omni-flash-preview', true],
       ['palm:interactions:gemini-omni-flash-preview', true],
+      ['google:interactions:gemini-4-carbon', true],
+      ['google:interactions:gemini-4-neon', true],
       ['google:interactions:gemini-4-argon', true],
       ['google:interactions:gemini-4-hydrogen', true],
       ['google:interactions:gemini-omni-1.1-flash', false],
       ['palm:interactions:gemini-omni-1.1-flash', false],
       ['vertex:interactions:gemini-omni-flash-preview', true],
       ['vertex:interactions:gemini-omni-1.1-flash-preview', true],
+      ['vertex:interactions:gemini-4-carbon', true],
+      ['vertex:interactions:gemini-4-neon', true],
+      ['vertex:interactions:gemini-4-carbon-cyber-permissive', true],
+      ['vertex:interactions:gemini-4-neon-cyber-permissive', true],
       ['vertex:interactions:gemini-4-argon', true],
       ['vertex:interactions:gemini-4-hydrogen', true],
       ['vertex:interactions:gemini-3.8-flash', true],
@@ -1377,6 +1408,8 @@ describe('Provider Registry', () => {
       'palm:interactions:gemini-3.5-flash',
       'vertex:interactions:gemini-2.5-flash',
       'vertex:interactions:gemini-robotics-er-2-preview',
+      'google:interactions:gemini-omni-9.99-fake',
+      'vertex:interactions:gemini-omni-9.99-fake',
       'vertex:interactions:gemini-omni-1.1-flash',
     ])(
       'rejects unimplemented explicit Interactions selector %s before chat fallback',
@@ -1600,6 +1633,13 @@ describe('shared Google dispatch metadata', () => {
     ['paligemma-fixture', 'generate-content', 'AIStudioChatProvider', 'paligemma-fixture', false],
     ['chat-bison', 'generate-message', 'AIStudioChatProvider', 'chat-bison', false],
     ['chat:gemini-3.8-flash', 'generate-content', 'AIStudioChatProvider', 'gemini-3.8-flash', true],
+    [
+      'gemini-transcribe-1',
+      'interactions',
+      'GoogleInteractionsProvider',
+      'gemini-transcribe-1',
+      false,
+    ],
     [
       'gemini-omni-flash-preview',
       'interactions',

@@ -550,6 +550,7 @@ async function callProviderForRunEval({
   pauseSignal,
   completedWork,
   evalId,
+  evaluationPersisted,
   filters,
   promptForRender,
   provider,
@@ -574,6 +575,7 @@ async function callProviderForRunEval({
 > & {
   filters: RunEvalOptions['nunjucksFilters'];
   pauseSignal?: AbortSignal;
+  evaluationPersisted?: boolean;
   completedWork?: CompletedRunWork;
   promptForRender: Prompt;
   renderedPrompt: string;
@@ -600,6 +602,7 @@ async function callProviderForRunEval({
         pauseSignal,
         completedWork,
         evalId,
+        evaluationPersisted,
         filters,
         onProviderInvoked: () => {
           providerInvoked = true;
@@ -728,6 +731,7 @@ async function callActiveProvider({
   pauseSignal,
   completedWork,
   evalId,
+  evaluationPersisted,
   filters,
   onProviderInvoked,
   promptForRender,
@@ -746,6 +750,7 @@ async function callActiveProvider({
 > & {
   filters: RunEvalOptions['nunjucksFilters'];
   pauseSignal?: AbortSignal;
+  evaluationPersisted?: boolean;
   completedWork?: CompletedRunWork;
   onProviderInvoked: () => void;
   promptForRender: Prompt;
@@ -773,6 +778,9 @@ async function callActiveProvider({
     traceContext,
     vars,
   });
+  if (evaluationPersisted !== undefined) {
+    callApiContext.evaluationPersisted = evaluationPersisted;
+  }
   const work: CompletedRunWork = completedWork ?? { attemptTargetStart: 0, targets: [] };
   const completedTargets = work.targets;
   const callApi = (onResponseHeaders?: CallApiOptionsParams['onResponseHeaders']) => {
@@ -948,7 +956,7 @@ function updateConversationHistory({
   conversations[conversationKey].push({
     prompt: renderedJson || renderedPrompt,
     input: conversationLastInput || renderedJson || renderedPrompt,
-    output: response.conversationOutput ?? (response.output || ''),
+    output: response.conversationOutput ?? response.output ?? '',
     metadata: response.metadata,
   });
 }
@@ -1422,6 +1430,7 @@ export async function runEvalInternal(
     rateLimitRegistry,
   }: RunEvalOptions,
   orchestrationOptions: Pick<InternalEvaluateOptions, 'abortSignal' | 'pauseSignal'> & {
+    evaluationPersisted?: boolean;
     completedWork?: CompletedRunWork;
   } = {
     abortSignal,
@@ -1505,6 +1514,7 @@ export async function runEvalInternal(
           const providerCall = await callProviderForRunEval({
             abortSignal,
             pauseSignal: orchestrationOptions.pauseSignal,
+            evaluationPersisted: orchestrationOptions.evaluationPersisted,
             completedWork: orchestrationOptions.completedWork,
             evalId,
             filters,
@@ -1621,7 +1631,7 @@ export async function runEvalInternal(
             vars: persistedVars,
           });
 
-          if (test.options?.storeOutputAs && ret.response?.output && registers) {
+          if (test.options?.storeOutputAs && ret.response?.output != null && registers) {
             // Save the output in a register for later use
             registers[test.options.storeOutputAs] = ret.response.output;
           }

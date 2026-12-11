@@ -1206,6 +1206,10 @@ describe('root test hygiene', () => {
     "export const factory = () => ({ fn: vi.fn().mockReturnValue('default') }); vi.mock('foo', factory);",
     "function factory() { return { fn: vi.fn().mockReturnValue('default') }; } vi.mock('foo', factory);",
     "export function factory() { return { fn: vi.fn().mockReturnValue('default') }; } vi.mock('foo', factory);",
+    'const helper = { [vi.fn().mockReturnValue("key")]() {} };',
+    'const helper = { get [vi.fn().mockReturnValue("key")]() { return 1; } };',
+    'const helper = { set [vi.fn().mockReturnValue("key")](value) {} };',
+    'vi.mock("fixture", () => ({ [vi.fn().mockReturnValue("key")]() {} }));',
   ])('detects a persistent setter executed at module load in %s', (source) => {
     expect(scanFixturePolicies(source).moduleScopePersistentMock).toHaveLength(1);
   });
@@ -1220,6 +1224,42 @@ describe('root test hygiene', () => {
       'class Helper { constructor() { this.fn = vi.fn().mockReturnValue("x"); } }',
     ].join('\n');
     expect(scanFixturePolicies(source).moduleScopePersistentMock).toEqual([]);
+  });
+
+  it.each([
+    'setup() { return vi.fn().mockReturnValue("default"); }',
+    'async setup() { return vi.fn().mockResolvedValue("default"); }',
+    '*setup() { yield vi.fn().mockReturnValue("default"); }',
+    'get mock() { return vi.fn().mockReturnValue("default"); }',
+    'set mock(value) { vi.fn().mockReturnValue(value); }',
+    'setup(mock = vi.fn().mockReturnValue("default")) {}',
+    'setup() { return { [vi.fn().mockReturnValue("key")]() {} }; }',
+  ])('allows deferred object method setters in %s', (method) => {
+    expect(scanFixturePolicies(`const helper = { ${method} };`).moduleScopePersistentMock).toEqual(
+      [],
+    );
+    const hoisted = scanSyntaxPolicies(
+      createHygieneFile({
+        file: 'fixture.test.ts',
+        source: `const helper = vi.hoisted(() => ({ ${method} }));`,
+      }),
+    );
+    expect(hoisted.hoistedMockSetter).toBeUndefined();
+    expect(hoisted.collectionMockSetter).toBeUndefined();
+    expect(
+      scanFixturePolicies(`vi.mock("fixture", () => ({ ${method} }));`).moduleScopePersistentMock,
+    ).toEqual([]);
+  });
+
+  it('locates eager computed object method keys in hoisted factories', () => {
+    const source = 'const helper = vi.hoisted(() => ({ [vi.fn().mockReturnValue("key")]() {} }));';
+    expect(scanFixturePolicies(source).hoistedPersistentMock).toMatchObject([
+      {
+        line: 1,
+        column: source.indexOf('vi.fn()') + 1,
+        snippet: 'vi.fn().mockReturnValue("key")',
+      },
+    ]);
   });
 
   it.each([
@@ -1253,6 +1293,7 @@ describe('root test hygiene', () => {
     'beforeEach(() => { return vi.resetAllMocks(); });',
     'beforeEach(async () => { return await vi.resetAllMocks(); });',
     'beforeEach(function () { vi.resetAllMocks(); });',
+    'beforeEach(() => { const helper = { setup() { return; } }; vi.resetAllMocks(); });',
     'if (enabled) { configure(); } beforeEach(() => vi.resetAllMocks());',
     'beforeEach(() => { if (enabled) { configure(); } vi.resetAllMocks(); });',
     'describe("suite", () => { beforeEach(() => vi.resetAllMocks()); it("case", () => {}); });',
