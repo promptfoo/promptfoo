@@ -308,7 +308,7 @@ describe('Gemini inline media', () => {
   });
 
   it('splits raw images and data URLs at the start, middle and end of text parts', async () => {
-    const url = 'data:image/png;base64,' + png;
+    const url = 'DaTa:image/png;base64,' + png;
     const prompt = JSON.stringify([
       {
         role: 'user',
@@ -590,6 +590,7 @@ it.each([
   [{ apiBaseUrl: 'https://proxy.example/google/' }, {}, 'https://proxy.example/google'],
   [{}, { GOOGLE_API_BASE_URL: 'https://proxy.example/google//' }, 'https://proxy.example/google'],
   [{ apiHost: 'proxy.example/google/' }, {}, 'https://proxy.example/google'],
+  [{ apiHost: 'https://proxy.example/google//' }, {}, 'https://proxy.example/google'],
   [{}, { GOOGLE_API_HOST: 'proxy.example/' }, 'https://proxy.example'],
   [{}, {}, 'https://generativelanguage.googleapis.com'],
 ])('resolves %j with env %j to %s without a trailing slash', (config, env, expected) => {

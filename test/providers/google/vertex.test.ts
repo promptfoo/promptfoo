@@ -25,7 +25,7 @@ import { mockGoogleMedia, serviceAccount } from './mediaFixtures';
 import type { GoogleProviderOptions } from '../../../src/providers/google/base';
 import type { ClaudeRequest, GoogleProviderConfig } from '../../../src/providers/google/types';
 
-const { http: send, grant } = mockGoogleMedia();
+const { http: send, grant, file } = mockGoogleMedia();
 aroundEach((run) => cache.withCacheEnabled(true, run));
 
 afterEach(() => {
@@ -86,6 +86,8 @@ it('routes each default grading role to its scoped project and host in the globa
     VERTEX_REGION: 'us-central1',
     GOOGLE_API_KEY: '',
   });
+  expect(defaults.webSearchProvider.hasWebSearchCapability()).toBe(true);
+  expect(defaults.gradingProvider.hasWebSearchCapability()).toBe(false);
   const other = getGoogleVertexProviders({ GOOGLE_CLOUD_PROJECT: 'other', GOOGLE_API_KEY: '' });
   reply(geminiText('graded'));
   const route = '/locations/global/publishers/google/models/gemini-3.8-flash:generateContent';
@@ -94,14 +96,21 @@ it('routes each default grading role to its scoped project and host in the globa
     'gradingJsonProvider',
     'suggestionsProvider',
     'synthesizeProvider',
+    'webSearchProvider',
   ] as const) {
     const provider = defaults[role];
     expect(provider.id()).toBe('vertex:gemini-3.8-flash');
     expect((await provider.callApi(role)).output).toBe('graded');
     expect(lastRequest().url).toBe(`https://gateway.example.test/v1/projects/tenant${route}`);
   }
-  await other.gradingProvider.callApi('question');
-  expect(lastRequest().url).toBe(`https://aiplatform.googleapis.com/v1/projects/other${route}`);
+  reply({
+    status: 'completed',
+    steps: [{ type: 'model_output', content: [{ type: 'text', text: 'graded' }] }],
+  });
+  expect((await other.gradingProvider.callApi('question')).output).toBe('graded');
+  expect(lastRequest().url).toBe(
+    'https://aiplatform.googleapis.com/v1beta1/projects/other/locations/global/interactions',
+  );
 });
 
 function llamaReply(content: string) {
@@ -215,6 +224,124 @@ describe('Vertex response cache', () => {
       expect(send).toHaveBeenCalledTimes(2);
     },
   );
+});
+
+describe('Vertex Robotics', () => {
+  const model = 'gemini-robotics-er-2-preview';
+
+  it.each([
+    [{ apiBaseUrl: 'https://gateway.example/tenant/' }, 'https://gateway.example/tenant'],
+    [{ apiHost: 'gateway.example/' }, 'https://gateway.example'],
+  ] as const)(
+    'sends private headers only to the configured endpoint %j',
+    async (endpoint, root) => {
+      reply(geminiText('answer'));
+      const provider = await loadVertex(model, {
+        projectId: 'owner',
+        ...endpoint,
+        headers: { 'X-Route': 'private' },
+      });
+      expect((await provider.callApi('hello')).output).toBe('answer');
+      expect(lastRequest().url).toBe(
+        `${root}/v1/projects/owner/locations/global/publishers/google/models/${model}:generateContent`,
+      );
+      expect(lastRequest().headers.get('x-route')).toBe('private');
+      expect(send).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('rejects an invalid base URL before making an OAuth or model request', async () => {
+    const provider = new VertexChatProvider(model, {
+      config: { apiBaseUrl: 'https://private.example@wrong.example/proxy' },
+    });
+    await expect(provider.callApi('hello')).rejects.toThrow(/Vertex.*endpoint/);
+    expect(grant).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it.each(['projectId', 'keyFile', 'authClient'])(
+    'honors %s before an ambient API key',
+    async (field) => {
+      vi.stubEnv('GOOGLE_API_KEY', 'ambient');
+      reply(geminiText('answer'));
+      const authClient = new JWT({ scopes: ['https://www.googleapis.com/auth/cloud-platform'] });
+      authClient.fromJSON(serviceAccount('owner'));
+      const config =
+        field === 'projectId'
+          ? { projectId: 'owner' }
+          : field === 'keyFile'
+            ? { googleAuthOptions: { keyFile: file('owner') } }
+            : { projectId: 'owner', expressMode: true, googleAuthOptions: { authClient } };
+      const provider = new VertexChatProvider(model, { config });
+      const result = await provider.callApi('hello');
+      expect(result.output, result.error).toBe('answer');
+      expect(lastRequest().url).toContain('/projects/owner/locations/global/');
+      expect(lastRequest().headers.has('x-goog-api-key')).toBe(false);
+      expect(lastRequest().headers.get('authorization')).toBe(
+        field === 'projectId' ? 'Bearer detected@fixture.invalid' : 'Bearer owner@fixture.invalid',
+      );
+    },
+  );
+
+  it('isolates cached answers and prices across Express key rotations and pricing changes', async () => {
+    const provider = new VertexChatProvider(model, { config: { apiKey: 'first-key', cost: 1 } });
+    const usage = { promptTokenCount: 2, candidatesTokenCount: 3, totalTokenCount: 5 };
+    reply(geminiText('first account', usage));
+    expect(await provider.callApi('same')).toMatchObject({ output: 'first account', cost: 5 });
+    expect(await provider.callApi('same')).toMatchObject({ output: 'first account', cached: true });
+    provider.config.apiKey = 'second-key';
+    reply(geminiText('second account', usage));
+    expect(await provider.callApi('same')).toMatchObject({
+      output: 'second account',
+      cached: false,
+    });
+    expect(lastRequest().headers.get('x-goog-api-key')).toBe('second-key');
+    provider.config.cost = 2;
+    expect(await provider.callApi('same')).toMatchObject({ cost: 10, cached: false });
+    expect(await provider.callApi('same')).toMatchObject({ cost: 10, cached: true });
+    expect(send).toHaveBeenCalledTimes(3);
+  });
+
+  it('partitions OAuth cache entries by project, account, gateway path and operation', async () => {
+    const config = { projectId: 'first', apiBaseUrl: 'https://gateway.example/tenant' };
+    const provider = new VertexChatProvider(model, { config });
+    reply(geminiText('original'));
+    expect(await provider.callApi('same')).toMatchObject({ output: 'original', cached: false });
+    reply(geminiText('different'));
+    for (const overrides of [
+      { projectId: 'second' },
+      { credentials: JSON.stringify(serviceAccount('other')) },
+      { apiBaseUrl: 'https://gateway.example/other' },
+      { apiVersion: 'v1beta1' },
+      { apiKey: 'express' },
+    ]) {
+      const other = new VertexChatProvider(model, { config: { ...config, ...overrides } });
+      expect(await other.callApi('same')).toMatchObject({ output: 'different', cached: false });
+    }
+    expect(await provider.callApi('same')).toMatchObject({ output: 'original', cached: true });
+    expect(send).toHaveBeenCalledTimes(6);
+  });
+
+  it('bypasses caching when the OAuth client cannot identify the caller', async () => {
+    const provider = new VertexChatProvider(model, { config: { projectId: 'same' } });
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({ data: geminiText('first') })
+      .mockResolvedValueOnce({ data: geminiText('second') });
+    vi.spyOn(provider, 'getClientWithCredentials').mockResolvedValue({ request });
+    expect(await provider.callApi('same')).toMatchObject({ output: 'first', cached: false });
+    expect(await provider.callApi('same')).toMatchObject({ output: 'second', cached: false });
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it('still allows explicit Express mode with an ambient project', async () => {
+    vi.stubEnv('GOOGLE_CLOUD_PROJECT', 'ambient');
+    reply(geminiText('answer'));
+    const provider = await loadVertex(model, { apiKey: 'express' });
+    await provider.callApi('hello');
+    expect(lastRequest().url).not.toContain('/projects/');
+    expect(lastRequest().headers.get('x-goog-api-key')).toBe('express');
+  });
 });
 
 describe('Vertex Gemini', () => {
@@ -372,7 +499,7 @@ describe('Vertex Gemini', () => {
           'https://www.googleapis.com/auth/cloud-platform',
           'https://www.googleapis.com/auth/userinfo.email',
         ],
-        apiHost: 'config.example.com',
+        apiHost: 'config.example.com/',
         region: 'global',
         projectId: 'configured-project',
       },
@@ -535,6 +662,7 @@ describe('Vertex Gemini', () => {
     'gemini-4-hydrogen',
     'gemini-flash-latest',
     'gemini-flash-lite-latest',
+    'gemini-robotics-er-2-preview',
   ])('uses the global endpoint for %s even with a key configured', async (model) => {
     provider = new VertexChatProvider(model, { config: { apiKey: 'key', expressMode: false } });
     await provider.callApi('question');
@@ -747,7 +875,7 @@ describe('Vertex Gemini', () => {
     });
     const proxyProvider = new VertexChatProvider('gemini-pro', {
       config: { region: 'global' },
-      env: { VERTEX_API_HOST: 'vertex-proxy.example.test' },
+      env: { VERTEX_API_HOST: 'vertex-proxy.example.test//' },
     });
 
     reply(geminiText('public'));
@@ -761,7 +889,7 @@ describe('Vertex Gemini', () => {
     expect(send).toHaveBeenCalledTimes(2);
     expect(send.mock.calls.map(([request]) => request.url)).toEqual([
       expect.stringContaining('https://aiplatform.googleapis.com/'),
-      expect.stringContaining('https://vertex-proxy.example.test/'),
+      expect.stringContaining('https://vertex-proxy.example.test/v1'),
     ]);
   });
 

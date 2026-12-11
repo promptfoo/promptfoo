@@ -308,12 +308,17 @@ export function getGoogleApiBaseUrl(
   return resolveGoogleApiBaseUrl(config, env).replace(/\/+$/, '');
 }
 
+function googleUrlFromHost(host: string): string {
+  const rendered = getNunjucksEngine().renderString(host, {});
+  return /^https?:\/\//i.test(rendered) ? rendered : `https://${rendered}`;
+}
+
 function resolveGoogleApiBaseUrl(
   config: CompletionOptions,
   env?: Readonly<Record<string, string | undefined>>,
 ): string {
   if (config.apiHost) {
-    return `https://${getNunjucksEngine().renderString(config.apiHost, {})}`;
+    return googleUrlFromHost(config.apiHost);
   }
   if (config.apiBaseUrl) {
     return config.apiBaseUrl;
@@ -326,7 +331,7 @@ function resolveGoogleApiBaseUrl(
   if (endpoint?.name === 'GOOGLE_API_BASE_URL') {
     return endpoint.value;
   }
-  return `https://${getNunjucksEngine().renderString(endpoint?.value || 'generativelanguage.googleapis.com', {})}`;
+  return googleUrlFromHost(endpoint?.value || 'generativelanguage.googleapis.com');
 }
 
 export function mergeGoogleCompletionOptions(
@@ -1584,6 +1589,34 @@ export function normalizeGeminiAudio(output: Part[] | string | undefined) {
   };
 }
 
+function normalizeBuiltInToolAliases(tool: Tool): Tool {
+  const { code_execution, google_search, google_search_retrieval, ...normalizedTool } = tool;
+  if (normalizedTool.codeExecution === undefined && code_execution !== undefined) {
+    normalizedTool.codeExecution = code_execution;
+  }
+  if (normalizedTool.googleSearch === undefined && google_search !== undefined) {
+    normalizedTool.googleSearch = google_search;
+  }
+  if (normalizedTool.googleSearchRetrieval === undefined && google_search_retrieval !== undefined) {
+    normalizedTool.googleSearchRetrieval = google_search_retrieval;
+  }
+  return normalizedTool;
+}
+
+export function hasGoogleSearchTool(config?: CompletionOptions): boolean {
+  const tools = config?.tools;
+  const declarations = Array.isArray(tools) ? tools : tools ? [tools] : [];
+  return (
+    mergeGoogleRequestTools(declarations, config?.passthrough?.tools)?.some((tool) => {
+      if (!tool || typeof tool !== 'object') {
+        return false;
+      }
+      const { googleSearch, googleSearchRetrieval } = normalizeBuiltInToolAliases(tool);
+      return Boolean(googleSearch || googleSearchRetrieval);
+    }) ?? false
+  );
+}
+
 /**
  * Normalizes and sanitizes tools configuration for Gemini API compatibility.
  * - Canonicalizes snake_case aliases to camelCase for backwards compatibility
@@ -1599,25 +1632,7 @@ export function normalizeTools(tools: Tool[]): Tool[] {
   const seenNames = new Set<string>();
 
   return tools.flatMap((tool) => {
-    const { code_execution, google_search, google_search_retrieval, ...canonicalTool } =
-      tool as Tool & {
-        code_execution?: Tool['codeExecution'];
-        google_search?: Tool['googleSearch'];
-        google_search_retrieval?: Tool['googleSearchRetrieval'];
-      };
-    const normalizedTool: Tool = { ...canonicalTool };
-    if (normalizedTool.codeExecution === undefined && code_execution !== undefined) {
-      normalizedTool.codeExecution = code_execution;
-    }
-    if (normalizedTool.googleSearch === undefined && google_search !== undefined) {
-      normalizedTool.googleSearch = google_search;
-    }
-    if (
-      normalizedTool.googleSearchRetrieval === undefined &&
-      google_search_retrieval !== undefined
-    ) {
-      normalizedTool.googleSearchRetrieval = google_search_retrieval;
-    }
+    const normalizedTool = normalizeBuiltInToolAliases(tool);
 
     // Normalize declarations before sanitizing their schemas. Merge both aliases
     // without mutating the caller's tools or retaining duplicate wire fields.
