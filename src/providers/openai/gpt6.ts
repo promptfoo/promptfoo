@@ -10,10 +10,14 @@ const MODEL_LABELS = {
   '6.1-terra': 'GPT-6.1 Terra',
   '6.2-astra': 'GPT-6.2 Astra',
   '6.2-sol': 'GPT-6.2 Sol',
+  '6.3-astra': 'GPT-6.3 Astra',
 } as const;
 
 type Gpt6Variant = keyof typeof MODEL_LABELS;
-type Gpt6Reasoning = { effort?: unknown; enabled?: unknown; mode?: unknown } | null | undefined;
+type Gpt6Reasoning =
+  | { effort?: unknown; enabled?: unknown; mode?: unknown; experimental?: unknown }
+  | null
+  | undefined;
 
 function getGpt6BaseModelName(modelName: string): string {
   const model = modelName.slice(modelName.lastIndexOf('/') + 1);
@@ -26,9 +30,8 @@ export function getGpt6Variant(modelName: unknown): Gpt6Variant | undefined {
     return undefined;
   }
   const baseModel = getGpt6BaseModelName(modelName);
-  const versioned = /(?:^|[.-])gpt-(6\.1-(?:sol|terra)|6\.2-(?:astra|sol))(?:[-:]|$)/.exec(
-    baseModel,
-  );
+  const versioned =
+    /(?:^|[.-])gpt-(6\.1-(?:sol|terra)|6\.2-(?:astra|sol)|6\.3-astra)(?:[-:]|$)/.exec(baseModel);
   const variant =
     versioned?.[1] ?? /(?:^|[.-])gpt-6-(astra|sol|luna)(?:[-:]|$)/.exec(baseModel)?.[1];
   return variant as Gpt6Variant | undefined;
@@ -352,6 +355,34 @@ function getSamplingEffort(
   return effort;
 }
 
+function validateGpt63AstraOptions(body: Record<string, unknown>, reasoning: Gpt6Reasoning): void {
+  if (reasoning?.mode === 'pro') {
+    throw new Error(
+      'GPT-6.3 Astra does not support Pro mode. Omit reasoning.mode or use standard.',
+    );
+  }
+  if (body.service_tier === 'ultrafast') {
+    throw new Error(
+      'GPT-6.3 Astra does not support Ultrafast mode. Use service_tier: fast or omit service_tier.',
+    );
+  }
+  const persistent = getObject(reasoning?.experimental)?.persistent;
+  if (persistent == null) {
+    return;
+  }
+  if (reasoning?.effort !== undefined) {
+    throw new Error(
+      'GPT-6.3 Astra persistent reasoning requires omitting reasoning.effort and reasoning_effort.',
+    );
+  }
+  if (getObject(persistent)?.deadline !== '24h') {
+    throw new Error('GPT-6.3 Astra requires reasoning.experimental.persistent.deadline to be 24h.');
+  }
+  if (!Array.isArray(body.tools) || !body.tools.some((tool) => tool?.type === 'clock')) {
+    throw new Error('GPT-6.3 Astra persistent reasoning requires the clock tool.');
+  }
+}
+
 /** Apply GPT-6 request restrictions after config and passthrough have been merged. */
 export function applyGpt6RequestRules(
   body: Record<string, unknown>,
@@ -389,6 +420,10 @@ export function applyGpt6RequestRules(
         (options.isOpenRouter && reasoning?.enabled === false ? 'none' : undefined))
       : reasoning?.effort;
   validateReasoningEffort(effort, variant, modelLabel);
+
+  if (variant === '6.3-astra' && !options.isOpenRouter) {
+    validateGpt63AstraOptions(body, reasoning);
+  }
 
   if (api === 'chat') {
     if (options.isAzure && variant.startsWith('6.2-')) {
