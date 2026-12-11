@@ -659,7 +659,7 @@ export function calculateBedrockCost(
       (govCloud ? 1.32 : geographicMultiplier) * serviceTierMultiplier,
     );
   }
-  const kimi3 = /(?:^|:inference-profile\/)(us|in|global)\.moonshotai\.kimi-k3$/.exec(
+  const kimi3 = /(?:^|:inference-profile\/)(us|in|global)\.moonshotai\.kimi-k3(\.1)?$/.exec(
     normalizedModelId,
   );
   if (kimi3) {
@@ -667,7 +667,11 @@ export function calculateBedrockCost(
     if (kimi3[1] === 'in' && serviceTier && serviceTier.type !== 'default') {
       return undefined;
     }
-    return profileCost({ input: 3, output: 15, read: 0.3, write: 3.75 });
+    return profileCost(
+      kimi3[2]
+        ? { input: 4, output: 20, read: 0.2, write: 5 }
+        : { input: 3, output: 15, read: 0.3, write: 3.75 },
+    );
   }
   if (/(?:^|:inference-profile\/)(us|global)\.zai\.glm-5\.3$/.test(normalizedModelId)) {
     return profileCost({ input: 1.68, output: 5.28, read: 0.312, write: 2.1 });

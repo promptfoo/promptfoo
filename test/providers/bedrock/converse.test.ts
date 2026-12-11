@@ -1594,14 +1594,34 @@ it.each(['Search the web', ''])(
   },
 );
 
+it('prices the Kimi K3.1 US profile including cache reads and writes', async () => {
+  const p = provider({ region: 'us-east-1' }, 'us.moonshotai.kimi-k3.1');
+  send.mockResolvedValueOnce(
+    response([{ text: 'Response' }], {
+      usage: {
+        inputTokens: 1000,
+        outputTokens: 200,
+        totalTokens: 1600,
+        cacheReadInputTokens: 300,
+        cacheWriteInputTokens: 100,
+      },
+    }),
+  );
+  expect((await p.callApi('Test')).cost).toBeCloseTo(
+    (1000 * 4.4 + 200 * 22 + 300 * 0.22 + 100 * 5.5) / 1e6,
+    12,
+  );
+});
+
 it.each([
-  { streaming: false, returned: 'default', cost: 0.006 },
-  { streaming: true, returned: 'flex', cost: 0.003 },
+  { model: 'kimi-k3', streaming: false, returned: 'default', cost: 0.006 },
+  { model: 'kimi-k3', streaming: true, returned: 'flex', cost: 0.003 },
+  { model: 'kimi-k3.1', streaming: true, returned: 'flex', cost: 0.004 },
 ] as const)(
-  'prices Kimi K3 using returned $returned via streaming=$streaming',
-  async ({ streaming, returned, cost }) => {
+  'prices $model using returned $returned via streaming=$streaming',
+  async ({ model, streaming, returned, cost }) => {
     const config = { region: 'us-east-1', serviceTier: { type: 'priority' as const }, streaming };
-    const p = provider(config, 'global.moonshotai.kimi-k3');
+    const p = provider(config, 'global.moonshotai.' + model);
     const metadata = {
       usage: { inputTokens: 1000, outputTokens: 200, totalTokens: 1200 },
       serviceTier: { type: returned },

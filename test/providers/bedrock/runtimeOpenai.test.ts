@@ -315,6 +315,7 @@ describe.each([
       ['us.openai.gpt-6-astra', 'priority'],
       ['us.zai.glm-5.3', 'ultrafast'],
       ['us.moonshotai.kimi-k3', 'ultrafast'],
+      ['us.moonshotai.kimi-k3.1', 'ultrafast'],
     ])('does not invent rates for unsupported %s tier %s', async (model, tier) => {
       serveUsage({ tier });
       expect((await call(model)).cost).toBeUndefined();
@@ -356,27 +357,36 @@ describe.each([
     });
   });
 
-  it.each(['xai.grok-4.6', 'xai.grok-4.7', 'moonshotai.kimi-k3', 'zai.glm-5.3'])(
-    'rejects profile-only model %s in selectors and overrides before dispatch',
-    async (model) => {
-      for (const id of [model, 'arn:aws:bedrock:us-east-1::foundation-model/' + model]) {
-        const message =
-          model === 'moonshotai.kimi-k3'
-            ? 'Kimi K3 on Bedrock Runtime requires a system inference profile'
-            : 'a system inference profile';
-        for (const [selector, config, prompt] of modelPlacements(id, 'us.' + model)) {
-          if (!prompt) {
-            await expect(load(mode, selector, config)).rejects.toThrow(message);
-          }
-          const provider = new Provider(selector, { config: { apiKey: 'fixture', ...config } });
-          await expect(provider.callApi('hello', promptContext(prompt))).rejects.toThrow(message);
+  it.each([
+    'xai.grok-4.6',
+    'xai.grok-4.7',
+    'moonshotai.kimi-k3',
+    'moonshotai.kimi-k3.1',
+    'zai.glm-5.3',
+  ])('rejects profile-only model %s in selectors and overrides before dispatch', async (model) => {
+    for (const id of [model, 'arn:aws:bedrock:us-east-1::foundation-model/' + model]) {
+      const message = model.startsWith('moonshotai.kimi-')
+        ? 'Kimi ' +
+          model.slice('moonshotai.kimi-'.length).toUpperCase() +
+          ' on Bedrock Runtime requires a system inference profile'
+        : 'a system inference profile';
+      for (const [selector, config, prompt] of modelPlacements(id, 'us.' + model)) {
+        if (!prompt) {
+          await expect(load(mode, selector, config)).rejects.toThrow(message);
         }
+        const provider = new Provider(selector, { config: { apiKey: 'fixture', ...config } });
+        await expect(provider.callApi('hello', promptContext(prompt))).rejects.toThrow(message);
       }
-      expect(send).not.toHaveBeenCalled();
-    },
-  );
+    }
+    expect(send).not.toHaveBeenCalled();
+  });
 
-  it.each(['us', 'global', 'in'])('forwards Kimi K3 %s IDs and reasoning', async (prefix) => {
+  it.each(
+    ['us', 'global', 'in'].flatMap((prefix) => [
+      [prefix, 'kimi-k3'],
+      [prefix, 'kimi-k3.1'],
+    ]),
+  )('forwards %s Kimi %s IDs and reasoning', async (prefix, kimi) => {
     const region = prefix === 'in' ? 'ap-south-1' : 'us-east-1';
     const controls = mode === 'chat' ? { max_tokens: 64 } : {};
     const expected =
@@ -384,8 +394,8 @@ describe.each([
         ? { reasoning_effort: 'none', max_completion_tokens: 64 }
         : { reasoning: { effort: 'none' } };
     for (const model of [
-      `${prefix}.moonshotai.kimi-k3`,
-      `arn:aws:bedrock:${region}:123456789012:inference-profile/${prefix}.moonshotai.kimi-k3`,
+      `${prefix}.moonshotai.${kimi}`,
+      `arn:aws:bedrock:${region}:123456789012:inference-profile/${prefix}.moonshotai.${kimi}`,
     ]) {
       for (const [selector, config, prompt] of modelPlacements(model, 'qwen.qwen3-coder-next')) {
         const body = await post(
@@ -403,7 +413,7 @@ describe.each([
     }
   });
 
-  it.each(['moonshotai.kimi-k2.5', 'moonshotai.kimi-k3-custom'])(
+  it.each(['moonshotai.kimi-k2.5', 'moonshotai.kimi-k3-custom', 'moonshotai.kimi-k3.1-custom'])(
     'does not apply the Kimi K3 profile requirement to similar Kimi model %s',
     async (model) => {
       expect((await post(mode, model)).model).toBe(model);
@@ -609,6 +619,21 @@ describe.each([
       undefined,
       undefined,
     ],
+    ['global.moonshotai.kimi-k3.1', 0.02334, 0.040845, 0.01167],
+    ['us.moonshotai.kimi-k3.1', 0.025674, 0.0449295, 0.012837],
+    ['in.moonshotai.kimi-k3.1', 0.025674, undefined, undefined],
+    [
+      'arn:aws:bedrock:us-east-1:123456789012:inference-profile/global.moonshotai.kimi-k3.1',
+      0.02334,
+      0.040845,
+      0.01167,
+    ],
+    [
+      'arn:aws:bedrock:ap-south-1:123456789012:inference-profile/in.moonshotai.kimi-k3.1',
+      0.025674,
+      undefined,
+      undefined,
+    ],
   ] as const)(
     'prices only documented Runtime HTTP tiers for %s',
     async (model, standard, priority, flex) => {
@@ -651,6 +676,10 @@ describe.each([
     ['in.moonshotai.kimi-k3', 'priority', { cost: 0 }, 0],
     ['in.moonshotai.kimi-k3', 'priority', { inputCost: 0 }, undefined],
     ['in.moonshotai.kimi-k3', 'flex', { outputCost: 0 }, undefined],
+    ['global.moonshotai.kimi-k3.1', 'priority', { inputCost: 0.01 }, 10.035],
+    ['global.moonshotai.kimi-k3.1', 'priority', { outputCost: 0.02 }, 20.005845],
+    ['global.moonshotai.kimi-k3.1', 'flex', { inputCost: 0.01 }, 10.01],
+    ['in.moonshotai.kimi-k3.1', 'priority', { inputCost: 0 }, undefined],
   ] as const)(
     'keeps Runtime manual rates authoritative for %s %s %j',
     async (model, tier, costs, expected) => {
@@ -666,6 +695,7 @@ describe.each([
 
   it.each([
     ['global.moonshotai.kimi-k3', 100, 0.0087675],
+    ['global.moonshotai.kimi-k3.1', 100, 0.01167],
     ['global.xai.grok-4.6', 0, 0.00385],
   ] as const)('prices the reported tier for %s from India', async (model, cacheWrite, expected) => {
     serveUsage({ write: cacheWrite, tier: 'flex' });
