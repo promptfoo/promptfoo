@@ -1,5 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { readFileSync as readConfigFile } from 'fs';
 
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { withCacheEnabled } from '../../../src/cache';
@@ -11,12 +12,24 @@ import {
   loadGoogleTools,
   mergeParts,
   resolveGoogleConfigFileReference,
+  validateFunctionCall,
 } from '../../../src/providers/google/util';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
 import { mockHttp } from '../mockHttp';
 
-import type { Content, GoogleProviderConfig, Part } from '../../../src/providers/google/types';
+import type {
+  Content,
+  GoogleProviderConfig,
+  Part,
+  Schema,
+  Tool,
+} from '../../../src/providers/google/types';
 import type { CallApiContextParams } from '../../../src/types/providers';
+
+vi.mock('fs', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('fs')>();
+  return { ...fs, readFileSync: vi.fn(fs.readFileSync) };
+});
 
 const http = mockHttp('GOOGLE_');
 beforeEach(() => mockProcessEnv({}, { clearPrefixes: ['PALM_'] }));
@@ -632,4 +645,90 @@ it('appends streamed parts to the same accumulator without copying earlier chunk
   const accumulator: Part[] = [{ text: 'first' }];
   expect(mergeParts(accumulator, [{ text: 'second' }])).toBe(accumulator);
   expect(accumulator).toEqual([{ text: 'first' }, { text: 'second' }]);
+});
+
+describe('structured tool variables', () => {
+  afterEach(() => vi.mocked(readConfigFile).mockReset());
+
+  it('validates inserted schemas without reinterpreting their literal values', () => {
+    const schema = {
+      type: 'object',
+      properties: { value: { type: 'string', enum: ['{{literal}}'] } },
+      required: ['value'],
+    };
+    const tools: Tool[] = [
+      {
+        functionDeclarations: [
+          { name: 'example', parameters: '{{ schema }}' as unknown as Schema },
+        ],
+      },
+    ];
+    const vars = { schema, literal: 'replacement' };
+    expect(() =>
+      validateFunctionCall(
+        [{ functionCall: { name: 'example', args: { value: '{{literal}}' } } }],
+        tools,
+        vars,
+      ),
+    ).not.toThrow();
+    expect(() =>
+      validateFunctionCall(
+        [{ functionCall: { name: 'example', args: { value: 'replacement' } } }],
+        tools,
+        vars,
+      ),
+    ).toThrow('does not match schema');
+  });
+
+  it('validates shared tool lists alongside inline declarations', () => {
+    const sharedTools = [
+      {
+        functionDeclarations: [
+          {
+            name: 'shared',
+            parameters: { type: 'object', properties: { value: { type: 'string' } } },
+          },
+        ],
+      },
+    ];
+    const tools = [
+      '{{ sharedTools }}',
+      { functionDeclarations: [{ name: 'inline' }] },
+    ] as unknown as Tool[];
+    expect(() =>
+      validateFunctionCall(
+        [
+          { functionCall: { name: 'shared', args: { value: 'fixture' } } },
+          { functionCall: { name: 'inline', args: {} } },
+        ],
+        tools,
+        { sharedTools },
+      ),
+    ).not.toThrow();
+  });
+
+  it.each(['file://literal.json', '{{ literal }}', null, false])(
+    'rejects non-object substituted tools without loading them: %s',
+    (entry) => {
+      const read = vi.mocked(readConfigFile).mockClear();
+      expect(() =>
+        validateFunctionCall([{ functionCall: { name: 'example', args: {} } }], '{{ tools }}', {
+          tools: [entry],
+        } as Record<string, any>),
+      ).toThrow('Google tools must be an array of tool objects');
+      expect(read).not.toHaveBeenCalled();
+    },
+  );
+
+  it('validates JSON tool text without a second rendering pass', () => {
+    const read = vi.mocked(readConfigFile).mockClear();
+    const tools = [{ functionDeclarations: [{ name: '{{ literal }}' }] }];
+    expect(() =>
+      validateFunctionCall([{ functionCall: { name: '{{ literal }}', args: {} } }], '{{ tools }}', {
+        tools: JSON.stringify(tools),
+        literal: 'replacement',
+      }),
+    ).not.toThrow();
+    expect(read).not.toHaveBeenCalled();
+  });
 });

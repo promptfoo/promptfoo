@@ -318,6 +318,43 @@ describe('AI Studio chat requests', () => {
     },
   );
 
+  it.each(['variable', 'file'])(
+    'preserves literal placeholders in a schema from a %s',
+    async (source) => {
+      const schema = {
+        type: 'object',
+        properties: {
+          answer: {
+            type: 'string',
+            description: 'Return {{literal}} exactly',
+            enum: ['{{literal}}'],
+          },
+        },
+        required: ['answer'],
+      };
+      const dir = await mkdtemp(path.join(os.tmpdir(), 'ai-studio-schema-'));
+      try {
+        const file = path.join(dir, 'schema.json');
+        if (source === 'file') {
+          await writeFile(file, JSON.stringify(schema).replaceAll('{{literal}}', '{{value}}'));
+        }
+        const provider = chat({
+          responseSchema: source === 'file' ? 'file://' + file : '{{ schema }}',
+        });
+        await provider.callApi('hi', {
+          ...context(),
+          vars: { schema, value: '{{literal}}', literal: 'wrong' },
+        });
+        expect((await body()).generationConfig).toMatchObject({
+          response_schema: schema,
+          response_mime_type: 'application/json',
+        });
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('renders an inline schema once and requests JSON', async () => {
     const provider = chat({ responseSchema: '{"type":"string","enum":["{{label}}"]}' });
     await provider.callApi('hi', context({}, { label: '{{name}}', name: 'wrong' }));

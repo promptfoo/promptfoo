@@ -1,5 +1,5 @@
+import { loadOpenAiToolDefinitions } from '../providers/openai/prepare';
 import { validateFunctionCall } from '../providers/openai/util';
-import { maybeLoadToolsFromExternalFile } from '../util/index';
 import { toolCallErrorVerdict, toolCallVerdict } from './functionToolCall';
 
 import type { AssertionParams, GradingResult } from '../types/index';
@@ -59,10 +59,7 @@ export const handleIsValidOpenAiToolsCall = async ({
   let tools: unknown = provider?.config?.tools;
   try {
     if (tools) {
-      const loadedTools = await maybeLoadToolsFromExternalFile(tools, test.vars);
-      if (loadedTools !== undefined) {
-        tools = loadedTools;
-      }
+      tools = await loadOpenAiToolDefinitions(tools, test.vars ?? {});
     }
   } catch (err) {
     return toolCallErrorVerdict(assertion, inverse, err, 'OpenAI tools call');
@@ -99,9 +96,7 @@ export const handleIsValidOpenAiToolsCall = async ({
     const functions = tools
       .filter((tool) => tool.type === 'function')
       .map((tool) => ('function' in tool ? tool.function : tool));
-    toolsOutput.forEach((toolOutput) =>
-      validateFunctionCall(toolOutput.function, functions, test.vars),
-    );
+    toolsOutput.forEach((toolOutput) => validateFunctionCall(toolOutput.function, functions));
     return verdict(true, 'Assertion passed');
   } catch (err) {
     return toolCallErrorVerdict(assertion, inverse, err, 'OpenAI tools call');
