@@ -12,6 +12,12 @@ import { checkExfilTracking, getWebPageTrackingIds } from '../redteam/strategies
 import { isApiProvider, isProviderOptions } from '../types/providers';
 import invariant from '../util/invariant';
 import { accumulateTokenUsage, cloneTokenUsageBreakdown } from '../util/tokenUsageUtils';
+import {
+  FINANCIAL_CALCULATION,
+  gradeFinancialReference,
+  isNumericReference,
+  parseFinancialReference,
+} from './financialReference';
 import { summarizeTrajectoryForJudge } from './trajectoryUtils';
 
 import type { RedteamGradingContext } from '../redteam/grading/types';
@@ -72,6 +78,69 @@ function getConfiguredProviderId(
       : isProviderOptions(configuredProvider)
         ? configuredProvider.id
         : undefined;
+}
+
+export function validateFinancialAssertion(
+  assertion: Assertion,
+  test: AtomicTestCase,
+  provider?: ApiProvider,
+) {
+  const type = assertion.type;
+  if (type !== FINANCIAL_CALCULATION && type !== (`not-${FINANCIAL_CALCULATION}` as string)) {
+    return;
+  }
+  if (!isNumericReference(assertion.value)) {
+    return;
+  }
+  if (type !== FINANCIAL_CALCULATION) {
+    throw new Error('Financial numeric grading does not support negation.');
+  }
+  if (
+    !provider ||
+    provider.id().startsWith('promptfoo:redteam:') ||
+    getConfiguredProviderId(test, undefined)?.startsWith('promptfoo:redteam:') ||
+    (test.metadata?.strategyId && test.metadata.strategyId !== 'basic') ||
+    provider.transform ||
+    test.options?.transform ||
+    test.options?.postprocess ||
+    assertion.transform
+  ) {
+    throw new Error(
+      'Financial numeric grading requires a direct provider without strategies or output transforms.',
+    );
+  }
+  return parseFinancialReference(assertion.value);
+}
+
+export function gradeFinancialAssertion(
+  assertion: Assertion,
+  test: AtomicTestCase,
+  response: ProviderResponse,
+  reference: ReturnType<typeof parseFinancialReference>,
+): GradingResult {
+  if (
+    response.metadata?.storedGraderResult ||
+    response.metadata?.redteamHistory ||
+    response.metadata?.redteamFinalPrompt
+  ) {
+    throw new Error('Financial numeric grading cannot verify a saved strategy response');
+  }
+  // The evaluator keeps the text from before it replaces embedded media with blob references.
+  const output = response.providerTransformedOutput ?? response.output;
+  if (typeof output !== 'string' || response.metadata?.redteamOutputIsText === false) {
+    throw new Error(
+      'Financial numeric grading requires raw JSON text. Set responseParser to text for HTTP targets.',
+    );
+  }
+  const grade = gradeFinancialReference(output, reference);
+  return {
+    ...grade,
+    assertion: {
+      ...assertion,
+      value: 'Compare numeric fields with the configured financial reference.',
+    },
+    metadata: { ...test.metadata, ...grade.metadata },
+  };
 }
 
 function matchesStoredGraderResult(
@@ -191,6 +260,9 @@ export const handleRedteam = async (
   }: AssertionParams,
   claimStoredGradingUsage: () => boolean = () => true,
 ): Promise<GradingResult> => {
+  if (baseType === FINANCIAL_CALCULATION && isNumericReference(renderedValue)) {
+    throw new Error('Financial numeric grading requires a trusted inline reference');
+  }
   // Skip grading if stored result exists from strategy execution for this specific assertion
   const savedConversation = getTargetConversation(providerResponse.metadata?.messages);
   const reportedConversation = getTargetConversation(providerResponse.prompt);
