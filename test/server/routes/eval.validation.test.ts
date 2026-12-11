@@ -2,7 +2,7 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getUserEmail, setUserEmail } from '../../../src/globalConfig/accounts';
+import * as accounts from '../../../src/globalConfig/accounts';
 import { cloudConfig } from '../../../src/globalConfig/cloud';
 import { runDbMigrations } from '../../../src/migrate';
 import Eval from '../../../src/models/eval';
@@ -43,6 +43,7 @@ describe('invalid requests to eval endpoints', () => {
   it.each([
     ['patch', '/valid-id/author', {}, 'author'],
     ['patch', '/valid-id/author', { author: 123 }, 'author'],
+    ['patch', '/valid-id/author', { author: 'invalid' }, 'author'],
     ['patch', '/valid-id', { table: { head: 'invalid', body: [] } }, 'head'],
     ['post', '/valid-id/copy', { description: 123 }, 'description'],
     ['post', '/job', { prompts: ['hello'] }, 'providers'],
@@ -98,18 +99,31 @@ it('rejects a malformed results chunk before appending its first valid row', asy
   expect(await EvalResult.findManyByEvalId(other.id)).toEqual([]);
 });
 
+it('clears the stored author without initializing an account email', async () => {
+  const record = await Eval.create({}, [], { author: 'old@example.com' });
+  accounts.setUserEmail('');
+  const setEmail = vi.spyOn(accounts, 'setUserEmail');
+  await api
+    .patch(base + '/' + record.id + '/author')
+    .send({ author: '' })
+    .expect(200);
+
+  expect((await Eval.findById(record.id))?.author).toBeNull();
+  expect(setEmail).not.toHaveBeenCalled();
+});
+
 it('saves the new author and initializes a missing user email only once', async () => {
   const record = await EvalFactory.create();
-  setUserEmail('');
-  for (const author of ['first@example.com', 'second@example.com']) {
+  accounts.setUserEmail('');
+  for (const author of ['first@example.com', 'second@example.com', '']) {
     await api
       .patch(base + '/' + record.id + '/author')
       .send({ author })
       .expect(200, {
         message: 'Author updated successfully',
       });
-    expect((await Eval.findById(record.id))?.author).toBe(author);
-    expect(getUserEmail()).toBe('first@example.com');
+    expect((await Eval.findById(record.id))?.author).toBe(author || null);
+    expect(accounts.getUserEmail()).toBe('first@example.com');
   }
 });
 
