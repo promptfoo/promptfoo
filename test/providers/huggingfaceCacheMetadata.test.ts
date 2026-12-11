@@ -77,3 +77,34 @@ describe.each(cases)('Hugging Face cache provenance: $name', ({ data, invoke }) 
     expect(response.error).toBeUndefined();
   });
 });
+
+it.each([false, true])(
+  'confirms empty token results only on success (cached=%s)',
+  async (cached) => {
+    const provider = new HuggingfaceTokenExtractionProvider('fixture/ner');
+    const reply = { cached, status: 200, statusText: 'OK', headers: {} };
+    vi.mocked(fetchWithCache)
+      .mockResolvedValueOnce({ ...reply, data: [] })
+      .mockResolvedValueOnce({ ...reply, data: [{ entity_group: 'PER', score: 0.9 }] })
+      .mockResolvedValueOnce({
+        ...reply,
+        data: [],
+        status: 503,
+        statusText: 'Service Unavailable',
+      });
+
+    expect(await provider.callClassificationApi('A pleasant day')).toEqual({
+      classification: {},
+      noLabelsDetected: true,
+      cached,
+    });
+    expect(await provider.callClassificationApi('Alice')).toEqual({
+      classification: { PER: 0.9 },
+      cached,
+    });
+    expect(await provider.callClassificationApi('A pleasant day')).toEqual({
+      classification: {},
+      cached,
+    });
+  },
+);
