@@ -468,9 +468,11 @@ See the [full example](https://github.com/promptfoo/promptfoo/blob/main/examples
 
 ### Image-based rubric prompts
 
-When the target generates an image, `llm-rubric` attaches it to the grading request automatically. [Grading image output](./llm-rubric.md#image-output)
+Use a vision-capable grader such as `openai:gpt-6-sol`. For [generated image outputs](./llm-rubric.md#image-output), `llm-rubric` attaches the images automatically. For a separate reference image, include it in the grading prompt.
 
-To check a response against a separate reference image, provide a `rubricPrompt` in OpenAI chat format and use a vision-capable provider such as `openai:gpt-6-sol`.
+#### Grading text about a known image
+
+Set `rubricPrompt` in OpenAI chat format and use an `image_url` block to supply the reference image:
 
 ```yaml
 defaultTest:
@@ -488,6 +490,26 @@ defaultTest:
         }
       ]
 ```
+
+#### Grading generated image outputs
+
+Set `PROMPTFOO_INLINE_MEDIA=true` and use an image provider that supplies inline base64 data or data URIs in `response.images`. This setting preserves image bytes, but does not download remote URLs. Leave out the assertion's `transform` so the grader receives the images.
+
+```yaml
+defaultTest:
+  options:
+    provider: openai:gpt-6-sol
+tests:
+  - vars:
+      prompt: A cat wearing a top hat
+    assert:
+      - type: llm-rubric
+        value: The image shows a cat wearing a top hat
+```
+
+A custom rubric can stay text-only. Do not put `{{output}}` in an `image_url` block for generated images: during grading, it may be replaced with an attachment placeholder.
+
+See the [image eval guide](/docs/guides/image-evaluation) for a complete image evaluation and custom rubric example.
 
 #### select-best rubric prompt
 
