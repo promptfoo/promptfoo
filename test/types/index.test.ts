@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import {
   AssertionSchema,
+  DefaultColumnVisibilitySchema,
   GradingConfigSchema,
   isGradingResult,
   OutputConfigSchema,
@@ -345,6 +346,24 @@ const suite = {
 };
 
 describe('TestSuiteConfigSchema', () => {
+  it('accepts column defaults without requiring group settings', () => {
+    const defaults = { hideColumns: ['var:context'] };
+    expect(DefaultColumnVisibilitySchema.parse(defaults)).toEqual(defaults);
+    expect(
+      TestSuiteConfigSchema.parse({ ...config, defaultColumnVisibility: defaults })
+        .defaultColumnVisibility,
+    ).toEqual(defaults);
+  });
+
+  it('rejects invalid column visibility values', () => {
+    expect(
+      TestSuiteConfigSchema.safeParse({
+        ...config,
+        defaultColumnVisibility: { variables: 'sometimes' },
+      }).success,
+    ).toBe(false);
+  });
+
   it('coerces numeric and boolean env overrides to strings', () => {
     const env = {
       OPENAI_API_KEY: 'example',

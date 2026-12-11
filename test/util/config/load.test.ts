@@ -66,6 +66,26 @@ afterEach(() => {
 });
 
 describe('combining configs', () => {
+  it('merges column defaults across files with later settings winning', async () => {
+    const { config } = await resolveFiles(
+      {
+        ...basic,
+        defaultColumnVisibility: {
+          variables: 'hidden',
+          prompts: 'visible',
+          hideColumns: ['var:context'],
+        },
+      },
+      { defaultColumnVisibility: { variables: 'visible', showColumns: ['var:question'] } },
+    );
+    expect(config.defaultColumnVisibility).toEqual({
+      variables: 'visible',
+      prompts: 'visible',
+      hideColumns: ['var:context'],
+      showColumns: ['var:question'],
+    });
+  });
+
   it('preserves endpoint precedence when multiple configs match a wildcard', async () => {
     const alpha = file('alpha.yaml', {
       ...basic,
