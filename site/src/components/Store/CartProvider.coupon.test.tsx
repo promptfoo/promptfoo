@@ -17,15 +17,18 @@ afterEach(() => {
 
 it.each([
   ['/store?coupon=save10#size-guide', '/store#size-guide'],
+  ['/discount-25%25/?coupon=save10', '/discount-25%25/'],
+  ['/s%2574ore/?coupon=save10', '/s%2574ore/'],
   ['/store?coupon=save10&utm_source=mail#size-guide', '/store?utm_source=mail#size-guide'],
 ])('shows the coupon and preserves the original history entry at %s', async (entry, remaining) => {
-  history.replaceState({ position: 'store-entry' }, '', entry);
+  const state = { key: 'entry', position: 'store-entry', state: { existing: true } };
+  history.replaceState(state, '', entry);
   const length = history.length;
   await shop();
   expect(screen.getByText('SAVE10')).toBeVisible();
   expect(localStorage.getItem(key)).toBe('SAVE10');
   expect(route()).toBe(remaining);
-  expect(history.state).toEqual({ position: 'store-entry' });
+  expect(history.state).toEqual(state);
   expect(history.length).toBe(length);
 });
 
@@ -35,15 +38,16 @@ it('replaces the coupon after navigation, restores it on return and lets the buy
   const view = await shop();
   expect(screen.getByText('SAVE10')).toBeVisible();
   act(() => {
-    history.pushState(
-      { position: 'new-route' },
-      '',
-      '/store?coupon=save20&campaign=summer#size%20guide',
-    );
+    view.history.push('/store?coupon=save20&campaign=summer#size%20guide', {
+      position: 'new-route',
+    });
   });
   expect(screen.getByText('SAVE20')).toBeVisible();
   expect(route()).toBe('/store?campaign=summer#size%20guide');
-  expect(history.state).toEqual({ position: 'new-route' });
+  // Docusaurus resets focus only on PUSH.
+  expect(view.history.action).toBe('PUSH');
+  expect(view.history.location.search).toBe('?campaign=summer');
+  expect(history.state.state).toEqual({ position: 'new-route' });
   view.unmount();
   await shop();
   await user.click(screen.getByRole('button', { name: 'Copy promo code' }));
