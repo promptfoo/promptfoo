@@ -337,20 +337,27 @@ describe('evaluator prompt and provider routing', () => {
     ]);
   });
 
-  it('passes a storeOutputAs value to a column that did not run the storing test', async () => {
-    const provider = target('one', 'A');
+  it('hands storeOutputAs values between columns that run different tests', async () => {
+    const a = target('one', 'A');
+    const b = target('two', 'B');
     await evaluateSuite({
-      providers: [provider],
-      prompts: [toPrompt('draft'), toPrompt('critique {{draft}}')],
+      providers: [a, b],
+      prompts: [toPrompt('{{input}}')],
       tests: [
-        { prompts: ['draft'], options: { storeOutputAs: 'draft' } },
-        { prompts: ['critique {{draft}}'] },
+        { providers: ['one'], vars: { input: 'draft' }, options: { storeOutputAs: 'text' } },
+        {
+          providers: ['two'],
+          vars: { input: 'edit {{text}}' },
+          options: { storeOutputAs: 'text' },
+        },
+        { providers: ['one'], vars: { input: 'finish {{text}}' } },
       ],
     });
-    expect(provider.callApi.mock.calls.map(([prompt]) => prompt)).toEqual([
+    expect(a.callApi.mock.calls.map(([prompt]) => prompt)).toEqual([
       'draft',
-      'critique A draft',
+      'finish B edit A draft',
     ]);
+    expect(b.callApi.mock.calls.map(([prompt]) => prompt)).toEqual(['edit A draft']);
   });
 
   it('retains the skipped column when a test selects a provider ID behind a shared label', async () => {

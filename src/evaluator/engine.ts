@@ -125,6 +125,7 @@ import {
 } from './runEval';
 
 import type {
+  EvalColumnRegisters,
   EvalConversations,
   EvalRegisters,
   PromptMetrics,
@@ -1179,9 +1180,9 @@ async function buildRunEvalOptions({
     });
   }
 
-  const columnRegisters: Record<number, EvalRegisters> = {};
+  const columnRegisters: EvalColumnRegisters = {};
   for (const step of runEvalOptions) {
-    step.columnRegisters = columnRegisters[step.promptIdx] ??= {};
+    step.columnRegisters = columnRegisters;
   }
 
   return runEvalOptions;

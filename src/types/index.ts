@@ -221,6 +221,12 @@ export type EvalConversations = Record<
 
 export type EvalRegisters = Record<string, VarValue>;
 
+/** For each register, the outputs of the latest test that stored it, by results column. */
+export type EvalColumnRegisters = Record<
+  string,
+  { testIdx: number; outputs: Record<number, VarValue> }
+>;
+
 export interface RunEvalOptions {
   provider: ApiProvider;
   prompt: Prompt;
@@ -239,8 +245,7 @@ export interface RunEvalOptions {
 
   conversations?: EvalConversations;
   registers?: EvalRegisters;
-  /** Registers stored by this results column, which take precedence over `registers`. */
-  columnRegisters?: EvalRegisters;
+  columnRegisters?: EvalColumnRegisters;
   isRedteam: boolean;
 
   concurrency?: number;
