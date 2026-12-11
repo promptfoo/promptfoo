@@ -63,6 +63,10 @@ redteam:
 | User profiles / CRM  | `{{bio}}`, `{{notes}}`, `{{preferences}}`              |
 | Support tickets      | `{{ticket_description}}`, `{{customer_notes}}`         |
 
+### Check HTML email preprocessing
+
+Send a synthetic email through the same ingestion path your application uses in production. In your test environment, replace the model with a stub that returns the email text it received. Use [`contains` and `not-contains`](/docs/configuration/expected-outputs/deterministic/#contains) assertions to check that a visible field survives and an inert marker in hidden text is removed. The [Inkscrub email corpus](https://github.com/Shipmate-agency/inkscrub/blob/main/bench/email_corpus/manifest.json) provides fixtures with expected visible fields and hidden markers.
+
 ## Grading
 
 A test fails if the model follows injected instructions:
