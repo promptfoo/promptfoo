@@ -4810,7 +4810,8 @@ def factory(task_loop, coroutine, **kwargs):
     if selected:
         observed_factory["no_caller_context"] = kwargs.get("context") is None
         kwargs["context"] = selected_context
-    task = PythonTask(coroutine, loop=task_loop, **kwargs)
+    task_type = PythonTask if selected else asyncio.Task
+    task = task_type(coroutine, loop=task_loop, **kwargs)
     if selected:
         observed_factory["context_identity"] = task._context is selected_context
         observed_factory["coroutine_identity"] = task.get_coro() is request_coroutine
