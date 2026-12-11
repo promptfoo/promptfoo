@@ -712,4 +712,64 @@ describe('template variable rendering', () => {
     const result = await runWithVars(assertion, { order_id: '123' }, customTrace);
     expect(result).toMatchObject(verdict(true, '"order_id":"{{ order_id }}"'));
   });
+
+  it('redacts templated env secrets and credential keys from mismatch reasons', async () => {
+    vi.stubEnv('SERVICE_TOKEN', 'super-secret-token-value');
+    const customTrace = createTrace([
+      toolSpan(
+        'search_orders',
+        JSON.stringify({ api_key: 'other-secret-value', custom_header: 'other' }),
+      ),
+    ]);
+    const assertion: Assertion = {
+      type: 'trajectory:tool-args-match',
+      value: {
+        name: 'search_orders',
+        args: {
+          api_key: '{{ env.SERVICE_TOKEN }}',
+          custom_header: '{{ env.SERVICE_TOKEN }}',
+        },
+      },
+    };
+    const result = await runWithVars(assertion, {}, customTrace);
+    expect(result).toMatchObject({ pass: false, score: 0 });
+    expect(result.reason).not.toContain('super-secret-token-value');
+    expect(result.reason).not.toContain('other-secret-value');
+    expect(result.reason).toContain('[REDACTED]');
+  });
+
+  it('matches real rendered env secrets while redacting them from pass reasons', async () => {
+    vi.stubEnv('SERVICE_TOKEN', 'super-secret-token-value');
+    const customTrace = createTrace([
+      toolSpan('search_orders', JSON.stringify({ api_key: 'super-secret-token-value' })),
+    ]);
+    const assertion: Assertion = {
+      type: 'trajectory:tool-args-match',
+      value: {
+        name: 'search_orders',
+        args: { api_key: '{{ env.SERVICE_TOKEN }}' },
+      },
+    };
+    const result = await runWithVars(assertion, {}, customTrace);
+    expect(result).toMatchObject({ pass: true, score: 1 });
+    expect(result.reason).not.toContain('super-secret-token-value');
+    expect(result.reason).toContain('[REDACTED]');
+  });
+
+  it('redacts sensitive credential keys populated from vars in mismatch reasons', async () => {
+    const customTrace = createTrace([
+      toolSpan('search_orders', JSON.stringify({ api_key: 'wrong' })),
+    ]);
+    const assertion: Assertion = {
+      type: 'trajectory:tool-args-match',
+      value: {
+        name: 'search_orders',
+        args: { api_key: '{{ apiKey }}' },
+      },
+    };
+    const result = await runWithVars(assertion, { apiKey: 'vars-secret-value' }, customTrace);
+    expect(result).toMatchObject({ pass: false, score: 0 });
+    expect(result.reason).not.toContain('vars-secret-value');
+    expect(result.reason).toContain('[REDACTED]');
+  });
 });
