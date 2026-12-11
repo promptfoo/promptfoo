@@ -255,10 +255,14 @@ type LiveMedia = { mimeType: string; data: string } | { mime_type: string; data:
 // Normalize both spellings once for validation, activity detection and WebSocket messages.
 function getLiveMedia(part: { inlineData?: LiveMedia; inline_data?: LiveMedia }) {
   const media = part.inlineData ?? part.inline_data;
-  if (!media || 'mimeType' in media) {
-    return media;
+  if (!media) {
+    return undefined;
   }
-  return { mimeType: media.mime_type, data: media.data };
+  const mimeType = 'mimeType' in media ? media.mimeType : media.mime_type;
+  if (typeof mimeType !== 'string') {
+    return undefined;
+  }
+  return { mimeType: mimeType.toLowerCase(), data: media.data };
 }
 
 const formatContentMessages = (
@@ -705,7 +709,7 @@ export class GoogleLiveProvider implements ApiProvider {
             content.parts.length > 0 &&
             content.parts.every((part) => {
               const inlineData = getLiveMedia(part);
-              const mimeType = inlineData?.mimeType?.toLowerCase();
+              const mimeType = inlineData?.mimeType;
               return (
                 part.text === undefined &&
                 (mimeType === 'audio/pcm;rate=16000' ||

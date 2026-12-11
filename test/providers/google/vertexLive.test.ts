@@ -538,8 +538,15 @@ describe('VertexLiveProvider', () => {
         const provider = new VertexLiveProvider(liveTranscribe1, {
           config: { region: 'eu', generationConfig: { inputAudioTranscription } },
         });
-        const twoRecordings = JSON.stringify([...JSON.parse(recording), ...JSON.parse(recording)]);
-        const { response } = await ws.start(provider, twoRecordings);
+        // Activity detection and WebSocket dispatch must accept the same PCM input as validation.
+        const first = {
+          role: 'user',
+          parts: [{ inline_data: { mime_type: 'Audio/PCM;rate=16000', data: 'AAAAAA==' } }],
+        };
+        const { response } = await ws.start(
+          provider,
+          JSON.stringify([first, ...JSON.parse(recording)]),
+        );
         expect(ws.sent()[0].setup).toMatchObject({
           model: expect.stringContaining('/locations/eu/'),
           realtimeInputConfig: { automaticActivityDetection: { disabled: true } },
