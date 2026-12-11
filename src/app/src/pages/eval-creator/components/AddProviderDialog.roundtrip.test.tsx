@@ -138,6 +138,37 @@ it('opens a shorthand agent import and only saves the corrected alias', async ()
   expect((await run()).providers).toEqual(expected);
 });
 
+it('validates a new Custom Target and submits its saved settings', async () => {
+  const { select, click, setId, replace, setConfig, edit, run } = await creator();
+  const provider = { id: 'echo', label: 'echo', config: { prefix: 'custom QA' } };
+  const add = () => screen.getByRole('button', { name: 'Add Provider' });
+
+  await select('Custom Target');
+  expect(screen.getByRole('heading', { name: 'Configure Provider' })).toBeVisible();
+  expect(targetId()).toHaveValue('');
+  await click('Add Provider');
+  expect(add()).toBeDisabled();
+  expect(draft().providers).toEqual([]);
+
+  await click('Back');
+  await select('Custom Target');
+  expect(add()).toBeEnabled();
+  await setId(provider.id);
+  await replace(editor(), '{"invalid":}');
+  expect(add()).toBeDisabled();
+  expect(draft().providers).toEqual([]);
+  await setConfig(provider.config);
+  await click('Add Provider');
+  expect(draft().providers).toEqual([provider]);
+  expect(persisted().providers).toEqual([provider]);
+
+  await edit();
+  expect(targetId()).toHaveValue(provider.id);
+  expect(editor()).toHaveValue(JSON.stringify(provider.config, null, 2));
+  await click('Save Changes');
+  expect((await run()).providers).toEqual([provider]);
+});
+
 it('reopens a newly selected Bedrock card and submits the edited agent', async () => {
   const { select, setId, setConfig, click, edit, run } = await creator();
   await select('AWS Bedrock Agents');
