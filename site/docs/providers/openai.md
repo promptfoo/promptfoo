@@ -712,7 +712,7 @@ Chat Completions skips function callbacks and MCP tools when `finish_reason` is 
 
 Responses tool calls are returned as data without callbacks when the call, or its enclosing message or response when the call has no status, is `in_progress` or `incomplete`. Completed calls and legacy calls without any status keep their normal callback behavior. Partial text and completion metadata remain available for inspection.
 
-These providers return callback results as eval output; they do not run a general model-to-tool loop that sends every result back to the model. To evaluate a complete agent loop, use the [Agents SDK provider](/docs/providers/openai-agents) or a [custom provider](/docs/providers/custom-api/).
+These providers return callback results as eval output; they do not run a general model-to-tool loop that sends every result back to the model. Chat Completions also records each executed callback in `metadata.toolCalls` with the same `{ id, name, input, output, is_error }` entries as [MCP tools](/docs/providers/mcp/#asserting-on-executed-tool-calls), so assertions can check which callback ran and with which arguments. To evaluate a complete agent loop, use the [Agents SDK provider](/docs/providers/openai-agents) or a [custom provider](/docs/providers/custom-api/).
 
 <details>
 <summary>Use a local callback in a YAML configuration</summary>
