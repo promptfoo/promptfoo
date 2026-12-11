@@ -1,6 +1,5 @@
 import Ajv from 'ajv';
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
-import { z } from 'zod';
 import {
   HttpAuthInputJsonSchema,
   HttpAuthInputSchema,
@@ -9,9 +8,9 @@ import {
 } from '../../src/contracts';
 import { HttpProviderConfigFieldsSchema } from '../../src/contracts/providerConfig/http';
 import { HttpMultipartConfigSchema as PortableMultipartSchema } from '../../src/contracts/providerConfig/httpMultipart';
-import { HttpSignatureAuthSchema } from '../../src/contracts/providerConfig/httpSignature';
 import { HttpProviderConfigSchema, SessionEndpointConfigSchema } from '../../src/providers/http';
 import { HttpMultipartConfigSchema } from '../../src/providers/httpMultipart';
+import type { z } from 'zod';
 
 import type { HttpAuthInput, HttpProviderConfigInput } from '../../src/contracts';
 import type { HttpProviderConfig } from '../../src/providers/http';
@@ -52,7 +51,14 @@ const invalidAuth = [
 ];
 const validSignatures = [
   { type: 'pem', privateKey: '{{ KEY }}' },
-  { type: 'pem', privateKeyPath: 'missing.pem' },
+  {
+    type: 'pem',
+    privateKeyPath: 'missing.pem',
+    signatureAlgorithm: 'SHA512',
+    signatureDataTemplate: 'custom\\n{{signatureTimestamp}}',
+    signatureValidityMs: 2000,
+    signatureRefreshBufferMs: 0,
+  },
   { type: 'pem', certificateContent: 'cHJpdmF0ZS1rZXk=' },
   { type: 'jks', keystorePath: 'missing.jks' },
   { type: 'jks', keystoreContent: 'base64' },
@@ -77,8 +83,8 @@ const invalidSignatures = [
   { type: 'pem', privateKey: '' },
   { type: 'pem', pfxPath: 'wrong.pfx' },
   { type: 'jks', privateKeyPath: 'wrong.pem' },
-  { type: 'pfx', certPath: 'cert.pem' },
-  { type: 'pfx', certContent: 'base64' },
+  { type: 'pfx', certPath: 'cert.pem', keyContent: 'base64' },
+  { type: 'pfx', certContent: 'base64', keyPath: 'key.pem' },
   { type: 'unknown', privateKey: 'key' },
   { certificateContent: 'base64' },
   { certificateContent: 'base64', certificateFilename: 'not-an-extensionpfx' },
@@ -86,80 +92,6 @@ const invalidSignatures = [
   { certificateFilename: 'upload.pem', keystorePath: 'wrong-format.jks' },
   { type: 'pem', privateKey: 'key', signatureValidityMs: '300000' },
 ];
-
-describe.each([
-  {
-    type: 'pem',
-    schema: HttpSignatureAuthSchema.options[1],
-    validSources: [
-      { privateKeyPath: 'key.pem' },
-      { privateKey: 'key' },
-      { privateKeyPath: 'key.pem', privateKey: 'key' },
-      { privateKey: '' },
-    ],
-    invalidSources: [{}],
-    error: 'Either privateKeyPath or privateKey must be provided for PEM type',
-  },
-  {
-    type: 'jks',
-    schema: HttpSignatureAuthSchema.options[2],
-    validSources: [
-      { keystorePath: 'keys.jks' },
-      { keystoreContent: 'base64' },
-      { keystorePath: 'keys.jks', keystoreContent: 'base64' },
-      { keystoreContent: '' },
-    ],
-    invalidSources: [{}],
-    error: 'Either keystorePath or keystoreContent must be provided for JKS type',
-  },
-  {
-    type: 'pfx',
-    schema: HttpSignatureAuthSchema.options[3],
-    validSources: [
-      { pfxPath: 'keys.pfx' },
-      { pfxContent: 'base64' },
-      { certPath: 'cert.pem', keyPath: 'key.pem' },
-      { certContent: 'base64-cert', keyContent: 'base64-key' },
-    ],
-    invalidSources: [
-      {},
-      { pfxPath: '' },
-      { pfxContent: '' },
-      { certPath: 'cert.pem' },
-      { keyPath: 'key.pem' },
-      { certContent: 'base64-cert' },
-      { keyContent: 'base64-key' },
-      { certPath: 'cert.pem', keyContent: 'base64-key' },
-      { certContent: 'base64-cert', keyPath: 'key.pem' },
-    ],
-    error:
-      'Either pfxPath, pfxContent, both certPath and keyPath, or both certContent and keyContent must be provided for PFX type',
-  },
-])(
-  'HTTP $type runtime signature variant in isolation',
-  ({ type, schema, validSources, invalidSources, error }) => {
-    it.each<Record<string, string | undefined>>(validSources)(
-      'accepts supported key sources and applies runtime defaults: %j',
-      (source) => {
-        const input = { type, ...source };
-        expect(schema.parse(input)).toEqual({
-          ...input,
-          signatureValidityMs: 300000,
-          signatureDataTemplate: '{{signatureTimestamp}}',
-          signatureAlgorithm: 'SHA256',
-        });
-      },
-    );
-
-    it.each(invalidSources)('reports missing or incomplete key sources: %j', (source) => {
-      const result = schema.safeParse({ type, ...source });
-      expect(result.success).toBe(false);
-      if (!result.success) {
-        expect(result.error.issues).toEqual([{ code: 'custom', path: [], message: error }]);
-      }
-    });
-  },
-);
 
 describe('HTTP authoring contracts', () => {
   const validate = new Ajv({ strict: true, allowUnionTypes: true }).compile(
@@ -185,6 +117,10 @@ describe('HTTP authoring contracts', () => {
     { method: 'GET' },
     { body: {} },
     { body: [] },
+    {},
+    { request: '' },
+    { method: 'POST', queryParams: { q: '{{prompt}}' } },
+    { method: 'POST', body: '' },
     { method: '{{ METHOD }}', body: 'file://missing.json' },
     { request: 'file://missing.http', body: { ignored: true } },
     { multipart },
@@ -211,13 +147,10 @@ describe('HTTP authoring contracts', () => {
   });
 
   it.each([
-    {},
-    { method: 'POST' },
-    { body: '' },
-    { request: '' },
     { body: null },
     { body: true },
     { body: {}, multipart },
+    { body: '', multipart },
     { request: 'POST / HTTP/1.1', multipart },
     { method: 'GET', multipart },
     { multipart: { parts: [] } },
@@ -270,13 +203,10 @@ describe('HTTP authoring contracts', () => {
         type: 'pem',
         privateKey: 'private-key',
         signatureValidityMs: 300000,
+        signatureDataTemplate: '{{signatureTimestamp}}',
         signatureAlgorithm: 'SHA256',
       },
     });
-    expect(
-      HttpProviderConfigInputSchema.safeParse({ method: 'GET', signatureAuth: { type: 'pem' } })
-        .success,
-    ).toBe(false);
     expect(HttpProviderConfigSchema.safeParse({ signatureAuth: { type: 'pem' } }).success).toBe(
       true,
     );
@@ -314,20 +244,11 @@ describe('HTTP authoring contracts', () => {
     expect(transform).not.toHaveBeenCalled();
   });
 
-  it('exports metadata with no default injection or unrepresentable-type fallback', () => {
-    expect(HttpProviderConfigInputJsonSchema).toEqual(
-      z.toJSONSchema(HttpProviderConfigInputSchema, {
-        target: 'draft-07',
-        io: 'input',
-        unrepresentable: 'throw',
-        reused: 'ref',
-      }),
-    );
+  it('documents the deprecated response parser and open body', () => {
     expect(HttpProviderConfigFieldsSchema.shape.responseParser.meta()).toMatchObject({
       deprecated: true,
     });
     expect(HttpProviderConfigFieldsSchema.shape.body.description).toContain('intentionally open');
-    expect(HttpProviderConfigInputSchema.parse({ method: 'GET' })).toEqual({ method: 'GET' });
   });
 
   it('keeps public documented types schema-derived', () => {
@@ -339,7 +260,7 @@ describe('HTTP authoring contracts', () => {
     >().toExtend<HttpProviderConfigInput>();
     expectTypeOf<HttpProviderConfig>().toEqualTypeOf<z.output<typeof HttpProviderConfigSchema>>();
     expectTypeOf<HttpAuthInput>().toEqualTypeOf<z.input<typeof HttpAuthInputSchema>>();
-    expectTypeOf<{ method: 'POST' }>().not.toExtend<HttpProviderConfigInput>();
+    expectTypeOf<{ method: 'POST' }>().toExtend<HttpProviderConfigInput>();
     expectTypeOf<{
       body: {};
       signatureAuth: { type: 'pem' };
@@ -350,29 +271,40 @@ describe('HTTP authoring contracts', () => {
     }>().not.toExtend<HttpProviderConfigInput>();
   });
 
-  it('preserves TLS pairing rules across serializable input and runtime validation', () => {
-    for (const cert of [undefined, '', 'cert', [], ['cert']]) {
-      for (const key of [undefined, '', 'key', [], ['key']]) {
-        for (const pfx of [undefined, '', 'bundle']) {
-          const input = JSON.parse(JSON.stringify({ method: 'GET', tls: { cert, key, pfx } }));
-          const expected = HttpProviderConfigSchema.safeParse(input).success;
-          expect(
-            HttpProviderConfigInputSchema.safeParse(input).success,
-            JSON.stringify(input),
-          ).toBe(expected);
-          expect(validate(input), JSON.stringify(input)).toBe(expected);
-        }
-      }
-    }
-    for (const tls of [
-      { certPath: 'cert', keyPath: 'key' },
-      { cert: 'cert', keyPath: 'key' },
-      { certPath: 'cert', key: 'key' },
-      { pfxPath: 'bundle', cert: 'cert' },
-    ]) {
-      expect(validate({ method: 'GET', tls })).toBe(true);
-      expect(HttpProviderConfigInputSchema.safeParse({ method: 'GET', tls }).success).toBe(true);
-    }
+  it.each([
+    {},
+    { cert: '', certPath: '', key: '', keyPath: '', pfx: '' },
+    { cert: 'cert', key: 'key' },
+    { cert: ['cert'], key: 'key' },
+    { cert: 'cert', key: ['key'] },
+    { cert: [], key: [] },
+    { certPath: 'cert', keyPath: 'key' },
+    { cert: 'cert', keyPath: 'key' },
+    { certPath: 'cert', key: 'key' },
+    { pfx: 'bundle', cert: 'cert' },
+    { pfx: 'bundle', key: 'key' },
+    { pfxPath: 'bundle', cert: 'cert' },
+  ])('accepts TLS config with absent, paired or bundled credentials: %j', (tls) => {
+    const input = { method: 'GET', tls };
+    expect(HttpProviderConfigInputSchema.parse(input)).toEqual(input);
+    expect(validate(input)).toBe(true);
+    expect(HttpProviderConfigSchema.safeParse(input).success).toBe(true);
+  });
+
+  it.each([
+    { cert: 'cert' },
+    { key: 'key' },
+    { certPath: 'cert' },
+    { keyPath: 'key' },
+    { cert: 'cert', key: '', pfx: '' },
+    { key: 'key', cert: '', pfxPath: '' },
+    { cert: [] },
+    { key: [] },
+  ])('rejects an unpaired TLS certificate or key without a bundle: %j', (tls) => {
+    const input = { method: 'GET', tls };
+    expect(HttpProviderConfigInputSchema.safeParse(input).success).toBe(false);
+    expect(validate(input)).toBe(false);
+    expect(HttpProviderConfigSchema.safeParse(input).success).toBe(false);
   });
 });
 

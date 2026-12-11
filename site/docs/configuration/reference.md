@@ -61,7 +61,7 @@ A test case represents a single example input that is fed into all prompts and p
 | description                    | string                                                            | No       | Description of what you're testing                                                                                                                                                                                              |
 | vars                           | Record\<string, [VarValue](#varvalue)\> \| string \| string[]     | No       | Key-value pairs to substitute in the prompt. If `vars` is a string or string array, promptfoo loads test vars from those file paths. See [Test Case Configuration](/docs/configuration/test-cases) for loading vars from files. |
 | provider                       | string \| ProviderOptions \| ApiProvider                          | No       | Override the default [provider](/docs/providers) for this specific test case                                                                                                                                                    |
-| providers                      | string[]                                                          | No       | Filter which providers this test runs against. Supports labels, IDs, and wildcards (e.g., `openai:*`). See [filtering tests by provider](/docs/configuration/test-cases#filtering-tests-by-provider).                           |
+| providers                      | string[]                                                          | No       | Select providers by label, configured ID, or ID from results. Supports namespaces (`openai`) and wildcards (`openai:*`). [Filtering tests by provider](/docs/configuration/test-cases#filtering-tests-by-provider)              |
 | prompts                        | string[]                                                          | No       | Filter this test to run only with specific prompts (by label or ID). Supports wildcards like `Math:*`. See [Filtering Tests by Prompt](/docs/configuration/test-cases#filtering-tests-by-prompt).                               |
 | providerOutput                 | string \| Record\<string, unknown\>                               | No       | Precomputed provider output. When set, promptfoo skips calling the provider and runs assertions directly against this output.                                                                                                   |
 | assert                         | ([Assertion](#assertion) \| [Assertion Set](#assertion-set))[]    | No       | List of automatic checks to run on the LLM output. See [assertions & metrics](/docs/configuration/expected-outputs) for all available types.                                                                                    |
@@ -142,7 +142,7 @@ More details on using assertions, including examples [here](/docs/configuration/
 | Property         | Type                                                              | Required | Description                                                                                                                                                                                                                                                                                                          |
 | ---------------- | ----------------------------------------------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | type             | string                                                            | Yes      | Type of assertion. See [assertion types](/docs/configuration/expected-outputs#assertion-types) for all available types. `not-` prefixes are supported for most base assertion types.                                                                                                                                 |
-| value            | string \| string[] \| number \| object \| function                | No       | The expected value, if applicable                                                                                                                                                                                                                                                                                    |
+| value            | string \| string[] \| number \| boolean \| object \| function     | No       | The expected value, if applicable                                                                                                                                                                                                                                                                                    |
 | config           | Record\<string, any\>                                             | No       | Extra configuration passed to the assertion or assertion value function                                                                                                                                                                                                                                              |
 | threshold        | number                                                            | No       | The threshold value, applicable only to certain types such as [`similar`](/docs/configuration/expected-outputs/similar), [`cost`](/docs/configuration/expected-outputs/deterministic#cost), [`javascript`](/docs/configuration/expected-outputs/javascript), [`python`](/docs/configuration/expected-outputs/python) |
 | weight           | number                                                            | No       | Weight of this assertion compared to other assertions in the test case. Defaults to 1                                                                                                                                                                                                                                |
@@ -168,6 +168,8 @@ An assertion set groups multiple assertions and can define its own threshold, me
 ### CommandLineOptions
 
 Set default values for command-line options. These defaults will be used unless overridden by command-line arguments.
+
+For output files, `-o` takes precedence, followed by a nonempty top-level `outputPath` and then `commandLineOptions.output`.
 
 | Property                 | Type               | Description                                                                                                                                                                                         |
 | ------------------------ | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -862,6 +864,10 @@ interface ProviderResponse {
 ```
 
 See [TTFT streaming metrics](/docs/configuration/expected-outputs/deterministic#what-the-underlying-streaming-metrics-measure) for field definitions.
+
+If a provider returns an `error` after usage details are available, keep `cost`, `tokenUsage`,
+and `metadata` on the same response. Promptfoo preserves those fields for structured results
+and accounting on provider error rows.
 
 ### ProviderEmbeddingResponse
 

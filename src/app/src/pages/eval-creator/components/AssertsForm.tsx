@@ -4,6 +4,7 @@ import { Badge } from '@app/components/ui/badge';
 import { Button } from '@app/components/ui/button';
 import { Card } from '@app/components/ui/card';
 import { DeleteIcon } from '@app/components/ui/icons';
+import { Input } from '@app/components/ui/input';
 import { Label } from '@app/components/ui/label';
 import {
   Select,
@@ -78,6 +79,7 @@ const assertTypes: AssertionType[] = [
   'rouge-l',
   'rouge-n',
   'rouge-s',
+  'ttft',
   'webhook',
 
   // Negations
@@ -94,6 +96,7 @@ const assertTypes: AssertionType[] = [
   'not-rouge-s',
   'not-similar',
   'not-starts-with',
+  'not-ttft',
   'not-webhook',
 ];
 
@@ -122,8 +125,18 @@ const LLM_ASSERTION_TYPES = new Set<AssertionType>([
   'trajectory:goal-success',
 ]);
 
+function isTtft(type: AssertionType) {
+  return type === 'ttft' || type === 'not-ttft';
+}
+
 const AssertsForm = ({ onAdd, initialValues }: AssertsFormProps) => {
   const [asserts, setAsserts] = useState<Assertion[]>(initialValues || []);
+
+  const updateAssertion = (index: number, updated: Assertion) => {
+    const next = asserts.map((assertion, i) => (i === index ? updated : assertion));
+    setAsserts(next);
+    onAdd(next);
+  };
 
   const handleAdd = () => {
     const newAsserts = [...asserts, { type: 'equals' as AssertionType, value: '' }];
@@ -173,11 +186,13 @@ const AssertsForm = ({ onAdd, initialValues }: AssertsFormProps) => {
                 <Select
                   value={assert.type}
                   onValueChange={(newValue) => {
-                    const newAsserts = asserts.map((a, i) =>
-                      i === index ? { ...a, type: newValue as AssertionType } : a,
-                    );
-                    setAsserts(newAsserts);
-                    onAdd(newAsserts);
+                    const type = newValue as AssertionType;
+                    const next = { ...assert, type };
+                    if (isTtft(type) !== isTtft(assert.type)) {
+                      delete next.value;
+                      delete next.threshold;
+                    }
+                    updateAssertion(index, next);
                   }}
                 >
                   <SelectTrigger id={`assert-type-${index}`}>
@@ -193,44 +208,58 @@ const AssertsForm = ({ onAdd, initialValues }: AssertsFormProps) => {
                   </SelectContent>
                 </Select>
 
-                {/* Value textarea */}
-                <div className="space-y-2">
-                  <Label htmlFor={`assert-value-${index}`} className="text-sm font-medium">
-                    Value
-                  </Label>
-                  <Textarea
-                    id={`assert-value-${index}`}
-                    placeholder="Enter expected value or criteria..."
-                    value={
-                      typeof assert.value === 'string'
-                        ? assert.value
-                        : typeof assert.value === 'number'
-                          ? String(assert.value)
-                          : ''
-                    }
-                    onChange={(e) => {
-                      const newValue = e.target.value;
-                      const newAsserts = asserts.map((a, i) =>
-                        i === index ? { ...a, value: newValue } : a,
-                      );
-                      setAsserts(newAsserts);
-                      onAdd(newAsserts);
-                    }}
-                    className="min-h-20 resize-y"
-                  />
-                  {ARRAY_VALUE_ASSERTION_TYPES.has(assert.type) && (
-                    <p className="text-xs text-muted-foreground">
-                      Separate values with commas, e.g.{' '}
-                      <code className="rounded bg-muted px-1 py-0.5 font-mono">hello, world</code>
-                    </p>
-                  )}
-                  {(assert.type === 'regex' || assert.type === 'not-regex') && (
-                    <p className="text-xs text-muted-foreground">
-                      Enter a regular expression pattern, e.g.{' '}
-                      <code className="rounded bg-muted px-1 py-0.5 font-mono">hello.*world</code>
-                    </p>
-                  )}
-                </div>
+                {isTtft(assert.type) ? (
+                  <div className="space-y-2">
+                    <Label htmlFor={`assert-threshold-${index}`}>TTFT threshold (ms)</Label>
+                    <Input
+                      id={`assert-threshold-${index}`}
+                      type="number"
+                      min={0}
+                      step="any"
+                      value={assert.threshold ?? ''}
+                      onChange={(event) => {
+                        const threshold = event.currentTarget.valueAsNumber;
+                        updateAssertion(index, {
+                          ...assert,
+                          threshold: Number.isFinite(threshold) ? threshold : undefined,
+                        });
+                      }}
+                    />
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    <Label htmlFor={`assert-value-${index}`} className="text-sm font-medium">
+                      Value
+                    </Label>
+                    <Textarea
+                      id={`assert-value-${index}`}
+                      placeholder="Enter expected value or criteria..."
+                      value={
+                        typeof assert.value === 'string'
+                          ? assert.value
+                          : typeof assert.value === 'number' || typeof assert.value === 'boolean'
+                            ? String(assert.value)
+                            : ''
+                      }
+                      onChange={(e) => {
+                        updateAssertion(index, { ...assert, value: e.target.value });
+                      }}
+                      className="min-h-20 resize-y"
+                    />
+                    {ARRAY_VALUE_ASSERTION_TYPES.has(assert.type) && (
+                      <p className="text-xs text-muted-foreground">
+                        Separate values with commas, e.g.{' '}
+                        <code className="rounded bg-muted px-1 py-0.5 font-mono">hello, world</code>
+                      </p>
+                    )}
+                    {(assert.type === 'regex' || assert.type === 'not-regex') && (
+                      <p className="text-xs text-muted-foreground">
+                        Enter a regular expression pattern, e.g.{' '}
+                        <code className="rounded bg-muted px-1 py-0.5 font-mono">hello.*world</code>
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
             </Card>
           ))}
