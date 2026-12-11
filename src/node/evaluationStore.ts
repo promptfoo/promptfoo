@@ -1,8 +1,18 @@
+import { eq } from 'drizzle-orm';
+import { getDb } from '../database';
+import { evalResultsTable } from '../database/tables';
+import { getResultIndexKey } from '../evaluator/resultIndex';
 import EvalResult, { asEvaluateResult } from '../models/evalResult';
+import {
+  type CompletedPrompt,
+  type EvaluateResult,
+  isResultFailureReason,
+  ResultFailureReason,
+} from '../types/index';
+import { updatePromptResultCounts } from '../util/eval/promptMetrics';
 
 import type { EvaluationStore } from '../evaluator/runtime';
 import type Eval from '../models/eval';
-import type { CompletedPrompt, EvaluateResult } from '../types/index';
 
 export class EvalEvaluationStore implements EvaluationStore<Eval, EvalResult> {
   constructor(readonly evaluation: Eval) {}
@@ -43,8 +53,42 @@ export class EvalEvaluationStore implements EvaluationStore<Eval, EvalResult> {
     return this.evaluation.hasResultPersistenceFailure(result);
   }
 
-  readCompletedIndexPairs(options?: { excludeErrors?: boolean }): Promise<Set<string>> {
-    return EvalResult.getCompletedIndexPairs(this.id, options);
+  async readCompletedIndexPairs(options?: { excludeErrors?: boolean }): Promise<Set<string>> {
+    if (options?.excludeErrors || this.evaluation.useOldResults()) {
+      return EvalResult.getCompletedIndexPairs(this.id, options);
+    }
+
+    // Rows commit separately from the periodic prompt metrics flush. Rebuild the
+    // outcome counts from the same rows resume will skip, before any regrading.
+    const { testIdx, promptIdx, success, failureReason } = evalResultsTable;
+    const db = await getDb();
+    const rows = await db
+      .select({ testIdx, promptIdx, success, failureReason })
+      .from(evalResultsTable)
+      .where(eq(evalResultsTable.evalId, this.id));
+    const completed = new Set<string>();
+    const restored = new Set<number>();
+    for (const row of rows) {
+      completed.add(getResultIndexKey(row));
+      const metrics = this.prompts[row.promptIdx]?.metrics;
+      if (!metrics) {
+        continue;
+      }
+      // Preserve saved totals for columns without any stored rows to count.
+      if (!restored.has(row.promptIdx)) {
+        restored.add(row.promptIdx);
+        metrics.testPassCount = 0;
+        metrics.testFailCount = 0;
+        metrics.testErrorCount = 0;
+      }
+      updatePromptResultCounts(metrics, {
+        success: row.success,
+        failureReason: isResultFailureReason(row.failureReason)
+          ? row.failureReason
+          : ResultFailureReason.NONE,
+      });
+    }
+    return completed;
   }
 
   readErrorIndexRows() {
