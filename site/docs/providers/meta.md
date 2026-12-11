@@ -63,13 +63,7 @@ On Chat Completions and Responses, promptfoo rejects `logprobs`, `n > 1`, `stop`
 
 ### Cost Tracking
 
-Promptfoo computes token cost from Meta's [published pricing](https://dev.meta.ai/docs/pricing-rate-limits), including the discounted rate for cached input:
-
-| Model                              | Input / 1M | Cached input / 1M | Output / 1M |
-| ---------------------------------- | ---------- | ----------------- | ----------- |
-| `muse-ember-1.1`                   | $0.07      | $0.002            | $0.35       |
-| `muse-spark-1.3`, `muse-spark-1.1` | $1.25      | $0.15             | $4.25       |
-| `muse-spark-1.3-contributor`       | $0.10      | $0.002            | $0.20       |
+Promptfoo estimates token costs from [Meta's pricing](https://dev.meta.ai/docs/pricing-rate-limits), including cached input.
 
 Contributor pricing requires opting into Meta's training data terms by selecting the Contributor model ID. Override token prices with `cost`, `inputCost`, `outputCost`, or `cacheReadCost` (USD per token) for custom rates. Token cost excludes web-search charges.
 
@@ -86,7 +80,7 @@ providers:
         - type: web_search
 ```
 
-With `web_search`, the model grounds answers in real-time web results with inline citations. Web search bills separately ($2.50 per 1,000 queries) and is not included in promptfoo's computed token cost.
+With `web_search`, the model grounds answers in real-time web results with inline citations. Meta bills web search separately.
 
 ## Messages API
 
