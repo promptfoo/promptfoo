@@ -374,3 +374,56 @@ describe('pipeline cache', () => {
     expect(pipeline).toHaveBeenCalledTimes(3);
   });
 });
+
+it('keeps different model revisions separate', async () => {
+  pipeline.mockImplementation(async (_task, _model, options) =>
+    Object.assign(async () => [{ generated_text: options.revision }], { dispose: dispose }),
+  );
+  const first = new TransformersTextGenerationProvider('model', {
+    config: { revision: 'first' },
+  });
+  const second = new TransformersTextGenerationProvider('model', {
+    config: { revision: 'second' },
+  });
+  expect((await first.callApi('Hello')).output).toBe('first');
+  expect((await second.callApi('Hello')).output).toBe('second');
+});
+
+it.each([
+  { cacheDir: '/another/cache' },
+  { localFilesOnly: true },
+  { sessionOptions: { intraOpNumThreads: 2 } },
+])('separates pipeline initialization options %j', async (config) => {
+  await new TransformersTextGenerationProvider('model').callApi('Hello');
+  await new TransformersTextGenerationProvider('model', { config }).callApi('Hello');
+  expect(pipeline).toHaveBeenCalledTimes(2);
+});
+
+it('shares repeated external weights but distinguishes different buffers', async () => {
+  const first = Uint8Array.of(1).buffer;
+  for (const data of [first, first, Uint8Array.of(2).buffer]) {
+    await new TransformersTextGenerationProvider('model', {
+      config: { sessionOptions: { externalData: [{ path: 'weights.bin', data }] } },
+    }).callApi('Hello');
+  }
+  expect(pipeline).toHaveBeenCalledTimes(2);
+});
+
+it('shares equal session options regardless of key order or generation settings', async () => {
+  const model = 'fixture/text-generation';
+  await new TransformersTextGenerationProvider(model, {
+    config: {
+      sessionOptions: { intraOpNumThreads: 2, interOpNumThreads: 1 },
+      maxNewTokens: 10,
+    },
+  }).callApi('Hello');
+  // Equal text in a sliced two-byte string must select the same pipeline.
+  await new TransformersTextGenerationProvider(('漢' + model).slice(1), {
+    config: {
+      sessionOptions: { interOpNumThreads: 1, intraOpNumThreads: 2 },
+      maxNewTokens: 20,
+    },
+  }).callApi('Hello');
+  expect(pipeline).toHaveBeenCalledTimes(1);
+  expect(generator.mock.calls.map((call) => call[1].max_new_tokens)).toEqual([10, 20]);
+});
