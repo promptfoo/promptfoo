@@ -1,8 +1,10 @@
-import { isDeepStrictEqual } from 'node:util';
-
 import invariant from '../util/invariant';
-import { extractJsonObjects, getAjv } from '../util/json';
-import { loadYaml } from '../util/yamlLoad';
+import {
+  compileAssertionSchema,
+  compileInlineAssertionSchema,
+  extractJsonObjects,
+  schemaValidationFailure,
+} from '../util/json';
 import type { ValidateFunction } from 'ajv';
 
 import type { AssertionParams, GradingResult } from '../types/index';
@@ -20,52 +22,23 @@ function compileSchema(
   if (renderedValue === undefined) {
     return undefined;
   }
-  let schema: object | boolean;
   if (typeof renderedValue === 'string') {
-    if (renderedValue.startsWith('file://')) {
-      // Reference the JSON schema from external file
-      invariant(
-        valueFromScript !== undefined && valueFromScript !== null,
-        `${assertionType} references a file that does not export a JSON schema`,
-      );
-      schema = valueFromScript as object | boolean;
-    } else {
-      // An empty, whitespace-only, or comment-only document supplies no schema.
-      const parsed = loadYaml(renderedValue) as object | boolean | undefined;
-      if (parsed === undefined) {
-        return undefined;
-      }
-      schema = parsed;
+    if (!renderedValue.startsWith('file://')) {
+      return compileInlineAssertionSchema(renderedValue);
     }
-  } else if (
+    invariant(
+      valueFromScript !== undefined && valueFromScript !== null,
+      `${assertionType} references a file that does not export a JSON schema`,
+    );
+    return compileAssertionSchema(valueFromScript as object | boolean);
+  }
+  if (
     typeof renderedValue === 'boolean' ||
     (renderedValue !== null && typeof renderedValue === 'object')
   ) {
-    schema = renderedValue;
-  } else {
-    throw new Error(`${assertionType} assertion must have a string, object, or boolean value`);
+    return compileAssertionSchema(renderedValue);
   }
-
-  const ajv = getAjv();
-  // Reading the same YAML or file schema in another row produces a new object.
-  // Ajv caches by object identity and rejects a second registration of its $id.
-  if (
-    schema &&
-    typeof schema === 'object' &&
-    '$id' in schema &&
-    typeof schema.$id === 'string' &&
-    schema.$id
-  ) {
-    const existing = ajv.getSchema(schema.$id);
-    if (existing) {
-      invariant(
-        isDeepStrictEqual(existing.schema, schema),
-        `Conflicting JSON schema already exists for ${schema.$id}`,
-      );
-      return existing;
-    }
-  }
-  return ajv.compile(schema);
+  throw new Error(`${assertionType} assertion must have a string, object, or boolean value`);
 }
 
 export function handleIsJson({
@@ -95,9 +68,7 @@ export function handleIsJson({
         score: 0,
         reason: inverse
           ? 'Output is JSON that conforms to the provided schema'
-          : `JSON does not conform to the provided schema. Errors: ${getAjv().errorsText(
-              validate.errors,
-            )}`,
+          : schemaValidationFailure(validate),
         assertion,
       };
     }
@@ -124,20 +95,13 @@ export function handleContainsJson({
   const jsonObjects = extractJsonObjects(outputString);
   let pass = inverse ? jsonObjects.length === 0 : jsonObjects.length > 0;
 
-  if (validate) {
-    for (const jsonObject of jsonObjects) {
-      const valid = validate(jsonObject);
-      pass = inverse ? !valid : valid;
-      if (valid) {
-        if (inverse) {
-          errorMessage = 'Output contains JSON conforming to the provided schema';
-        }
-        break;
-      } else {
-        errorMessage = `JSON does not conform to the provided schema. Errors: ${getAjv().errorsText(
-          validate.errors,
-        )}`;
-      }
+  if (validate && jsonObjects.length > 0) {
+    const matches = jsonObjects.some((jsonObject) => validate(jsonObject));
+    pass = inverse ? !matches : matches;
+    if (!pass) {
+      errorMessage = matches
+        ? 'Output contains JSON conforming to the provided schema'
+        : schemaValidationFailure(validate);
     }
   }
 

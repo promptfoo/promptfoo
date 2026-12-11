@@ -3,6 +3,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { runAssertion } from '../../src/assertions/index';
 import cliState from '../../src/cliState';
+import { sanitizeResultForJsonlArtifact } from '../../src/evaluator/resultProcessing';
 
 import type { Assertion, AssertionValue } from '../../src/types/index';
 
@@ -150,4 +151,66 @@ it('isolates strict keywords across concurrent evaluations and enforces email fo
     }),
   ]);
   await expect(grade(valid, tagged)).rejects.toThrow('unknown keyword');
+});
+
+it('reuses the inline schema when a later JSON object matches', async () => {
+  const assertion = {
+    type: 'contains-json' as const,
+    value: JSON.stringify({ $id: 'https://example.test/contains-json-fixture', ...schema }),
+  };
+  const result = await runAssertion({
+    assertion,
+    test: {},
+    providerResponse: { output: 'First {"name":1}, then {"name":"fixture"}' },
+  });
+  expect(result.pass).toBe(true);
+});
+
+describe('schema diagnostics', () => {
+  it.each(['is-json', 'contains-json'] as const)(
+    'protects validation and YAML errors in %s',
+    async (type) => {
+      const check = (value: AssertionValue, output: string) =>
+        runAssertion({
+          assertion: { type, value },
+          test: {},
+          providerResponse: { output },
+        });
+      const value = {
+        type: 'object',
+        properties: { password: { type: 'string', pattern: '^opaque$' } },
+      };
+      const grade = await check(value, '{"password":"wrong"}');
+      expect(grade.pass).toBe(false);
+      expect(grade.reason).toContain('must match pattern');
+      expect(grade.reason).not.toContain('opaque');
+      expect((await check(value, '{"password":"opaque"}')).pass).toBe(true);
+      await expect(check('properties:\n  password: {const: "opaque"', '{}')).rejects.toThrow(
+        /^Invalid inline assertion schema at line 2, column \d+$/,
+      );
+    },
+  );
+
+  it.each([
+    'properties:\n  password:\n    type: string\n    pattern: "^{{password}}$"',
+    '{"properties":{"password":{"type":"string","pattern":"^{{password}}$"}}}',
+  ])(
+    'projects rendered inline schemas in grading metadata without changing the live result',
+    async (value) => {
+      const assertion = { type: 'is-json' as const, value };
+      const testCase = { vars: { password: 'opaque' }, assert: [assertion] };
+      const response = { output: '{"password":"wrong"}' };
+      const gradingResult = await runAssertion({
+        prompt: 'test',
+        assertion,
+        test: testCase,
+        providerResponse: response,
+      });
+      const artifact = sanitizeResultForJsonlArtifact({ testCase, gradingResult, response });
+      expect(gradingResult.metadata?.renderedAssertionValue).toContain('opaque');
+      expect(JSON.stringify(artifact)).not.toContain('opaque');
+      expect(artifact.gradingResult.score).toBe(0);
+      expect(artifact.response).toEqual(response);
+    },
+  );
 });

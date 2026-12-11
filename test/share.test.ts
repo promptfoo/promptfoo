@@ -872,3 +872,52 @@ describe('adaptive result upload', () => {
     ]);
   });
 });
+
+it('preserves assertion schema properties while redacting shared provider credentials', async () => {
+  const schema = {
+    type: 'object',
+    properties: {
+      token: { type: 'string' },
+      password: { type: 'string', pattern: '^private-password$' },
+      headers: { type: 'object', default: { 'X-Custom': 'private-header-value' } },
+    },
+    required: ['token'],
+  };
+  evaluation.config = {
+    providers: [{ id: 'echo', config: { apiKey: 'private-provider-key' } }],
+    tests: [{ assert: [{ type: 'is-json', value: schema }] }],
+  };
+  const assertion = { type: 'is-json', value: schema };
+  const reason = 'data/password must match pattern "^private-password$"';
+  const row = {
+    id: 'row',
+    testCase: { assert: [assertion] },
+    error: reason,
+    gradingResult: {
+      assertion,
+      reason,
+      score: 0,
+      pass: false,
+      metadata: { renderedAssertionValue: JSON.stringify(schema) },
+    },
+  };
+  rows([row]);
+  const original = structuredClone(evaluation.config);
+  await share();
+  const request = await body(0);
+  expect(request.config.tests[0].assert[0].value).toEqual({
+    ...schema,
+    properties: {
+      token: schema.properties.token,
+      password: { type: 'string', pattern: String.raw`^\[REDACTED\]$` },
+      headers: { type: 'object', default: '[REDACTED]' },
+    },
+  });
+  expect(JSON.stringify(request.config)).not.toContain('private-');
+  expect(request.config.providers[0].config.apiKey).toBe('[REDACTED]');
+  const uploaded = JSON.stringify(await body(1));
+  expect(uploaded).not.toContain('private-');
+  expect(uploaded).toContain('must match pattern');
+  expect(row.error).toContain('private-password');
+  expect(evaluation.config).toEqual(original);
+});
