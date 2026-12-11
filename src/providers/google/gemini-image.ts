@@ -22,7 +22,6 @@ import {
   loadGoogleTools,
   mergeGoogleCompletionOptions,
   mergeGoogleRequestTools,
-  mergeParts,
   normalizeSafetySettings,
   removeGoogleFunctionDeclarations,
   resolveGoogleToolConfig,
@@ -765,7 +764,7 @@ export class GeminiImageProvider implements ApiProvider {
         output,
         images,
         ...(GEMINI_NANO_BANANA_MODELS.has(this.modelName) && {
-          conversationOutput: mergeParts(undefined, formatCandidateContents(candidate)),
+          conversationOutput: formatCandidateContents(candidate),
         }),
         latencyMs,
         cost: totalCost === 0 ? undefined : totalCost * rateMultiplier,

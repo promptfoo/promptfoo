@@ -14,6 +14,9 @@ const validate = new Ajv({ strict: false }).compile(GeminiProviderOptionsInputJs
 
 describe('portable Gemini configuration', () => {
   const cases: [unknown, boolean][] = [
+    [{ id: 'google:gemini-4-hydrogen', config: { showThinking: false } }, true],
+    [{ id: 'vertex:gemini-4-hydrogen', config: { showThinking: true } }, true],
+    [{ id: 'google:gemini-4-hydrogen', config: { showThinking: 'false' } }, false],
     [{ id: 'google:gemini-omni-1.1-flash-preview' }, true],
     [{ id: 'vertex:gemini-omni-1.1-flash' }, true],
     [{ id: 'vertex:gemini-2.5-flash', config: { tools: ['{{ toolFile }}'] } }, true],
