@@ -7,6 +7,15 @@ import type { EvaluateResult, TestCase, TestSuite } from '../../types/index';
 
 type Tests = NonNullable<TestSuite['tests']>;
 
+export class InvalidResultsFileError extends Error {
+  constructor(path: string) {
+    super(
+      `Could not load evaluation results from "${path}". Provide a readable Promptfoo JSON export.`,
+    );
+    this.name = 'InvalidResultsFileError';
+  }
+}
+
 /**
  * Predicate function for filtering test results
  */
@@ -32,6 +41,39 @@ function mergeDefaultVars(test: TestCase, defaultTest: TestSuite['defaultTest'])
   };
 }
 
+async function loadPreviousResults(pathOrId: string): Promise<EvaluateResult[] | undefined> {
+  if (pathOrId.endsWith('.json')) {
+    let output: ReturnType<typeof readOutput>;
+    try {
+      output = readOutput(pathOrId);
+    } catch {
+      // An unreadable export is not a completed evaluation with no matching tests.
+      throw new InvalidResultsFileError(pathOrId);
+    }
+    const results = output?.results?.results;
+    if (!Array.isArray(results)) {
+      throw new InvalidResultsFileError(pathOrId);
+    }
+    return results;
+  }
+
+  try {
+    const evaluation = await Eval.findById(pathOrId);
+    if (!evaluation) {
+      logger.warn(`[filterTestsByResults] Evaluation not found: ${pathOrId}`);
+      return undefined;
+    }
+    const summary = await evaluation.toEvaluateSummary();
+    if ('results' in summary) {
+      return summary.results;
+    }
+    logger.debug('[filterTestsByResults] No results in evaluation summary');
+  } catch (error) {
+    logger.warn(`[filterTestsByResults] Error loading results: ${error}`);
+  }
+  return undefined;
+}
+
 /**
  * Filters tests based on previous evaluation results
  * @param testSuite - Test suite to filter
@@ -53,33 +95,13 @@ export async function filterTestsByResults(
 
   logger.debug(`[filterTestsByResults] Loading results from: ${pathOrId}`);
 
-  let results: { results: EvaluateResult[] };
-  try {
-    if (pathOrId.endsWith('.json')) {
-      const output = await readOutput(pathOrId);
-      results = output.results;
-    } else {
-      const eval_ = await Eval.findById(pathOrId);
-      if (!eval_) {
-        logger.warn(`[filterTestsByResults] Evaluation not found: ${pathOrId}`);
-        return [];
-      }
-      const summary = await eval_.toEvaluateSummary();
-      if ('results' in summary) {
-        results = { results: summary.results };
-      } else {
-        logger.debug('[filterTestsByResults] No results in evaluation summary');
-        return [];
-      }
-    }
-  } catch (error) {
-    logger.warn(`[filterTestsByResults] Error loading results: ${error}`);
+  const results = await loadPreviousResults(pathOrId);
+  if (!results) {
     return [];
   }
-
-  const filteredResults = results.results.filter(filterFn);
+  const filteredResults = results.filter(filterFn);
   logger.debug(
-    `[filterTestsByResults] Found ${filteredResults.length} matching results out of ${results.results.length} total`,
+    `[filterTestsByResults] Found ${filteredResults.length} matching results out of ${results.length} total`,
   );
 
   if (filteredResults.length === 0) {

@@ -47,6 +47,7 @@ import {
   getProviderFilterRegexError,
 } from '../util/eval/filterProviders';
 import { filterTests } from '../util/eval/filterTests';
+import { InvalidResultsFileError } from '../util/eval/filterTestsUtil';
 import { warnIfRedteamConfigHasNoTests } from '../util/eval/redteamWarning';
 import { generateEvalSummary } from '../util/eval/summary';
 import {
@@ -725,7 +726,14 @@ async function doEvalWithEnv(
         sample: filterSample,
         sampleSeed: filterSampleSeed,
       };
-      testSuite.tests = await filterTests(testSuite, filterOptions);
+      try {
+        testSuite.tests = await filterTests(testSuite, filterOptions);
+      } catch (error) {
+        if (error instanceof InvalidResultsFileError) {
+          return failEvalRun(error.message, isCliInvocation);
+        }
+        throw error;
+      }
       const shouldSuppressImplicitDefaultTest =
         testSuite.tests.length === 0 &&
         ((explicitTestCountBeforeFiltering ?? 0) > 0 || shouldApplyFiltersToImplicitDefaultTest);

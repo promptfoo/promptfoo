@@ -148,6 +148,8 @@ By default the `eval` command will read the `promptfooconfig.yaml` configuration
 | `-w, --watch`                        | Watch for changes in config and re-run                                                                                                                                                |
 | `-x, --extension <paths...>`         | Extension hooks to run, such as `file://handler.js:afterAll`                                                                                                                          |
 
+When `--filter-failing`, `--filter-failing-only`, or `--filter-errors-only` takes a JSON file, pass a Promptfoo JSON export. An unreadable file or a file with no results array stops the command with an error instead of running zero tests.
+
 Use `--tag` for run-specific eval tags that should not change `promptfooconfig.yaml`:
 
 ```sh
