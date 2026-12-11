@@ -29,8 +29,7 @@ export default function ConfigModal({ open, onClose }: ConfigModalProps) {
   const handleCopyClick = () => {
     if (textareaRef.current) {
       textareaRef.current.select();
-      document.execCommand('copy');
-      setCopied(true);
+      setCopied(document.execCommand?.('copy') === true);
     }
   };
 

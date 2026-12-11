@@ -399,6 +399,8 @@ assertionTemplates:
 
 HTTP(S) `$ref` downloads are limited to 50 MiB per response, including decompressed content. Private and loopback network destinations are blocked. Use a local reference or split larger documents if a remote reference exceeds this limit.
 
+A document downloaded over HTTP(S) cannot use `$ref` to read local files, including files already loaded by another reference. Changing `$id` does not grant filesystem access; references to resources embedded in that document still work.
+
 :::info
 `tools` and `functions` values in providers config are _not_ dereferenced. This is because they are standalone JSON schemas that may contain their own internal references.
 :::
@@ -860,6 +862,21 @@ or
 
 ```
 promptfoo eval -c config1.yaml -c config2.yaml -c config3.yaml
+```
+
+To give each config its own eval ID and JSON report, run `promptfoo eval` once per file. This Bash script continues after failures and exits with a nonzero status if any eval fails or no YAML files match.
+
+```bash
+mkdir -p results || exit 1
+status=0
+found=0
+for config in my_configs/*.yaml; do
+  [[ -f "$config" ]] || continue
+  found=1
+  name=${config##*/}
+  promptfoo eval -c "$config" -o "results/${name%.yaml}.json" || status=1
+done
+(( found && status == 0 ))
 ```
 
 ## Loading tests from CSV

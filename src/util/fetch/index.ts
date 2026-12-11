@@ -15,7 +15,7 @@ import { sleep } from '../../util/time';
 import { sha256 } from '../createHash';
 import { sanitizeUrl, sanitizeUrlForLogging } from '../sanitizer';
 import { CloudAuthRedirectError } from './cloudAuthRedirects';
-import { createDecompressionInterceptor, stripDecompressionHeaders } from './decompress';
+import { createDecompressionInterceptor } from './decompress';
 import {
   extractRateLimitErrorCode,
   extractRateLimitErrorType,
@@ -94,7 +94,7 @@ export function clearAgentCache(): void {
   activeAgents.clear(); // Outstanding calls close their dispatcher on last release.
   for (const agent of idleAgents.values()) {
     if (typeof agent.close === 'function') {
-      agent.close();
+      void agent.close();
     }
   }
   idleAgents.clear();
@@ -115,7 +115,7 @@ function createAgent(
   const agent = proxyUrl
     ? new ProxyAgent({ ...options, uri: proxyUrl, proxyTls: tlsOptions, requestTls: tlsOptions })
     : new Agent({ ...options, connect: tlsOptions });
-  return agent.compose(createDecompressionInterceptor()).compose(stripDecompressionHeaders());
+  return agent.compose(createDecompressionInterceptor());
 }
 
 function acquireAgent(proxyUrl: string, tlsOptions: ConnectionOptions): ActiveAgent {
@@ -357,7 +357,7 @@ async function fetchWithTransientRetries(
           `Transient error (${response.status} ${response.statusText}), retry ${attempt + 1}/${maxTransientRetries} after ${backoffMs}ms`,
         );
       }
-      await sleep(backoffMs);
+      await sleepWithAbort(backoffMs, getEffectiveRequestSignal(url, options));
       continue;
     }
 
@@ -457,7 +457,7 @@ export function computeRateLimitWaitMs(response: Response): number {
  */
 const RATE_LIMIT_JITTER_MS = 1000;
 
-async function sleepWithAbort(waitTime: number, signal?: AbortSignal | null): Promise<void> {
+export async function sleepWithAbort(waitTime: number, signal?: AbortSignal | null): Promise<void> {
   if (!signal) {
     await sleep(waitTime);
     return;
@@ -564,10 +564,6 @@ async function peekRateLimitBody(
 
   if (!text) {
     return undefined;
-  }
-  if (Buffer.byteLength(text) >= RATE_LIMIT_BODY_PEEK_BYTES) {
-    // The bounded clone stopped reading before EOF. Release the other branch too.
-    void response.body?.cancel().catch(() => undefined);
   }
 
   try {
@@ -718,6 +714,7 @@ async function handleRateLimitedResponse(
   attempt: number,
   maxRetries: number,
   logEnabled: boolean,
+  liveBody: boolean,
   signal?: AbortSignal | null,
   onRateLimitBackoff?: (observation: FetchRateLimitObservation) => void,
 ): Promise<void> {
@@ -736,7 +733,10 @@ async function handleRateLimitedResponse(
   if (isHardRateLimit) {
     const body = await peekRateLimitBody(response, logEnabled, signal);
     rateLimitError = buildHttpRateLimitError(response, body);
-  } else {
+  }
+  // Ordinary 429s remain readable by upstream observers. For live requests the
+  // parser will never receive this response, so release the unread stream too.
+  if (!isHardRateLimit || liveBody) {
     void response.body?.cancel().catch(() => undefined);
   }
 
@@ -833,6 +833,7 @@ export async function fetchWithRetries(
           i,
           maxRetries,
           logEnabled,
+          Boolean(options.readBody),
           signal,
           onRateLimitBackoff,
         );

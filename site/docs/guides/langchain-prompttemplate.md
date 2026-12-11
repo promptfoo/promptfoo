@@ -144,4 +144,4 @@ export async function evaluatePrompt(prompt: string): Promise<EvaluationResult> 
 }
 ```
 
-This setup allows you to load the most up-to-date prompts from your application code, test them continuously, and integrate with LangChain PromptTemplate by properly handling the formatting differences between the two systems. For more information, see the [LangChain PromptTemplate documentation](https://python.langchain.com/api_reference/core/prompts/langchain_core.prompts.prompt.PromptTemplate.html) and [Promptfoo's prompt functions guide](/docs/configuration/prompts/).
+This setup allows you to load the most up-to-date prompts from your application code, test them continuously, and integrate with LangChain PromptTemplate by properly handling the formatting differences between the two systems. For more information, see the [LangChain JavaScript PromptTemplate reference](https://reference.langchain.com/javascript/langchain-core/prompts/PromptTemplate) and [Promptfoo's prompt functions guide](/docs/configuration/prompts/).

@@ -13,7 +13,7 @@ vi.mock('../../../src/util/fetch/index', async (importOriginal) => ({
 const mockFetchWithRetries = vi.mocked(fetchWithRetries);
 beforeEach(() => {
   vi.resetAllMocks();
-  mockProcessEnv({ OPENAI_API_KEY: 'fixture-key' });
+  return mockProcessEnv({ OPENAI_API_KEY: 'fixture-key' });
 });
 afterEach(() => {
   vi.restoreAllMocks();
