@@ -43,3 +43,7 @@ defaultTest:
 ```
 
 `apiBaseUrl` can also be set with the `VOYAGE_API_BASE_URL` environment variable.
+
+Set `input_type` (`query` or `document`), `output_dimension`, and `truncation` under `config`.
+Use `truncation: false` to reject inputs that exceed the context window.
+Similarity assertions use the same options for both texts. See the [Voyage API](https://docs.voyageai.com/reference/embeddings-api) for defaults and supported dimensions.
