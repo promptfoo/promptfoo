@@ -386,7 +386,7 @@ it('flushes spans and drains active calls before re-raising SIGTERM during the J
       expect(shutdown).not.toHaveBeenCalled();
       drained.resolve();
       await tick();
-      expect(shutdown).toHaveBeenCalledOnce();
+      expect(shutdown).toHaveBeenCalledExactlyOnceWith({ force: true });
       expect(kill).not.toHaveBeenCalled();
     } finally {
       flushed.resolve();

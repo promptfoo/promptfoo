@@ -48,7 +48,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  await shutdownOtel();
+  await shutdownOtel({ force: true });
   restoreEnv();
   trace.disable();
   context.disable();
@@ -71,7 +71,9 @@ it('flushes the registered local provider through repeat initialization and shut
   initializeOtel(config);
   expect(isOtelInitialized()).toBe(true);
   trace.getTracer('test').startSpan('first').end();
-  initializeOtel({ ...config, serviceName: 'ignored' });
+  initializeOtel(config);
+  await shutdownOtel();
+  expect(isOtelInitialized()).toBe(true);
   await flushOtel();
   expect(local).toMatchObject([
     {
@@ -136,6 +138,63 @@ it('contains flush and shutdown failures and clears initialization state', async
     new Error('shutdown failed'),
   );
   await flushOtel();
+  await shutdownOtel();
+  expect(isOtelInitialized()).toBe(false);
+});
+
+it('keeps cached instrumentation connected across evaluations, but not between them', async () => {
+  const before = trace.getTracer('before');
+  initializeOtel(config);
+  const during = trace.getTracer('during');
+  before.startSpan('first').end();
+  during.startSpan('first provider').end();
+  await shutdownOtel();
+  expect(during.startSpan('idle').isRecording()).toBe(false);
+
+  initializeOtel(config);
+  before.startSpan('second').end();
+  const result = during.startActiveSpan('second provider', (span) => {
+    expect(trace.getActiveSpan()).toBe(span);
+    span.end();
+    return 'done';
+  });
+  expect(result).toBe('done');
+  await shutdownOtel();
+  expect(local.map((span) => span.name)).toEqual([
+    'first',
+    'first provider',
+    'second',
+    'second provider',
+  ]);
+});
+
+it('does not release a replacement when an interrupted evaluation finishes late', async () => {
+  const first = initializeOtel(config);
+  initializeOtel(config);
+  const shutdown = vi.spyOn(TracerProvider.prototype, 'shutdown');
+  await shutdownOtel({ force: true });
+  expect(shutdown).toHaveBeenCalledOnce();
+  expect(isOtelInitialized()).toBe(false);
+
+  const finish = initializeOtel(config);
+  await first?.();
+  expect(isOtelInitialized()).toBe(true);
+  trace.getTracer('test').startSpan('replacement').end();
+  await finish?.();
+  expect(local.map((span) => span.name)).toEqual(['replacement']);
+  expect(shutdown).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  { endpoint: undefined },
+  { endpoint: 'http://127.0.0.1:4318/other' },
+  { localExport: false },
+  { serviceName: 'other' },
+])('rejects incompatible settings %o before acquiring a second user', async (change) => {
+  const settings = { ...config, endpoint: 'http://127.0.0.1:4318/v1/traces' };
+  initializeOtel(settings);
+  Object.assign(settings, change);
+  expect(() => initializeOtel(settings)).toThrow('matching OpenTelemetry export settings');
   await shutdownOtel();
   expect(isOtelInitialized()).toBe(false);
 });

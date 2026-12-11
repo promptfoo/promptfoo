@@ -227,7 +227,7 @@ async function cleanupOnSigterm(): Promise<void> {
   } catch (error) {
     logger.debug('Provider cleanup failed during SIGTERM', { error });
   }
-  await shutdownOtel();
+  await shutdownOtel({ force: true });
 }
 
 /** CLI evals own process termination. Library hosts keep their own SIGTERM policy. */

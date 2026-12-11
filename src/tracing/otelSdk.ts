@@ -1,6 +1,15 @@
 import { createRequire } from 'node:module';
 
-import { DiagConsoleLogger, DiagLogLevel, diag } from '@opentelemetry/api';
+import {
+  type TracerProvider as ApiTracerProvider,
+  DiagConsoleLogger,
+  DiagLogLevel,
+  diag,
+  ProxyTracerProvider,
+  propagation,
+  type TextMapPropagator,
+  trace,
+} from '@opentelemetry/api';
 import { W3CTraceContextPropagator } from '@opentelemetry/core';
 import { resourceFromAttributes } from '@opentelemetry/resources';
 import { TracerProvider } from '@opentelemetry/sdk-trace';
@@ -19,9 +28,58 @@ import type { OtelConfig } from './otelConfig';
 
 const require = createRequire(import.meta.url);
 
-// Singleton instances
-let provider: TracerProvider | null = null;
-let initialized = false;
+// Concurrent traced evaluations can share a provider only for the same export settings.
+interface OtelInstance {
+  provider: TracerProvider;
+  registration: ApiTracerProvider;
+  propagator: TextMapPropagator;
+  config: OtelConfig;
+  users: number;
+}
+let active: OtelInstance | undefined;
+
+// Tracers are often cached by instrumentation. Resolve the provider when a span
+// starts, rather than keeping the first evaluation's exporter alive forever.
+const idleProvider = new ProxyTracerProvider().getDelegate();
+
+function createRegistration(): ApiTracerProvider {
+  return {
+    getTracer(...scope) {
+      const current = () => {
+        const global = trace.getTracerProvider() as ProxyTracerProvider;
+        const instance = active;
+        const provider =
+          instance && global.getDelegate?.() === instance.registration
+            ? instance.provider
+            : idleProvider;
+        return provider.getTracer(...scope);
+      };
+      return {
+        startSpan: (...args) => current().startSpan(...args),
+        startActiveSpan(...args: unknown[]) {
+          const tracer = current();
+          return Reflect.apply(tracer.startActiveSpan, tracer, args);
+        },
+      };
+    },
+  };
+}
+
+// A process signal can close this instance while an evaluator is still unwinding.
+function acquire(instance: OtelInstance) {
+  instance.users++;
+  let released = false;
+  return async () => {
+    if (released || active !== instance) {
+      return;
+    }
+    released = true;
+    await flushOtel();
+    if (active === instance) {
+      await shutdownOtel();
+    }
+  };
+}
 
 // Use a global symbol to track handlers across module resets (important for tests)
 const OTEL_HANDLERS_KEY = Symbol.for('promptfoo.otelHandlers');
@@ -47,6 +105,18 @@ function getHandlers(): OtelHandlers {
   return globalAny[OTEL_HANDLERS_KEY]!;
 }
 
+function assertCompatibleConfig(current: OtelConfig, next: OtelConfig) {
+  if (
+    current.endpoint !== next.endpoint ||
+    current.localExport !== next.localExport ||
+    current.serviceName !== next.serviceName
+  ) {
+    throw new Error(
+      'Concurrent evaluations require matching OpenTelemetry export settings. Run them separately.',
+    );
+  }
+}
+
 /**
  * Initialize the OpenTelemetry SDK for tracing LLM provider calls.
  *
@@ -56,21 +126,22 @@ function getHandlers(): OtelHandlers {
  * - Optional OTLPTraceExporter for external backends (Jaeger, Honeycomb, etc.)
  *
  * @param config - OTEL configuration
+ * @returns An idempotent release for this evaluation, if tracing is enabled.
  */
-export function initializeOtel(config: OtelConfig): void {
-  if (initialized) {
-    logger.debug('[OtelSdk] Already initialized, skipping');
-    return;
-  }
-
+export function initializeOtel(config: OtelConfig): (() => Promise<void>) | undefined {
   if (!config.enabled) {
     logger.debug('[OtelSdk] OTEL tracing is disabled');
     return;
   }
 
+  if (active) {
+    assertCompatibleConfig(active.config, config);
+    return acquire(active);
+  }
+
   logger.debug('[OtelSdk] Initializing OpenTelemetry SDK', {
     serviceName: config.serviceName,
-    endpoint: config.endpoint,
+    externalExport: Boolean(config.endpoint),
     localExport: config.localExport,
   });
 
@@ -100,24 +171,21 @@ export function initializeOtel(config: OtelConfig): void {
     const { OTLPTraceExporter } =
       require('@opentelemetry/exporter-trace-otlp-http') as typeof import('@opentelemetry/exporter-trace-otlp-http');
     spanProcessors.push(batchProcessorFromEnv(new OTLPTraceExporter({ url: config.endpoint })));
-    logger.debug(`[OtelSdk] Added OTLP exporter to ${config.endpoint}`);
   }
 
   // Create trace provider with resource and span processors
-  provider = new TracerProvider({ ...traceOptionsFromEnv(), resource, spanProcessors });
-
-  // Register the provider globally
-  registerTracerProvider(provider, new W3CTraceContextPropagator());
-
-  initialized = true;
+  const provider = new TracerProvider({ ...traceOptionsFromEnv(), resource, spanProcessors });
+  const propagator = new W3CTraceContextPropagator();
+  const registration = createRegistration();
+  registerTracerProvider(registration, propagator);
+  active = { provider, registration, propagator, users: 0, config: { ...config } };
   logger.info('[OtelSdk] OpenTelemetry SDK initialized successfully');
 
-  // Set up graceful shutdown
-  /**
-   * Set up handlers for graceful shutdown on process signals.
-   * Uses once() listeners and tracks registration globally to avoid duplicates
-   * across module resets (important for tests).
-   */
+  registerShutdownHandlers();
+  return acquire(active);
+}
+
+function registerShutdownHandlers() {
   const handlers = getHandlers();
 
   // Skip if handlers are already registered
@@ -127,7 +195,7 @@ export function initializeOtel(config: OtelConfig): void {
 
   const shutdown = async (signal: string) => {
     logger.debug(`[OtelSdk] Received ${signal}, shutting down`);
-    await shutdownOtel();
+    await shutdownOtel({ force: true });
   };
 
   // Create handler functions so we can remove them later if needed
@@ -159,13 +227,57 @@ export function initializeOtel(config: OtelConfig): void {
 }
 
 /**
- * Shutdown the OpenTelemetry SDK.
- * Flushes any pending spans and releases resources.
+ * Whether `propagator` is still the global one. The API has no public getter for it, so this uses
+ * the API's own accessor and answers false when that is unavailable, leaving the global in place.
  */
-export async function shutdownOtel(): Promise<void> {
-  if (!initialized || !provider) {
+function isGlobalPropagator(propagator: TextMapPropagator): boolean {
+  const api = propagation as unknown as { _getGlobalPropagator?: () => TextMapPropagator };
+  return api._getGlobalPropagator?.() === propagator;
+}
+
+/** Remove the signal handlers registered by initializeOtel. */
+function removeShutdownHandlers(): void {
+  const handlers = getHandlers();
+  for (const [event, key] of [
+    ['SIGTERM', 'sigTermHandler'],
+    ['SIGINT', 'sigIntHandler'],
+    ['beforeExit', 'beforeExitHandler'],
+  ] as const) {
+    if (handlers[key]) {
+      process.removeListener(event, handlers[key]);
+      handlers[key] = null;
+    }
+  }
+  handlers.registered = false;
+}
+
+/**
+ * Shutdown the OpenTelemetry SDK.
+ * Flushes any pending spans and releases resources once the last evaluation using it is done,
+ * or at once with `force`. Unregisters the global tracer provider and propagator it registered,
+ * so the next traced evaluation in this process registers a fresh provider instead of sending
+ * its spans to this one after it has shut down.
+ */
+export async function shutdownOtel({ force = false }: { force?: boolean } = {}): Promise<void> {
+  if (!active) {
     return;
   }
+
+  if (!force && active.users > 1) {
+    active.users--;
+    return;
+  }
+
+  // Detach before awaiting shutdown and leave any application-owned globals in place.
+  const { provider, registration, propagator } = active;
+  active = undefined;
+  if ((trace.getTracerProvider() as ProxyTracerProvider).getDelegate?.() === registration) {
+    trace.disable();
+  }
+  if (isGlobalPropagator(propagator)) {
+    propagation.disable();
+  }
+  removeShutdownHandlers();
 
   logger.debug('[OtelSdk] Shutting down OpenTelemetry SDK');
 
@@ -174,26 +286,6 @@ export async function shutdownOtel(): Promise<void> {
     logger.info('[OtelSdk] OpenTelemetry SDK shut down successfully');
   } catch (error) {
     logger.error('[OtelSdk] Error shutting down OpenTelemetry SDK', { error });
-  } finally {
-    provider = null;
-    initialized = false;
-    /**
-     * Clean up shutdown handlers.
-     * Called during shutdown to prevent duplicate registrations on reinit.
-     */
-    const handlers = getHandlers();
-
-    for (const [event, key] of [
-      ['SIGTERM', 'sigTermHandler'],
-      ['SIGINT', 'sigIntHandler'],
-      ['beforeExit', 'beforeExitHandler'],
-    ] as const) {
-      if (handlers[key]) {
-        process.removeListener(event, handlers[key]);
-        handlers[key] = null;
-      }
-    }
-    handlers.registered = false;
   }
 }
 
@@ -202,14 +294,14 @@ export async function shutdownOtel(): Promise<void> {
  * Useful before process exit to ensure all spans are exported.
  */
 export async function flushOtel(): Promise<void> {
-  if (!initialized || !provider) {
+  if (!active) {
     return;
   }
 
   logger.debug('[OtelSdk] Flushing pending spans');
 
   try {
-    await provider.forceFlush();
+    await active.provider.forceFlush();
     logger.debug('[OtelSdk] Spans flushed successfully');
   } catch (error) {
     logger.error('[OtelSdk] Error flushing spans', { error });
@@ -220,5 +312,5 @@ export async function flushOtel(): Promise<void> {
  * Check if OTEL SDK is initialized and enabled.
  */
 export function isOtelInitialized(): boolean {
-  return initialized;
+  return active !== undefined;
 }
