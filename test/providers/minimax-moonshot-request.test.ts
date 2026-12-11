@@ -1,12 +1,13 @@
 import { aroundEach, beforeEach, describe, expect, it } from 'vitest';
 import { loadApiProvider } from '../../src/providers';
-import { createMiniMaxProvider } from '../../src/providers/minimax';
+import { createMiniMaxProvider, MINIMAX_CHAT_MODELS } from '../../src/providers/minimax';
 import { mockProcessEnv } from '../util/utils';
 import { mockHttp } from './mockHttp';
 import { withCompletedCache } from './openai/shared';
 
 const send = mockHttp('OPENAI_');
 const minimax = 'minimax:MiniMax-M3';
+const flash = 'MiniMax-M3.1-Flash';
 const moonshot = 'moonshot:kimi-k3';
 const mixedUsage = {
   prompt_tokens: 100,
@@ -256,6 +257,100 @@ describe('Moonshot requests', () => {
 });
 
 describe('MiniMax requests', () => {
+  it('lists Flash first and no longer advertises retired M2 models', () => {
+    expect(MINIMAX_CHAT_MODELS.map(({ id }) => id)).toEqual([flash, 'MiniMax-M3']);
+  });
+
+  it.each([
+    [{}, {}, undefined],
+    [{ reasoning_effort: 'low' }, {}, 'low'],
+    [{ reasoning_effort: 'low' }, { reasoning_effort: 'high' }, 'high'],
+    [{ passthrough: { reasoning_effort: 'low' } }, { reasoning_effort: 'high' }, 'high'],
+    [{ reasoning_effort: 'low' }, { passthrough: { reasoning_effort: 'medium' } }, 'medium'],
+    [{ reasoning_effort: 'low', passthrough: { reasoning_effort: 'max' } }, {}, 'max'],
+    [{ reasoning_effort: '{{ effort }}' }, {}, 'xhigh'],
+    [{ reasoning_effort: 'low' }, { reasoning_effort: null }, undefined],
+    [{ reasoning_effort: 'low' }, { passthrough: { reasoning_effort: null } }, undefined],
+    [{ reasoning_effort: 'low', passthrough: { reasoning_effort: null } }, {}, undefined],
+    [{ passthrough: { reasoning_effort: 'low' } }, { reasoning_effort: null }, undefined],
+    [{ passthrough: { reasoning_effort: 'high' } }, { passthrough: { top_p: 0.9 } }, 'high'],
+  ] as const)(
+    'resolves effort from provider %j and prompt %j',
+    async (config, overrides, expected) => {
+      const provider = await load('minimax:' + flash, config);
+      const result = await provider.callApi('hello', {
+        ...context(overrides),
+        vars: { effort: 'xhigh' },
+      });
+      expect(result.output).toBe('answer');
+      const body = await sent().json();
+      if (expected === undefined) {
+        expect(body).not.toHaveProperty('reasoning_effort');
+      } else {
+        expect(body.reasoning_effort).toBe(expected);
+      }
+    },
+  );
+
+  it.each([
+    ['minimax:' + flash, { service_tier: 'priority' }],
+    ['minimax:' + flash, { passthrough: { service_tier: 'priority' } }],
+    [minimax, { passthrough: { model: flash, service_tier: 'priority' } }],
+  ] as const)(
+    'omits the unsupported tier and uses flat Flash rates for %s with %j',
+    async (id, config) => {
+      reply(
+        { prompt_tokens: 1_000_000, completion_tokens: 1_000_000, cached_tokens: 100_000 },
+        'priority',
+      );
+      const provider = await load(id, config);
+      expect((await provider.callApi('hello')).cost).toBeCloseTo(0.7365, 12);
+      const body = await sent().json();
+      expect(body.model).toBe(flash);
+      expect(body).not.toHaveProperty('service_tier');
+    },
+  );
+
+  it('retains priority for an M3 prompt on a Flash provider', async () => {
+    const provider = await load('minimax:' + flash, { service_tier: 'priority' });
+    const result = await provider.callApi(
+      'hello',
+      context({ passthrough: { model: 'MiniMax-M3' } }),
+    );
+    expect(await sent().json()).toMatchObject({ model: 'MiniMax-M3', service_tier: 'priority' });
+    expect(result.cost).toBeCloseTo(0.0001206, 12);
+  });
+
+  it('sends rendered effort to Flash and prices the cached fraction of a response', async () => {
+    send.mockResolvedValueOnce(
+      Response.json({
+        model: flash,
+        choices: [
+          {
+            message: { role: 'assistant', content: 'Paris', reasoning_content: 'Capital city.' },
+            finish_reason: 'stop',
+          },
+        ],
+        usage: {
+          total_tokens: 1500,
+          prompt_tokens: 1200,
+          completion_tokens: 300,
+          prompt_tokens_details: { cached_tokens: 800 },
+        },
+      }),
+    );
+    const provider = await load('minimax:' + flash, { reasoning_effort: '{{ effort }}' });
+    const result = await provider.callApi('hello', { ...context({}), vars: { effort: 'medium' } });
+    expect(sent().url).toBe('https://api.minimax.io/v1/chat/completions');
+    const body = await sent().json();
+    expect(body).toMatchObject({ model: flash, reasoning_effort: 'medium' });
+    expect(body).not.toHaveProperty('temperature');
+    expect(result.output).toContain('Thinking: Capital city.');
+    expect(result.output).toContain('Paris');
+    expect(result.tokenUsage?.completionDetails?.cacheReadInputTokens).toBe(800);
+    expect(result.cost).toBeCloseTo(0.000252, 12);
+  });
+
   it('rejects deprecated function_call before dispatch', async () => {
     const provider = await load(minimax, { function_call: 'auto' });
     await expect(provider.callApi('hello')).rejects.toThrow(
@@ -267,8 +362,8 @@ describe('MiniMax requests', () => {
   it.each([
     ['MiniMax-M3', 512_000, 1.3296],
     ['MiniMax-M3', 512_001, 2.6592006],
-    ['MiniMax-M2.7', 1_000_000, 1.476],
-    ['MiniMax-M2.7-highspeed', 1_000_000, 2.946],
+    [flash, 512_000, 0.6633],
+    [flash, 1_000_000, 0.7365],
   ])(
     'prices %s for %i prompt tokens including cached input',
     async (model, prompt_tokens, cost) => {
@@ -278,25 +373,28 @@ describe('MiniMax requests', () => {
     },
   );
 
-  it.each(['MiniMax-M2.5', 'MiniMax-M2.5-highspeed', 'custom:v2'])(
-    'leaves %s unpriced without an output rate',
-    async (model) => {
-      const provider = await load('minimax:' + model, { inputCost: 0.01 });
-      const result = await provider.callApi('hello');
-      expect(result.output).toBe('answer');
-      expect(result.cost).toBeUndefined();
-      expect(await sent().json()).toMatchObject({ model });
-    },
-  );
+  it.each([
+    'MiniMax-M2.5',
+    'MiniMax-M2.5-highspeed',
+    'MiniMax-M2.7',
+    'MiniMax-M2.7-highspeed',
+    'custom:v2',
+  ])('leaves %s unpriced without an output rate', async (model) => {
+    const provider = await load('minimax:' + model, { inputCost: 0.01 });
+    const result = await provider.callApi('hello');
+    expect(result.output).toBe('answer');
+    expect(result.cost).toBeUndefined();
+    expect(await sent().json()).toMatchObject({ model });
+  });
 
   it('bills the model and rates selected by prompt overrides', async () => {
     const provider = await load(minimax, { inputCost: 0.01 });
     const result = await provider.callApi(
       'hello',
-      context({ inputCost: 0.02, passthrough: { model: 'MiniMax-M2.7-highspeed' } }),
+      context({ inputCost: 0.02, passthrough: { model: flash } }),
     );
-    expect(await sent().json()).toMatchObject({ model: 'MiniMax-M2.7-highspeed' });
-    expect(result.cost).toBeCloseTo(1.2001224, 12);
+    expect(await sent().json()).toMatchObject({ model: flash });
+    expect(result.cost).toBeCloseTo(1.2000306, 12);
   });
 
   it('clamps excess cached input to the prompt size', async () => {

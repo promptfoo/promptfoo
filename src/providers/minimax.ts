@@ -1,4 +1,5 @@
 import logger from '../logger';
+import { renderVarsInObject } from '../util/render';
 import { resolveConfiguredApiKey } from './credentials';
 import { OpenAiChatCompletionProvider } from './openai/chat';
 import { getOpenAICompletionTokenDetails } from './openai/util';
@@ -49,6 +50,14 @@ type MiniMaxProviderOptions = Omit<ProviderOptions, 'config'> & {
 
 export const MINIMAX_CHAT_MODELS: MiniMaxModel[] = [
   {
+    id: 'MiniMax-M3.1-Flash',
+    cost: {
+      input: 0.15 / 1e6,
+      output: 0.6 / 1e6,
+      cache_read: 0.015 / 1e6,
+    },
+  },
+  {
     id: 'MiniMax-M3',
     cost: {
       input: 0.3 / 1e6,
@@ -60,22 +69,6 @@ export const MINIMAX_CHAT_MODELS: MiniMaxModel[] = [
         output: 2.4 / 1e6,
         cache_read: 0.12 / 1e6,
       },
-    },
-  },
-  {
-    id: 'MiniMax-M2.7',
-    cost: {
-      input: 0.3 / 1e6,
-      output: 1.2 / 1e6,
-      cache_read: 0.06 / 1e6,
-    },
-  },
-  {
-    id: 'MiniMax-M2.7-highspeed',
-    cost: {
-      input: 0.6 / 1e6,
-      output: 2.4 / 1e6,
-      cache_read: 0.06 / 1e6,
     },
   },
 ];
@@ -195,7 +188,7 @@ class MiniMaxProvider extends OpenAiChatCompletionProvider {
     // override a prompt-level limit. Passthrough wins within each layer.
     const promptConfig = (context?.prompt?.config ?? {}) as OpenAiCompletionOptions;
     const promptPassthrough = promptConfig.passthrough as
-      | { max_completion_tokens?: unknown; max_tokens?: unknown }
+      | { max_completion_tokens?: unknown; max_tokens?: unknown; reasoning_effort?: unknown }
       | undefined;
     const maxCompletionTokens =
       promptPassthrough?.max_completion_tokens ??
@@ -212,6 +205,26 @@ class MiniMaxProvider extends OpenAiChatCompletionProvider {
       body.max_completion_tokens = maxCompletionTokens;
     }
     delete body.max_tokens;
+
+    // Passthrough wins within a layer. An explicit null clears inherited
+    // effort so the API applies its default instead of receiving JSON null.
+    const providerPassthrough = this.config.passthrough as typeof promptPassthrough;
+    const effort = [
+      promptPassthrough?.reasoning_effort,
+      promptConfig.reasoning_effort,
+      providerPassthrough?.reasoning_effort,
+      this.config.reasoning_effort,
+    ].find((value) => value !== undefined);
+    if (effort == null) {
+      delete body.reasoning_effort;
+    } else {
+      body.reasoning_effort = renderVarsInObject(effort, context?.vars);
+    }
+
+    // The wire model can differ from the provider ID after a prompt override.
+    if (body.model === 'MiniMax-M3.1-Flash') {
+      delete body.service_tier;
+    }
 
     // Let MiniMax apply its sampling default unless temperature is configured.
     if (config.temperature === undefined && config.passthrough?.temperature === undefined) {
