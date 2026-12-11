@@ -1804,7 +1804,7 @@ describe('OpenAICodexAppServerProvider', () => {
     });
   });
 
-  it('appends late deltas to each completed command, honoring aggregates that extend earlier deltas', async () => {
+  it('keeps completed aggregates separate from late deltas of interleaved commands', async () => {
     const turn = await startMockTurn();
     const delta = (itemId: string, text: string) =>
       turn.notify('item/commandExecution/outputDelta', { itemId, delta: text });
@@ -1824,8 +1824,8 @@ describe('OpenAICodexAppServerProvider', () => {
     const raw = JSON.parse(result.raw as string);
     for (const [id, output] of [
       ['delayed', 'line one\nline two'],
-      ['trailing', 'first\nlast'],
-      ['interleaved', 'one\ntwo\nthree'],
+      ['trailing', 'first\n'],
+      ['interleaved', 'one\ntwo\n'],
     ]) {
       expect(raw.items).toContainEqual(
         expect.objectContaining({ id, type: 'command_execution', aggregated_output: output }),
@@ -1835,6 +1835,43 @@ describe('OpenAICodexAppServerProvider', () => {
       );
     }
   });
+
+  it.each([
+    { before: 'a', aggregate: 'ab', after: 'b', expected: 'ab' },
+    { before: 'stream', aggregate: 'sdk', after: ' late', expected: 'sdk' },
+    { before: 'a', aggregate: 'abc', after: 'b', expected: 'abc' },
+    { before: 'abc', aggregate: 'a', after: '', expected: 'a' },
+    { before: 'a', aggregate: '', after: 'b', expected: '' },
+    { before: 'a', aggregate: undefined, after: 'b', expected: 'ab' },
+    { before: 'a', aggregate: 'a', after: '', expected: 'a' },
+  ])(
+    'uses completed output $aggregate with deltas $before + $after',
+    async ({ before, aggregate, after, expected }) => {
+      const spans = installTracerSpy();
+      const turn = await startMockTurn();
+      const delta = (text: string) =>
+        turn.notify('item/commandExecution/outputDelta', { itemId: 'cmd', delta: text });
+      delta(before);
+      turn.item({
+        type: 'commandExecution',
+        id: 'cmd',
+        status: 'completed',
+        aggregatedOutput: aggregate,
+        exitCode: 0,
+      });
+      delta(after);
+
+      const result = await turn.complete();
+      const raw = JSON.parse(result.raw as string).items[0];
+      const metadata = result.metadata?.codexAppServer.items[0];
+      expect(raw.aggregated_output).toBe(expected);
+      expect(raw).not.toHaveProperty('streamed_output');
+      expect(metadata.aggregatedOutput).toBe(expected);
+      expect(metadata).not.toHaveProperty('streamedOutput');
+      const span = spans.find((s) => s.attributes['codex.app_server.item.id'] === 'cmd');
+      expect(span?.attributes['codex.output']).toBe(aggregate ?? before);
+    },
+  );
 
   it('emits SDK-compatible raw items for coding-agent verifiers', async () => {
     const turn = await startMockTurn({ model: 'gpt-6-astra' });
@@ -1953,11 +1990,18 @@ describe('OpenAICodexAppServerProvider', () => {
       id: 'cmd',
       command: 'echo api_key=' + secret,
       status: 'completed',
-      aggregatedOutput: 'api_key=' + secret,
+      aggregatedOutput: 'api_key=' + secret + '\npassword=fixture-credential',
       exitCode: 0,
     });
 
+    turn.notify('item/commandExecution/outputDelta', {
+      itemId: 'cmd',
+      delta: 'fixture-credential',
+    });
+
     const result = await turn.complete();
+    expect(JSON.stringify(result.metadata)).not.toContain('fixture-credential');
+    expect(result.raw).not.toContain('fixture-credential');
     expect(JSON.stringify(result.metadata)).not.toContain(secret);
     expect(result.raw).not.toContain(secret);
     expect(result.metadata?.codexAppServer.items[0]).toMatchObject({
