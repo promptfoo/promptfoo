@@ -43,7 +43,12 @@ it('opens the shirt by keyboard and checks out the selected variant in its catal
   card.focus();
   await user.keyboard('{Enter}');
   expect(screen.getByText('Shirt & A B <C> and "pants"')).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Add to Cart' })).toBeEnabled();
+  expect(within(screen.getByRole('dialog')).getByText('€19.99')).toBeVisible();
+  await user.click(screen.getByRole('combobox', { name: 'Size' }));
+  await user.click(screen.getByRole('option', { name: 'Option 0' }));
   expect(screen.getByRole('button', { name: 'Out of Stock' })).toBeDisabled();
+  expect(post).not.toHaveBeenCalled();
   expect(within(screen.getByRole('dialog')).getByText('€50.00')).toBeVisible();
   await user.click(screen.getByRole('combobox', { name: 'Size' }));
   await user.click(screen.getByRole('option', { name: 'Option 1' }));
@@ -78,4 +83,37 @@ it('keeps the front image visible until the alternate image loads and restores i
   fireEvent.mouseLeave(button);
   expect(front).toBeVisible();
   expect(back).not.toBeVisible();
+});
+
+it('labels the unavailable card and marks both product images as sold out', () => {
+  render(
+    <ProductCard
+      product={{ ...shirt, state: { type: 'SOLD_OUT' }, images: [frontImage, backImage] }}
+      onClick={vi.fn()}
+    />,
+  );
+  const card = screen.getByRole('button', { name: 'View Shirt (Sold Out)' });
+  expect(within(card).getByText('Sold Out')).toBeInTheDocument();
+  const images = within(card).getAllByRole('img');
+  expect(images).toHaveLength(2);
+  for (const image of images) {
+    expect(image).toHaveStyle({ filter: 'grayscale(1)' });
+  }
+});
+
+it.each([
+  ['AVAILABLE', 1, '$20.00'],
+  ['AVAILABLE', 0, '$10.00'],
+  ['SOLD_OUT', 1, '$10.00'],
+] as const)('prices %s products with %i units at the higher price', (state, inStock, price) => {
+  const product = {
+    ...shirt,
+    state: { type: state },
+    variants: [
+      { ...variant('small', 'Small', 0), unitPrice: { value: 10, currency: 'USD' } },
+      { ...variant('large', 'Large', inStock), unitPrice: { value: 20, currency: 'USD' } },
+    ],
+  };
+  render(<ProductCard product={product} onClick={vi.fn()} />);
+  expect(screen.getByRole('button')).toHaveTextContent(price);
 });

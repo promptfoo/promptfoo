@@ -1,14 +1,17 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
-import { cartKey, mockStore, variant } from '../../test/store';
+import { cartKey, mockStore, shirt, variant } from '../../test/store';
 import {
   formatPrice,
   getAttributeSwatch,
   getCheckoutUrl,
   isInStock,
+  isProductSoldOut,
   stripHtml,
   useCart,
 } from './useFourthwall';
+
+import type { FourthwallStock } from './types';
 
 it.each(['getItem', 'setItem', 'removeItem'] as const)(
   'creates a usable cart when storage rejects %s',
@@ -42,10 +45,34 @@ it('displays no description when the catalog omits it', () => {
   expect(stripHtml(null as unknown as string)).toBe('');
 });
 
-it('treats zero, missing and unknown stock as unavailable', () => {
-  expect(isInStock({ type: 'LIMITED', quantity: 0 })).toBe(false);
-  expect(isInStock({ type: 'LIMITED' })).toBe(false);
-  expect(isInStock({ type: 'UNKNOWN', quantity: 1 })).toBe(false);
+it('accepts unlimited stock and positive whole units', () => {
+  expect(isInStock({ type: 'UNLIMITED' })).toBe(true);
+  expect(isInStock({ type: 'LIMITED', inStock: 5 })).toBe(true);
+  expect(isInStock({ type: 'LIMITED', quantity: 1 })).toBe(true);
+  expect(isInStock({ type: 'LIMITED', inStock: 0, quantity: 1 })).toBe(false);
+  expect(isInStock(undefined)).toBe(false);
+});
+
+it.each([
+  { type: 'UNKNOWN', quantity: 1 },
+  { type: 'BACKORDERED', inStock: 2 },
+  { type: 'LIMITED' },
+  { type: 'LIMITED', quantity: 0 },
+  ...['2', Infinity, NaN, -1, 0, 0.5, Number.MAX_SAFE_INTEGER + 1].map((inStock) => ({
+    type: 'LIMITED',
+    inStock,
+  })),
+])('rejects invalid or unavailable stock: %j', (stock) => {
+  expect(isInStock(stock as FourthwallStock)).toBe(false);
+});
+
+it('honors product availability before checking individual variants', () => {
+  const empty = { ...shirt, variants: [variant('small', 'Small', 0)] };
+  expect(isProductSoldOut({ ...shirt, state: { type: 'SOLD_OUT' } })).toBe(true);
+  expect(isProductSoldOut(empty)).toBe(true);
+  expect(
+    isProductSoldOut({ ...shirt, variants: [...empty.variants, variant('medium', 'Medium', 1)] }),
+  ).toBe(false);
 });
 
 it('uses a color swatch only when one is supplied', () => {
