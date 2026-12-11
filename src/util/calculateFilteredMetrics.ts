@@ -25,9 +25,7 @@
 import { type SQL, sql } from 'drizzle-orm';
 import { getDb } from '../database/index';
 import logger from '../logger';
-import { ResultFailureReason } from '../types/index';
-
-import type { PromptMetrics } from '../types/index';
+import { type PromptMetrics, ResultFailureReason } from '../types/index';
 
 export interface FilteredMetricsOptions {
   evalId: string;
