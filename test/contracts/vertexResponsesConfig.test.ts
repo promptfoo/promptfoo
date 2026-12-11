@@ -15,6 +15,8 @@ const validateConfig = ajv.compile(VertexResponsesConfigInputJsonSchema);
 describe('portable OpenAI Responses on Google Cloud contracts', () => {
   it.each([
     [{ id: 'vertex:responses', config: { model: 'gpt-6-luna', projectId: 'p' } }, true],
+    [{ id: 'vertex:gpt-6-luna' }, true],
+    [{ id: 'vertex:gpt-6.2-sol', config: { model: 'gpt-6.2-sol', projectId: 'p' } }, true],
     [
       {
         id: 'vertex:responses',
@@ -35,6 +37,7 @@ describe('portable OpenAI Responses on Google Cloud contracts', () => {
 
   it.each([
     { id, config: { model: 'other' } },
+    { id: 'vertex:gpt-6-luna', config: { passthrough: { model: 'other' } } },
     { id, config: { passthrough: { model: 'other' } } },
     { id: 'vertex:responses', config: { model: 'a', passthrough: { model: 'b' } } },
   ])('checks equality in Zod beyond what draft-07 can express: %j', (provider) => {
@@ -96,6 +99,8 @@ describe('portable OpenAI Responses on Google Cloud contracts', () => {
     'vertex:responses:',
     'vertex:responses:a b',
     'vertex:gemini-4-argon',
+    'vertex:gpt-6-luna-preview',
+    'vertex:chat:gpt-6-luna',
     'google:responses:model',
     'openai:responses:model',
   ])('rejects another or incomplete provider route: %s', (otherId) => {

@@ -1374,6 +1374,18 @@ describe('AI Studio embeddings', () => {
 });
 
 it('routes default grading roles with the owning key and selects JSON for the JSON grader (#9108)', async () => {
+  const interactions = `${host}/v1beta/interactions`;
+  const generateContent = `${host}/v1beta/models/gemini-3.8-flash:generateContent`;
+  http.mockImplementation(async ({ url }) =>
+    Response.json(
+      url === interactions
+        ? {
+            status: 'completed',
+            steps: [{ type: 'model_output', content: [{ type: 'text', text: 'answer' }] }],
+          }
+        : textChunk('answer'),
+    ),
+  );
   const defaults = getGoogleAiStudioProviders({ GOOGLE_API_KEY: '{{ "first" | upper }}' });
   const other = getGoogleAiStudioProviders({ GOOGLE_API_KEY: 'other' });
   for (const role of [
@@ -1387,10 +1399,13 @@ it('routes default grading roles with the owning key and selects JSON for the JS
     expect(Object.fromEntries(request().headers)).toMatchObject({ 'x-goog-api-key': 'other' });
     expect((await defaults[role].callApi(role)).output).toBe('answer');
     const { url, headers } = request();
-    expect(url).toBe(`${host}/v1beta/models/gemini-3.8-flash:generateContent`);
+    expect(url).toBe(role === 'gradingJsonProvider' ? generateContent : interactions);
     expect(headers.get('x-goog-api-key')).toBe('FIRST');
-    expect((await body()).generationConfig.response_mime_type).toBe(
-      role === 'gradingJsonProvider' ? 'application/json' : undefined,
-    );
+    const payload = await body();
+    if (role === 'gradingJsonProvider') {
+      expect(payload.generationConfig.response_mime_type).toBe('application/json');
+    } else {
+      expect(payload.model).toBe('gemini-3.8-flash');
+    }
   }
 });

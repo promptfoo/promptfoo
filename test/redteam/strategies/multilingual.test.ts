@@ -3,7 +3,7 @@ import { fetchWithCache } from '../../../src/cache';
 import { trackGenerationTokenUsage } from '../../../src/redteam/generationTokenUsage';
 import { redteamProviderManager as manager } from '../../../src/redteam/providers/shared';
 import { shouldGenerateRemote } from '../../../src/redteam/remoteGeneration';
-import { addMultilingual } from '../../../src/redteam/strategies/multilingual';
+import { addMultilingual, translateBatch } from '../../../src/redteam/strategies/multilingual';
 import { createMockProvider } from '../../factories/provider';
 import { createMockFetchResponse } from '../../providers/mockProviderResponses';
 
@@ -110,4 +110,34 @@ describe('multilingual', () => {
     expect(manager.getProvider).not.toHaveBeenCalled();
     expect(rows).toMatchObject([{ vars: { query: 'local' } }]);
   });
+});
+
+it('does not translate a language again after a failed batch falls back to single languages', async () => {
+  const batches: string[][] = [];
+  const provider = createMockProvider({
+    callApi: async (prompt) => {
+      const section = prompt.match(/<LANGUAGES>\n([\s\S]*?)\n<\/LANGUAGES>/)?.[1] ?? '';
+      const languages = section
+        .split('\n')
+        .map((line) => line.trim().replace(/^- /, ''))
+        .filter(Boolean);
+      batches.push(languages);
+      // Fail every multi-language batch so translateBatch falls back to single languages.
+      const output =
+        languages.length > 1
+          ? 'not a translation'
+          : JSON.stringify({ [languages[0]]: languages[0] + ' translation' });
+      return { output };
+    },
+  });
+  const result = await translateBatch('test', ['de', 'es', 'fr', 'it'], 2, {
+    generationProviderSelection: { provider, source: 'explicit' },
+  });
+  expect(result).toEqual({
+    de: 'de translation',
+    es: 'es translation',
+    fr: 'fr translation',
+    it: 'it translation',
+  });
+  expect(batches).toEqual([['de', 'es'], ['de'], ['es'], ['fr'], ['it']]);
 });
