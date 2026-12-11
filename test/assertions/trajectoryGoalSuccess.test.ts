@@ -98,6 +98,26 @@ describe(type, () => {
     expect(result).toMatchObject({ pass: false, score: 0.6 });
   });
 
+  it('renders {{ var }} templates in object-valued goal using resolved vars', async () => {
+    const judge = createMockProvider({ response: { output: '{"pass":true,"score":1}' } });
+    const assertion = {
+      type,
+      value: { goal: 'Resolve order {{ orderId }}' },
+      provider: judge,
+    } as const;
+    const result = await runAssertion({
+      assertion,
+      test: { vars: { orderId: 'stale' } },
+      vars: { orderId: '123' },
+      providerResponse: { output: 'Shipped' },
+      traceId: trace.traceId,
+      traceData: trace,
+    });
+    expect(judge.callApi.mock.calls[0][0]).toContain('Resolve order 123');
+    expect(assertion.value).toEqual({ goal: 'Resolve order {{ orderId }}' });
+    expect(result).toMatchObject({ pass: true, score: 1 });
+  });
+
   it.each([
     ['{"pass":true,"score":0.85}', false, 0, 'unexpectedly achieved'],
     ['{"pass":false,"score":0.4}', true, 1, 'did not achieve'],

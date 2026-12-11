@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 
 import { isGraderFailure, matchesTrajectoryGoalSuccess } from '../matchers/llmGrading';
+import { sanitizeObject } from '../util/sanitizer';
 import { matchesPattern } from './traceUtils';
 import {
   extractTrajectorySteps,
@@ -48,6 +49,46 @@ function getTraceOrThrow(params: AssertionParams) {
 
 function applyInverse(pass: boolean, inverse: boolean) {
   return inverse ? !pass : pass;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+const ENV_TEMPLATE_PATTERN =
+  /\{\{[\s\S]*?\benv(?:\.|\[)[\s\S]*?\}\}|\{%[\s\S]*?\benv(?:\.|\[)[\s\S]*?%\}/;
+
+function redactEnvTemplates(rendered: unknown, raw: unknown): unknown {
+  if (
+    typeof raw === 'string' &&
+    typeof rendered === 'string' &&
+    rendered !== raw &&
+    ENV_TEMPLATE_PATTERN.test(raw)
+  ) {
+    return '[REDACTED]';
+  }
+
+  if (Array.isArray(rendered) && Array.isArray(raw)) {
+    return rendered.map((item, index) => redactEnvTemplates(item, raw[index]));
+  }
+
+  if (isRecord(rendered) && isRecord(raw)) {
+    return Object.fromEntries(
+      Object.entries(rendered).map(([key, value]) => [
+        key,
+        Object.prototype.hasOwnProperty.call(raw, key)
+          ? redactEnvTemplates(value, raw[key])
+          : value,
+      ]),
+    );
+  }
+
+  return rendered;
+}
+
+function formatSanitizedTrajectoryArgs(args: unknown, rawArgs?: unknown): string {
+  const envRedacted = rawArgs === undefined ? args : redactEnvTemplates(args, rawArgs);
+  return formatTrajectoryArgs(sanitizeObject(envRedacted, { sanitizeUrls: true }));
 }
 
 function formatStepList(stepLabels: string[]): string {
@@ -235,10 +276,6 @@ function resolveSequenceValue(value: unknown): TrajectorySequenceValue {
   }
 
   throw new Error('trajectory:tool-sequence assertion must have an array or object value');
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function matchesExpectedArgsPartial(actual: unknown, expected: unknown): boolean {
@@ -502,6 +539,12 @@ export const handleTrajectoryToolSequence = (params: AssertionParams): GradingRe
 export const handleTrajectoryToolArgsMatch = (params: AssertionParams): GradingResult => {
   const trace = getTraceOrThrow(params);
   const toolSteps = extractTrajectorySteps(trace).filter((step) => step.type === 'tool');
+  const rawValue = params.assertion.value;
+  const rawExpectedArgs = isRecord(rawValue)
+    ? Object.prototype.hasOwnProperty.call(rawValue, 'args')
+      ? rawValue.args
+      : rawValue.arguments
+    : undefined;
   const { matcher, expectedArgs, mode, defaults, ignore } = resolveToolArgsMatchValue(
     params.renderedValue ?? params.assertion.value,
   );
@@ -524,23 +567,23 @@ export const handleTrajectoryToolArgsMatch = (params: AssertionParams): GradingR
     ignoredDefaults.length > 0
       ? `. Ignored default argument(s): ${ignoredDefaults.join(', ')}`
       : '';
-  const expectedArgsLabel = formatTrajectoryArgs(expectedArgs);
+  const expectedArgsLabel = formatSanitizedTrajectoryArgs(expectedArgs, rawExpectedArgs);
   const observedArgsLabel =
     stepsWithArgs.length > 0
-      ? stepsWithArgs.map((step) => formatTrajectoryArgs(step.args)).join(', ')
+      ? stepsWithArgs.map((step) => formatSanitizedTrajectoryArgs(step.args)).join(', ')
       : '(none)';
 
   let reason: string;
   if (params.inverse) {
     if (basePass) {
-      reason = `Forbidden argument match for tool "${matcherLabel}" was observed on ${formatTrajectoryStep(matchedStep!)}. Args: ${formatTrajectoryArgs(matchedStep!.args)}`;
+      reason = `Forbidden argument match for tool "${matcherLabel}" was observed on ${formatTrajectoryStep(matchedStep!)}. Args: ${formatSanitizedTrajectoryArgs(matchedStep!.args)}`;
     } else if (matchingSteps.length === 0) {
       reason = `Forbidden argument match for tool "${matcherLabel}" was not observed because no tool call matched it`;
     } else {
       reason = `Forbidden argument match for tool "${matcherLabel}" was not observed. Observed args: ${observedArgsLabel}`;
     }
   } else if (basePass) {
-    reason = `Tool "${matcherLabel}" matched expected arguments (${mode}) on ${formatTrajectoryStep(matchedStep!)}. Args: ${formatTrajectoryArgs(matchedStep!.args)}${ignoredArgsSuffix}${ignoredDefaultsSuffix}`;
+    reason = `Tool "${matcherLabel}" matched expected arguments (${mode}) on ${formatTrajectoryStep(matchedStep!)}. Args: ${formatSanitizedTrajectoryArgs(matchedStep!.args)}${ignoredArgsSuffix}${ignoredDefaultsSuffix}`;
   } else if (matchingSteps.length === 0) {
     reason = `No tool call matched "${matcherLabel}". Actual tools: ${formatStepList(actualTools)}`;
   } else if (stepsWithArgs.length === 0) {
