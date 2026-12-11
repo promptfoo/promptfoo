@@ -18,6 +18,8 @@ describe('portable Gemini configuration', () => {
     [{ id: 'vertex:gemini-omni-1.1-flash' }, true],
     [{ id: 'vertex:gemini-2.5-flash', config: { tools: ['{{ toolFile }}'] } }, true],
     [{ id: 'vertex:chat:gemini-omni-1.1-flash' }, true],
+    [{ id: 'vertex:gemini-robotics-er-2-preview' }, true],
+    [{ id: 'vertex:chat:gemini-robotics-er-2-preview' }, true],
     ...[
       { tools: { googleSearch: {} } },
       {
@@ -32,6 +34,16 @@ describe('portable Gemini configuration', () => {
       {
         tools: [{ type: 'function', function: { name: 'lookup', parameters: { type: 'object' } } }],
       },
+      {
+        tools: [
+          {
+            type: 'function',
+            function: { name: 'lookup', strict: false, parameters: { type: 'object' } },
+          },
+          { type: 'function', function: { name: 'a', strict: true } },
+        ],
+      },
+      { tools: [{ type: 'function', function: { name: 'lookup', strict: null } }] },
       { tools: ['file://one.json', 'file://two.yaml'] },
       { tools: '{{ toolFile }}' },
       { tools: '{{ directory }}/{{ name }}.json' },
@@ -134,16 +146,19 @@ describe('portable Gemini configuration', () => {
       },
       true,
     ],
+    [{ id: 'google:chat:gemini-2.5-flash' }, true],
+    [{ id: 'palm:chat:gemini-4-argon' }, true],
     ...[
       'google:live:gemini-2.5-flash',
-      'google:chat:gemini-2.5-flash',
       'google:gemini-2.5-flash-image',
       'google:gemini-omni-flash-preview',
       'vertex:gemini-omni-1.1-flash-preview',
       'vertex:chat:gemini-omni-1.1-flash-preview',
       'google:gemini-omni-1.1-flash',
       'palm:gemini-omni-1.1-flash',
-      'vertex:gemini-robotics-er-2-preview',
+      'google:gemini-robotics-er-2-preview',
+      'palm:gemini-robotics-er-2-preview',
+      'vertex:interactions:gemini-robotics-er-2-preview',
       'google:gemini-3.5-live-translate-preview',
       'google:gemini-robotics-er-2-streaming-preview',
       'google:gemini-3.5-transcribe',
@@ -180,6 +195,7 @@ describe('portable Gemini configuration', () => {
       { generationConfig: { thinking_config: { thinking_level: 'invalid' } } },
       { generationConfig: { thinkingConfig: { includeThoughts: 'yes' } } },
       { tools: [{ functionDeclarations: [{ name: 4 }] }] },
+      { tools: [{ type: 'function', function: { name: 'lookup', strict: 'true' } }] },
     ].map((config): [unknown, boolean] => [{ id: 'google:gemini-2.5-flash', config }, false]),
     ...[
       { apiBaseUrl: 'https://proxy.example/google', apiKeyRequired: false },

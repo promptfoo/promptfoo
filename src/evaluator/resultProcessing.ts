@@ -5,8 +5,11 @@ import { type EnvVarKey, getEnvBool, parseEnvBool } from '../envars';
 import logger from '../logger';
 import { PromptfooAttributes } from '../tracing/genaiTracer';
 import { isApiProvider, isProviderOptions } from '../types/providers';
-import { isCachedRepeatResult } from '../util/eval/repeatStability';
-import { GRADING_PROVIDER_TYPE_KEYS, isProviderTypeMap } from '../util/gradingProvider';
+import {
+  GRADING_PROVIDER_TYPE_KEYS,
+  isProviderTypeMap,
+  providerDeclarations,
+} from '../util/gradingProvider';
 import { safeJsonStringify } from '../util/json';
 import {
   isSecretField,
@@ -16,6 +19,7 @@ import {
   stripProviderPromptSelectors,
   stripTestProviderPromptSelectors,
 } from '../util/sanitizer';
+import { isCachedRepeatResult, type RepeatCacheEvidence } from './repeatCache';
 
 import type { ProviderConfig } from '../providers/shared';
 import type {
@@ -307,10 +311,58 @@ export function sanitizeProvider(
   return JSON.parse(safeJsonStringify(provider) as string);
 }
 
-/** Snapshot live provider references for replay without retaining runtime client state. */
-export function toSerializableProviderRef(provider: unknown): unknown {
+// Transport URLs and commands can contain credentials absent from the result ID.
+function isReplayableId(id: string): boolean {
+  return (
+    (!id.includes('://') && !id.startsWith('exec:')) || /^promptfoo:\/\/provider\/[\w-]+$/.test(id)
+  );
+}
+
+type ReplayRole = 'target' | 'grader';
+
+function serializeDeclaration(provider: ApiProvider, saved: ProviderOptions, role: ReplayRole) {
+  const declaration = providerDeclarations.get(provider);
+  if (!declaration || typeof saved.id !== 'string') {
+    return saved;
+  }
+  const [adapterPath, ...ids] = declaration.ids;
+  const path = isReplayableId(adapterPath) ? adapterPath : saved.id;
+  const { defaultApiKeyEnvar, defaultHeaders, scopedApiKey } = declaration;
+  if (
+    defaultApiKeyEnvar &&
+    provider.config?.apiKeyEnvar === defaultApiKeyEnvar &&
+    saved.config?.apiKeyEnvar === REDACTED
+  ) {
+    delete saved.config.apiKeyEnvar;
+  }
+  // A scoped credential must be supplied again. Omitting its source would
+  // silently select a process-wide key on the next load.
+  if (scopedApiKey) {
+    saved.env = { [scopedApiKey]: REDACTED };
+  }
+  const headers = asRecord(saved.config?.headers);
+  if (headers) {
+    for (const [name, value] of defaultHeaders) {
+      if (headers[name] === REDACTED && provider.config?.headers?.[name] === value) {
+        delete headers[name];
+      }
+    }
+  }
+  if (role === 'grader') {
+    return { ...saved, id: path };
+  }
+  const aliases = ids.filter((id) => id !== path && id !== saved.id && isReplayableId(id));
+  if (aliases.length) {
+    saved.config = { ...saved.config, __promptfooProviderAliases: aliases };
+  }
+  // The map form loads the original adapter and retains the ID shown in the results.
+  return path === saved.id ? saved : { [path]: saved };
+}
+
+/** Snapshot live provider references without retaining runtime client state. */
+export function toSerializableProviderRef(provider: unknown, replayRole?: ReplayRole): unknown {
   if (isApiProvider(provider)) {
-    return {
+    const saved = {
       ...sanitizeProvider(provider),
       ...sanitizeObject(
         {
@@ -322,16 +374,17 @@ export function toSerializableProviderRef(provider: unknown): unknown {
       ),
       ...(provider.prompts && { prompts: [...provider.prompts] }),
     };
+    return replayRole ? serializeDeclaration(provider, saved, replayRole) : saved;
   }
   if (Array.isArray(provider)) {
-    return provider.map(toSerializableProviderRef);
+    return provider.map((value) => toSerializableProviderRef(value, replayRole));
   }
   if (isProviderTypeMap(provider)) {
     let serialized: Record<string, unknown> | undefined;
     for (const type of GRADING_PROVIDER_TYPE_KEYS) {
       if (isApiProvider(provider[type])) {
         serialized ??= { ...provider };
-        serialized[type] = toSerializableProviderRef(provider[type]);
+        serialized[type] = toSerializableProviderRef(provider[type], replayRole);
       }
     }
     return serialized ?? provider;
@@ -796,6 +849,19 @@ export function stripRepeatLinkageFromMetadata<
   return strippedMetadata as T;
 }
 
+/** JSON and JSONL must preserve positive evidence without recreating stripped grades. */
+export function projectRepeatCache(
+  result: RepeatCacheEvidence & Pick<EvaluateResult, 'repeatGroupId' | 'repeatIndex'>,
+  stripGrading: boolean,
+): { repeatCached: true } | undefined {
+  if (typeof result.repeatGroupId !== 'string' || typeof result.repeatIndex !== 'number') {
+    return undefined;
+  }
+  return result.repeatCached === true || (stripGrading && isCachedRepeatResult(result))
+    ? { repeatCached: true }
+    : undefined;
+}
+
 export function surfaceRepeatMetadata(metadata: Record<string, unknown> | null | undefined): {
   repeatIndex?: number;
   repeatGroupId?: string;
@@ -933,10 +999,7 @@ export function sanitizeResultForJsonlArtifact<T extends object>(
 
   return {
     ...result,
-    ...(shouldStripGradingResult &&
-      typeof artifactResult.repeatGroupId === 'string' &&
-      typeof artifactResult.repeatIndex === 'number' &&
-      isCachedRepeatResult(artifactResult as Partial<EvaluateResult>) && { repeatCached: true }),
+    ...projectRepeatCache(artifactResult as Partial<EvaluateResult>, shouldStripGradingResult),
     ...(artifactResult.testCase
       ? {
           testCase: projectTestCase(

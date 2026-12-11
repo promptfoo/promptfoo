@@ -1,20 +1,21 @@
-import './setup';
+import { randomUUID } from 'node:crypto';
 
-import { randomUUID } from 'crypto';
-
-import { expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
 import { evaluate } from '../../src/evaluator';
+import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import EvalResult, { getStripFlags } from '../../src/models/evalResult';
-import { mockApiProvider, toPrompt } from './helpers';
-import { describeEvaluator } from './lifecycle';
+import { toPrompt } from './helpers';
 
 import type { ApiProvider, TestSuite } from '../../src/types/index';
 
-vi.mock('../../src/telemetry', () => ({ default: { record: vi.fn() } }));
+beforeAll(() => runDbMigrations());
+afterEach(() => {
+  cliState.resume = false;
+});
 
-describeEvaluator('repeat cache evidence after imported comparison grading', () => {
+describe('repeat cache evidence after imported comparison grading', () => {
   it.each([
     { targetCached: false, rubricCached: false, comparisonCached: false },
     { targetCached: false, rubricCached: true, comparisonCached: false },
@@ -25,10 +26,10 @@ describeEvaluator('repeat cache evidence after imported comparison grading', () 
     async ({ targetCached, rubricCached, comparisonCached }) => {
       const originalCached = targetCached || rubricCached;
       const expectedCached = originalCached || comparisonCached ? 4 : 0;
-      vi.mocked(mockApiProvider.callApi).mockResolvedValue({
-        output: 'Target output',
-        cached: targetCached,
-      });
+      const target: ApiProvider = {
+        id: () => 'local-target',
+        callApi: vi.fn().mockResolvedValue({ output: 'Target output', cached: targetCached }),
+      };
       const rubricProvider: ApiProvider = {
         id: () => 'local-rubric',
         callApi: vi.fn().mockResolvedValue({
@@ -41,7 +42,7 @@ describeEvaluator('repeat cache evidence after imported comparison grading', () 
         callApi: vi.fn().mockResolvedValue({ output: '0', cached: false }),
       };
       const testSuite: TestSuite = {
-        providers: [mockApiProvider],
+        providers: [target],
         prompts: [toPrompt('Prompt A'), toPrompt('Prompt B')],
         tests: [
           {
@@ -77,7 +78,7 @@ describeEvaluator('repeat cache evidence after imported comparison grading', () 
       const resumed = (await Eval.findById(imported.id))!;
       expect((await resumed.getRepeatStability())?.cachedResults).toBe(originalCached ? 4 : 0);
 
-      vi.mocked(mockApiProvider.callApi).mockClear();
+      vi.mocked(target.callApi).mockClear();
       vi.mocked(rubricProvider.callApi).mockClear();
       vi.mocked(comparisonProvider.callApi).mockClear().mockResolvedValue({
         output: '0',
@@ -85,7 +86,7 @@ describeEvaluator('repeat cache evidence after imported comparison grading', () 
       });
       cliState.resume = true;
       await evaluate(testSuite, resumed, { repeat: 2, maxConcurrency: 1 });
-      expect(mockApiProvider.callApi).not.toHaveBeenCalled();
+      expect(target.callApi).not.toHaveBeenCalled();
       expect(rubricProvider.callApi).not.toHaveBeenCalled();
       expect(comparisonProvider.callApi).toHaveBeenCalledTimes(2);
 
