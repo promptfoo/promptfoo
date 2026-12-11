@@ -61,7 +61,11 @@ describe('token cache', () => {
     }
   `;
 
-  function setup(kind: string, issue: (user: string) => Promise<string | null>, lifetime?: number) {
+  function setup(
+    kind: string,
+    issue: (user: string) => Promise<string | null>,
+    lifetime?: number | string,
+  ) {
     const auth = kind === 'oauth' ? { ...grant, tokenUrl } : hook(fileIssuer);
     const failure = kind === 'oauth' ? 'invalid_client' : 'file auth failed';
     const target = new HttpProvider('https://resource.invalid/api', {
@@ -84,7 +88,8 @@ describe('token cache', () => {
             ? { access_token: token, expires_in: lifetime }
             : {
                 token,
-                expiration: lifetime === undefined ? undefined : Date.now() + 1000 * lifetime,
+                expiration:
+                  lifetime === undefined ? undefined : Date.now() + 1000 * Number(lifetime),
               },
         );
       }
@@ -93,6 +98,14 @@ describe('token cache', () => {
     const send = async (user: string) => (await target.callApi('input', context({ user }))).output;
     return { send, failure, cache: target['authTokenCache'] };
   }
+
+  it.each([0, '0', 3600, undefined])('honors OAuth expires_in %j', async (lifetime) => {
+    vi.spyOn(Date, 'now').mockReturnValue(0);
+    let issued = 0;
+    const { send } = setup('oauth', async () => String(++issued), lifetime);
+    await expect(send('alice')).resolves.toBe('Bearer 1');
+    await expect(send('alice')).resolves.toBe(Number(lifetime) === 0 ? 'Bearer 2' : 'Bearer 1');
+  });
 
   describe.each(['oauth', 'file'])('%s', (kind) => {
     it('shares the pending token per principal and refreshes at the one-minute boundary', async () => {
