@@ -33,6 +33,33 @@ beforeEach(() =>
 );
 
 describe('OpenRouter requests', () => {
+  it.each([{ stream: true }, { passthrough: { stream: true } }])(
+    'rejects streaming before dispatch for provider and prompt options %j',
+    async (config) => {
+      for (const promptOverride of [false, true]) {
+        const instance = provider(promptOverride ? {} : config);
+        const result = await instance.callApi('Hello', {
+          vars: {},
+          prompt: { raw: 'Hello', label: 'Hello', config: promptOverride ? config : {} },
+        });
+        expect(result.error).toBe(
+          'The openrouter provider does not support streaming. Set stream: false in config and passthrough.',
+        );
+        expect(fetch).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it('allows a prompt to disable streaming set by the provider', async () => {
+    reply(completion);
+    const result = await provider({ stream: true }).callApi('Hello', {
+      vars: {},
+      prompt: { raw: 'Hello', label: 'Hello', config: { stream: false } },
+    });
+    expect(result.output).toBe('Complete');
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
   it('uses the gateway host and key when the overrides are empty', async () => {
     reply(completion);
     await provider({ apiKeyEnvar: '', apiBaseUrl: '' }).callApi('Hello');

@@ -615,11 +615,9 @@ export async function readBoundedText(
       total += bounded.byteLength;
     }
   } finally {
-    try {
-      await reader.cancel();
-    } catch {
-      // Reader cancellation can fail if the stream is already closed; safe to ignore.
-    }
+    // Cancelling a cloned stream waits for its sibling, which may still be unread.
+    void reader.cancel().catch(() => undefined);
+    reader.releaseLock();
   }
   const merged = new Uint8Array(total);
   let offset = 0;
@@ -716,6 +714,7 @@ async function handleRateLimitedResponse(
   attempt: number,
   maxRetries: number,
   logEnabled: boolean,
+  liveBody: boolean,
   signal?: AbortSignal | null,
   onRateLimitBackoff?: (observation: FetchRateLimitObservation) => void,
 ): Promise<void> {
@@ -734,6 +733,11 @@ async function handleRateLimitedResponse(
   if (isHardRateLimit) {
     const body = await peekRateLimitBody(response, logEnabled, signal);
     rateLimitError = buildHttpRateLimitError(response, body);
+  }
+  // Ordinary 429s remain readable by upstream observers. For live requests the
+  // parser will never receive this response, so release the unread stream too.
+  if (!isHardRateLimit || liveBody) {
+    void response.body?.cancel().catch(() => undefined);
   }
 
   // Hard quota failures (e.g. insufficient_quota) won't resolve on retry. Fail
@@ -817,16 +821,19 @@ export async function fetchWithRetries(
       );
 
       if (getEnvBool('PROMPTFOO_RETRY_5XX') && response.status >= 500 && response.status < 600) {
+        void response.body?.cancel().catch(() => undefined);
         throw new Error(`Internal Server Error: ${response.status} ${response.statusText}`);
       }
 
-      if (response && isRateLimited(response)) {
+      // A live completion may exhaust the remaining quota. Retrying it duplicates a paid request.
+      if (response && !(options.readBody && response.ok) && isRateLimited(response)) {
         await handleRateLimitedResponse(
           response,
           url,
           i,
           maxRetries,
           logEnabled,
+          Boolean(options.readBody),
           signal,
           onRateLimitBackoff,
         );

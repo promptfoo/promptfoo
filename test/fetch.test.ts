@@ -449,6 +449,54 @@ it('aborts a stalled transport when its request times out', async () => {
 });
 
 describe('fetchWithRetries', () => {
+  it.each(['x-ratelimit-remaining-requests', 'x-ratelimit-remaining-tokens'])(
+    'returns a live response when %s reaches zero',
+    async (header) => {
+      const response = new Response('completed', { headers: { [header]: '0' } });
+      transport.mockResolvedValueOnce(response);
+      const live = await fetchWithRetries(endpoint, { readBody: (res) => res.text() }, 1000, 1);
+      expect(live).toBe(response);
+      expect(transport).toHaveBeenCalledOnce();
+      expect(await live.text()).toBe('completed');
+    },
+  );
+
+  it.each([0, 1])('releases a header-only rate-limit response with %i retries', async (retries) => {
+    vi.stubEnv('PROMPTFOO_RETRY_5XX', 'false');
+    const cancel = vi.fn();
+    const response = new Response(new ReadableStream({ cancel }), {
+      status: 503,
+      headers: { 'x-ratelimit-remaining-requests': '0', 'retry-after': '0.001' },
+    });
+    const success = new Response('ok');
+    transport.mockResolvedValueOnce(response).mockImplementationOnce(async () => {
+      expect(cancel).toHaveBeenCalledOnce();
+      return success;
+    });
+    const pending = fetchWithRetries(endpoint, {}, 1000, retries);
+    if (retries) {
+      await expect(pending).resolves.toBe(success);
+    } else {
+      await expect(pending).rejects.toThrow('Rate limited');
+    }
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(transport).toHaveBeenCalledTimes(retries + 1);
+  });
+
+  it('releases the previous response before retrying a 502', async () => {
+    vi.stubEnv('PROMPTFOO_RETRY_5XX', 'true');
+    const cancel = vi.fn();
+    transport.mockResolvedValueOnce(new Response(new ReadableStream({ cancel }), { status: 502 }));
+    transport.mockImplementationOnce(async () => {
+      expect(cancel).toHaveBeenCalledOnce();
+      return new Response('ok');
+    });
+    const response = await fetchWithRetries(endpoint, {}, 1000, 1);
+    expect(await response.text()).toBe('ok');
+    expect(transport).toHaveBeenCalledTimes(2);
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
   it.each<[number, Record<string, string>, number]>([
     [200, { 'X-RateLimit-Remaining': '0' }, 60_000],
     [200, { 'x-ratelimit-remaining-requests': '0', 'x-ratelimit-reset-requests': '5' }, 5000],
@@ -742,6 +790,24 @@ describe('429 classification in fetchWithRetries', () => {
     transport.mockResolvedValueOnce(new Response('ok'));
     expect(await (await fetchWithRetries(endpoint, {}, 1000, 1)).text()).toBe('ok');
     expect(dispatchTimes).toEqual([0, wait]);
+  });
+
+  it('releases a live 429 after the bounded peek without waiting for the stream to end', async () => {
+    const cancel = vi.fn();
+    const payload = 'x'.repeat(65_537);
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(payload));
+      },
+      cancel,
+    });
+    transport.mockResolvedValueOnce(new Response(stream, { status: 429 }));
+    const readBody = vi.fn();
+    const error = await fetchWithRetries(endpoint, { readBody }, 1000, 0).catch((error) => error);
+    expect(error).toBeInstanceOf(HttpRateLimitError);
+    expect(error.body).toEqual(payload.slice(0, 65_536));
+    expect(readBody).not.toHaveBeenCalled();
+    expect(cancel).toHaveBeenCalledOnce();
   });
 
   it('peeks at most 64 KiB of a single oversized chunk and preserves the original body', async () => {
