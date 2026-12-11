@@ -281,7 +281,7 @@ With ChatGPT sign-in, `gpt-5.4` and `gpt-5.4-mini` retired from Codex on August 
 
 If you omit `config.model`, the Codex CLI may choose an internal default model alias and the backend may resolve that alias to a different concrete model. The current Codex SDK turn payload exposed to Promptfoo includes `items`, `finalResponse`, and `usage`, but not the backend-resolved model name, so tracing and cost attribution use the requested `config.model` when present and otherwise leave `response.cost` undefined.
 
-[Cost estimates](/docs/providers/openai#cost-estimates) require input, output, and cache-write token counts. Promptfoo does not infer the service tier from Codex runtime settings.
+GPT-6.2 Astra and Sol receive Standard API cost estimates when Codex reports input, output, and cache-write token counts. Batch, Flex, and Fast mode are not automatically inferred from Codex runtime settings. See the [OpenAI provider cost estimates](/docs/providers/openai#cost-estimates).
 
 ### Mini Models
 

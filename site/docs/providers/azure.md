@@ -182,7 +182,15 @@ Azure supports `gpt-6-astra`, `gpt-6-sol`, and `gpt-6-luna` through Responses an
 
 For a deployment name that does not identify its underlying model, set `config.modelName` to `gpt-6-astra`, `gpt-6-sol`, or `gpt-6-luna` so Promptfoo applies the model's request rules. Sol and Luna require `reasoning_effort: none` for Chat function tools; use Responses for tools with reasoning enabled or with Astra.
 
-Check [Azure pricing](https://azure.microsoft.com/en-us/pricing/details/azure-openai/) for your deployment. Promptfoo's Azure providers do not yet estimate GPT-6 costs.
+Microsoft publishes these [Global Standard rates](https://azure.microsoft.com/en-us/blog/gpt-6-astra-sol-and-luna-for-production-agents-in-microsoft-foundry/) in USD per million tokens. Each cell shows short-context / long-context pricing:
+
+| Model       | Input         | Cached input  | Cache writes   | Output        |
+| ----------- | ------------- | ------------- | -------------- | ------------- |
+| GPT-6 Astra | $10 / $20     | $1 / $2       | $12.50 / $25   | $50 / $75     |
+| GPT-6 Sol   | $2 / $4       | $0.20 / $0.40 | $2.50 / $5     | $10 / $15     |
+| GPT-6 Luna  | $0.10 / $0.20 | $0.01 / $0.02 | $0.125 / $0.25 | $0.50 / $0.75 |
+
+Promptfoo's Azure providers do not yet estimate GPT-6 costs. Check Azure billing for your deployment; Data Zone, priority, and provisioned rates differ.
 
 [Azure's model lifecycle schedule](https://learn.microsoft.com/azure/foundry/openai/concepts/model-retirement-schedule)
 lists `grok-3`, `grok-3-mini`, `grok-4-fast-reasoning`, and
