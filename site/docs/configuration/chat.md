@@ -332,6 +332,8 @@ tests:
 
 This creates `favoriteFruit` and `reason` vars on-the-go, as the chatbot answers questions.
 
+With several providers or prompts, each results column uses the values it stored itself.
+
 ### Manipulating outputs with `transform`
 
 Outputs can be modified before storage using the `transform` property:
