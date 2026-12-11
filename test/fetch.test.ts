@@ -449,12 +449,65 @@ it('aborts a stalled transport when its request times out', async () => {
 });
 
 describe('fetchWithRetries', () => {
+  const dayWindow = {
+    'x-ratelimit-limit-requests': '1000',
+    'x-ratelimit-remaining-requests': '970',
+    'x-ratelimit-reset-requests': '43m12s',
+  };
+
   it.each<[number, Record<string, string>, number]>([
     [200, { 'X-RateLimit-Remaining': '0' }, 60_000],
     [200, { 'x-ratelimit-remaining-requests': '0', 'x-ratelimit-reset-requests': '5' }, 5000],
     [200, { 'x-ratelimit-remaining-tokens': '0', 'x-ratelimit-reset-tokens': '500ms' }, 500],
     [429, { 'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': '1704067247' }, 48_000],
     [429, { 'Retry-After': '15' }, 15_000],
+    [429, { ...dayWindow, 'retry-after': '20' }, 20_000],
+    [
+      429,
+      {
+        ...dayWindow,
+        'retry-after': '11',
+        'x-ratelimit-limit-tokens': '8000',
+        'x-ratelimit-remaining-tokens': '498',
+        'x-ratelimit-reset-tokens': '56.265s',
+      },
+      11_000,
+    ],
+    [
+      429,
+      { ...dayWindow, 'x-ratelimit-remaining-tokens': '0', 'x-ratelimit-reset-tokens': '7.66s' },
+      7_660,
+    ],
+    [429, dayWindow, 60_000],
+    [429, { 'x-ratelimit-reset-requests': '0m45.5s' }, 45_500],
+    [429, { 'x-ratelimit-reset-requests': '90s' }, 60_000],
+    [429, { 'x-ratelimit-reset-requests': '3s', 'retry-after': '2' }, 2_000],
+    [429, { 'x-ratelimit-reset-requests': '3s' }, 3_000],
+    [429, { 'X-RateLimit-Reset': '30' }, 30_000],
+    [429, { 'X-RateLimit-Reset': '1704067230' }, 31_000],
+    [429, { 'X-RateLimit-Reset': '1704067230000' }, 30_000],
+    [429, { 'RateLimit-Reset': '500ms' }, 500],
+    [429, { 'anthropic-ratelimit-tokens-reset': new Date(start + 30_000).toISOString() }, 30_000],
+    [429, { 'X-RateLimit-Reset': String(start / 1000 + 3600) }, 60_000],
+    [429, { 'x-ratelimit-remaining-requests': '0', 'x-ratelimit-reset-requests': '10m' }, 600_000],
+    [
+      429,
+      {
+        'x-ratelimit-remaining-requests': '0',
+        'x-ratelimit-reset-requests': '10m',
+        'retry-after': '120',
+      },
+      120_000,
+    ],
+    [
+      200,
+      {
+        'x-ratelimit-remaining-requests': '0',
+        'x-ratelimit-reset-requests': '5s',
+        'retry-after': '1',
+      },
+      5_000,
+    ],
     [429, {}, 60_000],
   ])(
     'retries HTTP %i with %j after the expected delay and jitter',
@@ -700,6 +753,18 @@ describe('429 classification in fetchWithRetries', () => {
     [{ type: quota, error: { code: unknown } }, unknown, quota],
     [{ type: quota }, quota, quota],
     [{ error: { code: quota } }, quota, undefined, late],
+    [
+      { error: { code: quota } },
+      quota,
+      undefined,
+      { 'x-ratelimit-reset-requests': '24h', 'x-ratelimit-reset-tokens': '30s' },
+    ],
+    [
+      { error: { code: quota } },
+      quota,
+      undefined,
+      { 'x-ratelimit-reset-tokens': '24h', 'x-ratelimit-reset-requests': '30s' },
+    ],
     [{ error: { code: 'quota_exceeded' } }, 'quota_exceeded', undefined, late],
   ] as const)(
     'fails fast on %j even with retries remaining',
@@ -731,8 +796,8 @@ describe('429 classification in fetchWithRetries', () => {
     [ambiguous, { 'Retry-After': '7200', 'retry-after-ms': '25' }, 25],
     [ambiguous, { 'Retry-After': '7200', 'retry-after-ms': '0' }, 0],
     [ambiguous, { 'Retry-After': '1', 'X-RateLimit-Reset': 'Infinity' }, 1000],
-    [ambiguous, { 'Retry-After': '7', 'X-RateLimit-Reset': '1704067205' }, 6000],
-    [ambiguous, { 'x-ratelimit-reset-requests': '1m30s', 'Retry-After': '60' }, 90_000],
+    [ambiguous, { 'Retry-After': '7', 'X-RateLimit-Reset': '1704067205' }, 7000],
+    [ambiguous, { 'x-ratelimit-reset-requests': '1m30s', 'Retry-After': '60' }, 60_000],
     [unknownQuota, { 'x-ratelimit-reset-requests': '6s' }, 6000],
     [ambiguous, hour, 3_600_000],
     [{ code: 'quota_exceeded' }, hour, 3_600_000],

@@ -366,7 +366,9 @@ export class ProviderRateLimitState extends EventEmitter {
     isRateLimited: boolean,
     selectedResetAt?: number,
   ): void {
-    const parsed = parseRateLimitHeaders(headers);
+    const parsed = parseRateLimitHeaders(headers, {
+      purpose: isRateLimited ? 'retry' : 'window',
+    });
     if (selectedResetAt !== undefined) {
       const existingResetAt = this.slotQueue.getResetAt();
       // A selected backoff must not shorten quota learned by a concurrent call.

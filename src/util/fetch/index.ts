@@ -9,7 +9,7 @@ import { DEFAULT_MAX_CONCURRENCY, VERSION } from '../../constants';
 import { getEnvBool, getEnvInt, getEnvString } from '../../envars';
 import logger from '../../logger';
 import { getRequestTimeoutMs } from '../../providers/shared';
-import { parseRateLimitHeaders } from '../../scheduler/headerParser';
+import { DEFAULT_RATE_LIMIT_WAIT_MS, parseRateLimitHeaders } from '../../scheduler/headerParser';
 import invariant from '../../util/invariant';
 import { sleep } from '../../util/time';
 import { sha256 } from '../createHash';
@@ -423,32 +423,16 @@ export function isRateLimited(response: Response): boolean {
   );
 }
 
-/**
- * Compute how long to wait after a rate-limited response.
- * Reads `retry-after-ms`, `Retry-After`, `X-RateLimit-Reset`, and OpenAI-style reset headers.
- * Default: 60s.
- */
 export function computeRateLimitWaitMs(response: Response): number {
-  const parsedHeaders = parseRateLimitHeaders(Object.fromEntries(response.headers.entries()));
-  const rateLimitReset = response.headers.get('X-RateLimit-Reset');
-  const openaiReset =
-    response.headers.get('x-ratelimit-reset-requests') ||
-    response.headers.get('x-ratelimit-reset-tokens');
-
-  if (openaiReset) {
-    if (parsedHeaders.resetAt !== undefined) {
-      return Math.max(parsedHeaders.resetAt - Date.now(), 0);
-    }
+  const { retryAfterMs, resetAt } = parseRateLimitHeaders(Object.fromEntries(response.headers), {
+    purpose: response.status === 429 ? 'retry' : 'window',
+    // X-RateLimit-Reset timestamps may be rounded down to whole seconds.
+    unixSecondGraceMs: 1000,
+  });
+  if (response.status === 429 && retryAfterMs !== undefined) {
+    return retryAfterMs;
   }
-
-  if (rateLimitReset) {
-    const resetAt = Number.parseInt(rateLimitReset, 10) * 1000;
-    if (Number.isFinite(resetAt) && resetAt >= 0) {
-      return Math.max(resetAt - Date.now() + 1000, 0);
-    }
-  }
-
-  return parsedHeaders.retryAfterMs ?? 60_000;
+  return resetAt === undefined ? DEFAULT_RATE_LIMIT_WAIT_MS : Math.max(0, resetAt - Date.now());
 }
 
 /**
@@ -639,8 +623,8 @@ export function rateLimitTimingFromHeaders(headers: Record<string, string>): {
   retryAfterMs?: number;
   resetAt?: number;
 } {
-  const parsed = parseRateLimitHeaders(headers);
-  return { retryAfterMs: parsed.retryAfterMs, resetAt: parsed.resetAt };
+  const { retryAfterMs, resetAt } = parseRateLimitHeaders(headers, { purpose: 'classification' });
+  return { retryAfterMs, resetAt };
 }
 
 export function buildHttpRateLimitError(
@@ -648,12 +632,10 @@ export function buildHttpRateLimitError(
   body: unknown,
 ): HttpRateLimitError {
   const headers = Object.fromEntries(response.headers ?? []);
-  const parsed = parseRateLimitHeaders(headers);
   return new HttpRateLimitError({
     status: response.status,
     statusText: response.statusText,
-    retryAfterMs: parsed.retryAfterMs,
-    resetAt: parsed.resetAt,
+    ...rateLimitTimingFromHeaders(headers),
     code: extractRateLimitErrorCode(body),
     type: extractRateLimitErrorType(body),
     headers,

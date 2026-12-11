@@ -45,7 +45,16 @@ const STANDARD_HEADERS = {
 /**
  * Parse rate limit headers from response.
  */
-export function parseRateLimitHeaders(headers: Record<string, string>): ParsedRateLimitHeaders {
+export function parseRateLimitHeaders(
+  headers: Record<string, string>,
+  {
+    purpose = 'window',
+    unixSecondGraceMs = 0,
+  }: {
+    purpose?: 'window' | 'retry' | 'classification';
+    unixSecondGraceMs?: number;
+  } = {},
+): ParsedRateLimitHeaders {
   const result: ParsedRateLimitHeaders = {};
   const h = lowercaseKeys(headers);
 
@@ -75,35 +84,12 @@ export function parseRateLimitHeaders(headers: Record<string, string>): ParsedRa
     ANTHROPIC_HEADERS.limitTokens,
   ]);
 
-  // --- Reset time (ordered: OpenAI, Anthropic, Standard) ---
-  for (const name of [
-    OPENAI_HEADERS.resetRequests,
-    OPENAI_HEADERS.resetTokens,
-    ANTHROPIC_HEADERS.resetRequests,
-    // Token limits bind before request limits on eval workloads, and a
-    // token-limited 429 may carry only the tokens reset.
-    ANTHROPIC_HEADERS.resetTokens,
-    STANDARD_HEADERS.resetAlt,
-    STANDARD_HEADERS.reset,
-  ]) {
-    if (h[name] !== undefined) {
-      const parsed = parseResetTime(h[name]);
-      if (parsed !== null) {
-        result.resetAt = parsed;
-        break;
-      }
-    }
-  }
-
   // --- Retry-After ---
   if (h['retry-after-ms'] !== undefined) {
     const ms = Number.parseInt(h['retry-after-ms'], 10);
     // Accept 0 as valid (means "retry immediately")
     if (Number.isFinite(ms) && ms >= 0) {
       result.retryAfterMs = ms;
-      if (result.resetAt === undefined) {
-        result.resetAt = Date.now() + ms;
-      }
     }
   }
 
@@ -111,13 +97,72 @@ export function parseRateLimitHeaders(headers: Record<string, string>): ParsedRa
     const parsed = parseRetryAfter(h['retry-after']);
     if (parsed !== null) {
       result.retryAfterMs = parsed;
-      if (result.resetAt === undefined) {
-        result.resetAt = Date.now() + parsed;
-      }
     }
   }
 
+  // Retry-After applies to a throttle. A proxy can also add it to successful
+  // responses, in which case the quota's own reset is authoritative.
+  if (purpose === 'retry' && result.retryAfterMs !== undefined) {
+    result.resetAt = Date.now() + result.retryAfterMs;
+    return result;
+  }
+
+  const requests = parseFirstReset(
+    h,
+    [
+      OPENAI_HEADERS.resetRequests,
+      ANTHROPIC_HEADERS.resetRequests,
+      STANDARD_HEADERS.resetAlt,
+      STANDARD_HEADERS.reset,
+    ],
+    unixSecondGraceMs,
+  );
+  const tokens = parseFirstReset(h, [OPENAI_HEADERS.resetTokens, ANTHROPIC_HEADERS.resetTokens]);
+  const resets = [
+    { remaining: result.remainingRequests, at: requests },
+    { remaining: result.remainingTokens, at: tokens },
+  ].filter(
+    (limit): limit is { remaining: number | undefined; at: number } => limit.at !== undefined,
+  );
+  const exhausted = resets.filter((limit) => limit.remaining === 0);
+  if (exhausted.length) {
+    // Every exhausted quota must refill. Never shorten a known deadline.
+    result.resetAt = Math.max(...exhausted.map(({ at }) => at));
+  } else if (resets.length) {
+    const times = resets.map(({ at }) => at);
+    // A short token window alone is not evidence that a hard request quota
+    // will recover. Classify errors before applying any cap to a retry.
+    result.resetAt = purpose === 'classification' ? Math.max(...times) : Math.min(...times);
+    if (purpose === 'retry') {
+      result.resetAt = Math.min(result.resetAt, Date.now() + DEFAULT_RATE_LIMIT_WAIT_MS);
+    }
+  } else if (result.retryAfterMs !== undefined) {
+    result.resetAt = Date.now() + result.retryAfterMs;
+  }
+
   return result;
+}
+
+// An ambiguous reset may describe a different quota than the one that ran out.
+export const DEFAULT_RATE_LIMIT_WAIT_MS = 60_000;
+
+function parseFirstReset(
+  headers: Record<string, string>,
+  names: string[],
+  unixSecondGraceMs = 0,
+): number | undefined {
+  for (const name of names) {
+    if (headers[name] !== undefined) {
+      const parsed = parseResetTime(
+        headers[name],
+        name === STANDARD_HEADERS.resetAlt ? unixSecondGraceMs : 0,
+      );
+      if (parsed !== null) {
+        return parsed;
+      }
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -175,7 +220,7 @@ const BARE_NUMBER_RE = /^\d+(?:\.\d+)?$/;
  * Parse reset time from various formats.
  * Returns absolute Unix timestamp in milliseconds.
  */
-function parseResetTime(value: string): number | null {
+function parseResetTime(value: string, unixSecondGraceMs: number): number | null {
   // Try duration format first (e.g., "1s", "100ms", "1m30s")
   const durationMs = parseDuration(value);
   if (durationMs !== null) {
@@ -193,7 +238,7 @@ function parseResetTime(value: string): number | null {
       if (num < 1_000_000_000) {
         return Date.now() + num * 1000;
       } else if (num < 10_000_000_000) {
-        return num * 1000;
+        return num * 1000 + unixSecondGraceMs;
       } else {
         return num;
       }

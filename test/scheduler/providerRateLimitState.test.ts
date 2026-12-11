@@ -262,6 +262,70 @@ describe('ProviderRateLimitState', () => {
     await Promise.all(active);
   });
 
+  const dayWindow = {
+    'x-ratelimit-limit-requests': '1000',
+    'x-ratelimit-remaining-requests': '970',
+    'x-ratelimit-reset-requests': '43m12s',
+  };
+
+  it.each<[Record<string, string>, number]>([
+    [{ ...dayWindow, 'retry-after': '20' }, 20_000],
+    [{ ...dayWindow, 'retry-after': '90' }, 90_000],
+    [dayWindow, 60_000],
+    [{ ...dayWindow, 'x-ratelimit-remaining-requests': '0' }, 2_592_000],
+  ])('retains the correct queue deadline after a 429 with %j', async (headers, delay) => {
+    const hit = listen('ratelimit:hit');
+    const now = Date.now();
+    await expect(
+      state.executeWithRetry('limited', async () => 'busy', {
+        isRateLimited: () => true,
+        getHeaders: () => headers,
+        maxRetriesOverride: 0,
+      }),
+    ).rejects.toMatchObject({ name: 'RateLimitExhaustedError' });
+    expect(hit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ resetAt: now + delay }));
+  });
+
+  it.each<[Record<string, string>, number]>([
+    [
+      {
+        ...dayWindow,
+        'x-ratelimit-limit-tokens': '8000',
+        'x-ratelimit-remaining-tokens': '0',
+        'x-ratelimit-reset-tokens': '7.66s',
+      },
+      7_660,
+    ],
+    [
+      {
+        'retry-after': '60',
+        'x-ratelimit-remaining-requests': '0',
+        'x-ratelimit-reset-requests': '1s',
+      },
+      1_000,
+    ],
+    [
+      {
+        'retry-after': '1',
+        'x-ratelimit-remaining-requests': '0',
+        'x-ratelimit-reset-requests': '30s',
+      },
+      30_000,
+    ],
+  ])(
+    'uses the exhausted window rather than a proxy delay on success: %j',
+    async (headers, delay) => {
+      await state.executeWithRetry('first', async () => 'first', { getHeaders: () => headers });
+      const call = vi.fn(async () => 'second');
+      const next = state.executeWithRetry('second', call, {});
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(call).not.toHaveBeenCalled();
+      expect(state.getQueueDepth()).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(next).resolves.toBe('second');
+    },
+  );
+
   it('honors a throttled header delay for other callers after exhausting the first request', async () => {
     const hit = listen('ratelimit:hit');
     await expect(
