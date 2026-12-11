@@ -1213,10 +1213,19 @@ it('ignores queued work from the previous background billing format', async () =
   const hash = vi.spyOn(createHash, 'sha256');
   http.mockRejectedValueOnce(new Error('No job accepted'));
   expect((await provider.callApi('Question')).error).toContain('No job accepted');
-  const value = hash.mock.calls
-    .map(([input]) => String(input))
-    .find((s) => s.includes(endpoint) && s.includes('"body"'));
-  const identity = JSON.parse(value!);
+  const identity = hash.mock.calls
+    .map(([input]) => {
+      try {
+        return JSON.parse(String(input)) as Record<string, unknown> | null;
+      } catch {
+        return undefined;
+      }
+    })
+    .find((entry) => entry?.url === endpoint && 'body' in entry);
+  if (!identity) {
+    throw new Error('Expected a background creation cache identity');
+  }
+  expect(identity).toHaveProperty('version');
   delete identity.version;
   const key = 'fetch:v3:' + createHash.sha256(JSON.stringify(identity));
   const pending = JSON.stringify({
