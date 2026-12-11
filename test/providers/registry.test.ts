@@ -716,7 +716,7 @@ describe('Provider Registry', () => {
       const defaultProvider = await loadApiProvider('moonshot:');
 
       expect(chatProvider.id()).toBe('moonshot:kimi-k2.6');
-      expect(defaultProvider.id()).toBe('moonshot:kimi-k3');
+      expect(defaultProvider.id()).toBe('moonshot:kimi-k3.1-pro');
       const { body } = await (chatProvider as OpenAiChatCompletionProvider).getOpenAiBody('Hello');
       expect(body.temperature).toBeUndefined();
       expect(body.max_tokens).toBeUndefined();
