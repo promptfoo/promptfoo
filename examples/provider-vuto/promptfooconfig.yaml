@@ -1,0 +1,18 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Vuto 2 evaluation example
+
+prompts:
+  - '{{question}}'
+
+providers:
+  - id: vuto:vuto-2
+    config:
+      reasoning_effort: none
+      max_tokens: 512
+
+tests:
+  - vars:
+      question: 'List three ways to prevent SQL injection in Node.js.'
+    assert:
+      - type: icontains
+        value: 'parameterized'
