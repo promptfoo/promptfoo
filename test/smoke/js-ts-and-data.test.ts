@@ -122,6 +122,33 @@ describe('JavaScript/TypeScript Provider Smoke Tests', () => {
       expect(parsed.results.results[0].response.output).toContain('ESM Echo:');
     });
 
+    it('does not replay a CLI provider when its library evaluation exhausts retries', () => {
+      const configPath = path.join(CONFIGS_DIR, 'provider-recursive-eval.yaml');
+      const outputPath = path.join(OUTPUT_DIR, 'recursive-eval-output.json');
+
+      const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache'], {
+        cwd: CONFIGS_DIR,
+        env: {
+          PROMPTFOO_CONFIG_DIR: path.join(OUTPUT_DIR, 'recursive-eval-config'),
+          PROMPTFOO_DISABLE_ADAPTIVE_SCHEDULER: 'false',
+        },
+      });
+
+      expect(exitCode).toBe(100);
+      const { results } = JSON.parse(fs.readFileSync(outputPath, 'utf-8'));
+      expect(results.results).toEqual([
+        expect.objectContaining({
+          success: false,
+          score: 0,
+          error: expect.stringMatching(/rate limit exceeded.*after 2 attempts/i),
+          response: expect.objectContaining({
+            output: 'Too many requests',
+            metadata: expect.objectContaining({ outerCalls: 1, childCalls: 2 }),
+          }),
+        }),
+      ]);
+    });
+
     it('3.2.5 - skill-used assertion passes with local ESM provider metadata', () => {
       const configPath = path.join(CONFIGS_DIR, 'skill-used-provider-esm.yaml');
       const outputPath = path.join(OUTPUT_DIR, 'skill-used-provider-esm-output.json');
