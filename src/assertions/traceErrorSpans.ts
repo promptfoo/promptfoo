@@ -61,9 +61,22 @@ function isErrorSpan(span: TraceSpan): boolean {
   return false;
 }
 
+function validateErrorLimits(maxCount?: number, maxPercentage?: number): void {
+  if (maxCount !== undefined && (!Number.isInteger(maxCount) || maxCount < 0)) {
+    throw new Error('trace-error-spans max_count must be a non-negative integer');
+  }
+  if (
+    maxPercentage !== undefined &&
+    (!Number.isFinite(maxPercentage) || maxPercentage < 0 || maxPercentage > 100)
+  ) {
+    throw new Error('trace-error-spans max_percentage must be a number between 0 and 100');
+  }
+}
+
 export const handleTraceErrorSpans = ({
   assertion,
   assertionValueContext,
+  inverse,
 }: AssertionParams): GradingResult => {
   if (!assertionValueContext.trace || !assertionValueContext.trace.spans) {
     throw new Error('No trace data available for trace-error-spans assertion');
@@ -86,6 +99,7 @@ export const handleTraceErrorSpans = ({
     attributes = objValue.attributes;
   }
 
+  validateErrorLimits(maxCount, maxPercentage);
   if (maxCount === undefined && maxPercentage === undefined) {
     maxCount = 0; // Default to no errors allowed
   }
@@ -96,9 +110,10 @@ export const handleTraceErrorSpans = ({
   const matchingSpans = filterTraceSpans(spans, pattern, attributes);
 
   if (matchingSpans.length === 0) {
+    const pass = !inverse;
     return {
-      pass: true,
-      score: 1,
+      pass,
+      score: pass ? 1 : 0,
       reason: withTraceAttributeFilterContext(
         `No spans found matching pattern "${pattern}"`,
         attributes,
@@ -148,9 +163,10 @@ export const handleTraceErrorSpans = ({
     }
   }
 
+  const finalPass = inverse ? !pass : pass;
   return {
-    pass,
-    score: pass ? 1 : 0,
+    pass: finalPass,
+    score: finalPass ? 1 : 0,
     reason: withTraceAttributeFilterContext(reason, attributes),
     assertion,
   };

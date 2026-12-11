@@ -88,4 +88,46 @@ describe('trace-error-spans', () => {
     });
     await expect(runTraceAssertion({ type })).rejects.toThrow('No trace data available');
   });
+
+  it.each([
+    [{ max_count: 8 }, false, '8 error(s)'],
+    [{ max_count: 7 }, true, '8 error spans'],
+    [{ max_percentage: 79.5 }, true, '80.0%'],
+    [{ pattern: 'missing.*', max_count: 0 }, false, 'No spans found'],
+  ] as const)(
+    'negates error verdicts for %j and preserves the reason',
+    async (value, pass, reason) => {
+      const result = await runTraceAssertion({ type: 'not-trace-error-spans', value }, trace);
+      expect(result).toMatchObject({
+        pass,
+        score: pass ? 1 : 0,
+        reason: expect.stringContaining(reason),
+      });
+    },
+  );
+
+  it.each([type, 'not-trace-error-spans'] as const)(
+    'validates %s bounds before empty matches',
+    async (type) => {
+      for (const value of [
+        -1,
+        0.5,
+        { max_count: -1 },
+        { max_count: NaN },
+        { max_count: Infinity },
+      ]) {
+        await expect(runTraceAssertion({ type, value }, createTrace([]))).rejects.toThrow(
+          'non-negative integer',
+        );
+      }
+      for (const max_percentage of [-1, 101, NaN, Infinity]) {
+        await expect(runTraceAssertion({ type, value: { max_percentage } }, trace)).rejects.toThrow(
+          'between 0 and 100',
+        );
+      }
+      await expect(runTraceAssertion({ type, value: 0 })).rejects.toThrow(
+        'No trace data available',
+      );
+    },
+  );
 });

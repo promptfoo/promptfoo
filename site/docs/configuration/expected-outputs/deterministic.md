@@ -1137,6 +1137,8 @@ assert:
 
 The `trace-span-count` assertion counts the number of spans in a trace that match a given pattern and checks if the count is within specified bounds. This is useful for validating that expected operations occurred in your LLM application.
 
+Use `not-trace-span-count`, `not-trace-span-duration`, or `not-trace-error-spans` to invert the constraint verdict and score. Reasons still describe the measured spans. Counts must be non-negative integers, durations must be finite and non-negative, and percentages must be between 0 and 100. Invalid limits are rejected before inversion. When no spans match, duration and error constraints pass and their negated forms fail. Missing trace data remains an evaluation error.
+
 :::note
 Trace assertions require tracing to be enabled in your evaluation. With `--no-write`, assertions read spans from memory. See the [tracing documentation](/docs/tracing/) for setup instructions.
 
