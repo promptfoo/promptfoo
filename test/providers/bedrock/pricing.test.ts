@@ -242,3 +242,15 @@ describe('Bedrock Ergo profile pricing', () => {
     expect(calculateBedrockInvokeModelCost(...args, 0, { type })).toBeUndefined();
   });
 });
+
+describe('Bedrock DeepSeek V3 service tiers', () => {
+  // AWS Price List (2026-12-04): Priority is 1.75x and Flex 0.5x the Standard $0.62 / $1.85.
+  it.each([
+    ['priority', (0.62 + 1.85) * 1.75],
+    ['flex', (0.62 + 1.85) * 0.5],
+  ] as const)('bills the %s tier at its published rate', (type, expected) => {
+    expect(
+      calculateBedrockCost('deepseek.v3.2', 1_000_000, 1_000_000, 0, 0, 'us-east-1', { type }),
+    ).toBeCloseTo(expected, 12);
+  });
+});
