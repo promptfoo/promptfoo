@@ -1,6 +1,10 @@
 import { aroundEach, beforeEach, describe, expect, it } from 'vitest';
 import cliState from '../../src/cliState';
 import { loadApiProvider } from '../../src/providers';
+import { AbliterationProvider } from '../../src/providers/abliteration';
+import { CometApiImageProvider } from '../../src/providers/cometapi';
+import { GroqProvider } from '../../src/providers/groq/chat';
+import { GroqResponsesProvider } from '../../src/providers/groq/responses';
 import { createNscaleProvider } from '../../src/providers/nscale';
 import { createTogetherAiProvider } from '../../src/providers/togetherai';
 import { ProviderOptionsSchema } from '../../src/validators/providers';
@@ -118,6 +122,53 @@ describe.each(vendors)('%s requests', (family, vendorKey, base, modes) => {
     expect(url).toBe(`${base}/${operation.endpoint}`);
     expect(body).toMatchObject({ model, ...operation.input });
   });
+});
+
+describe.each([
+  ['Groq chat', GroqProvider, 'GROQ_API_KEY'],
+  ['Groq responses', GroqResponsesProvider, 'GROQ_API_KEY'],
+  ['Abliteration', AbliterationProvider, 'ABLIT_KEY'],
+  ['Comet image', CometApiImageProvider, 'COMETAPI_KEY'],
+] as const)('%s environment precedence', (_name, Provider, nativeKey) => {
+  it.each([undefined, '', 'SELECTED_VENDOR_KEY'])(
+    'distinguishes a masked override from a missing one for selector %j',
+    async (apiKeyEnvar) => {
+      mockProcessEnv({ [nativeKey]: 'host-vendor' });
+      const selected = apiKeyEnvar || nativeKey;
+      const config = { apiKeyEnvar };
+      const env = { [selected]: '', OPENAI_API_KEY: 'unrelated' };
+      const masked = new Provider('fixture-model', { config, env });
+      expect(masked.getApiKey()).toBeUndefined();
+      await expect(masked.callApi('hello')).rejects.toThrow(
+        `Set the ${selected} environment variable`,
+      );
+      expect(send).not.toHaveBeenCalled();
+
+      const fallback = new Provider('fixture-model', {
+        config,
+        env: { ...env, [selected]: undefined },
+      });
+      expect(fallback.getApiKey()).toBe(apiKeyEnvar ? 'host-selected-secret' : 'host-vendor');
+
+      const explicit = new Provider('fixture-model', {
+        config: { ...config, apiKey: 'explicit' },
+        env,
+      });
+      expect(explicit.getApiKey()).toBe('explicit');
+    },
+  );
+});
+
+it('keeps the OpenAI organization default off Comet image requests with a custom ID', async () => {
+  mockProcessEnv({ OPENAI_ORGANIZATION: 'other-organization' });
+  send.mockResolvedValueOnce(Response.json(image.reply));
+  const provider = new CometApiImageProvider(model, {
+    id: 'custom-id',
+    env: { COMETAPI_KEY: 'comet-fixture' },
+  });
+  expect(await provider.callApi('hello')).toMatchObject(image.result);
+  const { headers } = await requestFor('comet-fixture');
+  expect(headers.has('openai-organization')).toBe(false);
 });
 
 describe.each(imageVendors)('%s credential selection', (family, vendorKey) => {
