@@ -151,19 +151,27 @@ describe('GolangProvider', () => {
     const relative = path.relative(process.cwd(), script);
     // Key and JSON previously stored for a script containing exactly "package main".
     const key = `golang:${relative}:call_api:512843855fcc92a51c810b1b58e0731c01eac9a6a23c157bfa02aad71edffbe7:hello:{"config":{}}:undefined`;
-    await getCache().set(key, '{"output":"stored"}');
+    await getCache().set(key, '{"output":"stored","cacheHit":false}');
     const read = vi.spyOn(getCache(), 'get');
     expect(await withCacheEnabled(false, () => provider.callApi('hello'))).toEqual({
       output: 'answer',
     });
     expect(read).not.toHaveBeenCalled();
     execute.mockClear();
-    expect(await provider.callApi('hello')).toEqual({ output: 'stored', cached: true });
+    expect(await provider.callApi('hello')).toEqual({
+      output: 'stored',
+      cached: true,
+      cacheHit: true,
+    });
     expect(execute).not.toHaveBeenCalled();
     await fs.appendFile(script, '\n// updated');
     expect(await provider.callApi('hello')).toEqual({ output: 'answer' });
     execute.mockClear();
-    expect(await provider.callApi('hello')).toEqual({ output: 'answer', cached: true });
+    expect(await provider.callApi('hello')).toEqual({
+      output: 'answer',
+      cached: true,
+      cacheHit: true,
+    });
     expect(execute).not.toHaveBeenCalled();
   });
 

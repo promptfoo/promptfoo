@@ -613,7 +613,12 @@ describe('OpenAiDecisionsProvider', () => {
         ['owner', 'token', 'tenant-a', original, input],
       ]);
       const headers = { 'x-mode': 'default', 'x-tenant': 'tenant-a' };
-      expect(await call({ headers })).toMatchObject({ cached: true, raw: results[0].raw });
+      expect(results.map((r) => r.cacheHit)).toEqual(Array(results.length).fill(false));
+      expect(await call({ headers })).toMatchObject({
+        cached: true,
+        cacheHit: true,
+        raw: results[0].raw,
+      });
       expect(await call(credential)).toMatchObject({ cached: true, raw: results[1].raw });
       expect(await call(publicTenant)).toMatchObject({ cached: true, raw: results[6].raw });
       expect(send).toHaveBeenCalledTimes(7);
@@ -931,6 +936,7 @@ describe('OpenAiDecisionsProvider', () => {
     const target = provider({ inputCost: 0.01, outputCost: 0.02 });
     const call = () => target.callApi('input');
     const [first, reused] = await Promise.all([call(), call()]);
+    expect([first.cacheHit, reused.cacheHit]).toEqual([false, false]);
     for (const result of [first, reused]) {
       expect(result.error).toContain('Invalid OpenAI Decisions API response');
       expect(result.output).toBeUndefined();
