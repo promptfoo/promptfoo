@@ -920,13 +920,31 @@ it('applies the cached-input discount to top-level cached_tokens (Moonshot-style
   expect(extractOpenAIBillingUsage(topLevelCached).cachedInputTokens).toBe(800);
 });
 
+it.each(['32', -1, 0.5])('ignores an invalid DeepSeek cache count (%j)', (value) => {
+  const usage = { prompt_cache_hit_tokens: value };
+  expect(getTokenUsage({ usage }, false).completionDetails).toBeUndefined();
+});
+
 it.each([
   [{ cached_input_tokens: 400, cached_tokens: 800 }, 400],
+  [{ cached_tokens: 32 }, 32],
+  [{ prompt_cache_hit_tokens: 32 }, 32],
+  [{ cached_tokens: 7, prompt_cache_hit_tokens: 24 }, 7],
+  [{ prompt_tokens_details: { cached_tokens: 32 }, prompt_cache_hit_tokens: 24 }, 32],
+  [{ prompt_tokens_details: { cached_tokens: 0 }, prompt_cache_hit_tokens: 24 }, 0],
+  [{ prompt_tokens_details: { cached_tokens: -1 }, prompt_cache_hit_tokens: 24 }, 24],
+  [{ input_tokens_details: { cached_tokens: 'bad' }, prompt_cache_hit_tokens: 24 }, 24],
   [{ prompt_tokens_details: { cached_tokens: 0 }, cached_tokens: 800 }, 0],
 ])('uses the same cached count for billing and token reporting', (details, expected) => {
-  const usage = { prompt_tokens: 1000, completion_tokens: 100, ...details };
+  const usage = { prompt_tokens: 1000, completion_tokens: 100, total_tokens: 1100, ...details };
 
   expect(extractOpenAIBillingUsage(usage).cachedInputTokens).toBe(expected);
-  expect(getTokenUsage({ usage }, false).completionDetails?.cacheReadInputTokens).toBe(expected);
+  expect(getTokenUsage({ usage }, false)).toEqual({
+    prompt: 1000,
+    completion: 100,
+    total: 1100,
+    numRequests: 1,
+    completionDetails: { cacheReadInputTokens: expected },
+  });
   expect(getOpenAICompletionTokenDetails(usage)?.cacheReadInputTokens ?? 0).toBe(expected);
 });
