@@ -301,6 +301,21 @@ describe('OpenAiDecisionsProvider', () => {
     });
   });
 
+  it('accepts assistant chat text as previous output in a conversation', async () => {
+    const question = { role: 'user', content: 'What about the second one?' };
+    const result = await provider().callApi(
+      JSON.stringify([
+        { role: 'assistant', content: [{ type: 'text', text: 'First observation' }] },
+        question,
+      ]),
+    );
+    expect(result.error).toBeUndefined();
+    expect((await request().json()).input).toEqual([
+      { role: 'assistant', content: [{ type: 'output_text', text: 'First observation' }] },
+      question,
+    ]);
+  });
+
   it('normalizes chat text and image parts in user messages', async () => {
     await provider().callApi(
       JSON.stringify([

@@ -148,11 +148,17 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
     });
   }
 
-  isReasoningModel(modelName = this.config.modelName ?? this.deploymentName): boolean {
+  // Only an explicit wire override outranks the model behind an aliased deployment.
+  private resolveModelName(config = this.config): string {
+    const model = (config.passthrough as { model?: unknown } | undefined)?.model;
+    return typeof model === 'string' ? model : (config.modelName ?? this.deploymentName);
+  }
+
+  isReasoningModel(modelName = this.resolveModelName()): boolean {
     return isAzureReasoningModel(modelName, this.config, 'responses');
   }
 
-  supportsTemperature(modelName = this.config.modelName ?? this.deploymentName): boolean {
+  supportsTemperature(modelName?: string): boolean {
     return !this.isReasoningModel(modelName);
   }
 
@@ -168,12 +174,7 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
 
     const input = parseResponsesPrompt(prompt, this.isDefaultTextProvider);
 
-    const passthroughModel = (config.passthrough as { model?: unknown } | undefined)?.model;
-    const capabilityModelName = (
-      typeof passthroughModel === 'string'
-        ? passthroughModel
-        : (config.modelName ?? this.deploymentName)
-    ).toLowerCase();
+    const capabilityModelName = this.resolveModelName(config).toLowerCase();
     const isReasoningModel = this.isReasoningModel(capabilityModelName);
     const isFixedReasoningModel = /^gpt-chat-latest(?:-|$)/.test(capabilityModelName);
     const isGPT6Model = isGpt6Model(capabilityModelName);
@@ -418,10 +419,7 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
     // Use the shared response processor for all response processing
     // Deployment aliases and local token prices belong to accounting, outside the API request.
     const config = { ...this.config, ...context?.prompt?.config };
-    const model =
-      (config.passthrough as { model?: string } | undefined)?.model ??
-      config.modelName ??
-      body.model;
+    const model = this.resolveModelName(config);
     const { cost, inputCost, outputCost } = config;
     const result = await this.processor.processResponseOutput(
       data,

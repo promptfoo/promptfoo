@@ -1,5 +1,36 @@
 import { describe, expect, it } from 'vitest';
-import { normalizeResponsesInput } from '../../../src/providers/responses/input';
+import {
+  normalizeResponsesInput,
+  parseResponsesPrompt,
+} from '../../../src/providers/responses/input';
+
+describe('parseResponsesPrompt', () => {
+  it.each(['question', '{"role":"user"}', '[unterminated', '  null  '])(
+    'keeps non-array prompts intact: %s',
+    (prompt) => expect(parseResponsesPrompt(prompt, false)).toBe(prompt),
+  );
+
+  it('normalizes chat history without rewriting replayed outputs or tool results', () => {
+    const output = {
+      type: 'message',
+      role: 'assistant',
+      id: 'msg_1',
+      status: 'completed',
+      content: [{ type: 'output_text', text: 'prior reply', annotations: [] }],
+    };
+    const tool = { type: 'function_call_output', call_id: 'call_1', output: 'done' };
+    const prompt = JSON.stringify([
+      { role: 'assistant', content: [{ type: 'text', text: 'first' }] },
+      output,
+      tool,
+    ]);
+    expect(parseResponsesPrompt(prompt, false)).toEqual([
+      { role: 'assistant', content: [{ type: 'output_text', text: 'first' }] },
+      output,
+      tool,
+    ]);
+  });
+});
 
 describe('normalizeResponsesInput', () => {
   it('passes through a plain string and absent input', () => {
