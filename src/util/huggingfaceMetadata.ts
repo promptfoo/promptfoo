@@ -4,6 +4,7 @@
  */
 
 import { fetchWithCache } from '../cache';
+import { getEnvString } from '../envars';
 import logger from '../logger';
 
 /**
@@ -74,16 +75,29 @@ export function parseHuggingFaceModel(path: string): { owner: string; repo: stri
  */
 export async function fetchHuggingFaceMetadata(modelId: string): Promise<HuggingFaceMetadata> {
   const url = `https://huggingface.co/api/models/${modelId}`;
+  const token = getEnvString('HF_TOKEN');
 
   try {
     logger.debug(`Fetching HuggingFace metadata for ${modelId}`);
 
+    if (token && !/^([\w.-]+\/)?[\w.-]+$/.test(modelId)) {
+      throw new Error('Invalid HuggingFace model ID');
+    }
+    if (token && modelId.split('/').some((part) => part === '.' || part === '..')) {
+      throw new Error('Invalid HuggingFace model ID');
+    }
+    // Reject invalid bearer syntax before Headers can include the secret in an exception.
+    if (token && !/^[A-Za-z0-9._~+/-]+=*$/.test(token)) {
+      throw new Error('HF_TOKEN is not a valid bearer token');
+    }
     const response = await fetchWithCache<any>(
       url,
       {
         method: 'GET',
+        ...(token && { redirect: 'error' as const }),
         headers: {
           'User-Agent': 'promptfoo-cli',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
       },
       10000, // 10 second timeout
@@ -117,7 +131,8 @@ export async function fetchHuggingFaceMetadata(modelId: string): Promise<Hugging
       modelId,
     };
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const rawMessage = error instanceof Error ? error.message : String(error);
+    const message = token ? rawMessage.split(token).join('[REDACTED]') : rawMessage;
     logger.warn(`Failed to fetch HuggingFace metadata for ${modelId}: ${message}`);
     throw new Error(`Failed to fetch HuggingFace metadata: ${message}`);
   }
