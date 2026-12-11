@@ -472,6 +472,7 @@ async function callProviderForRunEval({
   abortSignal,
   pauseSignal,
   evalId,
+  evaluationPersisted,
   filters,
   promptForRender,
   provider,
@@ -496,6 +497,7 @@ async function callProviderForRunEval({
 > & {
   filters: RunEvalOptions['nunjucksFilters'];
   pauseSignal?: AbortSignal;
+  evaluationPersisted?: boolean;
   promptForRender: Prompt;
   renderedPrompt: string;
   testIndex: number;
@@ -520,6 +522,7 @@ async function callProviderForRunEval({
         abortSignal,
         pauseSignal,
         evalId,
+        evaluationPersisted,
         filters,
         onProviderInvoked: () => {
           providerInvoked = true;
@@ -647,6 +650,7 @@ async function callActiveProvider({
   abortSignal,
   pauseSignal,
   evalId,
+  evaluationPersisted,
   filters,
   onProviderInvoked,
   promptForRender,
@@ -665,6 +669,7 @@ async function callActiveProvider({
 > & {
   filters: RunEvalOptions['nunjucksFilters'];
   pauseSignal?: AbortSignal;
+  evaluationPersisted?: boolean;
   onProviderInvoked: () => void;
   promptForRender: Prompt;
   renderedPrompt: string;
@@ -691,6 +696,9 @@ async function callActiveProvider({
     traceContext,
     vars,
   });
+  if (evaluationPersisted !== undefined) {
+    callApiContext.evaluationPersisted = evaluationPersisted;
+  }
   let completedResponse: ProviderResponse | undefined;
   const completedTargets: { prompt: string; response: ProviderResponse }[] = [];
   const callApi = (onResponseHeaders?: CallApiOptionsParams['onResponseHeaders']) => {
@@ -874,7 +882,7 @@ function updateConversationHistory({
   conversations[conversationKey].push({
     prompt: renderedJson || renderedPrompt,
     input: conversationLastInput || renderedJson || renderedPrompt,
-    output: response.conversationOutput ?? (response.output || ''),
+    output: response.conversationOutput ?? response.output ?? '',
     metadata: response.metadata,
   });
 }
@@ -1346,9 +1354,11 @@ export async function runEvalInternal(
     evalId,
     providerCallQueue,
     rateLimitRegistry,
-    warnedReservedRuntimeVars,
-  }: RunEvalOptions & { warnedReservedRuntimeVars?: Set<string> },
-  orchestrationOptions: Pick<InternalEvaluateOptions, 'abortSignal' | 'pauseSignal'> = {
+  }: RunEvalOptions,
+  orchestrationOptions: Pick<InternalEvaluateOptions, 'abortSignal' | 'pauseSignal'> & {
+    evaluationPersisted?: boolean;
+    warnedReservedRuntimeVars?: Set<string>;
+  } = {
     abortSignal,
   },
 ): Promise<EvaluateResult[]> {
@@ -1368,7 +1378,7 @@ export async function runEvalInternal(
   });
   Object.assign(state.vars, registers);
   // Grading omits reserved keys even if no runtime value is available.
-  warnOnRuntimeVarCollisions(state.vars, warnedReservedRuntimeVars);
+  warnOnRuntimeVarCollisions(state.vars, orchestrationOptions.warnedReservedRuntimeVars);
   Object.assign(
     state.vars,
     getEvalRuntimeVars({
@@ -1432,6 +1442,7 @@ export async function runEvalInternal(
           const providerCall = await callProviderForRunEval({
             abortSignal,
             pauseSignal: orchestrationOptions.pauseSignal,
+            evaluationPersisted: orchestrationOptions.evaluationPersisted,
             evalId,
             filters,
             promptForRender: {
@@ -1547,7 +1558,7 @@ export async function runEvalInternal(
             vars: persistedVars,
           });
 
-          if (test.options?.storeOutputAs && ret.response?.output && registers) {
+          if (test.options?.storeOutputAs && ret.response?.output != null && registers) {
             // Save the output in a register for later use
             registers[test.options.storeOutputAs] = ret.response.output;
           }

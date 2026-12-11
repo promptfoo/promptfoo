@@ -733,3 +733,19 @@ describe('runEval', () => {
     expect(errorLog).toHaveBeenCalledTimes(logged ? 1 : 0);
   });
 });
+
+it.each([0, false, '', null, undefined])('handles stored output %j', async (output) => {
+  const registers = { answer: 'previous' };
+  const conversations: EvalConversations = {};
+  const result = await runRow({
+    provider: { id: () => 'fixture', callApi: async () => ({ output }) },
+    test: { options: { storeOutputAs: 'answer' } },
+    registers,
+    conversations,
+  });
+  expect(result.success).toBe(output != null);
+  expect(registers.answer).toBe(output ?? 'previous');
+  if (output != null) {
+    expect(Object.values(conversations)[0][0].output).toBe(output);
+  }
+});

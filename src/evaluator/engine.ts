@@ -37,7 +37,9 @@ import { type ProviderCallQueue, ProviderGroupedCallQueue } from '../scheduler/p
 import { generatePrompts } from '../suggestions';
 import telemetry from '../telemetry';
 import {
+  beginInMemoryTracing,
   isOtlpReceiverStarted,
+  isTracingEnabledForSuite,
   startOtlpReceiverIfNeeded,
   stopOtlpReceiverIfNeeded,
 } from '../tracing/evaluatorTracing';
@@ -79,11 +81,11 @@ import { accumulateNamedMetric, backfillNamedScoreWeights } from '../util/namedM
 import { filterFiniteScores } from '../util/numeric';
 import { getProviderPromptOverride, isPromptAllowed } from '../util/promptMatching';
 import {
+  createTestProviderFilter,
   getProviderIdentifier,
   isAnthropicProvider,
   isGoogleProvider,
   isOpenAiProvider,
-  isProviderAllowed,
   providerToIdentifier,
   sanitizeProviderIdForLog,
 } from '../util/provider';
@@ -820,6 +822,7 @@ function buildCompletedPrompts(
   store: EvaluationStore,
   restorePromptColumns: boolean,
   tests: AtomicTestCase[],
+  isProviderAllowed: ReturnType<typeof createTestProviderFilter>,
   recovery?: PreparedPromptRecovery,
 ): { prompts: CompletedPrompt[]; columnsByProvider: ProviderColumns[] } {
   const providerIndices = new Map(
@@ -1125,6 +1128,7 @@ async function applyInputTransform(
 }
 
 async function buildRunEvalOptions({
+  isProviderAllowed,
   concurrency,
   conversations,
   evalId,
@@ -1146,6 +1150,7 @@ async function buildRunEvalOptions({
   registers: EvalRegisters;
   testSuite: TestSuite;
   tests: AtomicTestCase[];
+  isProviderAllowed: ReturnType<typeof createTestProviderFilter>;
 }): Promise<RunEvalOptions[]> {
   const runEvalOptions: RunEvalOptions[] = [];
 
@@ -1159,7 +1164,11 @@ async function buildRunEvalOptions({
       evalId,
       nextTestIdx: testIdx,
       options,
-      columnsByProvider,
+      columnsByProvider: testCase.providers
+        ? columnsByProvider.filter(({ provider }) =>
+            isProviderAllowed(provider, testCase.providers),
+          )
+        : columnsByProvider,
       providerAbortSignal,
       rateLimitRegistry,
       registers,
@@ -1349,9 +1358,6 @@ function appendRunEvalOptionsForVars({
   vars: Vars | undefined;
 }) {
   for (const { provider, columns } of columnsByProvider) {
-    if (!isProviderAllowed(provider, testCase.providers)) {
-      continue;
-    }
     appendRunEvalOptionsForProvider({
       columns,
       concurrency,
@@ -1798,28 +1804,53 @@ function buildRepeatCacheContextByTestIdx(runEvalOptions: RunEvalOptions[]) {
 async function filterCompletedResumeSteps(
   runEvalOptions: RunEvalOptions[],
   store: EvaluationStore,
+  retryErrorResultIds: ReadonlySet<string>,
 ) {
   if (!cliState.resume || !store.persisted) {
     return runEvalOptions;
   }
 
-  let pending = runEvalOptions;
-  try {
-    const completedPairs = await store.readCompletedIndexPairs({
-      excludeErrors: cliState.retryMode,
-    });
-    if (completedPairs.size === 0) {
-      return runEvalOptions;
+  // Never fall back to a full run when the saved scope cannot be read.
+  if (cliState.retryMode) {
+    // Limit retries to the same ERROR rows selected for cleanup. Previously
+    // excluded or unstarted pairs have no row and must never become eligible.
+    const errorRows = store.readErrorIndexRows
+      ? await store.readErrorIndexRows()
+      : (await store.readResults())
+          .filter((row) => row.failureReason === ResultFailureReason.ERROR)
+          .map((row) => store.toEvaluateResult(row));
+    const errors = new Set<string>();
+    let selectedRows = 0;
+    for (const row of errorRows) {
+      if (!retryErrorResultIds.size || (row.id && retryErrorResultIds.has(row.id))) {
+        errors.add(getResultIndexKey(row));
+        selectedRows++;
+      }
     }
-    pending = runEvalOptions.filter((step) => !completedPairs.has(getResultIndexKey(step)));
-    const skipped = runEvalOptions.length - pending.length;
-    if (skipped > 0) {
-      logger.info(`Resuming: skipping ${skipped} previously completed cases`);
-    }
-  } catch (err) {
-    logger.warn(
-      `Resume: failed to load completed results. Running full evaluation. ${String(err)}`,
+    invariant(
+      !retryErrorResultIds.size || selectedRows === retryErrorResultIds.size,
+      'Cannot retry because the recorded ERROR rows changed. Check the saved evaluation and retry again.',
     );
+    // A previous retry may have committed replacements before cleanup failed.
+    const completedPairs = await store.readCompletedIndexPairs({ excludeErrors: true });
+    for (const key of errors) {
+      if (completedPairs.has(key)) {
+        errors.delete(key);
+      }
+    }
+    const pending = runEvalOptions.filter((step) => errors.delete(getResultIndexKey(step)));
+    invariant(
+      errors.size === 0,
+      'Cannot retry because the evaluation plan excludes recorded ERROR results. Existing errors were preserved.',
+    );
+    return pending;
+  }
+
+  const completedPairs = await store.readCompletedIndexPairs({ excludeErrors: false });
+  const pending = runEvalOptions.filter((step) => !completedPairs.has(getResultIndexKey(step)));
+  const skipped = runEvalOptions.length - pending.length;
+  if (skipped > 0) {
+    logger.info(`Resuming: skipping ${skipped} previously completed cases`);
   }
   return pending;
 }
@@ -2459,9 +2490,13 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         ...evalStep,
         deferGrading,
         providerCallQueue: deferGrading ? providerCallQueue : undefined,
+      },
+      {
+        abortSignal: deferredGradingAbortSignal,
+        pauseSignal: this.options.pauseSignal,
+        evaluationPersisted: this.store.persisted,
         warnedReservedRuntimeVars: this.warnedReservedRuntimeVars,
       },
-      { abortSignal: deferredGradingAbortSignal, pauseSignal: this.options.pauseSignal },
     );
     onRowsReady?.();
     return rows;
@@ -3872,6 +3907,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     if (recovery) {
       testSuite = { ...testSuite, prompts: recovery.hookPrompts };
     }
+    const originalProviders = testSuite.providers;
     testSuite = await runBeforeAllExtensions(testSuite);
     const derivedMetrics = prepareDerivedMetrics(testSuite.derivedMetrics);
     if (
@@ -3883,11 +3919,22 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
 
     let tests = buildTestsFromSuite(testSuite);
     tests = filterByRange(tests, options.filterRange, warnEmptyFilterRange);
+    // Unversioned saved runs predate declared-path matching. Error-only retries
+    // have a separate, explicit allowlist of previously attempted pairs.
+    const isProviderAllowed = createTestProviderFilter(
+      testSuite.providers,
+      !cliState.resume ||
+        !this.store.persisted ||
+        cliState.retryMode === true ||
+        this.store.evaluation.runtimeOptions?.providerSelectorMode === 'runtime-first',
+      originalProviders,
+    );
     const { prompts, columnsByProvider } = buildCompletedPrompts(
       testSuite,
       this.store,
       restorePromptColumns,
       tests,
+      isProviderAllowed,
       recovery,
     );
     await this.store.appendPrompts(prompts);
@@ -3901,6 +3948,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     }
     let concurrency = options.maxConcurrency || DEFAULT_MAX_CONCURRENCY;
     let runEvalOptions = await buildRunEvalOptions({
+      isProviderAllowed,
       concurrency,
       conversations: this.conversations,
       evalId: this.store.id,
@@ -3925,7 +3973,11 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       }
     }
     const repeatCacheContextByTestIdx = buildRepeatCacheContextByTestIdx(runEvalOptions);
-    runEvalOptions = await filterCompletedResumeSteps(runEvalOptions, this.store);
+    runEvalOptions = await filterCompletedResumeSteps(
+      runEvalOptions,
+      this.store,
+      this.retryErrorResultIds,
+    );
 
     const concurrencySettings = adjustConcurrencyForSerialFeatures({
       concurrency,
@@ -4188,14 +4240,8 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
   }
 
   private async evaluateWithResources(deadline: EvaluationDeadline): Promise<TEvaluation> {
-    // Initialize OTEL SDK if tracing is enabled
-    // Check env flag, test suite level, and default test metadata
-    const tracingEnabled =
-      getEnvBool('PROMPTFOO_TRACING_ENABLED', false) ||
-      this.testSuite.tracing?.enabled === true ||
-      (typeof this.testSuite.defaultTest === 'object' &&
-        this.testSuite.defaultTest?.metadata?.tracingEnabled === true) ||
-      this.testSuite.tests?.some((t) => t.metadata?.tracingEnabled === true);
+    const tracingEnabled = isTracingEnabledForSuite(this.testSuite);
+    let endInMemoryTracing: (() => void) | undefined;
     let otelInitialized = false;
     let otlpReceiverAcquired = false;
 
@@ -4206,6 +4252,9 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
           providerRegistry.useProvider(provider, deadline.providerAbortSignal),
         ),
       );
+      if (tracingEnabled && !this.store.persisted) {
+        endInMemoryTracing = await beginInMemoryTracing(this.store.evaluation);
+      }
       otlpReceiverAcquired = await this.acquireOtlpReceiver(deadline.providerAbortSignal);
       deadline.providerAbortSignal?.throwIfAborted();
       if (tracingEnabled) {
@@ -4278,6 +4327,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         cleanupError = error;
         throw error;
       } finally {
+        endInMemoryTracing?.();
         if (writerCloseErrors.length > 0) {
           logger.error('[Evaluator] Error closing JSONL output', { errors: writerCloseErrors });
           // Only surface a writer-close failure when nothing else failed, so the original
