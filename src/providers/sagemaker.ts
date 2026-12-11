@@ -635,13 +635,14 @@ abstract class SageMakerGenericProvider {
     this.env = env;
     this.endpointName = endpointName;
 
-    // Validate the config
     try {
-      SageMakerConfigSchema.parse(config);
-    } catch (error) {
-      logger.warn(
-        `Error validating SageMaker config\n${error instanceof z.ZodError ? z.prettifyError(error) : error}`,
-      );
+      const { error } = SageMakerConfigSchema.safeParse(config);
+      if (error) {
+        logger.warn(`Error validating SageMaker config\n${z.prettifyError(error)}`);
+      }
+    } catch {
+      // Reading a config property can throw an exception containing credentials.
+      logger.warn('Error validating SageMaker config');
     }
 
     this.config = config ?? {};
@@ -2473,7 +2474,12 @@ export class SageMakerEmbeddingProvider
             parsed.metadata.transformed = isTransformed;
             parsed.metadata.originalText = isTransformed ? text : undefined;
           }
-          return withResponseCacheMetadata(parsed, true);
+          const replay = withResponseCacheMetadata(parsed, true);
+          // Embeddings have only input tokens and older entries may omit the total.
+          if (replay.tokenUsage?.prompt !== undefined) {
+            replay.tokenUsage.cached ??= replay.tokenUsage.prompt;
+          }
+          return replay;
         } catch (_) {
           logger.warn(`Failed to parse cached SageMaker embedding response: ${_}`);
           // Continue with API call if parsing fails
