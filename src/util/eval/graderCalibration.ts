@@ -61,6 +61,10 @@ interface GraderCalibrationGradingResult {
   metadata?: {
     classification?: Record<string, number> | null;
     renderedAssertionValue?: string;
+    // Set by AssertionsResult.testResult() on an assert-set result: the
+    // marker that its component list was flattened by aggregation, as
+    // opposed to a raw list a custom grader returned.
+    assertionSet?: unknown;
   } | null;
   componentResults?: GraderCalibrationGradingResult[] | null;
   pass?: boolean;
@@ -139,36 +143,43 @@ function stableStringify(value: unknown): string {
   return parts.join('');
 }
 
-// A content key for one component result, built from the node's own
-// fields and its whole subtree. AssertionsResult.testResult() flattens
-// nested component results, so a classifier inside an assert-set appears
-// twice in one tree: once as the assert-set's own child and once as a
-// shallow copy in the list that holds the assert-set. The copy shares
-// every field with the original, so this key matches the two occurrences.
-// The key is content based, not object identity: persisted results
-// round-trip through JSON, which breaks the shared references the
-// in-memory tree has. The subtree is part of the key because the copy of
-// a nested result carries the original's children: a node is only ever
-// skipped as a copy when the copy that replaces it scores the same
-// subtree. The classification distribution is serialized as its entries,
-// not as a sorted map: scoreComponent() breaks ties on the first label
-// in the distribution's key order, so two distributions with the same
-// scores in a different order predict different labels and must not
-// share a key. A classification that is not a record is left as it is:
-// null passes the grading result validator and survives JSON
-// persistence, and scoreComponent() already counts it as excluded, so
-// expanding it here would throw and abort the whole summary. The same
-// holds for the metadata container itself: a null metadata passes the
-// grading result validator too, so it is treated as absent rather than
-// dereferenced.
-// Only the calibration-relevant metadata fields enter the key: the
+// The occurrence identity of one component result, built from the node's
+// own fields and the identities of its children. AssertionsResult
+// .testResult() flattens nested component results, so a classifier inside
+// an assert-set appears twice in one tree: once as the assert-set's own
+// child and once as a shallow copy in the list that holds the assert-set.
+// The copy shares every field with the original, so this identity matches
+// the two occurrences. The identity is content based, not object
+// identity: persisted results round-trip through JSON, which breaks the
+// shared references the in-memory tree has. The subtree is part of the
+// identity because the copy of a nested result carries the original's
+// children: a node is only ever skipped as a copy when the copy that
+// replaces it scores the same subtree. The classification distribution
+// is serialized as its entries, not as a sorted map: scoreComponent()
+// breaks ties on the first label in the distribution's key order, so two
+// distributions with the same scores in a different order predict
+// different labels and must not share an identity. A classification that
+// is not a record is left as it is: null passes the grading result
+// validator and survives JSON persistence, and scoreComponent() already
+// counts it as excluded, so expanding it here would throw and abort the
+// whole summary. The same holds for the metadata container itself: a
+// null metadata passes the grading result validator too, so it is
+// treated as absent rather than dereferenced.
+// Only the calibration-relevant metadata fields enter the identity: the
 // classification distribution and the rendered assertion value. A saved
 // custom grader component can carry arbitrary JSON in metadata, nested
 // far deeper than the recursion limit, and serializing all of it made
 // the optional calibration calculation reject otherwise valid saved-eval
 // summaries with a RangeError even when the eval held no classifier
 // assertions at all.
-function componentOccurrenceKey(component: GraderCalibrationGradingResult): string {
+// Identities are interned bottom-up (see GraderCalibrationCalculator):
+// a node's identity combines its own fields with its children's
+// identities, never a serialization of the whole subtree, so keying a
+// deeply nested result costs linear work instead of quadratic.
+function componentOwnFieldsKey(
+  component: GraderCalibrationGradingResult,
+  assertion: GraderCalibrationGradingResult['assertion'],
+): string {
   const classification = component.metadata?.classification;
   const metadata =
     component.metadata === undefined || component.metadata === null
@@ -184,14 +195,13 @@ function componentOccurrenceKey(component: GraderCalibrationGradingResult): stri
           }),
         };
   return stableStringify({
-    assertion: component.assertion,
+    assertion,
     metadata,
     pass: component.pass,
     score: component.score,
     reason: component.reason,
     tokensUsed: component.tokensUsed,
     namedScores: component.namedScores,
-    componentResults: component.componentResults,
   });
 }
 
@@ -298,6 +308,13 @@ function scoreComponent(
 export class GraderCalibrationCalculator {
   private scored: ScoredAssertion[] = [];
   private excluded = 0;
+  // Per-result occurrence identity interning: each distinct subtree
+  // content gets one small integer identity, computed bottom-up and
+  // memoized per object, so keying every node of a deeply nested result
+  // is linear work. Reset for each result so the tables stay bounded by
+  // one result tree.
+  private subtreeIds = new Map<GraderCalibrationGradingResult, number>();
+  private internedIds = new Map<string, number>();
 
   addResults(results: Iterable<GraderCalibrationResult>): void {
     for (const result of results) {
@@ -314,7 +331,95 @@ export class GraderCalibrationCalculator {
     // guards shared references in the in-memory tree, which JSON storage
     // would break up anyway.
     const visited = new Set<GraderCalibrationGradingResult>();
-    this.visitComponent(result.gradingResult, visited);
+    this.subtreeIds = new Map();
+    this.internedIds = new Map();
+    // The root grading result is the aggregation AssertionsResult
+    // .testResult() produced, so its component list is the flattened one.
+    this.visitComponent(result.gradingResult, visited, undefined, true);
+  }
+
+  private internIdentity(key: string): number {
+    let id = this.internedIds.get(key);
+    if (id === undefined) {
+      id = this.internedIds.size;
+      this.internedIds.set(key, id);
+    }
+    return id;
+  }
+
+  // Identity of a node scored with the given assertion: its own fields
+  // plus the identities of its children, which keep their own assertions.
+  // Children must already have identities (ensureSubtreeIds), except a
+  // child that is an ancestor in a reference cycle, which JSON storage
+  // would reject anyway and which takes a marker instead.
+  private identityWithAssertion(
+    component: GraderCalibrationGradingResult,
+    assertion: GraderCalibrationGradingResult['assertion'],
+  ): number {
+    const children = component.componentResults;
+    let childrenKey: string;
+    if (Array.isArray(children)) {
+      childrenKey = children
+        .map((child) => {
+          if (!child || typeof child !== 'object') {
+            return `value:${stableStringify(child)}`;
+          }
+          const childId = this.subtreeIds.get(child);
+          return childId === undefined ? 'circular' : `id:${childId}`;
+        })
+        .join(',');
+    } else {
+      childrenKey = `value:${stableStringify(children)}`;
+    }
+    return this.internIdentity(`${componentOwnFieldsKey(component, assertion)}|${childrenKey}`);
+  }
+
+  // Computes subtree identities for a node and every descendant,
+  // iteratively and memoized per object, so each distinct object in the
+  // tree is keyed once however many lists reference it.
+  private ensureSubtreeIds(root: GraderCalibrationGradingResult): void {
+    if (this.subtreeIds.has(root)) {
+      return;
+    }
+    const visiting = new Set<GraderCalibrationGradingResult>();
+    const stack: { node: GraderCalibrationGradingResult; expanded: boolean }[] = [
+      { node: root, expanded: false },
+    ];
+    while (stack.length > 0) {
+      const { node, expanded } = stack.pop()!;
+      if (this.subtreeIds.has(node)) {
+        continue;
+      }
+      if (!expanded) {
+        if (visiting.has(node)) {
+          continue;
+        }
+        visiting.add(node);
+        stack.push({ node, expanded: true });
+        const children = node.componentResults;
+        if (Array.isArray(children)) {
+          for (const child of children) {
+            if (child && typeof child === 'object' && !this.subtreeIds.has(child)) {
+              stack.push({ node: child, expanded: false });
+            }
+          }
+        }
+        continue;
+      }
+      visiting.delete(node);
+      this.subtreeIds.set(node, this.identityWithAssertion(node, node.assertion));
+    }
+  }
+
+  private occurrenceIdentity(
+    component: GraderCalibrationGradingResult,
+    assertion: GraderCalibrationGradingResult['assertion'],
+  ): number {
+    this.ensureSubtreeIds(component);
+    if (assertion === component.assertion) {
+      return this.subtreeIds.get(component)!;
+    }
+    return this.identityWithAssertion(component, assertion);
   }
 
   // Scores one genuine occurrence of an assertion: classifier assertions
@@ -344,27 +449,64 @@ export class GraderCalibrationCalculator {
     }
   }
 
+  // Iterative depth-first walk, in the same order a recursive walk
+  // would score: a deeply nested custom-grader result must not overflow
+  // the stack on its way to being summarized.
   private visitComponent(
-    node: GraderCalibrationGradingResult,
+    root: GraderCalibrationGradingResult,
     visited: Set<GraderCalibrationGradingResult>,
     inheritedAssertion?: GraderCalibrationGradingResult['assertion'],
+    childrenFlattened = false,
   ): void {
-    if (!node || typeof node !== 'object' || visited.has(node)) {
-      return;
-    }
-    visited.add(node);
-    this.scoreComponentResult(node, inheritedAssertion);
-    const components = node.componentResults;
-    if (Array.isArray(components)) {
-      this.visitComponentList(components, visited, node.assertion ?? inheritedAssertion);
+    const stack: {
+      node: GraderCalibrationGradingResult;
+      inheritedAssertion?: GraderCalibrationGradingResult['assertion'];
+      childrenFlattened: boolean;
+    }[] = [{ node: root, inheritedAssertion, childrenFlattened }];
+    while (stack.length > 0) {
+      const { node, inheritedAssertion: inherited, childrenFlattened: flattened } = stack.pop()!;
+      if (!node || typeof node !== 'object' || visited.has(node)) {
+        continue;
+      }
+      visited.add(node);
+      this.scoreComponentResult(node, inherited);
+      const components = node.componentResults;
+      if (!Array.isArray(components)) {
+        continue;
+      }
+      const childInherited = node.assertion ?? inherited;
+      // Copy quotas exist only where aggregation actually flattened a
+      // list: the root grading result and an assert-set result (marked
+      // with metadata.assertionSet) are the lists AssertionsResult
+      // .testResult() flattened one level. A raw list a custom grader
+      // returned was never flattened, so every entry in it is a genuine
+      // evaluation: applying quotas there discards an independent
+      // sibling that merely matches a classifier inside a nested group.
+      const canonical = flattened
+        ? this.flattenedCanonicalComponents(components, visited, childInherited)
+        : components;
+      for (let i = canonical.length - 1; i >= 0; i--) {
+        const component = canonical[i];
+        if (!component || typeof component !== 'object') {
+          continue;
+        }
+        stack.push({
+          node: component,
+          inheritedAssertion: childInherited,
+          childrenFlattened: component.metadata?.assertionSet != null,
+        });
+      }
     }
   }
 
-  private visitComponentList(
+  // The genuine occurrences in a list aggregation flattened, in list
+  // order, with the flattened copies marked visited so they are not
+  // scored again through another reference.
+  private flattenedCanonicalComponents(
     components: GraderCalibrationGradingResult[],
     visited: Set<GraderCalibrationGradingResult>,
     inheritedAssertion?: GraderCalibrationGradingResult['assertion'],
-  ): void {
+  ): GraderCalibrationGradingResult[] {
     // AssertionsResult.testResult() flattens each nested result into the
     // list that holds it: the nested result is followed by a shallow copy
     // of each of its children, with the parent assertion filled in where a
@@ -373,12 +515,12 @@ export class GraderCalibrationCalculator {
     // when the nested result is visited. That holds for copies of nested
     // results too: the copy of a group still carries the group's children,
     // so unless it is skipped the classifier inside it is scored twice.
-    // The copies are counted by content key for this list only, and only
-    // as many occurrences are skipped as copies were emitted: two separate
-    // assertions that merely carry the same content are both genuine
-    // occurrences and both are scored. The key covers the whole subtree,
-    // so a skipped occurrence is always replaced by a copy scoring the
-    // same subtree.
+    // The copies are counted by occurrence identity for this list only,
+    // and only as many occurrences are skipped as copies were emitted:
+    // two separate assertions that merely carry the same content are both
+    // genuine occurrences and both are scored. The identity covers the
+    // whole subtree, so a skipped occurrence is always replaced by a copy
+    // scoring the same subtree.
     // Quotas are registered only from canonical groups, in list order.
     // testResult() emits a nested result followed by its flattened
     // copies, so a copy is recognized here by a quota an earlier group
@@ -386,19 +528,16 @@ export class GraderCalibrationCalculator {
     // children: only one leaf copy was emitted at this level, so a quota
     // from the copy would wrongly skip a separate genuine assertion
     // carrying the same result.
-    const flattenedCopies = new Map<string, number>();
+    const flattenedCopies = new Map<number, number>();
     const flattenedCopyComponents = new Set<GraderCalibrationGradingResult>();
     for (const component of components) {
       if (!component || typeof component !== 'object') {
         continue;
       }
-      // The key must use the assertion the node is scored with, so an
-      // unannotated child matches the flattened copy testResult()
+      // The identity must use the assertion the node is scored with, so
+      // an unannotated child matches the flattened copy testResult()
       // emitted for it.
-      const key = componentOccurrenceKey({
-        ...component,
-        assertion: component.assertion ?? inheritedAssertion,
-      });
+      const key = this.occurrenceIdentity(component, component.assertion ?? inheritedAssertion);
       const copies = flattenedCopies.get(key) ?? 0;
       if (copies > 0) {
         // This occurrence is itself a flattened copy of an earlier group:
@@ -418,14 +557,11 @@ export class GraderCalibrationCalculator {
         if (!child || typeof child !== 'object') {
           continue;
         }
-        const copy: GraderCalibrationGradingResult = {
-          ...child,
-          assertion: child.assertion || parentAssertion,
-        };
-        const copyKey = componentOccurrenceKey(copy);
+        const copyKey = this.occurrenceIdentity(child, child.assertion || parentAssertion);
         flattenedCopies.set(copyKey, (flattenedCopies.get(copyKey) ?? 0) + 1);
       }
     }
+    const canonical: GraderCalibrationGradingResult[] = [];
     for (const component of components) {
       if (!component || typeof component !== 'object' || visited.has(component)) {
         continue;
@@ -434,22 +570,20 @@ export class GraderCalibrationCalculator {
         visited.add(component);
         continue;
       }
-      // The key must use the assertion the node is scored with, so an
-      // unannotated child matches the flattened copy testResult()
+      // The identity must use the assertion the node is scored with, so
+      // an unannotated child matches the flattened copy testResult()
       // emitted for it and is skipped exactly once, instead of being
       // skipped as a copy and then visited unannotated and ignored.
-      const key = componentOccurrenceKey({
-        ...component,
-        assertion: component.assertion ?? inheritedAssertion,
-      });
+      const key = this.occurrenceIdentity(component, component.assertion ?? inheritedAssertion);
       const copies = flattenedCopies.get(key) ?? 0;
       if (copies > 0) {
         flattenedCopies.set(key, copies - 1);
         visited.add(component);
         continue;
       }
-      this.visitComponent(component, visited, inheritedAssertion);
+      canonical.push(component);
     }
+    return canonical;
   }
 
   getSummary(): GraderCalibrationSummary | undefined {

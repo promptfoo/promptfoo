@@ -842,4 +842,93 @@ describe('calculateGraderCalibration', () => {
     expect(summaryAlone!.scoredAssertions).toBe(1);
     expect(summaryAlone!.accuracy).toBeCloseTo(1);
   });
+
+  it('scores an identical sibling in a raw grader list as its own evaluation', async () => {
+    // A custom grader returns an inner list holding a group with a
+    // correct classifier and a separate identical classifier. The
+    // one-level flattening in testResult() leaves that inner list
+    // untouched, so both classifiers are genuine evaluations: with an
+    // additional incorrect top-level classifier the summary is 3 scored
+    // assertions at accuracy 2 / 3, before and after a JSON round trip.
+    // Copy quotas belong only to lists aggregation flattened.
+    function classifierResult(
+      expected: string,
+      classification: Record<string, number>,
+      pass: boolean,
+      score: number,
+    ): GradingResult {
+      return {
+        pass,
+        score,
+        reason: pass ? 'pass' : 'fail',
+        assertion: { type: 'classifier', value: expected },
+        metadata: { classification },
+      };
+    }
+    const correct = classifierResult('cat', { cat: 0.8, dog: 0.2 }, true, 1);
+    const graderResult: GradingResult = {
+      pass: true,
+      score: 1,
+      reason: 'grader ok',
+      assertion: { type: 'javascript', value: 'return { pass: true };' },
+      componentResults: [
+        {
+          pass: true,
+          score: 1,
+          reason: 'inner list',
+          componentResults: [
+            {
+              pass: true,
+              score: 1,
+              reason: 'group ok',
+              componentResults: [correct],
+            },
+            { ...correct },
+          ],
+        },
+      ],
+    };
+    const parent = new AssertionsResult({});
+    parent.addResult({ index: 0, result: graderResult });
+    parent.addResult({
+      index: 1,
+      result: classifierResult('dog', { cat: 0.6, dog: 0.4 }, false, 0),
+    });
+    const parentResult = await parent.testResult();
+    for (const candidate of [parentResult, JSON.parse(JSON.stringify(parentResult))]) {
+      const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+      expect(summary).toBeDefined();
+      expect(summary!.scoredAssertions).toBe(3);
+      expect(summary!.excludedAssertions).toBe(0);
+      expect(summary!.accuracy).toBeCloseTo(2 / 3);
+    }
+  });
+
+  it('does not serialize every subtree for deeply nested grader results', () => {
+    // 2,000 nested wrappers with no classifier anywhere: keying each
+    // occurrence by its whole serialized subtree made this quadratic
+    // (tens of seconds for a roughly 216 KB result), stalling every
+    // summary export. Interned bottom-up identities keep it linear, so
+    // this returns promptly; the test timeout is the regression check.
+    let node: GradingResult = { pass: true, score: 1, reason: 'leaf' };
+    for (let i = 0; i < 2000; i++) {
+      node = {
+        pass: true,
+        score: 1,
+        reason: 'wrapper ok',
+        assertion: { type: 'javascript', value: 'return { pass: true };' },
+        componentResults: [node],
+      };
+    }
+    // Mimic the one-level flattening testResult() emits at the top:
+    // [outermost wrapper, shallow copy of the next wrapper].
+    const nextWrapper = (node.componentResults as GradingResult[])[0];
+    const flattenedTop = {
+      componentResults: [node, { ...nextWrapper }],
+    };
+    const summary = calculateGraderCalibration([
+      { gradingResult: JSON.parse(JSON.stringify(flattenedTop)) },
+    ]);
+    expect(summary).toBeUndefined();
+  });
 });
