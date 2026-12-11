@@ -111,12 +111,13 @@ function formatSingleResult(
   const assertionLimit = options.assertionLimit ?? 5;
 
   // Format output safely
+  const output = result.response?.output;
   let outputText: string | null = null;
-  if (result.response?.output) {
+  if (output !== null && output !== undefined) {
     outputText =
-      typeof result.response.output === 'string'
-        ? truncateText(result.response.output, maxTextLength)
-        : truncateText(JSON.stringify(result.response.output), maxTextLength);
+      typeof output === 'string'
+        ? truncateText(output, maxTextLength)
+        : truncateText(JSON.stringify(output), maxTextLength);
   }
 
   // Format prompt raw text safely
@@ -131,15 +132,18 @@ function formatSingleResult(
       passedAssertions: componentResults.filter((r) => r.pass).length,
       failedAssertions: componentResults.filter((r) => !r.pass).length,
       componentResults: componentResults.slice(0, assertionLimit).map((cr, idx) => {
+        // Grading flattens assertion sets, so component indexes can differ from config indexes.
+        const assertionSet = cr.metadata?.assertionSet;
         const assertion =
-          cr.assertion ?? cr.metadata?.assertionSet ?? result.testCase.assert?.[idx];
+          cr.assertion ??
+          (assertionSet?.type === 'assert-set' ? assertionSet : result.testCase.assert?.[idx]);
         return {
           index: idx,
           type: assertion?.type || 'unknown',
           pass: cr.pass,
           score: cr.score,
           reason: truncateText(cr.reason || '', 100),
-          metric: assertion?.metric,
+          metric: typeof assertion?.metric === 'string' ? assertion.metric : undefined,
         };
       }),
     };

@@ -20,7 +20,7 @@ import { runPython } from '../python/pythonUtils';
 import telemetry from '../telemetry';
 import { isApiProvider } from '../types/providers';
 import { parseAzureBlobUri, readAzureBlobText, sanitizeAzureBlobUriForError } from './azureBlob';
-import { maybeLoadConfigFromExternalFile } from './file';
+import { maybeLoadConfigFromExternalFile, maybeLoadFromExternalFile } from './file';
 import { isJavascriptFile } from './fileExtensions';
 import { renderEnvOnlyInObject } from './render';
 import { getExcelWorkbookPath, parseXlsxFile } from './xlsx';
@@ -338,12 +338,30 @@ function parseLocalCsv(fileContent: string, delimiter: string, relaxQuotes: bool
     bom: true,
     delimiter,
     relax_quotes: relaxQuotes,
+    skip_empty_lines: true,
   });
 }
 
 async function readLocalCsvRows(resolvedVarsPath: string): Promise<CsvRow[]> {
-  const fileContent = await fsPromises.readFile(resolvedVarsPath, 'utf-8');
-  return parseCsvRows(fileContent);
+  const fileBytes = await fsPromises.readFile(resolvedVarsPath);
+  return parseCsvRows(decodeUtf8CsvFile(fileBytes, resolvedVarsPath));
+}
+
+/**
+ * Decodes a local CSV test file as strict UTF-8.
+ *
+ * Decoding with the 'utf-8' encoding name replaces invalid bytes with U+FFFD, so a CSV saved in
+ * a legacy code page (Excel's default "CSV (Comma delimited)" on Windows) would load as corrupted
+ * text whose assertions still match.
+ */
+function decodeUtf8CsvFile(fileBytes: Uint8Array, filePath: string): string {
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(fileBytes);
+  } catch {
+    throw new Error(
+      `CSV test file ${filePath} is not valid UTF-8. Save it with UTF-8 encoding (in Excel: "CSV UTF-8 (Comma delimited)"), or use the .xlsx file directly.`,
+    );
+  }
 }
 
 function parseCsvRows(fileContent: string): CsvRow[] {
@@ -411,7 +429,10 @@ function parseJsonOrThrow(text: string, context: string): unknown {
 /** Parse the non-empty lines of a JSONL file into raw test cases. */
 function parseJsonlLines(fileContent: string, filePath: string): TestCase[] {
   const rows: TestCase[] = [];
-  for (const [lineIndex, line] of fileContent.split('\n').entries()) {
+  for (const [lineIndex, line] of fileContent
+    .replace(/^\uFEFF/, '')
+    .split('\n')
+    .entries()) {
     if (!line.trim()) {
       continue;
     }
@@ -621,6 +642,21 @@ export async function loadTestsFromGlob(
   );
 }
 
+// An assertion file can itself contain a $ref into the test document.
+// Load the assertion entries first, without expanding their values: fallback
+// sources must still be checked against the literal value the author supplied.
+function loadAssertionEntries(row: unknown): unknown {
+  if (!row || typeof row !== 'object' || !('assert' in row) || !Array.isArray(row.assert)) {
+    return row;
+  }
+  return {
+    ...row,
+    assert: row.assert.map((entry: unknown) =>
+      typeof entry === 'string' ? maybeLoadFromExternalFile(entry) : loadAssertionEntries(entry),
+    ),
+  };
+}
+
 async function loadTestsFromGlobWithEnv(
   loadTestsGlob: string,
   basePath: string,
@@ -668,9 +704,8 @@ async function loadTestsFromGlobWithEnv(
 
   const loadTestRows = async (raw: unknown, file: string) => {
     logger.debug(`Dereferencing test file: ${file}`);
-    // Resolve assertion references before expanding file values so the loader can
-    // identify fallback sources. Keep recursive schema references as pointers.
-    const testCases = await $RefParser.dereference(raw as TestCase[], {
+    const rows = Array.isArray(raw) ? raw.map(loadAssertionEntries) : loadAssertionEntries(raw);
+    const testCases = await $RefParser.dereference(rows as TestCase[], {
       dereference: { circular: 'ignore' },
     });
     return maybeLoadConfigFromExternalFile(testCases, 'test') as TestCase[];
@@ -708,7 +743,7 @@ async function loadTestsFromGlobWithEnv(
     } else if (testFile.endsWith('.json')) {
       const fileContent = await fsPromises.readFile(testFile, 'utf8');
       const rawContent = parseJsonOrThrow(
-        fileContent,
+        fileContent.replace(/^\uFEFF/, ''),
         `Failed to parse JSON test file ${testFile}`,
       );
       testCases = await loadTestRows(rawContent, testFile);
@@ -967,7 +1002,7 @@ function collectNestedFileReferences(
     const raw = fs.readFileSync(testsFile, 'utf-8');
     const parsed =
       ext === 'json'
-        ? JSON.parse(raw)
+        ? JSON.parse(raw.replace(/^\uFEFF/, ''))
         : ext === 'jsonl'
           ? parseJsonlLines(raw, testsFile)
           : loadYaml(raw);
