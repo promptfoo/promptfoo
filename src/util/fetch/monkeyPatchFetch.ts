@@ -221,6 +221,7 @@ export async function monkeyPatchFetch(
 
   const {
     restrictCloudAuthRedirects: restrictRedirects,
+    omitResponseBodyFromLogs,
     ...opts
   }: FetchOptions & {
     dispatcher?: Pick<Dispatcher, 'dispatch'>;
@@ -277,13 +278,15 @@ export async function monkeyPatchFetch(
         requestBody: originalBody,
         requestMethod: opts.method || 'GET',
         response,
+        omitResponseBody: omitResponseBodyFromLogs,
       });
     }
 
     return response;
   } catch (e) {
     if (logEnabled) {
-      void logRequestResponse({
+      // There is no response body to read. Record the request before its error.
+      await logRequestResponse({
         url: urlString,
         requestBody: opts.body,
         requestMethod: opts.method || 'GET',

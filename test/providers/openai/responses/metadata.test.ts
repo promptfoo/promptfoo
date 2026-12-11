@@ -392,6 +392,46 @@ describe('foreground Responses streams', () => {
       expect((await provider.callApi('Question')).output).toBe('Complete answer');
     }));
 
+  it.each([false, true])(
+    'delivers stream quota updates in order and never retries a broken observer (throws=%s)',
+    async (fails) => {
+      vi.useFakeTimers();
+      const provider = new OpenAiResponsesProvider('gpt-5.5', {
+        config: { apiKey: 'fixture', stream: true, maxRetries: 1 },
+        preserveChatDefaults: true,
+      });
+      http.mockResolvedValueOnce(
+        new Response(null, { status: 429, headers: { 'retry-after': '1' } }),
+      );
+      streamReply(partial);
+      const onResponseHeaders = vi.fn(() => {
+        if (fails) {
+          throw new Error('observer stopped');
+        }
+      });
+      const pending = provider.callApi('Test', undefined, { onResponseHeaders });
+      await vi.advanceTimersByTimeAsync(3000);
+      const result = await pending;
+      expect(onResponseHeaders).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ 'retry-after': '1' }),
+        expect.objectContaining({ status: 429, resetAt: expect.any(Number) }),
+      );
+      if (fails) {
+        expect(result.error).toContain('observer stopped');
+        expect(http).toHaveBeenCalledOnce();
+        expect(onResponseHeaders).toHaveBeenCalledOnce();
+      } else {
+        expect(result.output).toBe('Partial answer');
+        expect(http).toHaveBeenCalledTimes(2);
+        expect(onResponseHeaders).toHaveBeenCalledTimes(2);
+        expect(onResponseHeaders).toHaveBeenLastCalledWith(
+          expect.objectContaining({ 'content-type': 'text/event-stream' }),
+        );
+      }
+    },
+  );
+
   it('times out a stalled response body after receiving headers', async () => {
     vi.useFakeTimers();
     vi.stubEnv('REQUEST_TIMEOUT_MS', '20');
@@ -408,4 +448,102 @@ describe('foreground Responses streams', () => {
     expect(signal.aborted).toBe(true);
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
   });
+});
+
+describe('Responses stream cleanup', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it.each([false, true])(
+    'closes the stream before background cleanup (background=%s)',
+    async (background) => {
+      const events = [
+        ...(background
+          ? [
+              { type: 'response.created', response: { id: 'resp_fixture', status: 'in_progress' } },
+              {
+                type: 'response.in_progress',
+                response: { id: 'resp_other', status: 'in_progress' },
+              },
+            ]
+          : []),
+        { type: 'error', message: 'fixture failure' },
+      ];
+      let finish: () => void;
+      const response = new Response(
+        new ReadableStream({
+          start(controller) {
+            finish = () => controller.close();
+            controller.enqueue(
+              new TextEncoder().encode(
+                events.map((event) => 'data: ' + JSON.stringify(event) + '\n\n').join(''),
+              ),
+            );
+          },
+        }),
+      );
+      const closed = vi.fn(() => finish());
+      const loggingRead = response.clone().text();
+      const cancellations: [string, boolean][] = [];
+      http.mockImplementationOnce(async ({ signal }) => {
+        signal.addEventListener('abort', closed, { once: true });
+        return response;
+      });
+      http.mockImplementationOnce(async ({ url }) => {
+        cancellations.push([url, http.mock.calls[0][0].signal.aborted]);
+        return Response.json({ status: 'cancelled' });
+      });
+      try {
+        const result = await responses({ stream: true, background }).callApi('Test prompt');
+        expect(result.error).toContain('fixture failure');
+        expect(result.error).not.toContain('timed out');
+        expect(http.mock.calls[0][0].signal.aborted).toBe(true);
+        expect(closed).toHaveBeenCalledOnce();
+        expect(cancellations).toEqual(
+          background ? [['https://api.openai.com/v1/responses/resp_fixture/cancel', true]] : [],
+        );
+      } finally {
+        if (!closed.mock.calls.length) {
+          finish!();
+        }
+        await loggingRead;
+      }
+    },
+  );
+
+  it.each(['timeout', 'caller'])(
+    'cancels a stalled reader on %s without relying on the transport',
+    async (cause) => {
+      vi.useFakeTimers();
+      vi.stubEnv('REQUEST_TIMEOUT_MS', '20');
+      const cancel = vi.fn();
+      const reading = createDeferred<void>();
+      const caller = new AbortController();
+      const response = new Response(
+        new ReadableStream(
+          {
+            pull() {
+              reading.resolve();
+            },
+            cancel,
+          },
+          { highWaterMark: 0 },
+        ),
+      );
+      http.mockResolvedValueOnce(response);
+      const pending = responses({ stream: true }).callApi('Question', undefined, {
+        abortSignal: caller.signal,
+      });
+      await reading.promise;
+      if (cause === 'timeout') {
+        await vi.advanceTimersByTimeAsync(20);
+        expect((await pending).error).toContain('OpenAI streaming response timed out after 20ms');
+      } else {
+        const aborted = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+        caller.abort();
+        await aborted;
+      }
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(response.body?.locked).toBe(false);
+    },
+  );
 });

@@ -300,6 +300,29 @@ it('keeps the request envelope when the transport has no request body or respons
   expect(context).not.toHaveProperty('response');
 });
 
+it.each([
+  ['text/event-stream; charset=utf-8', false],
+  ['application/json', true],
+] as const)('does not clone a %s stream for logging', async (contentType, omitResponseBody) => {
+  const response = new Response('data: secret-marker', {
+    headers: { 'content-type': contentType },
+  });
+  using clone = vi.spyOn(response, 'clone');
+  await logging.logRequestResponse({ ...request, response, omitResponseBody });
+  expect(clone).not.toHaveBeenCalled();
+  const record = readRecord();
+  expect(record.status).toBe(200);
+  expect(record).not.toHaveProperty('response');
+});
+
+it('omits an oversized body without waiting for the original reader', async () => {
+  const body = JSON.stringify({ note: 'secret-marker', data: 'λ'.repeat(32 * 1024) });
+  const response = new Response(body);
+  await logging.logRequestResponse({ ...request, response });
+  expect(readRecord()).not.toHaveProperty('response');
+  expect(await response.text()).toBe(body);
+});
+
 it('reports a consumed response and its status without failing the request', async () => {
   const response = new Response('already read', { status: 409 });
   await response.text();
@@ -317,6 +340,18 @@ async function observeRequests() {
   vi.stubGlobal('fetch', transport);
   return { request: monkeyPatchFetch, transport };
 }
+
+it('applies the body opt-out to the log but not the transport', async () => {
+  const { request, transport } = await observeRequests();
+  transport.mockResolvedValueOnce(new Response('secret-marker'));
+  const response = await request('https://example.com/api', { omitResponseBodyFromLogs: true });
+  expect(transport.mock.lastCall![1]).not.toHaveProperty('omitResponseBodyFromLogs');
+  expect(await response.text()).toBe('secret-marker');
+  await vi.waitFor(() => expect(stream.readableLength).toBeGreaterThan(0));
+  const record = readRecord();
+  expect(record).toMatchObject({ status: 200, method: 'GET' });
+  expect(record).not.toHaveProperty('response');
+});
 
 it('sends compressed bytes while logging the readable request and response', async () => {
   const { request, transport } = await observeRequests();

@@ -242,7 +242,10 @@ describe('Chat fetch backoff and queued requests', () => {
   });
 
   it('preserves terminal 429 diagnostics and quota for the same endpoint on cancellation at EOF', async () => {
-    const { call, registry } = bypass(await load({ maxRetries: 0 }));
+    // Only the quota reader should trigger the simulated abort at EOF.
+    const { call, registry } = bypass(
+      await load({ maxRetries: 0, headers: { 'x-promptfoo-silent': 'true' } }),
+    );
     const otherUrl = 'https://unrelated.fixture.test/v1';
     const other = bypass(await load({ maxRetries: 0, apiBaseUrl: otherUrl }), registry);
     const headers = {

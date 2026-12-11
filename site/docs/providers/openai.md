@@ -492,6 +492,8 @@ The selected program is available in the provider response's `raw.access_program
 | `background_options`   | Set a [completion window](#discounted-background-completion-windows) and optional continuation ID.            |
 | `stream`               | Request streaming; Promptfoo collects the stream into the eval result.                                        |
 
+Responses streams are limited to 64 MiB, 100,000 events, and 16,777,216 characters per event. Cancellation closes the stream reader. After a malformed event, Promptfoo discards text deltas and uses confirmed response snapshots, including terminal length-limited output. Explicit policy refusals still count as refusals. Promptfoo reads at most 64 KiB of the HTTP error body for a streaming request and skips streaming response bodies in request logs.
+
 The provider response's `raw` field contains the Responses object, including `id` and `output` items. Its `metadata` includes extracted annotations and HTTP metadata. Use these fields when you need to inspect tool results or continue a conversation.
 
 For incomplete Responses output, `metadata.responseStatus` and `metadata.incompleteReason` expose the API status and reason. `max_output_tokens` maps to `finishReason: 'length'`, which you can check with a `finish-reason` assertion. Partial text remains available in `output`; Promptfoo does not automatically retry or continue it.
