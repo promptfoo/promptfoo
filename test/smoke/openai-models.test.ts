@@ -14,6 +14,8 @@ const repoRoot = path.resolve(__dirname, '../..');
 describe('OpenAI model CLI smoke tests', () => {
   it('routes GPT-6 models and bills the returned service tier', async () => {
     const cases = [
+      { label: 'astra63-fast', id: 'openai:gpt-6.3-astra', tier: 'fast', cost: 0.002592 },
+      { label: 'astra63-chat', id: 'openai:chat:gpt-6.3-astra', cost: 0.001296 },
       { label: 'astra62-ultrafast', id: 'openai:gpt-6.2-astra', tier: 'ultrafast', cost: 0.007776 },
       { label: 'astra62-chat', id: 'openai:chat:gpt-6.2-astra', cost: 0.001296 },
       { label: 'sol62-responses', id: 'openai:gpt-6.2-sol', cost: 0.000324 },

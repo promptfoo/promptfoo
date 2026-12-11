@@ -10,6 +10,7 @@ const astra = 'gpt-6-astra';
 const sol61 = 'gpt-6.1-sol';
 const terra61 = 'gpt-6.1-terra';
 const astra62 = 'gpt-6.2-astra';
+const astra63 = 'gpt-6.3-astra';
 const sol62 = 'gpt-6.2-sol';
 const older = 'gpt-4.1';
 const chat = 'openai:chat:' + sol;
@@ -158,6 +159,7 @@ describe('GPT-6.1 Terra requests', () => {
 describe.each([
   [sol61, 'GPT-6.1 Sol'],
   [astra62, 'GPT-6.2 Astra'],
+  [astra63, 'GPT-6.3 Astra'],
   [sol62, 'GPT-6.2 Sol'],
 ])('%s reasoning', (model, label) => {
   const chat = 'openai:chat:' + model;
@@ -221,8 +223,56 @@ describe.each([
   });
 });
 
+describe('GPT-6.3 Astra', () => {
+  const route = 'openai:' + astra63;
+  const reasoning = { experimental: { persistent: { deadline: '24h' } } };
+  const clock = { type: 'clock' };
+
+  it('preserves persistent reasoning with the hosted clock and no fixed effort', async () => {
+    const config = { reasoning, tools: [clock], service_tier: 'fast' };
+    const body = await request(route, config);
+    expect(body.reasoning).toEqual(reasoning);
+    expect(body.tools).toEqual([clock]);
+    expect(body.service_tier).toBe('priority');
+    omitted(body, 'reasoning_effort');
+  });
+
+  it('passes through Responses audio and video inputs with the hosted video tool', async () => {
+    const content = [
+      { type: 'input_text', text },
+      { type: 'input_audio', file_id: 'file-audio' },
+      { type: 'input_video_reference', execution: 'server', file_id: 'file-video' },
+    ];
+    const input = [{ role: 'user', content }];
+    const video = { type: 'video_read', execution: 'server' };
+    const body = await request(route, { tools: [video] }, {}, { input: JSON.stringify(input) });
+    expect(body.input).toMatchObject(input);
+    expect(body.tools).toEqual([video]);
+  });
+
+  it('rejects conflicting settings after combining provider and prompt options', async () => {
+    await expect(request(route, { reasoning, tools: [clock] }, high)).rejects.toThrow(
+      'omitting reasoning.effort',
+    );
+    await expect(request(route, { reasoning })).rejects.toThrow('clock tool');
+    await expect(
+      request(route, {
+        passthrough: { reasoning: { experimental: { persistent: { deadline: '1h' } } } },
+      }),
+    ).rejects.toThrow('24h');
+    await expect(
+      request(route, {}, { passthrough: { reasoning: { mode: 'pro' } } }),
+    ).rejects.toThrow('Pro mode');
+    for (const id of [route, 'openai:chat:' + astra63]) {
+      await expect(request(id, { service_tier: 'ultrafast' })).rejects.toThrow(
+        'service_tier: fast',
+      );
+    }
+  });
+});
+
 describe('GPT-6 native model capabilities', () => {
-  it.each([sol, luna, astra, sol61, astra62, sol62])(
+  it.each([sol, luna, astra, sol61, astra62, sol62, astra63])(
     'omits sampling and leaves reasoning and limits to %s',
     async (model) => {
       const config = { passthrough: sampling, verbosity: 'low' };
@@ -269,7 +319,7 @@ describe('GPT-6 native model capabilities', () => {
     },
   );
 
-  it.each([astra, sol61, astra62, sol62])(
+  it.each([astra, sol61, astra62, sol62, astra63])(
     'rejects disabling reasoning on %s even via history and gateway controls',
     async (model) => {
       await expect(request('openai:chat:' + model, { passthrough: none })).rejects.toThrow(
@@ -334,7 +384,7 @@ describe('GPT-6 native model capabilities', () => {
     await expect(request(responses, { passthrough })).rejects.toThrow('reasoning.effort');
   });
 
-  it.each([astra, sol61, astra62, sol62])(
+  it.each([astra, sol61, astra62, sol62, astra63])(
     'keeps tools and cache options while removing the logprob include for %s',
     async (model) => {
       const include = [logprobs, encrypted];
@@ -419,6 +469,7 @@ describe('GPT-6 model selection', () => {
   it.each([
     [sol61, 0.553175, 1.101354],
     [astra62, 2.2127, 4.405416],
+    [astra63, 2.2127, 4.405416],
     [sol62, 0.553175, 1.101354],
   ] as const)(
     'applies the %s limits and prices to a prompt override',

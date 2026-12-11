@@ -142,7 +142,8 @@ Choose a model you can access, then test it with representative inputs. [OpenAI'
 | `gpt-6.1-sol`   | Complex coding, computer use, and professional work |
 | `gpt-6-astra`   | Complex reasoning and coding                        |
 | `gpt-6.2-sol`   | Everyday coding and agent workflows                 |
-| `gpt-6.2-astra` | The most demanding reasoning and coding tasks       |
+| `gpt-6.2-astra` | Complex reasoning and coding with Pro or Ultrafast  |
+| `gpt-6.3-astra` | Coding, visual design, research, and audio analysis |
 
 Check [OpenAI pricing](https://developers.openai.com/api/docs/pricing) before a large run. Model access and API billing belong to your OpenAI account.
 
@@ -217,6 +218,21 @@ For an Azure OpenAI deployment, set `config.apiBaseUrl` to `https://YOUR-RESOURC
 For hosted deployments, configure the deployment or model ID from [Azure Foundry](./azure.md#azure-responses-api) or [Amazon Bedrock](./aws-bedrock.md). For a gateway, use the model ID and credentials described in the [OpenRouter](./openrouter.md), [Vercel AI Gateway](./vercel.md), or [LiteLLM](./litellm.md) guide.
 
 Both models can also power an [Agents SDK evaluation](./openai-agents.md), a [hosted Agents API session](./openai-agents-api.md), a [Codex SDK thread](./openai-codex-sdk.md), or a [Codex App Server turn](./openai-codex-app-server.md).
+
+### GPT-6.3 Astra
+
+Use `openai:gpt-6.3-astra` for Responses, including tools, or `openai:chat:gpt-6.3-astra` for Chat Completions without tools. Both accept `low`, `medium`, `high`, `xhigh`, and `max` reasoning effort. When [migrating from GPT-6.2 Astra](https://developers.openai.com/api/docs/guides/latest-model/gpt-6.3-astra), remove `reasoning.mode: pro` and replace `service_tier: ultrafast` with `fast` or omit it for the default tier.
+
+```yaml
+providers:
+  - id: openai:gpt-6.3-astra
+    config:
+      reasoning:
+        effort: high
+      max_output_tokens: 8192
+```
+
+For [persistent reasoning](https://developers.openai.com/api/docs/guides/persistent-reasoning), omit fixed effort, set `reasoning.experimental.persistent.deadline` to `24h`, and include `{ type: clock }` in `config.tools`. For [video analysis](https://developers.openai.com/api/docs/guides/tools-video-understanding), pair the hosted `{ type: video_read, execution: server }` tool with an `input_video_reference` content block that specifies `execution: server` and the uploaded video's `file_id`.
 
 ### Fine-tuned models {#fine-tuned-and-legacy-completion-models}
 
@@ -963,6 +979,8 @@ For a masked edit, use `mask` in place of `markup`. Edits return PNG, JPEG, or W
 Choose the route for your task: `openai:chat:gpt-audio-1.5` for audio input or output in a chat request, [text to speech](#text-to-speech) for reading supplied text aloud, or [Realtime](#realtime-api-models) for conversational sessions. The Responses provider does not support this audio-chat format.
 
 ### Using audio inputs
+
+With `openai:gpt-6.3-astra`, add `{ "type": "input_audio", "file_id": "file-abc123" }` to the user message’s `content` array. The Responses API also accepts an `audio_url` containing a base64 data URL. See [OpenAI’s audio guide](https://developers.openai.com/api/docs/guides/audio-understanding).
 
 Chat audio inputs use base64-encoded WAV or MP3 data:
 
