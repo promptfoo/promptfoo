@@ -1,1 +1,4 @@
 bert-score>=0.3.13,<0.4
+# bert-score allows older releases with vulnerable checkpoint loaders.
+torch>=2.13.0,<3
+transformers>=5.10.4,<6

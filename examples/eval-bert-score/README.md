@@ -16,10 +16,10 @@ python3 -m venv venv
 source venv/bin/activate
 ```
 
-BERTScore installs its own Torch and Transformers dependencies. If you only need CPU inference, install the CPU build of Torch before the requirements:
+The requirements set minimum versions for Torch and Transformers. For CPU-only inference, install the CPU build of Torch first:
 
 ```sh
-python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+python -m pip install 'torch>=2.13.0,<3' --index-url https://download.pytorch.org/whl/cpu
 ```
 
 Then install the example and configure its model provider:
@@ -29,7 +29,7 @@ python -m pip install -r requirements.txt
 export OPENAI_API_KEY=your-api-key
 ```
 
-The first evaluation downloads the default English `roberta-large` model (about 1.4 GB). Allow enough disk space and memory. You can also set `PROMPTFOO_PYTHON` to the absolute path of `venv/bin/python` instead of keeping the environment active.
+The first evaluation downloads the default English `roberta-large` model (about 1.4 GB) from Hugging Face. Only use trusted model weights and keep the model cache private. Allow enough disk space and memory. You can also set `PROMPTFOO_PYTHON` to the absolute path of `venv/bin/python` instead of keeping the environment active.
 
 ## Run the examples
 
