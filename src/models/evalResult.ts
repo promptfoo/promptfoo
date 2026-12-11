@@ -229,6 +229,22 @@ export default class EvalResult {
     return results.map((result) => new EvalResult({ ...result, persisted: true }));
   }
 
+  /** Only the identifiers needed to scope retries and clean up replaced errors. */
+  static async getErrorIndexRows(evalId: string) {
+    const db = await getDb();
+    const { id, testIdx, promptIdx } = evalResultsTable;
+    return db
+      .select({ id, testIdx, promptIdx })
+      .from(evalResultsTable)
+      .where(
+        and(
+          eq(evalResultsTable.evalId, evalId),
+          eq(evalResultsTable.failureReason, ResultFailureReason.ERROR),
+        ),
+      )
+      .all();
+  }
+
   /**
    * Returns a set of completed (testIdx,promptIdx) pairs for a given eval.
    * Key format: `${testIdx}:${promptIdx}`
@@ -422,7 +438,7 @@ export default class EvalResult {
     invalidateEvaluationCache(this.evalId);
   }
 
-  toEvaluateResult(stripFlags = getStripFlags()): EvaluateResult {
+  toEvaluateResult(stripFlags = getStripFlags(), { forExport = false } = {}): EvaluateResult {
     const {
       shouldStripPromptText,
       shouldStripResponseOutput,
@@ -431,18 +447,23 @@ export default class EvalResult {
       shouldStripMetadata,
     } = stripFlags;
 
-    const response = projectProviderResponse(this.response, {
+    const row = projectResultSchemas({
+      error: this.error,
+      testCase: this.testCase,
+      gradingResult: this.gradingResult,
+      response: this.response,
+      metadata: this.metadata,
+    });
+    // In-memory results bypass DB redaction. Keep original headers for runtime hooks,
+    // but redact the response and its metadata copies together before projecting output.
+    const fields = forExport && !this.persisted ? redactSensitiveResultFieldsForDb(row) : row;
+    const response = projectProviderResponse(fields.response, {
       stripMetadata: shouldStripMetadata,
       stripOutput: shouldStripResponseOutput,
     });
 
     const prompt = projectPrompt(this.prompt, shouldStripPromptText);
 
-    const row = projectResultSchemas({
-      error: this.error,
-      testCase: this.testCase,
-      gradingResult: this.gradingResult,
-    });
     const testCase = projectTestCase(row.testCase, {
       stripMetadata: shouldStripMetadata,
       stripVars: shouldStripTestVars,
@@ -471,7 +492,7 @@ export default class EvalResult {
       error: row.error || undefined,
       gradingResult: shouldStripGradingResult
         ? null
-        : projectGradingResult(row.gradingResult, shouldStripPromptText),
+        : projectGradingResult(fields.gradingResult, shouldStripPromptText),
       id: this.id,
       latencyMs: this.latencyMs,
       namedScores: this.namedScores,
@@ -495,9 +516,9 @@ export default class EvalResult {
       metadata: shouldStripMetadata
         ? {}
         : projectOutputMetadata(
-            this.metadata,
+            fields.metadata,
             shouldStripResponseOutput,
-            this.response?.metadata,
+            fields.response?.metadata,
             this.testCase.metadata,
           ),
       failureReason: this.failureReason,

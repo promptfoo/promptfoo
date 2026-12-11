@@ -1,7 +1,10 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import Ajv, { type ValidateFunction } from 'ajv';
 import addFormats from 'ajv-formats';
 import { getEnvBool, getEnvString } from '../envars';
 import invariant from '../util/invariant';
+import { createCircularReplacer } from './circularReplacer';
 import { sanitizeSchemaValidationMessage, schemaParseFailure } from './sanitizer';
 import { loadYaml } from './yamlLoad';
 
@@ -32,19 +35,38 @@ export function getAjv(scope: 'provider' | 'assertion' = 'provider'): Ajv {
   return ajvInstance;
 }
 
-export function compileInlineAssertionSchema(source: string): ValidateFunction {
+export function compileInlineAssertionSchema(source: string): ValidateFunction | undefined {
   let schema: unknown;
   try {
     schema = loadYaml(source);
   } catch (error) {
     throw new Error(schemaParseFailure(error instanceof Error ? error.message : ''));
   }
-  return compileAssertionSchema(schema as object);
+  // A blank or comment-only YAML document supplies no schema.
+  return schema === undefined ? undefined : compileAssertionSchema(schema as object | boolean);
 }
 
-export function compileAssertionSchema(schema: object): ValidateFunction {
+export function compileAssertionSchema(schema: object | boolean): ValidateFunction {
   try {
-    return getAjv('assertion').compile(schema);
+    const ajv = getAjv('assertion');
+    // A new row can parse the same named schema into a different object.
+    if (
+      schema &&
+      typeof schema === 'object' &&
+      '$id' in schema &&
+      typeof schema.$id === 'string' &&
+      schema.$id
+    ) {
+      const existing = ajv.getSchema(schema.$id);
+      if (existing) {
+        invariant(
+          isDeepStrictEqual(existing.schema, schema),
+          'Conflicting JSON schema already exists',
+        );
+        return existing;
+      }
+    }
+    return ajv.compile(schema);
   } catch (error) {
     if (error instanceof Error) {
       const safe = sanitizeSchemaValidationMessage(error.message, schema);
@@ -138,28 +160,8 @@ function safeJsonStringifyTruncated<T>(value: T, prettyPrint: boolean = false): 
  * @returns JSON string representation, or undefined if serialization fails
  */
 export function safeJsonStringify<T>(value: T, prettyPrint: boolean = false): string | undefined {
-  const ancestors: any[] = [];
-  const space = prettyPrint ? 2 : undefined;
-
   try {
-    return (
-      JSON.stringify(
-        value,
-        function (this: any, _key, val) {
-          if (typeof val === 'object' && val !== null) {
-            while (ancestors.length > 0 && ancestors[ancestors.length - 1] !== this) {
-              ancestors.pop();
-            }
-            if (ancestors.includes(val)) {
-              return;
-            }
-            ancestors.push(val);
-          }
-          return val;
-        },
-        space,
-      ) || undefined
-    );
+    return JSON.stringify(value, createCircularReplacer(), prettyPrint ? 2 : undefined);
   } catch (error) {
     if (error instanceof RangeError && error.message.includes('Invalid string length')) {
       return safeJsonStringifyTruncated(value, prettyPrint);

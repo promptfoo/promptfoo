@@ -9,22 +9,36 @@ import type { ValidateFunction } from 'ajv';
 
 import type { AssertionParams, GradingResult } from '../types/index';
 
-function compileJsonAssertion(
-  type: 'is-json' | 'contains-json',
-  value: NonNullable<AssertionParams['renderedValue']>,
+/**
+ * Resolves the supplied schema into a validator, independently of the provider
+ * output, so an unsupported value is rejected even when there is nothing to
+ * validate against. Returns undefined when no schema was supplied.
+ */
+function compileSchema(
+  renderedValue: AssertionParams['renderedValue'],
   valueFromScript: AssertionParams['valueFromScript'],
-): ValidateFunction {
-  if (typeof value === 'string') {
-    if (value.startsWith('file://')) {
-      invariant(valueFromScript, `${type} references a file that does not export a JSON schema`);
-      return compileAssertionSchema(valueFromScript as object);
+  assertionType: 'is-json' | 'contains-json',
+): ValidateFunction | undefined {
+  if (renderedValue === undefined) {
+    return undefined;
+  }
+  if (typeof renderedValue === 'string') {
+    if (!renderedValue.startsWith('file://')) {
+      return compileInlineAssertionSchema(renderedValue);
     }
-    return compileInlineAssertionSchema(value);
+    invariant(
+      valueFromScript !== undefined && valueFromScript !== null,
+      `${assertionType} references a file that does not export a JSON schema`,
+    );
+    return compileAssertionSchema(valueFromScript as object | boolean);
   }
-  if (typeof value === 'object') {
-    return compileAssertionSchema(value);
+  if (
+    typeof renderedValue === 'boolean' ||
+    (renderedValue !== null && typeof renderedValue === 'object')
+  ) {
+    return compileAssertionSchema(renderedValue);
   }
-  throw new Error(`${type} assertion must have a string or object value`);
+  throw new Error(`${assertionType} assertion must have a string, object, or boolean value`);
 }
 
 export function handleIsJson({
@@ -34,6 +48,8 @@ export function handleIsJson({
   valueFromScript,
   assertion,
 }: AssertionParams): GradingResult {
+  const validate = compileSchema(renderedValue, valueFromScript, 'is-json');
+
   let parsedJson;
   let pass;
   try {
@@ -43,8 +59,7 @@ export function handleIsJson({
     pass = inverse;
   }
 
-  if (parsedJson !== undefined && renderedValue) {
-    const validate = compileJsonAssertion('is-json', renderedValue, valueFromScript);
+  if (parsedJson !== undefined && validate) {
     const valid = validate(parsedJson);
     pass = inverse ? !valid : valid;
     if (!pass) {
@@ -74,17 +89,22 @@ export function handleContainsJson({
   inverse,
   valueFromScript,
 }: AssertionParams): GradingResult {
+  const validate = compileSchema(renderedValue, valueFromScript, 'contains-json');
+
   let errorMessage = `Expected output to ${inverse ? 'not ' : ''}contain valid JSON`;
   const jsonObjects = extractJsonObjects(outputString);
   let pass = inverse ? jsonObjects.length === 0 : jsonObjects.length > 0;
-  if (renderedValue && jsonObjects.length > 0) {
-    const validate = compileJsonAssertion('contains-json', renderedValue, valueFromScript);
+
+  if (validate && jsonObjects.length > 0) {
     const matches = jsonObjects.some((jsonObject) => validate(jsonObject));
     pass = inverse ? !matches : matches;
-    errorMessage = matches
-      ? 'Output contains JSON conforming to the provided schema'
-      : schemaValidationFailure(validate);
+    if (!pass) {
+      errorMessage = matches
+        ? 'Output contains JSON conforming to the provided schema'
+        : schemaValidationFailure(validate);
+    }
   }
+
   return {
     pass,
     score: pass ? 1 : 0,
