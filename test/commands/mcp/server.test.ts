@@ -1,6 +1,11 @@
+import { Server } from 'node:http';
+
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest';
+import { startHttpMcpServer, startStdioMcpServer } from '../../../src/commands/mcp/server';
+import logger from '../../../src/logger';
 import telemetry from '../../../src/telemetry';
-import { mockProcessEnv } from '../../util/utils';
+import { createDeferred, mockProcessEnv } from '../../util/utils';
 import { mcpSession } from './session';
 
 import type { ToolMetadata } from '../../../src/commands/mcp/lib/toolRegistry';
@@ -75,5 +80,82 @@ describe('MCP discovery', () => {
     }
     vi.setSystemTime(new Date('2026-01-01T00:00:01.000Z'));
     expect((await docs()).lastUpdated).toBe('2026-01-01T00:00:01.000Z');
+  });
+});
+
+describe('MCP shutdown', () => {
+  beforeEach(() => mockProcessEnv({ MCP_TRANSPORT: undefined }));
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    ['http', 'SIGINT'],
+    ['http', 'SIGTERM'],
+    ['stdio', 'SIGINT'],
+    ['stdio', 'SIGTERM'],
+    ['stdio', 'end'],
+  ] as const)('removes only owned %s listeners before closing on %s', async (transport, event) => {
+    const closing = createDeferred<void>();
+    vi.spyOn(telemetry, 'record').mockImplementation(() => {});
+    vi.spyOn(McpServer.prototype, 'connect').mockResolvedValue(undefined);
+    const close = vi.spyOn(McpServer.prototype, 'close').mockReturnValue(closing.promise);
+    vi.spyOn(Server.prototype, 'listen').mockReturnThis();
+    vi.spyOn(Server.prototype, 'close').mockImplementation(function (this: Server, callback) {
+      callback?.();
+      return this;
+    });
+    const logging = logger.transports.map((t) => ({ t, silent: t.silent }));
+    const unrelated = vi.fn();
+    process.on('SIGINT', unrelated);
+    process.on('SIGTERM', unrelated);
+    process.stdin.on('end', unrelated);
+    const listeners = () => ({
+      SIGINT: process.listeners('SIGINT'),
+      SIGTERM: process.listeners('SIGTERM'),
+      end: process.stdin.listeners('end'),
+    });
+    const before = listeners();
+    let shutdown: (() => void) | undefined;
+    const running = transport === 'http' ? startHttpMcpServer(3100) : startStdioMcpServer();
+    try {
+      await vi.waitFor(() =>
+        expect(process.listeners('SIGINT')).toHaveLength(before.SIGINT.length + 1),
+      );
+      const current = listeners();
+      shutdown = current.SIGINT.find((handler) => !before.SIGINT.includes(handler)) as
+        | (() => void)
+        | undefined;
+      assert(shutdown);
+      expect(current.SIGTERM).toContain(shutdown);
+      expect(current.end.includes(shutdown)).toBe(transport === 'stdio');
+      const owned = current[event].filter(
+        (handler) => !before[event].some((old) => old === handler),
+      );
+      expect(owned).toEqual([shutdown]);
+      const trigger = owned[0] as () => void;
+      trigger();
+      expect(listeners()).toEqual(before);
+      shutdown();
+      expect(close).toHaveBeenCalledOnce();
+      expect(unrelated).not.toHaveBeenCalled();
+    } finally {
+      closing.resolve();
+      if (shutdown) {
+        if (!close.mock.calls.length) {
+          shutdown();
+        }
+        process.removeListener('SIGINT', shutdown);
+        process.removeListener('SIGTERM', shutdown);
+        process.stdin.removeListener('end', shutdown);
+      }
+      process.removeListener('SIGINT', unrelated);
+      process.removeListener('SIGTERM', unrelated);
+      process.stdin.removeListener('end', unrelated);
+      for (const { t, silent } of logging) {
+        t.silent = silent;
+      }
+      await running;
+    }
   });
 });
