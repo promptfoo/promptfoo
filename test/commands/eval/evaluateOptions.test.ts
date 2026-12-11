@@ -7,6 +7,7 @@ import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from
 import { enableCache, isCacheEnabled } from '../../../src/cache';
 import { evalCommand } from '../../../src/commands/eval';
 import logger from '../../../src/logger';
+import { addCommonOptionsRecursively } from '../../../src/mainUtils';
 import { runDbMigrations } from '../../../src/migrate';
 import Eval from '../../../src/models/eval';
 import * as evalModule from '../../../src/node/doEval';
@@ -295,6 +296,53 @@ it('only persists results and renders a table when requested', async () => {
   const ephemeral = await run({ tests }, { write: false, table: true });
   expect(await Eval.findById(ephemeral.id)).toBeFalsy();
   expect(info).toHaveBeenCalledWith(expect.stringMatching(/Alice[\s\S]*Hello Bob/));
+});
+
+it.each([
+  { flags: [], expected: 41 },
+  { flags: ['--env-file'], expected: undefined },
+  { flags: ['--env-file='], expected: 41 },
+  { flags: ['--delay', '0'], configured: 23, expected: undefined },
+  { flags: ['--delay', '17'], configured: 23, expected: 17 },
+  { flags: [], configured: 23, expected: 23 },
+  { flags: [], configured: 0, expected: undefined },
+  { flags: [], configured: 23, command: 13, expected: 13 },
+  { flags: [], configured: 23, nested: true, expected: undefined },
+])('resolves the delay from the selected eval inputs (%j)', async (scenario) => {
+  const { configured, command, expected, nested } = scenario;
+  vi.stubEnv('PROMPTFOO_DELAY_MS', undefined);
+  const envPath = file('configured.env', 'PROMPTFOO_DELAY_MS=41\n');
+  const config = file(
+    'selected-delay.yaml',
+    JSON.stringify({
+      ...base,
+      tests: [tests[0]],
+      commandLineOptions: { envPath, delay: command },
+      evaluateOptions: { delay: configured, maxConcurrency: 4 },
+    }),
+  );
+  const evaluate = vi.spyOn(evalModule, 'doEval');
+  const program = new Command();
+  evalCommand(nested ? program.command('group') : program, {}, undefined);
+  addCommonOptionsRecursively(program);
+  const flags = [...scenario.flags];
+  if (flags.includes('--env-file')) {
+    flags.push(file('selected.env', 'PROMPTFOO_DELAY_MS=0\n'));
+  }
+  const action = nested ? ['group', 'eval'] : ['eval'];
+  await program.parseAsync(
+    [...action, '-c', config, '--no-table', '--no-write', '--no-cache', ...flags],
+    {
+      from: 'user',
+    },
+  );
+  expect(evaluate).toHaveBeenCalledOnce();
+  const result = await evaluate.mock.results[0].value;
+  expect(result.runtimeOptions).toMatchObject({
+    delay: expected,
+    maxConcurrency: expected ? 1 : 4,
+  });
+  expect(await outputs(result)).toEqual(['Hello Alice']);
 });
 
 it.each([
