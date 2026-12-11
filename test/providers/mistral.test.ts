@@ -8,6 +8,7 @@ import {
   MistralChatCompletionProvider,
   MistralEmbeddingProvider,
 } from '../../src/providers/mistral';
+import { isProviderResponseRateLimited } from '../../src/scheduler/types';
 import { withFetchRetryContext } from '../../src/util/fetch/retryContext';
 import { createChatCompletion } from '../factories/literalFixtures';
 import { mockProcessEnv } from '../util/utils';
@@ -33,7 +34,9 @@ async function expectDefaultRequest(path: string, body: object) {
   expect(sent.method).toBe('POST');
   expect(sent.headers.get('authorization')).toBe('Bearer ' + apiKey);
   expect(sent.headers.get('content-type')).toBe('application/json');
-  expect(await sent.json()).toMatchObject(body);
+  const payload = await sent.json();
+  expect(payload).toMatchObject(body);
+  return payload;
 }
 
 beforeEach(() => mockProcessEnv({ MISTRAL_API_KEY: apiKey }));
@@ -178,6 +181,14 @@ describe('Mistral chat', () => {
     ['mistral-code-agent-latest', 0.00136],
     // Z.ai GLM 5.3 hosted by Mistral: $1.40/$4.40
     ['zai-glm-5-3', 0.0032],
+    ['zai-glm-5', 0.0032],
+    ['zai-glm-latest', 0.0032],
+    ['zai-glm-5-3-flash', 0.00036],
+    ['deepseek-v4-1-flash-1017', 0.00084],
+    ['mistral-large-4', 0.00154],
+    ['mistral-large-4-0', 0.00154],
+    ['mistral-large-latest', 0.00154],
+    ['mistral-large-2512', 0.0011],
   ])('tracks catalog pricing for %s', async (model, expected, prompt, completion) => {
     expect(await quote(model, prompt, completion)).toBeCloseTo(expected, 9);
   });
@@ -189,7 +200,308 @@ describe('Mistral chat', () => {
       9,
     );
     expect(await quote('mistral-large-2512')).toBeCloseTo(0.0011, 9);
-    expect(await quote(latest)).toBeCloseTo(0.0011, 9);
+    expect(await quote(latest)).toBeCloseTo(0.00154, 9);
+  });
+
+  const replyWithPromptCache = (cachedTokens: unknown, promptTokens = 1000) =>
+    reply({
+      choices: [{ message: { content: 'ok' } }],
+      usage: {
+        prompt_tokens: promptTokens,
+        completion_tokens: 100,
+        total_tokens: promptTokens + 100,
+        prompt_tokens_details: { cached_tokens: cachedTokens },
+      },
+    });
+
+  it.each([
+    // [model, expected cost for 1000 prompt tokens (640 cached) and 100 completion tokens]
+    // Mistral Large 4: 360 * $0.70 + 640 * $0.07 + 100 * $2.10 per 1M
+    ['mistral-large-latest', 0.0005068],
+    // GLM 5.3 Flash lists $0.03 cached (20%): 360 * $0.15 + 640 * $0.03 + 100 * $0.50 per 1M
+    ['zai-glm-5-3-flash', 0.0001232],
+    // DeepSeek V4.1 Flash lists $0.007 cached: 360 * $0.30 + 640 * $0.007 + 100 * $1.20 per 1M
+    ['deepseek-v4-1-flash-1017', 0.00023248],
+    // No listed cached rate, so 10% of input: 360 * $1.50 + 640 * $0.15 + 100 * $7.50 per 1M
+    ['mistral-medium-3-5', 0.001386],
+  ])('bills prompt-cache hits at the cached-input rate for %s', async (model, expectedCost) => {
+    const cacheProvider = new MistralChatCompletionProvider(model);
+    replyWithPromptCache(640);
+
+    const result = await cacheProvider.callApi('Test prompt cache billing');
+
+    expect(result.cost).toBeCloseTo(expectedCost, 10);
+    expect(result.cached).toBe(false);
+    expect(result.tokenUsage).toEqual({
+      total: 1100,
+      prompt: 1000,
+      completion: 100,
+      numRequests: 1,
+      completionDetails: { cacheReadInputTokens: 640 },
+    });
+  });
+
+  it.each([
+    // cacheReadCost overrides the cached rate: 360 * $0.70 + 640 * $0.50 + 100 * $2.10 per 1M
+    [{ cacheReadCost: 0.5 / 1e6 }, 0.000782],
+    // An input-price override also prices cached tokens: 1000 * $1 + 100 * $2.10 per 1M
+    [{ inputCost: 1 / 1e6 }, 0.00121],
+    [{ cost: 0 }, 0],
+  ])('applies price overrides to prompt-cache hits: %o', async (overrides, expectedCost) => {
+    const cacheProvider = new MistralChatCompletionProvider('mistral-large-4', {
+      config: overrides,
+    });
+    replyWithPromptCache(640);
+
+    const result = await cacheProvider.callApi('Test prompt cache overrides');
+
+    expect(result.cost).toBeCloseTo(expectedCost, 10);
+  });
+
+  it('caps cached prompt tokens at the reported prompt tokens', async () => {
+    const cacheProvider = new MistralChatCompletionProvider('mistral-large-4');
+    replyWithPromptCache(5000, 128);
+
+    const result = await cacheProvider.callApi('Test prompt cache clamp');
+
+    // 128 * $0.07 + 100 * $2.10 per 1M
+    expect(result.cost).toBeCloseTo(0.00021896, 10);
+    expect(result.tokenUsage).toMatchObject({
+      prompt: 128,
+      completionDetails: { cacheReadInputTokens: 128 },
+    });
+  });
+
+  it.each([0, -64, 1.5, '640', null])(
+    'bills all prompt tokens at the input rate when cached_tokens is %s',
+    async (cachedTokens) => {
+      const cacheProvider = new MistralChatCompletionProvider('mistral-large-4');
+      replyWithPromptCache(cachedTokens);
+
+      const result = await cacheProvider.callApi('Test invalid prompt cache usage');
+
+      // 1000 * $0.70 + 100 * $2.10 per 1M
+      expect(result.cost).toBeCloseTo(0.00091, 10);
+      expect(result.tokenUsage).not.toHaveProperty('completionDetails');
+    },
+  );
+
+  it.each([
+    'mistral-large-4',
+    'mistral-large-4-0',
+    'mistral-large-latest',
+    'zai-glm-5-3',
+    'zai-glm-5-3-flash',
+  ])('omits the default max_tokens cap for always-reasoning model %s', async (model) => {
+    const reasoningProvider = new MistralChatCompletionProvider(model, {
+      config: { reasoning_effort: 'low' },
+    });
+    reply(createChatCompletion('ok'));
+
+    await reasoningProvider.callApi('Test prompt');
+
+    const body = await request().json();
+    expect(body).not.toHaveProperty('max_tokens');
+    expect(body).toMatchObject({ model, reasoning_effort: 'low', top_p: 1 });
+  });
+
+  it.each([
+    'mistral-large-2512',
+    'mistral-small-latest',
+    'mistral-medium-3-5',
+    'deepseek-v4-1-flash-1017',
+  ])('keeps the default 1024 max_tokens cap for %s', async (model) => {
+    const defaultProvider = new MistralChatCompletionProvider(model);
+    reply(createChatCompletion('ok'));
+
+    await defaultProvider.callApi('Test prompt');
+
+    const body = await request().json();
+    expect(body.max_tokens).toBe(1024);
+  });
+
+  it('sends an explicit max_tokens and Large 4 reasoning effort', async () => {
+    const largeProvider = new MistralChatCompletionProvider('mistral-large-4', {
+      config: { max_tokens: 8000, reasoning_effort: 'medium' },
+    });
+    reply({
+      choices: [
+        {
+          message: {
+            content: [
+              { type: 'thinking', thinking: [{ type: 'text', text: 'Working it out' }] },
+              { type: 'text', text: '391' },
+            ],
+          },
+        },
+      ],
+      usage: { total_tokens: 1000, prompt_tokens: 400, completion_tokens: 600 },
+    });
+
+    const result = await largeProvider.callApi('What is 17 * 23?');
+
+    const body = await request().json();
+    expect(body).toMatchObject({ max_tokens: 8000, reasoning_effort: 'medium' });
+    expect(result).toMatchObject({ output: '391', cost: expect.closeTo(0.00154, 8) });
+  });
+
+  function fail(status: number, statusText: string, data: unknown) {
+    http.mockResolvedValueOnce(Response.json(data, { status, statusText }));
+  }
+
+  it('includes the HTTP status and message for an unsupported reasoning effort', async () => {
+    const provider = new MistralChatCompletionProvider('mistral-large-4', {
+      config: { reasoning_effort: 'none' },
+    });
+    fail(400, 'Bad Request', {
+      object: 'error',
+      message: 'reasoning_effort none is not supported for this model',
+      type: 'invalid_request_invalid_args',
+      param: null,
+      code: '3051',
+      raw_status_code: 400,
+    });
+    expect(await provider.callApi('Test prompt')).toEqual({
+      error:
+        'Mistral API error 400 Bad Request: reasoning_effort none is not supported for this model (invalid_request_invalid_args, code 3051)',
+      metadata: { http: { status: 400, statusText: 'Bad Request' } },
+    });
+  });
+
+  it.each([
+    [
+      401,
+      'Unauthorized',
+      { detail: 'Invalid API Key' },
+      'Mistral API error 401 Unauthorized: Invalid API Key',
+    ],
+    [
+      422,
+      'Unprocessable Entity',
+      {
+        detail: [
+          {
+            type: 'missing',
+            loc: ['body', 'messages'],
+            msg: 'Field required',
+            input: { model: 'mistral-large-4' },
+          },
+          {
+            type: 'extra_forbidden',
+            loc: ['body', 'store'],
+            msg: 'Extra inputs are not permitted',
+            input: 'secret-value',
+          },
+        ],
+      },
+      'Mistral API error 422 Unprocessable Entity: body.messages: Field required; body.store: Extra inputs are not permitted',
+    ],
+    [
+      429,
+      'Too Many Requests',
+      {
+        object: 'error',
+        message: 'Rate limit exceeded',
+        type: 'rate_limited',
+        param: null,
+        code: '1300',
+        raw_status_code: 429,
+      },
+      'Mistral API error 429 Too Many Requests: Rate limit exceeded (rate_limited, code 1300)',
+    ],
+    [
+      400,
+      'Bad Request',
+      {
+        error: {
+          message: 'Invalid model: mistral-9.99-fakemodel',
+          type: 'invalid_model',
+          code: 1500,
+        },
+      },
+      'Mistral API error 400 Bad Request: Invalid model: mistral-9.99-fakemodel (invalid_model, code 1500)',
+    ],
+    [503, 'Service Unavailable', {}, 'Mistral API error 503 Service Unavailable'],
+  ])(
+    'surfaces HTTP %i errors with Mistral error details',
+    async (status, statusText, data, error) => {
+      fail(status, statusText, data);
+      const result = await new MistralChatCompletionProvider('mistral-large-4').callApi('test');
+      expect(result).toEqual({
+        error,
+        metadata: {
+          http: { status, statusText },
+          ...(status === 429 && { rateLimitKind: 'rate_limit' }),
+        },
+      });
+      expect(result.error).not.toContain('secret-value');
+    },
+  );
+
+  it('redacts echoed keys before returning or logging a non-transient HTTP error', async () => {
+    const provider = new MistralChatCompletionProvider('mistral-large-4');
+    const debug = vi.spyOn(logger, 'debug');
+    const logError = vi.spyOn(logger, 'error');
+    for (const _ of [1, 2]) {
+      fail(401, 'Unauthorized ' + apiKey, { detail: 'Invalid API Key ' + apiKey, type: apiKey });
+    }
+    const result = await provider.callApi('First prompt');
+    await provider.callApi('Second prompt');
+    expect(result.error).toBe(
+      'Mistral API error 401 Unauthorized [REDACTED]: Invalid API Key [REDACTED]',
+    );
+    expect(result.metadata).toEqual({
+      http: { status: 401, statusText: 'Unauthorized [REDACTED]' },
+    });
+    expect(JSON.stringify(debug.mock.calls)).not.toContain(apiKey);
+    expect(logError).toHaveBeenCalledTimes(1);
+    expect(logError).toHaveBeenCalledWith(result.error);
+  });
+
+  it('does not log retryable or request-specific HTTP errors at error level', async () => {
+    const logError = vi.spyOn(logger, 'error');
+    fail(429, 'Too Many Requests', {
+      object: 'error',
+      message: 'Rate limit exceeded',
+      code: '1300',
+    });
+    fail(400, 'Bad Request', { object: 'error', message: 'Invalid model', code: '1500' });
+    const provider = new MistralChatCompletionProvider('mistral-large-4');
+    await provider.callApi('First prompt');
+    await provider.callApi('Second prompt');
+    expect(logError).not.toHaveBeenCalled();
+  });
+
+  it('marks Mistral capacity 429s as retryable rate limits', async () => {
+    fail(429, 'Too Many Requests', {
+      object: 'error',
+      message: 'Not enough capacity available for this request, please retry later.',
+      type: 'service_tier_capacity_exceeded',
+      param: null,
+      code: '3505',
+      raw_status_code: 429,
+    });
+    const result = await new MistralChatCompletionProvider('mistral-large-4').callApi('test');
+    expect(isProviderResponseRateLimited(result, undefined)).toBe(true);
+  });
+
+  it('keeps a hard quota non-retryable when the transport throws', async () => {
+    fail(429, 'Too Many Requests', {
+      error: { code: 'insufficient_quota', message: 'Quota exhausted' },
+    });
+    const result = await new MistralChatCompletionProvider('mistral-large-4').callApi('test');
+    expect(result.metadata?.rateLimitKind).toBe('quota');
+    expect(isProviderResponseRateLimited(result, undefined)).toBe(false);
+    expect(http).toHaveBeenCalledOnce();
+  });
+
+  it('does not cache HTTP error responses', async () => {
+    const write = vi.spyOn(getCache(), 'set');
+    fail(401, 'Unauthorized', { detail: 'Invalid API Key' });
+    const provider = new MistralChatCompletionProvider('mistral-large-4');
+    const result = await withCacheEnabled(true, () => provider.callApi('test'));
+    expect(result.error).toBe('Mistral API error 401 Unauthorized: Invalid API Key');
+    expect(write).not.toHaveBeenCalled();
   });
 
   it.each<[string, number | undefined, number?]>([
@@ -271,7 +583,7 @@ describe('Mistral chat', () => {
       output: 'First response',
       finishReason: 'length',
       metadata: { choices },
-      cost: expect.closeTo(0.000035, 10),
+      cost: expect.closeTo(0.000049, 10),
     };
     expect(await call(2)).toMatchObject({ ...expected, cached: false });
     expect(await request().json()).toMatchObject({
@@ -339,15 +651,15 @@ describe('Mistral chat', () => {
     expect(fresh).toEqual({
       output: 'Generated secret response',
       tokenUsage: { total: 10, prompt: 3, completion: 7, numRequests: 1 },
-      cost: expect.closeTo(0.000012, 12),
+      cost: expect.closeTo(0.0000168, 12),
       cached: false,
     });
-    await expectDefaultRequest('/chat/completions', {
+    const body = await expectDefaultRequest('/chat/completions', {
       model: 'mistral-large-latest',
       messages: [{ role: 'user', content: secret }],
       top_p: 1,
-      max_tokens: 1024,
     });
+    expect(body).not.toHaveProperty('max_tokens');
     expect(await provider.callApi(secret)).toMatchObject({
       output: fresh.output,
       cost: fresh.cost,
@@ -391,17 +703,32 @@ describe('Mistral embeddings', () => {
     const provider = new MistralEmbeddingProvider();
     http.mockResolvedValueOnce(
       Response.json(
-        { message: 'Unauthorized', request_id: 'req-1' },
+        { message: 'Unauthorized ' + apiKey, request_id: 'req-1' },
         { status: 401, statusText: 'Unauthorized' },
       ),
     );
-    expect((await provider.callApi('text')).error).toContain(
-      'Mistral embeddings API error: 401 Unauthorized',
+    const response = await provider.callApi('text');
+    expect(response.error).toContain(
+      'Mistral embeddings API error: 401 Unauthorized: Unauthorized [REDACTED]',
     );
+    expect(response.error).not.toContain('No embedding found');
     http.mockRejectedValueOnce(new Error('offline'));
     await expect(provider.callEmbeddingApi('text')).rejects.toThrow('offline');
     reply(vector(embedding));
     expect((await provider.callEmbeddingApi('text')).embedding).toEqual(embedding);
+  });
+
+  it('includes validation details for rejected embedding requests', async () => {
+    http.mockResolvedValueOnce(
+      Response.json(
+        { detail: [{ type: 'missing', loc: ['body', 'input'], msg: 'Field required' }] },
+        { status: 422, statusText: 'Unprocessable Entity' },
+      ),
+    );
+    const result = await new MistralEmbeddingProvider().callApi('text');
+    expect(result.error).toContain(
+      'Mistral embeddings API error: 422 Unprocessable Entity: body.input: Field required',
+    );
   });
 
   it('replays vectors with their usage through both embedding APIs', async () => {
