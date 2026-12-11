@@ -538,6 +538,13 @@ export async function createDummyFiles(
     const choices: { name: string; value: (string | ProviderOptions)[] }[] = [
       { name: `I'll choose later`, value: defaultProviders },
       {
+        name: '[OpenAI] GPT-6.3 Astra',
+        value:
+          action === 'agent'
+            ? [{ id: 'openai:gpt-6.3-astra', config: { tools: [weatherTool] } }]
+            : ['openai:gpt-6.3-astra'],
+      },
+      {
         name: '[OpenAI] GPT-6.2 Sol and Astra',
         value:
           action === 'agent'

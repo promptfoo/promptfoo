@@ -247,6 +247,9 @@ describe('OpenAI model lifecycle', () => {
 
   it.each([
     ['gpt-6.1-terra', native, responses],
+    ['gpt-6.3-astra', native, responses],
+    ['responses:gpt-6.3-astra', native, responses],
+    ['chat:gpt-6.3-astra', native, chat],
     ['gpt-6.2-astra', native, responses],
     ['chat:gpt-6.2-astra', native, chat],
     ['gpt-6.2-sol', native, responses],
