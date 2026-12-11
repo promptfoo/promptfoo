@@ -967,6 +967,80 @@ describe('variable cells', () => {
   });
 });
 
+it('identifies result rows without inserting them into cell and rating-action navigation', async () => {
+  const withVar = { ...row, vars: ['hello'] };
+  renderTable({ head: { ...head, vars: ['prompt'] }, body: [withVar, withVar] });
+  const resultRow = document.querySelector(
+    '#results-table-container tbody tr',
+  ) as HTMLTableRowElement;
+  const [variableCell, outputCell] = Array.from(resultRow.querySelectorAll('td'));
+  const ratingAction = within(resultRow).getByRole('button', { name: 'Mark test passed' });
+  const unreadableStyleSheet = {
+    get cssRules(): CSSRuleList {
+      throw new DOMException('Stylesheet is not accessible', 'SecurityError');
+    },
+  } as CSSStyleSheet;
+  const stylesheets = [unreadableStyleSheet, ...Array.from(document.styleSheets)];
+  const styles = stylesheets.flatMap((stylesheet) => {
+    try {
+      return Array.from(stylesheet.cssRules)
+        .filter((rule): rule is CSSStyleRule => rule instanceof CSSStyleRule)
+        .map((rule) => ({
+          selector: rule.selectorText.replace(/\s*>\s*/g, '>'),
+          style: rule.style,
+        }));
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'SecurityError') {
+        return [];
+      }
+      throw error;
+    }
+  });
+  const variableCellAffordance = styles.find((rule) =>
+    rule.selector.includes('.result-row:focus-within>td.variable'),
+  );
+  const rowRailAffordance = styles.find((rule) =>
+    rule.selector.includes('.result-row:focus-within>td:first-child::after'),
+  );
+
+  expect(resultRow).toHaveClass('result-row');
+  expect(resultRow).not.toHaveAttribute('tabindex');
+  expect(resultRow).not.toHaveAttribute('role');
+  expect(variableCell).toHaveClass('variable');
+  expect(variableCell).toHaveTextContent('hello');
+  expect(variableCellAffordance?.style.getPropertyValue('background-image')).toContain(
+    'linear-gradient',
+  );
+  expect(rowRailAffordance?.style.getPropertyValue('z-index')).toBe('1');
+  expect(rowRailAffordance?.style.getPropertyValue('background-color')).toBe('hsl(var(--ring))');
+  expect(rowRailAffordance?.style.getPropertyValue('pointer-events')).toBe('none');
+
+  variableCell.focus();
+  expect(variableCell).toHaveFocus();
+  await userEvent.tab();
+  expect(outputCell).toHaveFocus();
+  await userEvent.tab();
+  expect(ratingAction).toHaveFocus();
+  within(outputCell).getByRole('button', { name: details }).focus();
+  await userEvent.tab();
+  expect(screen.getAllByRole('cell')[2]).toHaveFocus();
+  expect(resultRow).not.toHaveFocus();
+});
+
+it('preserves an output highlight when the first row cell is not a variable', () => {
+  const highlighted = {
+    ...output,
+    gradingResult: { pass: true, score: 1, reason: '', comment: '!highlight Synthetic row' },
+  };
+  renderTable({ head, body: [{ ...row, outputs: [highlighted] }] });
+  const cell = screen.getByRole('cell');
+  expect(cell).not.toHaveClass('variable');
+  expect(cell.querySelector('.cell')).toHaveProperty(
+    'style.backgroundColor',
+    'var(--cell-highlight-color)',
+  );
+});
+
 it('keeps the selected cell focused across zoom changes and its actions in tab order', async () => {
   const view = renderTable({ head, body: [row, row] });
   const [first, second] = screen.getAllByRole('cell');
