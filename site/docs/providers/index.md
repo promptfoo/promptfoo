@@ -68,7 +68,7 @@ providers:
 | [fal.ai](./fal.md)                                      | Image Generation Provider                                        | `fal:image:fal-ai/fast-sdxl`                                                                                          |
 | [Fireworks AI](./fireworks.md)                          | Various hosted models                                            | `fireworks:accounts/fireworks/models/gpt-oss-120b`                                                                    |
 | [FlexAI](./flexai.md)                                   | OpenAI-compatible chat and embedding models                      | `openai:chat:DeepSeek-V4-Flash-0731`                                                                                  |
-| [Google AI Studio](./google.md)                         | Gemini, Gemma, Live API, image and video generation              | `google:gemini-3.8-flash`, `google:gemini-nano-banana-2.1`, `google:interactions:gemini-omni-1.1-flash`               |
+| [Google AI Studio](./google.md)                         | Gemini, Gemma, Live API, image and video generation              | `google:gemini-3.8-flash`, `google:gemini-nano-banana-2.1`, `google:interactions:gemini-omni-1.2-flash`               |
 | [Gemini Decisions](./google.md#gemini-decisions-api)    | Yes/no probabilities, classifications, and ordered scores        | `google:decisions:gemini-decision-1`                                                                                  |
 | [Google Vertex AI](./vertex.md)                         | Google Cloud models, OpenAI Responses, Live API, and Veo video   | `vertex:gemini-3.8-flash`, `vertex:gpt-6-luna`                                                                        |
 | [Groq](./groq.md)                                       | High-performance inference API                                   | `groq:openai/gpt-oss-120b`                                                                                            |
@@ -205,21 +205,7 @@ To run a test against a subset of your providers, copy their IDs or labels into 
 
 ### Overriding Pricing
 
-For providers with built-in token pricing, you can override promptfoo's cost estimates in
-`config`:
-
-```yaml
-providers:
-  - id: openai:gpt-4o
-    config:
-      inputCost: 0.0000025
-      outputCost: 0.00001
-```
-
-Use `inputCost` and `outputCost` when a provider charges different prompt and completion
-rates. The legacy `cost` option remains a shared fallback that applies the same value to
-both directions. OpenAI audio-capable models also support `audioInputCost` and
-`audioOutputCost`, with `audioCost` as the shared fallback.
+To override a provider's cost estimate, set `config.inputCost` and `config.outputCost` in USD per token. Use `config.cost` for a single rate. OpenAI audio models also accept `audioInputCost` and `audioOutputCost`, with `audioCost` as the shared fallback.
 
 ## Custom Integrations
 

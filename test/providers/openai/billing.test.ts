@@ -746,7 +746,31 @@ describe('mixed cache lifetimes', () => {
     },
   );
 
-  it.each(['gpt-6.2-astra', 'gpt-6.2-sol'])(
+  it.each([
+    [272_000, 2.2132],
+    [272_001, 4.406416],
+  ])(
+    'prices GPT-6.3 Astra cache reads and both write lifetimes at %i input tokens',
+    (input_tokens, standard) => {
+      const model = 'gpt-6.3-astra';
+      const usage = {
+        ...mixedCache,
+        input_tokens,
+        input_tokens_details: {
+          ...mixedCache.input_tokens_details,
+          cache_write_tokens_details: { ttl_12h_tokens: 50 },
+        },
+      };
+      expect(catalogCost(model, usage)).toBeCloseTo(standard, 10);
+      expect(catalogCost(model, usage, { serviceTier: 'fast' })).toBeCloseTo(standard * 2, 10);
+      expect(catalogCost(model, usage, { serviceTier: 'batch' })).toBeCloseTo(standard / 2, 10);
+      expect(catalogCost(model, usage, { apiUrl: eu })).toBeCloseTo(standard * 1.1, 10);
+      expect(catalogCost(model, usage, { serviceTier: 'ultrafast' })).toBeUndefined();
+      expect(catalogCost(model, usage, { completionWindow: '2h' })).toBeCloseTo(standard * 0.7, 10);
+    },
+  );
+
+  it.each(['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.3-astra'])(
     'requires explicit prices for unpublished %s rates',
     (model) => {
       for (const options of [
@@ -865,7 +889,7 @@ it.each([
   expect(catalogCost('gpt-6.1-sol', usage, { serviceTier: 'ultrafast' })).toBeCloseTo(cost, 10);
 });
 describe('background completion windows', () => {
-  it.each(['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna'])(
+  it.each(['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna'])(
     'discounts the catalog rates and preserves custom overrides for %s',
     (model) => {
       const usage = mixedCache;

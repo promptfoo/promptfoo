@@ -47,25 +47,9 @@ Supported options vary by model. Commonly used settings include:
 - `stream`
 - `response_format` (JSON mode), `tools` / `tool_choice` (function calling)
 - `showThinking` — set to `false` to drop a thinking model's reasoning from the graded output (default `true`)
-- `cost`, `inputCost`, `outputCost`, `cacheReadCost` — Moonshot ships no built-in price table, so set these to track cost. Every override is in USD per token. Moonshot's [official pricing page](https://platform.kimi.ai/docs/pricing/chat) publishes rates in USD per 1 million tokens, so divide each published rate by `1,000,000` before configuring it. `inputCost`/`outputCost` take precedence over the flat `cost`; `cacheReadCost` prices cached prompt tokens.
+- To track costs, set `inputCost`, `outputCost`, and `cacheReadCost` in USD per token. Divide [Moonshot's per-million prices](https://platform.kimi.ai/docs/pricing/chat) by 1,000,000. The `cost` option supplies a flat fallback.
 
-For example, these illustrative per-million rates convert to per-token overrides. Check the official pricing page for the current rates for your model before using them.
-
-```yaml
-providers:
-  - id: moonshot:kimi-k3.1-pro
-    config:
-      inputCost: 0.000002 # $2.00 per 1M tokens divided by 1,000,000
-      cacheReadCost: 0.0000002 # $0.20 per 1M tokens divided by 1,000,000
-      outputCost: 0.00001 # $10.00 per 1M tokens divided by 1,000,000
-  - id: moonshot:kimi-k3
-    config:
-      inputCost: 0.000003 # $3.00 per 1M tokens divided by 1,000,000
-      cacheReadCost: 0.0000003 # $0.30 per 1M tokens divided by 1,000,000
-      outputCost: 0.000015 # $15.00 per 1M tokens divided by 1,000,000
-```
-
-These examples assume Moonshot's [default cache lifetime](https://platform.kimi.ai/docs/pricing/chat) of five minutes. Promptfoo charges cache writes at `inputCost` and reads at `cacheReadCost` (or `inputCost` if omitted). The estimate does not cover higher write rates for extended caching.
+Promptfoo estimates cache costs using Moonshot's [default cache lifetime](https://platform.kimi.ai/docs/pricing/chat) of five minutes. It prices writes as regular input and reads at `cacheReadCost` (or the input rate if omitted). The estimate does not cover higher write rates for extended caching.
 
 ## Kimi thinking models
 
