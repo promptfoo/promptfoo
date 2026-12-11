@@ -570,9 +570,11 @@ The legacy `collaboration_mode` field accepts `coding` or `plan` and forwards it
 
 Reasoning and cache-write counts are included in token details when Codex reports them. Cached input tokens are already part of the input total.
 
-Promptfoo estimates [Standard API cost](/docs/providers/openai#cost-estimates) for the requested model. The SDK does not report the resolved model. If you omit the model or Promptfoo lacks pricing or required usage data, `cost` is undefined. GPT-6.2 Astra and Sol require input, output, and cache-write counts. GPT-5.6 with a custom binary requires a positive cache-write count.
+Promptfoo estimates [Standard API cost](/docs/providers/openai#cost-estimates) for the requested model. The SDK does not report the resolved model. Promptfoo does not infer the service tier from Codex runtime settings.
 
-Codex's instructions, tool definitions, and history can make input usage much larger than the visible prompt. Estimates do not reflect ChatGPT subscription usage or infer Fast, Flex, or Batch pricing.
+If you omit the model or Promptfoo lacks pricing or required usage data, `cost` is undefined. Estimates require input and output token counts. Models with separate cache-write pricing also require a cache-write count. For GPT-5.6 with a custom binary, that count must be positive.
+
+Codex's instructions, tool definitions, and history can make input usage much larger than the visible prompt. Estimates do not reflect ChatGPT subscription usage.
 
 ## Troubleshooting
 
