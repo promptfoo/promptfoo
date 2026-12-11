@@ -1,10 +1,9 @@
-import { getEnvString, getProviderEnvString } from '../envars';
 import { renderVarsInObject } from '../util/render';
+import { resolveProviderApiKey } from './credentials';
 import { resolveProviderEnv } from './env';
 import { OpenAiChatCompletionProvider } from './openai/chat';
 import { serializeProvider } from './serialization';
 
-import type { EnvVarKey } from '../envars';
 import type { EnvOverrides } from '../types/env';
 import type {
   ApiProvider,
@@ -40,13 +39,7 @@ export class VutoProvider extends OpenAiChatCompletionProvider {
   }
 
   override getApiKey(): string | undefined {
-    const apiKeyEnvar = this.config.apiKeyEnvar as EnvVarKey | undefined;
-    return (
-      this.config.apiKey ||
-      (apiKeyEnvar
-        ? getProviderEnvString(this.env, apiKeyEnvar) || getEnvString(apiKeyEnvar)
-        : undefined)
-    );
+    return resolveProviderApiKey(this.config, this.env, ['VUTO_API_KEY']);
   }
 
   override getApiUrl(): string {

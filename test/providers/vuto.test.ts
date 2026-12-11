@@ -1,4 +1,4 @@
-import { aroundEach, beforeEach, expect, it } from 'vitest';
+import { aroundEach, beforeEach, expect, it, vi } from 'vitest';
 import { loadApiProvider } from '../../src/providers';
 import { createVutoProvider } from '../../src/providers/vuto';
 import { mockProcessEnv } from '../util/utils';
@@ -87,6 +87,103 @@ it('does not fall back to OPENAI_API_KEY when VUTO_API_KEY is unset', async () =
     await expect(provider.callApi('hello')).rejects.toThrow(/VUTO_API_KEY/);
   } finally {
     restore();
+  }
+});
+
+it('preserves explicit empty VUTO_API_KEY override over inherited host credential', async () => {
+  const providerFromTopEnv = await loadApiProvider(`vuto:${model}`, {
+    env: { VUTO_API_KEY: '' },
+  });
+  await expect(providerFromTopEnv.callApi('hello')).rejects.toThrow(/VUTO_API_KEY/);
+  expect(send).not.toHaveBeenCalled();
+
+  const providerFromOptionEnv = await loadApiProvider(`vuto:${model}`, {
+    options: { env: { VUTO_API_KEY: '' } },
+  });
+  await expect(providerFromOptionEnv.callApi('hello')).rejects.toThrow(/VUTO_API_KEY/);
+  expect(send).not.toHaveBeenCalled();
+});
+
+it.each([
+  [401, 'Unauthorized', { error: { message: 'Invalid API key.' } }, 'Invalid API key.'],
+  [
+    503,
+    'Service Unavailable',
+    { error: { message: 'Service temporarily unavailable' } },
+    'Service temporarily unavailable',
+  ],
+])(
+  'returns normalized API error metadata for HTTP %i %s responses',
+  async (status, statusText, payload, expectedDetail) => {
+    send.mockResolvedValueOnce(Response.json(payload, { status, statusText }));
+    const provider = await loadApiProvider(`vuto:${model}`, {
+      options: { config: { maxRetries: 0 } },
+    });
+    const result = await provider.callApi('ping');
+
+    expect(result.error).toContain(`API error: ${status} ${statusText}`);
+    expect(result.error).toContain(expectedDetail);
+    expect(result.metadata).toMatchObject({
+      http: {
+        status,
+        statusText,
+      },
+    });
+  },
+);
+
+it('returns structured rate-limit metadata when HTTP 429 exhausts retries', async () => {
+  send.mockResolvedValueOnce(
+    Response.json(
+      { error: { message: 'Rate limit exceeded' } },
+      { status: 429, statusText: 'Too Many Requests', headers: { 'retry-after-ms': '0' } },
+    ),
+  );
+  const provider = await loadApiProvider(`vuto:${model}`, {
+    options: { config: { maxRetries: 0 } },
+  });
+  const result = await provider.callApi('ping');
+
+  expect(result.error).toMatch(/rate limit/i);
+  expect(result.metadata).toMatchObject({
+    rateLimitKind: expect.any(String),
+    http: {
+      status: 429,
+      statusText: 'Too Many Requests',
+      headers: expect.objectContaining({ 'retry-after-ms': '0' }),
+    },
+  });
+});
+
+it('retries HTTP 429 responses and succeeds on the subsequent attempt', async () => {
+  const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
+  try {
+    send
+      .mockResolvedValueOnce(
+        Response.json(
+          { error: { message: 'Rate limit exceeded' } },
+          { status: 429, statusText: 'Too Many Requests', headers: { 'retry-after-ms': '0' } },
+        ),
+      )
+      .mockResolvedValueOnce(Response.json(answer));
+
+    const onResponseHeaders = vi.fn();
+    const provider = await loadApiProvider(`vuto:${model}`, {
+      options: { config: { maxRetries: 1 } },
+    });
+    const result = await provider.callApi('ping', undefined, { onResponseHeaders });
+
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(result).toMatchObject({
+      output: 'CWE-89',
+      tokenUsage: { total: 50, prompt: 20, completion: 30, numRequests: 1 },
+    });
+    expect(onResponseHeaders).toHaveBeenCalledWith(
+      expect.objectContaining({ 'retry-after-ms': '0' }),
+      expect.objectContaining({ status: 429 }),
+    );
+  } finally {
+    randomSpy.mockRestore();
   }
 });
 
