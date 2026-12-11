@@ -2121,6 +2121,7 @@
         "operationId": "submitEvalResultRating",
         "tags": ["Eval"],
         "summary": "Submit a rating for one result",
+        "description": "Set commentOnly to true to edit the comment while preserving the persisted grade. Include the current result pass and score.",
         "parameters": [
           {
             "schema": { "type": "string", "minLength": 1 },
@@ -2142,7 +2143,11 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "properties": { "pass": { "type": "boolean" }, "score": { "type": "number" } },
+                "properties": {
+                  "pass": { "type": "boolean" },
+                  "score": { "type": "number" },
+                  "commentOnly": { "type": "boolean" }
+                },
                 "required": ["pass", "score"],
                 "additionalProperties": {}
               }
@@ -2187,6 +2192,24 @@
           },
           "404": {
             "description": "Result or evaluation not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": { "type": "string" },
+                    "details": {},
+                    "suggestion": { "type": "string" },
+                    "success": { "type": "boolean", "enum": [false] }
+                  },
+                  "required": ["error"],
+                  "additionalProperties": {}
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Result changed while saving comment",
             "content": {
               "application/json": {
                 "schema": {

@@ -200,6 +200,139 @@ describe('manual ratings', () => {
   const rating = (record: Eval, row: EvalResult) =>
     endpoint(record) + '/results/' + row.id + '/rating';
 
+  async function annotateRepeatedResults(
+    evaluation: Eval,
+    rows: EvalResult[],
+    isOriginal: boolean,
+  ) {
+    const beforeComments = await Eval.findById(evaluation.id);
+    const metricsBeforeComments = structuredClone(beforeComments!.prompts[0].metrics);
+    for (const row of rows) {
+      const response = await api.post(rating(evaluation, row)).send({
+        ...(row.gradingResult ?? {
+          pass: row.success,
+          score: row.score,
+          reason: 'Manual result',
+        }),
+        reason: 'Stale client grading',
+        metadata: { cachedResponse: false },
+        comment: '!highlight Review this result',
+        commentOnly: true,
+      });
+      expect(response.status).toBe(200);
+    }
+    const annotated = await Eval.findById(evaluation.id);
+    expect((await annotated!.getRepeatStability())?.cachedResults).toBe(2);
+    expect(annotated!.prompts[0].metrics).toEqual(metricsBeforeComments);
+    for (const row of await EvalResult.findManyByEvalId(evaluation.id)) {
+      expect(row.gradingResult?.comment).toBe('!highlight Review this result');
+      expect(row.gradingResult?.reason).toBe(isOriginal ? 'cached grader' : 'Manual result');
+      expect(row.gradingResult?.metadata?.cachedResponse).toBe(isOriginal ? true : undefined);
+      expect(row.gradingResult).not.toHaveProperty('commentOnly');
+    }
+  }
+
+  it.each([false, true])(
+    'replaces stripped repeat cache evidence while retaining target cached=%s',
+    async (targetCached) => {
+      const config = {
+        env: { PROMPTFOO_STRIP_GRADING_RESULT: 'true', PROMPTFOO_STRIP_METADATA: 'true' },
+      };
+      const prompts = [createCompletedPrompt()];
+      const original = await Eval.create(config, prompts, { completedPrompts: prompts });
+      for (const repeatIndex of [0, 1]) {
+        await original.addResult(
+          createEvaluateResult({
+            testIdx: repeatIndex,
+            repeatIndex,
+            repeatGroupId: 'rated-repeats',
+            response: { output: 'target output', cached: targetCached },
+            gradingResult: {
+              pass: true,
+              score: 1,
+              reason: 'cached grader',
+              metadata: { cachedResponse: true },
+            },
+          }),
+        );
+      }
+      const exported = await original.toEvaluateSummary();
+      const imported = await Eval.create(config, prompts, { completedPrompts: prompts });
+      await EvalResult.createManyFromEvaluateResult(exported.results, imported.id);
+
+      const replacement = {
+        pass: true,
+        score: 1,
+        reason: 'Human replacement',
+        assertion: { type: 'human' },
+      };
+      for (const evaluation of [original, imported]) {
+        expect((await evaluation.getRepeatStability())?.cachedResults).toBe(2);
+        const rows = await EvalResult.findManyByEvalId(evaluation.id);
+        await annotateRepeatedResults(evaluation, rows, evaluation === original);
+        for (const row of rows) {
+          const response = await api.post(rating(evaluation, row)).send(replacement);
+          expect(response.status).toBe(200);
+        }
+        const reloaded = await Eval.findById(evaluation.id);
+        const summary = await reloaded!.getRepeatStability();
+        expect(summary?.cachedResults).toBe(targetCached ? 2 : 0);
+        if (targetCached) {
+          expect(summary?.groups[0].passRateConfidenceInterval).toBeUndefined();
+        } else {
+          expect(summary?.groups[0].passRateConfidenceInterval).toBeDefined();
+        }
+        for (const row of await EvalResult.findManyByEvalId(evaluation.id)) {
+          expect(row.response?.cached).toBe(targetCached);
+          expect(row.gradingResult).toEqual(replacement);
+          expect(row.repeatCached).toBeUndefined();
+        }
+      }
+    },
+  );
+
+  it('rejects grading changes marked as comment-only', async () => {
+    const evaluation = await EvalFactory.create();
+    const [row] = await EvalResult.findManyByEvalId(evaluation.id);
+    const response = await api
+      .post(rating(evaluation, row))
+      .send({ pass: !row.success, score: row.score, comment: 'note', commentOnly: true });
+    expect(response.status).toBe(400);
+    expect((await EvalResult.findById(row.id))?.success).toBe(row.success);
+  });
+
+  it.each([false, true])(
+    'does not overwrite a rating saved during a comment update (verdict changed: %s)',
+    async (verdictChanged) => {
+      const evaluation = await EvalFactory.create();
+      const [row] = await EvalResult.findManyByEvalId(evaluation.id);
+      const originalPass = row.success;
+      const newGrade = {
+        pass: verdictChanged ? !originalPass : originalPass,
+        score: row.score,
+        reason: 'Concurrent rating',
+      };
+      const findEval = Eval.findById.bind(Eval);
+      vi.spyOn(Eval, 'findById').mockImplementationOnce(async (id) => {
+        row.success = newGrade.pass;
+        row.gradingResult = newGrade;
+        await row.save();
+        return findEval(id);
+      });
+
+      const response = await api
+        .post(rating(evaluation, row))
+        .send({ pass: originalPass, score: row.score, comment: 'note', commentOnly: true });
+
+      expect(response.status).toBe(verdictChanged ? 409 : 200);
+      const reloaded = await EvalResult.findById(row.id);
+      expect(reloaded?.success).toBe(newGrade.pass);
+      expect(reloaded?.gradingResult).toEqual(
+        verdictChanged ? newGrade : { ...newGrade, comment: 'note' },
+      );
+    },
+  );
+
   it('rejects a rating for a row owned by another eval before updating either record', async () => {
     const first = await EvalFactory.create();
     const second = await EvalFactory.create();

@@ -724,6 +724,7 @@ describe('local and persisted grades', () => {
 
   it.each([
     { grade: undefined, expected: { pass: false, score: 0.2, reason: 'Manual result' } },
+    { grade: high, expected: high },
     {
       grade: { reason: 'Legacy' } as GradingResult,
       expected: { pass: false, score: 0.2, reason: 'Legacy' },
@@ -740,15 +741,20 @@ describe('local and persisted grades', () => {
       renderGrade(grade, initial);
       await userEvent.hover(button(good));
       await userEvent.click(button(highlight));
-      expect(writes()[0].body).toEqual({ ...expected, comment: '!highlight' });
+      const payload = { ...initial, commentOnly: true };
+      expect(writes()[0].body).toEqual({ ...payload, comment: '!highlight' });
       expect(store.getState().table?.body[0].outputs[0]).toMatchObject({
         ...initial,
-        gradingResult: writes()[0].body,
+        gradingResult: { ...expected, comment: '!highlight' },
       });
       expect(store.getState().highlightedResultsCount).toBe(1);
       await userEvent.hover(button(good));
       await userEvent.click(button(highlight));
-      expect(writes()[1].body).toEqual({ ...expected, comment: '' });
+      expect(writes()[1].body).toEqual({ ...payload, comment: '' });
+      expect(store.getState().table?.body[0].outputs[0]).toMatchObject({
+        ...initial,
+        gradingResult: { ...expected, comment: '' },
+      });
       expect(store.getState().highlightedResultsCount).toBe(0);
     },
   );

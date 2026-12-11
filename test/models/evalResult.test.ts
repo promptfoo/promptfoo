@@ -10,6 +10,7 @@ import EvalResult, {
 } from '../../src/models/evalResult';
 import { WebSocketProvider } from '../../src/providers/websocket';
 import { type EvaluateResult, ResultFailureReason } from '../../src/types';
+import { calculateRepeatStability } from '../../src/util/eval/repeatStability';
 import {
   getCachedStandaloneEvals,
   getStandaloneEvalCacheKey,
@@ -615,5 +616,73 @@ it.each([false, true])(
     expect(testCase.provider.prompts).toEqual(['target selector']);
     expect(graders.text.id()).toBe('https://grader.example/text?mode=ordinary');
     expect(callApi).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  { cached: true, repeated: true },
+  { cached: false, repeated: true },
+  { cached: true, repeated: false },
+])('retains only repeat cache provenance in stripped JSONL: %j', async ({ cached, repeated }) => {
+  const row = createEvaluateResult({
+    ...(repeated && { repeatGroupId: 'repeated', repeatIndex: 0 }),
+    response: { output: 'fresh target output', cached: false },
+    gradingResult: {
+      pass: true,
+      score: 1,
+      reason: 'private grading details',
+      metadata: { cachedResponse: cached },
+    },
+    metadata: { private: 'private result metadata' },
+  });
+  const flags = getStripFlags({
+    PROMPTFOO_STRIP_GRADING_RESULT: 'true',
+    PROMPTFOO_STRIP_METADATA: 'true',
+  });
+  const artifact = sanitizeResultForJsonlArtifact(row, flags);
+  const persisted = await EvalResult.createFromEvaluateResult('jsonl-repeat-provenance', artifact);
+  const reloaded = await EvalResult.findById(persisted.id);
+  for (const result of [artifact, reloaded!.toEvaluateResult(flags)]) {
+    expect(result.gradingResult).toBeNull();
+    expect(result.metadata).toEqual({});
+    expect(result.response?.cached).toBe(false);
+    if (cached && repeated) {
+      expect(result.repeatCached).toBe(true);
+    } else {
+      expect(result).not.toHaveProperty('repeatCached');
+    }
+  }
+  expect(row.gradingResult?.reason).toBe('private grading details');
+  expect(row).not.toHaveProperty('repeatCached');
+});
+
+it.each(['json', 'jsonl'] as const)(
+  'uses current grading cache evidence after an unstripped %s round trip',
+  async (format) => {
+    const row = createEvaluateResult({
+      repeatGroupId: 'regraded',
+      repeatIndex: 0,
+      response: { output: 'fresh target', cached: false },
+      gradingResult: {
+        pass: true,
+        score: 1,
+        reason: 'cached grading',
+        metadata: { cachedResponse: true },
+      },
+    });
+    const original = await EvalResult.createFromEvaluateResult('original-regrade', row);
+    const exported =
+      format === 'json' ? original.toEvaluateResult() : sanitizeResultForJsonlArtifact(row);
+    const imported = await EvalResult.createFromEvaluateResult('imported-regrade', exported);
+    for (const result of [original, imported]) {
+      expect(calculateRepeatStability([result])?.cachedResults).toBe(1);
+      // Fresh comparison grading clears the aggregate all-grading-cached flag.
+      result.gradingResult = { pass: true, score: 1, reason: 'fresh comparison' };
+      await result.save();
+      const reloaded = await EvalResult.findById(result.id);
+      const summary = calculateRepeatStability([reloaded!]);
+      expect(summary?.cachedResults).toBe(0);
+      expect(summary?.groups[0].passRateConfidenceInterval).toBeDefined();
+    }
   },
 );

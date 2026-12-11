@@ -1,3 +1,5 @@
+import { isCachedRepeatResult, type RepeatCacheEvidence } from '../../evaluator/repeatCache';
+
 const WILSON_Z_95 = 1.959963984540054;
 // ResultFailureReason.ERROR's persisted value. Keep this aggregator structurally typed so it
 // does not add another node-to-legacy-contracts dependency solely for result projections.
@@ -56,56 +58,19 @@ export function getWilsonScoreInterval(
   };
 }
 
-interface RepeatStabilityGradingResult {
-  metadata?: { cachedResponse?: boolean };
-  componentResults?: RepeatStabilityGradingResult[] | null;
-}
-
-interface RepeatStabilityResult {
+interface RepeatStabilityResult extends RepeatCacheEvidence {
   description?: string | null;
   failureReason: number;
-  gradingResult?: RepeatStabilityGradingResult | null;
   prompt: { label?: string };
   promptIdx: number;
   provider: { id?: string; label?: string };
   repeatGroupId?: string;
   repeatIndex?: number;
-  response?: { cached?: boolean };
   success: boolean;
   testCase: { description?: string };
 }
 
 type MutableRepeatStabilityGroup = RepeatStabilityGroup & { scored: number };
-
-function isCachedResult(result: RepeatStabilityResult): boolean {
-  if (result.response?.cached === true) {
-    return true;
-  }
-  if (!result.gradingResult) {
-    return false;
-  }
-
-  // Mixed aggregates can retain cached components without being fully cached themselves.
-  const pending = [result.gradingResult];
-  const visited = new Set<RepeatStabilityGradingResult>();
-  for (let index = 0; index < pending.length; index++) {
-    const gradingResult = pending[index];
-    if (!gradingResult || typeof gradingResult !== 'object' || visited.has(gradingResult)) {
-      continue;
-    }
-    visited.add(gradingResult);
-    if (gradingResult.metadata?.cachedResponse === true) {
-      return true;
-    }
-    const components = gradingResult.componentResults;
-    if (Array.isArray(components)) {
-      for (let childIndex = 0; childIndex < components.length; childIndex++) {
-        pending.push(components[childIndex]);
-      }
-    }
-  }
-  return false;
-}
 
 function getGroupKey(result: RepeatStabilityResult): string {
   return `${result.repeatGroupId}\u0000${result.promptIdx}\u0000${result.provider.id}\u0000${result.provider.label}`;
@@ -147,7 +112,7 @@ export class RepeatStabilityCalculator {
     };
 
     group.repetitions++;
-    if (isCachedResult(result)) {
+    if (isCachedRepeatResult(result)) {
       group.cached++;
     }
     if (result.failureReason === ERROR_FAILURE_REASON) {

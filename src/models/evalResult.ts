@@ -1,4 +1,4 @@
-import { and, eq, gte, inArray, lt, ne } from 'drizzle-orm';
+import { and, eq, gte, inArray, lt, ne, sql } from 'drizzle-orm';
 import { extractAndStoreBinaryData, isBlobStorageEnabled } from '../blobs/extractor';
 import { getDb } from '../database/index';
 import { evalResultsTable } from '../database/tables';
@@ -10,6 +10,7 @@ import {
   projectOutputMetadata,
   projectPrompt,
   projectProviderResponse,
+  projectRepeatCache,
   projectTestCase,
   redactSensitiveResultFieldsForDb,
   sanitizeForDb,
@@ -37,7 +38,7 @@ import {
   accumulateResponseTokenUsage,
   createEmptyTokenUsage,
 } from '../util/tokenUsageUtils';
-import { invalidateEvaluationCache } from './evalMutation';
+import { invalidateEvaluationCache, notifyEvaluationChanged } from './evalMutation';
 import { clearCountCache } from './evalPerformance';
 
 export default class EvalResult {
@@ -64,12 +65,13 @@ export default class EvalResult {
       evaluationId,
       repeatIndex,
       repeatGroupId,
+      repeatCached,
     } = serializeResultProviderRefs(result);
 
     // Persist trace and repeat linkage inside a private metadata namespace so they
     // survive EvalResult round-trips without a Drizzle schema migration.
     const persistedMetadata = persistTraceMetadata(
-      persistRepeatMetadata(metadata, repeatIndex, repeatGroupId),
+      persistRepeatMetadata(metadata, repeatIndex, repeatGroupId, repeatCached),
       traceId,
       evaluationId,
     );
@@ -154,6 +156,7 @@ export default class EvalResult {
           evaluationId: _evaluationId,
           repeatIndex: _repeatIndex,
           repeatGroupId: _repeatGroupId,
+          repeatCached: _repeatCached,
           ...rest
         } = result;
         const sanitizedResult = {
@@ -165,7 +168,12 @@ export default class EvalResult {
             gradingResult: sanitizeForDb(result.gradingResult),
             metadata: sanitizeForDb(
               persistTraceMetadata(
-                persistRepeatMetadata(result.metadata, result.repeatIndex, result.repeatGroupId),
+                persistRepeatMetadata(
+                  result.metadata,
+                  result.repeatIndex,
+                  result.repeatGroupId,
+                  result.repeatCached,
+                ),
                 result.traceId,
                 result.evaluationId,
               ),
@@ -341,6 +349,7 @@ export default class EvalResult {
   evaluationId?: string;
   repeatIndex?: number;
   repeatGroupId?: string;
+  repeatCached?: true;
   failureReason: ResultFailureReason;
   persisted: boolean;
   pluginId?: string;
@@ -391,11 +400,46 @@ export default class EvalResult {
     this.evaluationId = surfacedTrace.evaluationId;
     this.repeatIndex = surfacedRepeat.repeatIndex;
     this.repeatGroupId = surfacedRepeat.repeatGroupId;
+    this.repeatCached = surfacedRepeat.repeatCached;
     this.failureReason = isResultFailureReason(opts.failureReason)
       ? opts.failureReason
       : ResultFailureReason.NONE;
     this.persisted = opts.persisted || false;
     this.pluginId = opts.testCase.metadata?.pluginId;
+  }
+
+  async updateComment(comment: string | undefined): Promise<EvalResult | undefined> {
+    const db = await getDb();
+    const grade = evalResultsTable.gradingResult;
+    const fallback = JSON.stringify({
+      pass: this.success,
+      score: this.score,
+      reason: 'Manual result',
+    });
+    // Patch the current grade in place so a concurrent rating with the same verdict
+    // keeps its provenance. A null value in the merge patch removes the comment.
+    const [updated] = await db
+      .update(evalResultsTable)
+      .set({
+        gradingResult: sql`json_patch(
+          CASE WHEN json_type(${grade}) = 'object' THEN ${grade} ELSE ${fallback} END,
+          json_object('comment', ${comment ?? null})
+        )`,
+        updatedAt: getCurrentTimestamp(),
+      })
+      .where(
+        and(
+          eq(evalResultsTable.id, this.id),
+          eq(evalResultsTable.evalId, this.evalId),
+          eq(evalResultsTable.success, this.success),
+          eq(evalResultsTable.score, this.score),
+        ),
+      )
+      .returning();
+    if (updated) {
+      notifyEvaluationChanged(this.evalId);
+      return new EvalResult({ ...updated, persisted: true });
+    }
   }
 
   async save() {
@@ -408,6 +452,7 @@ export default class EvalResult {
       evaluationId: _evaluationId,
       repeatIndex: _repeatIndex,
       repeatGroupId: _repeatGroupId,
+      repeatCached: _repeatCached,
       pluginId: _pluginId,
       ...rest
     } = serializeResultProviderRefs(this);
@@ -416,7 +461,12 @@ export default class EvalResult {
       error: this.error ?? null,
       gradingResult: sanitizeGradingResultForDb(rest.gradingResult),
       metadata: persistTraceMetadata(
-        persistRepeatMetadata(this.metadata, this.repeatIndex, this.repeatGroupId),
+        persistRepeatMetadata(
+          this.metadata,
+          this.repeatIndex,
+          this.repeatGroupId,
+          this.repeatCached,
+        ),
         this.traceId,
         this.evaluationId,
       ),
@@ -495,6 +545,7 @@ export default class EvalResult {
       ...(this.repeatGroupId !== undefined && {
         repeatGroupId: this.repeatGroupId,
         repeatIndex: this.repeatIndex,
+        ...projectRepeatCache(this, shouldStripGradingResult),
       }),
       provider: { id: this.provider.id, label: this.provider.label },
       response,

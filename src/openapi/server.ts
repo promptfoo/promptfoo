@@ -614,6 +614,8 @@ export function createServerOpenApiRegistry() {
     operationId: 'submitEvalResultRating',
     tags: ['Eval'],
     summary: 'Submit a rating for one result',
+    description:
+      'Set commentOnly to true to edit the comment while preserving the persisted grade. Include the current result pass and score.',
     request: {
       params: EvalSchemas.SubmitRating.Params,
       body: jsonBody(EvalSchemas.SubmitRating.Request),
@@ -622,6 +624,7 @@ export function createServerOpenApiRegistry() {
       200: jsonResponse(EvalSchemas.SubmitRating.Response),
       400: jsonResponse(ErrorResponseSchema, 'Validation error'),
       404: jsonResponse(ErrorResponseSchema, 'Result or evaluation not found'),
+      409: jsonResponse(ErrorResponseSchema, 'Result changed while saving comment'),
       500: jsonResponse(ErrorResponseSchema, 'Server error'),
     },
   });

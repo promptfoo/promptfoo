@@ -985,13 +985,13 @@ async function saveManualRating({
   evalId,
   resultId,
   version,
-  gradingResult,
+  rating,
   table,
 }: {
   evalId: string | null;
   resultId: string;
   version: number | null | undefined;
-  gradingResult: GradingResult;
+  rating: Pick<GradingResult, 'pass' | 'score' | 'comment'> & { commentOnly?: true };
   table: EvaluateTable;
 }): Promise<void> {
   invariant(evalId, 'Cannot save manual rating without an evaluation ID');
@@ -1003,7 +1003,7 @@ async function saveManualRating({
           headers: {
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify({ ...gradingResult }),
+          body: JSON.stringify(rating),
         })
       : await callApi(EVAL_ROUTES.DETAIL(evalId), {
           method: 'PATCH',
@@ -1696,6 +1696,7 @@ function ResultsTable({
         score,
         comment,
       });
+      const commentOnly = isPass === undefined && score === undefined;
       const newTable = buildRatingTableUpdate({
         head,
         body,
@@ -1714,7 +1715,14 @@ function ResultsTable({
             evalId,
             resultId,
             version,
-            gradingResult,
+            rating: commentOnly
+              ? {
+                  commentOnly: true,
+                  pass: existingOutput.pass,
+                  score: existingOutput.score,
+                  comment,
+                }
+              : gradingResult,
             table: newTable,
           });
         } catch (error) {
