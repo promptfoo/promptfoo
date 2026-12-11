@@ -37,6 +37,7 @@ import time
 import traceback
 import warnings
 import weakref
+from collections import deque
 from collections.abc import MutableMapping
 
 
@@ -983,22 +984,33 @@ def _track_request_signal_handlers(loop):
         yield
 
 
-def _cancel_request_event_handles(loop):
+def _cancel_request_event_handles(loop, pending):
     """Retire one still-owned registration before draining new cleanup."""
-    # Native signal handles copy their creation Context. This also covers cached
-    # add_signal_handler aliases without changing public registration behavior.
-    _remember_request_signal_handles(loop)
-    with _request_callbacks_lock:
-        pending = [
-            (handle, fd, direction)
-            for handle, (owner, fd, direction) in _snapshot_request_registry(
-                _request_event_handles, items=True
-            )
-            if owner is loop
-        ]
-    for handle, fd, direction in pending:
+    while True:
+        if not pending:
+            # Native signal handles copy their creation Context. This also covers
+            # cached aliases without changing public registration behavior.
+            _remember_request_signal_handles(loop)
+            with _request_callbacks_lock:
+                # Keep a weak FIFO across drain turns instead of resnapshotting
+                # every remaining registration after each individual removal.
+                pending.extend(
+                    weakref.ref(handle)
+                    for handle, (owner, _fd, _direction) in _snapshot_request_registry(
+                        _request_event_handles, items=True
+                    )
+                    if owner is loop
+                )
+            if not pending:
+                return False
+        handle = pending.popleft()()
+        if handle is None:
+            continue
         with _request_callbacks_lock:
-            _request_event_handles.pop(handle, None)
+            registration = _request_event_handles.get(handle)
+            if registration is None or registration[0] is not loop:
+                continue
+            _, fd, direction = _request_event_handles.pop(handle)
         if direction is None:
             handlers = getattr(loop, "_signal_handlers", None)
             if isinstance(handlers, dict) and handlers.get(fd) is handle:
@@ -1024,7 +1036,6 @@ def _cancel_request_event_handles(loop):
             # Releasing callback arguments may create tasks that need another
             # watcher. Drain them before removing another registration.
             return True
-    return False
 
 
 @contextlib.contextmanager
@@ -1199,6 +1210,7 @@ async def _shutdown_request_work():
     _provider_tasks.discard(current)
     _remember_request_task(current)
     token = _request_scope.set(True)
+    pending_event_handles = deque()
     try:
         while True:
             # A generator's finally block may await a request task's cancellation
@@ -1251,7 +1263,7 @@ async def _shutdown_request_work():
                     # on an existing I/O watcher. Drain that work first.
                     await asyncio.sleep(0)
                     continue
-                if not _cancel_request_event_handles(loop):
+                if not _cancel_request_event_handles(loop, pending_event_handles):
                     return
                 # Cancelling a handle can release arguments whose finalizers create
                 # more request work. Drain that work before reaching the fixed point.

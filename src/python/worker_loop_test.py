@@ -2580,6 +2580,111 @@ def finish():
         )
 
     @unittest.skipUnless(os.name == "posix", "requires a Unix selector loop")
+    def test_keeps_watcher_shutdown_bookkeeping_linear(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            marker = directory / "watcher-bookkeeping.json"
+            source = """
+import asyncio
+import atexit
+import contextvars
+import json
+import socket
+import sys
+import weakref
+from pathlib import Path
+
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+provider_context = contextvars.copy_context()
+worker = sys.modules["__main__"]
+visits = 0
+created_late = False
+exiting = False
+
+class CountingRegistry(weakref.WeakKeyDictionary):
+    def items(self):
+        global visits
+        for item in super().items():
+            visits += 1
+            yield item
+
+worker._request_event_handles = CountingRegistry()
+streams = [socket.socketpair() for _ in range(66)]
+for pair in streams:
+    for stream in pair:
+        stream.setblocking(False)
+
+provider_callback = lambda: None
+loop.add_reader(streams[64][0], provider_callback)
+
+async def add_late_reader():
+    global created_late
+    try:
+        await asyncio.sleep(0)
+    finally:
+        loop.add_reader(streams[65][0], lambda: None)
+        created_late = True
+
+class Argument:
+    def __del__(self):
+        if not exiting:
+            # Replace a watcher already in the pending FIFO with provider work.
+            provider_context.run(loop.add_reader, streams[63][0], provider_callback)
+            loop.create_task(add_late_reader())
+
+async def call_api(prompt, options, context):
+    loop.add_reader(streams[0][0], lambda argument: None, Argument())
+    for left, _right in streams[1:64]:
+        loop.add_reader(left, lambda: None)
+    return {"output": prompt}
+
+def registered(index):
+    try:
+        return loop._selector.get_key(streams[index][0]).data[0]
+    except KeyError:
+        return None
+
+@atexit.register
+def cleanup():
+    global exiting
+    exiting = True
+    observed = {
+        "registry_visits": visits,
+        "request_watchers_removed": all(registered(index) is None for index in range(63)),
+        "late_watcher_created": created_late,
+        "late_watcher_removed": registered(65) is None,
+        "provider_watchers_preserved": all(
+            registered(index) is not None
+            and registered(index)._callback is provider_callback
+            for index in (63, 64)
+        ),
+        "loop_open": not loop.is_closed(),
+    }
+    for left, right in streams:
+        loop.remove_reader(left)
+        left.close()
+        right.close()
+    loop.close()
+    Path(__MARKER__).write_text(json.dumps(observed), encoding="utf-8")
+""".replace("__MARKER__", repr(str(marker)))
+            result = self.run_worker(directory, source, ["watchers"])
+            observed = json.loads(marker.read_text(encoding="utf-8"))
+        self.assertEqual(result, [{"type": "result", "data": {"output": "watchers"}}])
+        # Count registry work instead of depending on machine-speed thresholds.
+        self.assertLess(observed.pop("registry_visits"), 64 * 4)
+        self.assertEqual(
+            observed,
+            {
+                "request_watchers_removed": True,
+                "late_watcher_created": True,
+                "late_watcher_removed": True,
+                "provider_watchers_preserved": True,
+                "loop_open": True,
+            },
+        )
+
+    @unittest.skipUnless(os.name == "posix", "requires a Unix selector loop")
     def test_drains_argument_cleanup_before_removing_dependent_io_watchers(
         self,
     ) -> None:
