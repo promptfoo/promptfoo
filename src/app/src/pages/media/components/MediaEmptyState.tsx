@@ -37,9 +37,9 @@ export function MediaEmptyState({
         <div className="rounded-full bg-muted p-4 mb-4">
           <DatabaseZap className="h-8 w-8 text-muted-foreground" />
         </div>
-        <h3 className="text-lg font-semibold mb-1">Blob storage is not enabled</h3>
+        <h3 className="text-lg font-semibold mb-1">Media unavailable</h3>
         <p className="text-sm text-muted-foreground text-center max-w-md">
-          To enable blob storage, unset{' '}
+          To save media from evaluations, unset{' '}
           <code className="px-1.5 py-0.5 rounded bg-muted text-xs font-mono">
             PROMPTFOO_INLINE_MEDIA
           </code>{' '}

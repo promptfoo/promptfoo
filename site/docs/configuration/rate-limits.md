@@ -107,7 +107,7 @@ Example — disable retries for a provider to fail fast on rate limits:
 
 ```yaml
 providers:
-  - id: openai:chat:gpt-4.1-mini
+  - id: openai:gpt-4.1-mini
     config:
       maxRetries: 0
 ```
