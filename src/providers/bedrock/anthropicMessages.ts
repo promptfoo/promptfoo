@@ -1,6 +1,7 @@
 import { buildIsolatedAnthropicClientOptions } from '../anthropic/generic';
 import { AnthropicMessagesProvider } from '../anthropic/messages';
 import {
+  assertBedrockHttpConfig,
   getBedrockMantleOrigin,
   resolveBedrockMantleApiKey,
   resolveBedrockMantleRegion,
@@ -49,6 +50,16 @@ export function getBedrockAnthropicBaseUrl(region: string, useRuntime = false): 
 }
 
 export class BedrockAnthropicMessagesProvider extends AnthropicMessagesProvider {
+  constructor(...args: ConstructorParameters<typeof AnthropicMessagesProvider>) {
+    assertBedrockHttpConfig(args[1]?.config);
+    super(...args);
+  }
+
+  override async callApi(...args: Parameters<AnthropicMessagesProvider['callApi']>) {
+    assertBedrockHttpConfig(this.config, args[1]?.prompt?.config);
+    return super.callApi(...args);
+  }
+
   protected override calculateMessageCost(
     config: AnthropicMessageOptions,
     message: Pick<Anthropic.Messages.Message, 'stop_details' | 'stop_reason' | 'usage'>,

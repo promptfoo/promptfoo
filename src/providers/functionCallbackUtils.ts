@@ -27,6 +27,7 @@ import type { McpToolCallEntry } from './mcp/types';
 
 /** Optional sink for the MCP tool calls a `processCall(s)` run executed. */
 interface ProcessCallOptions {
+  returnRawOnError?: boolean;
   toolCalls?: McpToolCallEntry[];
 }
 
@@ -249,7 +250,9 @@ export class FunctionCallbackHandler {
         this.processCall(call, callbacks, context, buckets && { toolCalls: buckets[index] }),
       ),
     );
-    sink?.push(...(buckets?.flat() ?? []));
+    if (sink && buckets) {
+      sink.push(...buckets.flat());
+    }
 
     // If any callback succeeded, return processed results
     const hasSuccess = results.some(
@@ -364,7 +367,10 @@ export class FunctionCallbackHandler {
         id: callId,
         name: toolName,
         input: sanitizeMcpToolData(input),
-        output: normalizeMcpToolContent(sanitizeMcpToolData(output)),
+        // Keep transport diagnostics in the caller's result, not in tool history.
+        output: is_error
+          ? 'MCP tool call failed'
+          : normalizeMcpToolContent(sanitizeMcpToolData(output)),
         is_error,
       });
     };
@@ -382,12 +388,17 @@ export class FunctionCallbackHandler {
 
       if (isMcpErrorResult(result)) {
         const errorMessage = getMcpErrorMessage(result);
-        record(errorMessage, true);
+        record(undefined, true);
         return { output: `MCP Tool Error (${toolName}): ${errorMessage}`, isError: true };
       }
 
       const content = normalizeMcpToolContent(result?.content);
-      record(result?.content, false);
+      // The client serializes content for the model. Sanitize structured blocks before joining them.
+      if (toolCalls) {
+        const raw = result.raw;
+        const blocks = raw && typeof raw === 'object' && 'content' in raw ? raw.content : undefined;
+        record(Array.isArray(blocks) ? blocks : result.content, false);
+      }
       return { output: `MCP Tool Result (${toolName}): ${content}`, isError: false };
     } catch (error) {
       // A JSON parser error may quote the original arguments, including credentials.
@@ -398,7 +409,7 @@ export class FunctionCallbackHandler {
             ? error.message
             : String(error);
       logger.debug(`MCP tool execution failed for ${toolName}: ${errorMessage}`);
-      record(errorMessage, true);
+      record(undefined, true);
       return {
         output: `MCP Tool Error (${toolName}): ${errorMessage}`,
         isError: true,

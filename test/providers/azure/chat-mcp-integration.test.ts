@@ -1,259 +1,209 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fetchWithCache } from '../../../src/cache';
+import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AzureChatCompletionProvider } from '../../../src/providers/azure/chat';
+import { MCPClient } from '../../../src/providers/mcp/client';
+import { configure, connect, lookup } from '../mcp/stdio';
+import { mockHttp } from '../mockHttp';
+import { withoutCache } from '../openai/shared';
 
-const createListResourcesCall = () => ({
+const http = mockHttp('AZURE_');
+
+const empty = { type: 'object' as const, properties: {} };
+const schema = {
+  type: 'object' as const,
+  additionalProperties: false,
+  properties: { category: { type: 'string' }, limit: { type: 'number' } },
+  required: ['category'],
+};
+const tool = {
   name: 'list_resources',
-  arguments: '{}',
-});
+  description: 'List resources',
+  inputSchema: { ...schema, $schema: 'http://json-schema.org/draft-07/schema#' },
+};
+const status = { name: 'status', inputSchema: { ...empty, required: [] } };
+const ping = { name: 'ping', inputSchema: { type: 'object' as const } };
+const call = {
+  id: 'lookup',
+  type: 'function',
+  function: { name: 'list_resources', arguments: '{"category":"buttons"}' },
+};
+const callback = vi.fn(async () => 'local result');
+const mcp = { enabled: true, servers: [{ command: 'resources' }] };
 
-const mcpMocks = vi.hoisted(() => {
-  const mockInitialize = vi.fn().mockResolvedValue(undefined);
-  const mockCleanup = vi.fn().mockResolvedValue(undefined);
-  const mockGetAllTools = vi.fn().mockReturnValue([
-    {
-      name: 'list_resources',
-      description: 'List available token system resources',
-      inputSchema: { type: 'object' },
-    },
-  ]);
-  const mockCallTool = vi.fn().mockResolvedValue({
-    content: 'Available resources: [button-tokens.json, color-tokens.json, spacing-tokens.json]',
+describe('MCP tools in Azure chat', () => {
+  aroundEach(withoutCache);
+  beforeEach(() => {
+    callback.mockClear();
+    configure.mockImplementation((server) => {
+      server.server.setRequestHandler(ListToolsRequestSchema, () => ({
+        tools: [tool, status, ping],
+      }));
+      server.server.setRequestHandler(CallToolRequestSchema, ({ params }) => lookup(params));
+    });
+    http.mockImplementation(async () =>
+      Response.json({ choices: [{ message: { content: null, tool_calls: [call] } }] }),
+    );
   });
 
-  class MockMCPClient {
-    initialize = mockInitialize;
-    cleanup = mockCleanup;
-    getAllTools = mockGetAllTools;
-    callTool = mockCallTool;
+  async function runChat(config: {
+    mcp?: typeof mcp;
+    functionToolCallbacks?: Record<string, string | typeof callback>;
+  }) {
+    const provider = new AzureChatCompletionProvider('writer', {
+      config: { apiKey: 'key', apiHost: 'models.example', ...config },
+    });
+    try {
+      return await provider.callApi('Find buttons');
+    } finally {
+      await provider.cleanup();
+    }
   }
 
-  return {
-    MockMCPClient,
-    mockInitialize,
-    mockCleanup,
-    mockGetAllTools,
-    mockCallTool,
-  };
-});
+  async function ask(config: Parameters<typeof runChat>[0]) {
+    return (await runChat(config)).output;
+  }
 
-// Mock external dependencies
-vi.mock('../../../src/cache');
-vi.mock('../../../src/logger');
-vi.mock('../../../src/providers/mcp/client', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    MCPClient: mcpMocks.MockMCPClient,
-  };
-});
-
-describe('AzureChatCompletionProvider MCP Integration', () => {
-  let provider: AzureChatCompletionProvider;
-
-  beforeEach(() => {
-    // Reset mocks
-    mcpMocks.mockInitialize.mockReset().mockResolvedValue(undefined);
-    mcpMocks.mockCleanup.mockReset().mockResolvedValue(undefined);
-    mcpMocks.mockGetAllTools.mockReset().mockReturnValue([
-      {
-        name: 'list_resources',
-        description: 'List available token system resources',
-        inputSchema: { type: 'object' },
-      },
-    ]);
-    mcpMocks.mockCallTool.mockReset().mockResolvedValue({
-      content: 'Available resources: [button-tokens.json, color-tokens.json, spacing-tokens.json]',
-    });
-
-    // Create provider with MCP enabled
-    provider = new AzureChatCompletionProvider('test-deployment', {
-      config: {
-        apiKey: 'test-key',
-        apiHost: 'https://test.openai.azure.com',
-        mcp: {
-          enabled: true,
-          server: {
-            command: 'npx',
-            args: ['@fluentui-contrib/token-analyzer-mcp'],
-            name: 'test-token-mcp',
-          },
-        },
-      },
-    });
-  });
-
-  afterEach(async () => {
-    await provider.cleanup();
-    vi.clearAllMocks();
-  });
-
-  it('should integrate MCP tools with FunctionCallbackHandler', async () => {
-    // Wait for MCP initialization
-    await provider.ensureInitialized();
-
-    // Verify MCP client was initialized
-    expect(mcpMocks.mockInitialize).toHaveBeenCalled();
-
-    // Test that the function callback handler now has the MCP client
-    const handler = (provider as any).functionCallbackHandler;
-    expect(handler).toBeDefined();
-    expect((handler as any).mcpClient).toBeDefined();
-  });
-
-  it('should execute MCP tool through FunctionCallbackHandler', async () => {
-    // Wait for MCP initialization
-    await provider.ensureInitialized();
-
-    const handler = (provider as any).functionCallbackHandler;
-
-    // Simulate a tool call that matches an MCP tool
-    const toolCall = createListResourcesCall();
-
-    const result = await handler.processCall(toolCall, {});
-
-    // Verify MCP tool was called
-    expect(mcpMocks.mockCallTool).toHaveBeenCalledWith('list_resources', {});
-
-    // Verify result format matches expected pattern (not [object Object])
-    expect(result).toEqual({
-      output:
-        'MCP Tool Result (list_resources): Available resources: [button-tokens.json, color-tokens.json, spacing-tokens.json]',
-      isError: false,
-    });
-
-    // Ensure it's not the problematic [object Object] output
-    expect(result.output).not.toContain('[object Object]');
-  });
-
-  it('should handle MCP tool errors gracefully', async () => {
-    // Wait for MCP initialization
-    await provider.ensureInitialized();
-
-    // Configure mock to return an error
-    mcpMocks.mockCallTool.mockResolvedValue({
-      content: '',
-      error: 'MCP server connection failed',
-    });
-
-    const handler = (provider as any).functionCallbackHandler;
-    const toolCall = createListResourcesCall();
-
-    const result = await handler.processCall(toolCall, {});
-
-    expect(result).toEqual({
-      output: 'MCP Tool Error (list_resources): MCP server connection failed',
-      isError: true,
-    });
-  });
-
-  it('should work without MCP enabled (backwards compatibility)', () => {
-    // Create provider without MCP
-    const providerWithoutMCP = new AzureChatCompletionProvider('test-deployment', {
-      config: {
-        apiKey: 'test-key',
-        apiHost: 'https://test.openai.azure.com',
-        // No MCP config
-      },
-    });
-
-    // Should not have MCP client
-    expect((providerWithoutMCP as any).mcpClient).toBeNull();
-
-    // FunctionCallbackHandler should work without MCP client
-    const handler = (providerWithoutMCP as any).functionCallbackHandler;
-    expect(handler).toBeDefined();
-    expect((handler as any).mcpClient).toBeUndefined();
-  });
-
-  it('publishes executed MCP tool calls as metadata.toolCalls', async () => {
-    await (provider as any).initializationPromise;
-    (provider as any).authHeaders = { 'api-key': 'test-key' };
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: {
-        choices: [
-          {
-            index: 0,
-            message: {
-              role: 'assistant',
-              content: null,
-              tool_calls: [
-                {
-                  id: 'call_1',
-                  type: 'function',
-                  function: {
-                    name: 'list_resources',
-                    arguments: '{"kind":"tokens","apiKey":"fixture-key"}',
-                  },
-                },
-              ],
-            },
-            finish_reason: 'tool_calls',
-          },
-        ],
-        usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
-      },
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-    } as any);
-
-    const result = await provider.callApi('list the tokens');
-
-    expect(mcpMocks.mockCallTool).toHaveBeenCalledWith('list_resources', {
-      kind: 'tokens',
-      apiKey: 'fixture-key',
-    });
+  it('records only the sanitized arguments and normalized content of executed tools', async () => {
+    const args = { category: 'buttons', apiKey: 'fixture-key' };
+    const request = { ...call, function: { ...call.function, arguments: JSON.stringify(args) } };
+    http.mockResolvedValueOnce(
+      Response.json({ choices: [{ message: { tool_calls: [request] } }] }),
+    );
+    lookup.mockResolvedValue({ content: [{ type: 'text', text: 'available' }] });
+    const result = await runChat({ mcp });
+    expect(lookup).toHaveBeenCalledExactlyOnceWith({ name: 'list_resources', arguments: args });
     expect(result.metadata?.toolCalls).toEqual([
       {
-        id: 'call_1',
+        id: call.id,
         name: 'list_resources',
-        input: { kind: 'tokens', apiKey: '[REDACTED]' },
-        output: 'Available resources: [button-tokens.json, color-tokens.json, spacing-tokens.json]',
+        input: { category: 'buttons', apiKey: '[REDACTED]' },
+        output: 'available',
         is_error: false,
       },
     ]);
   });
 
-  it('omits metadata.toolCalls when no MCP tool ran', async () => {
-    await (provider as any).initializationPromise;
-    (provider as any).authHeaders = { 'api-key': 'test-key' };
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: {
-        choices: [
-          { index: 0, message: { role: 'assistant', content: 'hi' }, finish_reason: 'stop' },
-        ],
-        usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
-      },
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-    } as any);
-
-    const result = await provider.callApi('hello');
-
-    expect(result.metadata).toBeUndefined();
+  it('omits tool metadata when the model replies without calling a tool', async () => {
+    http.mockResolvedValueOnce(Response.json({ choices: [{ message: { content: 'hi' } }] }));
+    const result = await runChat({ mcp });
+    expect(result.output).toBe('hi');
+    expect(result.metadata?.toolCalls).toBeUndefined();
+    expect(lookup).not.toHaveBeenCalled();
   });
 
-  it('should prioritize MCP tools over function callbacks', async () => {
-    // Wait for MCP initialization
-    await provider.ensureInitialized();
+  it('advertises the discovered tool and prefers it over a same-name local callback', async () => {
+    lookup.mockResolvedValue({ content: [{ type: 'text', text: 'button-tokens.json' }] });
+    expect(await ask({ mcp, functionToolCallbacks: { list_resources: callback } })).toMatch(
+      /MCP Tool Result .*list_resources.*button-tokens.json/,
+    );
+    const body = await http.mock.calls[0][0].json();
+    expect(body.tools).toEqual([
+      {
+        type: 'function',
+        function: { name: 'list_resources', description: 'List resources', parameters: schema },
+      },
+      { type: 'function', function: { name: 'status', description: '', parameters: empty } },
+      {
+        type: 'function',
+        function: { name: 'ping', description: '', parameters: empty },
+      },
+    ]);
+    expect(lookup).toHaveBeenCalledExactlyOnceWith({
+      name: 'list_resources',
+      arguments: { category: 'buttons' },
+    });
+    expect(callback).not.toHaveBeenCalled();
+  });
 
-    const handler = (provider as any).functionCallbackHandler;
+  it('returns the MCP diagnostic when the server rejects the tool request', async () => {
+    lookup.mockRejectedValue(new Error('resources unavailable'));
+    const result = await runChat({ mcp });
+    expect(result.metadata?.toolCalls).toEqual([
+      expect.objectContaining({ is_error: true, output: 'MCP tool call failed' }),
+    ]);
+    expect(result.output).toMatch(/^MCP Tool Error \(list_resources\): .*resources unavailable$/);
+  });
 
-    // Create a function callback with the same name as an MCP tool
-    const functionCallbacks = {
-      list_resources: vi.fn().mockResolvedValue('Function callback result'),
-    };
+  it('returns the error content from the discovered server', async () => {
+    lookup.mockResolvedValue({ content: [{ type: 'text', text: 'denied' }], isError: true });
+    expect(await ask({ mcp })).toBe(
+      'MCP Tool Error (list_resources): [{"type":"text","text":"denied"}]',
+    );
+  });
 
-    const toolCall = createListResourcesCall();
+  it('supplies a diagnostic when the MCP client returns an empty error string', async ({
+    onTestFinished,
+  }) => {
+    const request = vi
+      .spyOn(MCPClient.prototype, 'callTool')
+      .mockResolvedValueOnce({ content: '', isError: true });
+    onTestFinished(() => request.mockRestore());
+    expect(await ask({ mcp })).toBe(
+      'MCP Tool Error (list_resources): Tool returned an error result',
+    );
+  });
 
-    const result = await handler.processCall(toolCall, functionCallbacks);
+  it('combines discovered tools, inline callbacks and unhandled calls in model order', async () => {
+    const local = { ...call, function: { ...call.function, name: 'local' } };
+    const unknown = { ...local, type: 'unknown' };
+    http.mockResolvedValueOnce(
+      Response.json({
+        choices: [{ message: { tool_calls: [local, unknown, call] } }],
+      }),
+    );
+    lookup.mockResolvedValue({ content: [{ type: 'text', text: 'found' }] });
+    const result = await ask({
+      mcp,
+      functionToolCallbacks: { local: 'args => ({local: JSON.parse(args).category})' },
+    });
+    expect(result).toBe(
+      [
+        '{"local":"buttons"}',
+        JSON.stringify(unknown),
+        'MCP Tool Result (list_resources): [{"type":"text","text":"found"}]',
+      ].join('\n'),
+    );
+    expect(lookup).toHaveBeenCalledOnce();
+  });
 
-    // Should call MCP tool, not function callback
-    expect(mcpMocks.mockCallTool).toHaveBeenCalledWith('list_resources', {});
-    expect(functionCallbacks.list_resources).not.toHaveBeenCalled();
+  it.each([
+    ['', {}],
+    [undefined, {}],
+    [{ category: 'buttons' }, { category: 'buttons' }],
+  ])('sends model arguments %j to the discovered tool', async (args, parsed) => {
+    http.mockResolvedValueOnce(
+      Response.json({
+        choices: [{ message: { function_call: { name: 'list_resources', arguments: args } } }],
+      }),
+    );
+    lookup.mockResolvedValue({ content: [] });
+    expect(await ask({ mcp })).toBe('MCP Tool Result (list_resources): []');
+    expect(lookup).toHaveBeenCalledExactlyOnceWith({ name: 'list_resources', arguments: parsed });
+  });
 
-    // Result should be from MCP tool
-    expect(result.output).toContain('MCP Tool Result');
+  it('preserves the original tools array when none of the calls belongs to the catalog', async () => {
+    const tool_calls = ['local', 'external'].map((name) => ({
+      ...call,
+      id: name,
+      function: { ...call.function, name },
+    }));
+    http.mockResolvedValueOnce(Response.json({ choices: [{ message: { tool_calls } }] }));
+    expect(await ask({ mcp })).toEqual(tool_calls);
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
+  it('reports malformed model arguments before contacting the discovered tool', async () => {
+    http.mockResolvedValueOnce(
+      Response.json({
+        choices: [{ message: { function_call: { name: 'list_resources', arguments: 'bad' } } }],
+      }),
+    );
+    expect(await ask({ mcp })).toMatch(/^MCP Tool Error \(list_resources\): /);
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
+  it('uses the local callback with MCP disabled', async () => {
+    expect(await ask({ functionToolCallbacks: { list_resources: callback } })).toBe('local result');
+    expect(connect).not.toHaveBeenCalled();
   });
 });
