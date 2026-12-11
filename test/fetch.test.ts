@@ -998,6 +998,27 @@ describe('rate-limit backoff observations', () => {
 });
 
 describe('fetchWithProxy transient retries', () => {
+  it.each(['option', 'argument'])(
+    'cancels a combined retry wait with the %s signal and preserves its reason',
+    async (source) => {
+      const option = new AbortController();
+      const argument = new AbortController();
+      const caller = source === 'option' ? option : argument;
+      const reason = new DOMException('Evaluation stopped', 'AbortError');
+      transport.mockResolvedValueOnce(
+        new Response(null, { status: 503, statusText: 'Service Unavailable' }),
+      );
+      setTimeout(() => caller.abort(reason), 50);
+
+      await expect(
+        fetchWithProxy(endpoint, { signal: option.signal }, argument.signal),
+      ).rejects.toBe(reason);
+      expect(Date.now() - start).toBe(50);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(dispatchTimes).toEqual([0]);
+    },
+  );
+
   it.each(['options', 'request'])('cancels backoff via the %s signal', async (source) => {
     const caller = new AbortController();
     transport.mockResolvedValueOnce(
