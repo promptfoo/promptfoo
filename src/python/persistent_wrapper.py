@@ -121,6 +121,7 @@ _native_create_task = asyncio.BaseEventLoop.create_task
 _native_get_task_factory = asyncio.BaseEventLoop.get_task_factory
 _native_check_closed = asyncio.BaseEventLoop._check_closed
 _native_task_type = asyncio.Task
+_task_types = (asyncio.Task, getattr(asyncio.tasks, "_PyTask", asyncio.Task))
 _native_loop_types = tuple(
     loop_type
     for loop_type in (
@@ -612,7 +613,7 @@ def _track_request_asyncgens(loop, *, passthrough_unowned=False):
 def _task_execution_owner(callback):
     """Recognize task stepping and wakeups, excluding ordinary bound methods."""
     task = getattr(callback, "__self__", None)
-    if not isinstance(task, asyncio.Task):
+    if not isinstance(task, _task_types):
         return None
     callback_type = type(callback)
     if callback_type.__module__ in (
@@ -720,7 +721,7 @@ def _track_request_callbacks(loop):
                 if handle_ref is not None:
                     _request_callbacks.pop(handle_ref(), None)
             requested = _request_scope.get() or eager_request
-            if isinstance(task, asyncio.Task):
+            if task is not None:
                 requested = task in _request_tasks or (
                     requested and task not in _provider_tasks
                 )
@@ -732,16 +733,14 @@ def _track_request_callbacks(loop):
                     )
                 elif not requested:
                     _provider_tasks.add(task)
-            if not requested and not isinstance(task, asyncio.Task):
+            if not requested and task is None:
                 return callback(*args)
             # A shared explicit Context can be marked by another task while this
             # wakeup is queued. The task's own provenance takes precedence, also
             # while it creates descendants or first-iterates generators.
             token = _request_scope.set(requested)
             finalizer_token = (
-                _request_finalizer_submit.set(False)
-                if isinstance(task, asyncio.Task)
-                else None
+                _request_finalizer_submit.set(False) if task is not None else None
             )
             try:
                 tracking = (
@@ -764,7 +763,7 @@ def _track_request_callbacks(loop):
             else isinstance(context, contextvars.Context)
             and context.get(_request_scope, False)
         )
-        if isinstance(task, asyncio.Task):
+        if task is not None:
             requested = task in _request_tasks or (
                 requested and task not in _provider_tasks
             )
@@ -772,7 +771,7 @@ def _track_request_callbacks(loop):
                 # Direct Task construction bypasses the public create_task hook.
                 # Remember its first provider step before a shared Context changes.
                 _provider_tasks.add(task)
-        if requested and isinstance(task, asyncio.Task):
+        if requested and task is not None:
             # Cleanup may return before a new Task takes its first step. Its
             # explicitly inherited Context already establishes request ownership.
             finalizing = (
@@ -783,7 +782,7 @@ def _track_request_callbacks(loop):
             _remember_request_task(task, finalizing=finalizing)
         # Task steps and wakeups must remain runnable while cancellation drains
         # their finally blocks. Only ordinary callbacks have queued work to cancel.
-        if requested and not isinstance(task, asyncio.Task):
+        if requested and task is None:
             # A threadsafe callback can execute before its scheduling thread gets
             # here. Register it only if the execution/registration handshake is open.
             with _request_callbacks_lock:
