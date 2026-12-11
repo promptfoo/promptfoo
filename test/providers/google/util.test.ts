@@ -458,6 +458,17 @@ describe('Gemini tariff changes', () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
+  it('switches Gemini API Omni 1.1 video rates on December 10 without changing Vertex rates', () => {
+    const now = vi.spyOn(Date, 'now');
+    const cost = (vertex: boolean) =>
+      calculateGoogleCost('gemini-omni-1.1-flash', {}, 0, 1000, vertex, 0, 0, 1000);
+    now.mockReturnValue(Date.UTC(2026, 11, 10) - 1);
+    expect(cost(false)).toBeCloseTo(0.0175, 10);
+    now.mockReturnValue(Date.UTC(2026, 11, 10));
+    expect(cost(false)).toBeCloseTo(0.012, 10);
+    expect(cost(true)).toBeCloseTo(0.0175, 10);
+  });
+
   it.each([
     { model: 'gemini-2.5-pro', target: 'gemini-3.8-flash' },
     { model: 'gemini-2.5-flash', target: 'gemini-3.5-flash-lite' },
@@ -482,17 +493,6 @@ describe('Gemini tariff changes', () => {
     now.mockReturnValue(Date.UTC(2026, 11, 1));
 
     expect(calculateGoogleCost('gemini-4-argon', {}, 1000, 500)).toBeCloseTo(0.014, 10);
-  });
-
-  it('switches Gemini API Omni 1.1 video rates on December 10 without changing Vertex rates', () => {
-    const now = vi.spyOn(Date, 'now');
-    const cost = (vertex: boolean) =>
-      calculateGoogleCost('gemini-omni-1.1-flash', {}, 0, 1000, vertex, 0, 0, 1000);
-    now.mockReturnValue(Date.UTC(2026, 11, 10) - 1);
-    expect(cost(false)).toBeCloseTo(0.0175, 10);
-    now.mockReturnValue(Date.UTC(2026, 11, 10));
-    expect(cost(false)).toBeCloseTo(0.012, 10);
-    expect(cost(true)).toBeCloseTo(0.0175, 10);
   });
 
   it.each([

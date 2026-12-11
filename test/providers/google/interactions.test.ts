@@ -209,6 +209,20 @@ describe('model selection and pricing', () => {
     },
   );
 
+  it('returns Omni video inline for --no-write without creating a blob or referencing an unsaved eval', async () => {
+    reply(complete(output(video)));
+    const result = await provider(omni12).callApi('Draw', {
+      ...context({}),
+      evaluationId: 'not-in-the-database',
+      evaluationPersisted: false,
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.output).toBe('[Video: Draw]');
+    expect(result.video?.url).toBe('data:video/webm;base64,AP9BgA==');
+    expect(result.video?.blobRef).toBeUndefined();
+    await expectNoAssets();
+  });
+
   it('sends a stateful Vertex Omni 1.2 upscale using the preceding interaction', async () => {
     const response_format = [{ type: 'video', resolution: '1080p' }];
     const generation_config = { video_config: { task: 'upscale' } };

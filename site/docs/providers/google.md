@@ -620,7 +620,7 @@ prompts:
 
 Without `duration`, Google generates a 10-second video. `resolution` accepts `360p`, `720p` (default), `1080p`, or `4k`. A `passthrough.response_format` replaces the format that Promptfoo builds from `aspectRatio`, so set `aspect_ratio` inside it. Google rejects durations outside the model’s range.
 
-Promptfoo saves the generated video in blob storage. For Omni 1.2 on both services, requests default to `store: false`. To edit a video across turns, set `store: true` on both requests and pass the first response’s `metadata.interactionId` as `previousInteractionId` on the second request.
+Promptfoo saves the generated video in blob storage. With `--no-write`, Promptfoo returns it as a data URL in `response.video.url` and skips blob storage. For Omni 1.2 on both services, requests default to `store: false`. To edit a video across turns, set `store: true` on both requests and pass the first response’s `metadata.interactionId` as `previousInteractionId` on the second request.
 
 On Vertex, `passthrough.response_format` takes an array of formats. For [upscaling](https://docs.cloud.google.com/gemini/platform/models/video/upscale-videos), set `passthrough.generation_config.video_config.task` to `upscale` and specify the target resolution in the video format.
 
