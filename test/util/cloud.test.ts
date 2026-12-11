@@ -795,6 +795,15 @@ describe('linked target validation', () => {
     const result = validateLinkedTargetId(providerUrl);
     await expect(result).rejects.toThrow('linkedTargetId not found');
     await expect(result).rejects.toThrow(providerUrl);
-    await expect(result).rejects.toThrow('promptfoo auth status');
+    await expect(result).rejects.toThrow('promptfoo auth whoami');
   });
+});
+
+it.each([
+  ['https://api.promptfoo.app', 'https://app.example.test'],
+  ['https://on-prem.example.test/api', 'https://on-prem.example.test'],
+])('links to the dashboard for %s', async (api, app) => {
+  vi.spyOn(cloudConfig, 'getApiHost').mockReturnValue(api);
+  vi.spyOn(cloudConfig, 'getAppUrl').mockReturnValue('https://app.example.test');
+  await expect(validateLinkedTargetId('invalid')).rejects.toThrow(app + '/redteam/targets');
 });
