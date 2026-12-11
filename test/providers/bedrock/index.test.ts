@@ -1088,6 +1088,50 @@ describe('Bedrock InvokeModel', () => {
       expect((await invoke(model, payload)).tokenUsage).toEqual({ numRequests: 1 });
     });
 
+    describe.each([nova, nova2])('%s cache usage', (model) => {
+      const output = { message: { content: [{ text: 'Hi' }] } };
+
+      it.each([100, '100'])('normalizes Nova counts for input %j', async (inputTokens) => {
+        const usage = { inputTokens, outputTokens: '200', totalTokens: '300' };
+        expect((await invoke(model, { output, usage })).tokenUsage).toEqual({
+          prompt: 100,
+          completion: 200,
+          total: 300,
+          numRequests: 1,
+        });
+      });
+
+      it('includes numeric-string cache counts in displayed input', async () => {
+        const usage = {
+          inputTokens: '0',
+          outputTokens: '20',
+          totalTokens: '45',
+          cacheReadInputTokenCount: '20',
+          cacheWriteInputTokenCount: '5',
+        };
+        expect((await invoke(model, { output, usage })).tokenUsage).toEqual({
+          prompt: 25,
+          completion: 20,
+          total: 45,
+          numRequests: 1,
+          completionDetails: { cacheReadInputTokens: 20, cacheCreationInputTokens: 5 },
+        });
+      });
+
+      it.each([undefined, { cacheReadInputTokenCount: '20' }])(
+        'keeps missing counts unknown for %j',
+        async (usage) => {
+          const result = await invoke(model, { output, usage });
+          expect(result.tokenUsage).toMatchObject({
+            prompt: undefined,
+            completion: undefined,
+            total: undefined,
+            numRequests: 1,
+          });
+        },
+      );
+    });
+
     it('counts cached Claude tokens and preserves thinking and cache details together', async () => {
       const usage = {
         input_tokens: 100,

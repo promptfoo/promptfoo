@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  type BedrockCostConfig,
   calculateBedrockCost,
   calculateBedrockInvokeModelCost,
 } from '../../../src/providers/bedrock/pricing';
@@ -240,5 +241,151 @@ describe('Bedrock Ergo profile pricing', () => {
     const args = [model, 800, 500, 200, 0, 'us-east-1'] as const;
     expect(calculateBedrockCost(...args, { type })).toBeUndefined();
     expect(calculateBedrockInvokeModelCost(...args, 0, { type })).toBeUndefined();
+  });
+});
+
+describe('explicit Bedrock cost rates', () => {
+  it.each(['zai.glm-5.3', 'moonshotai.kimi-k3', 'global.zai.glm-5.3', 'us.moonshotai.kimi-k3'])(
+    'honors complete overrides for %s without guessing InvokeModel cache prices',
+    (id) => {
+      const rates = { inputCost: 0.01, outputCost: 0.02 };
+      const cost = (config: BedrockCostConfig, reads = 0, writes = 0) =>
+        calculateBedrockInvokeModelCost(
+          id,
+          10,
+          20,
+          reads,
+          writes,
+          'us-east-1',
+          0,
+          undefined,
+          config,
+        );
+      expect(cost(rates)).toBeCloseTo(0.5);
+      expect(cost({ cost: 0.01 })).toBeCloseTo(0.3);
+      expect(cost({ cost: 0 })).toBe(0);
+      expect(cost({ inputCost: 0.01 })).toBeUndefined();
+      expect(cost(rates, 1)).toBeUndefined();
+      expect(cost(rates, 0, 1)).toBeUndefined();
+    },
+  );
+
+  it('uses complete effective rates for an otherwise unpriced InvokeModel family', () => {
+    const model = 'us.anthropic.claude-sonnet-4-6';
+    expect(calculateBedrockInvokeModelCost(model, 10, 20)).toBeUndefined();
+    expect(
+      calculateBedrockInvokeModelCost(model, 10, 20, 0, 0, 'us-east-1', 0, undefined, {
+        inputCost: 0.01,
+        outputCost: 0.02,
+      }),
+    ).toBeCloseTo(0.5);
+    expect(
+      calculateBedrockInvokeModelCost(model, 10, 20, 0, 0, 'us-east-1', 0, undefined, {
+        inputCost: 0.01,
+      }),
+    ).toBeUndefined();
+  });
+
+  it('preserves explicit zero and direction-specific precedence over cost', () => {
+    expect(
+      calculateBedrockCost('custom-model', 10, 20, 0, 0, undefined, undefined, 0, {
+        cost: 0.1,
+        inputCost: 0,
+        outputCost: 0.02,
+      }),
+    ).toBeCloseTo(0.4);
+    expect(
+      calculateBedrockInvokeModelCost('custom-model', 10, 20, 0, 0, undefined, 0, undefined, {
+        cost: 0,
+      }),
+    ).toBe(0);
+  });
+
+  it('uses automatic rates only for the unspecified direction', () => {
+    const model = 'us.anthropic.claude-sonnet-5';
+    const outputOnly = calculateBedrockCost(model, 0, 20, 0, 0, 'us-east-1', {
+      type: 'priority',
+    });
+    expect(
+      calculateBedrockCost(model, 10, 20, 0, 0, 'us-east-1', { type: 'priority' }, 0, {
+        inputCost: 0.01,
+      }),
+    ).toBeCloseTo(0.1 + outputOnly!);
+    expect(
+      calculateBedrockCost('custom-model', 10, 20, 0, 0, undefined, undefined, 0, {
+        inputCost: 0.01,
+      }),
+    ).toBeUndefined();
+  });
+
+  it('does not apply endpoint, service-tier, or long-context multipliers to explicit rates', () => {
+    expect(
+      calculateBedrockCost(
+        'us.anthropic.claude-sonnet-4',
+        300_000,
+        10,
+        0,
+        0,
+        'us-east-1',
+        { type: 'priority' },
+        0,
+        { inputCost: 0.01, outputCost: 0.02 },
+      ),
+    ).toBeCloseTo(3000.2);
+  });
+
+  it.each([-1, NaN, Infinity, '0.01', null])('omits a charge for invalid rate %s', (inputCost) => {
+    expect(
+      calculateBedrockCost('anthropic.claude-sonnet-5', 10, 20, 0, 0, undefined, undefined, 0, {
+        inputCost: inputCost as number,
+        outputCost: 0.02,
+      }),
+    ).toBeUndefined();
+  });
+
+  it.each([
+    ['anthropic.claude-sonnet-5', 0.5825],
+    ['amazon.nova-lite-v1:0', 0.55],
+  ])('derives known cache rates from the effective input rate for %s', (model, expected) => {
+    expect(
+      calculateBedrockCost(model, 10, 20, 20, 5, undefined, undefined, 0, {
+        inputCost: 0.01,
+        outputCost: 0.02,
+      }),
+    ).toBeCloseTo(expected);
+  });
+
+  it.each([
+    ['custom-model', 'nova'],
+    ['arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/profile-id', undefined],
+    ['arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/profile-id', 'claude'],
+  ] as const)(
+    'does not infer unknown cache rates for %s with family %s',
+    (model, inferenceModelType) => {
+      expect(
+        calculateBedrockCost(model, 10, 20, 20, 5, undefined, undefined, 0, {
+          inputCost: 0.01,
+          outputCost: 0.02,
+          inferenceModelType,
+        }),
+      ).toBeUndefined();
+    },
+  );
+
+  it('keeps verified cache input prices when overriding only the output rate', () => {
+    expect(
+      calculateBedrockCost('global.xai.grok-4.7', 100, 20, 10, 0, 'us-east-1', undefined, 0, {
+        outputCost: 0,
+      }),
+    ).toBeCloseTo((100 * 2 + 10 * 0.5) / 1e6, 12);
+  });
+
+  it('omits a charge when cache meters are unknown', () => {
+    expect(
+      calculateBedrockCost('custom-model', 10, 20, 20, 5, undefined, undefined, 0, {
+        inputCost: 0.01,
+        outputCost: 0.02,
+      }),
+    ).toBeUndefined();
   });
 });
