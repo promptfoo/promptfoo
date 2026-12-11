@@ -64,7 +64,7 @@ describe('video generation', () => {
     expect(runCommand).toHaveBeenCalledWith(
       'ffmpeg',
       expect.arrayContaining([
-        'color=white:s=640x480:d=5',
+        'color=white:s=640x480:r=25:d=5',
         expect.stringContaining(
           String.raw`drawtext=fontfile='C\:/Windows/Fonts/arial.ttf':textfile=prompt.txt:expansion=none:`,
         ),
