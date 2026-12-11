@@ -20,7 +20,7 @@ import { runPython } from '../python/pythonUtils';
 import telemetry from '../telemetry';
 import { isApiProvider } from '../types/providers';
 import { parseAzureBlobUri, readAzureBlobText, sanitizeAzureBlobUriForError } from './azureBlob';
-import { maybeLoadConfigFromExternalFile } from './file';
+import { maybeLoadConfigFromExternalFile, maybeLoadFromExternalFile } from './file';
 import { isJavascriptFile } from './fileExtensions';
 import { renderEnvOnlyInObject } from './render';
 import { getExcelWorkbookPath, parseXlsxFile } from './xlsx';
@@ -532,7 +532,7 @@ async function readTestWithEnv(
     const testFilePath = path.resolve(sourceBasePath, test);
     effectiveBasePath = path.dirname(testFilePath);
     const rawContent = loadYaml(await fsPromises.readFile(testFilePath, 'utf-8'));
-    const rawTestCase = maybeLoadConfigFromExternalFile(rawContent) as TestCaseWithVarsFile;
+    const rawTestCase = maybeLoadConfigFromExternalFile(rawContent, 'test') as TestCaseWithVarsFile;
     testCase = await loadTestWithVars(rawTestCase, effectiveBasePath);
   } else {
     testCase = await loadTestWithVars(test, sourceBasePath);
@@ -642,6 +642,21 @@ export async function loadTestsFromGlob(
   );
 }
 
+// An assertion file can itself contain a $ref into the test document.
+// Load the assertion entries first, without expanding their values: fallback
+// sources must still be checked against the literal value the author supplied.
+function loadAssertionEntries(row: unknown): unknown {
+  if (!row || typeof row !== 'object' || !('assert' in row) || !Array.isArray(row.assert)) {
+    return row;
+  }
+  return {
+    ...row,
+    assert: row.assert.map((entry: unknown) =>
+      typeof entry === 'string' ? maybeLoadFromExternalFile(entry) : loadAssertionEntries(entry),
+    ),
+  };
+}
+
 async function loadTestsFromGlobWithEnv(
   loadTestsGlob: string,
   basePath: string,
@@ -687,9 +702,13 @@ async function loadTestsFromGlobWithEnv(
     testFiles.push(loadTestsGlob);
   }
 
-  const _deref = async (testCases: TestCase[], file: string) => {
+  const loadTestRows = async (raw: unknown, file: string) => {
     logger.debug(`Dereferencing test file: ${file}`);
-    return (await $RefParser.dereference(testCases)) as TestCase[];
+    const rows = Array.isArray(raw) ? raw.map(loadAssertionEntries) : loadAssertionEntries(raw);
+    const testCases = await $RefParser.dereference(rows as TestCase[], {
+      dereference: { circular: 'ignore' },
+    });
+    return maybeLoadConfigFromExternalFile(testCases, 'test') as TestCase[];
   };
 
   const ret: TestCase[] = [];
@@ -716,21 +735,18 @@ async function loadTestsFromGlobWithEnv(
       testCases = await readStandaloneTestsFile(testFile, basePath);
     } else if (testFile.endsWith('.yaml') || testFile.endsWith('.yml')) {
       const rawContent = loadYaml(await fsPromises.readFile(testFile, 'utf-8'));
-      testCases = maybeLoadConfigFromExternalFile(rawContent) as TestCase[];
-      testCases = await _deref(testCases, testFile);
+      testCases = await loadTestRows(rawContent, testFile);
     } else if (testFile.endsWith('.jsonl')) {
       const fileContent = await fsPromises.readFile(testFile, 'utf-8');
       const rawCases = parseJsonlLines(fileContent, testFile);
-      testCases = maybeLoadConfigFromExternalFile(rawCases) as TestCase[];
-      testCases = await _deref(testCases, testFile);
+      testCases = await loadTestRows(rawCases, testFile);
     } else if (testFile.endsWith('.json')) {
       const fileContent = await fsPromises.readFile(testFile, 'utf8');
       const rawContent = parseJsonOrThrow(
         fileContent.replace(/^\uFEFF/, ''),
         `Failed to parse JSON test file ${testFile}`,
       );
-      testCases = maybeLoadConfigFromExternalFile(rawContent) as TestCase[];
-      testCases = await _deref(testCases, testFile);
+      testCases = await loadTestRows(rawContent, testFile);
     } else {
       throw new Error(`Unsupported file type for test file: ${testFile}`);
     }

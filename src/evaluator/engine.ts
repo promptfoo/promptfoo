@@ -8,6 +8,7 @@ import {
   getAssertionBaseType,
   MODEL_GRADED_ASSERTION_TYPES,
   runCompareAssertion,
+  validateSuiteAssertions,
 } from '../assertions/index';
 import { getCache, isCacheEnabled, withCacheEnabled, withCacheNamespace } from '../cache';
 import cliState from '../cliState';
@@ -3907,6 +3908,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     }
     const originalProviders = testSuite.providers;
     testSuite = await runBeforeAllExtensions(testSuite);
+    validateSuiteAssertions(testSuite);
     const derivedMetrics = prepareDerivedMetrics(testSuite.derivedMetrics);
     if (
       !restorePromptColumns &&

@@ -103,6 +103,7 @@ import {
   resolveAssertionFileUrl,
   resolveJavaScriptFileFunction,
 } from './utils';
+import { validateAssertions, validateFallbackChains } from './validateAssertions';
 import { handleWebhook } from './webhook';
 import { handleWordCount } from './wordCount';
 import { handleIsXml } from './xml';
@@ -114,6 +115,7 @@ import type {
   BaseAssertionTypes,
   ProviderResponse,
   ScoringFunction,
+  TestSuite,
 } from '../types/index';
 
 const DEFAULT_ASSERTIONS_MAX_CONCURRENCY = 3;
@@ -152,6 +154,15 @@ const TRACE_AWARE_ASSERTION_TYPES = new Set<AssertionType>([
   'trajectory:tool-used',
 ]);
 
+/** Validate each authored group before the evaluator combines defaults and test rows. */
+export function validateSuiteAssertions({ tests, defaultTest, scenarios }: TestSuite): void {
+  validateAssertions(
+    tests ?? [],
+    typeof defaultTest === 'object' ? defaultTest : undefined,
+    scenarios,
+  );
+}
+
 export function assertionUsesTrace(assertion: AssertionOrSet): boolean {
   if (assertion.type === 'assert-set') {
     return assertion.assert.some(assertionUsesTrace);
@@ -160,13 +171,9 @@ export function assertionUsesTrace(assertion: AssertionOrSet): boolean {
   return TRACE_AWARE_ASSERTION_TYPES.has(getAssertionBaseType(assertion));
 }
 
-function assertionMayNeedTraceContext(assertion: AssertionOrSet): boolean {
+function assertionMayNeedTraceContext(assertion: Assertion): boolean {
   if (assertionUsesTrace(assertion)) {
     return true;
-  }
-
-  if (assertion.type === 'assert-set') {
-    return assertion.assert.some(assertionMayNeedTraceContext);
   }
 
   if (assertion.type.startsWith('promptfoo:redteam:coding-agent:')) {
@@ -178,8 +185,22 @@ function assertionMayNeedTraceContext(assertion: AssertionOrSet): boolean {
     : false;
 }
 
-export function hasTraceAwareAssertions(assertions?: AssertionOrSet[]): boolean {
-  return Boolean(assertions?.some(assertionMayNeedTraceContext));
+export function hasTraceAwareAssertions(
+  assertions?: AssertionOrSet[],
+  includeFallbacks = true,
+): boolean {
+  return (
+    assertions?.some((assertion, index) => {
+      if (assertion.type === 'assert-set') {
+        return hasTraceAwareAssertions(assertion.assert, includeFallbacks);
+      }
+      const previous = assertions[index - 1];
+      return (
+        (includeFallbacks || previous?.type === 'assert-set' || previous?.fallback !== 'next') &&
+        assertionMayNeedTraceContext(assertion)
+      );
+    }) ?? false
+  );
 }
 
 async function loadTraceData(traceId: string): Promise<TraceData | null> {
@@ -205,7 +226,10 @@ async function loadTraceData(traceId: string): Promise<TraceData | null> {
   let latestTrace: TraceData | null = null;
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    latestTrace = await traceStore.getTrace(traceId, { sanitizeAttributes: false });
+    latestTrace = await traceStore.getTrace(traceId, {
+      sanitizeAttributes: false,
+      excludeGraders: true,
+    });
 
     const spanCount = latestTrace?.spans?.length ?? 0;
     if (spanCount > 0) {
@@ -755,6 +779,7 @@ export async function runAssertions({
   test,
   vars,
   traceId,
+  prepareTrace,
 }: {
   assertScoringFunction?: ScoringFunction;
   latencyMs?: number;
@@ -764,10 +789,13 @@ export async function runAssertions({
   test: AtomicTestCase;
   vars?: Record<string, VarValue>;
   traceId?: string;
+  prepareTrace?: () => Promise<void>;
 }): Promise<GradingResult> {
   if (!test.assert || test.assert.length < 1) {
     return AssertionsResult.noAssertsResult();
   }
+
+  validateFallbackChains(test.assert);
 
   const mainAssertResult = new AssertionsResult({
     threshold: test.threshold,
@@ -803,17 +831,7 @@ export async function runAssertions({
     })
     .flat();
 
-  const shouldPreloadTrace =
-    !!traceId && hasTraceAwareAssertions(asserts.map(({ assertion }) => assertion));
-  let preloadedTraceData: TraceData | null | undefined;
-  if (shouldPreloadTrace && traceId) {
-    try {
-      preloadedTraceData = await loadTraceData(traceId);
-    } catch (error) {
-      logger.debug(`Failed to preload trace data for assertions: ${error}`);
-      preloadedTraceData = null;
-    }
-  }
+  let traceDataPromise: Promise<TraceData | null> | undefined;
 
   // Serialize when the grouping queue is active: concurrent dispatch can
   // reorder provider enqueues and split same-judge groups.
@@ -837,41 +855,68 @@ export async function runAssertions({
     return true;
   };
 
-  const runAndRecordAssertion = async ({
-    assertion,
-    assertResult,
-    index,
-  }: (typeof asserts)[number]) => {
-    if (assertion.type.startsWith('select-') || assertion.type === 'max-score') {
-      // Select-type and max-score assertions are handled separately because they depend on multiple outputs.
+  const jobs: (typeof asserts)[] = [];
+  for (const entry of asserts) {
+    const previousChain = jobs[jobs.length - 1];
+    const previous = previousChain?.[previousChain.length - 1];
+    if (previous?.assertion.fallback === 'next' && previous.assertResult === entry.assertResult) {
+      previousChain.push(entry);
+    } else {
+      jobs.push([entry]);
+    }
+  }
+
+  const runAndRecordAssertion = async (chain: typeof asserts) => {
+    const failures: NonNullable<NonNullable<GradingResult['metadata']>['fallbackFailures']> = [];
+    for (const { assertion, assertResult, index } of chain) {
+      if (assertion.type.startsWith('select-') || assertion.type === 'max-score') {
+        // Comparison assertions run after all provider outputs are available.
+        return;
+      }
+      let traceData: TraceData | null | undefined;
+      if (traceId && assertionMayNeedTraceContext(assertion)) {
+        traceDataPromise ??= (async () => {
+          await prepareTrace?.();
+          return loadTraceData(traceId).catch((error) => {
+            logger.debug(`Failed to fetch trace data for assertions: ${error}`);
+            return null;
+          });
+        })();
+        traceData = await traceDataPromise;
+      }
+      const result = await runAssertion({
+        prompt,
+        provider,
+        providerResponse,
+        assertion,
+        test,
+        vars,
+        latencyMs,
+        assertIndex: index,
+        traceId,
+        traceData,
+        claimStoredGradingUsage,
+      });
+      if (!result.pass && assertion.fallback === 'next') {
+        failures.push({ type: assertion.type, reason: result.reason });
+        continue;
+      }
+      assertResult.addResult({
+        index,
+        result:
+          failures.length > 0
+            ? { ...result, metadata: { ...result.metadata, fallbackFailures: failures } }
+            : result,
+        metric: renderMetricName(assertion.metric, vars || test.vars || {}),
+        weight: assertion.weight,
+      });
       return;
     }
-
-    const result = await runAssertion({
-      prompt,
-      provider,
-      providerResponse,
-      assertion,
-      test,
-      vars,
-      latencyMs,
-      assertIndex: index,
-      traceId,
-      traceData: preloadedTraceData,
-      claimStoredGradingUsage,
-    });
-
-    assertResult.addResult({
-      index,
-      result,
-      metric: renderMetricName(assertion.metric, vars || test.vars || {}),
-      weight: assertion.weight,
-    });
   };
 
   const activeAssertions = new Set<Promise<void>>();
   try {
-    await async.forEachOfLimit(asserts, concurrency, async (entry) => {
+    await async.forEachOfLimit(jobs, concurrency, async (entry) => {
       const pending = runAndRecordAssertion(entry);
       activeAssertions.add(pending);
       try {

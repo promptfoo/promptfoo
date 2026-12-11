@@ -11,6 +11,7 @@ import Eval from '../../../src/models/eval';
 import { withCloudProviderResolver } from '../../../src/util/cloud';
 import {
   ConfigResolutionError,
+  combineConfigs,
   logConfigResolutionError,
   maybeReadConfig,
   readConfig,
@@ -66,6 +67,25 @@ afterEach(() => {
 });
 
 describe('combining configs', () => {
+  it('rejects fallback chains that cross configuration files', async () => {
+    const a = file('a.json', {
+      defaultTest: { assert: [{ type: 'equals', value: 'fixture', fallback: 'next' }] },
+    });
+    const b = file('b.json', { defaultTest: { assert: [{ type: 'contains', value: 'fixture' }] } });
+    await expect(combineConfigs([a, b])).rejects.toThrow('defaultTest.assert[0]');
+  });
+
+  it('combines complete fallback chains from separate configuration files', async () => {
+    const chain = (value: string) => [
+      { type: 'equals', value, fallback: 'next' },
+      { type: 'contains', value },
+    ];
+    const a = file('a.json', { defaultTest: { assert: chain('first') } });
+    const b = file('b.json', { defaultTest: { assert: chain('second') } });
+    const result = await combineConfigs([a, b]);
+    expect(result.defaultTest).toMatchObject({ assert: [...chain('first'), ...chain('second')] });
+  });
+
   it('preserves endpoint precedence when multiple configs match a wildcard', async () => {
     const alpha = file('alpha.yaml', {
       ...basic,
