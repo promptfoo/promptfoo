@@ -58,19 +58,21 @@ describe('Vertex Responses', () => {
     vi.resetAllMocks();
   });
 
-  it.each(['vertex:responses', 'vertex:responses:gpt-6-luna', 'vertex:gpt-6-luna'])(
-    'sends the selected model for %s',
-    async (id) => {
-      const model = 'gpt-6-luna';
-      const provider = await loadApiProvider(id, {
-        options: { config: { projectId: 'project', model, passthrough: { model } } },
-      });
-      expect(await provider.callApi('Hello')).toMatchObject({ output: 'Hello from Google Cloud' });
-      expect(JSON.parse(vi.mocked(fetchWithCache).mock.calls[0][1]!.body as string).model).toBe(
-        model,
-      );
-    },
-  );
+  it.each([
+    ['vertex:responses', 'gpt-6-luna'],
+    ['vertex:responses:gpt-6-luna', 'gpt-6-luna'],
+    ['vertex:gpt-6-luna', 'gpt-6-luna'],
+    ['vertex:gpt-6.3-astra', 'gpt-6.3-astra'],
+    ['vertex:responses:gpt-6.3-astra', 'gpt-6.3-astra'],
+  ])('sends the selected model for %s', async (id, model) => {
+    const provider = await loadApiProvider(id, {
+      options: { config: { projectId: 'project', model, passthrough: { model } } },
+    });
+    expect(await provider.callApi('Hello')).toMatchObject({ output: 'Hello from Google Cloud' });
+    expect(JSON.parse(vi.mocked(fetchWithCache).mock.calls[0][1]!.body as string).model).toBe(
+      model,
+    );
+  });
 
   it.each([{ model: 'other' }, { passthrough: { model: 'other' } }])(
     'rejects prompt-level overrides before sending: %j',

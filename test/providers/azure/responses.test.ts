@@ -466,17 +466,20 @@ describe('Azure Responses billing', () => {
     expect(result.cost).toBeCloseTo(0.014, 10);
   });
 
-  it('omits the estimate when Azure also bills for a hosted tool', async () => {
-    http.mockResolvedValueOnce(
-      Response.json({
-        ...answer,
-        tool_usage: { web_search: { num_requests: 1 } },
-      }),
-    );
-    const result = await provider('gpt-6.2-astra', { cost: 1e-5 }).callApi('Search the web.');
-    expect(result.output).toBe('4');
-    expect(result.cost).toBeUndefined();
-  });
+  it.each(['gpt-6.2-astra', 'gpt-6.3-astra'])(
+    'omits the %s estimate when Azure also bills for a hosted tool',
+    async (model) => {
+      http.mockResolvedValueOnce(
+        Response.json({
+          ...answer,
+          tool_usage: { web_search: { num_requests: 1 } },
+        }),
+      );
+      const result = await provider(model, { cost: 1e-5 }).callApi('Search the web.');
+      expect(result.output).toBe('4');
+      expect(result.cost).toBeUndefined();
+    },
+  );
 
   it('grades only the root final answer of a GPT-6.2 multi-agent response', async () => {
     const message = (agent_name: string, phase: string, text: string) => ({

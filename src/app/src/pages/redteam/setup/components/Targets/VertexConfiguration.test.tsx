@@ -2949,7 +2949,12 @@ describe('VertexConfiguration', () => {
     },
   );
 
-  it.each(['vertex:responses:gpt-6-luna', 'vertex:gpt-6-luna'])('switches to %s', async (id) => {
+  it.each([
+    'vertex:responses:gpt-6-luna',
+    'vertex:gpt-6-luna',
+    'vertex:responses:gpt-6.3-astra',
+    'vertex:gpt-6.3-astra',
+  ])('switches to %s', async (id) => {
     const user = userEvent.setup();
     render(<Editor initial={{ id: 'vertex:gemini-3.8-flash', config: {} }} />);
 
@@ -2960,7 +2965,7 @@ describe('VertexConfiguration', () => {
 
     await replaceText(user, model, id);
     expect(screen.getByLabelText('Vertex AI API')).toHaveValue('responses');
-    expect(screen.getByLabelText(/Model ID/)).toHaveValue('gpt-6-luna');
+    expect(screen.getByLabelText(/Model ID/)).toHaveValue(id.split(':').at(-1));
     expect(savedTarget()).toEqual({
       id,
       config: { region: 'global', store: false },

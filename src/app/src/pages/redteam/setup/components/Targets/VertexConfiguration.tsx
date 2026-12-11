@@ -360,7 +360,7 @@ export default function VertexConfiguration({
           <Input
             id="model-id"
             value={responses.model}
-            placeholder="gpt-6-luna"
+            placeholder="gpt-6.3-astra"
             aria-invalid={Boolean(modelError)}
             aria-describedby={modelError ? 'vertex-model-error' : 'vertex-responses-model-help'}
             onChange={(event) => {

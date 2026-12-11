@@ -57,6 +57,7 @@ export type OpenAIBillingUsage = {
   imageOutputTokens: number;
 };
 
+const GPT_6_3_ASTRA_MODELS = ['gpt-6.3-astra', 'gpt-6.3-astra-healthcare'];
 const GPT_6_2_MODELS = new Set(['gpt-6.2-astra', 'gpt-6.2-sol']);
 const BACKGROUND_WINDOW_MODELS = new Set([
   'gpt-6.3-astra',
@@ -88,7 +89,7 @@ function buildRateTable<T>(groups: RateGroup<T>[]): Record<string, T> {
 }
 
 const STANDARD_CACHED_INPUT_RATES = buildRateTable<number>([
-  { models: ['gpt-6.2-astra', 'gpt-6.3-astra'], rates: perMillion(0.4) },
+  { models: ['gpt-6.2-astra', ...GPT_6_3_ASTRA_MODELS], rates: perMillion(0.4) },
   { models: ['gpt-6-astra'], rates: perMillion(1) },
   { models: ['gpt-6-sol'], rates: perMillion(0.2) },
   { models: ['gpt-6.1-sol', 'gpt-6.2-sol'], rates: perMillion(0.1) },
@@ -217,7 +218,7 @@ const FINE_TUNED_BATCH_OVERRIDES = buildRateTable<OpenAITextRates>([
 ]);
 
 const LONG_CONTEXT_CACHED_INPUT_RATES = buildRateTable<number>([
-  { models: ['gpt-6.2-astra', 'gpt-6.3-astra'], rates: perMillion(0.8) },
+  { models: ['gpt-6.2-astra', ...GPT_6_3_ASTRA_MODELS], rates: perMillion(0.8) },
   { models: ['gpt-6-astra'], rates: perMillion(2) },
   { models: ['gpt-6-sol'], rates: perMillion(0.4) },
   { models: ['gpt-6.1-sol', 'gpt-6.2-sol'], rates: perMillion(0.2) },
@@ -275,7 +276,7 @@ const FLEX_SUPPORTED_TEXT_MODELS = new Set([
 
 const FAST_TEXT_RATES = buildRateTable<OpenAITextRates>([
   {
-    models: ['gpt-6.2-astra', 'gpt-6.3-astra'],
+    models: ['gpt-6.2-astra', ...GPT_6_3_ASTRA_MODELS],
     rates: {
       input: perMillion(16),
       cachedInput: perMillion(0.8),
@@ -670,7 +671,7 @@ const BEDROCK_CYBER_RATES = new Map<string, OpenAITextRates>([
   ],
 ]);
 const CACHE_WRITE_MODELS = new Set([
-  'gpt-6.3-astra',
+  ...GPT_6_3_ASTRA_MODELS,
   ...GPT_6_2_MODELS,
   'gpt-6-astra',
   'gpt-6-sol',
@@ -948,7 +949,7 @@ function getBedrockTextRates(
     runtimeProfile?.model ??
     (endpoint?.service === 'mantle' ? modelId.replace(/^openai\./, '') : modelId);
   // No Bedrock rates are published for GPT-6.3 Astra.
-  if (billingModelName === 'gpt-6.3-astra') {
+  if (GPT_6_3_ASTRA_MODELS.includes(billingModelName)) {
     return null;
   }
   const profile = runtimeProfile?.scope ?? options.bedrockProfile;
@@ -1090,7 +1091,7 @@ export function calculateOpenAIUsageCostFromTokenUsage(
   // Summarized Codex usage omits the endpoint, region, and effective Bedrock service tier.
   if (
     modelName.startsWith('openai.') &&
-    (['gpt-6-astra', 'gpt-6.1-sol', 'gpt-6.3-astra'].includes(billingModelName) ||
+    (['gpt-6-astra', 'gpt-6.1-sol', ...GPT_6_3_ASTRA_MODELS].includes(billingModelName) ||
       GPT_6_2_MODELS.has(billingModelName))
   ) {
     return undefined;
@@ -1645,6 +1646,18 @@ export function calculateOpenAIUsageCost(
       : usage.totalInputTokens * (inputRate ?? 0) + usage.totalOutputTokens * (outputRate ?? 0);
   }
   const tier = normalizeServiceTier(options.serviceTier);
+  // Healthcare lists Standard and Fast prices, but only Standard has cache-write rates.
+  // https://developers.openai.com/api/docs/pricing#healthcare-model-configurations
+  if (
+    modelName === 'gpt-6.3-astra-healthcare' &&
+    (tier === 'batch' ||
+      (tier === 'fast' &&
+        usage.cacheWriteInputTokens > 0 &&
+        config.inputCost === undefined &&
+        config.cost === undefined))
+  ) {
+    return calculateCustomUsageCost(usage, config, options.cachedResponse);
+  }
   const bedrockTextRates = getBedrockTextRates(modelName, config, options, tier, usage);
   if (bedrockTextRates === null) {
     return calculateCustomUsageCost(usage, config, options.cachedResponse);
@@ -1682,6 +1695,14 @@ export function calculateOpenAIUsageCost(
     return 0;
   }
 
+  // Astra reports billable audio input tokens with the audio multiplier already applied.
+  // They share text rates, including cache reads and writes, unless explicitly overridden.
+  if (modelName === 'gpt-6.3-astra' && !rates.audio && usage.audioInputTokens > 0) {
+    usage.textInputTokens += usage.audioInputTokens;
+    usage.cachedTextInputTokens += usage.cachedAudioInputTokens;
+    usage.audioInputTokens = 0;
+    usage.cachedAudioInputTokens = 0;
+  }
   if (!rates.audio && (usage.audioInputTokens > 0 || usage.audioOutputTokens > 0)) {
     return undefined;
   }
