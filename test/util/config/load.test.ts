@@ -693,6 +693,21 @@ tests:
     expect(resolveCliProvidersWithConfig(tokens, 'a:model')).toEqual(tokens);
   });
 
+  it('applies filterFirstN per scenario and lets the CLI override it', async () => {
+    const rows = [{ vars: { position: 1 } }, { vars: { position: 2 } }];
+    const defaults = {
+      ...basic,
+      commandLineOptions: { filterFirstN: 1 },
+      scenarios: ['A', 'B'].map((description) => ({ description, config: [{}], tests: rows })),
+    };
+    const configured = await resolve({}, defaults);
+    expect(
+      configured.testSuite.scenarios!.map((s) => s.tests.map((t) => t.vars?.position)),
+    ).toEqual([[1], [1]]);
+    const overridden = await resolve({ filterFirstN: 2 }, defaults);
+    expect(overridden.testSuite.scenarios!.map((s) => s.tests.length)).toEqual([2, 2]);
+  });
+
   it.each([0, Number.MAX_SAFE_INTEGER])(
     'samples independent, repeatable scenario streams at seed %s',
     async (seed) => {
