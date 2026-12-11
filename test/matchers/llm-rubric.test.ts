@@ -795,6 +795,49 @@ describe('remote llm-rubric grading', () => {
     },
   );
 
+  const clip = { data: 'UklGRgAAAABXQVZF', format: 'wav' };
+  const stored = {
+    blobRef: {
+      hash: 'a'.repeat(64),
+      uri: 'promptfoo://blob/' + 'a'.repeat(64),
+      provider: 'filesystem',
+      mimeType: 'audio/wav',
+      sizeBytes: 12,
+    },
+  };
+  it.each([
+    { output: 'status: complete', audio: clip },
+    { output: '', audio: clip },
+    { output: 'status: complete', audio: stored },
+  ])('sends only the transcript for audio with output "$output"', async ({ output, audio }) => {
+    const providerResponse = { output, audio: { ...audio, transcript: 'Hello.' } };
+    const result = await matchesLlmRubric(rubric, output, {}, {}, undefined, { providerResponse });
+    expect(result).toMatchObject(remote);
+    const request = await sent();
+    expect(request).toMatchObject({ task, rubric, output: 'Hello.' });
+    expect(request).not.toHaveProperty('audio');
+    expect(JSON.stringify(request)).not.toContain(clip.data);
+    expect(JSON.stringify(request)).not.toContain(stored.blobRef.uri);
+  });
+
+  it.each([
+    { output: '', audio: clip },
+    { output: '   ', audio: clip },
+    { output: '[Audio output]', audio: clip },
+    { output: '', audio: stored },
+    { output: 'Generated 42 characters of speech', audio: stored },
+    { output: 'Generated 42 characters of speech (streaming)', audio: clip },
+  ])(
+    'rejects "$output" without audio evidence before sending a request',
+    async ({ output, audio }) => {
+      const providerResponse = { output, audio: { ...audio, transcript: '   ' } };
+      await expect(
+        matchesLlmRubric(rubric, output, {}, {}, undefined, { providerResponse }),
+      ).rejects.toThrow('no transcript or usable text');
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+
   it('counts both raw input and URI overhead before sending images to the remote judge', async () => {
     const grade = () =>
       matchesLlmRubric(rubric, bare.data, {}, {}, undefined, {
