@@ -1096,7 +1096,7 @@ describe('evaluator', () => {
       expect(page.body.map((row) => row.vars)).toEqual([['0'], ['{"id":1}'], ['{"id":42}']]);
     });
 
-    it('searches each visible field of a filtered page and excludes private metadata', async () => {
+    it('searches the same visible fields with and without filters, excluding private metadata', async () => {
       const rows: Partial<EvaluateResult>[] = [
         { metadata: { model: 'needle' } },
         { metadata: { nested: { property: 'needle', array: [101, 202, 303] } } },
@@ -1112,13 +1112,12 @@ describe('evaluator', () => {
       const evaluation = await storedRows(
         rows.map((row) => ({ ...row, namedScores: { accuracy: 1, ...row.namedScores } })),
       );
-      const filters = [metric('accuracy')];
-      await expectPage(evaluation, { filters, searchQuery: 'needle' }, [0, 1, 2, 3, 4, 5, 6, 7]);
-      await expectPage(evaluation, { filters, searchQuery: '[101,202,303]' }, [1]);
-      await expectPage(evaluation, { filters, searchQuery: 'absent' }, []);
-      // The plain page currently searches responses.
-      await expectPage(evaluation, { searchQuery: 'answer needle' }, [2]);
-      await expectPage(evaluation, { searchQuery: '[101,202,303]' }, []);
+      for (const filters of [undefined, [metric('accuracy')]]) {
+        await expectPage(evaluation, { filters, searchQuery: 'needle' }, [0, 1, 2, 3, 4, 5, 6, 7]);
+        await expectPage(evaluation, { filters, searchQuery: '[101,202,303]' }, [1]);
+        await expectPage(evaluation, { filters, searchQuery: 'answer needle' }, [2]);
+        await expectPage(evaluation, { filters, searchQuery: 'absent' }, []);
+      }
     });
 
     it('sorts legacy backfilled vars before appending metadata-only sessionId', async () => {
