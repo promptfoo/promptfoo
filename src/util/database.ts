@@ -1,22 +1,19 @@
-import { and, desc, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 import { DEFAULT_QUERY_LIMIT } from '../constants';
-import { deleteTraceRecordsForEvals } from '../database/evalDeletion';
+import { deleteEvalRecords } from '../database/evalDeletion';
 import { getDb } from '../database/index';
 import {
-  evalResultsTable,
   evalsTable,
   evalsToDatasetsTable,
   evalsToPromptsTable,
   evalsToTagsTable,
-  spansTable,
   tagsTable,
-  tracesTable,
 } from '../database/tables';
 import { getAuthor } from '../globalConfig/accounts';
 import logger from '../logger';
 import Eval, {
-  createEvalId,
   generateDatasetId,
+  insertEval,
   insertEvalDatasetAndTags,
   insertEvalPrompts,
 } from '../models/eval';
@@ -56,30 +53,24 @@ export async function writeResultsToDatabase(
   createdAt: Date = new Date(),
 ): Promise<string> {
   createdAt = createdAt || (results.timestamp ? new Date(results.timestamp) : new Date());
-  const evalId = createEvalId(createdAt);
   const db = await getDb();
 
-  await db.transaction(async (tx) => {
-    await tx
-      .insert(evalsTable)
-      .values({
-        id: evalId,
-        createdAt: createdAt.getTime(),
-        author: getAuthor(),
-        description: config.description,
-        config: sanitizeTracingConfigForPersistence(config),
-        results,
-        isRedteam: config.redteam !== undefined,
-      })
-      .onConflictDoNothing()
-      .run();
+  const evalId = await db.transaction(async (tx) => {
+    const id = await insertEval(tx, {
+      createdAt: createdAt.getTime(),
+      author: getAuthor(),
+      description: config.description,
+      config: sanitizeTracingConfigForPersistence(config),
+      results,
+      isRedteam: config.redteam !== undefined,
+    });
 
-    logger.debug(`Inserting eval ${evalId}`);
+    logger.debug(`Inserting eval ${id}`);
 
     // Record prompt relation
     invariant(results.table, 'Table is required');
 
-    await insertEvalPrompts(tx, evalId, results.table.head.prompts);
+    await insertEvalPrompts(tx, id, results.table.head.prompts);
 
     // Record dataset relation
     const datasetId = generateDatasetId(config.tests);
@@ -95,7 +86,8 @@ export async function writeResultsToDatabase(
       );
     }
 
-    await insertEvalDatasetAndTags(tx, evalId, { id: datasetId, tests: testsForStorage }, config);
+    await insertEvalDatasetAndTags(tx, id, { id: datasetId, tests: testsForStorage }, config);
+    return id;
   });
 
   notifyEvaluationChanged(evalId);
@@ -119,18 +111,23 @@ export async function readResult(
   }
 }
 
+/**
+ * Updates a stored eval's config and/or table.
+ *
+ * @returns `false` when no eval with this ID exists, `true` once the update is saved.
+ */
 export async function updateResult(
   id: string,
   newConfig?: Partial<UnifiedConfig>,
   newTable?: EvaluateTable,
-): Promise<void> {
+): Promise<boolean> {
   try {
     // Fetch the existing eval data from the database
     const existingEval = await Eval.findById(id);
 
     if (!existingEval) {
       logger.error(`Eval with ID ${id} not found.`);
-      return;
+      return false;
     }
 
     if (newConfig) {
@@ -143,6 +140,7 @@ export async function updateResult(
     await existingEval.save();
 
     logger.info(`Updated eval with ID ${id}`);
+    return true;
   } catch (err) {
     logger.error(`Failed to update eval with ID ${id}:\n${err}`);
     throw err;
@@ -278,18 +276,8 @@ export async function hasRecentEvalWithIdPrefix(prefix: string): Promise<boolean
 export async function deleteEval(evalId: string) {
   const db = await getDb();
   await db.transaction(async (tx) => {
-    // Clean up FK-referenced rows first; not all relationships have onDelete: 'cascade'.
-    // Spans and traces in particular must be removed before the eval row, otherwise
-    // SQLite raises "FOREIGN KEY constraint failed" (foreign_keys pragma is ON).
-    await deleteTraceRecordsForEvals(tx, [evalId]);
-    await tx.delete(evalsToPromptsTable).where(eq(evalsToPromptsTable.evalId, evalId)).run();
-    await tx.delete(evalsToDatasetsTable).where(eq(evalsToDatasetsTable.evalId, evalId)).run();
-    await tx.delete(evalsToTagsTable).where(eq(evalsToTagsTable.evalId, evalId)).run();
-    await tx.delete(evalResultsTable).where(eq(evalResultsTable.evalId, evalId)).run();
-
-    // Finally, delete the eval record
-    const deletedIds = await tx.delete(evalsTable).where(eq(evalsTable.id, evalId)).run();
-    if (deletedIds.rowsAffected === 0) {
+    const { rowsAffected } = await deleteEvalRecords(tx, [evalId]);
+    if (rowsAffected === 0) {
       throw new Error(`Eval with ID ${evalId} not found`);
     }
   });
@@ -307,14 +295,7 @@ export async function deleteEvals(ids: string[]): Promise<void> {
     return;
   }
   const db = await getDb();
-  await db.transaction(async (tx) => {
-    await deleteTraceRecordsForEvals(tx, ids);
-    await tx.delete(evalsToPromptsTable).where(inArray(evalsToPromptsTable.evalId, ids)).run();
-    await tx.delete(evalsToDatasetsTable).where(inArray(evalsToDatasetsTable.evalId, ids)).run();
-    await tx.delete(evalsToTagsTable).where(inArray(evalsToTagsTable.evalId, ids)).run();
-    await tx.delete(evalResultsTable).where(inArray(evalResultsTable.evalId, ids)).run();
-    await tx.delete(evalsTable).where(inArray(evalsTable.id, ids)).run();
-  });
+  await db.transaction((tx) => deleteEvalRecords(tx, ids));
   notifyEvaluationsDeleted(ids);
 }
 
@@ -325,15 +306,7 @@ export async function deleteEvals(ids: string[]): Promise<void> {
  */
 export async function deleteAllEvals(): Promise<void> {
   const db = await getDb();
-  await db.transaction(async (tx) => {
-    await tx.delete(spansTable).run();
-    await tx.delete(tracesTable).run();
-    await tx.delete(evalResultsTable).run();
-    await tx.delete(evalsToPromptsTable).run();
-    await tx.delete(evalsToDatasetsTable).run();
-    await tx.delete(evalsToTagsTable).run();
-    await tx.delete(evalsTable).run();
-  });
+  await db.transaction((tx) => deleteEvalRecords(tx, 'all'));
   notifyEvaluationsDeleted();
 }
 

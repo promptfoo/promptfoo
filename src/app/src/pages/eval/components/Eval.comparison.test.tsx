@@ -1,11 +1,5 @@
 import useApiConfig from '@app/stores/apiConfig';
-import {
-  getCallApiMock,
-  mockCallApiResponse,
-  mockCallApiResponseOnce,
-  rejectCallApiOnce,
-  resetCallApiMock,
-} from '@app/tests/apiMocks';
+import { getCallApiMock, resetCallApiMock } from '@app/tests/apiMocks';
 import { callApi } from '@app/utils/api';
 import { renderWithProviders } from '@app/utils/testutils';
 import { act, cleanup, screen, waitFor } from '@testing-library/react';
@@ -129,6 +123,17 @@ function renderPage(url: string) {
       </Routes>
     </BrowserRouter>,
   );
+}
+
+// These cases exercise the initial HTTP lookup independently of the socket's
+// init frame, including updates that arrive while the lookup is in flight.
+function renderWithHttpFallback(url: string) {
+  renderPage(url);
+  if (url === '/eval') {
+    act(() => {
+      void socketHandlers.get('connect_error')!(new Error('Connection unavailable'));
+    });
+  }
 }
 
 async function compareWithB(user: ReturnType<typeof userEvent.setup>) {
@@ -470,7 +475,7 @@ describe('evaluation comparison URLs', () => {
     async (failure) => {
       tableFixture.rowCount = 11;
       const user = userEvent.setup();
-      renderPage('/eval');
+      renderWithHttpFallback('/eval');
       await screen.findByText('eval-a row-0');
       await user.click(screen.getByRole('combobox', { name: 'Results per page' }));
       await user.click(screen.getByRole('option', { name: '10' }));
@@ -498,10 +503,10 @@ describe('evaluation comparison URLs', () => {
   it.each(['/eval', '/eval/eval-a'])(
     'does not retain another API server’s results after a failed server switch on %s',
     async (route) => {
-      renderPage(route);
+      renderWithHttpFallback(route);
       await screen.findByTestId('comparison-columns');
       await waitFor(() => expect(useTableStore.getState().isFetching).toBe(false));
-      mockCallApiResponse(null, { status: 404 });
+      getCallApiMock().mockImplementation(async () => new Response(null, { status: 404 }));
       await act(async () => {
         useApiConfig.getState().setApiBaseUrl('http://other-api.example');
       });
@@ -551,7 +556,7 @@ describe('evaluation comparison URLs', () => {
                 : new Response(JSON.stringify({ data: [] })),
             ),
       );
-      renderPage('/eval');
+      renderWithHttpFallback('/eval');
       await screen.findByText(
         outcome === 'empty'
           ? 'Welcome to Promptfoo'
@@ -581,7 +586,7 @@ describe('evaluation comparison URLs', () => {
       const user = userEvent.setup();
       const defaultApi = getCallApiMock().getMockImplementation()!;
       const finishRecents = deferRecents();
-      renderPage('/eval');
+      renderWithHttpFallback('/eval');
       await user.click(screen.getByRole('button', { name: 'Other eval' }));
       await waitFor(() =>
         expect(screen.getByTestId('comparison-columns')).toHaveTextContent(/^eval-c$/),
@@ -615,7 +620,7 @@ describe('evaluation comparison URLs', () => {
         }
         return defaultApi(path, options);
       });
-      renderPage('/eval');
+      renderWithHttpFallback('/eval');
       await act(async () => {
         await socketHandlers.get('update')!({ evalId: 'eval-b' });
       });
@@ -640,7 +645,7 @@ describe('evaluation comparison URLs', () => {
 
   it('ignores an older latest lookup while a newer socket lookup is pending', async () => {
     const finishInitialLookup = deferRecents();
-    renderPage('/eval');
+    renderWithHttpFallback('/eval');
     const finishSocketLookup = deferRecents();
     let socketUpdate!: Promise<void>;
     await act(async () => {
@@ -661,9 +666,9 @@ describe('evaluation comparison URLs', () => {
 
   it.each(['http', 'network'])('retries an initial %s evaluation failure', async (failure) => {
     if (failure === 'network') {
-      rejectCallApiOnce(new Error('Network unavailable'));
+      getCallApiMock().mockRejectedValueOnce(new Error('Network unavailable'));
     } else {
-      mockCallApiResponseOnce(null, { status: 503 });
+      getCallApiMock().mockResolvedValueOnce(new Response(null, { status: 503 }));
     }
     renderPage('/eval/eval-a');
     await screen.findByText('Unable to load evaluation. Please try again.');
@@ -760,7 +765,7 @@ describe('evaluation comparison URLs', () => {
   ])('ignores a socket lookup superseded by $change on $route', async ({ route, change }) => {
     tableFixture.rowCount = 1;
     const user = userEvent.setup();
-    renderPage(route);
+    renderWithHttpFallback(route);
     await screen.findByText('eval-a row-0');
     const defaultApi = getCallApiMock().getMockImplementation()!;
     const finishRecents = deferRecents();
@@ -809,7 +814,7 @@ describe('evaluation comparison URLs', () => {
         }
         return defaultApi(path, options);
       });
-      renderPage('/eval');
+      renderWithHttpFallback('/eval');
       await waitFor(() => expect(finishTable).toEqual(expect.any(Function)));
       await act(async () => {
         await socketHandlers.get('update')!(null);

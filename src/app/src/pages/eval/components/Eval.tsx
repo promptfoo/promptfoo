@@ -97,6 +97,23 @@ export default function Eval({ fetchId }: EvalOptions) {
   const [recentEvals, setRecentEvals] = useState<ResultLightweightWithLabel[]>([]);
   const [defaultEvalId, setDefaultEvalId] = useState<string | undefined>(undefined);
   const isHydratingFiltersRef = useRef(false);
+  // Changing the URL can unmount the table while the next page loads. Restore
+  // the picker only if it had focus and the user hasn't focused something else.
+  const restorePickerFocus = useRef(false);
+  const evalPickerRef = useCallback((button: HTMLButtonElement | null) => {
+    if (!button) {
+      return;
+    }
+    const doc = button.ownerDocument;
+    if (restorePickerFocus.current && doc.activeElement === doc.body) {
+      button.focus();
+    }
+    restorePickerFocus.current = false;
+    return () => {
+      restorePickerFocus.current = doc.activeElement === button;
+    };
+  }, []);
+
   const currentEvalIdRef = useRef(evalId);
   const routeContextRef = useRef({ apiBaseUrl, fetchId });
   routeContextRef.current = { apiBaseUrl, fetchId };
@@ -108,6 +125,7 @@ export default function Eval({ fetchId }: EvalOptions) {
   // ================================
 
   const recentRequest = useRef(0);
+  const clearedPin = useRef(false);
   const fetchRecentFileEvals = async ({ forDeletion = false } = {}) => {
     const request = ++recentRequest.current;
     let data: ResultLightweightWithLabel[] | undefined;
@@ -246,6 +264,7 @@ export default function Eval({ fetchId }: EvalOptions) {
     if (!latestId) {
       clearEvalState();
       if (route.fetchId) {
+        clearedPin.current = true;
         navigate(EVAL_ROUTES.ROOT, { replace: true });
       }
       return;
@@ -441,7 +460,17 @@ export default function Eval({ fetchId }: EvalOptions) {
         }
       };
       run();
-    } else {
+    } else if (clearedPin.current) {
+      // The deletion handler already checked recents before replacing the URL.
+      clearedPin.current = false;
+    } else if (
+      !IS_RUNNING_LOCALLY ||
+      currentEvalIdRef.current ||
+      comparisonEvalIds.length ||
+      retryAttempt
+    ) {
+      // On the bare local route the initial socket frame identifies the latest eval.
+      // Direct comparison links, in-page changes and retries can resolve over HTTP.
       logger.debug('[Eval] Fetching eval via recent', {});
       // Fetch from server
       const run = async () => {
@@ -552,6 +581,12 @@ export default function Eval({ fetchId }: EvalOptions) {
     };
 
     socket
+      .on('connect_error', () => {
+        if (connected && !routeContextRef.current.fetchId && !currentEvalIdRef.current) {
+          // Fall back to HTTP once if the initial socket connection fails.
+          setRetryAttempt((attempt) => attempt || 1);
+        }
+      })
       .on('init', (data) => {
         logger.debug('[Eval] Initialized socket connection', { data });
         return enqueue(data);
@@ -649,6 +684,7 @@ export default function Eval({ fetchId }: EvalOptions) {
     <ShiftKeyProvider>
       {isRedteam && evalId && <EnterpriseBanner evalId={evalId} className="mb-4 mt-4 mx-4" />}
       <ResultsView
+        evalPickerRef={evalPickerRef}
         defaultEvalId={defaultEvalId}
         recentEvals={recentEvals}
         onRecentEvalSelected={handleRecentEvalSelection}
