@@ -87,6 +87,60 @@ it('uses the materialized red-team flag and refreshes it on config update', asyn
   expect((await row(record)).isRedteam).toBe(false);
 });
 
+it.each([
+  {
+    name: 'underscores in tag names and values',
+    first: { tag: { key: 'a_b', value: 'c' }, description: 'same' },
+    second: { tag: { key: 'a', value: 'b_c' }, description: 'same' },
+  },
+  {
+    name: 'underscores across tag values and descriptions',
+    first: { tag: { key: 'a', value: 'b_c' }, description: 'd' },
+    second: { tag: { key: 'a', value: 'b' }, description: 'c_d' },
+  },
+  {
+    name: 'quotes and backslashes in filter values',
+    first: { tag: { key: 'a"_b', value: 'c\\d' }, description: 'same' },
+    second: { tag: { key: 'a"', value: 'b_c\\d' }, description: 'same' },
+  },
+])('keeps cached history separate for $name', async ({ first, second }) => {
+  const firstEval = await create({
+    tags: { [first.tag.key]: first.tag.value },
+    description: first.description,
+  });
+  const secondEval = await create({
+    tags: { [second.tag.key]: second.tag.value },
+    description: second.description,
+  });
+
+  const firstRows = await getStandaloneEvals(first);
+  const secondRows = await getStandaloneEvals(second);
+  expect(firstRows).toMatchObject([{ evalId: firstEval.id }]);
+  expect(secondRows).toMatchObject([{ evalId: secondEval.id }]);
+
+  // A fresh query generates new row UUIDs, so compare the full cached results.
+  expect(await getStandaloneEvals(first)).toEqual(firstRows);
+  expect(await getStandaloneEvals(second)).toEqual(secondRows);
+});
+
+it.each([
+  {
+    field: 'description',
+    config: { description: 'undefined' },
+    filter: { description: 'undefined' },
+  },
+  {
+    field: 'tag',
+    config: { tags: { undefined: 'undefined' } },
+    filter: { tag: { key: 'undefined', value: 'undefined' } },
+  },
+])('distinguishes an absent $field from literal undefined', async ({ config, filter }) => {
+  const matching = await create(config);
+  const other = await create({ description: 'other' });
+  expect(await history()).toEqual([matching.id, other.id].sort());
+  expect(await getStandaloneEvals(filter)).toMatchObject([{ evalId: matching.id }]);
+});
+
 it('refreshes history views after creation and copy, publishing the copy ID', async () => {
   const source = await create();
   expect(await history()).toEqual([source.id]);
