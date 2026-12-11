@@ -222,3 +222,34 @@ it('uses the original URL when the image is unavailable', async () => {
   fetch.mockResolvedValueOnce(new Response(null, { status: 403 }));
   expect(await target.callApi('draw')).toEqual({ output: expected, cached: false });
 });
+
+it.each(['before', 'waiting', 'poll', 'download'])(
+  'stops cancelled image work at %s',
+  async (stage) => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const reason = new Error('evaluation stopped');
+    const cancel = () => controller.abort(reason);
+    if (stage === 'before') {
+      cancel();
+    }
+    if (stage === 'download') {
+      vi.stubEnv('PROMPTFOO_INLINE_MEDIA', 'false');
+    }
+    respond(stage === 'download' ? done : processing);
+    fetch.mockImplementationOnce(async (input, init) => {
+      cancel();
+      expect(init?.signal ?? (input as Request).signal).toMatchObject({ aborted: true });
+      throw reason;
+    });
+    const pending = target.callApi('draw', undefined, { abortSignal: controller.signal });
+    const rejected = expect(pending).rejects.toBe(reason);
+    if (stage === 'waiting') {
+      await vi.advanceTimersByTimeAsync(1);
+      cancel();
+    }
+    await vi.advanceTimersByTimeAsync(3000);
+    await rejected;
+    expect(fetch).toHaveBeenCalledTimes(stage === 'before' ? 0 : stage === 'waiting' ? 1 : 2);
+  },
+);
