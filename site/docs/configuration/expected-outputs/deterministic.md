@@ -175,7 +175,7 @@ assert:
 
 ### Contains-JSON
 
-The `contains-json` assertion checks if the LLM output contains a valid JSON structure.
+The `contains-json` assertion checks if the LLM output contains a valid JSON structure. Text in braces that isn't valid JSON, such as a `{name}` placeholder, a code block or an object with unquoted keys, doesn't count.
 
 Example:
 

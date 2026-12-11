@@ -312,7 +312,15 @@ function findJsonObjectEnd(str: string, start: number, objectEnds: Map<number, n
   return -1;
 }
 
-export function extractJsonObjects(str: string): object[] {
+/**
+ * Extracts the objects embedded in `str`. Brace spans that aren't JSON are also read as
+ * YAML, so grader replies with comments or unquoted keys still parse; that also reads
+ * `{name}` as `{ name: null }`. Pass `strict` to keep only spans that parse as JSON.
+ */
+export function extractJsonObjects(
+  str: string,
+  { strict = false }: { strict?: boolean } = {},
+): object[] {
   const jsonObjects: object[] = [];
   const maxJsonLength = 100000; // Limit the size of parsed candidates
 
@@ -349,6 +357,9 @@ export function extractJsonObjects(str: string): object[] {
         } catch {
           // Preserve tolerant extraction if parsing fails.
         }
+      }
+      if (strict) {
+        continue;
       }
 
       let openBraces = 1;
