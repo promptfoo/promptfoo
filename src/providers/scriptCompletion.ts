@@ -68,10 +68,18 @@ export class ScriptCompletionProvider implements ApiProvider {
       logger.warn(`Could not find any valid files in the command: ${this.scriptPath}`);
     }
 
-    const cacheKey = `exec:${this.scriptPath}:${fileHashes.join(':')}:${prompt}:${JSON.stringify(this.options)}`;
+    const { value, usesCustomSerialization } = sanitizeScriptContext(
+      'ScriptCompletionProvider',
+      context,
+      '',
+    );
+    const cacheKey =
+      fileHashes.length > 0 && !usesCustomSerialization
+        ? `exec:${this.scriptPath}:${fileHashes.join(':')}:${prompt}:${JSON.stringify(this.options)}`
+        : undefined;
 
     let cachedResult;
-    if (fileHashes.length > 0 && isCacheEnabled()) {
+    if (cacheKey !== undefined && isCacheEnabled()) {
       const cache = await getCache();
       cachedResult = await cache.get(cacheKey);
 
@@ -88,7 +96,6 @@ export class ScriptCompletionProvider implements ApiProvider {
     return new Promise<ProviderResponse>((resolve, reject) => {
       const command = scriptParts.shift();
       invariant(command, 'No command found in script path');
-      const { value } = sanitizeScriptContext('ScriptCompletionProvider', context, '');
       const scriptArgs = scriptParts.concat([
         prompt,
         safeJsonStringify(this.options || {}) as string,
@@ -116,7 +123,7 @@ export class ScriptCompletionProvider implements ApiProvider {
         }
         logger.debug(`Output from script ${this.scriptPath}: ${standardOutput}`);
         const result = { output: standardOutput };
-        if (fileHashes.length > 0 && isCacheEnabled()) {
+        if (cacheKey !== undefined && isCacheEnabled()) {
           const cache = await getCache();
           await cache.set(cacheKey, JSON.stringify(result));
         }

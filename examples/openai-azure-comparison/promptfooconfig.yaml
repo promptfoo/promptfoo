@@ -5,10 +5,16 @@ prompts:
   - 'Answer the following concisely: {{message}}'
 
 providers:
-  - id: openai:chat:gpt-5.4
-  - id: azure:chat:gpt-5.4
+  - id: openai:responses:gpt-5.4
+    config:
+      store: false
+      omitDefaults: true
+  - id: azure:responses:gpt-5.4
     config:
       apiHost: your-resource-name.openai.azure.com
+      apiVersion: v1
+      store: false
+      omitDefaults: true
 
 tests:
   - vars:

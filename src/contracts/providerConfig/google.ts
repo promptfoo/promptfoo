@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { ProviderEnvOverridesSchema } from '../env.js';
 import { InputsInputSchema } from '../shared.js';
 import { McpClientConfigInputSchema } from './mcp.js';
-import { FileReferenceInputSchema } from './shared.js';
+import { ToolFileReferenceInputSchema } from './shared.js';
 
 const JsonObject = z.record(z.string(), z.json());
 const ResponseSchema = z.union([z.string(), JsonObject]);
@@ -103,18 +103,14 @@ const Tool = z.strictObject({
     .optional(),
 });
 
-// The loader renders variables first. Any literal prefix before the expression
-// must still be able to form a file:// URL; only the runtime knows the final path.
-const ToolReference = z.union([
-  FileReferenceInputSchema,
-  z.string().regex(/^(?:f|fi|fil|file|file:|file:\/)?\{\{\s*[^\s}][\s\S]*?\}\}/),
-]);
 const OpenAiFunctionTool = z.strictObject({
   type: z.literal('function'),
   function: z.strictObject({
     name: z.string(),
     description: z.string().optional(),
     parameters: JsonObject.optional(),
+    // Accepted for shared OpenAI tool lists; Gemini function declarations have no strict flag.
+    strict: z.boolean().nullable().optional(),
   }),
 });
 
@@ -206,8 +202,8 @@ export const GeminiSharedConfigInputSchema = Sampling.extend({
       Tool,
       z.array(Tool),
       z.array(OpenAiFunctionTool),
-      ToolReference,
-      z.array(ToolReference),
+      ToolFileReferenceInputSchema,
+      z.array(ToolFileReferenceInputSchema),
     ])
     .optional(),
   functionToolCallbacks: z.record(z.string(), z.string()).optional(),
@@ -220,6 +216,8 @@ export const GeminiSharedConfigInputSchema = Sampling.extend({
   mcp: McpClientConfigInputSchema.optional(),
   useAssistantRole: z.boolean().optional(),
   streaming: z.boolean().optional(),
+  store: z.boolean().optional(),
+  previousInteractionId: z.string().optional(),
 });
 
 export const GoogleAiStudioConfigInputSchema = GeminiSharedConfigInputSchema.extend({
@@ -259,7 +257,9 @@ export const GoogleAiStudioProviderOptionsInputSchema = Options.extend({
   id: z
     .string()
     .regex(
-      new RegExp(`^(?:google|palm):(?!gemini-(?:omni-1\\.1-flash|3\\.5-transcribe)$)${Model}$`),
+      new RegExp(
+        `^(?:google|palm):(?:chat:)?(?!gemini-(?:omni-1\\.1-flash|3\\.5-transcribe)$)${Model}$`,
+      ),
     ),
   config: GoogleAiStudioConfigInputSchema.optional(),
 });
@@ -267,7 +267,11 @@ export const VertexGeminiProviderOptionsInputSchema = Options.extend({
   // Vertex routes the Omni 1.1 preview to Interactions; AI Studio keeps it on GenerateContent.
   id: z
     .string()
-    .regex(new RegExp(`^vertex:(?:chat:)?(?!gemini-omni-1\\.1-flash-preview$)${Model}$`)),
+    .regex(
+      new RegExp(
+        `^vertex:(?:chat:)?(?!gemini-omni-1\\.1-flash-preview$)(?:${Model}|gemini-robotics-er-2-preview)$`,
+      ),
+    ),
   config: VertexGeminiConfigInputSchema.optional(),
 });
 export const GeminiProviderOptionsInputSchema = z.union([
