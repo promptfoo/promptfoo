@@ -295,6 +295,42 @@ describe('model selection and pricing', () => {
     },
   );
 
+  it('routes Transcribe 1 audio and transcription options through native Interactions', async () => {
+    const input = [
+      {
+        type: 'audio',
+        uri: 'https://generativelanguage.googleapis.com/v1beta/files/sample',
+        mime_type: 'audio/mp3',
+      },
+    ];
+    const annotations = [{ type: 'word_info', text: 'Hello', start_offset: '0.1s' }];
+    const generation_config = {
+      transcription_config: { mode: { type: 'verbatim', timestamp_granularities: ['word'] } },
+    };
+    reply({
+      ...complete(output({ ...text('Hello'), annotations })),
+      usage: { total_input_tokens: 100, total_output_tokens: 10 },
+    });
+    const transcribe = await loadApiProvider('google:gemini-transcribe-1', {
+      options: { config: { apiKey: key, store: false, passthrough: { generation_config } } },
+    });
+    const result = await transcribe.callApi(JSON.stringify(input));
+    expect(request().url).toBe(studio);
+    expect(await body()).toEqual({
+      model: 'gemini-transcribe-1',
+      input,
+      generation_config,
+      store: false,
+      stream: false,
+      background: false,
+    });
+    expect(result).toMatchObject({
+      output: 'Hello',
+      metadata: { annotations },
+      cost: expect.closeTo((1.25 * 100 + 7.5 * 10) / 1e6, 10),
+    });
+  });
+
   it('transcribes an uploaded audio file and retains word annotations and paid-tier usage', async () => {
     const input = [
       { type: 'file', file_uri: 'https://generativelanguage.googleapis.com/v1beta/files/sample' },
@@ -360,6 +396,14 @@ describe('model selection and pricing', () => {
       'Model "gemini-3.5-transcribe-live" requires the Gemini Live API. Use google:live:gemini-3.5-transcribe-live.',
     ],
     [{ vertexai: true }, 'For file transcription on Vertex AI, use vertex:gemini-3.5-transcribe.'],
+    [
+      { vertexai: true, passthrough: { model: 'gemini-transcribe-1' } },
+      'For file transcription on Vertex AI, use vertex:gemini-transcribe-1.',
+    ],
+    [
+      { passthrough: { model: 'models/gemini-transcribe-live-1' } },
+      'Model "gemini-transcribe-live-1" requires the Gemini Live API. Use google:live:gemini-transcribe-live-1.',
+    ],
     [
       { passthrough: { tools: [{ type: 'google_search' }] } },
       'Gemini Transcribe does not support tools.',
@@ -578,6 +622,8 @@ describe('model selection and pricing', () => {
   });
 
   it.each([
+    ['gemini-4-live', 'provider'],
+    ['gemini-4-live-translate', 'prompt'],
     ['gemini-3.5-live-translate-preview', 'provider'],
     ['gemini-robotics-er-2-streaming-preview', 'prompt'],
   ])('rejects a %s override on the %s before dispatch', async (model, scope) => {

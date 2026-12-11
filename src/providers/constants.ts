@@ -1,3 +1,4 @@
+import { GEMINI_FILE_TRANSCRIPTION_MODELS } from './google/transcription';
 import { getGpt6Variant, isGpt6Model } from './openai/gpt6';
 import {
   isOpenAiReasoningModel,
@@ -13,7 +14,7 @@ export const NATIVE_GOOGLE_INTERACTIONS_MODELS = new Set([
   'gemini-omni-1.2-flash',
   'gemini-omni-flash-preview',
   'gemini-omni-1.1-flash',
-  'gemini-3.5-transcribe',
+  ...GEMINI_FILE_TRANSCRIPTION_MODELS,
   GEMINI_ROBOTICS_STANDARD_MODEL,
 ]);
 

@@ -164,7 +164,7 @@ export type ClaudeThinkingConfig =
   | { type: 'between_tools' };
 
 interface GoogleVoiceConfig {
-  /** Gemini 3.8 TTS prebuilt name or existing stored voice ID. */
+  /** Prebuilt name or existing voice ID for models supporting the voice field. */
   voice?: string;
   prebuiltVoiceConfig?: {
     voiceName?: string;
@@ -178,6 +178,11 @@ export interface GoogleSpeechConfig {
   };
   languageCode?: string;
 }
+
+export type GoogleThinkingConfigInput = Pick<
+  NonNullable<GoogleAiStudioConfigInput['generationConfig']>,
+  'thinking_config' | 'thinkingConfig'
+>;
 
 export interface CompletionOptions
   extends Pick<
@@ -309,11 +314,12 @@ export interface CompletionOptions
       diarization?: boolean;
       customVocabulary?: string[];
       mode?: 'VERBATIM' | 'SMART';
+      sourceText?: string;
     };
     outputAudioTranscription?: Record<string, any>;
     inputAudioTranscription?: Record<string, any>;
 
-    // Gemini 3.5 Live Translate configuration
+    // Gemini Live Translate configuration
     translationConfig?: {
       targetLanguageCode?: string;
       echoTargetLanguage?: boolean;
@@ -322,9 +328,10 @@ export interface CompletionOptions
     // Affective dialog (v1alpha only)
     enableAffectiveDialog?: boolean;
 
-    // Proactive audio (v1alpha only)
+    // Live API proactivity
     proactivity?: {
       proactiveAudio?: boolean;
+      proactiveVideo?: boolean;
     };
 
     // Thinking configuration for Gemini 2.5+ models
@@ -333,6 +340,7 @@ export interface CompletionOptions
     // Gemini 4 Carbon and Argon support: LOW, MEDIUM, HIGH
     // Gemini 4 Neon and Hydrogen support: LOW, MEDIUM, HIGH, XHIGH
     thinkingConfig?: {
+      includeThoughts?: boolean;
       thinkingBudget?: number;
       thinkingLevel?: 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH' | 'XHIGH';
     };

@@ -702,6 +702,8 @@ describe('provider environment scopes', () => {
     'palm:interactions:gemini-omni-1.2-flash',
     'google:gemini-omni-flash-preview',
     'palm:interactions:gemini-omni-1.1-flash',
+    'google:gemini-transcribe-1',
+    'palm:interactions:gemini-transcribe-1',
     'google:interactions:gemini-robotics-er-2-preview',
   ])('the %s loader preserves the provider legacy alias', async (route) => {
     respond({ status: 'completed', steps: [] });

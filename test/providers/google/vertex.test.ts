@@ -1283,6 +1283,46 @@ describe('Vertex Gemini', () => {
     },
   );
 
+  it.each([undefined, 'eu'])(
+    'uses the Transcribe 1 multi-region for %s and retains speaker metadata',
+    async (region) => {
+      const client = await loadVertex('gemini-transcribe-1', {
+        region,
+        generationConfig: { audioTranscriptionConfig: { diarization: true } },
+      });
+      const audioTranscription = { text: 'Hello', speakerLabel: 'speaker-1' };
+      reply({
+        candidates: [{ content: { parts: [{ audioTranscription }] }, finishReason: 'STOP' }],
+        usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 10 },
+      });
+      const contents = [
+        { role: 'user', parts: [{ inlineData: { mimeType: 'audio/wav', data: 'UklGRg==' } }] },
+      ];
+      expect(await client.callApi(JSON.stringify(contents))).toMatchObject({
+        output: 'Hello',
+        metadata: { audioTranscriptions: [audioTranscription] },
+        cost: expect.closeTo((1.25 * 100 + 7.5 * 10) / 1e6, 10),
+      });
+      const location = region ?? 'us';
+      expect(new URL(lastRequest().url).hostname).toBe(`aiplatform.${location}.rep.googleapis.com`);
+      expect(lastRequest().url).toContain(
+        `/locations/${location}/publishers/google/models/gemini-transcribe-1:generateContent`,
+      );
+      expect(await sentBody()).toMatchObject({
+        contents,
+        generationConfig: { audioTranscriptionConfig: { diarization: true } },
+      });
+    },
+  );
+
+  it('rejects the global region on Transcribe 1 before transport', async () => {
+    const client = await loadVertex('gemini-transcribe-1', { region: 'global' });
+    await expect(client.callApi('prompt')).resolves.toEqual({
+      error: 'Vertex gemini-transcribe-1 requires region "us" or "eu".',
+    });
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it('sends timestamp configuration and retains speakers and words in a file transcript', async () => {
     const client = await loadVertex('gemini-3.5-transcribe', {
       region: 'global',

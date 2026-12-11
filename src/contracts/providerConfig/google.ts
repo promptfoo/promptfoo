@@ -252,13 +252,15 @@ const Options = z.strictObject({
   delay: z.number().optional(),
   env: ProviderEnvOverridesSchema.catchall(z.string()).optional(),
 });
+// Live models use a separate WebSocket setup instead of GenerateContent options.
+const GenerateContentModel = `(?!gemini-(?:transcribe-live-1|4-live(?:-translate)?)$)${Model}`;
 export const GoogleAiStudioProviderOptionsInputSchema = Options.extend({
   // These IDs route to Interactions here but stay on GenerateContent for Vertex.
   id: z
     .string()
     .regex(
       new RegExp(
-        `^(?:google|palm):(?:chat:)?(?!gemini-(?:omni-1\\.1-flash|3\\.5-transcribe)$)${Model}$`,
+        `^(?:google|palm):(?:chat:)?(?!gemini-(?:omni-1\\.1-flash|3\\.5-transcribe|transcribe-1)$)${GenerateContentModel}$`,
       ),
     ),
   config: GoogleAiStudioConfigInputSchema.optional(),
@@ -269,7 +271,7 @@ export const VertexGeminiProviderOptionsInputSchema = Options.extend({
     .string()
     .regex(
       new RegExp(
-        `^vertex:(?:chat:)?(?!gemini-omni-1\\.1-flash-preview$)(?:${Model}|gemini-robotics-er-2-preview)$`,
+        `^vertex:(?:chat:)?(?!gemini-omni-1\\.1-flash-preview$)(?:${GenerateContentModel}|gemini-robotics-er-2-preview)$`,
       ),
     ),
   config: VertexGeminiConfigInputSchema.optional(),
