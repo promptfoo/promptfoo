@@ -1,0 +1,18 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Evaluate n1n chat models
+prompts:
+  - 'Reply with exactly: {{answer}}'
+providers:
+  - id: openai:chat:gpt-4o
+    label: n1n-gpt-4o
+    config:
+      apiBaseUrl: https://api.n1n.ai/v1
+      apiKeyEnvar: N1N_API_KEY
+      headers:
+        OpenAI-Organization: ''
+tests:
+  - vars:
+      answer: hello
+    assert:
+      - type: equals
+        value: hello
