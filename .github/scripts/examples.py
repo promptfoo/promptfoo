@@ -16,19 +16,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 
-# Both registries serve the same pinned official image. Preserve the example tag.
-DOCKER_IMAGE_MIRRORS = {
-    "python:3.9-alpine": (
-        (
-            "public.ecr.aws/docker/library/python"
-            "@sha256:c99b6eb43b3ac4d750db3d6e8b22268d5ea9a99deead7218ce3deda7f2ca029c"
-        ),
-        (
-            "docker.io/library/python"
-            "@sha256:c99b6eb43b3ac4d750db3d6e8b22268d5ea9a99deead7218ce3deda7f2ca029c"
-        ),
-    ),
-}
+# Both registries serve the same official image digest.
+DOCKER_REGISTRIES = ("public.ecr.aws/docker/library/", "docker.io/library/")
 
 
 @dataclass(frozen=True)
@@ -37,7 +26,7 @@ class Example:
     python_versions: tuple[str, ...]
     suites: tuple[tuple[str, str], ...]
     node: bool = False
-    docker_images: tuple[str, ...] = ()
+    docker: bool = False
     minimums: bool = False
     seed: tuple[str, ...] = ()
     check_dependencies: bool = True
@@ -68,7 +57,7 @@ EXAMPLES = {
         ("3.10", "3.14"),
         ((".", "test_*.py"), ("tests", "test_*.py")),
         node=True,
-        docker_images=("python:3.9-alpine",),
+        docker=True,
     ),
     "e2b": Example(
         "examples/integration-e2b",
@@ -115,9 +104,9 @@ EXAMPLES = {
         python_versions=("3.12",),
         minimums=True,
         extra_requirements=(
-            "opentelemetry-api>=1.44,<2",
-            "opentelemetry-sdk>=1.44,<2",
-            "opentelemetry-exporter-otlp-proto-http>=1.44,<2",
+            "opentelemetry-api>=1.45.2,<2",
+            "opentelemetry-sdk>=1.45.2,<2",
+            "opentelemetry-exporter-otlp-proto-http>=1.45.2,<2",
         ),
     ),
     "langgraph": Example(
@@ -344,17 +333,23 @@ def run_example(name: str) -> None:
         run(*install)
         if example.check_dependencies:
             run(str(python), "-m", "pip", "check")
-        for image in example.docker_images:
-            sources = DOCKER_IMAGE_MIRRORS.get(image, (image,))
-            for index, source in enumerate(sources):
-                if pull_docker_image(source, env, has_mirror=index + 1 < len(sources)):
+        if example.docker:
+            image = (
+                (ROOT / example.directory / "Dockerfile")
+                .read_text()
+                .strip()
+                .removeprefix("FROM ")
+            )
+            for index, registry in enumerate(DOCKER_REGISTRIES):
+                if pull_docker_image(
+                    registry + image, env, has_mirror=index + 1 < len(DOCKER_REGISTRIES)
+                ):
+                    env["PROMPTFOO_SANDBOX_REGISTRY"] = registry
                     break
                 print(
                     "Docker pull encountered throttling; trying the next pinned mirror",
                     flush=True,
                 )
-            if source != image:
-                run("docker", "tag", source, image)
         for relative, pattern in example.suites:
             run(
                 str(python),
