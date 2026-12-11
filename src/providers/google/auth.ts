@@ -16,6 +16,7 @@ import { getEnvOverrides, getEnvString, getProviderEnvString } from '../../envar
 import { getExplicitProviderEnv } from '../../envOverrides';
 import logger from '../../logger';
 import { maybeLoadFromExternalFile } from '../../util/file';
+import { getGoogleProviderRoute, NATIVE_GOOGLE_INTERACTIONS_MODELS } from '../constants';
 import { resolveProviderEnv } from '../env';
 import type { GoogleAuthOptions } from 'google-auth-library';
 
@@ -633,6 +634,13 @@ export class GoogleAuthManager {
   static clearCache(): void {
     this.adcProbe = undefined;
   }
+}
+
+// Native Interactions models accept GOOGLE_GENERATIVE_AI_API_KEY in addition
+// to the standard Studio aliases. Keep credential selection in sync with routing.
+export function usesNativeGoogleInteractionsAuth(providerPath: string): boolean {
+  const route = getGoogleProviderRoute(providerPath);
+  return route?.api === 'interactions' && NATIVE_GOOGLE_INTERACTIONS_MODELS.has(route.modelName);
 }
 
 // Re-export for backwards compatibility with existing code that imports from util.ts

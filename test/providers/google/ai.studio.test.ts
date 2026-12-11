@@ -193,6 +193,10 @@ describe('AI Studio chat requests', () => {
   };
   const supported = { maxOutputTokens: 200, thinkingConfig: { thinkingLevel: 'HIGH' } };
   it.each([
+    'gemini-4-carbon',
+    'gemini-4-neon',
+    'gemini-4-carbon-cyber-permissive',
+    'gemini-4-neon-cyber-permissive',
     'gemini-4-argon',
     'gemini-4-argon-cyber-permissive',
     'gemini-4-hydrogen',
@@ -260,11 +264,30 @@ describe('AI Studio chat requests', () => {
     expect((await body()).generationConfig).toEqual(generationConfig);
   });
 
+  it.each([
+    'gemini-4-carbon',
+    'gemini-4-carbon-cyber-permissive',
+    'gemini-4-argon',
+    'gemini-4-argon-cyber-permissive',
+  ])('rejects XHIGH before sending a request to %s', async (model) => {
+    for (const generationConfig of [
+      { thinkingConfig: { thinkingLevel: 'XHIGH' } },
+      { thinking_config: { thinking_level: 'xhigh' } },
+    ]) {
+      await expect(
+        chat({ passthrough: { generationConfig } }, model).callApi('hi'),
+      ).rejects.toThrow('does not support XHIGH thinking');
+    }
+    expect(http).not.toHaveBeenCalled();
+  });
+
   const minimal = { thinkingConfig: { thinkingLevel: 'MINIMAL' } };
   const budget = { thinkingConfig: { thinkingBudget: 1024 } };
   const snakeMinimal = { thinking_config: { thinking_level: 'minimal' } };
   const snakeBudget = { thinking_config: { thinking_budget: 1024 } };
   it.each([
+    ['gemini-4-carbon', minimal, budget],
+    ['gemini-4-neon', snakeMinimal, snakeBudget],
     ['gemini-4-argon', minimal, budget],
     ['gemini-4-argon-cyber-permissive', snakeMinimal, snakeBudget],
     ['gemini-4-hydrogen', snakeMinimal, { thinkingConfig: { thinkingBudget: 0 } }],
@@ -282,7 +305,9 @@ describe('AI Studio chat requests', () => {
       const send = (generationConfig: object) =>
         provider.callApi('hi', context({ passthrough: { generationConfig } }));
       const levels =
-        model === 'gemini-4-hydrogen' ? 'LOW, MEDIUM, HIGH, or XHIGH' : 'LOW, MEDIUM, or HIGH';
+        model === 'gemini-4-hydrogen' || model === 'gemini-4-neon'
+          ? 'LOW, MEDIUM, HIGH, or XHIGH'
+          : 'LOW, MEDIUM, or HIGH';
       await expect(send(levelConfig)).rejects.toThrow(
         `${model} does not support MINIMAL thinking. Use ${levels}.`,
       );
