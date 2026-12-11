@@ -53,6 +53,7 @@ describe('Google Lyria music generation', () => {
     'google:lyria-3-pro-preview',
     'google:lyria-3-clip-preview',
     'palm:lyria-3.5',
+    'google:chat:lyria-3.5',
   ])('routes %s to generateContent on the Gemini API', async (id) => {
     vi.mocked(fetchWithCache).mockResolvedValue(lyriaResponse([{ text: LYRICS }, audioPart]));
     const provider = await loadApiProvider(id, { options: { config: { apiKey: 'test-key' } } });
@@ -61,7 +62,7 @@ describe('Google Lyria music generation', () => {
     const result = await provider.callApi('A folk song about a cat napping in the sun.');
 
     expect(result.error).toBeUndefined();
-    const modelName = id.split(':')[1];
+    const modelName = id.split(':').at(-1);
     expect(lastRequest().url).toBe(
       `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`,
     );
@@ -121,6 +122,8 @@ describe('Google Lyria music generation', () => {
     expect(result.output).toBe(LYRICS);
     expect(result.audio).toEqual({ data: MP3_BASE64, format: 'mpeg', transcript: LYRICS });
     expect(result.cost).toBe(cost);
+    expect(result.raw).toMatchObject({ candidates: [{ content: { parts: [{ text: LYRICS }] } }] });
+    expect(JSON.stringify(result.raw)).not.toContain(MP3_BASE64);
     expect(result.cached).toBe(false);
     expect(result.tokenUsage).toEqual({
       prompt: 30,
@@ -214,6 +217,7 @@ describe('Google Lyria music generation', () => {
     const result = await provider.callApi('A song.');
 
     expect(result.cached).toBe(true);
+    expect(JSON.stringify(result.raw)).not.toContain(MP3_BASE64);
     // The logical price stays available to cost assertions; the evaluator derives
     // incurredCost: 0 from the cache marker.
     expect(result.cost).toBe(0.08);
