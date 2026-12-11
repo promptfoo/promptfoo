@@ -4,13 +4,13 @@ import { resolveProviderEnv } from './env';
 import { OpenAiChatCompletionProvider } from './openai/chat';
 import { serializeProvider } from './serialization';
 
-import type { EnvOverrides } from '../types/env';
-import type {
-  ApiProvider,
-  CallApiContextParams,
-  CallApiOptionsParams,
-  ProviderOptions,
-} from '../types/index';
+import type { EnvOverrides } from '../contracts/env';
+
+type VutoProviderOptions = NonNullable<
+  ConstructorParameters<typeof OpenAiChatCompletionProvider>[1]
+>;
+type VutoCallApiContextParams = Parameters<OpenAiChatCompletionProvider['getOpenAiBody']>[1];
+type VutoCallApiOptionsParams = Parameters<OpenAiChatCompletionProvider['getOpenAiBody']>[2];
 
 const VUTO_API_BASE_URL = 'https://vuto.ai/v2';
 const VUTO_API_BASE_URL_ENV_VAR = 'VUTO_API_BASE_URL';
@@ -21,7 +21,7 @@ function normalizeApiBaseUrl(apiBaseUrl?: string): string | undefined {
 }
 
 export class VutoProvider extends OpenAiChatCompletionProvider {
-  constructor(modelName: string, providerOptions: ProviderOptions = {}) {
+  constructor(modelName: string, providerOptions: VutoProviderOptions = {}) {
     super(modelName, {
       ...providerOptions,
       config: {
@@ -56,8 +56,8 @@ export class VutoProvider extends OpenAiChatCompletionProvider {
 
   override async getOpenAiBody(
     prompt: string,
-    context?: CallApiContextParams,
-    callApiOptions?: CallApiOptionsParams,
+    context?: VutoCallApiContextParams,
+    callApiOptions?: VutoCallApiOptionsParams,
   ) {
     const { body, config } = await super.getOpenAiBody(prompt, context, callApiOptions);
 
@@ -89,13 +89,13 @@ export class VutoProvider extends OpenAiChatCompletionProvider {
 export function createVutoProvider(
   providerPath: string,
   options: {
-    providerOptions?: ProviderOptions;
+    providerOptions?: VutoProviderOptions;
     /** @deprecated Use `providerOptions` instead. */
-    config?: ProviderOptions;
+    config?: VutoProviderOptions;
     id?: string;
     env?: EnvOverrides;
   } = {},
-): ApiProvider {
+): VutoProvider {
   const splits = providerPath.split(':');
   const modelName = splits[1] === 'chat' ? splits.slice(2).join(':') : splits.slice(1).join(':');
 
