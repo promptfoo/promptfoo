@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fetchWithCache } from '../../../src/cache';
+import { loadApiProvider } from '../../../src/providers';
 import { GoogleAuthManager } from '../../../src/providers/google/auth';
 import { VertexResponsesProvider } from '../../../src/providers/google/responses';
 import { mockProcessEnv } from '../../util/utils';
@@ -34,6 +35,7 @@ describe('Vertex Responses', () => {
       GOOGLE_PROJECT_ID: undefined,
       VERTEX_PROJECT_ID: undefined,
       VERTEX_REGION: undefined,
+      VERTEX_API_HOST: undefined,
       GOOGLE_CLOUD_LOCATION: undefined,
       OPENAI_API_KEY: 'unrelated-openai-key',
       OPENAI_API_HOST: 'unrelated.example',
@@ -55,6 +57,33 @@ describe('Vertex Responses', () => {
     vi.restoreAllMocks();
     vi.resetAllMocks();
   });
+
+  it.each(['vertex:responses', 'vertex:responses:gpt-6-luna', 'vertex:gpt-6-luna'])(
+    'sends the selected model for %s',
+    async (id) => {
+      const model = 'gpt-6-luna';
+      const provider = await loadApiProvider(id, {
+        options: { config: { projectId: 'project', model, passthrough: { model } } },
+      });
+      expect(await provider.callApi('Hello')).toMatchObject({ output: 'Hello from Google Cloud' });
+      expect(JSON.parse(vi.mocked(fetchWithCache).mock.calls[0][1]!.body as string).model).toBe(
+        model,
+      );
+    },
+  );
+
+  it.each([{ model: 'other' }, { passthrough: { model: 'other' } }])(
+    'rejects prompt-level overrides before sending: %j',
+    async (config) => {
+      const provider = new VertexResponsesProvider('gpt-6-luna', {
+        config: { projectId: 'project' },
+      });
+      await expect(
+        provider.callApi('Hello', { vars: {}, prompt: { raw: 'Hello', label: 'Hello', config } }),
+      ).rejects.toThrow(/must match/);
+      expect(fetchWithCache).not.toHaveBeenCalled();
+    },
+  );
 
   it('uses the publisher Responses endpoint and preserves reasoning, tools, and usage', async () => {
     const tools = [
@@ -250,6 +279,46 @@ describe('Vertex Responses', () => {
     }
   });
 
+  it.each([
+    [{ apiHost: 'proxy.example/' }, 'ambient.example', 'https://proxy.example'],
+    [{}, 'scoped.example', 'https://scoped.example'],
+  ] as const)(
+    'keeps the configured Vertex host for shorthand GPT %j',
+    async (config, host, root) => {
+      const provider = await loadApiProvider('vertex:gpt-6.2-sol', {
+        options: {
+          env: { VERTEX_API_HOST: host },
+          config: { projectId: 'p', headers: { 'X-Route': 'private' }, ...config },
+        },
+      });
+      await provider.callApi('Hello');
+      const [url, request] = vi.mocked(fetchWithCache).mock.calls[0];
+      const baseUrl = `${root}/v1/projects/p/locations/global/publishers/openai/v1`;
+      expect(url).toBe(`${baseUrl}/responses`);
+      expect(request?.headers).toMatchObject({ 'X-Route': 'private' });
+      await request!.getAuthHeaders!();
+      expect(getRequestHeaders).toHaveBeenCalledWith(baseUrl);
+    },
+  );
+
+  it.each([
+    { apiHost: 'gateway.example/unsupported' },
+    { apiHost: 'http://gateway.example' },
+    { apiHost: '/relative/path' },
+    { apiHost: 'https://private.example@wrong.example' },
+    { apiBaseUrl: 'https://gateway.example/path?redirect=other' },
+    { apiBaseUrl: 'ftp://gateway.example/' },
+  ])('rejects invalid Vertex endpoints before authentication %j', (config) => {
+    expect(
+      () =>
+        new VertexResponsesProvider('gpt-6-luna', {
+          config: { projectId: 'p', ...config },
+        }),
+    ).toThrow(/Vertex.*endpoint/);
+    expect(GoogleAuthManager.getOAuthClient).not.toHaveBeenCalled();
+    expect(fetchWithCache).not.toHaveBeenCalled();
+  });
+
   it('requires a project or an explicit endpoint', () => {
     expect(() => new VertexResponsesProvider('gpt-6-luna')).toThrow('config.projectId');
   });
@@ -280,8 +349,9 @@ describe('Vertex Responses', () => {
   it('honors an explicit endpoint, label, headers, and custom token prices', async () => {
     const provider = new VertexResponsesProvider('gpt-6-luna', {
       id: 'Google preview',
+      env: { VERTEX_API_HOST: 'ambient.example' },
       config: {
-        apiBaseUrl: 'https://gateway.example/google/v1',
+        apiBaseUrl: 'https://gateway.example/google/v1/',
         headers: { 'X-Customer-Route': 'google' },
         cost: 0.01,
       },
