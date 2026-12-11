@@ -8,7 +8,6 @@ import chalk from 'chalk';
 import dedent from 'dedent';
 import { getEnvString } from './envars';
 import logger from './logger';
-import { getGeminiTargetModels } from './providers/google/shared';
 import { redteamInit } from './redteam/commands/init';
 import telemetry, { type EventProperties } from './telemetry';
 import { pathExists } from './util/file';
@@ -19,6 +18,18 @@ import type { EnvOverrides } from './types/env';
 import type { ProviderOptions } from './types/providers';
 
 const GEMINI_GRADER_MODEL = 'gemini-3.8-flash';
+const GEMINI_STARTER_MODELS = [
+  'gemini-4-carbon',
+  'gemini-4-neon',
+  'gemini-4-hydrogen',
+  'gemini-4-argon',
+  GEMINI_GRADER_MODEL,
+  'gemini-3.7-flash',
+  'gemini-3.6-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-pro-preview',
+];
+
 const GEMINI_STARTERS = [
   {
     name: '[Google AI Studio] Gemini with a Gemini API key',
@@ -562,10 +573,10 @@ export async function createDummyFiles(
       },
       ...GEMINI_STARTERS.map(({ name, provider, prefix }) => ({
         name,
-        value: [
-          ...getGeminiTargetModels(prefix).map(({ id }) => provider(id)),
-          provider('gemini-3.1-pro-preview'),
-        ],
+        // The Gemini API redirects Argon to Carbon. Only Vertex serves both models.
+        value: GEMINI_STARTER_MODELS.filter(
+          (model) => prefix === 'vertex' || model !== 'gemini-4-argon',
+        ).map((model) => provider(model)),
       })),
       {
         name: '[HuggingFace] Llama, Phi, Gemma, ...',
