@@ -77,9 +77,18 @@ describe('Helm chart', () => {
         'Service',
         'ServiceAccount',
       ]);
-      // Image tags have no `v` prefix, and the image is public.
-      expect(server.image).toBe('ghcr.io/promptfoo/promptfoo:latest');
-      expect(server.imagePullPolicy).toBe('Always');
+      // The app and its health check must run the same pinned image.
+      expect(server.image).toMatch(/^ghcr\.io\/promptfoo\/promptfoo:latest@sha256:[a-f0-9]{64}$/);
+      expect(server.imagePullPolicy).toBe('IfNotPresent');
+      const hook = only(resources, 'Pod').spec as PodSpec;
+      expect(hook.containers[0]).toMatchObject({
+        image: server.image,
+        imagePullPolicy: server.imagePullPolicy,
+        securityContext: server.securityContext,
+      });
+      expect(hook.containers[0].args).toContain('http://my-promptfoo:3000/health');
+      expect(hook.automountServiceAccountToken).toBe(false);
+      expect(pod.automountServiceAccountToken).toBe(false);
       expect(pod.imagePullSecrets).toBeUndefined();
       // The image is published for amd64 and arm64.
       expect(pod.nodeSelector).toBeUndefined();
@@ -103,14 +112,19 @@ describe('Helm chart', () => {
       for (const probe of ['livenessProbe', 'readinessProbe']) {
         expect(server).toHaveProperty(`${probe}.httpGet`, { path: '/health', port: 'http' });
       }
-      // The image runs as 100:101 and must be able to write to the data volume.
+      // An explicit non-root identity must be able to write to the data volume.
       expect(server.securityContext).toMatchObject({
         runAsNonRoot: true,
         runAsUser: 100,
         runAsGroup: 101,
         allowPrivilegeEscalation: false,
+        capabilities: { drop: ['ALL'] },
       });
-      expect(pod.securityContext).toEqual({ fsGroup: 101 });
+      expect(pod.securityContext).toEqual({
+        fsGroup: 101,
+        seccompProfile: { type: 'RuntimeDefault' },
+      });
+      expect(hook.securityContext).toEqual(pod.securityContext);
       expect(server.env).toEqual([
         { name: 'PROMPTFOO_REMOTE_API_BASE_URL', value: 'http://localhost:3000' },
         { name: 'PROMPTFOO_REMOTE_APP_BASE_URL', value: 'http://localhost:3000' },
@@ -131,11 +145,22 @@ describe('Helm chart', () => {
       });
     });
 
-    it('pulls a pinned tag only when it is missing', () => {
-      const [server] = podSpec(render('--set', 'image.tag=0.124.1')).containers;
-
-      expect(server.image).toBe('ghcr.io/promptfoo/promptfoo:0.124.1');
-      expect(server.imagePullPolicy).toBe('IfNotPresent');
+    it.each([
+      ['0.124.1', '', 'IfNotPresent'],
+      ['latest', '', 'Always'],
+      ['latest', 'IfNotPresent', 'IfNotPresent'],
+    ])('shares the pull policy for tag %s with override %s', (tag, override, policy) => {
+      const resources = render(
+        '--set-string',
+        'image.tag=' + tag,
+        '--set-string',
+        'image.pullPolicy=' + override,
+      );
+      const hook = only(resources, 'Pod').spec as PodSpec;
+      for (const container of [podSpec(resources).containers[0], hook.containers[0]]) {
+        expect(container.image).toBe('ghcr.io/promptfoo/promptfoo:' + tag);
+        expect(container.imagePullPolicy).toBe(policy);
+      }
     });
 
     it('keeps the container port when the service port changes', () => {
