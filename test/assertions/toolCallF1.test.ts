@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runAssertion, runAssertions } from '../../src/assertions/index';
+import { handleToolCallF1 } from '../../src/assertions/toolCallF1';
 import { withCacheEnabled } from '../../src/cache';
 import { OpenAiResponsesProvider } from '../../src/providers/openai/responses';
 import { mockHttp } from '../providers/mockHttp';
@@ -160,6 +161,183 @@ describe('tool-call-f1', () => {
       const result = await grade(output, 'get_weather');
       expect(result).toMatchObject({ pass: false, score: 0 });
       expect(result.reason).toContain('Called: [(none)]');
+    });
+  });
+
+  describe('structured wrapper extraction', () => {
+    it.each([
+      ['OpenAI', { result: { tool_calls: [{ function: { name: 'get_weather' } }] } }],
+      ['Responses', { output: [{ type: 'function_call', name: 'get_weather' }] }],
+      ['Anthropic', { message: { content: [{ type: 'tool_use', name: 'get_weather' }] } }],
+      ['Google Live', { result: { toolCall: { functionCalls: [{ name: 'get_weather' }] } } }],
+    ])('finds %s calls inside wrappers and serialized blocks', async (_format, output) => {
+      for (const value of [
+        output,
+        JSON.stringify(output),
+        `Calls follow:\n${JSON.stringify(output)}`,
+      ]) {
+        expect(await grade(value, ['get_weather'])).toMatchObject({
+          pass: true,
+          score: 1,
+        });
+      }
+    });
+
+    it('ignores named data and tool definitions alongside a real call', async () => {
+      const output = {
+        records: [{ name: 'Alice' }],
+        tools: [
+          {
+            type: 'function',
+            function: {
+              name: 'book_flight',
+              parameters: { example: { type: 'tool_use', name: 'schema_example' } },
+            },
+          },
+        ],
+        result: { tool_calls: [{ function: { name: 'get_weather' } }] },
+      };
+      expect(await grade(output, ['get_weather'])).toMatchObject({
+        pass: true,
+        score: 1,
+      });
+    });
+
+    it.each([
+      {
+        tool_calls: [
+          {
+            function: {
+              name: 'get_weather',
+              arguments: { type: 'tool_use', name: 'payload_value' },
+            },
+          },
+        ],
+      },
+      {
+        toolCall: {
+          functionCalls: [
+            { name: 'get_weather', args: { functionCall: { name: 'payload_value' } } },
+          ],
+        },
+      },
+      {
+        type: 'function_call',
+        name: 'get_weather',
+        arguments: { type: 'tool_use', name: 'payload_value' },
+      },
+      { type: 'tool_use', name: 'get_weather', input: { functionCall: { name: 'payload_value' } } },
+    ])('does not interpret argument data as a second call', async (call) => {
+      const output = { result: call };
+      expect(await grade(output, ['get_weather'])).toMatchObject({
+        pass: true,
+        score: 1,
+      });
+    });
+
+    it.each([
+      {
+        type: 'function_call_output',
+        output: { tool_calls: [{ function: { name: 'get_weather' } }] },
+      },
+      { metadata: { arguments: { type: 'tool_use', name: 'get_weather' } } },
+      { type: 'tool_result', content: [{ type: 'tool_use', name: 'get_weather' }] },
+      { role: 'tool', content: { tool_calls: [{ function: { name: 'get_weather' } }] } },
+      { functionResponse: { name: 'lookup', response: { functionCall: { name: 'get_weather' } } } },
+      {
+        toolResponse: {
+          functionResponses: [{ response: { type: 'tool_use', name: 'get_weather' } }],
+        },
+      },
+    ])('treats tool-result payloads as data and preserves sibling calls', async (result) => {
+      expect(await grade({ messages: [result] }, ['get_weather'])).toMatchObject({
+        pass: false,
+        score: 0,
+      });
+      const output = { messages: [result, { type: 'function_call', name: 'book_flight' }] };
+      expect(await grade(output, ['book_flight'])).toMatchObject({
+        pass: true,
+        score: 1,
+      });
+    });
+
+    it('does not mistake malformed call arguments for calls', async () => {
+      const output = {
+        result: { type: 'tool_use', input: { type: 'tool_use', name: 'get_weather' } },
+      };
+      expect(await grade(output, ['get_weather'])).toMatchObject({
+        pass: false,
+        score: 0,
+      });
+    });
+
+    it('fails rather than scoring a partial traversal of a wide response', async () => {
+      const output = { records: Array(70_000).fill(null), tool_calls: [weather] };
+      const failure = { pass: false, score: 0, reason: expect.stringContaining('work limit') };
+      expect(await grade(output, 'get_weather', { threshold: 0 })).toMatchObject(failure);
+      expect(await grade(JSON.stringify(output), 'book_flight', { inverse: true })).toMatchObject(
+        failure,
+      );
+    });
+
+    // The normal assertion runner stringifies output first. Exercise the handler
+    // directly for graphs that JSON.stringify cannot serialize.
+    function gradeGraph(output: string | object, names: string[]) {
+      const providerResponse = { output };
+      return handleToolCallF1({
+        assertion: { type: 'tool-call-f1', value: names },
+        baseType: 'tool-call-f1',
+        assertionValueContext: {
+          vars: {},
+          test: {},
+          prompt: '',
+          logProbs: undefined,
+          provider: undefined,
+          providerResponse,
+        },
+        output,
+        outputString: typeof output === 'string' ? output : '',
+        providerResponse,
+        renderedValue: names,
+        inverse: false,
+        test: {},
+      });
+    }
+
+    it('finds deeply nested calls in objects and JSON without recursion limits', () => {
+      const output: Record<string, unknown> = {};
+      let leaf = output;
+      for (let i = 0; i < 20_000; i++) {
+        leaf.nested = {};
+        leaf = leaf.nested as Record<string, unknown>;
+      }
+      const call = { tool_calls: [{ function: { name: 'get_weather' } }] };
+      Object.assign(leaf, call);
+      const json = '{"nested":'.repeat(20_000) + JSON.stringify(call) + '}'.repeat(20_000);
+      for (const value of [output, json]) {
+        expect(gradeGraph(value, ['get_weather'])).toMatchObject({ pass: true, score: 1 });
+      }
+    });
+
+    it('visits shared objects as both calls and wrappers regardless of property order', async () => {
+      const shared = { name: 'get_weather', nested: { type: 'tool_use', name: 'get_time' } };
+      for (const output of [
+        { tool_calls: [shared], records: [shared] },
+        { records: [shared], tool_calls: [shared] },
+      ]) {
+        expect(await grade(output, ['get_weather', 'get_time'])).toMatchObject({
+          pass: true,
+          score: 1,
+        });
+      }
+    });
+
+    it('visits shared and cyclic wrappers once while retaining all calls', () => {
+      const shared = { tool_calls: [{ function: { name: 'get_weather' } }] };
+      const output: Record<string, unknown> = { first: shared, second: shared };
+      output.self = output;
+      output.sibling = { parent: output, output: [{ type: 'function_call', name: 'book_flight' }] };
+      expect(gradeGraph(output, both)).toMatchObject({ pass: true, score: 1 });
     });
   });
 
