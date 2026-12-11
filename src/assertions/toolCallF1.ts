@@ -209,6 +209,7 @@ function* extractJsonBlocks(text: string): Generator<unknown> {
  * - OpenAI direct array: [{ function: { name: "..." } }]
  * - Simple format: [{ name: "..." }]
  * - Anthropic format: { type: 'tool_use', name: '...' } or arrays of content blocks
+ * - Amazon Nova tool use: { toolUseId: '...', name: '...', input: {...} }
  * - Google/Vertex format: { functionCall: { name: '...' } } or arrays
  * - Google Live format: { toolCall: { functionCalls: [...] } }
  * - String output: JSON-stringified versions of the above, including mixed text/JSON
@@ -265,6 +266,12 @@ function extractToolNames(output: unknown): Set<string> {
 
   // Handle Anthropic single tool_use block: { type: 'tool_use', name: '...' }
   if (obj.type === 'tool_use' && typeof obj.name === 'string') {
+    names.add(obj.name);
+    return names;
+  }
+
+  // Handle Amazon Nova tool use: { toolUseId: '...', name: '...', input: {...} }
+  if (typeof obj.toolUseId === 'string' && typeof obj.name === 'string') {
     names.add(obj.name);
     return names;
   }

@@ -117,6 +117,15 @@ describe('tool-call-f1', () => {
     const flightBlock = { type: 'tool_use', id: 'toolu_02', name: 'book_flight', input: {} };
     const weatherCall = { functionCall: { name: 'get_weather', args: { city: 'NYC' } } };
     const flightCall = { functionCall: { name: 'book_flight', args: {} } };
+    const novaCall = { toolUseId: 'tooluse_01', name: 'get_weather', input: { city: 'NYC' } };
+    const novaFlight = { toolUseId: 'tooluse_02', name: 'book_flight', input: {} };
+
+    it('grades the Amazon Nova tool-use payload from the issue', async () => {
+      const output = '{"toolUseId":"tooluse_01","name":"get_weather","input":{"city":"NYC"}}';
+      const result = await grade(output, ['get_weather']);
+      expect(result).toMatchObject({ pass: true, score: 1 });
+      expect(result.reason).toContain('Called: [get_weather]');
+    });
 
     it.each([
       ['OpenAI function calls and simple names', [weather, { name: 'book_flight' }], both],
@@ -143,6 +152,12 @@ describe('tool-call-f1', () => {
         { toolCall: { functionCalls: [weatherCall.functionCall, flightCall.functionCall] } },
         both,
       ],
+      ['Amazon Nova tool use', novaCall, ['get_weather']],
+      [
+        'Amazon Nova calls joined by blank lines',
+        `${JSON.stringify(novaCall)}\n\n${JSON.stringify(novaFlight)}`,
+        both,
+      ],
     ])('extracts tool names from %s', async (_, output, expected) => {
       expect(await grade(output, expected)).toMatchObject({ pass: true, score: 1 });
     });
@@ -152,6 +167,7 @@ describe('tool-call-f1', () => {
       { tool_calls: [] },
       { type: 'message', name: 'get_weather' },
       { name: 'get_weather' },
+      { name: 'get_weather', input: { city: 'NYC' } },
       { type: 'function_call' },
       { type: 'function_call', name: 42 },
       '{"type":"function_call","name":',
