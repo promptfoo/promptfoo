@@ -880,7 +880,7 @@ export function calculateGoogleCost(
   );
 }
 
-const getGoogleModalityTokenCount = (details: unknown, modalities: string[]): number => {
+export const getGoogleModalityTokenCount = (details: unknown, modalities: string[]): number => {
   if (!Array.isArray(details)) {
     return 0;
   }

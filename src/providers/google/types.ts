@@ -272,7 +272,7 @@ export interface CompletionOptions
     | '9:16'
     | '16:9'
     | '21:9';
-  imageSize?: '512px' | '1K' | '2K' | '4K';
+  imageSize?: '512px' | '1K' | '2K' | '4K' | '8K' | `${number}x${number}`;
 
   // Live API websocket timeout
   timeoutMs?: number;
@@ -342,6 +342,9 @@ export interface CompletionOptions
     imageConfig?: {
       aspectRatio?: string;
       imageSize?: string;
+      background?: 'AUTO' | 'OPAQUE' | 'TRANSPARENT';
+      task?: 'UPSCALE' | 'SVG_LAYERING';
+      imageOutputOptions?: { mimeType?: 'image/png' | 'image/jpeg'; compressionQuality?: number };
     };
   };
 

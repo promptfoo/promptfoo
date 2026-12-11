@@ -23,6 +23,12 @@ export function usesGenerateContentApi(modelName: string): boolean {
   return GENERATE_CONTENT_MODEL_PREFIXES.some((prefix) => modelName.startsWith(prefix));
 }
 
+// Nano Banana IDs omit the "-image" suffix used by other Gemini image models.
+export const GEMINI_NANO_BANANA_MODELS = new Set([
+  'gemini-nano-banana-2.1',
+  'gemini-nano-banana-3',
+]);
+
 /** Dispatch metadata only; the Google factory still validates model availability. */
 export function getGoogleProviderRoute(providerPath: string) {
   const [family, service, ...rest] = providerPath.split(':');
@@ -59,7 +65,7 @@ export function getGoogleProviderRoute(providerPath: string) {
   const modelName = service;
   const api = NATIVE_GOOGLE_INTERACTIONS_MODELS.has(modelName)
     ? 'interactions'
-    : modelName.includes('-image') || modelName === 'gemini-nano-banana-2.1'
+    : modelName.includes('-image') || GEMINI_NANO_BANANA_MODELS.has(modelName)
       ? 'gemini-image'
       : usesGenerateContentApi(modelName)
         ? 'generate-content'
