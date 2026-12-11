@@ -179,6 +179,27 @@ describe('OpenRouter completions', () => {
     expect((await provider(config).callApi('Hello')).output).toEqual(output);
   });
 
+  it.each([null, 'Answer'])('uses per-prompt visibility on cached content %j', async (content) => {
+    reply({ choices: [{ message: { content, reasoning: 'Summary' } }] });
+    const client = provider({ showThinking: false });
+    for (const showThinking of [true, false, true]) {
+      const result = await client.callApi('Hello', {
+        vars: {},
+        prompt: { raw: 'Hello', label: 'test', config: { showThinking } },
+      });
+      expect(result.error).toBeUndefined();
+      expect(result.output).toBe(
+        showThinking ? (content ? 'Thinking: Summary\n\nAnswer' : 'Summary') : (content ?? ''),
+      );
+    }
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it('keeps structured calls when the text also matches a JSON schema', async () => {
+    reply({ choices: [{ message: { ...thinking, content: json, tool_calls: [tool] } }] });
+    expect((await provider(schema).callApi('Hello')).output).toEqual([tool]);
+  });
+
   it('shows thinking for non-Gemini models too', async () => {
     reply({ choices: [{ message: thinking }] });
     const response = await provider({}, 'anthropic/claude-opus-4.7').callApi('Hello');

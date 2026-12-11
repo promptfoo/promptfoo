@@ -1070,6 +1070,94 @@ describe('Chat outputs', () => {
     });
   });
 
+  it.each(['reasoning', 'reasoning_content'])(
+    'applies prompt visibility for %s without mutating the cache',
+    async (field) =>
+      withCompletedCache(async () => {
+        const provider = chat({ showThinking: false });
+        reply(answer({ content: 'Ready', [field]: 'Summary' }));
+        for (const showThinking of [false, true, false]) {
+          const result = await provider.callApi('Ready?', context({ showThinking }));
+          expect(result.output).toBe(showThinking ? 'Thinking: Summary\n\nReady' : 'Ready');
+        }
+        expect(fetch).toHaveBeenCalledOnce();
+      }),
+  );
+
+  it.each([null, undefined, ''])(
+    'keeps %j content when there are no tool calls',
+    async (content) => {
+      for (const showThinking of [false, true]) {
+        reply(answer({ content, reasoning: 'Summary', tool_calls: [] }));
+        const result = await chat({ showThinking: !showThinking }).callApi(
+          'Ready?',
+          context({ showThinking }),
+        );
+        expect(result.error).toBeUndefined();
+        expect(result.output).toBe(
+          showThinking && content === '' ? 'Thinking: Summary\n\n' : content,
+        );
+      }
+    },
+  );
+
+  it('keeps null content on a reasoning-only response', async () => {
+    reply(answer({ content: null, reasoning: 'Summary' }));
+    expect((await chat().callApi('Ready?')).output).toBeNull();
+  });
+
+  it.each([null, 'Ready'])('preserves structured tool calls alongside %j', async (content) => {
+    const message = { content, reasoning: 'Summary', tool_calls: [toolCall()] };
+    reply(answer(message));
+    expect((await chat().callApi('Ready?')).output).toEqual(content ? message : message.tool_calls);
+  });
+
+  it('hides extra fields in every retained choice without modifying a later cache replay', async () =>
+    withCompletedCache(async () => {
+      const tools = [toolCall()];
+      const hidden = {
+        reasoning: 'Summary',
+        reasoning_content: 'Details',
+        reasoning_details: [{ text: 'Trace' }],
+      };
+      const messages = [{ content: 'Ready', tool_calls: tools }, { content: 'Other' }];
+      const choices = messages.map((message) => ({
+        message: { ...message, ...hidden },
+        finish_reason: 'stop',
+      }));
+      reply({ choices, usage });
+      const provider = chat({ passthrough: { n: 2 } });
+      const result = await provider.callApi('Ready?', context({ showThinking: false }));
+      expect(result.output).toEqual(messages[0]);
+      expect(result.metadata?.choices).toEqual(
+        messages.map((message) => ({ message, finish_reason: 'stop' })),
+      );
+      const replay = await provider.callApi('Ready?', context({ showThinking: true }));
+      expect(replay.cached).toBe(true);
+      expect(replay.metadata?.choices).toEqual(choices);
+      expect(fetch).toHaveBeenCalledOnce();
+    }));
+
+  it('keeps a valid primary response when hidden secondary choices are malformed', async () => {
+    const primary = { message: { content: 'Ready', reasoning: 'Summary' }, finish_reason: 'stop' };
+    reply({
+      choices: [
+        primary,
+        null,
+        { message: null },
+        { message: { content: 'Other', reasoning_content: 'Details' } },
+      ],
+      usage,
+    });
+    const result = await chat({ showThinking: false }).callApi('Ready?');
+    expect(result.error).toBeUndefined();
+    expect(result.output).toBe('Ready');
+    expect(result.metadata?.choices).toEqual([
+      { message: { content: 'Ready' }, finish_reason: 'stop' },
+      { message: { content: 'Other' } },
+    ]);
+  });
+
   it('preserves audio and effective prompt format on a cache hit', async () =>
     withCompletedCache(async () => {
       const audio = { id: 'audio-1', expires_at: 123, data: 'SUQz', transcript: 'Hello' };
