@@ -106,10 +106,15 @@ export function getNunjucksEngineForFilePath(): nunjucks.Environment {
   return env;
 }
 
+/** Parse JSON text, ignoring a single leading UTF-8 byte order mark. */
+function parseJsonContents(contents: string) {
+  return JSON.parse(contents.replace(/^\uFEFF/, ''));
+}
+
 /** Decode external data consistently for literal paths and glob matches. */
 function parseExternalFileContents(contents: string, filePath: string) {
   if (filePath.endsWith('.json')) {
-    return JSON.parse(contents.replace(/^\uFEFF/, ''));
+    return parseJsonContents(contents);
   }
   if (filePath.endsWith('.yaml') || filePath.endsWith('.yml')) {
     return loadYaml(contents);
@@ -388,7 +393,7 @@ export function readOutput(outputPath: string): OutputFile {
 
   switch (ext) {
     case 'json':
-      return JSON.parse(fs.readFileSync(outputPath, 'utf-8')) as OutputFile;
+      return parseJsonContents(fs.readFileSync(outputPath, 'utf-8')) as OutputFile;
     default:
       throw new Error(`Unsupported output file format: ${ext} currently only supports json`);
   }
