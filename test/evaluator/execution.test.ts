@@ -471,6 +471,201 @@ describe('evaluator execution control', () => {
     }
   });
 
+  it.each(['none', 'nested', 'redacted', 'late'])('handles timeout rows (%s)', async (mode) => {
+    useEvaluationTimers();
+
+    const providerStarted = createDeferred<void>();
+    const record = new Eval({});
+    const addResult = vi.spyOn(record, 'addResult');
+
+    const hangingProvider: ApiProvider = {
+      id: () => 'hanging-provider',
+      callApi: vi
+        .fn<ApiProvider['callApi']>()
+        .mockImplementation(async (_prompt, context, options) => {
+          if (mode === 'late') {
+            await callTargetProvider(
+              {
+                id: () => 'late-fixture',
+                callApi: async () =>
+                  new Promise((resolve) => {
+                    options?.abortSignal?.addEventListener(
+                      'abort',
+                      () => resolve({ output: 'Response delivered on abort' }),
+                      { once: true },
+                    );
+                    providerStarted.resolve();
+                  }),
+              },
+              'late',
+              context,
+              options,
+            );
+          } else if (mode !== 'none') {
+            const target = {
+              id: () => 'fixture',
+              callApi: async (prompt: string) => ({
+                output: prompt === 'first' ? 'one' : 'two',
+                video: { id: 'sample-frame' },
+                cost: 0.25,
+                tokenUsage: { total: 5, numRequests: 1 },
+                metadata: { privateContext: 'PRIVATE_FIXTURE' },
+              }),
+            };
+            await callTargetProvider(target, 'first');
+            await callTargetProvider(target, 'second');
+          }
+          return new Promise(() => {
+            providerStarted.resolve();
+            // Intentionally never resolves; timeout handling must still emit a row.
+          });
+        }),
+      cleanup: vi.fn(),
+    };
+
+    const suite = singleStep(hangingProvider);
+    if (mode === 'redacted') {
+      suite.tests = [{ options: { transform: '"public"' } }];
+    }
+    const evalPromise = evaluate(suite, record, { timeoutMs: 50 });
+    await providerStarted.promise;
+    await vi.advanceTimersByTimeAsync(50);
+    await evalPromise;
+
+    expect(addResult).toHaveBeenCalledOnce();
+    const [row] = addResult.mock.calls[0];
+    expect(row).toMatchObject({
+      error: expect.stringContaining('Evaluation timed out after 50ms'),
+      success: false,
+      failureReason: ResultFailureReason.ERROR,
+    });
+    if (mode === 'none' || mode === 'late') {
+      expect(row.response).toBeUndefined();
+    } else {
+      expect(row).toMatchObject({
+        cost: 0.5,
+        tokenUsage: { total: 10, numRequests: 2 },
+        response: {
+          metadata: { interruptedStrategy: true, completedTargetCount: 2 },
+        },
+      });
+      expect(row.response?.output).toBe(mode === 'redacted' ? undefined : 'two');
+      expect(row.response?.video?.id).toBe(mode === 'redacted' ? undefined : 'sample-frame');
+      expect(JSON.stringify(row)).not.toContain('PRIVATE_FIXTURE');
+    }
+    expect(hangingProvider.cleanup).not.toHaveBeenCalled();
+  });
+
+  it.each(['retry', 'nested retry', 'grading'] as const)(
+    'retains completed attempt accounting when a timeout interrupts %s',
+    async (phase) => {
+      vi.stubEnv('PROMPTFOO_DISABLE_ADAPTIVE_SCHEDULER', 'false');
+      const waitForTimeout = (signal?: AbortSignal) =>
+        new Promise<ProviderResponse>((_, reject) => {
+          signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+        });
+      const firstResponse = {
+        output: 'First target',
+        cost: 0.25,
+        tokenUsage: { total: 5, numRequests: 1 },
+      };
+      const target: ApiProvider = {
+        id: () => 'retry-accounting-target',
+        callApi: async (prompt) =>
+          prompt === 'first'
+            ? firstResponse
+            : {
+                output: 'Cached target',
+                cached: true,
+                cost: 0.5,
+                tokenUsage: { total: 10, numRequests: 1 },
+              },
+      };
+      const provider: ApiProvider = {
+        // Use the same scheduler pool so the outer call owns the retry.
+        id: target.id,
+        config: { maxRetries: 1 },
+        callApi: vi
+          .fn<ApiProvider['callApi']>()
+          .mockImplementationOnce(async () => ({
+            ...(phase === 'nested retry'
+              ? await callTargetProvider(target, 'first')
+              : firstResponse),
+            error: 'Target temporarily unavailable',
+            metadata: {
+              retryableErrorKind: 'transient_availability',
+              headers: { 'retry-after-ms': '0' },
+            },
+          }))
+          .mockImplementationOnce(async (_prompt, _context, options) => {
+            if (phase === 'nested retry') {
+              await callTargetProvider(target, 'second');
+            }
+            return phase === 'grading'
+              ? { output: 'Final output', cost: 0.75, tokenUsage: { total: 15, numRequests: 1 } }
+              : waitForTimeout(options?.abortSignal);
+          }),
+      };
+      const judge: ApiProvider = {
+        id: () => 'retry-accounting-judge',
+        callApi: vi.fn((_prompt, _context, options) => waitForTimeout(options?.abortSignal)),
+      };
+      const suite: TestSuite = {
+        ...singleStep(provider),
+        tests: [{ assert: [{ type: 'llm-rubric', value: 'Judge output', provider: judge }] }],
+      };
+      const evalRecord = await Eval.create({}, suite.prompts);
+      useEvaluationTimers();
+
+      try {
+        const pending = evaluate(suite, evalRecord, { maxConcurrency: 1, timeoutMs: 50 });
+        await vi.advanceTimersByTimeAsync(50);
+        await pending;
+        const summary = await evalRecord.toEvaluateSummary();
+        const rows = summary.results;
+        const expected = {
+          retry: { cost: 0.25, total: 5, requests: 1, output: 'First target' },
+          'nested retry': { cost: 0.75, total: 15, requests: 2, output: 'Cached target' },
+          grading: { cost: 1, total: 20, requests: 2, output: 'Final output' },
+        }[phase];
+        expect(provider.callApi).toHaveBeenCalledTimes(2);
+        expect(judge.callApi).toHaveBeenCalledTimes(phase === 'grading' ? 1 : 0);
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toMatchObject({
+          failureReason: ResultFailureReason.ERROR,
+          cost: expected.cost,
+          response: { output: expected.output },
+          tokenUsage: { total: expected.total, numRequests: expected.requests },
+        });
+        expect(rows[0].gradingResult).toBeFalsy();
+        expect(summary.stats).toMatchObject({
+          errors: 1,
+          tokenUsage: { total: expected.total, numRequests: expected.requests },
+        });
+        expect(summary).toMatchObject({
+          prompts: [
+            {
+              metrics: {
+                cost: expected.cost,
+                testErrorCount: 1,
+                tokenUsage: { total: expected.total, numRequests: expected.requests },
+              },
+            },
+          ],
+        });
+        if (phase === 'nested retry') {
+          expect(rows[0]).toMatchObject({
+            incurredCost: 0.25,
+            tokenUsage: { incurredTokenUsage: { total: 5, numRequests: 1 } },
+            response: { metadata: { interruptedStrategy: true, completedTargetCount: 2 } },
+          });
+        }
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   it.each(['caller', 'max duration'] as const)(
     'aborts the in-flight target on %s cancellation',
     async (cause) => {
