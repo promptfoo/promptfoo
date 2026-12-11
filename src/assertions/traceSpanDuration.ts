@@ -83,7 +83,10 @@ export const handleTraceSpanDuration = ({
       reason = `${slowSpans.length} span(s) exceed duration threshold ${max}ms. `;
       reason += `Slowest: ${top3Slow.map((s) => `${s.name} (${s.duration}ms)`).join(', ')}`;
     } else {
-      const maxDuration = Math.max(...spanDurations.map((s) => s.duration));
+      const maxDuration = spanDurations.reduce(
+        (maxDuration, span) => Math.max(maxDuration, span.duration),
+        -Infinity,
+      );
       reason = `All ${matchingSpans.length} spans matching pattern "${pattern}" completed within ${max}ms (max: ${maxDuration}ms)`;
     }
   } else {

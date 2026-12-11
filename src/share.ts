@@ -777,7 +777,10 @@ async function handleEmailCollection(evalRecord: Eval): Promise<void> {
   }
 
   evalRecord.author = email;
-  await evalRecord.save();
+  // Saving flips an in-memory eval to database reads and loses its results and traces.
+  if (evalRecord.persisted) {
+    await evalRecord.save();
+  }
 }
 
 async function getApiConfig(evalRecord: Eval): Promise<{
