@@ -58,6 +58,8 @@ export class ElevenLabsSTTProvider implements ApiProvider {
       audioFormat: config?.audioFormat,
       referenceText: config?.referenceText,
       calculateWER: config?.calculateWER || false,
+      cache: config?.cache,
+      cacheTTL: config?.cacheTTL,
       baseUrl: config?.baseUrl || 'https://api.elevenlabs.io/v1',
       timeout: config?.timeout || 120000,
       retries: config?.retries ?? 3,
@@ -122,7 +124,7 @@ export class ElevenLabsSTTProvider implements ApiProvider {
       }
 
       // Check cache first
-      if (isCacheEnabled()) {
+      if (this.config.cache !== false && isCacheEnabled()) {
         const cached = await this.getCachedResponse(audioFilePath);
         if (cached) {
           logger.debug('[ElevenLabs STT] Cache hit', { audioFilePath });
@@ -182,7 +184,7 @@ export class ElevenLabsSTTProvider implements ApiProvider {
       };
 
       // Cache the response
-      if (isCacheEnabled()) {
+      if (this.config.cache !== false && isCacheEnabled()) {
         await this.cacheResponse(audioFilePath, response);
       }
 
@@ -353,7 +355,8 @@ export class ElevenLabsSTTProvider implements ApiProvider {
     try {
       const cache = await getCache();
       const cacheKey = await this.getCacheKey(audioFilePath);
-      await cache.set(cacheKey, response);
+      const ttlMs = this.config.cacheTTL ? this.config.cacheTTL * 1000 : undefined;
+      await cache.set(cacheKey, response, ttlMs);
 
       logger.debug('[ElevenLabs STT] Response cached', { audioFilePath });
     } catch (error) {
