@@ -400,6 +400,13 @@ describe('saved configs', () => {
     });
   });
 
+  it('resolves a UUIDv7 cloud target', async () => {
+    const targetId = '0191ab19-7d3a-7e7c-8c22-3651cd50e791';
+    reply({ targets: [targetId], prompts: ['Hi'] });
+    const config = await getEvalConfigFromCloud('cfg');
+    expect(config.providers).toEqual(['promptfoo://provider/' + targetId]);
+  });
+
   it('resolves UUID targets in a flat config and rejects ambiguous provider lists', async () => {
     reply({ targets: [providerId], prompts: ['Hi'] });
     const config = await getEvalConfigFromCloud('cfg');
