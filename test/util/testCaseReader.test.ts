@@ -341,6 +341,13 @@ describe('structured test files', () => {
     expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining("Unsupported 'tests' format"));
   });
 
+  it('warns for a misplaced assert in rows from a scalar glob', async () => {
+    const row = { vars: { assert: [{ type: 'equals', value: 'test' }] } };
+    write('cases/bad.json', JSON.stringify([row]));
+    await expect(readTests('cases/*.json', base)).resolves.toEqual([row]);
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining("Found 'assert' key in vars"));
+  });
+
   it('warns for misplaced assert in vars unless explicitly disabled', async () => {
     const row = { vars: { assert: [{ type: 'equals', value: 'test' }] } };
     write('bad.yaml', JSON.stringify(row));

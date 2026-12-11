@@ -39,6 +39,52 @@ describe('resolveTestsWatchPaths', () => {
     );
   });
 
+  it('watches the literal test source when a second filename matches its bracket pattern', async () => {
+    const literal = path.join(base, 'suite[12].yaml');
+    fs.writeFileSync(literal, '- vars: { input: literal }');
+    fs.writeFileSync(path.join(base, 'suite1.yaml'), '- vars: { input: other }');
+    const reference = 'file://suite[12].yaml';
+
+    expect(await readTests(reference, base)).toMatchObject([{ vars: { input: 'literal' } }]);
+    expect(resolve(reference)).toEqual([literal]);
+    expect(resolve([reference])).toEqual([literal]);
+    expect(resolve({ path: reference })).toEqual([literal]);
+  });
+
+  it('watches a singleton class match when the literal YAML file is missing', async () => {
+    const match = path.join(base, 'suite1.yaml');
+    fs.writeFileSync(match, '- vars: { input: matched }');
+    const reference = 'file://suite[1].yaml';
+
+    expect(await readTests(reference, base)).toMatchObject([{ vars: { input: 'matched' } }]);
+    expect(resolve(reference)).toEqual([match]);
+    expect(resolve([reference])).toEqual([match]);
+  });
+
+  it('resolves a scalar YAML glob before removing the workbook sheet selector', () => {
+    const reference = 'file://book[12].xlsx#Sheet1.yaml';
+    const literal = path.join(base, 'book[12].xlsx');
+    const match = path.join(base, 'book1.xlsx');
+    fs.writeFileSync(literal, '');
+    fs.writeFileSync(match, '');
+    fs.writeFileSync(match + '#Sheet1.yaml', '');
+
+    expect(resolve(reference)).toEqual([match]);
+    expect(resolve([reference])).toEqual([literal]);
+    expect(resolve({ path: reference })).toEqual([literal]);
+  });
+
+  it('watches the glob match that a raw vars reference actually loads', async () => {
+    const matched = path.join(base, 'vars1.yaml');
+    fs.writeFileSync(matched, 'input: matched');
+    fs.writeFileSync(path.join(base, 'vars[1].yaml'), 'input: literal');
+    const source = path.join(base, 'vars-source.yaml');
+    fs.writeFileSync(source, '- vars: vars[1].yaml');
+
+    expect(await readTests(source, base)).toMatchObject([{ vars: { input: 'matched' } }]);
+    expect(resolve(source)).toEqual([source, matched]);
+  });
+
   it('watches the files matched by POSIX punctuation and printable classes', () => {
     fs.mkdirSync(path.join(base, 'fixtures'));
     const symbol = path.join(base, 'fixtures/case-€.yaml');
