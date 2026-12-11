@@ -398,6 +398,14 @@ describe('reading config files', () => {
     ]);
   });
 
+  it.each([null, false, 0, ''])('preserves explicit function parameters %j', async (parameters) => {
+    const functions = [{ name: 'ping', parameters }, { name: 'omitted' }];
+    const tools = functions.map((definition) => ({ type: 'function', function: definition }));
+    const providers = [{ id: 'openai:chat:gpt-4o-mini', config: { functions, tools } }];
+    const result = await readConfig(file('functions.yaml', { prompts: ['Hello'], providers }));
+    expect(result.providers).toStrictEqual(providers);
+  });
+
   it('validates the tests reached through an external reference and names the invalid field', async () => {
     const warn = vi.spyOn(logger, 'warn');
     const rows = [{ vars: { question: 'hello' } }];

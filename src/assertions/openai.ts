@@ -14,29 +14,27 @@ export const handleIsValidOpenAiToolsCall = async ({
   const verdict = (valid: boolean, reason: string) =>
     toolCallVerdict(assertion, inverse, valid, reason, 'OpenAI tools call');
 
-  // Handle MCP tool outputs from Responses API
-  const outputStr = typeof output === 'string' ? output : (JSON.stringify(output) ?? '');
-
-  // Check for MCP tool results in the output
-  if (outputStr.includes('MCP Tool Result') || outputStr.includes('MCP Tool Error')) {
-    // For MCP tools, we validate that the tool call was successful
-    if (outputStr.includes('MCP Tool Error')) {
-      const errorMatch = outputStr.match(/MCP Tool Error \(([^)]+)\): (.+)/);
-      const toolName = errorMatch ? errorMatch[1] : 'unknown';
-      const errorMsg = errorMatch ? errorMatch[2] : 'unknown error';
-      return verdict(false, `MCP tool call failed for ${toolName}: ${errorMsg}`);
+  // Structured calls take precedence over any accompanying MCP text.
+  let text = typeof output === 'string' ? output : '';
+  if (output && typeof output === 'object') {
+    if ('tool_calls' in output) {
+      output = output.tool_calls as string | object;
+    } else if (
+      !Array.isArray(output) &&
+      'content' in output &&
+      typeof output.content === 'string'
+    ) {
+      text = output.content;
     }
-
-    // MCP tool call succeeded
-    const resultMatch = outputStr.match(/MCP Tool Result \(([^)]+)\):/);
-    const toolName = resultMatch ? resultMatch[1] : 'unknown';
-    return verdict(true, `MCP tool call succeeded for ${toolName}`);
+  }
+  if (/^[ \t]*MCP Tool Error\b/m.test(text)) {
+    const error = /^[ \t]*MCP Tool Error \(([^()\r\n]+)\): (.+)/m.exec(text);
+    return verdict(
+      false,
+      `MCP tool call failed for ${error?.[1] ?? 'unknown'}: ${error?.[2] ?? 'unknown error'}`,
+    );
   }
 
-  // Handle traditional OpenAI function/tool calls
-  if (output && typeof output === 'object' && 'tool_calls' in output) {
-    output = output.tool_calls as string | object;
-  }
   const toolsOutput = output as {
     type: 'function';
     function: { arguments: string; name: string };
@@ -44,15 +42,16 @@ export const handleIsValidOpenAiToolsCall = async ({
   if (
     !Array.isArray(toolsOutput) ||
     toolsOutput.length === 0 ||
-    toolsOutput.some(
+    // findIndex also visits missing entries in sparse arrays.
+    toolsOutput.findIndex(
       (toolCall) =>
         typeof toolCall?.function?.name !== 'string' ||
         typeof toolCall?.function?.arguments !== 'string',
-    )
+    ) !== -1
   ) {
     return verdict(
       false,
-      `OpenAI did not return a valid-looking tools response: ${JSON.stringify(toolsOutput)}`,
+      'OpenAI did not return a valid-looking tools response. Expected a structured function call.',
     );
   }
 
@@ -99,9 +98,9 @@ export const handleIsValidOpenAiToolsCall = async ({
     const functions = tools
       .filter((tool) => tool.type === 'function')
       .map((tool) => ('function' in tool ? tool.function : tool));
-    toolsOutput.forEach((toolOutput) =>
-      validateFunctionCall(toolOutput.function, functions, test.vars),
-    );
+    for (const toolOutput of toolsOutput) {
+      validateFunctionCall(toolOutput.function, functions, test.vars);
+    }
     return verdict(true, 'Assertion passed');
   } catch (err) {
     return toolCallErrorVerdict(assertion, inverse, err, 'OpenAI tools call');
