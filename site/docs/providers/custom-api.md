@@ -349,6 +349,10 @@ async callEmbeddingApi(text, _context, { abortSignal } = {}) {
 }
 ```
 
+### Native Similarity API
+
+Implement `callSimilarityApi(reference, input, options?)` to return a similarity score as `{ similarity: 0.9 }`. When `options.abortSignal` is present, pass it to the underlying request and reject the call on cancellation.
+
 ### Classification API
 
 ```javascript title="classificationProvider.js"

@@ -198,7 +198,11 @@ export interface CancellableEmbeddingProvider extends ApiEmbeddingProvider {
 }
 
 export interface ApiSimilarityProvider extends ApiProvider {
-  callSimilarityApi: (reference: string, input: string) => Promise<ProviderSimilarityResponse>;
+  callSimilarityApi: (
+    reference: string,
+    input: string,
+    options?: CallApiOptionsParams,
+  ) => Promise<ProviderSimilarityResponse>;
 }
 
 export interface ApiClassificationProvider extends ApiProvider {
