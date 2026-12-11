@@ -12,6 +12,7 @@ The `promptfoo` command line utility includes these command groups:
 - `init [directory]` - Initialize a new project with prompts, providers, and test cases.
 - `eval` - Evaluate prompts and models. This is the command you'll be using the most!
   - `eval setup`
+- `providers` - Show automatic default provider assignments.
 - `view` - Start a browser UI for visualization of results.
 - `share [id]` - Create a URL that can be shared online for an eval or model audit.
 - `auth` - Manage authentication for cloud features.
@@ -202,6 +203,17 @@ promptfoo eval --retry-errors      # retries all ERROR results from the latest e
 - **Data safety**: If the retry fails, your original ERROR results are preserved. Old ERROR results are only removed after the retry succeeds. You can safely run `--retry-errors` again if it fails.
 - Cannot be used together with `--resume` or `--no-write` flags.
 - Uses the original eval's configuration and runtime options to ensure consistency.
+
+## `promptfoo providers`
+
+Show the default provider IDs for grading, embeddings and other tasks without making model requests:
+
+```sh
+promptfoo providers
+promptfoo providers --env-file .env.local
+```
+
+The command uses the current environment and the discovered config's `env` settings. It does not apply eval-specific provider overrides or display credential values.
 
 ## `promptfoo optimize`
 

@@ -11,7 +11,11 @@ import { hasGoogleDefaultCredentials } from './google/util';
 import { getGoogleVertexEmbeddingProvider, getGoogleVertexProviders } from './google/vertex';
 import { MistralEmbeddingProvider } from './mistral';
 import { getMistralProviders } from './mistral/defaults';
-import { getCodexDefaultProviders, hasCodexDefaultCredentials } from './openai/codexDefaults';
+import {
+  getCodexDefaultProviders,
+  hasCodexDefaultCredentials,
+  inspectCodexDefaultProviders,
+} from './openai/codexDefaults';
 import { getOpenAiProviders } from './openai/defaults';
 import { PerplexityProvider } from './perplexity';
 import { VoyageEmbeddingProvider } from './voyage';
@@ -93,7 +97,8 @@ export async function setDefaultEmbeddingProviders(provider: ApiProvider) {
   defaultEmbeddingProvider = provider;
 }
 
-type TextProviders = Omit<DefaultProviders, 'moderationProvider' | 'embeddingProvider'> & {
+type Assignments<T> = { [K in keyof DefaultProviders]: ApiProvider | T };
+type TextProviders<T = never> = Omit<Assignments<T>, 'moderationProvider' | 'embeddingProvider'> & {
   embeddingProvider?: ApiProvider;
 };
 
@@ -134,14 +139,30 @@ async function getAlternativeTextProviders(
   return undefined;
 }
 
-function getCodexFallback(env?: EnvOverrides) {
-  return hasCodexDefaultCredentials(env) ? getCodexDefaultProviders(env) : undefined;
+type ProviderId = Pick<ApiProvider, 'id'>;
+
+function selection<T extends ProviderId>(
+  env: EnvOverrides | undefined,
+  codex: (env?: EnvOverrides) => TextProviders<T>,
+) {
+  return {
+    env,
+    credentials: getDefaultCredentials(env),
+    codexFallback: () => (hasCodexDefaultCredentials(env) ? codex(env) : undefined),
+  };
 }
 
 export async function getDefaultWebSearchProvider(
   env?: EnvOverrides,
 ): Promise<ApiProvider | undefined> {
-  const credentials = getDefaultCredentials(env);
+  return selectWebSearchProvider(selection<ApiProvider>(env, getCodexDefaultProviders));
+}
+
+async function selectWebSearchProvider<T extends ProviderId>({
+  env,
+  credentials,
+  codexFallback,
+}: ReturnType<typeof selection<T>>) {
   if (credentials.openAi) {
     return getOpenAiProviders(env).webSearchProvider;
   }
@@ -158,20 +179,39 @@ export async function getDefaultWebSearchProvider(
   if (credentials.perplexity) {
     return new PerplexityProvider('sonar-pro', { env });
   }
-  return getCodexFallback(env)?.webSearchProvider ?? override;
+  return codexFallback()?.webSearchProvider ?? override;
 }
 
 export async function getDefaultProviders(
   env?: EnvOverrides,
   { needsEmbeddings = false }: { needsEmbeddings?: boolean } = {},
 ): Promise<DefaultProviders> {
-  const credentials = getDefaultCredentials(env);
+  return selectDefaultProviders(
+    selection<ApiProvider>(env, getCodexDefaultProviders),
+    needsEmbeddings,
+  );
+}
+
+/** Inspect assignments without creating a Codex workspace or registering SDK clients. */
+export async function inspectDefaultProviders(
+  env?: EnvOverrides,
+): Promise<Assignments<ProviderId>> {
+  const context = selection<ProviderId>(env, inspectCodexDefaultProviders);
+  const defaults = await selectDefaultProviders(context, true);
+  // Search can use a different service when the primary grader doesn't support it.
+  return { ...defaults, webSearchProvider: await selectWebSearchProvider(context) };
+}
+
+async function selectDefaultProviders<T extends ProviderId>(
+  { env, credentials, codexFallback }: ReturnType<typeof selection<T>>,
+  needsEmbeddings: boolean,
+): Promise<Assignments<T>> {
   const openAi = getOpenAiProviders(env);
   const openAiDefaults = { ...openAi, synthesizeProvider: openAi.gradingJsonProvider };
-  const providers: TextProviders = credentials.openAi
+  const providers: TextProviders<T> = credentials.openAi
     ? openAiDefaults
     : ((await getAlternativeTextProviders(env, credentials)) ??
-      getCodexFallback(env) ?? { ...openAiDefaults, embeddingProvider: undefined });
+      codexFallback() ?? { ...openAiDefaults, embeddingProvider: undefined });
   logger.debug(`Using ${providers.gradingProvider.id()} for default grading`);
 
   const embeddingProvider =
@@ -182,7 +222,7 @@ export async function getDefaultProviders(
   const moderationProvider = credentials.azureModeration
     ? new AzureModerationProvider('text-content-safety', { env })
     : openAi.moderationProvider;
-  const defaults: DefaultProviders = { ...providers, embeddingProvider, moderationProvider };
+  const defaults: Assignments<T> = { ...providers, embeddingProvider, moderationProvider };
 
   if (defaultCompletionProvider) {
     logger.debug(`Overriding default completion provider: ${defaultCompletionProvider.id()}`);
