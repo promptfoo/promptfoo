@@ -81,7 +81,33 @@ There are several ways to share findings outside of the Promptfoo application:
 - **Export Eval Results**: Export eval results as CSV or JSON from the "Evals" section.
 - **Download Vulnerability Reports**: Download point-in-time vulnerability reports for each scan in the "Reports" section. These reports are exported as a PDF.
 - **Use the Promptfoo API**: Use the [Promptfoo API](https://www.promptfoo.dev/docs/api-reference/) to export findings, reports, and eval results.
-- **Share via URL**: Generate shareable URLs for your evaluation results using the `promptfoo share` command. [Learn more about sharing options](/docs/usage/sharing.md).
+- **Share via URL**: [Share an existing eval](#share-an-existing-eval) or [upload a local eval](/docs/usage/sharing.md).
+
+### Share an existing eval
+
+Copy the eval URL from your browser, or run `promptfoo share` to upload a local eval and get its URL. A private eval URL only works for signed-in users who already have access.
+
+### Invitation links
+
+In release 125, **Eval actions → Create Share Link** is available only in hosted Promptfoo Cloud organizations without red team access. You need permission to update the eval. Only organization administrators using personal credentials can create or revoke invitations. Other callers with update permission, including service accounts and users of team-scoped API tokens, get an ordinary eval URL.
+
+:::warning
+
+Anyone who joins through the invitation becomes an organization member with the **Administrator** role on the default team. This gives them access to view and modify other private evals on that team. These organizations disable team role changes.
+
+:::
+
+The **Share Evaluation** dialog identifies invitations and shows when they expire. **Revoke share links** disables outstanding invitations for that eval. To remove access for someone who already joined, remove them under **Organization Settings → Users**. If your identity provider manages user access, remove their access there as well.
+
+### Public visibility
+
+**Eval actions → Make Public** lets anyone who can reach the deployment and has the URL view the eval without signing in. Review the prompts, responses, and other eval data first.
+
+The deployment must enable public evals and your role must have **Manage Evaluations** permissions (create, read, update, and delete). On-prem administrators can enable this control with `ENABLE_MAKE_PUBLIC=true`.
+
+**Make Private** restores access checks for requests that reach the server. In release 125, changing visibility leaves existing shared cache entries in place. Public responses can stay cached for up to 5 minutes for the results table, 15 minutes for metadata values, and 30 minutes for metadata keys.
+
+![Eval actions showing Make Public for a sample Customer Support eval](/img/enterprise-docs/sharing-access.png)
 
 ## See Also
 
