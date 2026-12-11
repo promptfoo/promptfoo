@@ -116,6 +116,7 @@ _executor_bridge_lock = threading.Lock()
 _executor_bridge_state = None
 _wrap_executor_future = asyncio.wrap_future
 _request_asyncgens = weakref.WeakKeyDictionary()
+_request_loop_observers = {}
 _request_callbacks = _WeakIdentityDictionary()
 _request_event_handles = weakref.WeakKeyDictionary()
 _transport_request_owners = _WeakIdentityDictionary()
@@ -354,12 +355,17 @@ def _current_loop():
         return None
 
 
-def _remember_provider_loop():
+def _remember_provider_loop(*, temporary_loop=None):
     """Keep provider registrations made at import, during a call, or its cleanup."""
     global _provider_loop
 
     loop = _current_loop()
-    if loop is not None and loop is not _worker_loop and not loop.is_closed():
+    if (
+        loop is not None
+        and loop is not _worker_loop
+        and loop is not temporary_loop
+        and not loop.is_closed()
+    ):
         _provider_loop = loop
     return loop
 
@@ -648,6 +654,31 @@ def _task_execution_owner(callback):
 @contextlib.contextmanager
 def _track_request_loop_iterations(loop):
     """Observe first iteration in callbacks that bypass the public schedulers."""
+    for identity, (
+        owner,
+        _observer,
+        _restore,
+    ) in _request_loop_observers.copy().items():
+        if owner.is_closed():
+            retired = _request_loop_observers.pop(identity, None)
+            if retired is not None:
+                retired[2].close()
+    identity = id(loop)
+    existing = _request_loop_observers.get(identity)
+    if existing is not None and existing[0] is loop:
+        if getattr(loop, "_run_once", None) is existing[1]:
+            try:
+                yield
+            finally:
+                if loop.is_closed():
+                    retired = _request_loop_observers.pop(identity, None)
+                    if retired is not None:
+                        retired[2].close()
+            return
+        # Keep a provider's replacement and observe its new driver on this call.
+        retired = _request_loop_observers.pop(identity, None)
+        if retired is not None:
+            retired[2].close()
     previous_run_once = getattr(loop, "_run_once", None)
     if not callable(previous_run_once):
         yield
@@ -678,8 +709,23 @@ def _track_request_loop_iterations(loop):
         with _track_request_asyncgens(loop, passthrough_unowned=True):
             return previous_run_once(*args, **kwargs)
 
-    with _replace_loop_method(loop, "_run_once", run_once):
+    restore = contextlib.ExitStack()
+    installed = restore.enter_context(_replace_loop_method(loop, "_run_once", run_once))
+    try:
         yield
+    finally:
+        if (
+            _worker_mode
+            and not loop.is_closed()
+            and installed
+            and getattr(loop, "_run_once", None) is run_once
+        ):
+            # Request work can run after a synchronous call starts a loop thread.
+            # Keep first-iteration observation until shutdown, including when the
+            # thread has not yet entered run_forever as the call returns.
+            _request_loop_observers[id(loop)] = (loop, run_once, restore)
+        else:
+            restore.close()
 
 
 def _snapshot_request_registry(registry, *, items=False):
@@ -974,13 +1020,35 @@ def _track_request_io_watchers(loop):
             if isinstance(transport, asyncio.BaseTransport):
                 _transport_request_owners.setdefault(transport, False)
 
+    unix_events = getattr(asyncio, "unix_events", None)
+    pipe_types = tuple(
+        candidate
+        for name in ("_UnixReadPipeTransport", "_UnixWritePipeTransport")
+        if isinstance(candidate := getattr(unix_events, name, None), type)
+    )
+    native_unix_loop = getattr(unix_events, "_UnixSelectorEventLoop", None)
+
+    def native_pipe(transport):
+        return (
+            type(transport) in pipe_types and getattr(transport, "_loop", None) is loop
+        )
+
     def registered_transport(fd, callback, direction):
         transport = getattr(callback, "__self__", None)
-        if (
-            isinstance(transports, weakref.WeakValueDictionary)
-            and isinstance(fd, int)
-            and isinstance(transport, asyncio.BaseTransport)
+        registered_socket = (
+            isinstance(fd, int)
+            and isinstance(transports, weakref.WeakValueDictionary)
             and transports.get(fd) is transport
+        )
+        registered_pipe = (
+            isinstance(fd, int)
+            and native_pipe(transport)
+            and getattr(transport, "_fileno", None) == fd
+        )
+        if (
+            isinstance(fd, int)
+            and isinstance(transport, asyncio.BaseTransport)
+            and (registered_socket or registered_pipe)
             and inspect.ismethod(callback)
         ):
             names = (
@@ -1008,7 +1076,9 @@ def _track_request_io_watchers(loop):
             if transport is not None:
                 # Backpressure may re-register provider I/O inside a request.
                 # The replacement Handle keeps the transport's ownership.
-                requested = _transport_request_owners.setdefault(transport, requested)
+                requested = _transport_request_owners.setdefault(
+                    transport, False if native_pipe(transport) else requested
+                )
             token = (
                 _request_scope.set(requested)
                 if requested != _request_scope.get()
@@ -1042,7 +1112,28 @@ def _track_request_io_watchers(loop):
 
         return register
 
+    def observe_pipe_factory(make):
+        def create(*args, **kwargs):
+            requested = _request_scope.get() or _remember_creating_request_task(loop)
+            transport = make(*args, **kwargs)
+            if native_pipe(transport):
+                _transport_request_owners.setdefault(transport, requested)
+            return transport
+
+        return create
+
     with contextlib.ExitStack() as tracking:
+        for name in ("_make_read_pipe_transport", "_make_write_pipe_transport"):
+            previous = getattr(loop, name, None)
+            native = getattr(native_unix_loop, name, None)
+            if (
+                inspect.ismethod(previous)
+                and previous.__self__ is loop
+                and previous.__func__ is native
+            ):
+                tracking.enter_context(
+                    _replace_loop_method(loop, name, observe_pipe_factory(previous))
+                )
         for direction, name in enumerate(("_add_reader", "_add_writer")):
             previous = getattr(loop, name, None)
             if callable(previous):
@@ -1791,6 +1882,7 @@ def main():
     finally:
         loop = _worker_loop
         owns_loop = _owns_worker_loop
+        cleanup_registration = None
         try:
             with _main_thread_signal_lock:
                 _main_thread_signal_bridge_active = (
@@ -1813,7 +1905,9 @@ def main():
                     continue
                 if any(running is cleanup_loop for running, _ in running_cleanups):
                     continue
+                _remember_provider_loop(temporary_loop=cleanup_registration)
                 asyncio.set_event_loop(cleanup_loop)
+                cleanup_registration = cleanup_loop
                 try:
                     with _track_request_tasks(cleanup_loop):
                         cleanup = (
@@ -1838,11 +1932,16 @@ def main():
                 _main_thread_signal_bridge_active = False
             _service_main_thread_signal_removals()
             try:
-                _remember_provider_loop()
+                _remember_provider_loop(temporary_loop=cleanup_registration)
             finally:
                 # Request work is drained independently of loop ownership. Provider
                 # exit hooks still retain their loop, other tasks and generators.
                 provider_loop = _provider_loop
+                with contextlib.ExitStack() as restore_observers:
+                    while _request_loop_observers:
+                        restore_observers.callback(
+                            _request_loop_observers.popitem()[1][2].close
+                        )
                 _worker_mode = False
                 _worker_loop = None
                 _owns_worker_loop = False
