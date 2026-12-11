@@ -404,6 +404,8 @@ Use distinct serving models when comparing results. Google can redirect a Gemini
 
 ### Chat and Multimodal Models
 
+Use `google:chat:<model-id>` to pin a Gemini chat model to GenerateContent. For native image models and models that require Interactions, use `google:<model-id>` without the `chat:` prefix.
+
 - `google:gemma-4-31b-it` - Gemma 4 31B instruction-tuned open model with strong reasoning, coding, and agentic capabilities
 - `google:gemma-4-26b-a4b-it` - Gemma 4 26B A4B instruction-tuned open model for lower-latency reasoning and coding evals
 - `google:gemini-4-carbon` - [Gemini 4 Carbon](#gemini-4), Google's strongest reasoning model for complex software engineering, scientific reasoning, and cybersecurity defense ($4/1M input, $20/1M output)

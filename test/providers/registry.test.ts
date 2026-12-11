@@ -1357,6 +1357,34 @@ describe('Provider Registry', () => {
     });
 
     it.each([
+      ['google:chat:gemini-3.8-flash', AIStudioChatProvider, 'google:chat:gemini-3.8-flash'],
+      ['palm:chat:gemini-3.8-flash', AIStudioChatProvider, 'palm:chat:gemini-3.8-flash'],
+      ['google:chat:gemini-4-hydrogen', AIStudioChatProvider, 'google:chat:gemini-4-hydrogen'],
+      ['google:gemini-3.8-flash', AIStudioChatProvider, 'google:gemini-3.8-flash'],
+      ['palm:gemini-3.8-flash', AIStudioChatProvider, 'google:gemini-3.8-flash'],
+      ['vertex:chat:gemini-3.8-flash', VertexChatProvider, 'vertex:chat:gemini-3.8-flash'],
+      ['vertex:gemini-3.8-flash', VertexChatProvider, 'vertex:gemini-3.8-flash'],
+    ] as const)('resolves the chat model in %s', async (path, Provider, id) => {
+      const provider = await loadApiProvider(path);
+      expect(provider).toBeInstanceOf(Provider);
+      expect(provider).toHaveProperty('modelName', path.split(':').at(-1));
+      expect(provider.id()).toBe(id);
+    });
+
+    it.each([
+      ['google:chat', 'Missing model name for google:chat'],
+      ['palm:chat', 'Missing model name for palm:chat'],
+      ['google:chat:', 'Missing model name for google:chat:'],
+      ['palm:chat:', 'Missing model name for palm:chat:'],
+      ['google:chat:gemini-omni-1.1-flash', 'Use google:gemini-omni-1.1-flash.'],
+      ['palm:chat:gemini-omni-1.1-flash', 'Use palm:gemini-omni-1.1-flash.'],
+      ['google:chat:gemini-3.1-flash-image', 'Use google:gemini-3.1-flash-image.'],
+      ['palm:chat:gemini-nano-banana-2.1', 'Use palm:gemini-nano-banana-2.1.'],
+    ])('rejects the invalid chat route %s', async (path, message) => {
+      await expect(loadApiProvider(path)).rejects.toThrow(message);
+    });
+
+    it.each([
       ['google:interactions:gemini-robotics-er-2-preview', true],
       ['palm:interactions:gemini-robotics-er-2-preview', true],
       ['google:interactions:gemini-omni-1.2-flash', true],
