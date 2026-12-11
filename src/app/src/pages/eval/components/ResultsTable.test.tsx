@@ -967,6 +967,82 @@ describe('variable cells', () => {
   });
 });
 
+describe('metadata column widths', () => {
+  const longValue = 'Long metadata value '.repeat(30);
+  function page(value: string): EvaluateTable {
+    return {
+      head: { ...head, vars: ['detail'] },
+      body: [
+        {
+          ...row,
+          vars: [value],
+          test: { description: value },
+          outputs: [
+            { ...output, metadata: value ? { transformDisplayVars: { __late: value } } : {} },
+          ],
+        },
+      ],
+    };
+  }
+  const width = (label: string) =>
+    Number.parseFloat(screen.getByText(label).closest('th')!.style.width);
+  const widths = () => ['detail', 'Description', 'late'].map(width);
+
+  it('keeps widths across pages until a new query or refresh commits its rows', () => {
+    const first = { query: 'first' };
+    const second = { query: 'second' };
+    store.setState({ tableResultSet: first });
+    renderTable(page('short'));
+    const original = widths();
+    act(() => store.setState({ table: page(longValue) }));
+    expect(widths()).toEqual(original);
+    act(() => store.setState({ table: page(longValue), tableResultSet: second }));
+    const wider = widths();
+    wider.forEach((size, index) => expect(size).toBeGreaterThan(original[index]));
+    act(() => store.setState({ table: page('short') }));
+    expect(widths()).toEqual(wider);
+    act(() => store.setState({ table: page('short'), tableResultSet: { ...second } }));
+    expect(widths()).toEqual(original);
+  });
+
+  it('measures newly discovered columns without resizing a declared empty variable', () => {
+    store.setState({ tableResultSet: { query: 'first' } });
+    renderTable(page(''));
+    const initial = width('detail');
+    act(() => store.setState({ table: page(longValue) }));
+    expect(width('detail')).toBe(initial);
+    expect(width('Description')).toBeGreaterThan(160);
+    expect(width('late')).toBeGreaterThan(160);
+    const discovered = widths();
+    act(() => store.setState({ table: page('short') }));
+    expect(widths()).toEqual(discovered);
+  });
+
+  it.each(['variable', 'transform'])(
+    'keeps expanded %s text open when zoom changes',
+    async (kind) => {
+      const transform = kind === 'transform';
+      const text = 'Detailed ordinary evaluation text. '.repeat(12);
+      const view = renderTable({
+        head: { ...head, vars: transform ? [] : ['detail'] },
+        body: [
+          {
+            ...row,
+            vars: transform ? [] : [text],
+            outputs: transform
+              ? [{ ...output, metadata: { transformDisplayVars: { __detail: text } } }]
+              : [output],
+          },
+        ],
+      });
+      await userEvent.click(screen.getByText('...'));
+      const collapse = screen.getByText('Show less');
+      view.rerender(ui({ zoom: 1.25 }));
+      expect(screen.getByText('Show less')).toBe(collapse);
+    },
+  );
+});
+
 it('keeps the selected cell focused across zoom changes and its actions in tab order', async () => {
   const view = renderTable({ head, body: [row, row] });
   const [first, second] = screen.getAllByRole('cell');
