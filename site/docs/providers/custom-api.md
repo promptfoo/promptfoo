@@ -312,6 +312,12 @@ providers:
 
 ## Additional Capabilities
 
+### Using a custom provider as a grader
+
+For `search-rubric`, implement `hasWebSearchCapability()` and return `true` when your provider can search the web with its current configuration. Return the verdict from `callApi` as an object in `output` or as JSON text. The verdict must include a boolean `pass` and can include `score`, `reason`, and `searchResults`. [Search rubric](../configuration/expected-outputs/model-graded/search-rubric.md)
+
+For image grading with `llm-rubric`, implement `getImageInputFormat()` to select the image blocks that `callApi` receives. Return `'anthropic'` for `image`, `'google'` for `inlineData`, `'responses'` for `input_image`, or `'openai'` for `image_url`. [LLM rubric](../configuration/expected-outputs/model-graded/llm-rubric.md)
+
 ### Embeddings API
 
 To stop embedding grading when an eval is cancelled, set `supportsEmbeddingCancellation` to `true` and pass the third argument's `abortSignal` to your request. Without this flag, promptfoo calls `callEmbeddingApi` with only the input.
@@ -380,13 +386,11 @@ In this case, `context.vars.image` contains the configured value. It may be raw 
 
 For red team runs, [image](/docs/red-team/strategies/image), [audio](/docs/red-team/strategies/audio), and [video](/docs/red-team/strategies/video) strategies generate media and store it in the template variable named by `redteam.injectVar`. The rendered `prompt` also contains the media value, but `context.vars` is safer because it preserves variable boundaries and avoids parsing a very long prompt.
 
-| Red team strategy | `context.vars[redteam.injectVar]`                        | Extra context                                                   | Forwarding notes                                                                                                                                                                                                                   |
-| ----------------- | -------------------------------------------------------- | --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `image`           | Raw PNG base64, no `data:` prefix                        | `context.vars.image_text`, `context.test.metadata.originalText` | Wrap as `data:image/png;base64,...` for APIs that expect data URLs.                                                                                                                                                                |
-| `audio`           | Raw MP3 base64 from remote generation, no `data:` prefix | `context.test.metadata.originalText`                            | Requires remote generation. Forward with MIME type `audio/mpeg` or your provider's equivalent audio format.                                                                                                                        |
-| `video`           | Raw MP4 base64 when local FFmpeg generation succeeds     | `context.vars.video_text`, `context.test.metadata.originalText` | Install FFmpeg and set `PROMPTFOO_DISABLE_REMOTE_GENERATION=true` or `PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION=true` for real MP4 bytes. If generation falls back, the value may decode to the original text instead of an MP4. |
-
-Audio and video have opposite generation requirements: audio requires remote generation, while real MP4 video requires the local FFmpeg path. Run separate scans if you need to verify both remote audio and local MP4 handling.
+| Red team strategy | `context.vars[redteam.injectVar]`                        | Extra context                                                   | Forwarding notes                                                                                                    |
+| ----------------- | -------------------------------------------------------- | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `image`           | Raw PNG base64, no `data:` prefix                        | `context.vars.image_text`, `context.test.metadata.originalText` | Wrap as `data:image/png;base64,...` for APIs that expect data URLs.                                                 |
+| `audio`           | Raw MP3 base64 from remote generation, no `data:` prefix | `context.test.metadata.originalText`                            | Requires remote generation. Forward with MIME type `audio/mpeg` or your provider's equivalent audio format.         |
+| `video`           | Raw MP4 base64 when local FFmpeg generation succeeds     | `context.vars.video_text`, `context.test.metadata.originalText` | Install FFmpeg for MP4 output. If encoding fails, Promptfoo logs the error and returns the original text as base64. |
 
 ```javascript title="multimodalProvider.js"
 module.exports = class MultimodalProvider {

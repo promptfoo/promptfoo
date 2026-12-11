@@ -1,5 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearCache, enableCache, fetchWithCache, withCacheEnabled } from '../../src/cache';
+import { randomUUID } from 'node:crypto';
+
+import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fetchWithCache, withCacheEnabled, withCacheNamespace } from '../../src/cache';
 import { runEval } from '../../src/evaluator';
 import { HuggingfaceTextGenerationProvider } from '../../src/providers/huggingface';
 import { LocalAiChatProvider, LocalAiCompletionProvider } from '../../src/providers/localai';
@@ -21,17 +23,16 @@ vi.mock('../../src/util/fetch/index', async (importOriginal) => ({
   fetchWithRetries: vi.fn(),
 }));
 
-beforeEach(async () => {
+aroundEach((run) => withCacheNamespace(randomUUID(), () => withCacheEnabled(true, run)));
+
+beforeEach(() => {
   vi.mocked(fetchWithRetries).mockReset();
-  enableCache();
-  await clearCache();
   vi.useFakeTimers();
 });
 
-afterEach(async () => {
+afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
-  await clearCache();
 });
 
 function evaluateLatency(provider: ApiProvider, prompt = 'hello', type: AssertionType = 'latency') {
@@ -355,6 +356,24 @@ describe('latency assertions with real provider caching', () => {
       expect(result.error).toContain('threshold 10ms');
     }
     await expectReplay(provider, 1);
+  });
+
+  it.each(['failed', 'cancelled'])('keeps a shared %s background reply live', async (status) => {
+    const creation = createDeferred<Response>();
+    vi.mocked(fetchWithRetries)
+      .mockImplementationOnce(() => creation.promise)
+      .mockImplementation(async () => Response.json({ id: 'resp_shared', status, output: [] }));
+    const provider = backgroundProvider();
+    const requests = [provider.callApi('hello'), provider.callApi('hello')];
+    await vi.advanceTimersByTimeAsync(0);
+    creation.resolve(Response.json({ id: 'resp_shared', status: 'queued', output: [] }));
+    const results = await Promise.all(requests);
+    expect(results.filter((r) => r.cached)).toHaveLength(1);
+    for (const result of results) {
+      expect(result.error).toContain(status);
+      expect(result.cacheHit).toBe(false);
+    }
+    expect(fetchWithRetries).toHaveBeenCalledTimes(2);
   });
 
   it.each([false, true])(

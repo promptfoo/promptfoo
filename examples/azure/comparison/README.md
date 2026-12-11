@@ -1,6 +1,6 @@
 # azure/comparison (Azure Model Comparison)
 
-This example demonstrates how to compare models from different providers on Azure AI Foundry, including OpenAI, Anthropic Claude, Meta Llama, and Mistral.
+This eval compares a GPT-5.1 deployment using the Responses API with Claude, Llama, and Mistral deployments that expose Chat Completions on Azure AI Foundry.
 
 You can run this example with:
 
