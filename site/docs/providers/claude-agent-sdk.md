@@ -385,10 +385,19 @@ providers:
             args: ['mcp-server.js']
             env: # Optional: environment variables for the stdio server process
               MCP_SERVER_TOKEN: '{{ env.MCP_SERVER_TOKEN }}'
+            alwaysLoad: true # Optional: load this server's tools from the first turn
             name: local-server
 
       strict_mcp_config: true # Only use configured servers (true by default)
 ```
+
+When tool search is enabled, the SDK defers MCP tool definitions until the model searches for them.
+Tool search runs only when `ToolSearch` is among the available tools, for example when it is listed
+in `tools` or `append_allowed_tools`. Set `alwaysLoad: true` on a server to put its tools in the
+prompt from the first turn, for example when an eval measures tool choice without a search step.
+With tool search on and an SDK version that supports it, `alwaysLoad: false` defers all of the
+server's tools; omit it to keep the SDK default.
+The option applies to `url`, `command`, and `path` servers; other providers' MCP clients ignore it.
 
 Server names are part of tool names (`mcp__<server>__<tool>`), which `append_allowed_tools` and
 `disallowed_tools` match. Without an explicit `name`, the adapter uses the `url` or `command`
