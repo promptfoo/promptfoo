@@ -312,15 +312,30 @@ function findJsonObjectEnd(str: string, start: number, objectEnds: Map<number, n
   return -1;
 }
 
-export function extractJsonObjects(str: string): object[] {
-  const jsonObjects: object[] = [];
+/**
+ * Extracts the objects embedded in `str`. Brace spans that aren't JSON are also read as
+ * YAML, so grader replies with comments or unquoted keys still parse; that also reads
+ * `{name}` as `{ name: null }`. Pass `strict` to keep only spans that parse as JSON.
+ */
+export function extractJsonObjects(
+  str: string,
+  { strict = false }: { strict?: boolean } = {},
+): object[] {
+  return extractJsonObjectSpans(str, { strict }).map(({ value }) => value);
+}
+
+type JsonObjectSpan = { value: object; start: number; end: number; incomplete?: boolean };
+
+/** Keep source offsets so graders can distinguish quoted examples from verdicts. */
+export function extractJsonObjectSpans(str: string, { strict = false } = {}): JsonObjectSpan[] {
+  const jsonObjects: JsonObjectSpan[] = [];
   const maxJsonLength = 100000; // Limit the size of parsed candidates
 
   if (str.length <= maxJsonLength) {
     try {
       const parsed = JSON.parse(str);
       if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        return [parsed];
+        return [{ value: parsed, start: 0, end: str.length }];
       }
     } catch {
       // Keep the original input for tolerant extraction below.
@@ -343,12 +358,15 @@ export function extractJsonObjects(str: string): object[] {
       const end = localEnd === -1 ? -1 : windowStart + localEnd;
       if (end > i && end - i <= maxJsonLength) {
         try {
-          jsonObjects.push(JSON.parse(str.slice(i, end)));
+          jsonObjects.push({ value: JSON.parse(str.slice(i, end)), start: i, end });
           i = end - 1;
           continue;
         } catch {
           // Preserve tolerant extraction if parsing fails.
         }
+      }
+      if (strict) {
+        continue;
       }
 
       let openBraces = 1;
@@ -378,7 +396,12 @@ export function extractJsonObjects(str: string): object[] {
             const parsedObj = loadYaml(processedJson, { json: true });
 
             if (typeof parsedObj === 'object' && parsedObj !== null) {
-              jsonObjects.push(parsedObj);
+              jsonObjects.push({
+                value: parsedObj,
+                start: i,
+                end: j,
+                incomplete: openBraces > closeBraces,
+              });
               i = j - 1; // Move i to the end of the valid JSON object
               break;
             }
@@ -400,19 +423,6 @@ export function extractFirstJsonObject<T>(str: string): T {
   const jsonObjects = extractJsonObjects(str);
   invariant(jsonObjects.length >= 1, `Expected a JSON object, but got ${JSON.stringify(str)}`);
   return jsonObjects[0] as T;
-}
-
-/** Prefer the concluding verdict when a grader includes several JSON objects. */
-export function selectLastVerdict<T>(objects: unknown[], keys: readonly string[]): T | undefined {
-  return [...objects]
-    .reverse()
-    .find(
-      (object) =>
-        object !== null &&
-        typeof object === 'object' &&
-        !Array.isArray(object) &&
-        keys.some((key) => Object.prototype.hasOwnProperty.call(object, key)),
-    ) as T | undefined;
 }
 
 /**

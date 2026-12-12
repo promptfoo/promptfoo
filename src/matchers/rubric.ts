@@ -10,7 +10,7 @@ import { getNunjucksEngineForFilePath, maybeLoadFromExternalFile } from '../util
 import { isJavascriptFile } from '../util/fileExtensions';
 import { parseFileUrl } from '../util/functions/loadFunction';
 import invariant from '../util/invariant';
-import { extractJsonObjects, safeJsonStringify, selectLastVerdict } from '../util/json';
+import { extractJsonObjectSpans, safeJsonStringify } from '../util/json';
 import { getNunjucksEngine } from '../util/templates';
 import { loadYaml } from '../util/yamlLoad';
 import { callProviderWithContext, getAndCheckProvider } from './providers';
@@ -756,6 +756,30 @@ async function buildGradingProviderPrompt(
   };
 }
 
+/** Never choose between competing verdicts based on their order in the response. */
+export function extractGradingVerdict(text: string, keys: readonly string[]) {
+  const objects = extractJsonObjectSpans(text);
+  const verdicts = objects.filter(({ value }) =>
+    keys.some((key) => Object.prototype.hasOwnProperty.call(value, key)),
+  );
+  const verdict = verdicts[0];
+  if (!verdict) {
+    // Leave missing fields to the matcher so it reports its usual grading error.
+    return objects[0]?.value;
+  }
+  const { start, end, incomplete, value } = verdict;
+  // Allow a final verdict after analysis, or a leading verdict with supporting JSON.
+  // Reject a quoted example surrounded by prose and any auto-completed fragment.
+  const prefix = text.slice(0, start);
+  const suffix = text.slice(end);
+  const final = /(?:^|[\r\n:}])[ \t]*$/.test(prefix) && /^\s*(?:```\s*)?$/.test(suffix);
+  const leading = !prefix.trim() && objects.length > 1 && /^[ \t]*[\r\n{]/.test(suffix);
+  if (verdicts.length > 1 || incomplete || (!final && !leading)) {
+    throw new Error('Expected a single, complete grading verdict');
+  }
+  return value;
+}
+
 export function parseJsonGradingResponse(
   label: string,
   resp: ProviderResponse,
@@ -765,42 +789,24 @@ export function parseJsonGradingResponse(
   failure?: Omit<GradingResult, 'assertion'>;
 } {
   const failWithTokens = (reason: string) => graderFailureFromResponse(reason, resp);
-
-  let jsonObjects: unknown[] = [];
-  if (typeof resp.output === 'string') {
+  let parsed = resp.output;
+  if (typeof parsed === 'string') {
     try {
-      jsonObjects = extractJsonObjects(resp.output);
-      if (jsonObjects.length === 0) {
-        return { failure: failWithTokens(`Could not extract JSON from ${label} response`) };
-      }
+      parsed = extractGradingVerdict(parsed, keys);
     } catch (err) {
-      return {
-        failure: failWithTokens(`${label} produced malformed response: ${err}\n\n${resp.output}`),
-      };
+      return { failure: failWithTokens(`${label} produced malformed response: ${err}`) };
     }
-  } else if (
-    typeof resp.output === 'object' &&
-    resp.output !== null &&
-    !Array.isArray(resp.output)
-  ) {
-    jsonObjects = [resp.output];
-  } else {
+    if (!parsed) {
+      return { failure: failWithTokens(`Could not extract JSON from ${label} response`) };
+    }
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return {
       failure: failWithTokens(
         `${label} produced malformed response - output must be string or object. Output: ${JSON.stringify(resp.output)}`,
       ),
     };
   }
-
-  const parsed = selectLastVerdict(jsonObjects, keys) ?? jsonObjects[0];
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    return {
-      failure: failWithTokens(
-        `${label} produced malformed response. We were not able to parse the response as JSON. Output: ${JSON.stringify(resp.output)}`,
-      ),
-    };
-  }
-
   return { parsed: parsed as Partial<GradingResult> };
 }
 

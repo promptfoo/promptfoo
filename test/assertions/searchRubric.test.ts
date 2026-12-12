@@ -326,15 +326,6 @@ describe('search-rubric assertions', () => {
     });
   });
 
-  it('uses the last search verdict and ignores trailing non-verdict JSON', async () => {
-    const output = '{"pass":true} {"pass":false,"reason":"Final"} {"sources":3,"score":0.75}';
-    await expect(grade(inverse, searchProvider({ output }))).resolves.toMatchObject({
-      pass: true,
-      score: 1,
-      reason: expect.stringContaining('Final'),
-    });
-  });
-
   it('inverts a fenced negative verdict with a missing score', async () => {
     const output = 'Search complete.\n```json\n{"pass": false, "reason": "Fact is incorrect"}\n```';
     await expect(grade(inverse, searchProvider({ output }))).resolves.toMatchObject({
@@ -346,14 +337,17 @@ describe('search-rubric assertions', () => {
     });
   });
 
-  it('inverts the score and explanation of a positive verdict', async () => {
-    const output = '{"pass":true,"score":0.75,"reason":"Sunny"}';
-    await expect(grade(inverse, searchProvider({ output }))).resolves.toMatchObject({
-      pass: false,
-      score: 0.25,
-      reason: expect.stringContaining('requires web search verification: Sunny'),
-    });
-  });
+  it.each(['', ' {"score":1}'])(
+    'inverts the search verdict with diagnostics "%s"',
+    async (extra) => {
+      const output = '{"pass":true,"score":0.75,"reason":"Sunny"}' + extra;
+      await expect(grade(inverse, searchProvider({ output }))).resolves.toMatchObject({
+        pass: false,
+        score: 0.25,
+        reason: expect.stringContaining('requires web search verification: Sunny'),
+      });
+    },
+  );
 
   it.each([
     { output: '{"pass":true,"score":5}', pass: false, score: 0 },
@@ -387,6 +381,9 @@ describe('search-rubric assertions', () => {
     '{"score": 0}',
     '{"pass": "false"}',
     '{"pass": null}',
+    '{"pass":true} {"pass":false}',
+    '{"pass":false} {"pass":true}',
+    '{"searchResults":[]} "pass": true',
   ])('keeps an unusable verdict from passing under negation (%s)', async (output) => {
     await expect(
       grade(inverse, searchProvider({ output, tokenUsage: usage })),

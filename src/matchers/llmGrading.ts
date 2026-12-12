@@ -12,7 +12,6 @@ import { getDefaultProviders } from '../providers/defaults';
 import { doRemoteGrading } from '../remoteGrading';
 import { doRemoteScoringWithPi } from '../remoteScoring';
 import invariant from '../util/invariant';
-import { extractJsonObjects, selectLastVerdict } from '../util/json';
 import { accumulateTokenUsage } from '../util/tokenUsageUtils';
 import {
   callProviderWithContext,
@@ -21,6 +20,7 @@ import {
   shouldUseRemoteGrading,
 } from './providers';
 import {
+  extractGradingVerdict,
   LlmRubricProviderError,
   loadRubricPrompt,
   materializeImageOutputsForGrading,
@@ -86,41 +86,27 @@ function buildFactualityResult(
 function parseFactualityJsonResponse(
   responseText: string,
 ): { option: string; reason: string } | undefined {
-  try {
-    const jsonData = selectLastVerdict<{ category?: string; reason?: string }>(
-      extractJsonObjects(responseText),
-      ['category'],
-    );
-    if (!jsonData) {
-      return undefined;
-    }
-
-    if (typeof jsonData.category !== 'string') {
-      throw new Error('Invalid category value: expected a letter from A to E');
-    }
-    const option = jsonData.category.trim().toUpperCase();
-    if (!/^[A-E]$/.test(option)) {
-      throw new Error(`Invalid category value: ${option}`);
-    }
-
-    return {
-      option,
-      reason:
-        (typeof jsonData.reason === 'string' && jsonData.reason.trim()) ||
-        `Category ${option}: ${FACTUALITY_CATEGORY_DESCRIPTIONS[option]}`,
-    };
-  } catch (err) {
-    const error = err as Error;
-    if (error.message.startsWith('Invalid category value:')) {
-      throw error;
-    }
-    logger.debug(`JSON parsing failed: ${error.message}`);
+  const verdict = extractGradingVerdict(responseText, ['category']);
+  if (!verdict) {
     return undefined;
   }
+
+  const { category, reason } = verdict as { category?: unknown; reason?: unknown };
+  const option = typeof category === 'string' ? category.trim().toUpperCase() : '';
+  if (!/^[A-E]$/.test(option)) {
+    throw new Error(`Invalid category value: ${option}`);
+  }
+  return {
+    option,
+    reason:
+      (typeof reason === 'string' && reason.trim()) ||
+      `Category ${option}: ${FACTUALITY_CATEGORY_DESCRIPTIONS[option]}`,
+  };
 }
 
 function parseLegacyFactualityResponse(responseText: string): { option: string; reason: string } {
-  const answerMatch = responseText.match(/\s*\(?([a-eA-E])\)/);
+  // A marker inside malformed JSON is not a legacy grade.
+  const answerMatch = responseText.split('{', 1)[0].match(/\s*\(?([a-eA-E])\)/);
   if (!answerMatch) {
     throw new Error(`Factuality checker output did not match expected format: ${responseText}`);
   }
