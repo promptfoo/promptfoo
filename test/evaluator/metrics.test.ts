@@ -279,6 +279,31 @@ describe('evaluator metrics and scoring', () => {
     return (await Eval.findById(record.id))?.prompts.map(({ metrics }) => metrics);
   }
 
+  it('scores a standalone select-best winner even with a test threshold', async () => {
+    const judge = createMockProvider({ id: 'judge', response: { output: '1' } });
+    const record = await evaluateSuite({
+      providers: [createMockProvider({ callApi: async (prompt) => ({ output: prompt }) })],
+      prompts: [toPrompt('The capital is Paris'), toPrompt('Paris')],
+      tests: [
+        {
+          threshold: 0.5,
+          assert: [{ type: 'select-best', value: 'Choose the shorter answer', provider: judge }],
+        },
+      ],
+    });
+
+    const { results, stats } = await record.toEvaluateSummary();
+    expect(results.sort((a, b) => a.promptIdx - b.promptIdx)).toMatchObject([
+      { success: false, score: 0, gradingResult: { pass: false, score: 0 } },
+      { success: true, score: 1, gradingResult: { pass: true, score: 1 } },
+    ]);
+    expect(await savedMetrics(record)).toMatchObject([
+      { score: 0, testFailCount: 1 },
+      { score: 1, testPassCount: 1 },
+    ]);
+    expect(stats).toMatchObject({ successes: 1, failures: 1, errors: 0 });
+  });
+
   it('breaks max-score ties in column order and counts the loser as an assertion failure', async () => {
     const record = await evaluateSuite(
       {
