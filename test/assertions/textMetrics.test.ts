@@ -399,6 +399,20 @@ describe('word count', () => {
   ] as const)('rejects invalid count %j', async (value, reason) => {
     await expect(grade({ type: 'word-count', value }, 'two words')).rejects.toThrow(reason);
   });
+
+  // A blank template variable renders to '' and must not become an expected count of zero.
+  it.each([
+    ['word-count', '', ''],
+    ['word-count', ' \n', ''],
+    ['not-word-count', '', 'two words'],
+    ['word-count', 'Infinity', 'two words'],
+    ['not-word-count', NaN, 'two words'],
+    ['not-word-count', Infinity, 'two words'],
+  ] as const)('%s rejects exact count %o for %j', async (type, value, output) => {
+    await expect(grade({ type, value }, output)).rejects.toThrow(
+      'must be a number or an object with min/max properties',
+    );
+  });
 });
 
 it.each(['。', '．', '.。．'])('normalizes trailing full stops %s in either text', (suffix) => {
