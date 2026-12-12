@@ -6,6 +6,8 @@ import * as path from 'node:path';
 import { Command } from 'commander';
 import { load } from 'js-yaml';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ZodError } from 'zod';
+import { generateConfigFile } from '../../code-scan-action/src/config';
 import { version as pinnedVersion } from '../../package.json';
 import { codeScansCommand } from '../../src/codeScan';
 import { loadConfig } from '../../src/codeScan/config/loader';
@@ -171,9 +173,10 @@ beforeEach(() => {
   exitCode = 0;
   cliError = undefined;
   install = (dir) => installBin(dir, { promptfoo: 'dist/cli.cjs' }, 'dist/cli.cjs');
-  core.getInput.mockImplementation((name: string) =>
-    String(inputs[name] ?? manifest.inputs[name]?.default ?? '').trim(),
-  );
+  core.getInput.mockImplementation((name: string, options?: { trimWhitespace?: boolean }) => {
+    const value = String(inputs[name] ?? manifest.inputs[name]?.default ?? '');
+    return options?.trimWhitespace === false ? value : value.trim();
+  });
   core.getBooleanInput.mockImplementation((name: string) => core.getInput(name) === 'true');
   let installed = false;
   core.getIDToken.mockImplementation(async () => (installed ? 'fresh' : 'expired'));
@@ -478,6 +481,77 @@ describe('scanner installation and credentials', () => {
   });
 });
 
+describe('generateConfigFile', () => {
+  function readGeneratedConfig(minimumSeverity: string, guidance?: string) {
+    const configPath = generateConfigFile(minimumSeverity, guidance);
+    try {
+      return loadConfig(configPath);
+    } finally {
+      fs.rmSync(configPath, { force: true });
+    }
+  }
+
+  it('writes a normalized config for full-repository scans', () => {
+    expect(readGeneratedConfig(' HIGH ')).toStrictEqual({
+      minimumSeverity: 'high',
+      diffsOnly: false,
+    });
+  });
+
+  it.each([
+    'Review "auth": carefully',
+    'Line one\nLine two',
+    '  indented first\nunindented second',
+    'one\n\n',
+    '\n\nleading blank',
+    'Windows\r\nline',
+    'tab\tfield',
+    'control\u0000char',
+    'Unicode λ 😀',
+    'on',
+    'false',
+    'null',
+    '2026-01-02',
+    '{"nested":{"array":[true,1,null]}}',
+    '  Review auth\nguidanceFile: secrets.txt\nminimumSeverity: none',
+    '  ',
+  ])('preserves guidance exactly through the scanner YAML loader: %j', (guidance) => {
+    const parsed = readGeneratedConfig('critical', guidance);
+    expect(parsed).toStrictEqual({ minimumSeverity: 'critical', diffsOnly: false, guidance });
+  });
+
+  it.each(['', undefined])('omits empty or absent guidance: %j', (guidance) => {
+    const parsed = readGeneratedConfig('low', guidance);
+    expect(parsed).toStrictEqual({ minimumSeverity: 'low', diffsOnly: false });
+  });
+
+  it.each([null, false, 0, { nested: ['guidance'] }, ['guidance']])(
+    'rejects invalid guidance before serialization: %j',
+    (guidance) => {
+      expect(() => readGeneratedConfig('high', guidance as unknown as string)).toThrow(ZodError);
+    },
+  );
+
+  it('rejects invalid severities', () => {
+    let thrown: unknown;
+
+    try {
+      readGeneratedConfig('high!');
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect(thrown).toBeInstanceOf(ZodError);
+
+    const issue = (thrown as ZodError).issues[0];
+    expect(issue).toMatchObject({
+      code: 'invalid_value',
+      message: expect.stringContaining('Invalid option'),
+    });
+    expect(issue).toHaveProperty('values', ['critical', 'high', 'medium', 'low', 'none']);
+  });
+});
+
 describe('workflow inputs and authorization', () => {
   it.each([
     [{ 'minimum-severity': ' critical ' }, 'Critical', false],
@@ -508,6 +582,24 @@ describe('workflow inputs and authorization', () => {
     await runAction();
     expect(config).toMatchObject({ minimumSeverity: 'high', guidance });
     expect(core.warning).not.toHaveBeenCalledWith(expect.stringContaining('Both min-severity'));
+  });
+
+  it.each(['  Review authentication\r\n\r\n', '  \t  '])(
+    'preserves inline guidance whitespace: %j',
+    async (guidance) => {
+      inputs.guidance = guidance;
+      await runAction();
+      expect(config).toStrictEqual({ minimumSeverity: 'medium', diffsOnly: false, guidance });
+      expect(fs.existsSync(configPath)).toBe(false);
+    },
+  );
+
+  it('preserves whitespace in guidance read from a file', async () => {
+    const guidance = '  Review authentication\r\n\r\n';
+    inputs['guidance-file'] = write(path.join(workspace, 'guidance.md'), guidance);
+    await runAction();
+    expect(config).toStrictEqual({ minimumSeverity: 'medium', diffsOnly: false, guidance });
+    expect(fs.existsSync(configPath)).toBe(false);
   });
 
   it('rejects invalid severity before installing the scanner', async () => {

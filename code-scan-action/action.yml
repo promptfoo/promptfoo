@@ -21,10 +21,10 @@ inputs:
     description: 'Path to YAML configuration file'
     required: false
   guidance:
-    description: 'Custom guidance for the security scan'
+    description: 'Custom guidance for the security scan. Whitespace is preserved. Use either guidance or guidance-file.'
     required: false
   guidance-file:
-    description: 'Path to file containing custom guidance'
+    description: 'Path to a file containing custom guidance. Use either guidance-file or guidance.'
     required: false
   github-token:
     description: 'GitHub token for authentication (default: github.token)'
