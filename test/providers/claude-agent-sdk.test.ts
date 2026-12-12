@@ -253,7 +253,11 @@ async function runCli(config: ClaudeCodeOptions, turn: CliTurn = {}) {
       initialize = message.request;
       send({
         type: 'control_response',
-        response: { subtype: 'success', request_id: message.request_id, response: {} },
+        response: {
+          subtype: 'success',
+          request_id: message.request_id,
+          response: initialize.mcpServers ? { mcp_servers_applied: true } : {},
+        },
       });
       return;
     }
@@ -1748,12 +1752,13 @@ describe('ClaudeCodeSDKProvider', () => {
         { name: 'python', path: 'server.py', env: { MODE: 'script' } },
       ];
       const original = structuredClone(servers);
-      const { flags } = await runCli({
+      const { flags, initialize } = await runCli({
         mcp: { server: { name: 'search', ...search }, servers, exclude_tools: [] },
       });
       expect(servers).toEqual(original);
-      expect(flags).toMatchObject({ 'strict-mcp-config': true });
-      expect(JSON.parse(String(flags['mcp-config'])).mcpServers).toEqual({
+      expect(flags).toMatchObject({ 'strict-mcp-config': true, 'await-initialize': true });
+      expect(flags).not.toHaveProperty('mcp-config');
+      expect(initialize?.mcpServers).toEqual({
         search: { type: 'stdio', ...search },
         npx: { type: 'stdio', command: 'npx', args: ['-y', 'some-server'] },
         [url]: { type: 'http', url, headers: {} },
@@ -1769,7 +1774,7 @@ describe('ClaudeCodeSDKProvider', () => {
     });
 
     it('omits disabled MCP servers even if their names collide and strict config is off', async () => {
-      const { flags } = await runCli({
+      const { flags, initialize } = await runCli({
         mcp: {
           enabled: false,
           server: { name: 'disabled', command: 'npx', args: ['disabled-server'] },
@@ -1779,14 +1784,15 @@ describe('ClaudeCodeSDKProvider', () => {
       });
       expect(flags).not.toHaveProperty('strict-mcp-config');
       expect(flags).not.toHaveProperty('mcp-config');
+      expect(initialize).not.toHaveProperty('mcpServers');
     });
 
     it('keeps distinct case, hyphen and prototype-property names in the CLI config', async () => {
       const names = ['tools-local', 'tools_local', 'Tools-local', 'constructor', 'toString'];
-      const { flags } = await runCli({
+      const { initialize } = await runCli({
         mcp: { servers: names.map((name) => ({ name, command: 'mcp-server' })) },
       });
-      const servers = JSON.parse(String(flags['mcp-config'])).mcpServers;
+      const servers = initialize?.mcpServers ?? {};
       expect(Object.keys(servers)).toHaveLength(names.length);
       for (const name of names) {
         expect(servers[name]).toEqual({ type: 'stdio', command: 'mcp-server', args: [] });
@@ -1836,7 +1842,11 @@ describe('ClaudeCodeSDKProvider', () => {
         url,
         auth: { type: 'api_key' as const, value: '', api_key: 'legacy-key' },
       };
-      const { flags } = await runCli({ mcp: { servers: [remote, legacy] } });
+      const { args, flags, initialize, result } = await runCli({
+        mcp: { servers: [remote, legacy] },
+      });
+      expect(result.output).toBe('done');
+      expect(args.join(' ')).not.toMatch(/fixture-secret|fixture-token|legacy-key/);
       expect(requests.map((r) => [r.method, r.url])).toEqual([
         ['GET', '/mcp/.well-known/oauth-authorization-server'],
         ['POST', '/token'],
@@ -1846,7 +1856,8 @@ describe('ClaudeCodeSDKProvider', () => {
         client_id: 'fixture-client',
         client_secret: 'fixture-secret',
       });
-      expect(JSON.parse(String(flags['mcp-config'])).mcpServers).toEqual({
+      expect(flags).not.toHaveProperty('mcp-config');
+      expect(initialize?.mcpServers).toEqual({
         remote: {
           type: 'http',
           url,
