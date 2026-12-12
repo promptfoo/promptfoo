@@ -10,7 +10,7 @@ import Link from '@docusaurus/Link';
 
 Use Promptfoo to compare OpenAI models, test prompts, and check your application's outputs. Start with the Responses API for new text and image-input evals, following [OpenAI's recommendation](https://developers.openai.com/api/docs/guides/migrate-to-responses). Use Chat Completions when that is the API your application calls.
 
-For OpenAI models hosted on Google Cloud, use a provider ID such as `vertex:gpt-6-luna` with Google Application Default Credentials (ADC). See the [Vertex guide for supported model IDs and preview access](./vertex.md#openai-models-private-preview).
+For OpenAI models hosted on Google Cloud, use the [Vertex provider](./vertex.md#openai-models-private-preview) with Google Application Default Credentials (ADC).
 
 ## Quickstart
 
@@ -221,7 +221,11 @@ Both models can also power an [Agents SDK evaluation](./openai-agents.md), a [ho
 
 ### GPT-6.3 Astra
 
-Use `openai:gpt-6.3-astra` for Responses, including tools, or `openai:chat:gpt-6.3-astra` for Chat Completions without tools. Both accept `low`, `medium`, `high`, `xhigh`, and `max` reasoning effort. When [migrating from GPT-6.2 Astra](https://developers.openai.com/api/docs/guides/latest-model/gpt-6.3-astra), remove `reasoning.mode: pro` and replace `service_tier: ultrafast` with `fast` or omit it for the default tier.
+Use `openai:gpt-6.3-astra` for Responses, including tools, or `openai:chat:gpt-6.3-astra` for Chat Completions without tools. Both accept `low`, `medium`, `high`, `xhigh`, and `max` reasoning effort.
+
+If your project has access to the [Healthcare configuration](https://developers.openai.com/api/docs/pricing#healthcare-model-configurations), use `openai:gpt-6.3-astra-healthcare`.
+
+When [migrating from GPT-6.2 Astra](https://developers.openai.com/api/docs/guides/latest-model/gpt-6.3-astra), remove `reasoning.mode: pro` and replace `service_tier: ultrafast` with `fast` or omit it for the default tier.
 
 ```yaml
 providers:
@@ -353,6 +357,16 @@ providers:
 
 Use the model ID exactly as listed by your gateway after `openai:chat:`. `apiBaseUrl` includes the API prefix, such as `/v1`, but not `/chat/completions` or `/responses`. Promptfoo appends the endpoint path and preserves base URL query parameters.
 
+Use these values with the Chat Completions configuration above. Choose a key for the service receiving the prompt.
+
+| Model                                                                    | Provider ID                   | `apiBaseUrl`                   | `apiKeyEnvar`  |
+| ------------------------------------------------------------------------ | ----------------------------- | ------------------------------ | -------------- |
+| [Z.AI GLM](https://docs.z.ai/api-reference/llm/chat-completion)          | `openai:chat:glm-5.4`         | `https://api.z.ai/api/paas/v4` | `ZAI_API_KEY`  |
+| [StepFun Step](https://platform.stepfun.ai/docs/en/guides/models/step-5) | `openai:chat:step-5`          | `https://api.stepfun.ai/v1`    | `STEP_API_KEY` |
+| [SubQ Savant](https://docs.subq.ai/endpoints/chat-completions-api/)      | `openai:chat:subq-savant-1.4` | `https://api.subq.ai/v1`       | `SUBQ_API_KEY` |
+
+For [Recursive Flint](https://huggingface.co/RecursiveSI/flint-v1.1#getting-started) served locally by SGLang as `flint`, use `openai:chat:flint` with `apiBaseUrl: http://127.0.0.1:30000/v1`. If the server requires no key, replace `apiKeyEnvar` with `apiKeyRequired: false` and `useDefaultApiKey: false` to keep your OpenAI key off the request.
+
 For a gateway's `/completions` endpoint, use `openai:completion:<model>` with the same `apiBaseUrl`. Set `config.passthrough.logprobs: 0` to return sampled-token log probabilities for the [`perplexity` and `perplexity-score` assertions](/docs/configuration/expected-outputs/deterministic/#perplexity).
 
 The gateway settings under `providers` do not configure the grader for model-graded assertions such as `llm-rubric`. [Set the grader](/docs/configuration/expected-outputs/model-graded/#overriding-the-llm-grader) in `defaultTest.options.provider` to use a model your gateway supports:
@@ -381,6 +395,8 @@ The FedRAMP host (`gov.api.openai.com`) and OpenAI regional hosts (`us`, `eu`, `
 Provider `env` overrides take precedence over the corresponding process environment variables. For [Azure OpenAI](/docs/providers/azure/), use the Azure provider and its deployment-specific configuration.
 
 For a runnable starting point, see the [`openai-compatible-gateway`](https://github.com/promptfoo/promptfoo/tree/main/examples/openai-compatible-gateway) example. [vLLM](/docs/providers/vllm/), [Llamafile](/docs/providers/llamafile/), and [LiteLLM](/docs/providers/litellm/) document setups for those servers.
+
+For [Tinker Serving](https://tinker-docs.thinkingmachines.ai/tinker/serving/quickstart/), set `apiBaseUrl: https://serving.thinkingmachines.dev/prod/oai/api/v1` and `apiKeyEnvar: TINKER_API_KEY`. Copy the entire [serving ID](https://tinker-docs.thinkingmachines.ai/tinker/models/models_and_pricing/#serving-beta) after `openai:chat:`, including any colons. For example, Inkling 2 Small uses `openai:chat:thinkingmachines/Inkling-2-Small:peft:262144:serving`.
 
 <details>
 <summary>Base URL precedence and attribution headers</summary>

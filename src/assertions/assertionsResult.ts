@@ -311,21 +311,15 @@ export class AssertionsResult {
     }
   }
 
-  private getAggregateScore(): number {
-    // When all assertions are deferred comparisons, start with the same score as
-    // an ungraded row. The winner keeps it and the comparison zeros the losers.
-    if (this.componentResults.length === 0 && !this._parentAssertionSet) {
-      return 1;
-    }
-    return normalizeWeightedScore(this.totalScore, this.totalWeight);
-  }
-
-  async testResult(scoringFunction?: ScoringFunction): Promise<GradingResult> {
+  async testResult(
+    scoringFunction?: ScoringFunction,
+    initialScore?: number,
+  ): Promise<GradingResult> {
     if (this.result) {
       return this.result;
     }
 
-    const score = this.getAggregateScore();
+    const score = initialScore ?? normalizeWeightedScore(this.totalScore, this.totalWeight);
 
     // An empty explanation still records a failed assertion.
     let pass = this.failedReason === undefined;
