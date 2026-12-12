@@ -14,7 +14,8 @@ const lookup = async (args: string) => 'Weather for ' + JSON.parse(args).city;
 describe('Responses callbacks', () => {
   const grading = { isGrading: true, prompt: { raw: 'Weather?', label: 'llm-rubric' }, vars: {} };
 
-  it.each([call, { type: 'message', role: 'assistant', content: [call] }])(
+  const progress = { type: 'output_text', text: 'Checking the answer. ' };
+  it.each([call, { type: 'message', role: 'assistant', content: [progress, call] }])(
     'keeps the configured grading callback for $type',
     async (item) => {
       const verdict = '{"pass":true,"score":1}';
@@ -25,6 +26,18 @@ describe('Responses callbacks', () => {
       expect(lookup).toHaveBeenCalledOnce();
     },
   );
+
+  it('preserves competing callback answers for the grader to reject', async () => {
+    const lookup = vi
+      .fn()
+      .mockResolvedValueOnce('{"pass":false}')
+      .mockResolvedValueOnce('{"pass":true}');
+    reply({ output: [{ type: 'message', role: 'assistant', content: [progress, call, call] }] });
+    const grader = responses({ functionToolCallbacks: { lookup } });
+    expect((await grader.callApi('Weather?', grading)).output).toBe(
+      '{"pass":false}\n{"pass":true}',
+    );
+  });
 
   it('ignores unhandled calls when grading the assistant answer', async () => {
     const verdict = '{"pass":false}';

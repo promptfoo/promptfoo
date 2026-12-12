@@ -461,6 +461,7 @@ export class ResponsesProcessor {
     }
 
     let content = '';
+    let hasCallbackOutput = false;
     let isRefusal = false;
     let refusal = '';
     const annotations: any[] = [];
@@ -482,7 +483,9 @@ export class ResponsesProcessor {
         if (context.isGrading) {
           const result = await this.processFunctionCall({ ...contentItem, status }, context);
           if (result.content && !context.multiAgent) {
-            content += result.content;
+            // Replace progress text, but keep competing callback verdicts visible to the grader.
+            content = hasCallbackOutput ? `${content}\n${result.content}` : result.content;
+            hasCallbackOutput = true;
           }
           continue;
         }
