@@ -430,24 +430,51 @@ describe('SageMaker completion cache', () => {
     expect(send).toHaveBeenCalledOnce();
   });
 
-  it('uses the initial region, then reuses the new regional runtime after a change during lookup', async () => {
+  it('captures the initial region and shares the new regional client only while active', async () => {
     const provider = completion();
+    const credentials = vi.spyOn(provider, 'getCredentials');
+    const destroy = vi.spyOn(SageMakerRuntimeClient.prototype, 'destroy');
     duringLookup(() => vi.stubEnv('AWS_REGION', 'us-west-2'));
     send.mockImplementation(async (_input, client) =>
       response({ output: await client.config.region() }),
     );
-    await expectIsolatedReplays(provider, 'us-east-1', 'us-west-2', () =>
-      vi.stubEnv('AWS_REGION', undefined),
-    );
+    expect((await provider.callApi(prompt)).output).toBe('us-east-1');
+
+    const started = createDeferred<void>();
+    const finish = createDeferred<void>();
+    send.mockImplementationOnce(async (_input, client) => {
+      started.resolve();
+      await finish.promise;
+      return response({ output: await client.config.region() });
+    });
+    const west = provider.callApi(prompt);
+    try {
+      await started.promise;
+      expect((await provider.callApi('other')).output).toBe('us-west-2');
+      expect(send.mock.calls[2][1]).toBe(send.mock.calls[1][1]);
+      expect(destroy).toHaveBeenCalledTimes(1);
+    } finally {
+      finish.resolve();
+    }
+    expect((await west).output).toBe('us-west-2');
+    expect(destroy).toHaveBeenCalledTimes(2);
+    expect(await provider.callApi(prompt)).toMatchObject({ output: 'us-west-2', cached: true });
+    vi.stubEnv('AWS_REGION', undefined);
+    expect(await provider.callApi(prompt)).toMatchObject({ output: 'us-east-1', cached: true });
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(credentials).toHaveBeenCalledTimes(2);
+
     vi.stubEnv('AWS_REGION', 'us-west-2');
-    expect((await provider.callApi('other')).output).toBe('us-west-2');
-    expect(send.mock.calls[2][1]).toBe(send.mock.calls[1][1]);
+    expect((await provider.callApi('after idle')).output).toBe('us-west-2');
+    expect(send.mock.calls[3][1]).not.toBe(send.mock.calls[1][1]);
+    expect(credentials).toHaveBeenCalledTimes(3);
+    expect(destroy).toHaveBeenCalledTimes(3);
   });
 
   it('keeps concurrent requests and their cached outputs in the regions captured before loading credentials', async () => {
     const provider = completion({ region: 'us-east-1' });
     const started = createDeferred<void>();
-    const credentials = createDeferred<void>();
+    const credentials = createDeferred<undefined>();
     vi.spyOn(provider, 'getCredentials').mockImplementationOnce(async () => {
       started.resolve();
       return credentials.promise;
@@ -459,7 +486,7 @@ describe('SageMaker completion cache', () => {
     await started.promise;
     provider.config.region = 'us-west-2';
     const west = await provider.callApi(prompt);
-    credentials.resolve();
+    credentials.resolve(undefined);
     expect((await east).output).toBe('us-east-1');
     expect(west.output).toBe('us-west-2');
     expect(await provider.callApi(prompt)).toMatchObject({ output: 'us-west-2', cached: true });
@@ -562,8 +589,10 @@ describe('SageMaker embedding endpoints', () => {
       const provider = new SageMakerEmbeddingProvider('embed', {
         config: { modelType, transform: 'text => text.toUpperCase()' },
       });
+      const transform = vi.spyOn(provider, 'applyTransformation');
       send.mockResolvedValue(response(data));
       const result = await provider.callEmbeddingApi(prompt);
+      expect(transform).toHaveBeenCalledWith(prompt, undefined, provider.transform);
       expect(payload()).toEqual(body);
       expect(result).toMatchObject({
         embedding: vector,
@@ -587,7 +616,7 @@ describe('SageMaker embedding endpoints', () => {
     expect(await provider.callEmbeddingApi!(prompt)).toMatchObject({
       embedding: vector,
       cached: true,
-      tokenUsage: { cached: first.tokenUsage!.prompt },
+      tokenUsage: { cached: first.tokenUsage!.prompt, numRequests: 0, incurredTokenUsage: {} },
     });
     expect(send).toHaveBeenCalledOnce();
   });
