@@ -282,8 +282,8 @@ describe('prompt summaries', () => {
     expect(screen.getByText('25.00% passing').closest('th')).toHaveTextContent(
       '1/4 filtered, 5/8 total',
     );
-    const [empty, failed] = screen.getAllByText('0.00% passing');
-    expect(empty.closest('th')).toHaveTextContent('0/0 filtered, 5/10 total');
+    const failed = screen.getByText('0.00% passing');
+    expect(screen.queryByText(/0\/0 filtered/)).not.toBeInTheDocument();
     expect(failed.closest('th')).toHaveTextContent('0/2 filtered, 3/3 total');
     expect(failed.closest('.success-0')).toBeInTheDocument();
     const partial: Partial<PromptMetrics>[] = [{ testPassCount: 2 }, { testFailCount: 1 }];
@@ -291,6 +291,35 @@ describe('prompt summaries', () => {
     const headings = screen.getAllByText(/% passing/).map((rate) => rate.closest('th'));
     expect(headings[0]).toHaveTextContent('100.00% passing (2/2 filtered, 5/8 total)');
     expect(headings[1]).toHaveTextContent('50.00% passing (5/10 cases)');
+  });
+
+  it('uses filtered totals to hide empty columns and preserves manual visibility when filters clear', () => {
+    const empty = { ...metrics, testPassCount: 0, testFailCount: 0, testErrorCount: 0 };
+    const answers = ['First answer', 'Second answer', 'Third answer'];
+    const data = header({}, {}, {});
+    data.body = [{ ...row, outputs: answers.map((text) => ({ ...output, id: text, text })) }];
+    store.setState({ filteredMetrics: [metrics, empty, { ...empty, testErrorCount: 1 }] });
+    const view = renderTable(data);
+    const visible = () => answers.filter((answer) => screen.queryByText(answer));
+    expect(visible()).toEqual(['First answer', 'Third answer']);
+    act(() => store.setState({ filteredMetrics: [metrics, empty, empty] }));
+    expect(visible()).toEqual(['First answer']);
+    act(() => store.setState({ filteredMetrics: null }));
+    expect(visible()).toEqual(answers);
+    view.rerender(ui({ columnVisibility: { 'Prompt 1': false } }));
+    act(() => store.setState({ filteredMetrics: [metrics, metrics, empty] }));
+    expect(visible()).toEqual(['Second answer']);
+    act(() => store.setState({ filteredMetrics: null }));
+    expect(visible()).toEqual(['Second answer', 'Third answer']);
+  });
+
+  it('hides every empty prompt only once no filtered rows remain', () => {
+    const empty = { ...metrics, testPassCount: 0, testFailCount: 0, testErrorCount: 0 };
+    store.setState({ filteredMetrics: [empty], filteredResultsCount: 1 });
+    renderTable(header({}));
+    expect(screen.getByText('0.00% passing').closest('th')).toHaveTextContent('0/0 filtered');
+    act(() => store.setState({ filteredResultsCount: 0 }));
+    expect(screen.queryByText('0.00% passing')).not.toBeInTheDocument();
   });
 
   it('uses each prompt’s graded count or weight despite provider errors and ungraded columns', () => {
