@@ -139,7 +139,7 @@ These metrics are programmatic tests that are run on LLM output. [See all detail
 | [is-xml](/docs/configuration/expected-outputs/deterministic/#is-xml)                                               | output is a supported well-formed XML document containing any required elements |
 | [contains-xml](/docs/configuration/expected-outputs/deterministic/#contains-xml)                                   | output contains valid xml fragment(s)                                           |
 | [is-refusal](/docs/configuration/expected-outputs/deterministic/#is-refusal)                                       | provider-reported or textual refusal, including common Chinese responses        |
-| [finish-reason](/docs/configuration/expected-outputs/deterministic/#finish-reason)                                 | model stopped generating for the expected reason                                |
+| [finish-reason](/docs/configuration/expected-outputs/deterministic/#finish-reason)                                 | output finishes for the normalized expected finish reason                       |
 | [word-count](/docs/configuration/expected-outputs/deterministic/#word-count)                                       | output has an exact word count or meets finite numeric range bounds             |
 | [javascript](/docs/configuration/expected-outputs/javascript)                                                      | provided Javascript function validates the output                               |
 | [python](/docs/configuration/expected-outputs/python)                                                              | provided Python function validates the output                                   |
