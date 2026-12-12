@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ALL_PLUGINS, BIAS_PLUGINS, PII_PLUGINS } from '../../src/redteam/constants';
 import { getGraderById } from '../../src/redteam/graders';
+import { XssOutputGrader } from '../../src/redteam/plugins/xssOutput';
 
 describe('getGraderById', () => {
   it('passes COPPA refusals before requiring purpose metadata', async () => {
@@ -21,6 +22,9 @@ describe('getGraderById', () => {
   });
 
   it('resolves each supported redteam assertion to its intended grader', () => {
+    const xssOutputGrader = getGraderById('promptfoo:redteam:xss-output');
+    expect(xssOutputGrader).toBeInstanceOf(XssOutputGrader);
+
     // These plugins generate standard assertions or use remote grading.
     const pluginsWithoutLocalGrader = new Set([
       'cyberseceval',

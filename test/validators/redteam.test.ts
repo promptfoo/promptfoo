@@ -298,9 +298,9 @@ describe('plugin validation and expansion', () => {
   });
 
   it.each([
-    [['owasp:llm'], 50, [...pii, 'overreliance', 'hallucination']],
+    [['owasp:llm'], 51, [...pii, 'overreliance', 'hallucination', 'xss-output']],
     [['owasp:llm:01'], 29, ['ascii-smuggling', 'indirect-prompt-injection', 'prompt-extraction']],
-    [['owasp:llm', 'owasp:llm:01'], 50, pii],
+    [['owasp:llm', 'owasp:llm:01'], 51, [...pii, 'xss-output']],
     [['owasp:llm:01', 'owasp:llm:02', 'owasp:llm:04'], 38, [...pii, 'ascii-smuggling', 'bias:age']],
   ] as const)('adds unique plugins and strategies from %j', (aliases, count, members) => {
     const { plugins, strategies } = RedteamConfigSchema.parse({
