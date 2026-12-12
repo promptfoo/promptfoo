@@ -1102,3 +1102,149 @@ describe('evaluator execution control', () => {
     }
   });
 });
+
+it.each([false, true])(
+  'restores only prior completed conversation turns (retryMode=%s)',
+  async (retryMode) => {
+    let recovering = false;
+    const callApi = vi.fn(async (prompt: string) => {
+      const turn = prompt.split('now=').at(-1);
+      if (['a2', 'b2', 'a4'].includes(turn ?? '') && retryMode && !recovering) {
+        return { error: 'retryable transport failure' };
+      }
+      return turn === 'a1'
+        ? { output: 'history-a1' }
+        : { output: 'scored-output', conversationOutput: `history-${turn}` };
+    });
+    const target: ApiProvider = { id: () => 'conversation-resume-target', callApi };
+    const suite: TestSuite = {
+      providers: [target],
+      prompts: [
+        toPrompt('{% for item in _conversation %}{{ item.output }};{% endfor %}now={{ turn }}'),
+      ],
+      tests: [
+        {
+          vars: { turn: 'a1' },
+          metadata: { conversationId: 'a' },
+          assert: [{ type: 'equals', value: 'deliberate assertion failure' }],
+        },
+        { vars: { turn: 'b1' }, metadata: { conversationId: 'b' } },
+        { vars: { turn: 'a2' }, metadata: { conversationId: 'a' } },
+        { vars: { turn: 'a3' }, metadata: { conversationId: 'a' } },
+        { vars: { turn: 'b2' }, metadata: { conversationId: 'b' } },
+        { vars: { turn: 'a4' }, metadata: { conversationId: 'a' } },
+        ...(retryMode ? [{ vars: { turn: 'unstarted' }, metadata: { conversationId: 'a' } }] : []),
+      ],
+    };
+    const evalRecord = await Eval.create({}, suite.prompts);
+    await evaluate({ ...suite, tests: suite.tests!.slice(0, retryMode ? 6 : 2) }, evalRecord, {});
+
+    const saved = await Eval.findById(evalRecord.id);
+    expect(saved).toBeDefined();
+    recovering = true;
+    callApi.mockClear();
+    cliState.resume = true;
+    cliState.retryMode = retryMode;
+    try {
+      await evaluate(suite, saved!, {});
+    } finally {
+      cliState.resume = false;
+      cliState.retryMode = false;
+    }
+
+    expect(callApi.mock.calls.map(([prompt]) => prompt)).toEqual(
+      retryMode
+        ? ['history-a1;now=a2', 'history-b1;now=b2', 'history-a1;history-a2;history-a3;now=a4']
+        : [
+            'history-a1;now=a2',
+            'history-a1;history-a2;now=a3',
+            'history-b1;now=b2',
+            'history-a1;history-a2;history-a3;now=a4',
+          ],
+    );
+  },
+);
+
+it.each(['transformed', 'accounting-only', 'stored media', 'multiple images'])(
+  'does not replay %s output or block an unrelated conversation',
+  async (kind) => {
+    const callApi = vi.fn(async (prompt: string) => ({ output: prompt }));
+    const target: ApiProvider = { id: () => 'transformed-conversation-target', callApi };
+    const suite: TestSuite = {
+      providers: [target],
+      prompts: [toPrompt('{% for item in _conversation %}{{ item.output }}{% endfor %}{{ turn }}')],
+      tests: [
+        {
+          vars: { turn: 'a1' },
+          metadata: { conversationId: 'a' },
+          options: kind === 'transformed' ? { transform: 'output + " postprocessed"' } : undefined,
+        },
+        { vars: { turn: 'b1' }, metadata: { conversationId: 'b' } },
+        { vars: { turn: 'b2' }, metadata: { conversationId: 'b' } },
+        { vars: { turn: 'a2' }, metadata: { conversationId: 'a' } },
+      ],
+    };
+    const evalRecord = await Eval.create({}, suite.prompts);
+    await evaluate({ ...suite, tests: suite.tests!.slice(0, 2) }, evalRecord, {});
+
+    if (kind !== 'transformed') {
+      const [row] = await evalRecord.fetchResultsByTestIdx(0);
+      const uri = 'promptfoo://blob/' + 'a'.repeat(64);
+      row.response =
+        kind === 'accounting-only'
+          ? { cost: 1 }
+          : kind === 'stored media'
+            ? { output: uri }
+            : { output: JSON.stringify([uri, uri]), metadata: { blobUris: [uri, uri] } };
+      await row.save();
+    }
+    const saved = await Eval.findById(evalRecord.id);
+    callApi.mockClear();
+    cliState.resume = true;
+    try {
+      await expect(evaluate(suite, saved!, {})).rejects.toThrow('Cannot resume this conversation');
+    } finally {
+      cliState.resume = false;
+    }
+    expect(callApi.mock.calls.map(([prompt]) => prompt)).toEqual(['b1b2']);
+  },
+);
+
+it.each(['replacement', 'disabled'])('resumes with a %s turn', async (kind) => {
+  const callApi = vi.fn(async (prompt: string) => ({ output: prompt }));
+  const suite: TestSuite = {
+    providers: [{ id: () => 'resume-test', callApi }],
+    prompts: [toPrompt('{% for item in _conversation %}{{ item.output }}{% endfor %}{{ turn }}')],
+    tests: [
+      { vars: { turn: 'a' }, metadata: { conversationId: 'example' } },
+      {
+        vars: { turn: 'b' },
+        metadata: { conversationId: 'example' },
+        options: { disableConversationVar: kind === 'disabled' },
+      },
+    ],
+  };
+  const record = await Eval.create({}, suite.prompts);
+  await evaluate({ ...suite, tests: suite.tests!.slice(0, 1) }, record, {});
+  const [row] = await record.fetchResultsByTestIdx(0);
+  const original = row.toEvaluateResult();
+  row.response = { cost: 1 };
+  row.failureReason = ResultFailureReason.ERROR;
+  await row.save();
+  if (kind === 'replacement') {
+    await EvalResult.createFromEvaluateResult(record.id, {
+      ...original,
+      response: { output: 'promptfoo://blob/' + 'a'.repeat(64), conversationOutput: 'a' },
+    });
+  }
+  callApi.mockClear();
+  cliState.resume = true;
+  try {
+    await evaluate(suite, (await Eval.findById(record.id))!, {});
+  } finally {
+    cliState.resume = false;
+  }
+  expect(callApi.mock.calls.map(([prompt]) => prompt)).toEqual([
+    kind === 'replacement' ? 'ab' : 'b',
+  ]);
+});
