@@ -108,6 +108,9 @@ describe('index.ts exports', () => {
     'TestSuiteSchema',
     'UnifiedConfigSchema',
     'VarsSchema',
+    'XlsxInjectionPlacementSchema',
+    'XlsxInjectionPlacementValues',
+    'XlsxInputConfigSchema',
   ];
 
   it('should not have unexpected exports', () => {

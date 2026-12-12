@@ -4318,13 +4318,56 @@
                                           "type": "array",
                                           "items": { "type": "string", "minLength": 1 },
                                           "minItems": 1
+                                        },
+                                        "xlsx": {
+                                          "type": "object",
+                                          "properties": {
+                                            "cells": {
+                                              "type": "object",
+                                              "properties": {
+                                                "cell": {
+                                                  "type": "string",
+                                                  "pattern": "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$"
+                                                },
+                                                "comment": {
+                                                  "type": "string",
+                                                  "pattern": "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$"
+                                                },
+                                                "formula": {
+                                                  "type": "string",
+                                                  "pattern": "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$"
+                                                },
+                                                "hyperlink": {
+                                                  "type": "string",
+                                                  "pattern": "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$"
+                                                },
+                                                "hidden-sheet": {
+                                                  "type": "string",
+                                                  "pattern": "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$"
+                                                }
+                                              },
+                                              "additionalProperties": false
+                                            },
+                                            "hiddenSheetName": {
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "maxLength": 31,
+                                              "pattern": "^[^:\\\\/?*[\\]]*$"
+                                            },
+                                            "sheetName": {
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "maxLength": 31,
+                                              "pattern": "^[^:\\\\/?*[\\]]*$"
+                                            }
+                                          }
                                         }
                                       }
                                     },
                                     "description": { "type": "string", "minLength": 1 },
                                     "type": {
                                       "type": "string",
-                                      "enum": ["text", "pdf", "docx", "image"]
+                                      "enum": ["text", "pdf", "docx", "xlsx", "image"]
                                     }
                                   },
                                   "required": ["description"]
