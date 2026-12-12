@@ -227,4 +227,23 @@ describe('xAI image', () => {
     expect(result.error).toMatch(/API call error.*timed out after 10 ms/);
     expect(request().signal.aborted).toBe(true);
   });
+
+  it.each(['before', 'during'])('cancels an image request %s transport', async (stage) => {
+    const controller = new AbortController();
+    const stop = () => controller.abort(new Error('stop image'));
+    send.mockImplementationOnce(async (request) => {
+      stop();
+      expect(request.signal.aborted).toBe(true);
+      throw controller.signal.reason;
+    });
+    if (stage === 'before') {
+      stop();
+    }
+    await expect(
+      withFetchRetryContext(0, () =>
+        provider(imagine).callApi('Cat', undefined, { abortSignal: controller.signal }),
+      ),
+    ).rejects.toMatchObject({ name: 'AbortError', message: 'stop image' });
+    expect(send).toHaveBeenCalledTimes(stage === 'before' ? 0 : 1);
+  });
 });
