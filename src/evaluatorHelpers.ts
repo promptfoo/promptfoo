@@ -249,19 +249,16 @@ export async function renderPrompt(
   skipRenderVars?: string[],
 ): Promise<string> {
   const nunjucks = getNunjucksEngine();
-  // Nunjucks wraps errors and discards their cause, so track failures at the callback.
-  let customFilterThrew = false;
+  let inCustomFilter = false;
   for (const [name, filter] of Object.entries(nunjucksFilters ?? {})) {
     nunjucks.addFilter(name, function (this: unknown, ...args: unknown[]) {
-      try {
-        const result = Reflect.apply(filter, this, args);
-        // An outer filter may have handled a nested filter's error.
-        customFilterThrew = false;
-        return result;
-      } catch (error) {
-        customFilterThrew = true;
-        throw error;
-      }
+      // Nunjucks drops the error cause. Restore the caller's state only on success,
+      // so an outer filter can still handle a nested filter's error.
+      const wasInFilter = inCustomFilter;
+      inCustomFilter = true;
+      const result = Reflect.apply(filter, this, args);
+      inCustomFilter = wasInFilter;
+      return result;
     });
   }
   const loadedMimeTypes = setLoadedFileMimeTypes(vars);
@@ -535,7 +532,7 @@ export async function renderPrompt(
     return JSON.stringify(renderVarsInObject(parsed, vars, nunjucks), null, 2);
   } catch (error) {
     // Retrying with the whole prompt would run the failed custom filter again.
-    if (customFilterThrew) {
+    if (inCustomFilter) {
       throw error;
     }
     // Vars values can be template strings, so we need to render them first:

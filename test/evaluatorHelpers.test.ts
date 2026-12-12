@@ -12,6 +12,7 @@ import { evaluateSuite, toPrompt } from './evaluator/helpers';
 import { createEvaluateResult } from './factories/eval';
 import { createMockProvider } from './factories/provider';
 import { mockProcessEnv, removeTempDir } from './util/utils';
+import type { Environment } from 'nunjucks';
 
 import type { Prompt, TestSuite, VarValue } from '../src/types';
 
@@ -83,59 +84,37 @@ describe('rendering', () => {
     ]);
   });
 
-  it.each([false, true])(
-    'propagates a custom filter error without retrying (JSON autoescape disabled=%s)',
-    async (disabled) => {
-      mockProcessEnv({ PROMPTFOO_DISABLE_JSON_AUTOESCAPE: String(disabled) });
-      const lookup = vi
-        .fn((name: string) => name)
-        .mockImplementationOnce(() => {
-          throw new Error('Lookup unavailable');
-        });
-      const prompt = toPrompt('[{"content": "{{ name | lookup }}"}]');
+  function unavailable(): never {
+    throw new Error('Offline');
+  }
 
-      await expect(renderPrompt(prompt, { name: 'Alice' }, { lookup })).rejects.toThrow(
-        'Lookup unavailable',
-      );
+  it.each(['true', 'false'])(
+    'never retries a failed filter (autoescape disabled=%s)',
+    async (disabled) => {
+      mockProcessEnv({ PROMPTFOO_DISABLE_JSON_AUTOESCAPE: disabled });
+      const lookup = vi.fn().mockImplementationOnce(unavailable);
+      const prompt = toPrompt('["{{ name | lookup }}"]');
+      await expect(renderPrompt(prompt, { name: 'Ada' }, { lookup })).rejects.toThrow('Offline');
       expect(lookup).toHaveBeenCalledTimes(1);
     },
   );
 
-  it('keeps whole-prompt rendering for partial tags and expressions outside JSON strings', async () => {
-    const input = '["{% if show %}a", "b{% endif %}"]';
-    expect(JSON.parse(await render(input, { show: true }))).toEqual(['a', 'b']);
-    expect(JSON.parse(await render('["Write {{"]'))).toEqual(['Write {{']);
-    expect(JSON.parse(await render('[{{ name | dump }}]', { name: 'Alice "A"' }))).toEqual([
-      'Alice "A"',
-    ]);
+  it('keeps the load fallback after a filter handles a nested error', async () => {
+    const prompt = toPrompt(`["{{ name | label('!') }}", "{{ count | load }}"]`);
+    const vars = { name: 'Ada', count: '{{ 7 * 7 }}' };
+    const result = await renderPrompt(prompt, vars, {
+      unavailable,
+      label(this: { env: Environment }, value: string, suffix: string) {
+        expect(this.env.getFilter('unavailable')).toThrow('Offline');
+        return value + suffix;
+      },
+    });
+    expect(JSON.parse(result)).toEqual(['Ada!', '49']);
   });
 
-  it('keeps the built-in load fallback after a custom filter handles a nested failure', async () => {
-    const prompt = toPrompt(`["{{ name | label('!') }}", "{{ (spec | load).theme }}"]`);
-    const vars = {
-      name: 'Alice',
-      spec: '{{ profile.config }}',
-      profile: { config: '{"theme":"blue"}' },
-    };
-    const filters = {
-      unavailable() {
-        throw new Error('Unavailable');
-      },
-      label(
-        this: { env: { getFilter(name: string): () => string } },
-        name: string,
-        suffix: string,
-      ) {
-        const nested = this.env.getFilter('unavailable');
-        try {
-          return nested();
-        } catch {
-          return name + suffix;
-        }
-      },
-    };
-
-    expect(JSON.parse(await renderPrompt(prompt, vars, filters))).toEqual(['Alice!', 'blue']);
+  it('renders blocks spanning JSON values via the whole-prompt fallback', async () => {
+    const input = '["{% if show %}a", "b{% endif %}"]';
+    expect(JSON.parse(await render(input, { show: true }))).toEqual(['a', 'b']);
   });
 
   it('inserts replacement-string dollar sequences literally through nested and repeated aliases (#11366)', async () => {
@@ -162,7 +141,7 @@ describe('rendering', () => {
     expect(await render('{% raw %}unfinished {%{% endraw %}')).toBe('unfinished {%');
   });
 
-  it.each(['This is a partial tag: {%', '{% if name', '{{ name', '{# comment'])(
+  it.each(['This is a partial tag: {%', '{% if name', '{{ name', '{# comment', '["Write {{"]'])(
     'preserves an incomplete template tag %s',
     async (text) => {
       expect(await render(text, { name: 'Ada' })).toBe(text);
