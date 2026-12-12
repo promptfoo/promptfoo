@@ -398,6 +398,18 @@ function getMistralEmbeddingResponseMetadata(data: any) {
   };
 }
 
+function formatMistralErrorDetail(data: unknown): string | undefined {
+  if (!data || typeof data !== 'object') {
+    return typeof data === 'string' ? data : undefined;
+  }
+  const { error, message } = data as { error?: unknown; message?: unknown };
+  const detail = error && typeof error === 'object' && 'message' in error ? error.message : error;
+  if (typeof detail === 'string' && detail) {
+    return detail;
+  }
+  return typeof message === 'string' ? message : undefined;
+}
+
 function getMistralErrorMetadata(error: any) {
   return {
     code:
@@ -645,10 +657,12 @@ export class MistralChatCompletionProvider implements ApiProvider {
     });
 
     let data,
-      cached = false;
+      cached = false,
+      status: number | undefined,
+      statusText: string | undefined;
 
     try {
-      ({ data, cached } = await fetchMistralWithDedupe(cacheKey, async () => {
+      ({ data, cached, status, statusText } = await fetchMistralWithDedupe(cacheKey, async () => {
         return (await fetchWithCache(
           url,
           {
@@ -673,12 +687,23 @@ export class MistralChatCompletionProvider implements ApiProvider {
 
     logger.debug('Mistral API response', getMistralResponseMetadata(data));
 
-    if (data.error) {
+    if (status !== undefined && (status < 200 || status >= 300)) {
+      const statusLabel = statusText ? `${status} ${statusText}` : String(status);
+      const detail = formatMistralErrorDetail(data);
       return {
-        error: `API call error: ${data.error}`,
+        error: detail
+          ? `Mistral API error: ${statusLabel}: ${detail}`
+          : `Mistral API error: ${statusLabel}`,
       };
     }
-    if (!data.choices || !data.choices[0] || !data.choices[0].message) {
+
+    if (data?.error) {
+      const detail = formatMistralErrorDetail(data);
+      return {
+        error: `API call error: ${detail || 'Unknown Mistral error'}`,
+      };
+    }
+    if (!data?.choices?.[0]?.message) {
       return {
         error: `Malformed response data: ${JSON.stringify(data)}`,
       };
