@@ -165,4 +165,18 @@ describe('Azure completions', () => {
     ).rejects.toMatchObject({ name: 'AbortError', message: 'stop completion' });
     expect(http).toHaveBeenCalledTimes(stage === 'before' ? 0 : 1);
   });
+
+  it('cancels a completion while authentication is pending', async () => {
+    const controller = new AbortController();
+    const p = provider();
+    vi.spyOn(p, 'ensureInitialized').mockReturnValue(new Promise<void>(() => {}));
+    const call = p.callApi('greet', undefined, { abortSignal: controller.signal });
+    controller.abort(new Error('stop completion'));
+    const pending = new Promise((resolve) => setTimeout(() => resolve('still pending'), 0));
+    await expect(Promise.race([call, pending])).rejects.toMatchObject({
+      name: 'AbortError',
+      message: 'stop completion',
+    });
+    expect(http).not.toHaveBeenCalled();
+  });
 });
