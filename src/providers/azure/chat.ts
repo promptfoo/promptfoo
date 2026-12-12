@@ -27,6 +27,7 @@ import {
   getGpt6ChatReasoningEffort,
   getGpt6Variant,
   isGpt6Model,
+  isGpt62Or63,
   resolveGpt6ChatOutputCap,
 } from '../openai/gpt6';
 import { getOpenAICompletionTokenDetails } from '../openai/util';
@@ -420,7 +421,7 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
     try {
       const variant = getGpt6Variant(config.modelName ?? this.deploymentName);
       const { root, apiVersion } = this.getTextEndpoint(config.apiVersion);
-      const useV1 = apiVersion === 'v1' || (!apiVersion && variant?.startsWith('6.2-'));
+      const useV1 = apiVersion === 'v1' || (!apiVersion && isGpt62Or63(variant));
       const chatPath = config.dataSources ? 'extensions/chat/completions' : 'chat/completions';
       const url =
         useV1 && !config.dataSources

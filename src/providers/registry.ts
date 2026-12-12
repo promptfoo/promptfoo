@@ -28,7 +28,11 @@ import { AzureVideoProvider } from './azure/video';
 import { getBedrockTextRoute } from './bedrock/routing';
 import { BrowserProvider } from './browser';
 import { ClouderaAiChatCompletionProvider } from './cloudera';
-import { CohereChatCompletionProvider, CohereEmbeddingProvider } from './cohere';
+import {
+  CohereChatCompletionProvider,
+  CohereEmbeddingProvider,
+  CohereTranscriptionProvider,
+} from './cohere';
 import { DatabricksMosaicAiChatCompletionProvider } from './databricks';
 import { createDeepSeekProvider } from './deepseek';
 import { EchoProvider } from './echo';
@@ -43,7 +47,7 @@ import {
 import { FalImageGenerationProvider } from './fal';
 import { createGitHubProvider } from './github/index';
 import { GolangProvider } from './golangCompletion';
-import { determineGoogleVertexMode } from './google/auth';
+import { determineGoogleVertexMode, usesNativeGoogleInteractionsAuth } from './google/auth';
 import { GroqProvider, GroqResponsesProvider } from './groq/index';
 import { HeliconeGatewayProvider } from './helicone';
 import { HttpProvider } from './http';
@@ -138,13 +142,14 @@ function getProviderEnvAliasGroups(
   config?: ProviderOptions['config'],
   env?: ProviderOptions['env'],
 ): readonly (readonly string[])[] {
-  const isGeminiImage = /^(?:google|palm):(?:image:)?(?:[^:]*-image|gemini-nano-banana-2\.1$)/.test(
-    providerPath,
-  );
+  const isGeminiImage =
+    /^(?:google|palm):(?:image:)?(?:[^:]*-image|gemini-nano-banana-(?:2\.1|3)$)/.test(providerPath);
   if (
     (isGeminiImage && determineGoogleVertexMode(config ?? {}, env)) ||
     (config?.vertexai === true &&
-      /^(?:google|palm):(?:interactions:)?gemini-omni-flash-preview$/.test(providerPath))
+      /^(?:google|palm):(?:interactions:)?gemini-omni-(?:flash-preview|1\.2-flash)$/.test(
+        providerPath,
+      ))
   ) {
     return [
       ['VERTEX_API_KEY', 'GOOGLE_API_KEY'],
@@ -220,11 +225,7 @@ function getProviderEnvAliasGroups(
         : ['VERTEX_REGION', 'GOOGLE_CLOUD_LOCATION'],
     ];
   }
-  if (
-    /^(?:google|palm):(?:interactions:)?(?:gemini-omni-flash-preview|gemini-omni-1\.1-flash|gemini-3\.5-transcribe|gemini-robotics-er-2-preview)$/.test(
-      providerPath,
-    )
-  ) {
+  if (usesNativeGoogleInteractionsAuth(providerPath)) {
     return [['GOOGLE_API_KEY', 'GEMINI_API_KEY', 'PALM_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY']];
   }
   if (/^(?:google|palm):/.test(providerPath)) {
@@ -776,6 +777,12 @@ export const providerMap: ProviderFactory[] = [
       const modelType = splits[1];
       const modelName = splits.slice(2).join(':');
 
+      if (modelType === 'transcription') {
+        return new CohereTranscriptionProvider(
+          modelName || 'cohere-transcribe-2.0',
+          providerOptions,
+        );
+      }
       if (modelType === 'embedding' || modelType === 'embeddings') {
         return new CohereEmbeddingProvider(modelName, providerOptions.config, providerOptions.env);
       }
@@ -942,6 +949,18 @@ export const providerMap: ProviderFactory[] = [
         // env from context.
         env: mergeProviderEnv(providerPath, context.env, providerOptions.env),
       });
+    },
+  },
+  {
+    test: (providerPath: string) => providerPath.startsWith('fish-audio:'),
+    create: async (providerPath: string, providerOptions: ProviderOptions) => {
+      const { FishAudioTtsProvider } = await import('./fishAudio');
+      const provider = new FishAudioTtsProvider(providerOptions);
+      // Unknown model headers silently fall back to the paid default.
+      if (providerPath !== provider.id()) {
+        throw new Error(`Invalid Fish Audio provider. Use ${provider.id()}.`);
+      }
+      return provider;
     },
   },
   {

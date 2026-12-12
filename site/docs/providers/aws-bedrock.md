@@ -1010,12 +1010,9 @@ providers:
       apiKey: '{{env.AWS_BEARER_TOKEN_BEDROCK}}'
 ```
 
-The `us.` profile keeps routing within its geography and adds the 10% regional premium;
-`global.` permits worldwide routing at the base rate. The Messages route uses
+The `us.` profile keeps requests within its geography. The `global.` profile permits worldwide routing. The Messages route uses
 `https://bedrock-runtime.<region>.amazonaws.com/anthropic` and accepts a Bedrock
 API key or generates one from AWS credentials. The Mythos models require provider approval.
-Fable and Mythos 5.2 cost $8 / $40 per million input / output tokens before the premium, 5.1
-costs $10 / $50, and cache reads cost 2.5% of the input rate.
 
 Fable 5.1 also supports Mantle in **GovCloud West**: use
 `bedrock:messages:anthropic.claude-fable-5-1` with `region: us-gov-west-1`.
@@ -1059,9 +1056,7 @@ aws bedrock put-account-data-retention --mode provider_data_share --region us-ea
 
 Both models use always-on adaptive thinking, so promptfoo omits sampling controls,
 converts manual thinking budgets (`thinking: { type: 'enabled', budget_tokens: N }`)
-to adaptive thinking, and omits `thinking: { type: 'disabled' }`. Regional and geo
-endpoints cost 10% more than the global endpoint; Promptfoo applies that premium when
-calculating costs.
+to adaptive thinking, and omits `thinking: { type: 'disabled' }`. Promptfoo accounts for the selected endpoint when estimating costs.
 
 ```yaml
 config:
@@ -1198,15 +1193,15 @@ Use the model ID from the [AWS OpenAI model cards](https://docs.aws.amazon.com/b
 
 | API                     | Example provider ID                      |
 | ----------------------- | ---------------------------------------- |
-| Mantle Responses        | `bedrock:openai.gpt-6.1-sol`             |
-| Mantle Chat Completions | `bedrock:mantle:openai.gpt-6.1-sol`      |
+| Mantle Responses        | `bedrock:openai.gpt-6.3-astra`           |
+| Mantle Chat Completions | `bedrock:mantle:openai.gpt-6.3-astra`    |
 | Runtime Converse        | `bedrock:converse:us.openai.gpt-6.1-sol` |
 
-Mantle uses bare AWS model IDs such as `openai.gpt-6.1-sol`. Promptfoo preserves that ID on the request and sends it to the regional `/openai/v1` endpoint. Set `config.region` to choose a supported Region. When you omit the Region, promptfoo selects a default for the model and API. The GPT-6.1 Sol and Terra defaults are `us-east-1`.
+Mantle uses bare AWS model IDs. Promptfoo sends the ID unchanged to the regional `/openai/v1` endpoint. Set `config.region` to a Region that supports your model and API. GPT-6.1 Sol and Terra default to `us-east-1`. For Runtime, use the inference profile ID from the model card.
 
-For GPT-6.2 Astra and Sol, use `bedrock:openai.gpt-6.2-astra` or `bedrock:openai.gpt-6.2-sol` for Responses. For Chat Completions, use `bedrock:mantle:openai.gpt-6.2-astra` or `bedrock:mantle:openai.gpt-6.2-sol`. Set `config.region` to the Region enabled for your model and endpoint in Bedrock. Astra supports the optional `service_tier: ultrafast` on eligible deployments. See the [AWS launch announcement](https://aws.amazon.com/about-aws/whats-new/2026/11/openai-gpt-6-2-astra-sol-amazon-bedrock/).
+To estimate token costs with your AWS rates, set `inputCost` and `outputCost` in dollars per token.
 
-For a Responses request to GPT-6 Astra or GPT-6.1 Sol using `service_tier: ultrafast`, select `us-east-1`. For eligible Daybreak Blue accounts, use `openai.gpt-daybreak-blue-5.6-sol` on Mantle in `us-east-2`. For Daybreak Red, see [GovCloud access](#daybreak-red-on-aws-govcloud).
+Eligible GPT-6.2 Astra deployments support `service_tier: ultrafast`. For a Responses request to GPT-6 Astra or GPT-6.1 Sol using `service_tier: ultrafast`, select `us-east-1`. For eligible Daybreak Blue accounts, use `openai.gpt-daybreak-blue-5.6-sol` on Mantle in `us-east-2`. For Daybreak Red, see [GovCloud access](#daybreak-red-on-aws-govcloud).
 
 Authentication accepts either a pre-generated **Amazon Bedrock API key** or AWS credentials:
 
@@ -1358,12 +1353,7 @@ using the AWS credential chain.
 
 :::note
 
-For Grok 4.6 Runtime inference profiles, promptfoo estimates standard costs using the
-[AWS model card](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-xai-grok-4-6.html):
-`us.` profiles cost $2.20 input / $6.60 output / $0.55 cached input per million tokens;
-`global.` profiles cost $2 / $6 / $0.50. Other service tiers and cache writes have no estimate.
-These rates do not establish whether an API route or region is available. Mantle paths do not
-currently estimate Grok 4.6 costs.
+Promptfoo estimates standard token costs for [Grok 4.6 Runtime inference profiles](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-xai-grok-4-6.html). Estimates exclude cache writes, other service tiers, and Mantle requests.
 
 :::
 
@@ -1392,10 +1382,7 @@ providers:
   `reasoning: { effort }`) and surfaces reasoning token counts in `tokenUsage`.
 - Grok accepts an explicit `temperature`. When you omit it, promptfoo does not inject the OpenAI
   provider default, so Bedrock uses Grok's model default instead.
-- Grok 4.3 has a **1-million-token context window**. Promptfoo estimates cost using AWS's
-  published Bedrock rates: $1.25 per 1M input tokens, $0.20 per 1M cached input tokens, and $2.50
-  per 1M output tokens. Cost remains unset for non-Standard service tiers because AWS does not
-  publish those rates.
+- Grok 4.3 has a **1-million-token context window**. Promptfoo estimates costs only for the Standard tier.
 
 :::
 
@@ -1450,8 +1437,7 @@ requires a supported US, India, or global inference profile on both Runtime APIs
 model IDs and foundation-model ARNs are rejected before transport. Kimi supports Priority
 and Flex on the US, India, and global profiles, including Converse and InvokeModel.
 For US/global Kimi K3 and [Grok 4.6](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-xai-grok-4-6.html)
-inference profiles, Runtime Chat and Responses cost estimates use Priority at 1.75× Standard
-and Flex at 0.5× Standard. Unpublished Grok cache-write rates remain unknown.
+inference profiles, Runtime Chat and Responses estimates account for Priority and Flex. Grok cache-write costs remain unknown.
 
 Runtime cost estimates for GPT-6.1 Sol US/global inference profiles include its published
 Ultrafast rates. To request Ultrafast through Responses, set `service_tier: ultrafast`; see

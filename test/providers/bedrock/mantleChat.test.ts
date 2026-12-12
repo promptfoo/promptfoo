@@ -308,8 +308,8 @@ it('sends inference to the highest scope with an unmasked region alias', async (
   });
 });
 
-it.each(['openai.gpt-6.2-astra', 'openai.gpt-6.2-sol'])(
-  'sends %s to the configured Mantle Chat endpoint with GPT-6.2 parameters',
+it.each(['openai.gpt-6.3-astra', 'openai.gpt-6.2-astra', 'openai.gpt-6.2-sol'])(
+  'sends %s to the configured Mantle Chat endpoint with GPT-6 reasoning parameters',
   async (model) => {
     const provider = create(model, {
       config: { apiKey: 'test', region: 'us-east-1', reasoning_effort: 'max', temperature: 1 },

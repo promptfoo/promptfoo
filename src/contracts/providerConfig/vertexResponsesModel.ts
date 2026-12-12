@@ -1,5 +1,6 @@
 // https://developers.openai.com/api/docs/guides/google-cloud
 export const VERTEX_RESPONSES_SHORTHAND_IDS = [
+  'vertex:gpt-6.3-astra',
   'vertex:gpt-6.2-astra',
   'vertex:gpt-6.2-sol',
   'vertex:gpt-6.1-sol',

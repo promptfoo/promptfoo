@@ -777,6 +777,8 @@ describe('OpenAICodexAppServerProvider', () => {
     ['openai.gpt-6-sol', 2_000, 500, 250, 0.0145475],
     ['openai.gpt-6-astra', 2_000, 500, 250, undefined],
     ['openai.gpt-6.1-sol', 2_000, 500, 250, undefined],
+    ['gpt-6.3-astra', 2_000, 500, 250, 0.0527],
+    ['openai.gpt-6.3-astra', 2_000, 500, 250, undefined],
     ['openai.gpt-6.2-astra', 2_000, 500, 250, undefined],
     ['openai.gpt-6.2-sol', 2_000, 500, 250, undefined],
     ['openai.gpt-6.1-terra', 272_000, 4_000, 3_000, 0.301345],
