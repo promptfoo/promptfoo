@@ -25,7 +25,7 @@ describe('toMatchSemanticSimilarity', () => {
 });
 
 const gradingConfig: GradingConfig = {
-  provider: 'openai:chat:gpt-4.1-mini',
+  provider: 'openai:gpt-4.1-mini',
 };
 
 describe('toPassLLMRubric', () => {
