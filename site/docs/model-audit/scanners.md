@@ -47,7 +47,13 @@ promptfoo scan-model archive.zip --scanners zip,pickle
 
 **ID** `pickle` · **Files** `.pkl`, `.pickle`, `.dill`, `.bin`, `.pt`, `.pth`, `.ckpt`, `.joblib`
 
-Loading a pickle can call Python functions. ModelAudit inspects the instructions in pickle and dill data for references to functions such as `eval`, `exec`, and `os.system`. When a finding mentions an opcode such as `REDUCE` or `STACK_GLOBAL`, check which function it references.
+Loading a pickle can call Python functions. ModelAudit inspects pickle and dill instructions for references to functions such as `eval`, `exec`, and `os.system`. To investigate a finding, check the module, function, and position in the file.
+
+| Pickle instruction                   | What to review                                                      |
+| ------------------------------------ | ------------------------------------------------------------------- |
+| `GLOBAL`, `STACK_GLOBAL`             | Which module and name the loader resolves                           |
+| `REDUCE`                             | Which callable receives the arguments stored in the pickle          |
+| `INST`, `OBJ`, `NEWOBJ`, `NEWOBJ_EX` | Which class the loader instantiates and what its constructor can do |
 
 The scanner also looks for encoded payloads, embedded executables, credentials, network calls, and scripts.
 
@@ -91,7 +97,7 @@ ONNX models can store tensor data in separate files. ModelAudit checks whether t
 
 **ID** `openvino` · **Files** `.xml` with companion `.bin` weights
 
-Scan the OpenVINO IR XML file alongside its weights. ModelAudit checks layer types, attributes, and references to external libraries. It reports missing weights, links that resolve outside the model directory, and pickle data inside the weights file.
+Scan the OpenVINO IR XML file alongside its weights. ModelAudit checks layer types, attributes, and references to external libraries. It reports malformed XML, missing or oversized weights, links that resolve outside the model directory, and pickle data inside the weights file.
 
 ## PyTorch Zip Scanner
 
@@ -109,7 +115,7 @@ ModelAudit validates the binary program format. For ZIP-based archives, it check
 
 **ID** `gguf` · **Files** `.gguf`, `.ggml`, `.ggmf`, `.ggjt`, `.ggla`, `.ggsa`
 
-ModelAudit checks file headers and looks for unexpected content such as an embedded ZIP archive. For GGUF, it also inspects metadata and chat templates, checks tensor dimensions and types, and verifies that tensor offsets and sizes fit within the file.
+ModelAudit checks file headers and looks for unexpected content such as an embedded ZIP archive. For GGUF, it also inspects metadata and chat templates, checks tensor dimensions and block alignment, and verifies that tensor offsets and sizes fit within the file.
 
 ## Joblib Scanner
 
@@ -121,13 +127,13 @@ Joblib can compress pickled Python objects. ModelAudit limits the decompressed s
 
 **ID** `skops` · **Files** `.skops` and ZIP archives with a skops schema, including those named `.pkl`
 
-ModelAudit checks archive metadata and looks for patterns associated with three vulnerabilities in skops versions before 0.12.0.
+ModelAudit looks for patterns associated with these skops vulnerabilities. Check the version of skops in the environment that will load the file.
 
-- CVE-2025-54412 affects type validation in `OperatorFuncNode`.
-- CVE-2025-54413 allows unsafe attribute access through `MethodNode`.
-- CVE-2025-54886 involves `Card.get_model` falling back to joblib deserialization.
-
-Check the version of skops in the environment that will load the file.
+| Advisory                                                            | What the scanner looks for                              | First patched version |
+| ------------------------------------------------------------------- | ------------------------------------------------------- | --------------------- |
+| [CVE-2025-54412](https://github.com/advisories/GHSA-m7f4-hrc6-fwg3) | Inconsistent type validation in `OperatorFuncNode`      | 0.12.0                |
+| [CVE-2025-54413](https://github.com/advisories/GHSA-4v6w-xpmh-gfgp) | Unsafe attribute access through `MethodNode`            | 0.12.0                |
+| [CVE-2025-54886](https://github.com/advisories/GHSA-378x-6p4f-8jgm) | `Card.get_model` falling back to joblib deserialization | 0.13.0                |
 
 ## Flax/JAX Scanner
 
@@ -189,6 +195,8 @@ Alongside basic tensor structure checks, ModelAudit looks for code, script heade
 
 ModelAudit checks for absolute paths and entries that use `..` to escape the extraction directory. It scans supported files inside nested archives and limits nesting depth, entry count, file sizes, and compression ratios.
 
+By default, ModelAudit 0.3.0 skips extraction if an entry would expand to at least 1 MiB and more than 100 times its compressed size. Look for a `Compression Ratio Check` warning (`S410`) when reviewing coverage.
+
 ## TAR Scanner
 
 **ID** `tar` · **Files** `.tar`, `.tar.gz`, `.tgz`, `.tar.bz2`, `.tbz2`, `.tar.xz`, `.txz`
@@ -229,7 +237,7 @@ ModelAudit validates the JSON header and checks metadata for encoded payloads. I
 
 **ID** `paddle` · **Files** `.pdmodel`, `.pdiparams`
 
-The scanner looks for embedded code and suspicious strings in the model definition and parameter file. It records whether the matching file is present. This check requires the `paddlepaddle` package.
+Scan the model definition and its parameter file together. ModelAudit checks for embedded code and suspicious strings and records whether it found the companion file.
 
 ## XGBoost Scanner
 
@@ -242,6 +250,8 @@ ModelAudit checks binary, JSON, and UBJSON model structures. It looks for malfor
 **ID** `pmml` · **Files** `.pmml`
 
 ModelAudit checks Predictive Model Markup Language files for XML declarations such as `<!DOCTYPE>` and `<!ENTITY>` that can enable external entity attacks. It checks for a `<PMML>` root and a version attribute, then looks for scripts, commands, and external references in attributes and element text, including `<Extension>` content.
+
+If `defusedxml` is unavailable, ModelAudit skips XML parsing and reports a failed `XML Parser Security Check`. Restore the dependency and repeat the scan.
 
 ## Auto Format Detection
 

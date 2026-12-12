@@ -20,7 +20,7 @@ The examples assume you store models in `models/`. They use `--no-write` to skip
 | `1`                  | ModelAudit reported findings. Coverage may also be incomplete.              | Review the findings and check for skipped or failed checks.                           |
 | `2`                  | An error prevented the scan from finishing, or the result was inconclusive. | Check for missing files, timeouts, and read errors. Fix the cause and rerun the scan. |
 
-Promptfoo can also exit with `1` if it can't start ModelAudit. If your policy allows warnings, require a fresh report from this job before making an exception. In ModelAudit 0.3.0 SARIF, check that `runs[0].invocations[0].properties.securityCoverageComplete` is `true` and review any `error` results. In JSON, `success: true` alone doesn't rule out findings.
+Promptfoo can also exit with `1` if it can't start ModelAudit. If your policy allows warnings, require a fresh report from this job before making an exception. Check scan coverage and review both [issues and failed checks](./usage.md#json-output-format) in JSON. A critical finding can appear only in a failed check, even if the SARIF report lists no results.
 
 ## GitHub Actions
 

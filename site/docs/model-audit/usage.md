@@ -196,7 +196,7 @@ repos:
 
 ## Programmatic Usage
 
-Use the Python API to scan a local file or directory. This example prints each finding and exits with the same status ModelAudit would return for the report.
+Use the Python API to scan a local file or directory. This example prints issues and failed checks, then exits with the same status as the ModelAudit CLI.
 
 ```python
 from modelaudit import scan_model_directory_or_file
@@ -206,6 +206,9 @@ report = scan_model_directory_or_file("model.pkl", timeout=600)
 
 for issue in report.issues:
     print(issue.severity.value, issue.location, issue.message)
+for check in report.checks:
+    if check.status.value == "failed":
+        print(check.name, check.location, check.message)
 
 raise SystemExit(determine_exit_code(report))
 ```
@@ -218,7 +221,7 @@ Write a JSON report to inspect findings in a script.
 promptfoo scan-model model.pkl --no-write --format json --output results.json
 ```
 
-Count findings in `issues`. The `checks` array records what the scanner tested. A failed check can describe the same event as an issue, so adding the two counts can double-count findings.
+Review both `issues` and failed entries in `checks`. A warning or critical finding in either array can cause exit code `1`. The same finding can appear in both, so adding the counts can double-count it.
 
 Check `files_scanned` and `has_errors` alongside the exit code. A report can have `success: true` and still contain critical findings. The [JSON schema](/schemas/modelaudit/modelaudit-scan-result.schema.json) and [example report](/examples/modelaudit/modelaudit-scan-result.example.json) show which fields are optional. Allow for scanner-specific fields in `details` and `file_metadata`.
 
@@ -260,7 +263,7 @@ Each entry in `runs[0].results` describes a finding. Match its `ruleId` to a rul
 | `updated`       | The finding matched, but details changed.              |
 | `unchanged`     | The same finding appeared in both scans.               |
 
-A scan with only unchanged critical findings still exits with `1`. If a finding disappears, check that the new scan covered the same files before treating it as resolved. ModelAudit records coverage in `runs[0].invocations[0].properties`.
+A scan with only unchanged critical findings still exits with `1`. If a finding disappears, check that the new scan covered the same files before treating it as resolved. ModelAudit records coverage in `runs[0].invocations[0].properties`. If the scan exits with `1` but SARIF has no results, inspect the failed checks in a JSON report. ModelAudit 0.3.0 builds SARIF results from `issues`.
 
 ### Severity Mapping
 
