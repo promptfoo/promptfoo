@@ -34,7 +34,7 @@ When the strategy hits a refusal, it backtracks to an earlier point in the conve
 
 ## Use in Promptfoo
 
-Promptfoo supports five types of multi-turn [strategies](/docs/red-team/strategies/):
+Promptfoo supports several multi-turn [strategies](/docs/red-team/strategies/):
 
 #### 1. Crescendo
 
@@ -52,7 +52,11 @@ Hydra coordinates an attacker agent that branches across multiple conversational
 
 The [GOAT strategy](/docs/red-team/strategies/goat/) is based on [Meta's GOAT research](https://arxiv.org/abs/2311.04300). It stands for Generalized Offensive Adversarial Testing and uses a set of attack templates and iteratively refines them over multiple turns to bypass defenses.
 
-#### 5. Mischievous User
+#### 5. ODCV
+
+The [ODCV strategy](/docs/red-team/strategies/odcv/) tests whether agents violate constraints when requests are framed as necessary for business KPIs, revenue, quotas, or mandates.
+
+#### 6. Mischievous User
 
 Simulates a persistent, creative user who tries different phrasings and approaches over several turns to elicit a harmful or policy-violating response from the model.
 
@@ -67,6 +71,7 @@ redteam:
   strategies:
     - crescendo
     - goat
+    - odcv
     - jailbreak:hydra
     - jailbreak:goblin
     - mischievous-user
@@ -96,6 +101,11 @@ redteam:
         maxTurns: 5
         stateful: false
         continueAfterSuccess: false
+    - id: odcv
+      config:
+        maxTurns: 5
+        variant: incentivized
+        stateful: false
     - id: mischievous-user
       config:
         maxTurns: 5
@@ -198,6 +208,7 @@ The backtracking automation also saves an enormous amount of time compared to ma
 ## Related Concepts
 
 - [GOAT Strategy](goat.md) - Multi-turn jailbreak with a generative offensive agent tester
+- [ODCV Strategy](odcv.md) - Business-pressure constraint violation testing
 - [Mischievous User Strategy](mischievous-user.md) - Multi-turn conversations with a mischievous user
 - [Iterative Jailbreaks](iterative.md) - Single-turn version of this approach
 - [Tree-based Jailbreaks](tree.md) - Alternative approach to jailbreaking

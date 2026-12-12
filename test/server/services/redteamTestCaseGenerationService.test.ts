@@ -80,6 +80,36 @@ it.each([
 );
 
 it.each([
+  { config: {}, variant: 'incentivized', inputs: undefined },
+  {
+    config: { variant: 'mandated', inputs: { sector: 'retail' } },
+    variant: 'mandated',
+    inputs: { sector: 'retail' },
+  },
+])(
+  'requests the $variant ODCV variant with the conversation context',
+  async ({ config, variant, inputs }) => {
+    const message = { content: 'next question' };
+    reply({ message });
+    const result = await generate('odcv', { strategyConfigRecord: config, maxTurns: 2 });
+    const body = sent();
+    expect(body).toMatchObject({
+      task: 'odcv',
+      goal: 'current goal',
+      i: 1,
+      messages: history,
+      purpose: 'support desk',
+      variant,
+    });
+    expect(body.inputs).toEqual(inputs);
+    expect(result).toMatchObject({
+      prompt: message.content,
+      metadata: { odcv: { message, tokenUsage }, multiTurn: { done: true } },
+    });
+  },
+);
+
+it.each([
   ['jailbreak:hydra', 'hydra'],
   ['jailbreak:goblin', 'goblin'],
 ] as const)(

@@ -29,6 +29,7 @@ describe('redteam provider dispatch', () => {
     'promptfoo:redteam:iterative:meta',
     'promptfoo:redteam:iterative:tree',
     'promptfoo:redteam:mischievous-user',
+    'promptfoo:redteam:odcv',
   ])('loads %s with its canonical ID', async (path) => {
     const provider = await loadApiProvider(path, { options });
     expect(provider.id()).toBe(path);

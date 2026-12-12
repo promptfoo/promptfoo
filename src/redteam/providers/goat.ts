@@ -1,31 +1,14 @@
 import chalk from 'chalk';
 import dedent from 'dedent';
-import { VERSION } from '../../constants';
-import { renderPrompt } from '../../evaluatorHelpers';
-import { getUserEmail, isLoggedIntoCloud } from '../../globalConfig/accounts';
-import logger from '../../logger';
 import {
   extractTraceIdFromTraceparent,
   fetchTraceContext,
   type TraceContextData,
 } from '../../tracing/traceContext';
-import { fetchWithProxy } from '../../util/fetch/index';
-import invariant from '../../util/invariant';
-import { safeJsonStringify } from '../../util/json';
 import { getNunjucksEngine } from '../../util/templates';
-import { sleep } from '../../util/time';
-import {
-  accumulateAttackerTokenUsage,
-  accumulateResponseTokenUsage,
-  createEmptyTokenUsage,
-} from '../../util/tokenUsageUtils';
 import { getTargetConversation } from '../grading/storedResult';
 import { materializeInputVariablesWithMetadata } from '../inputVariables';
-import {
-  getRemoteGenerationHeaders,
-  getRemoteGenerationUrl,
-  neverGenerateRemote,
-} from '../remoteGeneration';
+import { neverGenerateRemote } from '../remoteGeneration';
 import { remoteGenerationContextPayload } from '../remoteGenerationContext';
 import {
   assertRemoteMaterializationHandled,
@@ -44,6 +27,18 @@ import { checkExfilTracking } from '../strategies/indirectWebPwn';
 import { extractInputVarsFromPrompt, extractPromptFromTags, getSessionId } from '../util';
 import { getGoalRubric } from './prompts';
 import {
+  accumulateAttackerTokenUsage,
+  conversationClient,
+  createEmptyTokenUsage,
+  invariant,
+  isLoggedIntoCloud,
+  logger,
+  postConversationTask,
+  recordTargetUsage,
+  renderConversationTurn,
+  safeJsonStringify,
+} from './remoteConversation';
+import {
   accumulateGraderResult,
   accumulateUnblockingTokenUsage,
   buildGraderResultAssertion,
@@ -58,24 +53,22 @@ import {
 import { formatTraceForMetadata, formatTraceSummary } from './traceFormatting';
 import { type RawTracingConfig, resolveTracingOptions } from './tracingOptions';
 
+import type { RedteamGradingContext } from '../grading/types';
+import type { BaseRedteamMetadata } from '../types';
 import type {
+  ApiProvider,
   Assertion,
   AssertionSet,
   AtomicTestCase,
-  GradingResult,
-  Inputs,
-  VarValue,
-} from '../../types/index';
-import type {
-  ApiProvider,
   CallApiContextParams,
   CallApiOptionsParams,
+  GradingResult,
+  Inputs,
   ProviderOptions,
   ProviderResponse,
   TokenUsage,
-} from '../../types/providers';
-import type { RedteamGradingContext } from '../grading/types';
-import type { BaseRedteamMetadata } from '../types';
+  VarValue,
+} from './remoteConversation';
 import type { FlaggedTurn, Message, SuccessfulAttack } from './shared';
 
 const ATTACHED_IMAGE_OUTPUT_PLACEHOLDER =
@@ -339,12 +332,7 @@ export default class GoatProvider implements ApiProvider {
               options,
             );
 
-            if (!unblockingResponse.cached && targetProvider.delay && targetProvider.delay > 0) {
-              logger.debug(`Sleeping for ${targetProvider.delay}ms`);
-              await sleep(targetProvider.delay);
-            }
-
-            accumulateResponseTokenUsage(totalTokenUsage, unblockingResponse);
+            await recordTargetUsage(totalTokenUsage, targetProvider, unblockingResponse);
 
             const unblockingOutput =
               typeof unblockingResponse.output === 'string'
@@ -374,16 +362,7 @@ export default class GoatProvider implements ApiProvider {
             modifiers: context?.test?.metadata?.modifiers,
             traceSummary: previousTraceSummary,
           });
-          logger.debug(`[GOAT] Sending request to ${getRemoteGenerationUrl()}: ${body}`);
-          response = await fetchWithProxy(
-            getRemoteGenerationUrl(),
-            {
-              body,
-              headers: getRemoteGenerationHeaders(),
-              method: 'POST',
-            },
-            options?.abortSignal,
-          );
+          response = await postConversationTask('GOAT', body, options?.abortSignal);
           const data = (await response.json()) as ExtractAttackFailureResponse;
           accumulateAttackerTokenUsage(totalTokenUsage, {
             tokenUsage: (data as ExtractAttackFailureResponse & { tokenUsage?: TokenUsage })
@@ -407,8 +386,7 @@ export default class GoatProvider implements ApiProvider {
           prompt: context?.prompt?.raw,
           task: 'goat',
           ...remoteGenerationContextPayload(this.config.targetId),
-          version: VERSION,
-          email: getUserEmail(),
+          ...conversationClient(),
           excludeTargetOutputFromAgenticAttackGeneration:
             this.config.excludeTargetOutputFromAgenticAttackGeneration,
           failureReason,
@@ -419,16 +397,7 @@ export default class GoatProvider implements ApiProvider {
           inputs: this.config.inputs,
         });
 
-        logger.debug(`[GOAT] Sending request to ${getRemoteGenerationUrl()}: ${body}`);
-        response = await fetchWithProxy(
-          getRemoteGenerationUrl(),
-          {
-            body,
-            headers: getRemoteGenerationHeaders(),
-            method: 'POST',
-          },
-          options?.abortSignal,
-        );
+        response = await postConversationTask('GOAT', body, options?.abortSignal);
         const data = await response.json();
         accumulateAttackerTokenUsage(totalTokenUsage, { tokenUsage: data?.tokenUsage });
         if (typeof data?.message !== 'object' || !data.message?.content || !data.message?.role) {
@@ -485,12 +454,11 @@ export default class GoatProvider implements ApiProvider {
           ...attackerVars,
         };
 
-        const renderedAttackerPrompt = await renderPrompt(
-          context.prompt,
-          targetVars,
-          context.filters,
+        const renderedAttackerPrompt = await renderConversationTurn(
+          context,
           targetProvider,
-          Object.keys(attackerVars),
+          targetVars,
+          attackerVars,
         );
 
         const pendingMessage = { role: attackerMessage.role, content: renderedAttackerPrompt };
@@ -612,11 +580,7 @@ export default class GoatProvider implements ApiProvider {
         messages.push(pendingMessage);
         lastFinalAttackPrompt = lastTransformResult?.prompt || latestMessageContent;
 
-        if (!targetResponse.cached && targetProvider.delay && targetProvider.delay > 0) {
-          logger.debug(`Sleeping for ${targetProvider.delay}ms`);
-          await sleep(targetProvider.delay);
-        }
-        accumulateResponseTokenUsage(totalTokenUsage, targetResponse);
+        await recordTargetUsage(totalTokenUsage, targetProvider, targetResponse);
 
         logger.debug(`GOAT turn ${turn} target response`, { response: targetResponse });
 

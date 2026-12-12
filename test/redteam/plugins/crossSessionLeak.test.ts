@@ -47,6 +47,7 @@ it('generates serial pairs and checks each second user for the marker from its o
     'jailbreak:goblin',
     'custom',
     'mischievous-user',
+    'odcv',
     'custom-strategy',
   ];
   for (const test of tests) {
