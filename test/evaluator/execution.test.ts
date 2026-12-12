@@ -915,7 +915,13 @@ describe('evaluator execution control', () => {
       cached: true,
       tokenUsage: { total: 2, numRequests: 1 },
     };
-    const fresh = { ...answer, tokenUsage: { ...answer.tokenUsage, numRequests: 1 } };
+    const fresh = {
+      ...answer,
+      // The fresh call reports an explicit incurred cost; the pause path must
+      // prefer it over the reported cost, as accumulateResponseCost does.
+      incurredCost: 0.1,
+      tokenUsage: { ...answer.tokenUsage, numRequests: 1 },
+    };
     const target = createMockProvider({ id: 'billable-target' });
     target.callApi.mockResolvedValueOnce(cached).mockResolvedValueOnce(fresh);
     const strategy = createMockProvider({
@@ -941,7 +947,8 @@ describe('evaluator execution control', () => {
         response: {
           output: 'Completed answer',
           tokenUsage: { total: 7, numRequests: 2 },
-          incurredCost: 0.25,
+          // Cached first call incurs $0, fresh call reports $0.10 explicitly.
+          incurredCost: 0.1,
           metadata: {
             completedTargetResponses: [
               { prompt: 'previous', response: cached },

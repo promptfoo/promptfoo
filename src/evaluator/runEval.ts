@@ -43,8 +43,11 @@ import { getProviderIdentifier, sanitizeProviderIdForLog } from '../util/provide
 import { analyzeTemplateReference, extractVariablesFromTemplate } from '../util/templates';
 import { TokenUsageTracker } from '../util/tokenUsage';
 import {
+  accumulatedCostFields,
   accumulateGradingTokenUsage,
+  accumulateResponseCost,
   accumulateResponseTokenUsage,
+  type CostAccumulator,
   createEmptyTokenUsage,
 } from '../util/tokenUsageUtils';
 import { transform } from '../util/transform';
@@ -747,17 +750,10 @@ async function callActiveProvider({
       // cannot silently replay it. Explicit retry-errors remains available.
       const last = completedTargets[completedTargets.length - 1].response;
       const tokenUsage = createEmptyTokenUsage();
-      let cost: number | undefined;
-      let incurredCost: number | undefined;
+      const costs: CostAccumulator = {};
       for (const { response: target } of completedTargets) {
         accumulateResponseTokenUsage(tokenUsage, target);
-        if (target.cost !== undefined) {
-          cost = (cost ?? 0) + target.cost;
-        }
-        const targetIncurredCost = target.incurredCost ?? (target.cached ? 0 : target.cost);
-        if (targetIncurredCost !== undefined) {
-          incurredCost = (incurredCost ?? 0) + targetIncurredCost;
-        }
+        accumulateResponseCost(costs, target);
       }
       response = {
         ...last,
@@ -765,8 +761,7 @@ async function callActiveProvider({
           last.error ??
           'Evaluation paused before the strategy completed. Completed target responses were retained; use --retry-errors to run this case again.',
         tokenUsage,
-        cost,
-        incurredCost,
+        ...accumulatedCostFields(costs),
         cached: completedTargets.every(({ response: target }) => target.cached === true),
         metadata: {
           ...last.metadata,
