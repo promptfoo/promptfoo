@@ -62,23 +62,19 @@ describe('prompt files', () => {
     writeFileSync(path.join(directory, file), content);
   const load = (input: Parameters<typeof readPrompts>[0]) => readPrompts(input, directory, '');
 
-  it.each([
-    ['file://draft-{1..100}.md', ['Literal']],
-    ['file://draft-*.md', ['Literal', 'Numbered']],
-  ] as const)('reads literal filenames in %s', async (reference, expected) => {
-    write('draft-{1..100}.md', 'Literal');
-    write('draft-1.md', 'Numbered');
-    expect((await load(reference)).map((prompt) => prompt.raw).sort()).toEqual(expected);
-  });
+  it('reads literal prompt paths even when the filename or directory looks like a glob', async () => {
+    const literal = 'draft-{1..100}';
+    for (const name of [literal, 'draft-1']) {
+      write(name + '.md', name);
+      mkdirSync(path.join(directory, name));
+      write(name + '/prompt.md', name);
+    }
 
-  it('reads a concrete prompt from a literal base directory containing glob syntax', async () => {
-    const base = path.join(directory, 'batch-{1..100}');
-    mkdirSync(base);
-    mkdirSync(path.join(directory, 'batch-1'));
-    write('batch-{1..100}/prompt.md', 'Literal');
-    write('batch-1/prompt.md', 'Numbered');
-
-    expect(await readPrompts('file://prompt.md', base)).toMatchObject([{ raw: 'Literal' }]);
+    const base = path.join(directory, literal);
+    expect(await readPrompts('file://prompt.md', base)).toMatchObject([{ raw: literal }]);
+    expect(await load(`file://${literal}.md`)).toMatchObject([{ raw: literal }]);
+    const matches = await load('file://draft-*.md');
+    expect(matches.map((p) => p.raw).sort()).toEqual(['draft-1', literal]);
   });
 
   it('rejects a component with too many extglobs while accepting ordinary alternatives', async () => {
