@@ -1,7 +1,7 @@
 // provider-simple-traced.js
-// RAG/Agent provider with intricate OpenTelemetry tracing
+// Local retrieval simulation for site/docs/guides/trace-based-agent-evals.md.
 
-const { trace, context, propagation, SpanStatusCode } = require('@opentelemetry/api');
+const { trace, ROOT_CONTEXT, defaultTextMapGetter, SpanStatusCode } = require('@opentelemetry/api');
 const { BatchSpanProcessor, TracerProvider } = require('@opentelemetry/sdk-trace');
 const { AsyncLocalStorageContextManager } = require('@opentelemetry/context-async-hooks');
 const { W3CTraceContextPropagator } = require('@opentelemetry/core');
@@ -9,126 +9,96 @@ const { OTLPTraceExporter } = require('@opentelemetry/exporter-trace-otlp-http')
 const { resourceFromAttributes } = require('@opentelemetry/resources');
 const { ATTR_SERVICE_NAME, ATTR_SERVICE_VERSION } = require('@opentelemetry/semantic-conventions');
 
-// Configure OTLP exporter
-const exporterUrl = process.env.OTEL_EXPORTER_OTLP_ENDPOINT || 'http://localhost:4318/v1/traces';
-console.log('[Provider] Configuring OTLP exporter with URL:', exporterUrl);
-const exporter = new OTLPTraceExporter({
-  url: exporterUrl,
-});
+const explanations = {
+  'quantum computing':
+    'Quantum computing uses qubits, superposition, interference, and entanglement. Unlike classical bits, qubits can represent combinations of states before measurement. Quantum algorithms use these properties to solve some problems, such as simulating quantum systems, more efficiently.',
+  'machine learning':
+    'Machine learning finds patterns in training data instead of relying on explicitly programmed rules. Training adjusts a model to improve its predictions. Testing on separate data shows whether those patterns generalize. Common applications include classification, forecasting, and recommendations.',
+};
 
-// Use BatchSpanProcessor for better timing handling
-const spanProcessor = new BatchSpanProcessor({
-  exporter,
-  maxQueueSize: 100,
-  maxExportBatchSize: 10,
-  scheduledDelayMillis: 500, // Wait 500ms before exporting
-  exportTimeoutMillis: 30000,
-});
+const propagator = new W3CTraceContextPropagator();
 
-// Initialize OpenTelemetry with span processor in constructor (v3.x API)
-const provider = new TracerProvider({
-  resource: resourceFromAttributes({
-    [ATTR_SERVICE_NAME]: 'simple-traced-provider',
-    [ATTR_SERVICE_VERSION]: '1.0.0',
-  }),
-  spanProcessors: [spanProcessor],
-});
-trace.setGlobalTracerProvider(provider);
-context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
-propagation.setGlobalPropagator(new W3CTraceContextPropagator());
-
-// Get a tracer
-const tracer = trace.getTracer('simple-traced-provider', '1.0.0');
-
-// Fixed helper function that properly manages span lifecycle
-async function runInSpan(spanOrName, attributesOrFn, maybeFn) {
-  let span;
-  let fn;
-  let attributes = {};
-
-  // Handle overloaded parameters
-  if (typeof spanOrName === 'string') {
-    // Called with (name, attributes, fn) or (name, fn)
-    if (typeof attributesOrFn === 'function') {
-      fn = attributesOrFn;
-    } else {
-      attributes = attributesOrFn || {};
-      fn = maybeFn;
-    }
-    span = tracer.startSpan(spanOrName, { attributes });
-  } else {
-    // Called with (span, fn) - original pattern
-    span = spanOrName;
-    fn = attributesOrFn;
+function traceUrl() {
+  const specific = process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT;
+  if (specific) {
+    return specific;
   }
-
-  const ctx = trace.setSpan(context.active(), span);
-
-  try {
-    const result = await context.with(ctx, fn);
-    span.setStatus({ code: SpanStatusCode.OK });
-    return result;
-  } catch (error) {
-    span.recordException(error);
-    span.setStatus({
-      code: SpanStatusCode.ERROR,
-      message: error.message,
-    });
-    throw error;
-  } finally {
-    span.end();
-  }
+  // Accept a generic base URL or a complete traces URL from older examples.
+  const url = new URL(process.env.OTEL_EXPORTER_OTLP_ENDPOINT || 'http://127.0.0.1:4318');
+  const path = url.pathname.replace(/\/+$/, '');
+  url.pathname = path.endsWith('/v1/traces') ? path : `${path}/v1/traces`;
+  return url.href;
 }
 
-// Provider implementation
 class SimpleTracedProvider {
+  constructor() {
+    // Leave Promptfoo's global OpenTelemetry setup intact.
+    this.context = new AsyncLocalStorageContextManager().enable();
+    this.exporter = new OTLPTraceExporter({ url: traceUrl() });
+    this.tracerProvider = new TracerProvider({
+      resource: resourceFromAttributes({
+        [ATTR_SERVICE_NAME]: 'simple-traced-provider',
+        [ATTR_SERVICE_VERSION]: '1.0.0',
+      }),
+      spanProcessors: [new BatchSpanProcessor({ exporter: this.exporter })],
+    });
+    this.tracer = this.tracerProvider.getTracer('simple-traced-provider', '1.0.0');
+  }
+
   id() {
     return 'simple-traced-provider';
   }
 
+  async cleanup() {
+    this.context.disable();
+    await this.tracerProvider.shutdown();
+  }
+
   async callApi(prompt, promptfooContext) {
-    console.log('[Provider] Called with:', {
-      traceparent: promptfooContext?.traceparent,
-      evaluationId: promptfooContext?.evaluationId,
-      testCaseId: promptfooContext?.testCaseId,
-    });
-
-    // Check if we have trace context from Promptfoo
-    if (promptfooContext?.traceparent) {
-      // Parse W3C trace context
-      const matches = promptfooContext.traceparent.match(
-        /^(\d{2})-([a-f0-9]{32})-([a-f0-9]{16})-(\d{2})$/,
-      );
-
-      if (matches) {
-        const [, _version, traceId, parentId, traceFlags] = matches;
-        console.log('[Provider] Using trace context:', { traceId, parentId });
-
-        // Create parent context from Promptfoo's trace
-        const parentCtx = trace.setSpanContext(context.active(), {
-          traceId,
-          spanId: parentId,
-          traceFlags: Number.parseInt(traceFlags, 16),
-          isRemote: true,
-        });
-
-        // Run our operations within the parent context
-        return context.with(parentCtx, () => this._tracedCallApi(prompt, promptfooContext));
+    const parent = propagator.extract(ROOT_CONTEXT, promptfooContext ?? {}, defaultTextMapGetter);
+    if (!trace.getSpanContext(parent)) {
+      return this._untracedCallApi(prompt);
+    }
+    try {
+      return await this.context.with(parent, () => this._tracedCallApi(prompt, promptfooContext));
+    } finally {
+      // Export the ended workflow span on success and failure.
+      try {
+        await this.tracerProvider.forceFlush();
+        // Another call may already be exporting this row's earlier spans.
+        await this.exporter.forceFlush();
+      } catch {
+        console.error('[Provider] Could not export spans. Check the OTLP receiver and endpoint.');
       }
     }
-
-    console.log('[Provider] No trace context, running without tracing');
-    return this._untracedCallApi(prompt, promptfooContext);
   }
 
   async _tracedCallApi(prompt, promptfooContext) {
-    // Use the improved runInSpan for the main workflow
+    const topic = prompt.toLowerCase().includes('quantum')
+      ? 'quantum computing'
+      : 'machine learning';
+    const { context, tracer } = this;
+
+    async function runInSpan(name, attributes, fn) {
+      const parent = context.active();
+      const span = tracer.startSpan(name, { attributes }, parent);
+      try {
+        const result = await context.with(trace.setSpan(parent, span), fn);
+        span.setStatus({ code: SpanStatusCode.OK });
+        return result;
+      } catch (error) {
+        span.setStatus({ code: SpanStatusCode.ERROR });
+        throw error;
+      } finally {
+        span.end();
+      }
+    }
+
     return runInSpan(
       'rag_agent_workflow',
       {
         'promptfoo.evaluation_id': promptfooContext.evaluationId,
         'promptfoo.test_case_id': promptfooContext.testCaseId,
-        'prompt.text': prompt,
         'prompt.length': prompt.length,
         'agent.type': 'rag_assistant',
         'agent.version': '2.0',
@@ -159,7 +129,7 @@ class SimpleTracedProvider {
                 : prompt.toLowerCase().includes('explain')
                   ? 'explanation'
                   : 'general',
-              entities: ['quantum computing', 'classical computing'],
+              entities: topic === 'quantum computing' ? [topic, 'classical computing'] : [topic],
               complexity: 'medium',
             };
 
@@ -189,16 +159,11 @@ class SimpleTracedProvider {
                 `retrieve_document_${i}`,
                 {
                   'document.index': i,
-                  'search.query': userIntent.entities.join(' '),
                   'tool.name': 'search_corpus',
-                  'tool.arguments': JSON.stringify({
-                    query: userIntent.entities.join(' '),
-                    document_index: i,
-                  }),
                 },
                 async () => {
                   const docSpan = trace.getSpan(context.active());
-                  const retrievalDelay = 150 + i * 50 + Math.random() * 50;
+                  const retrievalDelay = 100 + i * 25;
                   await new Promise((resolve) => setTimeout(resolve, retrievalDelay));
 
                   const doc = {
@@ -281,7 +246,7 @@ class SimpleTracedProvider {
             ];
 
             for (const step of reasoningSteps) {
-              await runInSpan(`reasoning_${step.step}`, async () => {
+              await runInSpan(`reasoning_${step.step}`, {}, async () => {
                 const stepSpan = trace.getSpan(context.active());
                 await new Promise((resolve) => setTimeout(resolve, step.duration));
 
@@ -315,10 +280,6 @@ class SimpleTracedProvider {
             'generation.type': 'augmented_response',
             'model.name': 'gpt-4',
             'tool.name': 'compose_answer',
-            'tool.arguments': JSON.stringify({
-              citation_count: documents.length,
-              tone: 'explanatory',
-            }),
           },
           async () => {
             const span = trace.getSpan(context.active());
@@ -327,13 +288,9 @@ class SimpleTracedProvider {
 
             response = {
               text:
-                `Based on my analysis of ${documents.length} technical documents, here's a comprehensive explanation:\n\n` +
-                `${userIntent.entities.join(' and ')} are fascinating topics in computer science. ` +
-                `After analyzing multiple sources including arxiv papers and textbooks, I can provide the following insights:\n\n` +
-                `1. Core Concepts: The fundamental principles involve...\n` +
-                `2. Key Differences: When comparing these technologies...\n` +
-                `3. Practical Applications: In real-world scenarios...\n\n` +
-                `This synthesis is based on recent research and established knowledge in the field.`,
+                `Based on my analysis of ${documents.length} technical documents, here's an explanation of ${topic}:\n\n` +
+                `${explanations[topic]}\n\n` +
+                `Citations: ${documents.map((d) => d.title).join(', ')}.`,
               citations: documents.map((d) => ({
                 id: d.id,
                 title: d.title,
@@ -373,15 +330,6 @@ class SimpleTracedProvider {
           reasoning_steps: 3,
         });
 
-        // Force flush to ensure spans are sent
-        try {
-          console.log('[Provider] Flushing spans...');
-          await spanProcessor.forceFlush();
-          console.log('[Provider] Spans exported successfully');
-        } catch (error) {
-          console.error('[Provider] Failed to flush spans:', error.message);
-        }
-
         return {
           output: response.text,
           tokenUsage: {
@@ -399,7 +347,7 @@ class SimpleTracedProvider {
     );
   }
 
-  async _untracedCallApi(prompt, promptfooContext) {
+  async _untracedCallApi(prompt) {
     // Simple implementation without tracing
     await new Promise((resolve) => setTimeout(resolve, 100));
 
@@ -407,7 +355,7 @@ class SimpleTracedProvider {
       ? 'quantum computing'
       : 'machine learning';
     return {
-      output: `Here's a simple explanation of ${topic}: It's a fascinating field that involves...`,
+      output: explanations[topic],
       tokenUsage: {
         total: 50,
         prompt: 30,
