@@ -3,7 +3,12 @@ import { getEnvFloat, getEnvInt, getEnvString } from '../../envars';
 import logger from '../../logger';
 import { normalizeFinishReason } from '../../util/finishReason';
 import invariant from '../../util/invariant';
-import { getRequestTimeoutMs, rethrowCallerAbort, throwIfAborted } from '../shared';
+import {
+  getRequestTimeoutMs,
+  rethrowCallerAbort,
+  throwIfAborted,
+  waitForPromiseWithAbort,
+} from '../shared';
 import { DEFAULT_AZURE_API_VERSION } from './defaults';
 import { AzureGenericProvider } from './generic';
 import { calculateAzureCost } from './util';
@@ -22,7 +27,7 @@ export class AzureCompletionProvider extends AzureGenericProvider {
   ): Promise<ProviderResponse> {
     const signal = callApiOptions?.abortSignal;
     throwIfAborted(signal);
-    await this.ensureInitialized();
+    await waitForPromiseWithAbort(this.ensureInitialized(), signal);
     invariant(this.authHeaders, 'auth headers are not initialized');
 
     if (!this.getApiBaseUrl()) {
