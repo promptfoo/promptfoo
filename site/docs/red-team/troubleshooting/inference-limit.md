@@ -15,7 +15,7 @@ Each request to your target during a red team eval counts as a probe. Internal g
 
 ## Managing Your Own Inference
 
-For plugins that support local generation, configure your own [provider](/docs/red-team/configuration/#providers) or set `OPENAI_API_KEY`. Probe limits still apply.
+For plugins that support local generation, first disable remote generation. Then configure your own [provider](/docs/red-team/configuration/#providers) or set `OPENAI_API_KEY`. Probe limits still apply.
 
 ## Disabling Remote Generation
 
@@ -31,7 +31,7 @@ If you only changed the environment variable, add `--force` to regenerate tests 
 
 ## Configuring a Custom Provider
 
-Set `redteam.provider` to choose the model that generates probes locally. This example uses [Ollama](/docs/providers/ollama/).
+`redteam.provider` selects the model for local generation. Setting it alone can still send your application purpose to the Promptfoo API. To generate probes with [Ollama](/docs/providers/ollama/), add this to your config and run the command above with `PROMPTFOO_DISABLE_REMOTE_GENERATION=1`.
 
 ```yaml
 redteam:
