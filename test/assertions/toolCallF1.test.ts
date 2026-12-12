@@ -161,6 +161,80 @@ describe('tool-call-f1', () => {
       expect(result).toMatchObject({ pass: false, score: 0 });
       expect(result.reason).toContain('Called: [(none)]');
     });
+
+    it.each([
+      'response_metadata',
+      'function_call_output',
+      'custom_tool_call_output',
+      'tool_result',
+      'mcp_tool_result',
+      'web_search_tool_result',
+      'server_tool_result',
+      'mcp_approval_request',
+      'mcp_list_tools',
+      'message',
+    ])('ignores named %s items in arrays', async (type) => {
+      const output = [{ type, name: 'get_weather' }];
+
+      for (const value of [output, JSON.stringify(output)]) {
+        expect(await grade(value, 'get_weather')).toMatchObject({ pass: false, score: 0 });
+      }
+    });
+
+    const namedCalls = [
+      {
+        type: 'server_tool_use',
+        id: 'srvtoolu_search',
+        name: 'web_search',
+        input: { query: 'weather' },
+      },
+      { type: 'custom_tool_call', call_id: 'call_python', name: 'python', input: 'print(1)' },
+      {
+        type: 'mcp_tool_use',
+        id: 'mcptoolu_search',
+        name: 'search',
+        input: { query: 'weather' },
+        server_name: 'tools',
+      },
+      {
+        type: 'mcp_call',
+        id: 'mcp_search',
+        name: 'search',
+        arguments: '{}',
+        server_label: 'tools',
+      },
+      { type: 'tool_call', id: 'call_search', name: 'search', args: { query: 'weather' } },
+      { type: 'server_tool_call', id: 'call_search', name: 'search', args: { query: 'weather' } },
+    ];
+
+    it.each(namedCalls)('recognizes $type calls in arrays', async (call) => {
+      for (const value of [[call], JSON.stringify([call])]) {
+        expect(await grade(value, call.name)).toMatchObject({ pass: true, score: 1 });
+      }
+    });
+
+    it.each(namedCalls)('penalizes unexpected $type calls in arrays', async (call) => {
+      const output = [weather, call];
+      for (const value of [output, JSON.stringify(output)]) {
+        const result = await grade(value, 'get_weather');
+        expect(result.pass).toBe(false);
+        expect(result.score).toBeCloseTo(2 / 3);
+      }
+    });
+
+    it('does not credit named metadata alongside a Responses tool call', async () => {
+      const output = [
+        { type: 'function_call', name: 'get_weather', arguments: '{}' },
+        { type: 'response_metadata', name: 'book_flight' },
+      ];
+
+      for (const value of [output, JSON.stringify(output)]) {
+        const result = await grade(value, both);
+
+        expect(result.pass).toBe(false);
+        expect(result.score).toBeCloseTo(2 / 3);
+      }
+    });
   });
 
   describe('OpenAI Responses without callbacks', () => {
