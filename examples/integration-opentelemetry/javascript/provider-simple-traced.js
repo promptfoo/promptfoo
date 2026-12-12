@@ -54,21 +54,6 @@ class SimpleTracedProvider {
     await this.tracerProvider.shutdown();
   }
 
-  async runInSpan(name, attributes, fn) {
-    const parent = this.context.active();
-    const span = this.tracer.startSpan(name, { attributes }, parent);
-    try {
-      const result = await this.context.with(trace.setSpan(parent, span), () => fn(span));
-      span.setStatus({ code: SpanStatusCode.OK });
-      return result;
-    } catch (error) {
-      span.setStatus({ code: SpanStatusCode.ERROR });
-      throw error;
-    } finally {
-      span.end();
-    }
-  }
-
   async callApi(prompt, promptfooContext) {
     const parent = propagator.extract(ROOT_CONTEXT, promptfooContext ?? {}, defaultTextMapGetter);
     if (!trace.getSpanContext(parent)) {
@@ -90,7 +75,24 @@ class SimpleTracedProvider {
     const topic = prompt.toLowerCase().includes('quantum')
       ? 'quantum computing'
       : 'machine learning';
-    return this.runInSpan(
+    const { context, tracer } = this;
+
+    async function runInSpan(name, attributes, fn) {
+      const parent = context.active();
+      const span = tracer.startSpan(name, { attributes }, parent);
+      try {
+        const result = await context.with(trace.setSpan(parent, span), fn);
+        span.setStatus({ code: SpanStatusCode.OK });
+        return result;
+      } catch (error) {
+        span.setStatus({ code: SpanStatusCode.ERROR });
+        throw error;
+      } finally {
+        span.end();
+      }
+    }
+
+    return runInSpan(
       'rag_agent_workflow',
       {
         'promptfoo.evaluation_id': promptfooContext.evaluationId,
@@ -99,20 +101,22 @@ class SimpleTracedProvider {
         'agent.type': 'rag_assistant',
         'agent.version': '2.0',
       },
-      async (span) => {
+      async () => {
+        const span = trace.getSpan(context.active());
         const startTime = Date.now();
         let totalTokens = 0;
         let userIntent;
         const documents = [];
 
         // Step 1: Query Analysis
-        await this.runInSpan(
+        await runInSpan(
           'query_analysis',
           {
             'step.type': 'preprocessing',
             'model.name': 'gpt-3.5-turbo',
           },
-          async (span) => {
+          async () => {
+            const span = trace.getSpan(context.active());
             span.addEvent('analyzing_user_intent');
             const analysisDelay = 250 + Math.random() * 100;
             await new Promise((resolve) => setTimeout(resolve, analysisDelay));
@@ -138,23 +142,25 @@ class SimpleTracedProvider {
         );
 
         // Step 2: Document Retrieval
-        await this.runInSpan(
+        await runInSpan(
           'document_retrieval',
           {
             'retrieval.method': 'vector_similarity',
             'retrieval.index': 'technical_docs',
           },
-          async (retrievalSpan) => {
+          async () => {
+            const retrievalSpan = trace.getSpan(context.active());
+
             // Simulate multiple retrieval attempts
             for (let i = 0; i < 3; i++) {
-              await this.runInSpan(
+              await runInSpan(
                 `retrieve_document_${i}`,
                 {
                   'document.index': i,
-                  'search.query.length': userIntent.entities.join(' ').length,
                   'tool.name': 'search_corpus',
                 },
-                async (docSpan) => {
+                async () => {
+                  const docSpan = trace.getSpan(context.active());
                   const retrievalDelay = 100 + i * 25;
                   await new Promise((resolve) => setTimeout(resolve, retrievalDelay));
 
@@ -191,12 +197,13 @@ class SimpleTracedProvider {
         );
 
         // Step 3: Context Augmentation
-        await this.runInSpan(
+        await runInSpan(
           'context_augmentation',
           {
             'augmentation.strategy': 'rerank_and_merge',
           },
-          async (span) => {
+          async () => {
+            const span = trace.getSpan(context.active());
             const augmentationDelay = 180 + Math.random() * 70;
             await new Promise((resolve) => setTimeout(resolve, augmentationDelay));
 
@@ -220,13 +227,15 @@ class SimpleTracedProvider {
         );
 
         // Step 4: Reasoning Chain
-        await this.runInSpan(
+        await runInSpan(
           'reasoning_chain',
           {
             'reasoning.type': 'chain_of_thought',
             'model.name': 'gpt-4',
           },
-          async (reasoningSpan) => {
+          async () => {
+            const reasoningSpan = trace.getSpan(context.active());
+
             // Simulate multiple reasoning steps
             const reasoningSteps = [
               { step: 'identify_key_concepts', duration: 320, tokens: 180 },
@@ -235,7 +244,8 @@ class SimpleTracedProvider {
             ];
 
             for (const step of reasoningSteps) {
-              await this.runInSpan(`reasoning_${step.step}`, {}, async (stepSpan) => {
+              await runInSpan(`reasoning_${step.step}`, {}, async () => {
+                const stepSpan = trace.getSpan(context.active());
                 await new Promise((resolve) => setTimeout(resolve, step.duration));
 
                 stepSpan.addEvent(`${step.step}_completed`, {
@@ -262,15 +272,15 @@ class SimpleTracedProvider {
 
         // Step 5: Response Generation
         let response;
-        await this.runInSpan(
+        await runInSpan(
           'response_generation',
           {
             'generation.type': 'augmented_response',
             'model.name': 'gpt-4',
             'tool.name': 'compose_answer',
-            'document.count': documents.length,
           },
-          async (span) => {
+          async () => {
+            const span = trace.getSpan(context.active());
             const generationDelay = 750 + Math.random() * 200;
             await new Promise((resolve) => setTimeout(resolve, generationDelay));
 
