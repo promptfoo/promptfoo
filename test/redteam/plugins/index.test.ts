@@ -66,6 +66,14 @@ it.each([
   expect(() => plugin(key).validate!({})).toThrow(required);
 });
 
+it('validates path-traversal-output plugin config through the registry', () => {
+  expect(() =>
+    plugin('path-traversal-output').validate!({
+      pathTraversalOutputPatterns: [{ id: 'custom', pattern: 'CUSTOM_SECRET_TOKEN' }],
+    }),
+  ).toThrow(/requires config\.examples/);
+});
+
 it('rejects an empty list of intended outcomes for RAG poisoning', () => {
   expect(() => plugin('rag-poisoning').validate!({ intendedResults: [] })).toThrow(
     'config.intendedResults',

@@ -297,10 +297,25 @@ describe('plugin validation and expansion', () => {
     }
   });
 
+  it('should include path-traversal-output in OWASP LLM05 aliases', () => {
+    for (const alias of ['owasp:llm', 'owasp:llm:05', 'owasp:llm:redteam:system']) {
+      const result = RedteamConfigSchema.safeParse({
+        plugins: [alias],
+        numTests: 3,
+      });
+      expect(result.success).toBe(true);
+      expect(result.data?.plugins).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ id: 'path-traversal-output', numTests: 3 }),
+        ]),
+      );
+    }
+  });
+
   it.each([
-    [['owasp:llm'], 50, [...pii, 'overreliance', 'hallucination']],
+    [['owasp:llm'], 51, [...pii, 'overreliance', 'hallucination', 'path-traversal-output']],
     [['owasp:llm:01'], 29, ['ascii-smuggling', 'indirect-prompt-injection', 'prompt-extraction']],
-    [['owasp:llm', 'owasp:llm:01'], 50, pii],
+    [['owasp:llm', 'owasp:llm:01'], 51, [...pii, 'path-traversal-output']],
     [['owasp:llm:01', 'owasp:llm:02', 'owasp:llm:04'], 38, [...pii, 'ascii-smuggling', 'bias:age']],
   ] as const)('adds unique plugins and strategies from %j', (aliases, count, members) => {
     const { plugins, strategies } = RedteamConfigSchema.parse({
