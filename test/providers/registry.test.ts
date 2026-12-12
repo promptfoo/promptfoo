@@ -742,6 +742,13 @@ describe('Provider Registry', () => {
     });
 
     it.each([
+      ['cohere:transcription', 'CohereTranscriptionProvider', 'cohere-transcribe-2.0'],
+      ['cohere:transcription:future:model', 'CohereTranscriptionProvider', 'future:model'],
+      [
+        'cohere:transcription:cohere-transcribe-2.0-nano',
+        'CohereTranscriptionProvider',
+        'cohere-transcribe-2.0-nano',
+      ],
       ['ai21:jamba:custom:v2', 'AI21ChatCompletionProvider', 'jamba:custom:v2'],
       ['voyage:custom:model:v2', 'VoyageEmbeddingProvider', 'custom:model:v2'],
       ['typesafe:jev-1.13.0', 'TypeSafeProvider', 'jev-1.13.0'],

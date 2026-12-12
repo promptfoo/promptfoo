@@ -28,7 +28,11 @@ import { AzureVideoProvider } from './azure/video';
 import { getBedrockTextRoute } from './bedrock/routing';
 import { BrowserProvider } from './browser';
 import { ClouderaAiChatCompletionProvider } from './cloudera';
-import { CohereChatCompletionProvider, CohereEmbeddingProvider } from './cohere';
+import {
+  CohereChatCompletionProvider,
+  CohereEmbeddingProvider,
+  CohereTranscriptionProvider,
+} from './cohere';
 import { DatabricksMosaicAiChatCompletionProvider } from './databricks';
 import { createDeepSeekProvider } from './deepseek';
 import { EchoProvider } from './echo';
@@ -773,6 +777,12 @@ export const providerMap: ProviderFactory[] = [
       const modelType = splits[1];
       const modelName = splits.slice(2).join(':');
 
+      if (modelType === 'transcription') {
+        return new CohereTranscriptionProvider(
+          modelName || 'cohere-transcribe-2.0',
+          providerOptions,
+        );
+      }
       if (modelType === 'embedding' || modelType === 'embeddings') {
         return new CohereEmbeddingProvider(modelName, providerOptions.config, providerOptions.env);
       }
