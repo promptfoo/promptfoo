@@ -14,7 +14,7 @@ function moduleFixture(relativeModuleId = 'test/providers/opencodeLauncher.test.
 }
 
 function caseFixture(module: TestModule, fullName = 'fixture case'): TestCase {
-  return { type: 'test', module, fullName } as TestCase;
+  return { type: 'test', module, fullName, result: () => ({ state: 'passed' }) } as TestCase;
 }
 
 beforeEach(() => {
@@ -84,6 +84,54 @@ describe('OpenCode launcher phase diagnostics', () => {
     expect(lines.every((line) => !line.includes('\n'))).toBe(true);
     expect(lines.join('')).not.toContain('PRIVATE_PAYLOAD');
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('acknowledges only allowlisted phase annotations and records the actual case result', () => {
+    const test = caseFixture(moduleFixture());
+    reporter.onTestCaseAnnotate(test, { type: 'notice', message: 'ready' });
+    reporter.onTestCaseAnnotate(test, {
+      type: 'opencode-launcher-phase',
+      message: 'PRIVATE_PAYLOAD',
+    });
+    expect(lines).toEqual([]);
+    reporter.onTestCaseAnnotate(test, { type: 'opencode-launcher-phase', message: 'ready' });
+    reporter.onTestCaseResult(test);
+    expect(lines.map((line) => JSON.parse(line))).toEqual([
+      expect.objectContaining({ opencodeLauncher: 'ready' }),
+      expect.objectContaining({ opencodeLauncher: 'test-result', state: 'passed' }),
+    ]);
+    expect(lines.join('')).not.toContain('PRIVATE_PAYLOAD');
+  });
+
+  it('retains sanitized supervisor terminal evidence without arbitrary payloads', () => {
+    const test = caseFixture(moduleFixture());
+    reporter.onTestCaseAnnotate(test, {
+      type: 'opencode-launcher-supervisor',
+      message: JSON.stringify({
+        completed: false,
+        cleanupConfirmed: false,
+        selectedPassed: false,
+        phases: ['ready', 'PRIVATE_PAYLOAD'],
+        rootPid: 123,
+        identities: [1, 2, 3, 'PRIVATE_PAYLOAD'],
+        remaining: [1, 2, 3, 4, 5],
+        remainingCount: 25,
+        exitCode: null,
+        outputBytes: 4096,
+        secret: 'PRIVATE_PAYLOAD',
+      }),
+    });
+    expect(JSON.parse(lines[0])).toMatchObject({
+      opencodeLauncher: 'supervisor',
+      completed: false,
+      cleanupConfirmed: false,
+      phases: ['ready'],
+      identities: [1, 2, 3],
+      remaining: [1, 2, 3, 4, 5],
+      remainingCount: 25,
+      outputBytes: 4096,
+    });
+    expect(lines[0]).not.toContain('PRIVATE_PAYLOAD');
   });
 
   it('keeps an unreferenced heartbeat for the remaining module and never resets its budget', async () => {

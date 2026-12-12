@@ -7,7 +7,8 @@ export default defineConfig({
     ...commonTestConfig(),
     // Preserve standard output and annotations while locating incomplete Windows launcher suites.
     reporters:
-      process.platform === 'win32' && process.env.CI
+      (process.platform === 'win32' && process.env.CI) ||
+      process.env.OPENCODE_LAUNCHER_CHILD === '1'
         ? [...configDefaults.reporters, new OpenCodeLauncherReporter()]
         : configDefaults.reporters,
     exclude: ['**/*.integration.test.ts', '**/node_modules/**', 'test/smoke/**'],

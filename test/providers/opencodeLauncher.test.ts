@@ -9,6 +9,7 @@ import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { startOpenCodeServer } from '../../src/providers/opencodeLauncher';
 import { createTempDir, removeTempDir } from '../util/utils';
 import { createOpenCodeExecutable } from './opencodeExecutable';
+import { superviseNoisyOpenCode } from './opencodeNoisySupervisor';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -107,20 +108,64 @@ it('does not signal a ready server that has already exited naturally', async () 
   expect(child.stderr.destroyed).toBe(true);
 });
 
-it.each(['split', 'noisy'])('uses the actual executable with %s output', async (mode) => {
+it.for(['split', 'noisy'])('uses the actual executable with %s output', async (mode, context) => {
+  if (mode === 'noisy' && process.env.OPENCODE_LAUNCHER_CHILD !== '1') {
+    const record = process.env.OPENCODE_LAUNCHER_EVIDENCE ?? createTempDir('opencode supervised ');
+    if (!process.env.OPENCODE_LAUNCHER_EVIDENCE) {
+      onTestFinished(() => removeTempDir(record));
+    }
+    await superviseNoisyOpenCode(record, 1797102270052, (summary) =>
+      context.annotate(summary, 'opencode-launcher-supervisor'),
+    );
+    return;
+  }
+  const phase = (name: string) => context.annotate(name, 'opencode-launcher-phase');
+  await phase('setup-start');
   const bin = createTempDir('opencode real ');
   onTestFinished(() => removeTempDir(bin));
   createOpenCodeExecutable(bin);
-  const server = await startOpenCodeServer({
+  const record = mode === 'noisy' ? process.env.OPENCODE_LAUNCHER_RECORD : undefined;
+  if (record) {
+    fs.writeFileSync(path.join(record, 'worker.pid'), String(process.pid));
+    const actualSpawn = childProcess.spawn;
+    vi.spyOn(childProcess, 'spawn').mockImplementation((...args) => {
+      const child = actualSpawn(...args);
+      fs.writeFileSync(path.join(record, 'launcher.pid'), String(child.pid));
+      return child;
+    });
+  }
+  await phase('setup-end');
+  await phase('launch-call');
+  const pending = startOpenCodeServer({
     ...options,
     timeout: 15000,
-    env: { ...process.env, PATH: bin, OPENCODE_FIXTURE_MODE: mode },
+    env: {
+      ...process.env,
+      PATH: bin,
+      OPENCODE_FIXTURE_MODE: mode,
+      ...(record ? { OPENCODE_FIXTURE_PID: path.join(record, 'fixture.pid') } : {}),
+    },
   });
+  await phase('launch-return');
+  const server = await pending;
   onTestFinished(() => server.close());
+  await phase('ready');
+  await phase('fetch-start');
   const response = await fetch(`${server.url}/probe`);
+  await phase('headers');
   expect(response.ok).toBe(true);
-  await response.json();
+  await phase('body-start');
+  const body = await response.json();
+  if (mode === 'noisy') {
+    expect(body.outputBytes).toEqual({ stdout: 4194304, stderr: 4194304 });
+    if (record) {
+      fs.writeFileSync(path.join(record, 'probe.json'), JSON.stringify(body.outputBytes));
+    }
+  }
+  await phase('body-end');
+  await phase('close-start');
   await server.close();
+  await phase('close-end');
 });
 
 it.each(['never-ready', 'ignore-term'])(

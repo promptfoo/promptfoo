@@ -20,6 +20,9 @@ if (mode === 'descendant') {
   });
   fs.writeFileSync(process.env.OPENCODE_FIXTURE_DESCENDANT_PID, String(child.pid));
 }
+let outputComplete = Promise.resolve();
+const outputBytes = { stdout: 0, stderr: 0 };
+let outputFailed = false;
 const server = http.createServer(async (request, response) => {
   let body = '';
   for await (const chunk of request) {
@@ -41,12 +44,18 @@ const server = http.createServer(async (request, response) => {
   }
   response.setHeader('Content-Type', 'application/json');
   if (request.url === '/probe') {
+    await outputComplete;
+    if (outputFailed) {
+      response.writeHead(500).end('fixture output failed');
+      return;
+    }
     response.end(
       JSON.stringify({
         marker: process.env.OPENCODE_FIXTURE_MARKER,
         trace: process.env.OPENCODE_TRACEPARENT,
         pathExt: process.env.PATHEXT,
         args: process.argv.slice(2),
+        ...(mode === 'noisy' ? { outputBytes } : {}),
       }),
     );
   } else if (
@@ -95,10 +104,27 @@ server.listen(0, '127.0.0.1', () => {
   } else {
     process.stdout.write(`opencode server listening on ${url}\n`);
     if (mode === 'noisy') {
+      const writes = [];
       for (let index = 0; index < 64; index++) {
-        process.stdout.write('o'.repeat(64 * 1024));
-        process.stderr.write('e'.repeat(64 * 1024));
+        for (const [name, character] of [
+          ['stdout', 'o'],
+          ['stderr', 'e'],
+        ]) {
+          writes.push(
+            new Promise((resolve) => {
+              process[name].write(character.repeat(64 * 1024), (error) => {
+                if (error) {
+                  outputFailed = true;
+                } else {
+                  outputBytes[name] += 64 * 1024;
+                }
+                resolve();
+              });
+            }),
+          );
+        }
       }
+      outputComplete = Promise.all(writes);
     }
   }
 });
