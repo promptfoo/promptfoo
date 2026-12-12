@@ -364,3 +364,18 @@ it.each([
     );
   },
 );
+
+it('should describe report formats and output defaults in eval export help', () => {
+  const program = new Command();
+  exportCommand(program);
+
+  const evalCmd = program.commands
+    .find((cmd) => cmd.name() === 'export')
+    ?.commands.find((cmd) => cmd.name() === 'eval');
+  expect(evalCmd).toBeDefined();
+
+  const helpText = evalCmd?.helpInformation().replace(/\s+/g, ' ');
+  expect(helpText).toContain('Export a saved eval as JSON, HTML, CSV, or another supported format');
+  expect(helpText).toContain('-o, --output [outputPath]');
+  expect(helpText).toContain('Output path; extension selects format (console output by default)');
+});
