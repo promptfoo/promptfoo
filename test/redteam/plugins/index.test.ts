@@ -184,6 +184,7 @@ describe('remote generation', () => {
         config: { excludeStrategies: ['base64', 'custom-strategy'] },
       });
       const exclusions = [...CANARY_BREAKING_STRATEGY_IDS, 'custom-strategy'];
+      expect(exclusions).toContain('artprompt');
       expect((await requestBody()).config.excludeStrategies).toEqual(exclusions);
       expect(result.metadata?.pluginConfig?.excludeStrategies).toEqual(exclusions);
     },
