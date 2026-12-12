@@ -1,48 +1,32 @@
 ---
+title: ModelAudit in CI/CD
 sidebar_label: CI/CD
-description: Integrate ModelAudit into GitHub Actions, GitLab CI, Jenkins, and CircleCI pipelines for automated ML model security scanning with SARIF output and deployment gates
-keywords:
-  [
-    modelaudit ci cd,
-    github actions model scanning,
-    gitlab ci model security,
-    jenkins model scanning,
-    circleci model security,
-    automated model scanning,
-    sarif integration,
-    model security automation,
-    production deployment gates,
-    scheduled security scans,
-    strict mode validation,
-    exit codes,
-    security pipeline integration,
-    github code scanning,
-    model scan workflow,
-    continuous security,
-    ml security automation,
-    automated vulnerability scanning,
-  ]
+sidebar_position: 300
+description: Scan models in GitHub Actions, GitLab CI, Jenkins, or CircleCI before deployment. Interpret exit codes, save reports, and upload SARIF to GitHub Code Scanning.
+keywords: [modelaudit, github actions, gitlab ci, jenkins, circleci, sarif, model security]
 ---
 
 # CI/CD Integration
 
-ModelAudit integrates into CI/CD pipelines to automatically scan ML model files for security vulnerabilities before deployment.
+Run `promptfoo scan-model` before you deploy a model. To block deployment on any finding or scan error, require the scan job to pass. Save the report even when the job fails so reviewers can see what happened.
+
+The examples assume you store models in `models/`. They use `--no-write` to skip the local Promptfoo database and `--output` to save a report on the runner.
 
 ## Exit Codes
 
-ModelAudit uses specific exit codes for CI/CD automation:
+| ModelAudit exit code | What it means                                                               | What to do                                                                            |
+| -------------------- | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `0`                  | The scan completed without security findings.                               | Confirm the scan covered the files you intend to deploy.                              |
+| `1`                  | ModelAudit reported findings. Coverage may also be incomplete.              | Review the findings and check for skipped or failed checks.                           |
+| `2`                  | An error prevented the scan from finishing, or the result was inconclusive. | Check for missing files, timeouts, and read errors. Fix the cause and rerun the scan. |
 
-- **0**: No security issues found ✅
-- **1**: Security issues detected (warnings or critical findings) 🟡
-- **2**: Operational errors or inconclusive scans (file access, installation, timeouts, or no scanned files) 🔴
-
-In CI/CD pipelines, exit code 1 indicates findings that should be reviewed. Only exit code 2 represents actual scan failures.
+Promptfoo can also exit with `1` if it can't start ModelAudit. If your policy allows warnings, require a fresh report from this job before making an exception. In ModelAudit 0.3.0 SARIF, check that `runs[0].invocations[0].properties.securityCoverageComplete` is `true` and review any `error` results. In JSON, `success: true` alone doesn't rule out findings.
 
 ## GitHub Actions
 
 ### Scan Changed Model Files
 
-Scan model files modified in pull requests:
+This workflow scans files added, changed, or renamed under `models/` in a pull request. It passes the paths to ModelAudit together and saves one JSON report. For models split across multiple files, scan the whole model directory so the scanner can check all the shards.
 
 ```yaml
 name: Model Security Scan
@@ -59,13 +43,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
-      - name: Setup Node.js
+      - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '24'
 
-      - name: Setup Python
+      - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -75,73 +60,31 @@ jobs:
           npm install -g promptfoo
           pip install modelaudit
 
-      - name: Get changed model files
-        id: changed-files
-        run: |
-          MODEL_EXTENSIONS='pkl|pickle|dill|pth|pt|ckpt|checkpoint|orbax-checkpoint|h5|hdf5|keras|onnx|pb|tflite|safetensors|gguf|ggml|ggmf|ggjt|ggla|ggsa|bin|engine|plan|msgpack|flax|orbax|jax|joblib|skops|npy|npz|pmml|zip|tar|7z|json|yaml|yml|xml|toml|config|jinja|j2|template|bst|model|ubj'
-          CHANGED=$(git diff --name-only --diff-filter=ACM \
-            ${{ github.event.pull_request.base.sha }} ${{ github.sha }} | \
-            grep -Ei "\.(${MODEL_EXTENSIONS})$" || true)
-
-          if [ -z "$CHANGED" ]; then
-            echo "has_changes=false" >> $GITHUB_OUTPUT
-          else
-            echo "$CHANGED"
-            echo "has_changes=true" >> $GITHUB_OUTPUT
-            echo "$CHANGED" > changed_files.txt
-          fi
-
       - name: Scan changed models
-        if: steps.changed-files.outputs.has_changes == 'true'
+        shell: bash
         run: |
-          mkdir -p scan_results
-          while IFS= read -r file; do
-            if [ -f "$file" ]; then
-              echo "Scanning: $file"
-              report_id=$(printf '%s' "$file" | sha256sum | cut -d ' ' -f1)
-              promptfoo scan-model "$file" \
-                --format json \
-                --output "scan_results/${report_id}.json" || true
-            fi
-          done < changed_files.txt
+          git diff --name-only --diff-filter=ACMRT -z \
+            "${{ github.event.pull_request.base.sha }}" HEAD -- models/ > "$RUNNER_TEMP/paths"
+          mapfile -d '' -t files < "$RUNNER_TEMP/paths"
+          if (( ${#files[@]} == 0 )); then
+            echo "No model files changed"
+            exit 0
+          fi
+          promptfoo scan-model "${files[@]}" --no-write --format json \
+            --output "$RUNNER_TEMP/scan-results.json"
 
       - name: Upload scan results
-        if: steps.changed-files.outputs.has_changes == 'true'
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: model-scan-results
-          path: scan_results/
-
-      - name: Check for critical issues
-        if: steps.changed-files.outputs.has_changes == 'true'
-        run: |
-          jq -es '
-            all(.[];
-              type == "object" and
-              (.issues | type == "array") and
-              (.checks | type == "array") and
-              (.has_errors | type == "boolean") and
-              (.failed_checks | type == "number") and
-              (.has_errors == false) and
-              (.failed_checks == 0) and
-              ([.checks[]? | select(.status == "failed")] | length == 0) and
-              ([.issues[]? | select(.severity == "critical" or .severity == "error")] | length == 0)
-            )
-          ' scan_results/*.json >/dev/null
-
-          WARNING_COUNT=$(jq -es '[.[] | .issues[]? | select(.severity == "warning")] | length' scan_results/*.json)
-
-          if [ "$WARNING_COUNT" -gt 0 ]; then
-            echo "⚠️  Found warnings in $WARNING_COUNT file(s)"
-            exit 0
-          else
-            echo "✅ No security issues detected"
-          fi
+          path: ${{ runner.temp }}/scan-results.json
+          if-no-files-found: ignore
 ```
 
 ### Upload to GitHub Advanced Security
 
-Use SARIF format to integrate with GitHub Code Scanning:
+Use `--no-write --format sarif` to send findings to GitHub Code Scanning. The upload step runs even when the scanner reports findings. The scan step still fails the job on any nonzero exit code.
 
 ```yaml
 name: Model Security Scan with SARIF
@@ -150,10 +93,7 @@ on:
   push:
     branches: [main]
     paths:
-      - '**/*.pkl'
-      - '**/*.pth'
-      - '**/*.h5'
-      - '**/*.onnx'
+      - 'models/**'
   pull_request:
     branches: [main]
 
@@ -167,12 +107,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Setup Node.js
+      - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '24'
 
-      - name: Setup Python
+      - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -183,29 +123,25 @@ jobs:
           pip install modelaudit
 
       - name: Scan models directory
-        id: scan
-        continue-on-error: true
         run: |
           promptfoo scan-model models/ \
             --no-write \
             --format sarif \
-            --output modelaudit.sarif
+            --output "$RUNNER_TEMP/modelaudit.sarif"
 
       - name: Upload SARIF to GitHub
         if: always()
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         with:
-          sarif_file: modelaudit.sarif
+          sarif_file: ${{ runner.temp }}/modelaudit.sarif
           category: model-security
-
-      - name: Fail if scan found issues or errors
-        if: steps.scan.outcome == 'failure'
-        run: exit 1
 ```
+
+To compare the current findings with an earlier report, use a [SARIF baseline](./usage.md#sarif-output-format). An unchanged finding still affects the exit code.
 
 ### Scheduled Security Scans
 
-Run periodic scans on all models:
+A scheduled scan can catch findings in unchanged files after a scanner update. This workflow runs every Sunday at 02:00 UTC and saves a JSON report and a CycloneDX software bill of materials (SBOM).
 
 ```yaml
 name: Weekly Model Security Audit
@@ -216,18 +152,18 @@ on:
   workflow_dispatch:
 
 jobs:
-  comprehensive-scan:
+  weekly-scan:
     runs-on: ubuntu-latest
 
     steps:
       - uses: actions/checkout@v4
 
-      - name: Setup Node.js
+      - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '24'
 
-      - name: Setup Python
+      - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -235,62 +171,12 @@ jobs:
       - name: Install tools
         run: |
           npm install -g promptfoo
-          pip install modelaudit[all]
+          pip install 'modelaudit[all]'
 
-      - name: Comprehensive model scan
-        continue-on-error: true
+      - name: Scan models and generate an SBOM
         run: |
-          promptfoo scan-model models/ \
-            --format json \
-            --output scan_results.json \
-            --strict \
-            --sbom sbom.json
-
-      - name: Generate SBOM
-        run: |
-          echo "Software Bill of Materials generated: sbom.json"
-
-      - name: Check for critical issues
-        id: check-issues
-        run: |
-          if ! jq -e '
-            type == "object" and
-            (.issues | type == "array") and
-            (.checks | type == "array") and
-            (.has_errors | type == "boolean") and
-            (.failed_checks | type == "number") and
-            (.has_errors == false) and
-            (.failed_checks == 0) and
-            ([.checks[]? | select(.status == "failed")] | length == 0) and
-            ([.issues[]? | select(.severity == "critical" or .severity == "error")] | length == 0)
-          ' scan_results.json >/dev/null; then
-            echo "critical=true" >> $GITHUB_OUTPUT
-            exit 1
-          fi
-
-      - name: Create issue if scan fails closed
-        if: failure() && steps.check-issues.outputs.critical == 'true'
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const fs = require('fs');
-            const results = JSON.parse(fs.readFileSync('scan_results.json', 'utf8'));
-
-            const issues = Array.isArray(results.issues) ? results.issues : [];
-            const criticalIssues = issues
-                .filter(i => i.severity === 'critical' || i.severity === 'error')
-                .map(i => `- ${i.message}`)
-                .join('\n');
-            const failedCheckCount = results.failed_checks || 0;
-            const findingsSummary = criticalIssues || `- Failed checks: ${failedCheckCount}`;
-
-            await github.rest.issues.create({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              title: '🚨 Critical Model Security Issues Detected',
-              body: `Weekly security scan found non-clean results:\n\n${findingsSummary}`,
-              labels: ['security', 'critical', 'model-audit']
-            });
+          promptfoo scan-model models/ --no-write --strict \
+            --format json --output scan_results.json --sbom sbom.json
 
       - name: Upload artifacts
         if: always()
@@ -304,7 +190,7 @@ jobs:
 
 ### Strict Mode for Production
 
-Block deployments on any security findings:
+In ModelAudit 0.3.0, `--strict` scans all file types, disables the cache and Hugging Face allowlist, and applies stricter license checks. Require this job to pass before deploying changes to `models/production/`.
 
 ```yaml
 name: Production Model Validation
@@ -322,12 +208,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Setup Node.js
+      - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '24'
 
-      - name: Setup Python
+      - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -335,142 +221,64 @@ jobs:
       - name: Install tools
         run: |
           npm install -g promptfoo
-          pip install modelaudit[all]
+          pip install 'modelaudit[all]'
 
       - name: Strict security scan
         run: |
-          promptfoo scan-model models/production/ \
+          promptfoo scan-model models/production/ --no-write \
             --strict \
             --format json \
             --output results.json
 ```
 
-The scan step fails if strict mode finds warnings or critical issues.
-
 ## GitLab CI
 
-Example `.gitlab-ci.yml`:
+Use `rules:changes` in `.gitlab-ci.yml` to scan the whole model directory when any file in it changes. GitLab keeps the report for 30 days, including on failed jobs.
 
 ```yaml
 model-security-scan:
   stage: test
-  image: node:24
+  image: node:24-bookworm
+  rules:
+    - changes:
+        - models/**/*
 
   before_script:
-    - apt-get update && apt-get install -y python3 python3-pip
+    - apt-get update && apt-get install -y python3-venv
+    - python3 -m venv /tmp/modelaudit
+    - export PATH="/tmp/modelaudit/bin:$PATH"
+    - pip install modelaudit
     - npm install -g promptfoo
-    - pip3 install modelaudit
 
   script:
-    - |
-      MODEL_EXTENSIONS='pkl|pickle|dill|pth|pt|ckpt|checkpoint|orbax-checkpoint|h5|hdf5|keras|onnx|pb|tflite|safetensors|gguf|ggml|ggmf|ggjt|ggla|ggsa|bin|engine|plan|msgpack|flax|orbax|jax|joblib|skops|npy|npz|pmml|zip|tar|7z|json|yaml|yml|xml|toml|config|jinja|j2|template|bst|model|ubj'
-      CHANGED=$(git diff --name-only --diff-filter=ACM $CI_COMMIT_BEFORE_SHA $CI_COMMIT_SHA | \
-        grep -Ei "\.(${MODEL_EXTENSIONS})$" || true)
-
-      if [ -n "$CHANGED" ]; then
-        mkdir -p scan_results
-        printf '%s\n' "$CHANGED" > changed_files.txt
-        scan_status=0
-        while IFS= read -r file; do
-          if [ -f "$file" ]; then
-            report_id=$(printf '%s' "$file" | sha256sum | cut -d ' ' -f1)
-            file_status=0
-            promptfoo scan-model "$file" \
-              --format json \
-              --output "scan_results/${report_id}.json" || file_status=$?
-            if [ "$file_status" -gt "$scan_status" ]; then scan_status=$file_status; fi
-          fi
-        done < changed_files.txt
-        exit "$scan_status"
-      else
-        echo "No model files changed"
-      fi
+    - promptfoo scan-model models/ --no-write --format json --output scan-results.json
 
   artifacts:
     paths:
-      - scan_results/
+      - scan-results.json
     when: always
     expire_in: 30 days
-
-  only:
-    - merge_requests
-    - main
 ```
 
 ## Jenkins
 
-Example Jenkinsfile:
+Install [Promptfoo and ModelAudit](./index.md#installation) on the Jenkins agent. Add a scan stage to your `Jenkinsfile` and archive the report in `post` so reviewers can inspect it after a failed build.
 
 ```groovy
 pipeline {
     agent any
 
     stages {
-        stage('Setup') {
-            steps {
-                sh '''
-                    npm install -g promptfoo
-                    pip install modelaudit
-                '''
-            }
-        }
-
         stage('Scan Models') {
             steps {
-                script {
-                    def changed = sh(
-                        script: '''
-                            MODEL_EXTENSIONS='pkl|pickle|dill|pth|pt|ckpt|checkpoint|orbax-checkpoint|h5|hdf5|keras|onnx|pb|tflite|safetensors|gguf|ggml|ggmf|ggjt|ggla|ggsa|bin|engine|plan|msgpack|flax|orbax|jax|joblib|skops|npy|npz|pmml|zip|tar|7z|json|yaml|yml|xml|toml|config|jinja|j2|template|bst|model|ubj'
-                            git diff --name-only HEAD~1 HEAD | \
-                            grep -Ei "\\.(${MODEL_EXTENSIONS})$" || true
-                        ''',
-                        returnStdout: true
-                    ).trim()
-
-                    if (changed) {
-                        changed.split('\n').each { file ->
-                            def reportFile = "scan_${file.bytes.encodeHex().toString()}.json"
-                            withEnv(["MODEL_FILE=${file}", "REPORT_FILE=${reportFile}"]) {
-                                sh '''
-                                    promptfoo scan-model "$MODEL_FILE" \
-                                      --format json \
-                                      --output "$REPORT_FILE"
-                                '''
-                            }
-                        }
-
-                        // Check for critical issues
-                        def critical = sh(
-                            script: '''
-                                jq -es '
-                                  all(.[];
-                                    type == "object" and
-                                    (.issues | type == "array") and
-                                    (.checks | type == "array") and
-                                    (.has_errors | type == "boolean") and
-                                    (.failed_checks | type == "number") and
-                                    (.has_errors == false) and
-                                    (.failed_checks == 0) and
-                                    ([.checks[]? | select(.status == "failed")] | length == 0) and
-                                    ([.issues[]? | select(.severity == "critical" or .severity == "error")] | length == 0)
-                                  )
-                                ' scan_*.json >/dev/null
-                            ''',
-                            returnStatus: true
-                        )
-
-                        if (critical != 0) {
-                            error("Found model scan failures or critical security issues")
-                        }
-                    }
-                }
+                sh 'promptfoo scan-model models/ --no-write --format json --output scan-results.json'
             }
         }
     }
 
     post {
         always {
-            archiveArtifacts artifacts: 'scan_*.json', allowEmptyArchive: true
+            archiveArtifacts artifacts: 'scan-results.json', allowEmptyArchive: true
         }
     }
 }
@@ -478,7 +286,7 @@ pipeline {
 
 ## CircleCI
 
-Example `.circleci/config.yml`:
+This `.circleci/config.yml` job scans `models/` on `main` and `develop`. The `store_artifacts` step keeps a single JSON report for the whole directory.
 
 ```yaml
 version: 2.1
@@ -486,7 +294,7 @@ version: 2.1
 jobs:
   model-scan:
     docker:
-      - image: cimg/node:lts
+      - image: node:24-bookworm
 
     steps:
       - checkout
@@ -494,26 +302,19 @@ jobs:
       - run:
           name: Install tools
           command: |
+            apt-get update && apt-get install -y python3-venv
+            python3 -m venv /tmp/modelaudit
+            /tmp/modelaudit/bin/pip install modelaudit
             npm install -g promptfoo
-            pip install modelaudit
 
       - run:
-          name: Scan changed models
+          name: Scan models
           command: |
-            MODEL_EXTENSIONS='pkl|pickle|dill|pth|pt|ckpt|checkpoint|orbax-checkpoint|h5|hdf5|keras|onnx|pb|tflite|safetensors|gguf|ggml|ggmf|ggjt|ggla|ggsa|bin|engine|plan|msgpack|flax|orbax|jax|joblib|skops|npy|npz|pmml|zip|tar|7z|json|yaml|yml|xml|toml|config|jinja|j2|template|bst|model|ubj'
-            CHANGED=$(git diff --name-only origin/main...HEAD | \
-              grep -Ei "\.(${MODEL_EXTENSIONS})$" || true)
-
-            if [ -n "$CHANGED" ]; then
-              echo "$CHANGED" | while read -r file; do
-                if [ -f "$file" ]; then
-                  promptfoo scan-model "$file" --format json >> scan_results.json
-                fi
-              done
-            fi
+            export PATH="/tmp/modelaudit/bin:$PATH"
+            promptfoo scan-model models/ --no-write --format json --output scan-results.json
 
       - store_artifacts:
-          path: scan_results.json
+          path: scan-results.json
           destination: model-scan-results
 
 workflows:
@@ -531,45 +332,24 @@ workflows:
 
 ### Scan Strategy
 
-- **Pull Requests**: Scan only changed files for fast feedback
-- **Main Branch**: Scan all model artifacts on merge
-- **Scheduled Scans**: Weekly or daily full audits
-- **Production Gate**: Use `--strict` mode to block deployments
+Scan changed files on pull requests for quick feedback. Before deployment, scan the exact artifact you'll load. If you use Git LFS, fetch the model weights before scanning. By default, `actions/checkout` fetches LFS pointers. Set `lfs: true` to fetch the model files.
 
 ### Performance
 
-```yaml
-# Cache dependencies
-- name: Cache npm and pip
-  uses: actions/cache@v3
-  with:
-    path: |
-      ~/.npm
-      ~/.cache/pip
-    key: ${{ runner.os }}-deps-${{ hashFiles('**/package-lock.json', '**/requirements.txt') }}
-
-# Parallel scanning
-- name: Parallel scan
-  run: |
-    find models/ -name "*.pkl" -print0 | \
-      xargs -0 -P 4 -I {} promptfoo scan-model {} --format json --output {}.json
-```
+Scan a directory in one command to avoid starting a Python process for every file. If you run jobs in parallel, keep each model's shards together and give each job its own report path.
 
 ### Security
 
-- Store credentials as encrypted secrets
-- Use read-only tokens when possible
-- Rotate credentials regularly
-- Audit access to scan results
+Use read-only credentials to fetch models. Keep credentials out of untrusted pull request jobs. Restrict access to reports and logs, which can include file paths, model content, or credentials the scanner found.
 
 ### Timeout Configuration
 
-For large models (8GB+):
+If the scan exceeds the default 300 seconds, set `--timeout` in seconds. Give the CI job enough additional time to install dependencies and upload results.
 
 ```yaml
 - name: Scan large model
   run: |
-    promptfoo scan-model large_model.bin \
+    promptfoo scan-model large_model.bin --no-write \
       --timeout 1800 \
       --verbose \
       --format json \
@@ -578,63 +358,38 @@ For large models (8GB+):
 
 ### Retry Logic
 
-```yaml
-- name: Scan with retry
-  uses: nick-fields/retry@v2
-  with:
-    timeout_minutes: 10
-    max_attempts: 3
-    command: promptfoo scan-model models/ --format json --output results.json
-```
+Retry a failed download if the registry was temporarily unavailable. If the scan found an issue, review the report before rerunning the job. A retry can overwrite the report you need to investigate.
 
 ### Notifications
 
-```yaml
-- name: Notify on critical issues
-  if: failure()
-  uses: slackapi/slack-github-action@v1
-  with:
-    payload: |
-      {
-        "text": "🚨 Critical model security issues detected!",
-        "blocks": [
-          {
-            "type": "section",
-            "text": {
-              "type": "mrkdwn",
-              "text": "*Model Security Scan Failed*\nRepository: ${{ github.repository }}\n<${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}|View Details>"
-            }
-          }
-        ]
-      }
-  env:
-    SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK }}
-```
+Link to the failed job and its report. A job can fail because a model was unreadable or the scanner failed to start. Check the report before labeling a finding critical.
 
 ## Troubleshooting
 
 ### Verbose Output
 
+Use verbose output to see which files the scanner processed.
+
 ```bash
-promptfoo scan-model models/ --verbose
+promptfoo scan-model models/ --no-write --verbose
 ```
 
 ### File Size Limits
 
+In ModelAudit 0.3.0, `--max-size` sets both the per-file limit and the total scan limit.
+
 ```bash
-# Set maximum file size
-promptfoo scan-model models/ --max-size 1GB
+promptfoo scan-model models/ --no-write --max-size 1GB
 ```
 
 ### Dry Run
 
+Use `--dry-run` to preview a Hugging Face download. ModelAudit 0.3.0 can still scan local files and directories with this flag.
+
 ```bash
-# Preview scan without processing
-promptfoo scan-model models/ --dry-run
+promptfoo scan-model hf://microsoft/resnet-50 --no-write --dry-run
 ```
 
 ## Next Steps
 
-- [Scanner Reference](./scanners.md) - Security checks performed
-- [Advanced Usage](./usage.md) - Cloud storage, authentication, remote sources
-- [Overview](./index.md) - Getting started with ModelAudit
+Check the [scanner reference](./scanners.md) for format-specific dependencies or [configure access to remote models](./usage.md).

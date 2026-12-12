@@ -1,5 +1,6 @@
 ---
-description: Complete guide to ModelAudit's security scanners for different ML model formats including PyTorch, TensorFlow, Keras, ONNX, GGUF, and more.
+title: ModelAudit Scanners
+description: Choose ModelAudit scanners by ID or file format. Learn how to interpret security findings in model weights, archives, configuration files, and model cards.
 keywords:
   [
     modelaudit,
@@ -22,11 +23,11 @@ sidebar_position: 200
 
 # ModelAudit Scanners
 
-ModelAudit includes specialized scanners for different model formats and file types. Each scanner is designed to identify specific security issues relevant to that format.
+Start with `promptfoo scan-model models/` to let ModelAudit choose scanners for each file. Use the IDs below to narrow a scan or to look up a finding in your report.
 
 ## Selecting Scanners
 
-Use `--list-scanners` to see the scanner IDs supported by your installed ModelAudit version. Then pass IDs or class names to `--scanners` to run only those scanners, or use `--exclude-scanner` to remove scanners from the default set.
+Run `--list-scanners` to see the full catalog for your installed version. The web UI shows the same list under **Advanced Scan Options**. If a scanner is unavailable, run `modelaudit doctor --show-failed` to check for missing dependencies.
 
 ```bash
 promptfoo scan-model --list-scanners
@@ -34,664 +35,244 @@ promptfoo scan-model models/ --scanners pickle,tf_savedmodel
 promptfoo scan-model models/ --exclude-scanner weight_distribution
 ```
 
-The web UI exposes the same catalog in Advanced Scan Options.
+`--scanners` limits the scan to the IDs or class names you specify. `--exclude-scanner` removes scanners from that list or from the default set. Check `scanner_selection` in the JSON report to see which scanners you selected.
+
+For an archive, select scanners for both the container and its contents. This command checks a ZIP archive and the pickles inside it.
+
+```bash
+promptfoo scan-model archive.zip --scanners zip,pickle
+```
 
 ## Pickle Scanner
 
-**File types:** `.pkl`, `.pickle`, `.dill`, `.bin` (when containing pickle data), `.pt`, `.pth`, `.ckpt`
+**ID** `pickle` · **Files** `.pkl`, `.pickle`, `.dill`, `.bin`, `.pt`, `.pth`, `.ckpt`, `.joblib`
 
-The Pickle Scanner analyzes Python pickle files for security risks, which are common in many ML frameworks. It supports standard pickle files as well as dill-serialized files (an extended pickle format).
+Loading a pickle can call Python functions. ModelAudit inspects the instructions in pickle and dill data for references to functions such as `eval`, `exec`, and `os.system`. When a finding mentions an opcode such as `REDUCE` or `STACK_GLOBAL`, check which function it references.
 
-**Key checks:**
-
-- Suspicious module imports (e.g., `os`, `subprocess`, `sys`)
-- Dangerous functions (e.g., `eval`, `exec`, `system`)
-- Malicious pickle opcodes (REDUCE, INST, OBJ, NEWOBJ, STACK_GLOBAL)
-- Encoded payloads and suspicious string patterns
-- Embedded executables in binary content
-- ML context detection to reduce false positives
-- Network communication patterns (URLs, IPs, sockets)
-- Embedded credentials (API keys, tokens, passwords)
-- JIT/Script execution patterns
-
-**Why it matters:**
-Pickle files are a common serialization format for ML models but can execute arbitrary code during unpickling. Attackers can craft malicious pickle files that execute harmful commands when loaded.
+The scanner also looks for encoded payloads, embedded executables, credentials, network calls, and scripts.
 
 ## TensorFlow SavedModel Scanner
 
-**File types:** `.pb` files and SavedModel directories
+**ID** `tf_savedmodel` · **Files** `.pb` and SavedModel directories
 
-This scanner examines TensorFlow models saved in the SavedModel format.
-
-**Key checks:**
-
-- Suspicious TensorFlow operations that could access files or the system
-- Python function calls embedded in the graph
-- Operations that allow arbitrary code execution (e.g., `PyFunc`)
-- File I/O operations that might access unexpected locations
-- Execution operations that could run system commands
-
-**Why it matters:**
-TensorFlow models can contain operations that interact with the filesystem or execute arbitrary code, which could be exploited if a malicious model is loaded.
+The scanner checks the graph for operations that call Python, such as `PyFunc`, or read and write files. Scan the SavedModel directory to include assets and supporting files alongside `saved_model.pb`.
 
 ## TensorFlow Lite Scanner
 
-**File types:** `.tflite`
+**ID** `tflite` · **Files** `.tflite`
 
-This scanner examines TensorFlow Lite model files, which are optimized for mobile and embedded devices.
-
-**Key checks:**
-
-- Custom operations that could contain malicious code
-- Flex delegate operations that enable full TensorFlow ops execution
-- Model metadata that could contain executable content
-- Suspicious operator configurations or patterns
-- Buffer validation to detect tampering
-
-**Why it matters:**
-While TensorFlow Lite models are generally safer than full TensorFlow models due to their limited operator set, they can still include custom operations or use the Flex delegate to access the full TensorFlow runtime, potentially introducing security risks. Malicious actors could embed harmful code in custom ops or metadata.
+A custom operator relies on code supplied by the runtime. Check that you recognize the operator name and trust its implementation. ModelAudit also flags unusually large tensor dimensions and excessive counts of subgraphs, tensors, or operators.
 
 ## TensorRT Scanner
 
-**File types:** `.engine`, `.plan`
+**ID** `tensorrt` · **Files** `.engine`, `.plan`, `.trt`
 
-This scanner examines NVIDIA TensorRT engine files, which are optimized inference engines for NVIDIA GPUs.
-
-**Key checks:**
-
-- Suspicious file paths (`/tmp/`, `../`) that might indicate unauthorized access
-- Embedded shared library references (`.so` files) that could contain malicious code
-- Script execution patterns (`exec`, `eval`) that could run arbitrary code
-- Unauthorized plugin references that might load malicious extensions
-
-**Why it matters:**
-TensorRT engines can contain custom plugins and operations. While generally safer than pickle files, they could be crafted to include malicious plugins or reference unauthorized system resources.
+The scanner looks for TensorRT plugin entry points, references to shared libraries (`.so`, `.dll`), and embedded ELF executables. It also flags paths such as `/tmp/` or `../` and strings associated with script execution. Compare any library names with the plugins you expect the engine to use.
 
 ## Keras H5 Scanner
 
-**File types:** `.h5`, `.hdf5`, `.keras`
+**ID** `keras_h5` · **Files** `.h5`, `.hdf5`, HDF5-based `.keras`
 
-This scanner analyzes Keras models stored in HDF5 format.
-
-**Key checks:**
-
-- Unsafe Lambda layers that could contain arbitrary Python code
-- Suspicious layer configurations with embedded code
-- Custom layers or metrics that might execute malicious code
-- Dangerous string patterns in model configurations
-
-**Why it matters:**
-Keras models with Lambda layers can contain arbitrary Python code that executes when the model is loaded or run. This could be exploited to execute malicious code on the host system.
+Keras `Lambda` layers can store Python code that runs when the model loads or during inference. ModelAudit checks layer and training configurations for these functions, custom objects, and suspicious module references. It also checks HDF5 links to external files.
 
 ## Keras ZIP Scanner
 
-**File types:** `.keras`
+**ID** `keras_zip` · **Files** ZIP-based `.keras` and `.zip`
 
-This scanner analyzes ZIP-based Keras model files (new `.keras` format introduced in Keras 3).
-
-**Key checks:**
-
-- Unsafe Lambda layers with base64-encoded Python code
-- Suspicious layer configurations and custom objects
-- Python files or executables embedded in the ZIP archive
-- Dangerous patterns in model configuration JSON
-
-**Why it matters:**
-The new `.keras` ZIP format stores Lambda layers as base64-encoded functions that execute during inference. Malicious actors could embed arbitrary code in these layers or hide executables within the archive structure.
+ModelAudit checks `config.json` for serialized `Lambda` functions, including base64-encoded Python code, and inspects custom objects and compile settings. It also checks archive entries for Python files, executables, and embedded HDF5 weights.
 
 ## ONNX Scanner
 
-**File types:** `.onnx`
+**ID** `onnx` · **Files** `.onnx`
 
-This scanner examines ONNX (Open Neural Network Exchange) model files for security issues and integrity problems.
-
-**Key checks:**
-
-- Custom operators that might contain malicious functionality
-- External data file references and path traversal attempts
-- Tensor size and data integrity validation
-- File size mismatches that could indicate tampering
-
-**Why it matters:**
-ONNX models can reference external data files and custom operators. Malicious actors could exploit these features to include harmful custom operations or manipulate external data references to access unauthorized files on the system.
+ONNX models can store tensor data in separate files. ModelAudit checks whether those paths escape the model directory and whether the data sizes match the tensor definitions. It also flags custom operators so you can review the code that implements them.
 
 ## OpenVINO Scanner
 
-**File types:** `.xml`, `.bin` (OpenVINO IR format)
+**ID** `openvino` · **Files** `.xml` with companion `.bin` weights
 
-This scanner examines Intel OpenVINO Intermediate Representation (IR) model files.
-
-**Key checks:**
-
-- Suspicious custom layer configurations
-- External data references with path traversal attempts
-- Malformed XML structure or oversized files
-- Dangerous layer types that could access system resources
-- Plugin references that might load unauthorized code
-
-**Why it matters:**
-OpenVINO models consist of XML topology files and binary weight files. The XML can contain custom layer definitions or external references that could be exploited to execute malicious code or access unauthorized files.
+Scan the OpenVINO IR XML file alongside its weights. ModelAudit checks layer types, attributes, and references to external libraries. It reports missing weights, links that resolve outside the model directory, and pickle data inside the weights file.
 
 ## PyTorch Zip Scanner
 
-**File types:** `.pt`, `.pth`
+**ID** `pytorch_zip` · **Files** ZIP-based `.pt`, `.pth`, `.ckpt`, `.pkl`, `.bin`
 
-This scanner examines PyTorch model files, which are ZIP archives containing pickled data.
-
-**Key checks:**
-
-- Malicious pickle files embedded within the PyTorch model
-- Python code files included in the model archive
-- Executable scripts or binaries bundled with the model
-- Suspicious serialization patterns in the embedded pickles
-
-**Why it matters:**
-PyTorch models are essentially ZIP archives containing pickled objects, which can include malicious code. The scanner unpacks these archives and applies pickle security checks to the contents.
+A PyTorch checkpoint can store Python objects in `data.pkl` alongside the tensor data. ModelAudit checks the archive structure, inspects embedded pickles, and looks for TorchScript, Python source, scripts, and executables.
 
 ## ExecuTorch Scanner
 
-**File types:** `.pte`, `.pt` (ExecuTorch archives)
+**ID** `executorch` · **Files** `.pte`, `.ptl`, and recognized mobile archives such as `.pt`
 
-This scanner examines PyTorch ExecuTorch model files designed for mobile and edge deployment.
-
-**Key checks:**
-
-- Embedded pickle files within ExecuTorch archives
-- Python code or executables bundled in the archive
-- Suspicious serialization patterns
-- Custom operators that might contain malicious functionality
-- Dangerous metadata or configuration data
-
-**Why it matters:**
-ExecuTorch models package PyTorch models for edge devices but can still contain pickled data and embedded code. Mobile deployment environments are often resource-constrained and may have limited security monitoring, making them attractive targets.
+ModelAudit validates the binary program format. For ZIP-based archives, it checks entry paths and sizes, scans embedded pickles, and flags Python files and executables.
 
 ## GGUF/GGML Scanner
 
-**File types:** `.gguf`, `.ggml`, `.ggmf`, `.ggjt`, `.ggla`, `.ggsa`
+**ID** `gguf` · **Files** `.gguf`, `.ggml`, `.ggmf`, `.ggjt`, `.ggla`, `.ggsa`
 
-This scanner validates GGUF (GPT-Generated Unified Format) and GGML model files commonly used for large language models like LLaMA, Alpaca, and other quantized models.
-
-**Key checks:**
-
-- **Header validation**: Verifies file format integrity and header structure
-- **Metadata security**: Scans JSON metadata for suspicious content and path traversal attempts
-- **Tensor integrity**: Validates tensor dimensions, types, and data alignment
-- **Resource limits**: Enforces security limits to prevent denial-of-service attacks
-- **Compression validation**: Checks for reasonable tensor sizes and prevents decompression bombs
-
-**Why it matters:**
-GGUF/GGML files can contain suspicious metadata or malformed tensors that exhaust resources. The scanner checks file structure, metadata, and configured resource limits.
+ModelAudit checks file headers and looks for unexpected content such as an embedded ZIP archive. For GGUF, it also inspects metadata and chat templates, checks tensor dimensions and types, and verifies that tensor offsets and sizes fit within the file.
 
 ## Joblib Scanner
 
-**File types:** `.joblib`
+**ID** `joblib` · **Files** `.joblib`
 
-This scanner analyzes joblib serialized files, which are commonly used by ML libraries for model persistence.
-
-**Key checks:**
-
-- **Compression bomb detection**: Identifies files with suspicious compression ratios that could cause resource exhaustion
-- **Embedded pickle analysis**: Decompresses and scans embedded pickle content for malicious code
-- **Size limits**: Enforces maximum decompressed size limits to prevent memory exhaustion
-- **Format validation**: Distinguishes between ZIP archives and compressed pickle data
-
-**Why it matters:**
-Joblib files often contain compressed pickle data, inheriting the same security risks as pickle files. Additionally, malicious actors could craft compression bombs that consume excessive memory or CPU resources when loaded. The scanner provides safe decompression with security limits.
+Joblib can compress pickled Python objects. ModelAudit limits the decompressed size and compression ratio, then checks the pickle data for code that could run when you load the model.
 
 ## Skops Scanner
 
-**File types:** `.skops`, `.pkl` (skops format)
+**ID** `skops` · **Files** `.skops` and ZIP archives with a skops schema, including those named `.pkl`
 
-This scanner detects known vulnerabilities in scikit-learn models saved with the skops library.
+ModelAudit checks archive metadata and looks for patterns associated with three vulnerabilities in skops versions before 0.12.0.
 
-**Key checks:**
+- CVE-2025-54412 affects type validation in `OperatorFuncNode`.
+- CVE-2025-54413 allows unsafe attribute access through `MethodNode`.
+- CVE-2025-54886 involves `Card.get_model` falling back to joblib deserialization.
 
-- **CVE-2025-54412**: Remote code execution via malicious sklearn estimator
-- **CVE-2025-54413**: Arbitrary code execution through sklearn.compose.ColumnTransformer
-- **CVE-2025-54886**: Code execution via callable arguments in estimators
-- Version detection for vulnerable skops versions (< 0.12.0)
-- Dangerous sklearn components (Pipeline, ColumnTransformer, FunctionTransformer)
-- Malicious callable arguments in estimator configurations
-
-**Why it matters:**
-Skops versions before 0.12.0 contain multiple critical vulnerabilities allowing remote code execution through specially crafted sklearn estimators. Attackers can embed malicious callables in pipelines, transformers, or estimator parameters that execute when the model is loaded or used.
+Check the version of skops in the environment that will load the file.
 
 ## Flax/JAX Scanner
 
-**File types:** `.msgpack`, `.flax`, `.orbax`, `.jax`
+**ID** `flax_msgpack` · **Files** `.msgpack`, `.flax`, `.orbax`, `.jax`
 
-This scanner analyzes Flax/JAX model files serialized in MessagePack format and other JAX-specific formats.
-
-**Key checks:**
-
-- Suspicious MessagePack structures that could exploit deserializers
-- Embedded code objects or executable content
-- Malformed or oversized data structures that could cause resource exhaustion
-- Potentially dangerous nested objects or recursive structures
-- Unusual data types that might indicate tampering
-
-**Why it matters:**
-Flax models serialized as msgpack files can potentially contain embedded code or malicious data structures. While MessagePack is generally safer than pickle, it can still be exploited through carefully crafted payloads that target specific deserializer vulnerabilities or cause denial-of-service attacks through resource exhaustion.
+For MessagePack checkpoints, ModelAudit validates the structure and array metadata. It checks for excessive nesting, oversized values, and keys or strings that reference code or JAX transformations.
 
 ## JAX Checkpoint Scanner
 
-**File types:** `.ckpt`, `.checkpoint`, `.orbax-checkpoint`, `.pickle` (when in JAX context)
+**ID** `jax_checkpoint` · **Files** `.ckpt`, `.checkpoint`, `.orbax-checkpoint`, JAX `.json` and `.pickle` files, and Orbax directories
 
-This scanner analyzes JAX checkpoint files in various serialization formats, including Orbax checkpoints and JAX-specific pickle files.
-
-**Key checks:**
-
-- Dangerous JAX operations like experimental callbacks (`jax.experimental.host_callback.call`)
-- Custom restore functions in Orbax checkpoint metadata
-- Dangerous pickle opcodes in JAX-serialized files
-- Directory-based checkpoint structure validation
-- Resource limits to prevent denial-of-service attacks
-
-**Why it matters:**
-JAX checkpoints can contain custom restore functions or experimental callbacks that could be exploited. Orbax checkpoints may include metadata with arbitrary restore functions that execute during model loading.
+ModelAudit examines restore functions in Orbax metadata and looks for callbacks such as `jax.experimental.host_callback.call`. It also checks pickle instructions in serialized checkpoints.
 
 ## NumPy Scanner
 
-**File types:** `.npy`, `.npz`
+**ID** `numpy` · **Files** `.npy`, including arrays inside `.npz` archives
 
-This scanner validates NumPy binary array files for integrity issues and potential security risks.
-
-**Key checks:**
-
-- **Array validation**: Checks array dimensions and data types for malicious manipulation
-- **Header integrity**: Validates NumPy file headers and magic numbers
-- **Dangerous data types**: Detects potentially harmful data types like object arrays
-- **Size validation**: Prevents loading of excessively large arrays that could cause memory exhaustion
-- **Dimension limits**: Enforces reasonable limits on array dimensions to prevent DoS attacks
-
-**Why it matters:**
-NumPy object arrays can contain pickled Python objects, and large arrays can exhaust memory. The scanner checks data types, headers, sizes, and dimensions.
+The scanner checks the header, data type, shape, and declared size of each array. Object arrays can contain pickled Python objects, so ModelAudit inspects the embedded pickle data. To include all three checks when you scan an `.npz` archive, use `--scanners zip,numpy,pickle`.
 
 ## OCI Layer Scanner
 
-**File types:** `.manifest` (with `.tar.gz` layer references)
+**ID** `oci_layer` · **Files** `.manifest` with `.tar.gz` layer references
 
-This scanner examines OCI (Open Container Initiative) and Docker manifest files that contain embedded model files in compressed layers.
-
-**Key checks:**
-
-- **Layer extraction**: Safely extracts and scans model files from `.tar.gz` layers
-- **Manifest validation**: Parses JSON and YAML manifest formats
-- **Recursive scanning**: Applies appropriate scanners to model files found within container layers
-- **Path validation**: Prevents directory traversal attacks during layer extraction
-
-**Why it matters:**
-Model files can be hidden inside container layers. The scanner extracts supported layers and applies the relevant file scanners to their contents.
+ModelAudit reads JSON or YAML manifests, checks the paths of files in each referenced layer, and passes supported model files to their format scanners. Check the report for entries that exceeded extraction limits.
 
 ## Manifest Scanner
 
-**File types:** `.json`, `.yaml`, `.yml`, `.xml`, `.toml`, `.config`, etc.
+**ID** `manifest` · **Files** `.cfg`, `.config`, `.ini`, `.json`, `.manifest`, `.metadata`, `.model`, `.toml`, `.xml`, `.yaml`, `.yml`
 
-This scanner analyzes model configuration files and manifests.
-
-**Key checks:**
-
-- Blacklisted model names that might indicate known vulnerable models
-- Suspicious configuration patterns related to:
-  - Network access (URLs, endpoints, webhooks)
-  - File system access (paths, directories, file operations)
-  - Code execution (commands, scripts, shell access)
-  - Credentials (passwords, tokens, secrets)
-- Framework-specific patterns in popular ML library configurations
-
-**Why it matters:**
-Model configuration files can contain settings that lead to insecure behavior, such as downloading content from untrusted sources, accessing sensitive files, or executing commands.
+The scanner checks model names against your blacklist and looks for remote downloads, network calls, credentials in URLs, and weak checksums such as MD5 and SHA-1. It also checks embedded Jinja templates.
 
 ## Text Scanner
 
-**File types:** `.txt`, `.md`, `.markdown`, `.rst`
+**ID** `text` · **Files** `.txt`, `.md`, `.markdown`, `.rst`, `.env`
 
-This scanner analyzes ML-specific text files like vocabulary lists, README files, and model documentation.
-
-**Key checks:**
-
-- Unusually large text files that may indicate data hiding
-- File type identification (vocabulary, labels, documentation)
-- Basic content validation for ML-related text files
-
-**Why it matters:**
-Text files in ML repositories like vocab.txt, labels.txt, and README files should follow expected patterns. Deviations may indicate tampering or hidden data.
+ModelAudit uses the file's role when interpreting a match. For example, a URL in a vocabulary list has a different meaning from a command in a README that downloads and runs a script. The scanner also looks for exposed credentials.
 
 ## Jinja2 Template Scanner
 
-**File types:** `.gguf`, `.json`, `.yaml`, `.yml`, `.jinja`, `.j2`, `.template`
+**ID** `jinja2_template` · **Files** `.gguf`, `.json`, `.yaml`, `.yml`, `.jinja`, `.j2`, `.template`
 
-This scanner detects template injection vulnerabilities in Jinja2 templates embedded in model files and configurations.
-
-**Key checks:**
-
-- Server-side template injection (SSTI) patterns
-- Dangerous Jinja2 filters or functions (e.g., `eval`, `exec`, `import`)
-- Unrestricted variable access that could leak sensitive data
-- Code execution patterns in template expressions
-- CVE-2024-34359 exploitation in GGUF chat templates
-
-**Why it matters:**
-Jinja2 templates in GGUF models, tokenizer configs, and deployment files can execute arbitrary code when processed. CVE-2024-34359 affects llama-cpp-python when loading malicious chat templates. Template injection allows full system compromise.
+A tokenizer or GGUF file can supply the template that formats a chat prompt. ModelAudit checks expressions for attempts to access Python objects, import modules, or run code during rendering. These checks include patterns associated with CVE-2024-34359 in `llama-cpp-python`.
 
 ## Metadata Scanner
 
-**File types:** `README.md`, `MODEL_CARD.md`, `METADATA.md`, model card files
+**ID** `metadata` · **Files** READMEs, model cards such as `MODEL_CARD.md`, and `model-index.yml` or `model-index.yaml`
 
-This scanner analyzes model documentation and metadata files for security concerns.
-
-**Key checks:**
-
-- Embedded credentials or API keys in documentation
-- Suspicious URLs or download links
-- References to malicious code repositories
-- Known vulnerable model versions or components
-- Misleading or deceptive model descriptions
-- Missing or inadequate security disclosures
-
-**Why it matters:**
-Model documentation often contains setup instructions, example code, and configuration that may reference malicious resources or expose sensitive information. Attackers can embed malicious download links or credentials in README files that users may execute without careful review.
+The scanner checks documentation and examples for exposed secrets, including credentials embedded in download URLs.
 
 ## PyTorch Binary Scanner
 
-**File types:** `.bin` (raw PyTorch tensor files)
+**ID** `pytorch_binary` · **Files** raw PyTorch `.bin` files
 
-This scanner examines raw PyTorch binary tensor files that contain serialized weight data. It performs binary content scanning to detect various threats.
-
-**Key checks:**
-
-- Embedded code patterns (imports, function calls, eval/exec)
-- Executable file signatures (Windows PE with DOS stub validation, Linux ELF, macOS Mach-O)
-- Shell script shebangs that might indicate embedded scripts
-- Blacklisted patterns specified in configuration
-- Suspiciously small files that might not be valid tensor data
-- Validation of tensor structure
-- PE file detection with MS-DOS stub signature validation
-
-**Why it matters:**
-While `.bin` files typically contain raw tensor data, attackers could embed malicious code or executables within these files. The scanner performs deep content analysis with PE file detection (including DOS stub validation) to detect such threats.
+Alongside basic tensor structure checks, ModelAudit looks for code, script headers, and patterns you added to the blacklist. It checks executable signatures for Windows PE, Linux ELF, and macOS Mach-O files.
 
 ## ZIP Archive Scanner
 
-**File types:** `.zip`, `.npz`
+**ID** `zip` · **Files** `.zip`, `.npz`, `.mar`
 
-This scanner examines ZIP archives and their contents recursively.
-
-**Key checks:**
-
-- **Directory traversal attacks:** Detects entries with paths containing ".." or absolute paths that could overwrite system files
-- **Zip bombs:** Identifies files with suspicious compression ratios (>100x) that could cause resource exhaustion
-- **Nested archives:** Scans ZIP files within ZIP files up to a configurable depth to prevent infinite recursion attacks
-- **Malicious content:** Each file within the archive is scanned with its appropriate scanner (e.g., pickle files with PickleScanner)
-- **Resource limits:** Enforces maximum number of entries and file sizes to prevent denial-of-service attacks
-
-**Why it matters:**
-ZIP archives can contain traversal paths, nested payloads, or files that exhaust resources on extraction. The scanner checks archive entries and scans their contents within configured limits.
+ModelAudit checks for absolute paths and entries that use `..` to escape the extraction directory. It scans supported files inside nested archives and limits nesting depth, entry count, file sizes, and compression ratios.
 
 ## TAR Scanner
 
-**File types:** `.tar`, `.tar.gz`, `.tgz`, `.tar.bz2`
+**ID** `tar` · **Files** `.tar`, `.tar.gz`, `.tgz`, `.tar.bz2`, `.tbz2`, `.tar.xz`, `.txz`
 
-This scanner examines TAR archives and their contents recursively.
-
-**Key checks:**
-
-- Directory traversal attacks with paths containing ".." or absolute paths
-- Symlink attacks that could point to sensitive system files
-- TAR bombs with excessive file counts or decompression ratios
-- Malicious content within archived files (scans with appropriate scanners)
-- Resource limits to prevent denial-of-service attacks
-
-**Why it matters:**
-TAR archives are commonly used in Linux environments and container images to distribute models. They can contain symlinks that point outside the extraction directory, potentially allowing access to sensitive files. TAR bombs can exhaust system resources during extraction.
+TAR entries can link to files outside the archive. ModelAudit checks paths and link targets, limits the number and size of entries, and scans supported files and nested archives.
 
 ## 7-Zip Scanner
 
-**File types:** `.7z`
+**ID** `sevenzip` · **Files** `.7z`
 
-This scanner examines 7-Zip archives and their contents.
-
-**Key checks:**
-
-- Directory traversal attacks in entry paths
-- Compression bombs with suspicious ratios
-- Encrypted archives that might hide malicious content
-- Nested archives to prevent infinite recursion
-- Resource limits for memory and CPU usage
-- Malicious content within archived files
-
-**Why it matters:**
-7-Zip archives offer high compression ratios, making them attractive for compression bomb attacks. They support encryption, which can hide malicious content from initial inspection. The scanner safely extracts and analyzes 7z files with appropriate security limits.
+ModelAudit checks entry paths and limits extraction to guard against highly compressed or deeply nested archives. If encryption prevents inspection, scan a decrypted copy before relying on the results.
 
 ## Weight Distribution Scanner
 
-**File types:** `.pt`, `.pth`, `.h5`, `.keras`, `.hdf5`, `.pb`, `.onnx`, `.safetensors`
+**ID** `weight_distribution` · **Files** `.pt`, `.pth`, `.h5`, `.keras`, `.hdf5`, `.pb`, and SavedModel directories
 
-This scanner analyzes neural network weight distributions to detect potential backdoors or trojaned models by identifying statistical anomalies.
+The scanner looks for neurons with unusually large weights or weight vectors that differ from others in the same layer. Training can also produce outliers. Compare flagged weights with a trusted checkpoint before drawing conclusions about a possible backdoor.
 
-**Key checks:**
+ModelAudit 0.3.0 uses the following settings by default.
 
-- **Outlier neurons:** Detects output neurons with abnormally high weight magnitudes using Z-score analysis
-- **Dissimilar weight vectors:** Identifies neurons whose weight patterns are significantly different from others in the same layer (using cosine similarity)
-- **Extreme weight values:** Flags neurons containing unusually large individual weight values that deviate from the layer's distribution
-- **Final layer focus:** Prioritizes analysis of classification heads and output layers where backdoors are typically implemented
+| Setting                       | Default | What it controls                                                                               |
+| ----------------------------- | ------- | ---------------------------------------------------------------------------------------------- |
+| `z_score_threshold`           | `3.0`   | How far a neuron's weight magnitude must deviate from the layer average to count as an outlier |
+| `cosine_similarity_threshold` | `0.7`   | How similar a weight vector must be to its closest peer                                        |
+| `weight_magnitude_threshold`  | `3.0`   | Standard deviation threshold for individual weights                                            |
+| `llm_vocab_threshold`         | `10000` | Output count used to identify large vocabulary layers                                          |
+| `enable_llm_checks`           | `false` | Whether to apply stricter checks to likely language models                                     |
 
-**Configuration options:**
-
-- `z_score_threshold`: Controls sensitivity for outlier detection (default: 3.0, higher for LLMs)
-- `cosine_similarity_threshold`: Minimum similarity required between neurons (default: 0.7)
-- `weight_magnitude_threshold`: Threshold for extreme weight detection (default: 3.0 standard deviations)
-- `llm_vocab_threshold`: Vocabulary size threshold to identify LLM models (default: 10,000)
-- `enable_llm_checks`: Whether to perform checks on large language models (default: false)
-
-**Why it matters:**
-Backdoored or trojaned models often contain specific neurons that activate on trigger inputs. These malicious neurons typically have weight patterns that are statistically anomalous compared to benign neurons. By analyzing weight distributions, this scanner can detect models that have been tampered with to include hidden behaviors.
-
-**Special handling for LLMs:**
-Large language models with vocabulary layers (>10,000 outputs) use more conservative thresholds due to their naturally varied weight distributions. LLM checking is disabled by default but can be enabled via configuration.
+Large vocabulary layers naturally vary in weight magnitude. By default, ModelAudit uses a higher threshold for models it identifies as LLMs.
 
 ## SafeTensors Scanner
 
-**File types:** `.safetensors`, `.bin` (when containing SafeTensors data)
+**ID** `safetensors` · **Files** `.safetensors` and `.bin` with a SafeTensors header
 
-This scanner examines SafeTensors format files, which are designed to be a safer alternative to pickle files.
-
-**Key checks:**
-
-- **Header validation**: Verifies SafeTensors format structure and JSON header integrity
-- **Metadata security**: Scans metadata for suspicious content, encoded payloads, and unusually large sections
-- **Tensor validation**: Validates tensor offsets, sizes, and data type consistency
-- **Offset integrity**: Ensures tensor data offsets are contiguous and within file bounds
-
-**Why it matters:**
-SafeTensors files can still contain malformed headers or suspicious metadata. The scanner validates the structure and checks metadata for suspicious patterns.
+ModelAudit validates the JSON header and checks metadata for encoded payloads. It compares each tensor's shape and data type with its byte range, then checks for gaps, overlaps, and offsets outside the file.
 
 ## PaddlePaddle Scanner
 
-**File types:** `.pdmodel`, `.pdiparams`
+**ID** `paddle` · **Files** `.pdmodel`, `.pdiparams`
 
-This scanner examines PaddlePaddle model files, including model definitions and parameter files.
-
-**Key checks:**
-
-- Suspicious operations in model definitions
-- Embedded pickle data within PaddlePaddle files
-- Custom operators that might contain malicious code
-- Dangerous configuration patterns
-- Executable content or embedded scripts
-
-**Why it matters:**
-PaddlePaddle models can contain custom operators and may use pickle serialization internally. Malicious actors could embed harmful code in model definitions or exploit custom operators to execute unauthorized operations.
+The scanner looks for embedded code and suspicious strings in the model definition and parameter file. It records whether the matching file is present. This check requires the `paddlepaddle` package.
 
 ## XGBoost Scanner
 
-**File types:** `.bst`, `.model`, `.json`, `.ubj`
+**ID** `xgboost` · **Files** `.bst`, `.model`, `.json`, `.ubj`
 
-This scanner examines XGBoost model files in binary, JSON, and UBJSON formats.
-
-**Key checks:**
-
-- Suspicious custom objectives or evaluation metrics
-- Embedded code in JSON configurations
-- Malformed model structures
-- Dangerous callback functions
-- Path traversal in external feature maps
-- Pickle-based custom functions in binary models
-
-**Why it matters:**
-XGBoost models can include custom Python functions for objectives, metrics, and callbacks. In binary format, these are often pickled, inheriting pickle security risks. JSON formats can contain embedded code strings or references to malicious external resources.
+ModelAudit checks binary, JSON, and UBJSON model structures. It looks for malformed trees, unusually large parameter values, code in configuration strings, and pickle data disguised as a native binary model.
 
 ## PMML Scanner
 
-**File types:** `.pmml`
+**ID** `pmml` · **Files** `.pmml`
 
-This scanner performs security checks on PMML (Predictive Model Markup Language) files to detect potential XML External Entity (XXE) attacks, malicious scripts, and suspicious external references.
-
-**Key checks:**
-
-- **XXE Attack Prevention**: Detects `<!DOCTYPE`, `<!ENTITY`, `<!ELEMENT`, and `<!ATTLIST` declarations that could enable XML External Entity attacks
-- **Safe XML Parsing**: Uses defusedxml when available for secure XML parsing; warns when using unsafe parsers
-- **Malicious Content Detection**: Scans for suspicious patterns like `<script>`, `eval()`, `exec()`, system commands, and imports
-- **External Resource References**: Identifies suspicious URLs (HTTP, HTTPS, FTP, file://) in model content
-- **PMML Structure Validation**: Validates PMML version and root element structure
-- **Extension Element Analysis**: Performs deep inspection of `<Extension>` elements which can contain arbitrary content
-
-**Security features:**
-
-- **XML Security**: Uses defusedxml library when available to prevent XXE and billion laughs attacks
-- **Content Scanning**: Recursive analysis of all element text content and attributes for malicious patterns
-- **Well-formedness Validation**: Ensures XML structure integrity and UTF-8 encoding compliance
-
-**Why it matters:**
-PMML files can contain XML entity declarations, external references, or scripts in extension elements. The scanner checks for these patterns and validates the XML structure.
+ModelAudit checks Predictive Model Markup Language files for XML declarations such as `<!DOCTYPE>` and `<!ENTITY>` that can enable external entity attacks. It checks for a `<PMML>` root and a version attribute, then looks for scripts, commands, and external references in attributes and element text, including `<Extension>` content.
 
 ## Auto Format Detection
 
-ModelAudit detects file formats from content when extensions are ambiguous, particularly for `.bin` files:
-
-- **Pickle format**: Detected by pickle protocol magic bytes (\x80\x02, \x80\x03, etc.)
-- **SafeTensors format**: Detected by JSON header structure and metadata patterns
-- **ONNX format**: Detected by ONNX protobuf signatures
-- **PyTorch ZIP format**: Detected by ZIP magic bytes (PK headers)
-- **Raw PyTorch tensors**: Default for `.bin` files without other recognizable signatures
-
-**Detection Features:**
-
-- **Magic byte analysis**: Reads file headers to determine actual format regardless of extension
-- **Content-based routing**: Automatically applies the most appropriate scanner based on detected format
-- **Multi-format support**: Handles cases where files might be misnamed or have generic extensions
-- **Fallback handling**: Gracefully handles unknown formats with generic binary scanning
-
-This allows ModelAudit to automatically apply the correct scanner based on the actual file content, not just the extension. When a `.bin` file contains SafeTensors data, the SafeTensors scanner is automatically applied instead of assuming it's a raw binary file.
+A `.bin` file might contain raw tensors, a pickle, a PyTorch ZIP archive, ONNX, or SafeTensors data. ModelAudit uses header bytes and internal structure to distinguish these formats. For example, a file named `weights.bin` with a SafeTensors header can trigger the SafeTensors scanner. If ModelAudit recognizes no other format, it checks the file as raw PyTorch weights.
 
 ## License Checking and Compliance
 
-ModelAudit includes license detection across all file formats to help organizations identify legal obligations before deployment.
+ModelAudit looks for license declarations in file headers, metadata, and license files. It flags terms that may affect deployment, such as AGPL obligations for network services or Creative Commons restrictions on commercial use. It can also flag datasets with no license declaration.
 
-**Key features:**
-
-- **License Detection**: Scans headers, LICENSE files, and metadata for license information
-- **AGPL Warnings**: Alerts about network copyleft obligations
-- **Commercial Restrictions**: Identifies non-commercial licenses
-- **Unlicensed Content**: Flags large datasets without clear licensing
-- **SBOM Generation**: Creates CycloneDX-compliant Software Bill of Materials
-
-**Example warnings:**
-
-```text
-⚠️ AGPL license detected: Component is under AGPL-3.0
-   This may require source code disclosure if used in network services
-
-🚨 Non-commercial license detected: Creative Commons NonCommercial
-   This component cannot be used for commercial purposes
-```
-
-**Generate SBOM:**
+Use `--sbom` to write a CycloneDX software bill of materials with component details, risk scores, and available license and copyright information.
 
 ```bash
 promptfoo scan-model ./models/ --sbom model-sbom.json
 ```
 
-The SBOM includes component information, license metadata, risk scores, and copyright details in CycloneDX format.
-
-**Why it matters:**
-AI/ML projects often combine components with different licenses. AGPL requires source disclosure for network services, non-commercial licenses block commercial use, and unlicensed datasets create legal risks.
+Check the license text for each flagged component against your intended use.
 
 ## Network Communication Detection
 
-ModelAudit checks for network operations that could support data exfiltration or command and control:
-
-**Detection capabilities:**
-
-- **URL patterns**: HTTP(S), FTP, SSH, WebSocket URLs embedded in model data
-- **IP addresses**: Both IPv4 and IPv6 addresses that could indicate hardcoded endpoints
-- **Domain names**: Suspicious domain patterns that might be C&C servers
-- **Network libraries**: Imports of socket, urllib, requests, and 50+ other network libraries
-- **Network functions**: Calls to urlopen, socket.connect, requests.get, and other network operations
-- **C&C patterns**: Known command & control patterns like beacon_url, callback_url, exfil_endpoint
-- **Port numbers**: Common and suspicious port numbers for various protocols
-
-**Why it matters:**
-Malicious models could contain embedded network communication code to:
-
-- Exfiltrate sensitive data from the deployment environment
-- Download additional payloads or updates
-- Establish command & control channels
-- Report telemetry to unauthorized servers
+ModelAudit looks for URLs, IP addresses, ports, network libraries, calls such as `socket.connect` and `requests.get`, and configuration keys such as `callback_url`. A URL alone doesn't tell you whether the model contacts that host. Check where it appears and which code uses it.
 
 ## Secrets Detection
 
-ModelAudit scans for embedded credentials and sensitive information:
-
-**Detection patterns:**
-
-- **API Keys**: AWS, Azure, GCP, OpenAI, and other service API keys
-- **Tokens**: JWT tokens, OAuth tokens, GitHub tokens, etc.
-- **Passwords**: Hardcoded passwords and authentication strings
-- **Private Keys**: SSH keys, SSL certificates, cryptographic keys
-- **Database Credentials**: Connection strings with embedded passwords
-- **Webhook URLs**: Slack, Discord, and other webhook endpoints
-
-**Why it matters:**
-Credentials embedded in models could:
-
-- Expose production infrastructure access
-- Lead to unauthorized cloud resource usage
-- Enable lateral movement in compromised systems
-- Result in data breaches or compliance violations
+ModelAudit looks for API keys, authentication tokens, passwords, private keys, database connection strings, and webhook URLs. Treat reports as sensitive because they can contain the original credential. If you confirm a leak, revoke or rotate the credential and remove it from the artifact.
 
 ## JIT/Script Detection
 
-ModelAudit detects Just-In-Time compilation and script execution patterns:
-
-**Detection capabilities:**
-
-- **TorchScript**: Embedded TorchScript code that could execute arbitrary operations
-- **ONNX Custom Ops**: Custom operators that might contain malicious functionality
-- **TensorFlow Eager Execution**: Dynamic execution patterns in TF models
-- **Compilation Patterns**: eval(), exec(), compile() calls in various contexts
-- **Script Injections**: JavaScript, Python, or shell script injection attempts
-
-**Why it matters:**
-JIT-compiled code can:
-
-- Bypass static analysis security checks
-- Execute arbitrary code at runtime
-- Modify model behavior dynamically
-- Access system resources without detection
+ModelAudit looks for code that runs at inference time, including TorchScript, TensorFlow functions, and custom ONNX operators. It also checks for dynamic compilation and execution through `compile()`, `eval()`, or `exec()`. Review what the flagged code can access in the deployment environment.
 
 ## HuggingFace URL Support
 
-ModelAudit can scan models directly from HuggingFace URLs without manual downloading. When a HuggingFace URL is provided, ModelAudit:
+Pass a Hugging Face repository URL directly to `promptfoo scan-model`. ModelAudit uses `huggingface-hub` to retrieve files for the scan. It accepts `https://huggingface.co/user/model`, `https://hf.co/user/model`, and `hf://user/model`.
 
-1. **Downloads the model**: Uses the `huggingface-hub` library to download all model files to a temporary directory
-2. **Scans all files**: Applies appropriate scanners to each file based on its format (config.json, pytorch_model.bin, model.safetensors, etc.)
-3. **Cleans up**: Automatically removes downloaded files after scanning
-
-**Supported URL formats:**
-
-- `https://huggingface.co/user/model`
-- `https://hf.co/user/model`
-- `hf://user/model`
-
-This feature requires the `huggingface-hub` package to be installed.
+For private repositories, see [Hugging Face authentication](./usage.md#huggingface).

@@ -2,7 +2,7 @@
 title: ModelAudit Advanced Usage
 sidebar_label: Advanced Usage
 sidebar_position: 120
-description: Automate LLM model scanning across cloud providers with remote storage integration, CI/CD workflows, and programmatic controls for advanced security testing
+description: Scan remote models with Promptfoo, configure access to private registries, and use ModelAudit to inspect JSON results or compare findings across SARIF reports.
 keywords:
   [
     modelaudit,
@@ -29,296 +29,157 @@ keywords:
 
 # Advanced Usage
 
-This page covers advanced ModelAudit features including cloud storage integration, CI/CD workflows, and programmatic usage.
+Use `promptfoo scan-model` with a remote URL to fetch and scan a model in one step. To process a report in another tool, choose [JSON](#json-output-format) for individual issues and checks or [SARIF](#sarif-output-format) to compare findings across scans.
 
 ## Authentication and Configuration
 
-ModelAudit uses environment variables for authentication with cloud services and model registries.
+Set credentials in the environment where Promptfoo runs. In CI, use the runner's secret store. Avoid putting tokens in command arguments, which can appear in shell history and process listings.
 
 ### Cloud & Artifact Registry Authentication
 
-Authentication for all remote services is now handled exclusively via environment variables.
+Use credentials with read access to the model files. The settings depend on where you store the model.
 
 #### HuggingFace
 
-- `HF_TOKEN`: Your HuggingFace Hub token for accessing private models.
-
-```bash
-# Authenticate for private models
-export HF_TOKEN=your_token_here
-promptfoo scan-model hf://your-org/private-model
-```
+For private or gated repositories, set `HF_TOKEN` to a Hugging Face token with access to the repository.
 
 #### JFrog Artifactory
 
-- `JFROG_URL`: The base URL of your JFrog Artifactory instance.
-- `JFROG_API_TOKEN` or `JFROG_ACCESS_TOKEN`: Your API or access token.
-
-```bash
-# Authenticate using an API token
-export JFROG_URL="https://your-domain.jfrog.io"
-export JFROG_API_TOKEN="your-api-token"
-promptfoo scan-model "https://your-domain.jfrog.io/artifactory/repo/model.pkl"
-```
+Pass the full Artifactory URL and set `JFROG_API_TOKEN` or `JFROG_ACCESS_TOKEN`. For a custom domain, add the trusted hostname to `MODELAUDIT_JFROG_ALLOWED_HOSTS`. Only list hosts that may receive your credentials.
 
 #### MLflow Model Registry
 
-- `MLFLOW_TRACKING_URI`: The URI of your MLflow tracking server.
-- `MLFLOW_TRACKING_USERNAME` / `MLFLOW_TRACKING_PASSWORD`: Credentials for MLflow authentication.
+Install `modelaudit[mlflow]` and set `MLFLOW_TRACKING_URI`. If your tracking server uses basic authentication, set `MLFLOW_TRACKING_USERNAME` and `MLFLOW_TRACKING_PASSWORD`.
+
+For remote artifacts, allow the underlying storage location. Use a comma-separated list of trusted URI prefixes. A registry identifier such as `models:/MyModel/1` does not identify the storage bucket.
 
 ```bash
-# Authenticate with MLflow
-export MLFLOW_TRACKING_URI="https://your-mlflow-server.com"
-export MLFLOW_TRACKING_USERNAME="your-username"
-export MLFLOW_TRACKING_PASSWORD="your-password"
-promptfoo scan-model models:/model-name/version
+export MLFLOW_TRACKING_URI="https://mlflow.example.com"
+export MODELAUDIT_MLFLOW_ALLOWED_ARTIFACT_URIS="s3://my-bucket/models/"
 ```
 
 #### Amazon S3
 
-- `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_DEFAULT_REGION`: Standard AWS credentials.
-
-```bash
-export AWS_ACCESS_KEY_ID="your-access-key"
-export AWS_SECRET_ACCESS_KEY="your-secret-key"
-export AWS_DEFAULT_REGION="us-east-1"
-promptfoo scan-model s3://my-bucket/model.pkl
-```
+Use the AWS credentials available to the runner. If you use environment variables, set `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and `AWS_DEFAULT_REGION`. Temporary credentials also require `AWS_SESSION_TOKEN`.
 
 #### Google Cloud Storage
 
-- `GOOGLE_APPLICATION_CREDENTIALS`: Path to your service account key file.
+ModelAudit 0.3.0 reads `gs://` URLs anonymously. For a private bucket, download the file with an authenticated Google Cloud CLI first.
 
 ```bash
-export GOOGLE_APPLICATION_CREDENTIALS="/path/to/service-account-key.json"
-promptfoo scan-model gs://my-bucket/model.pt
+gcloud storage cp gs://my-private-bucket/model.pt ./model.pt
+promptfoo scan-model ./model.pt
 ```
 
 #### Cloudflare R2
 
-- `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`: Your R2 credentials.
-- `AWS_ENDPOINT_URL`: The S3-compatible endpoint for your R2 account.
+Set `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` to your R2 credentials. For `r2://` URLs, set `AWS_ENDPOINT_URL` to your account's S3-compatible endpoint.
 
 ```bash
-export AWS_ACCESS_KEY_ID="your-r2-access-key"
-export AWS_SECRET_ACCESS_KEY="your-r2-secret-key"
 export AWS_ENDPOINT_URL="https://your-account.r2.cloudflarestorage.com"
-promptfoo scan-model r2://my-bucket/model.safetensors
 ```
 
 ### Migration from Deprecated Flags
 
-The following CLI flags have been **removed** and replaced by environment variables. Attempting to use them will result in an error.
+Promptfoo rejects these flags. Update scripts that still pass them.
 
-| Removed Flag           | Replacement Environment Variable     |
-| ---------------------- | ------------------------------------ |
-| `--jfrog-api-token`    | `JFROG_API_TOKEN`                    |
-| `--jfrog-access-token` | `JFROG_ACCESS_TOKEN`                 |
-| `--registry-uri`       | `JFROG_URL` or `MLFLOW_TRACKING_URI` |
-
-**Why the change?** Using environment variables is more secure than passing secrets as CLI flags, as it prevents them from being exposed in shell history or process lists. This aligns with industry best practices for managing credentials.
+| Removed flag           | Replacement                                                                      |
+| ---------------------- | -------------------------------------------------------------------------------- |
+| `--jfrog-api-token`    | Set `JFROG_API_TOKEN`                                                            |
+| `--jfrog-access-token` | Set `JFROG_ACCESS_TOKEN`                                                         |
+| `--registry-uri`       | Set `MLFLOW_TRACKING_URI` for MLflow or pass the full JFrog URL as the scan path |
 
 ## Remote Model Scanning
 
-ModelAudit can scan models directly from remote sources without manual downloading.
+Remote scans can download large files. Keep enough space for the model and any files the scanner extracts.
 
 ### HuggingFace
 
-Scan public or private models from the HuggingFace Hub.
+Use `--no-write --dry-run` to preview a Hugging Face download. Omit both flags to scan the model and save the results in Promptfoo. Local files can still be scanned with `--dry-run`.
 
 ```bash
-# Public model
-promptfoo scan-model https://huggingface.co/bert-base-uncased
-
-# Private model (requires HF_TOKEN to be set)
-promptfoo scan-model hf://your-org/private-model
+promptfoo scan-model hf://microsoft/resnet-50 --no-write --dry-run
+promptfoo scan-model hf://microsoft/resnet-50
+promptfoo scan-model https://huggingface.co/your-org/private-model
 ```
 
 ### Cloud Storage (S3, GCS, R2)
 
-Scan models stored in cloud buckets. See the [Authentication](#authentication-and-configuration) section for setup.
-
 ```bash
-# Scan from S3
 promptfoo scan-model s3://my-bucket/model.pkl
-
-# Scan from Google Cloud Storage
-promptfoo scan-model gs://my-bucket/model.pt
-
-# Scan from Cloudflare R2
+promptfoo scan-model gs://my-public-bucket/model.pt
 promptfoo scan-model r2://my-bucket/model.safetensors
 ```
 
 ### Model Registries (MLflow, JFrog)
 
-Scan models from MLflow or JFrog Artifactory. See the [Authentication](#authentication-and-configuration) section for setup.
-
 ```bash
-# Scan from MLflow
-promptfoo scan-model models:/MyModel/Latest
-
-# Scan from JFrog Artifactory
-promptfoo scan-model "https://your-domain.jfrog.io/artifactory/models/model.pkl"
+promptfoo scan-model models:/MyModel/1
+promptfoo scan-model https://company.jfrog.io/artifactory/models/model.pkl
 ```
 
 ### DVC Integration
 
-ModelAudit automatically resolves DVC pointer files:
+Make sure the files listed in the DVC pointer are present locally. ModelAudit reports incomplete coverage if it can't resolve the outputs.
 
 ```bash
-# Scans the actual model file referenced by the .dvc file
+dvc pull model.pkl.dvc
 promptfoo scan-model model.pkl.dvc
 ```
 
 ## Configuration Options
 
-ModelAudit's behavior can be customized through command-line options. While configuration files are not currently supported, you can achieve similar results using CLI flags:
+Start with the default scanners. To investigate a specific file type, list the scanner IDs and pass the ones you need to `--scanners`. You can separate IDs with commas or repeat the flag.
 
 ```bash
-# Set blacklist patterns
-promptfoo scan-model models/ \
-  --blacklist "deepseek" \
-  --blacklist "qwen" \
-  --blacklist "unsafe_model"
-
-# Set resource limits
-promptfoo scan-model models/ \
-  --max-size 1GB \
-  --timeout 600
-
-# Combine multiple options
-promptfoo scan-model models/ \
-  --blacklist "suspicious_pattern" \
-  --max-size 1GB \
-  --timeout 600 \
-  --verbose
-
-# Enable strict mode for enhanced security validation
-promptfoo scan-model model.pkl --strict
-
-# Discover available scanner IDs and class names
 promptfoo scan-model --list-scanners
-
-# Run only selected scanners by ID
 promptfoo scan-model models/ --scanners pickle,tf_savedmodel
-
-# Repeat scanner-selection flags when that is clearer in scripts
 promptfoo scan-model models/ --scanners pickle --scanners tf_savedmodel
-
-# Exclude a scanner from the default scanner set
-promptfoo scan-model models/ --exclude-scanner weight_distribution
-
-# Strict mode with additional output options
-promptfoo scan-model models/ \
-  --strict \
-  --no-write \
-  --format sarif \
-  --output security-scan.sarif
 ```
 
-Use `--scanners` for focused triage scans. Use `--exclude-scanner` when the default scanner set is right except for a noisy or irrelevant scanner.
+To skip weight distribution analysis, exclude that scanner from the default set.
+
+```bash
+promptfoo scan-model models/ --exclude-scanner weight_distribution
+```
+
+To limit a scan to 1 GB and ten minutes, set both limits on the same command.
+
+```bash
+promptfoo scan-model models/ --max-size 1GB --timeout 600
+```
+
+To flag specific model names, repeat `--blacklist` for each pattern. See [all scan options](./index.md#options) for strict mode and reporting flags.
+
+```bash
+promptfoo scan-model models/ --blacklist unsafe_model --blacklist unreviewed
+```
 
 ### Sharing Results
 
-When connected to promptfoo Cloud, model audit results are automatically shared by default. This provides a web-based interface to view, analyze, and collaborate on scan results.
+When Promptfoo Cloud is enabled, Promptfoo shares saved scans by default. Reports can include file paths, excerpts, and credentials found in the model. Use `--no-share` to keep a report local or set `PROMPTFOO_DISABLE_SHARING=true` to disable sharing across scans.
 
 ```bash
-# Results are automatically shared when cloud is enabled
-promptfoo scan-model models/
-
-# Explicitly enable sharing
-promptfoo scan-model models/ --share
-
-# Disable sharing for this scan
 promptfoo scan-model models/ --no-share
-
-# Disable sharing globally via environment variable
-export PROMPTFOO_DISABLE_SHARING=true
-promptfoo scan-model models/
 ```
+
+Use `--share` to request a link when you have configured Promptfoo Cloud or a custom sharing server.
 
 ## CI/CD Integration
 
+Run the scan before deployment and save the report even if the command fails. Check the [exit code](./ci-cd.md#exit-codes) and the report for findings and gaps in coverage.
+
 ### GitHub Actions
 
-```yaml
-# .github/workflows/model-security.yml
-name: Model Security Scan
-
-on:
-  push:
-    paths:
-      - 'models/**'
-      - '**.pkl'
-      - '**.h5'
-      - '**.pb'
-      - '**.pt'
-      - '**.pth'
-
-jobs:
-  scan:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
-      - name: Install dependencies
-        run: |
-          npm install -g promptfoo
-          pip install modelaudit[all]
-
-      - name: Scan models
-        run: promptfoo scan-model models/ --no-write --format sarif --output model-scan.sarif
-
-      - name: Upload SARIF to GitHub Advanced Security
-        uses: github/codeql-action/upload-sarif@v3
-        if: always()
-        with:
-          sarif_file: model-scan.sarif
-          category: model-security
-
-      - name: Upload scan results as artifact
-        uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: model-scan-results
-          path: model-scan.sarif
-```
+[Scan changed model files](./ci-cd.md#scan-changed-model-files) to review a pull request. For a model split across multiple files, scan the whole directory so ModelAudit can inspect the shards together.
 
 ### GitLab CI
 
-```yaml
-# .gitlab-ci.yml
-model_security_scan:
-  stage: test
-  image: python:3.12
-  script:
-    - pip install modelaudit[all]
-    - npm install -g promptfoo
-    - |
-      scan_status=0
-      promptfoo scan-model models/ --format json --output scan-results.json || scan_status=$?
-      if [ "$scan_status" -gt 1 ]; then exit "$scan_status"; fi
-    - jq -e '[.issues[]? | select(.severity == "critical")] | length == 0' scan-results.json
-  artifacts:
-    paths:
-      - scan-results.json
-    when: always
-  only:
-    changes:
-      - models/**
-      - '**/*.pkl'
-      - '**/*.h5'
-      - '**/*.pb'
-      - '**/*.pt'
-      - '**/*.pth'
-```
+The [GitLab CI job](./ci-cd.md#gitlab-ci) scans `models/` when a file in that directory changes and keeps the JSON report as a job artifact.
 
 ### Pre-commit Hook
+
+Install both CLIs on your machine. This local hook passes staged model paths to Promptfoo and skips saving the results.
 
 ```yaml
 # .pre-commit-config.yaml
@@ -327,7 +188,7 @@ repos:
     hooks:
       - id: modelaudit
         name: ModelAudit
-        entry: promptfoo scan-model
+        entry: promptfoo scan-model --no-write
         language: system
         files: '\.(pkl|h5|pb|pt|pth|keras|hdf5|json|yaml|yml|zip|onnx|safetensors|bin|tflite|msgpack|pmml|joblib|npy|gguf|ggml)$'
         pass_filenames: true
@@ -335,334 +196,143 @@ repos:
 
 ## Programmatic Usage
 
-You can use ModelAudit programmatically in your Python code:
+Use the Python API to scan a local file or directory. This example prints each finding and exits with the same status ModelAudit would return for the report.
 
 ```python
-from modelaudit.core import scan_model_directory_or_file
+from modelaudit import scan_model_directory_or_file
+from modelaudit.core_results import determine_exit_code
 
-# Scan a single model
-results = scan_model_directory_or_file("path/to/model.pkl")
+report = scan_model_directory_or_file("model.pkl", timeout=600)
 
-# Scan a HuggingFace model URL
-results = scan_model_directory_or_file("https://huggingface.co/bert-base-uncased")
+for issue in report.issues:
+    print(issue.severity.value, issue.location, issue.message)
 
-# Check for issues
-if results["issues"]:
-    print(f"Found {len(results['issues'])} issues:")
-    for issue in results["issues"]:
-        print(f"- {issue['severity'].upper()}: {issue['message']}")
-else:
-    print("No issues found!")
-
-# Scan with custom configuration
-config = {
-    "blacklist_patterns": ["unsafe_model", "malicious_net"],
-    "max_file_size": 1073741824,  # 1GB
-    "timeout": 600  # 10 minutes
-}
-
-results = scan_model_directory_or_file("path/to/models/", **config)
+raise SystemExit(determine_exit_code(report))
 ```
 
 ## JSON Output Format
 
-When using `--format json`, ModelAudit outputs structured results:
+Write a JSON report to inspect findings in a script.
 
 ```bash
-promptfoo scan-model model.pkl --format json --output results.json
+promptfoo scan-model model.pkl --no-write --format json --output results.json
 ```
 
-Use the [ModelAudit JSON Schema](/schemas/modelaudit/modelaudit-scan-result.schema.json) and [example result](/examples/modelaudit/modelaudit-scan-result.example.json) to validate `--format json` output.
+Count findings in `issues`. The `checks` array records what the scanner tested. A failed check can describe the same event as an issue, so adding the two counts can double-count findings.
 
-The result includes scan statistics, scanned assets, file metadata, `issues`, and `checks`. Treat `issues` as findings. `checks` records performed checks and may include a failed check for the same finding, so do not count both arrays as separate findings.
+Check `files_scanned` and `has_errors` alongside the exit code. A report can have `success: true` and still contain critical findings. The [JSON schema](/schemas/modelaudit/modelaudit-scan-result.schema.json) and [example report](/examples/modelaudit/modelaudit-scan-result.example.json) show which fields are optional. Allow for scanner-specific fields in `details` and `file_metadata`.
 
-Consumers should tolerate omitted optional fields and new scanner-specific fields, especially within `details` and `file_metadata`.
-
-Use the standalone ModelAudit CLI to export the installed version's scanner catalog when you need the current scanner IDs and dependency metadata:
-
-```bash
-modelaudit scan --list-scanners --format json
-```
+To list the scanner IDs and dependencies in your installation, run `promptfoo scan-model --list-scanners --format json`.
 
 ## SARIF Output Format
 
-ModelAudit supports SARIF (Static Analysis Results Interchange Format) 2.1.0 output for security tools and CI/CD pipelines:
+Use `--no-write --format sarif` to get a SARIF 2.1.0 report. Without `--no-write`, Promptfoo saves the scan to its database and writes JSON to the output file.
 
 ```bash
-# Output SARIF to stdout
-promptfoo scan-model model.pkl --no-write --format sarif
-
-# Save SARIF to file
-promptfoo scan-model model.pkl --no-write --format sarif --output results.sarif
-
-# Scan multiple models with SARIF output
-promptfoo scan-model models/ --no-write --format sarif --output scan-results.sarif
+promptfoo scan-model models/ --no-write --format sarif --output previous.sarif
 ```
 
-With ModelAudit 0.3.0 or later, compare a new scan against a trusted local SARIF report from an earlier scan of the same paths:
+With ModelAudit 0.3.0 or later, repeat the scan with `--sarif-baseline` to see which findings changed. Keep the paths and scanner options consistent. Moving a file can make an existing finding appear new.
 
 ```bash
 promptfoo scan-model models/ --no-write --format sarif \
-  --sarif-baseline scan-results.sarif --output current.sarif
+  --sarif-baseline previous.sarif --output current.sarif
 ```
 
-Keep both reports outside the scanned directory. The baseline must contain one ModelAudit SARIF 2.1.0 run and be at most 16 MiB. Each current finding gets a `baselineState` of `new`, `updated`, or `unchanged`. Comparison preserves all findings and the scan exit code. A missing finding does not establish that the issue was resolved.
+Use a trusted local ModelAudit report with one run, no larger than 16 MiB. Keep both reports outside the scanned directory. An invalid baseline stops the scan with exit code `2`.
 
 ### SARIF Structure
 
-The SARIF output includes:
-
-- **Rules**: Unique security patterns detected (e.g., pickle issues, dangerous imports)
-- **Results**: Individual findings with severity levels, locations, and fingerprints
-- **Artifacts**: Information about scanned files including hashes
-- **Tool Information**: ModelAudit version and capabilities
-- **Invocation Details**: Command-line arguments and scan statistics
-
-Example SARIF output structure:
+Each entry in `runs[0].results` describes a finding. Match its `ruleId` to a rule in `runs[0].tool.driver.rules`. For example, here are selected fields from a second scan of a pickle file.
 
 ```json
 {
-  "$schema": "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/main/sarif-2.1/schema/sarif-schema-2.1.0.json",
-  "version": "2.1.0",
-  "runs": [
-    {
-      "tool": {
-        "driver": {
-          "name": "ModelAudit",
-          "version": "0.2.3",
-          "rules": [
-            {
-              "id": "MA-PICKLE-ISSUE",
-              "name": "Pickle Security Issue",
-              "defaultConfiguration": {
-                "level": "error",
-                "rank": 90.0
-              }
-            }
-          ]
-        }
-      },
-      "results": [
-        {
-          "ruleId": "MA-PICKLE-ISSUE",
-          "level": "error",
-          "message": {
-            "text": "Suspicious module reference found: os.system"
-          },
-          "locations": [
-            {
-              "physicalLocation": {
-                "artifactLocation": {
-                  "uri": "model.pkl"
-                }
-              }
-            }
-          ]
-        }
-      ]
-    }
-  ]
+  "ruleId": "S104",
+  "level": "error",
+  "message": { "text": "Found dangerous global reference: builtins.eval" },
+  "baselineState": "unchanged"
 }
 ```
 
+| `baselineState` | How to read it                                         |
+| --------------- | ------------------------------------------------------ |
+| `new`           | ModelAudit couldn't match the finding to the baseline. |
+| `updated`       | The finding matched, but details changed.              |
+| `unchanged`     | The same finding appeared in both scans.               |
+
+A scan with only unchanged critical findings still exits with `1`. If a finding disappears, check that the new scan covered the same files before treating it as resolved. ModelAudit records coverage in `runs[0].invocations[0].properties`.
+
 ### Severity Mapping
 
-ModelAudit severities are mapped to SARIF levels:
-
-- `CRITICAL` → `error`
-- `WARNING` → `warning`
-- `INFO` → `note`
-- `DEBUG` → `none`
+| ModelAudit severity | SARIF level |
+| ------------------- | ----------- |
+| `critical`          | `error`     |
+| `warning`           | `warning`   |
+| `info`              | `note`      |
+| `debug`             | `none`      |
 
 ### Integration with Security Tools
 
-SARIF output enables integration with:
-
 #### GitHub Advanced Security
 
-```yaml
-# .github/workflows/security.yml
-- name: Scan models
-  id: scan
-  continue-on-error: true
-  run: promptfoo scan-model models/ --no-write --format sarif --output model-scan.sarif
-
-- name: Upload SARIF to GitHub
-  if: always()
-  uses: github/codeql-action/upload-sarif@v3
-  with:
-    sarif_file: model-scan.sarif
-    category: model-security
-
-- name: Fail if scan found issues or errors
-  if: steps.scan.outcome == 'failure'
-  run: exit 1
-```
+Use the [GitHub Actions SARIF workflow](./ci-cd.md#upload-to-github-advanced-security) to upload results even when the scan finds issues.
 
 #### Azure DevOps
 
-```yaml
-# azure-pipelines.yml
-- script: |
-    promptfoo scan-model models/ --no-write --format sarif --output $(Build.ArtifactStagingDirectory)/model-scan.sarif
-  displayName: 'Scan models'
+Save the report in the staging directory and publish it as a pipeline artifact so reviewers can download it after a failed scan.
 
-- task: PublishSecurityAnalysisLogs@3
-  inputs:
-    ArtifactName: 'CodeAnalysisLogs'
-    ArtifactType: 'Container'
-    AllTools: false
-    ToolLogsNotFoundAction: 'Standard'
+```yaml
+- script: |
+    promptfoo scan-model models/ --no-write --format sarif \
+      --output "$(Build.ArtifactStagingDirectory)/model-scan.sarif"
+  displayName: Scan models
+
+- publish: $(Build.ArtifactStagingDirectory)/model-scan.sarif
+  artifact: model-scan
+  condition: succeededOrFailed()
 ```
 
 #### VS Code SARIF Viewer
 
-```bash
-# Generate SARIF for local viewing
-promptfoo scan-model . --no-write --format sarif --output scan.sarif
+Install the SARIF Viewer extension, then open the report in VS Code.
 
-# Open in VS Code with SARIF Viewer extension
-code scan.sarif
+```bash
+code current.sarif
 ```
 
 #### Static Analysis Platforms
 
-SARIF output is compatible with:
-
-- SonarQube/SonarCloud (via import)
-- Fortify
-- Checkmarx
-- CodeQL
-- Snyk
-- And many other SARIF-compatible tools
+If your platform accepts SARIF 2.1.0, import the report and check that file locations resolve against the same checkout you scanned.
 
 ## Software Bill of Materials (SBOM)
 
-Generate CycloneDX-compliant SBOMs with license information:
+Use `--sbom` to write a CycloneDX inventory alongside the scan report. It can include file sizes, license metadata, and hashes you can compare against the files you plan to deploy.
 
 ```bash
-promptfoo scan-model models/ --sbom model-sbom.json
+promptfoo scan-model models/ --no-write --format json \
+  --output results.json --sbom model-sbom.json
 ```
-
-The SBOM includes:
-
-- Component information (files, types, sizes, checksums)
-- License metadata (detected licenses, copyright holders)
-- Risk scoring based on scan findings
-- Model/dataset classification
 
 ## Troubleshooting
 
 ### Common Issues
 
-1. **Missing Dependencies**
-
-   ```
-   Error: h5py not installed, cannot scan Keras H5 files
-   ```
-
-   Solution: Install the required dependencies:
-
-   ```bash
-   pip install h5py tensorflow
-   ```
-
-2. **Timeout Errors**
-
-   ```
-   Error: Scan timeout after 300 seconds
-   ```
-
-   Solution: Increase the timeout:
-
-   ```bash
-   promptfoo scan-model model.pkl --timeout 7200  # 2 hours for very large models
-   ```
-
-3. **File Size Limits**
-
-   ```
-   Warning: File too large to scan
-   ```
-
-   Solution: Increase the maximum file size:
-
-   ```bash
-   promptfoo scan-model model.pkl --max-size 3GB
-   ```
-
-4. **Unknown Format**
-
-   ```
-   Warning: Unknown or unhandled format
-   ```
-
-   Solution: Ensure the file is in a supported format.
+| Symptom                               | What to check                                                                                                                                   |
+| ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| A scanner can't load                  | Run `modelaudit doctor --show-failed` in the same environment as Promptfoo. For Keras HDF5 files, install `modelaudit[h5]`.                     |
+| The scan times out                    | Check which file stalled with `--verbose`. If the model needs more than five minutes, try `--timeout 600`.                                      |
+| A file exceeds the size limit         | Check the file size and the total size of the scan. In ModelAudit 0.3.0, `--max-size 3GB` sets both limits.                                     |
+| ModelAudit doesn't recognize the file | Check the [supported formats](./scanners.md) and confirm you have the model itself. A Git LFS pointer can have the same extension as the model. |
 
 ## Extending ModelAudit
 
 ### Creating Custom Scanners
 
-You can create custom scanners by extending the `BaseScanner` class:
+Add a scanner to the ModelAudit Python package if you need to inspect a format it doesn't recognize. Promptfoo runs the scanners registered in the installed package.
 
-```python
-from modelaudit.scanners.base import BaseScanner, ScanResult, IssueSeverity
+1. Subclass `BaseScanner` in `modelaudit/scanners/`. Check the file's signature in `can_handle()` so a shared extension doesn't send unrelated files to your parser.
+2. Run the base class's path and size checks before parsing. Use `result.add_check()` to record what you tested and why a failure matters.
+3. Register the scanner and its dependencies in `modelaudit/scanner_registry_metadata.py`. Test clean, suspicious, and malformed files, including files that share an extension with another format.
+4. Install your modified package and check that `promptfoo scan-model --list-scanners` shows your scanner ID.
 
-class CustomModelScanner(BaseScanner):
-    """Scanner for custom model format"""
-    name = "custom_format"
-    description = "Scans custom model format for security issues"
-    supported_extensions = [".custom", ".mymodel"]
-
-    @classmethod
-    def can_handle(cls, path: str) -> bool:
-        """Check if this scanner can handle the given path"""
-        return path.endswith(tuple(cls.supported_extensions))
-
-    def scan(self, path: str) -> ScanResult:
-        """Scan the model file for security issues"""
-        result = self._create_result()
-        scan_success = True
-
-        try:
-            # Your custom scanning logic here
-            with open(path, 'rb') as f:
-                content = f.read()
-
-            if b'malicious_pattern' in content:
-                result.add_issue(
-                    "Suspicious pattern found",
-                    severity=IssueSeverity.WARNING,
-                    location=path,
-                    details={"pattern": "malicious_pattern"}
-                )
-
-        except Exception as e:
-            result.add_issue(
-                f"Error scanning file: {str(e)}",
-                severity=IssueSeverity.CRITICAL,
-                location=path,
-                details={"exception": str(e)}
-            )
-            scan_success = False
-
-        result.finish(success=scan_success)
-        return result
-```
-
-To integrate your custom scanner, add it to the scanner registry in `modelaudit/scanners/__init__.py`:
-
-```python
-# In modelaudit/scanners/__init__.py
-from .custom_scanner import CustomModelScanner
-
-# Add to the registry
-registry.register(
-    "custom_format",
-    lambda: CustomModelScanner,
-    description="Custom model format scanner",
-    module="modelaudit.scanners.custom_scanner"
-)
-```
-
-Custom scanners require integration into the ModelAudit package structure and cannot be dynamically registered at runtime. For production use, consider contributing your scanner to the ModelAudit project.
+See the [ModelAudit scanner quickstart](https://github.com/promptfoo/modelaudit/blob/v0.3.0/docs/agents/new-scanner-quickstart.md) for a Python example and registration details.
