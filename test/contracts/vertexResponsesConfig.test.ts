@@ -16,6 +16,7 @@ describe('portable OpenAI Responses on Google Cloud contracts', () => {
   it.each([
     [{ id: 'vertex:responses', config: { model: 'gpt-6-luna', projectId: 'p' } }, true],
     [{ id: 'vertex:gpt-6-luna' }, true],
+    [{ id: 'vertex:gpt-6.3-astra' }, true],
     [{ id: 'vertex:gpt-6.2-sol', config: { model: 'gpt-6.2-sol', projectId: 'p' } }, true],
     [
       {
@@ -100,6 +101,7 @@ describe('portable OpenAI Responses on Google Cloud contracts', () => {
     'vertex:responses:a b',
     'vertex:gemini-4-argon',
     'vertex:gpt-6-luna-preview',
+    'vertex:gpt-6.3-astra-healthcare',
     'vertex:chat:gpt-6-luna',
     'google:responses:model',
     'openai:responses:model',

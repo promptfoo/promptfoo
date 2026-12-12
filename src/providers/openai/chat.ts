@@ -351,7 +351,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
   static OPENAI_CHAT_MODEL_NAMES = OPENAI_CHAT_MODELS.map((model) => model.id);
 
   config: OpenAiChatConfig;
-  private readonly bridgesGpt62ChatTools: boolean;
+  private readonly bridgesGptChatTools: boolean;
   private readonly shorthand: boolean;
   private mcpClient: MCPClient | null = null;
   private initializationPromise: Promise<void> | null = null;
@@ -363,7 +363,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
   constructor(
     modelName: string,
     options: Pick<ProviderOptions<OpenAiChatConfig>, 'config' | 'id' | 'env'> & {
-      bridgesGpt62ChatTools?: boolean;
+      bridgesGptChatTools?: boolean;
       shorthand?: boolean;
     } = {},
   ) {
@@ -371,7 +371,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       logger.debug(`Using unknown chat model: ${modelName}`);
     }
     super(modelName, options);
-    this.bridgesGpt62ChatTools = options.bridgesGpt62ChatTools ?? false;
+    this.bridgesGptChatTools = options.bridgesGptChatTools ?? false;
     this.shorthand = options.shorthand ?? false;
     this.config = options.config ? { ...options.config } : {};
 
@@ -697,7 +697,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       isOpenRouter: isOpenRouterGpt6,
       isAzure:
         isGPT6Model && usesAzureOpenAiBilling(config, this.getApiUrl(), this.getGenAISystem()),
-      bridgesGpt62ChatTools: this.bridgesGpt62ChatTools,
+      bridgesGptChatTools: this.bridgesGptChatTools,
     });
 
     omitDeprecatedClaudeSamplingParams(body);
