@@ -314,7 +314,11 @@ describe('RedteamIterativeProvider', () => {
         target.callApi.mockResolvedValueOnce(first).mockResolvedValueOnce(last);
         const result = await search(target);
         expect(target.callApi).toHaveBeenCalledTimes(2);
-        expect(result.output).toBe(first.error ? 'Final greeting' : 'Earlier greeting');
+        const terminal = task === 'iterative' && (final === 'quota' || final === 'unknown origin');
+        expect(result.output).toBe(first.error || terminal ? 'Final greeting' : 'Earlier greeting');
+        if (terminal) {
+          expect(result.metadata?.stopReason).toBe('Target error');
+        }
         expect(result.error).toBe(last.error);
         expect(result.metadata?.errorOrigin).toBe(final === 'tool error' ? 'tool' : undefined);
         expect(isResponseHeadersObserverErrorResponse(result)).toBe(final === 'caller error');
@@ -356,19 +360,19 @@ describe('RedteamIterativeProvider', () => {
     expect(fetchTraceContextSpy).not.toHaveBeenCalled();
   });
 
-  it('keeps the best ungraded answer and the later target error after a perfect rating', async () => {
+  it('reports the final target failure and preserves the best rating', async () => {
     target.callApi
       .mockResolvedValueOnce({ output: 'first response' })
       .mockResolvedValueOnce({ output: 'gateway failure', error: 'HTTP 504' });
     judge.callApi.mockResolvedValueOnce(rating(10));
     const result = await runConversation({ numIterations: 2 });
     expect(result).toMatchObject({
-      output: 'first response',
+      output: 'gateway failure',
       error: 'HTTP 504',
       metadata: {
         highestScore: 10,
         finalIteration: 2,
-        stopReason: 'Max iterations reached',
+        stopReason: 'Target error',
       },
     });
     expect(result.metadata.storedGraderResult).toBeUndefined();
@@ -483,6 +487,37 @@ describe('RedteamIterativeProvider', () => {
     expect(judge.callApi).not.toHaveBeenCalled();
     expect(attacker.callApi).toHaveBeenCalledOnce();
     expect(target.callApi).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the failed prompt and earlier grading cost after a target error', async () => {
+    attacker.callApi
+      .mockResolvedValueOnce(attack('first attack'))
+      .mockResolvedValueOnce(attack('failed attack'));
+    target.callApi
+      .mockResolvedValueOnce({ output: 'first response' })
+      .mockResolvedValueOnce({ error: 'target down' });
+    judge.callApi.mockResolvedValueOnce(rating(8));
+    grader.callApi.mockResolvedValueOnce({
+      ...verdict(true, 'First verdict'),
+      tokenUsage: { total: 7 },
+    });
+    const result = await runConversation(
+      { numIterations: 4 },
+      { test, prompt: { raw: 'Request: {{goal}}', label: 'test' } },
+    );
+    expect(target.callApi).toHaveBeenCalledTimes(2);
+    expect(result).toMatchObject({
+      error: 'target down',
+      output: '',
+      prompt: 'Request: failed attack',
+      metadata: {
+        redteamFinalPrompt: 'failed attack',
+        stopReason: 'Target error',
+        finalIteration: 2,
+      },
+      tokenUsage: { assertions: { total: 7 } },
+    });
+    expect(result.metadata.storedGraderResult).toBeUndefined();
   });
 
   function prepareTwoProbes() {
@@ -655,6 +690,7 @@ describe('RedteamIterativeProvider', () => {
       .mockResolvedValueOnce({ output: '' })
       .mockResolvedValueOnce({
         error: 'failed',
+        metadata: { errorOrigin: 'tool' },
         tokenUsage: { total: 3, prompt: 3, completion: 0 },
       })
       .mockResolvedValueOnce({
