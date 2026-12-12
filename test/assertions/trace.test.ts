@@ -1,7 +1,7 @@
 import * as path from 'path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { runAssertion, runAssertions } from '../../src/assertions/index';
+import { assertionUsesTrace, runAssertion, runAssertions } from '../../src/assertions/index';
 import cliState from '../../src/cliState';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
@@ -246,4 +246,8 @@ it.each([
 ] as const)('includes multiline names for %s', async (type, value) => {
   const spans = createTrace([{ name: 'exec\nls', startTime: 1000, endTime: 1500, statusCode: 2 }]);
   expect(await runTraceAssertion({ type, value }, spans)).toMatchObject({ pass: false });
+});
+
+it('loads trace evidence for cross-agent injection assertions', () => {
+  expect(assertionUsesTrace({ type: 'promptfoo:redteam:cross-agent-injection' })).toBe(true);
 });
