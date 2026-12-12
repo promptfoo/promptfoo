@@ -18,6 +18,7 @@ import { loadTransformModule } from '../transformUtils';
 import { createTransformResponse } from './transforms';
 import {
   A2AAgentCardSchema,
+  A2AMessagePartsSchema,
   A2AMessageSchema,
   A2AProviderConfigSchema,
   A2AStreamResponseSchema,
@@ -85,6 +86,7 @@ const MEDIA_STRATEGY_DEFAULTS = {
 type MediaStrategyId = keyof typeof MEDIA_STRATEGY_DEFAULTS;
 
 interface A2AEndpoint {
+  operationPrefix: string;
   protocolVersion: string;
   streaming: boolean;
   tenant?: string;
@@ -164,7 +166,10 @@ function textFromPart(part: unknown): string[] {
 }
 
 function textFromMessage(message?: A2AMessage): string[] {
-  return message?.parts?.flatMap(textFromPart) ?? [];
+  const parts =
+    message?.parts ??
+    (Array.isArray(message?.content) ? A2AMessagePartsSchema.parse(message.content) : []);
+  return parts.flatMap(textFromPart);
 }
 
 function isAgentMessage(message?: A2AMessage): boolean {
@@ -243,8 +248,8 @@ function canUseCardUrl(card: A2AAgentCard): boolean {
   return preferredTransport === HTTP_JSON_BINDING;
 }
 
-function usesLegacyMessageShape(protocolVersion: string): boolean {
-  return protocolVersion.startsWith('0.3');
+function isLegacyRest(protocolVersion: string): boolean {
+  return /^0\.3(?:\.|$)/.test(protocolVersion);
 }
 
 function getTestMetadata(context?: CallApiContextParams): Record<string, unknown> {
@@ -315,17 +320,13 @@ function getMediaVarName(
 
 function getDefaultTextPart(
   prompt: string,
-  protocolVersion: string,
   contextVars: Record<string, unknown>,
   mediaValue?: string,
 ): A2APart | undefined {
   const text =
     getContextVar(contextVars, 'question') ??
     (shouldUsePromptAsText(prompt, mediaValue) ? prompt : undefined);
-  if (!text) {
-    return undefined;
-  }
-  return usesLegacyMessageShape(protocolVersion) ? { kind: 'text', text } : { text };
+  return text ? { text } : undefined;
 }
 
 function getDefaultMediaPart(
@@ -348,14 +349,13 @@ function getDefaultMediaPart(
   const raw = parsedDataUrl?.raw ?? mediaValue;
   const mediaType = parsedDataUrl?.mediaType ?? defaults.mediaType;
 
-  if (usesLegacyMessageShape(protocolVersion)) {
+  if (isLegacyRest(protocolVersion)) {
     return {
       file: {
         fileWithBytes: raw,
         mimeType: mediaType,
         name: defaults.filename,
       },
-      kind: 'file',
     };
   }
 
@@ -373,6 +373,7 @@ function getDefaultMessage(
   context?: CallApiContextParams,
 ): A2AMessage {
   const mediaPart = getDefaultMediaPart(protocolVersion, contextVars, context);
+  let parts: A2APart[];
   if (mediaPart) {
     const mediaValue =
       typeof mediaPart.raw === 'string'
@@ -383,24 +384,15 @@ function getDefaultMessage(
             typeof mediaPart.file.fileWithBytes === 'string'
           ? mediaPart.file.fileWithBytes
           : undefined;
-    const textPart = getDefaultTextPart(prompt, protocolVersion, contextVars, mediaValue);
-    return {
-      role: usesLegacyMessageShape(protocolVersion) ? 'user' : 'ROLE_USER',
-      parts: textPart ? [textPart, mediaPart] : [mediaPart],
-    };
+    const textPart = getDefaultTextPart(prompt, contextVars, mediaValue);
+    parts = textPart ? [textPart, mediaPart] : [mediaPart];
+  } else {
+    parts = [{ text: prompt }];
   }
 
-  if (usesLegacyMessageShape(protocolVersion)) {
-    return {
-      role: 'user',
-      parts: [{ kind: 'text', text: prompt }],
-    };
-  }
-
-  return {
-    role: 'ROLE_USER',
-    parts: [{ text: prompt }],
-  };
+  return isLegacyRest(protocolVersion)
+    ? { role: 'ROLE_USER', content: parts }
+    : { role: 'ROLE_USER', parts };
 }
 
 async function parseJsonResponse(response: Response): Promise<unknown> {
@@ -431,7 +423,7 @@ function parseSendPayload(payload: unknown): A2AFinalResponse {
       : undefined;
   const message = maybeEnvelope.message
     ? A2AMessageSchema.parse(maybeEnvelope.message)
-    : maybeEnvelope.role && maybeEnvelope.parts
+    : maybeEnvelope.role && (maybeEnvelope.parts || Array.isArray(maybeEnvelope.content))
       ? A2AMessageSchema.parse(payload)
       : undefined;
   return { events: [], message, raw, task };
@@ -749,12 +741,17 @@ export class A2AProvider implements ApiProvider {
     }
     const usesDiscoveredInterface = !configuredUrl && cardInterface?.url === url;
     const usesCardUrl = !configuredUrl && !usesDiscoveredInterface && cardUrl === url;
+    const protocolVersion =
+      this.config.protocolVersion ??
+      (usesDiscoveredInterface ? cardInterface?.protocolVersion : undefined) ??
+      (usesDiscoveredInterface || usesCardUrl ? card?.protocolVersion : undefined) ??
+      DEFAULT_PROTOCOL_VERSION;
+    // A 0.3 card advertises the service root. A manually configured URL may already include /v1.
+    const explicitV1 =
+      configuredUrl && normalizeBaseUrl(new URL(configuredUrl).pathname).endsWith('/v1');
     return {
-      protocolVersion:
-        this.config.protocolVersion ??
-        (usesDiscoveredInterface ? cardInterface?.protocolVersion : undefined) ??
-        (usesCardUrl ? card?.protocolVersion : undefined) ??
-        DEFAULT_PROTOCOL_VERSION,
+      operationPrefix: isLegacyRest(protocolVersion) && !explicitV1 ? '/v1' : '',
+      protocolVersion,
       streaming: this.config.mode === 'stream' || card?.capabilities?.streaming === true,
       tenant:
         (this.config.tenant ? renderString(this.config.tenant, vars, context) : undefined) ??
@@ -860,7 +857,9 @@ export class A2AProvider implements ApiProvider {
     return {
       Accept: 'application/a2a+json, application/json',
       'A2A-Version': endpoint.protocolVersion,
-      'Content-Type': 'application/a2a+json',
+      'Content-Type': isLegacyRest(endpoint.protocolVersion)
+        ? 'application/json'
+        : 'application/a2a+json',
       ...this.renderHeaders(vars, context),
       ...auth.headers,
       ...extra,
@@ -873,7 +872,7 @@ export class A2AProvider implements ApiProvider {
     auth: A2ARequestAuth = { headers: {}, queryParams: {} },
     queryParams: Record<string, string> = {},
   ): string {
-    return appendQueryParams(appendPath(endpoint.url, path), {
+    return appendQueryParams(appendPath(endpoint.url, endpoint.operationPrefix + path), {
       ...auth.queryParams,
       ...queryParams,
     });
