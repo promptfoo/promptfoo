@@ -33,7 +33,7 @@ providers:
 
 ### Configuration Options
 
-- `temperature` - Accepted, but M3, M3.1 Flash and M4 always sample at `1`
+- `temperature` - M3, M3.1 Flash and M4 ignore this setting and use `1`
 - `max_completion_tokens` - Maximum completion tokens, including thinking tokens. A low limit can end with `finish_reason: length` and empty content. Legacy `max_tokens` config is translated to this field for compatibility. Limits depend on the model; see the [MiniMax API reference](https://platform.minimax.io/docs/api-reference/text-openai-api).
 - `reasoning_effort` - Thinking depth for M3.1 Flash and M4. Choose `low`, `medium`, `high`, `xhigh`, or `max` (the vendor default). Set it to `null` on a prompt to clear an inherited value. M3 ignores this field.
 - `apiBaseUrl` - Optional custom MiniMax-compatible proxy endpoint
@@ -42,7 +42,7 @@ providers:
 
 When MiniMax reports prompt-cache reads, promptfoo calculates cost using the returned cached token count and the model's cache-read rate.
 
-M3, M3.1 Flash and M4 return thinking in `reasoning_content`, which promptfoo prepends to the output as `Thinking: ...`. Set `showThinking: false` to return only the final answer.
+MiniMax returns thinking in `reasoning_content`, which promptfoo prepends to the output as `Thinking: ...`. Set `showThinking: false` to return only the final answer.
 
 ## Available Models
 
@@ -54,15 +54,11 @@ M3, M3.1 Flash and M4 return thinking in `reasoning_content`, which promptfoo pr
 - Standard tier, above 512K input tokens: $0.12/1M cached input, $0.60/1M uncached input, and $2.40/1M output
 - Priority admission costs 1.5 times the standard tier; see [pay-as-you-go pricing](https://platform.minimax.io/docs/guides/pricing-paygo)
 
-:::note
-
-Check [MiniMax pricing](https://platform.minimax.io/docs/pricing/overview) for your model, context length, and service tier. Subscription Token Plans use a separate billing system.
-
-:::
+Check [MiniMax pricing](https://platform.minimax.io/docs/pricing/overview) for rates by model, context length, and service tier. Subscription Token Plans use separate billing.
 
 ### MiniMax-M4
 
-Use `minimax:MiniMax-M4` for text, image, or video input. M4 always reasons. Set `reasoning_effort: low` for a smaller reasoning budget. Promptfoo omits `service_tier` and uses the same rates at every context length, with a discount for cached input.
+`minimax:MiniMax-M4` accepts text, images, and video. Use `reasoning_effort: low` to reduce reasoning. Promptfoo omits `service_tier` and applies flat rates with a discount for cached input.
 
 ### MiniMax-M3.1-Flash
 
