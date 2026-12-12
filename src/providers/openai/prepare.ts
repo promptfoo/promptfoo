@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { maybeLoadFromExternalFile, maybeLoadToolsFromExternalFile } from '../../util/file';
 import { renderVarsInObject } from '../../util/render';
 import { parseResponsesPrompt } from '../responses/input';
+import { resolveResponseSchemaStrict } from '../responses/strict';
 import { waitForPromiseWithAbort } from '../shared';
 import { OpenAiChatOnlyRequestError } from './routing';
 
@@ -15,15 +16,20 @@ const FunctionDefinition = z.looseObject({
   parameters: z.record(z.string(), z.unknown()).optional(),
   strict: z.boolean().nullable().optional(),
 });
+const RenderedStrictFlag = z
+  .union([z.boolean(), z.enum(['true', 'false']).transform((value) => value === 'true')])
+  .nullable()
+  .optional();
 const ResponseFormat = z.looseObject({
   type: z.string(),
   name: z.string().optional(),
   schema: z.record(z.string(), z.unknown()).optional(),
+  strict: RenderedStrictFlag,
   json_schema: z
     .looseObject({
       name: z.string().optional(),
       schema: z.record(z.string(), z.unknown()).optional(),
-      strict: z.boolean().nullable().optional(),
+      strict: RenderedStrictFlag,
     })
     .optional(),
 });
@@ -144,6 +150,7 @@ export function prepareOpenAiResponseFormat(value: unknown, vars: Record<string,
 export function getResponsesTextFormat(
   format: PreparedOpenAiResponseFormat | undefined,
   fromChat = false,
+  renderEnv?: (value: string) => string,
 ) {
   if (format?.type !== 'json_schema') {
     return { type: format?.type === 'json_object' ? 'json_object' : 'text' };
@@ -153,7 +160,11 @@ export function getResponsesTextFormat(
     type: 'json_schema',
     name: nested?.name || format.name || 'response_schema',
     schema: format.schema || nested?.schema,
-    strict: fromChat && nested ? (nested.strict ?? false) : true,
+    strict: resolveResponseSchemaStrict(
+      nested?.strict,
+      format.strict ?? !(fromChat && nested),
+      renderEnv,
+    ),
     ...(fromChat && nested?.description !== undefined && { description: nested.description }),
   };
 }
