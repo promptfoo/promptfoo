@@ -1,6 +1,7 @@
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AzureChatCompletionProvider } from '../../../src/providers/azure/chat';
+import { FunctionCallbackHandler } from '../../../src/providers/functionCallbackUtils';
 import { MCPClient } from '../../../src/providers/mcp/client';
 import { configure, connect, lookup } from '../mcp/stdio';
 import { mockHttp } from '../mockHttp';
@@ -60,7 +61,11 @@ describe('MCP tools in Azure chat', () => {
     }
   }
 
-  it('advertises the discovered tool and prefers it over a same-name local callback', async () => {
+  it('advertises the discovered tool and prefers it over a same-name local callback', async ({
+    onTestFinished,
+  }) => {
+    const processCall = vi.spyOn(FunctionCallbackHandler.prototype, 'processCall');
+    onTestFinished(() => processCall.mockRestore());
     lookup.mockResolvedValue({ content: [{ type: 'text', text: 'button-tokens.json' }] });
     expect(await ask({ mcp, functionToolCallbacks: { list_resources: callback } })).toMatch(
       /MCP Tool Result .*list_resources.*button-tokens.json/,
@@ -82,13 +87,41 @@ describe('MCP tools in Azure chat', () => {
       arguments: { category: 'buttons' },
     });
     expect(callback).not.toHaveBeenCalled();
+    expect(processCall).toHaveBeenCalledOnce();
+    await expect(processCall.mock.results[0].value).resolves.toEqual({
+      output: 'MCP Tool Result (list_resources): [{"type":"text","text":"button-tokens.json"}]',
+      isError: false,
+      toolCall: {
+        name: 'list_resources',
+        arguments: { category: 'buttons' },
+        result: '[{"type":"text","text":"button-tokens.json"}]',
+        isError: false,
+        source: 'mcp',
+      },
+    });
   });
 
-  it('returns the MCP diagnostic when the server rejects the tool request', async () => {
+  it('returns the MCP diagnostic when the server rejects the tool request', async ({
+    onTestFinished,
+  }) => {
+    const processCall = vi.spyOn(FunctionCallbackHandler.prototype, 'processCall');
+    onTestFinished(() => processCall.mockRestore());
     lookup.mockRejectedValue(new Error('resources unavailable'));
     expect(await ask({ mcp })).toMatch(
       /^MCP Tool Error \(list_resources\): .*resources unavailable$/,
     );
+    expect(processCall).toHaveBeenCalledOnce();
+    await expect(processCall.mock.results[0].value).resolves.toEqual({
+      output: expect.stringMatching(/^MCP Tool Error \(list_resources\): .*resources unavailable$/),
+      isError: true,
+      toolCall: {
+        name: 'list_resources',
+        arguments: { category: 'buttons' },
+        result: expect.stringMatching(/resources unavailable$/),
+        isError: true,
+        source: 'mcp',
+      },
+    });
   });
 
   it('returns the error content from the discovered server', async () => {
