@@ -1,6 +1,6 @@
 import dedent from 'dedent';
 import { calculateOpenAIUsageCost } from '../openai/billing';
-import { getGpt6Variant, isGpt6Model } from '../openai/gpt6';
+import { getGpt6Variant, isGpt6Model, isGpt62Or63 } from '../openai/gpt6';
 import { clampCachedTokens } from '../shared';
 import { AZURE_MODELS } from './defaults';
 
@@ -195,7 +195,7 @@ export function calculateAzureCost(
     return undefined;
   }
 
-  if (getGpt6Variant(modelName)?.startsWith('6.2-')) {
+  if (isGpt62Or63(getGpt6Variant(modelName))) {
     // Deployment names do not distinguish Global Standard, Data Zone and provisioned pricing.
     return calculateOpenAIUsageCost(
       modelName,

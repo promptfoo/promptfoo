@@ -28,7 +28,11 @@ import { AzureVideoProvider } from './azure/video';
 import { getBedrockTextRoute } from './bedrock/routing';
 import { BrowserProvider } from './browser';
 import { ClouderaAiChatCompletionProvider } from './cloudera';
-import { CohereChatCompletionProvider, CohereEmbeddingProvider } from './cohere';
+import {
+  CohereChatCompletionProvider,
+  CohereEmbeddingProvider,
+  CohereTranscriptionProvider,
+} from './cohere';
 import { DatabricksMosaicAiChatCompletionProvider } from './databricks';
 import { createDeepSeekProvider } from './deepseek';
 import { EchoProvider } from './echo';
@@ -773,6 +777,12 @@ export const providerMap: ProviderFactory[] = [
       const modelType = splits[1];
       const modelName = splits.slice(2).join(':');
 
+      if (modelType === 'transcription') {
+        return new CohereTranscriptionProvider(
+          modelName || 'cohere-transcribe-2.0',
+          providerOptions,
+        );
+      }
       if (modelType === 'embedding' || modelType === 'embeddings') {
         return new CohereEmbeddingProvider(modelName, providerOptions.config, providerOptions.env);
       }
@@ -939,6 +949,18 @@ export const providerMap: ProviderFactory[] = [
         // env from context.
         env: mergeProviderEnv(providerPath, context.env, providerOptions.env),
       });
+    },
+  },
+  {
+    test: (providerPath: string) => providerPath.startsWith('fish-audio:'),
+    create: async (providerPath: string, providerOptions: ProviderOptions) => {
+      const { FishAudioTtsProvider } = await import('./fishAudio');
+      const provider = new FishAudioTtsProvider(providerOptions);
+      // Unknown model headers silently fall back to the paid default.
+      if (providerPath !== provider.id()) {
+        throw new Error(`Invalid Fish Audio provider. Use ${provider.id()}.`);
+      }
+      return provider;
     },
   },
   {

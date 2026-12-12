@@ -369,6 +369,9 @@
         "FIREWORKS_API_KEY": {
           "type": "string"
         },
+        "FISH_API_KEY": {
+          "type": "string"
+        },
         "GITHUB_TOKEN": {
           "type": "string"
         },
