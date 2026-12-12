@@ -9,6 +9,7 @@ import Eval from '../models/eval';
 import telemetry from '../telemetry';
 import { getLogDirectory, getLogFiles } from '../util/logs';
 import { createOutputData, writeOutput } from '../util/output';
+import { SUPPORTED_OUTPUT_FILE_FORMATS } from '../util/outputFormats';
 import type { Command } from 'commander';
 
 /**
@@ -106,7 +107,9 @@ export function exportCommand(program: Command) {
 
   exportCmd
     .command('eval <evalId>')
-    .description('Export an eval record to a JSON file')
+    .description(
+      `Export an eval record; output files support: ${SUPPORTED_OUTPUT_FILE_FORMATS.join(', ')}`,
+    )
     .option('-o, --output [outputPath]', 'Output path for the exported file')
     .option('--include-media', 'Embed referenced blob media bytes for portable imports')
     .action(async (evalId, cmdObj) => {

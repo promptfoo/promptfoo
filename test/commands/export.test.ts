@@ -20,6 +20,7 @@ import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import EvalResult from '../../src/models/evalResult';
 import { getTraceStore } from '../../src/tracing/store';
+import { SUPPORTED_OUTPUT_FILE_FORMATS } from '../../src/util/outputFormats';
 import {
   createCompletedPrompt,
   createEvaluateResult,
@@ -126,6 +127,43 @@ it('exports every row and replay setting from the latest eval, or the saved tabl
   expect(legacy.results.version).toBe(2);
   expect(legacy.results.table.body[0].outputs[0].text).toBe('Bonjour le monde.');
   expect(legacy.results.results[1].response.output).toBe('Salut tout le monde !');
+});
+
+it('exports saved evals as CSV with the requested output extension', async () => {
+  const record = await EvalFactory.create();
+  const csvFilename = path.join(dir, 'eval.csv');
+
+  await run('eval', record.id, '--output', csvFilename);
+
+  expect(process.exitCode).toBe(0);
+  const csv = fs.readFileSync(csvFilename, 'utf8');
+  expect(csv).toContain('state');
+  expect(csv).toContain('colorado');
+  expect(csv).toContain('denver');
+  expect(csv).toContain('california');
+  expect(csv).toContain('san francisco');
+});
+
+it('exports saved evals as HTML reports with the requested output extension', async () => {
+  const record = await EvalFactory.create();
+  const htmlFilename = path.join(dir, 'eval.html');
+
+  await run('eval', record.id, '--output', htmlFilename);
+
+  expect(process.exitCode).toBe(0);
+  const html = fs.readFileSync(htmlFilename, 'utf8');
+  expect(html).toContain('<!doctype html>');
+  expect(html).toContain('colorado');
+  expect(html).toContain('denver');
+  expect(html).toContain('san francisco');
+});
+
+it('lists the supported output formats in saved eval help', () => {
+  const command = new Command();
+  exportCommand(command);
+  const help = command.commands[0].commands[0].helpInformation();
+
+  expect(help.replace(/\s+/g, ' ')).toContain(SUPPORTED_OUTPUT_FILE_FORMATS.join(', '));
 });
 
 function useBlobStore() {

@@ -558,7 +558,15 @@ Export eval records or logs.
 
 ### `promptfoo export eval <evalId>`
 
-Export an eval record to JSON format. To export the most recent, use `latest`.
+Export a saved eval. If you omit `--output`, the eval is written as JSON to stdout. When you provide an output path, its file extension selects the format. To export the most recent eval, use `latest`.
+
+```sh
+promptfoo export eval <evalId> --output results.json
+promptfoo export eval <evalId> --output results.csv
+promptfoo export eval <evalId> --output results.html
+```
+
+Supported output extensions are `csv`, `html`, `json`, `jsonl`, `txt`, `xml`, `yaml`, `yml`, and `junit.xml`. The `txt`, `yaml`, and `yml` extensions use the same YAML serialization. `xml` is Promptfoo's full XML export; `junit.xml` is a JUnit report.
 
 | Option                    | Description                                             |
 | ------------------------- | ------------------------------------------------------- |
