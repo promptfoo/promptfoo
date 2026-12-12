@@ -1,8 +1,14 @@
+import { openAsBlob } from 'node:fs';
+import { lstat } from 'node:fs/promises';
+import path from 'node:path';
+
+import { z } from 'zod';
 import { fetchWithCache } from '../cache';
 import { getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
 import { extractGenAIResponse, type GenAISpanContext, withGenAISpan } from '../tracing/genaiTracer';
-import { getRequestTimeoutMs } from './shared';
+import { resolveProviderApiKey } from './credentials';
+import { getRequestTimeoutMs, rethrowCallerAbort, throwIfAborted } from './shared';
 
 import type { EnvOverrides } from '../types/env';
 import type {
@@ -11,6 +17,7 @@ import type {
   CallApiContextParams,
   CallApiOptionsParams,
   ProviderEmbeddingResponse,
+  ProviderOptions,
   ProviderResponse,
   TokenUsage,
 } from '../types/index';
@@ -95,9 +102,12 @@ const COHERE_V2_CHAT_MODELS = new Set(['command-a-plus-05-2026', 'north-mini-cod
 const DEFAULT_COHERE_API_BASE_URL = 'https://api.cohere.ai';
 const DEFAULT_COHERE_EMBEDDING_API_BASE_URL = 'https://api.cohere.com/v1';
 
+function normalizeCohereBaseUrl(apiBaseUrl: string): string {
+  return apiBaseUrl.replace(/\/+$/, '').replace(/\/v[12]$/, '');
+}
+
 function getCohereChatApiUrl(apiBaseUrl: string, version: 'v1' | 'v2'): string {
-  const normalizedApiBaseUrl = apiBaseUrl.replace(/\/+$/, '').replace(/\/v[12]$/, '');
-  return `${normalizedApiBaseUrl}/${version}/chat`;
+  return `${normalizeCohereBaseUrl(apiBaseUrl)}/${version}/chat`;
 }
 
 function getCohereEmbeddingApiUrl(apiBaseUrl: string): string {
@@ -578,7 +588,12 @@ export class CohereChatCompletionProvider implements ApiProvider {
     return true;
   }
 
-  async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
+  async callApi(
+    prompt: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
+    throwIfAborted(options?.abortSignal);
     // Authentication and transport settings are provider-level only. Prompt config can override
     // request options, but it must not redirect provider credentials to another endpoint.
     const promptConfig = context?.prompt?.config as CohereChatOptions | undefined;
@@ -619,7 +634,7 @@ export class CohereChatCompletionProvider implements ApiProvider {
 
     return withGenAISpan(
       spanContext,
-      () => this.callApiInternal(prompt, config),
+      () => this.callApiInternal(prompt, config, options?.abortSignal),
       extractGenAIResponse,
     );
   }
@@ -627,13 +642,14 @@ export class CohereChatCompletionProvider implements ApiProvider {
   private async callApiInternal(
     prompt: string,
     config: CohereChatOptions,
+    signal?: AbortSignal,
   ): Promise<ProviderResponse> {
     if (!this.apiKey) {
       return { error: 'Cohere API key is not set. Please provide a valid apiKey.' };
     }
 
     if (COHERE_V2_CHAT_MODELS.has(this.modelName)) {
-      return this.callV2ChatApi(prompt, config);
+      return this.callV2ChatApi(prompt, config, signal);
     }
 
     const defaultParams = {
@@ -682,6 +698,7 @@ export class CohereChatCompletionProvider implements ApiProvider {
         getCohereChatApiUrl(this.apiBaseUrl, 'v1'),
         {
           method: 'POST',
+          ...(signal && { signal }),
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${this.apiKey}`,
@@ -721,6 +738,7 @@ export class CohereChatCompletionProvider implements ApiProvider {
       if (errorMessage) {
         return { error: errorMessage };
       }
+      throwIfAborted(signal);
 
       const tokenUsage: TokenUsage = {
         cached: cached ? data.token_count?.total_tokens || 0 : 0,
@@ -751,6 +769,7 @@ export class CohereChatCompletionProvider implements ApiProvider {
         tokenUsage,
       };
     } catch (error) {
+      rethrowCallerAbort(error, signal);
       logger.error(`API call error: ${error}`);
       return { error: `API call error: ${error}` };
     }
@@ -759,6 +778,7 @@ export class CohereChatCompletionProvider implements ApiProvider {
   private async callV2ChatApi(
     prompt: string,
     config: CohereChatOptions,
+    signal?: AbortSignal,
   ): Promise<ProviderResponse> {
     const defaultParams = {
       temperature: 0.3,
@@ -815,6 +835,7 @@ export class CohereChatCompletionProvider implements ApiProvider {
         getCohereChatApiUrl(this.apiBaseUrl, 'v2'),
         {
           method: 'POST',
+          ...(signal && { signal }),
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${this.apiKey}`,
@@ -860,6 +881,7 @@ export class CohereChatCompletionProvider implements ApiProvider {
       if (errorMessage) {
         return { error: errorMessage };
       }
+      throwIfAborted(signal);
 
       let output = getV2Output(data);
       if (output === undefined) {
@@ -889,6 +911,7 @@ export class CohereChatCompletionProvider implements ApiProvider {
         ...(metadata ? { metadata } : {}),
       };
     } catch (error) {
+      rethrowCallerAbort(error, signal);
       logger.error(`API call error: ${error}`);
       return { error: `API call error: ${error}` };
     }
@@ -1011,5 +1034,171 @@ export class CohereEmbeddingProvider implements ApiEmbeddingProvider {
         numRequests: 1,
       },
     };
+  }
+}
+
+const transcriptionSettings = z.object({
+  language: z
+    .string()
+    .regex(/^(auto|[a-z]{2})$/)
+    .default('auto'),
+  transcript_mode: z.enum(['verbatim', 'clean']).optional(),
+  temperature: z.number().min(0).max(1).optional(),
+  response_format: z.enum(['json', 'verbose_json']).optional(),
+  timestamp_granularities: z.tuple([z.literal('word')]).optional(),
+});
+
+type CohereTranscriptionOptions = z.input<typeof transcriptionSettings> & {
+  apiKey?: string;
+  apiKeyEnvar?: string;
+  apiBaseUrl?: string;
+};
+
+const audioTypes: Record<string, string> = {
+  '.wav': 'audio/wav',
+  '.mp3': 'audio/mpeg',
+  '.mpeg': 'audio/mpeg',
+  '.mpga': 'audio/mpeg',
+  '.flac': 'audio/flac',
+  '.ogg': 'audio/ogg',
+};
+
+export class CohereTranscriptionProvider implements ApiProvider {
+  readonly config: CohereTranscriptionOptions;
+  private readonly env?: EnvOverrides;
+  private readonly apiBaseUrl: string;
+
+  constructor(
+    readonly modelName: string,
+    { config = {}, env, id }: ProviderOptions<CohereTranscriptionOptions> = {},
+  ) {
+    this.config = config;
+    this.env = env;
+    this.apiBaseUrl =
+      config.apiBaseUrl ||
+      (getProviderEnvString(env, 'COHERE_API_BASE_URL') ?? getEnvString('COHERE_API_BASE_URL')) ||
+      'https://api.cohere.com';
+    if (id) {
+      this.id = () => id;
+    }
+  }
+
+  id() {
+    return `cohere:transcription:${this.modelName}`;
+  }
+
+  getApiKey() {
+    return resolveProviderApiKey(this.config, this.env, ['COHERE_API_KEY']);
+  }
+
+  async callApi(
+    prompt: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
+    const signal = options?.abortSignal;
+    throwIfAborted(signal);
+    const apiKey = this.getApiKey();
+    if (!apiKey) {
+      return {
+        error: `Set ${this.config.apiKeyEnvar || 'COHERE_API_KEY'} for Cohere transcription.`,
+      };
+    }
+    // Only local test cases can select files for upload.
+    if (context?.test?.metadata?.__promptfoo?.remote === true) {
+      return { error: 'cohere:transcription cannot read audio paths from remote test data.' };
+    }
+    const filePath = prompt.trim();
+    const type = audioTypes[path.extname(filePath).toLowerCase()];
+    if (!type || /^(?:\w+:)?[\\/]{2}/.test(filePath)) {
+      return {
+        error: 'Cohere transcription requires a local FLAC, MP3, MPEG, MPGA, OGG, or WAV file.',
+      };
+    }
+
+    // Only transcription settings can come from prompt config. Credentials and the endpoint stay provider-level.
+    const settings = transcriptionSettings.safeParse({
+      ...this.config,
+      ...context?.prompt?.config,
+    });
+    if (!settings.success) {
+      return {
+        error: `Invalid Cohere transcription setting "${settings.error.issues[0].path.join('.')}".`,
+      };
+    }
+    const { timestamp_granularities, ...fields } = settings.data;
+    const body = new FormData();
+    body.set('model', this.modelName);
+    if (timestamp_granularities) {
+      if (fields.response_format === 'json') {
+        return { error: 'Word timestamps require response_format verbose_json.' };
+      }
+      fields.response_format = 'verbose_json';
+      body.set('timestamp_granularities[]', 'word');
+    }
+    // The schema strips all fields outside the transcription API, including credentials.
+    for (const [name, value] of Object.entries(fields)) {
+      if (value !== undefined) {
+        body.set(name, String(value));
+      }
+    }
+
+    try {
+      const file = await lstat(filePath);
+      throwIfAborted(signal);
+      if (!file.isFile() || file.size === 0 || file.size > 25 * 1024 * 1024) {
+        return {
+          error: 'Cohere transcription requires a nonempty regular audio file up to 25 MB.',
+        };
+      }
+      body.set('file', await openAsBlob(filePath, { type }), path.basename(filePath));
+    } catch {
+      throwIfAborted(signal);
+      return { error: 'Could not open audio file. Check the local path and file permissions.' };
+    }
+
+    throwIfAborted(signal);
+    try {
+      const { status, data } = await fetchWithCache<{
+        text?: string;
+        duration?: number;
+        language?: string;
+        words?: Array<{ word: string; start: number; end: number }>;
+      }>(
+        `${normalizeCohereBaseUrl(this.apiBaseUrl)}/v2/audio/transcriptions`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            'X-Client-Name':
+              (getProviderEnvString(this.env, 'COHERE_CLIENT_NAME') ??
+                getEnvString('COHERE_CLIENT_NAME')) ||
+              'promptfoo',
+          },
+          body,
+          redirect: 'error',
+          signal,
+        },
+        getRequestTimeoutMs(),
+        'json',
+        // Bypass the cache for authenticated multipart uploads.
+        true,
+      );
+      throwIfAborted(signal);
+      if (status < 200 || status >= 300) {
+        return { error: `Cohere transcription failed (HTTP ${status}).` };
+      }
+      if (typeof data?.text !== 'string') {
+        return { error: 'Cohere transcription response is missing text.' };
+      }
+      const { text, duration, language, words } = data;
+      return { output: text, metadata: { duration, language, words } };
+    } catch (error) {
+      throwIfAborted(signal);
+      if (error instanceof Error && /timeout|timed out/i.test(error.message)) {
+        return { error: 'Cohere transcription timed out.' };
+      }
+      return { error: 'Cohere transcription request failed.' };
+    }
   }
 }

@@ -425,7 +425,7 @@ export const handleToolCallF1 = ({
     reason: pass
       ? `Tool Call F1: ${f1.toFixed(3)} (precision=${precision.toFixed(3)}, recall=${recall.toFixed(3)}). ` +
         `Expected: [${expectedList}], Called: [${actualList}]`
-      : `Tool Call F1 score ${f1.toFixed(3)} is ${inverse ? 'above' : 'below'} threshold ${threshold}. ` +
+      : `Tool Call F1 score ${f1.toFixed(3)} is ${inverse ? 'at or above' : 'below'} threshold ${threshold}. ` +
         `Expected: [${expectedList}], Called: [${actualList}]. ` +
         `Precision=${precision.toFixed(3)}, Recall=${recall.toFixed(3)}`,
     assertion,

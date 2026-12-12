@@ -3,6 +3,7 @@ import { screen, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { renderTarget, savedConfig } from './testutils';
 import { importTarget, resetWizard, wizard } from './wizardTestutils';
+import type { UserEvent } from '@testing-library/user-event';
 
 vi.mock('@app/utils/api', () => ({ callApi: vi.fn() }));
 
@@ -11,6 +12,63 @@ const target = { id: 'http', config: { url } };
 const saved = () => savedConfig().target.config;
 const tab = (name: string) => screen.getByRole('tab', { name });
 const toggle = (name: string) => screen.getByRole('switch', { name });
+
+async function testTarget(user: UserEvent) {
+  const api = mockCallApiRoutes([
+    { path: '/providers/test', method: 'POST', response: { testResult: { success: true } } },
+  ]);
+  await user.click(screen.getByRole('button', { name: 'Test Target' }));
+  expect(api).toHaveBeenCalledExactlyOnceWith(
+    '/providers/test',
+    expect.objectContaining({ method: 'POST' }),
+  );
+  return JSON.parse(api.mock.lastCall![1]!.body as string).providerOptions.config;
+}
+
+it.each(['formdata', 'urlencoded'])(
+  'omits disabled credentials and the old raw request on Postman %s import',
+  async (mode) => {
+    const { user, select, replace } = renderTarget('http', {
+      id: 'http',
+      config: { request: 'GET / HTTP/1.1\r\nHost: old.test\r\nAuthorization: previous\r\n\r\n' },
+    });
+    const request = {
+      url: { host: ['example', 'test'], path: ['chat'] },
+      method: 'PUT',
+      header: [
+        { key: 'X-Team', value: 'blue' },
+        { key: 'Authorization', value: 'secret', disabled: true },
+      ],
+      body: {
+        mode,
+        [mode]: [
+          { key: 'message', value: '{{question}}' },
+          { key: 'api_key', value: 'private', disabled: true },
+        ],
+      },
+    };
+    const item = [
+      { name: 'Chat', request: { url: 'https://wrong.test' } },
+      { name: 'Team', item: [{ name: 'Chat', request }] },
+    ];
+    await user.click(screen.getByRole('button', { name: 'Import' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Postman' }));
+    await replace(screen.getByPlaceholderText(/Paste Postman/), JSON.stringify({ item }));
+    await user.click(screen.getByRole('button', { name: 'Parse Collection' }));
+    const submit = screen.getByRole('button', { name: 'Import Selected Request' });
+    expect(submit).toBeDisabled();
+    await select(within(screen.getByRole('dialog')).getByRole('combobox'), /Team \/ Chat/);
+    await user.click(submit);
+
+    const sent = await testTarget(user);
+    expect(saved()).toEqual(sent);
+    expect(sent.request).toBeUndefined();
+    expect(sent.url).toBe(url);
+    expect(sent.method).toBe('PUT');
+    expect(sent.headers).toEqual({ 'X-Team': 'blue' });
+    expect(JSON.parse(sent.body)).toEqual({ message: '{{prompt}}' });
+  },
+);
 
 it('keeps the newly imported token when changing other headers and testing the target', async () => {
   const token = 'Bearer ' + 'x'.repeat(128);
@@ -32,18 +90,7 @@ it('keeps the newly imported token when changing other headers and testing the t
   await user.click(screen.getByRole('button', { name: 'Remove header 2' }));
   const headers = { Authorization: token, 'X-Trace': '{{request_id}}' };
   expect(saved().headers).toEqual(headers);
-  const api = mockCallApiRoutes([
-    { path: '/providers/test', method: 'POST', response: { testResult: { success: true } } },
-  ]);
-  await user.click(screen.getByRole('button', { name: 'Test Target' }));
-  expect(api).toHaveBeenLastCalledWith(
-    '/providers/test',
-    expect.objectContaining({ method: 'POST' }),
-  );
-  expect(JSON.parse(api.mock.lastCall![1]!.body as string).providerOptions.config).toEqual({
-    url,
-    headers,
-  });
+  expect(await testTarget(user)).toEqual({ url, headers });
 });
 
 it('uses the configured token multiplier when enabling estimation, and its default after a reset', async () => {
@@ -78,34 +125,132 @@ it('replaces signature credentials as the key format and auth type change', asyn
   const format = screen.getByRole('combobox', { name: 'Certificate Type' });
   expect(format).toHaveTextContent('PEM');
   await select(format, 'JKS');
-  expect(saved().signatureAuth).toEqual({ ...common, type: 'jks', certificateType: 'jks' });
+  const jks = { ...common, type: 'jks', certificateType: 'jks' };
+  expect(saved().signatureAuth).toEqual(jks);
   const password = '${MY_PASSWORD}';
   await replace(screen.getByLabelText('Keystore Path'), './keys.jks');
   await replace(screen.getByLabelText('Keystore Password'), password);
   await replace(screen.getByLabelText('Key Alias'), 'signer');
   expect(saved().signatureAuth).toEqual({
-    ...common,
-    type: 'jks',
-    certificateType: 'jks',
+    ...jks,
     keystorePath: './keys.jks',
     keystorePassword: password,
     keyAlias: 'signer',
   });
   await select(format, /PFX/);
-  expect(saved().signatureAuth).toEqual({ ...common, type: 'pfx', certificateType: 'pfx' });
+  const pfx = { ...common, type: 'pfx', certificateType: 'pfx' };
+  expect(saved().signatureAuth).toEqual(pfx);
   await replace(screen.getByLabelText('PFX File Path'), './next.pfx');
   await replace(screen.getByLabelText('PFX Password'), 'next-password');
   expect(saved().signatureAuth).toEqual({
-    ...common,
-    type: 'pfx',
-    certificateType: 'pfx',
+    ...pfx,
     pfxPath: './next.pfx',
     pfxPassword: 'next-password',
   });
+  await user.clear(screen.getByLabelText('PFX Password'));
+  expect(saved().signatureAuth).toEqual({ ...pfx, pfxPath: './next.pfx' });
   await select(screen.getByRole('combobox', { name: 'Authentication Type' }), 'File');
   expect(saved()).toEqual({ url, auth: { type: 'file', path: '' } });
   await replace(screen.getByLabelText(/Auth File Path/), './auth/next.ts');
   expect(saved().auth).toEqual({ type: 'file', path: './auth/next.ts' });
+});
+
+async function openEditor(initial: Parameters<typeof renderTarget>[1]) {
+  const { user } = renderTarget('http', initial);
+  await user.click(screen.getByRole('tab', { name: /Authorization/i }));
+  async function selectType(type: string) {
+    await user.click(screen.getByRole('combobox', { name: 'Certificate Type' }));
+    await user.click(screen.getByRole('option', { name: type }));
+  }
+  return { user, selectType };
+}
+
+it.each([
+  [{ type: 'pfx', pfxPath: 'old.pfx' }, 'PFX/PKCS#12', undefined],
+  [
+    { type: 'jks', keystorePath: 'active.jks', pfxPath: 'stale.pfx', certificatePassword: 'old' },
+    'JKS',
+    'old',
+  ],
+  [
+    { certificateType: 'pfx', keystorePath: 'active.jks', certificatePassword: 'old' },
+    'JKS',
+    'old',
+  ],
+  [{ certificateType: 'pfx', pfxPath: 'example.pfx' }, 'JKS', undefined],
+  [{ type: 'jks', keystorePath: 'example.jks' }, 'PFX/PKCS#12', undefined],
+  [{ type: 'pfx', certificateContent: 'fixture' }, 'JKS', ''],
+  [{ type: 'pem', pfxContent: 'fixture' }, 'PFX/PKCS#12', ''],
+  [{ type: 'jks', keystoreContent: 'fixture' }, 'PFX/PKCS#12', ''],
+  [{ certificateType: 'pem', $ref: '#/definitions/signature' }, 'PFX/PKCS#12', ''],
+] as const)(
+  'keeps the legacy password if the source is retained or indirect (%j to %s)',
+  async (source, select, expected) => {
+    const signatureAuth = { enabled: true, certificatePassword: '', ...source };
+    const { selectType } = await openEditor({ id: 'http', config: { signatureAuth } });
+    await selectType(select);
+    expect(saved().signatureAuth.certificatePassword).toBe(expected);
+  },
+);
+
+it.each([
+  [{ type: 'pfx', pfxContent: 'fixture' }, {}, undefined],
+  [{ pfxPath: 'example.pfx', certificateFilename: 'archive.bin' }, {}, undefined],
+  [{ pfxPath: '{{env.ARCHIVE}}' }, {}, undefined],
+  [{ type: 'jks' }, {}, 'legacy'],
+  [{ keystorePath: 'example.jks' }, {}, 'legacy'],
+  [{ type: '{{env.TYPE}}' }, {}, 'legacy'],
+  [{}, { config: { $ref: '#/definitions/config' } }, 'legacy'],
+  [{}, { $ref: '#/definitions/target' }, 'legacy'],
+] as const)('only clears a locally owned PFX alias (%j, %j)', async (source, parent, expected) => {
+  const signatureAuth = {
+    enabled: true,
+    certificateType: 'pfx',
+    certificatePassword: 'legacy',
+    pfxPassword: 'previous',
+    ...source,
+  };
+  const selectedTarget = {
+    id: 'http',
+    ...parent,
+    config: { ...('config' in parent ? parent.config : {}), signatureAuth },
+  };
+  const { user } = await openEditor(selectedTarget);
+  await user.clear(screen.getByLabelText('PFX Password'));
+  expect(saved().signatureAuth).toEqual({
+    ...signatureAuth,
+    certificatePassword: expected,
+    pfxPassword: undefined,
+  });
+});
+
+it.each([
+  { source: { keystoreContent: 'fixture' } },
+  { source: { certificateContent: 'fixture' } },
+  { source: { certificateContent: 'fixture', certificateFilename: 'example.pfx' } },
+  {
+    source: { keystorePath: 'example.jks' },
+    tls: { passphrase: { $ref: '#/targets/0/config/signatureAuth/certificatePassword' } },
+  },
+])('preserves a shared password through a PFX edit and back ($source)', async ({ source, tls }) => {
+  const signatureAuth = {
+    enabled: true,
+    type: 'jks',
+    certificateType: 'jks',
+    certificatePassword: 'legacy',
+    ...source,
+  };
+  const { user, selectType } = await openEditor({ id: 'http', config: { signatureAuth, tls } });
+  await selectType('PFX/PKCS#12');
+  const password = screen.getByLabelText('PFX Password');
+  await user.type(password, 'x');
+  await user.clear(password);
+  await selectType('JKS');
+  expect(saved().signatureAuth).toMatchObject({
+    type: 'jks',
+    certificatePassword: 'legacy',
+    ...(!tls && source),
+  });
 });
 
 it('enables certificate verification by default, warns when disabled and removes TLS on reset', async () => {

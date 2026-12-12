@@ -1,6 +1,6 @@
 {
   "name": "promptfoo",
-  "version": "0.10.9",
+  "version": "0.127.0",
   "description": "Agent skills for connecting to Promptfoo Enterprise, configuring targets and scan templates, writing evals, and running red team workflows.",
   "author": {
     "name": "Promptfoo",
@@ -10,5 +10,12 @@
   "homepage": "https://www.promptfoo.dev/docs/integrations/agent-skill",
   "repository": "https://github.com/promptfoo/promptfoo",
   "license": "MIT",
-  "keywords": ["eval", "redteam", "provider", "testing", "llm", "promptfoo"]
+  "keywords": [
+    "eval",
+    "redteam",
+    "provider",
+    "testing",
+    "llm",
+    "promptfoo"
+  ]
 }

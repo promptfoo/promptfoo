@@ -141,14 +141,6 @@ const persistentMockImplementationPattern = new RegExp(
   `\\.(?:${persistentMockMethods.join('|')})\\s*\\(`,
 );
 const mockImplementationResetPattern = /(?:\.mockReset\s*\(|\bvi\.resetAllMocks\s*\()/;
-// Only `vi.resetAllMocks()` is trusted as a file-level signal that every
-// `vi.fn()`-style mock has its persistent implementation reset between tests.
-// Per-mock helpers (.mockReset()/.mockRestore()) only reset the specific mock
-// they are called on, and `vi.restoreAllMocks()` is documented as targeting
-// `vi.spyOn` mocks specifically — relying on it to reset module-scope
-// `vi.fn().mockReturnValue(...)` defaults is fragile, so it does not count.
-// See https://vitest.dev/api/vi#vi-restoreallmocks.
-const globalMockResetPattern = /\bvi\.resetAllMocks\s*\(/;
 const processEnvSnapshotIdentifierPattern = /^original[A-Za-z0-9_]*$/i;
 
 function forEachChild(node: Node, callback: (child: Node) => void): void {
@@ -347,11 +339,132 @@ function findModuleScopePersistentSetter(
   return undefined;
 }
 
-function findModuleScopePersistentMockWithoutReset(file: HygieneFile): Node | undefined {
-  if (globalMockResetPattern.test(file.source)) {
-    return undefined;
+// A reset must execute before each test, not merely appear in a comment,
+// deferred callback, conditional branch, or afterEach hook. Only direct calls
+// count; per-mock resets and restoreAllMocks do not reset every vi.fn().
+function hasEarlyExit(node: Node): boolean {
+  if (isFunctionLikeNode(node)) {
+    return false;
+  }
+  if (node.type === 'ReturnStatement' || node.type === 'ThrowStatement') {
+    return true;
+  }
+  let found = false;
+  forEachChild(node, (child) => {
+    found ||= hasEarlyExit(child);
+  });
+  return found;
+}
+
+function callbackResetsAllMocks(callback: Node): boolean {
+  if (
+    (callback.type !== 'ArrowFunctionExpression' && callback.type !== 'FunctionExpression') ||
+    (callback.type === 'FunctionExpression' && callback.generator) ||
+    !callback.body
+  ) {
+    return false;
+  }
+  const statements = callback.body.type === 'BlockStatement' ? callback.body.body : [callback.body];
+  for (const statement of statements) {
+    const expression =
+      statement.type === 'ExpressionStatement'
+        ? statement.expression
+        : statement.type === 'ReturnStatement'
+          ? statement.argument
+          : statement;
+    const call = expression?.type === 'AwaitExpression' ? expression.argument : expression;
+    if (call?.type === 'CallExpression' && isViCall(call, 'resetAllMocks')) {
+      return true;
+    }
+    // A return in a branch can bypass a later direct reset.
+    if (hasEarlyExit(statement)) {
+      break;
+    }
+  }
+  return false;
+}
+
+type MockResetScope = {
+  hasReset: boolean;
+  hasTests: boolean;
+  children: MockResetScope[];
+};
+
+function hasBeforeEachMockReset(program: Node): boolean {
+  const root: MockResetScope = { hasReset: false, hasTests: false, children: [] };
+  let foundReset = false;
+
+  function visitCall(
+    node: CallExpression,
+    scope: MockResetScope,
+    registersUnconditionally: boolean,
+  ) {
+    const testCallee =
+      node.callee.type === 'TaggedTemplateExpression' ? node.callee.tag : node.callee;
+    if (node.callee.type === 'Identifier' && node.callee.name === 'beforeEach') {
+      const callback = node.arguments[0];
+      if (registersUnconditionally && callback && callbackResetsAllMocks(callback)) {
+        scope.hasReset = true;
+        foundReset = true;
+      }
+    }
+    if (hasTestApiBase(testCallee, collectionApiNames)) {
+      const callback = node.arguments.at(-1);
+      if (
+        (callback?.type === 'ArrowFunctionExpression' || callback?.type === 'FunctionExpression') &&
+        callback.body
+      ) {
+        const child: MockResetScope = { hasReset: false, hasTests: false, children: [] };
+        scope.children.push(child);
+        visit(callback.body, child);
+      } else if (node.arguments.length >= 2) {
+        // A named/deferred suite callback may register tests we cannot inspect.
+        scope.hasTests = true;
+      }
+    } else if (hasTestApiBase(testCallee)) {
+      scope.hasTests = true;
+    }
   }
 
+  function visit(node: Node, scope: MockResetScope, registersUnconditionally = true) {
+    if (isFunctionLikeNode(node)) {
+      return;
+    }
+    if (node.type === 'Program' || node.type === 'BlockStatement') {
+      let unconditional = registersUnconditionally;
+      for (const statement of node.body) {
+        visit(statement, scope, unconditional);
+        if (statement.type === 'ReturnStatement' || statement.type === 'ThrowStatement') {
+          break;
+        }
+        if (hasEarlyExit(statement)) {
+          unconditional = false;
+        }
+      }
+      return;
+    }
+    if (node.type === 'CallExpression') {
+      visitCall(node, scope, registersUnconditionally);
+    }
+    const childrenRegisterUnconditionally =
+      registersUnconditionally &&
+      (node.type === 'ExpressionStatement' || node.type === 'CallExpression');
+    forEachChild(node, (child) => visit(child, scope, childrenRegisterUnconditionally));
+  }
+
+  function allTestScopesReset(scope: MockResetScope, inheritedReset = false): boolean {
+    const hasReset = inheritedReset || scope.hasReset;
+    return (
+      (!scope.hasTests || hasReset) &&
+      scope.children.every((child) => allTestScopesReset(child, hasReset))
+    );
+  }
+
+  visit(program, root);
+  return foundReset && allTestScopesReset(root);
+}
+
+function findModuleScopePersistentMockWithoutReset(file: HygieneFile): Node | undefined {
   const statements = file.sourceFile.body.map((statement) =>
     (statement.type === 'ExportNamedDeclaration' ||
       statement.type === 'ExportDefaultDeclaration') &&
@@ -363,7 +476,7 @@ function findModuleScopePersistentMockWithoutReset(file: HygieneFile): Node | un
   for (const statement of statements) {
     const found = findModuleScopePersistentSetter(statement, factories);
     if (found) {
-      return found;
+      return hasBeforeEachMockReset(file.sourceFile) ? undefined : found;
     }
   }
   return undefined;
@@ -715,7 +828,7 @@ function scanFilePolicies(file: HygieneFile): FilePolicyResults {
     file,
     findModuleScopePersistentMockWithoutReset(file),
     'module-scope-persistent-mock-reset',
-    'module-scope persistent mock setters (mockReturnValue/mockResolvedValue/etc) must be paired with mockReset() or vi.resetAllMocks() in beforeEach to survive random test order',
+    'module-scope persistent mock setters (mockReturnValue/mockResolvedValue/etc) require vi.resetAllMocks() in a beforeEach that covers every test scope',
   );
   return results;
 }
@@ -1093,6 +1206,10 @@ describe('root test hygiene', () => {
     "export const factory = () => ({ fn: vi.fn().mockReturnValue('default') }); vi.mock('foo', factory);",
     "function factory() { return { fn: vi.fn().mockReturnValue('default') }; } vi.mock('foo', factory);",
     "export function factory() { return { fn: vi.fn().mockReturnValue('default') }; } vi.mock('foo', factory);",
+    'const helper = { [vi.fn().mockReturnValue("key")]() {} };',
+    'const helper = { get [vi.fn().mockReturnValue("key")]() { return 1; } };',
+    'const helper = { set [vi.fn().mockReturnValue("key")](value) {} };',
+    'vi.mock("fixture", () => ({ [vi.fn().mockReturnValue("key")]() {} }));',
   ])('detects a persistent setter executed at module load in %s', (source) => {
     expect(scanFixturePolicies(source).moduleScopePersistentMock).toHaveLength(1);
   });
@@ -1107,6 +1224,109 @@ describe('root test hygiene', () => {
       'class Helper { constructor() { this.fn = vi.fn().mockReturnValue("x"); } }',
     ].join('\n');
     expect(scanFixturePolicies(source).moduleScopePersistentMock).toEqual([]);
+  });
+
+  it.each([
+    'setup() { return vi.fn().mockReturnValue("default"); }',
+    'async setup() { return vi.fn().mockResolvedValue("default"); }',
+    '*setup() { yield vi.fn().mockReturnValue("default"); }',
+    'get mock() { return vi.fn().mockReturnValue("default"); }',
+    'set mock(value) { vi.fn().mockReturnValue(value); }',
+    'setup(mock = vi.fn().mockReturnValue("default")) {}',
+    'setup() { return { [vi.fn().mockReturnValue("key")]() {} }; }',
+  ])('allows deferred object method setters in %s', (method) => {
+    expect(scanFixturePolicies(`const helper = { ${method} };`).moduleScopePersistentMock).toEqual(
+      [],
+    );
+    const hoisted = scanSyntaxPolicies(
+      createHygieneFile({
+        file: 'fixture.test.ts',
+        source: `const helper = vi.hoisted(() => ({ ${method} }));`,
+      }),
+    );
+    expect(hoisted.hoistedMockSetter).toBeUndefined();
+    expect(hoisted.collectionMockSetter).toBeUndefined();
+    expect(
+      scanFixturePolicies(`vi.mock("fixture", () => ({ ${method} }));`).moduleScopePersistentMock,
+    ).toEqual([]);
+  });
+
+  it('locates eager computed object method keys in hoisted factories', () => {
+    const source = 'const helper = vi.hoisted(() => ({ [vi.fn().mockReturnValue("key")]() {} }));';
+    expect(scanFixturePolicies(source).hoistedPersistentMock).toMatchObject([
+      {
+        line: 1,
+        column: source.indexOf('vi.fn()') + 1,
+        snippet: 'vi.fn().mockReturnValue("key")',
+      },
+    ]);
+  });
+
+  it.each([
+    '// vi.resetAllMocks();',
+    'const example = "vi.resetAllMocks()";',
+    'vi.resetAllMocks();',
+    'it("case", () => vi.resetAllMocks());',
+    'afterEach(() => vi.resetAllMocks());',
+    'beforeAll(() => vi.resetAllMocks());',
+    'beforeEach(() => { const deferred = () => vi.resetAllMocks(); });',
+    'beforeEach(function* () { vi.resetAllMocks(); });',
+    'beforeEach(() => { if (enabled) { vi.resetAllMocks(); } });',
+    'beforeEach(() => enabled && vi.resetAllMocks());',
+    'beforeEach(() => { return; vi.resetAllMocks(); });',
+    'beforeEach(() => { return configure(); vi.resetAllMocks(); });',
+    'beforeEach(() => { return enabled && vi.resetAllMocks(); });',
+    'it("case", () => { beforeEach(() => vi.resetAllMocks()); });',
+    'if (enabled) { beforeEach(() => vi.resetAllMocks()); }',
+    'enabled && beforeEach(() => vi.resetAllMocks());',
+    'describe("suite", () => { it("case", () => {}); return; beforeEach(() => vi.resetAllMocks()); });',
+    'describe("suite", () => { it("case", () => {}); switch (value) { default: return; } beforeEach(() => vi.resetAllMocks()); });',
+  ])('requires an unconditional beforeEach reset instead of %s', (reset) => {
+    const source = `const mock = vi.fn().mockReturnValue("default");\n${reset}`;
+
+    expect(scanFixturePolicies(source).moduleScopePersistentMock).toHaveLength(1);
+  });
+
+  it.each([
+    'beforeEach(() => vi.resetAllMocks());',
+    'beforeEach(async () => { await vi.resetAllMocks(); });',
+    'beforeEach(() => { return vi.resetAllMocks(); });',
+    'beforeEach(async () => { return await vi.resetAllMocks(); });',
+    'beforeEach(function () { vi.resetAllMocks(); });',
+    'beforeEach(() => { const helper = { setup() { return; } }; vi.resetAllMocks(); });',
+    'if (enabled) { configure(); } beforeEach(() => vi.resetAllMocks());',
+    'beforeEach(() => { if (enabled) { configure(); } vi.resetAllMocks(); });',
+    'describe("suite", () => { beforeEach(() => vi.resetAllMocks()); it("case", () => {}); });',
+    'beforeEach(() => vi.resetAllMocks()); describe("suite", () => { it("case", () => {}); });',
+    'describe.each`value\n${1}`("suite", () => { beforeEach(() => vi.resetAllMocks()); it("case", () => {}); });',
+  ])('recognizes beforeEach resets for the collected tests in %s', (reset) => {
+    const source = `const mock = vi.fn().mockReturnValue("default");\n${reset}`;
+
+    expect(scanFixturePolicies(source).moduleScopePersistentMock).toEqual([]);
+  });
+
+  it('does not let a sibling suite reset suppress an uncovered test', () => {
+    const source = [
+      'const mock = vi.fn().mockReturnValue("default");',
+      'describe("covered", () => {',
+      '  beforeEach(() => vi.resetAllMocks());',
+      '  it("case", () => {});',
+      '});',
+      'describe("uncovered", () => { it("case", () => {}); });',
+    ].join('\n');
+
+    expect(scanFixturePolicies(source).moduleScopePersistentMock).toHaveLength(1);
+  });
+
+  it('does not assume named suite callbacks have reset coverage', () => {
+    const source = [
+      'const mock = vi.fn().mockReturnValue("default");',
+      'function uncovered() { it("case", () => {}); }',
+      'describe("covered", () => { beforeEach(() => vi.resetAllMocks()); it("case", () => {}); });',
+      'describe("uncovered", uncovered);',
+    ].join('\n');
+
+    expect(scanFixturePolicies(source).moduleScopePersistentMock).toHaveLength(1);
   });
 
   it.each([

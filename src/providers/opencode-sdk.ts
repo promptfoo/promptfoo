@@ -34,7 +34,7 @@ import type {
  *
  * This provider requires the @opencode-ai/sdk package, which is not installed by default.
  * Users must install it separately:
- *   npm install @opencode-ai/sdk
+ *   npm install promptfoo @opencode-ai/sdk@^1.19.6
  *
  * OpenCode is an open-source AI coding agent for the terminal with support for 75+ LLM providers.
  *
@@ -894,16 +894,31 @@ async function loadOpenCodeSDK(): Promise<LoadedOpenCodeSDKModule> {
     }
   }
 
-  const err = new Error('Failed to resolve @opencode-ai/sdk');
-  logger.error(`Failed to load OpenCode SDK: ${err}`);
   throw new Error(
-    dedent`The @opencode-ai/sdk package is required but not installed.
-
-    To use the OpenCode SDK provider, install it with:
-      npm install @opencode-ai/sdk
-
-    For more information, see: https://www.promptfoo.dev/docs/providers/opencode-sdk/`,
+    'Could not load @opencode-ai/sdk. Install it in your project with ' +
+      'npm install promptfoo @opencode-ai/sdk@^1.19.6. ' +
+      'See https://www.promptfoo.dev/docs/providers/opencode-sdk/',
   );
+}
+
+// Both SDK entry points pass these options to the opencode CLI. On Windows
+// the executable can be a batch shim, so keep shell syntax out of its argv.
+function validateLaunchArguments({ hostname, port, log_level }: OpenCodeSDKConfig): void {
+  if (
+    hostname !== undefined &&
+    (typeof hostname !== 'string' || !/^(?:[a-zA-Z0-9_.:-]+|\[[a-fA-F0-9:.]+\])$/.test(hostname))
+  ) {
+    throw new Error('OpenCode SDK hostname must be a hostname or IP address');
+  }
+  if (port !== undefined && (!Number.isInteger(port) || port < 0 || port > 65535)) {
+    throw new Error('OpenCode SDK port must be an integer from 0 through 65535');
+  }
+  if (
+    log_level !== undefined &&
+    (typeof log_level !== 'string' || !/^(debug|info|warn|error|off)$/i.test(log_level))
+  ) {
+    throw new Error('OpenCode SDK log_level must be debug, info, warn, error, or off');
+  }
 }
 
 export class OpenCodeSDKProvider implements ApiProvider {
@@ -1195,7 +1210,7 @@ export class OpenCodeSDKProvider implements ApiProvider {
       }
     }
 
-    if (config.log_level === 'debug' || isDebugMode()) {
+    if (config.log_level?.toUpperCase() === 'DEBUG' || isDebugMode()) {
       const debugKey = envKey('DEBUG');
       serverEnv[debugKey] = serverEnv[debugKey] || 'opencode:*';
       logger.debug('[OpenCode SDK] Debug mode enabled, synced from promptfoo log level');
@@ -1228,8 +1243,9 @@ export class OpenCodeSDKProvider implements ApiProvider {
   private buildServerConfig(config: OpenCodeSDKConfig): Record<string, unknown> {
     const serverConfig: Record<string, unknown> = {};
 
-    if (config.log_level) {
-      serverConfig.logLevel = config.log_level;
+    const logLevel = config.log_level?.toUpperCase();
+    if (logLevel && logLevel !== 'OFF') {
+      serverConfig.logLevel = logLevel;
     }
 
     if (config.mcp && Object.keys(config.mcp).length > 0) {
@@ -1410,6 +1426,9 @@ export class OpenCodeSDKProvider implements ApiProvider {
     }
 
     this.validateTraceRestartConfiguration(config);
+    if (!config.baseUrl) {
+      validateLaunchArguments(config);
+    }
 
     if (config.apiKey && !config.provider_id && !config.baseUrl) {
       logger.warn(
@@ -1985,10 +2004,7 @@ export class OpenCodeSDKProvider implements ApiProvider {
 
         The OpenCode SDK requires the 'opencode' CLI to be installed and available in your PATH.
 
-        Install it with:
-          curl -fsSL https://opencode.ai/install | bash
-
-        Or see: https://opencode.ai for other installation methods.`;
+        See https://opencode.ai/docs/ for installation options.`;
       logger.error(cliError);
       return { error: cliError };
     }
