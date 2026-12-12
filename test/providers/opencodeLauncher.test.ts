@@ -61,6 +61,28 @@ it('waits for a complete stdout readiness line and drains both pipes after readi
   expect(child.kill).toHaveBeenCalledOnce();
 });
 
+it('consumes full stderr read buffers without backpressure before and after readiness', async () => {
+  const child = childFixture();
+  // Match Windows pipe highWaterMark and a full native 64KiB read buffer.
+  child.stderr = new PassThrough({ highWaterMark: 16 * 1024 });
+  const flowing = new Promise<void>((resolve) => child.stderr.once('resume', resolve));
+  const pending = startOpenCodeServer(options);
+  const readiness = 'opencode server listening on http://127.0.0.1:12345\n';
+  try {
+    await flowing;
+    expect(child.stderr.push(Buffer.alloc(64 * 1024))).toBe(true);
+    expect(child.stderr.readableLength).toBe(0);
+    child.stdout.write(readiness);
+    await pending;
+    expect(child.stderr.push(Buffer.alloc(64 * 1024))).toBe(true);
+    expect(child.stderr.readableLength).toBe(0);
+  } finally {
+    child.stdout.write(readiness);
+    const server = await pending;
+    await server.close();
+  }
+});
+
 it.each([
   ['malformed readiness', 'opencode server listening without a URL\n', 'Failed to parse'],
   ['unbounded line', 'x'.repeat(70 * 1024), 'maximum length'],

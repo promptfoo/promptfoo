@@ -239,6 +239,8 @@ export async function startOpenCodeServer(options: LaunchOptions): Promise<OpenC
     }
   });
   // Never interpret stderr as readiness or expose arbitrary child output (which may contain secrets).
-  child.stderr?.resume();
+  child.stderr?.on('data', () => {
+    // Discard synchronously to avoid buffering and restarting Windows pipe reads.
+  });
   return startup;
 }
