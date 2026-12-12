@@ -132,6 +132,22 @@ describe('resolveTestsWatchPaths', () => {
     ]);
   });
 
+  it('looks up --tests workbook selectors in the working directory, not the config directory', async () => {
+    const configDirectory = path.join(base, 'nested');
+    fs.mkdirSync(configDirectory);
+    const workbook = path.join(base, 'cases.xlsx');
+    fs.copyFileSync(path.join(__dirname, '../fixtures/xlsx-xml-entities.xlsx'), workbook);
+
+    // A sheet ending in .yaml must not fall through to the YAML glob loader.
+    const reference = 'file://cases.xlsx#checks.yaml';
+    for (const tests of [reference, [reference]]) {
+      await expect(
+        readTestConfigs(tests, configDirectory, {}, configDirectory, base),
+      ).rejects.toThrow('Sheet "checks.yaml" not found');
+      expect(resolveTestsWatchPaths(tests, base, configDirectory)).toEqual([workbook]);
+    }
+  });
+
   it('reads and watches the same workbook when its directory and filename contain a hash', async () => {
     const directory = path.join(base, 'C# fixtures');
     fs.mkdirSync(directory);

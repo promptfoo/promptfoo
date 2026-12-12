@@ -52,6 +52,18 @@ describe('tool-call-f1', () => {
     expect((await grade(output, both, { threshold: 0.8 })).pass).toBe(true);
   });
 
+  it('meets an exact F1 threshold with three matches and two extra tools', async () => {
+    const expected = [...both, 'book_hotel'];
+    const output = [...expected, 'find_taxi', 'get_currency'].map((name) => ({ name }));
+
+    expect(await grade(output, expected, { threshold: 0.75 })).toMatchObject({
+      pass: true,
+      score: 0.75,
+    });
+    expect((await grade(output, expected, { threshold: 0.75, inverse: true })).pass).toBe(false);
+    expect((await grade(output, expected, { threshold: 0.7500000000000001 })).pass).toBe(false);
+  });
+
   it('trims comma-separated names and penalizes missing calls through recall', async () => {
     const expected = '  get_weather  ,  book_flight  ';
     const result = await grade({ tool_calls: [weather] }, expected);
