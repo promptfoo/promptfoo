@@ -17,6 +17,11 @@ type Step = {
 };
 type Response = { status: string; exit: number; body: string };
 type Request = { args: string[]; output: string; priorSize: number };
+type InstallerOptions = {
+  conditional?: boolean;
+  stale?: boolean;
+  simulateDarwinChecksum?: boolean;
+};
 
 const workflow = load(
   fs.readFileSync(new URL('../.github/workflows/main.yml', import.meta.url), 'utf8'),
@@ -40,13 +45,17 @@ const bash =
     : 'bash';
 const shellPath = (file: string) => file.replaceAll('\\', '/');
 
-function runInstaller(responses: Response[], conditional = false, stale = false) {
+function runInstaller(
+  responses: Response[],
+  { conditional = false, stale = false, simulateDarwinChecksum = false }: InstallerOptions = {},
+) {
   const root = createTempDir('shfmt-download-');
   onTestFinished(() => removeTempDir(root));
   const requestsPath = path.join(root, 'requests.jsonl');
   const responsesPath = path.join(root, 'responses.json');
   const fakeCurl = path.join(root, 'curl.cjs');
   const chmodLog = path.join(root, 'chmod.log');
+  const checksumLog = path.join(root, 'checksum.log');
   if (stale) {
     fs.writeFileSync(path.join(root, 'shfmt'), 'stale tool');
   }
@@ -70,9 +79,23 @@ process.exit(response.exit);
   // expected digest so the deterministic fixture needs no network or binary.
   expect(install.run!.split(pinnedHash)).toHaveLength(2);
   const script = install.run!.replace(pinnedHash, fixtureHash);
-  const prelude = `curl() { "$NODE_BINARY" "$CURL_FIXTURE" "$@"; }
+  // Simulate a present, non-GNU sha256sum on every host. The shasum adapter
+  // records its arguments, then delegates verification to the real native tool.
+  // In particular, the Windows simulation does not require Perl/shasum.
+  const checksumFixture = simulateDarwinChecksum
+    ? `sha256sum() { echo 'non-GNU sha256sum rejects --check' >&2; return 64; }
+shasum() {
+  printf '%s\\n' "$*" >> "$CHECKSUM_LOG"
+  if [[ "$1" != '-a' || "$2" != '256' ]]; then return 97; fi
+  shift 2
+  ${process.platform === 'darwin' ? 'command shasum -a 256' : 'command sha256sum'} "$@"
+}
+`
+    : '';
+  const prelude = `${checksumFixture}curl() { "$NODE_BINARY" "$CURL_FIXTURE" "$@"; }
 chmod() { printf '%s\\n' "$*" >> "$CHMOD_LOG"; command chmod "$@"; }
-if ! command -v sha256sum >/dev/null; then
+# macOS can provide a non-GNU sha256sum that rejects --check.
+if [[ "$CHECKSUM_PLATFORM" == 'darwin' ]] || ! command -v sha256sum >/dev/null; then
   sha256sum() { shasum -a 256 "$@"; }
 fi
 `;
@@ -89,6 +112,8 @@ fi
       REQUESTS: shellPath(requestsPath),
       RESPONSES: shellPath(responsesPath),
       CHMOD_LOG: shellPath(chmodLog),
+      CHECKSUM_LOG: shellPath(checksumLog),
+      CHECKSUM_PLATFORM: simulateDarwinChecksum ? 'darwin' : process.platform,
     },
     encoding: 'utf8',
     timeout: 15_000,
@@ -131,7 +156,10 @@ fi
     ? fs.readFileSync(chmodLog, 'utf8').trim().split('\n')
     : [];
   expect(chmods).toHaveLength(result.status === 0 ? 1 : 0);
-  return { result, requests, installed: path.join(root, 'shfmt') };
+  const checksumCalls = fs.existsSync(checksumLog)
+    ? fs.readFileSync(checksumLog, 'utf8').trim().split('\n')
+    : [];
+  return { result, requests, checksumCalls, installed: path.join(root, 'shfmt') };
 }
 
 describe('pinned shfmt download', () => {
@@ -195,7 +223,7 @@ describe('pinned shfmt download', () => {
             { status: '200', exit: 0, body },
             { status: '200', exit: 0, body: fixture },
           ],
-          conditional,
+          { conditional },
         );
         expect(result.status).toBe(1);
         expect(result.stderr).toContain('checksum verification failed; refusing fallback');
@@ -221,10 +249,26 @@ describe('pinned shfmt download', () => {
         { status: '403', exit: 22, body: '' },
         { status: '504', exit: 22, body: '' },
       ],
-      false,
-      true,
+      { stale: true },
     );
     expect(result.status).toBe(1);
     expect(fs.readFileSync(installed, 'utf8')).toBe('stale tool');
   });
+
+  it.each([
+    { body: fixture, expectedStatus: 0 },
+    { body: 'tampered', expectedStatus: 1 },
+  ])(
+    'uses real Darwin checksum verification despite a non-GNU sha256sum: $expectedStatus',
+    ({ body, expectedStatus }) => {
+      const { result, checksumCalls, installed } = runInstaller(
+        [{ status: '200', exit: 0, body }],
+        { simulateDarwinChecksum: true },
+      );
+      expect(result.status, result.stderr).toBe(expectedStatus);
+      expect(checksumCalls).toEqual(['-a 256 --check']);
+      expect(result.stderr).not.toContain('non-GNU sha256sum');
+      expect(fs.existsSync(installed)).toBe(expectedStatus === 0);
+    },
+  );
 });
