@@ -267,6 +267,13 @@ type EnvVars = {
   // (newline-separated `Name: value` lines).
   ANTHROPIC_CUSTOM_HEADERS?: string;
   ANTHROPIC_MAX_TOKENS?: number;
+  // The Anthropic SDK's tracing settings. `ANTHROPIC_OPEN_TELEMETRY_PROPAGATION=false` stops trace
+  // context headers on Anthropic requests; the others apply when the provider sets
+  // `openTelemetry: true`.
+  ANTHROPIC_OPEN_TELEMETRY?: string;
+  ANTHROPIC_OPEN_TELEMETRY_PROPAGATION?: string;
+  ANTHROPIC_OPEN_TELEMETRY_TRACES_CONTENT_MODE?: string;
+  ANTHROPIC_OPEN_TELEMETRY_TRACES_MAX_CONTENT_BYTES?: string;
   ANTHROPIC_STOP?: string;
   ANTHROPIC_TEMPERATURE?: number;
 
@@ -305,6 +312,7 @@ type EnvVars = {
   AZURE_DEPLOYMENT_NAME?: string;
   AZURE_EMBEDDING_DEPLOYMENT_NAME?: string;
   AZURE_OPENAI_DEPLOYMENT_NAME?: string;
+  AZURE_OPENAI_DEFAULT_API?: string;
   AZURE_OPENAI_EMBEDDING_DEPLOYMENT_NAME?: string;
   AZURE_TENANT_ID?: string;
   AZURE_TOKEN_SCOPE?: string;
@@ -336,6 +344,9 @@ type EnvVars = {
 
   // FAL
   FAL_KEY?: string;
+
+  // Fish Audio
+  FISH_API_KEY?: string;
 
   // GitHub
   GITHUB_TOKEN?: string;

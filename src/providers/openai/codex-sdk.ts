@@ -32,6 +32,7 @@ import { resolveAgenticWorkingDir } from '../agentic-utils';
 import { AgenticRunQueue, createAbortError } from '../agenticRunQueue';
 import { assertIsolatedWorkingDir, clearRepositoryEnv } from '../agentWorkspace';
 import { resolveProviderApiKey } from '../credentials';
+import { isCodexSearchEnabled } from '../nativeSearch';
 import { providerRegistry } from '../providerRegistry';
 import { calculateOpenAIUsageCostFromTokenUsage } from './billing';
 import {
@@ -672,9 +673,14 @@ async function loadCodexSDK(): Promise<{ entryPoint: string; module: any }> {
 }
 
 export class OpenAICodexSDKProvider implements ApiProvider {
+  hasWebSearchCapability(): boolean {
+    return isCodexSearchEnabled(this.config);
+  }
+
   private cleanupGeneration = 0;
 
   static OPENAI_MODELS = [
+    'gpt-6.3-astra',
     'gpt-6.2-astra',
     'gpt-6.2-sol',
     'gpt-6-astra',
@@ -1002,11 +1008,11 @@ export class OpenAICodexSDKProvider implements ApiProvider {
 
     if (!skipGitCheck && !this.isInsideGitRepository(workingDir)) {
       throw new Error(
-        dedent`Working directory ${workingDir} is not inside a Git repository.
-
-        Codex requires a Git repository by default to prevent unrecoverable errors.
-
-        To bypass this check, set skip_git_repo_check: true in your provider config.`,
+        [
+          `Working directory ${workingDir} is not inside a Git repository.`,
+          'Codex requires a Git repository by default to prevent unrecoverable errors.',
+          'To bypass this check, set skip_git_repo_check: true in your provider config.',
+        ].join('\n\n'),
       );
     }
   }
@@ -1497,7 +1503,8 @@ export class OpenAICodexSDKProvider implements ApiProvider {
     return (
       item.status === 'failed' ||
       item.type === 'error' ||
-      item.error !== undefined ||
+      // The SDK sends `error: null` on successful items.
+      item.error != null ||
       (item.type === 'command_execution' &&
         typeof item.exit_code === 'number' &&
         item.exit_code !== 0)

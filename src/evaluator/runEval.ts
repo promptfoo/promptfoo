@@ -455,6 +455,7 @@ async function callProviderForRunEval({
   abortSignal,
   pauseSignal,
   evalId,
+  evaluationPersisted,
   filters,
   promptForRender,
   provider,
@@ -479,6 +480,7 @@ async function callProviderForRunEval({
 > & {
   filters: RunEvalOptions['nunjucksFilters'];
   pauseSignal?: AbortSignal;
+  evaluationPersisted?: boolean;
   promptForRender: Prompt;
   renderedPrompt: string;
   testIndex: number;
@@ -503,6 +505,7 @@ async function callProviderForRunEval({
         abortSignal,
         pauseSignal,
         evalId,
+        evaluationPersisted,
         filters,
         onProviderInvoked: () => {
           providerInvoked = true;
@@ -630,6 +633,7 @@ async function callActiveProvider({
   abortSignal,
   pauseSignal,
   evalId,
+  evaluationPersisted,
   filters,
   onProviderInvoked,
   promptForRender,
@@ -648,6 +652,7 @@ async function callActiveProvider({
 > & {
   filters: RunEvalOptions['nunjucksFilters'];
   pauseSignal?: AbortSignal;
+  evaluationPersisted?: boolean;
   onProviderInvoked: () => void;
   promptForRender: Prompt;
   renderedPrompt: string;
@@ -674,6 +679,9 @@ async function callActiveProvider({
     traceContext,
     vars,
   });
+  if (evaluationPersisted !== undefined) {
+    callApiContext.evaluationPersisted = evaluationPersisted;
+  }
   let completedResponse: ProviderResponse | undefined;
   const completedTargets: { prompt: string; response: ProviderResponse }[] = [];
   const callApi = (onResponseHeaders?: CallApiOptionsParams['onResponseHeaders']) => {
@@ -857,7 +865,7 @@ function updateConversationHistory({
   conversations[conversationKey].push({
     prompt: renderedJson || renderedPrompt,
     input: conversationLastInput || renderedJson || renderedPrompt,
-    output: response.conversationOutput ?? (response.output || ''),
+    output: response.conversationOutput ?? response.output ?? '',
     metadata: response.metadata,
   });
 }
@@ -1040,7 +1048,12 @@ async function applyRunEvalResponseOutcome({
     // scans. An intentional empty string still proceeds to the assertions.
     ret.success = false;
     ret.score = 0;
-    ret.error = 'No output';
+    ret.error = response.finishReason
+      ? `No output (finish reason: ${response.finishReason})`
+      : 'No output';
+    if (response.finishReason === 'length') {
+      ret.error += '. Raise the output token limit, shorten the input, or reduce reasoning effort.';
+    }
     ret.failureReason = ResultFailureReason.ERROR;
     return;
   }
@@ -1325,7 +1338,9 @@ export async function runEvalInternal(
     providerCallQueue,
     rateLimitRegistry,
   }: RunEvalOptions,
-  orchestrationOptions: Pick<InternalEvaluateOptions, 'abortSignal' | 'pauseSignal'> = {
+  orchestrationOptions: Pick<InternalEvaluateOptions, 'abortSignal' | 'pauseSignal'> & {
+    evaluationPersisted?: boolean;
+  } = {
     abortSignal,
   },
 ): Promise<EvaluateResult[]> {
@@ -1357,6 +1372,9 @@ export async function runEvalInternal(
   let setup = state.setup;
   let latencyMs = 0;
   let providerCallCompleted = false;
+  let providerAccounting:
+    | Pick<EvaluateResult, 'cost' | 'incurredCost' | 'latencyMs' | 'tokenUsage' | 'response'>
+    | undefined;
   let traceContext: Awaited<ReturnType<typeof generateTraceContextIfNeeded>> | undefined;
   // The step's copy_working_dir workspace, removed once its assertions have run.
   let workspace: AgentWorkspace | undefined;
@@ -1404,6 +1422,7 @@ export async function runEvalInternal(
           const providerCall = await callProviderForRunEval({
             abortSignal,
             pauseSignal: orchestrationOptions.pauseSignal,
+            evaluationPersisted: orchestrationOptions.evaluationPersisted,
             evalId,
             filters,
             promptForRender: {
@@ -1472,6 +1491,32 @@ export async function runEvalInternal(
           invariant(ret.tokenUsage, 'This is always defined, just doing this to shut TS up');
 
           trackProviderUsage(provider, response);
+          if (response.tokenUsage) {
+            accumulateResponseTokenUsage(ret.tokenUsage, response);
+          }
+          // A failed transform can leave sensitive output and metadata unprocessed.
+          const {
+            cached,
+            cost,
+            incurredCost,
+            latencyMs: responseLatency,
+            sessionId,
+            tokenUsage,
+          } = response;
+          providerAccounting = {
+            cost: ret.cost,
+            ...(incurredCost !== undefined && { incurredCost }),
+            latencyMs: ret.latencyMs,
+            tokenUsage: ret.tokenUsage,
+            response: {
+              cached,
+              cost,
+              incurredCost,
+              latencyMs: responseLatency,
+              sessionId,
+              tokenUsage,
+            },
+          };
           await applyRunEvalResponseOutcome({
             abortSignal,
             deferredGradingAbortSignal: orchestrationOptions.abortSignal,
@@ -1493,12 +1538,7 @@ export async function runEvalInternal(
             vars: persistedVars,
           });
 
-          // Update token usage stats
-          if (response.tokenUsage) {
-            accumulateResponseTokenUsage(ret.tokenUsage, response);
-          }
-
-          if (test.options?.storeOutputAs && ret.response?.output && registers) {
+          if (test.options?.storeOutputAs && ret.response?.output != null && registers) {
             // Save the output in a register for later use
             registers[test.options.storeOutputAs] = ret.response.output;
           }
@@ -1564,6 +1604,7 @@ export async function runEvalInternal(
         testCase: test,
         promptId: prompt.id || '',
         metadata,
+        ...providerAccounting,
         ...getTraceLinkage(traceContext, evalId),
       },
     ];
