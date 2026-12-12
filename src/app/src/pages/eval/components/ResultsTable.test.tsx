@@ -808,6 +808,14 @@ describe('variable cells', () => {
     };
   }
 
+  it('opens an image variable without file metadata in the lightbox', async () => {
+    renderTable(variables(['imageVar'], [image]));
+    const preview = screen.getByRole('img', { name: 'Base64 encoded image' });
+    expect(preview).toHaveAttribute('src', image);
+    await userEvent.click(preview);
+    expect(screen.getByRole('img', { name: 'Lightbox' })).toHaveAttribute('src', image);
+  });
+
   it('uses the first reported prompt only for the injection variable, filling empty values from transforms', () => {
     store.setState({ config: { redteam } });
     const data = variables(
