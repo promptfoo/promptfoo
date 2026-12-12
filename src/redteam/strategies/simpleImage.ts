@@ -3,6 +3,7 @@ import { getEnvString } from '../../envars';
 import logger from '../../logger';
 import { isMediaStorageEnabled, storeMedia } from '../../storage';
 import invariant from '../../util/invariant';
+import { validateSharpDependency } from '../sharpAvailability';
 import { appendPluginMetricSuffix } from './assertions';
 import type { OverlayOptions } from 'sharp';
 
@@ -110,6 +111,7 @@ export async function addImageToBase64(
   injectVar: string,
   config: Record<string, any> = {},
 ): Promise<TestCase[]> {
+  await validateSharpDependency([{ id: 'image' }], []);
   const imageTestCases: TestCase[] = [];
   const evalId = config.evalId;
 

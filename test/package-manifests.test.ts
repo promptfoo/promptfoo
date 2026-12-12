@@ -202,7 +202,13 @@ function rejectedDockerCommands(commands: string[][]) {
         return args.length !== 1 || args[0] !== './node_modules/esbuild';
       }
       if (command === 'pkg') {
-        return args.length !== 2 || args[0] !== 'delete' || args[1] !== 'devDependencies';
+        return (
+          args.length !== 2 ||
+          !(
+            (args[0] === 'delete' && args[1] === 'devDependencies') ||
+            (args[0] === 'set' && args[1] === 'optionalDependencies.sharp=$SHARP_VERSION')
+          )
+        );
       }
       // Require global options to follow a recognized subcommand.
       return command !== 'run';
@@ -642,6 +648,7 @@ describe('package manifests', () => {
       'npm ci',
       'npm ci --ignore-scripts --no-ignore-scripts',
       'npm ci --ignore-scripts=false',
+      'npm pkg set optionalDependencies.sharp=latest',
       'npm rebuild esbuild',
       'npm rebuild ./node_modules/*',
       'npm --silent install',
@@ -698,7 +705,6 @@ describe('package manifests', () => {
       '@modelcontextprotocol/sdk',
       'hono',
       'read-excel-file',
-      'sharp',
     ]) {
       expect(packageJson.optionalDependencies, dependency).toHaveProperty(dependency);
       expect(packageJson.dependencies, dependency).not.toHaveProperty(dependency);
@@ -715,7 +721,8 @@ describe('package manifests', () => {
       expect(extra ?? {}).not.toHaveProperty(msal);
     }
 
-    expect(packageJson.devDependencies).not.toHaveProperty('sharp');
+    expect(packageJson.optionalDependencies).not.toHaveProperty('sharp');
+    expect(packageJson.peerDependenciesMeta.sharp.optional).toBe(true);
     expect(sitePackageJson.optionalDependencies).toHaveProperty('sharp');
     expect(sitePackageJson.dependencies).not.toHaveProperty('sharp');
     expect(sitePackageJson.devDependencies).not.toHaveProperty('sharp');

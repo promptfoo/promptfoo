@@ -1,6 +1,7 @@
 import { SingleBar } from 'cli-progress';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import logger from '../../../src/logger';
+import * as sharpAvailability from '../../../src/redteam/sharpAvailability';
 import { addImageToBase64 } from '../../../src/redteam/strategies/simpleImage';
 import { mockProcessEnv } from '../../util/utils';
 
@@ -96,4 +97,16 @@ describe('image generation', () => {
     );
     expect(SingleBar.prototype.stop).toHaveBeenCalledOnce();
   });
+});
+
+it('checks Sharp when replaying an image layer', async () => {
+  const check = vi.spyOn(sharpAvailability, 'validateSharpDependency');
+  try {
+    check.mockRejectedValueOnce(new Error('npm install sharp'));
+    await expect(addImageToBase64([{ vars: { prompt: 'test' } }], 'prompt')).rejects.toThrow(
+      'npm install sharp',
+    );
+  } finally {
+    check.mockRestore();
+  }
 });
