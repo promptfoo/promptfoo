@@ -646,7 +646,7 @@ export interface IBedrockModel {
     modelName?: string,
     vars?: Record<string, VarValue>,
   ) => Promise<any>;
-  output: (config: BedrockOptions, responseJson: any) => any;
+  output: (config: BedrockOptions, responseJson: any, isGrading?: boolean) => any;
   tokenUsage?: (responseJson: any, promptText: string) => TokenUsage;
 }
 
@@ -1327,7 +1327,7 @@ export const BEDROCK_MODEL = {
 
       return params;
     },
-    output: (config: BedrockAmazonNova2GenerationOptions, responseJson: any) => {
+    output: (config: BedrockAmazonNova2GenerationOptions, responseJson: any, isGrading = false) => {
       // Handle reasoningContent blocks in Nova 2 responses
       const content = responseJson.output?.message?.content;
       if (!content || !Array.isArray(content)) {
@@ -1349,7 +1349,7 @@ export const BEDROCK_MODEL = {
 
       // Process content blocks, handling both text and reasoningContent
       const parts: string[] = [];
-      const showThinking = config.showThinking !== false;
+      const showThinking = !isGrading && config.showThinking !== false;
 
       for (const block of content) {
         if (block.reasoningContent && showThinking) {
@@ -1549,8 +1549,12 @@ export const BEDROCK_MODEL = {
 
       return params;
     },
-    output: (config: BedrockClaudeMessagesCompletionOptions, responseJson: any) => {
-      return outputFromMessage(responseJson, config?.showThinking ?? true);
+    output: (
+      config: BedrockClaudeMessagesCompletionOptions,
+      responseJson: any,
+      isGrading = false,
+    ) => {
+      return outputFromMessage(responseJson, !isGrading && config?.showThinking !== false);
     },
     tokenUsage: (responseJson: any, _promptText: string): TokenUsage => {
       if (!responseJson?.usage) {
@@ -2087,7 +2091,7 @@ ${prompt}
 
       return params;
     },
-    output: (config: BedrockOptions, responseJson: any) => {
+    output: (config: BedrockOptions, responseJson: any, isGrading = false) => {
       if (responseJson.error) {
         throw new Error(`Bedrock API error: ${responseJson.error}`);
       }
@@ -2096,6 +2100,7 @@ ${prompt}
       let content = choice?.message?.content;
       const reasoning = choice?.message?.reasoning_content;
       if (
+        !isGrading &&
         config.showThinking !== false &&
         typeof reasoning === 'string' &&
         reasoning &&
@@ -2746,7 +2751,7 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
       }
       return {
         ...(ergo && getChatFinishFields(output.choices?.[0], ERGO_EMPTY_LENGTH_ERROR)),
-        output: model.output(mergedConfig, output),
+        output: model.output(mergedConfig, output, context?.isGrading),
         ...(action && { guardrails: { flagged: action === 'INTERVENED' } }),
         ...(model === BEDROCK_MODEL.CLAUDE_MESSAGES && getRefusalDetails(output)),
       };
