@@ -24,6 +24,10 @@ const guard = (await loadApiProvider('replicate:moderation:owner/model', {
   env: suite,
   options: { env: scopedKey },
 })) as ReplicateModerationProvider;
+const imageCacheId =
+  'image:owner/model:bebe9ee261f4bce250d589adb603dc8f7cdfb48e456b14232e59f67459f4d2f3:72a5a198f84706c88941a964e9b466bb265bd7a3275838faff3e846a15b90ccd';
+const textCacheId =
+  'owner/model:bebe9ee261f4bce250d589adb603dc8f7cdfb48e456b14232e59f67459f4d2f3:cca60b9da40535ce44bd741544748af181e76f02a1364a10a20a2ef0a8c7f14f';
 const cachedUsage = { total: 0, cached: 0, numRequests: 0 };
 const success = (output: unknown) => ({ status: 'succeeded', output });
 const failed = { status: 'failed', error: 'rejected' };
@@ -129,9 +133,9 @@ it('uses default dimensions and abbreviates the label on fresh and stored images
   const fresh = await withCacheEnabled(false, () => image.callApi(prompt));
   expect(fresh.output).toBe(label + '(photo)');
   expectPost(path, { input: { prompt, width: 768, height: 768 } });
-  // Exact key and raw array saved by the #8647 writer.
+  // Standard stored image format, in the validated result namespace.
   await getCache().set(
-    'replicate:image:owner/model:bebe9ee261f4bce250d589adb603dc8f7cdfb48e456b14232e59f67459f4d2f3:72a5a198f84706c88941a964e9b466bb265bd7a3275838faff3e846a15b90ccd',
+    `replicate-result-v2:${imageCacheId}`,
     '["https://assets.example.test/old.png"]',
   );
   expect(await image.callApi(prompt)).toEqual({
@@ -142,6 +146,7 @@ it('uses default dimensions and abbreviates the label on fresh and stored images
 });
 it.each([
   [failed, 'rejected'],
+  [{ status: 'failed' }, 'Image generation failed'],
   [success(null), 'No output'],
   [success([]), 'No image URL'],
 ])('rejects invalid image result %j', async (data, error) => {
@@ -199,15 +204,66 @@ it.each([
 });
 
 const moderationPrompt = 'Human: PRIVATE_PROMPT\n\nAssistant: a';
+it.each([
+  ['text', text, moderationPrompt, textCacheId, { output: 'partial' }],
+  ['image', image, 'x'.repeat(51), imageCacheId, ['partial']],
+] as const)(
+  'ignores unverified legacy %s results',
+  async (_kind, provider, prompt, id, partial) => {
+    await getCache().set(`replicate:${id}`, JSON.stringify(partial));
+    respond({ status: 'canceled', output: 'partial' });
+    expect(await provider.callApi(prompt)).toEqual({
+      error: expect.stringContaining('Prediction canceled'),
+    });
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(await getCache().get(`replicate-result-v2:${id}`)).toBeUndefined();
+  },
+);
+
+for (const [kind, provider, prompt, id] of [
+  ['text', text, moderationPrompt, textCacheId],
+  ['image', image, 'x'.repeat(51), imageCacheId],
+] as const) {
+  for (const status of ['canceled', 'aborted']) {
+    it.each([
+      [false, null],
+      [false, 'partial'],
+      [false, ['partial']],
+      [true, null],
+      [true, 'partial'],
+      [true, ['partial']],
+    ] as const)(
+      `rejects ${status} ${kind} predictions (polled: %s, output: %j)`,
+      async (polled, output) => {
+        if (polled) {
+          respond({ status: 'processing', id: 'job' });
+        }
+        respond({ status, output });
+        expect(await provider.callApi(prompt)).toEqual({
+          error: expect.stringContaining(`Prediction ${status}`),
+        });
+        expect(fetch).toHaveBeenCalledTimes(polled ? 2 : 1);
+        expect(await getCache().get(`replicate-result-v2:${id}`)).toBeUndefined();
+      },
+    );
+    it(`preserves service errors for ${status} ${kind} predictions`, async () => {
+      const error = 'The prediction deadline was exceeded';
+      respond({ status, error, output: ['partial'] });
+      expect(await provider.callApi(prompt)).toEqual({ error: expect.stringContaining(error) });
+      expect(await getCache().get(`replicate-result-v2:${id}`)).toBeUndefined();
+    });
+  }
+}
+
 const moderate = () => guard.callModerationApi('PRIVATE_PROMPT', 'a', undefined, callOptions);
 const completionDetails = { reasoning: 2 };
 const metered = { total: 10, prompt: 6, completion: 4, numRequests: 1, completionDetails };
 const replayUsage = { ...metered, cached: 10, numRequests: 0 };
 
-// Key from #8647. Supply nonzero usage (#9765) that live predictions cannot report.
+// Supply nonzero usage (#9765) that live predictions cannot report.
 function storeMetered(completion: object) {
   return getCache().set(
-    'replicate:owner/model:bebe9ee261f4bce250d589adb603dc8f7cdfb48e456b14232e59f67459f4d2f3:cca60b9da40535ce44bd741544748af181e76f02a1364a10a20a2ef0a8c7f14f',
+    `replicate-result-v2:${textCacheId}`,
     JSON.stringify({ ...completion, tokenUsage: metered }),
   );
 }
