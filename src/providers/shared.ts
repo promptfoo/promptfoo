@@ -1,10 +1,11 @@
-import { getEnvBool, getEnvFloat, getEnvInt } from '../envars';
 import {
   getCallerAbortError,
   isCallerAbortError,
   waitForPromiseWithAbort,
 } from '../util/fetch/requestSignal';
 import { loadYaml } from '../util/yamlLoad';
+import { isTemplatingDisabled, requiresJsonPrompts } from './env';
+import { getLiveModelCost, isLivePricingEnabled, refreshLivePricing } from './livePricing';
 
 import type {
   ApiProvider,
@@ -12,6 +13,14 @@ import type {
   ProviderEmbeddingResponse,
   ProviderResponse,
 } from '../types/index';
+
+export {
+  getOpenAIChatOutputLimitFromEnv,
+  getOpenAICompletionTokenLimitFromEnv,
+  getOpenAIDefaultMaxTokens,
+  getOpenAIDefaultTemperature,
+  getRequestTimeoutMs,
+} from './env';
 
 export { getCallerAbortError };
 
@@ -72,39 +81,15 @@ export function modelNameFromProviderPath(providerPath: string, segments: number
   return providerPath.split(':').slice(segments).join(':');
 }
 
-/**
- * The default timeout for API requests in milliseconds.
- */
-export function getRequestTimeoutMs(): number {
-  return getEnvInt('REQUEST_TIMEOUT_MS', 300_000);
-}
-
 /** Read a simple eval variable without evaluating template expressions. */
 export function resolveDirectTestVariable(value: unknown, vars?: Record<string, unknown>): unknown {
-  if (typeof value !== 'string' || getEnvBool('PROMPTFOO_DISABLE_TEMPLATING')) {
+  if (typeof value !== 'string' || isTemplatingDisabled()) {
     return value;
   }
   const variable = /^\{\{\s*([A-Za-z_]\w*)\s*\}\}$/.exec(value)?.[1];
   return variable && vars && Object.prototype.hasOwnProperty.call(vars, variable)
     ? vars[variable]
     : value;
-}
-
-export function getOpenAIDefaultMaxTokens(omitDefaults?: boolean) {
-  return getEnvInt('OPENAI_MAX_TOKENS') ?? (omitDefaults ? undefined : 1024);
-}
-
-export function getOpenAIDefaultTemperature(omitDefaults?: boolean) {
-  return getEnvFloat('OPENAI_TEMPERATURE') ?? (omitDefaults ? undefined : 0);
-}
-
-/** Match OpenAI-compatible output-limit environment precedence. */
-export function getOpenAIChatOutputLimitFromEnv(): number | undefined {
-  return getOpenAICompletionTokenLimitFromEnv() ?? getEnvInt('OPENAI_MAX_TOKENS');
-}
-
-export function getOpenAICompletionTokenLimitFromEnv(): number | undefined {
-  return getEnvInt('OPENAI_MAX_COMPLETION_TOKENS');
 }
 
 /**
@@ -144,6 +129,16 @@ export interface ProviderConfig {
 }
 
 /**
+ * Warms the opt-in live pricing cache on behalf of callers outside the
+ * providers layer (the evaluator), so models missing from the static tables
+ * can resolve live prices during an evaluation. No-op unless
+ * PROMPTFOO_LIVE_PRICING is enabled and the cache is stale.
+ */
+export function warmLivePricing(signal?: AbortSignal): Promise<void> {
+  return refreshLivePricing(signal);
+}
+
+/**
  * Calculates the cost of an API call based on the model and token usage.
  *
  * @param {string} modelName The name of the model used.
@@ -171,6 +166,16 @@ export function calculateCost(
 
   const model = models.find((m) => m.id === modelName);
   if (!model || !model.cost) {
+    // Opt-in fallback: consult the live pricing cache for models missing from
+    // the static table. Manual overrides still take precedence via ?? below.
+    if (isLivePricingEnabled()) {
+      const liveCost = getLiveModelCost(modelName);
+      if (liveCost) {
+        const inputCost = config.inputCost ?? config.cost ?? liveCost.input;
+        const outputCost = config.outputCost ?? config.cost ?? liveCost.output;
+        return inputCost * promptTokens + outputCost * completionTokens;
+      }
+    }
     return undefined;
   }
 
@@ -251,7 +256,7 @@ export function parseChatPrompt<T>(prompt: string, defaultValue: T): T {
       // Try JSON
       return JSON.parse(prompt) as T;
     } catch (err) {
-      if (getEnvBool('PROMPTFOO_REQUIRE_JSON_PROMPTS') || looksLikeJson(trimmedPrompt)) {
+      if (requiresJsonPrompts() || looksLikeJson(trimmedPrompt)) {
         throw new Error(`Chat Completion prompt is not a valid JSON string: ${err}\n\n${prompt}`);
       }
       // Fall back to the provided default value
