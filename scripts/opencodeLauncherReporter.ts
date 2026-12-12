@@ -14,6 +14,76 @@ const PHASES = new Set([
   'close-start',
   'close-end',
 ]);
+const JOURNAL_STAGES = new Set([
+  ...[...PHASES].flatMap((phase) => [`${phase}:annotation-enter`, `${phase}:annotation-return`]),
+  ...['fetch', 'body', 'close'].flatMap((phase) => [
+    `${phase}:call-enter`,
+    `${phase}:call-return`,
+    `${phase}:resolved`,
+  ]),
+]);
+const SNAPSHOT_STATUSES = new Set([
+  'invalid-system-root',
+  'spawn-error',
+  'command-error',
+  'output-limit',
+  'invalid-output',
+  'incomplete-output',
+  'timeout',
+  'stop-error',
+  'operation-error',
+  'observed-processes',
+  'observed-absence',
+]);
+
+function safeInteger(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) ? value : undefined;
+}
+
+function journalEvidence(value: unknown) {
+  if (!value || typeof value !== 'object') {
+    return undefined;
+  }
+  const journal = value as Record<string, unknown>;
+  return {
+    status:
+      typeof journal.status === 'string' &&
+      ['available', 'unavailable', 'invalid', 'oversized'].includes(journal.status)
+        ? journal.status
+        : undefined,
+    entries: Array.isArray(journal.entries)
+      ? journal.entries
+          .slice(0, 64)
+          .filter(
+            (entry) =>
+              entry &&
+              typeof entry.stage === 'string' &&
+              JOURNAL_STAGES.has(entry.stage) &&
+              Number.isSafeInteger(entry.elapsedMs) &&
+              entry.elapsedMs >= 0,
+          )
+          .map(({ stage, elapsedMs }) => ({ stage, elapsedMs }))
+      : [],
+  };
+}
+
+function snapshotEvidence(value: unknown) {
+  if (!value || typeof value !== 'object') {
+    return undefined;
+  }
+  const snapshot = value as Record<string, unknown>;
+  return {
+    status:
+      typeof snapshot.status === 'string' && SNAPSHOT_STATUSES.has(snapshot.status)
+        ? snapshot.status
+        : undefined,
+    elapsedMs: safeInteger(snapshot.elapsedMs),
+    exitCode: safeInteger(snapshot.exitCode) ?? null,
+    utilityPid: safeInteger(snapshot.utilityPid),
+    utilityTerminal: snapshot.utilityTerminal === true,
+  };
+}
+
 const HEARTBEAT_MS = 10_000;
 const MAX_HEARTBEATS = 12;
 
@@ -110,7 +180,7 @@ export default class OpenCodeLauncherReporter implements Reporter {
     if (annotation.type === 'opencode-launcher-phase' && PHASES.has(annotation.message)) {
       this.record(test.module, annotation.message, test.fullName);
     }
-    if (annotation.type === 'opencode-launcher-supervisor' && annotation.message.length < 4096) {
+    if (annotation.type === 'opencode-launcher-supervisor' && annotation.message.length < 8192) {
       const module = test.module.relativeModuleId.replaceAll('\\', '/');
       if (this.ended || !LAUNCHER_MODULE.test(module)) {
         return;
@@ -129,16 +199,23 @@ export default class OpenCodeLauncherReporter implements Reporter {
               typeof summary.windowsSnapshotConfirmed === 'boolean'
                 ? summary.windowsSnapshotConfirmed
                 : undefined,
-            unconfirmedUtility: Number.isSafeInteger(summary.unconfirmedUtility)
-              ? summary.unconfirmedUtility
-              : undefined,
+            windowsSnapshot: snapshotEvidence(summary.windowsSnapshot),
+            workerJournal: journalEvidence(summary.workerJournal),
+            atDeadline: summary.atDeadline && {
+              elapsedMs: safeInteger(summary.atDeadline.elapsedMs),
+              terminal: summary.atDeadline.terminal === true,
+              exitCode: safeInteger(summary.atDeadline.exitCode) ?? null,
+            },
+            stdoutBytes: safeInteger(summary.stdoutBytes),
+            stderrBytes: safeInteger(summary.stderrBytes),
+            unconfirmedUtility: safeInteger(summary.unconfirmedUtility),
             selectedPassed: summary.selectedPassed === true,
             phases: Array.isArray(summary.phases)
               ? summary.phases.filter(
                   (phase: unknown) => typeof phase === 'string' && PHASES.has(phase),
                 )
               : [],
-            rootPid: Number.isSafeInteger(summary.rootPid) ? summary.rootPid : undefined,
+            rootPid: safeInteger(summary.rootPid),
             identities: Array.isArray(summary.identities)
               ? summary.identities.filter(Number.isSafeInteger).slice(0, 3)
               : [],
@@ -150,10 +227,8 @@ export default class OpenCodeLauncherReporter implements Reporter {
               : Array.isArray(summary.remaining)
                 ? summary.remaining.length
                 : 0,
-            exitCode: Number.isSafeInteger(summary.exitCode) ? summary.exitCode : null,
-            outputBytes: Number.isSafeInteger(summary.outputBytes)
-              ? summary.outputBytes
-              : undefined,
+            exitCode: safeInteger(summary.exitCode) ?? null,
+            outputBytes: safeInteger(summary.outputBytes),
           }),
         );
       } catch {

@@ -9,7 +9,7 @@ import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { startOpenCodeServer } from '../../src/providers/opencodeLauncher';
 import { createTempDir, removeTempDir } from '../util/utils';
 import { createOpenCodeExecutable } from './opencodeExecutable';
-import { superviseNoisyOpenCode } from './opencodeNoisySupervisor';
+import { createNoisyJournal, superviseNoisyOpenCode } from './opencodeNoisySupervisor';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -119,12 +119,17 @@ it.for(['split', 'noisy'])('uses the actual executable with %s output', async (m
     );
     return;
   }
-  const phase = (name: string) => context.annotate(name, 'opencode-launcher-phase');
+  const record = mode === 'noisy' ? process.env.OPENCODE_LAUNCHER_RECORD : undefined;
+  const journal = createNoisyJournal(record);
+  const phase = async (name: string) => {
+    journal(`${name}:annotation-enter`);
+    await context.annotate(name, 'opencode-launcher-phase');
+    journal(`${name}:annotation-return`);
+  };
   await phase('setup-start');
   const bin = createTempDir('opencode real ');
   onTestFinished(() => removeTempDir(bin));
   createOpenCodeExecutable(bin);
-  const record = mode === 'noisy' ? process.env.OPENCODE_LAUNCHER_RECORD : undefined;
   if (record) {
     fs.writeFileSync(path.join(record, 'worker.pid'), String(process.pid));
     const actualSpawn = childProcess.spawn;
@@ -151,11 +156,19 @@ it.for(['split', 'noisy'])('uses the actual executable with %s output', async (m
   onTestFinished(() => server.close());
   await phase('ready');
   await phase('fetch-start');
-  const response = await fetch(`${server.url}/probe`);
+  journal('fetch:call-enter');
+  const responsePending = fetch(`${server.url}/probe`);
+  journal('fetch:call-return');
+  const response = await responsePending;
+  journal('fetch:resolved');
   await phase('headers');
   expect(response.ok).toBe(true);
   await phase('body-start');
-  const body = await response.json();
+  journal('body:call-enter');
+  const bodyPending = response.json();
+  journal('body:call-return');
+  const body = await bodyPending;
+  journal('body:resolved');
   if (mode === 'noisy') {
     expect(body.outputBytes).toEqual({ stdout: 4194304, stderr: 4194304 });
     if (record) {
@@ -164,7 +177,11 @@ it.for(['split', 'noisy'])('uses the actual executable with %s output', async (m
   }
   await phase('body-end');
   await phase('close-start');
-  await server.close();
+  journal('close:call-enter');
+  const closing = server.close();
+  journal('close:call-return');
+  await closing;
+  journal('close:resolved');
   await phase('close-end');
 });
 

@@ -23,6 +23,76 @@ const PHASES = new Set([
   'close-end',
 ]);
 
+const JOURNAL_LIMIT = 8192;
+const JOURNAL_STAGES = new Set([
+  ...[...PHASES].flatMap((phase) => [`${phase}:annotation-enter`, `${phase}:annotation-return`]),
+  ...['fetch', 'body', 'close'].flatMap((phase) => [
+    `${phase}:call-enter`,
+    `${phase}:call-return`,
+    `${phase}:resolved`,
+  ]),
+]);
+
+export function createNoisyJournal(directory?: string): (stage: string) => void {
+  const started = performance.now();
+  let entries = 0;
+  return (stage) => {
+    if (!directory) {
+      return;
+    }
+    if (!JOURNAL_STAGES.has(stage) || entries >= 64) {
+      throw new Error('Invalid or excessive OpenCode worker journal entries');
+    }
+    entries++;
+    fs.appendFileSync(
+      path.join(directory, 'worker-phases.jsonl'),
+      JSON.stringify({
+        stage,
+        elapsedMs: Math.floor(performance.now() - started),
+      }) + '\n',
+    );
+  };
+}
+
+function readNoisyJournal(directory: string) {
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(path.join(directory, 'worker-phases.jsonl'), 'r');
+    const buffer = Buffer.alloc(JOURNAL_LIMIT + 1);
+    const bytes = fs.readSync(fd, buffer);
+    if (bytes > JOURNAL_LIMIT) {
+      return { status: 'oversized', entries: [] };
+    }
+    const records = buffer.subarray(0, bytes).toString('utf8').split('\n').filter(Boolean);
+    if (records.length > 64) {
+      return { status: 'oversized', entries: [] };
+    }
+    const entries = records.map((line) => JSON.parse(line));
+    if (
+      !entries.every(
+        (entry) =>
+          entry &&
+          typeof entry.stage === 'string' &&
+          JOURNAL_STAGES.has(entry.stage) &&
+          Number.isSafeInteger(entry.elapsedMs) &&
+          entry.elapsedMs >= 0,
+      )
+    ) {
+      return { status: 'invalid', entries: [] };
+    }
+    return {
+      status: 'available',
+      entries: entries.map(({ stage, elapsedMs }) => ({ stage, elapsedMs })),
+    };
+  } catch {
+    return { status: 'unavailable', entries: [] };
+  } finally {
+    if (fd !== undefined) {
+      fs.closeSync(fd);
+    }
+  }
+}
+
 function exists(pid: number): boolean {
   try {
     process.kill(pid, 0);
@@ -140,17 +210,57 @@ async function cleanOwnedTree(
  * Supplemental snapshot of current ancestry, not an exhaustive history across
  * exited unknown intermediates. Receipt PIDs never authorize signals.
  */
-async function reconcileWindowsTree(
-  owned: number[],
-): Promise<{ confirmed: boolean; remaining: number[] }> {
+function validSnapshotRows(
+  rows: unknown,
+): rows is Array<{ pid: number; parent: number; created: string | null }> {
+  return (
+    Array.isArray(rows) &&
+    rows.every(
+      (row) =>
+        row &&
+        Number.isSafeInteger(row.pid) &&
+        row.pid >= 0 &&
+        Number.isSafeInteger(row.parent) &&
+        row.parent >= 0 &&
+        (row.created === null ||
+          (typeof row.created === 'string' && Number.isFinite(Date.parse(row.created)))),
+    )
+  );
+}
+
+type WindowsSnapshotStatus =
+  | 'invalid-system-root'
+  | 'spawn-error'
+  | 'command-error'
+  | 'output-limit'
+  | 'invalid-output'
+  | 'incomplete-output'
+  | 'timeout'
+  | 'stop-error'
+  | 'operation-error'
+  | 'observed-processes'
+  | 'observed-absence';
+
+async function reconcileWindowsTree(owned: number[]) {
+  const started = Date.now();
+  let utility: ChildProcess | undefined;
+  let closed: Promise<void> | undefined;
+  let utilityTerminal = true;
+  const outcome = (status: WindowsSnapshotStatus, remaining: number[] = []) => ({
+    status,
+    elapsedMs: Date.now() - started,
+    exitCode: utility?.exitCode ?? null,
+    utilityPid: utility?.pid,
+    utilityTerminal,
+    remaining: [...remaining, ...(!utilityTerminal && utility?.pid ? [utility.pid] : [])],
+  });
   const root = process.env.SystemRoot;
   if (!root || !/^[a-z]:[\\/]/i.test(root) || root.includes('\0')) {
-    return { confirmed: false, remaining: [] };
+    return outcome('invalid-system-root');
   }
   const system = path.win32.join(root, 'System32');
   const script =
     "$ErrorActionPreference='Stop'; @(Get-CimInstance Win32_Process -ErrorAction Stop | ForEach-Object { [pscustomobject]@{ pid=[int]$_.ProcessId; parent=[int]$_.ParentProcessId; created=$(if ($_.CreationDate) { $_.CreationDate.ToUniversalTime().ToString('o') } else { $null }) } }) | ConvertTo-Json -Compress";
-  let utility: ChildProcess | undefined;
   try {
     utility = spawn(
       path.win32.join(system, 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
@@ -162,44 +272,52 @@ async function reconcileWindowsTree(
         stdio: ['ignore', 'pipe', 'pipe'],
       },
     );
-    const closed = terminal(utility);
-    utility.on('error', () => {});
+    utilityTerminal = false;
+    closed = terminal(utility);
+    let spawnFailed = false;
+    utility.on('error', () => {
+      spawnFailed = true;
+    });
     let output = '';
     let bytes = 0;
-    utility.stdout!.on('data', (chunk: Buffer) => {
+    utility.stdout?.on('data', (chunk: Buffer) => {
       bytes += chunk.length;
       if (bytes <= MAX_OUTPUT) {
         output += chunk.toString('utf8');
       }
     });
-    utility.stderr!.resume();
-    if (!(await bounded(closed, 2000))) {
-      utility.kill('SIGKILL');
-      const stopped = await bounded(closed, 250);
-      return { confirmed: false, remaining: !stopped && utility.pid ? [utility.pid] : [] };
+    utility.stderr?.resume();
+    utilityTerminal = await bounded(closed, 2000);
+    if (!utilityTerminal) {
+      let stopFailed = false;
+      try {
+        utility.kill('SIGKILL');
+      } catch {
+        stopFailed = true;
+      }
+      utilityTerminal = await bounded(closed, 250);
+      return outcome(stopFailed ? 'stop-error' : 'timeout');
     }
-    if (utility.exitCode !== 0 || bytes > MAX_OUTPUT) {
-      return { confirmed: false, remaining: [] };
+    if (spawnFailed) {
+      return outcome('spawn-error');
     }
-    const rows: unknown = JSON.parse(output.replace(/^\uFEFF/, ''));
-    if (
-      !Array.isArray(rows) ||
-      !rows.every(
-        (row) =>
-          row &&
-          Number.isSafeInteger(row.pid) &&
-          row.pid >= 0 &&
-          Number.isSafeInteger(row.parent) &&
-          row.parent >= 0 &&
-          (row.created === null ||
-            (typeof row.created === 'string' && Number.isFinite(Date.parse(row.created)))),
-      )
-    ) {
-      return { confirmed: false, remaining: [] };
+    if (utility.exitCode !== 0) {
+      return outcome('command-error');
     }
-    // The querying process must appear; empty/partial/error output cannot prove absence.
+    if (bytes > MAX_OUTPUT) {
+      return outcome('output-limit');
+    }
+    let rows: unknown;
+    try {
+      rows = JSON.parse(output.replace(/^\uFEFF/, ''));
+    } catch {
+      return outcome('invalid-output');
+    }
+    if (!validSnapshotRows(rows)) {
+      return outcome('invalid-output');
+    }
     if (!rows.some((row) => row.pid === process.pid)) {
-      return { confirmed: false, remaining: [] };
+      return outcome('incomplete-output');
     }
     const descendants = new Set(owned);
     let changed = true;
@@ -213,17 +331,17 @@ async function reconcileWindowsTree(
       }
     }
     const remaining = rows.filter((row) => descendants.has(row.pid)).map((row) => row.pid);
-    return { confirmed: remaining.length === 0, remaining };
+    return outcome(remaining.length ? 'observed-processes' : 'observed-absence', remaining);
   } catch {
-    try {
-      utility?.kill('SIGKILL');
-    } catch {
-      /* Keep cleanup uncertain. */
+    if (utility && !utilityTerminal) {
+      try {
+        utility.kill('SIGKILL');
+      } catch {
+        /* Retain terminal uncertainty. */
+      }
+      utilityTerminal = closed ? await bounded(closed, 250) : false;
     }
-    return {
-      confirmed: false,
-      remaining: utility?.pid && exists(utility.pid) ? [utility.pid] : [],
-    };
+    return outcome('operation-error');
   }
 }
 
@@ -233,6 +351,7 @@ export async function superviseNoisyOpenCode(
   seed: number,
   report: (summary: string) => Promise<unknown>,
 ): Promise<void> {
+  const started = Date.now();
   const require = createRequire(import.meta.url);
   const cli = path.join(path.dirname(require.resolve('vitest/package.json')), 'vitest.mjs');
   const child = spawn(
@@ -308,6 +427,12 @@ export async function superviseNoisyOpenCode(
   });
 
   const completed = await bounded(closed, DEADLINE_MS);
+  const atDeadline = {
+    elapsedMs: Date.now() - started,
+    terminal: completed,
+    exitCode: child.exitCode,
+    signalCode: child.signalCode,
+  };
   const identities: number[] = [];
   for (const file of ['worker.pid', 'launcher.pid', 'fixture.pid']) {
     try {
@@ -328,9 +453,12 @@ export async function superviseNoisyOpenCode(
   const ancestry =
     process.platform === 'win32'
       ? await reconcileWindowsTree([...(child.pid ? [child.pid] : []), ...identities])
-      : { confirmed: true, remaining: [] };
-  remaining.push(...ancestry.remaining.filter((pid) => !remaining.includes(pid)));
-  cleanupConfirmed &&= ancestry.confirmed && identities.length === 3 && remaining.length === 0;
+      : undefined;
+  remaining.push(...(ancestry?.remaining ?? []).filter((pid) => !remaining.includes(pid)));
+  // Availability of a supplemental query is not part of the controlled success contract.
+  // Its live descendants or an unterminated utility still invalidate cleanup.
+  cleanupConfirmed &&=
+    ancestry?.utilityTerminal !== false && identities.length === 3 && remaining.length === 0;
   let stdoutBytes: number | undefined;
   let stderrBytes: number | undefined;
   try {
@@ -348,7 +476,10 @@ export async function superviseNoisyOpenCode(
     identities,
     completed,
     cleanupConfirmed,
-    windowsSnapshotConfirmed: process.platform === 'win32' ? ancestry.confirmed : undefined,
+    windowsSnapshotConfirmed: ancestry ? ancestry.status === 'observed-absence' : undefined,
+    windowsSnapshot: ancestry,
+    atDeadline,
+    workerJournal: readNoisyJournal(directory),
     unconfirmedUtility: cleanup.unconfirmedUtility,
     remaining,
     selectedPassed,
@@ -366,6 +497,13 @@ export async function superviseNoisyOpenCode(
   await report(
     JSON.stringify({
       ...summary,
+      windowsSnapshot: ancestry && {
+        status: ancestry.status,
+        elapsedMs: ancestry.elapsedMs,
+        exitCode: ancestry.exitCode,
+        utilityPid: ancestry.utilityPid,
+        utilityTerminal: ancestry.utilityTerminal,
+      },
       remaining: remaining.slice(0, 16),
       remainingCount: remaining.length,
     }),

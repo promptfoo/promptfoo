@@ -134,6 +134,42 @@ describe('OpenCode launcher phase diagnostics', () => {
     expect(lines[0]).not.toContain('PRIVATE_PAYLOAD');
   });
 
+  it('reports bounded worker journals and query reasons without arbitrary content', () => {
+    reporter.onTestCaseAnnotate(caseFixture(moduleFixture()), {
+      type: 'opencode-launcher-supervisor',
+      message: JSON.stringify({
+        completed: true,
+        cleanupConfirmed: true,
+        selectedPassed: true,
+        workerJournal: {
+          status: 'available',
+          entries: [
+            { stage: 'ready:annotation-return', elapsedMs: 12, secret: 'PRIVATE_PAYLOAD' },
+            { stage: 'PRIVATE_PAYLOAD', elapsedMs: 13 },
+          ],
+        },
+        windowsSnapshot: {
+          status: 'timeout',
+          elapsedMs: 2001,
+          utilityPid: 123,
+          utilityTerminal: true,
+          error: 'PRIVATE_PAYLOAD',
+        },
+        atDeadline: { elapsedMs: 100, terminal: true, exitCode: 0, secret: 'PRIVATE_PAYLOAD' },
+        stdoutBytes: 4194304,
+        stderrBytes: 4194304,
+      }),
+    });
+    expect(JSON.parse(lines[0])).toMatchObject({
+      workerJournal: { entries: [{ stage: 'ready:annotation-return', elapsedMs: 12 }] },
+      windowsSnapshot: { status: 'timeout', utilityTerminal: true, elapsedMs: 2001 },
+      atDeadline: { elapsedMs: 100, terminal: true, exitCode: 0 },
+      stdoutBytes: 4194304,
+      stderrBytes: 4194304,
+    });
+    expect(lines[0]).not.toContain('PRIVATE_PAYLOAD');
+  });
+
   it('keeps an unreferenced heartbeat for the remaining module and never resets its budget', async () => {
     const interval = vi.spyOn(globalThis, 'setInterval');
     const first = moduleFixture();

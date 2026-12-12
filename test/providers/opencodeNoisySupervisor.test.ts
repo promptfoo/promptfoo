@@ -6,7 +6,7 @@ import type { ChildProcess } from 'node:child_process';
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../util/utils';
-import { superviseNoisyOpenCode } from './opencodeNoisySupervisor';
+import { createNoisyJournal, superviseNoisyOpenCode } from './opencodeNoisySupervisor';
 
 const { spawn } = vi.hoisted(() => ({ spawn: vi.fn() }));
 vi.mock('node:child_process', () => ({ spawn }));
@@ -272,40 +272,43 @@ it('retains POSIX cleanup uncertainty when signalling the owned group fails', as
   await rejection;
 });
 
-it.each(['absent', 'unrecorded descendant', 'incomplete snapshot'])(
-  'requires a complete Windows ancestry snapshot: %s',
-  async (mode) => {
-    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
-    const query = child(ROOT_PID + 19);
-    spawn
-      .mockImplementationOnce(() => root)
-      .mockImplementationOnce(() => {
-        queueMicrotask(() => {
-          const rows =
-            mode === 'incomplete snapshot' ? [] : [{ pid: process.pid, parent: 1, created: null }];
-          if (mode === 'unrecorded descendant') {
-            rows.push({ pid: ROOT_PID + 99, parent: ROOT_PID + 1, created: null });
-            rows.push({ pid: ROOT_PID + 100, parent: ROOT_PID + 99, created: null });
-          }
-          query.stdout.write(JSON.stringify(rows));
-          end(query);
-        });
-        return query;
+it.each([
+  'absent',
+  'unrecorded descendant',
+  'incomplete snapshot',
+  'command error',
+  'invalid JSON',
+])('separates supplemental Windows query status from controlled cleanup: %s', async (mode) => {
+  Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+  const query = child(ROOT_PID + 19);
+  spawn
+    .mockImplementationOnce(() => root)
+    .mockImplementationOnce(() => {
+      queueMicrotask(() => {
+        const rows =
+          mode === 'incomplete snapshot' ? [] : [{ pid: process.pid, parent: 1, created: null }];
+        if (mode === 'unrecorded descendant') {
+          rows.push({ pid: ROOT_PID + 99, parent: ROOT_PID + 1, created: null });
+          rows.push({ pid: ROOT_PID + 100, parent: ROOT_PID + 99, created: null });
+        }
+        query.stdout.write(mode === 'invalid JSON' ? '{' : JSON.stringify(rows));
+        end(query, mode === 'command error' ? 1 : 0);
       });
-    const pending = superviseNoisyOpenCode(directory, 123, async () => {});
-    const checked =
-      mode === 'absent'
-        ? expect(pending).resolves.toBeUndefined()
-        : expect(pending).rejects.toThrow('cleanup=false');
-    records();
-    alive.clear();
-    end(root);
-    await checked;
-    expect(spawn.mock.calls[1][0]).toBe(
-      'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
-    );
-  },
-);
+      return query;
+    });
+  const pending = superviseNoisyOpenCode(directory, 123, async () => {});
+  const checked =
+    mode === 'unrecorded descendant'
+      ? expect(pending).rejects.toThrow('cleanup=false')
+      : expect(pending).resolves.toBeUndefined();
+  records();
+  alive.clear();
+  end(root);
+  await checked;
+  expect(spawn.mock.calls[1][0]).toBe(
+    'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+  );
+});
 
 it('retains a no-PID/no-stdio startup error as a failed diagnostic receipt', async () => {
   for (const field of ['pid', 'stdout', 'stderr']) {
@@ -326,4 +329,135 @@ it('retains a no-PID/no-stdio startup error as a failed diagnostic receipt', asy
     cleanupConfirmed: false,
     selectedPassed: false,
   });
+});
+
+it('fails an unreaped supplemental diagnostic even after exact case success', async () => {
+  Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+  const query = child(ROOT_PID + 19);
+  spawn.mockReturnValueOnce(root).mockReturnValueOnce(query);
+  const report = vi.fn(async (_summary: string) => {});
+  const pending = superviseNoisyOpenCode(directory, 123, report);
+  const rejection = expect(pending).rejects.toThrow('cleanup=false');
+  records();
+  alive.clear();
+  end(root);
+  await vi.advanceTimersByTimeAsync(2251);
+  await rejection;
+  expect(JSON.parse(report.mock.calls[0][0])).toMatchObject({
+    selectedPassed: true,
+    cleanupConfirmed: false,
+    windowsSnapshot: { status: 'timeout', utilityTerminal: false, utilityPid: query.pid },
+    remaining: [query.pid],
+  });
+});
+
+it('keeps a terminal supplemental timeout informational after all success oracles pass', async () => {
+  Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+  const query = child(ROOT_PID + 19);
+  query.kill.mockImplementation(() => {
+    end(query, null, 'SIGKILL');
+    return true;
+  });
+  spawn.mockReturnValueOnce(root).mockReturnValueOnce(query);
+  const report = vi.fn(async (_summary: string) => {});
+  const pending = superviseNoisyOpenCode(directory, 123, report);
+  records();
+  alive.clear();
+  end(root);
+  await vi.advanceTimersByTimeAsync(2251);
+  await pending;
+  expect(JSON.parse(report.mock.calls[0][0])).toMatchObject({
+    selectedPassed: true,
+    cleanupConfirmed: true,
+    windowsSnapshotConfirmed: false,
+    windowsSnapshot: { status: 'timeout', utilityTerminal: true },
+    remaining: [],
+  });
+});
+
+it('retains worker progress independently while an annotation acknowledgement is pending', async () => {
+  const journal = createNoisyJournal(directory);
+  let acknowledge!: () => void;
+  const blocked = (async () => {
+    journal('ready:annotation-enter');
+    await new Promise<void>((resolve) => {
+      acknowledge = resolve;
+    });
+    journal('ready:annotation-return');
+  })();
+  const report = vi.fn(async (_summary: string) => {});
+  const pending = superviseNoisyOpenCode(directory, 123, report);
+  const rejection = expect(pending).rejects.toThrow('completed=false');
+  await vi.advanceTimersByTimeAsync(24_000);
+  await rejection;
+  expect(JSON.parse(report.mock.calls[0][0])).toMatchObject({
+    atDeadline: { terminal: false, exitCode: null },
+    workerJournal: {
+      status: 'available',
+      entries: [{ stage: 'ready:annotation-enter', elapsedMs: expect.any(Number) }],
+    },
+  });
+  acknowledge();
+  await blocked;
+});
+
+it('bounds the journal and excludes arbitrary records from retained diagnostics', async () => {
+  const journal = createNoisyJournal(directory);
+  expect(() => journal('PRIVATE_PAYLOAD')).toThrow('Invalid or excessive');
+  for (let i = 0; i < 64; i++) {
+    journal('ready:annotation-enter');
+  }
+  expect(() => journal('ready:annotation-enter')).toThrow('Invalid or excessive');
+  fs.writeFileSync(
+    path.join(directory, 'worker-phases.jsonl'),
+    JSON.stringify({ stage: 'PRIVATE_PAYLOAD', elapsedMs: 1 }),
+  );
+  const report = vi.fn(async (_summary: string) => {});
+  const pending = superviseNoisyOpenCode(directory, 123, report);
+  records();
+  alive.clear();
+  end(root);
+  await pending;
+  expect(report.mock.calls[0][0]).not.toContain('PRIVATE_PAYLOAD');
+  expect(JSON.parse(report.mock.calls[0][0]).workerJournal).toEqual({
+    status: 'invalid',
+    entries: [],
+  });
+});
+
+it('bounds observed descendants in the public summary while preserving the full disk receipt', async () => {
+  Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+  const query = child(ROOT_PID + 19);
+  spawn.mockReturnValueOnce(root).mockImplementationOnce(() => {
+    queueMicrotask(() => {
+      query.stdout.write(
+        JSON.stringify([
+          { pid: process.pid, parent: 1, created: null },
+          ...Array.from({ length: 100 }, (_, i) => ({
+            pid: ROOT_PID + 100 + i,
+            parent: ROOT_PID,
+            created: null,
+          })),
+        ]),
+      );
+      end(query);
+    });
+    return query;
+  });
+  const report = vi.fn(async (_summary: string) => {});
+  const pending = superviseNoisyOpenCode(directory, 123, report);
+  const rejection = expect(pending).rejects.toThrow('cleanup=false');
+  records();
+  alive.clear();
+  end(root);
+  await rejection;
+  const summary = JSON.parse(report.mock.calls[0][0]);
+  expect(summary.remaining).toHaveLength(16);
+  expect(summary.remainingCount).toBe(100);
+  expect(summary.windowsSnapshot).not.toHaveProperty('remaining');
+  expect(report.mock.calls[0][0].length).toBeLessThan(8192);
+  expect(
+    JSON.parse(fs.readFileSync(path.join(directory, 'supervisor.json'), 'utf8')).windowsSnapshot
+      .remaining,
+  ).toHaveLength(100);
 });
