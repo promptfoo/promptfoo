@@ -6,20 +6,31 @@ import type { ChildProcess } from 'node:child_process';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { startOpenCodeServer } from '../../src/providers/opencodeLauncher';
 import { mockProcessEnv } from '../util/utils';
+import type { Mock } from 'vitest';
 
 const mockSpawn = vi.hoisted(() => vi.fn());
 vi.mock('cross-spawn', () => ({ spawn: mockSpawn }));
 
 type ExecCallback = (error: Error | null) => void;
+interface FixtureChild extends EventEmitter {
+  pid: number;
+  stdin: PassThrough;
+  stdout: PassThrough;
+  stderr: PassThrough;
+  exitCode: number | null;
+  signalCode: NodeJS.Signals | null;
+  exit(code?: number | null, signal?: NodeJS.Signals | null): void;
+  kill: Mock<(signal?: NodeJS.Signals) => boolean>;
+}
 const mockExecFile = vi.fn();
 const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
 let restoreEnvironment: () => void;
-let children: ReturnType<typeof childFixture>[];
+let children: FixtureChild[];
 let pendingServers: ReturnType<typeof startOpenCodeServer>[];
 let deferredCallbacks: ExecCallback[];
 
-function childFixture() {
-  const child = Object.assign(new EventEmitter(), {
+function childFixture(): FixtureChild {
+  const child: FixtureChild = Object.assign(new EventEmitter(), {
     pid: 1234 + children.length,
     stdin: new PassThrough(),
     stdout: new PassThrough(),

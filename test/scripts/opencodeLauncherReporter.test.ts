@@ -1,0 +1,138 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { configDefaults } from 'vitest/config';
+import OpenCodeLauncherReporter from '../../scripts/opencodeLauncherReporter';
+import config from '../../vitest.config';
+import type { TestCase, TestModule, Vitest } from 'vitest/node';
+
+let lines: string[];
+let close: () => void;
+let cancel: () => void;
+let reporter: OpenCodeLauncherReporter;
+
+function moduleFixture(relativeModuleId = 'test/providers/opencodeLauncher.test.ts'): TestModule {
+  return { type: 'module', relativeModuleId } as TestModule;
+}
+
+function caseFixture(module: TestModule, fullName = 'fixture case'): TestCase {
+  return { type: 'test', module, fullName } as TestCase;
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  lines = [];
+  reporter = new OpenCodeLauncherReporter();
+  reporter.onInit({
+    logger: { log: (line: string) => lines.push(line) },
+    onClose: (callback: () => void) => {
+      close = callback;
+    },
+    onCancel: (callback: () => void) => {
+      cancel = callback;
+    },
+  } as unknown as Vitest);
+  reporter.onTestRunStart();
+});
+
+afterEach(() => {
+  reporter.onTestRunEnd();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+describe('OpenCode launcher phase diagnostics', () => {
+  it('retains every environment-selected default reporter', () => {
+    const reporters = config.test?.reporters;
+    expect(Array.isArray(reporters)).toBe(true);
+    expect(
+      Array.isArray(reporters) ? reporters.slice(0, configDefaults.reporters.length) : reporters,
+    ).toEqual(configDefaults.reporters);
+  });
+
+  it('ignores unrelated modules without adding a timer or output', () => {
+    const module = moduleFixture('test/providers/other.test.ts');
+    reporter.onTestModuleQueued(module);
+    reporter.onTestCaseReady(caseFixture(module));
+    reporter.onHookStart({ name: 'beforeAll', entity: module });
+    reporter.onTestModuleEnd(module);
+    expect(lines).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('records import, test and hook phases with escaped names and no task payload', () => {
+    const module = moduleFixture('test\\providers\\opencodeLauncher.test.ts');
+    const test = Object.assign(caseFixture(module, 'case\nforged line'), {
+      meta: 'PRIVATE_PAYLOAD',
+    });
+    reporter.onTestModuleQueued(module);
+    reporter.onTestModuleCollected(module);
+    reporter.onTestModuleStart(module);
+    reporter.onTestCaseReady(test);
+    reporter.onHookStart({ name: 'beforeEach', entity: test });
+    reporter.onHookEnd({ name: 'beforeEach', entity: test });
+    reporter.onTestCaseResult(test);
+    reporter.onTestModuleEnd(module);
+    expect(lines.map((line) => JSON.parse(line).opencodeLauncher)).toEqual([
+      'queued',
+      'collected',
+      'started',
+      'test-ready',
+      'beforeEach-start',
+      'beforeEach-end',
+      'test-result',
+      'finished',
+    ]);
+    expect(lines.every((line) => !line.includes('\n'))).toBe(true);
+    expect(lines.join('')).not.toContain('PRIVATE_PAYLOAD');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('keeps an unreferenced heartbeat for the remaining module and never resets its budget', async () => {
+    const interval = vi.spyOn(globalThis, 'setInterval');
+    const first = moduleFixture();
+    const second = moduleFixture('test/providers/opencodeLauncher.windows.test.ts');
+    reporter.onTestModuleQueued(first);
+    reporter.onTestModuleQueued(second);
+    expect(interval.mock.results[0].value.hasRef()).toBe(false);
+    reporter.onTestModuleEnd(first);
+    await vi.advanceTimersByTimeAsync(60_000);
+    reporter.onTestCaseReady(caseFixture(second));
+    await vi.advanceTimersByTimeAsync(70_000);
+    const beats = lines
+      .map((line) => JSON.parse(line))
+      .filter((line) => line.opencodeLauncher === 'heartbeat');
+    expect(beats).toHaveLength(12);
+    expect(beats[0].pending).toEqual([
+      expect.objectContaining({ module: second.relativeModuleId, phase: 'queued' }),
+    ]);
+    expect(beats.at(-1)).toMatchObject({
+      capped: true,
+      pending: [expect.objectContaining({ phase: 'test-ready' })],
+    });
+    reporter.onHookStart({ name: 'afterEach', entity: caseFixture(second) });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(lines.filter((line) => JSON.parse(line).opencodeLauncher === 'heartbeat')).toHaveLength(
+      12,
+    );
+  });
+
+  it.each(['run-end', 'close', 'cancel'])(
+    'clears diagnostics after %s, including late events',
+    async (mode) => {
+      const module = moduleFixture();
+      reporter.onTestModuleQueued(module);
+      if (mode === 'close') {
+        close();
+      } else if (mode === 'cancel') {
+        cancel();
+      } else {
+        reporter.onTestRunEnd();
+      }
+      const count = lines.length;
+      reporter.onTestCaseReady(caseFixture(module));
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(lines).toHaveLength(count);
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+});

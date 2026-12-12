@@ -75,12 +75,9 @@ it.each([
 });
 
 it('reaps an unready child on the startup deadline', async () => {
-  vi.useFakeTimers();
+  // This suite also opens real sockets: keep their timers on the real clock.
   const child = childFixture();
-  const pending = startOpenCodeServer(options);
-  const rejection = expect(pending).rejects.toThrow('Timeout waiting');
-  await vi.advanceTimersByTimeAsync(1000);
-  await rejection;
+  await expect(startOpenCodeServer({ ...options, timeout: 10 })).rejects.toThrow('Timeout waiting');
   expect(child.kill).toHaveBeenCalledOnce();
 });
 
@@ -120,7 +117,9 @@ it.each(['split', 'noisy'])('uses the actual executable with %s output', async (
     env: { ...process.env, PATH: bin, OPENCODE_FIXTURE_MODE: mode },
   });
   onTestFinished(() => server.close());
-  expect((await fetch(`${server.url}/probe`)).ok).toBe(true);
+  const response = await fetch(`${server.url}/probe`);
+  expect(response.ok).toBe(true);
+  await response.json();
   await server.close();
 });
 
