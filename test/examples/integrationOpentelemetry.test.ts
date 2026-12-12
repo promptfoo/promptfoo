@@ -1,99 +1,63 @@
-import fs from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { createRequire } from 'node:module';
-import path from 'node:path';
-import vm from 'node:vm';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mockProcessEnv } from '../util/utils';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { TracerProvider } from '@opentelemetry/sdk-trace';
 
-const require = createRequire(import.meta.url);
-const api = require('@opentelemetry/api') as typeof import('@opentelemetry/api');
-const sdk = require('@opentelemetry/sdk-trace') as typeof import('@opentelemetry/sdk-trace');
-const source = fs.readFileSync(
-  path.join(
-    process.cwd(),
-    'examples/integration-opentelemetry/javascript/provider-simple-traced.js',
+const requireExample = createRequire(
+  new URL(
+    '../../examples/integration-opentelemetry/javascript/provider-simple-traced.js',
+    import.meta.url,
   ),
-  'utf8',
 );
+const { OTLPTraceExporter } = requireExample(
+  '@opentelemetry/exporter-trace-otlp-http',
+) as typeof import('@opentelemetry/exporter-trace-otlp-http');
+const { InMemorySpanExporter } = requireExample(
+  '@opentelemetry/sdk-trace',
+) as typeof import('@opentelemetry/sdk-trace');
+const { SpanStatusCode } = requireExample(
+  '@opentelemetry/api',
+) as typeof import('@opentelemetry/api');
+
 const traceContext = {
   traceparent: '00-12345678901234567890123456789012-1234567890123456-01',
   evaluationId: 'trace-example-eval',
   testCaseId: 'trace-example-row',
 };
 
+const Provider = requireExample('./provider-simple-traced.js') as new () => {
+  tracerProvider: TracerProvider;
+  callApi(prompt: string, context: typeof traceContext): Promise<{ output: string }>;
+  cleanup(): Promise<void>;
+};
+
 describe('OpenTelemetry example', () => {
-  let restoreEnv: () => void;
-  let tracerProvider: TracerProvider;
+  let provider: InstanceType<typeof Provider> | undefined;
   let server: Server | undefined;
 
-  beforeEach(() => {
-    restoreEnv = mockProcessEnv({
-      OTEL_EXPORTER_OTLP_ENDPOINT: undefined,
-      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: undefined,
-    });
-    vi.spyOn(console, 'log').mockImplementation(() => {});
-    api.trace.disable();
-    api.context.disable();
-    api.propagation.disable();
-  });
-
   afterEach(async () => {
+    vi.restoreAllMocks();
     vi.useRealTimers();
-    await tracerProvider?.shutdown();
-    api.trace.disable();
-    api.context.disable();
-    api.propagation.disable();
+    await provider?.cleanup();
+    provider = undefined;
     if (server) {
       await new Promise<void>((resolve) => server!.close(() => resolve()));
       server = undefined;
     }
-    restoreEnv();
-    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
   });
 
-  function loadProvider(inMemory = false, random = Math.random) {
-    const exporter = new sdk.InMemorySpanExporter();
-    const module = { exports: {} };
-    // Keep the real SDK lifecycle and context propagation; capture it for cleanup.
-    vm.runInNewContext(source, {
-      module,
-      require: (id: string) => {
-        if (id === '@opentelemetry/sdk-trace') {
-          return {
-            ...sdk,
-            TracerProvider: class extends sdk.TracerProvider {
-              constructor(options: ConstructorParameters<typeof sdk.TracerProvider>[0]) {
-                super(options);
-                tracerProvider = this;
-              }
-            },
-          };
-        }
-        if (inMemory && id === '@opentelemetry/exporter-trace-otlp-http') {
-          return {
-            OTLPTraceExporter: class {
-              constructor() {
-                return exporter;
-              }
-            },
-          };
-        }
-        return require(id);
-      },
-      process,
-      console,
-      Math: Object.create(Math, { random: { value: random } }),
-      URL,
-      setTimeout,
-      clearTimeout,
-    });
-    const Provider = module.exports as new () => {
-      callApi(prompt: string, context?: typeof traceContext): Promise<{ output: string }>;
-    };
-    return { provider: new Provider(), exporter };
+  function captureSpans() {
+    vi.useFakeTimers();
+    vi.stubEnv('OTEL_EXPORTER_OTLP_ENDPOINT', undefined);
+    vi.stubEnv('OTEL_EXPORTER_OTLP_TRACES_ENDPOINT', undefined);
+    const exporter = new InMemorySpanExporter();
+    vi.spyOn(OTLPTraceExporter.prototype, 'export').mockImplementation(
+      exporter.export.bind(exporter),
+    );
+    provider = new Provider();
+    return { instance: provider, exporter };
   }
 
   it.each([
@@ -119,53 +83,49 @@ describe('OpenTelemetry example', () => {
         throw new Error('Expected a TCP listener');
       }
       const base = `http://127.0.0.1:${address.port}`;
-      const restoreEndpoint = mockProcessEnv({
-        OTEL_EXPORTER_OTLP_ENDPOINT: generic === undefined ? undefined : base + generic,
-        OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: specific === undefined ? undefined : base + specific,
-      });
-      try {
-        loadProvider();
-        tracerProvider.getTracer('endpoint-probe').startSpan('probe').end();
-        await tracerProvider.forceFlush();
-        expect(requests).toEqual([expected]);
-      } finally {
-        restoreEndpoint();
-      }
+      vi.stubEnv('OTEL_EXPORTER_OTLP_ENDPOINT', generic === undefined ? undefined : base + generic);
+      vi.stubEnv(
+        'OTEL_EXPORTER_OTLP_TRACES_ENDPOINT',
+        specific === undefined ? undefined : base + specific,
+      );
+      provider = new Provider();
+      provider.tracerProvider.getTracer('endpoint-probe').startSpan('probe').end();
+      await provider.tracerProvider.forceFlush();
+      expect(requests).toEqual([expected]);
     },
   );
 
   it('exports failed root and child spans before rejecting with the original error', async () => {
-    vi.useFakeTimers();
+    const { instance, exporter } = captureSpans();
     const failure = new Error('simulated retrieval workflow failure');
-    const { provider, exporter } = loadProvider(true, () => {
+    vi.spyOn(globalThis, 'setTimeout').mockImplementationOnce(() => {
       throw failure;
     });
 
     const rejection = expect(
-      provider.callApi('Explain quantum computing', traceContext),
+      instance.callApi('Explain quantum computing', traceContext),
     ).rejects.toBe(failure);
     await vi.advanceTimersByTimeAsync(0);
     await rejection;
 
     const spans = exporter.getFinishedSpans();
     expect(spans.map((span) => span.name).sort()).toEqual(['query_analysis', 'rag_agent_workflow']);
-    expect(spans.every((span) => span.status.code === api.SpanStatusCode.ERROR)).toBe(true);
+    expect(spans.every((span) => span.status.code === SpanStatusCode.ERROR)).toBe(true);
     expect(
       spans.every((span) => span.spanContext().traceId === traceContext.traceparent.split('-')[1]),
     ).toBe(true);
   });
 
   it('flushes complete concurrent workflows without mixing topics or trace IDs', async () => {
-    vi.useFakeTimers();
-    const { provider, exporter } = loadProvider(true);
+    const { instance, exporter } = captureSpans();
     const otherContext = {
       ...traceContext,
       traceparent: '00-abcdefabcdefabcdefabcdefabcdefab-abcdefabcdefabcd-01',
       testCaseId: 'other-row',
     };
     const calls = Promise.all([
-      provider.callApi('Explain quantum computing', traceContext),
-      provider.callApi('Explain machine learning', otherContext),
+      instance.callApi('Explain quantum computing', traceContext),
+      instance.callApi('Explain machine learning', otherContext),
     ]);
     await vi.runAllTimersAsync();
     const outputs = await calls;
@@ -176,7 +136,8 @@ describe('OpenTelemetry example', () => {
       const rowSpans = spans.filter(
         (span) => span.spanContext().traceId === context.traceparent.split('-')[1],
       );
-      expect(rowSpans.filter((span) => span.name === 'rag_agent_workflow')).toHaveLength(1);
+      const root = rowSpans.find((span) => span.name === 'rag_agent_workflow');
+      expect(root?.parentSpanContext?.spanId).toBe(context.traceparent.split('-')[2]);
       expect(rowSpans.filter((span) => span.name.startsWith('retrieve_document_'))).toHaveLength(3);
       expect(
         rowSpans.every(

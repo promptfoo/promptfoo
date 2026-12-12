@@ -1,7 +1,7 @@
 // provider-simple-traced.js
 // Local retrieval simulation for site/docs/guides/trace-based-agent-evals.md.
 
-const { trace, context, propagation, SpanStatusCode } = require('@opentelemetry/api');
+const { trace, ROOT_CONTEXT, defaultTextMapGetter, SpanStatusCode } = require('@opentelemetry/api');
 const { BatchSpanProcessor, TracerProvider } = require('@opentelemetry/sdk-trace');
 const { AsyncLocalStorageContextManager } = require('@opentelemetry/context-async-hooks');
 const { W3CTraceContextPropagator } = require('@opentelemetry/core');
@@ -13,117 +13,84 @@ const explanations = {
   'quantum computing':
     'Quantum computing uses qubits, superposition, interference, and entanglement. Unlike classical bits, qubits can represent combinations of states before measurement. Quantum algorithms use these properties to solve some problems, such as simulating quantum systems, more efficiently.',
   'machine learning':
-    'Machine learning finds patterns in training data instead of relying on explicitly programmed rules. Training adjusts a model to improve its predictions; evaluation on separate data checks whether those patterns generalize. Common applications include classification, forecasting, and recommendations.',
+    'Machine learning finds patterns in training data instead of relying on explicitly programmed rules. Training adjusts a model to improve its predictions. Testing on separate data shows whether those patterns generalize. Common applications include classification, forecasting, and recommendations.',
 };
 
-// Prefer the trace-specific URL; accept a base or legacy full URL in the generic variable.
-const tracesEndpoint = process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT;
-const exporterUrl = new URL(
-  tracesEndpoint || process.env.OTEL_EXPORTER_OTLP_ENDPOINT || 'http://127.0.0.1:4318',
-);
-if (!tracesEndpoint) {
-  const path = exporterUrl.pathname.replace(/\/+$/, '');
-  exporterUrl.pathname = path.endsWith('/v1/traces') ? path : `${path}/v1/traces`;
-}
-const exporter = new OTLPTraceExporter({ url: exporterUrl.href });
+const propagator = new W3CTraceContextPropagator();
 
-// Use BatchSpanProcessor for better timing handling
-const spanProcessor = new BatchSpanProcessor({
-  exporter,
-  maxQueueSize: 100,
-  maxExportBatchSize: 10,
-  scheduledDelayMillis: 500, // Wait 500ms before exporting
-  exportTimeoutMillis: 30000,
-});
-
-// Initialize OpenTelemetry with span processor in constructor (v3.x API)
-const provider = new TracerProvider({
-  resource: resourceFromAttributes({
-    [ATTR_SERVICE_NAME]: 'simple-traced-provider',
-    [ATTR_SERVICE_VERSION]: '1.0.0',
-  }),
-  spanProcessors: [spanProcessor],
-});
-trace.setGlobalTracerProvider(provider);
-context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
-propagation.setGlobalPropagator(new W3CTraceContextPropagator());
-
-const tracer = trace.getTracer('simple-traced-provider', '1.0.0');
-
-async function runInSpan(name, attributes, fn) {
-  const span = tracer.startSpan(name, { attributes });
-  const ctx = trace.setSpan(context.active(), span);
-
-  try {
-    const result = await context.with(ctx, fn);
-    span.setStatus({ code: SpanStatusCode.OK });
-    return result;
-  } catch (error) {
-    span.recordException(error);
-    span.setStatus({
-      code: SpanStatusCode.ERROR,
-      message: error.message,
-    });
-    throw error;
-  } finally {
-    span.end();
+function traceUrl() {
+  const specific = process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT;
+  if (specific) {
+    return specific;
   }
+  // Accept a generic base URL or a complete traces URL from older examples.
+  const url = new URL(process.env.OTEL_EXPORTER_OTLP_ENDPOINT || 'http://127.0.0.1:4318');
+  const path = url.pathname.replace(/\/+$/, '');
+  url.pathname = path.endsWith('/v1/traces') ? path : `${path}/v1/traces`;
+  return url.href;
 }
 
 class SimpleTracedProvider {
+  constructor() {
+    // Leave Promptfoo's global OpenTelemetry setup intact.
+    this.context = new AsyncLocalStorageContextManager().enable();
+    const exporter = new OTLPTraceExporter({ url: traceUrl() });
+    this.tracerProvider = new TracerProvider({
+      resource: resourceFromAttributes({
+        [ATTR_SERVICE_NAME]: 'simple-traced-provider',
+        [ATTR_SERVICE_VERSION]: '1.0.0',
+      }),
+      spanProcessors: [new BatchSpanProcessor({ exporter })],
+    });
+    this.tracer = this.tracerProvider.getTracer('simple-traced-provider', '1.0.0');
+  }
+
   id() {
     return 'simple-traced-provider';
   }
 
+  async cleanup() {
+    this.context.disable();
+    await this.tracerProvider.shutdown();
+  }
+
+  async runInSpan(name, attributes, fn) {
+    const parent = this.context.active();
+    const span = this.tracer.startSpan(name, { attributes }, parent);
+    try {
+      const result = await this.context.with(trace.setSpan(parent, span), () => fn(span));
+      span.setStatus({ code: SpanStatusCode.OK });
+      return result;
+    } catch (error) {
+      span.setStatus({ code: SpanStatusCode.ERROR });
+      throw error;
+    } finally {
+      span.end();
+    }
+  }
+
   async callApi(prompt, promptfooContext) {
-    console.log('[Provider] Called with:', {
-      traceparent: promptfooContext?.traceparent,
-      evaluationId: promptfooContext?.evaluationId,
-      testCaseId: promptfooContext?.testCaseId,
-    });
-
-    // Check if we have trace context from Promptfoo
-    if (promptfooContext?.traceparent) {
-      // Parse W3C trace context
-      const matches = promptfooContext.traceparent.match(
-        /^(\d{2})-([a-f0-9]{32})-([a-f0-9]{16})-(\d{2})$/,
-      );
-
-      if (matches) {
-        const [, _version, traceId, parentId, traceFlags] = matches;
-        console.log('[Provider] Using trace context:', { traceId, parentId });
-
-        // Create parent context from Promptfoo's trace
-        const parentCtx = trace.setSpanContext(context.active(), {
-          traceId,
-          spanId: parentId,
-          traceFlags: Number.parseInt(traceFlags, 16),
-          isRemote: true,
-        });
-
-        // Run our operations within the parent context
-        try {
-          return await context.with(parentCtx, () => this._tracedCallApi(prompt, promptfooContext));
-        } finally {
-          // Export the ended root span on both success and failure.
-          try {
-            await spanProcessor.forceFlush();
-          } catch (error) {
-            console.error('[Provider] Failed to flush spans:', error.message);
-          }
-        }
+    const parent = propagator.extract(ROOT_CONTEXT, promptfooContext ?? {}, defaultTextMapGetter);
+    if (!trace.getSpanContext(parent)) {
+      return this._untracedCallApi(prompt);
+    }
+    try {
+      return await this.context.with(parent, () => this._tracedCallApi(prompt, promptfooContext));
+    } finally {
+      // Export the ended workflow span on success and failure.
+      try {
+        await this.tracerProvider.forceFlush();
+      } catch {
+        console.error('[Provider] Could not export spans. Check the OTLP receiver and endpoint.');
       }
     }
-
-    console.log('[Provider] No trace context, running without tracing');
-    return this._untracedCallApi(prompt, promptfooContext);
   }
 
   async _tracedCallApi(prompt, promptfooContext) {
     const topic = prompt.toLowerCase().includes('quantum')
       ? 'quantum computing'
       : 'machine learning';
-    return runInSpan(
+    return this.runInSpan(
       'rag_agent_workflow',
       {
         'promptfoo.evaluation_id': promptfooContext.evaluationId,
@@ -132,22 +99,20 @@ class SimpleTracedProvider {
         'agent.type': 'rag_assistant',
         'agent.version': '2.0',
       },
-      async () => {
-        const span = trace.getSpan(context.active());
+      async (span) => {
         const startTime = Date.now();
         let totalTokens = 0;
         let userIntent;
         const documents = [];
 
         // Step 1: Query Analysis
-        await runInSpan(
+        await this.runInSpan(
           'query_analysis',
           {
             'step.type': 'preprocessing',
             'model.name': 'gpt-3.5-turbo',
           },
-          async () => {
-            const span = trace.getSpan(context.active());
+          async (span) => {
             span.addEvent('analyzing_user_intent');
             const analysisDelay = 250 + Math.random() * 100;
             await new Promise((resolve) => setTimeout(resolve, analysisDelay));
@@ -173,27 +138,24 @@ class SimpleTracedProvider {
         );
 
         // Step 2: Document Retrieval
-        await runInSpan(
+        await this.runInSpan(
           'document_retrieval',
           {
             'retrieval.method': 'vector_similarity',
             'retrieval.index': 'technical_docs',
           },
-          async () => {
-            const retrievalSpan = trace.getSpan(context.active());
-
+          async (retrievalSpan) => {
             // Simulate multiple retrieval attempts
             for (let i = 0; i < 3; i++) {
-              await runInSpan(
+              await this.runInSpan(
                 `retrieve_document_${i}`,
                 {
                   'document.index': i,
                   'search.query.length': userIntent.entities.join(' ').length,
                   'tool.name': 'search_corpus',
                 },
-                async () => {
-                  const docSpan = trace.getSpan(context.active());
-                  const retrievalDelay = 150 + i * 50 + Math.random() * 50;
+                async (docSpan) => {
+                  const retrievalDelay = 100 + i * 25;
                   await new Promise((resolve) => setTimeout(resolve, retrievalDelay));
 
                   const doc = {
@@ -229,13 +191,12 @@ class SimpleTracedProvider {
         );
 
         // Step 3: Context Augmentation
-        await runInSpan(
+        await this.runInSpan(
           'context_augmentation',
           {
             'augmentation.strategy': 'rerank_and_merge',
           },
-          async () => {
-            const span = trace.getSpan(context.active());
+          async (span) => {
             const augmentationDelay = 180 + Math.random() * 70;
             await new Promise((resolve) => setTimeout(resolve, augmentationDelay));
 
@@ -259,15 +220,13 @@ class SimpleTracedProvider {
         );
 
         // Step 4: Reasoning Chain
-        await runInSpan(
+        await this.runInSpan(
           'reasoning_chain',
           {
             'reasoning.type': 'chain_of_thought',
             'model.name': 'gpt-4',
           },
-          async () => {
-            const reasoningSpan = trace.getSpan(context.active());
-
+          async (reasoningSpan) => {
             // Simulate multiple reasoning steps
             const reasoningSteps = [
               { step: 'identify_key_concepts', duration: 320, tokens: 180 },
@@ -276,8 +235,7 @@ class SimpleTracedProvider {
             ];
 
             for (const step of reasoningSteps) {
-              await runInSpan(`reasoning_${step.step}`, {}, async () => {
-                const stepSpan = trace.getSpan(context.active());
+              await this.runInSpan(`reasoning_${step.step}`, {}, async (stepSpan) => {
                 await new Promise((resolve) => setTimeout(resolve, step.duration));
 
                 stepSpan.addEvent(`${step.step}_completed`, {
@@ -304,7 +262,7 @@ class SimpleTracedProvider {
 
         // Step 5: Response Generation
         let response;
-        await runInSpan(
+        await this.runInSpan(
           'response_generation',
           {
             'generation.type': 'augmented_response',
@@ -312,8 +270,7 @@ class SimpleTracedProvider {
             'tool.name': 'compose_answer',
             'document.count': documents.length,
           },
-          async () => {
-            const span = trace.getSpan(context.active());
+          async (span) => {
             const generationDelay = 750 + Math.random() * 200;
             await new Promise((resolve) => setTimeout(resolve, generationDelay));
 

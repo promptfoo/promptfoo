@@ -23,7 +23,7 @@ A final answer can look right even when an agent skipped retrieval, used the wro
 
 ## Run the example
 
-The JavaScript OpenTelemetry example uses a local simulated provider:
+The [JavaScript example](https://github.com/promptfoo/promptfoo/tree/main/examples/integration-opentelemetry/javascript) simulates a retrieval workflow. It needs no model credentials. Use a shell without external OTLP endpoints or headers configured and leave port 4318 free.
 
 ```bash
 npx promptfoo@latest init --example integration-opentelemetry/javascript
@@ -32,20 +32,16 @@ npm install
 npx promptfoo@latest eval -c promptfooconfig.trajectory.yaml --no-cache -o output.json
 ```
 
-The trace guide variant adds a model-graded assertion and needs `OPENAI_API_KEY`:
+Expect one passing row. In `output.json`, match `results.results[0].traceId` to the corresponding entry in `traces`. Under `rag_agent_workflow`, three retrieval spans report the `search_corpus` tool, then `response_generation` reports `compose_answer`. You can also run `npx promptfoo@latest view` and open the result's **Traces** tab.
 
-```bash
-OPENAI_API_KEY="your-api-key" npx promptfoo@latest eval \
-  -c promptfooconfig.trace-guide.yaml --no-cache -o output.json
-```
-
-Inspect `output.json` for row success, score, errors, and trace identifiers. Exported results can include trace spans and their attributes. Treat exported files and shared evals as sensitive when spans contain prompts, tool arguments, or user data.
+To see a failure, run `npx promptfoo@latest eval -c promptfooconfig.yaml --no-cache`. Both answers mention the requested topic, but both rows fail the one-second span limit. The simulation spends more than a second in `reasoning_chain` alone.
 
 ## Instrument a provider
 
-Enable the local receiver and fail loudly if its port cannot bind:
+Enable the local receiver and stop the eval if the port is in use.
 
 ```yaml
+sharing: false
 tracing:
   enabled: true
   failOnReceiverStartFailure: true
@@ -63,11 +59,13 @@ tracing:
         - api_key
 ```
 
-For a required trace, pair duration or error budgets with a presence check. Duration and error assertions can pass when no spans match.
+The provider extracts the W3C `traceparent` from the call context and creates child spans under that parent. It sets `tool.name` on tool spans and marks failed spans with OpenTelemetry's `ERROR` status. End the workflow span, then await `forceFlush()` before resolving or rejecting the call so assertions can see the whole workflow.
+
+Pair each latency budget with a presence check on the same span names. Duration and error assertions can pass when no spans match.
 
 ```yaml
 - type: trace-span-count
-  value: { pattern: retrieve_document_*, min: 1 }
+  value: { pattern: retrieve_document_*, min: 3, max: 3 }
 - type: trace-span-duration
   value: { pattern: retrieve_document_*, max: 350, percentile: 95 }
 - type: trace-error-spans
@@ -76,57 +74,42 @@ For a required trace, pair duration or error budgets with a presence check. Dura
 
 Percentiles use matching spans from one eval row. With three retrieval spans, p95 is the slowest span.
 
-Promptfoo passes a W3C `traceparent` to custom providers. Use it as the parent for child spans so the receiver can associate them with the eval row. Stable names plus `tool.name`, `function.name`, `command`, `codex.command`, `search.query`, and OTel error status make trajectory normalization useful.
-
-Avoid recording full prompts, responses, credentials, or raw customer data. Remove sensitive values before creating spans. Receiver redaction can remove additional attributes before they enter Promptfoo's store.
+Keep prompts, credentials, and raw user data out of spans. Receiver redaction protects the local store, but an external exporter may still receive the original attributes. Inspect `output.json` before sharing it.
 
 ## Write trajectory checks
 
+The offline config checks the exact order of tool calls. If your agent may call other tools between retrieval and composition, use `in_order` instead:
+
 ```yaml
 assert:
-  - type: trace-span-count
-    value: { pattern: retrieve_document_*, min: 3, max: 3 }
-  - type: trajectory:tool-used
-    value: { pattern: search_*, min: 3, max: 3 }
-  - type: trajectory:tool-used
-    value: compose_answer
-  - type: not-trajectory:tool-used
-    value: issue_refund
   - type: trajectory:tool-sequence
     value:
       mode: in_order
       steps: [search_corpus, compose_answer]
-  - type: trajectory:step-count
-    value: { type: reasoning, min: 1 }
+  - type: not-trajectory:tool-used
+    value: issue_refund
 ```
 
-Use a tool name or list with `not-trajectory:tool-used` to require that those tools were never called.
+For [argument checks](/docs/configuration/expected-outputs/deterministic/#trajectorytool-args-match), use stable, non-sensitive fields. The example omits tool arguments, so there are no argument values to match.
 
-Use `trajectory:tool-args-match` only for stable, relevant fields such as tenant or document IDs. Redacting a stored span attribute also removes the value available to the matcher.
+Optionally, add a [model-graded goal check](/docs/configuration/expected-outputs/model-graded/#trajectorygoal-success) to the test's `assert` list. This sends the answer and a summary of the trajectory to a grader and requires credentials for that provider. Keep the deterministic checks for required and forbidden operations.
 
-`trajectory:goal-success` asks a model judge whether the output and summarized path achieved a goal. Pair it with deterministic checks for required operations, forbidden tools, and hard budgets.
+```yaml
+- type: trajectory:goal-success
+  provider: openai:gpt-6-luna
+  value: The answer explains {{topic}} in simple terms and cites multiple documents after a search.
+```
 
 ## Retrieval quality
 
-A retrieval span records that the provider reported retrieval; it does not verify that a tool actually ran or that its results were relevant or faithfully used. Pass the actual retrieved context to a RAG grader:
-
-```yaml
-tests:
-  - vars:
-      context: Quantum computing uses qubits, superposition, and entanglement.
-      query: What evidence supports the answer?
-    assert:
-      - type: context-faithfulness
-        threshold: 0.8
-```
-
-Use `contextTransform` when the provider response carries retrieved documents. Keep trace checks alongside that grader to check the reported execution path.
+Spans show what the provider reported. They cannot prove that a tool ran, that it found relevant documents, or that the answer used them faithfully. For a real retrieval system, pass the query and retrieved text to a [context-faithfulness grader](/docs/configuration/expected-outputs/model-graded/context-faithfulness). Use `contextTransform` if the documents are part of the provider response.
 
 ## CI
 
-For a repository with the initialized example at its root, install its dependencies and run the offline trajectory config. The base config intentionally fails a duration check. Use an isolated config directory per job and fail if the receiver cannot start:
+In a repository with the example at its root, install Promptfoo with `npm install --save-dev promptfoo` and commit the updated package manifest and lockfile. This GitHub Actions workflow uses the locked dependencies and an isolated config directory.
 
 ```yaml
+on: [push]
 permissions:
   contents: read
 
@@ -138,16 +121,14 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 24
-      - run: npm install
+      - run: npm ci
       - name: Run trace eval
         env:
           PROMPTFOO_CONFIG_DIR: ${{ runner.temp }}/promptfoo
-        run: npx promptfoo@latest eval -c promptfooconfig.trajectory.yaml --no-cache -o eval-output.json
+        run: npx promptfoo eval -c promptfooconfig.trajectory.yaml --no-cache -o eval-output.json
 ```
 
-A JavaScript assertion runs before row aggregation, so it cannot compare the current row's final aggregate or component scores.
-
-For latency across runs, pool raw span durations from `.traces[].spans[]` before calculating p95. Comparing one already-aggregated percentile per row measures row statistics, not the percentile of all spans.
+For p95 across runs, pool durations from the matching `traces[].spans[]` entries in each export before calculating the percentile. Averaging per-row percentiles gives different results.
 
 ## Shared environments and retention
 

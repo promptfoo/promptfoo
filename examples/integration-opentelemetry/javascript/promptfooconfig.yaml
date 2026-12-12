@@ -130,6 +130,7 @@ defaultTest:
 # Tracing configuration
 tracing:
   enabled: true
+  failOnReceiverStartFailure: true
   otlp:
     http:
       enabled: true
