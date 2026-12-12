@@ -23,10 +23,10 @@ type StoredResult = Omit<Partial<EvaluateResult>, 'provider'> & {
   provider?: EvaluateResult['provider'] | null;
 };
 
-function resultsFile(results: StoredResult[], name = 'results.json') {
+function resultsFile(results: StoredResult[]) {
   const directory = createTempDir();
   onTestFinished(() => removeTempDir(directory));
-  const file = path.join(directory, name);
+  const file = path.join(directory, 'results.json');
   writeFileSync(file, JSON.stringify({ results: { version: 2, results } }));
   return file;
 }
@@ -36,7 +36,7 @@ it.each([
   ['failingOnly', [failed]],
   ['errorsOnly', [errored]],
 ] as const)('selects %s cases from a results file', async (flag, expected) => {
-  const rows: StoredResult[] = [
+  const file = resultsFile([
     { ...passed, success: true, failureReason: NONE },
     // #5849. runEval can resolve a file into vars while testCase still names it.
     {
@@ -46,11 +46,8 @@ it.each([
       testCase: { vars: { input: 'file://input.txt' } },
     },
     { ...errored, success: false, failureReason: ERROR },
-  ];
-  for (const name of ['results.json', 'results.JsOn']) {
-    const file = resultsFile(rows, name);
-    expect(await filterTests(suite, { [flag]: file })).toEqual(expected);
-  }
+  ]);
+  expect(await filterTests(suite, { [flag]: file })).toEqual(expected);
 });
 
 it('combines failures and errors from separate sources, keeping the first session for each strategy', async () => {
@@ -83,53 +80,42 @@ it('matches missing vars and an absent or explicit none strategy only once', asy
   expect(await filterTests({ ...suite, tests }, { failing })).toEqual([current]);
 });
 
-async function saveFailure(id: string) {
+it('prefers saved IDs for ambiguous JSON names and honors explicit paths', async () => {
   await runDbMigrations();
-  const record = await Eval.create({}, [], { id });
-  await record.addResult(
-    createEvaluateResult({ ...failed, testCase: failed, success: false, failureReason: ASSERT }),
-  );
-}
-
-it.each(['prior-eval.txt', 'nightly.JSON', 'nightly/2026.JSON', './missing.JSON'])(
-  'keeps the stored evaluation ID %s',
-  async (id) => {
-    await saveFailure(id);
-    expect(await filterTests(suite, { failing: id })).toEqual([failed]);
-  },
-);
-
-it('uses an explicit report path to disambiguate a mixed-case file from a stored ID', async () => {
   const dir = mkdtempSync('promptfoo-report-');
   onTestFinished(() => removeTempDir(dir));
-  const id = path.join(dir, 'nightly.JsOn');
-  const rows = [{ ...errored, success: false, failureReason: ERROR }];
-  writeFileSync(id, JSON.stringify({ results: { version: 2, results: rows } }));
-
-  await runDbMigrations();
-  expect(await filterTests(suite, { failing: id })).toEqual([errored]);
-  await saveFailure(id);
-  expect(await filterTests(suite, { failing: id })).toEqual([failed]);
-
+  const file = path.join(dir, 'nightly.JsOn');
   const lowercase = path.join(dir, 'report.json');
-  await saveFailure(lowercase);
-  writeFileSync(lowercase, JSON.stringify({ results: { version: 2, results: rows } }));
+  const results = [{ ...errored, success: false, failureReason: ERROR }];
+  for (const name of [file, lowercase]) {
+    writeFileSync(name, JSON.stringify({ results: { results } }));
+  }
+  const rerun = (failing: string) => filterTests(suite, { failing });
+  expect(await rerun(file)).toEqual([errored]);
+
+  for (const id of ['nightly.JSON', 'nightly/2026.JSON', './missing.JSON', file]) {
+    const record = await Eval.create({}, [], { id });
+    await record.addResult(createEvaluateResult({ ...failed, testCase: failed, success: false }));
+    expect(await rerun(id)).toEqual([failed]);
+  }
+
   const lookup = vi.spyOn(Eval, 'findById');
   onTestFinished(() => lookup.mockRestore());
-  for (const file of [
-    lowercase,
-    `./${id}`,
-    `../${path.basename(process.cwd())}/${id}`,
-    path.resolve(id),
-  ]) {
-    expect(await filterTests(suite, { failing: file })).toEqual([errored]);
+  const parent = `../${path.basename(process.cwd())}/${file}`;
+  for (const explicit of [lowercase, `./${file}`, parent, path.resolve(file)]) {
+    expect(await rerun(explicit)).toEqual([errored]);
   }
   expect(lookup).not.toHaveBeenCalled();
 });
 
-it('returns no cases for missing or unreadable records', async () => {
-  const id = 'unreadable-eval.txt';
-  await saveFailure(id);
+it('reads a non-JSON identifier from the DB, returning no cases for missing or unreadable records', async () => {
+  await runDbMigrations();
+  const id = 'prior-eval.txt';
+  const record = await Eval.create({}, [], { id });
+  await record.addResult(
+    createEvaluateResult({ ...failed, testCase: failed, success: false, failureReason: ASSERT }),
+  );
+  expect(await filterTests(suite, { failing: id })).toEqual([failed]);
   expect(await filterTests(suite, { failing: 'missing-eval' })).toEqual([]);
 
   const read = vi
