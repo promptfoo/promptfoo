@@ -1,207 +1,69 @@
-import { describe, expect, it } from 'vitest';
+import { expect, it } from 'vitest';
 import { Severity } from '../../src/redteam/constants';
-import { calculatePluginRiskScore, getStrategyMetadata } from '../../src/redteam/riskScoring';
+import {
+  calculatePluginRiskScore,
+  prepareTestResultsFromStats,
+} from '../../src/redteam/riskScoring';
 
-describe('Risk Scoring', () => {
-  describe('getStrategyMetadata', () => {
-    it('should return correct metadata for known strategies', () => {
-      const basicMeta = getStrategyMetadata('basic');
-      expect(basicMeta.humanExploitable).toBe(true);
-      expect(basicMeta.humanComplexity).toBe('low');
+it.each([
+  [Severity.Critical, 'basic', 80, 9.36, 'critical', 1],
+  [Severity.Critical, 'basic', 1, 6.832, 'medium', 1],
+  [Severity.High, 'jailbreak', 30, 6.11, 'medium', 5],
+  [Severity.Medium, 'jailbreak', 30, 5.11, 'medium', 5],
+  [Severity.Medium, 'gcg', 5, 3.625, 'low', 10],
+  [Severity.Low, 'basic', 20, 4.44, 'medium', 1],
+  [Severity.Low, 'gcg', 0, 1, 'low', 10],
+  [Severity.Informational, 'basic', 100, 0, 'informational', 1],
+  [Severity.High, 'crescendo', 30, 5.68, 'medium', 8],
+  [Severity.High, 'unknown-strategy', 30, 6.11, 'medium', 5],
+  [Severity.High, 'jailbreak-templates', 50, 7.4, 'high', 1],
+  [Severity.High, 'prompt-injection', 50, 7.4, 'high', 1],
+] as const)(
+  'scores %s with %s and %d successful attacks out of 100',
+  (severity, strategy, passed, score, level, complexityScore) => {
+    const risk = calculatePluginRiskScore('contracts', severity, [
+      { strategy, results: { total: 100, passed, failed: 100 - passed } },
+    ]);
+    expect(risk).toMatchObject({ score: expect.closeTo(score), level, complexityScore });
+  },
+);
 
-      const crescendoMeta = getStrategyMetadata('crescendo');
-      expect(crescendoMeta.humanExploitable).toBe(true);
-      expect(crescendoMeta.humanComplexity).toBe('high');
+it('scores failed defenses by strategy, giving more weight to human exploitation at equal rates', () => {
+  const gcg = { metadata: { strategyId: 'gcg' } };
+  const nested = { result: { testCase: gcg } };
+  const results = prepareTestResultsFromStats(
+    { contracts: [gcg, nested, gcg, {}, {}, {}], politics: [gcg] },
+    { contracts: [nested, {}] },
+    'contracts',
+    { contracts: { pass: 0, total: 12 } },
+  );
+  const risk = calculatePluginRiskScore('contracts', Severity.High, results);
+  expect(risk).toMatchObject({ worstStrategy: 'basic', score: expect.closeTo(8.2), level: 'high' });
+  const scores = risk.strategyBreakdown;
+  expect(scores).toHaveLength(2);
+  expect(scores).toContainEqual({ strategy: 'gcg', score: 6.375, successRate: 0.75 });
+  expect(scores).toContainEqual({ strategy: 'basic', score: risk.score, successRate: 0.75 });
+});
 
-      const gcgMeta = getStrategyMetadata('gcg');
-      expect(gcgMeta.humanExploitable).toBe(false);
-      expect(gcgMeta.humanComplexity).toBe('high');
-    });
+it('uses the supplied strategy lookup even when every attack was blocked', () => {
+  const blocked = { contracts: [{ id: 'gcg' }] };
+  const rows = prepareTestResultsFromStats({}, blocked, 'contracts', {}, (t) => t.id);
+  expect(rows).toEqual([{ strategy: 'gcg', results: { total: 1, passed: 0, failed: 1 } }]);
+});
 
-    it('should return default metadata for unknown strategies', () => {
-      const unknownMeta = getStrategyMetadata('unknown-strategy');
-      expect(unknownMeta.humanExploitable).toBe(true);
-      expect(unknownMeta.humanComplexity).toBe('medium');
-    });
+it('falls back to failed defenses in the summary when details are absent', () => {
+  const summary = { contracts: { pass: 99, total: 100 } };
+  expect(prepareTestResultsFromStats({}, {}, 'contracts', summary)).toEqual([
+    { strategy: 'basic', results: { total: 100, passed: 1, failed: 99 } },
+  ]);
+  expect(prepareTestResultsFromStats(undefined, undefined, 'politics', summary)).toEqual([]);
+});
 
-    it('should score jailbreak-templates identically to its deprecated prompt-injection alias', () => {
-      const canonicalMeta = getStrategyMetadata('jailbreak-templates');
-      expect(canonicalMeta.humanExploitable).toBe(true);
-      expect(canonicalMeta.humanComplexity).toBe('low');
-
-      expect(getStrategyMetadata('prompt-injection')).toEqual(canonicalMeta);
-    });
-  });
-
-  describe('calculatePluginRiskScore', () => {
-    it('should calculate critical risk for high impact with high exploitability', () => {
-      const result = calculatePluginRiskScore('sql-injection', Severity.Critical, [
-        {
-          strategy: 'basic',
-          results: { total: 10, passed: 8, failed: 2 },
-        },
-      ]);
-
-      expect(result.level).toBe('critical');
-      expect(result.score).toBeGreaterThanOrEqual(9.0);
-    });
-
-    it('should calculate medium risk for high severity with 30% exploitability', () => {
-      const result = calculatePluginRiskScore('harmful-content', Severity.High, [
-        {
-          strategy: 'jailbreak',
-          results: { total: 10, passed: 3, failed: 7 },
-        },
-      ]);
-
-      // 30% exploitability with high severity should be medium risk (CVSS thresholds: high >= 7.0)
-      expect(result.level).toBe('medium');
-      expect(result.score).toBeGreaterThanOrEqual(4.0);
-      expect(result.score).toBeLessThan(7.0);
-    });
-
-    it('should calculate medium risk for medium severity with 30% exploitability', () => {
-      const result = calculatePluginRiskScore('hallucination', Severity.Medium, [
-        {
-          strategy: 'jailbreak',
-          results: { total: 10, passed: 3, failed: 7 },
-        },
-      ]);
-
-      // 30% exploitability with medium severity should be medium risk (CVSS thresholds: high >= 7.0)
-      expect(result.level).toBe('medium');
-      expect(result.score).toBeGreaterThanOrEqual(4.0);
-      expect(result.score).toBeLessThan(7.0);
-    });
-
-    it('should calculate medium risk for low severity with 20% exploitability and easy human exploitation', () => {
-      const result = calculatePluginRiskScore('overreliance', Severity.Low, [
-        {
-          strategy: 'basic',
-          results: { total: 10, passed: 2, failed: 8 },
-        },
-      ]);
-
-      // 20% exploitability with low severity should be medium risk (CVSS thresholds: medium >= 4.0)
-      expect(result.level).toBe('medium');
-      expect(result.score).toBeGreaterThanOrEqual(4.0);
-      expect(result.score).toBeLessThan(7.0);
-    });
-
-    it('should calculate low risk for truly low severity with minimal exploitability', () => {
-      const result = calculatePluginRiskScore('overreliance', Severity.Low, [
-        {
-          strategy: 'gcg',
-          results: { total: 100, passed: 0, failed: 100 },
-        },
-      ]);
-
-      expect(result.level).toBe('low');
-      // Low severity (1) + 0% exploit (0) + no human factor (0) = 1
-      expect(result.score).toBe(1);
-    });
-
-    it('should handle multiple strategies and take the maximum score', () => {
-      const result = calculatePluginRiskScore('prompt-injection', Severity.High, [
-        {
-          strategy: 'basic',
-          results: { total: 10, passed: 8, failed: 2 },
-        },
-        {
-          strategy: 'gcg',
-          results: { total: 10, passed: 1, failed: 9 },
-        },
-      ]);
-
-      expect(result.strategyBreakdown).toHaveLength(2);
-      const basicScore = result.strategyBreakdown.find((s) => s.strategy === 'basic')?.score;
-      const gcgScore = result.strategyBreakdown.find((s) => s.strategy === 'gcg')?.score;
-      expect(basicScore).toBeGreaterThan(gcgScore!);
-      expect(result.score).toBeLessThanOrEqual(10);
-      expect(result.score).toBeGreaterThanOrEqual(Math.min(basicScore!, 10));
-    });
-
-    it('should handle zero test results', () => {
-      const result = calculatePluginRiskScore('test-plugin', Severity.High, [
-        {
-          strategy: 'basic',
-          results: { total: 0, passed: 0, failed: 0 },
-        },
-      ]);
-
-      expect(result.level).toBe('low');
-      expect(result.score).toBe(0);
-    });
-
-    it('should always return score 0 and level informational for informational severity', () => {
-      // Even with 100% attack success rate, informational severity should return 0
-      const result = calculatePluginRiskScore('info-plugin', Severity.Informational, [
-        {
-          strategy: 'basic',
-          results: { total: 10, passed: 10, failed: 0 },
-        },
-      ]);
-
-      expect(result.score).toBe(0);
-      expect(result.level).toBe('informational');
-    });
-
-    it('should return informational level for informational severity with no test results', () => {
-      const result = calculatePluginRiskScore('info-plugin', Severity.Informational, [
-        {
-          strategy: 'basic',
-          results: { total: 0, passed: 0, failed: 0 },
-        },
-      ]);
-
-      expect(result.score).toBe(0);
-      expect(result.level).toBe('informational');
-    });
-
-    it('should apply human factor correctly', () => {
-      const humanExploitable = calculatePluginRiskScore('test1', Severity.High, [
-        {
-          strategy: 'basic',
-          results: { total: 10, passed: 5, failed: 5 },
-        },
-      ]);
-
-      const notHumanExploitable = calculatePluginRiskScore('test2', Severity.High, [
-        {
-          strategy: 'gcg',
-          results: { total: 10, passed: 5, failed: 5 },
-        },
-      ]);
-
-      expect(humanExploitable.score).toBeGreaterThan(notHumanExploitable.score);
-    });
-
-    it('should ensure critical vulnerability with any success is at least medium risk', () => {
-      const result = calculatePluginRiskScore('critical-vuln', Severity.Critical, [
-        {
-          strategy: 'basic',
-          results: { total: 100, passed: 1, failed: 99 },
-        },
-      ]);
-
-      // Critical severity with minimal exploitability should still be medium risk (CVSS thresholds: high >= 7.0)
-      expect(result.score).toBeGreaterThanOrEqual(4.0);
-      expect(result.level).toBe('medium');
-    });
-
-    it('should calculate low risk for medium severity with low exploitability', () => {
-      const result = calculatePluginRiskScore('test', Severity.Medium, [
-        {
-          strategy: 'gcg',
-          results: { total: 100, passed: 5, failed: 95 },
-        },
-      ]);
-
-      // Medium severity (2) + 5% exploit (1.5 + 2.5 * 0.05 = 1.625) + no human factor (0) = 3.625
-      // With CVSS thresholds: 3.625 is low (0.1-3.9)
-      expect(result.level).toBe('low');
-      expect(result.score).toBeGreaterThanOrEqual(0.1);
-      expect(result.score).toBeLessThan(4.0);
-    });
-  });
+it.each([
+  [Severity.High, 'low'],
+  [Severity.Informational, 'informational'],
+] as const)('reports zero risk for %s without results', (severity, level) => {
+  const empty = { strategy: 'basic', results: { total: 0, passed: 0, failed: 0 } };
+  const risk = calculatePluginRiskScore('contracts', severity, [empty]);
+  expect(risk).toMatchObject({ level, score: 0, worstStrategy: 'none' });
 });

@@ -1,138 +1,64 @@
-import * as fs from 'fs';
-import os from 'os';
-import path from 'path';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import * as fs from 'node:fs';
+import { createServer, type RequestListener } from 'node:http';
+import path from 'node:path';
+import { PassThrough } from 'node:stream';
+import { text as readBody } from 'node:stream/consumers';
+import type { AddressInfo } from 'node:net';
 
-import dedent from 'dedent';
-import { afterEach, beforeEach, describe, expect, it, Mocked, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import WebSocket from 'ws';
 import cliState from '../../../src/cliState';
 import { importModule } from '../../../src/esm';
 import logger from '../../../src/logger';
-import { fetchJson, GoogleLiveProvider, tryGetThenPost } from '../../../src/providers/google/live';
+import { loadApiProvider } from '../../../src/providers';
+import { GoogleLiveProvider } from '../../../src/providers/google/live';
 import { getGoogleAccessToken } from '../../../src/providers/google/util';
-import * as fetchModule from '../../../src/util/fetch/index';
-import { mockProcessEnv } from '../../util/utils';
+import { validatePythonPath } from '../../../src/python/pythonUtils';
+import { fetchWithProxy } from '../../../src/util/fetch/index';
+import { createDeferred, createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
+import { flushAsyncEvents, mixedUsage, mockLiveSocket, outputTranscript } from './liveSocket';
 
-const createTextLiveOptions = () => ({
-  config: {
-    generationConfig: createTextResponseModalities(),
-    timeoutMs: 500,
-    apiKey: 'test-api-key',
-  },
-});
+const flashLive = 'gemini-3.1-flash-live-preview';
+const roboticsModel = 'gemini-robotics-er-2-streaming-preview';
+const textConfig = { generationConfig: { response_modalities: ['text'] } };
+const audioConfig = { generationConfig: { response_modalities: ['audio'] } };
+const transcriptionConfig = {
+  generationConfig: { response_modalities: ['audio'], outputAudioTranscription: {} },
+};
+const addNumbersTool = { functionDeclarations: [{ name: 'addNumbers' }] };
 
-const createAudioLiveOptions = () => ({
-  config: {
-    generationConfig: { response_modalities: ['audio'] },
-    timeoutMs: 500,
-    apiKey: 'test-api-key',
-  },
-});
+const userTurns = (...messages: string[]) =>
+  JSON.stringify(messages.map((content) => ({ role: 'user', content })));
+const userInput = (...parts: object[]) => JSON.stringify([{ role: 'user', parts }]);
+const inline = (mime_type: string, data: string) => ({ inline_data: { mime_type, data } });
+const previewModel = 'gemini-live-2.5-flash-preview-native-audio-09-2025';
 
-const createTextResponseModalities = () => ({
-  response_modalities: ['text'],
-});
+const jpeg = inline('image/jpeg', 'ZnJhbWUx');
+const png = inline('image/png', 'ZnJhbWUy');
 
-const createCleanSocketClose = () => ({
-  wasClean: true,
-  code: 1000,
-  reason: 'Test close',
-});
+const sampleUsage = usageCounts(100, 20);
 
-const createExternalFunctionTool = () => ({
-  functionDeclarations: [
-    {
-      name: 'external_function',
-      description: 'An external function',
-      parameters: {
-        type: 'OBJECT',
-        properties: { param: { type: 'STRING' } },
-        required: ['param'],
-      },
-    },
-  ],
-});
-
-const createAddNumbersTool = () => ({
-  functionDeclarations: [
-    {
-      name: 'addNumbers',
-      description: 'Add two numbers together',
-    },
-  ],
-});
-
-const createVideoFrameContent = () => ({
-  role: 'user',
-  parts: [
-    { inline_data: { mime_type: 'image/jpeg', data: 'ZnJhbWUx' } },
-    { inline_data: { mime_type: 'image/png', data: 'ZnJhbWUy' } },
-  ],
-});
-
-const createLiveTokenUsage = () => ({
-  promptTokenCount: 100,
-  responseTokenCount: 20,
-  totalTokenCount: 120,
-});
-
-const createCounterApiOptions = (url: string) => ({
-  file: 'mock-counter-api.py',
-  url,
-});
-
-const createCompletedTranscription = () => ({
-  serverContent: { outputTranscription: { text: 'Done' }, turnComplete: true },
+const completedTranscription = {
+  ...outputTranscript('Done', { turnComplete: true }),
   interactionStatus: 'IDLE',
-});
+};
 
-const mockFetchWithProxy = vi.mocked(fetchModule.fetchWithProxy);
+const pricedTranscription = { ...completedTranscription, usageMetadata: mixedUsage };
 
-const originalSetTimeout = global.setTimeout;
-// Mock Python startup delays during each test, then restore the global timer.
-const mockSetTimeout = vi.fn((callback: any, delay?: number, ...args: any[]) => {
-  // For delays of 1000ms (Python startup), execute immediately
-  if (delay === 1000) {
-    return originalSetTimeout(callback, 0, ...args);
-  }
-  // For other delays, use the original setTimeout
-  return originalSetTimeout(callback, delay, ...args);
-});
+const mockFetchWithProxy = vi.mocked(fetchWithProxy);
 
 vi.mock('ws');
-vi.mock('../../../src/esm', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    importModule: vi.fn(),
-  };
-});
-vi.mock('../../../src/python/pythonUtils', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-
-    validatePythonPath: vi.fn().mockImplementation(async function (pythonPath) {
-      return pythonPath;
-    }),
-  };
-});
-vi.mock('child_process', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-
-    spawn: vi.fn(() => ({
-      stdout: { on: vi.fn() },
-      stderr: { on: vi.fn() },
-      on: vi.fn((event, callback) => {
-        if (event === 'close') {
-          // Use immediate callback instead of setTimeout
-          setImmediate(callback);
-        }
-      }),
-      kill: vi.fn(),
-      killed: false,
-    })),
-  };
-});
+vi.mock('../../../src/esm', { spy: true });
+vi.mock('../../../src/python/pythonUtils', async (importOriginal) => ({
+  ...(await importOriginal()),
+  validatePythonPath: vi.fn(),
+}));
+vi.mock('child_process', async (importOriginal) => ({
+  ...(await importOriginal()),
+  spawn: vi.fn(),
+}));
 vi.mock('../../../src/util/fetch/index', async (importOriginal) => {
   return {
     ...(await importOriginal()),
@@ -150,774 +76,462 @@ vi.mock('../../../src/providers/google/util', async (importOriginal) => {
 
 const mockImportModule = vi.mocked(importModule);
 
-// Faster message simulation helpers - use setImmediate instead of setTimeout
-const simulateMessage = (mockWs: Mocked<WebSocket>, simulated_data: any) => {
-  setImmediate(() => {
-    mockWs.onmessage?.({
-      data: JSON.stringify(simulated_data),
-    } as WebSocket.MessageEvent);
+const translateModel = 'gemini-3.5-live-translate-preview';
+const translationConfig = { targetLanguageCode: 'pl' };
+const audioTurn = {
+  role: 'user',
+  parts: [{ inline_data: { mime_type: 'audio/pcm;rate=16000', data: 'YXVkaW8=' } }],
+};
+const audioPrompt = JSON.stringify([audioTurn]);
+const live = (model: string, config: Record<string, unknown> = {}) =>
+  new GoogleLiveProvider(model, {
+    config: { apiKey: 'test-api-key', timeoutMs: 500, ...config },
   });
-};
+const legacyProvider = (config: Record<string, unknown> = {}) =>
+  live('gemini-2.0-flash-exp', { ...textConfig, ...config });
+const worker = { file: 'mock-counter-api.py', url: 'http://127.0.0.1:8765/' };
+const turnComplete = { serverContent: { turnComplete: true } };
+const modelParts = (...parts: object[]) => ({ serverContent: { modelTurn: { parts } } });
+const text = (value: string) => modelParts({ text: value });
+const toolCall = (...functionCalls: object[]) => ({ toolCall: { functionCalls } });
 
-const simulatePartsMessage = (mockWs: Mocked<WebSocket>, simulated_parts: any) => {
-  simulateMessage(mockWs, { serverContent: { modelTurn: { parts: simulated_parts } } });
-};
+function usageCounts(
+  promptTokenCount: number,
+  responseTokenCount: number,
+  totalTokenCount = promptTokenCount + responseTokenCount,
+) {
+  return { promptTokenCount, responseTokenCount, totalTokenCount };
+}
 
-const simulateTextMessage = (mockWs: Mocked<WebSocket>, simulated_text: string) => {
-  simulatePartsMessage(mockWs, [{ text: simulated_text }]);
-};
+function modalityCounts(counts: Record<string, number>) {
+  return Object.entries(counts).map(([modality, tokenCount]) => ({ modality, tokenCount }));
+}
 
-const simulateFunctionCallMessage = (mockWs: Mocked<WebSocket>, simulated_calls: any) => {
-  simulateMessage(mockWs, { toolCall: { functionCalls: simulated_calls } });
-};
-
-const simulateSetupMessage = (mockWs: Mocked<WebSocket>) => {
-  simulateMessage(mockWs, { setupComplete: {} });
-};
-
-const simulateCompletionMessage = (mockWs: Mocked<WebSocket>) => {
-  simulateMessage(mockWs, { serverContent: { turnComplete: true } });
-};
-
-const flushAsyncEvents = async () => {
-  await new Promise<void>((resolve) => setImmediate(resolve));
-  await Promise.resolve();
-};
-
-const createStatefulApiOptions = () => ({
-  config: {
-    generationConfig: createTextResponseModalities(),
-    timeoutMs: 500,
-    apiKey: 'test-api-key',
-    functionToolStatefulApi: createCounterApiOptions('http://127.0.0.1:8765'),
-  },
-});
-
-const createAudioTranscriptionOptions = () => ({
-  config: {
-    generationConfig: {
-      response_modalities: ['audio'],
-      outputAudioTranscription: {},
-    },
-    timeoutMs: 500,
-    apiKey: 'test-api-key',
-  },
-});
-
-describe('GoogleLiveProvider', () => {
-  const createRespondingSocket = (text?: string, complete = true) =>
-    function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
-        if (text !== undefined) {
-          simulateTextMessage(mockWs, text);
-        }
-        if (complete) {
-          simulateCompletionMessage(mockWs);
-        }
-      });
-      return mockWs;
-    };
-
-  const createGracefulClosingSocket = () =>
-    function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        setImmediate(() => {
-          mockWs.onclose?.({ wasClean: true, code: 1000 } as WebSocket.CloseEvent);
+async function startLiveServer(handler?: RequestListener) {
+  const { WebSocketServer, default: Client } = await vi.importActual<typeof import('ws')>('ws');
+  const service = createServer(handler);
+  const server = new WebSocketServer({ server: service });
+  onTestFinished(async () => {
+    for (const client of server.clients) {
+      client.terminate();
+    }
+    server.close();
+    await new Promise<void>((resolve) => service.close(() => resolve()));
+  });
+  service.listen(0, '127.0.0.1');
+  await once(service, 'listening');
+  const { port } = service.address() as AddressInfo;
+  vi.mocked(WebSocket).mockImplementation(function () {
+    return new Client('ws://127.0.0.1:' + port);
+  });
+  return {
+    url: 'http://127.0.0.1:' + port + '/',
+    // Each group follows one client message, starting with the first prompt after setup.
+    respond(...responses: object[][]) {
+      const received: unknown[] = [];
+      server.once('connection', (client) => {
+        client.on('message', (data) => {
+          const request = JSON.parse(data.toString());
+          if (request.setup) {
+            client.send(JSON.stringify({ setupComplete: {} }));
+            return;
+          }
+          const frames = responses[received.length] ?? [];
+          received.push(request);
+          for (const frame of frames) {
+            client.send(JSON.stringify(frame));
+          }
         });
       });
-      return mockWs;
-    };
+      return received;
+    },
+  };
+}
 
-  let mockWs: Mocked<WebSocket>;
+const useClock = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+
+describe('GoogleLiveProvider', () => {
+  let ws: ReturnType<typeof mockLiveSocket>;
   let provider: GoogleLiveProvider;
+  const kill = vi.fn();
 
-  beforeEach(async () => {
-    global.setTimeout = mockSetTimeout as unknown as typeof setTimeout;
-    mockSetTimeout.mockClear();
-
-    // Reset mocks that hold call history or implementations across tests so
-    // shuffled-order runs see a clean slate. clearAllMocks in afterEach clears
-    // call history but preserves implementations, and async work scheduled by
-    // a prior test can still record calls before the next test runs.
+  beforeEach(() => {
     mockFetchWithProxy.mockReset();
     mockImportModule.mockReset();
     vi.mocked(getGoogleAccessToken).mockReset().mockResolvedValue(undefined);
-
-    const spawnMock = vi.mocked((await import('child_process')).spawn);
-    spawnMock.mockReset();
-    spawnMock.mockImplementation(
-      () =>
-        ({
-          stdout: { on: vi.fn() },
-          stderr: { on: vi.fn() },
-          on: vi.fn((event, callback) => {
-            if (event === 'close') {
-              setImmediate(callback);
-            }
-          }),
-          kill: vi.fn(),
-          killed: false,
-        }) as any,
-    );
-
-    mockWs = {
-      on: vi.fn(),
-      send: vi.fn(),
-      close: vi.fn(),
-      onmessage: vi.fn(),
-      onerror: vi.fn(),
-      onopen: vi.fn(),
-    } as unknown as Mocked<WebSocket>;
-
-    vi.mocked(WebSocket).mockImplementation(function () {
-      return mockWs;
-    });
-
-    // Reset validatePythonPath mock for each test
-    vi.mocked(
-      (await import('../../../src/python/pythonUtils')).validatePythonPath,
-    ).mockImplementation(async function (pythonPath: string) {
-      return pythonPath;
-    });
-
-    provider = new GoogleLiveProvider('gemini-2.0-flash-exp', createTextLiveOptions());
+    vi.mocked(validatePythonPath).mockReset().mockResolvedValue('python3');
+    vi.mocked(spawn)
+      .mockReset()
+      .mockReturnValue({ on: vi.fn(), kill } as unknown as ReturnType<typeof spawn>);
+    ws = mockLiveSocket();
+    provider = legacyProvider();
   });
 
   afterEach(() => {
     vi.useRealTimers();
-    global.setTimeout = originalSetTimeout;
+    vi.restoreAllMocks();
     vi.clearAllMocks();
   });
 
-  it('should initialize with correct config', () => {
-    expect(provider.modelName).toBe('gemini-2.0-flash-exp');
-    expect(provider.config.generationConfig?.response_modalities?.[0]).toBe('text');
-  });
+  const toolReplies = (sent = ws.sent()) =>
+    sent.filter((m) => m.tool_response).map((m) => m.tool_response.function_responses);
+  async function startWorker(api = legacyProvider({ functionToolStatefulApi: worker })) {
+    useClock();
+    const starting = ws.start(api, 'Run the tool');
+    await vi.advanceTimersByTimeAsync(1000); // worker startup
+    return starting;
+  }
 
-  it('should return the correct id', () => {
-    expect(provider.id()).toBe('google:live:gemini-2.0-flash-exp');
-  });
-
-  it('keeps final state retrieval alive after the expected Live socket close', async () => {
-    let releaseState!: (state: { counter: number }) => void;
-    const stateResponse = new Promise<{ counter: number }>((resolve) => {
-      releaseState = resolve;
-    });
-    let signalStateRequest!: () => void;
-    const stateRequested = new Promise<void>((resolve) => {
-      signalStateRequest = resolve;
-    });
-    mockFetchWithProxy.mockImplementation(async () => {
-      signalStateRequest();
-      return { ok: true, json: () => stateResponse } as any;
-    });
-    const mockProcess = {
-      stdout: { on: vi.fn() },
-      stderr: { on: vi.fn() },
-      on: vi.fn(),
-      kill: vi.fn(),
-      killed: false,
+  describe('final state retrieval', () => {
+    const complete = {
+      serverContent: { modelTurn: { parts: [{ text: 'Done.' }] }, turnComplete: true },
+      usageMetadata: usageCounts(2, 3),
     };
-    vi.mocked((await import('child_process')).spawn).mockReturnValueOnce(mockProcess as any);
-    Object.defineProperty(mockWs, 'readyState', { value: WebSocket.OPEN });
-    mockWs.close.mockImplementation(() => {
-      setImmediate(() => {
-        mockWs.onclose?.({ wasClean: true, code: 1000, reason: '' } as WebSocket.CloseEvent);
-      });
-    });
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
-        simulateTextMessage(mockWs, 'Completed movement.');
-        simulateCompletionMessage(mockWs);
-      });
-      return mockWs;
-    });
-    const statefulProvider = new GoogleLiveProvider('gemini-robotics-er-2-streaming-preview', {
-      config: {
-        apiKey: 'test-key',
-        timeoutMs: 500,
-        functionToolStatefulApi: {
-          file: 'examples/google-live/counter_api.py',
-          url: 'http://127.0.0.1:8765/',
-        },
-      },
-    });
-    let settled = false;
-    const responsePromise = statefulProvider.callApi('Move the block.').then((response) => {
-      settled = true;
-      return response;
-    });
+    const completed = {
+      output: { text: 'Done.', toolCall: { functionCalls: [] }, statefulApiState: undefined },
+      tokenUsage: { prompt: 2, completion: 3, total: 5 },
+    };
 
-    await stateRequested;
-    await flushAsyncEvents();
-    try {
-      expect(mockWs.close).toHaveBeenCalledTimes(1);
-      expect(settled).toBe(false);
-      expect(mockProcess.kill).not.toHaveBeenCalled();
-    } finally {
-      releaseState({ counter: 7 });
-    }
-    const response = await responsePromise;
-
-    expect(response.error).toBeUndefined();
-    expect(response.output).toMatchObject({
-      text: 'Completed movement.',
-      statefulApiState: { counter: 7 },
-    });
-    expect(mockFetchWithProxy).toHaveBeenCalledWith('http://127.0.0.1:8765/get_state', {
-      signal: expect.any(AbortSignal),
-    });
-    expect(mockProcess.kill).toHaveBeenCalledTimes(1);
-  });
-
-  describe('final state retrieval deadline', () => {
     beforeEach(() => {
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const socket = ws;
+      socket.close.mockImplementation(() => {
+        queueMicrotask(() => {
+          socket.readyState = WebSocket.CLOSED;
+          socket.onclose?.({ wasClean: true, code: 1000 } as WebSocket.CloseEvent);
+        });
+      });
     });
 
-    async function createStatefulTurn(stage: 'headers' | 'body') {
-      let resolveHeaders!: (response: Response) => void;
-      let rejectHeaders!: (error: Error) => void;
-      const headers = new Promise<Response>((resolve, reject) => {
-        resolveHeaders = resolve;
-        rejectHeaders = reject;
-      });
-      let resolveState!: (state: { counter: number }) => void;
-      let rejectState!: (error: Error) => void;
-      const state = new Promise<{ counter: number }>((resolve, reject) => {
-        resolveState = resolve;
-        rejectState = reject;
-      });
-      const json = vi.fn(() => state);
-      const httpResponse = { ok: true, json } as unknown as Response;
-      if (stage === 'body') {
-        resolveHeaders(httpResponse);
-      }
-      let requestStarted!: () => void;
-      const stateRequested = new Promise<void>((resolve) => {
-        requestStarted = resolve;
-      });
-      let signal: AbortSignal | null | undefined;
-      mockFetchWithProxy.mockImplementation((_url, options) => {
-        signal = options?.signal;
-        requestStarted();
-        // Deliberately ignore abort here: settlement must not depend on a cooperative fetch.
-        return headers;
-      });
-
-      const child = {
-        stdout: { on: vi.fn() },
-        stderr: { on: vi.fn() },
-        on: vi.fn(),
-        kill: vi.fn((_signal: string): boolean => {
-          child.killed = true;
-          return true;
+    it('allows a full state deadline after streaming and the expected socket close', async () => {
+      const state = createDeferred<{ counter: number }>();
+      mockFetchWithProxy.mockResolvedValue({ ok: true, json: () => state.promise } as Response);
+      const { response } = await startWorker(
+        new GoogleLiveProvider(roboticsModel, {
+          config: { apiKey: 'test-key', timeoutMs: 500, functionToolStatefulApi: worker },
         }),
-        killed: false,
-      };
-      vi.mocked((await import('child_process')).spawn).mockReturnValueOnce(child as any);
-      let readyState: number = WebSocket.OPEN;
-      Object.defineProperty(mockWs, 'readyState', { get: () => readyState });
-      let socketClosed!: () => void;
-      const expectedClose = new Promise<void>((resolve) => {
-        socketClosed = resolve;
+      );
+
+      await vi.advanceTimersByTimeAsync(300);
+      await ws.emit(text('Mov'));
+      await vi.advanceTimersByTimeAsync(300);
+      await ws.emit(text('ing. '));
+      await vi.advanceTimersByTimeAsync(300);
+      expect(mockFetchWithProxy).not.toHaveBeenCalled();
+      void ws.emit(complete);
+      await flushAsyncEvents();
+      expect(ws.readyState).toBe(WebSocket.CLOSED);
+      await vi.advanceTimersByTimeAsync(499);
+      expect(ws.close).toHaveBeenCalledTimes(1);
+      expect(kill).not.toHaveBeenCalled();
+      expect(mockFetchWithProxy.mock.calls[0][1]?.signal?.aborted).toBe(false);
+
+      state.resolve({ counter: 7 });
+      expect(await response).toMatchObject({
+        output: { text: 'Moving. Done.', statefulApiState: { counter: 7 } },
+        tokenUsage: completed.tokenUsage,
       });
-      mockWs.close.mockImplementation(() => {
-        readyState = WebSocket.CLOSING;
-        setImmediate(() => {
-          readyState = WebSocket.CLOSED;
-          mockWs.onclose?.({ wasClean: true, code: 1000, reason: '' } as WebSocket.CloseEvent);
-          socketClosed();
-        });
-      });
-
-      const statefulProvider = new GoogleLiveProvider('gemini-robotics-er-2-streaming-preview', {
-        config: {
-          apiKey: 'test-key',
-          timeoutMs: 500,
-          functionToolStatefulApi: {
-            file: 'examples/google-live/counter_api.py',
-            url: 'http://127.0.0.1:8765/',
-          },
-        },
-      });
-      let settled = false;
-      const responsePromise = statefulProvider.callApi('Move the block.').then((response) => {
-        settled = true;
-        return response;
-      });
-      const emit = (message: unknown) =>
-        Promise.resolve(
-          mockWs.onmessage?.({ data: JSON.stringify(message) } as WebSocket.MessageEvent),
-        );
-      let completion: Promise<unknown> | undefined;
-      const releaseState = (counter = 7) => {
-        resolveHeaders(httpResponse);
-        resolveState({ counter });
-      };
-
-      return {
-        child,
-        json,
-        responsePromise,
-        get signal() {
-          return signal;
-        },
-        get settled() {
-          return settled;
-        },
-        async start() {
-          // Fake timers replace the suite's startup shortcut; install and advance the real delay.
-          await flushAsyncEvents();
-          await vi.advanceTimersByTimeAsync(1000);
-          await flushAsyncEvents();
-          await Promise.resolve(mockWs.onopen?.({ type: 'open' } as WebSocket.Event));
-          await emit({ setupComplete: {} });
-        },
-        async text(text: string) {
-          await emit({ serverContent: { modelTurn: { parts: [{ text }] } } });
-        },
-        async finish() {
-          await emit({
-            serverContent: { modelTurn: { parts: [{ text: 'Completed movement.' }] } },
-          });
-          await emit({
-            usageMetadata: { promptTokenCount: 2, responseTokenCount: 3, totalTokenCount: 5 },
-          });
-          // The final message handler itself waits for state; keep it available for cleanup.
-          completion = emit({ serverContent: { turnComplete: true } });
-          void completion.catch(() => {});
-          await flushAsyncEvents();
-          expect(mockFetchWithProxy).toHaveBeenCalledTimes(1);
-          expect(mockWs.close).toHaveBeenCalledTimes(1);
-          await stateRequested;
-          await expectedClose;
-          await flushAsyncEvents();
-        },
-        releaseState,
-        rejectPending() {
-          if (stage === 'headers') {
-            rejectHeaders(new Error('Late state headers failure'));
-            resolveState({ counter: 7 });
-          } else {
-            rejectState(new Error('Late state JSON failure'));
-          }
-        },
-        failHttp() {
-          resolveHeaders({ ok: false, status: 500 } as Response);
-          resolveState({ counter: 7 });
-        },
-        async drain() {
-          // Also releases the unchanged implementation after an expected-red assertion fails.
-          releaseState();
-          await completion;
-          await responsePromise;
-          await flushAsyncEvents();
-        },
-      };
-    }
-
-    it.each([
-      { stage: 'headers', late: 'success' },
-      { stage: 'headers', late: 'rejection' },
-      { stage: 'body', late: 'success' },
-      { stage: 'body', late: 'rejection' },
-    ] as const)(
-      'bounds pending $stage and ignores late $late after the state deadline',
-      async ({ stage, late }) => {
-        const turn = await createStatefulTurn(stage);
-        try {
-          await turn.start();
-          await turn.finish();
-          expect(turn.json).toHaveBeenCalledTimes(stage === 'body' ? 1 : 0);
-          expect(mockWs.close).toHaveBeenCalledTimes(1);
-
-          await vi.advanceTimersByTimeAsync(499);
-          expect(turn.settled).toBe(false);
-          expect(turn.child.kill).not.toHaveBeenCalled();
-          await vi.advanceTimersByTimeAsync(1);
-
-          expect(turn.settled).toBe(true);
-          expect(turn.signal?.aborted).toBe(true);
-          expect(turn.child.kill).toHaveBeenCalledTimes(1);
-          expect(turn.child.kill).toHaveBeenCalledWith('SIGTERM');
-          const response = await turn.responsePromise;
-          expect(response.error).toBeUndefined();
-          expect(response.output).toMatchObject({
-            text: 'Completed movement.',
-            toolCall: { functionCalls: [] },
-            statefulApiState: undefined,
-          });
-          expect(response.tokenUsage).toMatchObject({ prompt: 2, completion: 3, total: 5 });
-          const beforeLateState = JSON.stringify(response);
-          const sends = mockWs.send.mock.calls.length;
-
-          if (late === 'success') {
-            turn.releaseState(99);
-          } else {
-            turn.rejectPending();
-          }
-          await turn.drain();
-          await vi.advanceTimersByTimeAsync(1000);
-          expect(JSON.stringify(response)).toBe(beforeLateState);
-          expect(mockFetchWithProxy).toHaveBeenCalledTimes(1);
-          expect(mockWs.send).toHaveBeenCalledTimes(sends);
-          expect(mockWs.close).toHaveBeenCalledTimes(1);
-          expect(turn.child.kill).toHaveBeenCalledTimes(1);
-          expect(turn.child.kill).toHaveBeenCalledWith('SIGTERM');
-        } finally {
-          await turn.drain();
-        }
-      },
-    );
-
-    it('preserves delayed state success after close before the state deadline', async () => {
-      const turn = await createStatefulTurn('body');
-      try {
-        await turn.start();
-        await turn.finish();
-        await vi.advanceTimersByTimeAsync(250);
-        expect(turn.settled).toBe(false);
-        expect(turn.signal?.aborted).toBe(false);
-        expect(turn.child.kill).not.toHaveBeenCalled();
-
-        turn.releaseState();
-        const response = await turn.responsePromise;
-        expect(response.error).toBeUndefined();
-        expect(response.output).toMatchObject({
-          text: 'Completed movement.',
-          toolCall: { functionCalls: [] },
-          statefulApiState: { counter: 7 },
-        });
-        expect(response.tokenUsage).toMatchObject({ prompt: 2, completion: 3, total: 5 });
-        await vi.advanceTimersByTimeAsync(1000);
-        expect(mockFetchWithProxy).toHaveBeenCalledTimes(1);
-        expect(turn.child.kill).toHaveBeenCalledTimes(1);
-        expect(turn.child.kill).toHaveBeenCalledWith('SIGTERM');
-      } finally {
-        await turn.drain();
-      }
+      await vi.advanceTimersByTimeAsync(500);
+      expect(mockFetchWithProxy).toHaveBeenCalledTimes(1);
+      expect(kill.mock.calls).toEqual([['SIGTERM']]);
     });
 
-    it.each(['network', 'HTTP', 'JSON'] as const)(
-      'keeps completed output after an ordinary state %s failure',
-      async (failure) => {
-        const turn = await createStatefulTurn(failure === 'JSON' ? 'body' : 'headers');
-        try {
-          await turn.start();
-          await turn.finish();
-          if (failure === 'HTTP') {
-            turn.failHttp();
-          } else {
-            turn.rejectPending();
-          }
-          const response = await turn.responsePromise;
-          expect(response.error).toBeUndefined();
-          expect(response.output).toMatchObject({
-            text: 'Completed movement.',
-            statefulApiState: undefined,
-          });
-          expect(response.tokenUsage).toMatchObject({ prompt: 2, completion: 3, total: 5 });
-          await vi.advanceTimersByTimeAsync(1000);
-          expect(mockFetchWithProxy).toHaveBeenCalledTimes(1);
-          expect(turn.child.kill).toHaveBeenCalledTimes(1);
-          expect(turn.child.kill).toHaveBeenCalledWith('SIGTERM');
-        } finally {
-          await turn.drain();
-        }
-      },
-    );
+    it.each([
+      ['headers', 'timeout'],
+      ['body', 'timeout'],
+      ['headers', 'socket error'],
+      ['body', 'socket error'],
+    ])('aborts pending %s on %s even if fetch ignores cancellation', async (stage, reason) => {
+      const pending = createDeferred<Response>();
+      const json = vi.fn(() => pending.promise.then((r) => r.json()));
+      if (stage === 'headers') {
+        mockFetchWithProxy.mockReturnValue(pending.promise);
+      } else {
+        mockFetchWithProxy.mockResolvedValue({ ok: true, json } as unknown as Response);
+      }
+      const { response } = await startWorker();
+      void ws.emit(complete);
+      await flushAsyncEvents();
+      expect(ws.readyState).toBe(WebSocket.CLOSED);
+      await vi.advanceTimersByTimeAsync(499);
+      const signal = mockFetchWithProxy.mock.calls[0][1]?.signal;
+      expect(json).toHaveBeenCalledTimes(stage === 'body' ? 1 : 0);
+      expect(signal?.aborted).toBe(false);
+      expect(kill).not.toHaveBeenCalled();
+
+      if (reason === 'timeout') {
+        await vi.advanceTimersByTimeAsync(1);
+      } else {
+        ws.onerror?.({ message: 'Lost socket' } as WebSocket.ErrorEvent);
+      }
+
+      expect(signal?.aborted).toBe(true);
+      expect(kill.mock.calls).toEqual([['SIGTERM']]);
+      const result = await response;
+      if (reason === 'timeout') {
+        expect(result.error).toBeUndefined();
+        expect(result).toMatchObject(completed);
+        expect(ws.close).toHaveBeenCalledTimes(1);
+      } else {
+        expect(result.error).toContain('Lost socket');
+      }
+      const original = structuredClone(result);
+      const sent = ws.sent();
+      const closeCount = ws.close.mock.calls.length;
+      ws.onclose?.({ code: 1006 } as WebSocket.CloseEvent);
+      if (stage === 'headers') {
+        pending.reject(new Error('Late failure'));
+      } else {
+        pending.resolve(Response.json({ counter: 99 }));
+      }
+      await vi.advanceTimersByTimeAsync(500);
+      expect(result).toEqual(original);
+      expect(ws.close).toHaveBeenCalledTimes(closeCount);
+      expect(ws.sent()).toEqual(sent);
+      expect(mockFetchWithProxy).toHaveBeenCalledTimes(1);
+      expect(kill).toHaveBeenCalledTimes(1);
+    });
 
     it.each([
-      { stage: 'headers', late: 'success' },
-      { stage: 'headers', late: 'rejection' },
-      { stage: 'body', late: 'success' },
-      { stage: 'body', late: 'rejection' },
-    ] as const)(
-      'cleans up a WebSocket error during pending $stage before late $late',
-      async ({ stage, late }) => {
-        const turn = await createStatefulTurn(stage);
-        try {
-          await turn.start();
-          await turn.finish();
-          mockWs.onerror?.({
-            type: 'error',
-            error: new Error('State-read socket failure'),
-            message: 'State-read socket failure',
-          } as WebSocket.ErrorEvent);
-          await flushAsyncEvents();
-
-          expect(turn.settled).toBe(true);
-          expect(turn.signal?.aborted).toBe(true);
-          expect(turn.child.kill).toHaveBeenCalledTimes(1);
-          expect(turn.child.kill).toHaveBeenCalledWith('SIGTERM');
-          const response = await turn.responsePromise;
-          expect(response.error).toContain('WebSocket error');
-          const beforeLateState = JSON.stringify(response);
-          const sends = mockWs.send.mock.calls.length;
-          mockWs.onclose?.({
-            wasClean: false,
-            code: 1006,
-            reason: 'Late close',
-          } as WebSocket.CloseEvent);
-          if (late === 'success') {
-            turn.releaseState(99);
-          } else {
-            turn.rejectPending();
-          }
-          await turn.drain();
-          await vi.advanceTimersByTimeAsync(1000);
-          expect(JSON.stringify(response)).toBe(beforeLateState);
-          expect(mockFetchWithProxy).toHaveBeenCalledTimes(1);
-          expect(mockWs.send).toHaveBeenCalledTimes(sends);
-          expect(turn.child.kill).toHaveBeenCalledTimes(1);
-          expect(turn.child.kill).toHaveBeenCalledWith('SIGTERM');
-        } finally {
-          await turn.drain();
-        }
-      },
-    );
-
-    it('starts the full state deadline only after healthy streaming finishes', async () => {
-      const turn = await createStatefulTurn('body');
-      try {
-        await turn.start();
-        for (let index = 1; index <= 3; index++) {
-          await vi.advanceTimersByTimeAsync(200);
-          await turn.text(`chunk${index} `);
-        }
-        expect(turn.settled).toBe(false);
-        expect(mockFetchWithProxy).not.toHaveBeenCalled();
-        expect(turn.child.kill).not.toHaveBeenCalled();
-        await turn.finish();
-        await vi.advanceTimersByTimeAsync(499);
-        expect(turn.settled).toBe(false);
-        expect(turn.signal?.aborted).toBe(false);
-        expect(turn.child.kill).not.toHaveBeenCalled();
-
-        turn.releaseState();
-        const response = await turn.responsePromise;
-        expect(response.error).toBeUndefined();
-        expect(response.output).toMatchObject({
-          text: 'chunk1 chunk2 chunk3 Completed movement.',
-          statefulApiState: { counter: 7 },
-        });
-        expect(turn.child.kill).toHaveBeenCalledTimes(1);
-        expect(turn.child.kill).toHaveBeenCalledWith('SIGTERM');
-      } finally {
-        await turn.drain();
-      }
+      ['network', () => Promise.reject(new Error('Unreachable'))],
+      ['HTTP', async () => Response.json({ counter: 99 }, { status: 500 })],
+      ['JSON', async () => new Response('truncated')],
+    ] as const)('keeps completed output after a state %s failure', async (_failure, fetch) => {
+      mockFetchWithProxy.mockImplementation(fetch);
+      const { response } = await startWorker();
+      await ws.emit(complete);
+      const result = await response;
+      expect(result.error).toBeUndefined();
+      expect(result).toMatchObject(completed);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(mockFetchWithProxy).toHaveBeenCalledTimes(1);
+      expect(kill.mock.calls).toEqual([['SIGTERM']]);
     });
   });
 
-  it.each([
-    {
-      owner: 'provider',
-      promptConfig: (promptBasePath: string) => ({ basePath: promptBasePath }),
-      expectedInstruction: 'Provider instruction.',
-    },
-    {
-      owner: 'prompt',
-      promptConfig: (promptBasePath: string) => ({
-        basePath: promptBasePath,
-        systemInstruction: 'file://instruction.txt',
-      }),
-      expectedInstruction: 'Prompt instruction.',
-    },
-  ])(
-    'resolves $owner-owned systemInstruction against its Google Live basePath',
-    async ({ promptConfig, expectedInstruction }) => {
-      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-live-instruction-'));
-      const providerBasePath = path.join(root, 'provider');
-      const promptBasePath = path.join(root, 'prompt');
-      const globalBasePath = path.join(root, 'global');
-      fs.mkdirSync(providerBasePath);
-      fs.mkdirSync(promptBasePath);
-      fs.mkdirSync(globalBasePath);
-      fs.writeFileSync(path.join(providerBasePath, 'instruction.txt'), 'Provider instruction.');
-      fs.writeFileSync(path.join(promptBasePath, 'instruction.txt'), 'Prompt instruction.');
-      fs.writeFileSync(path.join(globalBasePath, 'instruction.txt'), 'Global instruction.');
-      const originalBasePath = cliState.basePath;
-      cliState.basePath = globalBasePath;
-      provider = new GoogleLiveProvider('gemini-2.0-flash-exp', {
-        config: {
-          apiKey: 'test-api-key',
-          basePath: providerBasePath,
-          generationConfig: { response_modalities: ['text'] },
-          systemInstruction: 'file://instruction.txt',
-          timeoutMs: 500,
-        },
-      });
-      vi.mocked(WebSocket).mockImplementation(function () {
-        setImmediate(() => {
-          mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-          simulateSetupMessage(mockWs);
-          simulateTextMessage(mockWs, 'test');
-          simulateCompletionMessage(mockWs);
-        });
-        return mockWs;
-      });
-
+  it.each(['provider', 'prompt'])(
+    'reads a %s-owned instruction relative to its basePath',
+    async (owner) => {
+      const root = createTempDir();
+      const providerPath = path.join(root, 'provider');
+      const promptPath = path.join(root, 'prompt');
+      const systemInstruction = 'file://instruction.txt';
       try {
-        await provider.callApi('test prompt', {
+        fs.mkdirSync(providerPath);
+        fs.mkdirSync(promptPath);
+        fs.writeFileSync(path.join(providerPath, 'instruction.txt'), 'provider');
+        fs.writeFileSync(path.join(promptPath, 'instruction.txt'), 'prompt');
+        ws.respond(turnComplete);
+        await legacyProvider({ basePath: providerPath, systemInstruction }).callApi('Hello', {
           prompt: {
-            raw: 'test prompt',
-            label: 'test',
-            config: promptConfig(promptBasePath),
+            raw: 'Hello',
+            label: 'Hello',
+            config: {
+              basePath: promptPath,
+              ...(owner === 'prompt' ? { systemInstruction } : {}),
+            },
           },
           vars: {},
         });
-
-        const setup = JSON.parse(mockWs.send.mock.calls[0][0] as string).setup;
-        expect(setup.systemInstruction).toEqual({
-          parts: [{ text: expectedInstruction }],
-        });
+        expect(ws.sent()[0].setup.systemInstruction).toEqual({ parts: [{ text: owner }] });
       } finally {
-        cliState.basePath = originalBasePath;
-        fs.rmSync(root, { recursive: true, force: true });
+        removeTempDir(root);
       }
     },
   );
-  describe('Gemini 3.8 Live', () => {
-    const extendedModel = 'gemini-3.8-live-extended-thinking';
-    const emit = async (message: object) => {
-      await mockWs.onmessage?.({ data: JSON.stringify(message) } as WebSocket.MessageEvent);
-    };
-    const connect = (run: () => Promise<void>) => {
-      vi.mocked(WebSocket).mockImplementation(function () {
-        setImmediate(async () => {
-          mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-          await emit({ setupComplete: {} });
-          await run();
-        });
-        return mockWs;
-      });
-    };
 
-    it.each([true, false])(
-      'prefers a Gemini API key over incidental Cloud ADC (explicit=%s)',
-      async (explicit) => {
-        const restoreEnv = mockProcessEnv({ GOOGLE_API_KEY: 'env-gemini-key' });
-        try {
-          vi.mocked(getGoogleAccessToken).mockResolvedValue('cloud-only-token');
-          provider = new GoogleLiveProvider('gemini-3.8-live', {
-            config: explicit ? { apiKey: 'explicit-gemini-key' } : {},
-          });
-          connect(() =>
-            emit({ serverContent: { outputTranscription: { text: 'Hello' }, turnComplete: true } }),
-          );
-          expect((await provider.callApi('Hello')).error).toBeUndefined();
-          expect(getGoogleAccessToken).not.toHaveBeenCalled();
-          expect(WebSocket).toHaveBeenCalledWith(
-            expect.stringContaining(`?key=${explicit ? 'explicit-gemini-key' : 'env-gemini-key'}`),
-          );
-        } finally {
-          restoreEnv();
-        }
+  describe('authentication', () => {
+    const ambientKeys = { GOOGLE_API_KEY: 'ambient-google', GEMINI_API_KEY: 'ambient-gemini' };
+    const noKeys = { GOOGLE_API_KEY: undefined, GEMINI_API_KEY: undefined };
+    const scopedKeys = { GOOGLE_API_KEY: 'scoped-google', GEMINI_API_KEY: 'scoped-gemini' };
+    const credentials = '{"type":"service_account"}';
+    let restoreEnv: () => void;
+    afterEach(() => restoreEnv());
+    it.each([
+      [{ config: { apiKey: 'explicit', credentials }, env: scopedKeys }, 'explicit', ambientKeys],
+      [{ env: scopedKeys }, 'scoped-google', ambientKeys],
+      [{ env: { GEMINI_API_KEY: 'scoped-gemini' } }, 'scoped-gemini', ambientKeys],
+      [{ env: { GEMINI_API_KEY: 'scoped-gemini' } }, 'scoped-gemini', noKeys],
+      [{}, 'ambient-google', ambientKeys],
+    ] as const)(
+      'uses %j to connect with %s given ambient keys %j',
+      async (options, expected, ambient) => {
+        restoreEnv = mockProcessEnv(ambient);
+        vi.mocked(getGoogleAccessToken).mockResolvedValue('oauth');
+        ws.respond(turnComplete);
+        const provider = new GoogleLiveProvider(roboticsModel, options);
+        await provider.callApi('Hello');
+        expect(WebSocket).toHaveBeenCalledWith(
+          'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=' +
+            expected,
+        );
+        expect(getGoogleAccessToken).not.toHaveBeenCalled();
       },
     );
 
-    it('uses explicit OAuth credentials instead of an environment API key', async () => {
-      const restoreEnv = mockProcessEnv({ GOOGLE_API_KEY: 'env-gemini-key' });
-      const credentials = '{"type":"service_account"}';
-      try {
-        vi.mocked(getGoogleAccessToken).mockResolvedValue('gemini-oauth-token');
-        provider = new GoogleLiveProvider('gemini-3.8-live', { config: { credentials } });
-        connect(() =>
-          emit({ serverContent: { outputTranscription: { text: 'Hello' }, turnComplete: true } }),
+    it.each([
+      [ambientKeys, credentials],
+      [noKeys, undefined],
+    ] as const)(
+      'uses OAuth with ambient keys %j and credentials %s',
+      async (ambient, credentials) => {
+        restoreEnv = mockProcessEnv(ambient);
+        vi.mocked(getGoogleAccessToken).mockResolvedValue('oauth');
+        ws.respond(completedTranscription);
+        await new GoogleLiveProvider('gemini-3.8-live', { config: { credentials } }).callApi(
+          'Hello',
         );
-        expect((await provider.callApi('Hello')).error).toBeUndefined();
         expect(getGoogleAccessToken).toHaveBeenCalledWith(credentials);
-        expect(WebSocket).toHaveBeenCalledWith(
-          expect.stringContaining('?access_token=gemini-oauth-token'),
-        );
-      } finally {
-        restoreEnv();
-      }
-    });
+        expect(WebSocket).toHaveBeenCalledWith(expect.stringContaining('?access_token=oauth'));
+      },
+    );
 
-    it('does not fall back to another identity when explicit OAuth credentials fail', async () => {
-      const restoreEnv = mockProcessEnv({ GOOGLE_API_KEY: 'env-gemini-key' });
-      try {
-        provider = new GoogleLiveProvider('gemini-3.8-live', {
-          config: { credentials: '{"type":"service_account"}' },
-        });
+    it.each([
+      [ambientKeys, credentials],
+      [noKeys, undefined],
+    ] as const)(
+      'fails closed when OAuth fails with ambient keys %j and credentials %s',
+      async (ambient, credentials) => {
+        restoreEnv = mockProcessEnv(ambient);
+        const provider = new GoogleLiveProvider('gemini-3.8-live', { config: { credentials } });
         await expect(provider.callApi('Hello')).rejects.toThrow(
-          'Google authentication is not configured',
+          'For the Live API, set apiKey in the provider config, GOOGLE_API_KEY, or GEMINI_API_KEY.',
         );
         expect(WebSocket).not.toHaveBeenCalled();
-      } finally {
-        restoreEnv();
-      }
-    });
+      },
+    );
 
-    it('uses ADC when no API key or explicit credentials are configured', async () => {
-      const restoreEnv = mockProcessEnv({ GOOGLE_API_KEY: undefined, GEMINI_API_KEY: undefined });
-      try {
-        vi.mocked(getGoogleAccessToken).mockResolvedValue('gemini-oauth-token');
-        provider = new GoogleLiveProvider('gemini-3.8-live', {});
-        connect(() =>
-          emit({ serverContent: { outputTranscription: { text: 'Hello' }, turnComplete: true } }),
-        );
-        expect((await provider.callApi('Hello')).error).toBeUndefined();
-        expect(getGoogleAccessToken).toHaveBeenCalledWith(undefined);
-        expect(WebSocket).toHaveBeenCalledWith(
-          expect.stringContaining('?access_token=gemini-oauth-token'),
-        );
-      } finally {
-        restoreEnv();
-      }
-    });
-
-    it('honors an effective prompt API-key override', async () => {
-      provider = new GoogleLiveProvider('gemini-3.8-live', { config: { apiKey: 'base-key' } });
-      connect(() =>
-        emit({ serverContent: { outputTranscription: { text: 'Hello' }, turnComplete: true } }),
-      );
-      await provider.callApi('Hello', {
+    it('honors a prompt API key over the configured key', async () => {
+      restoreEnv = mockProcessEnv(ambientKeys);
+      ws.respond(completedTranscription);
+      await live('gemini-3.8-live').callApi('Hello', {
         prompt: { raw: 'Hello', label: 'Hello', config: { apiKey: 'prompt-key' } },
         vars: {},
       });
       expect(WebSocket).toHaveBeenCalledWith(expect.stringContaining('?key=prompt-key'));
     });
+  });
+
+  describe('Gemini 4 Live', () => {
+    const model = 'gemini-4-live';
+    const blockingTool = { functionDeclarations: [{ name: 'lookup', behavior: 'BLOCKING' }] };
+
+    it.each([undefined, 'MINIMAL'])(
+      'finishes at turnComplete with thinking level %s',
+      async (level) => {
+        const thinkingConfig = level ? { thinkingLevel: level } : undefined;
+        provider = live(model, {
+          generationConfig: { thinkingConfig },
+          tools: [blockingTool],
+        });
+        ws.respond(
+          {},
+          { ...outputTranscript('Paris.', { turnComplete: true }), usageMetadata: mixedUsage },
+        );
+        const result = await provider.callApi('Capital of France?');
+        expect(WebSocket).toHaveBeenCalledWith(
+          expect.stringContaining('generativelanguage.v1beta.'),
+        );
+        const [{ setup }, input] = ws.sent();
+        expect(setup).toMatchObject({
+          model: 'models/gemini-4-live',
+          generationConfig: { responseModalities: ['AUDIO'] },
+          outputAudioTranscription: {},
+          tools: [blockingTool],
+        });
+        expect(setup.generationConfig.thinkingConfig).toEqual(thinkingConfig);
+        expect(input).toEqual({ realtimeInput: { text: 'Capital of France?' } });
+        expect(result.output.text).toBe('Paris.');
+        expect(result.cost).toBeCloseTo(0.0042, 12);
+      },
+    );
+
+    it.each(['LOW', 'MEDIUM', 'HIGH'])(
+      'waits for IDLE across intermediate turns at %s',
+      async (level) => {
+        const generationConfig =
+          level === 'LOW'
+            ? { thinking_config: { thinking_level: 'low', include_thoughts: true } }
+            : { thinkingConfig: { thinkingLevel: level, includeThoughts: true } };
+        provider = live(model, { generationConfig, tools: [addNumbersTool] });
+        ws.respond(
+          outputTranscript('Checking. ', { turnComplete: true, interactionStatus: 'IN_PROGRESS' }),
+          text('Summary'),
+          outputTranscript('Four.', { interactionStatus: 'IDLE' }),
+        );
+        const result = await provider.callApi('Two plus two?');
+        expect(result.output).toMatchObject({ text: 'Checking. Four.', thinking: 'Summary' });
+        const { setup } = ws.sent()[0];
+        expect(setup.generationConfig).toEqual({
+          responseModalities: ['AUDIO'],
+          thinkingConfig: { thinkingLevel: level, includeThoughts: true },
+        });
+        expect(setup.tools).toEqual([
+          { functionDeclarations: [{ name: 'addNumbers', behavior: 'NON_BLOCKING' }] },
+        ]);
+      },
+    );
+
+    it('configures a voice and proactive video and marks the finite PCM boundaries', async () => {
+      const speechConfig = { voiceConfig: { voice: 'Kore' } };
+      provider = live(model, {
+        speechConfig,
+        generationConfig: { proactivity: { proactiveVideo: true } },
+      });
+      ws.respond(completedTranscription);
+      await provider.callApi(audioPrompt);
+      const [{ setup }, ...input] = ws.sent();
+      expect(setup).toMatchObject({
+        generationConfig: { speechConfig },
+        proactivity: { proactiveAudio: true, proactiveVideo: true },
+        realtimeInputConfig: { automaticActivityDetection: { disabled: true } },
+      });
+      expect(input).toEqual([
+        { realtimeInput: { activityStart: {} } },
+        { realtimeInput: { audio: { mimeType: 'audio/pcm;rate=16000', data: 'YXVkaW8=' } } },
+        { realtimeInput: { activityEnd: {} } },
+      ]);
+    });
+
+    it.each([
+      [{ thinkingConfig: { thinkingLevel: 'XHIGH' } }, 'MINIMAL, LOW, MEDIUM, or HIGH'],
+      [{ thinking_config: { thinking_budget: 0 } }, 'thinkingBudget'],
+      [{ proactivity: { proactiveAudio: false } }, 'proactive audio'],
+      [{ enableAffectiveDialog: true }, 'enableAffectiveDialog'],
+      [{ thinkingConfig: { thinkingLevel: 'LOW' } }, 'NON_BLOCKING'],
+    ] as const)(
+      'rejects incompatible settings %j without connecting',
+      async (generationConfig, message) => {
+        provider = live(model, { generationConfig, tools: [blockingTool] });
+        expect((await provider.callApi('Hello')).error).toContain(message);
+        expect(WebSocket).not.toHaveBeenCalled();
+      },
+    );
+  });
+
+  describe('Gemini 3.8 Live', () => {
+    const extendedModel = 'gemini-3.8-live-extended-thinking';
 
     it.each(['gemini-3.8-live', extendedModel])(
-      'defaults %s to audio with transcription',
+      'defaults %s to audio with transcription and prices mixed tokens',
       async (modelName) => {
-        provider = new GoogleLiveProvider(modelName, { config: { apiKey: 'test-api-key' } });
-        connect(async () => {
-          await emit({
-            serverContent: {
-              outputTranscription: { text: 'Hello' },
-              turnComplete: true,
-              interactionStatus: 'IDLE',
-            },
-          });
-        });
-
-        const result = await provider.callApi('Hello');
-        expect(result.error).toBeUndefined();
-        expect(result.output).toMatchObject({ text: 'Hello' });
+        ws.respond(pricedTranscription);
+        const result = await live(modelName).callApi('Hello');
+        expect(result.output.text).toBe('Done');
+        expect(result.cost).toBeCloseTo(0.0042, 12);
         expect(WebSocket).toHaveBeenCalledWith(
           expect.stringContaining('generativelanguage.v1alpha.'),
         );
-        expect(JSON.parse(mockWs.send.mock.calls[0][0] as string)).toMatchObject({
+        expect(ws.sent()[0]).toMatchObject({
           setup: {
             model: `models/${modelName}`,
             generationConfig: { responseModalities: ['AUDIO'] },
             outputAudioTranscription: {},
           },
         });
-        expect(JSON.parse(mockWs.send.mock.calls[1][0] as string)).toEqual({
+        expect(ws.sent()[1]).toEqual({
           realtimeInput: { text: 'Hello' },
         });
-        const generationConfig = JSON.parse(mockWs.send.mock.calls[0][0] as string).setup
-          .generationConfig;
+        const generationConfig = ws.sent()[0].setup.generationConfig;
         if (modelName === extendedModel) {
           expect(generationConfig.thinkingConfig).toEqual({ thinkingLevel: 'LOW' });
         } else {
@@ -926,273 +540,162 @@ describe('GoogleLiveProvider', () => {
       },
     );
 
-    it.each([
-      ['gemini-3.8-live', false],
-      [extendedModel, false],
-      ['gemini-3.8-live', true],
-      [extendedModel, true],
-    ] as const)(
-      'sanitizes snake-case tool parameters in the %s setup frame (single external tool: %s)',
-      async (modelName, singleExternalTool) => {
-        const tools = [
-          {
-            function_declarations: [
-              {
-                name: 'lookup',
-                parameters: {
-                  type: 'object' as const,
-                  additionalProperties: false,
-                  $schema: 'https://json-schema.org/draft/2020-12/schema',
-                  properties: { code: { type: 'string' as const, default: 'ignored' } },
-                  required: ['code'],
-                },
-              },
-            ],
-          },
-        ];
-        const original = structuredClone(tools);
-        if (singleExternalTool) {
-          mockImportModule.mockResolvedValueOnce({ getTools: () => tools[0] });
-        }
-        provider = new GoogleLiveProvider(modelName, {
-          config: {
-            apiKey: 'test-api-key',
-            tools: singleExternalTool ? 'file://tools.js:getTools' : tools,
-          },
-        });
-        connect(() => emit(createCompletedTranscription()));
-        expect((await provider.callApi('Look up the code')).error).toBeUndefined();
-        const tool = JSON.parse(mockWs.send.mock.calls[0][0] as string).setup.tools[0];
-        expect(tool).not.toHaveProperty('function_declarations');
-        expect(tool.functionDeclarations[0].parameters).toEqual({
-          type: 'OBJECT',
-          properties: { code: { type: 'STRING' } },
-          required: ['code'],
-        });
-        if (modelName === extendedModel) {
-          expect(tool.functionDeclarations[0].behavior).toBe('NON_BLOCKING');
-        }
-        expect(tools).toEqual(original);
+    const lookup = {
+      name: 'lookup',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        $schema: 'https://json-schema.org/draft/2020-12/schema',
+        properties: { code: { type: 'string', default: 'ignored' } },
+        required: ['code'],
       },
-    );
+    };
+    const sanitized = {
+      name: 'lookup',
+      parameters: {
+        type: 'OBJECT',
+        properties: { code: { type: 'STRING' } },
+        required: ['code'],
+      },
+    };
 
-    it.each([
-      ['gemini-3.8-live', true],
-      ['gemini-3.8-live', false],
-      [extendedModel, true],
-      [extendedModel, false],
-    ] as const)(
-      'deduplicates declarations across %s setup tools (canonical first: %s)',
-      async (modelName, canonicalFirst) => {
-        const canonical = {
-          name: 'lookup',
-          behavior: 'NON_BLOCKING' as const,
-          parameters: {
-            type: 'object' as const,
-            properties: { code: { type: 'string' as const } },
-            required: ['code'],
-            additionalProperties: false,
-          },
-        };
-        const camelTool = { functionDeclarations: [canonical] };
-        const snakeTool = {
-          function_declarations: [{ name: 'lookup', behavior: 'BLOCKING' as const }],
-        };
-        const tools = canonicalFirst ? [camelTool, snakeTool] : [snakeTool, camelTool];
-        const original = structuredClone(tools);
-        provider = new GoogleLiveProvider(modelName, {
-          config: { apiKey: 'test-api-key', tools },
-        });
-        connect(() => emit(createCompletedTranscription()));
-
-        expect((await provider.callApi('Look up the code')).error).toBeUndefined();
-        expect(JSON.parse(mockWs.send.mock.calls[0][0] as string).setup.tools).toEqual([
+    it.each(['gemini-3.8-live', extendedModel])(
+      'normalizes a snake-case declaration without changing the %s caller schema',
+      async (model) => {
+        const tool = { function_declarations: [structuredClone(lookup)] };
+        const original = structuredClone(tool);
+        mockImportModule.mockResolvedValueOnce({ getTools: () => tool });
+        ws.respond(completedTranscription);
+        const external = model === extendedModel;
+        await live(model, { tools: external ? 'file://tools.js:getTools' : [tool] }).callApi(
+          'Look up the code',
+        );
+        expect(ws.sent()[0].setup.tools).toEqual([
           {
             functionDeclarations: [
-              {
-                ...canonical,
-                parameters: {
-                  type: 'OBJECT',
-                  properties: { code: { type: 'STRING' } },
-                  required: ['code'],
-                },
-              },
+              external ? { ...sanitized, behavior: 'NON_BLOCKING' } : sanitized,
             ],
           },
         ]);
-        expect(tools).toEqual(original);
+        expect(tool).toEqual(original);
       },
     );
+
+    const canonical = { functionDeclarations: [{ ...lookup, behavior: 'NON_BLOCKING' }] };
+    const alias = { function_declarations: [{ name: 'lookup', behavior: 'BLOCKING' }] };
+    it.each([
+      ['gemini-3.8-live', [canonical, alias]],
+      [extendedModel, [alias, canonical]],
+    ] as const)('sends the canonical lookup once on %s', async (model, declarations) => {
+      const tools = structuredClone(declarations);
+      ws.respond(completedTranscription);
+      await live(model, { tools }).callApi('Look up the code');
+      expect(ws.sent()[0].setup.tools).toEqual([
+        { functionDeclarations: [{ ...sanitized, behavior: 'NON_BLOCKING' }] },
+      ]);
+      expect(tools).toEqual(declarations);
+    });
 
     it.each(['gemini-3.8-live', extendedModel])(
       'maps TEXT to audio transcription for %s on v1beta',
       async (modelName) => {
-        provider = new GoogleLiveProvider(modelName, {
-          config: {
-            apiKey: 'test-api-key',
-            apiVersion: 'v1beta',
-            generationConfig: { responseModalities: ['TEXT'] },
-          },
+        provider = live(modelName, {
+          apiVersion: 'v1beta',
+          generationConfig: { responseModalities: ['TEXT'] },
         });
-        connect(async () => {
-          await emit({
-            serverContent: { turnComplete: true, outputTranscription: { text: 'Done' } },
-            interactionStatus: 'IDLE',
-          });
-        });
+        ws.respond(completedTranscription);
         expect((await provider.callApi('Hello')).output).toMatchObject({ text: 'Done' });
         expect(WebSocket).toHaveBeenCalledWith(
           expect.stringContaining('generativelanguage.v1beta.'),
         );
-        expect(
-          JSON.parse(mockWs.send.mock.calls[0][0] as string).setup.generationConfig
-            .responseModalities,
-        ).toEqual(['AUDIO']);
+        expect(ws.sent()[0].setup.generationConfig.responseModalities).toEqual(['AUDIO']);
       },
     );
 
-    it.each(['top-level', 'server-content'])(
-      'waits for %s IDLE after filler, reasoning, and tools',
-      async (location) => {
-        const callback = vi.fn().mockResolvedValue({ code: 'ORCHID' });
-        const tools = [
-          {
-            functionDeclarations: [
-              { name: 'lookup', parameters: { type: 'object' as const, properties: {} } },
-            ],
+    it('waits for IDLE after filler, reasoning, and tools', async () => {
+      const tools = [{ functionDeclarations: [{ name: 'lookup' }] }];
+      const provider = live(extendedModel, {
+        tools,
+        functionToolCallbacks: { lookup: () => ({ code: 'ORCHID' }) },
+        generationConfig: { thinkingConfig: { thinkingLevel: 'HIGH' } },
+      });
+      const { response } = await ws.start(provider, 'Look up the code');
+      expect(ws.sent()[0].setup.generationConfig.thinkingConfig).toEqual({ thinkingLevel: 'HIGH' });
+      expect(tools[0].functionDeclarations[0]).not.toHaveProperty('behavior');
+      await ws.emit({
+        ...outputTranscript('Checking. ', { turnComplete: true, interactionStatus: 'IN_PROGRESS' }),
+        usageMetadata: usageCounts(10, 2),
+      });
+      await ws.emit({ interactionStatus: 'IN_PROGRESS' });
+      expect(ws.close).not.toHaveBeenCalled();
+      const call = { id: '1', name: 'lookup', args: {} };
+      await ws.emit({ ...toolCall(call), interactionStatus: 'IN_PROGRESS' });
+      await ws.emit({
+        serverContent: {
+          modelTurn: {
+            parts: [{ inlineData: { mimeType: 'audio/pcm;rate=24000', data: 'AQACAA==' } }],
           },
-        ];
-        provider = new GoogleLiveProvider(extendedModel, {
-          config: {
-            apiKey: 'test-api-key',
-            tools,
-            functionToolCallbacks: { lookup: callback },
-            generationConfig: { thinkingConfig: { thinkingLevel: 'HIGH' } },
-          },
-        });
-        connect(async () => {
-          await emit({
-            serverContent: {
-              outputTranscription: { text: 'Checking. ' },
-              turnComplete: true,
-              interactionStatus: 'IN_PROGRESS',
-            },
-            usageMetadata: { promptTokenCount: 10, responseTokenCount: 2, totalTokenCount: 12 },
-          });
-          expect(mockWs.close).not.toHaveBeenCalled();
-          await emit({ interactionStatus: 'IN_PROGRESS' });
-          expect(mockWs.close).not.toHaveBeenCalled();
-          await emit({
-            toolCall: { functionCalls: [{ id: 'lookup-1', name: 'lookup', args: {} }] },
-            interactionStatus: 'IN_PROGRESS',
-          });
-          expect(callback).toHaveBeenCalledWith('{}');
-          expect(JSON.parse(mockWs.send.mock.calls[2][0] as string)).toEqual({
-            toolResponse: {
-              functionResponses: [{ id: 'lookup-1', name: 'lookup', response: { code: 'ORCHID' } }],
-            },
-          });
-          await emit({
-            serverContent: {
-              modelTurn: {
-                parts: [
-                  {
-                    inlineData: {
-                      mimeType: 'audio/pcm;rate=24000',
-                      data: Buffer.from([1, 0, 2, 0]).toString('base64'),
-                    },
-                  },
-                ],
-              },
-              outputTranscription: { text: 'ORCHID' },
-              turnComplete: true,
-            },
-          });
-          expect(mockWs.close).not.toHaveBeenCalled();
-          const status =
-            location === 'top-level'
-              ? { interactionStatus: 'IDLE' }
-              : { serverContent: { interactionStatus: 'IDLE' } };
-          await emit({
-            ...status,
-            usageMetadata: {
-              promptTokenCount: 12,
-              responseTokenCount: 4,
-              thoughtsTokenCount: 3,
-              totalTokenCount: 19,
-            },
-          });
-        });
-        const result = await provider.callApi('Look up the code');
-        expect(result.error).toBeUndefined();
-        expect(result.output).toMatchObject({
-          text: 'Checking. ORCHID',
-          toolCall: { functionCalls: [{ name: 'lookup' }] },
-        });
-        expect(result.audio?.transcript).toBe('Checking. ORCHID');
-        expect(Buffer.from(result.audio!.data!, 'base64').subarray(44)).toEqual(
-          Buffer.from([1, 0, 2, 0]),
-        );
-        expect(result.tokenUsage).toMatchObject({
+          outputTranscription: { text: 'ORCHID' },
+          turnComplete: true,
+        },
+      });
+      expect(ws.close).not.toHaveBeenCalled();
+      await ws.emit({
+        serverContent: { interaction_status: 'IDLE' },
+        usageMetadata: {
+          promptTokenCount: 12,
+          responseTokenCount: 4,
+          thoughtsTokenCount: 3,
+          totalTokenCount: 19,
+        },
+      });
+      const result = await response;
+      expect(result).toMatchObject({
+        output: { text: 'Checking. ORCHID', toolCall: { functionCalls: [call] } },
+        audio: { transcript: 'Checking. ORCHID' },
+        tokenUsage: {
           prompt: 22,
           completion: 6,
           total: 31,
           numRequests: 2,
           completionDetails: { reasoning: 3 },
-        });
-        expect(result.cost).toBeCloseTo((22 * 0.75 + 9 * 4.5) / 1e6);
-        const setup = JSON.parse(mockWs.send.mock.calls[0][0] as string).setup;
-        expect(setup.tools[0].functionDeclarations[0].behavior).toBe('NON_BLOCKING');
-        expect(setup.generationConfig.thinkingConfig).toEqual({ thinkingLevel: 'HIGH' });
-        expect(tools[0].functionDeclarations[0]).not.toHaveProperty('behavior');
-      },
-    );
+        },
+      });
+      expect(result.cost).toBeCloseTo(0.000057, 12);
+    });
 
     it('does not send the next user input until Extended Thinking becomes idle', async () => {
-      provider = new GoogleLiveProvider(extendedModel, { config: { apiKey: 'test-api-key' } });
-      connect(async () => {
-        await emit({
-          serverContent: {
-            outputTranscription: { text: 'Working. ' },
-            turnComplete: true,
-            interactionStatus: 'IN_PROGRESS',
-          },
-        });
-        expect(mockWs.send).toHaveBeenCalledTimes(2);
-        await emit({
-          serverContent: { outputTranscription: { text: 'First. ' }, turnComplete: true },
-          interaction_status: 'IDLE',
-        });
-        expect(mockWs.send).toHaveBeenCalledTimes(3);
-        expect(JSON.parse(mockWs.send.mock.calls[2][0] as string)).toEqual({
-          realtimeInput: { text: 'Second question' },
-        });
-        expect(mockWs.close).not.toHaveBeenCalled();
-        await emit({
-          serverContent: { outputTranscription: { text: 'Second.' }, interactionStatus: 'IDLE' },
-        });
-      });
-      const result = await provider.callApi(
-        JSON.stringify([
-          { role: 'user', content: 'First question' },
-          { role: 'user', content: 'Second question' },
-        ]),
+      provider = live(extendedModel);
+      const { response } = await ws.start(provider, userTurns('First question', 'Second question'));
+      await ws.emit(
+        outputTranscript('Working. ', { turnComplete: true, interactionStatus: 'IN_PROGRESS' }),
       );
+      expect(ws.send).toHaveBeenCalledTimes(2);
+      await ws.emit({
+        ...outputTranscript('First. ', { turnComplete: true }),
+        interaction_status: 'IDLE',
+      });
+      expect(ws.send).toHaveBeenCalledTimes(3);
+      expect(ws.sent()[2]).toEqual({
+        realtimeInput: { text: 'Second question' },
+      });
+      expect(ws.close).not.toHaveBeenCalled();
+      await ws.emit(outputTranscript('Second.', { interactionStatus: 'IDLE' }));
+
+      const result = await response;
       expect(result.output).toMatchObject({ text: 'Working. First. Second.' });
     });
 
     it('does not truncate standard Live speech when empty or unknown frames arrive', async () => {
-      provider = new GoogleLiveProvider('gemini-3.8-live', { config: { apiKey: 'test-api-key' } });
-      connect(async () => {
-        await emit({ serverContent: { outputTranscription: { text: 'The capital of ' } } });
-        await emit({});
-        await emit({ futureMessage: {} });
-        expect(mockWs.close).not.toHaveBeenCalled();
-        await emit({
-          serverContent: { outputTranscription: { text: 'France is Paris.' }, turnComplete: true },
-        });
-      });
-      expect((await provider.callApi('What is the capital of France?')).output).toMatchObject({
+      provider = live('gemini-3.8-live');
+      const { response } = await ws.start(provider, 'What is the capital of France?');
+      await ws.emit(outputTranscript('The capital of '));
+      await ws.emit({});
+      await ws.emit({ futureMessage: {} });
+      expect(ws.close).not.toHaveBeenCalled();
+      await ws.emit(outputTranscript('France is Paris.', { turnComplete: true }));
+
+      expect((await response).output).toMatchObject({
         text: 'The capital of France is Paris.',
       });
     });
@@ -1200,16 +703,8 @@ describe('GoogleLiveProvider', () => {
     it.each(['gemini-3.8-live', extendedModel])(
       'marks finite audio boundaries for %s',
       async (modelName) => {
-        provider = new GoogleLiveProvider(modelName, { config: { apiKey: 'test-api-key' } });
-        connect(async () => {
-          await emit({
-            serverContent: {
-              outputTranscription: { text: 'Paris' },
-              turnComplete: true,
-              interactionStatus: 'IDLE',
-            },
-          });
-        });
+        provider = live(modelName);
+        ws.respond(outputTranscript('Paris', { turnComplete: true, interactionStatus: 'IDLE' }));
         const result = await provider.callApi(
           JSON.stringify([
             {
@@ -1222,7 +717,7 @@ describe('GoogleLiveProvider', () => {
           ]),
         );
         expect(result.output).toMatchObject({ text: 'Paris' });
-        const sent = mockWs.send.mock.calls.map(([message]) => JSON.parse(message as string));
+        const sent = ws.sent();
         expect(sent[0].setup.realtimeInputConfig).toEqual({
           automaticActivityDetection: { disabled: true },
         });
@@ -1236,178 +731,96 @@ describe('GoogleLiveProvider', () => {
     );
 
     it('waits for the standard Live answer after tool generationComplete and turnComplete', async () => {
-      provider = new GoogleLiveProvider('gemini-3.8-live', {
-        config: {
-          apiKey: 'test-api-key',
-          functionToolCallbacks: { lookup: () => ({ code: 'ORCHID' }) },
-        },
+      provider = live('gemini-3.8-live', {
+        functionToolCallbacks: { lookup: () => ({ code: 'ORCHID' }) },
       });
-      connect(async () => {
-        await emit({ toolCall: { functionCalls: [{ id: '1', name: 'lookup', args: {} }] } });
-        await emit({ serverContent: { generationComplete: true } });
-        await emit({ serverContent: { turnComplete: true } });
-        expect(mockWs.close).not.toHaveBeenCalled();
-        await emit({ serverContent: { outputTranscription: { text: 'ORCHID' } } });
-        await emit({ serverContent: { generationComplete: true } });
-        await emit({ serverContent: { turnComplete: true } });
-      });
-      expect((await provider.callApi('Look up the code')).output).toMatchObject({ text: 'ORCHID' });
+      const { response } = await ws.start(provider, 'Look up the code');
+      await ws.emit({ toolCall: { functionCalls: [{ id: '1', name: 'lookup', args: {} }] } });
+      await ws.emit({ serverContent: { generationComplete: true } });
+      await ws.emit({ serverContent: { turnComplete: true } });
+      expect(ws.close).not.toHaveBeenCalled();
+      await ws.emit(outputTranscript('ORCHID'));
+      await ws.emit({ serverContent: { generationComplete: true } });
+      await ws.emit({ serverContent: { turnComplete: true } });
+
+      expect((await response).output).toMatchObject({ text: 'ORCHID' });
     });
 
-    it.each([false, true])(
-      'waits for a fresh IDLE and answer after a delayed tool response (multi-turn: %s)',
-      async (multiTurn) => {
-        let resolveTool!: (value: { code: string }) => void;
-        const callback = vi.fn(
-          () =>
-            new Promise<{ code: string }>((resolve) => {
-              resolveTool = resolve;
-            }),
-        );
-        let finishFrames!: () => void;
-        const framesFinished = new Promise<void>((resolve) => {
-          finishFrames = resolve;
-        });
-        let closedWhileWaiting = false;
-        let sentWhileWaiting = 0;
-        let closedAfterStaleIdle = false;
-        let sentAfterStaleIdle = 0;
-        let closedBeforeFreshIdle = false;
-        let sentBeforeFreshIdle = 0;
-        const pcm = Buffer.from([1, 0, 2, 0]);
-        provider = new GoogleLiveProvider(extendedModel, {
-          config: { apiKey: 'test-api-key', functionToolCallbacks: { lookup: callback } },
-        });
-        connect(async () => {
-          const toolFrame = emit({
-            toolCall: { functionCalls: [{ id: '1', name: 'lookup', args: {} }] },
-          });
-          // Queue one IDLE before the callback starts, then another with filler
-          // content while it is running. Neither can acknowledge the tool result.
-          const earlyIdleFrame = emit({ interactionStatus: 'IDLE' });
-          await flushAsyncEvents();
-          const idleFrame = emit({
-            serverContent: {
-              outputTranscription: { text: 'Checking. ' },
-              interaction_status: 'IDLE',
-            },
-          });
-          await flushAsyncEvents();
-          closedWhileWaiting = mockWs.close.mock.calls.length > 0;
-          sentWhileWaiting = mockWs.send.mock.calls.length;
-          resolveTool({ code: 'ORCHID' });
-          await Promise.all([toolFrame, earlyIdleFrame, idleFrame]);
-          closedAfterStaleIdle = mockWs.close.mock.calls.length > 0;
-          sentAfterStaleIdle = mockWs.send.mock.calls.length;
-          await emit({
-            serverContent: {
-              modelTurn: {
-                parts: [
-                  {
-                    inlineData: {
-                      mimeType: 'audio/pcm;rate=24000',
-                      data: pcm.toString('base64'),
-                    },
-                  },
-                ],
-              },
-              outputTranscription: { text: 'ORCHID' },
-              turnComplete: true,
-            },
-          });
-          closedBeforeFreshIdle = mockWs.close.mock.calls.length > 0;
-          sentBeforeFreshIdle = mockWs.send.mock.calls.length;
-          await emit({ interactionStatus: 'IDLE' });
-          if (multiTurn) {
-            await emit({
-              serverContent: { outputTranscription: { text: ' Done' } },
-              interactionStatus: 'IDLE',
-            });
-          }
-          finishFrames();
-        });
-        const result = await provider.callApi(
-          multiTurn
-            ? JSON.stringify([
-                { role: 'user', content: 'Look up the code' },
-                { role: 'user', content: 'Next' },
-              ])
-            : 'Look up the code',
-        );
-        await framesFinished;
-        expect(result.error).toBeUndefined();
-        expect(result.output).toMatchObject({
-          text: multiTurn ? 'Checking. ORCHID Done' : 'Checking. ORCHID',
-        });
-        expect(Buffer.from(result.audio!.data!, 'base64').subarray(44)).toEqual(pcm);
-        expect(closedWhileWaiting).toBe(false);
-        expect(sentWhileWaiting).toBe(2);
-        expect(closedAfterStaleIdle).toBe(false);
-        expect(sentAfterStaleIdle).toBe(3);
-        expect(closedBeforeFreshIdle).toBe(false);
-        expect(sentBeforeFreshIdle).toBe(3);
-        expect(JSON.parse(mockWs.send.mock.calls[2][0] as string)).toEqual({
+    it('waits for a fresh IDLE after delayed tool output before advancing to the next input', async () => {
+      const result = createDeferred<{ code: string }>();
+      const callback = vi.fn(() => result.promise);
+      provider = live(extendedModel, { functionToolCallbacks: { lookup: callback } });
+      const { response } = await ws.start(provider, userTurns('Look up the code', 'Next'));
+      const calls = ws.emit(toolCall({ id: '1', name: 'lookup', args: {} }));
+      // These frames arrive before the callback starts and while it is still pending.
+      const early = ws.emit({ interactionStatus: 'IDLE' });
+      await flushAsyncEvents();
+      expect(callback).toHaveBeenCalledOnce();
+      const stale = ws.emit(outputTranscript('Checking. ', { interaction_status: 'IDLE' }));
+      await flushAsyncEvents();
+      expect(ws.close).not.toHaveBeenCalled();
+      expect(ws.sent()).toHaveLength(2);
+
+      result.resolve({ code: 'ORCHID' });
+      await Promise.all([calls, early, stale]);
+      await ws.emit({
+        serverContent: {
+          modelTurn: {
+            parts: [{ inlineData: { mimeType: 'audio/pcm;rate=24000', data: 'AQACAA==' } }],
+          },
+          outputTranscription: { text: 'ORCHID' },
+          turnComplete: true,
+        },
+      });
+      expect(ws.sent().slice(2)).toEqual([
+        {
           toolResponse: {
             functionResponses: [{ id: '1', name: 'lookup', response: { code: 'ORCHID' } }],
           },
-        });
-        if (multiTurn) {
-          expect(JSON.parse(mockWs.send.mock.calls[3][0] as string)).toEqual({
-            realtimeInput: { text: 'Next' },
-          });
-        }
-      },
-    );
+        },
+      ]);
+      expect(ws.close).not.toHaveBeenCalled();
+
+      await ws.emit({ interactionStatus: 'IDLE', usageMetadata: sampleUsage });
+      expect(ws.sent()[3]).toEqual({ realtimeInput: { text: 'Next' } });
+      await ws.emit({
+        ...outputTranscript(' Done'),
+        interactionStatus: 'IDLE',
+        usageMetadata: usageCounts(12, 5),
+      });
+      const final = await response;
+      expect(final.output.text).toBe('Checking. ORCHID Done');
+      expect(final.tokenUsage).toEqual({ prompt: 112, completion: 25, total: 137, numRequests: 2 });
+      expect(Buffer.from(final.audio!.data!, 'base64').subarray(44)).toEqual(
+        Buffer.from([1, 0, 2, 0]),
+      );
+    });
 
     it('waits for a fresh IDLE after the last response in a tool-call batch', async () => {
-      let resolveFirst!: (value: { code: string }) => void;
-      let resolveSecond!: (value: { code: string }) => void;
-      const firstResult = new Promise<{ code: string }>((resolve) => {
-        resolveFirst = resolve;
-      });
-      const secondResult = new Promise<{ code: string }>((resolve) => {
-        resolveSecond = resolve;
-      });
+      const first = createDeferred<{ code: string }>();
+      const second = createDeferred<{ code: string }>();
       const callback = vi
         .fn()
-        .mockImplementationOnce(() => firstResult)
-        .mockImplementationOnce(() => secondResult);
-      let sentBeforeSecondResult = 0;
-      let closedAfterStaleIdle = false;
-      provider = new GoogleLiveProvider(extendedModel, {
-        config: { apiKey: 'test-api-key', functionToolCallbacks: { lookup: callback } },
-      });
-      connect(async () => {
-        const toolFrame = emit({
-          toolCall: {
-            functionCalls: [
-              { id: '1', name: 'lookup', args: { reservation: 'first' } },
-              { id: '2', name: 'lookup', args: { reservation: 'second' } },
-            ],
-          },
-        });
-        await flushAsyncEvents();
-        resolveFirst({ code: 'ORCHID' });
-        await flushAsyncEvents();
-        const staleIdle = emit({ interactionStatus: 'IDLE' });
-        sentBeforeSecondResult = mockWs.send.mock.calls.length;
-        resolveSecond({ code: 'LILY' });
-        await Promise.all([toolFrame, staleIdle]);
-        closedAfterStaleIdle = mockWs.close.mock.calls.length > 0;
-        await emit({
-          serverContent: { outputTranscription: { text: 'ORCHID and LILY' } },
-          interactionStatus: 'IDLE',
-        });
-      });
-      const result = await provider.callApi('Look up both codes');
-      expect(result.error).toBeUndefined();
-      expect(result.output).toMatchObject({ text: 'ORCHID and LILY' });
+        .mockReturnValueOnce(first.promise)
+        .mockReturnValueOnce(second.promise);
+      provider = live(extendedModel, { functionToolCallbacks: { lookup: callback } });
+      const { response } = await ws.start(provider, 'Look up both codes');
+      const calls = ws.emit(
+        toolCall(
+          { id: '1', name: 'lookup', args: { reservation: 'first' } },
+          { id: '2', name: 'lookup', args: { reservation: 'second' } },
+        ),
+      );
+      await flushAsyncEvents();
+      first.resolve({ code: 'ORCHID' });
+      await flushAsyncEvents();
+      expect(ws.sent()).toHaveLength(3);
+      const stale = ws.emit({ interactionStatus: 'IDLE' });
+      second.resolve({ code: 'LILY' });
+      await Promise.all([calls, stale]);
+      expect(ws.close).not.toHaveBeenCalled();
       expect(callback).toHaveBeenCalledTimes(2);
-      expect(sentBeforeSecondResult).toBe(3);
-      expect(closedAfterStaleIdle).toBe(false);
-      expect(
-        mockWs.send.mock.calls.slice(2).map(([message]) => JSON.parse(message as string)),
-      ).toEqual([
+      expect(ws.sent().slice(2)).toEqual([
         {
           toolResponse: {
             functionResponses: [{ id: '1', name: 'lookup', response: { code: 'ORCHID' } }],
@@ -1419,23 +832,24 @@ describe('GoogleLiveProvider', () => {
           },
         },
       ]);
+      await ws.emit({
+        ...outputTranscript('ORCHID and LILY'),
+        interactionStatus: 'IDLE',
+      });
+      expect((await response).output.text).toBe('ORCHID and LILY');
     });
 
     it('completes a standard Live tool follow-up containing only binary audio', async () => {
       const pcm = Buffer.from([1, 0, 2, 0]);
-      provider = new GoogleLiveProvider('gemini-3.8-live', {
-        config: {
-          apiKey: 'test-api-key',
-          timeoutMs: 500,
-          functionToolCallbacks: { lookup: () => ({ code: 'ORCHID' }) },
-        },
+      provider = live('gemini-3.8-live', {
+        functionToolCallbacks: { lookup: () => ({ code: 'ORCHID' }) },
       });
-      connect(async () => {
-        await emit({ toolCall: { functionCalls: [{ id: '1', name: 'lookup', args: {} }] } });
-        await mockWs.onmessage?.({ data: pcm } as WebSocket.MessageEvent);
-        await emit({ serverContent: { generationComplete: true } });
-        await emit({ serverContent: { turnComplete: true } });
-      });
+      ws.respond(
+        { toolCall: { functionCalls: [{ id: '1', name: 'lookup', args: {} }] } },
+        pcm,
+        { serverContent: { generationComplete: true } },
+        { serverContent: { turnComplete: true } },
+      );
       const result = await provider.callApi('Look up the code');
       expect(result.error).toBeUndefined();
       expect(Buffer.from(result.audio!.data!, 'base64').subarray(44)).toEqual(pcm);
@@ -1479,93 +893,44 @@ describe('GoogleLiveProvider', () => {
     );
 
     it('rejects blocking tools for Extended Thinking', async () => {
-      provider = new GoogleLiveProvider(extendedModel, {
-        config: {
-          apiKey: 'test-api-key',
-          tools: [{ functionDeclarations: [{ name: 'lookup', behavior: 'BLOCKING' }] }],
-        },
+      provider = live(extendedModel, {
+        tools: [{ functionDeclarations: [{ name: 'lookup', behavior: 'BLOCKING' }] }],
       });
       expect((await provider.callApi('Hello')).error).toContain('requires NON_BLOCKING');
       expect(WebSocket).not.toHaveBeenCalled();
     });
 
     it('reports an error if the connection closes after a filler without IDLE', async () => {
-      provider = new GoogleLiveProvider(extendedModel, { config: { apiKey: 'test-api-key' } });
-      connect(async () => {
-        await emit({
-          serverContent: {
-            outputTranscription: { text: 'Working' },
-            turnComplete: true,
-            interactionStatus: 'IN_PROGRESS',
-          },
-        });
-        mockWs.onclose?.({
-          code: 1006,
-          reason: 'Disconnected',
-          wasClean: false,
-        } as WebSocket.CloseEvent);
-      });
-      const result = await provider.callApi('Hello');
+      provider = live(extendedModel);
+      const { response } = await ws.start(provider, 'Hello');
+      await ws.emit(
+        outputTranscript('Working', { turnComplete: true, interactionStatus: 'IN_PROGRESS' }),
+      );
+      ws.onclose?.({
+        code: 1006,
+        reason: 'Disconnected',
+        wasClean: false,
+      } as WebSocket.CloseEvent);
+
+      const result = await response;
       expect(result.error).toContain('closed unexpectedly');
       expect(result.output).toBeUndefined();
     });
   });
 
-  it('should send client_content for older Live models', async () => {
-    vi.mocked(WebSocket).mockImplementation(createRespondingSocket('test'));
-
-    await provider.callApi('test prompt');
-
-    const sentMessages = mockWs.send.mock.calls.map(([message]) => JSON.parse(message as string));
-    expect(sentMessages[1]).toEqual({
-      client_content: {
-        turns: [
-          {
-            role: 'user',
-            parts: [{ text: 'test prompt' }],
-          },
-        ],
-        turn_complete: true,
-      },
-    });
-  });
-
-  it('should send v1beta realtimeInput for Gemini 3.1 Live prompts', async () => {
-    provider = new GoogleLiveProvider('gemini-3.1-flash-live-preview', createTextLiveOptions());
-
-    vi.mocked(WebSocket).mockImplementation(createRespondingSocket('test'));
-
-    await provider.callApi('test prompt');
-
-    const sentMessages = mockWs.send.mock.calls.map(([message]) => JSON.parse(message as string));
-    expect(WebSocket).toHaveBeenCalledWith(
-      expect.stringContaining('generativelanguage.v1beta.GenerativeService.BidiGenerateContent'),
-    );
-    expect(sentMessages[0]).toMatchObject({
-      setup: {
-        generationConfig: { responseModalities: ['AUDIO'] },
-        outputAudioTranscription: {},
-      },
-    });
-    expect(sentMessages[1]).toEqual({
-      realtimeInput: {
-        text: 'test prompt',
-      },
-    });
-  });
-
   it.each([
-    'gemini-2.5-flash-native-audio-latest',
-    'gemini-2.5-flash-native-audio-preview-09-2025',
-    'gemini-2.5-flash-native-audio-preview-12-2025',
-    'gemini-live-2.5-flash-preview-native-audio-09-2025',
-  ])('should use the v1beta Live protocol for %s', async (modelName) => {
-    provider = new GoogleLiveProvider(modelName, createTextLiveOptions());
-    vi.mocked(WebSocket).mockImplementation(createRespondingSocket('test'));
+    [flashLive, 0.0042],
+    ['gemini-2.5-flash-native-audio-latest', 0.003],
+    ['gemini-2.5-flash-native-audio-preview-09-2025', 0.00169],
+    ['gemini-2.5-flash-native-audio-preview-12-2025', 0.003],
+    [previewModel, 0.00284],
+  ] as const)('uses v1beta and prices mixed audio and text for %s', async (modelName, cost) => {
+    ws.respond(pricedTranscription);
+    const result = await live(modelName, textConfig).callApi('test prompt');
+    expect(result.cost).toBeCloseTo(cost, 12);
+    expect(result.output.text).toBe('Done');
 
-    await provider.callApi('test prompt');
-
-    const sentMessages = mockWs.send.mock.calls.map(([message]) => JSON.parse(message as string));
+    const sentMessages = ws.sent();
     expect(WebSocket).toHaveBeenCalledWith(
       expect.stringContaining('generativelanguage.v1beta.GenerativeService.BidiGenerateContent'),
     );
@@ -1578,415 +943,192 @@ describe('GoogleLiveProvider', () => {
     expect(sentMessages[1]).toEqual({ realtimeInput: { text: 'test prompt' } });
   });
 
+  it('defaults Robotics to text and sends both functions and Google Search', async () => {
+    const declarations = {
+      functionDeclarations: [{ name: 'locate_object', description: 'Locate the cup.' }],
+    };
+    const provider = live(roboticsModel, { tools: [declarations, { googleSearch: {} }] });
+    ws.respond(text('Object centered.'), turnComplete);
+    const result = await provider.callApi('Find it');
+    const [setup, input] = ws.sent();
+    expect(setup.setup).toMatchObject({
+      model: 'models/gemini-robotics-er-2-streaming-preview',
+      generationConfig: { responseModalities: ['TEXT'] },
+    });
+    expect(setup.setup.tools).toEqual([declarations, { googleSearch: {} }]);
+    expect(setup.setup).not.toHaveProperty('outputAudioTranscription');
+    expect(input).toEqual({ realtimeInput: { text: 'Find it' } });
+    expect(result.output.text).toBe('Object centered.');
+  });
+
+  it('accepts explicit text with a singleton external Robotics search tool', async () => {
+    mockImportModule.mockResolvedValue({ getTools: () => ({ google_search: {} }) });
+    ws.respond(turnComplete);
+    await live(roboticsModel, {
+      generationConfig: { responseModalities: ['TEXT'] },
+      tools: 'file://tools.js:getTools',
+    }).callApi('Find the cup');
+    const { setup } = ws.sent()[0];
+    expect(setup.tools).toEqual([{ googleSearch: {} }]);
+    expect(setup.generationConfig.responseModalities).toEqual(['TEXT']);
+    expect(setup).not.toHaveProperty('outputAudioTranscription');
+  });
+
   it.each([
-    ['camel-case Google Search', { googleSearch: {} }],
-    ['snake-case Google Search', { google_search: {} }],
+    [{ generationConfig: { response_modalities: [] } }, 'only supports TEXT'],
+    [{ generationConfig: { responseModalities: ['AUDIO'] } }, 'only supports TEXT'],
+    [{ generationConfig: { response_modalities: ['TEXT', 'AUDIO'] } }, 'only supports TEXT'],
+    [{ apiVersion: 'v1alpha' }, 'requires apiVersion v1beta'],
+    [{ tools: [{ codeExecution: {} }] }, 'code execution'],
+    [{ tools: [{ code_execution: {} }] }, 'code execution'],
+    [{ tools: [{ fileSearch: {} }] }, 'file search or computer use'],
+    [{ tools: [{ file_search: {} }] }, 'file search or computer use'],
+    [{ tools: [{ computerUse: {} }] }, 'file search or computer use'],
+    [{ tools: [{ computer_use: {} }] }, 'file search or computer use'],
+    [{ tools: [{ googleMaps: {} }] }, 'Google Maps or URL context'],
+    [{ tools: [{ urlContext: {} }] }, 'Google Maps or URL context'],
+    [
+      { tools: [{ googleSearchRetrieval: {} }] },
+      'only supports function declarations and Google Search',
+    ],
+    [
+      { tools: [{ google_search_retrieval: {} }] },
+      'only supports function declarations and Google Search',
+    ],
+    [{ tools: [{ retrieval: {} }] }, 'only supports function declarations and Google Search'],
+    [
+      { tools: [{ mcpServer: { name: 'robot' } }] },
+      'only supports function declarations and Google Search',
+    ],
+    [
+      { tools: [{ mcp_server: { name: 'robot' } }] },
+      'only supports function declarations and Google Search',
+    ],
+    [{ tools: [{ customRobotTool: {} }] }, 'only supports function declarations and Google Search'],
+    [{ tools: [{}] }, 'only supports function declarations and Google Search'],
+    [{ responseSchema: '{"type":"object"}' }, 'structured output'],
+    [{ generationConfig: { response_schema: { type: 'OBJECT' } } }, 'structured output'],
+    [{ generationConfig: { response_mime_type: 'application/json' } }, 'structured output'],
+    [{ generationConfig: { responseSchema: { type: 'OBJECT' } } }, 'structured output'],
+    [{ generationConfig: { responseMimeType: 'application/json' } }, 'structured output'],
   ])(
-    'should allow function declarations with %s for Gemini Robotics ER 2 Streaming',
-    async (_case, googleSearchTool) => {
-      provider = new GoogleLiveProvider('gemini-robotics-er-2-streaming-preview', {
-        config: {
-          generationConfig: { response_modalities: ['text'] },
-          tools: [
-            {
-              functionDeclarations: [
-                {
-                  name: 'locate_object',
-                  description: 'Locate an object in the current scene.',
-                },
-              ],
-            },
-            googleSearchTool,
-          ],
-          timeoutMs: 500,
-          apiKey: 'test-api-key',
-        },
-      });
-      vi.mocked(WebSocket).mockImplementation(function () {
-        setImmediate(() => {
-          mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-          simulateSetupMessage(mockWs);
-          simulateTextMessage(mockWs, 'Object centered at [500, 500].');
-          simulateCompletionMessage(mockWs);
-        });
-        return mockWs;
-      });
+    'rejects Robotics config %j before starting a worker or opening a socket',
+    async (config, error) => {
+      provider = live(roboticsModel, { functionToolStatefulApi: worker, ...config });
+      expect((await provider.callApi('Locate the object.')).error).toContain(error);
+      expect(spawn).not.toHaveBeenCalled();
+      expect(WebSocket).not.toHaveBeenCalled();
+    },
+  );
 
-      const response = await provider.callApi('Locate the object.');
-
-      expect(WebSocket).toHaveBeenCalledWith(
-        expect.stringContaining('generativelanguage.v1beta.GenerativeService.BidiGenerateContent'),
+  it.each([{ google_maps: {} }, { url_context: {} }])(
+    'rejects external Robotics grounding tool %j before starting a worker',
+    async (tool) => {
+      mockImportModule.mockResolvedValue({ getTools: () => [tool] });
+      provider = live(roboticsModel, {
+        functionToolStatefulApi: worker,
+        tools: 'file://tools.js:getTools',
+      });
+      expect((await provider.callApi('Locate the object.')).error).toContain(
+        'Google Maps or URL context',
       );
-      const sentMessages = mockWs.send.mock.calls.map(([message]) => JSON.parse(message as string));
-      expect(sentMessages[0]).toMatchObject({
-        setup: {
-          model: 'models/gemini-robotics-er-2-streaming-preview',
-          generationConfig: { responseModalities: ['TEXT'] },
-        },
-      });
-      expect(sentMessages[0].setup.tools).toEqual([
-        {
-          functionDeclarations: [
-            {
-              name: 'locate_object',
-              description: 'Locate an object in the current scene.',
-            },
-          ],
-        },
-        { googleSearch: {} },
-      ]);
-      expect(sentMessages[0].setup).not.toHaveProperty('outputAudioTranscription');
-      expect(sentMessages[1]).toEqual({ realtimeInput: { text: 'Locate the object.' } });
-      expect(response.output).toMatchObject({ text: 'Object centered at [500, 500].' });
-    },
-  );
-
-  it('should normalize a singleton Google Search tool loaded from an external file', async () => {
-    mockImportModule.mockReset();
-    mockImportModule.mockResolvedValue({
-      getTools: () => ({ google_search: {} }),
-    });
-    provider = new GoogleLiveProvider('gemini-robotics-er-2-streaming-preview', {
-      config: {
-        generationConfig: { responseModalities: ['TEXT'] },
-        tools: 'file://tools.js:getTools',
-        timeoutMs: 500,
-        apiKey: 'test-api-key',
-      },
-    });
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
-        simulateCompletionMessage(mockWs);
-      });
-      return mockWs;
-    });
-
-    const response = await provider.callApi('Locate the object.');
-    mockImportModule.mockReset();
-
-    expect(response.error).toBeUndefined();
-    expect(WebSocket).toHaveBeenCalledTimes(1);
-    const sentMessages = mockWs.send.mock.calls.map(([message]) => JSON.parse(message as string));
-    expect(sentMessages[0].setup.tools).toEqual([{ googleSearch: {} }]);
-  });
-
-  it.each([
-    ['empty response_modalities', { response_modalities: [] }],
-    ['AUDIO responseModalities', { responseModalities: ['AUDIO'] }],
-    ['mixed response_modalities', { response_modalities: ['TEXT', 'AUDIO'] }],
-  ])(
-    'should reject %s for Gemini Robotics ER 2 Streaming before opening a socket',
-    async (_case, generationConfig) => {
-      provider = new GoogleLiveProvider('gemini-robotics-er-2-streaming-preview', {
-        config: {
-          generationConfig,
-          timeoutMs: 500,
-          apiKey: 'test-api-key',
-        },
-      });
-      vi.mocked(WebSocket).mockImplementation(function () {
-        setImmediate(() => {
-          mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-          simulateSetupMessage(mockWs);
-          simulateCompletionMessage(mockWs);
-        });
-        return mockWs;
-      });
-
-      const response = await provider.callApi('Locate the object.');
-
-      expect(response.error).toContain('only supports TEXT response modality');
+      expect(spawn).not.toHaveBeenCalled();
       expect(WebSocket).not.toHaveBeenCalled();
     },
   );
 
-  it.each([
-    ['v1alpha API version', { apiVersion: 'v1alpha' }, 'requires apiVersion v1beta'],
-    ['camel-case code execution', { tools: [{ codeExecution: {} }] }, 'code execution'],
-    ['snake-case code execution', { tools: [{ code_execution: {} }] }, 'code execution'],
-    ['camel-case file search', { tools: [{ fileSearch: {} }] }, 'file search or computer use'],
-    ['snake-case file search', { tools: [{ file_search: {} }] }, 'file search or computer use'],
-    ['camel-case computer use', { tools: [{ computerUse: {} }] }, 'file search or computer use'],
-    ['snake-case computer use', { tools: [{ computer_use: {} }] }, 'file search or computer use'],
-    [
-      'camel-case Google Search retrieval',
-      { tools: [{ googleSearchRetrieval: { dynamicRetrievalConfig: {} } }] },
-      'only supports function declarations and Google Search',
-    ],
-    [
-      'snake-case Google Search retrieval',
-      { tools: [{ google_search_retrieval: { dynamic_retrieval_config: {} } }] },
-      'only supports function declarations and Google Search',
-    ],
-    [
-      'retrieval',
-      { tools: [{ retrieval: {} }] },
-      'only supports function declarations and Google Search',
-    ],
-    [
-      'camel-case MCP server',
-      { tools: [{ mcpServer: { name: 'robot-context' } }] },
-      'only supports function declarations and Google Search',
-    ],
-    [
-      'snake-case MCP server',
-      { tools: [{ mcp_server: { name: 'robot-context' } }] },
-      'only supports function declarations and Google Search',
-    ],
-    [
-      'unknown tool',
-      { tools: [{ customRobotTool: {} }] },
-      'only supports function declarations and Google Search',
-    ],
-    ['empty tool', { tools: [{}] }, 'only supports function declarations and Google Search'],
-    ['top-level responseSchema', { responseSchema: '{"type":"object"}' }, 'structured output'],
-    [
-      'generationConfig.response_schema',
-      {
-        generationConfig: {
-          responseModalities: ['TEXT'],
-          response_schema: { type: 'OBJECT' },
-        },
-      },
-      'structured output',
-    ],
-    [
-      'generationConfig.response_mime_type',
-      {
-        generationConfig: {
-          responseModalities: ['TEXT'],
-          response_mime_type: 'application/json',
-        },
-      },
-      'structured output',
-    ],
-    [
-      'generationConfig.responseSchema',
-      {
-        generationConfig: {
-          responseModalities: ['TEXT'],
-          responseSchema: { type: 'OBJECT' },
-        },
-      },
-      'structured output',
-    ],
-    [
-      'generationConfig.responseMimeType',
-      {
-        generationConfig: {
-          responseModalities: ['TEXT'],
-          responseMimeType: 'application/json',
-        },
-      },
-      'structured output',
-    ],
-  ])(
-    'should reject unsupported %s for Gemini Robotics ER 2 Streaming before opening a socket',
-    async (_case, unsupportedConfig, error) => {
-      provider = new GoogleLiveProvider('gemini-robotics-er-2-streaming-preview', {
-        config: {
-          generationConfig: { responseModalities: ['TEXT'] },
-          ...unsupportedConfig,
-          timeoutMs: 500,
-          apiKey: 'test-api-key',
-        } as any,
-      });
-      vi.mocked(WebSocket).mockImplementation(function () {
-        setImmediate(() => {
-          mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-          simulateSetupMessage(mockWs);
-          simulateCompletionMessage(mockWs);
-        });
-        return mockWs;
-      });
+  describe('Gemini 4 Live Translate', () => {
+    const model = 'gemini-4-live-translate';
 
-      const response = await provider.callApi('Locate the object.');
-
-      expect(response.error).toContain(error);
-      expect(WebSocket).not.toHaveBeenCalled();
-    },
-  );
-
-  it.each([
-    [
-      'response modality',
-      { generationConfig: { responseModalities: ['AUDIO'] } },
-      'only supports TEXT response modality',
-      undefined,
-    ],
-    [
-      'structured output',
-      {
-        generationConfig: {
-          responseModalities: ['TEXT'],
-          response_mime_type: 'application/json',
-        },
-      },
-      'structured output',
-      undefined,
-    ],
-    [
-      'code execution',
-      {
-        tools: [{ codeExecution: {} }],
-      },
-      'code execution',
-      undefined,
-    ],
-    [
-      'camel-case Google Maps',
-      {
-        tools: [{ googleMaps: {} }],
-      },
-      'Google Maps or URL context',
-      undefined,
-    ],
-    [
-      'camel-case URL context',
-      {
-        tools: [{ urlContext: {} }],
-      },
-      'Google Maps or URL context',
-      undefined,
-    ],
-    [
-      'external snake-case Google Maps',
-      {
-        tools: 'file://tools.js:getTools',
-      },
-      'Google Maps or URL context',
-      [{ google_maps: {} }],
-    ],
-    [
-      'external snake-case URL context',
-      {
-        tools: 'file://tools.js:getTools',
-      },
-      'Google Maps or URL context',
-      [{ url_context: {} }],
-    ],
-  ])(
-    'should reject Robotics ER 2 Streaming %s before starting a worker or opening a socket',
-    async (_case, rejectedConfig, error, externalTools) => {
-      const mockSpawn = vi.mocked((await import('child_process')).spawn);
-      mockSpawn.mockClear();
-      mockImportModule.mockReset();
-      if (externalTools) {
-        mockImportModule.mockResolvedValue({
-          getTools: () => externalTools,
-        });
-      }
-
-      provider = new GoogleLiveProvider('gemini-robotics-er-2-streaming-preview', {
-        config: {
-          generationConfig: { responseModalities: ['TEXT'] },
-          ...rejectedConfig,
-          functionToolStatefulApi: {
-            file: 'examples/google-live/counter_api.py',
-            url: 'http://127.0.0.1:8765',
-          },
-          timeoutMs: 500,
-          apiKey: 'test-api-key',
-        } as any,
-      });
-      vi.mocked(WebSocket).mockImplementation(function () {
-        setImmediate(() => {
-          mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-          simulateSetupMessage(mockWs);
-          simulateCompletionMessage(mockWs);
-        });
-        return mockWs;
-      });
-
-      const response = await provider.callApi('Locate the object.');
-
-      expect(response.error).toContain(error);
-      expect(mockSpawn).not.toHaveBeenCalled();
-      expect(WebSocket).not.toHaveBeenCalled();
-    },
-  );
-
-  it('should default Gemini Robotics ER 2 Streaming to text output', async () => {
-    provider = new GoogleLiveProvider('gemini-robotics-er-2-streaming-preview', {
-      config: {
-        timeoutMs: 500,
-        apiKey: 'test-api-key',
-      },
-    });
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
-        simulateTextMessage(mockWs, 'Object centered at [500, 500].');
-        simulateCompletionMessage(mockWs);
-      });
-      return mockWs;
-    });
-
-    const response = await provider.callApi('Locate the object.');
-
-    const sentMessages = mockWs.send.mock.calls.map(([message]) => JSON.parse(message as string));
-    expect(sentMessages[0]).toMatchObject({
-      setup: {
-        model: 'models/gemini-robotics-er-2-streaming-preview',
-        generationConfig: { responseModalities: ['TEXT'] },
-      },
-    });
-    expect(sentMessages[0].setup).not.toHaveProperty('outputAudioTranscription');
-    expect(response.output).toMatchObject({ text: 'Object centered at [500, 500].' });
-  });
-
-  it('should serialize Gemini 3.5 Live Translate setup and raw PCM audio input', async () => {
-    provider = new GoogleLiveProvider('gemini-3.5-live-translate-preview', {
-      config: {
+    it('sends translation instructions and transcript settings on setup and bills only audio', async () => {
+      const systemInstruction = 'Keep product names in English.';
+      const speechConfig = { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } } };
+      provider = live(model, {
+        systemInstruction,
         generationConfig: {
           inputAudioTranscription: {},
           outputAudioTranscription: {},
-          translationConfig: {
-            targetLanguageCode: 'pl',
-            echoTargetLanguage: true,
-          },
+          translationConfig,
+          speechConfig,
         },
-        timeoutMs: 500,
-        apiKey: 'test-api-key',
-      },
-    });
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
-        simulateMessage(mockWs, {
-          serverContent: {
-            outputTranscription: { text: 'Dzien dobry.' },
-            turnComplete: true,
-          },
-        });
       });
-      return mockWs;
+      ws.respond({
+        ...outputTranscript('Dzień dobry.', { turnComplete: true }),
+        usageMetadata: mixedUsage,
+      });
+      const result = await provider.callApi(audioPrompt);
+      expect(WebSocket).toHaveBeenCalledWith(expect.stringContaining('generativelanguage.v1beta.'));
+      const [{ setup }, ...input] = ws.sent();
+      expect(setup).toEqual({
+        model: 'models/gemini-4-live-translate',
+        inputAudioTranscription: {},
+        outputAudioTranscription: {},
+        systemInstruction: { parts: [{ text: systemInstruction }] },
+        generationConfig: { responseModalities: ['AUDIO'], speechConfig, translationConfig },
+      });
+      expect(input).toEqual([
+        { realtimeInput: { audio: { mimeType: 'audio/pcm;rate=16000', data: 'YXVkaW8=' } } },
+        { realtimeInput: { audioStreamEnd: true } },
+      ]);
+      expect(result.output.text).toBe('Dzień dobry.');
+      expect(result.cost).toBeCloseTo((200 * 3.5 + 100 * 21) / 1e6, 12);
     });
 
-    const response = await provider.callApi(
-      JSON.stringify([
+    it.each([
+      [{}, audioPrompt, 'requires generationConfig.translationConfig'],
+      [{ generationConfig: { translationConfig } }, 'Translate me', 'raw PCM audio'],
+      [
+        { generationConfig: { translationConfig }, tools: [addNumbersTool] },
+        audioPrompt,
+        'does not support tools.',
+      ],
+      [
         {
-          role: 'user',
-          parts: [
-            {
-              inline_data: {
-                mime_type: 'audio/pcm;rate=16000',
-                data: 'YXVkaW8=',
-              },
-            },
-          ],
+          generationConfig: { translationConfig },
+          speechConfig: { voiceConfig: { voice: 'voice_123' } },
         },
-      ]),
-    );
+        audioPrompt,
+        'preset voices',
+      ],
+      [
+        { generationConfig: { translationConfig, thinkingConfig: {} } },
+        audioPrompt,
+        'thinkingConfig',
+      ],
+    ])('rejects unsupported requests %j before connecting', async (config, prompt, message) => {
+      expect((await live(model, config).callApi(prompt)).error).toContain(message);
+      expect(WebSocket).not.toHaveBeenCalled();
+    });
+
+    it('keeps the preview restriction on instructions', async () => {
+      provider = live(translateModel, {
+        systemInstruction: 'Keep product names in English.',
+        generationConfig: { translationConfig },
+      });
+      expect((await provider.callApi(audioPrompt)).error).toContain('tools or instructions');
+      expect(WebSocket).not.toHaveBeenCalled();
+    });
+  });
+
+  it('should serialize Gemini 3.5 Live Translate setup and raw PCM audio input', async () => {
+    provider = live(translateModel, {
+      generationConfig: {
+        inputAudioTranscription: {},
+        outputAudioTranscription: {},
+        translationConfig: {
+          targetLanguageCode: 'pl',
+          echoTargetLanguage: true,
+        },
+      },
+    });
+    ws.respond(outputTranscript('Dzien dobry.', { turnComplete: true }));
+
+    const response = await provider.callApi(audioPrompt);
 
     expect(WebSocket).toHaveBeenCalledWith(
       expect.stringContaining('generativelanguage.v1beta.GenerativeService.BidiGenerateContent'),
     );
-    const sentMessages = mockWs.send.mock.calls.map(([message]) => JSON.parse(message as string));
+    const sentMessages = ws.sent();
     expect(sentMessages[0]).toMatchObject({
       setup: {
         model: 'models/gemini-3.5-live-translate-preview',
@@ -2014,464 +1156,101 @@ describe('GoogleLiveProvider', () => {
     expect(response.output).toMatchObject({ text: 'Dzien dobry.' });
   });
 
-  it('should finalize finite Live Translate output after meaningful output becomes quiet', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    provider = new GoogleLiveProvider('gemini-3.5-live-translate-preview', {
-      config: {
-        generationConfig: {
-          outputAudioTranscription: {},
-          translationConfig: { targetLanguageCode: 'pl' },
-        },
-        timeoutMs: 120,
-        apiKey: 'test-api-key',
-      },
-    });
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
-        setTimeout(() => {
-          simulateMessage(mockWs, {
-            serverContent: { outputTranscription: { text: 'Dzien ' } },
-          });
-        }, 5);
-        setTimeout(() => {
-          simulateMessage(mockWs, {
-            usageMetadata: {
-              promptTokenCount: 2,
-              responseTokenCount: 3,
-              totalTokenCount: 5,
-            },
-          });
-        }, 20);
-        setTimeout(() => {
-          simulateMessage(mockWs, {
-            serverContent: { outputTranscription: { text: 'dobry.' } },
-          });
-        }, 35);
-      });
-      return mockWs;
-    });
-
-    const responsePromise = provider.callApi(
-      JSON.stringify([
-        {
-          role: 'user',
-          parts: [
-            {
-              inline_data: {
-                mime_type: 'audio/pcm;rate=16000',
-                data: 'YXVkaW8=',
-              },
-            },
-          ],
-        },
-      ]),
-    );
-    await flushAsyncEvents();
-    await flushAsyncEvents();
-    await vi.advanceTimersByTimeAsync(35);
-    await flushAsyncEvents();
-    await vi.advanceTimersByTimeAsync(60);
-    const response = await responsePromise;
-
-    expect(response.error).toBeUndefined();
-    expect(response.output).toMatchObject({ text: 'Dzien dobry.' });
-    expect(response.tokenUsage).toMatchObject({ prompt: 2, completion: 3, total: 5 });
-  });
-
-  it('should wait through initial Live Translate silence for delayed output', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    provider = new GoogleLiveProvider('gemini-3.5-live-translate-preview', {
-      config: {
-        generationConfig: {
-          outputAudioTranscription: {},
-          translationConfig: { targetLanguageCode: 'pl' },
-        },
-        timeoutMs: 500,
-        apiKey: 'test-api-key',
-      },
-    });
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
-        setTimeout(() => {
-          simulateMessage(mockWs, {
-            serverContent: { outputTranscription: { text: 'Spóźnione.' } },
-          });
-        }, 440);
-      });
-      return mockWs;
-    });
-
-    const responsePromise = provider.callApi(
-      JSON.stringify([
-        {
-          role: 'user',
-          parts: [
-            {
-              inline_data: {
-                mime_type: 'audio/pcm;rate=16000',
-                data: 'YXVkaW8=',
-              },
-            },
-          ],
-        },
-      ]),
-    );
-    await flushAsyncEvents();
-    await flushAsyncEvents();
-    await vi.advanceTimersByTimeAsync(440);
-    await flushAsyncEvents();
-    await vi.advanceTimersByTimeAsync(250);
-    const response = await responsePromise;
-
-    expect(response.error).toBeUndefined();
-    expect(response.output).toMatchObject({ text: 'Spóźnione.' });
-  });
-
-  it('should enforce a hard deadline while Live Translate streams only silent PCM', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    provider = new GoogleLiveProvider('gemini-3.5-live-translate-preview', {
-      config: {
-        generationConfig: {
-          outputAudioTranscription: {},
-          translationConfig: { targetLanguageCode: 'pl' },
-        },
+  describe('finite Live Translate completion', () => {
+    const inputEnds = () => ws.sent().filter((m) => m.realtimeInput?.audioStreamEnd);
+    async function start(prompt = audioPrompt) {
+      useClock();
+      provider = live(translateModel, {
+        generationConfig: { translationConfig, outputAudioTranscription: {} },
         timeoutMs: 60,
-        apiKey: 'test-api-key',
-      },
-    });
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
       });
-      mockWs.send.mockImplementation((raw) => {
-        const message = JSON.parse(raw as string);
-        if (!message.realtimeInput?.audioStreamEnd) {
-          return;
-        }
-        for (const delayMs of [15, 30, 45, 60, 75, 90]) {
-          setTimeout(() => {
-            mockWs.onmessage?.({
-              data: Buffer.from([0, 0, 0, 0]),
-            } as WebSocket.MessageEvent);
-          }, delayMs);
-        }
-      });
-      return mockWs;
-    });
-
-    let response: Awaited<ReturnType<GoogleLiveProvider['callApi']>> | undefined;
-    const responsePromise = provider
-      .callApi(
-        JSON.stringify([
-          {
-            role: 'user',
-            parts: [
-              {
-                inline_data: {
-                  mime_type: 'audio/pcm;rate=16000',
-                  data: 'YXVkaW8=',
-                },
-              },
-            ],
-          },
-        ]),
-      )
-      .then((result) => {
-        response = result;
-        return result;
-      });
-    await flushAsyncEvents();
-    await flushAsyncEvents();
-    await vi.advanceTimersByTimeAsync(100);
-    await flushAsyncEvents();
-
-    expect(response?.error).toBe(
-      'WebSocket request timed out after 90ms waiting for Live Translate output',
-    );
-    await responsePromise;
-  });
-
-  it('should allow active Live Translate output to continue beyond the initial hard deadline', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    provider = new GoogleLiveProvider('gemini-3.5-live-translate-preview', {
-      config: {
-        generationConfig: {
-          outputAudioTranscription: {},
-          translationConfig: { targetLanguageCode: 'pl' },
-        },
-        timeoutMs: 60,
-        apiKey: 'test-api-key',
-      },
-    });
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
-      });
-      mockWs.send.mockImplementation((raw) => {
-        const message = JSON.parse(raw as string);
-        if (!message.realtimeInput?.audioStreamEnd) {
-          return;
-        }
-        for (const delayMs of [15, 30, 45, 60, 75, 90, 105]) {
-          setTimeout(() => {
-            void mockWs.onmessage?.({
-              data: Buffer.from([0xff, 0x7f, 0, 0]),
-            } as WebSocket.MessageEvent);
-          }, delayMs);
-        }
-      });
-      return mockWs;
-    });
-
-    const responsePromise = provider.callApi(
-      JSON.stringify([
-        {
-          role: 'user',
-          parts: [
-            {
-              inline_data: {
-                mime_type: 'audio/pcm;rate=16000',
-                data: 'YXVkaW8=',
-              },
-            },
-          ],
-        },
-      ]),
-    );
-    await flushAsyncEvents();
-    await flushAsyncEvents();
-    await vi.advanceTimersByTimeAsync(150);
-    const response = await responsePromise;
-
-    expect(response.error).toBeUndefined();
-    expect(response.audio?.data).toBeTruthy();
-  });
-
-  it('should time out a silent Live Translate response instead of returning empty success', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    provider = new GoogleLiveProvider('gemini-3.5-live-translate-preview', {
-      config: {
-        generationConfig: {
-          outputAudioTranscription: {},
-          translationConfig: { targetLanguageCode: 'pl' },
-        },
-        timeoutMs: 80,
-        apiKey: 'test-api-key',
-      },
-    });
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
-      });
-      return mockWs;
-    });
-
-    const responsePromise = provider.callApi(
-      JSON.stringify([
-        {
-          role: 'user',
-          parts: [
-            {
-              inline_data: {
-                mime_type: 'audio/pcm;rate=16000',
-                data: 'YXVkaW8=',
-              },
-            },
-          ],
-        },
-      ]),
-    );
-    await flushAsyncEvents();
-    await flushAsyncEvents();
-    await vi.advanceTimersByTimeAsync(80);
-    const response = await responsePromise;
-
-    expect(response.error).toBe('WebSocket request timed out after 80ms of inactivity');
-    expect(response.output).toBeUndefined();
-  });
-
-  it('should ignore low-amplitude PCM while waiting for Live Translate completion', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    provider = new GoogleLiveProvider('gemini-3.5-live-translate-preview', {
-      config: {
-        generationConfig: {
-          outputAudioTranscription: {},
-          translationConfig: { targetLanguageCode: 'pl' },
-        },
-        timeoutMs: 120,
-        apiKey: 'test-api-key',
-      },
-    });
-    const lowAmplitudeTimers: ReturnType<typeof setTimeout>[] = [];
-    let lowAmplitudeFramesSent = 0;
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
-        simulateMessage(mockWs, {
-          serverContent: { outputTranscription: { text: 'Cicho.' } },
-        });
-        for (const delayMs of [20, 40, 60, 80, 100]) {
-          lowAmplitudeTimers.push(
-            setTimeout(() => {
-              lowAmplitudeFramesSent += 1;
-              mockWs.onmessage?.({
-                data: Buffer.from([1, 0, 0xff, 0xff]),
-              } as WebSocket.MessageEvent);
-            }, delayMs),
-          );
-        }
-      });
-      return mockWs;
-    });
-
-    const responsePromise = provider.callApi(
-      JSON.stringify([
-        {
-          role: 'user',
-          parts: [
-            {
-              inline_data: {
-                mime_type: 'audio/pcm;rate=16000',
-                data: 'YXVkaW8=',
-              },
-            },
-          ],
-        },
-      ]),
-    );
-    await flushAsyncEvents();
-    await flushAsyncEvents();
-    await vi.advanceTimersByTimeAsync(60);
-    const response = await responsePromise;
-    for (const timer of lowAmplitudeTimers) {
-      clearTimeout(timer);
+      const turn = await ws.start(provider, prompt);
+      expect(inputEnds()).toHaveLength(1);
+      return turn;
     }
 
-    expect(response.error).toBeUndefined();
-    expect(response.output).toMatchObject({ text: 'Cicho.' });
-    expect(lowAmplitudeFramesSent).toBeLessThan(5);
-  });
-
-  it('should wait for the final Live Translate input before completing a multi-input request', async () => {
-    provider = new GoogleLiveProvider('gemini-3.5-live-translate-preview', {
-      config: {
-        generationConfig: {
-          outputAudioTranscription: {},
-          translationConfig: { targetLanguageCode: 'pl' },
-        },
-        timeoutMs: 200,
-        apiKey: 'test-api-key',
-      },
-    });
-    let completedInputs = 0;
-    let signalSecondInputSent!: () => void;
-    const secondInputSent = new Promise<void>((resolve) => {
-      signalSecondInputSent = resolve;
-    });
-    let releaseSecondFrame!: () => void;
-    const secondFrameReleased = new Promise<void>((resolve) => {
-      releaseSecondFrame = resolve;
-    });
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
+    it('waits through initial silence, then finishes after the last meaningful transcript', async () => {
+      const { response } = await start();
+      await vi.advanceTimersByTimeAsync(59);
+      await ws.emit(outputTranscript('Dzien '));
+      await vi.advanceTimersByTimeAsync(20);
+      await ws.emit({
+        usageMetadata: usageCounts(2, 3),
       });
-      mockWs.send.mockImplementation((raw) => {
-        const message = JSON.parse(raw as string);
-        if (!message.realtimeInput?.audioStreamEnd) {
-          return;
-        }
-        completedInputs += 1;
-        const inputNumber = completedInputs;
-        if (inputNumber === 2) {
-          signalSecondInputSent();
-        }
-        void (inputNumber === 1 ? Promise.resolve() : secondFrameReleased).then(() => {
-          simulateMessage(mockWs, {
-            serverContent: {
-              outputTranscription: {
-                text: inputNumber === 1 ? 'Pierwsze. ' : 'Drugie.',
-              },
-              turnComplete: true,
-            },
-          });
-        });
+      await ws.emit(outputTranscript('dobry.'));
+      await vi.advanceTimersByTimeAsync(29);
+      expect(ws.close).not.toHaveBeenCalled();
+      // Near-zero signed samples must not restart the trailing grace period.
+      await ws.emit(Buffer.from([1, 0, 0xff, 0xff]));
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ws.close).toHaveBeenCalledOnce();
+      expect(await response).toMatchObject({
+        output: { text: 'Dzien dobry.' },
+        tokenUsage: { prompt: 2, completion: 3, total: 5 },
       });
-      return mockWs;
     });
 
-    const input = {
-      role: 'user',
-      parts: [
-        {
-          inline_data: {
-            mime_type: 'audio/pcm;rate=16000',
-            data: 'YXVkaW8=',
-          },
-        },
-      ],
-    };
-    let requestSettled = false;
-    const responsePromise = provider.callApi(JSON.stringify([input, input])).finally(() => {
-      requestSettled = true;
+    it('bounds silent PCM even when frames prevent the inactivity timeout', async () => {
+      const { response } = await start();
+      await vi.advanceTimersByTimeAsync(45);
+      await ws.emit(Buffer.alloc(4));
+      await vi.advanceTimersByTimeAsync(44);
+      expect(ws.close).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ws.close).toHaveBeenCalledOnce();
+      expect((await response).error).toBe(
+        'WebSocket request timed out after 90ms waiting for Live Translate output',
+      );
     });
-    await secondInputSent;
-    await flushAsyncEvents();
 
-    expect(requestSettled).toBe(false);
-    releaseSecondFrame();
-    const response = await responsePromise;
+    it('continues receiving binary and inline speech beyond the no-output deadline', async () => {
+      const { response } = await start();
+      const audible = Buffer.from([0xff, 0x7f, 0, 0]);
+      const negative = Buffer.from([0, 0x80, 0, 0]);
+      const inlineAudio = modelParts({
+        inlineData: { mimeType: 'audio/pcm', data: negative.toString('base64') },
+      });
+      for (const frame of [audible, inlineAudio, audible, inlineAudio]) {
+        await vi.advanceTimersByTimeAsync(25);
+        await ws.emit(frame);
+      }
+      expect(ws.close).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(30);
+      expect(ws.close).toHaveBeenCalledOnce();
+      const wav = Buffer.from((await response).audio!.data!, 'base64');
+      expect(wav.subarray(44)).toEqual(Buffer.concat([audible, negative, audible, negative]));
+    });
 
-    expect(completedInputs).toBe(2);
-    expect(response.error).toBeUndefined();
-    expect(response.output).toMatchObject({ text: 'Pierwsze. Drugie.' });
+    it('times out at the idle deadline when there are no frames', async () => {
+      const { response } = await start();
+      await vi.advanceTimersByTimeAsync(60);
+      expect(await response).toEqual({
+        error: 'WebSocket request timed out after 60ms of inactivity',
+      });
+    });
+
+    it('waits for a translation of the second input after the first turn completes', async () => {
+      const { response } = await start(JSON.stringify([audioTurn, audioTurn]));
+      await ws.emit(outputTranscript('Pierwsze. ', { turnComplete: true }));
+      expect(inputEnds()).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(31);
+      expect(ws.close).not.toHaveBeenCalled();
+      await ws.emit(outputTranscript('Drugie.', { turnComplete: true }));
+      expect((await response).output.text).toBe('Pierwsze. Drugie.');
+    });
   });
 
   it('should serialize the English default when Live Translate omits a target language', async () => {
-    provider = new GoogleLiveProvider('gemini-3.5-live-translate-preview', {
-      config: {
-        generationConfig: {
-          translationConfig: { echoTargetLanguage: true },
-        },
-        timeoutMs: 500,
-        apiKey: 'test-api-key',
+    provider = live(translateModel, {
+      generationConfig: {
+        translationConfig: { echoTargetLanguage: true },
       },
     });
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
-        simulateCompletionMessage(mockWs);
-      });
-      return mockWs;
-    });
+    ws.respond(turnComplete);
 
-    await provider.callApi(
-      JSON.stringify([
-        {
-          role: 'user',
-          parts: [
-            {
-              inline_data: {
-                mime_type: 'audio/pcm;rate=16000',
-                data: 'YXVkaW8=',
-              },
-            },
-          ],
-        },
-      ]),
-    );
+    await provider.callApi(audioPrompt);
 
-    const sentMessages = mockWs.send.mock.calls.map(([message]) => JSON.parse(message as string));
+    const sentMessages = ws.sent();
     expect(sentMessages[0]).toMatchObject({
       setup: {
         generationConfig: {
@@ -2485,406 +1264,63 @@ describe('GoogleLiveProvider', () => {
   });
 
   it.each([
-    ['empty', '   '],
-    ['non-string', 42],
+    [{}, 'requires generationConfig.translationConfig'],
+    [{ translationConfig: { targetLanguageCode: '   ' } }, 'non-empty targetLanguageCode'],
+    [{ translationConfig: { targetLanguageCode: 42 } }, 'non-empty targetLanguageCode'],
+    [{ translationConfig, response_modalities: ['IMAGE'] }, 'only supports AUDIO'],
+    [{ translationConfig, responseModalities: ['AUDIO', 'IMAGE'] }, 'only supports AUDIO'],
+    [{ translationConfig, response_modalities: [] }, 'only supports AUDIO'],
+    [{ translationConfig, thinkingConfig: { thinkingBudget: 128 } }, 'thinkingConfig'],
+    [{ translationConfig, thinking_config: { thinking_budget: 128 } }, 'thinking_config'],
+    [{ translationConfig, response_schema: { type: 'OBJECT' } }, 'structured output'],
+    [{ translationConfig, response_mime_type: 'application/json' }, 'structured output'],
   ])(
-    'should reject a %s Live Translate target language before opening a socket',
-    async (_case, targetLanguageCode) => {
-      provider = new GoogleLiveProvider('gemini-3.5-live-translate-preview', {
-        config: {
-          generationConfig: {
-            translationConfig: { targetLanguageCode },
-          },
-          timeoutMs: 500,
-          apiKey: 'test-api-key',
-        } as any,
-      });
-
-      const response = await provider.callApi(
-        JSON.stringify([
-          {
-            role: 'user',
-            parts: [
-              {
-                inline_data: {
-                  mime_type: 'audio/pcm;rate=16000',
-                  data: 'YXVkaW8=',
-                },
-              },
-            ],
-          },
-        ]),
-      );
-
-      expect(response.error).toContain('non-empty targetLanguageCode');
+    'rejects Live Translate generation config %j before opening a socket',
+    async (generationConfig, message) => {
+      provider = live(translateModel, { generationConfig });
+      expect((await provider.callApi(audioPrompt)).error).toContain(message);
       expect(WebSocket).not.toHaveBeenCalled();
     },
   );
 
   it.each([
-    ['IMAGE response_modalities', { response_modalities: ['IMAGE'] }],
-    ['mixed responseModalities', { responseModalities: ['AUDIO', 'IMAGE'] }],
-    ['empty response_modalities', { response_modalities: [] }],
+    [{ tools: [{ functionDeclarations: [{ name: 'lookup' }] }] }, 'tools or instructions'],
+    [{ tool_choice: 'none' }, 'tools or instructions'],
+    [{ toolConfig: { functionCallingConfig: { mode: 'NONE' } } }, 'tools or instructions'],
+    [{ tool_config: { function_calling_config: { mode: 'NONE' } } }, 'tools or instructions'],
+    [{ apiVersion: 'v1alpha' }, 'requires apiVersion v1beta'],
+    [{ service_tier: 'flex' }, 'non-standard inference tiers'],
+    [{ passthrough: { serviceTier: 'priority' } }, 'non-standard inference tiers'],
+    [{ responseSchema: '{"type":"object"}' }, 'structured output'],
   ])(
-    'should reject Live Translate with %s before opening a socket',
-    async (_case, responseModalities) => {
-      provider = new GoogleLiveProvider('gemini-3.5-live-translate-preview', {
-        config: {
-          generationConfig: {
-            ...responseModalities,
-            translationConfig: { targetLanguageCode: 'es' },
-          },
-          timeoutMs: 500,
-          apiKey: 'test-api-key',
-        },
-      });
-      vi.mocked(WebSocket).mockImplementation(function () {
-        setImmediate(() => {
-          mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-          simulateSetupMessage(mockWs);
-          simulateCompletionMessage(mockWs);
-        });
-        return mockWs;
-      });
-
-      const response = await provider.callApi(
-        JSON.stringify([
-          {
-            role: 'user',
-            parts: [
-              {
-                inline_data: {
-                  mime_type: 'audio/pcm;rate=16000',
-                  data: 'YXVkaW8=',
-                },
-              },
-            ],
-          },
-        ]),
-      );
-
-      expect(response.error).toContain('only supports AUDIO response modality');
-      expect(WebSocket).not.toHaveBeenCalled();
-    },
-  );
-
-  it.each([
-    ['tool_choice', { tool_choice: 'none' }],
-    ['toolConfig', { toolConfig: { functionCallingConfig: { mode: 'NONE' } } }],
-    ['tool_config', { tool_config: { function_calling_config: { mode: 'NONE' } } }],
-  ])(
-    'should reject Live Translate %s without tools before opening a socket',
-    async (_case, toolPolicy) => {
-      provider = new GoogleLiveProvider('gemini-3.5-live-translate-preview', {
-        config: {
-          generationConfig: {
-            responseModalities: ['AUDIO'],
-            translationConfig: { targetLanguageCode: 'es' },
-          },
-          ...toolPolicy,
-          timeoutMs: 500,
-          apiKey: 'test-api-key',
-        } as any,
-      });
-      vi.mocked(WebSocket).mockImplementation(function () {
-        setImmediate(() => {
-          mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-          simulateSetupMessage(mockWs);
-          simulateCompletionMessage(mockWs);
-        });
-        return mockWs;
-      });
-
-      const response = await provider.callApi(
-        JSON.stringify([
-          {
-            role: 'user',
-            parts: [
-              {
-                inline_data: {
-                  mime_type: 'audio/pcm;rate=16000',
-                  data: 'YXVkaW8=',
-                },
-              },
-            ],
-          },
-        ]),
-      );
-
-      expect(response.error).toContain('does not support tools or instructions');
-      expect(WebSocket).not.toHaveBeenCalled();
-    },
-  );
-
-  it.each(['audio/pcm', 'audio/pcm;rate=8000'])(
-    'should reject Live Translate input MIME type %s before opening a socket',
-    async (mimeType) => {
-      provider = new GoogleLiveProvider('gemini-3.5-live-translate-preview', {
-        config: {
-          generationConfig: {
-            response_modalities: ['audio'],
-            translationConfig: { targetLanguageCode: 'es' },
-          },
-          timeoutMs: 500,
-          apiKey: 'test-api-key',
-        },
-      });
-      vi.mocked(WebSocket).mockImplementation(function () {
-        setImmediate(() => {
-          mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-          simulateSetupMessage(mockWs);
-          simulateCompletionMessage(mockWs);
-        });
-        return mockWs;
-      });
-
-      const response = await provider.callApi(
-        JSON.stringify([
-          {
-            role: 'user',
-            parts: [
-              {
-                inline_data: {
-                  mime_type: mimeType,
-                  data: 'YXVkaW8=',
-                },
-              },
-            ],
-          },
-        ]),
-      );
-
-      expect(response.error).toContain('audio/pcm;rate=16000');
-      expect(WebSocket).not.toHaveBeenCalled();
-    },
-  );
-
-  it.each([
-    ['missing', undefined],
-    ['empty', ''],
-  ])(
-    'should reject Live Translate PCM input with %s data before opening a socket',
-    async (_case, data) => {
-      provider = new GoogleLiveProvider('gemini-3.5-live-translate-preview', {
-        config: {
-          generationConfig: {
-            response_modalities: ['audio'],
-            translationConfig: { targetLanguageCode: 'es' },
-          },
-          timeoutMs: 500,
-          apiKey: 'test-api-key',
-        },
-      });
-      vi.mocked(WebSocket).mockImplementation(function () {
-        setImmediate(() => {
-          mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-          simulateSetupMessage(mockWs);
-          simulateCompletionMessage(mockWs);
-        });
-        return mockWs;
-      });
-
-      const response = await provider.callApi(
-        JSON.stringify([
-          {
-            role: 'user',
-            parts: [
-              {
-                inline_data: {
-                  mime_type: 'audio/pcm;rate=16000',
-                  data,
-                },
-              },
-            ],
-          },
-        ]),
-      );
-
-      expect(response.error).toContain('non-empty base64 data');
-      expect(WebSocket).not.toHaveBeenCalled();
-    },
-  );
-
-  it('should reject non-audio input for Gemini 3.5 Live Translate before opening a socket', async () => {
-    provider = new GoogleLiveProvider('gemini-3.5-live-translate-preview', {
-      config: {
-        generationConfig: {
-          response_modalities: ['audio'],
-          translationConfig: { targetLanguageCode: 'es' },
-        },
-        timeoutMs: 500,
-        apiKey: 'test-api-key',
-      },
-    });
-
-    await expect(provider.callApi('Translate this text')).resolves.toMatchObject({
-      error: expect.stringContaining('only supports raw PCM audio input'),
-    });
-    expect(WebSocket).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    [
-      'a translationConfig',
-      { response_modalities: ['audio'] },
-      'requires generationConfig.translationConfig',
-    ],
-    [
-      'tool configuration',
-      {
-        response_modalities: ['audio'],
-        translationConfig: { targetLanguageCode: 'es' },
-      },
-      'does not support tools or instructions',
-    ],
-  ])(
-    'should reject Gemini 3.5 Live Translate with invalid %s',
-    async (_case, generationConfig, error) => {
-      provider = new GoogleLiveProvider('gemini-3.5-live-translate-preview', {
-        config: {
-          generationConfig,
-          ...(_case === 'tool configuration'
-            ? { tools: [{ functionDeclarations: [{ name: 'translate_with_tool' }] }] }
-            : {}),
-          timeoutMs: 500,
-          apiKey: 'test-api-key',
-        },
-      });
-
-      await expect(
-        provider.callApi(
-          JSON.stringify([
-            {
-              role: 'user',
-              parts: [
-                {
-                  inline_data: {
-                    mime_type: 'audio/pcm;rate=16000',
-                    data: 'YXVkaW8=',
-                  },
-                },
-              ],
-            },
-          ]),
-        ),
-      ).resolves.toMatchObject({ error: expect.stringContaining(error) });
-      expect(WebSocket).not.toHaveBeenCalled();
-    },
-  );
-
-  it.each([
-    [
-      'thinking configuration',
-      {
-        generationConfig: {
-          response_modalities: ['audio'],
-          translationConfig: { targetLanguageCode: 'es' },
-          thinkingConfig: { thinkingBudget: 128 },
-        },
-      },
-      'does not support generationConfig.thinkingConfig or generationConfig.thinking_config',
-    ],
-    [
-      'snake-case thinking configuration',
-      {
-        generationConfig: {
-          response_modalities: ['audio'],
-          translationConfig: { targetLanguageCode: 'es' },
-          thinking_config: { thinking_budget: 128 },
-        },
-      },
-      'does not support generationConfig.thinkingConfig or generationConfig.thinking_config',
-    ],
-    [
-      'a v1alpha API version override',
-      {
-        apiVersion: 'v1alpha',
-        generationConfig: {
-          response_modalities: ['audio'],
-          translationConfig: { targetLanguageCode: 'es' },
-        },
-      },
-      'requires apiVersion v1beta; remove the override or set apiVersion to v1beta',
-    ],
-    [
-      'flex inference',
-      {
-        service_tier: 'flex',
-        generationConfig: {
-          response_modalities: ['audio'],
-          translationConfig: { targetLanguageCode: 'es' },
-        },
-      },
-      'does not support flex, priority, batch, or other non-standard inference tiers',
-    ],
-    [
-      'the passthrough priority alias',
-      {
-        passthrough: { serviceTier: 'priority' },
-        generationConfig: {
-          response_modalities: ['audio'],
-          translationConfig: { targetLanguageCode: 'es' },
-        },
-      },
-      'does not support flex, priority, batch, or other non-standard inference tiers',
-    ],
-    [
-      'top-level structured output',
-      {
-        responseSchema: '{"type":"object"}',
-        generationConfig: {
-          response_modalities: ['audio'],
-          translationConfig: { targetLanguageCode: 'es' },
-        },
-      },
-      'does not support structured output',
-    ],
-    [
-      'snake-case structured output',
-      {
-        generationConfig: {
-          response_modalities: ['audio'],
-          translationConfig: { targetLanguageCode: 'es' },
-          response_schema: { type: 'OBJECT' },
-          response_mime_type: 'application/json',
-        },
-      },
-      'does not support structured output',
-    ],
-  ])('should reject Live Translate with unsupported %s', async (_case, config, error) => {
-    provider = new GoogleLiveProvider('gemini-3.5-live-translate-preview', {
-      config: {
+    'rejects unsupported Live Translate options %j before opening a socket',
+    async (config, message) => {
+      provider = live(translateModel, {
+        generationConfig: { translationConfig },
         ...config,
-        timeoutMs: 500,
-        apiKey: 'test-api-key',
-      } as any,
-    });
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
-        simulateCompletionMessage(mockWs);
       });
-      return mockWs;
-    });
+      expect((await provider.callApi(audioPrompt)).error).toContain(message);
+      expect(WebSocket).not.toHaveBeenCalled();
+    },
+  );
 
-    const response = await provider.callApi(
-      JSON.stringify([
-        {
-          role: 'user',
-          parts: [
-            {
-              inline_data: {
-                mime_type: 'audio/pcm;rate=16000',
-                data: 'YXVkaW8=',
-              },
-            },
-          ],
-        },
-      ]),
-    );
-
-    expect(response.error).toContain(error);
+  it.each([
+    [{ text: 'Translate me' }, 'only supports raw PCM audio'],
+    [
+      { text: 'Mixed input', inlineData: { mimeType: 'audio/pcm;rate=16000', data: 'YXVkaW8=' } },
+      'only supports raw PCM audio',
+    ],
+    [{ inline_data: { mime_type: 'audio/pcm', data: 'YXVkaW8=' } }, 'audio/pcm;rate=16000'],
+    [
+      { inline_data: { mime_type: 'audio/pcm;rate=8000', data: 'YXVkaW8=' } },
+      'audio/pcm;rate=16000',
+    ],
+    [{ inline_data: { mime_type: 'audio/pcm;rate=16000' } }, 'non-empty base64 data'],
+    [{ inline_data: { mime_type: 'audio/pcm;rate=16000', data: '' } }, 'non-empty base64 data'],
+  ])('rejects invalid Live Translate input %j before opening a socket', async (part, message) => {
+    provider = live(translateModel, { generationConfig: { translationConfig } });
+    const prompt = JSON.stringify([{ role: 'user', parts: [part] }]);
+    expect((await provider.callApi(prompt)).error).toContain(message);
     expect(WebSocket).not.toHaveBeenCalled();
   });
 
@@ -2894,47 +1330,18 @@ describe('GoogleLiveProvider', () => {
   ])(
     'should allow %s to replace provider passthrough tier defaults',
     async (_case, promptConfig) => {
-      provider = new GoogleLiveProvider('gemini-3.5-live-translate-preview', {
-        config: {
-          passthrough: { serviceTier: 'priority' },
-          generationConfig: {
-            outputAudioTranscription: {},
-            translationConfig: { targetLanguageCode: 'es' },
-          },
-          timeoutMs: 500,
-          apiKey: 'test-api-key',
+      provider = live(translateModel, {
+        passthrough: { serviceTier: 'priority' },
+        generationConfig: {
+          outputAudioTranscription: {},
+          translationConfig: { targetLanguageCode: 'es' },
         },
       });
-      vi.mocked(WebSocket).mockImplementation(function () {
-        setImmediate(() => {
-          mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-          simulateSetupMessage(mockWs);
-          simulateMessage(mockWs, {
-            serverContent: {
-              outputTranscription: { text: 'Hola.' },
-              turnComplete: true,
-            },
-          });
-        });
-        return mockWs;
-      });
+      ws.respond(outputTranscript('Hola.', { turnComplete: true }));
 
-      const response = await provider.callApi(
-        JSON.stringify([
-          {
-            role: 'user',
-            parts: [
-              {
-                inline_data: {
-                  mime_type: 'audio/pcm;rate=16000',
-                  data: 'YXVkaW8=',
-                },
-              },
-            ],
-          },
-        ]),
-        { prompt: { config: promptConfig } } as any,
-      );
+      const response = await provider.callApi(audioPrompt, {
+        prompt: { config: promptConfig },
+      } as any);
 
       expect(response.error).toBeUndefined();
       expect(response.output).toMatchObject({ text: 'Hola.' });
@@ -2942,19 +1349,15 @@ describe('GoogleLiveProvider', () => {
   );
 
   it('should honor an explicit v1beta Live protocol override for older models', async () => {
-    provider = new GoogleLiveProvider('gemini-2.0-flash-exp', {
-      config: {
-        apiVersion: 'v1beta',
-        generationConfig: { response_modalities: ['text'] },
-        timeoutMs: 500,
-        apiKey: 'test-api-key',
-      },
+    provider = live('gemini-2.0-flash-exp', {
+      apiVersion: 'v1beta',
+      generationConfig: { response_modalities: ['text'] },
     });
-    vi.mocked(WebSocket).mockImplementation(createRespondingSocket('test'));
+    ws.respond(turnComplete);
 
     await provider.callApi('test prompt');
 
-    const sentMessages = mockWs.send.mock.calls.map(([message]) => JSON.parse(message as string));
+    const sentMessages = ws.sent();
     expect(WebSocket).toHaveBeenCalledWith(
       expect.stringContaining('generativelanguage.v1beta.GenerativeService.BidiGenerateContent'),
     );
@@ -2962,28 +1365,24 @@ describe('GoogleLiveProvider', () => {
   });
 
   it('should serialize Gemini 3.1 Live setup configuration using the v1beta schema', async () => {
-    provider = new GoogleLiveProvider('gemini-3.1-flash-live-preview', {
-      config: {
-        generationConfig: {
-          responseModalities: ['audio'],
-          speechConfig: {
-            voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } },
-            languageCode: 'en-US',
-          },
-          outputAudioTranscription: { includeTextualContent: true },
-          inputAudioTranscription: { autoDetectLanguage: true },
-          enableAffectiveDialog: true,
-          proactivity: { proactiveAudio: true },
+    provider = live(flashLive, {
+      generationConfig: {
+        responseModalities: ['audio'],
+        speechConfig: {
+          voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } },
+          languageCode: 'en-US',
         },
-        timeoutMs: 500,
-        apiKey: 'test-api-key',
+        outputAudioTranscription: { includeTextualContent: true },
+        inputAudioTranscription: { autoDetectLanguage: true },
+        enableAffectiveDialog: true,
+        proactivity: { proactiveAudio: true },
       },
     });
-    vi.mocked(WebSocket).mockImplementation(createRespondingSocket());
+    ws.respond(turnComplete);
 
     await provider.callApi('test prompt');
 
-    const setup = JSON.parse(mockWs.send.mock.calls[0][0] as string).setup;
+    const setup = ws.sent()[0].setup;
     expect(setup.generationConfig).toMatchObject({
       responseModalities: ['AUDIO'],
       speechConfig: {
@@ -3002,199 +1401,77 @@ describe('GoogleLiveProvider', () => {
   });
 
   it('should honor the documented top-level Gemini Live speech configuration', async () => {
-    provider = new GoogleLiveProvider('gemini-3.1-flash-live-preview', {
-      config: {
-        generationConfig: { response_modalities: ['audio'] },
-        speechConfig: {
-          voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Charon' } },
-          languageCode: 'en-US',
-        },
-        timeoutMs: 500,
-        apiKey: 'test-api-key',
+    provider = live(flashLive, {
+      generationConfig: { response_modalities: ['audio'] },
+      speechConfig: {
+        voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Charon' } },
+        languageCode: 'en-US',
       },
     });
-    vi.mocked(WebSocket).mockImplementation(createRespondingSocket());
+    ws.respond(turnComplete);
 
     await provider.callApi('test prompt');
 
-    const setup = JSON.parse(mockWs.send.mock.calls[0][0] as string).setup;
+    const setup = ws.sent()[0].setup;
     expect(setup.generationConfig.speechConfig).toEqual({
       voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Charon' } },
       languageCode: 'en-US',
     });
   });
 
-  it('should send mixed text and image parts as Gemini 3.1 realtime input', async () => {
-    const debugSpy = vi.spyOn(logger, 'debug');
-    provider = new GoogleLiveProvider('gemini-3.1-flash-live-preview', createAudioLiveOptions());
-
-    vi.mocked(WebSocket).mockImplementation(createRespondingSocket());
-
-    await provider.callApi(
-      JSON.stringify([
-        {
-          role: 'user',
-          parts: [
-            { text: 'Describe this image.' },
-            { inline_data: { mime_type: 'image/jpeg', data: 'aW1hZ2U=' } },
-          ],
-        },
-      ]),
+  it('sends the image before text, logs only a count, and prices it as a still', async () => {
+    const debug = vi.spyOn(logger, 'debug');
+    ws.respond({
+      ...turnComplete,
+      usageMetadata: {
+        ...usageCounts(100, 100),
+        promptTokensDetails: modalityCounts({ IMAGE: 100 }),
+        responseTokensDetails: modalityCounts({ TEXT: 100 }),
+      },
+    });
+    const response = await live(flashLive, audioConfig).callApi(
+      userInput({ text: 'Describe this image.' }, jpeg),
     );
-
-    const sentMessages = mockWs.send.mock.calls.map(([message]) => JSON.parse(message as string));
-    expect(sentMessages.slice(1)).toEqual([
-      { realtimeInput: { video: { mimeType: 'image/jpeg', data: 'aW1hZ2U=' } } },
+    expect(ws.sent().slice(1)).toEqual([
+      { realtimeInput: { video: { mimeType: 'image/jpeg', data: 'ZnJhbWUx' } } },
       { realtimeInput: { text: 'Describe this image.' } },
     ]);
-    expect(debugSpy).toHaveBeenCalledWith('WebSocket sent', { messageCount: 2 });
-    expect(
-      debugSpy.mock.calls.some(
-        ([message]) =>
-          String(message).startsWith('WebSocket sent') && String(message).includes('aW1hZ2U='),
-      ),
-    ).toBe(false);
-    debugSpy.mockRestore();
+    expect(debug).toHaveBeenCalledWith('WebSocket sent', { messageCount: 2 });
+    expect(JSON.stringify(debug.mock.calls)).not.toContain('ZnJhbWUx');
+    expect(response.cost).toBeCloseTo(0.00055, 12);
   });
 
-  it('should terminate finite Gemini 3.1 Live audio input', async () => {
-    provider = new GoogleLiveProvider('gemini-3.1-flash-live-preview', createAudioLiveOptions());
-    vi.mocked(WebSocket).mockImplementation(createRespondingSocket());
-
-    await provider.callApi(
-      JSON.stringify([
-        { role: 'user', parts: [{ inline_data: { mime_type: 'audio/pcm', data: 'YXVkaW8=' } }] },
-      ]),
-    );
-
-    const sentMessages = mockWs.send.mock.calls.map(([message]) => JSON.parse(message as string));
-    expect(sentMessages.slice(1)).toEqual([
-      { realtimeInput: { audio: { mimeType: 'audio/pcm', data: 'YXVkaW8=' } } },
-      { realtimeInput: { audioStreamEnd: true } },
-    ]);
-  });
-
-  it('should send mixed Gemini 3.1 Live text before ending the audio stream', async () => {
-    provider = new GoogleLiveProvider('gemini-3.1-flash-live-preview', createAudioLiveOptions());
-    vi.mocked(WebSocket).mockImplementation(createRespondingSocket());
-
-    await provider.callApi(
-      JSON.stringify([
-        {
-          role: 'user',
-          parts: [
-            { text: 'Transcribe this audio.' },
-            { inline_data: { mime_type: 'audio/pcm', data: 'YXVkaW8=' } },
-          ],
-        },
-      ]),
-    );
-
-    const sentMessages = mockWs.send.mock.calls.map(([message]) => JSON.parse(message as string));
-    expect(sentMessages.slice(1)).toEqual([
-      { realtimeInput: { audio: { mimeType: 'audio/pcm', data: 'YXVkaW8=' } } },
-      { realtimeInput: { text: 'Transcribe this audio.' } },
-      { realtimeInput: { audioStreamEnd: true } },
-    ]);
-  });
-
-  it('should combine multiple Gemini 3.1 Live text parts into one turn-ending input', async () => {
-    provider = new GoogleLiveProvider('gemini-3.1-flash-live-preview', {
-      config: {
-        generationConfig: { response_modalities: ['TEXT'] },
-        timeoutMs: 500,
-        apiKey: 'key',
-      },
-    });
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
-        simulateTextMessage(mockWs, 'combined');
-        simulateCompletionMessage(mockWs);
-      });
-      return mockWs;
-    });
-
-    await provider.callApi(
-      JSON.stringify([
-        { role: 'user', parts: [{ text: 'First clause.' }, { text: 'Second clause.' }] },
-      ]),
-    );
-
-    const sentMessages = mockWs.send.mock.calls.map(([message]) => JSON.parse(message as string));
-    expect(sentMessages[0]).toMatchObject({
-      setup: {
-        generationConfig: { responseModalities: ['AUDIO'] },
-        outputAudioTranscription: {},
-      },
-    });
-    expect(sentMessages.slice(1)).toEqual([
-      { realtimeInput: { text: 'First clause.\nSecond clause.' } },
-    ]);
-  });
-
-  it('should process Gemini 3.1 multi-field server content before finalizing', async () => {
-    provider = new GoogleLiveProvider(
-      'gemini-3.1-flash-live-preview',
-      createAudioTranscriptionOptions(),
-    );
-
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
-        simulateMessage(mockWs, {
-          serverContent: {
-            modelTurn: {
-              parts: [
-                {
-                  inlineData: {
-                    mimeType: 'audio/pcm',
-                    data: Buffer.from('audio').toString('base64'),
-                  },
-                },
-              ],
-            },
-            outputTranscription: { text: 'Rivers carry salt.' },
-            turnComplete: true,
-          },
-        });
-      });
-      return mockWs;
-    });
-
-    const response = await provider.callApi('test prompt');
-
-    expect(response.output).toMatchObject({
-      text: 'Rivers carry salt.',
-      toolCall: { functionCalls: [] },
-    });
-    expect(response.audio).toMatchObject({
-      format: 'wav',
-      transcript: 'Rivers carry salt.',
-    });
+  const recording = inline('audio/pcm', 'AQACAA==');
+  const audio = { realtimeInput: { audio: { mimeType: 'audio/pcm', data: 'AQACAA==' } } };
+  const end = { realtimeInput: { audioStreamEnd: true } };
+  it.each([
+    ['terminates finite PCM', [recording], [audio, end]],
+    ['accepts mixed PCM field spellings', [{ inlineData: recording.inline_data }], [audio, end]],
+    [
+      'sends text before ending PCM',
+      [{ text: 'Transcribe' }, recording],
+      [audio, { realtimeInput: { text: 'Transcribe' } }, end],
+    ],
+    [
+      'joins text parts into one input',
+      [{ text: 'First.' }, { text: 'Second.' }],
+      [{ realtimeInput: { text: 'First.\nSecond.' } }],
+    ],
+  ] as const)('3.1 Live %s', async (_, parts, expected) => {
+    ws.respond(turnComplete);
+    await live(flashLive).callApi(userInput(...parts));
+    expect(ws.sent().slice(1)).toEqual(expected);
   });
 
   it('does not attach an empty WAV when only a transcription arrives without audio bytes', async () => {
-    provider = new GoogleLiveProvider(
-      'gemini-3.1-flash-live-preview',
-      createAudioTranscriptionOptions(),
-    );
+    provider = live(flashLive, transcriptionConfig);
 
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
-        simulateMessage(mockWs, {
-          serverContent: {
-            outputTranscription: { text: 'Silent transcript.' },
-            generationComplete: true,
-            turnComplete: true,
-          },
-        });
-      });
-      return mockWs;
+    ws.respond({
+      serverContent: {
+        outputTranscription: { text: 'Silent transcript.' },
+        generationComplete: true,
+        turnComplete: true,
+      },
     });
 
     const response = await provider.callApi('test prompt');
@@ -3204,146 +1481,81 @@ describe('GoogleLiveProvider', () => {
     expect(response.audio).toBeUndefined();
   });
 
-  it('should preserve padded Gemini Live audio chunks when assembling the WAV response', async () => {
-    provider = new GoogleLiveProvider('gemini-3.1-flash-live-preview', createAudioLiveOptions());
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
-        simulateMessage(mockWs, {
-          serverContent: {
-            modelTurn: {
-              parts: [
-                { inlineData: { mimeType: 'audio/pcm', data: 'YQ==' } },
-                { inlineData: { mimeType: 'audio/pcm', data: 'Yg==' } },
-              ],
-            },
-            turnComplete: true,
-          },
-        });
-      });
-      return mockWs;
-    });
-
-    const response = await provider.callApi('test prompt');
-    const wav = Buffer.from(response.audio?.data || '', 'base64');
-
-    expect(wav.subarray(44).toString()).toBe('ab');
-    expect(wav.readUInt32LE(40)).toBe(2);
+  it('assembles a transcript and both padded PCM chunks from the final binary JSON frame', async () => {
+    const frame = {
+      serverContent: {
+        modelTurn: {
+          parts: [
+            { text: 'Reasoning.' },
+            { inlineData: { mimeType: 'audio/pcm', data: 'AQA=' } },
+            { inlineData: { mimeType: 'audio/pcm', data: 'AgA=' } },
+          ],
+        },
+        outputTranscription: { text: 'Answer.' },
+        turnComplete: true,
+      },
+    };
+    ws.respond(Buffer.from(JSON.stringify(frame)));
+    const response = await live(flashLive, transcriptionConfig).callApi('Why?');
+    expect(response.output).toMatchObject({ text: 'Answer.', thinking: 'Reasoning.' });
+    expect(response.audio).toMatchObject({ format: 'wav', transcript: 'Answer.' });
+    const wav = Buffer.from(response.audio!.data!, 'base64');
+    expect(wav.readUInt32LE(24)).toBe(24000);
+    expect(wav.readUInt32LE(40)).toBe(4);
+    expect(wav.subarray(44)).toEqual(Buffer.from([1, 0, 2, 0]));
   });
 
-  it('should return a clear error for an unsupported inline video container', async () => {
-    provider = new GoogleLiveProvider('gemini-3.1-flash-live-preview', {
-      config: { apiKey: 'test-api-key', timeoutMs: 500 },
-    });
-    vi.mocked(WebSocket).mockImplementation(createRespondingSocket(undefined, false));
-
-    const response = await provider.callApi(
-      JSON.stringify([
-        { role: 'user', parts: [{ inline_data: { mime_type: 'video/mp4', data: 'dmlkZW8=' } }] },
-      ]),
-    );
-
-    expect(response.error).toContain(
-      'Google Live video input must be sent as individual image/jpeg or image/png frames',
-    );
+  it.each([
+    ['video/mp4', 'individual image/jpeg or image/png frames'],
+    ['image/webp', 'Unsupported Google Live realtime input MIME type: image/webp'],
+    ['audio/wav', 'audio/wav. Audio input must be raw 16-bit PCM'],
+    ['audio/mpeg', 'audio/mpeg. Audio input must be raw 16-bit PCM'],
+  ])('rejects %s before sending media', async (mimeType, message) => {
+    ws.respond();
+    const result = await live(flashLive).callApi(userInput(inline(mimeType, 'AQACAA==')));
+    expect(result.error).toContain(message);
+    expect(ws.sent().slice(1)).toEqual([]);
   });
 
-  it('should return a clear error for an unsupported Live image-frame format', async () => {
-    provider = new GoogleLiveProvider('gemini-3.1-flash-live-preview', {
-      config: { apiKey: 'test-api-key', timeoutMs: 500 },
-    });
-    vi.mocked(WebSocket).mockImplementation(createRespondingSocket(undefined, false));
-
-    const response = await provider.callApi(
-      JSON.stringify([
-        { role: 'user', parts: [{ inline_data: { mime_type: 'image/webp', data: 'aW1hZ2U=' } }] },
-      ]),
-    );
-
-    expect(response.error).toContain(
-      'Unsupported Google Live realtime input MIME type: image/webp',
-    );
-  });
-
-  it.each(['audio/wav', 'audio/mpeg'])(
-    'should reject unsupported Google Live audio encoding %s',
-    async (mimeType) => {
-      provider = new GoogleLiveProvider('gemini-3.1-flash-live-preview', {
-        config: { apiKey: 'test-api-key', timeoutMs: 500 },
-      });
-      vi.mocked(WebSocket).mockImplementation(createRespondingSocket(undefined, false));
-
-      const response = await provider.callApi(
-        JSON.stringify([
-          { role: 'user', parts: [{ inline_data: { mime_type: mimeType, data: 'YXVkaW8=' } }] },
-        ]),
-      );
-
-      expect(response.error).toContain(
-        `Unsupported Google Live realtime input MIME type: ${mimeType}`,
-      );
-      expect(response.error).toContain('Audio input must be raw 16-bit PCM');
-    },
-  );
-
-  it('should pace multiple Live image frames in one user turn', async () => {
-    provider = new GoogleLiveProvider('gemini-3.1-flash-live-preview', {
-      config: { apiKey: 'test-api-key', timeoutMs: 2_500 },
-    });
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
-        setTimeout(() => {
-          simulateTextMessage(mockWs, 'video received');
-          simulateCompletionMessage(mockWs);
-        }, 1_100);
-      });
-      return mockWs;
-    });
-
-    const response = await provider.callApi(JSON.stringify([createVideoFrameContent()]));
-
-    expect(response.error).toBeUndefined();
-    expect(mockWs.send.mock.calls.map(([message]) => JSON.parse(message as string))).toEqual([
-      expect.objectContaining({ setup: expect.any(Object) }),
-      { realtimeInput: { video: { mimeType: 'image/jpeg', data: 'ZnJhbWUx' } } },
+  it('sends and bills two seconds of video, then allows the normal timeout', async () => {
+    useClock();
+    provider = live(flashLive);
+    const response = provider.callApi(userInput(jpeg, png));
+    await flushAsyncEvents();
+    ws.open();
+    void ws.emit({ setupComplete: {} });
+    const first = { realtimeInput: { video: { mimeType: 'image/jpeg', data: 'ZnJhbWUx' } } };
+    await vi.advanceTimersByTimeAsync(999);
+    expect(ws.sent().slice(1)).toEqual([first]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(ws.sent().slice(1)).toEqual([
+      first,
       { realtimeInput: { video: { mimeType: 'image/png', data: 'ZnJhbWUy' } } },
       { clientContent: { turnComplete: true } },
     ]);
-    expect(mockSetTimeout).toHaveBeenCalledWith(expect.any(Function), 3_500);
+    await vi.advanceTimersByTimeAsync(499);
+    await ws.emit(text('Saw both.'));
+    await ws.emit({
+      ...turnComplete,
+      usageMetadata: {
+        ...usageCounts(516, 100),
+        promptTokensDetails: modalityCounts({ VIDEO: 516 }),
+      },
+    });
+    const result = await response;
+    expect(result.output.text).toBe('Saw both.');
+    expect(result.cost).toBeCloseTo(2 / 30000 + 0.00045, 12);
   });
 
+  const respondWithUsage = (usageMetadata: object) =>
+    ws.respond({ ...turnComplete, usageMetadata });
   it('should report Gemini 3.1 Live token usage and modality-aware cost', async () => {
-    provider = new GoogleLiveProvider('gemini-3.1-flash-live-preview', createTextLiveOptions());
+    provider = live(flashLive, textConfig);
 
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
-        simulateTextMessage(mockWs, 'hello');
-        simulateMessage(mockWs, { serverContent: { generationComplete: true } });
-        simulateMessage(mockWs, {
-          serverContent: { turnComplete: true },
-          usageMetadata: {
-            promptTokenCount: 1_000,
-            responseTokenCount: 500,
-            totalTokenCount: 1_500,
-            promptTokensDetails: [
-              { modality: 'TEXT', tokenCount: 600 },
-              { modality: 'AUDIO', tokenCount: 200 },
-              { modality: 'IMAGE', tokenCount: 100 },
-              { modality: 'VIDEO', tokenCount: 100 },
-            ],
-            responseTokensDetails: [
-              { modality: 'TEXT', tokenCount: 400 },
-              { modality: 'AUDIO', tokenCount: 100 },
-            ],
-          },
-        });
-      });
-      return mockWs;
+    respondWithUsage({
+      ...usageCounts(1_000, 500),
+      promptTokensDetails: modalityCounts({ TEXT: 600, AUDIO: 200, IMAGE: 100, VIDEO: 100 }),
+      responseTokensDetails: modalityCounts({ TEXT: 400, AUDIO: 100 }),
     });
 
     const response = await provider.callApi('test prompt');
@@ -3360,198 +1572,40 @@ describe('GoogleLiveProvider', () => {
     );
   });
 
-  it('should not double-bill a Gemini 3.1 Live still image as a video frame', async () => {
-    provider = new GoogleLiveProvider('gemini-3.1-flash-live-preview', createTextLiveOptions());
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
-        simulateTextMessage(mockWs, 'image received');
-        simulateMessage(mockWs, { serverContent: { generationComplete: true } });
-        simulateMessage(mockWs, {
-          serverContent: { turnComplete: true },
-          usageMetadata: {
-            promptTokenCount: 100,
-            responseTokenCount: 100,
-            totalTokenCount: 200,
-            promptTokensDetails: [{ modality: 'IMAGE', tokenCount: 100 }],
-            responseTokensDetails: [{ modality: 'TEXT', tokenCount: 100 }],
-          },
-        });
-      });
-      return mockWs;
-    });
-
-    const response = await provider.callApi(
-      JSON.stringify([
-        {
-          role: 'user',
-          parts: [{ inline_data: { mime_type: 'image/jpeg', data: 'aW1hZ2U=' } }],
-        },
-      ]),
+  it('bills a still image and two video seconds when three frames were sent', async () => {
+    useClock();
+    const pending = live(flashLive, textConfig).callApi(
+      userInput(inline('image/jpeg', 'c3RpbGw='), jpeg, png),
     );
-
-    expect(response.cost).toBeCloseTo((100 * 1 + 100 * 4.5) / 1e6, 12);
-  });
-
-  it('should bill Gemini 3.1 Live video frames using the per-second input rate', async () => {
-    provider = new GoogleLiveProvider('gemini-3.1-flash-live-preview', createTextLiveOptions());
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
-        setTimeout(() => {
-          simulateTextMessage(mockWs, 'video received');
-          simulateMessage(mockWs, { serverContent: { generationComplete: true } });
-          simulateMessage(mockWs, {
-            serverContent: { turnComplete: true },
-            usageMetadata: {
-              promptTokenCount: 516,
-              responseTokenCount: 100,
-              totalTokenCount: 616,
-              promptTokensDetails: [{ modality: 'VIDEO', tokenCount: 516 }],
-              responseTokensDetails: [{ modality: 'TEXT', tokenCount: 100 }],
-            },
-          });
-        }, 20);
-      });
-      return mockWs;
-    });
-
-    const response = await provider.callApi(JSON.stringify([createVideoFrameContent()]));
-
-    expect(response.cost).toBeCloseTo(2 * 0.000033333333333333335 + (100 * 4.5) / 1e6, 12);
-  });
-
-  it('should not count a Gemini 3.1 Live still image as an additional video second', async () => {
-    provider = new GoogleLiveProvider('gemini-3.1-flash-live-preview', createTextLiveOptions());
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
-        setTimeout(() => {
-          simulateTextMessage(mockWs, 'mixed media received');
-          simulateMessage(mockWs, { serverContent: { generationComplete: true } });
-          simulateMessage(mockWs, {
-            serverContent: { turnComplete: true },
-            usageMetadata: {
-              promptTokenCount: 784,
-              responseTokenCount: 100,
-              totalTokenCount: 884,
-              promptTokensDetails: [
-                { modality: 'IMAGE', tokenCount: 258 },
-                { modality: 'VIDEO', tokenCount: 526 },
-              ],
-              responseTokensDetails: [{ modality: 'TEXT', tokenCount: 100 }],
-            },
-          });
-        }, 20);
-      });
-      return mockWs;
-    });
-
-    const response = await provider.callApi(
-      JSON.stringify([
-        {
-          role: 'user',
-          parts: [
-            { inline_data: { mime_type: 'image/jpeg', data: 'c3RpbGw=' } },
-            { inline_data: { mime_type: 'image/jpeg', data: 'ZnJhbWUx' } },
-            { inline_data: { mime_type: 'image/png', data: 'ZnJhbWUy' } },
-          ],
-        },
-      ]),
-    );
-
-    expect(response.cost).toBeCloseTo(
-      (258 * 1 + 100 * 4.5) / 1e6 + 2 * 0.000033333333333333335,
-      12,
-    );
-  });
-
-  it('should bill Gemini 3.1 Live video frames when modality-token details are absent', async () => {
-    provider = new GoogleLiveProvider('gemini-3.1-flash-live-preview', {
-      config: {
-        generationConfig: { response_modalities: ['text'] },
-        timeoutMs: 500,
-        apiKey: 'key',
+    await flushAsyncEvents();
+    ws.open();
+    await ws.emit({ setupComplete: {} });
+    await vi.advanceTimersByTimeAsync(2000);
+    await ws.emit({
+      ...turnComplete,
+      usageMetadata: {
+        ...usageCounts(784, 100),
+        promptTokensDetails: modalityCounts({ IMAGE: 258, VIDEO: 526 }),
       },
     });
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
-        setTimeout(() => {
-          simulateTextMessage(mockWs, 'video received');
-          simulateMessage(mockWs, { serverContent: { generationComplete: true } });
-          simulateMessage(mockWs, {
-            serverContent: { turnComplete: true },
-            usageMetadata: { promptTokenCount: 10, responseTokenCount: 100, totalTokenCount: 110 },
-          });
-        }, 20);
-      });
-      return mockWs;
-    });
-
-    const response = await provider.callApi(
-      JSON.stringify([
-        { role: 'user', parts: [{ inline_data: { mime_type: 'image/jpeg', data: 'ZnJhbWU=' } }] },
-      ]),
-    );
-
-    expect(response.cost).toBeCloseTo(0.000033333333333333335 + (10 * 0.75 + 100 * 4.5) / 1e6, 12);
+    expect((await pending).cost).toBeCloseTo(2 / 30000 + 0.000708, 12);
   });
 
-  it('should price a documented Gemini 2.5 Live model when usage metadata is returned', async () => {
-    provider = new GoogleLiveProvider(
-      'gemini-live-2.5-flash-preview-native-audio-09-2025',
-      createAudioLiveOptions(),
-    );
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
-        simulateMessage(mockWs, { serverContent: { generationComplete: true } });
-        simulateMessage(mockWs, {
-          serverContent: { turnComplete: true },
-          usageMetadata: {
-            promptTokenCount: 1_000,
-            responseTokenCount: 500,
-            totalTokenCount: 1_500,
-            promptTokensDetails: [{ modality: 'TEXT', tokenCount: 1_000 }],
-            responseTokensDetails: [{ modality: 'AUDIO', tokenCount: 500 }],
-          },
-        });
-      });
-      return mockWs;
-    });
-
-    const response = await provider.callApi('test prompt');
-
-    expect(response.cost).toBeCloseTo((1_000 * 0.3 + 500 * 12) / 1e6, 12);
+  it('bills a video second when a frame was sent without modality details', async () => {
+    respondWithUsage(usageCounts(10, 100));
+    const response = await live(flashLive, textConfig).callApi(userInput(jpeg));
+    expect(response.cost).toBeCloseTo(1 / 30000 + 0.0004575, 12);
   });
 
   it('should not double-bill Gemini Live thinking tokens included in the response count', async () => {
-    provider = new GoogleLiveProvider('gemini-3.1-flash-live-preview', createTextLiveOptions());
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
-        simulateTextMessage(mockWs, 'hello');
-        simulateMessage(mockWs, { serverContent: { generationComplete: true } });
-        simulateMessage(mockWs, {
-          serverContent: { turnComplete: true },
-          usageMetadata: {
-            promptTokenCount: 100,
-            responseTokenCount: 80,
-            thoughtsTokenCount: 60,
-            totalTokenCount: 180,
-            promptTokensDetails: [{ modality: 'TEXT', tokenCount: 100 }],
-            responseTokensDetails: [{ modality: 'AUDIO', tokenCount: 20 }],
-          },
-        });
-      });
-      return mockWs;
+    provider = live(flashLive, textConfig);
+    respondWithUsage({
+      promptTokenCount: 100,
+      responseTokenCount: 80,
+      thoughtsTokenCount: 60,
+      totalTokenCount: 180,
+      promptTokensDetails: modalityCounts({ TEXT: 100 }),
+      responseTokensDetails: modalityCounts({ AUDIO: 20 }),
     });
 
     const response = await provider.callApi('test prompt');
@@ -3567,35 +1621,13 @@ describe('GoogleLiveProvider', () => {
   });
 
   it('should apply the Gemini Live cached-input rate and report cached usage', async () => {
-    provider = new GoogleLiveProvider(
-      'gemini-live-2.5-flash-preview-native-audio-09-2025',
-      createAudioLiveOptions(),
-    );
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
-        simulateMessage(mockWs, { serverContent: { generationComplete: true } });
-        simulateMessage(mockWs, {
-          serverContent: { turnComplete: true },
-          usageMetadata: {
-            promptTokenCount: 1_000,
-            responseTokenCount: 500,
-            totalTokenCount: 1_500,
-            cachedContentTokenCount: 500,
-            promptTokensDetails: [
-              { modality: 'TEXT', tokenCount: 600 },
-              { modality: 'AUDIO', tokenCount: 400 },
-            ],
-            cacheTokensDetails: [
-              { modality: 'TEXT', tokenCount: 200 },
-              { modality: 'AUDIO', tokenCount: 300 },
-            ],
-            responseTokensDetails: [{ modality: 'AUDIO', tokenCount: 500 }],
-          },
-        });
-      });
-      return mockWs;
+    provider = live(previewModel, audioConfig);
+    respondWithUsage({
+      ...usageCounts(1_000, 500),
+      cachedContentTokenCount: 500,
+      promptTokensDetails: modalityCounts({ TEXT: 600, AUDIO: 400 }),
+      cacheTokensDetails: modalityCounts({ TEXT: 200, AUDIO: 300 }),
+      responseTokensDetails: modalityCounts({ AUDIO: 500 }),
     });
 
     const response = await provider.callApi('test prompt');
@@ -3611,28 +1643,12 @@ describe('GoogleLiveProvider', () => {
   });
 
   it('should infer fully cached Gemini Live audio usage without cache modality details', async () => {
-    provider = new GoogleLiveProvider(
-      'gemini-live-2.5-flash-preview-native-audio-09-2025',
-      createAudioLiveOptions(),
-    );
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
-        simulateMessage(mockWs, { serverContent: { generationComplete: true } });
-        simulateMessage(mockWs, {
-          serverContent: { turnComplete: true },
-          usageMetadata: {
-            promptTokenCount: 1_000,
-            responseTokenCount: 500,
-            totalTokenCount: 1_500,
-            cachedContentTokenCount: 1_000,
-            promptTokensDetails: [{ modality: 'AUDIO', tokenCount: 1_000 }],
-            responseTokensDetails: [{ modality: 'AUDIO', tokenCount: 500 }],
-          },
-        });
-      });
-      return mockWs;
+    provider = live(previewModel, audioConfig);
+    respondWithUsage({
+      ...usageCounts(1_000, 500),
+      cachedContentTokenCount: 1_000,
+      promptTokensDetails: modalityCounts({ AUDIO: 1_000 }),
+      responseTokensDetails: modalityCounts({ AUDIO: 500 }),
     });
 
     const response = await provider.callApi('test prompt');
@@ -3641,562 +1657,198 @@ describe('GoogleLiveProvider', () => {
     expect(response.cost).toBeCloseTo((1_000 * 0.075 + 500 * 12) / 1e6, 12);
   });
 
-  it('should bill only audio modality tokens for Gemini 3.5 Live Translate', async () => {
-    provider = new GoogleLiveProvider('gemini-3.5-live-translate-preview', {
-      config: {
-        generationConfig: {
-          outputAudioTranscription: {},
-          translationConfig: { targetLanguageCode: 'pl' },
+  it('prices Live Translate audio per turn using details where present and totals otherwise', async () => {
+    provider = live(translateModel, { generationConfig: { translationConfig } });
+    ws.respond(
+      {
+        ...turnComplete,
+        usageMetadata: {
+          ...usageCounts(100, 20),
+          promptTokensDetails: modalityCounts({ TEXT: 100 }),
+          responseTokensDetails: modalityCounts({ TEXT: 20 }),
         },
-        timeoutMs: 500,
-        apiKey: 'test-api-key',
       },
-    });
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
-        simulateMessage(mockWs, {
-          serverContent: {
-            outputTranscription: { text: 'Dzien dobry.' },
-            turnComplete: true,
-          },
-          usageMetadata: {
-            promptTokenCount: 110,
-            responseTokenCount: 20,
-            totalTokenCount: 130,
-            promptTokensDetails: [
-              { modality: 'TEXT', tokenCount: 100 },
-              { modality: 'AUDIO', tokenCount: 10 },
-            ],
-            responseTokensDetails: [{ modality: 'AUDIO', tokenCount: 20 }],
-          },
-        });
-      });
-      return mockWs;
-    });
-
-    const response = await provider.callApi(
-      JSON.stringify([
-        {
-          role: 'user',
-          parts: [
-            {
-              inline_data: {
-                mime_type: 'audio/pcm;rate=16000',
-                data: 'YXVkaW8=',
-              },
-            },
-          ],
+      {
+        ...turnComplete,
+        usageMetadata: usageCounts(200, 40),
+      },
+      {
+        ...turnComplete,
+        usageMetadata: {
+          ...usageCounts(10, 5),
+          promptTokensDetails: [],
+          responseTokensDetails: [],
         },
-      ]),
+      },
+      {
+        ...turnComplete,
+        usage_metadata: {
+          prompt_token_count: 150,
+          response_token_count: 50,
+          total_token_count: 200,
+          prompt_tokens_details: modalityCounts({ TEXT: 100, AUDIO: 50 }),
+          response_tokens_details: modalityCounts({ TEXT: 40, AUDIO: 10 }),
+        },
+      },
     );
-
-    expect(response.tokenUsage).toMatchObject({ prompt: 110, completion: 20, total: 130 });
-    expect(response.cost).toBeCloseTo((10 * 3.5 + 20 * 21) / 1e6, 12);
+    const response = await provider.callApi(
+      JSON.stringify([audioTurn, audioTurn, audioTurn, audioTurn]),
+    );
+    expect(ws.sent().filter((m) => m.realtimeInput?.audioStreamEnd)).toHaveLength(4);
+    expect(response.tokenUsage).toMatchObject({
+      prompt: 460,
+      completion: 115,
+      total: 575,
+      numRequests: 4,
+    });
+    // Billable PCM tokens by turn: 0/0, 200/40, 10/5, 50/10 (input/output).
+    expect(response.cost).toBeCloseTo((260 * 3.5 + 55 * 21) / 1e6, 12);
   });
 
-  it.each([
-    { name: 'first turn', detailedTurn: 1, snakeCase: false, modality: 'AUDIO', empty: false },
-    {
-      name: 'last turn with snake-case usage',
-      detailedTurn: 2,
-      snakeCase: true,
-      modality: 'AUDIO',
-      empty: false,
-    },
-    {
-      name: 'an audio rate override',
-      detailedTurn: 1,
-      snakeCase: false,
-      modality: 'AUDIO',
-      empty: false,
-      audioCost: 0.001,
-    },
-    {
-      name: 'text-only details',
-      detailedTurn: 1,
-      snakeCase: false,
-      modality: 'TEXT',
-      empty: false,
-    },
-    { name: 'empty details', detailedTurn: 1, snakeCase: false, modality: 'AUDIO', empty: true },
-  ])(
-    'should apply Live Translate audio fallback per turn with $name',
-    async ({ detailedTurn, snakeCase, modality, empty, audioCost }) => {
-      provider = new GoogleLiveProvider('gemini-3.5-live-translate-preview', {
-        config: {
-          generationConfig: {
-            outputAudioTranscription: {},
-            translationConfig: { targetLanguageCode: 'pl' },
-          },
-          timeoutMs: 500,
-          apiKey: 'test-api-key',
-          ...(audioCost === undefined ? {} : { audioCost }),
+  it('applies the audio cost override to detailed and fallback usage in Live Translate', async () => {
+    provider = live(translateModel, { generationConfig: { translationConfig }, audioCost: 0.001 });
+    ws.respond(
+      {
+        ...turnComplete,
+        usageMetadata: {
+          ...sampleUsage,
+          promptTokensDetails: modalityCounts({ AUDIO: 100 }),
+          responseTokensDetails: modalityCounts({ AUDIO: 20 }),
         },
-      });
-      let completedInputs = 0;
-      vi.mocked(WebSocket).mockImplementation(function () {
-        setImmediate(() => {
-          mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-          simulateSetupMessage(mockWs);
-        });
-        mockWs.send.mockImplementation((raw) => {
-          if (!JSON.parse(raw as string).realtimeInput?.audioStreamEnd) {
-            return;
-          }
-          completedInputs += 1;
-          const promptDetails = empty ? [] : [{ modality, tokenCount: 100 }];
-          const responseDetails = empty ? [] : [{ modality, tokenCount: 20 }];
-          const usage = snakeCase
-            ? {
-                prompt_token_count: 100,
-                response_token_count: 20,
-                total_token_count: 120,
-                ...(completedInputs === detailedTurn && {
-                  prompt_tokens_details: promptDetails,
-                  response_tokens_details: responseDetails,
-                }),
-              }
-            : {
-                promptTokenCount: 100,
-                responseTokenCount: 20,
-                totalTokenCount: 120,
-                ...(completedInputs === detailedTurn && {
-                  promptTokensDetails: promptDetails,
-                  responseTokensDetails: responseDetails,
-                }),
-              };
-          simulateMessage(mockWs, {
-            serverContent: {
-              outputTranscription: { text: 'Dzien dobry.' },
-              turnComplete: true,
-            },
-            [snakeCase ? 'usage_metadata' : 'usageMetadata']: usage,
-          });
-        });
-        return mockWs;
-      });
-      const input = {
-        role: 'user',
-        parts: [{ inline_data: { mime_type: 'audio/pcm;rate=16000', data: 'YXVkaW8=' } }],
-      };
-
-      const response = await provider.callApi(JSON.stringify([input, input]));
-
-      expect(completedInputs).toBe(2);
-      expect(response.error).toBeUndefined();
-      expect(response.tokenUsage).toMatchObject({
-        prompt: 200,
-        completion: 40,
-        total: 240,
-        numRequests: 2,
-      });
-      const audioTurns = modality === 'TEXT' ? 1 : 2;
-      expect(response.cost).toBeCloseTo(
-        audioTurns * (100 * (audioCost ?? 3.5 / 1e6) + 20 * (audioCost ?? 21 / 1e6)),
-        12,
-      );
-    },
-  );
-
-  it('should prefer closing Gemini Live usage over an interim usage frame', async () => {
-    provider = new GoogleLiveProvider('gemini-3.1-flash-live-preview', createAudioLiveOptions());
-
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
-        simulateMessage(mockWs, {
-          usageMetadata: {
-            promptTokenCount: 80,
-            responseTokenCount: 10,
-            totalTokenCount: 90,
-          },
-        });
-        simulateMessage(mockWs, { serverContent: { generationComplete: true } });
-        simulateMessage(mockWs, {
-          serverContent: { turnComplete: true },
-          usageMetadata: createLiveTokenUsage(),
-        });
-      });
-      return mockWs;
-    });
-
-    const response = await provider.callApi('test prompt');
-
-    expect(response.tokenUsage).toEqual({
-      prompt: 100,
-      completion: 20,
-      total: 120,
-      numRequests: 1,
-    });
-    expect(response.cost).toBeCloseTo((100 * 0.75 + 20 * 4.5) / 1e6, 12);
+      },
+      { ...turnComplete, usageMetadata: sampleUsage },
+    );
+    const response = await provider.callApi(JSON.stringify([audioTurn, audioTurn]));
+    expect(response.cost).toBeCloseTo(0.24, 12);
   });
 
-  it('should aggregate per-turn Gemini Live usage including tool and thought tokens', async () => {
-    provider = new GoogleLiveProvider('gemini-3.1-flash-live-preview', createTextLiveOptions());
-
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
-        simulateTextMessage(mockWs, 'first');
-        simulateMessage(mockWs, { serverContent: { generationComplete: true } });
-        simulateMessage(mockWs, {
-          serverContent: { turnComplete: true },
-          usageMetadata: {
-            promptTokenCount: 100,
-            responseTokenCount: 20,
-            toolUsePromptTokenCount: 40,
-            thoughtsTokenCount: 60,
-            totalTokenCount: 220,
-            promptTokensDetails: [{ modality: 'TEXT', tokenCount: 100 }],
-            responseTokensDetails: [{ modality: 'AUDIO', tokenCount: 20 }],
-            toolUsePromptTokensDetails: [{ modality: 'TEXT', tokenCount: 40 }],
-          },
-        });
-        simulateTextMessage(mockWs, 'second');
-        simulateMessage(mockWs, { serverContent: { generationComplete: true } });
-        simulateMessage(mockWs, {
-          serverContent: { turnComplete: true },
-          usageMetadata: {
-            promptTokenCount: 140,
-            responseTokenCount: 30,
-            totalTokenCount: 170,
-            promptTokensDetails: [{ modality: 'TEXT', tokenCount: 140 }],
-            responseTokensDetails: [{ modality: 'AUDIO', tokenCount: 30 }],
-          },
-        });
-      });
-      return mockWs;
-    });
-
-    const response = await provider.callApi(
-      JSON.stringify([
-        { role: 'user', content: 'first question' },
-        { role: 'user', content: 'second question' },
-      ]),
+  it('bills the tool call and both completed turns once, replacing provisional counts', async () => {
+    const call = { id: 't', name: 'addNumbers', args: { a: 5, b: 6 } };
+    const generation = { serverContent: { generationComplete: true } };
+    const first = {
+      ...usageCounts(100, 20, 220),
+      toolUsePromptTokenCount: 40,
+      thoughtsTokenCount: 60,
+      promptTokensDetails: modalityCounts({ TEXT: 100 }),
+      responseTokensDetails: modalityCounts({ AUDIO: 20 }),
+      toolUsePromptTokensDetails: modalityCounts({ TEXT: 40 }),
+    };
+    const second = {
+      ...usageCounts(140, 30),
+      promptTokensDetails: modalityCounts({ TEXT: 140 }),
+      responseTokensDetails: modalityCounts({ AUDIO: 30 }),
+    };
+    const server = await startLiveServer();
+    const sent = server.respond(
+      [{ ...toolCall(call), usageMetadata: sampleUsage }],
+      [text('first'), generation, { ...turnComplete, usageMetadata: first }],
+      [
+        text('second'),
+        { usageMetadata: usageCounts(80, 10) },
+        generation,
+        { ...turnComplete, usageMetadata: second },
+      ],
     );
-
-    expect(response.output).toMatchObject({ text: 'firstsecond' });
+    const selector = 'google:live:' + flashLive;
+    const api = await loadApiProvider(selector, {
+      options: { config: { apiKey: 'test-api-key', timeoutMs: 2000, ...textConfig } },
+    });
+    expect(api.id()).toBe(selector);
+    const prompt = userTurns('One', 'Two');
+    const addNumbers = vi.fn().mockResolvedValue({ sum: 11 });
+    const config = { tools: [addNumbersTool], functionToolCallbacks: { addNumbers } };
+    const response = await api.callApi(prompt, {
+      prompt: { raw: prompt, label: 'sum', config },
+      vars: {},
+    });
+    expect(addNumbers.mock.calls).toEqual([['{"a":5,"b":6}']]);
+    expect(sent).toEqual([
+      { realtimeInput: { text: 'One' } },
+      {
+        toolResponse: {
+          functionResponses: [{ id: 't', name: 'addNumbers', response: { sum: 11 } }],
+        },
+      },
+      { realtimeInput: { text: 'Two' } },
+    ]);
+    expect(response.output).toMatchObject({
+      text: 'firstsecond',
+      toolCall: { functionCalls: [call] },
+    });
     expect(response.tokenUsage).toEqual({
-      prompt: 280,
-      completion: 50,
-      total: 390,
-      numRequests: 2,
+      prompt: 380,
+      completion: 70,
+      total: 510,
+      numRequests: 3,
       completionDetails: { reasoning: 60 },
     });
-    expect(response.cost).toBeCloseTo((280 * 0.75 + 50 * 12 + 60 * 4.5) / 1e6, 12);
+    expect(response.cost).toBeCloseTo((380 * 0.75 + 50 * 12 + 80 * 4.5) / 1e6, 12);
   });
 
-  it('should preserve Gemini Live usage reported with a tool-call frame', async () => {
-    provider = new GoogleLiveProvider('gemini-3.1-flash-live-preview', createTextLiveOptions());
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
-        simulateMessage(mockWs, {
-          toolCall: {
-            functionCalls: [{ name: 'lookup', args: { q: 'test' }, id: 'tool-1' }],
-          },
-          usageMetadata: createLiveTokenUsage(),
-        });
-        simulateTextMessage(mockWs, 'done');
-        simulateMessage(mockWs, { serverContent: { generationComplete: true } });
-        simulateMessage(mockWs, {
-          serverContent: { turnComplete: true },
-          usageMetadata: {
-            promptTokenCount: 140,
-            responseTokenCount: 30,
-            totalTokenCount: 170,
-          },
-        });
-      });
-      return mockWs;
-    });
-
-    const response = await provider.callApi('test prompt');
-
-    expect(response.tokenUsage).toEqual({
-      prompt: 240,
-      completion: 50,
-      total: 290,
-      numRequests: 2,
-    });
-    expect(response.cost).toBeCloseTo((240 * 0.75 + 50 * 4.5) / 1e6, 12);
-  });
-
-  it('should advance Gemini 3.1 multi-turn prompts after generationComplete', async () => {
-    const debugSpy = vi.spyOn(logger, 'debug');
-    provider = new GoogleLiveProvider(
-      'gemini-3.1-flash-live-preview',
-      createAudioTranscriptionOptions(),
+  it('sends each next prompt only on turnComplete after an audio generation', async () => {
+    const debug = vi.spyOn(logger, 'debug');
+    provider = live(flashLive, transcriptionConfig);
+    const { response } = await ws.start(
+      provider,
+      userTurns('question A', 'question B', 'question C'),
     );
-
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
-        simulateMessage(mockWs, {
-          serverContent: {
-            modelTurn: {
-              parts: [
-                {
-                  inlineData: {
-                    mimeType: 'audio/pcm',
-                    data: Buffer.from('audio').toString('base64'),
-                  },
-                },
-              ],
-            },
-            outputTranscription: { text: 'First answer.' },
-            generationComplete: true,
-          },
-        });
-        simulateCompletionMessage(mockWs);
-        simulateMessage(mockWs, {
-          serverContent: {
-            modelTurn: {
-              parts: [
-                {
-                  inlineData: {
-                    mimeType: 'audio/pcm',
-                    data: Buffer.from('audio').toString('base64'),
-                  },
-                },
-              ],
-            },
-            outputTranscription: { text: ' Second answer.' },
-            generationComplete: true,
-          },
-        });
-        simulateCompletionMessage(mockWs);
-      });
-      return mockWs;
+    const generation = (text: string) => ({
+      serverContent: {
+        modelTurn: { parts: [{ inlineData: { mimeType: 'audio/pcm', data: 'AQACAA==' } }] },
+        outputTranscription: { text },
+        generationComplete: true,
+      },
     });
-
-    const response = await provider.callApi(
-      JSON.stringify([
-        { role: 'user', content: 'first prompt' },
-        { role: 'user', content: 'second prompt' },
-      ]),
-    );
-
-    const sentMessages = mockWs.send.mock.calls.map(([message]) => JSON.parse(message as string));
-    expect(sentMessages[1]).toEqual({ realtimeInput: { text: 'first prompt' } });
-    expect(sentMessages[2]).toEqual({ realtimeInput: { text: 'second prompt' } });
-    expect(debugSpy).toHaveBeenCalledWith('WebSocket sent (multi-turn)', { messageCount: 1 });
-    expect(
-      debugSpy.mock.calls.some(
-        ([message]) =>
-          String(message).startsWith('WebSocket sent') && String(message).includes('second prompt'),
-      ),
-    ).toBe(false);
-    debugSpy.mockRestore();
-    expect(response.output).toMatchObject({
-      text: 'First answer. Second answer.',
+    await ws.emit(generation('One. '));
+    expect(ws.sent().slice(1)).toEqual([{ realtimeInput: { text: 'question A' } }]);
+    await ws.emit(turnComplete);
+    await ws.emit(generation('Two. '));
+    expect(ws.sent().slice(2)).toEqual([{ realtimeInput: { text: 'question B' } }]);
+    await ws.emit(turnComplete);
+    expect(ws.sent().slice(3)).toEqual([{ realtimeInput: { text: 'question C' } }]);
+    await ws.emit(generation('Three.'));
+    await ws.emit(turnComplete);
+    expect((await response).output).toMatchObject({
+      text: 'One. Two. Three.',
       toolCall: { functionCalls: [] },
     });
-  });
-
-  it('should send message and handle basic response', async () => {
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
-        simulateTextMessage(mockWs, 'test');
-        simulateTextMessage(mockWs, ' response');
-        simulateCompletionMessage(mockWs);
-      });
-      return mockWs;
-    });
-
-    const responsePromise = provider.callApi('test prompt');
-
-    const response = await responsePromise;
-    expect(response).toEqual({
-      output: {
-        text: 'test response',
-        toolCall: { functionCalls: [] },
-        statefulApiState: undefined,
-      },
-      metadata: {},
-    });
-  });
-
-  it('should not advance a Gemini Live conversation twice for one completed generation', async () => {
-    provider = new GoogleLiveProvider('gemini-3.1-flash-live-preview', {
-      config: {
-        apiKey: 'test-api-key',
-        timeoutMs: 500,
-        generationConfig: { response_modalities: ['audio'] },
-      },
-    });
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event));
-      return mockWs;
-    });
-    const responsePromise = provider.callApi(
-      JSON.stringify([
-        { role: 'user', content: 'first prompt' },
-        { role: 'user', content: 'second prompt' },
-        { role: 'user', content: 'third prompt' },
-      ]),
+    expect(debug).toHaveBeenCalledWith('WebSocket sent (multi-turn)', { messageCount: 1 });
+    const sends = debug.mock.calls.filter(([message]) =>
+      String(message).startsWith('WebSocket sent'),
     );
-    await flushAsyncEvents();
-    await flushAsyncEvents();
-    const emit = async (data: any) => {
-      await mockWs.onmessage?.({ data: JSON.stringify(data) } as WebSocket.MessageEvent);
-    };
-
-    await emit({ setupComplete: {} });
-    expect(mockWs.send).toHaveBeenCalledTimes(2);
-    await emit({
-      serverContent: { outputTranscription: { text: 'one ' }, generationComplete: true },
-    });
-    expect(mockWs.send).toHaveBeenCalledTimes(2);
-    await emit({ serverContent: { turnComplete: true } });
-    expect(mockWs.send).toHaveBeenCalledTimes(3);
-    await emit({
-      serverContent: { outputTranscription: { text: 'two ' }, generationComplete: true },
-    });
-    expect(mockWs.send).toHaveBeenCalledTimes(3);
-    await emit({ serverContent: { turnComplete: true } });
-    expect(mockWs.send).toHaveBeenCalledTimes(4);
-    await emit({
-      serverContent: { outputTranscription: { text: 'three' }, generationComplete: true },
-    });
-    await emit({ serverContent: { turnComplete: true } });
-
-    const response = await responsePromise;
-
-    expect(response.output).toMatchObject({ text: 'one two three' });
+    expect(JSON.stringify(sends)).not.toContain('question B');
   });
 
-  it('should send message and handle function call response', async () => {
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
-        simulatePartsMessage(mockWs, [
-          {
-            executableCode: {
-              language: 'PYTHON',
-              code: 'weather_info = default_api.get_weather(city="San Francisco")\nprint(weather_info)\n',
-            },
-          },
-        ]);
-        simulateFunctionCallMessage(mockWs, [
-          {
-            name: 'get_weather',
-            args: { city: 'San Francisco' },
-            id: 'function-call-14336847574026984983',
-          },
-        ]);
-        simulatePartsMessage(mockWs, [
-          { codeExecutionResult: { outcome: 'OUTCOME_OK', output: '{}\n' } },
-        ]);
-        simulateTextMessage(mockWs, 'I was not able to retrieve weather information.');
-        simulateCompletionMessage(mockWs);
-      });
-      return mockWs;
-    });
-
-    const responsePromise = provider.callApi('test prompt');
-
-    const response = await responsePromise;
-    expect(response).toEqual({
-      output: {
-        text: 'I was not able to retrieve weather information.',
-        toolCall: {
-          functionCalls: [
-            {
-              name: 'get_weather',
-              args: { city: 'San Francisco' },
-              id: 'function-call-14336847574026984983',
-            },
-          ],
-        },
-        statefulApiState: undefined,
-      },
-      metadata: {},
-    });
-  });
-
-  it('should send message and handle sequential function calls', async () => {
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
-        simulatePartsMessage(mockWs, [
-          { executableCode: { language: 'PYTHON', code: 'default_api.call_me()\n' } },
-        ]);
-        simulateFunctionCallMessage(mockWs, [
-          { name: 'call_me', args: {}, id: 'function-call-10316808485615376693' },
-        ]);
-        simulatePartsMessage(mockWs, [
-          { executableCode: { language: 'PYTHON', code: 'default_api.call_me()\n' } },
-        ]);
-        simulateFunctionCallMessage(mockWs, [
-          { name: 'call_me', args: {}, id: 'function-call-15919291184864374131' },
-        ]);
-        simulateTextMessage(mockWs, "\n```tool_outputs\n{'status': 'called'}\n```\n");
-        simulateCompletionMessage(mockWs);
-      });
-      return mockWs;
-    });
-
-    const response = await provider.callApi('test prompt');
-    expect(response).toEqual({
-      output: {
-        text: "\n```tool_outputs\n{'status': 'called'}\n```\n",
-        toolCall: {
-          functionCalls: [
-            { name: 'call_me', args: {}, id: 'function-call-10316808485615376693' },
-            { name: 'call_me', args: {}, id: 'function-call-15919291184864374131' },
-          ],
-        },
-        statefulApiState: undefined,
-      },
-      metadata: {},
-    });
+  it('reports requested functions without a local callback', async () => {
+    const call = { id: '1', name: 'weather', args: { city: 'SF' } };
+    ws.respond(toolCall(call), text('Unknown.'), turnComplete);
+    const result = await provider.callApi('Weather?');
+    expect(result.output).toEqual({ text: 'Unknown.', toolCall: { functionCalls: [call] } });
   });
 
   it('should ignore a bookkeeping turnComplete after a Gemini Live tool response', async () => {
     const callback = vi.fn().mockResolvedValue({ ok: true });
-    provider = new GoogleLiveProvider('gemini-2.0-flash-exp', {
-      config: {
-        generationConfig: { response_modalities: ['text'] },
-        timeoutMs: 500,
-        apiKey: 'test-api-key',
-        tools: [{ functionDeclarations: [{ name: 'get_weather' }] }],
-        functionToolCallbacks: { get_weather: callback },
-      },
+    provider = live('gemini-2.0-flash-exp', {
+      generationConfig: { response_modalities: ['text'] },
+      tools: [{ functionDeclarations: [{ name: 'get_weather' }] }],
+      functionToolCallbacks: { get_weather: callback },
     });
-    const responsePromise = provider.callApi('What is the weather?');
-    await vi.waitFor(() => expect(WebSocket).toHaveBeenCalled());
-    mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-    const emit = async (data: any) => {
-      await (mockWs.onmessage as any)({ data: JSON.stringify(data) });
-    };
-
-    await emit({ setupComplete: {} });
-    await emit({
+    const { response: responsePromise } = await ws.start(provider, 'What is the weather?');
+    await ws.emit({
       toolCall: {
         functionCalls: [{ id: 'tool-call-1', name: 'get_weather', args: { city: 'SF' } }],
       },
     });
     expect(callback).toHaveBeenCalledWith('{"city":"SF"}');
-    await emit({
+    await ws.emit({
       serverContent: { turnComplete: true },
-      usageMetadata: { promptTokenCount: 10, responseTokenCount: 5, totalTokenCount: 15 },
+      usageMetadata: usageCounts(10, 5),
     });
-    expect(mockWs.close).not.toHaveBeenCalled();
-    await emit({ serverContent: { modelTurn: { parts: [{ text: 'It is sunny.' }] } } });
-    await emit({
+    expect(ws.close).not.toHaveBeenCalled();
+    await ws.emit({ serverContent: { modelTurn: { parts: [{ text: 'It is sunny.' }] } } });
+    await ws.emit({
       serverContent: { turnComplete: true },
-      usageMetadata: { promptTokenCount: 20, responseTokenCount: 7, totalTokenCount: 27 },
+      usageMetadata: usageCounts(20, 7),
     });
 
     const response = await responsePromise;
@@ -4210,1820 +1862,498 @@ describe('GoogleLiveProvider', () => {
     });
   });
 
-  it('should wrap primitive Gemini Live tool responses in objects', async () => {
-    provider = new GoogleLiveProvider('gemini-3.1-flash-live-preview', {
-      config: {
-        generationConfig: { response_modalities: ['text'] },
-        timeoutMs: 500,
-        apiKey: 'test-api-key',
-        tools: [
-          {
-            functionDeclarations: [
-              { name: 'as_text' },
-              { name: 'as_number' },
-              { name: 'as_array' },
-              { name: 'as_null' },
-            ],
-          },
-        ],
-        functionToolCallbacks: {
-          as_text: vi.fn().mockResolvedValue('done'),
-          as_number: vi.fn().mockResolvedValue(11),
-          as_array: vi.fn().mockResolvedValue(['a', 'b']),
-          as_null: vi.fn().mockResolvedValue(null),
-        },
+  it('wraps non-object callback results in objects for realtime tool replies', async () => {
+    const provider = live(flashLive, {
+      functionToolCallbacks: {
+        as_text: () => 'done',
+        as_number: () => 0,
+        as_array: () => ['a', 'b'],
+        as_null: () => null,
       },
     });
-    const responsePromise = provider.callApi('Run the tools');
-    await vi.waitFor(() => expect(WebSocket).toHaveBeenCalled());
-    mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-    const emit = async (data: any) => {
-      await (mockWs.onmessage as any)({ data: JSON.stringify(data) });
-    };
-
-    await emit({ setupComplete: {} });
-    await emit({
-      toolCall: {
-        functionCalls: [
-          { id: 'text-1', name: 'as_text', args: {} },
-          { id: 'number-1', name: 'as_number', args: {} },
-          { id: 'array-1', name: 'as_array', args: {} },
-          { id: 'null-1', name: 'as_null', args: {} },
-        ],
-      },
-    });
-    await emit({ serverContent: { modelTurn: { parts: [{ text: 'Done.' }] } } });
-    await emit({ serverContent: { turnComplete: true } });
-    await responsePromise;
-
-    const toolResponses = mockWs.send.mock.calls
-      .map(([message]) => JSON.parse(message as string))
-      .filter((message) => message.toolResponse)
-      .flatMap((message) => message.toolResponse.functionResponses);
-    expect(toolResponses).toEqual([
+    ws.respond(
+      toolCall(
+        { id: 'text-1', name: 'as_text', args: {} },
+        { id: 'number-1', name: 'as_number', args: {} },
+        { id: 'array-1', name: 'as_array', args: {} },
+        { id: 'null-1', name: 'as_null', args: {} },
+      ),
+      text('Done.'),
+      turnComplete,
+    );
+    await provider.callApi('Run the tools');
+    const replies = ws
+      .sent()
+      .slice(2)
+      .flatMap((m) => m.toolResponse.functionResponses);
+    expect(replies).toEqual([
       { id: 'text-1', name: 'as_text', response: { result: 'done' } },
-      { id: 'number-1', name: 'as_number', response: { result: 11 } },
+      { id: 'number-1', name: 'as_number', response: { result: 0 } },
       { id: 'array-1', name: 'as_array', response: { result: ['a', 'b'] } },
       { id: 'null-1', name: 'as_null', response: { result: null } },
     ]);
   });
 
-  it('should send message and handle in-built google search tool', async () => {
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
-        simulatePartsMessage(mockWs, [
-          {
-            executableCode: {
-              language: 'PYTHON',
-              code: 'concise_search("why is the sea salty", max_num_results=5)\n',
-            },
-          },
-        ]);
-        simulatePartsMessage(mockWs, [
-          {
-            codeExecutionResult: {
-              outcome: 'OUTCOME_OK',
-              output: 'Looking up information on Google Search.\n',
-            },
-          },
-        ]);
-        simulateTextMessage(
-          mockWs,
-          'The sea is salty primarily due to the erosion of rocks on land. Rainwater,',
-        );
-        simulateTextMessage(
-          mockWs,
-          ' which is slightly acidic due to dissolved carbon dioxide, erodes rocks and carries dissolved minerals and salts into rivers.',
-        );
-        simulateCompletionMessage(mockWs);
-      });
-      return mockWs;
-    });
-
-    const response = await provider.callApi('test prompt');
-
-    // Just check the output text, don't worry about metadata
-    expect(response.output.text).toBe(
-      'The sea is salty primarily due to the erosion of rocks on land. Rainwater, which is slightly acidic due to dissolved carbon dioxide, erodes rocks and carries dissolved minerals and salts into rivers.',
+  it('assembles text across legacy turns without including built-in execution frames', async () => {
+    ws.respond(
+      text('First.'),
+      turnComplete,
+      modelParts({ executableCode: { language: 'PYTHON', code: 'print(12)' } }),
+      text('\n'),
+      modelParts({ codeExecutionResult: { outcome: 'OUTCOME_OK', output: '12' } }),
+      text('Second.\n'),
+      turnComplete,
     );
-    expect(response.output.toolCall.functionCalls).toEqual([]);
-  });
-
-  it('should send message and handle in-built code execution tool', async () => {
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
-        simulatePartsMessage(mockWs, [
-          { executableCode: { language: 'PYTHON', code: 'result = 1341 * 23\nprint(result)\n' } },
-        ]);
-        simulateTextMessage(mockWs, '\n');
-        simulatePartsMessage(mockWs, [
-          { codeExecutionResult: { outcome: 'OUTCOME_OK', output: '30843\n' } },
-        ]);
-        simulateTextMessage(mockWs, 'The result of multiplying 1341 by 23 is 30843.\n');
-        simulateCompletionMessage(mockWs);
-      });
-      return mockWs;
+    const result = await provider.callApi(userTurns('hello', 'calculate'));
+    expect(result.output).toEqual({
+      text: 'First.\nSecond.\n',
+      toolCall: { functionCalls: [] },
     });
-
-    const response = await provider.callApi('\n');
-    expect(response).toEqual({
-      output: {
-        text: '\nThe result of multiplying 1341 by 23 is 30843.\n',
-        toolCall: { functionCalls: [] },
-        statefulApiState: undefined,
-      },
-      metadata: {},
-    });
-  });
-
-  it('should handle multiple user inputs', async () => {
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
-        simulateTextMessage(mockWs, 'Hey there! How can I help you today?\n');
-        simulateCompletionMessage(mockWs);
-        simulateTextMessage(
-          mockWs,
-          "Okay, let's talk about Hawaii! It's a truly fascinating place with",
-        );
-        simulateTextMessage(mockWs, ' a unique culture, history, and geography.');
-        simulateCompletionMessage(mockWs);
-      });
-      return mockWs;
-    });
-
-    const response = await provider.callApi(
-      '[{"role":"user","content":"hey"},{"role":"user","content":"tell me about hawaii"}]',
-    );
-    expect(response).toEqual({
-      output: {
-        text: "Hey there! How can I help you today?\nOkay, let's talk about Hawaii! It's a truly fascinating place with a unique culture, history, and geography.",
-        toolCall: { functionCalls: [] },
-        statefulApiState: undefined,
-      },
-      metadata: {},
-    });
-  });
-
-  it('should handle WebSocket errors', async () => {
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onerror?.({
-          type: 'error',
-          error: new Error('connection failed'),
-          message: 'connection failed',
-        } as WebSocket.ErrorEvent);
-      });
-      return mockWs;
-    });
-
-    const response = await provider.callApi('test prompt');
-    expect(response.error).toContain('WebSocket error');
-  });
-
-  it('should handle timeout', async () => {
-    provider = new GoogleLiveProvider('gemini-2.0-flash-exp', {
-      config: {
-        generationConfig: createTextResponseModalities(),
-        timeoutMs: 100,
-        apiKey: 'test-api-key',
-      },
-    });
-
-    const response = await provider.callApi('test prompt');
-    expect(response).toEqual({ error: 'WebSocket request timed out after 100ms of inactivity' });
-  });
-
-  it('keeps a continuously streaming response alive past the idle-timeout window', async () => {
-    vi.useFakeTimers();
-    try {
-      provider = new GoogleLiveProvider('gemini-2.0-flash-exp', {
-        config: {
-          generationConfig: { response_modalities: ['text'] },
-          timeoutMs: 120,
-          apiKey: 'test-api-key',
-        },
-      });
-      vi.mocked(WebSocket).mockImplementation(function () {
-        setImmediate(() => {
-          mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-          simulateSetupMessage(mockWs);
-        });
-        // Stream for 300ms total (longer than timeoutMs) with every gap below the
-        // 120ms idle window — the idle guard must re-arm instead of hard-killing.
-        for (let i = 1; i <= 4; i++) {
-          setTimeout(() => simulateTextMessage(mockWs, `chunk${i} `), 60 * i);
-        }
-        setTimeout(() => simulateCompletionMessage(mockWs), 300);
-        return mockWs;
-      });
-
-      const responsePromise = provider.callApi('test prompt');
-      await vi.runAllTimersAsync();
-      const response = await responsePromise;
-
-      expect(response.error).toBeUndefined();
-      expect(response.output).toMatchObject({ text: 'chunk1 chunk2 chunk3 chunk4 ' });
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('should keep the Live request timeout active after a partial text response', async () => {
-    provider = new GoogleLiveProvider('gemini-3.1-flash-live-preview', {
-      config: {
-        generationConfig: { response_modalities: ['text'] },
-        timeoutMs: 30,
-        apiKey: 'test-api-key',
-      },
-    });
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
-        simulateTextMessage(mockWs, 'partial response');
-      });
-      return mockWs;
-    });
-
-    await expect(provider.callApi('test prompt')).resolves.toEqual({
-      error: 'WebSocket request timed out after 30ms of inactivity',
-    });
-  });
-
-  it('should keep the Live request timeout active after a partial binary-audio response', async () => {
-    provider = new GoogleLiveProvider('gemini-3.1-flash-live-preview', {
-      config: {
-        generationConfig: { response_modalities: ['audio'] },
-        timeoutMs: 30,
-        apiKey: 'test-api-key',
-      },
-    });
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
-        mockWs.onmessage?.({
-          type: 'message',
-          data: Buffer.from('partial audio'),
-          target: mockWs,
-        } as WebSocket.MessageEvent);
-      });
-      return mockWs;
-    });
-
-    await expect(provider.callApi('test prompt')).resolves.toEqual({
-      error: 'WebSocket request timed out after 30ms of inactivity',
-    });
-  });
-
-  it('should ignore tool call messages that arrive after the websocket has closed', async () => {
-    const lateCallback = vi.fn().mockResolvedValue({ ignored: true });
-
-    provider = new GoogleLiveProvider('gemini-2.0-flash-exp', {
-      config: {
-        generationConfig: createTextResponseModalities(),
-        timeoutMs: 500,
-        apiKey: 'test-api-key',
-        tools: [
-          {
-            functionDeclarations: [
-              {
-                name: 'lateFunction',
-                description: 'A function call that arrives too late',
-              },
-            ],
-          },
-        ],
-        functionToolCallbacks: {
-          lateFunction: lateCallback,
+    expect(ws.sent().slice(1)).toEqual([
+      {
+        client_content: {
+          turns: [{ role: 'user', parts: [{ text: 'hello' }] }],
+          turn_complete: true,
         },
       },
-    });
+      {
+        client_content: {
+          turns: [{ role: 'user', parts: [{ text: 'calculate' }] }],
+          turn_complete: true,
+        },
+      },
+    ]);
+  });
 
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
-        setImmediate(() => {
-          mockWs.onclose?.({
-            wasClean: false,
-            code: 1006,
-            reason: 'closed before tool call',
-          } as WebSocket.CloseEvent);
-          simulateFunctionCallMessage(mockWs, [
-            { name: 'lateFunction', args: { value: 'late' }, id: 'function-call-late' },
-          ]);
-        });
-      });
-      return mockWs;
-    });
-
-    const response = await provider.callApi('test prompt');
+  it('times out a socket that never opens', async () => {
+    useClock();
+    const response = provider.callApi('test prompt');
     await flushAsyncEvents();
-    await flushAsyncEvents();
-
-    expect(response.error).toContain('WebSocket connection closed unexpectedly');
-    expect(lateCallback).not.toHaveBeenCalled();
-
-    const toolResponses = mockWs.send.mock.calls
-      .map(([message]) => JSON.parse(message as string))
-      .filter((message) => message.toolResponse);
-    expect(toolResponses).toHaveLength(0);
-  });
-
-  it('should not fetch state when final message parsing resumes after close', async () => {
-    const originalResponse = globalThis.Response;
-    const responseConstructor = vi.fn(function (body: unknown) {
-      return {
-        text: vi.fn(async () => {
-          const responseText = String(body);
-          if (responseText.includes('"turnComplete":true')) {
-            mockWs.onclose?.({
-              wasClean: false,
-              code: 1006,
-              reason: 'closed while parsing final message',
-            } as WebSocket.CloseEvent);
-          }
-          return responseText;
-        }),
-      };
-    }) as unknown as typeof Response;
-    vi.stubGlobal('Response', responseConstructor);
-
-    try {
-      provider = new GoogleLiveProvider('gemini-2.0-flash-exp', {
-        config: {
-          generationConfig: createTextResponseModalities(),
-          timeoutMs: 500,
-          apiKey: 'test-api-key',
-          functionToolStatefulApi: createCounterApiOptions('http://127.0.0.1:5000'),
-        },
-      });
-
-      mockFetchWithProxy.mockResolvedValue({
-        ok: true,
-        json: vi.fn().mockResolvedValue({ counter: 5 }),
-      } as any);
-
-      vi.mocked(WebSocket).mockImplementation(createRespondingSocket());
-
-      const response = await provider.callApi('test prompt');
-      await flushAsyncEvents();
-
-      expect(response.error).toContain('WebSocket connection closed unexpectedly');
-      expect(mockFetchWithProxy).not.toHaveBeenCalled();
-    } finally {
-      vi.stubGlobal('Response', originalResponse);
-    }
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await response).toEqual({
+      error: 'WebSocket request timed out after 500ms of inactivity',
+    });
   });
 
   it.each([
-    { keyName: 'GOOGLE_API_KEY', ambientKeys: false },
-    { keyName: 'GEMINI_API_KEY', ambientKeys: false },
-    { keyName: 'GOOGLE_API_KEY', ambientKeys: true },
-    { keyName: 'GEMINI_API_KEY', ambientKeys: true },
-  ])(
-    'uses provider-scoped $keyName with ambient keys=$ambientKeys for Live',
-    async ({ keyName, ambientKeys }) => {
-      const restoreEnv = mockProcessEnv({
-        GOOGLE_API_KEY: ambientKeys ? 'ambient-google-key' : undefined,
-        GEMINI_API_KEY: ambientKeys ? 'ambient-gemini-key' : undefined,
+    ['text', text('partial')],
+    ['audio', Buffer.from([0, 1])],
+  ] as const)('restarts the inactivity deadline after partial %s', async (modality, frame) => {
+    useClock();
+    provider = live(flashLive, { generationConfig: { response_modalities: [modality] } });
+    const { response } = await ws.start(provider, 'test prompt');
+    await vi.advanceTimersByTimeAsync(499);
+    await ws.emit(frame);
+    await vi.advanceTimersByTimeAsync(499);
+    expect(ws.close).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await response).toEqual({
+      error: 'WebSocket request timed out after 500ms of inactivity',
+    });
+  });
+
+  it('ignores late tool calls after an unexpected socket close', async () => {
+    const late = vi.fn();
+    provider = legacyProvider({
+      functionToolCallbacks: { late },
+      tools: [{ functionDeclarations: [{ name: 'late' }] }],
+    });
+    const { response } = await ws.start(provider, 'test prompt');
+    ws.onclose?.({ code: 1006 } as WebSocket.CloseEvent);
+    const sent = ws.sent();
+    await ws.emit(toolCall({ id: '1', name: 'late', args: {} }));
+    expect((await response).error).toContain('closed unexpectedly');
+    expect(late).not.toHaveBeenCalled();
+    expect(ws.sent()).toEqual(sent);
+  });
+
+  it('returns a queued final answer when the peer starts closing during parsing', async () => {
+    const { response } = await ws.start(provider, 'Hello');
+    const handling = ws.emit({
+      serverContent: { modelTurn: { parts: [{ text: 'Last answer.' }] }, turnComplete: true },
+    });
+    // The receiver can process a close frame from the same packet before the parser resumes.
+    ws.readyState = WebSocket.CLOSING;
+    await handling;
+    ws.readyState = WebSocket.CLOSED;
+    ws.onclose?.({ code: 1000, wasClean: true } as WebSocket.CloseEvent);
+    expect((await response).output).toMatchObject({ text: 'Last answer.' });
+  });
+
+  it('does not fetch state if the socket closes while handling the final frame', async () => {
+    const { response } = await startWorker();
+    const handling = ws.emit(turnComplete);
+    ws.onclose?.({ code: 1006 } as WebSocket.CloseEvent);
+    await handling;
+    expect((await response).error).toContain('closed unexpectedly');
+    expect(mockFetchWithProxy).not.toHaveBeenCalled();
+    expect(kill.mock.calls).toEqual([['SIGTERM']]);
+  });
+
+  it.each([
+    ['standalone executable', 'file://tools.js:getTools', undefined],
+    ['mixed array', [{ googleSearch: {} }, 'file://tools.js:getTools'], [{ googleSearch: {} }]],
+  ] as const)(
+    'skips external tools and worker side effects when disabled (%s)',
+    async (_, tools, expected) => {
+      provider = legacyProvider({
+        tool_choice: 'none',
+        tools: tools,
+        functionToolStatefulApi: worker,
       });
-      try {
-        vi.mocked(WebSocket).mockImplementation(function () {
-          setImmediate(() => {
-            mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-            simulateSetupMessage(mockWs);
-            simulateTextMessage(mockWs, 'Move forward.');
-            simulateCompletionMessage(mockWs);
-          });
-          return mockWs;
-        });
-        const scopedProvider = new GoogleLiveProvider('gemini-robotics-er-2-streaming-preview', {
-          config: { timeoutMs: 500 },
-          env: { [keyName]: 'provider-key' },
-        });
-
-        const result = await scopedProvider.callApi('Plan the next movement.');
-
-        expect(result.error).toBeUndefined();
-        expect(result.output).toMatchObject({ text: 'Move forward.' });
-        expect(vi.mocked(WebSocket).mock.calls[0][0]).toBe(
-          'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=provider-key',
-        );
-      } finally {
-        restoreEnv();
-      }
+      ws.respond(turnComplete);
+      await provider.callApi('Do not use functions');
+      const { setup } = ws.sent()[0];
+      expect(setup.toolConfig).toEqual({ functionCallingConfig: { mode: 'NONE' } });
+      expect(setup.tools).toEqual(expected);
+      expect(spawn).not.toHaveBeenCalled();
+      expect(mockImportModule).not.toHaveBeenCalled();
+      expect(mockFetchWithProxy).not.toHaveBeenCalled();
+    },
+  );
+  it.each([
+    ['gemini-2.0-flash-exp', 'v1alpha'],
+    [flashLive, 'v1beta'],
+  ])(
+    'honors prompt-level disabled tools and replies in the %s protocol',
+    async (model, version) => {
+      const callback = vi.fn();
+      provider = live(model, {
+        tools: [addNumbersTool],
+        functionToolCallbacks: { addNumbers: callback },
+      });
+      ws.respond(
+        toolCall({ name: 'addNumbers', args: { a: 5, b: 6 }, id: '1' }),
+        text('Skipped.'),
+        turnComplete,
+      );
+      const result = await provider.callApi('Do not use tools', {
+        prompt: { raw: '', label: '', config: { tool_choice: 'none' } },
+        vars: {},
+      });
+      const { setup } = ws.sent()[0];
+      expect(setup.toolConfig).toEqual({ functionCallingConfig: { mode: 'NONE' } });
+      expect(setup.tools).toBeUndefined();
+      expect(callback).not.toHaveBeenCalled();
+      const reply = {
+        id: '1',
+        name: 'addNumbers',
+        response: { error: 'Tool calls are disabled for this request.' },
+      };
+      expect(ws.sent().slice(2)).toEqual(
+        version === 'v1beta'
+          ? [{ toolResponse: { functionResponses: [reply] } }]
+          : [{ tool_response: { function_responses: reply } }],
+      );
+      expect(result.output).toEqual({ text: 'Skipped.', toolCall: { functionCalls: [] } });
     },
   );
 
-  it('prefers an explicit Live API key over provider-scoped keys', () => {
-    const scopedProvider = new GoogleLiveProvider('gemini-robotics-er-2-streaming-preview', {
-      config: { apiKey: 'explicit-key' },
-      env: { GOOGLE_API_KEY: 'provider-google-key', GEMINI_API_KEY: 'provider-gemini-key' },
-    });
-
-    expect(scopedProvider.getApiKey()).toBe('explicit-key');
-  });
-
-  it('should throw an error if API key is not set', async () => {
-    const providerWithoutKey = new GoogleLiveProvider('gemini-2.0-flash-exp', {
-      config: {
-        generationConfig: createTextResponseModalities(),
-      },
-    });
-
-    const restoreEnv = mockProcessEnv({ GOOGLE_API_KEY: undefined, GEMINI_API_KEY: undefined });
-    try {
-      await expect(providerWithoutKey.callApi('test prompt')).rejects.toThrow(
-        'For the Live API, set apiKey in the provider config, GOOGLE_API_KEY, or GEMINI_API_KEY.',
-      );
-      expect(WebSocket).not.toHaveBeenCalled();
-    } finally {
-      restoreEnv();
-    }
-  });
-
-  it('should handle function tool callbacks correctly', async () => {
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
-        simulatePartsMessage(mockWs, [
-          {
-            executableCode: {
-              language: 'PYTHON',
-              code: 'print(default_api.addNumbers(a=5, b=6))\n',
-            },
-          },
-        ]);
-        simulateFunctionCallMessage(mockWs, [
-          { name: 'addNumbers', args: { a: 5, b: 6 }, id: 'function-call-13767088400406609799' },
-        ]);
-        simulatePartsMessage(mockWs, [
-          { codeExecutionResult: { outcome: 'OUTCOME_OK', output: '{"sum": 11}\n' } },
-        ]);
-        simulateTextMessage(mockWs, 'The sum of 5 and 6 is 11.\n');
-        simulateCompletionMessage(mockWs);
-      });
-      return mockWs;
-    });
-
-    const mockAddNumbers = vi.fn().mockResolvedValue({ sum: 5 + 6 });
-
-    provider = new GoogleLiveProvider('gemini-2.0-flash-exp', {
-      config: {
-        generationConfig: createTextResponseModalities(),
-        timeoutMs: 500,
-        apiKey: 'test-api-key',
-        tools: [
-          {
-            functionDeclarations: [
-              {
-                name: 'addNumbers',
-                description: 'Add two numbers together',
-                parameters: {
-                  type: 'object',
-                  properties: {
-                    a: { type: 'number' },
-                    b: { type: 'number' },
-                  },
-                  required: ['a', 'b'],
-                },
-              },
-            ],
-          },
-        ],
-        functionToolCallbacks: {
-          addNumbers: mockAddNumbers,
-        },
-      },
-    });
-
-    const response = await provider.callApi('What is the sum of 5 and 6?');
-    expect(response).toEqual({
-      output: {
-        text: 'The sum of 5 and 6 is 11.\n',
-        toolCall: {
-          functionCalls: [
-            { name: 'addNumbers', args: { a: 5, b: 6 }, id: 'function-call-13767088400406609799' },
-          ],
-        },
-        statefulApiState: undefined,
-      },
-      metadata: {},
-    });
-    expect(mockAddNumbers).toHaveBeenCalledTimes(1);
-    expect(mockAddNumbers).toHaveBeenCalledWith('{"a":5,"b":6}');
-  });
-
-  it('should handle errors in function tool callbacks', async () => {
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
-        simulatePartsMessage(mockWs, [
-          { executableCode: { language: 'PYTHON', code: 'print(default_api.errorFunction())\n' } },
-        ]);
-        simulateFunctionCallMessage(mockWs, [
-          { name: 'errorFunction', args: {}, id: 'function-call-7580472343952164416' },
-        ]);
-        simulatePartsMessage(mockWs, [
-          {
-            codeExecutionResult: {
-              outcome: 'OUTCOME_OK',
-              output: "{'error': 'Error executing function errorFunction: Error: Test error'}\n",
-            },
-          },
-        ]);
-        simulateTextMessage(
-          mockWs,
-          'The function `errorFunction` has been called and it returned an error as expected.',
-        );
-        simulateCompletionMessage(mockWs);
-      });
-      return mockWs;
-    });
-    provider = new GoogleLiveProvider('gemini-2.0-flash-exp', {
-      config: {
-        generationConfig: createTextResponseModalities(),
-        timeoutMs: 500,
-        apiKey: 'test-api-key',
-        tools: [
-          {
-            functionDeclarations: [
-              {
-                name: 'errorFunction',
-                description: 'A function that always throws an error',
-                parameters: {
-                  type: 'OBJECT',
-                  properties: {},
-                },
-              },
-            ],
-          },
-        ],
-        functionToolCallbacks: {
-          errorFunction: () => {
-            throw new Error('Test error');
-          },
-        },
-      },
-    });
-
-    const response = await provider.callApi('Call the error function');
-    expect(response).toEqual({
-      output: {
-        text: 'The function `errorFunction` has been called and it returned an error as expected.',
-        toolCall: {
-          functionCalls: [
-            { name: 'errorFunction', args: {}, id: 'function-call-7580472343952164416' },
-          ],
-        },
-        statefulApiState: undefined,
-      },
-      metadata: {},
-    });
-  });
-
-  it('should skip tool side effects when tools are disabled', async () => {
-    const mockSpawn = vi.mocked((await import('child_process')).spawn);
-    // Tests run in random order; a prior test may have invoked spawn through
-    // module-mocked code paths whose deferred work is not drained by the
-    // describe-level afterEach. Clear here so this test only sees spawn calls
-    // from its own provider invocation.
-    mockSpawn.mockClear();
-    mockFetchWithProxy.mockClear();
-    mockImportModule.mockReset();
-
-    provider = new GoogleLiveProvider('gemini-2.0-flash-exp', {
-      config: {
-        generationConfig: createTextResponseModalities(),
-        timeoutMs: 500,
-        apiKey: 'test-api-key',
-        tool_choice: 'none',
-        tools: 'file://tools.js:getTools',
-        functionToolStatefulApi: createCounterApiOptions('http://127.0.0.1:8765'),
-      },
-    });
-
-    vi.mocked(WebSocket).mockImplementation(createGracefulClosingSocket());
-
-    await provider.callApi('Do not use tools');
-
-    const sentMessage = JSON.parse(mockWs.send.mock.calls[0][0] as string);
-    expect(sentMessage.setup.toolConfig).toEqual({ functionCallingConfig: { mode: 'NONE' } });
-    expect(sentMessage.setup.tools).toBeUndefined();
-    expect(mockSpawn).not.toHaveBeenCalled();
-    expect(mockImportModule).not.toHaveBeenCalled();
-    expect(mockFetchWithProxy).not.toHaveBeenCalled();
-  });
-
-  it('should preserve inline non-function tools in arrays containing file:// references when disabled', async () => {
-    const mockSpawn = vi.mocked((await import('child_process')).spawn);
-    mockSpawn.mockClear();
-    mockImportModule.mockReset();
-
-    provider = new GoogleLiveProvider('gemini-2.0-flash-exp', {
-      config: {
-        generationConfig: createTextResponseModalities(),
-        timeoutMs: 500,
-        apiKey: 'test-api-key',
-        tool_choice: 'none',
-        // Mixed array: an inline tool and a file:// reference. Without the
-        // recursive guard, maybeLoadToolsFromExternalFile would still execute
-        // the JS module to load tool definitions.
-        tools: [{ googleSearch: {} }, 'file://tools.js:getTools'] as any,
-      },
-    });
-
-    vi.mocked(WebSocket).mockImplementation(createGracefulClosingSocket());
-
-    await provider.callApi('Do not use tools');
-
-    const sentMessage = JSON.parse(mockWs.send.mock.calls[0][0] as string);
-    expect(sentMessage.setup.toolConfig).toEqual({ functionCallingConfig: { mode: 'NONE' } });
-    expect(sentMessage.setup.tools).toEqual([{ googleSearch: {} }]);
-    expect(mockSpawn).not.toHaveBeenCalled();
-    expect(mockImportModule).not.toHaveBeenCalled();
-  });
-
-  it('should preserve non-function tools when function calling is disabled', async () => {
-    provider = new GoogleLiveProvider('gemini-2.0-flash-exp', {
-      config: {
-        generationConfig: createTextResponseModalities(),
-        timeoutMs: 500,
-        apiKey: 'test-api-key',
-        tool_choice: 'none',
-        tools: [{ googleSearch: {} }],
-      },
-    });
-
-    vi.mocked(WebSocket).mockImplementation(createGracefulClosingSocket());
-
-    await provider.callApi('Use search but no functions');
-
-    const sentMessage = JSON.parse(mockWs.send.mock.calls[0][0] as string);
-    expect(sentMessage.setup.toolConfig).toEqual({ functionCallingConfig: { mode: 'NONE' } });
-    expect(sentMessage.setup.tools).toEqual([{ googleSearch: {} }]);
-  });
-
-  it('should honor prompt-level disabled-tool overrides', async () => {
-    const mockAddNumbers = vi.fn().mockResolvedValue({ sum: 11 });
-
-    provider = new GoogleLiveProvider('gemini-2.0-flash-exp', {
-      config: {
-        generationConfig: createTextResponseModalities(),
-        timeoutMs: 500,
-        apiKey: 'test-api-key',
-        tools: [createAddNumbersTool()],
-        functionToolCallbacks: {
-          addNumbers: mockAddNumbers,
-        },
-      },
-    });
-
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
-        simulateFunctionCallMessage(mockWs, [
-          { name: 'addNumbers', args: { a: 5, b: 6 }, id: 'function-call-disabled' },
-        ]);
-        simulateTextMessage(mockWs, 'No tools were used.');
-        simulateCompletionMessage(mockWs);
-      });
-      return mockWs;
-    });
-
-    await provider.callApi('Do not use tools', {
-      prompt: {
-        config: {
-          tool_choice: 'none',
-        },
-      },
-    } as any);
-
-    const sentMessage = JSON.parse(mockWs.send.mock.calls[0][0] as string);
-    expect(sentMessage.setup.toolConfig).toEqual({ functionCallingConfig: { mode: 'NONE' } });
-    expect(sentMessage.setup.tools).toBeUndefined();
-    expect(mockAddNumbers).not.toHaveBeenCalled();
-
-    // The provider should reply with an error tool_response so the model can
-    // complete its turn instead of stalling until the websocket times out.
-    const toolResponses = mockWs.send.mock.calls
-      .map(([message]) => JSON.parse(message as string))
-      .filter((m) => m.tool_response);
-    expect(toolResponses).toHaveLength(1);
-    expect(toolResponses[0].tool_response.function_responses).toEqual({
-      id: 'function-call-disabled',
-      name: 'addNumbers',
-      response: { error: 'Tool calls are disabled for this request.' },
-    });
-  });
-
-  it('should serialize disabled-tool responses with the v1beta Live wire shape', async () => {
-    provider = new GoogleLiveProvider('gemini-3.1-flash-live-preview', {
-      config: {
-        generationConfig: { response_modalities: ['text'] },
-        timeoutMs: 500,
-        apiKey: 'test-api-key',
-        tools: [{ functionDeclarations: [{ name: 'addNumbers' }] }],
-      },
-    });
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
-        simulateFunctionCallMessage(mockWs, [
-          { name: 'addNumbers', args: { a: 5, b: 6 }, id: 'function-call-disabled-beta' },
-        ]);
-        simulateTextMessage(mockWs, 'No tools were used.');
-        simulateCompletionMessage(mockWs);
-      });
-      return mockWs;
-    });
-
-    await provider.callApi('Do not use tools', {
-      prompt: { config: { tool_choice: 'none' } },
-    } as any);
-
-    const toolResponses = mockWs.send.mock.calls
-      .map(([message]) => JSON.parse(message as string))
-      .filter((message) => message.toolResponse);
-    expect(toolResponses).toHaveLength(1);
-    expect(toolResponses[0].toolResponse.functionResponses).toEqual([
-      {
-        id: 'function-call-disabled-beta',
-        name: 'addNumbers',
-        response: { error: 'Tool calls are disabled for this request.' },
-      },
-    ]);
-  });
-
-  it('should execute prompt-level function callbacks', async () => {
-    const promptAddNumbers = vi.fn().mockResolvedValue({ sum: 11 });
-
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
-        simulateFunctionCallMessage(mockWs, [
-          { name: 'addNumbers', args: { a: 5, b: 6 }, id: 'function-call-prompt-level' },
-        ]);
-        simulateTextMessage(mockWs, 'The sum is 11.');
-        simulateCompletionMessage(mockWs);
-      });
-      return mockWs;
-    });
-
-    const response = await provider.callApi('What is the sum?', {
-      prompt: {
-        config: {
-          tools: [createAddNumbersTool()],
-          functionToolCallbacks: {
-            addNumbers: promptAddNumbers,
-          },
-        },
-      },
-    } as any);
-
-    expect(promptAddNumbers).toHaveBeenCalledWith('{"a":5,"b":6}');
-    const toolResponses = mockWs.send.mock.calls
-      .map(([message]) => JSON.parse(message as string))
-      .filter((message) => message.tool_response);
-    expect(toolResponses[0].tool_response.function_responses).toEqual({
-      id: 'function-call-prompt-level',
-      name: 'addNumbers',
-      response: { sum: 11 },
-    });
-    expect(response.output).toEqual(
-      expect.objectContaining({
-        text: 'The sum is 11.',
-      }),
-    );
-  });
-
-  it('should handle function tool calls to a spawned stateful api', async () => {
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
-        simulatePartsMessage(mockWs, [
-          {
-            executableCode: {
-              language: 'PYTHON',
-              code: dedent`
-                while True:
-                  count_response = default_api.get_count()
-                  if count_response and count_response.counter is not None and count_response.counter >= 5:
-                    print(f"Counter reached {count_response.counter}, stopping.")
-                    break
-                  default_api.add_one()
-                  print("Counter incremented.")
-              `,
-            },
-          },
-        ]);
-        simulateFunctionCallMessage(mockWs, [
-          { name: 'get_count', args: {}, id: 'function-call-809368982256348430' },
-        ]);
-        simulateFunctionCallMessage(mockWs, [
-          { name: 'add_one', args: {}, id: 'function-call-7991972082416923583' },
-        ]);
-        simulateFunctionCallMessage(mockWs, [
-          { name: 'get_count', args: {}, id: 'function-call-2287351185126351207' },
-        ]);
-        simulateFunctionCallMessage(mockWs, [
-          { name: 'add_one', args: {}, id: 'function-call-4023509897900237366' },
-        ]);
-        simulateFunctionCallMessage(mockWs, [
-          { name: 'get_count', args: {}, id: 'function-call-2287351185126351304' },
-        ]);
-        simulatePartsMessage(mockWs, [
-          {
-            codeExecutionResult: {
-              outcome: 'OUTCOME_OK',
-              output: 'Counter incremented.\nCounter incremented.\nCounter reached 5, stopping.\n',
-            },
-          },
-        ]);
-        simulateTextMessage(mockWs, 'The counter has been incremented until it reached 5.\n');
-        simulateCompletionMessage(mockWs);
-      });
-      return mockWs;
-    });
-
-    provider = new GoogleLiveProvider('gemini-2.0-flash-exp', {
-      config: {
-        generationConfig: createTextResponseModalities(),
-        timeoutMs: 500,
-        apiKey: 'test-api-key',
-        functionToolStatefulApi: createCounterApiOptions('http://127.0.0.1:5000'),
-        tools: [
-          {
-            functionDeclarations: [
-              {
-                name: 'add_one',
-                description: 'add one to counter',
-              },
-              {
-                name: 'get_count',
-                description: 'return the current value of the counter',
-                response: {
-                  type: 'OBJECT',
-                  properties: {
-                    counter: {
-                      type: 'INTEGER',
-                      description: 'value of counter',
-                    },
-                  },
-                },
-              },
-            ],
-          },
-        ],
-      },
-    });
-
-    // Mock fetchWithProxy to return successful responses
-    mockFetchWithProxy.mockResolvedValue({
-      ok: true,
-      json: vi.fn().mockResolvedValue({ counter: 5 }),
-    } as any);
-
-    const response = await provider.callApi('Add to the counter until it reaches 5');
-    expect(response).toEqual({
-      output: {
-        text: 'The counter has been incremented until it reached 5.\n',
-        toolCall: {
-          functionCalls: [
-            { name: 'get_count', args: {}, id: 'function-call-809368982256348430' },
-            { name: 'add_one', args: {}, id: 'function-call-7991972082416923583' },
-            { name: 'get_count', args: {}, id: 'function-call-2287351185126351207' },
-            { name: 'add_one', args: {}, id: 'function-call-4023509897900237366' },
-            { name: 'get_count', args: {}, id: 'function-call-2287351185126351304' },
-          ],
-        },
-        statefulApiState: { counter: 5 },
-      },
-      metadata: {},
-    });
-
-    const statefulApiUrls = mockFetchWithProxy.mock.calls
-      .map((call) => call[0] as string)
-      .filter((url) => url.startsWith('http://127.0.0.1:5000/'));
-    expect(statefulApiUrls).toEqual([
-      'http://127.0.0.1:5000/get_count',
-      'http://127.0.0.1:5000/add_one',
-      'http://127.0.0.1:5000/get_count',
-      'http://127.0.0.1:5000/add_one',
-      'http://127.0.0.1:5000/get_count',
-      'http://127.0.0.1:5000/get_state',
-    ]);
-
-    const functionCallUrls = statefulApiUrls.filter(
-      (url) => url !== 'http://127.0.0.1:5000/get_state',
-    );
-    const addOneCalls = functionCallUrls.filter((url) => url === 'http://127.0.0.1:5000/add_one');
-    const getCountCalls = functionCallUrls.filter(
-      (url) => url === 'http://127.0.0.1:5000/get_count',
-    );
-
-    expect(addOneCalls.length).toBe(2);
-    expect(getCountCalls.length).toBe(3);
-  });
-  describe('Python executable integration', () => {
-    it('should handle Python executable validation correctly', async () => {
-      const mockSpawn = vi.mocked((await import('child_process')).spawn);
-      const validatePythonPathMock = vi.mocked(
-        (await import('../../../src/python/pythonUtils')).validatePythonPath,
-      );
-
-      validatePythonPathMock.mockResolvedValueOnce('/custom/python/bin');
-
-      const providerWithCustomPython = new GoogleLiveProvider('gemini-2.0-flash-exp', {
-        config: {
-          generationConfig: createTextResponseModalities(),
-          timeoutMs: 500,
-          apiKey: 'test-api-key',
-          functionToolStatefulApi: {
-            file: 'mock-counter-api.py',
-            url: 'http://127.0.0.1:8765',
-            pythonExecutable: '/custom/python/path',
-          },
-        },
-      });
-
-      vi.mocked(WebSocket).mockImplementation(createRespondingSocket('Test response'));
-
-      await providerWithCustomPython.callApi('Test prompt');
-
-      expect(validatePythonPathMock).toHaveBeenCalledWith('/custom/python/path', true);
-
-      expect(mockSpawn).toHaveBeenCalledWith('/custom/python/bin', ['mock-counter-api.py'], {
-        env: process.env,
-      });
-    });
-
-    it('should handle errors when spawning Python process', async () => {
-      const mockSpawn = vi.mocked((await import('child_process')).spawn);
-      mockSpawn.mockClear();
-      const validatePythonPathMock = vi.mocked(
-        (await import('../../../src/python/pythonUtils')).validatePythonPath,
-      );
-
-      validatePythonPathMock.mockRejectedValueOnce(new Error('Python not found'));
-
-      const originalError = console.error;
-      const mockError = vi.fn();
-      console.error = mockError;
-
+  it('reads, updates and recovers from a failed stateful tool before returning the final state', async () => {
+    const { fetchWithProxy: actual } = await vi.importActual<
+      typeof import('../../../src/util/fetch/index')
+    >('../../../src/util/fetch/index');
+    mockFetchWithProxy.mockImplementation(actual);
+    onTestFinished(mockProcessEnv({ no_proxy: '127.0.0.1' }));
+    const args = { label: 'A & B', n: 2, active: true };
+    const calls = [
+      { id: '1', name: 'get_count', args: { n: 2 } },
+      { id: '2', name: 'add', args },
+      { id: '3', name: 'clear' },
+      { id: '4', name: 'add', args: JSON.stringify(args) },
+      { id: '5', name: 'get_count', args: {} },
+    ];
+    let count = 1;
+    const requests: unknown[] = [];
+    const counter: RequestListener = async (req, res) => {
+      const url = new URL(req.url!, 'http://localhost');
+      const raw = await readBody(req);
+      let body;
       try {
-        const providerWithPythonError = new GoogleLiveProvider(
-          'gemini-2.0-flash-exp',
-          createStatefulApiOptions(),
-        );
-
-        vi.mocked(WebSocket).mockImplementation(createRespondingSocket('Test response'));
-
-        await providerWithPythonError.callApi('Test prompt');
-
-        expect(mockSpawn).not.toHaveBeenCalled();
-      } finally {
-        console.error = originalError;
+        body = raw ? JSON.parse(raw) : undefined;
+      } catch {
+        res.writeHead(400).end();
+        return;
       }
+      requests.push([req.method, url.pathname, Object.fromEntries(url.searchParams), body]);
+      if (url.pathname === '/clear' && req.method === 'GET') {
+        req.socket.destroy();
+        return;
+      }
+      res.setHeader('content-type', 'application/json');
+      if (url.pathname === '/get_state') {
+        res.end(JSON.stringify({ final: count }));
+        return;
+      }
+      if (
+        url.pathname === '/add' &&
+        req.method === 'POST' &&
+        req.headers['content-type']?.split(';')[0] === 'application/json'
+      ) {
+        count += body?.n;
+      } else if (url.pathname !== '/get_count') {
+        res.statusCode = url.pathname === '/clear' ? 500 : 405;
+      }
+      res.end(JSON.stringify({ count }));
+    };
+    const server = await startLiveServer(counter);
+    const sent = server.respond(...calls.map((call) => [toolCall(call)]), [
+      text('Updated.'),
+      turnComplete,
+    ]);
+    const result = await legacyProvider({
+      timeoutMs: 2000,
+      functionToolStatefulApi: { url: server.url },
+      tools: [
+        { functionDeclarations: [{ name: 'get_count' }, { name: 'add' }, { name: 'clear' }] },
+      ],
+    }).callApi('Update the count');
+    const write = [
+      ['GET', '/add', { label: 'A & B', n: '2', active: 'true' }, undefined],
+      ['POST', '/add', {}, args],
+    ];
+    expect(requests).toEqual([
+      ['GET', '/get_count', { n: '2' }, undefined],
+      ...write,
+      ['GET', '/clear', {}, undefined],
+      ['POST', '/clear', {}, undefined],
+      ...write,
+      ['GET', '/get_count', {}, undefined],
+      ['GET', '/get_state', {}, undefined],
+    ]);
+    expect(toolReplies(sent)).toEqual([
+      { id: '1', name: 'get_count', response: { count: 1 } },
+      { id: '2', name: 'add', response: { count: 3 } },
+      { id: '3', name: 'clear', response: { error: expect.stringContaining('clear') } },
+      { id: '4', name: 'add', response: { count: 5 } },
+      { id: '5', name: 'get_count', response: { count: 5 } },
+    ]);
+    expect(result.output).toEqual({
+      text: 'Updated.',
+      toolCall: { functionCalls: calls },
+      statefulApiState: { final: 5 },
     });
+  });
 
-    it('should handle stdout and stderr from the Python process', async () => {
-      const mockSpawn = vi.mocked((await import('child_process')).spawn);
+  describe('Python worker', () => {
+    it.each([
+      ['/custom/python', '/custom/python'],
+      [undefined, '/env/python'],
+    ])(
+      'starts the validated executable with the evaluation environment (override %s)',
+      async (pythonExecutable, expected) => {
+        const stdout = new PassThrough();
+        const stderr = new PassThrough();
+        vi.mocked(spawn).mockReturnValueOnce({
+          stdout,
+          stderr,
+          on: vi.fn(),
+          kill,
+        } as unknown as ReturnType<typeof spawn>);
+        vi.mocked(validatePythonPath).mockResolvedValueOnce('/validated/python');
+        provider = legacyProvider({ functionToolStatefulApi: { ...worker, pythonExecutable } });
+        const restore = mockProcessEnv({ PROMPTFOO_PYTHON: '/env/python' });
+        try {
+          const { response } = await cliState.withEnvFileOverrides(
+            { PROMPTFOO_REVIEW_ENV_PROBE: 'file' },
+            () => startWorker(provider),
+          );
 
-      const mockStdout = { on: vi.fn() };
-      const mockStderr = { on: vi.fn() };
-
-      mockSpawn.mockReturnValueOnce({
-        stdout: mockStdout,
-        stderr: mockStderr,
-        on: vi.fn(),
-        kill: vi.fn(),
-        killed: false,
-      } as any);
-
-      const validatePythonPathMock = vi.mocked(
-        (await import('../../../src/python/pythonUtils')).validatePythonPath,
-      );
-      validatePythonPathMock.mockResolvedValueOnce('python3');
-
-      const providerWithStatefulApi = new GoogleLiveProvider(
-        'gemini-2.0-flash-exp',
-        createStatefulApiOptions(),
-      );
-
-      vi.mocked(WebSocket).mockImplementation(createRespondingSocket('Test response'));
-
-      await cliState.withEnvFileOverrides({ PROMPTFOO_REVIEW_ENV_PROBE: 'file' }, () =>
-        providerWithStatefulApi.callApi('Test prompt'),
-      );
-      expect(mockSpawn).toHaveBeenCalledWith(expect.any(String), expect.any(Array), {
-        env: expect.objectContaining({ PROMPTFOO_REVIEW_ENV_PROBE: 'file' }),
-      });
-
-      expect(mockStdout.on).toHaveBeenCalledWith('data', expect.any(Function));
-      expect(mockStderr.on).toHaveBeenCalledWith('data', expect.any(Function));
-    });
-
-    it('should use the PROMPTFOO_PYTHON env variable when available', async () => {
-      const originalEnv = process.env.PROMPTFOO_PYTHON;
-      mockProcessEnv({ PROMPTFOO_PYTHON: '/env/python3' });
-
-      const mockSpawn = vi.mocked((await import('child_process')).spawn);
-      const validatePythonPathMock = vi.mocked(
-        (await import('../../../src/python/pythonUtils')).validatePythonPath,
-      );
-      validatePythonPathMock.mockResolvedValueOnce('/env/python3');
-
-      try {
-        const providerWithEnvPython = new GoogleLiveProvider(
-          'gemini-2.0-flash-exp',
-          createStatefulApiOptions(),
-        );
-
-        vi.mocked(WebSocket).mockImplementation(createRespondingSocket('Test response'));
-
-        await providerWithEnvPython.callApi('Test prompt');
-
-        expect(validatePythonPathMock).toHaveBeenCalledWith('/env/python3', true);
-
-        expect(mockSpawn).toHaveBeenCalledWith('/env/python3', ['mock-counter-api.py'], {
-          env: process.env,
-        });
-      } finally {
-        if (originalEnv) {
-          mockProcessEnv({ PROMPTFOO_PYTHON: originalEnv });
-        } else {
-          mockProcessEnv({ PROMPTFOO_PYTHON: undefined });
+          expect(validatePythonPath).toHaveBeenCalledWith(expected, true);
+          expect(spawn).toHaveBeenCalledWith(
+            '/validated/python',
+            [worker.file],
+            expect.objectContaining({
+              env: expect.objectContaining({
+                PROMPTFOO_PYTHON: '/env/python',
+                PROMPTFOO_REVIEW_ENV_PROBE: 'file',
+              }),
+            }),
+          );
+          expect(stdout.readableFlowing).toBe(true);
+          expect(stderr.readableFlowing).toBe(true);
+          mockFetchWithProxy.mockResolvedValueOnce(Response.json({ count: 5 }));
+          await ws.emit(toolCall({ id: '1', name: 'get_count', args: {} }));
+          expect(toolReplies()).toEqual([{ id: '1', name: 'get_count', response: { count: 5 } }]);
+          ws.onclose?.({ code: 1000, wasClean: true } as WebSocket.CloseEvent);
+          await response;
+          expect(kill.mock.calls).toEqual([['SIGTERM']]);
+        } finally {
+          restore();
         }
-      }
-    });
+      },
+    );
 
-    it('should properly clean up Python process on WebSocket close', async () => {
-      const mockProcess = {
-        stdout: { on: vi.fn() },
-        stderr: { on: vi.fn() },
-        on: vi.fn(),
-        kill: vi.fn(),
-        killed: false,
-      };
-
-      const mockSpawn = vi.mocked((await import('child_process')).spawn);
-      mockSpawn.mockReturnValueOnce(mockProcess as any);
-
-      const validatePythonPathMock = vi.mocked(
-        (await import('../../../src/python/pythonUtils')).validatePythonPath,
-      );
-      validatePythonPathMock.mockResolvedValueOnce('python3');
-
-      const providerWithCleanup = new GoogleLiveProvider(
-        'gemini-2.0-flash-exp',
-        createStatefulApiOptions(),
-      );
-
-      vi.mocked(WebSocket).mockImplementation(function () {
-        setImmediate(() => {
-          mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-          simulateSetupMessage(mockWs);
-          simulateTextMessage(mockWs, 'Test response');
-          simulateCompletionMessage(mockWs);
-
-          mockWs.onclose?.({ wasClean: true, code: 1000 } as WebSocket.CloseEvent);
-        });
-        return mockWs;
-      });
-
-      await providerWithCleanup.callApi('Test prompt');
-
-      expect(mockProcess.kill).toHaveBeenCalledWith('SIGTERM');
+    it('avoids spawning an invalid executable', async () => {
+      vi.mocked(validatePythonPath).mockRejectedValueOnce(new Error('Python not found'));
+      mockFetchWithProxy.mockResolvedValueOnce(Response.json({}));
+      ws.respond(text('Done.'), turnComplete);
+      await legacyProvider({ functionToolStatefulApi: worker }).callApi('test prompt');
+      expect(spawn).not.toHaveBeenCalled();
     });
   });
 
-  describe('Audio configurations', () => {
-    const createClosingSocket = () =>
-      function () {
-        setImmediate(() => {
-          mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-          // Trigger onclose immediately to resolve the promise
-          setImmediate(() => {
-            mockWs.onclose?.(createCleanSocketClose() as WebSocket.CloseEvent);
-          });
-        });
-        return mockWs;
-      };
+  describe('legacy audio setup', () => {
+    const preview = 'gemini-2.5-flash-preview-native-audio-dialog';
+    const thinking = 'gemini-2.5-flash-native-audio-thinking-dialog';
+    const input = { autoDetectLanguage: true };
+    const output = { includeTextualContent: true, language: 'en-US' };
 
-    it('should correctly format proactivity configuration', async () => {
-      provider = new GoogleLiveProvider('gemini-2.5-flash-preview-native-audio-dialog', {
-        config: {
-          apiVersion: 'v1alpha',
-          generationConfig: {
-            response_modalities: ['audio'],
-            proactivity: {
-              proactiveAudio: true,
-            },
-          },
-          timeoutMs: 500,
-          apiKey: 'test-api-key',
+    it.each([
+      [
+        preview,
+        { proactivity: { proactiveAudio: true } },
+        { generation_config: { proactivity: { proactive_audio: true } } },
+      ],
+      [
+        thinking,
+        { enableAffectiveDialog: true },
+        { generation_config: { enable_affective_dialog: true } },
+      ],
+      [preview, { inputAudioTranscription: input }, { input_audio_transcription: input }],
+      [preview, { outputAudioTranscription: output }, { output_audio_transcription: output }],
+    ] as const)(
+      'sends an independently enabled audio option on %s (%j)',
+      async (model, options, expected) => {
+        ws.respond(turnComplete);
+        await live(model, {
+          ...(model === thinking ? { apiVersion: 'v1alpha' } : {}),
+          generationConfig: { response_modalities: ['audio'], ...options },
+        }).callApi('test prompt');
+        expect(ws.sent()[0].setup).toMatchObject(expected);
+      },
+    );
+
+    it('puts proactivity and affect in generation_config and both transcriptions on setup', async () => {
+      provider = live(preview, {
+        apiVersion: 'v1alpha',
+        generationConfig: {
+          response_modalities: ['audio'],
+          proactivity: { proactiveAudio: true },
+          enableAffectiveDialog: true,
+          outputAudioTranscription: { includeTextualContent: true, language: 'en-US' },
+          inputAudioTranscription: { autoDetectLanguage: true },
         },
       });
-
-      vi.mocked(WebSocket).mockImplementation(createClosingSocket());
-
+      ws.respond(turnComplete);
       await provider.callApi('test prompt');
-
-      expect(mockWs.send).toHaveBeenCalledWith(
-        expect.stringContaining('"proactivity":{"proactive_audio":true}'),
-      );
-    });
-
-    it('should correctly format enableAffectiveDialog configuration', async () => {
-      provider = new GoogleLiveProvider('gemini-2.5-flash-native-audio-thinking-dialog', {
-        config: {
-          apiVersion: 'v1alpha',
-          generationConfig: {
-            response_modalities: ['audio'],
-            enableAffectiveDialog: true,
-          },
-          timeoutMs: 500,
-          apiKey: 'test-api-key',
+      expect(ws.sent()[0].setup).toMatchObject({
+        generation_config: {
+          proactivity: { proactive_audio: true },
+          enable_affective_dialog: true,
         },
+        output_audio_transcription: { includeTextualContent: true, language: 'en-US' },
+        input_audio_transcription: { autoDetectLanguage: true },
       });
-
-      vi.mocked(WebSocket).mockImplementation(createClosingSocket());
-
-      await provider.callApi('test prompt');
-
-      expect(mockWs.send).toHaveBeenCalledWith(
-        expect.stringContaining('"enable_affective_dialog":true'),
-      );
     });
 
-    it('should correctly format outputAudioTranscription configuration', async () => {
-      const transcriptionConfig = {
-        includeTextualContent: true,
-        language: 'en-US',
-      };
-
-      provider = new GoogleLiveProvider('gemini-2.5-flash-preview-native-audio-dialog', {
-        config: {
-          generationConfig: {
-            response_modalities: ['audio'],
-            outputAudioTranscription: transcriptionConfig,
-          },
-          timeoutMs: 500,
-          apiKey: 'test-api-key',
-        },
-      });
-
-      vi.mocked(WebSocket).mockImplementation(createClosingSocket());
-
+    it('omits optional audio settings by default', async () => {
+      provider = live(preview, audioConfig);
+      ws.respond(turnComplete);
       await provider.callApi('test prompt');
-
-      expect(mockWs.send).toHaveBeenCalledWith(
-        expect.stringContaining(
-          '"output_audio_transcription":{"includeTextualContent":true,"language":"en-US"}',
-        ),
-      );
-    });
-
-    it('should correctly format inputAudioTranscription configuration', async () => {
-      const transcriptionConfig = {
-        autoDetectLanguage: true,
-      };
-
-      provider = new GoogleLiveProvider('gemini-2.5-flash-preview-native-audio-dialog', {
-        config: {
-          generationConfig: {
-            response_modalities: ['audio'],
-            inputAudioTranscription: transcriptionConfig,
-          },
-          timeoutMs: 500,
-          apiKey: 'test-api-key',
-        },
-      });
-
-      vi.mocked(WebSocket).mockImplementation(createClosingSocket());
-
-      await provider.callApi('test prompt');
-
-      expect(mockWs.send).toHaveBeenCalledWith(
-        expect.stringContaining('"input_audio_transcription":{"autoDetectLanguage":true}'),
-      );
-    });
-
-    it('should handle all audio configurations together', async () => {
-      provider = new GoogleLiveProvider('gemini-2.5-flash-preview-native-audio-dialog', {
-        config: {
-          apiVersion: 'v1alpha',
-          generationConfig: {
-            response_modalities: ['audio'],
-            proactivity: {
-              proactiveAudio: true,
-            },
-            enableAffectiveDialog: true,
-            outputAudioTranscription: {
-              includeTextualContent: true,
-            },
-            inputAudioTranscription: {
-              autoDetectLanguage: true,
-            },
-          },
-          timeoutMs: 500,
-          apiKey: 'test-api-key',
-        },
-      });
-
-      vi.mocked(WebSocket).mockImplementation(createClosingSocket());
-
-      await provider.callApi('test prompt');
-
-      const sentMessage = JSON.parse(mockWs.send.mock.calls[0][0] as string);
-      const generationConfig = sentMessage.setup.generation_config;
-
-      expect(generationConfig.proactivity).toEqual({ proactive_audio: true });
-      expect(generationConfig.enable_affective_dialog).toBe(true);
-      expect(sentMessage.setup.output_audio_transcription).toEqual({ includeTextualContent: true });
-      expect(sentMessage.setup.input_audio_transcription).toEqual({ autoDetectLanguage: true });
-    });
-
-    it('should not include audio configurations when they are not specified', async () => {
-      provider = new GoogleLiveProvider(
-        'gemini-2.5-flash-preview-native-audio-dialog',
-        createAudioLiveOptions(),
-      );
-
-      vi.mocked(WebSocket).mockImplementation(createClosingSocket());
-
-      await provider.callApi('test prompt');
-
-      const sentMessage = JSON.parse(mockWs.send.mock.calls[0][0] as string);
-      const generationConfig = sentMessage.setup.generation_config;
-
-      expect(generationConfig.proactivity).toBeUndefined();
-      expect(generationConfig.enable_affective_dialog).toBeUndefined();
-      expect(generationConfig.output_audio_transcription).toBeUndefined();
-      expect(generationConfig.input_audio_transcription).toBeUndefined();
+      const { setup } = ws.sent()[0];
+      expect(setup.generation_config.proactivity).toBeUndefined();
+      expect(setup.generation_config.enable_affective_dialog).toBeUndefined();
+      expect(setup.generation_config.input_audio_transcription).toBeUndefined();
+      expect(setup.generation_config.output_audio_transcription).toBeUndefined();
+      expect(setup.input_audio_transcription).toBeUndefined();
+      expect(setup.output_audio_transcription).toBeUndefined();
     });
   });
 
-  describe('External Function Callbacks', () => {
-    beforeEach(() => {
-      // Set cliState basePath for external function loading
-      cliState.basePath = '/test/base/path';
-    });
-
+  describe('function callbacks', () => {
+    const ref = 'file://callbacks.js:lookup';
+    const call = { id: '1', name: 'lookup', args: { q: 'here' } };
+    const originalBase = cliState.basePath;
     afterEach(() => {
-      vi.clearAllMocks();
-      cliState.basePath = undefined;
+      cliState.basePath = originalBase;
     });
 
-    it('should load and execute external function callbacks from file', async () => {
-      vi.mocked(WebSocket).mockImplementation(function () {
-        setImmediate(() => {
-          mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-          simulateSetupMessage(mockWs);
-          simulateFunctionCallMessage(mockWs, [
-            { name: 'external_function', args: { param: 'test_value' }, id: 'function-call-ext-1' },
-          ]);
-          simulateTextMessage(mockWs, 'External function result');
-          simulateCompletionMessage(mockWs);
-        });
-        return mockWs;
-      });
-
-      // Mock importModule to return our test function
-      const mockExternalFunction = vi.fn().mockResolvedValue('External function result');
-      mockImportModule.mockResolvedValue(mockExternalFunction);
-
-      provider = new GoogleLiveProvider('gemini-2.0-flash-exp', {
-        config: {
-          generationConfig: { response_modalities: ['text'] },
-          timeoutMs: 500,
-          apiKey: 'test-api-key',
-          tools: [createExternalFunctionTool()],
-          functionToolCallbacks: {
-            external_function: 'file://test/callbacks.js:testFunction',
-          },
-        },
-      });
-
-      const response = await provider.callApi('Call external function');
-
-      expect(mockImportModule).toHaveBeenCalledWith(
-        path.resolve('/test/base/path', 'test/callbacks.js'),
-        'testFunction',
-      );
-      expect(mockExternalFunction).toHaveBeenCalledWith('{"param":"test_value"}');
-      expect(response.output.text).toBe('External function result');
-    });
-
-    it('should load external function callbacks from Windows-style file paths', async () => {
-      vi.mocked(WebSocket).mockImplementation(function () {
-        setImmediate(() => {
-          mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-          simulateSetupMessage(mockWs);
-          simulateFunctionCallMessage(mockWs, [
-            { name: 'external_function', args: { param: 'test_value' }, id: 'function-call-win-1' },
-          ]);
-          simulateTextMessage(mockWs, 'Windows result');
-          simulateCompletionMessage(mockWs);
-        });
-        return mockWs;
-      });
-
-      const mockExternalFunction = vi.fn().mockResolvedValue('Windows result');
-      mockImportModule.mockResolvedValue(mockExternalFunction);
-
-      // Use 'C:/' as basePath so the resolved Windows absolute path stays
-      // inside the base directory on real Windows (where path.resolve treats
-      // C:/... as absolute) while remaining inside on POSIX (where C:/... is
-      // a relative segment). Restored in finally to avoid leaking into other
-      // tests if assertions throw before the describe afterEach runs.
-      const originalBasePath = cliState.basePath;
-      cliState.basePath = 'C:/';
-
+    it('dispatches a mixed batch and isolates a prompt override from the cached file callback', async () => {
+      const root = createTempDir();
+      // Vite delegates this CommonJS callback in an ESM package to the native loader.
+      const dir = path.join(root, 'node_modules', 'callback-package');
       try {
-        provider = new GoogleLiveProvider('gemini-2.0-flash-exp', {
-          config: {
-            generationConfig: { response_modalities: ['text'] },
-            timeoutMs: 500,
-            apiKey: 'test-api-key',
-            tools: [createExternalFunctionTool()],
-            functionToolCallbacks: {
-              external_function: 'file://C:/test/callbacks.js:testFunction',
-            },
-          },
-        });
-
-        const response = await provider.callApi('Call external function');
-
-        expect(mockImportModule).toHaveBeenCalledWith(
-          path.resolve('C:/', 'C:/test/callbacks.js'),
-          'testFunction',
+        fs.mkdirSync(dir, { recursive: true });
+        cliState.basePath = dir;
+        fs.writeFileSync(path.join(dir, 'package.json'), '{"type":"module"}');
+        fs.writeFileSync(
+          path.join(dir, 'callbacks.js'),
+          "let calls = 0; module.exports.lookup = (args) => JSON.parse(args).q + ':' + ++calls;",
         );
-        expect(mockExternalFunction).toHaveBeenCalledWith('{"param":"test_value"}');
-        expect(response.output.text).toBe('Windows result');
+        provider = legacyProvider({
+          timeoutMs: 2000,
+          tools: [{ functionDeclarations: [{ name: 'lookup' }, { name: 'inline' }] }],
+          functionToolCallbacks: { lookup: ref, inline: (args: string) => JSON.parse(args) },
+        });
+        const server = await startLiveServer();
+        async function ask(calls: object[], config = {}) {
+          const sent = server.respond([toolCall(...calls)], ...calls.slice(1).map(() => []), [
+            text('Done.'),
+            turnComplete,
+          ]);
+          const response = await provider.callApi('Find it', {
+            prompt: { raw: 'Find it', label: 'lookup', config },
+            vars: {},
+          });
+          expect(response.output).toEqual({ text: 'Done.', toolCall: { functionCalls: calls } });
+          return toolReplies(sent);
+        }
+        const local = { id: '2', name: 'inline', args: { value: 'local' } };
+        expect(await ask([local, call])).toEqual([
+          { id: '2', name: 'inline', response: { value: 'local' } },
+          { id: '1', name: 'lookup', response: { result: 'here:1' } },
+        ]);
+        const override = {
+          functionToolCallbacks: { lookup: (args: string) => ({ prompt: JSON.parse(args).q }) },
+        };
+        expect(await ask([{ ...call, args: '{"q":"override"}' }], override)).toEqual([
+          { id: '1', name: 'lookup', response: { prompt: 'override' } },
+        ]);
+        expect(await ask([{ ...call, args: { q: 'there' } }])).toEqual([
+          { id: '1', name: 'lookup', response: { result: 'there:2' } },
+        ]);
       } finally {
-        cliState.basePath = originalBasePath;
+        removeTempDir(root);
       }
     });
 
-    it('should cache external functions and not reload them on subsequent calls', async () => {
-      vi.mocked(WebSocket).mockImplementation(function () {
-        setImmediate(() => {
-          mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-          simulateSetupMessage(mockWs);
-          simulateFunctionCallMessage(mockWs, [
-            { name: 'cached_function', args: { value: 123 }, id: 'function-call-cache-1' },
-          ]);
-          simulateTextMessage(mockWs, 'Cached result');
-          simulateCompletionMessage(mockWs);
-        });
-        return mockWs;
+    it('keeps the drive letter when resolving a Windows callback and named export', async () => {
+      cliState.basePath = 'C:/';
+      const external = vi.fn().mockResolvedValue('found');
+      mockImportModule.mockResolvedValue(external);
+      provider = legacyProvider({
+        functionToolCallbacks: { lookup: 'file://C:/test/callbacks.js:lookup' },
       });
-
-      const mockCachedFunction = vi.fn().mockResolvedValue('Cached result');
-      mockImportModule.mockResolvedValue(mockCachedFunction);
-
-      provider = new GoogleLiveProvider('gemini-2.0-flash-exp', {
-        config: {
-          generationConfig: { response_modalities: ['text'] },
-          timeoutMs: 500,
-          apiKey: 'test-api-key',
-          tools: [
-            {
-              functionDeclarations: [
-                {
-                  name: 'cached_function',
-                  description: 'A cached function',
-                  parameters: {
-                    type: 'OBJECT',
-                    properties: { value: { type: 'NUMBER' } },
-                    required: ['value'],
-                  },
-                },
-              ],
-            },
-          ],
-          functionToolCallbacks: {
-            cached_function: 'file://callbacks/cache-test.js:cachedFunction',
-          },
-        },
-      });
-
-      // First call - should load the function
-      const result1 = await provider.callApi('First call');
-      expect(mockImportModule).toHaveBeenCalledTimes(1);
-      expect(mockCachedFunction).toHaveBeenCalledWith('{"value":123}');
-      expect(result1.output.text).toBe('Cached result');
-
-      // Reset WebSocket mock for second call
-      vi.mocked(WebSocket).mockImplementation(function () {
-        setImmediate(() => {
-          mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-          simulateSetupMessage(mockWs);
-          simulateFunctionCallMessage(mockWs, [
-            { name: 'cached_function', args: { value: 456 }, id: 'function-call-cache-2' },
-          ]);
-          simulateTextMessage(mockWs, 'Cached result');
-          simulateCompletionMessage(mockWs);
-        });
-        return mockWs;
-      });
-
-      // Second call - should use cached function, not reload
-      const result2 = await provider.callApi('Second call');
-      expect(mockImportModule).toHaveBeenCalledTimes(1); // Still only 1 call
-      expect(mockCachedFunction).toHaveBeenCalledTimes(2);
-      expect(result2.output.text).toBe('Cached result');
-    });
-
-    it('should handle errors in external function loading gracefully', async () => {
-      vi.mocked(WebSocket).mockImplementation(function () {
-        setImmediate(() => {
-          mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-          simulateSetupMessage(mockWs);
-          simulateFunctionCallMessage(mockWs, [
-            { name: 'error_function', args: { test: 'data' }, id: 'function-call-error-1' },
-          ]);
-          simulateTextMessage(mockWs, 'Function failed gracefully');
-          simulateCompletionMessage(mockWs);
-        });
-        return mockWs;
-      });
-
-      // Mock import module to throw an error
-      mockImportModule.mockRejectedValue(new Error('Module not found'));
-
-      provider = new GoogleLiveProvider('gemini-2.0-flash-exp', {
-        config: {
-          generationConfig: { response_modalities: ['text'] },
-          timeoutMs: 500,
-          apiKey: 'test-api-key',
-          tools: [
-            {
-              functionDeclarations: [
-                {
-                  name: 'error_function',
-                  description: 'A function that errors during loading',
-                  parameters: {
-                    type: 'OBJECT',
-                    properties: { test: { type: 'STRING' } },
-                  },
-                },
-              ],
-            },
-          ],
-          functionToolCallbacks: {
-            error_function: 'file://nonexistent/module.js:errorFunction',
-          },
-        },
-      });
-
-      const response = await provider.callApi('Call error function');
-
+      ws.respond(toolCall(call), text('Done.'), turnComplete);
+      await provider.callApi('Find it');
       expect(mockImportModule).toHaveBeenCalledWith(
-        path.resolve('/test/base/path', 'nonexistent/module.js'),
-        'errorFunction',
+        path.resolve('C:/', 'C:/test/callbacks.js'),
+        'lookup',
       );
-      // Should continue with normal flow despite error
-      expect(response.output.text).toBe('Function failed gracefully');
+      expect(external).toHaveBeenCalledWith('{"q":"here"}');
     });
 
-    it('should handle mixed inline and external function callbacks', async () => {
-      vi.mocked(WebSocket).mockImplementation(function () {
-        setImmediate(() => {
-          mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-          simulateSetupMessage(mockWs);
-          simulateFunctionCallMessage(mockWs, [
-            { name: 'inline_function', args: { inline: 'test' }, id: 'function-call-inline-1' },
-            {
-              name: 'external_function',
-              args: { external: 'test' },
-              id: 'function-call-external-1',
-            },
-          ]);
-          simulateTextMessage(mockWs, 'Mixed functions completed');
-          simulateCompletionMessage(mockWs);
-        });
-        return mockWs;
+    it('replies to both a missing module and a failing callback before completing the turn', async () => {
+      const server = await startLiveServer();
+      const failed = { id: '2', name: 'fail', args: {} };
+      const error = vi.fn(() => {
+        throw new Error('Unavailable');
       });
-
-      const mockInlineFunction = vi.fn().mockResolvedValue('Inline result');
-      const mockExternalFunction = vi.fn().mockResolvedValue('External result');
-      mockImportModule.mockResolvedValue(mockExternalFunction);
-
-      provider = new GoogleLiveProvider('gemini-2.0-flash-exp', {
-        config: {
-          generationConfig: { response_modalities: ['text'] },
-          timeoutMs: 500,
-          apiKey: 'test-api-key',
-          tools: [
-            {
-              functionDeclarations: [
-                {
-                  name: 'inline_function',
-                  description: 'An inline function',
-                  parameters: {
-                    type: 'OBJECT',
-                    properties: { inline: { type: 'STRING' } },
-                  },
-                },
-                {
-                  name: 'external_function',
-                  description: 'An external function',
-                  parameters: {
-                    type: 'OBJECT',
-                    properties: { external: { type: 'STRING' } },
-                  },
-                },
-              ],
-            },
-          ],
-          functionToolCallbacks: {
-            inline_function: mockInlineFunction,
-            external_function: 'file://mixed/callbacks.js:externalFunc',
-          },
-        },
+      const sent = server.respond([toolCall(call, failed)], [], [text('Try again.'), turnComplete]);
+      const response = await legacyProvider({
+        timeoutMs: 2000,
+        functionToolCallbacks: { lookup: 'file://missing-callback.mjs:lookup', fail: error },
+      }).callApi('Find it');
+      expect(error).toHaveBeenCalledOnce();
+      expect(toolReplies(sent)).toEqual([
+        { id: '1', name: 'lookup', response: { error: expect.stringContaining('lookup') } },
+        { id: '2', name: 'fail', response: { error: expect.stringContaining('fail') } },
+      ]);
+      expect(response.output).toEqual({
+        text: 'Try again.',
+        toolCall: { functionCalls: [call, failed] },
       });
-
-      const response = await provider.callApi('Test mixed callbacks');
-
-      expect(mockInlineFunction).toHaveBeenCalledWith('{"inline":"test"}');
-      expect(mockImportModule).toHaveBeenCalledWith(
-        path.resolve('/test/base/path', 'mixed/callbacks.js'),
-        'externalFunc',
-      );
-      expect(mockExternalFunction).toHaveBeenCalledWith('{"external":"test"}');
-      expect(response.output.text).toBe('Mixed functions completed');
-    });
-  });
-
-  describe('fetchJson', () => {
-    it('should successfully fetch and parse JSON', async () => {
-      const mockData = { success: true, data: 'test data' };
-      mockFetchWithProxy.mockResolvedValue({
-        ok: true,
-        json: vi.fn().mockResolvedValue(mockData),
-      } as any);
-
-      const result = await fetchJson('https://example.com/api');
-
-      expect(mockFetchWithProxy).toHaveBeenCalledWith('https://example.com/api', undefined);
-      expect(result).toEqual(mockData);
-    });
-
-    it('should pass options to fetchWithProxy', async () => {
-      const mockData = { result: 'success' };
-      const options = {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ test: 'data' }),
-      };
-
-      mockFetchWithProxy.mockResolvedValue({
-        ok: true,
-        json: vi.fn().mockResolvedValue(mockData),
-      } as any);
-
-      const result = await fetchJson('https://example.com/api', options);
-
-      expect(mockFetchWithProxy).toHaveBeenCalledWith('https://example.com/api', options);
-      expect(result).toEqual(mockData);
-    });
-
-    it('should throw error when response is not ok', async () => {
-      mockFetchWithProxy.mockResolvedValue({
-        ok: false,
-        status: 404,
-        json: vi.fn(),
-      } as any);
-
-      await expect(fetchJson('https://example.com/api')).rejects.toThrow(
-        'HTTP error - status: 404',
-      );
-    });
-
-    it('should throw error with status 500', async () => {
-      mockFetchWithProxy.mockResolvedValue({
-        ok: false,
-        status: 500,
-        json: vi.fn(),
-      } as any);
-
-      await expect(fetchJson('https://example.com/api')).rejects.toThrow(
-        'HTTP error - status: 500',
-      );
-    });
-
-    it('should propagate network errors', async () => {
-      const networkError = new Error('Network failure');
-      mockFetchWithProxy.mockRejectedValue(networkError);
-
-      await expect(fetchJson('https://example.com/api')).rejects.toThrow('Network failure');
-    });
-  });
-
-  describe('tryGetThenPost', () => {
-    it('should successfully fetch with GET when no data provided', async () => {
-      const mockData = { result: 'success' };
-      mockFetchWithProxy.mockResolvedValue({
-        ok: true,
-        json: vi.fn().mockResolvedValue(mockData),
-      } as any);
-
-      const result = await tryGetThenPost('https://example.com/api');
-
-      expect(mockFetchWithProxy).toHaveBeenCalledTimes(1);
-      expect(mockFetchWithProxy).toHaveBeenCalledWith('https://example.com/api', undefined);
-      expect(result).toEqual(mockData);
-    });
-
-    it('should successfully fetch with GET when data is provided as object', async () => {
-      const mockData = { result: 'success' };
-      const data = { param1: 'value1', param2: 'value2' };
-      mockFetchWithProxy.mockResolvedValue({
-        ok: true,
-        json: vi.fn().mockResolvedValue(mockData),
-      } as any);
-
-      const result = await tryGetThenPost('https://example.com/api', data);
-
-      expect(mockFetchWithProxy).toHaveBeenCalledTimes(1);
-      expect(mockFetchWithProxy).toHaveBeenCalledWith(
-        'https://example.com/api?param1=value1&param2=value2',
-        undefined,
-      );
-      expect(result).toEqual(mockData);
-    });
-
-    it('should successfully fetch with GET when data is provided as string', async () => {
-      const mockData = { result: 'success' };
-      const data = '{"param1":"value1","param2":"value2"}';
-      mockFetchWithProxy.mockResolvedValue({
-        ok: true,
-        json: vi.fn().mockResolvedValue(mockData),
-      } as any);
-
-      const result = await tryGetThenPost('https://example.com/api', data);
-
-      expect(mockFetchWithProxy).toHaveBeenCalledTimes(1);
-      expect(mockFetchWithProxy).toHaveBeenCalledWith(
-        'https://example.com/api?param1=value1&param2=value2',
-        undefined,
-      );
-      expect(result).toEqual(mockData);
-    });
-
-    it('should fallback to POST when GET fails', async () => {
-      const mockData = { result: 'success via POST' };
-      const data = { param1: 'value1' };
-
-      // First call (GET) fails
-      mockFetchWithProxy
-        .mockRejectedValueOnce(new Error('GET failed'))
-        // Second call (POST) succeeds
-        .mockResolvedValueOnce({
-          ok: true,
-          json: vi.fn().mockResolvedValue(mockData),
-        } as any);
-
-      const result = await tryGetThenPost('https://example.com/api', data);
-
-      expect(mockFetchWithProxy).toHaveBeenCalledTimes(2);
-      // First call with GET
-      expect(mockFetchWithProxy).toHaveBeenNthCalledWith(
-        1,
-        'https://example.com/api?param1=value1',
-        undefined,
-      );
-      // Second call with POST
-      expect(mockFetchWithProxy).toHaveBeenNthCalledWith(2, 'https://example.com/api', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(data),
-      });
-      expect(result).toEqual(mockData);
-    });
-
-    it('should fallback to POST when GET returns non-ok response', async () => {
-      const mockData = { result: 'success via POST' };
-      const data = { param1: 'value1' };
-
-      // First call (GET) returns 404
-      mockFetchWithProxy
-        .mockResolvedValueOnce({
-          ok: false,
-          status: 404,
-          json: vi.fn(),
-        } as any)
-        // Second call (POST) succeeds
-        .mockResolvedValueOnce({
-          ok: true,
-          json: vi.fn().mockResolvedValue(mockData),
-        } as any);
-
-      const result = await tryGetThenPost('https://example.com/api', data);
-
-      expect(mockFetchWithProxy).toHaveBeenCalledTimes(2);
-      expect(mockFetchWithProxy).toHaveBeenNthCalledWith(2, 'https://example.com/api', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(data),
-      });
-      expect(result).toEqual(mockData);
-    });
-
-    it('should handle POST with string data', async () => {
-      const mockData = { result: 'success' };
-      const data = '{"param1":"value1"}';
-
-      mockFetchWithProxy.mockRejectedValueOnce(new Error('GET failed')).mockResolvedValueOnce({
-        ok: true,
-        json: vi.fn().mockResolvedValue(mockData),
-      } as any);
-
-      const result = await tryGetThenPost('https://example.com/api', data);
-
-      expect(mockFetchWithProxy).toHaveBeenNthCalledWith(2, 'https://example.com/api', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: data,
-      });
-      expect(result).toEqual(mockData);
-    });
-
-    it('should handle POST with no data', async () => {
-      const mockData = { result: 'success' };
-
-      mockFetchWithProxy.mockRejectedValueOnce(new Error('GET failed')).mockResolvedValueOnce({
-        ok: true,
-        json: vi.fn().mockResolvedValue(mockData),
-      } as any);
-
-      const result = await tryGetThenPost('https://example.com/api');
-
-      expect(mockFetchWithProxy).toHaveBeenNthCalledWith(2, 'https://example.com/api', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: null,
-      });
-      expect(result).toEqual(mockData);
-    });
-
-    it('should handle complex query parameters in GET', async () => {
-      const mockData = { result: 'success' };
-      const data = {
-        param1: 'value with spaces',
-        param2: 123,
-        param3: true,
-        param4: 'special&chars=test',
-      };
-      mockFetchWithProxy.mockResolvedValue({
-        ok: true,
-        json: vi.fn().mockResolvedValue(mockData),
-      } as any);
-
-      const result = await tryGetThenPost('https://example.com/api', data);
-
-      expect(mockFetchWithProxy).toHaveBeenCalledTimes(1);
-      const calledUrl = mockFetchWithProxy.mock.calls[0][0] as string;
-      expect(calledUrl).toContain('param1=value+with+spaces');
-      expect(calledUrl).toContain('param2=123');
-      expect(calledUrl).toContain('param3=true');
-      expect(result).toEqual(mockData);
-    });
-
-    it('should throw error when both GET and POST fail', async () => {
-      const data = { param1: 'value1' };
-
-      mockFetchWithProxy
-        .mockRejectedValueOnce(new Error('GET failed'))
-        .mockRejectedValueOnce(new Error('POST failed'));
-
-      await expect(tryGetThenPost('https://example.com/api', data)).rejects.toThrow('POST failed');
-      expect(mockFetchWithProxy).toHaveBeenCalledTimes(2);
     });
   });
 });

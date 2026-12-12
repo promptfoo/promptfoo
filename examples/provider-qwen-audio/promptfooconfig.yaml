@@ -1,0 +1,18 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Compare Qwen Audio speech recognition modes
+
+prompts:
+  - '{{audio}}'
+
+providers:
+  - id: file://qwen-audio.mjs
+    config: { model: qwen-audio-3.1-asr-flash }
+  - id: file://qwen-audio.mjs
+    config: { model: qwen-audio-3.1-asr-flash-filetrans }
+
+tests:
+  - vars:
+      audio: https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/en/audios/6a4b3c2d1e0f9092.wav
+    assert:
+      - type: icontains-all
+        value: [quarterly project report, before Friday]
