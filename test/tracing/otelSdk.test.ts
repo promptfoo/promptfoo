@@ -6,6 +6,7 @@ import { context, DiagLogLevel, diag, propagation, trace } from '@opentelemetry/
 import { ExportResultCode } from '@opentelemetry/core';
 import { TracerProvider } from '@opentelemetry/sdk-trace';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import logger from '../../src/logger';
 import { LocalSpanExporter } from '../../src/tracing/localSpanExporter';
 import {
   flushOtel,
@@ -90,6 +91,7 @@ it('flushes the registered local provider through repeat initialization and shut
 it.each([true, false])(
   'sends OTLP to the configured endpoint with localExport=%s',
   async (localExport) => {
+    const debug = vi.spyOn(logger, 'debug');
     const requests: { url?: string; body: string }[] = [];
     const server = createServer(async (req, res) => {
       let body = '';
@@ -108,6 +110,8 @@ it.each([true, false])(
         localExport,
         endpoint: `http://127.0.0.1:${port}/custom/traces`,
       });
+      expect(JSON.stringify(debug.mock.calls)).not.toContain('/custom/traces');
+      expect(JSON.stringify(debug.mock.calls)).toContain('otlpExport');
       const span = trace.getTracer('test').startSpan('lookup');
       span.end();
       await flushOtel();
