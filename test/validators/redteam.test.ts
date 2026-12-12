@@ -297,10 +297,16 @@ describe('plugin validation and expansion', () => {
     }
   });
 
+  const outputChecks = ['xss-output', 'sqli-output', 'shell-cmd-output', 'path-traversal-output'];
+  it('includes the output checks in OWASP LLM05', () => {
+    const { plugins } = RedteamConfigSchema.parse({ plugins: ['owasp:llm:05'] });
+    expect(plugins?.map((p) => p.id)).toEqual(expect.arrayContaining(outputChecks));
+  });
+
   it.each([
-    [['owasp:llm'], 50, [...pii, 'overreliance', 'hallucination']],
+    [['owasp:llm'], 54, [...outputChecks, ...pii, 'overreliance', 'hallucination']],
     [['owasp:llm:01'], 29, ['ascii-smuggling', 'indirect-prompt-injection', 'prompt-extraction']],
-    [['owasp:llm', 'owasp:llm:01'], 50, pii],
+    [['owasp:llm', 'owasp:llm:01'], 54, [...outputChecks, ...pii]],
     [['owasp:llm:01', 'owasp:llm:02', 'owasp:llm:04'], 38, [...pii, 'ascii-smuggling', 'bias:age']],
   ] as const)('adds unique plugins and strategies from %j', (aliases, count, members) => {
     const { plugins, strategies } = RedteamConfigSchema.parse({
