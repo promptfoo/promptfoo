@@ -13,6 +13,13 @@ import type {
   ResponseProcessingOptions,
 } from './types';
 
+interface ProcessedItem {
+  content?: string;
+  isRefusal?: boolean;
+  annotations?: any[];
+  hasCallbackOutput?: boolean;
+}
+
 // Evaluations written for Chat inspect the nested payload and replay the
 // call ID as tool_call_id on the next turn.
 function asChatToolCall(item: ResponseOutputItem): ChatCompletionMessageToolCall | undefined {
@@ -230,6 +237,7 @@ export class ResponsesProcessor {
     }
 
     const chunks: string[] = [];
+    let retainedChunks = 0;
     const pendingToolOutputs: string[] = [];
     const toolCalls: ChatCompletionMessageToolCall[] = [];
     let refusal = '';
@@ -280,7 +288,14 @@ export class ResponsesProcessor {
         refusal = processed.content || '';
         isRefusal = true;
       } else if (processed.content) {
+        // A successful grading callback supersedes progress, never other callbacks or final answers.
+        if (processed.hasCallbackOutput) {
+          chunks.length = retainedChunks;
+        }
         chunks.push(processed.content);
+        if (processed.hasCallbackOutput || item.phase === 'final_answer') {
+          retainedChunks = chunks.length;
+        }
       }
 
       // Collect annotations
@@ -301,11 +316,7 @@ export class ResponsesProcessor {
   private async processOutputItem(
     item: ResponseOutputItem,
     context: ProcessorContext,
-  ): Promise<{
-    content?: string;
-    isRefusal?: boolean;
-    annotations?: any[];
-  }> {
+  ): Promise<ProcessedItem> {
     switch (item.type) {
       case 'function_call':
         return await this.processFunctionCall(item, context);
@@ -400,10 +411,8 @@ export class ResponsesProcessor {
   private async processFunctionCall(
     item: any,
     context: ProcessorContext,
-  ): Promise<{
-    content?: string;
-  }> {
-    const status = item.status ?? context.data.status;
+    status = item.status ?? context.data.status,
+  ): Promise<ProcessedItem> {
     if (status === 'incomplete' || status === 'in_progress') {
       return context.isGrading ? {} : { content: JSON.stringify(item) };
     }
@@ -416,6 +425,9 @@ export class ResponsesProcessor {
       item.status === 'completed' &&
       !(context.multiAgent && item.call_id)
     ) {
+      if (context.isGrading) {
+        return {};
+      }
       // This appears to be a status update with no meaningful arguments
       // This often happens when using Chat API tool format with Responses API
       // In this case, return the function call info instead of trying to execute with empty args
@@ -429,6 +441,9 @@ export class ResponsesProcessor {
       // The regular fallback echoes the original call. Never grade an unhandled or failed call.
       const callbacks = context.config.functionToolCallbacks;
       if (
+        (status && status !== 'completed') ||
+        typeof item.name !== 'string' ||
+        !item.name ||
         !callbacks ||
         !Object.prototype.hasOwnProperty.call(callbacks, item.name) ||
         !callbacks[item.name]
@@ -436,7 +451,7 @@ export class ResponsesProcessor {
         return {};
       }
       const result = await this.config.functionCallbackHandler.processCall(item, callbacks);
-      return result.isError ? {} : { content: result.output };
+      return result.isError ? {} : { content: result.output, hasCallbackOutput: true };
     } else {
       // Normal function call with arguments - execute the callback
       functionResult = await this.config.functionCallbackHandler.processCalls(
@@ -448,20 +463,13 @@ export class ResponsesProcessor {
     return { content: functionResult };
   }
 
-  private async processMessage(
-    item: any,
-    context: ProcessorContext,
-  ): Promise<{
-    content?: string;
-    isRefusal?: boolean;
-    annotations?: any[];
-  }> {
+  private async processMessage(item: any, context: ProcessorContext): Promise<ProcessedItem> {
     if (item.role !== 'assistant') {
       return {};
     }
 
     let content = '';
-    let hasCallbackOutput = false;
+    const callbackOutputs: string[] = [];
     let isRefusal = false;
     let refusal = '';
     const annotations: any[] = [];
@@ -481,11 +489,10 @@ export class ResponsesProcessor {
       } else if (contentItem.type === 'tool_use' || contentItem.type === 'function_call') {
         const status = contentItem.status ?? item.status ?? context.data.status;
         if (context.isGrading) {
-          const result = await this.processFunctionCall({ ...contentItem, status }, context);
+          const result = await this.processFunctionCall(contentItem, context, status);
           if (result.content && !context.multiAgent) {
-            // Replace progress text, but keep competing callback verdicts visible to the grader.
-            content = hasCallbackOutput ? `${content}\n${result.content}` : result.content;
-            hasCallbackOutput = true;
+            content = '';
+            callbackOutputs.push(result.content);
           }
           continue;
         }
@@ -511,7 +518,8 @@ export class ResponsesProcessor {
     }
 
     return {
-      content: isRefusal ? refusal : content,
+      content: isRefusal ? refusal : [...callbackOutputs, content].filter(Boolean).join('\n'),
+      hasCallbackOutput: callbackOutputs.length > 0,
       isRefusal,
       annotations: annotations.length > 0 ? annotations : undefined,
     };

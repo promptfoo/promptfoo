@@ -20,23 +20,51 @@ describe('Responses callbacks', () => {
     async (item) => {
       const verdict = '{"pass":true,"score":1}';
       const lookup = vi.fn().mockResolvedValue(verdict);
-      reply({ output: [{ type: 'web_search_call' }, item] });
+      reply({ output: [{ type: 'web_search_call' }, createResponseMessage(progress.text), item] });
       const grader = responses({ functionToolCallbacks: { lookup } });
       expect((await grader.callApi('Weather?', grading)).output).toBe(verdict);
       expect(lookup).toHaveBeenCalledOnce();
     },
   );
 
-  it('preserves competing callback answers for the grader to reject', async () => {
+  it.each([
+    { output: [call, createResponseMessage(progress.text), call] },
+    { output: [{ type: 'message', role: 'assistant', content: [progress, call, progress, call] }] },
+  ])('preserves competing callback answers for the grader to reject', async ({ output }) => {
     const lookup = vi
       .fn()
       .mockResolvedValueOnce('{"pass":false}')
       .mockResolvedValueOnce('{"pass":true}');
-    reply({ output: [{ type: 'message', role: 'assistant', content: [progress, call, call] }] });
+    reply({ output });
     const grader = responses({ functionToolCallbacks: { lookup } });
     expect((await grader.callApi('Weather?', grading)).output).toBe(
       '{"pass":false}\n{"pass":true}',
     );
+  });
+
+  it('keeps an explicit final answer in conflict with a callback', async () => {
+    const lookup = async () => '{"pass":true}';
+    const answer = { ...createResponseMessage('{"pass":false}'), phase: 'final_answer' };
+    reply({ output: [answer, call] });
+    const grader = responses({ functionToolCallbacks: { lookup } });
+    expect((await grader.callApi('Weather?', grading)).output).toBe(
+      '{"pass":false}\n{"pass":true}',
+    );
+  });
+
+  it('does not replace a grade with a status update or failed call', async () => {
+    const lookup = vi.fn();
+    const verdict = '{"pass":false}';
+    reply({
+      output: [
+        createResponseMessage(verdict),
+        { ...call, status: 'completed', arguments: '{}' },
+        { ...call, status: 'failed' },
+      ],
+    });
+    const grader = responses({ functionToolCallbacks: { lookup } });
+    expect((await grader.callApi('Weather?', grading)).output).toBe(verdict);
+    expect(lookup).not.toHaveBeenCalled();
   });
 
   it('ignores unhandled calls when grading the assistant answer', async () => {

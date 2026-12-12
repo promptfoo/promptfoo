@@ -27,6 +27,7 @@ it.each([
   },
   { output: '{"example":"(A)"}\n(B) More detail.', pass: true, score: 0.9, reason: 'More detail.' },
   { output: '(D) contradiction', pass: false, score: 0, reason: 'contradiction' },
+  { output: '  b) More detail.', pass: true, score: 0.9, reason: 'More detail.' },
   {
     output: 'analysis: {"category":" b ","reason":"more details"}',
     pass: true,
@@ -82,6 +83,10 @@ it.each([
   '{"category":"Z","reason":"(A)"}',
   '{"category":null,"reason":"(A)"}',
   '{"reason":"(A)"}',
+  'Evidence: {"example":"(D)"}\nThe answer is incorrect. The candidate wrote "(A)".',
+  'The candidate wrote:\n(A) Partial agreement.',
+  '(A) Partial agreement.\n(D) Contradiction.',
+  '(D) Contradiction.\n(A) Partial agreement.',
   '{"category":,"reason":"(A)"}',
   '{"category":"D"} {"category":null,"reason":"(A)"}',
   '{"category":"A"} {"category":"D"}',
