@@ -46,27 +46,34 @@ function end(process: FixtureChild, code: number | null = 0, signal: NodeJS.Sign
   process.emit('close', code, signal);
 }
 
-function records(state = 'passed', test = 'uses the actual executable with noisy output') {
-  for (const phase of ['ready', 'body-end', 'close-end', 'test-result']) {
-    root.stdout.write(
-      JSON.stringify({
-        opencodeLauncher: phase,
-        module: 'test/providers/opencodeLauncher.test.ts',
-        test,
-        state,
-      }) + '\n',
+function records(
+  state = 'passed',
+  test = 'uses the actual executable with noisy output',
+  writeProof = true,
+) {
+  if (writeProof) {
+    const journal = createNoisyJournal(directory);
+    for (const phase of ['ready', 'body-end', 'close-end']) {
+      journal(phase);
+    }
+    fs.writeFileSync(
+      path.join(directory, 'scenario-complete.json'),
+      JSON.stringify({ fixtureClosed: true }),
     );
   }
+  root.stdout.write(
+    JSON.stringify({
+      opencodeLauncher: 'test-result',
+      module: 'test/providers/opencodeLauncher.test.ts',
+      test,
+      state,
+    }) + '\n',
+  );
 }
 
-beforeEach(() => {
-  // All native process boundaries are mocked; individual Windows cases opt in below.
-  Object.defineProperty(process, 'platform', { ...platform, value: 'linux' });
-  vi.useFakeTimers();
-  restoreEnv = mockProcessEnv({ SystemRoot: 'C:\\Windows' });
-  directory = createTempDir('opencode supervisor unit ');
-  root = child(ROOT_PID);
-  alive = new Set([ROOT_PID, ROOT_PID + 1, ROOT_PID + 2, ROOT_PID + 3]);
+function startScenario(report: (summary: string) => Promise<unknown> = async () => {}) {
+  const pending = superviseNoisyOpenCode(directory, 123, report);
+  // Emulate child-created receipts only after the supervisor starts this fresh attempt.
   for (const [name, pid] of [
     ['worker', ROOT_PID + 1],
     ['launcher', ROOT_PID + 2],
@@ -78,6 +85,17 @@ beforeEach(() => {
     path.join(directory, 'probe.json'),
     JSON.stringify({ stdout: 4194304, stderr: 4194304 }),
   );
+  return pending;
+}
+
+beforeEach(() => {
+  // All native process boundaries are mocked; individual Windows cases opt in below.
+  Object.defineProperty(process, 'platform', { ...platform, value: 'linux' });
+  vi.useFakeTimers();
+  restoreEnv = mockProcessEnv({ SystemRoot: 'C:\\Windows' });
+  directory = createTempDir('opencode supervisor unit ');
+  root = child(ROOT_PID);
+  alive = new Set([ROOT_PID, ROOT_PID + 1, ROOT_PID + 2, ROOT_PID + 3]);
   spawn.mockReset().mockReturnValue(root as unknown as ChildProcess);
   vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
     if (pid < 0) {
@@ -106,7 +124,7 @@ afterEach(() => {
 
 it('requires the exact case, completed body/cleanup and no remaining owned identities', async () => {
   const report = vi.fn(async (_summary: string) => {});
-  const pending = superviseNoisyOpenCode(directory, 123, report);
+  const pending = startScenario(report);
   records();
   alive.clear();
   end(root);
@@ -130,13 +148,14 @@ it('requires the exact case, completed body/cleanup and no remaining owned ident
     completed: true,
     cleanupConfirmed: true,
     selectedPassed: true,
+    fixtureClosed: true,
     remaining: [],
     exitCode: 0,
   });
 });
 
 it.each(['no result', 'wrong case', 'failed result'])('rejects exit zero with %s', async (mode) => {
-  const pending = superviseNoisyOpenCode(directory, 123, async () => {});
+  const pending = startScenario();
   const rejection = expect(pending).rejects.toThrow('selectedPassed=false');
   if (mode === 'wrong case') {
     records('passed', 'unrelated');
@@ -152,8 +171,9 @@ it.each(['no result', 'wrong case', 'failed result'])('rejects exit zero with %s
 it('fails a deadline even when POSIX group cleanup succeeds, without signalling receipt PIDs', async () => {
   Object.defineProperty(process, 'platform', { ...platform, value: 'linux' });
   const report = vi.fn(async (_summary: string) => {});
-  const pending = superviseNoisyOpenCode(directory, 123, report);
+  const pending = startScenario(report);
   const rejection = expect(pending).rejects.toThrow('completed=false');
+  createNoisyJournal(directory)('ready');
   root.stdout.write(
     JSON.stringify({
       opencodeLauncher: 'ready',
@@ -195,7 +215,7 @@ it('uses only the trusted Windows utility and never counts its forced terminatio
       return query;
     });
   const report = vi.fn(async (_summary: string) => {});
-  const pending = superviseNoisyOpenCode(directory, 123, report);
+  const pending = startScenario(report);
   const rejection = expect(pending).rejects.toThrow('cleanup=false');
   await vi.advanceTimersByTimeAsync(27_000);
   await rejection;
@@ -221,7 +241,7 @@ it('uses only the trusted Windows utility and never counts its forced terminatio
 
 it('reports early Windows root exit with live receipt PIDs without signalling those PIDs', async () => {
   Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
-  const pending = superviseNoisyOpenCode(directory, 123, async () => {});
+  const pending = startScenario();
   const rejection = expect(pending).rejects.toThrow('cleanup=false');
   end(root, 1);
   await vi.advanceTimersByTimeAsync(7000);
@@ -233,20 +253,106 @@ it('reports early Windows root exit with live receipt PIDs without signalling th
 });
 
 it('rejects incomplete byte proof even after successful test completion', async () => {
+  const pending = startScenario();
+  const rejection = expect(pending).rejects.toThrow('OpenCode noisy scenario failed');
   fs.writeFileSync(
     path.join(directory, 'probe.json'),
     JSON.stringify({ stdout: 4194304, stderr: 65536 }),
   );
-  const pending = superviseNoisyOpenCode(directory, 123, async () => {});
-  const rejection = expect(pending).rejects.toThrow('OpenCode noisy scenario failed');
   records();
   alive.clear();
   end(root);
   await rejection;
 });
 
+it.each([
+  ['missing', undefined],
+  ['false', '{"fixtureClosed":false}'],
+  ['truthy string', '{"fixtureClosed":"true"}'],
+  ['array', '[{"fixtureClosed":true}]'],
+  ['null', 'null'],
+  ['malformed', '{'],
+])('rejects a %s post-close completion receipt', async (_name, receipt) => {
+  const report = vi.fn(async (_summary: string) => {});
+  const pending = startScenario(report);
+  const rejection = expect(pending).rejects.toThrow('OpenCode noisy scenario failed');
+  const journal = createNoisyJournal(directory);
+  journal('body-end');
+  journal('close-end');
+  if (receipt !== undefined) {
+    fs.writeFileSync(path.join(directory, 'scenario-complete.json'), receipt);
+  }
+  records('passed', undefined, false);
+  alive.clear();
+  end(root);
+  await rejection;
+  expect(JSON.parse(report.mock.calls[0][0])).toMatchObject({
+    completed: true,
+    cleanupConfirmed: true,
+    selectedPassed: true,
+    fixtureClosed: false,
+    stdoutBytes: 4194304,
+    stderrBytes: 4194304,
+  });
+});
+
+it.each([
+  'worker.pid',
+  'launcher.pid',
+  'fixture.pid',
+  'probe.json',
+  'scenario-complete.json',
+  'worker-phases.jsonl',
+  'supervisor.json',
+])('rejects a prior attempt %s before spawning another child', async (file) => {
+  fs.writeFileSync(path.join(directory, file), '{"fixtureClosed":true}');
+  await expect(superviseNoisyOpenCode(directory, 123, async () => {})).rejects.toThrow(
+    'fresh attempt directory',
+  );
+  expect(spawn).not.toHaveBeenCalled();
+});
+
+it.each(['missing', 'invalid'])(
+  'rejects a %s journal despite successful stdout phase events and completion receipt',
+  async (mode) => {
+    const report = vi.fn(async (_summary: string) => {});
+    const pending = startScenario(report);
+    const rejection = expect(pending).rejects.toThrow('OpenCode noisy scenario failed');
+    fs.writeFileSync(
+      path.join(directory, 'scenario-complete.json'),
+      JSON.stringify({ fixtureClosed: true }),
+    );
+    if (mode === 'invalid') {
+      fs.writeFileSync(
+        path.join(directory, 'worker-phases.jsonl'),
+        JSON.stringify({ stage: 'PRIVATE_PAYLOAD', elapsedMs: 1 }),
+      );
+    }
+    for (const phase of ['body-end', 'close-end']) {
+      root.stdout.write(
+        JSON.stringify({
+          opencodeLauncher: phase,
+          module: 'test/providers/opencodeLauncher.test.ts',
+          test: 'uses the actual executable with noisy output',
+        }) + '\n',
+      );
+    }
+    records('passed', undefined, false);
+    alive.clear();
+    end(root);
+    await rejection;
+    expect(JSON.parse(report.mock.calls[0][0])).toMatchObject({
+      selectedPassed: true,
+      fixtureClosed: true,
+      cleanupConfirmed: true,
+      phases: [],
+      exitCode: 0,
+    });
+  },
+);
+
 it('rejects excessive diagnostic output even when the case reports success', async () => {
-  const pending = superviseNoisyOpenCode(directory, 123, async () => {});
+  const pending = startScenario();
   const rejection = expect(pending).rejects.toThrow('OpenCode noisy scenario failed');
   root.stderr.write('x'.repeat(1024 * 1024 + 1));
   records();
@@ -266,7 +372,7 @@ it('retains POSIX cleanup uncertainty when signalling the owned group fails', as
     }
     throw Object.assign(new Error('not running'), { code: 'ESRCH' });
   });
-  const pending = superviseNoisyOpenCode(directory, 123, async () => {});
+  const pending = startScenario();
   const rejection = expect(pending).rejects.toThrow('cleanup=false');
   await vi.advanceTimersByTimeAsync(27_000);
   await rejection;
@@ -296,7 +402,7 @@ it.each([
       });
       return query;
     });
-  const pending = superviseNoisyOpenCode(directory, 123, async () => {});
+  const pending = startScenario();
   const checked =
     mode === 'unrecorded descendant'
       ? expect(pending).rejects.toThrow('cleanup=false')
@@ -313,9 +419,6 @@ it.each([
 it('retains a no-PID/no-stdio startup error as a failed diagnostic receipt', async () => {
   for (const field of ['pid', 'stdout', 'stderr']) {
     Reflect.deleteProperty(root, field);
-  }
-  for (const name of ['worker', 'launcher', 'fixture']) {
-    fs.unlinkSync(path.join(directory, `${name}.pid`));
   }
   alive.clear();
   const report = vi.fn(async (_summary: string) => {});
@@ -336,7 +439,7 @@ it('fails an unreaped supplemental diagnostic even after exact case success', as
   const query = child(ROOT_PID + 19);
   spawn.mockReturnValueOnce(root).mockReturnValueOnce(query);
   const report = vi.fn(async (_summary: string) => {});
-  const pending = superviseNoisyOpenCode(directory, 123, report);
+  const pending = startScenario(report);
   const rejection = expect(pending).rejects.toThrow('cleanup=false');
   records();
   alive.clear();
@@ -360,7 +463,7 @@ it('keeps a terminal supplemental timeout informational after all success oracle
   });
   spawn.mockReturnValueOnce(root).mockReturnValueOnce(query);
   const report = vi.fn(async (_summary: string) => {});
-  const pending = superviseNoisyOpenCode(directory, 123, report);
+  const pending = startScenario(report);
   records();
   alive.clear();
   end(root);
@@ -375,49 +478,60 @@ it('keeps a terminal supplemental timeout informational after all success oracle
   });
 });
 
-it('retains worker progress independently while an annotation acknowledgement is pending', async () => {
-  const journal = createNoisyJournal(directory);
-  let acknowledge!: () => void;
-  const blocked = (async () => {
-    journal('ready:annotation-enter');
-    await new Promise<void>((resolve) => {
-      acknowledge = resolve;
-    });
-    journal('ready:annotation-return');
-  })();
+it('retains worker progress while the actual HTTP response is pending', async () => {
   const report = vi.fn(async (_summary: string) => {});
-  const pending = superviseNoisyOpenCode(directory, 123, report);
+  const pending = startScenario(report);
   const rejection = expect(pending).rejects.toThrow('completed=false');
+  const journal = createNoisyJournal(directory);
+  let respond!: () => void;
+  const blocked = (async () => {
+    journal('ready');
+    journal('fetch:call-enter');
+    journal('fetch:call-return');
+    await new Promise<void>((resolve) => {
+      respond = resolve;
+    });
+    journal('fetch:resolved');
+  })();
   await vi.advanceTimersByTimeAsync(24_000);
   await rejection;
   expect(JSON.parse(report.mock.calls[0][0])).toMatchObject({
     atDeadline: { terminal: false, exitCode: null },
     workerJournal: {
       status: 'available',
-      entries: [{ stage: 'ready:annotation-enter', elapsedMs: expect.any(Number) }],
+      entries: [
+        { stage: 'ready', elapsedMs: expect.any(Number) },
+        { stage: 'fetch:call-enter', elapsedMs: expect.any(Number) },
+        { stage: 'fetch:call-return', elapsedMs: expect.any(Number) },
+      ],
     },
   });
-  acknowledge();
+  respond();
   await blocked;
 });
 
 it('bounds the journal and excludes arbitrary records from retained diagnostics', async () => {
+  const report = vi.fn(async (_summary: string) => {});
+  const pending = startScenario(report);
+  const rejection = expect(pending).rejects.toThrow('OpenCode noisy scenario failed');
   const journal = createNoisyJournal(directory);
   expect(() => journal('PRIVATE_PAYLOAD')).toThrow('Invalid or excessive');
   for (let i = 0; i < 64; i++) {
-    journal('ready:annotation-enter');
+    journal('ready');
   }
-  expect(() => journal('ready:annotation-enter')).toThrow('Invalid or excessive');
+  expect(() => journal('ready')).toThrow('Invalid or excessive');
   fs.writeFileSync(
     path.join(directory, 'worker-phases.jsonl'),
     JSON.stringify({ stage: 'PRIVATE_PAYLOAD', elapsedMs: 1 }),
   );
-  const report = vi.fn(async (_summary: string) => {});
-  const pending = superviseNoisyOpenCode(directory, 123, report);
-  records();
+  fs.writeFileSync(
+    path.join(directory, 'scenario-complete.json'),
+    JSON.stringify({ fixtureClosed: true }),
+  );
+  records('passed', undefined, false);
   alive.clear();
   end(root);
-  await pending;
+  await rejection;
   expect(report.mock.calls[0][0]).not.toContain('PRIVATE_PAYLOAD');
   expect(JSON.parse(report.mock.calls[0][0]).workerJournal).toEqual({
     status: 'invalid',
@@ -445,7 +559,7 @@ it('bounds observed descendants in the public summary while preserving the full 
     return query;
   });
   const report = vi.fn(async (_summary: string) => {});
-  const pending = superviseNoisyOpenCode(directory, 123, report);
+  const pending = startScenario(report);
   const rejection = expect(pending).rejects.toThrow('cleanup=false');
   records();
   alive.clear();

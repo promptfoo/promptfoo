@@ -25,7 +25,7 @@ const PHASES = new Set([
 
 const JOURNAL_LIMIT = 8192;
 const JOURNAL_STAGES = new Set([
-  ...[...PHASES].flatMap((phase) => [`${phase}:annotation-enter`, `${phase}:annotation-return`]),
+  ...PHASES,
   ...['fetch', 'body', 'close'].flatMap((phase) => [
     `${phase}:call-enter`,
     `${phase}:call-return`,
@@ -54,7 +54,10 @@ export function createNoisyJournal(directory?: string): (stage: string) => void 
   };
 }
 
-function readNoisyJournal(directory: string) {
+function readNoisyJournal(directory: string): {
+  status: 'available' | 'invalid' | 'oversized' | 'unavailable';
+  entries: { stage: string; elapsedMs: number }[];
+} {
   let fd: number | undefined;
   try {
     fd = fs.openSync(path.join(directory, 'worker-phases.jsonl'), 'r');
@@ -351,6 +354,20 @@ export async function superviseNoisyOpenCode(
   seed: number,
   report: (summary: string) => Promise<unknown>,
 ): Promise<void> {
+  // Reusing a completed or partially journaled attempt would make its evidence ambiguous.
+  for (const file of [
+    'worker.pid',
+    'launcher.pid',
+    'fixture.pid',
+    'probe.json',
+    'scenario-complete.json',
+    'worker-phases.jsonl',
+    'supervisor.json',
+  ]) {
+    if (fs.existsSync(path.join(directory, file))) {
+      throw new Error('OpenCode noisy scenario requires a fresh attempt directory');
+    }
+  }
   const started = Date.now();
   const require = createRequire(import.meta.url);
   const cli = path.join(path.dirname(require.resolve('vitest/package.json')), 'vitest.mjs');
@@ -384,11 +401,9 @@ export async function superviseNoisyOpenCode(
     spawnFailed = true;
   });
   let selectedPassed = false;
-  let lastPhase = 'starting';
   let outputBytes = 0;
   let excessiveOutput = false;
   let line = '';
-  const phases = new Set<string>();
   // Never retain arbitrary child output, which may contain environment diagnostics.
   child.stdout?.on('data', (chunk: Buffer) => {
     outputBytes += chunk.length;
@@ -405,10 +420,6 @@ export async function superviseNoisyOpenCode(
         const event = JSON.parse(current);
         if (event.module !== MODULE || event.test !== CASE) {
           continue;
-        }
-        if (PHASES.has(event.opencodeLauncher)) {
-          lastPhase = event.opencodeLauncher;
-          phases.add(lastPhase);
         }
         if (event.opencodeLauncher === 'test-result' && event.state === 'passed') {
           selectedPassed = true;
@@ -468,6 +479,24 @@ export async function superviseNoisyOpenCode(
   } catch {
     // Missing or malformed byte proof cannot pass.
   }
+  let fixtureClosed = false;
+  try {
+    const completion = JSON.parse(
+      fs.readFileSync(path.join(directory, 'scenario-complete.json'), 'utf8'),
+    );
+    fixtureClosed =
+      completion !== null &&
+      typeof completion === 'object' &&
+      !Array.isArray(completion) &&
+      completion.fixtureClosed === true;
+  } catch {
+    // This marker is written only after byte assertions and awaited fixture closure.
+  }
+  const workerJournal = readNoisyJournal(directory);
+  const phases = workerJournal.entries
+    .map(({ stage }) => stage)
+    .filter((stage) => PHASES.has(stage));
+  const lastPhase = workerJournal.entries.at(-1)?.stage ?? 'starting';
   const summary = {
     runtime: process.version,
     platform: process.platform,
@@ -479,13 +508,14 @@ export async function superviseNoisyOpenCode(
     windowsSnapshotConfirmed: ancestry ? ancestry.status === 'observed-absence' : undefined,
     windowsSnapshot: ancestry,
     atDeadline,
-    workerJournal: readNoisyJournal(directory),
+    workerJournal,
     unconfirmedUtility: cleanup.unconfirmedUtility,
     remaining,
     selectedPassed,
+    fixtureClosed,
     stdoutBytes,
     stderrBytes,
-    phases: [...phases],
+    phases,
     lastPhase,
     exitCode: child.exitCode,
     signalCode: child.signalCode,
@@ -515,10 +545,12 @@ export async function superviseNoisyOpenCode(
     excessiveOutput ||
     child.exitCode !== 0 ||
     !selectedPassed ||
+    !fixtureClosed ||
     stdoutBytes !== 4194304 ||
     stderrBytes !== 4194304 ||
-    !phases.has('body-end') ||
-    !phases.has('close-end')
+    workerJournal.status !== 'available' ||
+    !phases.includes('body-end') ||
+    !phases.includes('close-end')
   ) {
     throw new Error(
       `OpenCode noisy scenario failed: completed=${completed}, cleanup=${cleanupConfirmed}, selectedPassed=${selectedPassed}, phase=${lastPhase}, exit=${child.exitCode}`,

@@ -121,12 +121,8 @@ it.for(['split', 'noisy'])('uses the actual executable with %s output', async (m
   }
   const record = mode === 'noisy' ? process.env.OPENCODE_LAUNCHER_RECORD : undefined;
   const journal = createNoisyJournal(record);
-  const phase = async (name: string) => {
-    journal(`${name}:annotation-enter`);
-    await context.annotate(name, 'opencode-launcher-phase');
-    journal(`${name}:annotation-return`);
-  };
-  await phase('setup-start');
+  // Informational reporter RPCs must not gate this real process/HTTP scenario.
+  journal('setup-start');
   const bin = createTempDir('opencode real ');
   onTestFinished(() => removeTempDir(bin));
   createOpenCodeExecutable(bin);
@@ -139,8 +135,8 @@ it.for(['split', 'noisy'])('uses the actual executable with %s output', async (m
       return child;
     });
   }
-  await phase('setup-end');
-  await phase('launch-call');
+  journal('setup-end');
+  journal('launch-call');
   const pending = startOpenCodeServer({
     ...options,
     timeout: 15000,
@@ -151,19 +147,19 @@ it.for(['split', 'noisy'])('uses the actual executable with %s output', async (m
       ...(record ? { OPENCODE_FIXTURE_PID: path.join(record, 'fixture.pid') } : {}),
     },
   });
-  await phase('launch-return');
+  journal('launch-return');
   const server = await pending;
   onTestFinished(() => server.close());
-  await phase('ready');
-  await phase('fetch-start');
+  journal('ready');
+  journal('fetch-start');
   journal('fetch:call-enter');
   const responsePending = fetch(`${server.url}/probe`);
   journal('fetch:call-return');
   const response = await responsePending;
   journal('fetch:resolved');
-  await phase('headers');
+  journal('headers');
   expect(response.ok).toBe(true);
-  await phase('body-start');
+  journal('body-start');
   journal('body:call-enter');
   const bodyPending = response.json();
   journal('body:call-return');
@@ -175,14 +171,20 @@ it.for(['split', 'noisy'])('uses the actual executable with %s output', async (m
       fs.writeFileSync(path.join(record, 'probe.json'), JSON.stringify(body.outputBytes));
     }
   }
-  await phase('body-end');
-  await phase('close-start');
+  journal('body-end');
+  journal('close-start');
   journal('close:call-enter');
   const closing = server.close();
   journal('close:call-return');
   await closing;
   journal('close:resolved');
-  await phase('close-end');
+  journal('close-end');
+  if (record) {
+    fs.writeFileSync(
+      path.join(record, 'scenario-complete.json'),
+      JSON.stringify({ fixtureClosed: true }),
+    );
+  }
 });
 
 it.each(['never-ready', 'ignore-term'])(

@@ -86,7 +86,7 @@ describe('OpenCode launcher phase diagnostics', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('acknowledges only allowlisted phase annotations and records the actual case result', () => {
+  it('ignores phase annotations and records the actual case result', () => {
     const test = caseFixture(moduleFixture());
     reporter.onTestCaseAnnotate(test, { type: 'notice', message: 'ready' });
     reporter.onTestCaseAnnotate(test, {
@@ -97,7 +97,6 @@ describe('OpenCode launcher phase diagnostics', () => {
     reporter.onTestCaseAnnotate(test, { type: 'opencode-launcher-phase', message: 'ready' });
     reporter.onTestCaseResult(test);
     expect(lines.map((line) => JSON.parse(line))).toEqual([
-      expect.objectContaining({ opencodeLauncher: 'ready' }),
       expect.objectContaining({ opencodeLauncher: 'test-result', state: 'passed' }),
     ]);
     expect(lines.join('')).not.toContain('PRIVATE_PAYLOAD');
@@ -144,7 +143,7 @@ describe('OpenCode launcher phase diagnostics', () => {
         workerJournal: {
           status: 'available',
           entries: [
-            { stage: 'ready:annotation-return', elapsedMs: 12, secret: 'PRIVATE_PAYLOAD' },
+            { stage: 'ready', elapsedMs: 12, secret: 'PRIVATE_PAYLOAD' },
             { stage: 'PRIVATE_PAYLOAD', elapsedMs: 13 },
           ],
         },
@@ -158,14 +157,16 @@ describe('OpenCode launcher phase diagnostics', () => {
         atDeadline: { elapsedMs: 100, terminal: true, exitCode: 0, secret: 'PRIVATE_PAYLOAD' },
         stdoutBytes: 4194304,
         stderrBytes: 4194304,
+        fixtureClosed: true,
       }),
     });
     expect(JSON.parse(lines[0])).toMatchObject({
-      workerJournal: { entries: [{ stage: 'ready:annotation-return', elapsedMs: 12 }] },
+      workerJournal: { entries: [{ stage: 'ready', elapsedMs: 12 }] },
       windowsSnapshot: { status: 'timeout', utilityTerminal: true, elapsedMs: 2001 },
       atDeadline: { elapsedMs: 100, terminal: true, exitCode: 0 },
       stdoutBytes: 4194304,
       stderrBytes: 4194304,
+      fixtureClosed: true,
     });
     expect(lines[0]).not.toContain('PRIVATE_PAYLOAD');
   });

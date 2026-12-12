@@ -15,7 +15,7 @@ const PHASES = new Set([
   'close-end',
 ]);
 const JOURNAL_STAGES = new Set([
-  ...[...PHASES].flatMap((phase) => [`${phase}:annotation-enter`, `${phase}:annotation-return`]),
+  ...PHASES,
   ...['fetch', 'body', 'close'].flatMap((phase) => [
     `${phase}:call-enter`,
     `${phase}:call-return`,
@@ -177,9 +177,6 @@ export default class OpenCodeLauncherReporter implements Reporter {
     test: TestCase,
     annotation: Parameters<NonNullable<Reporter['onTestCaseAnnotate']>>[1],
   ): void {
-    if (annotation.type === 'opencode-launcher-phase' && PHASES.has(annotation.message)) {
-      this.record(test.module, annotation.message, test.fullName);
-    }
     if (annotation.type === 'opencode-launcher-supervisor' && annotation.message.length < 8192) {
       const module = test.module.relativeModuleId.replaceAll('\\', '/');
       if (this.ended || !LAUNCHER_MODULE.test(module)) {
@@ -210,6 +207,7 @@ export default class OpenCodeLauncherReporter implements Reporter {
             stderrBytes: safeInteger(summary.stderrBytes),
             unconfirmedUtility: safeInteger(summary.unconfirmedUtility),
             selectedPassed: summary.selectedPassed === true,
+            fixtureClosed: summary.fixtureClosed === true,
             phases: Array.isArray(summary.phases)
               ? summary.phases.filter(
                   (phase: unknown) => typeof phase === 'string' && PHASES.has(phase),
