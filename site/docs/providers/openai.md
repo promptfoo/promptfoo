@@ -357,6 +357,16 @@ providers:
 
 Use the model ID exactly as listed by your gateway after `openai:chat:`. `apiBaseUrl` includes the API prefix, such as `/v1`, but not `/chat/completions` or `/responses`. Promptfoo appends the endpoint path and preserves base URL query parameters.
 
+Use these values with the Chat Completions configuration above. Choose a key for the service receiving the prompt.
+
+| Model                                                                    | Provider ID                   | `apiBaseUrl`                   | `apiKeyEnvar`  |
+| ------------------------------------------------------------------------ | ----------------------------- | ------------------------------ | -------------- |
+| [Z.AI GLM](https://docs.z.ai/api-reference/llm/chat-completion)          | `openai:chat:glm-5.4`         | `https://api.z.ai/api/paas/v4` | `ZAI_API_KEY`  |
+| [StepFun Step](https://platform.stepfun.ai/docs/en/guides/models/step-5) | `openai:chat:step-5`          | `https://api.stepfun.ai/v1`    | `STEP_API_KEY` |
+| [SubQ Savant](https://docs.subq.ai/endpoints/chat-completions-api/)      | `openai:chat:subq-savant-1.4` | `https://api.subq.ai/v1`       | `SUBQ_API_KEY` |
+
+For [Recursive Flint](https://huggingface.co/RecursiveSI/flint-v1.1#getting-started) served locally by SGLang as `flint`, use `openai:chat:flint` with `apiBaseUrl: http://127.0.0.1:30000/v1`. If the server requires no key, replace `apiKeyEnvar` with `apiKeyRequired: false` and `useDefaultApiKey: false` to keep your OpenAI key off the request.
+
 For a gateway's `/completions` endpoint, use `openai:completion:<model>` with the same `apiBaseUrl`. Set `config.passthrough.logprobs: 0` to return sampled-token log probabilities for the [`perplexity` and `perplexity-score` assertions](/docs/configuration/expected-outputs/deterministic/#perplexity).
 
 The gateway settings under `providers` do not configure the grader for model-graded assertions such as `llm-rubric`. [Set the grader](/docs/configuration/expected-outputs/model-graded/#overriding-the-llm-grader) in `defaultTest.options.provider` to use a model your gateway supports:
