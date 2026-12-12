@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { runAssertion } from '../../src/assertions/index';
+import { handleFinishReason } from '../../src/assertions/finishReason';
 
-import type { Assertion } from '../../src/types/index';
+import type { Assertion, AssertionParams } from '../../src/types/index';
 
 function grade(
   type: Assertion['type'],
