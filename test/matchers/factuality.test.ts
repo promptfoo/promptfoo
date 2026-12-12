@@ -11,6 +11,12 @@ afterEach(() => {
 const tokenUsage = { total: 11, prompt: 4, completion: 7 };
 
 it.each([
+  {
+    output: '{"category":"A"} {"category":"D","reason":"final"} {"reason":"note"}',
+    pass: false,
+    score: 0,
+    reason: 'final',
+  },
   { output: '(A) partial agreement', pass: true, score: 0.8, reason: 'partial agreement' },
   { output: '(D) contradiction', pass: false, score: 0, reason: 'contradiction' },
   {
@@ -72,6 +78,17 @@ it('reports an invalid JSON category without accepting a legacy marker in the ex
     pass: false,
     score: 0,
     reason: expect.stringContaining('category value: Z'),
+    metadata: { graderError: true },
+    tokensUsed: tokenUsage,
+  });
+});
+
+it.each([null, '', 2])('rejects an invalid final category (%s)', async (category) => {
+  const output = '{"category":"D"} ' + JSON.stringify({ category, reason: '(A)' });
+  const provider = createMockProvider({ response: { output, tokenUsage } });
+  expect(await matchesFactuality('question', 'reference', 'answer', { provider })).toMatchObject({
+    pass: false,
+    score: 0,
     metadata: { graderError: true },
     tokensUsed: tokenUsage,
   });

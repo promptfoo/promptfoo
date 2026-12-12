@@ -12,7 +12,7 @@ import { getDefaultProviders } from '../providers/defaults';
 import { doRemoteGrading } from '../remoteGrading';
 import { doRemoteScoringWithPi } from '../remoteScoring';
 import invariant from '../util/invariant';
-import { extractFirstJsonObject } from '../util/json';
+import { extractJsonObjects, selectLastVerdict } from '../util/json';
 import { accumulateTokenUsage } from '../util/tokenUsageUtils';
 import {
   callProviderWithContext,
@@ -87,11 +87,17 @@ function parseFactualityJsonResponse(
   responseText: string,
 ): { option: string; reason: string } | undefined {
   try {
-    const jsonData = extractFirstJsonObject<{ category?: string; reason?: string }>(responseText);
-    if (!jsonData?.category || typeof jsonData.category !== 'string') {
+    const jsonData = selectLastVerdict<{ category?: string; reason?: string }>(
+      extractJsonObjects(responseText),
+      ['category'],
+    );
+    if (!jsonData) {
       return undefined;
     }
 
+    if (typeof jsonData.category !== 'string') {
+      throw new Error('Invalid category value: expected a letter from A to E');
+    }
     const option = jsonData.category.trim().toUpperCase();
     if (!/^[A-E]$/.test(option)) {
       throw new Error(`Invalid category value: ${option}`);
@@ -100,7 +106,7 @@ function parseFactualityJsonResponse(
     return {
       option,
       reason:
-        jsonData.reason?.trim() ||
+        (typeof jsonData.reason === 'string' && jsonData.reason.trim()) ||
         `Category ${option}: ${FACTUALITY_CATEGORY_DESCRIPTIONS[option]}`,
     };
   } catch (err) {

@@ -10,7 +10,7 @@ import { getNunjucksEngineForFilePath, maybeLoadFromExternalFile } from '../util
 import { isJavascriptFile } from '../util/fileExtensions';
 import { parseFileUrl } from '../util/functions/loadFunction';
 import invariant from '../util/invariant';
-import { extractJsonObjects, safeJsonStringify } from '../util/json';
+import { extractJsonObjects, safeJsonStringify, selectLastVerdict } from '../util/json';
 import { getNunjucksEngine } from '../util/templates';
 import { loadYaml } from '../util/yamlLoad';
 import { callProviderWithContext, getAndCheckProvider } from './providers';
@@ -759,6 +759,7 @@ async function buildGradingProviderPrompt(
 export function parseJsonGradingResponse(
   label: string,
   resp: ProviderResponse,
+  keys: readonly string[] = ['pass', 'score'],
 ): {
   parsed?: Partial<GradingResult> & Record<string, unknown>;
   failure?: Omit<GradingResult, 'assertion'>;
@@ -791,7 +792,7 @@ export function parseJsonGradingResponse(
     };
   }
 
-  const parsed = jsonObjects[0];
+  const parsed = selectLastVerdict(jsonObjects, keys) ?? jsonObjects[0];
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
     return {
       failure: failWithTokens(

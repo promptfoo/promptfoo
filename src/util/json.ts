@@ -402,6 +402,19 @@ export function extractFirstJsonObject<T>(str: string): T {
   return jsonObjects[0] as T;
 }
 
+/** Prefer the concluding verdict when a grader includes several JSON objects. */
+export function selectLastVerdict<T>(objects: unknown[], keys: readonly string[]): T | undefined {
+  return [...objects]
+    .reverse()
+    .find(
+      (object) =>
+        object !== null &&
+        typeof object === 'object' &&
+        !Array.isArray(object) &&
+        keys.some((key) => Object.prototype.hasOwnProperty.call(object, key)),
+    ) as T | undefined;
+}
+
 /**
  * Reorders the keys of an object based on a specified order, preserving any unspecified keys.
  * Symbol keys are preserved and added at the end.
