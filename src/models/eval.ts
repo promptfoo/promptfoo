@@ -31,6 +31,7 @@ import {
   type EvaluateSummaryV3,
   type EvaluateTable,
   type EvaluateTableRow,
+  type GraderCalibrationSummary,
   type Prompt,
   type RepeatStabilitySummary,
   ResultFailureReason,
@@ -40,6 +41,10 @@ import {
 import { calculateFilteredMetrics } from '../util/calculateFilteredMetrics';
 import { convertResultsToTable } from '../util/convertEvalResultsToTable';
 import { randomSequence, sha256 } from '../util/createHash';
+import {
+  calculateGraderCalibration,
+  GraderCalibrationCalculator,
+} from '../util/eval/graderCalibration';
 import { calculateRepeatStability, RepeatStabilityCalculator } from '../util/eval/repeatStability';
 import { convertTestResultsToTableRow } from '../util/exportToFile/index';
 import { isNonTransientHttpStatus, NON_TRANSIENT_HTTP_STATUSES } from '../util/fetch/errors';
@@ -1538,6 +1543,32 @@ export default class Eval {
     return calculator.getSummary();
   }
 
+  async getGraderCalibration(): Promise<GraderCalibrationSummary | undefined> {
+    if (this.useOldResults()) {
+      return calculateGraderCalibration(this.oldResults?.results ?? []);
+    }
+
+    const calculator = new GraderCalibrationCalculator();
+    // Same recovered row preference as getRepeatStability: failed writes and
+    // finalized comparisons are authoritative over stale database rows.
+    const recovered = new Map<string, EvalResult | EvaluateResult>(this.failedResults);
+    for (const [key, result] of this.failedEvalResults) {
+      recovered.set(key, result);
+    }
+    for (const [key, result] of this.finalJsonlResults) {
+      recovered.set(key, result);
+    }
+    for await (const batch of this.fetchResultsBatched()) {
+      for (const result of batch) {
+        const key = getResultIndexKey(result);
+        calculator.addResult(recovered.get(key) ?? result);
+        recovered.delete(key);
+      }
+    }
+    calculator.addResults(recovered.values());
+    return calculator.getSummary();
+  }
+
   async toEvaluateSummary(): Promise<EvaluateSummaryV3 | EvaluateSummaryV2> {
     if (this.useOldResults()) {
       invariant(this.oldResults, 'Old results not found');
@@ -1559,14 +1590,46 @@ export default class Eval {
     const prompts = this.prompts.map((p) => projectPrompt(p, stripFlags.shouldStripPromptText));
 
     const calculator = new RepeatStabilityCalculator();
+    const calibrationCalculator = new GraderCalibrationCalculator();
+    // Same recovered row preference as getGraderCalibration: a row that
+    // failed to persist lives in the recovery maps, not in this.results,
+    // so feeding the export calculator from this.results alone reports
+    // the saved rows as if they were the whole eval.
+    const recovered = new Map<string, EvalResult | EvaluateResult>(this.failedResults);
+    for (const [key, result] of this.failedEvalResults) {
+      recovered.set(key, result);
+    }
+    for (const [key, result] of this.finalJsonlResults) {
+      recovered.set(key, result);
+    }
     const results = this.results.map((result) => {
       const exported = result.toEvaluateResult(stripFlags, { forExport: true });
       // Output stripping must not turn cached grading into independent samples.
       // Keep projected labels in the summary while using the original cache evidence.
       calculator.addResult({ ...exported, gradingResult: result.gradingResult });
+      const key = getResultIndexKey(result);
+      const recoveredRow = recovered.get(key);
+      if (recoveredRow) {
+        recovered.delete(key);
+        calibrationCalculator.addResult({
+          ...asEvaluateResult(recoveredRow, stripFlags),
+          gradingResult: recoveredRow.gradingResult,
+        });
+      } else {
+        calibrationCalculator.addResult({ ...exported, gradingResult: result.gradingResult });
+      }
       return exported;
     });
+    // Rows that failed to persist have no counterpart in this.results;
+    // the accessor counts them, so the export must too.
+    for (const row of recovered.values()) {
+      calibrationCalculator.addResult({
+        ...asEvaluateResult(row, stripFlags),
+        gradingResult: row.gradingResult,
+      });
+    }
     const repeatStability = calculator.getSummary();
+    const graderCalibration = calibrationCalculator.getSummary();
 
     return {
       version: 3,
@@ -1575,6 +1638,7 @@ export default class Eval {
       results,
       stats,
       ...(repeatStability && { repeatStability }),
+      ...(graderCalibration && { graderCalibration }),
     };
   }
 

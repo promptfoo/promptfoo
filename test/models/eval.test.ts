@@ -1,6 +1,7 @@
 import { parse as parseCsv } from 'csv-parse/sync';
 import { sql } from 'drizzle-orm';
 import { beforeAll, beforeEach, describe, expect, it, onTestFinished } from 'vitest';
+import { AssertionsResult } from '../../src/assertions/assertionsResult';
 import { getDb } from '../../src/database/index';
 import { evalsTable } from '../../src/database/tables';
 import { clearUserEmail, setUserEmail } from '../../src/globalConfig/accounts';
@@ -13,6 +14,7 @@ import {
   type EvaluateResult,
   type EvaluateSummaryV2,
   type EvaluateSummaryV3,
+  type GradingResult,
   ResultFailureReason,
   type UnifiedConfig,
 } from '../../src/types/index';
@@ -124,6 +126,152 @@ describe('evaluator', () => {
       'first',
       'second',
     ]);
+  });
+
+  describe('grader calibration export', () => {
+    function classifierGradingResult(
+      expected: string,
+      classification: Record<string, number>,
+      pass = true,
+    ): GradingResult {
+      return {
+        pass,
+        score: pass ? 1 : 0,
+        reason: pass ? 'classification passed' : 'classification failed',
+        assertion: { type: 'classifier', value: expected },
+        metadata: { classification },
+      };
+    }
+
+    function classifierEvaluateResult(
+      testIdx: number,
+      expected: string,
+      classification: Record<string, number>,
+    ): EvaluateResult {
+      return createEvaluateResult({
+        testIdx,
+        gradingResult: {
+          pass: true,
+          score: 1,
+          reason: 'classification passed',
+          componentResults: [classifierGradingResult(expected, classification)],
+        },
+      });
+    }
+
+    it('computes grader calibration from in-memory classifier results', async () => {
+      const evaluation = new Eval({});
+      await evaluation.addResult(classifierEvaluateResult(0, 'cat', { cat: 0.8, dog: 0.2 }));
+      await evaluation.addResult(classifierEvaluateResult(1, 'dog', { cat: 0.6, dog: 0.4 }));
+
+      const summary = await evaluation.getGraderCalibration();
+      expect(summary?.scoredAssertions).toBe(2);
+      expect(summary?.excludedAssertions).toBe(0);
+      expect(summary?.accuracy).toBeCloseTo(0.5);
+      // Brier = (0.08 + 0.72) / 2 = 0.4.
+      expect(summary?.brierScore).toBeCloseTo(0.4);
+    });
+
+    it('exports graderCalibration on the classifier-backed summary', async () => {
+      const evaluation = new Eval({});
+      await evaluation.addResult(classifierEvaluateResult(0, 'cat', { cat: 0.8, dog: 0.2 }));
+
+      const summary = (await evaluation.toEvaluateSummary()) as EvaluateSummaryV3;
+      expect(summary.version).toBe(3);
+      expect(summary.graderCalibration?.scoredAssertions).toBe(1);
+      expect(summary.graderCalibration?.accuracy).toBeCloseTo(1);
+      expect(summary.graderCalibration?.brierScore).toBeCloseTo(0.08);
+    });
+
+    it('computes grader calibration from persisted classifier results', async () => {
+      const evaluation = await Eval.create({}, [], { id: 'calibration-persisted' });
+      await evaluation.addResult(classifierEvaluateResult(0, 'cat', { cat: 0.8, dog: 0.2 }));
+      await evaluation.addResult(classifierEvaluateResult(1, 'dog', { cat: 0.6, dog: 0.4 }));
+
+      const reloaded = await Eval.findById(evaluation.id);
+      const summary = await reloaded!.getGraderCalibration();
+      expect(summary?.scoredAssertions).toBe(2);
+      expect(summary?.accuracy).toBeCloseTo(0.5);
+      expect(summary?.brierScore).toBeCloseTo(0.4);
+
+      const exported = (await reloaded!.toEvaluateSummary()) as EvaluateSummaryV3;
+      expect(exported.graderCalibration?.scoredAssertions).toBe(2);
+      expect(await EvalResult.findManyByEvalId(evaluation.id)).toHaveLength(2);
+    });
+
+    it('exports recovered rows in the calibration summary on a persisted eval', async () => {
+      // One saved correct row plus one row that failed to persist: the
+      // accessor merges the recovery map and reports 1 / 2 accurate, so
+      // the exported summary must agree instead of reporting the saved
+      // row alone at accuracy 1.
+      const evaluation = await Eval.create({}, [], { id: 'calibration-recovered' });
+      await evaluation.addResult(classifierEvaluateResult(0, 'cat', { cat: 0.8, dog: 0.2 }));
+      evaluation.recordResultPersistenceFailure(
+        classifierEvaluateResult(1, 'dog', { cat: 0.6, dog: 0.4 }),
+      );
+
+      const accessor = await evaluation.getGraderCalibration();
+      expect(accessor?.scoredAssertions).toBe(2);
+      expect(accessor?.accuracy).toBeCloseTo(0.5);
+
+      const exported = (await evaluation.toEvaluateSummary()) as EvaluateSummaryV3;
+      expect(exported.graderCalibration?.scoredAssertions).toBe(2);
+      expect(exported.graderCalibration?.accuracy).toBeCloseTo(0.5);
+      expect(exported.graderCalibration?.brierScore).toBeCloseTo(0.4);
+    });
+
+    it('scores a classifier nested in an assert-set once after a database round-trip', async () => {
+      // The flattened copy AssertionsResult.testResult() emits next to the
+      // assert-set node is a separate JSON object after persistence, so the
+      // dedup must be content-based, not object identity.
+      const set = new AssertionsResult({
+        parentAssertionSet: {
+          index: 0,
+          assertionSet: {
+            type: 'assert-set',
+            assert: [{ type: 'classifier', value: 'cat' }],
+          },
+        },
+      });
+      set.addResult({
+        index: 0,
+        result: classifierGradingResult('cat', { cat: 0.8, dog: 0.2 }),
+      });
+      const setResult = await set.testResult();
+
+      const parent = new AssertionsResult({});
+      parent.addResult({ index: 0, result: setResult });
+      parent.addResult({
+        index: 1,
+        result: classifierGradingResult('dog', { cat: 0.6, dog: 0.4 }, false),
+      });
+      const gradingResult = await parent.testResult();
+
+      const evaluation = await Eval.create({}, [], { id: 'calibration-persisted-assert-set' });
+      await evaluation.addResult(createEvaluateResult({ testIdx: 0, gradingResult }));
+
+      const reloaded = await Eval.findById(evaluation.id);
+      const summary = await reloaded!.getGraderCalibration();
+      expect(summary?.scoredAssertions).toBe(2);
+      expect(summary?.accuracy).toBeCloseTo(0.5);
+    });
+
+    it('prefers a recovered row over the stale database row for grader calibration', async () => {
+      const evaluation = await Eval.create({}, [], { id: 'calibration-failed-persistence' });
+      const row = classifierEvaluateResult(0, 'cat', { cat: 0.8, dog: 0.2 });
+      evaluation.recordResultPersistenceFailure(row);
+      const [recovered] = await evaluation.getFailedResultsByTestIdx(row.testIdx);
+      expect(recovered.gradingResult).toBeDefined();
+      // Finalize the row with a flipped prediction: the grader now favors dog.
+      recovered.gradingResult!.componentResults = [
+        classifierGradingResult('cat', { cat: 0.2, dog: 0.8 }, false),
+      ];
+
+      const summary = await evaluation.getGraderCalibration();
+      expect(summary?.scoredAssertions).toBe(1);
+      expect(summary?.accuracy).toBeCloseTo(0);
+      expect(await EvalResult.findManyByEvalId(evaluation.id)).toEqual([]);
+    });
   });
 
   describe('saving edits to masked Azure Blob sources', () => {

@@ -260,6 +260,7 @@ describe('Choice classification', () => {
       pass: true,
       score: 0.88,
       reason: 'Classification billing has score 0.88 >= 0.5',
+      metadata: { classification: probabilities },
     });
   });
 

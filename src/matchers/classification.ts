@@ -74,6 +74,14 @@ export async function matchesClassification(
     score,
     reason: `${subject} ${score.toFixed(2)} ${pass ? '>=' : '<'} ${threshold}`,
     ...(resp.tokenUsage && { tokensUsed: normalizeMatcherTokenUsage(resp.tokenUsage) }),
-    ...(resp.cached && { metadata: { cachedResponse: true } }),
+    metadata: {
+      // Retain the provider's full distribution for each class. The grading
+      // result otherwise keeps only the expected class's score, which makes
+      // the classifier's predicted class unrecoverable from stored results,
+      // and with it any confusion matrix or calibration summary over
+      // classifier assertions (see util/eval/graderCalibration).
+      classification: resp.classification,
+      ...(resp.cached && { cachedResponse: true }),
+    },
   };
 }

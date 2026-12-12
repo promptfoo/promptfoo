@@ -382,6 +382,10 @@ export class AssertionsResult {
     };
 
     if (scoringFunction) {
+      // Snapshot the flattened entries before the scorer runs: it
+      // receives that list, and entries it adds in place are new ones,
+      // not flattened copies.
+      const flattenedEntries = new Set<GradingResult>(flattenedComponentResults);
       try {
         const scoringResult = asGradingResult(
           await scoringFunction(normalizedNamedScores, {
@@ -394,16 +398,54 @@ export class AssertionsResult {
         if (!scoringResult) {
           throw new Error('assertion scoring function must return a GradingResult');
         }
+        // A scoring function that returns its own componentResults
+        // replaces the flattened list above with a raw one that never
+        // underwent flattening, so it holds no flattened copies.
+        // Record that provenance: summaries that deduplicate flattened
+        // copies must not apply copy quotas to a raw list and discard a
+        // genuine sibling. A returned list built only from the flattened
+        // entries themselves (the same array, or a filtered copy of it)
+        // still holds those copies, so it keeps the flattened reading.
+        // A mixed list keeps the flattened entries it retained and adds
+        // new ones: record the new entries by index, so summaries apply
+        // copy quotas only to the retained flattened entries and never
+        // discard a new sibling. Identity is the only provenance signal
+        // available here: a list of clones of the flattened entries
+        // reads as raw and its copies count again.
+        const scoringComponents = scoringResult.componentResults;
+        const rawEntryIndexes = Array.isArray(scoringComponents)
+          ? scoringComponents.flatMap((component, index) =>
+              flattenedEntries.has(component) ? [] : [index],
+            )
+          : [];
+        const rawComponentList =
+          Array.isArray(scoringComponents) &&
+          scoringComponents.length > 0 &&
+          rawEntryIndexes.length === scoringComponents.length;
+        const mixedComponentList = rawEntryIndexes.length > 0 && !rawComponentList;
+        // The markers are provenance this method records, never values
+        // the scoring function supplies.
+        const {
+          componentResultsFlattened: _suppliedMarker,
+          componentResultsRawEntries: _suppliedRawEntries,
+          ...mergedMetadata
+        } = mergeScoringMetadata(this.result.metadata, scoringResult, this.result.tokensUsed) ?? {};
+        const hasProvenance = rawComponentList || mixedComponentList;
         this.result = {
           ...this.result,
           ...scoringResult,
           tokensUsed: mergeScoringTokenUsage(this.result.tokensUsed, scoringResult),
-          ...((this.result.metadata || scoringResult.metadata) && {
-            metadata: mergeScoringMetadata(
-              this.result.metadata,
-              scoringResult,
-              this.result.tokensUsed,
-            ),
+          ...((this.result.metadata || scoringResult.metadata || hasProvenance) && {
+            metadata:
+              Object.keys(mergedMetadata).length > 0 || hasProvenance
+                ? {
+                    ...mergedMetadata,
+                    ...(rawComponentList && { componentResultsFlattened: false }),
+                    ...(mixedComponentList && {
+                      componentResultsRawEntries: rawEntryIndexes,
+                    }),
+                  }
+                : undefined,
           }),
         };
       } catch (err) {

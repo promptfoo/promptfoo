@@ -591,6 +591,20 @@ describe('runAssertion', () => {
       expect(result.metadata?.renderedAssertionValue).toBeUndefined();
     });
 
+    it('stores an empty rendered classifier value and retains the original template', async () => {
+      const classification = { cat: 0.7, dog: 0.3 };
+      const provider = createMockProvider({
+        callClassificationApi: vi.fn().mockResolvedValue({ classification }),
+      });
+      const result = await runAssertion({
+        assertion: { type: 'classifier', value: '{{label}}' },
+        test: { vars: { label: '' }, options: { provider } },
+        providerResponse: { output: 'some output' },
+      });
+      expect(result.metadata).toMatchObject({ renderedAssertionValue: '', classification });
+      expect(result.assertion?.value).toBe('{{label}}');
+    });
+
     it('keeps the template and merges its rendered value into a failed script result', async () => {
       const value = '({ pass: false, score: 0, reason: "{{reason}}", metadata: { item: 3 } })';
       const result = await runAssertion({

@@ -510,6 +510,60 @@ export interface RepeatStabilitySummary {
   groups: RepeatStabilityGroup[];
 }
 
+export interface GraderCalibrationBin {
+  /** Confidence bin index: bin m holds confidences in [m / binCount, (m + 1) / binCount). */
+  index: number;
+  lower: number;
+  upper: number;
+  count: number;
+  /** Mean top label confidence of the bin's assertions; omitted when the bin is empty. */
+  meanConfidence?: number;
+  /** Fraction of the bin's assertions whose predicted class was the expected class. */
+  accuracy?: number;
+}
+
+export interface GraderCalibrationClassStats {
+  label: string;
+  /** Assertions whose expected class is this label. */
+  support: number;
+  /** Assertions whose predicted class (argmax of the retained distribution) is this label. */
+  predicted: number;
+  truePositives: number;
+  /** Omitted when the label was never predicted. */
+  precision?: number;
+  /** Omitted when the label has no support. */
+  recall?: number;
+  /** Omitted unless both precision and recall are defined and not both zero. */
+  f1?: number;
+}
+
+/**
+ * Confusion matrix and calibration summary over an eval's `classifier`
+ * assertions, computed from the distributions for each class retained in
+ * grading result metadata. Only classifier assertions with a retained
+ * distribution and a known expected class are scored; every other
+ * classifier assertion (inverse `not-classifier`, grader failure, results
+ * graded before retention, invalid distribution (a score outside [0, 1],
+ * a score that is not finite, or scores that do not sum to 1 within
+ * tolerance), no expected class) is counted in `excludedAssertions`.
+ */
+export interface GraderCalibrationSummary {
+  scoredAssertions: number;
+  excludedAssertions: number;
+  /** Sorted union of expected and predicted labels over scored assertions. */
+  labels: string[];
+  /** confusionMatrix[expected][predicted] = count, filled with zeros over `labels`. */
+  confusionMatrix: Record<string, Record<string, number>>;
+  perClass: GraderCalibrationClassStats[];
+  /** Top label accuracy over scored assertions. */
+  accuracy: number;
+  /** Mean multiclass Brier score over scored assertions (lower is better). */
+  brierScore: number;
+  /** Top label expected calibration error over 10 confidence bins of equal width. */
+  expectedCalibrationError: number;
+  bins: GraderCalibrationBin[];
+}
+
 export interface EvaluateSummaryV3 {
   version: 3;
   timestamp: string;
@@ -517,6 +571,7 @@ export interface EvaluateSummaryV3 {
   prompts: CompletedPrompt[];
   stats: EvaluateStats;
   repeatStability?: RepeatStabilitySummary;
+  graderCalibration?: GraderCalibrationSummary;
 }
 
 export interface EvaluateSummaryV2 {
@@ -592,6 +647,25 @@ export interface GradingResult {
     renderedGradingPrompt?: string;
     // True when the complete grading response was reused without running a new task.
     cachedResponse?: boolean;
+    // Full score distribution for each class returned by a classification
+    // grading provider (`classifier` assertions). Retained so stored results
+    // can feed confusion matrix and calibration summaries; without it only
+    // the expected class's score survives grading.
+    classification?: Record<string, number>;
+    // False only when a custom scoring function replaced the root
+    // component list AssertionsResult.testResult() flattened with a list
+    // of its own, so the final list never underwent flattening and holds
+    // no flattened copies. Absent means the list is the flattened one
+    // (including results stored before this marker existed).
+    componentResultsFlattened?: boolean;
+    // Indexes of root component entries a custom scoring function added
+    // to the flattened list it received, recorded by
+    // AssertionsResult.testResult() for a mixed list. Those entries are
+    // genuine evaluations, never flattened copies, so summaries must
+    // not apply copy quotas to them; the retained flattened entries
+    // keep the flattened reading. Absent on a purely flattened or
+    // purely raw list (see componentResultsFlattened).
+    componentResultsRawEntries?: number[];
     // Set by LLM-grader matchers when a transport/parse failure prevents a real
     // evaluation. Callers that support inverse semantics (e.g. `not-g-eval`)
     // must not flip such results to a pass — a grader error is not evidence
