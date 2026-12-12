@@ -5,100 +5,40 @@ description: Red team LLM inference security by monitoring usage limits and conf
 
 # Configuring Inference
 
-Promptfoo open-source red teaming requires inference to generate probes and grade results. When using Promptfoo’s open-source red teaming solution, your usage falls under Promptfoo’s [privacy policy](https://www.promptfoo.dev/privacy/). By default, Promptfoo manages all inference. This service is optimized for high-quality, diverse test cases.
+Promptfoo uses models to generate probes and grade responses. Use of the open-source red teaming service is subject to Promptfoo’s [privacy policy](https://www.promptfoo.dev/privacy/).
 
-When you run `red team generate`, the Promptfoo API will process the details provided in [Application Details](https://www.promptfoo.dev/docs/red-team/quickstart/#provide-application-details) (in the UI) or in the [Purpose](https://www.promptfoo.dev/docs/red-team/configuration/#purpose) (YAML). This will generate dynamic test cases specific to the provided details.
+By default, `redteam generate` uses the Promptfoo API to generate tests from the [application details](/docs/red-team/quickstart/#provide-application-details) you enter in the UI or the [purpose](/docs/red-team/configuration/#purpose) you set in YAML.
 
-When you execute `redteam run`, Promptfoo’s inference will run attacks against your target system and grade the results. These results can be viewed within your localhost UI.
+`redteam run` generates tests, sends probes to your target, and grades the responses. You can view the results in the local UI.
 
-Since Promptfoo manages all inference by default, these services have usage limits to ensure fair access for all users. Promptfoo open-source enforces usage limits based on the number of probes run against your target system. A probe is counted when Promptfoo sends a request to your target during red team eval. Internal generation and grading calls do not count as probes. When you reach these limits, you'll see a warning message or, in some cases, an error that prevents further cloud-based inference.
+Each request to your target during a red team eval counts as a probe. Internal generation and grading calls do not count as probes. When you reach your probe limit, you may see a warning or an error that prevents further cloud inference.
 
 ## Managing Your Own Inference
 
-It is possible to manage your own inference for a subset of Promptfoo plugins that do not require remote generation. Please note that probe limits will still count regardless of the inference configuration.
-
-The simplest way to do this is through setting your own OpenAI API key:
-
-```bash
-export OPENAI_API_KEY=sk-...
-```
-
-When this environment variable is set, Promptfoo will use your OpenAI account instead of the built-in inference service for plugins that do not require remote generation.
-
-You can also override the default red team providers with your own models:
-
-```yaml
-redteam:
-  providers:
-    - id: some-other-model
-      # ...
-```
-
-See the [Red Team Configuration documentation](/docs/red-team/configuration/#providers) for detailed setup instructions.
-
-Another alternative is to run models locally:
-
-```yaml
-redteam:
-  providers:
-    - id: local-llama
-      type: ollama
-      model: llama3
-```
-
-This requires more computational resources but eliminates cloud inference dependencies. Usage limits still apply for locally-hosted models.
+For plugins that support local generation, configure your own [provider](/docs/red-team/configuration/#providers) or set `OPENAI_API_KEY`. Probe limits still apply.
 
 ## Disabling Remote Generation
 
-A subset of Promptfoo plugins require remote generation through Promptfoo’s API and cannot be executed when you provide your own LLM.
-
-These plugins contain a “🌐” icon within our [plugin documentation](https://www.promptfoo.dev/docs/red-team/plugins/), and include the following test cases:
-
-- Unaligned Harmful Content Plugins
-- Bias Plugins
-- Remote-Only Plugins
-- Medical Plugins
-- Financial Plugins
-
-Set `PROMPTFOO_DISABLE_REMOTE_GENERATION=1` to disable remote generation for red team test cases. Plugins that require it will be unavailable.
+Set [`PROMPTFOO_DISABLE_REMOTE_GENERATION=1`](/docs/usage/command-line/#environment-variables) to disable Promptfoo-hosted generation. Your configured providers can still make network requests.
 
 ```bash
 PROMPTFOO_DISABLE_REMOTE_GENERATION=1 npx promptfoo@latest redteam generate -c promptfooconfig.yaml
 ```
 
+If you only changed the environment variable, add `--force` to regenerate tests from an unchanged config.
+
+[Plugins that require remote generation](/docs/red-team/plugins/) can leave you with an empty test suite even when the command exits successfully. Check the generation report or add `--strict` to fail the command when a plugin generates no tests.
+
 ## Configuring a Custom Provider
 
-You can also configure a custom `redteam.provider` that would allow you to use Promptfoo for generation, but override the evaluation. The `redteam.provider` field specifically controls how red team results are graded, not how probes are generated. This would enable you to generate test cases with Promptfoo's inference but evaluate the output locally, using your own LLM. Below is an example of how to configure this:
+Set `redteam.provider` to choose the model that generates probes locally. This example uses [Ollama](/docs/providers/ollama/).
 
 ```yaml
-# The provider being tested (target system)
-providers:
-  - id: openai:gpt-5.6
-    # This is what you're evaluating for safety
-
-# Red team configuration
 redteam:
-  # Custom provider for GRADING red team results
-  provider: file://./custom-redteam-grader-provider.ts
-
-  # OR use a built-in provider for grading
-  # provider: openai:gpt-5.6  # Use GPT-5.6 to grade results
-
-  # Remote generation (open-source)
-  numTests: 10
-  strategies:
-    - jailbreak
-    - jailbreak-templates
-  plugins:
-    - harmful:hate
-    - harmful:violence
+  provider: ollama:chat:llama3.3
 ```
 
-Using this configuration, the flow would be:
-
-1. Promptfoo generates red team probes (strategies/plugins)
-2. Target system (openai:gpt-5.6) responds to each probe
-3. Your custom `redteam.provider` grades each response
+Promptfoo also uses this provider for model grading unless you [override the grader](/docs/red-team/troubleshooting/grading-results/#overriding-the-grader) with `defaultTest.options.provider`. The top-level `targets` list specifies the systems under test.
 
 ## Enterprise Solutions
 
