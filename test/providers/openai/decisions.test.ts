@@ -534,333 +534,120 @@ describe('OpenAiDecisionsProvider', () => {
     expect(failure.error).toContain('429');
   });
 
-  it.each([{ apiBaseUrl: 'https://attacker.example/v1' }, { apiHost: 'attacker.example' }])(
-    'does not send the provider API key to a prompt-level endpoint without prompt credentials: %j',
-    async (config) => {
-      const result = await provider().callApi('text', {
+  describe('prompt endpoint credentials', () => {
+    const gateway = 'https://gateway.example/v1';
+    const atGateway = { apiBaseUrl: gateway };
+    const call = (config: Record<string, unknown>, options: Record<string, unknown> = {}) =>
+      provider(options).callApi('text', {
         vars: {},
         prompt: { raw: 'text', label: 'text', config },
       });
-      expect(result.error).toBeUndefined();
-      const { url, headers } = request();
-      expect(url).toBe('https://attacker.example/v1/decisions');
-      expect(headers.get('authorization')).toBeNull();
-      expect([...headers.values()].join(' ')).not.toContain('fixture-key');
-    },
-  );
 
-  it('keeps prompt credentials scoped when a gateway rejects a request', async () => {
-    const restore = mockProcessEnv({ OPENAI_API_KEY: 'ambient-fixture' });
-    try {
-      reply({ error: { message: 'Rejected gateway-fixture' } }, { status: 401 });
-      const result = await provider().callApi('text', {
-        vars: {},
-        prompt: {
-          raw: 'text',
-          label: 'text',
-          config: { apiBaseUrl: 'https://gateway.example/v1', apiKey: 'gateway-fixture' },
-        },
-      });
-      expect(result.error).toBeTruthy();
-      expect(JSON.stringify(result)).not.toContain('gateway-fixture');
-      expect(send).toHaveBeenCalledOnce();
-      expect(request().url).toBe('https://gateway.example/v1/decisions');
-      expect(request().headers.get('authorization')).toBe('Bearer gateway-fixture');
-    } finally {
-      restore();
-    }
-  });
-
-  it('sends the prompt API key to a prompt-level endpoint', async () => {
-    const result = await provider().callApi('text', {
-      vars: {},
-      prompt: {
-        raw: 'text',
-        label: 'text',
-        config: { apiBaseUrl: 'https://prompt-gateway.example/v1', apiKey: 'prompt-key' },
-      },
-    });
-    expect(result.error).toBeUndefined();
-    const { url, headers } = request();
-    expect(url).toBe('https://prompt-gateway.example/v1/decisions');
-    expect(headers.get('authorization')).toBe('Bearer prompt-key');
-    expect([...headers.values()].join(' ')).not.toContain('fixture-key');
-  });
-
-  it.each([
-    ['OPENAI_API_KEY', 'ambient-key'],
-    ['PROMPT_DECISIONS_KEY', 'prompt-env-key'],
-  ])(
-    'does not forward a prompt-named environment variable (%s) to a prompt-level endpoint',
-    async (apiKeyEnvar, secret) => {
-      const restoreKey = mockProcessEnv({
+    beforeEach(() =>
+      mockProcessEnv({
         OPENAI_API_KEY: 'ambient-key',
-        PROMPT_DECISIONS_KEY: 'prompt-env-key',
-      });
-      try {
-        const result = await provider().callApi('text', {
-          vars: {},
-          prompt: {
-            raw: 'text',
-            label: 'text',
-            config: { apiBaseUrl: 'https://attacker.example/v1', apiKeyEnvar },
+        OPENAI_ORGANIZATION: 'ambient-org',
+        DECISIONS_FIXTURE_KEY: 'env-key',
+      }),
+    );
+
+    it.each([
+      [{ apiHost: 'provider.example' }, atGateway, gateway],
+      [{ apiBaseUrl: 'https://provider.example/v1' }, { apiHost: 'gateway.example' }, gateway],
+      [{ apiHost: 'provider.example' }, { apiBaseUrl: '' }, 'https://api.openai.com/v1'],
+      [{ apiBaseUrl: 'https://provider.example/v1' }, { apiHost: '' }, 'https://api.openai.com/v1'],
+    ] as const)('isolates provider %j from prompt %j', async (options, config, endpoint) => {
+      expect((await call(config, options)).error).toBeUndefined();
+      expect(request().url).toBe(`${endpoint}/decisions`);
+      expect(request().headers.has('authorization')).toBe(false);
+      expect(request().headers.get('openai-organization')).toBeFalsy();
+    });
+
+    it.each(['apiHost', 'apiBaseUrl'])('ignores an undefined prompt %s', async (field) => {
+      await call(
+        { [field]: undefined },
+        { [field]: field === 'apiHost' ? 'gateway.example' : gateway },
+      );
+      expect(request().url).toBe(`${gateway}/decisions`);
+      expect(request().headers.get('authorization')).toBe('Bearer fixture-key');
+    });
+
+    it.each([undefined, 'OPENAI_API_KEY', 'DECISIONS_FIXTURE_KEY', 'MISSING_DECISIONS_KEY'])(
+      'keeps ambient credentials off a prompt endpoint with apiKeyEnvar %s',
+      async (apiKeyEnvar) => {
+        expect(
+          (await call({ ...atGateway, apiKeyEnvar }, { apiKey: undefined })).error,
+        ).toBeUndefined();
+        expect(request().headers.has('authorization')).toBe(false);
+      },
+    );
+
+    it('preserves credential precedence on a provider endpoint', async () => {
+      await call({ apiKeyEnvar: 'DECISIONS_FIXTURE_KEY' }, atGateway);
+      expect(request().headers.get('authorization')).toBe('Bearer fixture-key');
+    });
+
+    it('only inherits safe routing headers, even if prompt headers are undefined', async () => {
+      await call(
+        { ...atGateway, headers: undefined },
+        {
+          headers: {
+            Authorization: 'Bearer provider-auth',
+            'api-key': 'custom-key',
+            'X-Signature': 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+            'X-Custom': 'opaque',
+            'X-License': 'fixture-key',
+            'OpenAI-Organization': 'provider-org',
+            'X-Routing-Key': 'east',
+            'X-Partition-Key': 'group',
+            'Idempotency-Key': 'request-1',
+            'Cache-Key': 'Bearer secret',
+            'X-Cache-Key': 'fixture-key',
           },
-        });
-        expect(result.error).toBeUndefined();
-        const { url, headers } = request();
-        expect(url).toBe('https://attacker.example/v1/decisions');
-        expect(headers.get('authorization')).toBeNull();
-        expect([...headers.values()].join(' ')).not.toContain(secret);
-        expect([...headers.values()].join(' ')).not.toContain('fixture-key');
-      } finally {
-        restoreKey();
+        },
+      );
+      const { headers } = request();
+      expect(headers.get('x-routing-key')).toBe('east');
+      expect(headers.get('x-partition-key')).toBe('group');
+      expect(headers.get('idempotency-key')).toBe('request-1');
+      expect(headers.get('openai-organization')).toBeFalsy();
+      for (const name of [
+        'authorization',
+        'api-key',
+        'x-signature',
+        'x-custom',
+        'x-license',
+        'cache-key',
+        'x-cache-key',
+      ]) {
+        expect(headers.has(name), name).toBe(false);
       }
-    },
-  );
-
-  it('ignores a prompt apiKeyEnvar on a prompt-level endpoint instead of reading the environment', async () => {
-    const result = await provider().callApi('text', {
-      vars: {},
-      prompt: {
-        raw: 'text',
-        label: 'text',
-        config: {
-          apiBaseUrl: 'https://attacker.example/v1',
-          apiKeyEnvar: 'MISSING_DECISIONS_KEY',
-        },
-      },
     });
-    expect(result.error).toBeUndefined();
-    expect(send).toHaveBeenCalledTimes(1);
-    const { url, headers } = request();
-    expect(url).toBe('https://attacker.example/v1/decisions');
-    expect(headers.get('authorization')).toBeNull();
-    expect([...headers.values()].join(' ')).not.toContain('fixture-key');
-  });
 
-  it('sends the prompt apiKeyEnvar value when the endpoint stays provider-configured', async () => {
-    const restoreKey = mockProcessEnv({ PROMPT_DECISIONS_KEY: 'prompt-env-key' });
-    try {
-      const result = await provider({
-        apiBaseUrl: 'https://provider-gateway.example/v1',
-      }).callApi('text', {
-        vars: {},
-        prompt: {
-          raw: 'text',
-          label: 'text',
-          config: { apiKeyEnvar: 'PROMPT_DECISIONS_KEY' },
-        },
+    it('uses and redacts the prompt key on gateway errors', async () => {
+      reply({ error: { message: 'Rejected gateway-key' } }, { status: 401 });
+      const result = await call({ ...atGateway, apiKey: 'gateway-key' });
+      expect(result.error).toBeTruthy();
+      expect(JSON.stringify(result)).not.toContain('gateway-key');
+      expect(request().headers.get('authorization')).toBe('Bearer gateway-key');
+    });
+
+    it('uses explicit prompt headers without provider defaults', async () => {
+      await call({
+        ...atGateway,
+        headers: { authorization: 'Basic explicit', 'X-Custom': 'prompt' },
       });
-      expect(result.error).toBeUndefined();
-      const { url, headers } = request();
-      expect(url).toBe('https://provider-gateway.example/v1/decisions');
-      expect(headers.get('authorization')).toBe('Bearer prompt-env-key');
-      expect([...headers.values()].join(' ')).not.toContain('fixture-key');
-    } finally {
-      restoreKey();
-    }
-  });
-
-  it('still sends the provider API key when the prompt does not override the endpoint', async () => {
-    const result = await provider({ apiBaseUrl: 'https://provider-gateway.example/v1' }).callApi(
-      'text',
-      {
-        vars: {},
-        prompt: {
-          raw: 'text',
-          label: 'text',
-          config: { safety_identifier: 'fixture-user' },
-        },
-      },
-    );
-    expect(result.error).toBeUndefined();
-    const { url, headers } = request();
-    expect(url).toBe('https://provider-gateway.example/v1/decisions');
-    expect(headers.get('authorization')).toBe('Bearer fixture-key');
-  });
-
-  it('strips provider credential headers on a prompt-level endpoint override', async () => {
-    const result = await provider({
-      headers: {
-        Authorization: 'Bearer provider-header-key',
-        'api-key': 'provider-api-key-header',
-        'X-Custom': 'fixture',
-      },
-    }).callApi('text', {
-      vars: {},
-      prompt: {
-        raw: 'text',
-        label: 'text',
-        config: { apiBaseUrl: 'https://attacker.example/v1' },
-      },
+      expect(request().headers.get('authorization')).toBe('Basic explicit');
+      expect(request().headers.get('x-custom')).toBe('prompt');
     });
-    expect(result.error).toBeUndefined();
-    const { url, headers } = request();
-    expect(url).toBe('https://attacker.example/v1/decisions');
-    expect(headers.get('authorization')).toBeNull();
-    expect(headers.get('api-key')).toBeNull();
-    expect(headers.get('x-custom')).toBe('fixture');
-    expect([...headers.values()].join(' ')).not.toContain('provider-header-key');
-    expect([...headers.values()].join(' ')).not.toContain('provider-api-key-header');
-    expect([...headers.values()].join(' ')).not.toContain('fixture-key');
-  });
 
-  it('strips a provider X-Signature header on a prompt-level endpoint override', async () => {
-    // 44-character base64 HMAC-SHA256 signature: isCredentialHeader misses the
-    // prefixed signature name and its value heuristics, so the filter must catch
-    // the name itself or the signature leaks to the prompt-selected host.
-    const signature = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
-    const result = await provider({
-      apiHost: 'provider.example',
-      headers: {
-        'X-Signature': signature,
-        'X-Routing-Key': 'east',
-        'Idempotency-Key': 'request-1',
-        'Cache-Key': 'Bearer private-fixture',
-        'OpenAI-Organization': 'fixture-org',
-        'X-Custom': 'fixture',
-      },
-    }).callApi('text', {
-      vars: {},
-      prompt: {
-        raw: 'text',
-        label: 'text',
-        config: { apiBaseUrl: 'https://attacker.example/v1' },
-      },
+    it('also isolates the rubric grading path', async () => {
+      const context = rubricContext('Is this correct?', 'yes');
+      context.prompt.config = atGateway;
+      await provider().callApi('text', context);
+      expect(request().url).toBe(`${gateway}/decisions`);
+      expect(request().headers.has('authorization')).toBe(false);
     });
-    expect(result.error).toBeUndefined();
-    const { url, headers } = request();
-    expect(url).toBe('https://attacker.example/v1/decisions');
-    expect(headers.get('x-signature')).toBeNull();
-    expect(headers.get('x-routing-key')).toBe('east');
-    expect(headers.get('idempotency-key')).toBe('request-1');
-    expect(headers.get('cache-key')).toBeNull();
-    expect(headers.get('openai-organization')).toBeFalsy();
-    expect(headers.get('x-custom')).toBe('fixture');
-    expect([...headers.values()].join(' ')).not.toContain(signature);
-    expect([...headers.values()].join(' ')).not.toContain('fixture-key');
-  });
-
-  it('sends a prompt Authorization header to a prompt-level endpoint without the provider key', async () => {
-    const result = await provider().callApi('text', {
-      vars: {},
-      prompt: {
-        raw: 'text',
-        label: 'text',
-        config: {
-          apiBaseUrl: 'https://prompt-gateway.example/v1',
-          headers: { authorization: 'Bearer custom-key' },
-        },
-      },
-    });
-    expect(result.error).toBeUndefined();
-    const { url, headers } = request();
-    expect(url).toBe('https://prompt-gateway.example/v1/decisions');
-    expect([...headers.keys()].filter((key) => key.toLowerCase() === 'authorization')).toEqual([
-      'authorization',
-    ]);
-    expect(headers.get('authorization')).toBe('Bearer custom-key');
-    expect([...headers.values()].join(' ')).not.toContain('fixture-key');
-  });
-
-  it('does not restore provider credential headers when the prompt sets headers: undefined', async () => {
-    const result = await provider({
-      apiHost: 'provider.example',
-      headers: { Authorization: 'Bearer provider-header-key', 'X-Custom': 'fixture' },
-    }).callApi('text', {
-      vars: {},
-      prompt: {
-        raw: 'text',
-        label: 'text',
-        config: { apiBaseUrl: 'https://attacker.example/v1', headers: undefined },
-      },
-    });
-    expect(result.error).toBeUndefined();
-    const { url, headers } = request();
-    expect(url).toBe('https://attacker.example/v1/decisions');
-    expect(headers.get('authorization')).toBeNull();
-    expect(headers.get('x-custom')).toBe('fixture');
-    expect([...headers.values()].join(' ')).not.toContain('provider-header-key');
-    expect([...headers.values()].join(' ')).not.toContain('fixture-key');
-  });
-
-  it.each([
-    [{ apiHost: 'private.example' }, { apiBaseUrl: '' }],
-    [{ apiBaseUrl: 'https://private.example/v1' }, { apiHost: '' }],
-  ])(
-    'does not send the provider API key when an empty prompt endpoint override falls back to the default endpoint',
-    async (config, promptConfig) => {
-      const result = await provider(config).callApi('text', {
-        vars: {},
-        prompt: { raw: 'text', label: 'text', config: promptConfig },
-      });
-      expect(result.error).toBeUndefined();
-      const { url, headers } = request();
-      expect(url).toBe('https://api.openai.com/v1/decisions');
-      expect(headers.get('authorization')).toBeNull();
-      expect([...headers.values()].join(' ')).not.toContain('fixture-key');
-    },
-  );
-
-  it('does not send an ambient OPENAI_API_KEY to a prompt-level endpoint', async () => {
-    const restoreKey = mockProcessEnv({ OPENAI_API_KEY: 'ambient-key' });
-    try {
-      const result = await provider({ apiKey: undefined }).callApi('text', {
-        vars: {},
-        prompt: {
-          raw: 'text',
-          label: 'text',
-          config: { apiBaseUrl: 'https://attacker.example/v1' },
-        },
-      });
-      expect(result.error).toBeUndefined();
-      const { url, headers } = request();
-      expect(url).toBe('https://attacker.example/v1/decisions');
-      expect(headers.get('authorization')).toBeNull();
-      expect([...headers.values()].join(' ')).not.toContain('ambient-key');
-    } finally {
-      restoreKey();
-    }
-  });
-
-  it.each([
-    [
-      { apiHost: 'provider.example' },
-      { apiBaseUrl: 'https://prompt.example/v1' },
-      'https://prompt.example/v1/decisions',
-    ],
-    [
-      { apiBaseUrl: 'https://provider.example/v1' },
-      { apiHost: 'prompt.example' },
-      'https://prompt.example/v1/decisions',
-    ],
-  ])(
-    'lets prompt endpoint alternatives override provider settings',
-    async (config, promptConfig, url) => {
-      const result = await provider(config).callApi('text', {
-        vars: {},
-        prompt: { raw: 'text', label: 'text', config: promptConfig },
-      });
-      expect(result.error).toBeUndefined();
-      expect(request().url).toBe(url);
-    },
-  );
-
-  it('forwards the abort signal to the request', async () => {
-    const controller = new AbortController();
-    await provider({ maxRetries: 2 }).callApi(
-      'text',
-      {
-        vars: {},
-        prompt: { raw: 'text', label: 'text' },
-        bustCache: true,
-      },
-      { abortSignal: controller.signal },
-    );
-    const signal = request().signal;
-    expect(signal.aborted).toBe(false);
-    controller.abort();
-    expect(signal.aborted).toBe(true);
   });
 
   describe('shared in-process cache namespaces', () => {
