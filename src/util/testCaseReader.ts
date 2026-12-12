@@ -199,7 +199,11 @@ function getAzureBlobTestFileExtension(varsPath: string): AzureBlobTestFileExten
   return undefined;
 }
 
-// Preserve literal YAML and JavaScript files when the workbook is absent.
+function isTestGenerator(file: string): boolean {
+  return isJavascriptFile(file) || file.endsWith('.py');
+}
+
+// When the workbook is absent, preserve literal YAML files and test generators.
 // An existing workbook takes precedence over a sibling file named like a selector.
 function getLocalTestWorkbookPath(reference: string): string | undefined {
   const workbook = getExcelWorkbookPath(reference);
@@ -208,7 +212,7 @@ function getLocalTestWorkbookPath(reference: string): string | undefined {
   }
 
   const script = stripFunctionSuffix(reference);
-  if (isJavascriptFile(script)) {
+  if (isTestGenerator(script)) {
     return fs.existsSync(script) ? undefined : workbook;
   }
   const isYaml = reference.endsWith('.yaml') || reference.endsWith('.yml');
@@ -693,7 +697,7 @@ async function loadTestsFromGlobWithEnv(
   const pathWithoutFunction = stripFunctionSuffix(resolvedPath);
   // Only add the file if it's not already included by glob and it's a special file type
   if (
-    (isJavascriptFile(pathWithoutFunction) || pathWithoutFunction.endsWith('.py')) &&
+    isTestGenerator(pathWithoutFunction) &&
     !testFiles.some((file) => file === resolvedPath || file === pathWithoutFunction)
   ) {
     testFiles.push(resolvedPath);
@@ -725,8 +729,7 @@ async function loadTestsFromGlobWithEnv(
     if (
       testFile.endsWith('.csv') ||
       testFile.startsWith('https://docs.google.com/spreadsheets/') ||
-      isJavascriptFile(pathWithoutFunction) ||
-      pathWithoutFunction.endsWith('.py') ||
+      isTestGenerator(pathWithoutFunction) ||
       getLocalTestWorkbookPath(testFile)
     ) {
       testCases = await readStandaloneTestsFile(testFile, basePath);
@@ -872,8 +875,7 @@ async function readTestsWithEnv(
       // Read standalone sources, then resolve provider and vars references for local rows.
       if (
         isRemoteTestsReference(globOrTest) ||
-        isJavascriptFile(pathWithoutFunction) ||
-        pathWithoutFunction.endsWith('.py') ||
+        isTestGenerator(pathWithoutFunction) ||
         usesStandaloneWorkbookLoader(pathWithoutScheme, basePath) ||
         pathWithoutFunction !== pathWithoutScheme
       ) {
@@ -986,8 +988,7 @@ function resolveTestsFileReference(reference: string, basePath: string): string[
   // A concrete path. Only strip a `:functionName` suffix for script references, so that
   // a vars file whose name legally contains a colon is still watched in full.
   const withoutFunction = stripFunctionSuffix(resolved);
-  const isScript = isJavascriptFile(withoutFunction) || withoutFunction.endsWith('.py');
-  return [isScript ? withoutFunction : resolved];
+  return [isTestGenerator(withoutFunction) ? withoutFunction : resolved];
 }
 
 /**

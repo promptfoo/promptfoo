@@ -223,6 +223,23 @@ describe('local tabular test files', () => {
     expect(load).toHaveBeenCalledOnce();
   });
 
+  it('loads and watches a literal Python generator without a workbook', async () => {
+    const file = write(
+      'cases.xlsx#results.py',
+      `def generate_tests():
+    return [{"vars": {"source": "default"}}]
+
+def rows():
+    return [{"vars": {"source": "named"}}]
+`,
+    );
+    const reference = 'file://cases.xlsx#results.py';
+    const named = { path: `${reference}:rows` };
+    expect(await readTests(reference, base)).toEqual([{ vars: { source: 'default' } }]);
+    expect(await readTests([named], base)).toEqual([{ vars: { source: 'named' } }]);
+    expect(resolveTestsWatchPaths([reference, named], base)).toEqual([file]);
+  });
+
   it.each(['checks.yaml', 'results.js', 'results.py'])(
     'reads sheet %s even if a file has the same name as the selector',
     async (sheet) => {
