@@ -57,7 +57,10 @@
     - |
       set -e
       extra=""
-      if [ "${PROMPTFOO_SHARE}" = "true" ]; then extra="--share"; fi
+      # --no-share on the false path: the CLI otherwise inherits
+      # commandLineOptions.share from the config and auto-shares when Promptfoo
+      # Cloud is configured.
+      if [ "${PROMPTFOO_SHARE}" = "true" ]; then extra="--share"; else extra="--no-share"; fi
       promptfoo eval \
         --config "$PROMPTFOO_CONFIG" \
         --output promptfoo-results/results.json \
