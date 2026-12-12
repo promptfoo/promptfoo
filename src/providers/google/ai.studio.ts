@@ -40,6 +40,7 @@ import {
   removeDeprecatedGeminiGenerationParams,
   removeGoogleFunctionDeclarations,
   resolveGoogleToolConfig,
+  serializeGoogleRequest,
 } from './util';
 
 import type { EnvOverrides } from '../../types/env';
@@ -403,7 +404,7 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
           );
       const headers = { ...(await this.getAuthHeaders()), ...interaction?.headers };
       const authDiscriminator = interaction ? undefined : createAuthCacheDiscriminator(headers);
-      const requestBody = JSON.stringify(interaction?.body ?? body);
+      const requestBody = serializeGoogleRequest(interaction?.body ?? body, context?.prompt?.label);
       const bust = shouldBustProviderCache(context) || !!interaction?.stateful;
       const cacheOptions =
         interaction && !bust
@@ -718,15 +719,20 @@ export function getGoogleAiStudioEmbeddingProvider(env?: EnvOverrides) {
   return new AIStudioEmbeddingProvider('gemini-embedding-001', { env });
 }
 
+export function getGoogleAiStudioJsonProvider(env?: EnvOverrides) {
+  return new AIStudioChatProvider(DEFAULT_AI_STUDIO_MODEL, {
+    env,
+    preferInteractions: true,
+    config: { generationConfig: { response_mime_type: 'application/json' } },
+  });
+}
+
 export function getGoogleAiStudioProviders(env?: EnvOverrides) {
   const options = { env, preferInteractions: true };
   const gradingProvider = new AIStudioChatProvider(DEFAULT_AI_STUDIO_MODEL, options);
   return {
     embeddingProvider: getGoogleAiStudioEmbeddingProvider(env),
-    gradingJsonProvider: new AIStudioChatProvider(DEFAULT_AI_STUDIO_MODEL, {
-      ...options,
-      config: { generationConfig: { response_mime_type: 'application/json' } },
-    }),
+    gradingJsonProvider: getGoogleAiStudioJsonProvider(env),
     gradingProvider,
     llmRubricProvider: new AIStudioChatProvider(DEFAULT_AI_STUDIO_MODEL, options),
     suggestionsProvider: gradingProvider,

@@ -74,6 +74,7 @@ import {
   removeGoogleFunctionDeclarations,
   resolveGoogleToolConfig,
   resolveProjectId,
+  serializeGoogleRequest,
 } from './util';
 import { getVertexLlamaWireId, isVertexLlama4Model } from './vertexLlama';
 import type { gaxios } from 'google-auth-library';
@@ -984,6 +985,15 @@ export class VertexChatProvider extends GoogleGenericProvider {
       return interaction;
     }
     const requestBody = interaction?.body ?? body;
+    let videoRequestBody: string | undefined;
+    if (context?.prompt?.label === 'video-rubric') {
+      try {
+        videoRequestBody = serializeGoogleRequest(requestBody, context.prompt.label);
+      } catch (error) {
+        return { error: String(error) };
+      }
+    }
+
     const useCache =
       isCacheEnabled() && !shouldBustProviderCache(context) && !interaction?.stateful;
     const tierHeader = Object.entries(tierHeaders).find(
@@ -1090,7 +1100,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
           const res = await fetchWithProxy(url, {
             method: 'POST',
             headers: requestHeaders,
-            body: JSON.stringify(requestBody),
+            body: videoRequestBody ?? JSON.stringify(requestBody),
             signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
           });
 

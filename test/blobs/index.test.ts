@@ -4,9 +4,11 @@ import { readFile } from 'node:fs/promises';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  getBlobByHash,
   getShareAuthorizedBlob,
   isBlobAllowedForShare,
   recordBlobReference,
+  resetBlobStorageProvider,
   setBlobStorageProvider,
   storeBlob,
 } from '../../src/blobs';
@@ -79,6 +81,25 @@ describe('blob persistence and authorization', () => {
     expect(transactionError).toBeDefined();
     expect(error).toBe(transactionError);
   }
+
+  it('requires the exact result coordinates when grading a stored blob', async () => {
+    const result = { testIdx: 0, promptIdx: 1 };
+    await storeBlob(data, 'video/mp4', {
+      evalId: firstEvalId,
+      ...result,
+      kind: 'video',
+      location: 'response.video',
+    });
+    await storeBlob(data, 'video/mp4', { evalId: secondEvalId, location: 'import' });
+    await expect(isBlobAllowedForShare(hash, firstEvalId, result)).resolves.toBe(true);
+    await expect(isBlobAllowedForShare(hash, firstEvalId, { ...result, testIdx: 1 })).resolves.toBe(
+      false,
+    );
+    await expect(
+      isBlobAllowedForShare(hash, firstEvalId, { ...result, promptIdx: 2 }),
+    ).resolves.toBe(false);
+    await expect(isBlobAllowedForShare(hash, secondEvalId, result)).resolves.toBe(false);
+  });
 
   it('preserves already shared files when a later reference transaction fails', async () => {
     await storeBlob(data, mimeType, { evalId: firstEvalId, location: 'import' });
@@ -263,5 +284,28 @@ describe('blob persistence and authorization', () => {
     expect((await getShareAuthorizedBlob(hash, firstEvalId))?.data).toEqual(data);
     await expect(getShareAuthorizedBlob(hash, secondEvalId)).resolves.toBeNull();
     expect(await snapshotFiles()).toEqual(files);
+  });
+});
+
+describe('bounded blob provider capability', () => {
+  afterEach(() => {
+    resetBlobStorageProvider();
+    vi.restoreAllMocks();
+  });
+  it('rejects substituted bytes from a bounded reader', async () => {
+    const getByHashBounded = vi.fn().mockResolvedValue({ data: Buffer.from('wrong') });
+    setBlobStorageProvider({
+      providerId: 'custom',
+      getByHashBounded,
+    } as unknown as BlobStorageProvider);
+    await expect(getBlobByHash('a'.repeat(64), 10)).rejects.toThrow('integrity');
+    await expect(getBlobByHash('a'.repeat(64), 2)).rejects.toMatchObject({ code: 'too-large' });
+  });
+
+  it('does not fall back to an unbounded custom reader', async () => {
+    const getByHash = vi.fn();
+    setBlobStorageProvider({ providerId: 'custom', getByHash } as unknown as BlobStorageProvider);
+    await expect(getBlobByHash('a'.repeat(64), 10)).rejects.toMatchObject({ code: 'unsupported' });
+    expect(getByHash).not.toHaveBeenCalled();
   });
 });

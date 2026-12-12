@@ -352,6 +352,21 @@ describe('Vertex Gemini', () => {
     reply(geminiText('response text'));
   });
 
+  it('checks the final video grading body before cache lookup or OAuth request', async () => {
+    const read = vi.spyOn(cache.getCache(), 'get');
+    provider = new VertexChatProvider('gemini-pro', {
+      config: { systemInstruction: 'x'.repeat(20 * 1024 * 1024) },
+    });
+    const response = await provider.callApi('Small video fixture', {
+      prompt: { raw: 'Small video fixture', label: 'video-rubric' },
+      vars: {},
+    });
+    expect(response.error).toContain('20 MiB request budget');
+    expect(read).not.toHaveBeenCalled();
+    expect(grant).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
   const schema = (description: string) => ({
     type: 'object',
     properties: {

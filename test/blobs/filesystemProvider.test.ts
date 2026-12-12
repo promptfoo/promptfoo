@@ -19,6 +19,16 @@ describe('FilesystemBlobStorageProvider', () => {
     return { ref, filePath, metadataPath: filePath + '.meta.json' };
   }
 
+  it('reads managed videos within a byte budget', async () => {
+    const data = Buffer.from('video fixture');
+    const { ref } = await provider.store(data, 'video/mp4');
+    await expect(provider.getByHashBounded(ref.hash, data.length)).resolves.toMatchObject({ data });
+    await expect(provider.getByHashBounded(ref.hash, data.length - 1)).rejects.toMatchObject({
+      code: 'too-large',
+    });
+    await expect(provider.getByHash(ref.hash)).resolves.toMatchObject({ data });
+  });
+
   it.each(['data', 'metadata'] as const)(
     'reports a real %s deletion error',
     async (failureTarget) => {

@@ -2,6 +2,7 @@ import { setImmediate } from 'node:timers/promises';
 
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getBlobByHash } from '../../src/blobs';
+import * as video from '../../src/blobs/video';
 import { runDbMigrations } from '../../src/migrate';
 import { ResultFailureReason } from '../../src/types/index';
 import { prepareBlobStore } from '../blobs/localStore';
@@ -24,6 +25,71 @@ async function grade(suite: Partial<TestSuite>, options?: InternalEvaluateOption
 }
 
 describe('evaluator assertions', () => {
+  describe('video grading', () => {
+    it.each([1, 2])(
+      'uses the current result identity at concurrency %s',
+      async (maxConcurrency) => {
+        const order: string[] = [];
+        const resolve = vi.spyOn(video, 'resolveVideoBytes').mockImplementation(async () => {
+          order.push('read');
+          return { buffer: Buffer.from('Benign video fixture'), mimeType: 'video/mp4' };
+        });
+        const provider = createMockProvider({
+          callApi: async () => {
+            order.push('target');
+            return {
+              output: 'Fixture video',
+              video: {
+                blobRef: {
+                  hash: 'fixture-hash',
+                  mimeType: 'video/mp4',
+                  sizeBytes: 20,
+                  uri: 'promptfoo://blob/fixture-hash',
+                  provider: 'filesystem',
+                },
+              },
+            };
+          },
+        });
+        const grader = createMockProvider({
+          id: 'google:gemini-fixture',
+          callApi: async () => {
+            order.push('grader');
+            return { output: { pass: true, score: 1, reason: 'Fixture grade' } };
+          },
+        });
+        try {
+          const record = await evaluateSuite(
+            {
+              providers: [provider],
+              prompts: [toPrompt('Fixture video')],
+              tests: Array.from({ length: 3 }, () => ({
+                metadata: { evaluationId: 'configured-label' },
+                assert: [
+                  { type: 'video-rubric' as const, value: 'Fixture rubric', provider: grader },
+                ],
+              })),
+            },
+            { maxConcurrency },
+          );
+          expect((await record.toEvaluateSummary()).stats.successes).toBe(3);
+          for (const testIdx of [0, 1, 2]) {
+            expect(resolve).toHaveBeenCalledWith(
+              expect.any(Object),
+              expect.any(Number),
+              expect.objectContaining({ evaluationId: record.id, testIdx, promptIdx: 0 }),
+            );
+          }
+          if (maxConcurrency === 1) {
+            expect(order).toEqual(Array(3).fill(['target', 'read', 'grader']).flat());
+          }
+        } finally {
+          resolve.mockRestore();
+        }
+      },
+    );
+  });
+
   describe('audio grading', () => {
     beforeEach(async () => {
       await prepareBlobStore();
