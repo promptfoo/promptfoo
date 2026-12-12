@@ -372,7 +372,7 @@ def call_api(prompt, options, context)
       'prompt' => prompt.split.size,
       'completion' => response.split.size
     },
-    'cost' => mock_tokens * 0.00001
+    'cost' => mock_tokens * config.fetch('cost', 0)
   }
 end
 ```
