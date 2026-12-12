@@ -11,6 +11,7 @@ import logger from '../src/logger';
 import { HttpRateLimitError } from '../src/util/fetch/errors';
 import {
   clearAgentCache,
+  computeRateLimitWaitMs,
   fetchWithProxy,
   fetchWithRetries,
   fetchWithTimeout,
@@ -731,7 +732,8 @@ describe('429 classification in fetchWithRetries', () => {
     [ambiguous, { 'Retry-After': '7200', 'retry-after-ms': '25' }, 25],
     [ambiguous, { 'Retry-After': '7200', 'retry-after-ms': '0' }, 0],
     [ambiguous, { 'Retry-After': '1', 'X-RateLimit-Reset': 'Infinity' }, 1000],
-    [ambiguous, { 'Retry-After': '7', 'X-RateLimit-Reset': '1704067205' }, 6000],
+    [ambiguous, { 'Retry-After': '7', 'X-RateLimit-Reset': '1704067205' }, 7000],
+    [ambiguous, { 'Retry-After': '3', 'X-RateLimit-Reset': '1704067205' }, 6000],
     [ambiguous, { 'x-ratelimit-reset-requests': '1m30s', 'Retry-After': '60' }, 90_000],
     [unknownQuota, { 'x-ratelimit-reset-requests': '6s' }, 6000],
     [ambiguous, hour, 3_600_000],
@@ -1245,3 +1247,47 @@ it('cancels a bounded read while the upstream stream is still open', async () =>
   expect(await readBoundedText(new Response(stream), 4)).toBe('resp');
   expect(cancel).toHaveBeenCalledOnce();
 });
+
+it.each([
+  ['requests exhausted', 0, 100, '1s', '60s', '100', 1000],
+  ['tokens exhausted', 100, 0, '60s', '1s', '100', 1000],
+  ['both exhausted', 0, 0, '1s', '60s', '100', 60000],
+  ['unknown quotas', undefined, undefined, '1s', '60s', '100', 60000],
+  ['Retry-After floor', 0, 100, '3s', '60s', '60000', 60000],
+] as const)(
+  'uses the effective quota deadline for transport retries: %s',
+  (_name, requests, tokens, requestReset, tokenReset, retryAfter, expected) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-10-09T00:00:00Z'));
+    try {
+      const headers = new Headers({
+        'x-ratelimit-reset-requests': requestReset,
+        'x-ratelimit-reset-tokens': tokenReset,
+        'retry-after-ms': retryAfter,
+      });
+      if (requests !== undefined) {
+        headers.set('x-ratelimit-remaining-requests', String(requests));
+      }
+      if (tokens !== undefined) {
+        headers.set('x-ratelimit-remaining-tokens', String(tokens));
+      }
+      const wait = computeRateLimitWaitMs(new Response(null, { headers }));
+      expect(wait).toBe(expected);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+it.each(['ratelimit-reset', 'x-ratelimit-reset'])(
+  'uses %s when the specific clock is malformed',
+  (name) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const headers = { 'x-ratelimit-reset-requests': 'bad', [name]: '3m' };
+      expect(computeRateLimitWaitMs(new Response(null, { headers }))).toBe(180000);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
