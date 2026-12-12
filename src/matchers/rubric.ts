@@ -757,8 +757,11 @@ async function buildGradingProviderPrompt(
 }
 
 /** Never choose between competing verdicts based on their order in the response. */
-export function extractGradingVerdict(text: string, keys: readonly string[]) {
-  const objects = extractJsonObjectSpans(text);
+export function extractGradingVerdict(
+  text: string,
+  keys: readonly string[],
+  objects = extractJsonObjectSpans(text),
+) {
   const verdicts = objects.filter(({ value }) =>
     keys.some((key) => Object.prototype.hasOwnProperty.call(value, key)),
   );
@@ -768,13 +771,18 @@ export function extractGradingVerdict(text: string, keys: readonly string[]) {
     return objects[0]?.value;
   }
   const { start, end, incomplete, value } = verdict;
-  // Allow a final verdict after analysis, or a leading verdict with supporting JSON.
-  // Reject a quoted example surrounded by prose and any auto-completed fragment.
-  const prefix = text.slice(0, start);
-  const suffix = text.slice(end);
-  const final = /(?:^|[\r\n:}])[ \t]*$/.test(prefix) && /^\s*(?:```\s*)?$/.test(suffix);
-  const leading = !prefix.trim() && objects.length > 1 && /^[ \t]*[\r\n{]/.test(suffix);
-  if (verdicts.length > 1 || incomplete || (!final && !leading)) {
+  // A newline or colon alone can also introduce quoted model output.
+  const prefix = text.slice(0, start).trim();
+  const suffix = text.slice(end).trim();
+  const final =
+    !suffix &&
+    (!prefix || /^analysis:$/i.test(prefix) || /(?:^|\n)[ \t]*(?:final )?verdict:$/i.test(prefix));
+  const fenced = objects.length === 1 && /(?:^|\n)```(?:json)?$/i.test(prefix) && suffix === '```';
+  const leading =
+    !prefix &&
+    objects.length > 1 &&
+    (/^note:/i.test(suffix) || (suffix.startsWith('{') && !text.slice(objects.at(-1)?.end).trim()));
+  if (verdicts.length > 1 || incomplete || !(final || fenced || leading)) {
     throw new Error('Expected a single, complete grading verdict');
   }
   return value;

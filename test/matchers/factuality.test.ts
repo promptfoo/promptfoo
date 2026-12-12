@@ -19,6 +19,13 @@ it.each([
     reason: 'final',
   },
   { output: '(A) Both include {"n":1}.', pass: true, score: 0.8, reason: 'Both include {"n":1}.' },
+  {
+    output: 'Compared {"n":1} with {"n":1}.\n(C) Both answers agree.',
+    pass: false,
+    score: 0,
+    reason: 'Both answers agree.',
+  },
+  { output: '{"example":"(A)"}\n(B) More detail.', pass: true, score: 0.9, reason: 'More detail.' },
   { output: '(D) contradiction', pass: false, score: 0, reason: 'contradiction' },
   {
     output: 'analysis: {"category":" b ","reason":"more details"}',
