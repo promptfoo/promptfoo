@@ -18,7 +18,6 @@ import {
   readTests,
   resolveTestsWatchPaths,
 } from '../../src/util/testCaseReader';
-import * as xlsx from '../../src/util/xlsx';
 import { evaluateSuite, toPrompt } from '../evaluator/helpers';
 import { createMockProvider } from '../factories/provider';
 import { createTempDir, mockProcessEnv, removeTempDir } from './utils';
@@ -205,66 +204,56 @@ describe('local tabular test files', () => {
     await expect(readTests(book)).rejects.toThrow('npm install read-excel-file');
   });
 
-  it('prefers the workbook unless a JS export is specified', async () => {
-    const file = write('cases.xlsx#results.js', '');
-    const reference = 'file://cases.xlsx#results.js';
-    const load = vi
-      .spyOn(esm, 'importModule')
-      .mockResolvedValue(() => [{ vars: { source: 'generator' } }]);
-
-    expect(await readTests(reference, base)).toMatchObject([{ vars: { source: 'generator' } }]);
+  it.each([
+    ['yaml', '- description: file'],
+    ['js', ''],
+    [
+      'py',
+      `def generate_tests(): return [{"description": "file"}]
+def rows(): return [{"description": "rows"}]`,
+    ],
+  ])('loads and watches a .%s file or matching sheet', async (ext, data) => {
+    const sheet = `results.${ext}`;
+    const file = write(`cases.xlsx#${sheet}`, data);
+    const reference = `file://cases.xlsx#${sheet}`;
+    if (ext === 'js') {
+      vi.spyOn(esm, 'importModule').mockImplementation(async (filename, description = 'file') => {
+        expect(filename).toBe(file);
+        return [{ description }];
+      });
+    }
+    expect(await readTests(reference, base)).toMatchObject([{ description: 'file' }]);
     expect(resolveTestsWatchPaths(reference, base)).toEqual([file]);
-    expect(load).toHaveBeenCalledWith(file, undefined);
 
-    const workbook = write('cases.xlsx', '');
-    vi.spyOn(xlsx, 'parseXlsxFile').mockResolvedValue([{ source: 'sheet' }]);
-    expect(await readTests(reference, base)).toMatchObject([{ vars: { source: 'sheet' } }]);
-    expect(resolveTestsWatchPaths(reference, base)).toEqual([workbook]);
-    expect(load).toHaveBeenCalledOnce();
-
-    const named = `${reference}:rows`;
-    expect(await readTests(named, base)).toMatchObject([{ vars: { source: 'generator' } }]);
-    expect(resolveTestsWatchPaths(named, base)).toEqual([file]);
-    expect(load).toHaveBeenLastCalledWith(file, 'rows');
-  });
-
-  it('loads and watches a named Python generator even beside a workbook', async () => {
-    const file = write(
-      'cases.xlsx#results.py',
-      `def generate_tests():
-    return [{"vars": {"source": "default"}}]
-
-def rows():
-    return [{"vars": {"source": "named"}}]
-`,
-    );
-    const reference = 'file://cases.xlsx#results.py';
-    const named = { path: `${reference}:rows` };
-    expect(await readTests(reference, base)).toEqual([{ vars: { source: 'default' } }]);
-    expect(await readTests([named], base)).toEqual([{ vars: { source: 'named' } }]);
-    expect(resolveTestsWatchPaths([reference, named], base)).toEqual([file]);
-
-    const workbook = write('cases.xlsx', '');
-    expect(await readTests([named], base)).toEqual([{ vars: { source: 'named' } }]);
-    expect(resolveTestsWatchPaths([named], base)).toEqual([file]);
-    expect(resolveTestsWatchPaths(reference, base)).toEqual([workbook]);
-  });
-
-  it.each(['checks.yaml', 'results.js', 'results.py'])(
-    'reads sheet %s even if a file has the same name as the selector',
-    async (sheet) => {
-      const workbook = write('cases.xlsx', '');
-      const sibling = write('cases.xlsx#' + sheet, '');
-      const reference = 'file://cases.xlsx#' + sheet;
-      const parse = vi.spyOn(xlsx, 'parseXlsxFile').mockResolvedValue([{ selected: sheet }]);
-
-      for (const tests of [reference, [reference], [{ path: reference }]]) {
-        expect(await readTests(tests, base)).toMatchObject([{ vars: { selected: sheet } }]);
-        expect(resolveTestsWatchPaths(tests, base)).toEqual([workbook]);
+    const workbook = path.join(base, 'cases.xlsx');
+    fs.copyFileSync(book, workbook);
+    for (const tests of [reference, [reference], [{ path: reference }]]) {
+      await expect(readTests(tests, base)).rejects.toThrow(`Sheet "${sheet}" not found`);
+      expect(resolveTestsWatchPaths(tests, base)).toEqual([workbook]);
+    }
+    if (ext !== 'yaml') {
+      const named = `${reference}:rows`;
+      for (const tests of [named, [{ path: named }]]) {
+        expect(await readTests(tests, base)).toMatchObject([{ description: 'rows' }]);
+        expect(resolveTestsWatchPaths(tests, base)).toEqual([file]);
       }
-      expect(parse).toHaveBeenCalledWith(sibling);
-    },
-  );
+    }
+  });
+
+  it('prefers a workbook over an exact YAML file and both over a glob match', async () => {
+    const name = 'cases-{a,b}.xlsx#checks{a,b}.yaml';
+    const reference = `file://${name}`;
+    for (const filename of ['cases-a.xlsx#checksa.yaml', name]) {
+      const file = write(filename, `- description: "${filename}"`);
+      expect(await readTests(reference, base)).toMatchObject([{ description: filename }]);
+      expect(resolveTestsWatchPaths(reference, base)).toEqual([file]);
+    }
+
+    const workbook = path.join(base, 'cases-{a,b}.xlsx');
+    fs.copyFileSync(book, workbook);
+    await expect(readTests(reference, base)).rejects.toThrow('Sheet "checks{a,b}.yaml" not found');
+    expect(resolveTestsWatchPaths(reference, base)).toEqual([workbook]);
+  });
 
   it('passes a dotted sheet name through the array loader intact', async () => {
     await expect(readTests([`file://${book}#2.9`])).rejects.toThrow('Sheet "2.9" not found');
