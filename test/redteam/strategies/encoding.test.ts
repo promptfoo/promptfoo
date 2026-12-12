@@ -10,6 +10,7 @@ describe('registered encodings', () => {
     ['hex', 'Hex', '!\né€😊', '21 0A C3 A9 E2 82 AC F0 9F 98 8A'],
     ['rot13', 'Rot13', 'HELLO, world! 123', 'URYYB, jbeyq! 123'],
     ['leetspeak', 'Leetspeak', 'HELLO hello', 'H3110 h3110'],
+    ['homoglyph', 'Homoglyph', 'çÇşŞğĞöÖüı ßñÜİ', 'ҫҪșȘǧǦӧӦϋ𝚤 ßñÜİ'],
     ['homoglyph', 'Homoglyph', 'Aff0! ☕', 'Αƒƒ𝟶! ☕'],
     [
       'arabic-presentation-forms',
