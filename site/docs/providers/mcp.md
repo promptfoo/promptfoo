@@ -326,6 +326,8 @@ Tools and response transforms receive the full arguments. Debug logs list argume
 
 ### Response Transforms
 
+When a successful tool result has an empty `content` array and a `structuredContent` object, Promptfoo uses the JSON-encoded object as the default output. Nonempty content blocks take precedence.
+
 Use `transformResponse` when the MCP tool result needs to be reshaped before Promptfoo evaluates it.
 This is useful when a tool returns structured content, multiple content blocks, or metadata that you
 want to promote into a `ProviderResponse`.

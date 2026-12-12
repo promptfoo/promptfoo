@@ -1,6 +1,7 @@
 import logger from '../../logger';
 import { getProcessShim } from '../../util/processShim';
 import { normalizeResponseTransformResult } from '../transformResult';
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 
 import type { ProviderResponse } from '../../types/index';
 
@@ -18,7 +19,18 @@ export function createTransformResponse(
   context: MCPTransformResponseContext,
 ) => Promise<ProviderResponse> {
   if (!parser) {
-    return async (_result, content) => ({ output: content });
+    return async (result, content) => {
+      const toolResult = result as Partial<CallToolResult> | undefined;
+      if (
+        Array.isArray(toolResult?.content) &&
+        toolResult.content.length === 0 &&
+        toolResult.structuredContent !== undefined &&
+        !toolResult.isError
+      ) {
+        return { output: JSON.stringify(toolResult.structuredContent) };
+      }
+      return { output: content };
+    };
   }
 
   if (typeof parser === 'function') {
