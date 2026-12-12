@@ -43,9 +43,7 @@ If you're using the Alibaba Cloud Beijing region console, switch the base URL to
 
 The built-in Alibaba provider implements OpenAI-compatible Chat Completions and text embeddings. The catalog below also lists separate [realtime](https://www.alibabacloud.com/help/en/model-studio/omni), [speech recognition](https://www.alibabacloud.com/help/en/model-studio/qwen-asr-realtime-interaction-process), and [image generation](https://www.alibabacloud.com/help/en/model-studio/qwen-image-generation-and-editing-api-reference) services. Listing a model here does not add those endpoints to this provider. Choose a model supported by your selected endpoint and region.
 
-### Qwen4 35B A3B
-
-Use `alibaba:qwen4-35b-a3b` in a [region that offers the model](https://www.alibabacloud.com/help/en/model-studio/models). Set `config.apiBaseUrl` to the OpenAI-compatible endpoint shown in the Alibaba Cloud console for the same region and workspace as your `DASHSCOPE_API_KEY`. Set `config.omitDefaults: true` to let the service choose the token limit and temperature.
+For `alibaba:qwen4-35b-a3b`, use the OpenAI-compatible `config.apiBaseUrl` from the same Alibaba Cloud workspace and region as your `DASHSCOPE_API_KEY`. Set `config.omitDefaults: true` to skip Promptfoo’s built-in token limit and temperature defaults.
 
 ### Qwen 3 Flagship
 

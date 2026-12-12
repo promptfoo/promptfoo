@@ -5,7 +5,7 @@ description: Configure Meta's Model API to evaluate Muse Ember and Muse Spark mo
 
 # Meta Model API
 
-The [Meta Model API](https://dev.meta.ai/) serves Muse reasoning models through an OpenAI-compatible API. The Meta provider extends the [OpenAI provider](/docs/providers/openai/) and supports its compatible options.
+The [Meta Model API](https://dev.meta.ai/) serves [Muse models](https://dev.meta.ai/docs/models) through an OpenAI-compatible API. The Meta provider extends the [OpenAI provider](/docs/providers/openai/) and supports its compatible options.
 
 :::note
 
@@ -27,10 +27,8 @@ providers:
 
 ## Available Models
 
-Check the [models page](https://dev.meta.ai/docs/models) for available versions and capabilities.
-
 - [`muse-ember-1.1`](https://dev.meta.ai/docs/muse-ember) — supports Responses, Chat Completions, and Messages. Input rates stay flat across context lengths.
-- `muse-spark-1.3` — a model for coding and agentic workflows, with a 1,048,576-token context window, text/image/video/PDF input, tool calling, structured output, and search grounding.
+- `muse-spark-1.3` — supports a 1,048,576-token context window, text/image/video/PDF input, tool calling, structured output, and search grounding.
 - `muse-spark-1.3-contributor` — the same model with discounted pricing. Selecting this ID permits Meta to use your prompts and completions to train future models.
 - `muse-spark-1.1` — the default when you omit the model ID.
 
