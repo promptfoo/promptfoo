@@ -1,4 +1,4 @@
-import { writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { expect, it, onTestFinished, vi } from 'vitest';
@@ -78,6 +78,34 @@ it('matches missing vars and an absent or explicit none strategy only once', asy
   const tests = [{ vars: {} }, current, { metadata: { strategyId: 'none' } }];
   const failing = resultsFile([{ success: false }]);
   expect(await filterTests({ ...suite, tests }, { failing })).toEqual([current]);
+});
+
+it('prefers saved IDs for ambiguous JSON names and honors explicit paths', async () => {
+  await runDbMigrations();
+  const dir = mkdtempSync('promptfoo-report-');
+  onTestFinished(() => removeTempDir(dir));
+  const file = path.join(dir, 'nightly.JsOn');
+  const lowercase = path.join(dir, 'report.json');
+  const results = [{ ...errored, success: false, failureReason: ERROR }];
+  for (const name of [file, lowercase]) {
+    writeFileSync(name, JSON.stringify({ results: { results } }));
+  }
+  const rerun = (failing: string) => filterTests(suite, { failing });
+  expect(await rerun(file)).toEqual([errored]);
+
+  for (const id of ['nightly.JSON', 'nightly/2026.JSON', './missing.JSON', file]) {
+    const record = await Eval.create({}, [], { id });
+    await record.addResult(createEvaluateResult({ ...failed, testCase: failed, success: false }));
+    expect(await rerun(id)).toEqual([failed]);
+  }
+
+  const lookup = vi.spyOn(Eval, 'findById');
+  onTestFinished(() => lookup.mockRestore());
+  const parent = `../${path.basename(process.cwd())}/${file}`;
+  for (const explicit of [lowercase, `./${file}`, parent, path.resolve(file)]) {
+    expect(await rerun(explicit)).toEqual([errored]);
+  }
+  expect(lookup).not.toHaveBeenCalled();
 });
 
 it('reads a non-JSON identifier from the DB, returning no cases for missing or unreadable records', async () => {

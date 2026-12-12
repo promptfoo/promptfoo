@@ -17,8 +17,8 @@ beforeEach(() => {
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
 });
 
-function evaluate(config: string | null, flags: string[], exit = 0) {
-  const file = join(dir, randomUUID() + '.json');
+function evaluate(config: string | null, flags: string[], exit = 0, extension = 'json') {
+  const file = join(dir, randomUUID() + '.' + extension);
   const args = config ? ['-c', join(fixtures, config)] : [];
   const { exitCode, stdout, stderr } = runCli(
     ['eval', ...args, '-o', file, '--no-cache', ...flags],
@@ -205,8 +205,8 @@ it('merges and overrides configured tags', () => {
   });
 });
 
-it('reruns only the failed rows from a previous report', () => {
-  const first = evaluate('failing-tests.yaml', [], 100);
+it.each(['json', 'JsOn'])('reruns only the failed rows from a .%s report', (extension) => {
+  const first = evaluate('failing-tests.yaml', [], 100, extension);
   expect(first.rows.map((r) => r.success)).toEqual([true, false, true, false]);
   const retry = evaluate('failing-tests.yaml', ['--filter-failing', first.file], 100);
   expect(retry.outputs).toEqual(['Hello Bob', 'Hello Diana']);
