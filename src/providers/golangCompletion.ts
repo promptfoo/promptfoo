@@ -29,6 +29,25 @@ interface GolangProviderConfig {
   goExecutable?: string;
 }
 
+function getProviderImportPath(stdout: string): string | undefined {
+  let info: { Name?: unknown; ImportPath?: unknown } | null;
+  try {
+    info = JSON.parse(stdout);
+  } catch {
+    info = null;
+  }
+  if (typeof info?.Name !== 'string' || !info.Name) {
+    throw new Error("Could not parse 'go list' output for the Go provider package");
+  }
+  if (info.Name === 'main') {
+    return undefined;
+  }
+  if (typeof info.ImportPath !== 'string' || !info.ImportPath) {
+    throw new Error('Could not determine Go provider import path');
+  }
+  return info.ImportPath;
+}
+
 export class GolangProvider implements ApiProvider {
   readonly supportsEmbeddingCancellation = true;
   config: GolangProviderConfig;
@@ -74,6 +93,11 @@ export class GolangProvider implements ApiProvider {
     abortSignal?: AbortSignal,
   ): Promise<any> {
     abortSignal?.throwIfAborted();
+    if (this.functionName && !['CallApi', 'call_api'].includes(this.functionName)) {
+      throw new Error(
+        `Go providers must export a function named 'CallApi'. The configuration requested '${this.functionName}'.`,
+      );
+    }
     const absPath = path.resolve(this.options?.config?.basePath || '', this.scriptPath);
     const moduleRoot = await this.findModuleRoot(path.dirname(absPath));
     logger.debug(`Found module root at ${moduleRoot}`);
@@ -168,21 +192,18 @@ export class GolangProvider implements ApiProvider {
           ['list', '-json', '.'],
           scriptDir,
         );
-        const packageInfo = JSON.parse(packageJson) as { ImportPath?: string; Name?: string };
+        const importPath = getProviderImportPath(packageJson);
         let buildDir = scriptDir;
         let buildFiles = ['wrapper.go', path.basename(relativeScriptPath)];
 
-        if (packageInfo.Name && packageInfo.Name !== 'main') {
-          if (!packageInfo.ImportPath) {
-            throw new Error('Could not determine Go provider import path');
-          }
-
+        if (importPath) {
           buildDir = await fs.mkdtemp(path.join(tempDir, '.promptfoo-wrapper-'));
+          const adapter = 'promptfoo_adapter.go';
           await fs.writeFile(
-            path.join(buildDir, 'provider.go'),
-            `package main\n\nimport provider ${JSON.stringify(packageInfo.ImportPath)}\n\nvar CallApi = provider.CallApi\n`,
+            path.join(buildDir, adapter),
+            `package main\n\nimport provider ${JSON.stringify(importPath)}\n\nvar CallApi = ApiFunc(provider.CallApi)\n`,
           );
-          buildFiles = ['wrapper.go', 'provider.go'];
+          buildFiles = ['wrapper.go', adapter];
         }
 
         await fs.copyFile(

@@ -97,9 +97,13 @@ describe('GolangProvider', () => {
           expect(await fs.readFile(script, 'utf8')).toBe('package chat');
           return { stdout: '{"Name":"chat","ImportPath":"example.com/provider/chat"}' };
         }
-        expect(await fs.readFile(path.join(String(cwd), 'provider.go'), 'utf8')).toContain(
-          'import provider "example.com/provider/chat"',
-        );
+        const buildDir = String(cwd);
+        expect(path.basename(buildDir)).toMatch(/^\.promptfoo-wrapper-/);
+        expect(args.slice(3)).toEqual(['wrapper.go', 'promptfoo_adapter.go']);
+        await fs.access(path.join(buildDir, 'wrapper.go'));
+        const adapter = await fs.readFile(path.join(buildDir, 'promptfoo_adapter.go'), 'utf8');
+        expect(adapter).toContain('import provider "example.com/provider/chat"');
+        expect(adapter).toContain('var CallApi = ApiFunc(provider.CallApi)');
         return { stdout: '' };
       }
       expect(args[1]).toBe('CallApi');
@@ -111,6 +115,52 @@ describe('GolangProvider', () => {
       named.callApi(prompt, context),
     );
     expect(result).toEqual({ output: 'answer' });
+  });
+
+  it.each(['CallApi', 'call_api'])(
+    'builds a main package without an adapter for %s',
+    async (name) => {
+      const legacy = new GolangProvider(`file://main.go:${name}`, {
+        config: { basePath: directory },
+      });
+      const write = vi.spyOn(fs, 'writeFile');
+
+      await expect(legacy.callApi('hello')).resolves.toEqual({ output: 'answer' });
+
+      const [, buildArgs, { cwd }] = execute.mock.calls[1];
+      expect(buildArgs).toEqual(['build', '-o', expect.any(String), 'wrapper.go', 'main.go']);
+      expect(cwd).toBe(path.dirname(buildArgs[2]));
+      expect(write).not.toHaveBeenCalled();
+      expect(execute.mock.lastCall?.[1][1]).toBe(name);
+    },
+  );
+
+  it('rejects an unsupported function before reading a cached response or calling Go', async () => {
+    await provider.callApi('hello');
+    const read = vi.spyOn(getCache(), 'get');
+    execute.mockClear();
+    const invalid = new GolangProvider(`${path.join(directory, 'main.go')}:custom_function`, {
+      config: {},
+    });
+
+    await expect(invalid.callApi('hello')).rejects.toThrow(
+      /must export a function named 'CallApi'.*requested 'custom_function'/,
+    );
+    expect(read).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['not json', "Could not parse 'go list' output"],
+    ['null', "Could not parse 'go list' output"],
+    ['{}', "Could not parse 'go list' output"],
+    ['{"Name":"provider"}', 'Could not determine Go provider import path'],
+  ])('rejects invalid go list output %s before building', async (output, message) => {
+    execute.mockResolvedValueOnce({ stdout: output });
+
+    await expect(provider.callApi('hello')).rejects.toThrow(message);
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(await fs.readdir(root)).toEqual(['module']);
   });
 
   it('keeps script arguments out of logs and execution errors', async () => {
