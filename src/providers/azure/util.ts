@@ -170,6 +170,17 @@ export function throwConfigurationError(message: string): never {
   `);
 }
 
+/** Resolve the served model in config order, preserving its casing for requests and cost. */
+export function resolveAzureModelName(
+  config: { modelName?: string; passthrough?: object } | undefined,
+  deploymentName: string,
+): string {
+  const passthroughModel = (config?.passthrough as { model?: unknown } | undefined)?.model;
+  return typeof passthroughModel === 'string'
+    ? passthroughModel
+    : (config?.modelName ?? deploymentName);
+}
+
 /**
  * Calculate Azure cost based on model name and token usage
  */
@@ -195,17 +206,18 @@ export function calculateAzureCost(
     return undefined;
   }
 
-  if (isGpt62Or63(getGpt6Variant(modelName))) {
+  const name = modelName.toLowerCase();
+  if (isGpt62Or63(getGpt6Variant(name))) {
     // Deployment names do not distinguish Global Standard, Data Zone and provisioned pricing.
     return calculateOpenAIUsageCost(
-      modelName,
+      name,
       config,
       { prompt_tokens: promptTokens, completion_tokens: completionTokens },
       { provider: 'azure' },
     );
   }
 
-  const model = AZURE_MODELS.find((entry) => entry.id === modelName);
+  const model = AZURE_MODELS.find((entry) => entry.id.toLowerCase() === name);
   if (!model) {
     return undefined;
   }
@@ -217,10 +229,10 @@ export function calculateAzureCost(
   const inputCost = longContext?.input ?? model.cost.input;
   const outputCost = longContext?.output ?? model.cost.output;
   const defaultCacheReadCost =
-    model.cost.cacheRead ?? AZURE_CACHE_READ_RATES.get(modelName) ?? inputCost;
+    model.cost.cacheRead ?? AZURE_CACHE_READ_RATES.get(model.id) ?? inputCost;
   const cacheReadCost =
     longContext?.cacheRead ??
-    (longContext ? AZURE_LONG_CONTEXT_CACHE_READ_RATES.get(modelName) : undefined) ??
+    (longContext ? AZURE_LONG_CONTEXT_CACHE_READ_RATES.get(model.id) : undefined) ??
     defaultCacheReadCost;
   const cachedTokens = clampCachedTokens(cachedPromptTokens, promptTokens);
   const audioInputTokens = clampCachedTokens(audioPromptTokens, promptTokens);
@@ -261,8 +273,8 @@ export function calculateAzureCost(
   const priorityMultiplier =
     serviceTier === 'priority'
       ? (model.cost.priorityMultiplier ??
-        (longContext ? undefined : AZURE_SHORT_CONTEXT_PRIORITY_MULTIPLIERS.get(modelName)) ??
-        AZURE_PRIORITY_MULTIPLIERS.get(modelName) ??
+        (longContext ? undefined : AZURE_SHORT_CONTEXT_PRIORITY_MULTIPLIERS.get(model.id)) ??
+        AZURE_PRIORITY_MULTIPLIERS.get(model.id) ??
         1)
       : 1;
 

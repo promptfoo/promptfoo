@@ -6,7 +6,7 @@ import { createProviderRateLimitOptions } from '../../../src/scheduler/providerW
 import { withFetchRetryContext } from '../../../src/util/fetch/retryContext';
 import { mockProcessEnv } from '../../util/utils';
 import { mockHttp } from '../mockHttp';
-import { withoutCache } from '../openai/shared';
+import { withCompletedCache, withoutCache } from '../openai/shared';
 
 import type { AzureChatResponsesOptions } from '../../../src/providers/azure/types';
 import type { Assertion, CallApiContextParams } from '../../../src/types/index';
@@ -283,6 +283,8 @@ describe('Azure deployment capabilities', () => {
     ['qa-grok-46', {}, undefined],
     ['grok-4.3-prod', penalties, 'high'],
     ['grok-10-preview', penalties, 'low'],
+    ['prod-chat', { modelName: 'grok-4.6' }, undefined],
+    ['writer', { modelName: 'gpt-4o', passthrough: { model: 'Grok-4.6' } }, undefined],
   ] as const)(
     'strips penalties and stop sequences for %s',
     async (model, config, reasoning_effort) => {
@@ -296,6 +298,19 @@ describe('Azure deployment capabilities', () => {
   );
 
   const sampling = { max_tokens: 512, temperature: 0.5, top_p: 0.9 };
+
+  it('applies sampling and tool choice rules to a passthrough model before a configured alias', async () => {
+    const body = await requestBody('writer', {
+      ...sampling,
+      modelName: 'gpt-4o',
+      passthrough: { model: 'claude-mythos-5-2' },
+      tool_choice: 'required',
+    });
+    expect(body.model).toBe('claude-mythos-5-2');
+    expect(body).not.toHaveProperty('temperature');
+    expect(body).not.toHaveProperty('top_p');
+    expect(body).not.toHaveProperty('tool_choice');
+  });
 
   it('preserves sampling for a numbered custom Claude deployment', async () => {
     expect(await requestBody('claude-prod-5', sampling)).toMatchObject(sampling);
@@ -339,6 +354,30 @@ describe('Azure deployment capabilities', () => {
 });
 
 describe('Azure chat responses', () => {
+  it('preserves the served model casing and reported cost on a cache hit', async () => {
+    await withCompletedCache(async () => {
+      reply({ content: 'hello' }, 'stop', {
+        prompt_tokens: 1000,
+        completion_tokens: 500,
+        total_tokens: 1500,
+      });
+      const provider = chat('prod-chat', {
+        modelName: 'gpt-4o',
+        passthrough: { model: 'DeepSeek-R1' },
+      });
+      for (const cached of [false, true]) {
+        const result = await provider.callApi('test prompt');
+        expect(result.output).toBe('hello');
+        expect(result.cached).toBe(cached);
+        expect(result.cost).toBeCloseTo((1000 * 0.55 + 500 * 2.19) / 1e6, 12);
+      }
+      expect(http).toHaveBeenCalledOnce();
+      const request = http.mock.calls[0][0];
+      expect(new URL(request.url).pathname).toContain('/deployments/prod-chat/');
+      expect(await request.json()).toMatchObject({ model: 'DeepSeek-R1' });
+    });
+  });
+
   it('prices input and output audio tokens separately from text', async () => {
     reply({ content: 'hello' }, 'stop', {
       prompt_tokens: 1000,
