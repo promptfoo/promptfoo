@@ -47,6 +47,7 @@ import { GoogleAuthManager, usesVertexExpressMode } from './auth';
 import { GoogleGenericProvider, type GoogleProviderOptions } from './base';
 import { getEmbedding2OptionError, isEmbeddingVector, isGeminiEmbedding2 } from './embedding';
 import { getVertexApiHostForRegion, getVertexGatewayUrl } from './shared';
+import { GEMINI_FILE_TRANSCRIPTION_MODELS, getTranscriptionRegionError } from './transcription';
 import {
   calculateGoogleCost,
   calculateGoogleCostFromUsage,
@@ -963,6 +964,10 @@ export class VertexChatProvider extends GoogleGenericProvider {
     const apiHost = this.getApiHost();
     const root = this.getApiRoot(apiHost);
     const region = this.getRegion();
+    const regionError = getTranscriptionRegionError(this.modelName, region);
+    if (regionError) {
+      return { error: regionError };
+    }
     const interaction = await this.prepareTextInteraction(
       body,
       config,
@@ -1257,10 +1262,9 @@ export class VertexChatProvider extends GoogleGenericProvider {
         }
 
         // Vertex may return the text and timing/speaker data in an audioTranscription part.
-        const transcriptionParts =
-          this.modelName === 'gemini-3.5-transcribe'
-            ? dataWithResponse.flatMap((datum) => datum.candidates?.[0]?.content?.parts ?? [])
-            : [];
+        const transcriptionParts = GEMINI_FILE_TRANSCRIPTION_MODELS.has(this.modelName)
+          ? dataWithResponse.flatMap((datum) => datum.candidates?.[0]?.content?.parts ?? [])
+          : [];
         const audioTranscriptions = transcriptionParts.flatMap(
           (part) => part.audioTranscription ?? [],
         );
