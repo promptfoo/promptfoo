@@ -23,7 +23,13 @@ import {
   type UnifiedConfig,
   type VarValue,
 } from './types/index';
-import { isAudioFile, isImageFile, isJavascriptFile, isVideoFile } from './util/fileExtensions';
+import {
+  isAudioFile,
+  isImageFile,
+  isJavascriptFile,
+  isPythonFile,
+  isVideoFile,
+} from './util/fileExtensions';
 import { GRADING_PROVIDER_TYPE_KEYS, isProviderTypeMap } from './util/gradingProvider';
 import { renderVarsInObject, setLoadedFileMimeTypes } from './util/index';
 import invariant from './util/invariant';
@@ -940,7 +946,7 @@ export async function runExtensionHook<HookName extends keyof ExtensionHookConte
 
     let extensionReturnValue;
     try {
-      const { input, restore } = extensionPath.endsWith('.py')
+      const { input, restore } = isPythonFile(extensionPath, { reference: true })
         ? prepareSerializedHookContext(hookName, updatedContext)
         : { input: updatedContext, restore: <R>(returned: R): R => returned };
       if (useNewCallingConvention) {

@@ -1,4 +1,4 @@
-import { getResolvedRelativePath, localFilePath } from '../util/file';
+import { getResolvedRelativePath, localFilePath, matchesScriptFileExtension } from '../util/file';
 import { parsePathOrGlob } from '../util/index';
 import { relativeFilePath } from '../util/pathUtils';
 
@@ -32,9 +32,8 @@ export function createScriptBasedProviderFactory(
 
       // Check file extension only if fileExtension is provided
       if (fileExtension && providerPath.startsWith('file://')) {
-        return (
-          providerPath.endsWith(`.${fileExtension}`) || providerPath.includes(`.${fileExtension}:`)
-        );
+        const reference = providerPath.slice('file://'.length);
+        return matchesScriptFileExtension(reference, fileExtension);
       }
 
       return false;
