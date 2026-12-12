@@ -82,6 +82,7 @@ describe('GET /api/eval/:id/table filtered metrics', () => {
       totalCount: 6,
       filteredCount: 6,
       filteredMetrics: null,
+      nonEmptyPromptIndices: null,
     });
   });
 
@@ -137,11 +138,28 @@ describe('GET /api/eval/:id/table filtered metrics', () => {
 
       expect(body.table.body.map((row: { testIdx: number }) => row.testIdx)).toEqual(indices);
       expect(body.filteredCount).toBe(indices.length);
+      expect(body.nonEmptyPromptIndices).toEqual(indices.length ? [0] : []);
       expect(body.filteredMetrics).toMatchObject([
         { testPassCount: passes, testFailCount: failures, testErrorCount: errors },
       ]);
     },
   );
+
+  it('includes prompts with empty text or an output only on a later page', async () => {
+    const evaluation = await EvalFactory.createEmpty();
+    const prompt = createCompletedPrompt('other');
+    await evaluation.addPrompts([...evaluation.prompts, prompt]);
+    await evaluation.addResult(createEvaluateResult({ testIdx: 0, response: { output: '' } }));
+    await evaluation.addResult(
+      createEvaluateResult({ testIdx: 1, promptIdx: 1, prompt, response: { output: 'off page' } }),
+    );
+
+    const { body } = await getTable(evaluation.id)
+      .query({ filterMode: 'passes', limit: 1, offset: 0 })
+      .expect(200);
+    expect(body.table.body).toMatchObject([{ testIdx: 0 }]);
+    expect(body.nonEmptyPromptIndices).toEqual([0, 1]);
+  });
 
   it('includes off-page results in each base prompt’s metrics when comparing a sparse run', async () => {
     const evaluation = await createResults();
@@ -172,6 +190,7 @@ describe('GET /api/eval/:id/table filtered metrics', () => {
     const { body } = await page(0);
 
     expect(body.table.head.prompts).toHaveLength(3);
+    expect(body.nonEmptyPromptIndices).toBeNull();
     expect(body.table.body).toMatchObject([{ testIdx: 0 }]);
     expect(body).toMatchObject({
       id: evaluation.id,

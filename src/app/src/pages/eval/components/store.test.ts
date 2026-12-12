@@ -221,19 +221,23 @@ describe('fetchEvalData', () => {
 
 it('keeps filtered scores on local edits and clears them when unfiltered or switching evals', async () => {
   const scores = [{ testPassCount: 0, namedScores: { accuracy: 0.9 } }];
-  respondWithTable({ filteredMetrics: scores });
+  respondWithTable({ filteredMetrics: scores, nonEmptyPromptIndices: [0] });
   await state().fetchEvalData('eval');
   const saved = state().filteredMetrics;
   expect(saved).toEqual(scores);
   state().setTable(emptyTable);
   state().setFilterMode('failures');
   expect(state().filteredMetrics).toEqual(scores);
-  respondWithTable({ filteredMetrics: null });
+  expect(state().nonEmptyPromptIndices).toEqual([0]);
+  respondWithTable({ filteredMetrics: null, nonEmptyPromptIndices: null });
   await state().fetchEvalData('eval');
   expect(state().filteredMetrics).toBeNull();
+  expect(state().nonEmptyPromptIndices).toBeNull();
   state().setFilteredMetrics(saved);
   expect(state().filteredMetrics).toEqual(scores);
+  useTableStore.setState({ nonEmptyPromptIndices: [0] });
   state().setEvalId('next');
+  expect(state().nonEmptyPromptIndices).toBeNull();
   expect(state().filteredMetrics).toBeNull();
 });
 
