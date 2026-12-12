@@ -28,7 +28,7 @@ The select-best checker:
 3. Selects the best output
 4. Returns pass=true for the winning output and pass=false for others
 
-When `select-best` is the only assertion, the winner scores `1` and the other outputs score `0`. With other assertions, the winner keeps its existing score and must still meet the test's passing criteria.
+With `select-best` alone, the winner scores `1` by default. Other assertions or a custom scoring function determine the winner's score when configured. The winner must still meet the test's passing criteria. All other outputs score `0`.
 
 ### Using variables in criteria
 
