@@ -79,6 +79,28 @@ describe('layer', () => {
     expect(provider.callApi.mock.calls[0][0]).toContain('topology');
   });
 
+  it('enforces each plugin exclusion before configuring per-turn layers', async () => {
+    const result = await applyLayer({ steps: ['jailbreak:hydra', 'base64'] }, [
+      {
+        vars: { question: 'dsi test' },
+        metadata: {
+          pluginId: 'data-structure-injection',
+          pluginConfig: { excludeStrategies: ['base64'] },
+        },
+      },
+      {
+        vars: { question: 'ordinary test' },
+        metadata: { pluginId: 'test-plugin', pluginConfig: {} },
+      },
+    ]);
+
+    expect(result).toHaveLength(2);
+    expect((result[0].provider as ProviderOptions).config).not.toHaveProperty('_perTurnLayers');
+    expect(result[0].metadata?.strategyId).not.toContain('base64');
+    expect((result[1].provider as ProviderOptions).config?._perTurnLayers).toEqual(['base64']);
+    expect(result[1].metadata?.strategyId).toContain('base64');
+  });
+
   it('configures one labeled attack with ordered transforms deferred to each turn', async () => {
     const audio = { id: 'audio', config: { language: 'fr' } };
     const result = await applyLayer({

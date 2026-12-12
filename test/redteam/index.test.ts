@@ -921,7 +921,7 @@ describe('generation provider selection', () => {
 });
 
 describe('multi-input plugin selection', () => {
-  const excluded = ['aegis', 'cca', 'cross-session-leak'];
+  const excluded = ['aegis', 'cca', 'cross-session-leak', 'data-structure-injection'];
   const supported = [
     'special-token-injection',
     'system-prompt-override',
