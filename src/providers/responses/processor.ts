@@ -244,13 +244,18 @@ export class ResponsesProcessor {
       }
 
       // Hosted tools and reasoning can quote the answer being graded. Keep them in raw.
-      if (context.isGrading && (item.type !== 'message' || item.phase === 'commentary')) {
+      if (
+        context.isGrading &&
+        item.type !== 'function_call' &&
+        (item.type !== 'message' || item.phase === 'commentary')
+      ) {
         continue;
       }
 
       // Chat consumers grade assistant output. Hosted activity stays in raw.
       if (
         context.preserveChatDefaults &&
+        !context.isGrading &&
         !context.multiAgent &&
         item.type !== 'message' &&
         item.type !== 'reasoning'
@@ -400,7 +405,7 @@ export class ResponsesProcessor {
   }> {
     const status = item.status ?? context.data.status;
     if (status === 'incomplete' || status === 'in_progress') {
-      return { content: JSON.stringify(item) };
+      return context.isGrading ? {} : { content: JSON.stringify(item) };
     }
 
     let functionResult: string;
@@ -420,6 +425,18 @@ export class ResponsesProcessor {
         status: 'no_arguments_provided',
         note: 'Function called but no arguments were extracted. Consider using the correct Responses API tool format.',
       });
+    } else if (context.isGrading) {
+      // The regular fallback echoes the original call. Never grade an unhandled or failed call.
+      const callbacks = context.config.functionToolCallbacks;
+      if (
+        !callbacks ||
+        !Object.prototype.hasOwnProperty.call(callbacks, item.name) ||
+        !callbacks[item.name]
+      ) {
+        return {};
+      }
+      const result = await this.config.functionCallbackHandler.processCall(item, callbacks);
+      return result.isError ? {} : { content: result.output };
     } else {
       // Normal function call with arguments - execute the callback
       functionResult = await this.config.functionCallbackHandler.processCalls(
@@ -460,11 +477,15 @@ export class ResponsesProcessor {
         if (Array.isArray(contentItem.annotations) && contentItem.annotations.length > 0) {
           annotations.push(...contentItem.annotations);
         }
-      } else if (
-        !context.isGrading &&
-        (contentItem.type === 'tool_use' || contentItem.type === 'function_call')
-      ) {
+      } else if (contentItem.type === 'tool_use' || contentItem.type === 'function_call') {
         const status = contentItem.status ?? item.status ?? context.data.status;
+        if (context.isGrading) {
+          const result = await this.processFunctionCall({ ...contentItem, status }, context);
+          if (result.content && !context.multiAgent) {
+            content += result.content;
+          }
+          continue;
+        }
         const incomplete = ['incomplete', 'in_progress'].includes(status);
         const toolOutput = incomplete
           ? content + JSON.stringify(contentItem)

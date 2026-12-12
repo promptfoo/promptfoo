@@ -426,7 +426,14 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
     const { cost, inputCost, outputCost } = config;
     const result = await this.processor.processResponseOutput(
       data,
-      { ...body, model, cost, inputCost, outputCost },
+      {
+        ...body,
+        model,
+        cost,
+        inputCost,
+        outputCost,
+        ...(context?.isGrading && { functionToolCallbacks: config.functionToolCallbacks }),
+      },
       cached,
       {
         multiAgent: body.multi_agent?.enabled === true,
