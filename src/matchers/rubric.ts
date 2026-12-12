@@ -781,7 +781,8 @@ export function extractGradingVerdict(
   const leading =
     !prefix &&
     objects.length > 1 &&
-    (/^note:/i.test(suffix) || (suffix.startsWith('{') && !text.slice(objects.at(-1)?.end).trim()));
+    (/^note:/i.test(suffix) ||
+      objects.every(({ end }, i) => !text.slice(end, objects[i + 1]?.start).trim()));
   if (verdicts.length > 1 || incomplete || !(final || fenced || leading)) {
     throw new Error('Expected a single, complete grading verdict');
   }

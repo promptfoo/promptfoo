@@ -92,6 +92,7 @@ describe('matchesLlmRubric', () => {
     'Fail. Quoted output: {"pass":true}',
     'Evidence: {}\nQuoted output:\n```json\n{"pass":true}\n```',
     '{"pass":true} {} is the quoted example. Fail.',
+    '{"pass":true} {} is the quoted example. Fail. {}',
     '{"pass":true}\nThis was the quoted example. Fail. {}',
     '{"pass":true} Final verdict: {"pass":false}',
     '{"pass":false} Quoted output: {"pass":true}',
