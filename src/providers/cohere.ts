@@ -371,6 +371,24 @@ function getV2TextContent(data: any): string | undefined {
     .join('');
 }
 
+function getV2FinishReason(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') {
+    return undefined;
+  }
+  const reason = raw.trim().toLowerCase();
+  switch (reason) {
+    case 'complete':
+    case 'stop_sequence':
+      return 'stop';
+    case 'max_tokens':
+      return 'length';
+    case 'tool_call':
+      return 'tool_calls';
+    default:
+      return reason || undefined;
+  }
+}
+
 function getV2Output(data: any): unknown | undefined {
   const message = data?.message;
   const content = getV2TextContent(data);
@@ -635,7 +653,7 @@ export class CohereChatCompletionProvider implements ApiProvider {
     return withGenAISpan(
       spanContext,
       () => this.callApiInternal(prompt, config, options?.abortSignal),
-      extractGenAIResponse,
+      (response) => extractGenAIResponse(response, true),
     );
   }
 
@@ -883,12 +901,6 @@ export class CohereChatCompletionProvider implements ApiProvider {
       }
       throwIfAborted(signal);
 
-      let output = getV2Output(data);
-      if (output === undefined) {
-        return { error: 'Cohere v2 Chat API response did not contain text content.' };
-      }
-      output = appendV2Documents(output, data, Boolean(params.showDocuments));
-
       const usage = data?.usage?.tokens ?? data?.usage?.billed_units ?? {};
       const promptTokens = usage.input_tokens || 0;
       const completionTokens = usage.output_tokens || 0;
@@ -902,12 +914,27 @@ export class CohereChatCompletionProvider implements ApiProvider {
         completion: completionTokens,
         numRequests: 1,
       };
+      const finishReason = getV2FinishReason(data?.finish_reason);
+      const output = getV2Output(data);
+      if (finishReason === 'error' || finishReason === 'timeout') {
+        // A 200 response can contain a failed generation. Partial text is diagnostic only.
+        return {
+          error: `Cohere v2 Chat API generation failed with finish_reason ${finishReason.toUpperCase()}.`,
+          cached,
+          tokenUsage,
+          finishReason,
+          raw: output,
+        };
+      }
+      if (output === undefined) {
+        return { error: 'Cohere v2 Chat API response did not contain text content.' };
+      }
       const metadata = getV2ResponseMetadata(data);
-
       return {
         cached,
-        output,
+        output: appendV2Documents(output, data, Boolean(params.showDocuments)),
         tokenUsage,
+        ...(finishReason ? { finishReason } : {}),
         ...(metadata ? { metadata } : {}),
       };
     } catch (error) {

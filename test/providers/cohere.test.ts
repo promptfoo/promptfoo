@@ -3,13 +3,19 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { clearCache, getCache } from '../../src/cache';
+import {
+  getStripFlags,
+  sanitizeResultForJsonlArtifact,
+} from '../../src/evaluator/resultProcessing';
 import logger from '../../src/logger';
+import EvalResult from '../../src/models/evalResult';
 import {
   CohereChatCompletionProvider,
   CohereEmbeddingProvider,
   CohereTranscriptionProvider,
 } from '../../src/providers/cohere';
 import { loadApiProvider } from '../../src/providers/index';
+import { ResultFailureReason } from '../../src/types/results';
 import { fetchWithRetries } from '../../src/util/fetch/index';
 import { createTempDir, removeTempDir } from '../util/utils';
 
@@ -95,6 +101,104 @@ describe('Cohere chat', () => {
     fetch.mockImplementation(async () => Response.json(v2));
     vi.stubEnv('COHERE_API_BASE_URL', undefined);
   });
+
+  it.each([
+    ['COMPLETE', 'stop'],
+    ['STOP_SEQUENCE', 'stop'],
+    [' MAX_TOKENS ', 'length'],
+    ['FUTURE_REASON', 'future_reason'],
+    ['CONSTRUCTOR', 'constructor'],
+    ['  ', undefined],
+    [123, undefined],
+    [undefined, undefined],
+  ] as const)('preserves the text and normalizes v2 finish reason %s', async (raw, expected) => {
+    fetch.mockResolvedValueOnce(Response.json({ ...v2, finish_reason: raw }));
+    const response = await chat().callApi('Hello');
+    expect(response.error).toBeUndefined();
+    expect(response.output).toBe('Hello world');
+    expect(response.finishReason).toBe(expected);
+  });
+
+  it.each(
+    [commandPlus, north].flatMap((model) =>
+      ['ERROR', 'TIMEOUT'].flatMap((reason) =>
+        ['Partial answer', undefined].map((partial) => ({ model, reason, partial })),
+      ),
+    ),
+  )(
+    'reports $reason for $model, never reusing $partial as output',
+    async ({ model, reason, partial }) => {
+      const content = partial ? [{ type: 'text', text: partial }] : [];
+      fetch.mockResolvedValueOnce(
+        Response.json({
+          ...v2,
+          finish_reason: ' ' + reason.toLowerCase() + ' ',
+          message: { role: 'assistant', content },
+        }),
+      );
+      const response = await chat({}, model).callApi('Hello');
+      expect(response).toMatchObject({
+        error: 'Cohere v2 Chat API generation failed with finish_reason ' + reason + '.',
+        finishReason: reason.toLowerCase(),
+        cached: false,
+        tokenUsage: { prompt: 5, completion: 2, total: 7, cached: 3, numRequests: 1 },
+      });
+      expect(response.output).toBeUndefined();
+      expect(response.raw).toBe(partial);
+    },
+  );
+
+  it.each(['ERROR', 'TIMEOUT'])(
+    'strips partial %s text from both result formats',
+    async (reason) => {
+      const diagnostic = 'partial completion fixture';
+      fetch.mockResolvedValueOnce(
+        Response.json({
+          ...v2,
+          finish_reason: reason,
+          message: { role: 'assistant', content: [{ type: 'text', text: diagnostic }] },
+        }),
+      );
+      const provider = chat();
+      const response = await provider.callApi('Hello');
+      const record = new EvalResult({
+        id: 'cohere-result',
+        evalId: 'cohere-eval',
+        promptIdx: 0,
+        testIdx: 0,
+        testCase: { vars: {} },
+        prompt: { raw: 'Hello', label: 'fixture' },
+        provider: { id: provider.id() },
+        success: false,
+        score: 0,
+        failureReason: ResultFailureReason.ERROR,
+        error: response.error,
+        response,
+        metadata: response.metadata,
+        gradingResult: null,
+      });
+      for (const strip of [false, true]) {
+        const flags = getStripFlags({
+          PROMPTFOO_STRIP_RESPONSE_OUTPUT: String(strip),
+          PROMPTFOO_STRIP_METADATA: 'false',
+        });
+        for (const projected of [
+          record.toEvaluateResult(flags),
+          sanitizeResultForJsonlArtifact(record.toEvaluateResult(getStripFlags()), flags),
+        ]) {
+          expect(projected.error).toBe(response.error);
+          expect(projected.response?.tokenUsage).toMatchObject({
+            prompt: 5,
+            completion: 2,
+            total: 7,
+          });
+          expect(projected.response?.finishReason).toBe(reason.toLowerCase());
+          expect(projected.response?.output).toBe(strip ? '[output stripped]' : undefined);
+          expect(JSON.stringify(projected).includes(diagnostic)).toBe(!strip);
+        }
+      }
+    },
+  );
 
   it.each([commandPlus, north])('routes %s to v2 and reports server token usage', async (model) => {
     const warn = vi.spyOn(logger, 'warn');
@@ -512,11 +616,13 @@ describe('Cohere chat', () => {
   it('returns bare tool calls without text and uses billed units when token counts are absent', async () => {
     fetch.mockResolvedValueOnce(
       Response.json({
+        finish_reason: 'TOOL_CALL',
         message: { role: 'assistant', content: [], tool_calls },
         usage: { billed_units: { input_tokens: 6, output_tokens: 3 } },
       }),
     );
     await expect(chat().callApi('Search')).resolves.toMatchObject({
+      finishReason: 'tool_calls',
       output: tool_calls,
       tokenUsage: { prompt: 6, completion: 3, total: 9, cached: 0 },
     });

@@ -6,6 +6,7 @@ import { MistralChatCompletionProvider } from '../../src/providers/mistral';
 import { OllamaChatProvider, OllamaCompletionProvider } from '../../src/providers/ollama';
 import { ReplicateProvider } from '../../src/providers/replicate';
 import { WatsonXProvider } from '../../src/providers/watsonx';
+import { mockHttp } from '../providers/mockHttp';
 import { installTracerSpy } from '../providers/openai/tracing';
 
 import type { CallApiContextParams, ProviderResponse } from '../../src/types';
@@ -16,6 +17,7 @@ const cases = [
     model: 'command-r',
     create: () => new CohereChatCompletionProvider('command-r'),
     system: 'cohere',
+    finishReason: true,
   },
   {
     name: 'vertex',
@@ -138,5 +140,38 @@ describe.each(cases)('$name', ({ create, model, system, completion, finishReason
   it('exports the provider error without inventing a cache hit or token counts', async () => {
     const error = 'controlled response failure';
     expect(await checkSpan({ error })).toEqual({ code: SpanStatusCode.ERROR, message: error });
+  });
+});
+
+describe('Cohere v2 generation status', () => {
+  const fetch = mockHttp('COHERE_');
+
+  it.each([
+    ['MAX_TOKENS', 'length', SpanStatusCode.OK],
+    ['ERROR', 'error', SpanStatusCode.ERROR],
+    ['TIMEOUT', 'timeout', SpanStatusCode.ERROR],
+  ] as const)('traces %s without partial response text', async (reason, normalized, code) => {
+    const spans = installTracerSpy();
+    fetch.mockResolvedValueOnce(
+      Response.json({
+        finish_reason: reason,
+        message: { role: 'assistant', content: [{ type: 'text', text: 'private diagnostic' }] },
+        usage: { tokens: { input_tokens: 5, output_tokens: 2 } },
+      }),
+    );
+    const provider = new CohereChatCompletionProvider('command-a-plus-05-2026', {
+      config: { apiKey: 'fixture' },
+    });
+    const response = await provider.callApi('Hello', callContext);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(response.finishReason).toBe(normalized);
+    expect(spans).toHaveLength(1);
+    expect(spans[0].status.code).toBe(code);
+    expect(spans[0].attributes).toMatchObject({
+      'gen_ai.response.finish_reasons': [normalized],
+      'gen_ai.usage.input_tokens': 5,
+      'gen_ai.usage.output_tokens': 2,
+    });
+    expect(JSON.stringify(spans[0].attributes)).not.toContain('private');
   });
 });
