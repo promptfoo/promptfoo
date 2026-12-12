@@ -45,7 +45,7 @@ The built-in Alibaba provider implements OpenAI-compatible Chat Completions and 
 
 ### Qwen4 35B A3B
 
-Use `alibaba:qwen4-35b-a3b` with a `DASHSCOPE_API_KEY` for the [region serving the model](https://www.qwencloud.com/models/qwen4-35b-a3b). For Singapore, set `config.apiBaseUrl` to `https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode/v1`. Set `config.omitDefaults: true` to let the service choose the token limit and temperature.
+Use `alibaba:qwen4-35b-a3b` in a [region that offers the model](https://www.alibabacloud.com/help/en/model-studio/models). Set `config.apiBaseUrl` to the OpenAI-compatible endpoint shown in the Alibaba Cloud console for the same region and workspace as your `DASHSCOPE_API_KEY`. Set `config.omitDefaults: true` to let the service choose the token limit and temperature.
 
 ### Qwen 3 Flagship
 
