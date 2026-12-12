@@ -27,7 +27,7 @@ function EvaluationRoutes() {
         }
       />
       <Route
-        path={EVAL_ROUTES.DETAIL(':evalId')}
+        path={EVAL_ROUTES.ROOT + '/:evalId'}
         element={
           <>
             <h1>Evaluation detail</h1>

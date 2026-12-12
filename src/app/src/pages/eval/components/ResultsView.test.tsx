@@ -199,13 +199,13 @@ it('shares the active eval even when saved with sharing disabled', async () => {
   expect(
     screen.getByRole('button', { name: 'Copy share URL' }).querySelector('.lucide-check'),
   ).toBeNull();
-  act(() => useTableStore.setState({ evalId: 'later' }));
+  act(() => useTableStore.setState({ evalId: 'later/eval?#1' }));
   expect(await screen.findByDisplayValue('https://team.example/later')).toBeVisible();
   expect(shareRequests()).toEqual([
     check('current'),
     [sharePath, { id: 'current' }],
-    check('later'),
-    [sharePath, { id: 'later' }],
+    check('later%2Feval%3F%231'),
+    [sharePath, { id: 'later/eval?#1' }],
   ]);
   await userEvent.click(screen.getByText('Close', { selector: 'button' }));
   expect(screen.queryByRole('dialog')).toBeNull();

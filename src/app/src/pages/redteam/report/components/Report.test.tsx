@@ -414,3 +414,10 @@ it('keeps identically named policies separate and falls back to the ID of an unn
   expect(within(rows[1]).getByText('0.00%')).toBeVisible();
   expect(drawer.getByText(unnamed)).toBeVisible();
 });
+
+it('loads an imported eval ID containing reserved characters', async () => {
+  mockWindowLocation('?evalId=imported%2Feval%3F%231');
+  serveReport('imported%2Feval%3F%231', [result(sql, false, 'attack')], [target('First')]);
+  renderWithProviders(report());
+  await screen.findByRole('heading', { name: 'Attack Methods' });
+});

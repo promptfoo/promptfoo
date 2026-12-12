@@ -388,3 +388,12 @@ it.each([
     expect(url()).toBe('/eval/first' + expected);
   },
 );
+
+it.each(['archive/2026', 'archive%2F2026', 'archive%2f2026', 'imported/eval?#1'])(
+  'loads the exact ID %s from a direct link',
+  async (id) => {
+    await visit('/eval/' + encodeURIComponent(id));
+    expect(state().evalId).toBe(id);
+    expect(table.mock.calls[0][0]).toBe(encodeURIComponent(id));
+  },
+);
