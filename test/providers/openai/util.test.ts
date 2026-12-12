@@ -224,7 +224,7 @@ describe('catalog prices available to custom providers', () => {
     [2, 12, 4, 18, ['gpt-5.6-terra']],
     [0.2, 1.2, 0.4, 1.8, ['gpt-5.6-luna']],
     [2, 10, 4, 15, ['gpt-6.1-sol', 'gpt-6.2-sol']],
-    [8, 40, 16, 60, ['gpt-6.2-astra']],
+    [8, 40, 16, 60, ['gpt-6.2-astra', 'gpt-6.3-astra', 'gpt-6.3-astra-healthcare']],
   ] as const)(
     'returns %s/%s and %s/%s above 272K for %j',
     (input, output, longInput, longOutput, models) => {
