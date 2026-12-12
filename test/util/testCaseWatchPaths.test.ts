@@ -61,17 +61,22 @@ describe('resolveTestsWatchPaths', () => {
     expect(resolve([reference])).toEqual([match]);
   });
 
-  it('resolves a scalar YAML glob before removing the workbook sheet selector', () => {
+  it('watches the glob match until a literal workbook takes precedence over a YAML selector', async () => {
     const reference = 'file://book[12].xlsx#Sheet1.yaml';
     const literal = path.join(base, 'book[12].xlsx');
     const match = path.join(base, 'book1.xlsx');
-    fs.writeFileSync(literal, '');
-    fs.writeFileSync(match, '');
+    const fixture = path.join(__dirname, '../fixtures/xlsx-xml-entities.xlsx');
+    fs.copyFileSync(fixture, match);
     fs.writeFileSync(match + '#Sheet1.yaml', '');
 
+    await expect(readTests(reference, base)).rejects.toThrow('Sheet "Sheet1.yaml" not found');
     expect(resolve(reference)).toEqual([match]);
-    expect(resolve([reference])).toEqual([literal]);
-    expect(resolve({ path: reference })).toEqual([literal]);
+
+    fs.copyFileSync(fixture, literal);
+    for (const source of [reference, [reference], { path: reference }]) {
+      await expect(readTests(source, base)).rejects.toThrow('Sheet "Sheet1.yaml" not found');
+      expect(resolve(source)).toEqual([literal]);
+    }
   });
 
   it('watches the glob match that a raw vars reference actually loads', async () => {

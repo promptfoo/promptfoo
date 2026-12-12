@@ -235,8 +235,10 @@ it.each(['assertion', 'options'])(
     expect(before).toHaveBeenCalledTimes(2);
     expect(target.callApi).toHaveBeenCalledTimes(2);
     expect(seenKeys).toEqual([secret, 'new key']);
-    for (const [input] of grader.callApi.mock.calls) {
+    for (const [input, context] of grader.callApi.mock.calls) {
       expect(input).toBe('hook criteria: hook value');
+      expect(context?.originalProvider).toBe(target);
+      expect(context?.vars).toMatchObject({ choice: 'hook value', criteria: 'hook criteria' });
     }
   },
 );
@@ -761,6 +763,23 @@ it.each(['runtime', 'declarative', 'string', 'typed'])(
   },
 );
 
+it('compares outputs with the test variables even without a target provider', async () => {
+  const provider = createMockProvider({ response: { output: '1' } });
+  const results = await runCompareAssertion(
+    { vars: { topic: 'books' }, options: { provider } },
+    { type: 'select-best', value: 'clearer' },
+    ['first', 'second'],
+  );
+  const [, context] = provider.callApi.mock.calls[0];
+  expect(context?.originalProvider).toBeUndefined();
+  expect(context?.vars).toMatchObject({
+    topic: 'books',
+    criteria: 'clearer',
+    outputs: ['first', 'second'],
+  });
+  expect(results.map((grade) => grade.pass)).toEqual([false, true]);
+});
+
 it('can grade with a cyclic client and return a serializable assertion', async () => {
   const { assertion, test, grader, seenKeys } = comparison();
   const client: { parent?: unknown } = {};
@@ -816,4 +835,59 @@ it.each([0, false])('preserves native %s in the select-best grader prompt', asyn
     success: true,
   });
   expect(results.find((r) => r.promptIdx === 1)?.success).toBe(false);
+});
+
+it('renders templated comparison criteria with test vars before grading', async () => {
+  const { grader, seenKeys, suite } = comparison();
+  suite.tests![0].vars = { audience: 'children' };
+  (suite.tests![0].assert![0] as Assertion).value =
+    'Choose the response best suited for {{ audience }}';
+  const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+
+  await evaluate(suite, record, { maxConcurrency: 1 });
+
+  expect(grader.callApi).toHaveBeenCalledTimes(1);
+  expect(seenKeys).toEqual([secret]);
+  const gradingPrompt = vi.mocked(grader.callApi).mock.calls[0][0] as string;
+  expect(gradingPrompt).toContain('Choose the response best suited for children');
+  expect(gradingPrompt).not.toContain('{{ audience }}');
+
+  const rows = await record.fetchResultsByTestIdx(0);
+  expect(rows).toHaveLength(2);
+  for (const row of rows) {
+    const component = row.gradingResult?.componentResults?.[0];
+    expect(component?.assertion?.value).toBe('Choose the response best suited for {{ audience }}');
+    expect(component?.metadata?.renderedAssertionValue).toBe(
+      'Choose the response best suited for children',
+    );
+  }
+});
+
+it('preserves literal Nunjucks delimiters in templated comparison criteria', async () => {
+  const { grader, seenKeys, suite } = comparison();
+  suite.tests![0].vars = { audience: 'children' };
+  (suite.tests![0].assert![0] as Assertion).value =
+    '{% raw %}Choose the response best suited for {{ audience }}{% endraw %}';
+  const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+
+  await evaluate(suite, record, { maxConcurrency: 1 });
+
+  expect(grader.callApi).toHaveBeenCalledTimes(1);
+  expect(seenKeys).toEqual([secret]);
+  const gradingPrompt = vi.mocked(grader.callApi).mock.calls[0][0] as string;
+  expect(gradingPrompt).toContain('Choose the response best suited for {{ audience }}');
+  expect(gradingPrompt).not.toContain('{% raw %}');
+  expect(gradingPrompt).not.toContain('{% endraw %}');
+
+  const rows = await record.fetchResultsByTestIdx(0);
+  expect(rows).toHaveLength(2);
+  for (const row of rows) {
+    const component = row.gradingResult?.componentResults?.[0];
+    expect(component?.assertion?.value).toBe(
+      '{% raw %}Choose the response best suited for {{ audience }}{% endraw %}',
+    );
+    expect(component?.metadata?.renderedAssertionValue).toBe(
+      'Choose the response best suited for {{ audience }}',
+    );
+  }
 });

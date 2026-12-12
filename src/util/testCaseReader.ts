@@ -199,6 +199,27 @@ function getAzureBlobTestFileExtension(varsPath: string): AzureBlobTestFileExten
   return undefined;
 }
 
+function getTestGeneratorPath(reference: string): string | undefined {
+  const file = stripFunctionSuffix(reference);
+  return isJavascriptFile(file) || file.endsWith('.py') ? file : undefined;
+}
+
+function getLocalTestWorkbookPath(reference: string): string | undefined {
+  const workbook = getExcelWorkbookPath(reference);
+  if (!workbook || workbook === reference) {
+    return workbook;
+  }
+
+  // A colon cannot appear in a sheet name. Otherwise prefer the workbook over a literal file.
+  const script = getTestGeneratorPath(reference);
+  if (script && script !== reference) {
+    return undefined;
+  }
+  // Without a workbook, let the YAML loader handle both exact filenames and globs.
+  const fallback = /\.ya?ml$/.test(reference) || (script && fs.existsSync(reference));
+  return fallback && !fs.existsSync(workbook) ? undefined : workbook;
+}
+
 async function readLocalStandaloneTestsFile(
   varsPath: string,
   basePath: string,
@@ -207,13 +228,14 @@ async function readLocalStandaloneTestsFile(
   const { resolvedVarsPath, pathWithoutFunction, maybeFunctionName, fileExtension } =
     getStandaloneTestsFileMetadata(varsPath, basePath);
 
-  if (isJavascriptFile(pathWithoutFunction)) {
+  const workbook = getLocalTestWorkbookPath(resolvedVarsPath);
+  if (!workbook && isJavascriptFile(pathWithoutFunction)) {
     telemetry.record('feature_used', {
       feature: 'js tests file',
     });
     return readJavascriptTestCases(pathWithoutFunction, maybeFunctionName, finalConfig);
   }
-  if (getExcelWorkbookPath(pathWithoutFunction)) {
+  if (workbook) {
     telemetry.record('feature_used', {
       feature: 'xlsx tests file - local',
     });
@@ -343,8 +365,25 @@ function parseLocalCsv(fileContent: string, delimiter: string, relaxQuotes: bool
 }
 
 async function readLocalCsvRows(resolvedVarsPath: string): Promise<CsvRow[]> {
-  const fileContent = await fsPromises.readFile(resolvedVarsPath, 'utf-8');
-  return parseCsvRows(fileContent);
+  const fileBytes = await fsPromises.readFile(resolvedVarsPath);
+  return parseCsvRows(decodeUtf8CsvFile(fileBytes, resolvedVarsPath));
+}
+
+/**
+ * Decodes a local CSV test file as strict UTF-8.
+ *
+ * Decoding with the 'utf-8' encoding name replaces invalid bytes with U+FFFD, so a CSV saved in
+ * a legacy code page (Excel's default "CSV (Comma delimited)" on Windows) would load as corrupted
+ * text whose assertions still match.
+ */
+function decodeUtf8CsvFile(fileBytes: Uint8Array, filePath: string): string {
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(fileBytes);
+  } catch {
+    throw new Error(
+      `CSV test file ${filePath} is not valid UTF-8. Save it with UTF-8 encoding (in Excel: "CSV UTF-8 (Comma delimited)"), or use the .xlsx file directly.`,
+    );
+  }
 }
 
 function parseCsvRows(fileContent: string): CsvRow[] {
@@ -664,13 +703,8 @@ async function loadTestsFromGlobWithEnv(
 
   const testFiles = matchLocalTestFiles(resolvedPath, basePath, true);
 
-  // Check for possible function names in the path (Windows-aware)
-  const pathWithoutFunction = stripFunctionSuffix(resolvedPath);
-  // Only add the file if it's not already included by glob and it's a special file type
-  if (
-    (isJavascriptFile(pathWithoutFunction) || pathWithoutFunction.endsWith('.py')) &&
-    !testFiles.some((file) => file === resolvedPath || file === pathWithoutFunction)
-  ) {
+  const script = getTestGeneratorPath(resolvedPath);
+  if (script && !testFiles.some((file) => file === resolvedPath || file === script)) {
     testFiles.push(resolvedPath);
   }
 
@@ -694,15 +728,12 @@ async function loadTestsFromGlobWithEnv(
   }
   for (const testFile of testFiles) {
     let testCases: TestCase[] | undefined;
-    // Extract path without function name (Windows-aware)
-    const pathWithoutFunction = stripFunctionSuffix(testFile);
 
     if (
       testFile.endsWith('.csv') ||
       testFile.startsWith('https://docs.google.com/spreadsheets/') ||
-      isJavascriptFile(pathWithoutFunction) ||
-      pathWithoutFunction.endsWith('.py') ||
-      getExcelWorkbookPath(testFile)
+      getTestGeneratorPath(testFile) ||
+      getLocalTestWorkbookPath(testFile)
     ) {
       testCases = await readStandaloneTestsFile(testFile, basePath);
     } else if (testFile.endsWith('.yaml') || testFile.endsWith('.yml')) {
@@ -768,31 +799,32 @@ export async function readTestConfigs(
   );
 }
 
-function usesStandaloneWorkbookLoader(source: string, basePath: string): boolean {
-  const workbookPath = getExcelWorkbookPath(source);
+function resolveStandaloneWorkbook(source: string, basePath: string): string | undefined {
+  if (isRemoteTestsReference(source)) {
+    return undefined;
+  }
+  const resolved = path.resolve(basePath, source);
+  const workbook = getLocalTestWorkbookPath(resolved);
   // A sheet name can contain glob characters. Expand only bare workbook globs.
-  return (
-    workbookPath !== undefined &&
-    (workbookPath !== source ||
-      !hasGlobMagic(workbookPath) ||
-      fs.existsSync(path.resolve(basePath, workbookPath)))
-  );
+  return workbook === resolved && hasGlobMagic(source) && !fs.existsSync(resolved)
+    ? undefined
+    : workbook;
 }
 
-/** Scalar YAML is loaded as a glob, even when the extension belongs to a sheet selector. */
 function usesStandaloneTestsLoader(source: string, basePath: string, scalar: boolean): boolean {
-  if (scalar && (source.endsWith('yaml') || source.endsWith('yml'))) {
-    return source.startsWith('az://');
-  }
   const local = source.replace(/^file:\/\//, '');
-  const script = stripFunctionSuffix(local);
+  // A workbook's sheet name may itself end in .yaml or contain glob characters.
+  if (source.startsWith('az://') || resolveStandaloneWorkbook(local, basePath)) {
+    return true;
+  }
+  if (scalar && (source.endsWith('yaml') || source.endsWith('yml'))) {
+    return false;
+  }
   return (
     isRemoteTestsReference(source) ||
     (scalar && (!hasGlobMagic(local) || fs.existsSync(path.resolve(basePath, local)))) ||
-    script !== local ||
-    isJavascriptFile(script) ||
-    script.endsWith('.py') ||
-    usesStandaloneWorkbookLoader(local, basePath)
+    stripFunctionSuffix(local) !== local ||
+    getTestGeneratorPath(local) !== undefined
   );
 }
 
@@ -833,7 +865,7 @@ async function readTestsWithEnv(
     return loadStandalone(tests.path, tests.config);
   }
   if (!Array.isArray(tests)) {
-    if (tests !== undefined && tests !== null) {
+    if (tests != null) {
       logger.warn(dedent`
         Warning: Unsupported 'tests' format in promptfooconfig.yaml.
         Expected: string, string[], or TestCase[], but received: ${typeof tests}
@@ -941,22 +973,29 @@ function resolveTestsFileReference(
   }
 
   const resolved = path.resolve(basePath, withoutScheme);
+  // Raw vars are YAML paths, not test generators or workbook selectors.
+  if (kind === 'vars') {
+    const matches = globSync(resolved, { windowsPathsNoEscape: true });
+    return matches.length ? matches : [resolved];
+  }
+
+  const workbook = resolveStandaloneWorkbook(withoutScheme, basePath);
+  const script = getTestGeneratorPath(resolved);
+  const candidate = getExcelWorkbookPath(resolved);
+  if (kind === 'standalone' || (candidate && (workbook || script || fs.existsSync(resolved)))) {
+    return [workbook ?? script ?? resolved];
+  }
   // A singleton class like [1] can expand even when hasGlobMagic returns false.
-  if (kind === 'tests' || kind === 'vars' || (kind === 'config' && hasGlobMagic(withoutScheme))) {
+  if (kind === 'tests' || candidate || hasGlobMagic(withoutScheme)) {
     const matches = matchLocalTestFiles(resolved, basePath, kind === 'tests');
     if (matches.length > 0) {
-      return matches.map((match) => getExcelWorkbookPath(match) ?? match);
+      return matches.map((match) => getLocalTestWorkbookPath(match) ?? match);
     }
     // No matches: fall through, since the reference may be a literal filename that
     // happens to contain a glob metacharacter.
   }
 
-  // A concrete path. Only strip a `:functionName` suffix for script references, so that
-  // a vars file whose name legally contains a colon is still watched in full.
-  const withoutSheet = getExcelWorkbookPath(resolved) ?? resolved;
-  const withoutFunction = stripFunctionSuffix(withoutSheet);
-  const isScript = isJavascriptFile(withoutFunction) || withoutFunction.endsWith('.py');
-  return [isScript ? withoutFunction : withoutSheet];
+  return [script ?? resolved];
 }
 
 /**
