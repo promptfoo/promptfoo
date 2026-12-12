@@ -111,6 +111,7 @@ describe('matchesLlmRubric', () => {
 
   it.each([
     '{"pass":true}\nNote: the expected schema is {a: 1}.',
+    '{"pass":true,"score":1}\nNote: all criteria were met.',
     'Evidence: {"source":"doc"}\nVerdict: {"pass":true}',
     '```json\n{"pass":true,"reason":"braces } {"}\n```',
   ])('accepts a single verdict alongside non-verdict text (%s)', async (output) => {
@@ -618,7 +619,11 @@ describe('grading images with matchesLlmRubric', () => {
           output: { message: { role: 'assistant', content: [reasoningBlock, { text: output }] } },
         },
       },
-      { id: 'bedrock:openai.gpt-oss-120b-1:0', part: chatImage, reply: chatReply },
+      {
+        id: 'bedrock:openai.gpt-oss-120b-1:0',
+        part: chatImage,
+        reply: { choices: [{ message: { content: '<reasoning>Plan</reasoning>' + output } }] },
+      },
     ])('sends the image bytes to $id', async ({ id, part, reply }) => {
       vi.stubEnv('AWS_BEARER_TOKEN_BEDROCK', apiKey);
       const handle = vi.spyOn(NodeHttpHandler.prototype, 'handle').mockResolvedValueOnce({

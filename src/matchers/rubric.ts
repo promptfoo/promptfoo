@@ -780,7 +780,6 @@ export function extractGradingVerdict(
   const fenced = objects.length === 1 && /(?:^|\n)```(?:json)?$/i.test(prefix) && suffix === '```';
   const leading =
     !prefix &&
-    objects.length > 1 &&
     (/^note:/i.test(suffix) ||
       objects.every(({ end }, i) => !text.slice(end, objects[i + 1]?.start).trim()));
   if (verdicts.length > 1 || incomplete || !(final || fenced || leading)) {

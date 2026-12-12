@@ -646,7 +646,7 @@ export interface IBedrockModel {
     modelName?: string,
     vars?: Record<string, VarValue>,
   ) => Promise<any>;
-  output: (config: BedrockOptions, responseJson: any, isGrading?: boolean) => any;
+  output: (config: BedrockOptions, responseJson: any) => any;
   tokenUsage?: (responseJson: any, promptText: string) => TokenUsage;
 }
 
@@ -1327,7 +1327,7 @@ export const BEDROCK_MODEL = {
 
       return params;
     },
-    output: (config: BedrockAmazonNova2GenerationOptions, responseJson: any, isGrading = false) => {
+    output: (config: BedrockAmazonNova2GenerationOptions, responseJson: any) => {
       // Handle reasoningContent blocks in Nova 2 responses
       const content = responseJson.output?.message?.content;
       if (!content || !Array.isArray(content)) {
@@ -1349,7 +1349,7 @@ export const BEDROCK_MODEL = {
 
       // Process content blocks, handling both text and reasoningContent
       const parts: string[] = [];
-      const showThinking = !isGrading && config.showThinking !== false;
+      const showThinking = config.showThinking !== false;
 
       for (const block of content) {
         if (block.reasoningContent && showThinking) {
@@ -1549,12 +1549,8 @@ export const BEDROCK_MODEL = {
 
       return params;
     },
-    output: (
-      config: BedrockClaudeMessagesCompletionOptions,
-      responseJson: any,
-      isGrading = false,
-    ) => {
-      return outputFromMessage(responseJson, !isGrading && config?.showThinking !== false);
+    output: (config: BedrockClaudeMessagesCompletionOptions, responseJson: any) => {
+      return outputFromMessage(responseJson, config?.showThinking ?? true);
     },
     tokenUsage: (responseJson: any, _promptText: string): TokenUsage => {
       if (!responseJson?.usage) {
@@ -1749,14 +1745,13 @@ ${prompt}
         const choice = responseJson.choices[0];
         if (choice && choice.text) {
           const fullResponse = choice.text;
-          const [thinking, finalResponse] = fullResponse.split('</think>');
-          if (!thinking || !finalResponse) {
-            return fullResponse;
+          // The request already opens <think>. Preserve the entire answer after the first close.
+          const end = fullResponse.indexOf('</think>');
+          if (config.showThinking === false && end >= 0) {
+            const answer = fullResponse.slice(end + '</think>'.length);
+            return answer ? answer.trim() : fullResponse;
           }
-          if (config.showThinking !== false) {
-            return fullResponse;
-          }
-          return finalResponse.trim();
+          return fullResponse;
         }
       }
 
@@ -2001,19 +1996,10 @@ ${prompt}
           return toolCalls;
         }
 
-        if (choice?.message?.content) {
-          const content = choice.message.content;
-
-          // Check if response contains thinking content
-          if (content.includes('<think>') && content.includes('</think>')) {
-            if (config.showThinking === false) {
-              // Extract only the final response after thinking
-              const parts = content.split('</think>');
-              return parts.length > 1 ? parts[1].trim() : content;
-            }
-          }
-
-          return content;
+        const content = choice?.message?.content;
+        if (typeof content === 'string' && config.showThinking === false) {
+          const match = content.match(/^\s*<think>[\s\S]*?<\/think>([\s\S]*)$/);
+          return match ? match[1].trim() : content;
         }
       }
 
@@ -2091,7 +2077,7 @@ ${prompt}
 
       return params;
     },
-    output: (config: BedrockOptions, responseJson: any, isGrading = false) => {
+    output: (config: BedrockOptions, responseJson: any) => {
       if (responseJson.error) {
         throw new Error(`Bedrock API error: ${responseJson.error}`);
       }
@@ -2100,7 +2086,6 @@ ${prompt}
       let content = choice?.message?.content;
       const reasoning = choice?.message?.reasoning_content;
       if (
-        !isGrading &&
         config.showThinking !== false &&
         typeof reasoning === 'string' &&
         reasoning &&
@@ -2744,6 +2729,10 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
       guardrailHeaders,
     })}`;
 
+    // Reuse each model's native reasoning format for both fresh and cached grades.
+    const outputConfig = context?.isGrading
+      ? { ...mergedConfig, showThinking: false }
+      : mergedConfig;
     const parseOutput = (output: any): ProviderResponse => {
       const action = output?.['amazon-bedrock-guardrailAction'];
       if (guardrailHeaders.guardrailIdentifier && action !== 'NONE' && action !== 'INTERVENED') {
@@ -2751,7 +2740,7 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
       }
       return {
         ...(ergo && getChatFinishFields(output.choices?.[0], ERGO_EMPTY_LENGTH_ERROR)),
-        output: model.output(mergedConfig, output, context?.isGrading),
+        output: model.output(outputConfig, output),
         ...(action && { guardrails: { flagged: action === 'INTERVENED' } }),
         ...(model === BEDROCK_MODEL.CLAUDE_MESSAGES && getRefusalDetails(output)),
       };
