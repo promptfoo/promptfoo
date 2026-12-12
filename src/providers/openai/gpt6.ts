@@ -11,6 +11,7 @@ const MODEL_LABELS = {
   '6.2-astra': 'GPT-6.2 Astra',
   '6.2-sol': 'GPT-6.2 Sol',
   '6.3-astra': 'GPT-6.3 Astra',
+  '6.3-astra-healthcare': 'GPT-6.3 Astra Healthcare',
 } as const;
 
 type Gpt6Variant = keyof typeof MODEL_LABELS;
@@ -31,10 +32,16 @@ export function getGpt6Variant(modelName: unknown): Gpt6Variant | undefined {
   }
   const baseModel = getGpt6BaseModelName(modelName);
   const versioned =
-    /(?:^|[.-])gpt-(6\.1-(?:sol|terra)|6\.2-(?:astra|sol)|6\.3-astra)(?:[-:]|$)/.exec(baseModel);
+    /(?:^|[.-])gpt-(6\.1-(?:sol|terra)|6\.2-(?:astra|sol)|6\.3-astra(?:-healthcare)?)(?:[-:]|$)/.exec(
+      baseModel,
+    );
   const variant =
     versioned?.[1] ?? /(?:^|[.-])gpt-6-(astra|sol|luna)(?:[-:]|$)/.exec(baseModel)?.[1];
   return variant as Gpt6Variant | undefined;
+}
+
+export function isGpt62Or63(variant: Gpt6Variant | undefined): boolean {
+  return variant !== undefined && (variant.startsWith('6.2-') || variant.startsWith('6.3-'));
 }
 
 export function isGpt6Model(modelName: unknown): boolean {
@@ -391,7 +398,7 @@ export function applyGpt6RequestRules(
   options: {
     isOpenRouter?: boolean;
     isAzure?: boolean;
-    bridgesGpt62ChatTools?: boolean;
+    bridgesGptChatTools?: boolean;
     defaultResponsesTemperature?: number;
     supportsPersistedEffortUpdates?: boolean;
   } = {},
@@ -421,19 +428,18 @@ export function applyGpt6RequestRules(
       : reasoning?.effort;
   validateReasoningEffort(effort, variant, modelLabel);
 
-  if (variant === '6.3-astra' && !options.isOpenRouter) {
+  if (variant.startsWith('6.3-astra') && !options.isOpenRouter) {
     validateGpt63AstraOptions(body, reasoning);
   }
 
   if (api === 'chat') {
-    if (options.isAzure && variant.startsWith('6.2-')) {
+    if (options.isAzure && isGpt62Or63(variant)) {
       delete body.presence_penalty;
       delete body.frequency_penalty;
       delete body.logit_bias;
     }
     const allowChatTools =
-      !!options.isOpenRouter ||
-      (!!options.bridgesGpt62ChatTools && (variant === '6.2-astra' || variant === '6.2-sol'));
+      !!options.isOpenRouter || (!!options.bridgesGptChatTools && isGpt62Or63(variant));
     validateChatTools(body, variant, modelLabel, effort, allowChatTools);
   }
   const samplingEffort = getSamplingEffort(
