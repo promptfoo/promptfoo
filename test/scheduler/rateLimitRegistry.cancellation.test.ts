@@ -156,7 +156,7 @@ it.each(['returned', 'thrown'])(
     expect(metrics()).toMatchObject({ maxConcurrency: 1, activeRequests: 1, retriedRequests: 1 });
     expect(send.mock.calls[0][2]?.abortSignal).toBe(controller.signal);
     await cancel(cancelled, controller, new Error('stop waiting'));
-    expect(metrics()).toMatchObject({ failedRequests: 1, avgLatencyMs: 7 });
+    expect(metrics()).toMatchObject({ failedRequests: 1 });
 
     await tick(983);
     expect(sent()).toEqual(['throttled', 'active']);
@@ -168,8 +168,7 @@ it.each(['returned', 'thrown'])(
       { output: 'held' },
       { output: 'queued' },
     ]);
-    // The three attempts took 7 ms, 1,007 ms and 0 ms.
-    expect(metrics()).toMatchObject({ activeRequests: 0, avgLatencyMs: 338 });
+    expect(metrics()).toMatchObject({ activeRequests: 0, completedRequests: 2, failedRequests: 1 });
     expect(vi.getTimerCount()).toBe(0);
   },
 );
@@ -185,11 +184,11 @@ it('cancels backoff from an ordinary network timeout without retrying', async ()
   await tick(17);
   expect(metrics().retriedRequests).toBe(1);
   await cancel(cancelled, controller, new Error('cancel retry wait'));
-  expect(metrics()).toMatchObject({ failedRequests: 1, activeRequests: 0, avgLatencyMs: 7 });
+  expect(metrics()).toMatchObject({ failedRequests: 1, activeRequests: 0 });
   expect(vi.getTimerCount()).toBe(0);
   expect(send).toHaveBeenCalledOnce();
   await call('next');
-  expect(metrics().avgLatencyMs).toBe(3.5);
+  expect(metrics()).toMatchObject({ completedRequests: 1, failedRequests: 1, activeRequests: 0 });
 });
 
 it('reports a structured throttle, releases retry listeners and recovers from the environment floor', async () => {

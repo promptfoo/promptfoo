@@ -207,7 +207,7 @@ describe.each(routes)('%s scheduled chat', (id, url) => {
       expect(signals.map((s) => s.aborted)).toEqual([true, false]);
       await expect(first).rejects.toMatchObject({ name: 'AbortError', message: reason.message });
       expect(await first.catch((err) => err.cause)).toBe(reason);
-      expect(metrics()).toMatchObject({ activeRequests: 1, failedRequests: 1, avgLatencyMs: 1000 });
+      expect(metrics()).toMatchObject({ activeRequests: 1, failedRequests: 1 });
       response.resolve(success('second'));
       await expect(second).resolves.toMatchObject({
         output: 'second',
@@ -215,7 +215,7 @@ describe.each(routes)('%s scheduled chat', (id, url) => {
         tokenUsage: { total: 3, prompt: 1, completion: 2, numRequests: 1 },
       });
       expectFinished(1);
-      expect(metrics()).toMatchObject({ avgLatencyMs: 500, rateLimitHits: 0 });
+      expect(metrics()).toMatchObject({ completedRequests: 1, rateLimitHits: 0 });
     } finally {
       response.resolve(success('settled'));
     }

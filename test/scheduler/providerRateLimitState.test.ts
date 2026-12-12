@@ -26,37 +26,45 @@ describe('ProviderRateLimitState', () => {
     return listener;
   }
 
-  it('reports the waiting depth at each slot acquisition and release', async () => {
+  it('reports queue depth as callers acquire and release the only slot', async () => {
     const pool = new ProviderRateLimitState({
       rateLimitKey: 'serial',
       maxConcurrency: 1,
       minConcurrency: 1,
     });
-    const events: [string, string, number][] = [];
-    for (const event of ['slot:acquired', 'slot:released']) {
-      pool.on(event, ({ rateLimitKey, queueDepth }) =>
-        events.push([event, rateLimitKey, queueDepth]),
-      );
-    }
+    const depths: number[] = [];
     const held = createDeferred<string>();
     const first = pool.executeWithRetry('first', () => held.promise, {});
-    const second = pool.executeWithRetry('second', async () => 'second', {});
-    const third = pool.executeWithRetry('third', async () => 'third', {});
+    const second = pool.executeWithRetry(
+      'second',
+      async () => {
+        depths.push(pool.getQueueDepth());
+        return 'second';
+      },
+      {},
+    );
+    const third = pool.executeWithRetry(
+      'third',
+      async () => {
+        depths.push(pool.getQueueDepth());
+        return 'third';
+      },
+      {},
+    );
     try {
+      expect(pool.getQueueDepth()).toBe(2);
       held.resolve('first');
       await expect(Promise.all([first, second, third])).resolves.toEqual([
         'first',
         'second',
         'third',
       ]);
-      expect(events).toEqual([
-        ['slot:acquired', 'serial', 0],
-        ['slot:released', 'serial', 2],
-        ['slot:acquired', 'serial', 1],
-        ['slot:released', 'serial', 1],
-        ['slot:acquired', 'serial', 0],
-        ['slot:released', 'serial', 0],
-      ]);
+      expect(depths).toEqual([1, 0]);
+      expect(pool.getMetrics()).toMatchObject({
+        activeRequests: 0,
+        completedRequests: 3,
+        queueDepth: 0,
+      });
     } finally {
       pool.dispose();
     }
@@ -284,7 +292,7 @@ describe('ProviderRateLimitState', () => {
   });
 
   it.each(['success', 'failure'])(
-    'reports latency quantiles for the most recent 100 calls on %s',
+    'counts every completed attempt on %s without retaining latency quantiles',
     async (outcome) => {
       const error = new Error('provider failure');
       for (let duration = 101; duration >= 1; duration--) {
@@ -309,10 +317,10 @@ describe('ProviderRateLimitState', () => {
         totalRequests: 101,
         failedRequests: outcome === 'failure' ? 101 : 0,
         completedRequests: outcome === 'success' ? 101 : 0,
-        avgLatencyMs: 50.5,
-        p50LatencyMs: 50,
-        p99LatencyMs: 99,
       });
+      for (const key of ['avgLatencyMs', 'p50LatencyMs', 'p99LatencyMs']) {
+        expect(state.getMetrics()).not.toHaveProperty(key);
+      }
     },
   );
 });

@@ -167,7 +167,6 @@ describe('completed quota from a configured local Chat grader', () => {
           activeRequests: 0,
           failedRequests: 1,
           queueDepth: 1,
-          avgLatencyMs: 1000,
         },
       ]);
       expect(learned).toHaveBeenCalledOnce();
@@ -209,7 +208,6 @@ describe('completed quota from a configured local Chat grader', () => {
           failedRequests: 1,
           retriedRequests: 0,
           rateLimitHits: 0,
-          avgLatencyMs: 500,
         },
       ]);
       expect(vi.getTimerCount()).toBe(0);

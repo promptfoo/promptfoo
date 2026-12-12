@@ -174,7 +174,6 @@ describe('Chat quota while waiting for a tool', () => {
         failedRequests: 1,
         retriedRequests: 0,
         rateLimitHits: 0,
-        avgLatencyMs: 500,
       },
     ]);
 
