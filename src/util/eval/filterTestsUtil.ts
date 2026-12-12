@@ -1,20 +1,17 @@
+import path from 'node:path';
+
+import { getDbIfExists } from '../../database';
 import logger from '../../logger';
 import Eval from '../../models/eval';
 import { deduplicateTestCases, extractRuntimeVars, filterRuntimeVars } from '../../util/comparison';
+import { pathExists } from '../../util/file';
 import { readOutput, resultIsForTestCase } from '../../util/index';
 
 import type { EvaluateResult, TestCase, TestSuite } from '../../types/index';
 
 type Tests = NonNullable<TestSuite['tests']>;
 
-export class InvalidResultsFileError extends Error {
-  constructor(path: string) {
-    super(
-      `Could not load evaluation results from "${path}". Provide a readable Promptfoo JSON export.`,
-    );
-    this.name = 'InvalidResultsFileError';
-  }
-}
+export class InvalidResultsFileError extends Error {}
 
 /**
  * Predicate function for filtering test results
@@ -41,39 +38,6 @@ function mergeDefaultVars(test: TestCase, defaultTest: TestSuite['defaultTest'])
   };
 }
 
-async function loadPreviousResults(pathOrId: string): Promise<EvaluateResult[] | undefined> {
-  if (pathOrId.endsWith('.json')) {
-    let output: ReturnType<typeof readOutput>;
-    try {
-      output = readOutput(pathOrId);
-    } catch {
-      // An unreadable export is not a completed evaluation with no matching tests.
-      throw new InvalidResultsFileError(pathOrId);
-    }
-    const results = output?.results?.results;
-    if (!Array.isArray(results)) {
-      throw new InvalidResultsFileError(pathOrId);
-    }
-    return results;
-  }
-
-  try {
-    const evaluation = await Eval.findById(pathOrId);
-    if (!evaluation) {
-      logger.warn(`[filterTestsByResults] Evaluation not found: ${pathOrId}`);
-      return undefined;
-    }
-    const summary = await evaluation.toEvaluateSummary();
-    if ('results' in summary) {
-      return summary.results;
-    }
-    logger.debug('[filterTestsByResults] No results in evaluation summary');
-  } catch (error) {
-    logger.warn(`[filterTestsByResults] Error loading results: ${error}`);
-  }
-  return undefined;
-}
-
 /**
  * Filters tests based on previous evaluation results
  * @param testSuite - Test suite to filter
@@ -95,13 +59,52 @@ export async function filterTestsByResults(
 
   logger.debug(`[filterTestsByResults] Loading results from: ${pathOrId}`);
 
-  const results = await loadPreviousResults(pathOrId);
-  if (!results) {
+  let results: { results: EvaluateResult[] };
+  let useFile = pathOrId.endsWith('.json');
+  try {
+    // Only mixed-case JSON names can be both reports and stored IDs.
+    const json = pathOrId.toLowerCase().endsWith('.json');
+    if (json && !useFile) {
+      const explicit =
+        path.isAbsolute(pathOrId) || /^\.{1,2}\//.test(pathOrId.split(path.sep).join('/'));
+      useFile = (explicit && (await pathExists(pathOrId))) || !(await getDbIfExists());
+    }
+    const eval_ = useFile ? undefined : await Eval.findById(pathOrId);
+    if (json && !eval_) {
+      useFile = true;
+      results = readOutput(pathOrId).results;
+      if (
+        !Array.isArray(results?.results) ||
+        results.results.some((row) => typeof row?.success !== 'boolean')
+      ) {
+        throw new Error('Invalid results array');
+      }
+    } else {
+      if (!eval_) {
+        logger.warn(`[filterTestsByResults] Evaluation not found: ${pathOrId}`);
+        return [];
+      }
+      const summary = await eval_.toEvaluateSummary();
+      if ('results' in summary) {
+        results = { results: summary.results };
+      } else {
+        logger.debug('[filterTestsByResults] No results in evaluation summary');
+        return [];
+      }
+    }
+  } catch (error) {
+    if (useFile) {
+      throw new InvalidResultsFileError(
+        `Could not load evaluation results from "${pathOrId}". Provide a readable Promptfoo JSON export.`,
+      );
+    }
+    logger.warn(`[filterTestsByResults] Error loading results: ${error}`);
     return [];
   }
-  const filteredResults = results.filter(filterFn);
+
+  const filteredResults = results.results.filter(filterFn);
   logger.debug(
-    `[filterTestsByResults] Found ${filteredResults.length} matching results out of ${results.length} total`,
+    `[filterTestsByResults] Found ${filteredResults.length} matching results out of ${results.results.length} total`,
   );
 
   if (filteredResults.length === 0) {

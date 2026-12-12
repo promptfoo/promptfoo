@@ -1,7 +1,7 @@
 import os from 'node:os';
 import path from 'node:path';
 
-import { describe, expect, it, vi } from 'vitest';
+import { aroundEach, describe, expect, it, vi } from 'vitest';
 import { VERTEX_RESPONSES_SHORTHAND_IDS } from '../../src/contracts/providerConfig/vertexResponsesModel';
 import { loadApiProvider, loadApiProviders } from '../../src/providers';
 import {
@@ -32,6 +32,7 @@ import { XAIResponsesProvider } from '../../src/providers/xai/responses';
 import { XAITextProvider } from '../../src/providers/xai/text';
 import { createResponseMessage } from '../factories/literalFixtures';
 import { mockHttp } from './mockHttp';
+import { withoutCache } from './openai/shared';
 
 import type { ProviderOptions } from '../../src/types/providers';
 
@@ -228,6 +229,8 @@ describe('OpenAI model lifecycle', () => {
     });
   });
 
+  // Shorthand and explicit Responses routes can produce identical requests.
+  aroundEach(withoutCache);
   const http = mockHttp('OPENAI_');
   const native = 'https://api.openai.com/v1';
   const gateway = 'https://gateway.example/v1';
@@ -247,6 +250,12 @@ describe('OpenAI model lifecycle', () => {
 
   it.each([
     ['gpt-6.1-terra', native, responses],
+    ['gpt-6.3-astra', native, responses],
+    ['responses:gpt-6.3-astra', native, responses],
+    ['chat:gpt-6.3-astra', native, chat],
+    ['gpt-6.3-astra-healthcare', native, responses],
+    ['responses:gpt-6.3-astra-healthcare', native, responses],
+    ['chat:gpt-6.3-astra-healthcare', native, chat],
     ['gpt-6.2-astra', native, responses],
     ['chat:gpt-6.2-astra', native, chat],
     ['gpt-6.2-sol', native, responses],
@@ -272,6 +281,7 @@ describe('OpenAI model lifecycle', () => {
       ),
     );
     expect((await provider.callApi('Question')).output).toBe('answer');
+    expect(http).toHaveBeenCalledOnce();
     const [request] = http.mock.calls[0];
     expect(request.url).toBe(apiBaseUrl + '/' + path);
     expect((await request.json()).model).toBe(selected);
@@ -732,6 +742,13 @@ describe('Provider Registry', () => {
     });
 
     it.each([
+      ['cohere:transcription', 'CohereTranscriptionProvider', 'cohere-transcribe-2.0'],
+      ['cohere:transcription:future:model', 'CohereTranscriptionProvider', 'future:model'],
+      [
+        'cohere:transcription:cohere-transcribe-2.0-nano',
+        'CohereTranscriptionProvider',
+        'cohere-transcribe-2.0-nano',
+      ],
       ['ai21:jamba:custom:v2', 'AI21ChatCompletionProvider', 'jamba:custom:v2'],
       ['voyage:custom:model:v2', 'VoyageEmbeddingProvider', 'custom:model:v2'],
       ['typesafe:jev-1.13.0', 'TypeSafeProvider', 'jev-1.13.0'],
@@ -747,6 +764,7 @@ describe('Provider Registry', () => {
         'claude-sonnet-4-6:custom',
       ],
       ['fal:image:fal-ai/flux:v2', 'FalImageGenerationProvider', 'fal-ai/flux:v2'],
+      ['fish-audio:tts:s3-pro', 'FishAudioTtsProvider', 's3-pro'],
       ['anthropic:claude-2.1:custom', 'AnthropicCompletionProvider', 'claude-2.1:custom'],
     ])('preserves the model suffix and provider type for %s', async (path, type, modelName) => {
       const provider = await loadApiProvider(path, { options: { config: { apiKey: 'test-key' } } });
@@ -754,6 +772,13 @@ describe('Provider Registry', () => {
       expect(provider).toHaveProperty('modelName', modelName);
       expect(provider.id()).toContain(modelName);
     });
+
+    it.each(['fish-audio:tts', 'fish-audio:stt:s3-pro', 'fish-audio:tts:s3-pro:typo'])(
+      'rejects unsupported Fish Audio routes instead of falling back to paid speech for %s',
+      async (path) => {
+        await expect(loadApiProvider(path)).rejects.toThrow('Use fish-audio:tts:s3-pro');
+      },
+    );
 
     it('preserves the full Promptfoo-hosted model ID', async () => {
       const path = 'promptfoo:model:custom:model:v2';

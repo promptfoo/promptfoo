@@ -1,4 +1,4 @@
-import { writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { expect, it, onTestFinished, vi } from 'vitest';
@@ -80,6 +80,34 @@ it('matches missing vars and an absent or explicit none strategy only once', asy
   expect(await filterTests({ ...suite, tests }, { failing })).toEqual([current]);
 });
 
+it('prefers saved IDs for ambiguous JSON names and honors explicit paths', async () => {
+  await runDbMigrations();
+  const dir = mkdtempSync('promptfoo-report-');
+  onTestFinished(() => removeTempDir(dir));
+  const file = path.join(dir, 'nightly.JsOn');
+  const lowercase = path.join(dir, 'report.json');
+  const results = [{ ...errored, success: false, failureReason: ERROR }];
+  for (const name of [file, lowercase]) {
+    writeFileSync(name, JSON.stringify({ results: { results } }));
+  }
+  const rerun = (failing: string) => filterTests(suite, { failing });
+  expect(await rerun(file)).toEqual([errored]);
+
+  for (const id of ['nightly.JSON', 'nightly/2026.JSON', './missing.JSON', file]) {
+    const record = await Eval.create({}, [], { id });
+    await record.addResult(createEvaluateResult({ ...failed, testCase: failed, success: false }));
+    expect(await rerun(id)).toEqual([failed]);
+  }
+
+  const lookup = vi.spyOn(Eval, 'findById');
+  onTestFinished(() => lookup.mockRestore());
+  const parent = `../${path.basename(process.cwd())}/${file}`;
+  for (const explicit of [lowercase, `./${file}`, parent, path.resolve(file)]) {
+    expect(await rerun(explicit)).toEqual([errored]);
+  }
+  expect(lookup).not.toHaveBeenCalled();
+});
+
 it('reads a non-JSON identifier from the DB, returning no cases for missing or unreadable records', async () => {
   await runDbMigrations();
   const id = 'prior-eval.txt';
@@ -109,23 +137,19 @@ it('selects no assertion failures when only errors are present', async () => {
 
 it.each([
   ['failing', '{'],
-  ['failingOnly', '{'],
-  ['errorsOnly', '{'],
-  ['failing', '{}'],
-  ['failing', '{"results":{"results":null}}'],
-] as const)('rejects invalid result files for %s (%s)', async (flag, contents) => {
-  const file = resultsFile([]);
-  writeFileSync(file, contents);
-  await expect(filterTests(suite, { [flag]: file })).rejects.toThrow(
-    'Could not load evaluation results from',
-  );
-});
-
-it('rejects a missing results file', async () => {
-  const missing = path.join(path.dirname(resultsFile([])), 'missing.json');
-  await expect(filterTests(suite, { failing: missing })).rejects.toThrow(
-    'Could not load evaluation results from',
-  );
+  ['failingOnly', '{}'],
+  ['errorsOnly', '{"results":{"results":null}}'],
+  ['failing', '{"results":{"results":[null]}}'],
+  ['failingOnly', '{"results":{"results":[{"success":"false"}]}}'],
+  ['failing', undefined],
+] as const)('rejects unreadable or invalid exports for %s (%s)', async (flag, contents) => {
+  const dir = createTempDir();
+  onTestFinished(() => removeTempDir(dir));
+  const file = path.join(dir, 'previous.JSON');
+  if (contents !== undefined) {
+    writeFileSync(file, contents);
+  }
+  await expect(filterTests(suite, { [flag]: file })).rejects.toThrow(file);
 });
 
 it('selects no cases from a valid empty results file', async () => {

@@ -183,6 +183,18 @@ describe('project onboarding', () => {
     expect(suite().providers).toEqual(modelPair);
   });
 
+  it('offers GPT-6.3 Astra with a Responses tool for the agent starter', async () => {
+    await choose('agent', '[OpenAI] GPT-6.3 Astra', 'javascript');
+    expect(suite().providers).toEqual([
+      {
+        id: 'openai:gpt-6.3-astra',
+        config: {
+          tools: [expect.objectContaining({ type: 'function', name: 'get_current_weather' })],
+        },
+      },
+    ]);
+  });
+
   it('uses Responses tools and reasoning for the GPT-6 Sol agent starter', async () => {
     await choose('agent', '[OpenAI] GPT-6 Sol', 'javascript');
     expect(suite().providers).toEqual([
@@ -494,9 +506,15 @@ describe('red team onboarding', () => {
     expect(fs.globSync('**/redteam.yaml')).toEqual([]);
   });
 
-  it('offers both GPT-6.2 models and writes a global Gemini Pro target', async () => {
+  it('offers GPT-6.2 and GPT-6.3 models and writes a global Gemini Pro target', async () => {
     const id = 'vertex:gemini-3.1-pro-preview';
-    chooseModel(id, 'vertex:gemini-4-argon', 'openai:gpt-6.2-sol', 'openai:gpt-6.2-astra');
+    chooseModel(
+      id,
+      'vertex:gemini-4-argon',
+      'openai:gpt-6.2-sol',
+      'openai:gpt-6.2-astra',
+      'openai:gpt-6.3-astra',
+    );
     await wizard();
     expect(config()).toMatchObject({ targets: [{ id, label, config: { region: 'global' } }] });
   });
