@@ -7,6 +7,7 @@ const http = mockHttp('AZURE_');
 aroundEach(withCompletedCache);
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.useRealTimers();
 });
 
 const config = { apiHost: 'models.example', apiKey: 'key' };
@@ -167,13 +168,18 @@ describe('Azure completions', () => {
   });
 
   it('cancels a completion while authentication is pending', async () => {
+    vi.useFakeTimers();
     const controller = new AbortController();
     const p = provider();
     vi.spyOn(p, 'ensureInitialized').mockReturnValue(new Promise<void>(() => {}));
     const call = p.callApi('greet', undefined, { abortSignal: controller.signal });
+    const outcome = call.then(
+      () => 'resolved',
+      (error: Error) => error,
+    );
     controller.abort(new Error('stop completion'));
-    const pending = new Promise((resolve) => setTimeout(() => resolve('still pending'), 0));
-    await expect(Promise.race([call, pending])).rejects.toMatchObject({
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await Promise.race([outcome, Promise.resolve('still pending')])).toMatchObject({
       name: 'AbortError',
       message: 'stop completion',
     });
