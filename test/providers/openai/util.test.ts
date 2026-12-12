@@ -2,6 +2,7 @@ import OpenAI from 'openai';
 import { describe, expect, it } from 'vitest';
 import { calculateOpenAIUsageCost } from '../../../src/providers/openai/billing';
 import {
+  appendOpenAiApiPath,
   assertOpenAiApiModel,
   failApiCall,
   OPENAI_CHAT_MODELS,
@@ -25,6 +26,34 @@ it('rejects a call to an unknown function even when the arguments fit a register
 
 it('preserves the message from a non-SDK failure', () => {
   expect(failApiCall(new Error('Disconnected')).error).toContain('Disconnected');
+});
+
+describe('appendOpenAiApiPath', () => {
+  it.each([
+    ['https://example.test/v1', 'models', undefined, 'https://example.test/v1/models'],
+    [
+      'https://example.test/v1///?a=/b#c/?d',
+      '///models',
+      'k=v',
+      'https://example.test/v1/models?a=/b&k=v#c/?d',
+    ],
+    [
+      'https://example.test#section?x',
+      '/models',
+      'k=v',
+      'https://example.test/models?k=v#section?x',
+    ],
+    ['///', '/', undefined, '/'],
+  ] as const)('appends the endpoint to %s', (base, endpoint, query, expected) => {
+    expect(appendOpenAiApiPath(base, endpoint, query)).toBe(expected);
+  });
+
+  it('preserves long interior slash runs while trimming the base path suffix', () => {
+    const gateway = `https://example.test/v1/${'/'.repeat(50_000)}tenant`;
+    expect(appendOpenAiApiPath(`${gateway}///?version=1#ref`, '/chat/completions')).toBe(
+      `${gateway}/chat/completions?version=1#ref`,
+    );
+  });
 });
 
 const chat = OPENAI_CHAT_MODELS.map((m) => m.id);

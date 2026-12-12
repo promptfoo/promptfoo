@@ -149,6 +149,28 @@ it('shows the grader output in its own result row and expands its JSON or plain 
   expect(screen.getByText('Plain text instructions')).toBeVisible();
 });
 
+it('renders numbered citation passages from metadata.context for citation-faithfulness', () => {
+  const gradingResults: GradingResult[] = [
+    {
+      pass: true,
+      score: 1,
+      reason: 'Citations are correctly attributed.',
+      assertion: {
+        type: 'citation-faithfulness',
+      },
+      metadata: {
+        context: ['CITE-A-height passage', 'CITE-B-completion passage'],
+      },
+    },
+  ];
+
+  render(<EvaluationPanel gradingResults={gradingResults} />);
+
+  // Without citation-faithfulness in the context-display allowlist, the Value
+  // cell would fall through to '-' and the graded passages would be hidden.
+  expect(screen.getByText(/CITE-A-height passage/)).toBeInTheDocument();
+});
+
 it('shows a zero count for an empty assertion set and a dash for an empty leaf', () => {
   const emptySet = { ...pass, metadata: { assertionSet: { type: 'assert-set' } } };
   render(<EvaluationPanel gradingResults={[emptySet, pass]} />);
