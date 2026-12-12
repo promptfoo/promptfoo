@@ -548,6 +548,27 @@ describe('remote tests', () => {
     },
   );
 
+  it('reads unquoted YAML dates from Azure Blob Storage test sets as strings', async () => {
+    vi.mocked(readAzureBlobText).mockResolvedValue(
+      [
+        '- vars:',
+        '    day: 2024-01-02',
+        '    at: 2024-01-02T10:00:00Z',
+        '  metadata:',
+        '    when: 2024-01-02',
+        '  assert:',
+        '    - type: contains',
+        '      value: 2024-01-02',
+      ].join('\n'),
+    );
+    const [test] = await readTests('az://account/container/tests.yaml');
+    expect(test).toMatchObject({
+      vars: { day: '2024-01-02', at: '2024-01-02T10:00:00.000Z' },
+      metadata: { when: '2024-01-02' },
+      assert: [{ type: 'contains', value: '2024-01-02' }],
+    });
+  });
+
   it('redacts the SAS token in malformed blob JSONL errors', async () => {
     const uri = 'az://account/container/tests.jsonl?sp=r&sig=SECRETSIG';
     vi.mocked(readAzureBlobText).mockResolvedValue('{"vars":{"x":"a"}}\n{"vars": BROKEN}');

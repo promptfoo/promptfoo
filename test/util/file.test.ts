@@ -156,6 +156,24 @@ describe('maybeLoadFromExternalFile', () => {
     expect(result.indexOf('second')).toBe(result.indexOf('first') + 1);
   });
 
+  it('loads unquoted YAML dates as strings', () => {
+    write(
+      'dates.yaml',
+      'd: 2024-01-02\nt: 2024-01-02T10:00:00Z\nlist: [2024-01-03]\nquoted: "2024-01-02"\n',
+    );
+    expect(maybeLoadFromExternalFile('file://dates.yaml')).toEqual({
+      d: '2024-01-02',
+      t: '2024-01-02T10:00:00.000Z',
+      list: ['2024-01-03'],
+      quoted: '2024-01-02',
+    });
+  });
+
+  it('loads unquoted YAML dates as strings in glob matches', () => {
+    write('dates/a.yaml', 'd: 2024-01-02\n');
+    expect(maybeLoadFromExternalFile('file://dates/*.yaml')).toEqual([{ d: '2024-01-02' }]);
+  });
+
   it('recognizes glob patterns with Windows separators', () => {
     write('suite/case.yaml', 'description: example');
     expect(maybeLoadFromExternalFile(String.raw`file://suite\*.yaml`)).toEqual([
@@ -252,6 +270,14 @@ describe('maybeLoadConfigFromExternalFile', () => {
     expect(Object.hasOwn(result, '__proto__')).toBe(true);
     expect(result['__proto__']).toEqual({ injected: true });
     expect(Object.getPrototypeOf(result)).toBe(Object.prototype);
+  });
+
+  it('passes non-plain objects such as Buffer and Map through unchanged', () => {
+    const buffer = Buffer.from('abc');
+    const map = new Map([['a', 1]]);
+    const result = maybeLoadConfigFromExternalFile({ buffer, map });
+    expect(result.buffer).toBe(buffer);
+    expect(result.map).toBe(map);
   });
 });
 
