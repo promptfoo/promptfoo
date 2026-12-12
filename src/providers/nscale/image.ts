@@ -3,7 +3,7 @@ import invariant from '../../util/invariant';
 import { resolveProviderApiKey } from '../credentials';
 import { callOpenAiImageApi, formatOutput, OpenAiImageProvider } from '../openai/image';
 import { appendOpenAiApiPath } from '../openai/util';
-import { getRequestTimeoutMs } from '../shared';
+import { getRequestTimeoutMs, rethrowCallerAbort } from '../shared';
 
 import type { EnvOverrides } from '../../types/env';
 import type {
@@ -120,7 +120,7 @@ export class NscaleImageProvider extends OpenAiImageProvider {
   async callApi(
     prompt: string,
     context?: CallApiContextParams,
-    _callApiOptions?: CallApiOptionsParams,
+    callApiOptions?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     const apiKey = this.getApiKey();
     if (!apiKey) {
@@ -166,6 +166,7 @@ export class NscaleImageProvider extends OpenAiImageProvider {
         body,
         headers,
         getRequestTimeoutMs(),
+        callApiOptions?.abortSignal,
       ));
       if (status < 200 || status >= 300) {
         return {
@@ -173,6 +174,7 @@ export class NscaleImageProvider extends OpenAiImageProvider {
         };
       }
     } catch (err) {
+      rethrowCallerAbort(err, callApiOptions?.abortSignal);
       logger.error(`API call error: ${String(err)}`);
       await data?.deleteFromCache?.();
       return {
