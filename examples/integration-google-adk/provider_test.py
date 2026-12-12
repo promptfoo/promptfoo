@@ -17,6 +17,28 @@ class ProviderTests(unittest.TestCase):
         self.provider = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.provider)
 
+    def test_bounds_traceparent_before_extraction(self) -> None:
+        parent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
+        for value, expected in (
+            (parent, {"traceparent": parent}),
+            ("x" * 512, {"traceparent": "x" * 512}),
+            ("x" * 513, {}),
+            (42, {}),
+        ):
+            with (
+                self.subTest(value=value),
+                patch.object(self.provider, "_ensure_tracer_provider"),
+                patch.object(
+                    self.provider,
+                    "extract",
+                    return_value=self.provider.otel_context.Context(),
+                ) as extract,
+            ):
+                with self.provider._provider_span(
+                    {"traceparent": value}, "http://localhost:4318"
+                ):
+                    extract.assert_called_once_with(expected)
+
     def test_conversation_uses_steps_in_order_or_the_prompt(self):
         self.assertEqual(self.provider._build_steps("hello", {}), ["hello"])
         self.assertEqual(
