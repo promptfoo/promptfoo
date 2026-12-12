@@ -16,74 +16,10 @@ Expect one passing row. To see a failure, run `npx promptfoo@latest eval -c prom
 
 ## How It Works
 
-1. **OTLP receiver starts automatically** - Promptfoo ensures the receiver is ready before evaluations begin
-2. **Promptfoo generates a trace context** for each test case evaluation
-3. **The trace context is passed to providers** via the `traceparent` field
-4. **Providers create child spans** using standard OpenTelemetry SDKs
-5. **Traces are sent to Promptfoo's OTLP endpoint** (port 4318 by default)
-6. **Promptfoo correlates traces** with evaluations for analysis
+[The simulated provider](./provider-simple-traced.js) extracts each row’s W3C `traceparent`, records child spans, and flushes them to the local receiver before returning. In the **Traces** tab, look for three retrievals followed by response generation.
 
-## Files in This Example
-
-| File                        | Description                                           |
-| --------------------------- | ----------------------------------------------------- |
-| `promptfooconfig.yaml`      | Evaluation config with tracing enabled and assertions |
-| `provider-simple-traced.js` | Simulated RAG provider with comprehensive tracing     |
-| `trace-assertions.js`       | Custom JavaScript assertion for trace validation      |
-| `package.json`              | OpenTelemetry dependencies (v3.x API)                 |
-
-## Instrumenting Your Provider
-
-See [the provider](./provider-simple-traced.js) for W3C `traceparent` extraction and nested spans. It uses its own tracer to avoid replacing Promptfoo's global SDK. Each call ends its workflow span and awaits `forceFlush()` before returning or throwing.
-
-## Trace-Based Assertions
-
-This example demonstrates several trace assertion types:
-
-```yaml
-assert:
-  # Count spans matching a pattern
-  - type: trace-span-count
-    value:
-      pattern: 'retrieve_document_*'
-      min: 3
-      max: 3
-
-  # Check span duration
-  - type: trace-span-duration
-    value:
-      pattern: 'retrieve_document_*'
-      max: 300 # milliseconds
-
-  # Check for error spans
-  - type: trace-error-spans
-    value:
-      max_count: 0
-```
-
-The trajectory-specific config at `promptfooconfig.trajectory.yaml` adds:
-
-- `trajectory:tool-used`
-- `not-trajectory:tool-used`
-- `trajectory:tool-sequence`
-- `trajectory:step-count`
-
-Promptfoo accepts generic tool span attributes such as `tool.name` and `tool.arguments`, and it also recognizes Vercel AI SDK telemetry attributes such as `ai.toolCall.name`, `ai.toolCall.args`, `ai.toolCall.arguments`, and `ai.toolCall.input`.
-
-## Viewing Traces
-
-After running an evaluation, view traces in the web UI:
-
-```bash
-npx promptfoo@latest view
-```
-
-Open a result and select **Traces** to see:
-
-- Hierarchical span visualization
-- Duration bars showing relative timing
-- Status indicators (OK/ERROR)
-- Span attributes and events
+- [Trajectory checks](./promptfooconfig.trajectory.yaml) verify the answer, tool order, and span counts and durations.
+- [The failure demo](./promptfooconfig.yaml) applies the same checks to both topics through `defaultTest`, including a [custom workflow check](./trace-assertions.js).
 
 ## Environment Variables
 

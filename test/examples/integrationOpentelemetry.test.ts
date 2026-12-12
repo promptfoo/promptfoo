@@ -1,4 +1,5 @@
 import { createRequire } from 'node:module';
+import { setTimeout as delay } from 'node:timers/promises';
 
 import { SpanStatusCode } from '@opentelemetry/api';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
@@ -15,7 +16,16 @@ const Provider =
   };
 
 async function setup(generic = '', specific?: string) {
-  const { origin, requests } = await receiveHttp();
+  const spans: { traceId: string; name: string }[] = [];
+  const { origin, requests } = await receiveHttp(async ({ body }, res) => {
+    const batch: typeof spans = JSON.parse(body.toString()).resourceSpans[0].scopeSpans[0].spans;
+    // Persist a shared batch after the smaller batch that finishes the second row.
+    if (batch.some((span) => span.traceId !== batch[0].traceId)) {
+      await delay(100);
+    }
+    spans.push(...batch);
+    res.end('{}');
+  });
   onTestFinished(
     mockProcessEnv(
       {
@@ -27,10 +37,6 @@ async function setup(generic = '', specific?: string) {
   );
   const provider = new Provider();
   onTestFinished(() => provider.cleanup());
-  const spans = () =>
-    requests.flatMap(
-      ({ body }) => JSON.parse(body.toString()).resourceSpans[0].scopeSpans[0].spans,
-    );
   return { provider, requests, spans };
 }
 
@@ -63,30 +69,31 @@ it('flushes failed child and workflow spans before rejecting with the original e
   });
   await expect(provider.callApi('Explain quantum computing', quantum)).rejects.toBe(failure);
   const status = { code: SpanStatusCode.ERROR };
-  expect(spans()).toMatchObject([
+  expect(spans).toMatchObject([
     { name: 'query_analysis', status },
     { name: 'rag_agent_workflow', status },
   ]);
 });
 
-it('exports complete concurrent workflows under the correct parents', async () => {
+it('exports each concurrent workflow before its call returns', async () => {
   const { provider, spans } = await setup();
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  async function run(prompt: string, context: typeof quantum) {
+    const result = await provider.callApi(prompt, context);
+    const [, traceId, parentSpanId] = context.traceparent.split('-');
+    const row = spans.filter((span) => span.traceId === traceId);
+    expect(row.find((span) => span.name === 'rag_agent_workflow')).toMatchObject({ parentSpanId });
+    expect(row.filter((span) => span.name.startsWith('retrieve_document_'))).toHaveLength(3);
+    return result.output;
+  }
   const calls = Promise.all([
-    provider.callApi('Explain quantum computing', quantum),
-    provider.callApi('Explain machine learning', learning),
+    run('Explain quantum computing', quantum),
+    run('Explain machine learning', learning),
   ]);
   // Finish the simulated work before the SDK's periodic batch export.
   await vi.advanceTimersByTimeAsync(4000);
   const [first, second] = await calls;
-  expect(first.output).toContain('Quantum computing uses qubits');
-  expect(second.output).toContain('Machine learning finds patterns');
-  const exported = spans();
-  for (const { traceparent } of [quantum, learning]) {
-    const [, traceId, parentSpanId] = traceparent.split('-');
-    const row = exported.filter((span) => span.traceId === traceId);
-    expect(row.find((span) => span.name === 'rag_agent_workflow')).toMatchObject({ parentSpanId });
-    expect(row.filter((span) => span.name.startsWith('retrieve_document_'))).toHaveLength(3);
-  }
-  expect(JSON.stringify(exported)).not.toMatch(/prompt\.text|tool\.arguments/);
+  expect(first).toContain('Quantum computing uses qubits');
+  expect(second).toContain('Machine learning finds patterns');
+  expect(JSON.stringify(spans)).not.toMatch(/prompt\.text|tool\.arguments/);
 });

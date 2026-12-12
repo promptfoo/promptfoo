@@ -34,13 +34,13 @@ class SimpleTracedProvider {
   constructor() {
     // Leave Promptfoo's global OpenTelemetry setup intact.
     this.context = new AsyncLocalStorageContextManager().enable();
-    const exporter = new OTLPTraceExporter({ url: traceUrl() });
+    this.exporter = new OTLPTraceExporter({ url: traceUrl() });
     this.tracerProvider = new TracerProvider({
       resource: resourceFromAttributes({
         [ATTR_SERVICE_NAME]: 'simple-traced-provider',
         [ATTR_SERVICE_VERSION]: '1.0.0',
       }),
-      spanProcessors: [new BatchSpanProcessor({ exporter })],
+      spanProcessors: [new BatchSpanProcessor({ exporter: this.exporter })],
     });
     this.tracer = this.tracerProvider.getTracer('simple-traced-provider', '1.0.0');
   }
@@ -65,6 +65,8 @@ class SimpleTracedProvider {
       // Export the ended workflow span on success and failure.
       try {
         await this.tracerProvider.forceFlush();
+        // Another call may already be exporting this row's earlier spans.
+        await this.exporter.forceFlush();
       } catch {
         console.error('[Provider] Could not export spans. Check the OTLP receiver and endpoint.');
       }
