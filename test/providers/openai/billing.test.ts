@@ -770,7 +770,52 @@ describe('mixed cache lifetimes', () => {
     },
   );
 
-  it.each(['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.3-astra'])(
+  it('uses the reported GPT-6.3 Astra audio tokens once, including reads and writes', () => {
+    const model = 'gpt-6.3-astra';
+    const usage = {
+      ...mixedCache,
+      input_tokens_details: {
+        ...mixedCache.input_tokens_details,
+        audio_tokens: 1800,
+        cached_tokens_details: { audio_tokens: 500 },
+      },
+    };
+    // 1,250 regular inputs, 500 cache hits, 250 writes, and 1,000 outputs.
+    expect(catalogCost(model, usage)).toBeCloseTo(0.0527, 10);
+    expect(
+      catalogCost(model, { ...usage, output_tokens_details: { audio_tokens: 1 } }),
+    ).toBeUndefined();
+    const audioOnly = {
+      input_tokens: 1200,
+      input_tokens_details: { audio_tokens: 1200, cache_write_tokens: 0 },
+    };
+    expect(calculateOpenAIUsageCost(model, { audioInputCost: 2 / 1e6 }, audioOnly)).toBeCloseTo(
+      0.0024,
+      10,
+    );
+  });
+
+  it('prices Healthcare Standard and Fast requests only when all rates are published', () => {
+    const model = 'gpt-6.3-astra-healthcare';
+    expect(catalogCost(model, short)).toBeCloseTo(1.784, 10);
+    expect(catalogCost(model, long)).toBeCloseTo(3.548016, 10);
+    const fast = { serviceTier: 'fast' };
+    const reads = {
+      ...mixedCache,
+      input_tokens_details: { cached_tokens: 500, cache_write_tokens: 0 },
+    };
+    expect(catalogCost(model, reads, fast)).toBeCloseTo(0.1044, 10);
+    expect(calculateOpenAIUsageCost(model, inputRate, mixedCache, fast)).toBeCloseTo(0.084, 10);
+    for (const serviceTier of ['batch', 'ultrafast', 'fast']) {
+      expect(catalogCost(model, mixedCache, { serviceTier })).toBeUndefined();
+      expect(calculateOpenAIUsageCost(model, flatRate, mixedCache, { serviceTier })).toBeCloseTo(
+        0.006,
+        10,
+      );
+    }
+  });
+
+  it.each(['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-6.3-astra-healthcare'])(
     'requires explicit prices for unpublished %s rates',
     (model) => {
       for (const options of [
