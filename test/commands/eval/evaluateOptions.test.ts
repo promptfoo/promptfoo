@@ -486,6 +486,36 @@ it('renders direct and nested credentials for the resumed Tempo request without 
   expect(JSON.stringify(saved?.config)).not.toContain('rotated-');
 });
 
+it.each([
+  { configured: 'configured-grader', flag: undefined, expected: 'configured-grader' },
+  { configured: 'configured-grader', flag: 'flag-grader', expected: 'flag-grader' },
+  { configured: undefined, flag: undefined, expected: 'test-grader' },
+])(
+  'selects the grader from the active eval config (%j)',
+  async ({ configured, flag, expected }) => {
+    const config = file(
+      'selected-grader.yaml',
+      JSON.stringify({
+        ...base,
+        tests,
+        defaultTest: { options: { provider: 'test-grader' } },
+        commandLineOptions: { grader: configured },
+      }),
+    );
+    const evaluate = vi.spyOn(evalModule, 'doEval');
+    const program = new Command();
+    evalCommand(program, { commandLineOptions: { grader: 'startup-grader' } }, undefined);
+    const args = flag ? ['--grader', flag] : [];
+    await program.parseAsync(['eval', '-c', config, '--no-write', '--no-table', ...args], {
+      from: 'user',
+    });
+
+    expect(evaluate).toHaveBeenCalledOnce();
+    const result = await evaluate.mock.results[0].value;
+    expect(result.config.defaultTest?.options?.provider).toBe(expected);
+  },
+);
+
 it('uses the configured sample seed to select two known inputs', async () => {
   const config = { tests, commandLineOptions: { filterSample: 2, filterSampleSeed: '42' } };
   expect(await outputs(await run(config))).toEqual(['Hello Bob', 'Hello Carol']);
