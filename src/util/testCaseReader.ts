@@ -203,20 +203,24 @@ function isTestGenerator(file: string): boolean {
   return isJavascriptFile(file) || file.endsWith('.py');
 }
 
-// When the workbook is absent, preserve literal YAML files and test generators.
-// An existing workbook takes precedence over a sibling file named like a selector.
 function getLocalTestWorkbookPath(reference: string): string | undefined {
   const workbook = getExcelWorkbookPath(reference);
-  if (!workbook || workbook === reference || fs.existsSync(workbook)) {
+  if (!workbook || workbook === reference) {
     return workbook;
   }
 
+  // A colon cannot appear in a sheet name, so an explicit function selects the script.
   const script = stripFunctionSuffix(reference);
-  if (isTestGenerator(script)) {
-    return fs.existsSync(script) ? undefined : workbook;
+  const isGenerator = isTestGenerator(script);
+  if (isGenerator && script !== reference) {
+    return undefined;
   }
+
+  // Otherwise an existing workbook takes precedence over a literal YAML file or generator.
   const isYaml = reference.endsWith('.yaml') || reference.endsWith('.yml');
-  return isYaml && fs.existsSync(reference) ? undefined : workbook;
+  return (isGenerator || isYaml) && !fs.existsSync(workbook) && fs.existsSync(reference)
+    ? undefined
+    : workbook;
 }
 
 async function readLocalStandaloneTestsFile(

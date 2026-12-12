@@ -205,7 +205,7 @@ describe('local tabular test files', () => {
     await expect(readTests(book)).rejects.toThrow('npm install read-excel-file');
   });
 
-  it('loads and watches a literal JS generator until its workbook exists', async () => {
+  it('prefers the workbook unless a JS export is specified', async () => {
     const file = write('cases.xlsx#results.js', '');
     const reference = 'file://cases.xlsx#results.js';
     const load = vi
@@ -221,9 +221,14 @@ describe('local tabular test files', () => {
     expect(await readTests(reference, base)).toMatchObject([{ vars: { source: 'sheet' } }]);
     expect(resolveTestsWatchPaths(reference, base)).toEqual([workbook]);
     expect(load).toHaveBeenCalledOnce();
+
+    const named = `${reference}:rows`;
+    expect(await readTests(named, base)).toMatchObject([{ vars: { source: 'generator' } }]);
+    expect(resolveTestsWatchPaths(named, base)).toEqual([file]);
+    expect(load).toHaveBeenLastCalledWith(file, 'rows');
   });
 
-  it('loads and watches a literal Python generator without a workbook', async () => {
+  it('loads and watches a named Python generator even beside a workbook', async () => {
     const file = write(
       'cases.xlsx#results.py',
       `def generate_tests():
@@ -238,6 +243,11 @@ def rows():
     expect(await readTests(reference, base)).toEqual([{ vars: { source: 'default' } }]);
     expect(await readTests([named], base)).toEqual([{ vars: { source: 'named' } }]);
     expect(resolveTestsWatchPaths([reference, named], base)).toEqual([file]);
+
+    const workbook = write('cases.xlsx', '');
+    expect(await readTests([named], base)).toEqual([{ vars: { source: 'named' } }]);
+    expect(resolveTestsWatchPaths([named], base)).toEqual([file]);
+    expect(resolveTestsWatchPaths(reference, base)).toEqual([workbook]);
   });
 
   it.each(['checks.yaml', 'results.js', 'results.py'])(
