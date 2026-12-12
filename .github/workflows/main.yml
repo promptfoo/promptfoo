@@ -146,9 +146,23 @@ jobs:
         # CI. Real test/assertion failures still fail; see vitest.config.ts.
         env:
           PROMPTFOO_IGNORE_UNHANDLED_TEST_ERRORS: 'true'
-        run: npm run test${{ matrix.shard && format(' -- --shard={0}/3', matrix.shard) || '' }}${{ runner.os == 'Linux' && matrix.node == '22.22' && !matrix.shard && ' -- --coverage' || '' }}${{ startsWith(matrix.os, 'windows-') && ' --exclude=test/release-artifact.test.ts --exclude=test/examples/integrationCrewai.test.ts --exclude=test/examples/integrationInspectOsworldProvider.test.ts --exclude=test/python/python-subprocess-cancellation.test.ts --exclude=test/python/worker.lifecycle.test.ts' || '' }}
-        # Preserve npm's -- separator on Windows so Vitest receives shards and exclusions.
+          TEST_SHARD: ${{ matrix.shard }}
+          TEST_NODE: ${{ matrix.node }}
+        # npm's PowerShell shim consumes the -- separator on Windows.
         shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            npm run test -- --shard="$TEST_SHARD/3" \
+              --exclude=test/release-artifact.test.ts \
+              --exclude=test/examples/integrationCrewai.test.ts \
+              --exclude=test/examples/integrationInspectOsworldProvider.test.ts \
+              --exclude=test/python/python-subprocess-cancellation.test.ts \
+              --exclude=test/python/worker.lifecycle.test.ts
+          elif [[ "$RUNNER_OS" == Linux && "$TEST_NODE" == 22.22 ]]; then
+            npm run test -- --coverage
+          else
+            npm run test
+          fi
 
       - name: Test process fixtures without parallel workers
         shell: bash

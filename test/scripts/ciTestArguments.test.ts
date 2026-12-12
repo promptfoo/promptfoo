@@ -6,40 +6,48 @@ import * as yaml from 'js-yaml';
 import { expect, it, onTestFinished } from 'vitest';
 import { createTempDir, removeTempDir } from '../util/utils';
 
-type ShellDefaults = { run?: { shell?: string } };
+type Step = { name?: string; run?: string; shell?: string; env?: Record<string, string> };
 const workflow = yaml.load(
   fs.readFileSync(path.resolve(import.meta.dirname, '../../.github/workflows/main.yml'), 'utf8'),
-) as {
-  defaults?: ShellDefaults;
-  jobs: {
-    test: {
-      defaults?: ShellDefaults;
-      steps: { name?: string; run?: string; shell?: string }[];
-    };
-  };
-};
+) as { jobs: { test: { steps: Step[] } } };
+
+const serialTests = [
+  'test/release-artifact.test.ts',
+  'test/examples/integrationCrewai.test.ts',
+  'test/examples/integrationInspectOsworldProvider.test.ts',
+  'test/python/python-subprocess-cancellation.test.ts',
+  'test/python/worker.lifecycle.test.ts',
+];
 
 it.each([
-  [
-    'Test process fixtures without parallel workers',
-    [
-      'test/release-artifact.test.ts',
-      'test/examples/integrationCrewai.test.ts',
-      'test/examples/integrationInspectOsworldProvider.test.ts',
-      'test/python/python-subprocess-cancellation.test.ts',
-      'test/python/worker.lifecycle.test.ts',
+  {
+    name: 'Test',
+    os: 'Windows',
+    expected: ['--shard=2/3', ...serialTests.map((file) => `--exclude=${file}`)],
+  },
+  { name: 'Test', os: 'Linux', expected: ['--coverage'] },
+  { name: 'Test', os: 'macOS', expected: [] },
+  {
+    name: 'Test process fixtures without parallel workers',
+    os: 'Windows',
+    expected: [...serialTests, '--maxWorkers=1'],
+  },
+  {
+    name: 'Test real filesystem MCP integration',
+    os: 'Windows',
+    expected: [
+      'test/codeScans/mcp/filesystem.integration.test.ts',
       '--maxWorkers=1',
+      '--reporter=verbose',
     ],
-  ],
-  [
-    'Test real filesystem MCP integration',
-    ['test/codeScans/mcp/filesystem.integration.test.ts', '--maxWorkers=1', '--reporter=verbose'],
-  ],
-])('forwards the runner arguments for %s', (name, expectedArgs) => {
+  },
+])('forwards arguments for $name on $os', ({ name, os, expected }) => {
   const step = workflow.jobs.test.steps.find((step) => step.name === name);
   if (!step?.run) {
     throw new Error(`Missing CI step: ${name}`);
   }
+  // Assert the shell on every platform. The Windows default (PowerShell) loses npm's --.
+  expect(step.shell).toBe('bash');
   const cwd = createTempDir('ci-test-arguments-');
   onTestFinished(() => removeTempDir(cwd));
   fs.writeFileSync(
@@ -50,30 +58,25 @@ it.each([
     path.join(cwd, 'argv.cjs'),
     "require('node:fs').writeFileSync('argv.json', JSON.stringify(process.argv.slice(2)));\n",
   );
+  fs.writeFileSync(path.join(cwd, 'step.sh'), step.run);
 
-  // Use the workflow's shell and real npm shim: invoking npm-cli.js directly would
-  // hide PowerShell argument loss at the npm.ps1 boundary.
-  const shell =
-    step.shell ??
-    workflow.jobs.test.defaults?.run?.shell ??
-    workflow.defaults?.run?.shell ??
-    (process.platform === 'win32' ? 'pwsh' : 'bash');
-  const script = path.join(cwd, shell === 'pwsh' ? 'step.ps1' : 'step.sh');
-  fs.writeFileSync(script, step.run);
-  const executable =
-    shell === 'bash' && process.platform === 'win32'
-      ? path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Git/bin/bash.exe')
-      : shell;
-  const args =
-    shell === 'pwsh'
-      ? ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', script]
-      : ['--noprofile', '--norc', '-e', '-o', 'pipefail', script.replaceAll('\\', '/')];
-  const result = spawnSync(executable, args, {
+  // Use PATH for both Bash and the real npm shim, as the hosted runner does.
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    RUNNER_OS: os,
+    npm_config_cache: path.join(cwd, 'npm-cache'),
+  };
+  for (const [key, value] of Object.entries(step.env ?? {})) {
+    env[key] = value
+      .replace('${{ matrix.node }}', '22.22')
+      .replace('${{ matrix.shard }}', os === 'Windows' ? '2' : '');
+  }
+  const result = spawnSync('bash', ['--noprofile', '--norc', '-e', '-o', 'pipefail', 'step.sh'], {
     cwd,
     encoding: 'utf8',
-    env: { ...process.env, npm_config_cache: path.join(cwd, 'npm-cache') },
+    env,
   });
   expect(result.error).toBeUndefined();
   expect(result.status, result.stdout + result.stderr).toBe(0);
-  expect(JSON.parse(fs.readFileSync(path.join(cwd, 'argv.json'), 'utf8'))).toEqual(expectedArgs);
+  expect(JSON.parse(fs.readFileSync(path.join(cwd, 'argv.json'), 'utf8'))).toEqual(expected);
 });
