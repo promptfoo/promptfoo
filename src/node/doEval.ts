@@ -693,9 +693,7 @@ async function doEvalWithEnv(
     const filterRange = resumeEval
       ? resumeFilterRange
       : (cmdObj.filterRange ?? commandLineOptions?.filterRange ?? evaluateOptions.filterRange);
-    const filterFirstN = resumeEval
-      ? resumeEval.runtimeOptions?.filterFirstN
-      : (cmdObj.filterFirstN ?? commandLineOptions?.filterFirstN);
+    const filterFirstN = cmdObj.filterFirstN ?? commandLineOptions?.filterFirstN;
     const filterSample = cmdObj.filterSample ?? commandLineOptions?.filterSample;
     const filterSampleSeed = cmdObj.filterSampleSeed ?? commandLineOptions?.filterSampleSeed;
     const hasActiveTestFilter =
@@ -710,9 +708,8 @@ async function doEvalWithEnv(
     const shouldApplyFiltersToImplicitDefaultTest =
       hasActiveTestFilter && canSynthesizeImplicitDefaultTest && !testSuite.tests?.length;
 
-    // On replay, use only saved filters. First N applies after the range for plain tests.
-    const filterBeforeEval = !resumeEval || filterFirstN !== undefined;
-    if (filterBeforeEval) {
+    // Apply filtering only when not resuming, to preserve test indices
+    if (!resumeEval) {
       if (shouldApplyFiltersToImplicitDefaultTest) {
         const defaultMetadata =
           typeof testSuite.defaultTest === 'object' ? testSuite.defaultTest?.metadata : undefined;
@@ -729,10 +726,7 @@ async function doEvalWithEnv(
         sample: filterSample,
         sampleSeed: filterSampleSeed,
       };
-      testSuite.tests = await filterTests(
-        testSuite,
-        resumeEval ? { firstN: filterFirstN, range: filterOptions.range } : filterOptions,
-      );
+      testSuite.tests = await filterTests(testSuite, filterOptions);
       const shouldSuppressImplicitDefaultTest =
         testSuite.tests.length === 0 &&
         ((explicitTestCountBeforeFiltering ?? 0) > 0 || shouldApplyFiltersToImplicitDefaultTest);
@@ -991,7 +985,7 @@ async function doEvalWithEnv(
       ret = await evaluate(testSuite, evalRecord, {
         ...options,
         restorePromptColumns: Boolean(resumeEval),
-        filterRange: hasScenarios || !filterBeforeEval ? filterRange : undefined,
+        filterRange: hasScenarios || resumeEval ? filterRange : undefined,
         abortSignal: evaluateOptions.abortSignal,
         pauseSignal: isCliInvocation && cmdObj.write !== false ? abortController.signal : undefined,
         isRedteam: Boolean(config.redteam),
