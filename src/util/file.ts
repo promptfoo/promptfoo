@@ -369,11 +369,10 @@ export function parsePathOrGlob(basePath: string, promptPath: string, labelBaseP
     }
   }
 
-  // Check for glob patterns in the original path or the resolved path
-  // On Windows, normalize separators for cross-platform glob pattern detection
-  const normalizedFilePath = resolved.replace(/\\/g, '/');
+  // A concrete file, including a glob match, can itself contain glob syntax.
   const isPathPattern =
-    stats?.isDirectory() || hasMagic(sourcePath) || hasMagic(normalizedFilePath);
+    !stats?.isFile() &&
+    (stats?.isDirectory() || hasMagic(sourcePath) || hasMagic(resolved.replace(/\\/g, '/')));
   return {
     extension: isPathPattern ? undefined : path.extname(filename),
     filePath,
