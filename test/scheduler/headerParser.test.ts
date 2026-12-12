@@ -23,7 +23,15 @@ beforeEach(() => {
 it.each([
   [{ [requests]: hour }, 3600000],
   [{ [tokens]: hour }, 3600000],
-  [{ [requests]: '2026-08-07T20:30:00Z', [tokens]: hour }, 1800000],
+  [{ [requests]: '2026-08-07T20:30:00Z', [tokens]: hour }, 3600000],
+  [
+    {
+      [requests]: '2026-08-07T20:30:00Z',
+      [tokens]: hour,
+      'anthropic-ratelimit-tokens-remaining': '1',
+    },
+    1800000,
+  ],
   [{ [requests]: '2026-08-07T23:00:00+02:00', [tokens]: '5s' }, 3600000],
   [{ [requests]: '2030-01-01T00:00:00Z' }, 60000],
   [{ 'x-ratelimit-reset': '2026' }, 2026000],
@@ -134,3 +142,16 @@ it.each([
     });
   },
 );
+
+it('preserves distinct request and token reset times', () => {
+  const now = Date.now();
+
+  const result = parseRateLimitHeaders({
+    'x-ratelimit-reset-requests': '30s',
+    'x-ratelimit-reset-tokens': '60s',
+  });
+
+  expect(result.resetAtRequests).toBe(now + 30000);
+  expect(result.resetAtTokens).toBe(now + 60000);
+  expect(result.resetAt).toBe(now + 30000);
+});
