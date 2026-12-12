@@ -91,6 +91,10 @@ export class EvalEvaluationStore implements EvaluationStore<Eval, EvalResult> {
     return completed;
   }
 
+  readErrorIndexRows() {
+    return EvalResult.getErrorIndexRows(this.id);
+  }
+
   readFailedResultsByTestIdx(testIdx: number): Promise<EvalResult[]> {
     return this.evaluation.getFailedResultsByTestIdx(testIdx);
   }

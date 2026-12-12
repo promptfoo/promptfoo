@@ -22,19 +22,36 @@ describe('json utilities', () => {
       expect(safeJsonStringify({ count: BigInt(1) })).toBeUndefined();
     });
 
-    it('omits an ancestor reference in an object and keeps its slot in an array', () => {
+    it('omits ancestors, preserves array slots and serializes repeated siblings', () => {
       const root: Record<string, unknown> = {};
       const list: unknown[] = [1];
       list.push(list);
       root.child = { parent: root, list };
-      expect(safeJsonStringify(root)).toBe('{"child":{"list":[1,null]}}');
+      const copy = { child: { list: [1, null] } };
+      const json = safeJsonStringify({ a: root, b: root, c: [root] });
+      expect(JSON.parse(json!)).toEqual({ a: copy, b: copy, c: [copy] });
     });
 
-    it('preserves shared non-circular references', () => {
-      const shared = { value: 'shared' };
-      expect(safeJsonStringify({ a: shared, b: shared, c: [shared] })).toBe(
-        '{"a":{"value":"shared"},"b":{"value":"shared"},"c":[{"value":"shared"}]}',
-      );
+    it('retains a bounded diagnostic when JSON would exceed the string limit (#4424)', () => {
+      class Payload {
+        body = 'a'.repeat(1001);
+        ids = Array.from({ length: 12 }, (_, i) => i);
+        fields = Object.fromEntries(Array.from({ length: 22 }, (_, i) => [i, 'visible']));
+        again = this.fields;
+        self = this;
+        toJSON() {
+          throw new RangeError('Invalid string length');
+        }
+      }
+      const json = safeJsonStringify(new Payload());
+      expect(json).toBeTypeOf('string');
+      const result = JSON.parse(json!);
+      expect(result.body).toBe('a'.repeat(1000) + '...[truncated]');
+      expect(result.ids).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, '...[2 more items]']);
+      expect(result.fields).toMatchObject({ 19: 'visible', '...[truncated]': '2 more keys' });
+      expect(result.fields).not.toHaveProperty('20');
+      expect(result.again).toEqual(result.fields);
+      expect(result.self).toBe('[Circular Reference]');
     });
   });
 
@@ -353,11 +370,17 @@ describe('json utilities', () => {
       expect(summarizeEvaluateResultForLogging(result, 3).response?.output).toBe('abc');
     });
 
-    it('summarizes structured output without logging its contents', () => {
-      const result = createEvaluateResult({ response: { output: { data: 'private' } } });
-      const { response } = summarizeEvaluateResultForLogging(result);
-      expect(typeof response?.output).toBe('string');
-      expect(response?.output).not.toContain('private');
+    it('logs key names without copying structured output, metadata or variable values', () => {
+      const summary = summarizeEvaluateResultForLogging(
+        createEvaluateResult({
+          testCase: { vars: { topic: 'private' } },
+          response: { metadata: { model: 'private' }, output: { data: 'private' } },
+        }),
+      );
+      expect(summary.testCase?.vars).toEqual(['topic']);
+      expect(summary.response?.metadata).toEqual({ keys: ['model'], keyCount: 1 });
+      expect(summary.response?.output).toBeTypeOf('string');
+      expect(JSON.stringify(summary)).not.toContain('private');
     });
   });
 });

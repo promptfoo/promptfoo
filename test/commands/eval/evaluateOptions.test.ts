@@ -2,11 +2,14 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { Command } from 'commander';
 import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { enableCache, isCacheEnabled } from '../../../src/cache';
+import { evalCommand } from '../../../src/commands/eval';
 import logger from '../../../src/logger';
 import { runDbMigrations } from '../../../src/migrate';
 import Eval from '../../../src/models/eval';
+import * as evalModule from '../../../src/node/doEval';
 import { doEval } from '../../../src/node/doEval';
 import { EchoProvider } from '../../../src/providers/echo';
 import * as readline from '../../../src/util/readline';
@@ -292,6 +295,31 @@ it('only persists results and renders a table when requested', async () => {
   const ephemeral = await run({ tests }, { write: false, table: true });
   expect(await Eval.findById(ephemeral.id)).toBeFalsy();
   expect(info).toHaveBeenCalledWith(expect.stringMatching(/Alice[\s\S]*Hello Bob/));
+});
+
+it.each([
+  { configuredWrite: false, args: [], expectedWrite: false },
+  { configuredWrite: true, args: ['--no-write'], expectedWrite: false },
+  { configuredWrite: undefined, args: [], expectedWrite: true },
+  { startupWrite: false, configuredWrite: undefined, args: [], expectedWrite: true },
+])('honors write settings from the selected eval config (%j)', async (scenario) => {
+  const { startupWrite, configuredWrite, args, expectedWrite } = scenario;
+  const config = file(
+    'selected-write.yaml',
+    JSON.stringify({ ...base, tests, commandLineOptions: { write: configuredWrite } }),
+  );
+  const evaluate = vi.spyOn(evalModule, 'doEval');
+  const program = new Command();
+  evalCommand(program, { commandLineOptions: { write: startupWrite } }, undefined);
+  await program.parseAsync(['eval', '-c', config, '--no-table', ...args], { from: 'user' });
+
+  expect(evaluate).toHaveBeenCalledOnce();
+  const result = await evaluate.mock.results[0].value;
+  const persisted = await Eval.findById(result.id);
+  if (persisted) {
+    saved.push(persisted);
+  }
+  expect(Boolean(persisted)).toBe(expectedWrite);
 });
 
 it('retries the failed repeat group with saved options despite conflicting flags', async () => {

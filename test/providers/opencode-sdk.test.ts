@@ -112,6 +112,29 @@ afterEach(async () => {
   }
 });
 
+it.each([
+  ['hostname', 'localhost&echo probe'],
+  ['hostname', '%PATH%'],
+  ['hostname', '::1\n'],
+  ['port', '0|echo probe'],
+  ['port', 65536],
+  ['log_level', 'info" & echo probe'],
+  ['log_level', ['info']],
+] as const)('rejects unsafe %s values before launching the CLI', async (key, value) => {
+  const overrides = { [key]: value } as OpenCodeSDKConfig;
+  await expect(provider().callApi('hello', context(overrides))).rejects.toThrow(String(key));
+  expect(http.servers).toHaveLength(0);
+});
+
+it('accepts IPv6 and ignores local launch arguments for remote servers', async () => {
+  const local = provider({ hostname: '::1', port: 0, log_level: 'debug' });
+  expect(await local.callApi('local')).toMatchObject({ output: 'ok' });
+  expect(serverConfig().logLevel).toBe('DEBUG');
+  const remote = provider({ baseUrl, hostname: '%unused%' });
+  expect(await remote.callApi('remote')).toMatchObject({ output: 'ok' });
+  expect(http.servers).toHaveLength(1);
+});
+
 it('sends a prompt to its new session, accounts for tokens, and deletes the session', async () => {
   http.prompt.mockReturnValue({
     info: {

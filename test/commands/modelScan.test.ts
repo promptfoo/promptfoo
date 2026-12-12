@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, type Stats, statSync, writeFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 
 import { Command } from 'commander';
@@ -320,12 +321,42 @@ it.each([
     expect(await scan(filename)).toBe(1);
     const args = delegatedArgs();
     expect(args.options.format).toBe('json');
-    const file = args.options.output as string;
-    expect(file).toBeDefined();
-    expect(existsSync(path.dirname(file))).toBe(false);
+    expect(existsSync(path.dirname(args.options.output as string))).toBe(false);
     expect(await ModelAudit.getMany()).toMatchObject([{ hasErrors: true, results }]);
   },
 );
+
+it('cleans up separate private directories when concurrent scans produce no report', async () => {
+  installed.mockResolvedValue('1.2');
+  const directories = new Map<string, Stats>();
+  vi.mocked(spawn).mockImplementation((_command, args) => {
+    const dir = path.dirname(modelAuditInvocation(args).options.output as string);
+    directories.set(dir, statSync(dir));
+    return createMockChildProcess();
+  });
+  expect(await Promise.all([scan('one.pkl'), scan('two.pkl')])).toEqual([1, 1]);
+  expect(directories.size).toBe(2);
+  for (const [dir, stat] of directories) {
+    expect(path.dirname(dir)).toBe(os.tmpdir());
+    expect(stat.isDirectory()).toBe(true);
+    if (process.platform !== 'win32') {
+      expect(stat.mode & 0o077).toBe(0);
+    }
+    expect(existsSync(dir)).toBe(false);
+  }
+  const missing = expect.stringContaining('Failed to read scan results');
+  expect(vi.mocked(logger.error).mock.calls).toEqual([[missing], [missing]]);
+  expect(await ModelAudit.count()).toBe(0);
+});
+
+it('retains the stdout audit if writing the requested report fails', async () => {
+  installed.mockResolvedValue('unknown');
+  scanner({ output: clean });
+  expect(await scan(filename, '-o', os.tmpdir())).toBe(1);
+  expect(invocation().options.output).toBeUndefined();
+  expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('Failed to save results'));
+  expect(await ModelAudit.getMany()).toMatchObject([{ results: clean }]);
+});
 
 it.each([
   ['not JSON', 'Failed to parse'],
@@ -355,7 +386,7 @@ it('writes the requested report and keeps informational results clean when tempo
   expect(JSON.parse(await fs.readFile(report, 'utf8'))).toEqual(results);
   expect(logger.error).not.toHaveBeenCalled();
   const file = delegatedArgs().options.output as string;
-  expect(file).toBeDefined();
+  expect(path.extname(file)).toBe('.json');
   expect(existsSync(path.dirname(file))).toBe(false);
   expect(await ModelAudit.getMany()).toMatchObject([{ hasErrors: false, results }]);
 });
@@ -450,16 +481,25 @@ describe('mutable Hugging Face aliases', () => {
   it('updates matching content from a different revision', async () => {
     const { id } = await prior({ revisionSha: 'previous', contentHash: 'fresh' });
     expect(await scan(alias)).toBe(1);
+    expect(await ModelAudit.getMany()).toMatchObject([{ ...fresh, id, revisionSha: 'previous' }]);
+  });
+
+  it('keeps the cached revision when the post-scan lookup fails', async () => {
+    const { id } = await prior();
+    vi.mocked(huggingface.getHuggingFaceMetadata)
+      .mockResolvedValueOnce(metadata)
+      .mockRejectedValueOnce(new Error('unavailable'));
+    expect(await scan(alias)).toBe(1);
     expect(await ModelAudit.getMany()).toMatchObject([{ ...fresh, id }]);
   });
 
   it('keeps the old record when the revision matches but the scanned bytes changed', async () => {
     const old = await prior({ contentHash: 'previous' });
-    // Migration 0021 forbids a second row for this SHA, so check the insert attempt
-    // and that the old record survives.
-    const create = vi.spyOn(ModelAudit, 'create');
-    await scan(alias);
-    expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ results: findings }));
+    expect(await scan(alias)).toBe(1);
+    expect(await ModelAudit.findByRevision(modelId, null, 'fresh')).toMatchObject({
+      ...fresh,
+      revisionSha: null,
+    });
     expect(await ModelAudit.findById(old.id)).toMatchObject({
       results: clean,
       contentHash: 'previous',
@@ -475,29 +515,32 @@ describe('mutable Hugging Face aliases', () => {
     expect(await ModelAudit.getMany()).toMatchObject([{ ...fresh, revisionSha: null }]);
   });
 
-  it('shares only the new content without attributing it to either revision of a moving alias', async () => {
-    const old = await prior({ contentHash: 'previous' });
-    vi.mocked(huggingface.getHuggingFaceMetadata)
-      .mockResolvedValueOnce(metadata)
-      .mockResolvedValue({ ...metadata, sha: 'after' });
-    vi.stubEnv('PROMPTFOO_REMOTE_API_BASE_URL', remote);
-    expect(await scan(alias, '--share')).toBe(1);
-    expect(await ModelAudit.findById(old.id)).toMatchObject({
-      revisionSha: 'current',
-      contentHash: 'previous',
-      results: clean,
-    });
-    const saved = await ModelAudit.findByRevision(modelId, null, 'fresh');
-    expect(saved).toMatchObject({ ...fresh, revisionSha: null });
-    expect(upload).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(String(upload.mock.calls[0][1]?.body))).toMatchObject({
-      scanId: saved?.id,
-      revisionSha: null,
-      modelId,
-      contentHash: 'fresh',
-      results: findings,
-    });
-  });
+  it.each([null, 'previous'])(
+    'shares only the new content without attributing it to either revision of a moving alias (prior hash: %s)',
+    async (contentHash) => {
+      const old = await prior({ contentHash: contentHash ?? undefined });
+      vi.mocked(huggingface.getHuggingFaceMetadata)
+        .mockResolvedValueOnce(metadata)
+        .mockResolvedValue({ ...metadata, sha: 'after' });
+      vi.stubEnv('PROMPTFOO_REMOTE_API_BASE_URL', remote);
+      expect(await scan(alias, '--share')).toBe(1);
+      expect(await ModelAudit.findById(old.id)).toMatchObject({
+        revisionSha: 'current',
+        contentHash,
+        results: clean,
+      });
+      const saved = await ModelAudit.findByRevision(modelId, null, 'fresh');
+      expect(saved).toMatchObject({ ...fresh, revisionSha: null });
+      expect(upload).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(upload.mock.calls[0][1]?.body))).toMatchObject({
+        scanId: saved?.id,
+        revisionSha: null,
+        modelId,
+        contentHash: 'fresh',
+        results: findings,
+      });
+    },
+  );
 });
 
 it('uploads by default when cloud is enabled', async () => {

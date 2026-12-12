@@ -16,6 +16,17 @@ describe('trace-error-spans', () => {
     { name: 'success.otel', statusCode: 1 },
   ]);
 
+  it.each([400, '503', 302])(
+    'prefers HTTP response status %s to the legacy status',
+    async (status) => {
+      const attributes = {
+        'http.response.status_code': status,
+        'http.status_code': Number(status) < 400 ? 500 : 200,
+      };
+      const result = await runTraceAssertion({ type }, createTrace([{ name: 'http', attributes }]));
+      expect(result.pass).toBe(Number(status) < 400);
+    },
+  );
   it('counts independent error signals and reports the first three with details', async () => {
     const assertion = { type, value: { max_count: 7 } } as const;
     const result = await runTraceAssertion(assertion, trace);

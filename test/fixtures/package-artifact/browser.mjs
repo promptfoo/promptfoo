@@ -85,6 +85,20 @@ async function checkBrowser(stateDir) {
   }
   assert.equal(summary.stats.successes, 2);
   assert.equal(summary.stats.errors, 1);
+  // A shared plugin can overwrite its profile path during concurrent launches.
+  const simultaneous = await Promise.all(
+    ['one', 'two'].map((prompt) =>
+      provider.callApi(prompt, { vars: { ...vars, selector: '#answer' } }),
+    ),
+  );
+  assert.deepEqual(
+    simultaneous.map((result) => result.output),
+    ['browser:one:Next:Next', 'browser:two:Next:Next'],
+  );
+  const leftovers = fs
+    .readdirSync(path.join(stateDir, 'tmp'))
+    .filter((name) => name.startsWith('puppeteer_dev_profile-'));
+  assert.deepEqual(leftovers, [], 'Stealth must clean up each temporary profile');
   await checkAttachedBrowser(stateDir, vars);
   console.log('Verified installed browser and stealth: local HTML, pass=2, scores=1/0/1, errors=1');
 }

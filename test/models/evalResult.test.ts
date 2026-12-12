@@ -417,6 +417,10 @@ it('scopes result lookup and resume indices by evaluation, with a separate key f
     new Set(['0:1', '0:2']),
   );
   expect(await EvalResult.getCompletedIndexPairs('unknown')).toEqual(new Set());
+  expect(await EvalResult.getErrorIndexRows('scope')).toEqual([
+    { id: expect.any(String), testIdx: 3, promptIdx: 1 },
+  ]);
+  expect(await EvalResult.getErrorIndexRows('sibling')).toEqual([]);
   const rows = await EvalResult.findManyByEvalId('scope', { testIdx: 0 });
   expect(rows.map((r) => r.promptIdx).sort()).toEqual([1, 2]);
   expect(rows.map((r) => r.pluginId)).toEqual([undefined, undefined]);
