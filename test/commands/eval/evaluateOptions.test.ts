@@ -297,6 +297,31 @@ it('only persists results and renders a table when requested', async () => {
   expect(info).toHaveBeenCalledWith(expect.stringMatching(/Alice[\s\S]*Hello Bob/));
 });
 
+it.each([
+  { configuredWrite: false, args: [], expectedWrite: false },
+  { configuredWrite: true, args: ['--no-write'], expectedWrite: false },
+  { configuredWrite: undefined, args: [], expectedWrite: true },
+  { startupWrite: false, configuredWrite: undefined, args: [], expectedWrite: true },
+])('honors write settings from the selected eval config (%j)', async (scenario) => {
+  const { startupWrite, configuredWrite, args, expectedWrite } = scenario;
+  const config = file(
+    'selected-write.yaml',
+    JSON.stringify({ ...base, tests, commandLineOptions: { write: configuredWrite } }),
+  );
+  const evaluate = vi.spyOn(evalModule, 'doEval');
+  const program = new Command();
+  evalCommand(program, { commandLineOptions: { write: startupWrite } }, undefined);
+  await program.parseAsync(['eval', '-c', config, '--no-table', ...args], { from: 'user' });
+
+  expect(evaluate).toHaveBeenCalledOnce();
+  const result = await evaluate.mock.results[0].value;
+  const persisted = await Eval.findById(result.id);
+  if (persisted) {
+    saved.push(persisted);
+  }
+  expect(Boolean(persisted)).toBe(expectedWrite);
+});
+
 it('retries the failed repeat group with saved options despite conflicting flags', async () => {
   vi.spyOn(EchoProvider.prototype, 'callApi').mockResolvedValue({ error: 'offline' });
   const result = await run(
