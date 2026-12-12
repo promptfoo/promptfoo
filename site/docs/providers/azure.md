@@ -9,6 +9,8 @@ keywords: [azure, openai, gpt-4, vision, reasoning models, assistants, azure ai 
 
 The `azure` provider enables you to use Azure OpenAI Service models with Promptfoo. It shares configuration settings with the [OpenAI provider](/docs/providers/openai).
 
+Use `azure:responses:<deployment>` for an Azure OpenAI deployment that supports the Responses API. Replace `<deployment>` with the name you assigned in Azure. If the deployment has a custom name, set `config.modelName` to its underlying model so Promptfoo can apply model-specific request settings. For deployments or features that require Chat Completions, use `azure:chat:<deployment>`. The prefix selects the API explicitly. [Supported Responses models](#supported-responses-models) · [Azure Responses API guide](https://learn.microsoft.com/azure/foundry/openai/how-to/responses).
+
 For TypeScript or API authoring, `promptfoo/contracts` exports `AzureProviderOptionsInputSchema` and `AzureProviderOptionsInput` for explicit Chat Completions, Responses, Completions, and embedding routes under both `azure:` and `azureopenai:`. Each config schema also exports a matching `*InputJsonSchema`. These portable contracts check serializable input without resolving credentials, loading files, or applying execution defaults; runtime and YAML editor validation remain unchanged. Chat and Completions require deployment names in the provider ID. Responses accepts an explicit deployment or uses the runtime default when omitted (`azure:responses` or `azureopenai:responses`, with or without a trailing colon); embedding routes also retain their legacy default deployment.
 
 ## Setup
@@ -21,9 +23,12 @@ Set the `AZURE_API_KEY` environment variable and configure your deployment:
 
 ```yaml
 providers:
-  - id: azure:chat:deploymentNameHere
+  - id: azure:responses:deploymentNameHere
     config:
       apiHost: 'xxxxxxxx.openai.azure.com'
+      apiVersion: v1
+      omitDefaults: true
+      store: false
 ```
 
 ### Option 2: Client Credentials (Service Principal) Authentication {#service-principal}
@@ -61,9 +66,12 @@ Then configure your deployment:
 
 ```yaml
 providers:
-  - id: azure:chat:deploymentNameHere
+  - id: azure:responses:deploymentNameHere
     config:
       apiHost: 'xxxxxxxx.openai.azure.com'
+      apiVersion: v1
+      omitDefaults: true
+      store: false
 ```
 
 :::tip
@@ -84,24 +92,27 @@ Then configure your deployment:
 
 ```yaml
 providers:
-  - id: azure:chat:deploymentNameHere
+  - id: azure:responses:deploymentNameHere
     config:
       apiHost: 'xxxxxxxx.openai.azure.com'
+      apiVersion: v1
+      omitDefaults: true
+      store: false
 ```
 
 ## Provider Types
 
-- `azure:chat:<deployment name>` - For chat endpoints (e.g., gpt-6-sol, gpt-6-luna, gpt-5.6-terra, gpt-5.4, gpt-4o)
+- `azure:responses:<deployment name>` - Recommended for Responses-capable OpenAI deployments (e.g., gpt-6-astra, gpt-6-sol, gpt-6-luna, gpt-5.6-terra, gpt-4.1)
+- `azure:chat:<deployment name>` - For Chat Completions, including deployments using Azure On Your Data
 - `azure:completion:<deployment name>` - For completion endpoints (e.g., gpt-35-turbo-instruct)
 - `azure:embedding:<deployment name>` - For embedding models (e.g., text-embedding-3-small, text-embedding-3-large)
-- `azure:responses:<deployment name>` - For the Responses API (e.g., gpt-6-astra, gpt-6-sol, gpt-6-luna, gpt-5.6-terra, gpt-4.1)
 - `azure:realtime:<deployment name>` - For GA Realtime API deployments (e.g., gpt-realtime-1.5-2026-02-23)
 - `azure:assistant:<assistant id>` - Legacy Azure OpenAI Assistants (retired August 26, 2026)
 - `azure:foundry-agent:<agent name or id>` - For Azure AI Foundry Agents (using Azure AI Projects SDK)
 - `azure:video:<deployment name>` - For video generation (Sora)
 - `azure:image:<deployment name>` - For Microsoft MAI image generation (e.g., MAI-Image-2.6) — see [Using Microsoft MAI Models](#using-microsoft-mai-models)
 
-Vision-capable GPT-6, GPT-5, GPT-4o, and GPT-4.1 deployments use the standard `azure:chat:` provider type.
+Vision-capable GPT-6, GPT-5, GPT-4o, and GPT-4.1 deployments accept image prompts through Responses. [Vision configuration](#using-vision-models)
 
 Azure deployment availability changes frequently and varies by region. Check the
 [Azure OpenAI model availability page](https://learn.microsoft.com/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure)
@@ -145,7 +156,7 @@ For the complete list of models with pricing, see the [Microsoft Foundry model c
 
 ### GPT-6.2 on Azure
 
-Azure offers `gpt-6.2-astra` and `gpt-6.2-sol`, both version `2026-11-17`, through Chat Completions and Responses. Use `azure:chat:<deployment>` for text or image prompts and `azure:responses:<deployment>` for tools, including parallel function calls. Both models support structured output, verbosity, and reasoning effort. Use Responses for `max` effort. [Azure model capabilities](https://learn.microsoft.com/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#gpt-62) · [Azure reasoning features](https://learn.microsoft.com/azure/foundry/openai/how-to/reasoning#api-and-feature-support).
+Azure offers `gpt-6.2-astra` and `gpt-6.2-sol`, both version `2026-11-17`, through Responses and Chat Completions. Use `azure:responses:<deployment>` for text, images, and tools, including parallel function calls. Both models support structured output, verbosity, and reasoning effort. Use Responses for `max` effort. [Azure model capabilities](https://learn.microsoft.com/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#gpt-62) · [Azure reasoning features](https://learn.microsoft.com/azure/foundry/openai/how-to/reasoning#api-and-feature-support).
 
 Use your deployment name in the provider ID. If it differs from the model ID, set `config.modelName` so Promptfoo applies the model's request rules.
 
@@ -167,19 +178,11 @@ Azure pricing varies by deployment type. To estimate token costs for GPT-6.2, se
 
 ### GPT-6 on Azure
 
-Azure supports `gpt-6-astra`, `gpt-6-sol`, and `gpt-6-luna` through Chat Completions and Responses. Use your deployment name with `azure:chat:` or `azure:responses:`. Check the [Azure model catalog](https://learn.microsoft.com/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#gpt-6) for availability.
+Azure supports `gpt-6-astra`, `gpt-6-sol`, and `gpt-6-luna` through Responses and Chat Completions. Use your deployment name with `azure:responses:` or `azure:chat:`. Check the [Azure model catalog](https://learn.microsoft.com/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#gpt-6) for availability.
 
 For a deployment name that does not identify its underlying model, set `config.modelName` to `gpt-6-astra`, `gpt-6-sol`, or `gpt-6-luna` so Promptfoo applies the model's request rules. Sol and Luna require `reasoning_effort: none` for Chat function tools; use Responses for tools with reasoning enabled or with Astra.
 
-Microsoft publishes these [Global Standard rates](https://azure.microsoft.com/en-us/blog/gpt-6-astra-sol-and-luna-for-production-agents-in-microsoft-foundry/) in USD per million tokens. Each cell shows short-context / long-context pricing:
-
-| Model       | Input         | Cached input  | Cache writes   | Output        |
-| ----------- | ------------- | ------------- | -------------- | ------------- |
-| GPT-6 Astra | $10 / $20     | $1 / $2       | $12.50 / $25   | $50 / $75     |
-| GPT-6 Sol   | $2 / $4       | $0.20 / $0.40 | $2.50 / $5     | $10 / $15     |
-| GPT-6 Luna  | $0.10 / $0.20 | $0.01 / $0.02 | $0.125 / $0.25 | $0.50 / $0.75 |
-
-Promptfoo's Azure providers do not yet estimate GPT-6 costs. Check Azure billing for your deployment; Data Zone, priority, and provisioned rates differ.
+Check [Azure pricing](https://azure.microsoft.com/en-us/pricing/details/azure-openai/) for your deployment. Promptfoo's Azure providers do not yet estimate GPT-6 costs.
 
 [Azure's model lifecycle schedule](https://learn.microsoft.com/azure/foundry/openai/concepts/model-retirement-schedule)
 lists `grok-3`, `grok-3-mini`, `grok-4-fast-reasoning`, and
@@ -225,7 +228,7 @@ The Azure pricing table also recognizes `gpt-audio` and `gpt-realtime` aliases (
 
 ### Azure Realtime API
 
-Use `azure:realtime:<deployment name>` for current GA Realtime deployments. Promptfoo connects to the Azure GA WebSocket endpoint (`/openai/v1/realtime?model=<deployment name>`), forwards API-key or Microsoft Entra authentication, isolates persistent sessions by `conversationId`, and reports separate text, audio, image, and cached-input token costs. Explicit HTTP proxy base URLs are also supported.
+Use `azure:realtime:<deployment name>` for current GA Realtime deployments. Promptfoo connects to the Azure GA WebSocket endpoint (`/openai/v1/realtime?model=<deployment name>`), forwards API-key or Microsoft Entra authentication, isolates persistent sessions by `conversationId`, and reports separate text, audio, image, and cached-input token costs. Explicit HTTP proxy base URLs are also supported. A prompt-level `apiBaseUrl` or `apiHost` must come with its own `apiKey` or `apiKeyEnvar`. Set any required custom headers in the prompt config as well. The endpoint does not inherit the provider's headers or authentication.
 
 ```yaml
 providers:
@@ -246,20 +249,20 @@ Incomplete responses preserve partial text and expose `metadata.responseStatus` 
 
 ### Using the Responses API
 
-To use the Azure Responses API with promptfoo, use the `azure:responses` provider type:
+For a stateless eval, set `apiVersion: v1` for the Azure v1 endpoint and `store: false` to disable storage of the response object. If `apiBaseUrl` or `AZURE_OPENAI_BASE_URL` ends in `/openai/v1`, Promptfoo infers `apiVersion: v1` for Responses and Chat Completions. An explicit `apiVersion` takes precedence. The CLI and red team setup also set `omitDefaults: true` so new deployments use their own sampling and token limits unless configured. Use `max_output_tokens` to set a limit explicitly.
 
 ```yaml
 providers:
-  # Using the azure:responses alias (recommended)
-  # Note: deployment name must match your Azure deployment, not the model name
   - id: azure:responses:my-gpt-4-1-deployment
     config:
+      apiHost: your-resource.openai.azure.com
+      apiVersion: v1
+      modelName: gpt-4.1
       temperature: 0.7
       instructions: 'You are a helpful assistant.'
       response_format: file://./response-schema.json
-      # For newer v1 API, use 'preview' (default)
-      # For legacy API, use specific version like '2025-04-01-preview'
-      apiVersion: 'preview'
+      max_output_tokens: 1024
+      store: false
 ```
 
 Use `azure:responses` for Azure deployments. It builds the Azure `/openai/v1/responses` URL and
@@ -571,6 +574,7 @@ The Azure OpenAI provider supports the following environment variables:
 | `AZURE_API_BASE_URL`           | `apiBaseUrl`         | API base URL                                                                            | No       |
 | `AZURE_DEPLOYMENT_NAME`        | -                    | Opt-in flag that, with `AZURE_OPENAI_DEPLOYMENT_NAME`, makes Azure the default provider | No†      |
 | `AZURE_OPENAI_DEPLOYMENT_NAME` | -                    | Deployment used when Azure is the default provider                                      | No†      |
+| `AZURE_OPENAI_DEFAULT_API`     | -                    | API for the default Azure text provider (`responses` or `chat`)                         | No       |
 | `AZURE_CLIENT_ID`              | `azureClientId`      | Azure AD application client ID                                                          | No\*     |
 | `AZURE_CLIENT_SECRET`          | `azureClientSecret`  | Azure AD application client secret                                                      | No\*     |
 | `AZURE_TENANT_ID`              | `azureTenantId`      | Azure AD tenant ID                                                                      | No\*     |
@@ -593,38 +597,26 @@ Azure OpenAI becomes the default provider (used for grading, dataset generation,
 
 The default deployment is taken from `AZURE_OPENAI_DEPLOYMENT_NAME` (`AZURE_DEPLOYMENT_NAME` acts as the opt-in flag). If `AZURE_DEPLOYMENT_NAME` is set but `AZURE_OPENAI_DEPLOYMENT_NAME` is not, Azure is not selected as the default.
 
-For example, if you have these environment variables set:
+On public `<resource>.openai.azure.com` and `<resource>.services.ai.azure.com` endpoints, Promptfoo prefers Responses for these tasks when the deployment name exactly matches a recognized text model ID or dated version, such as `gpt-4.1-mini`, `gpt-5.4`, or `gpt-6.2-sol-2026-11-17`. It sends requests to `/openai/v1/responses` with `store: false`. Promptfoo chooses by name, so check that the underlying model version and resource region support the API. [Azure Responses availability](https://learn.microsoft.com/azure/foundry/openai/how-to/responses#supported-regions)
+
+For these built-in providers, set `max_output_tokens` to control the Responses output limit. Promptfoo also accepts the Chat spellings `max_completion_tokens` and `max_tokens`. A limit in the prompt configuration takes precedence over the provider limit across these spellings.
+
+Custom names such as `production`, gateways, and sovereign cloud endpoints default to Chat Completions. Set `AZURE_OPENAI_DEFAULT_API=responses` to use Responses for a compatible deployment with a custom name, or `AZURE_OPENAI_DEFAULT_API=chat` to pin Chat Completions. This setting controls the default text provider. Explicit provider IDs such as `azure:responses:production` and `azure:chat:production` select their own endpoint.
+
+For a Responses-compatible deployment named `production`, use these settings in your shell. Supply `AZURE_OPENAI_API_KEY` or the client credentials `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` and `AZURE_TENANT_ID` through your environment.
 
 ```bash
-AZURE_DEPLOYMENT_NAME=gpt-4o
-AZURE_OPENAI_DEPLOYMENT_NAME=gpt-4o
-AZURE_API_KEY=your-api-key
-AZURE_API_HOST=your-host.openai.azure.com
+export AZURE_API_HOST=my-resource.openai.azure.com
+export AZURE_DEPLOYMENT_NAME=production
+export AZURE_OPENAI_DEPLOYMENT_NAME=production
+export AZURE_OPENAI_DEFAULT_API=responses
 ```
-
-Or these client credential environment variables:
-
-```bash
-AZURE_DEPLOYMENT_NAME=gpt-4o
-AZURE_OPENAI_DEPLOYMENT_NAME=gpt-4o
-AZURE_CLIENT_ID=your-client-id
-AZURE_CLIENT_SECRET=your-client-secret
-AZURE_TENANT_ID=your-tenant-id
-AZURE_API_HOST=your-host.openai.azure.com
-```
-
-Then Azure OpenAI will be used as the default provider for all operations including:
-
-- Dataset generation
-- Grading
-- Suggestions
-- Synthesis
 
 ### Embedding Models
 
 Because embedding models are distinct from text generation models, to set a default embedding provider you must specify `AZURE_OPENAI_EMBEDDING_DEPLOYMENT_NAME`.
 
-When Azure is selected for chat and this variable is absent, promptfoo uses configured Gemini API, Mistral, or Voyage embedding credentials, then Google Application Default Credentials. It keeps Azure for chat and never sends embedding requests to the chat deployment. Without another embedding credential, the existing OpenAI embedding fallback requires its own API key. An explicit embedding provider override takes precedence; keep that override when comparing against an existing vector index.
+When Azure is selected for text and this variable is absent, Promptfoo uses configured Gemini API, Mistral, or Voyage embedding credentials, then Google Application Default Credentials. Without another embedding credential, the existing OpenAI embedding fallback requires its own API key. An explicit embedding provider override takes precedence. Keep that override when comparing against an existing vector index.
 
 Set this environment variable to the deployment name of your embedding model:
 
@@ -654,9 +646,11 @@ The YAML configuration can override environment variables and set additional par
 
 ```yaml
 providers:
-  - id: azure:chat:deploymentNameHere
+  - id: azure:responses:deploymentNameHere
     config:
       apiHost: 'xxxxxxxx.openai.azure.com'
+      apiVersion: v1
+      omitDefaults: true
       # Authentication (Option 1: API Key)
       apiKey: 'your-api-key'
 
@@ -669,7 +663,8 @@ providers:
 
       # OpenAI parameters
       temperature: 0.5
-      max_tokens: 1024
+      max_output_tokens: 1024
+      store: false
 ```
 
 :::tip
@@ -707,18 +702,22 @@ export AZURE_TENANT_ID="00000000-0000-0000-0000-000000000000"   # Directory (ten
 
 ```yaml
 providers:
-  - id: azure:chat:my-gpt-4o-deployment
+  - id: azure:responses:my-gpt-4o-deployment
     config:
       apiHost: 'your-resource.openai.azure.com'
+      apiVersion: v1
+      store: false
 ```
 
 **Using inline config** (useful for local testing):
 
 ```yaml
 providers:
-  - id: azure:chat:my-gpt-4o-deployment
+  - id: azure:responses:my-gpt-4o-deployment
     config:
       apiHost: 'your-resource.openai.azure.com'
+      apiVersion: v1
+      store: false
       azureClientId: '00000000-0000-0000-0000-000000000000'
       azureClientSecret: 'your-client-secret-value'
       azureTenantId: '00000000-0000-0000-0000-000000000000'
@@ -746,9 +745,11 @@ The easiest way to do this for _all_ your test cases is to add the [`defaultTest
 defaultTest:
   options:
     provider:
-      id: azure:chat:gpt-4o-deployment
+      id: azure:responses:gpt-4o-deployment
       config:
         apiHost: 'xxxxxxx.openai.azure.com'
+        apiVersion: v1
+        store: false
 ```
 
 However, you can also do this for individual assertions:
@@ -759,9 +760,11 @@ assert:
   - type: llm-rubric
     value: Do not mention that you are an AI or chat assistant
     provider:
-      id: azure:chat:xxxx
+      id: azure:responses:gpt-4o-deployment
       config:
         apiHost: 'xxxxxxx.openai.azure.com'
+        apiVersion: v1
+        store: false
 ```
 
 Or individual tests:
@@ -773,9 +776,11 @@ tests:
       # ...
     options:
       provider:
-        id: azure:chat:xxxx
+        id: azure:responses:gpt-4o-deployment
         config:
           apiHost: 'xxxxxxx.openai.azure.com'
+          apiVersion: v1
+          store: false
     assert:
       - type: llm-rubric
         value: Do not mention that you are an AI or chat assistant
@@ -791,9 +796,11 @@ defaultTest:
     provider:
       # Text provider for llm-rubric, answer-relevance, factuality, etc.
       text:
-        id: azure:chat:o4-mini-deployment
+        id: azure:responses:o4-mini-deployment
         config:
           apiHost: 'text-models.openai.azure.com'
+          apiVersion: v1
+          store: false
 
       # Embedding provider for similarity assertions
       embedding:
@@ -864,12 +871,12 @@ These properties can be set under the provider `config` key:
 
 ### General Configuration
 
-| Name       | Description                                               |
-| ---------- | --------------------------------------------------------- |
-| apiHost    | API host (e.g., `yourresource.openai.azure.com`)          |
-| apiBaseUrl | Base URL of the API (used instead of host)                |
-| apiKey     | API key for authentication                                |
-| apiVersion | API version. Use `2024-10-21` or newer for vision support |
+| Name       | Description                                                                                                                                                                                                                           |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| apiHost    | API host (e.g., `yourresource.openai.azure.com`)                                                                                                                                                                                      |
+| apiBaseUrl | Base URL of the API (used instead of host)                                                                                                                                                                                            |
+| apiKey     | API key for authentication                                                                                                                                                                                                            |
+| apiVersion | Set `v1` for the GA Responses endpoint. Explicit `azure:responses` IDs infer `v1` from an `/openai/v1` base URL and default to `preview` for a resource root. For dated Chat Completions vision endpoints, use `2024-10-21` or newer. |
 
 ### Azure-Specific Configuration
 
@@ -998,15 +1005,16 @@ Azure OpenAI supports vision-capable models like GPT-5.1, GPT-4o, and GPT-4.1 fo
 
 ```yaml
 providers:
-  - id: azure:chat:gpt-4o
+  - id: azure:responses:gpt-4o
     config:
       apiHost: 'your-resource-name.openai.azure.com'
-      apiVersion: '2024-10-21' # or newer for vision support
+      apiVersion: v1
+      store: false
 ```
 
 ### Image Input
 
-Vision models require a specific message format. Images can be provided as:
+Responses accepts `input_text` and `input_image` parts. For a Chat Completions deployment, use `azure:chat:<deployment>` with `text` and `image_url` parts. Images can be provided as:
 
 - **URLs**: Direct image links
 - **Local files**: Using `file://` paths (automatically converted to base64)
@@ -1020,14 +1028,12 @@ prompts:
         "role": "user",
         "content": [
           {
-            "type": "text",
+            "type": "input_text",
             "text": "What do you see in this image?"
           },
           {
-            "type": "image_url",
-            "image_url": {
-              "url": "{{image_url}}"
-            }
+            "type": "input_image",
+            "image_url": "{{image_url}}"
           }
         ]
       }
@@ -1117,6 +1123,7 @@ Available Claude deployments on Azure AI Foundry:
 | `claude-fable-5`             | Claude Fable 5                                 |
 | `claude-opus-5-5`            | Claude Opus 5.5                                |
 | `claude-sonnet-5-5`          | Claude Sonnet 5.5                              |
+| `claude-haiku-5-5`           | Claude Haiku 5.5                               |
 | `claude-opus-5`              | Claude Opus 5                                  |
 | `claude-opus-4-8`            | Claude Opus 4.8                                |
 | `claude-opus-4-7`            | Claude Opus 4.7                                |
