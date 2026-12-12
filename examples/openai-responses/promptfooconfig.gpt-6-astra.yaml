@@ -1,5 +1,5 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: GPT-6 Astra structured reasoning
+description: GPT-6.3 Astra structured output
 
 prompts:
   - |
@@ -8,7 +8,7 @@ prompts:
     Return the carrier and total cost as JSON.
 
 providers:
-  - id: openai:gpt-6-astra
+  - id: openai:gpt-6.3-astra
     config:
       reasoning:
         effort: high

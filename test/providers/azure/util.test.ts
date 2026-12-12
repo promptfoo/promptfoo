@@ -306,7 +306,7 @@ describe('calculateAzureCost', () => {
   });
 });
 
-it.each(['gpt-6.2-astra', 'gpt-6.2-sol-2026-11-17'])(
+it.each(['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol-2026-11-17'])(
   'uses only explicitly configured per-token rates for %s',
   (model) => {
     expect(calculateAzureCost(model, {}, 100, 50)).toBeUndefined();
