@@ -650,6 +650,20 @@ export interface GradingResult {
     // can feed confusion matrix and calibration summaries; without it only
     // the expected class's score survives grading.
     classification?: Record<string, number>;
+    // False only when a custom scoring function replaced the root
+    // component list AssertionsResult.testResult() flattened with a list
+    // of its own, so the final list never underwent flattening and holds
+    // no flattened copies. Absent means the list is the flattened one
+    // (including results stored before this marker existed).
+    componentResultsFlattened?: boolean;
+    // Indexes of root component entries a custom scoring function added
+    // to the flattened list it received, recorded by
+    // AssertionsResult.testResult() for a mixed list. Those entries are
+    // genuine evaluations, never flattened copies, so summaries must
+    // not apply copy quotas to them; the retained flattened entries
+    // keep the flattened reading. Absent on a purely flattened or
+    // purely raw list (see componentResultsFlattened).
+    componentResultsRawEntries?: number[];
     // Set by LLM-grader matchers when a transport/parse failure prevents a real
     // evaluation. Callers that support inverse semantics (e.g. `not-g-eval`)
     // must not flip such results to a pass — a grader error is not evidence
