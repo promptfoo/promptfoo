@@ -3,6 +3,7 @@ import { clearCache, withCacheEnabled } from '../../src/cache';
 import { loadApiProvider } from '../../src/providers/index';
 import { QuiverAiProvider } from '../../src/providers/quiverai';
 import { withFetchRetryContext } from '../../src/util/fetch/retryContext';
+import { receiveHttp } from './http/receiver';
 
 const fetch = vi.fn<typeof globalThis.fetch>();
 const url = 'https://api.quiver.ai/v1/svgs/';
@@ -245,6 +246,46 @@ it('orders interleaved final SVGs across partial UTF-8 chunks and flushes the la
     metadata: { credits: 10, responseId: 'right' },
   });
 });
+
+it('finishes at [DONE] and closes the open SSE response without aborting the caller', async () => {
+  vi.unstubAllGlobals();
+  let closed = false;
+  const { origin } = await receiveHttp((_, res) => {
+    res.on('close', () => {
+      closed = true;
+    });
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    res.write(`${stream}data: [DONE]\r\n\r\n`);
+  });
+  const provider = new QuiverAiProvider('arrow', {
+    config: { apiBaseUrl: origin, apiKey: 'token' },
+  });
+  const controller = new AbortController();
+  const result = await provider.callApi('paint', undefined, { abortSignal: controller.signal });
+  expect(result.output).toBe('<art/>');
+  expect(controller.signal.aborted).toBe(false);
+  await expect.poll(() => closed).toBe(true);
+});
+
+it('ignores buffered output and usage after a split [DONE] marker', async () => {
+  const body = new ReadableStream({
+    start(controller) {
+      controller.enqueue(Buffer.from(`${stream}data: ${JSON.stringify({ usage })}\n\ndata:[DO`));
+      controller.enqueue(
+        Buffer.from(
+          'NE]\n\ndata: {"type":"content","svg":"late","credits":9,"usage":{"total_tokens":99}}\n\n',
+        ),
+      );
+      controller.close();
+    },
+  });
+  fetch.mockResolvedValueOnce(new Response(body));
+  const result = await generate.callApi('paint');
+  expect(result.output).toBe('<art/>');
+  expect(result.tokenUsage).toEqual(tokens);
+  expect(result.metadata).toBeUndefined();
+});
+
 it('ignores non-final SVGs', async () => {
   fetch.mockResolvedValueOnce(
     new Response(
