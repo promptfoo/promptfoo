@@ -750,3 +750,26 @@ describe('media', () => {
     expect(screen.queryByText(/Model:|Size:|Duration:/)).not.toBeInTheDocument();
   });
 });
+
+it.each([
+  [
+    'image URLs containing balanced parentheses',
+    'Assertion failed\n\n![Preview](https://example.com/render_(preview).png)',
+    'https://example.com/render_(preview).png',
+  ],
+  [
+    'reference-style images',
+    'Assertion failed\n\n![Preview][asset]\n\n[asset]: https://example.com/reference.png',
+    'https://example.com/reference.png',
+  ],
+])('renders and previews %s when renderMarkdown is disabled', async (_case, text, source) => {
+  settings.setState({ renderMarkdown: false });
+  renderCell({ text, pass: false, failureReason: ResultFailureReason.ASSERT });
+  const user = userEvent.setup();
+
+  const image = screen.getByAltText('Preview');
+  expect(image).toHaveAttribute('src', source);
+
+  await user.click(image);
+  expect(screen.getByAltText('Lightbox')).toHaveAttribute('src', source);
+});
