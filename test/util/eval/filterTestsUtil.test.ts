@@ -111,9 +111,17 @@ it('uses an explicit report path to disambiguate a mixed-case file from a stored
   await saveFailure(id);
   expect(await filterTests(suite, { failing: id })).toEqual([failed]);
 
+  const lowercase = path.join(dir, 'report.json');
+  await saveFailure(lowercase);
+  writeFileSync(lowercase, JSON.stringify({ results: { version: 2, results: rows } }));
   const lookup = vi.spyOn(Eval, 'findById');
   onTestFinished(() => lookup.mockRestore());
-  for (const file of [`./${id}`, `../${path.basename(process.cwd())}/${id}`, path.resolve(id)]) {
+  for (const file of [
+    lowercase,
+    `./${id}`,
+    `../${path.basename(process.cwd())}/${id}`,
+    path.resolve(id),
+  ]) {
     expect(await filterTests(suite, { failing: file })).toEqual([errored]);
   }
   expect(lookup).not.toHaveBeenCalled();

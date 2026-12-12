@@ -38,15 +38,15 @@ function mergeDefaultVars(test: TestCase, defaultTest: TestSuite['defaultTest'])
 
 async function loadPreviousResults(pathOrId: string): Promise<EvaluateResult[]> {
   const isJson = pathOrId.toLowerCase().endsWith('.json');
-  // Lowercase .json has always meant a file. Other spellings may be imported IDs,
-  // even with path separators. An explicit, existing path selects the report.
-  const explicitPath =
-    path.isAbsolute(pathOrId) || /^\.{1,2}\//.test(pathOrId.split(path.sep).join('/'));
-  const preferFile =
-    pathOrId.endsWith('.json') || (isJson && explicitPath && (await pathExists(pathOrId)));
-  const stored =
-    !preferFile && (!isJson || (await getDbIfExists())) ? await Eval.findById(pathOrId) : undefined;
-
+  // Mixed-case names can be imported IDs. An explicit path selects the file
+  // when both exist. Never create a database just to read a report.
+  let useFile = pathOrId.endsWith('.json');
+  if (isJson && !useFile) {
+    const explicit =
+      path.isAbsolute(pathOrId) || /^\.{1,2}\//.test(pathOrId.split(path.sep).join('/'));
+    useFile = (explicit && (await pathExists(pathOrId))) || !(await getDbIfExists());
+  }
+  const stored = useFile ? undefined : await Eval.findById(pathOrId);
   if (stored) {
     const summary = await stored.toEvaluateSummary();
     if ('results' in summary) {
