@@ -539,4 +539,23 @@ describe('image request failures', () => {
     expect((await call()).error).toContain('400 Bad Request\nInvalid image');
     expect((await call()).error).toContain('offline');
   });
+
+  it.each(['before', 'during'])('cancels an image request %s transport', async (stage) => {
+    const controller = new AbortController();
+    const stop = () => controller.abort(new Error('stop image'));
+    fetchImage.mockImplementationOnce(async (request) => {
+      stop();
+      expect(request.signal.aborted).toBe(true);
+      throw controller.signal.reason;
+    });
+    if (stage === 'before') {
+      stop();
+    }
+    await expect(
+      withFetchRetryContext(0, () =>
+        create('gpt-image-2').callApi(prompt, undefined, { abortSignal: controller.signal }),
+      ),
+    ).rejects.toMatchObject({ name: 'AbortError', message: 'stop image' });
+    expect(fetchImage).toHaveBeenCalledTimes(stage === 'before' ? 0 : 1);
+  });
 });
