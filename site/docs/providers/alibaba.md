@@ -145,6 +145,10 @@ All support 131K context (129,024 in, 8,192 out)
 
 - `qwen1.5-{110b,72b,32b,14b,7b}-chat`
 
+### Qwen4 35B A3B
+
+Use `alibaba:qwen4-35b-a3b` with a `DASHSCOPE_API_KEY` for the [QwenCloud region](https://www.qwencloud.com/models/qwen4-35b-a3b) serving the model. For Singapore, set `config.apiBaseUrl` to `https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode/v1`. Set `config.omitDefaults: true` to let the service choose the reasoning and answer budget.
+
 ### Qwen 3 Open-source Models
 
 Open-source Qwen3 models with thinking mode support:
