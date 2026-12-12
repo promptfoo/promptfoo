@@ -652,7 +652,7 @@ export class CohereChatCompletionProvider implements ApiProvider {
 
     return withGenAISpan(
       spanContext,
-      () => this.callApiInternal(prompt, config, options?.abortSignal),
+      () => this.callApiInternal(prompt, config, options?.abortSignal, context?.isGrading),
       (response) => extractGenAIResponse(response, true),
     );
   }
@@ -661,13 +661,14 @@ export class CohereChatCompletionProvider implements ApiProvider {
     prompt: string,
     config: CohereChatOptions,
     signal?: AbortSignal,
+    isGrading = false,
   ): Promise<ProviderResponse> {
     if (!this.apiKey) {
       return { error: 'Cohere API key is not set. Please provide a valid apiKey.' };
     }
 
     if (COHERE_V2_CHAT_MODELS.has(this.modelName)) {
-      return this.callV2ChatApi(prompt, config, signal);
+      return this.callV2ChatApi(prompt, config, signal, isGrading);
     }
 
     const defaultParams = {
@@ -767,14 +768,14 @@ export class CohereChatCompletionProvider implements ApiProvider {
       };
 
       let output = data.text;
-      if (this.config.showSearchQueries && data.search_queries) {
+      if (!isGrading && this.config.showSearchQueries && data.search_queries) {
         output +=
           '\n\nSearch Queries:\n' +
           data.search_queries
             .map((query: { text: string; generation_id: string }) => query.text)
             .join('\n');
       }
-      if (this.config.showDocuments && data.documents) {
+      if (!isGrading && this.config.showDocuments && data.documents) {
         output +=
           '\n\nDocuments:\n' +
           data.documents
@@ -797,6 +798,7 @@ export class CohereChatCompletionProvider implements ApiProvider {
     prompt: string,
     config: CohereChatOptions,
     signal?: AbortSignal,
+    isGrading = false,
   ): Promise<ProviderResponse> {
     const defaultParams = {
       temperature: 0.3,
@@ -932,7 +934,7 @@ export class CohereChatCompletionProvider implements ApiProvider {
       const metadata = getV2ResponseMetadata(data);
       return {
         cached,
-        output: appendV2Documents(output, data, Boolean(params.showDocuments)),
+        output: appendV2Documents(output, data, !isGrading && Boolean(params.showDocuments)),
         tokenUsage,
         ...(finishReason ? { finishReason } : {}),
         ...(metadata ? { metadata } : {}),

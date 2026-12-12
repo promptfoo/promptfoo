@@ -144,7 +144,16 @@ describe('search-rubric assertions', () => {
   const google = { googleSearch: {} };
   const anthropic = (type: string) => ({ type, name: 'web_search' });
   const responses = (text: string) => ({
-    output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }],
+    output: [
+      { type: 'reasoning', summary: [{ type: 'summary_text', text: 'Example: ' + rejected }] },
+      { type: 'web_search_call', action: { type: 'search', query: 'weather' } },
+      { type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] },
+    ],
+  });
+
+  it('grades the default web search answer without its activity log', async () => {
+    send.mockResolvedValueOnce(Response.json(responses(approved)));
+    expect(await grade(criterion)).toMatchObject({ pass: true, score: 1, reason: 'Confirmed' });
   });
 
   it.each([
@@ -282,7 +291,11 @@ describe('search-rubric assertions', () => {
           })
         : undefined;
       send.mockResolvedValueOnce(
-        Response.json({ candidates: [{ content: { parts: [{ text: approved }] } }] }),
+        Response.json({
+          candidates: [
+            { content: { parts: [{ thought: true, text: rejected }, { text: approved }] } },
+          ],
+        }),
       );
       expect(await grade(criterion, provider)).toMatchObject({
         pass: true,

@@ -204,6 +204,7 @@ export class AzureAssistantProvider extends AzureGenericProvider {
 
     // Create a simple cache key based on the input and configuration
     const cacheKey = `azure_assistant:${this.deploymentName}:${hmacAzureAssistantCacheValue({
+      ...(context?.isGrading && { isGrading: true }),
       apiBaseUrl,
       apiVersion,
       auth: getAuthHeadersCacheIdentity(this.authHeaders),
@@ -316,6 +317,7 @@ export class AzureAssistantProvider extends AzureGenericProvider {
           apiVersion,
           threadResponse.id,
           runResponse.id,
+          context?.isGrading,
         );
       } else {
         // Poll for completion
@@ -333,6 +335,7 @@ export class AzureAssistantProvider extends AzureGenericProvider {
             apiVersion,
             threadResponse.id,
             completedRun,
+            context?.isGrading,
           );
         } else {
           if (completedRun.last_error) {
@@ -556,6 +559,7 @@ export class AzureAssistantProvider extends AzureGenericProvider {
     apiVersion: string,
     threadId: string,
     runId: string,
+    isGrading?: boolean,
   ): Promise<ProviderResponse> {
     // Maximum polling time (5 minutes)
     const maxPollTime = this.assistantConfig.maxPollTimeMs || 300000;
@@ -771,7 +775,7 @@ export class AzureAssistantProvider extends AzureGenericProvider {
     }
 
     // Process the completed run
-    return await this.processCompletedRun(apiBaseUrl, apiVersion, threadId, runId);
+    return await this.processCompletedRun(apiBaseUrl, apiVersion, threadId, runId, isGrading);
   }
 
   /**
@@ -782,6 +786,7 @@ export class AzureAssistantProvider extends AzureGenericProvider {
     apiVersion: string,
     threadId: string,
     runIdOrResponse: string | RunResponse,
+    isGrading?: boolean,
   ): Promise<ProviderResponse> {
     try {
       const runId = typeof runIdOrResponse === 'string' ? runIdOrResponse : runIdOrResponse.id;
@@ -805,6 +810,17 @@ export class AzureAssistantProvider extends AzureGenericProvider {
           headers: await this.getHeaders(),
         },
       );
+
+      if (isGrading) {
+        const output = messagesResponse.data
+          .filter((message) => message.role === 'assistant')
+          .sort((a, b) => a.created_at - b.created_at)
+          .flatMap((message) => message.content)
+          .filter((part) => part.type === 'text')
+          .map((part) => part.text?.value)
+          .join('\n');
+        return { output };
+      }
 
       // Get run steps to process tool calls
       const stepsResponse = await this.makeRequest<RunStepsResponse>(

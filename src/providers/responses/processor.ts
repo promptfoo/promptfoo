@@ -243,6 +243,11 @@ export class ResponsesProcessor {
         continue;
       }
 
+      // Hosted tools and reasoning can quote the answer being graded. Keep them in raw.
+      if (context.isGrading && (item.type !== 'message' || item.phase === 'commentary')) {
+        continue;
+      }
+
       // Chat consumers grade assistant output. Hosted activity stays in raw.
       if (
         context.preserveChatDefaults &&
@@ -455,7 +460,10 @@ export class ResponsesProcessor {
         if (Array.isArray(contentItem.annotations) && contentItem.annotations.length > 0) {
           annotations.push(...contentItem.annotations);
         }
-      } else if (contentItem.type === 'tool_use' || contentItem.type === 'function_call') {
+      } else if (
+        !context.isGrading &&
+        (contentItem.type === 'tool_use' || contentItem.type === 'function_call')
+      ) {
         const status = contentItem.status ?? item.status ?? context.data.status;
         const incomplete = ['incomplete', 'in_progress'].includes(status);
         const toolOutput = incomplete
