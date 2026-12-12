@@ -1,6 +1,10 @@
+import path from 'node:path';
+
+import { getDbIfExists } from '../../database';
 import logger from '../../logger';
 import Eval from '../../models/eval';
 import { deduplicateTestCases, extractRuntimeVars, filterRuntimeVars } from '../../util/comparison';
+import { pathExists } from '../../util/file';
 import { readOutput, resultIsForTestCase } from '../../util/index';
 
 import type { EvaluateResult, TestCase, TestSuite } from '../../types/index';
@@ -55,11 +59,18 @@ export async function filterTestsByResults(
 
   let results: { results: EvaluateResult[] };
   try {
-    if (pathOrId.endsWith('.json')) {
-      const output = await readOutput(pathOrId);
-      results = output.results;
+    // Only mixed-case JSON names can be both reports and stored IDs.
+    const json = pathOrId.toLowerCase().endsWith('.json');
+    let useFile = pathOrId.endsWith('.json');
+    if (json && !useFile) {
+      const explicit =
+        path.isAbsolute(pathOrId) || /^\.{1,2}\//.test(pathOrId.split(path.sep).join('/'));
+      useFile = (explicit && (await pathExists(pathOrId))) || !(await getDbIfExists());
+    }
+    const eval_ = useFile ? undefined : await Eval.findById(pathOrId);
+    if (json && !eval_) {
+      results = readOutput(pathOrId).results;
     } else {
-      const eval_ = await Eval.findById(pathOrId);
       if (!eval_) {
         logger.warn(`[filterTestsByResults] Evaluation not found: ${pathOrId}`);
         return [];
