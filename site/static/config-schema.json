@@ -696,6 +696,12 @@
         "XAI_API_KEY": {
           "type": "string"
         },
+        "XIUAI_API_BASE_URL": {
+          "type": "string"
+        },
+        "XIUAI_API_KEY": {
+          "type": "string"
+        },
         "AZURE_CONTENT_SAFETY_ENDPOINT": {
           "type": "string"
         },
