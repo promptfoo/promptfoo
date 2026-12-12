@@ -411,7 +411,8 @@ export const handleToolCallF1 = ({
   const intersection = [...expected].filter((t) => actual.has(t)).length;
   const precision = actual.size > 0 ? intersection / actual.size : 0;
   const recall = expected.size > 0 ? intersection / expected.size : 0;
-  const f1 = precision + recall > 0 ? (2 * precision * recall) / (precision + recall) : 0;
+  // Use counts directly to avoid intermediate rounding at the pass/fail threshold.
+  const f1 = (2 * intersection) / (actual.size + expected.size);
 
   const threshold = assertion.threshold ?? 1.0;
   const pass = f1 >= threshold !== inverse;
@@ -425,7 +426,7 @@ export const handleToolCallF1 = ({
     reason: pass
       ? `Tool Call F1: ${f1.toFixed(3)} (precision=${precision.toFixed(3)}, recall=${recall.toFixed(3)}). ` +
         `Expected: [${expectedList}], Called: [${actualList}]`
-      : `Tool Call F1 score ${f1.toFixed(3)} is ${inverse ? 'above' : 'below'} threshold ${threshold}. ` +
+      : `Tool Call F1 score ${f1.toFixed(3)} is ${inverse ? 'at or above' : 'below'} threshold ${threshold}. ` +
         `Expected: [${expectedList}], Called: [${actualList}]. ` +
         `Precision=${precision.toFixed(3)}, Recall=${recall.toFixed(3)}`,
     assertion,

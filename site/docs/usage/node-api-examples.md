@@ -18,7 +18,7 @@ import { evaluate } from 'promptfoo';
 
 const evalRecord = await evaluate({
   prompts: ['Translate to Spanish: {{ text }}'],
-  providers: ['openai:chat:gpt-5.5'],
+  providers: ['openai:gpt-5.5'],
   tests: [
     {
       vars: { text: 'Hello' },
@@ -42,7 +42,7 @@ import { evaluate } from 'promptfoo';
 
 const evalRecord = await evaluate({
   prompts: ['Summarize: {{ article }}'],
-  providers: ['openai:chat:gpt-5.5', 'anthropic:messages:claude-opus-5', 'azure:chat:gpt-5.4'],
+  providers: ['openai:gpt-5.5', 'anthropic:messages:claude-opus-5', 'azure:responses:gpt-5.4'],
   tests: [
     {
       vars: { article: 'Long article text...' },
@@ -57,7 +57,7 @@ const results = await evalRecord.toEvaluateSummary();
 
 // Compare performance
 results.results.forEach((result) => {
-  console.log(`${result.testCase.description ?? 'test'}: ${result.score.toFixed(2)}`);
+  console.log(`${result.provider.id}: ${result.score.toFixed(2)}`);
 });
 ```
 
@@ -68,7 +68,7 @@ results.results.forEach((result) => {
 Programmatically generate tests from a dataset:
 
 ```typescript
-import { evaluate } from 'promptfoo';
+import { evaluate, type TestCase } from 'promptfoo';
 
 const questions = [
   { q: 'What is 2+2?', a: '4' },
@@ -76,20 +76,20 @@ const questions = [
   { q: 'How many planets?', a: '8' },
 ];
 
-const tests = questions.map(({ q, a }) => ({
-  vars: { question: q, expected_answer: a },
+const tests = questions.map<TestCase>(({ q, a }) => ({
+  vars: { question: q },
   assert: [
     {
       type: 'contains',
-      value: '{{ expected_answer }}',
-      metric: `correct_answer`,
+      value: a,
+      metric: 'correct_answer',
     },
   ],
 }));
 
 const evalRecord = await evaluate({
   prompts: ['Answer this question: {{ question }}'],
-  providers: ['openai:chat:gpt-5.5'],
+  providers: ['openai:gpt-5.5'],
   tests,
 });
 ```
@@ -107,21 +107,21 @@ import { evaluate } from 'promptfoo';
 
 const evalRecord = await evaluate({
   prompts: ['Generate: {{ topic }}'],
-  providers: ['openai:chat:gpt-5.5'],
+  providers: ['openai:gpt-5.5'],
   tests: [
     {
       vars: { topic: 'machine learning' },
       assert: [
         {
           type: 'javascript',
-          value: (output, context) => {
+          value: (output: string) => {
             // Custom grading logic
             const wordCount = output.split(/\s+/).length;
             const hasKeywords = /algorithm|model|training|data/i.test(output);
 
             return {
               pass: wordCount > 50 && hasKeywords,
-              score: (wordCount / 200) * 0.5 + (hasKeywords ? 0.5 : 0),
+              score: Math.min(wordCount / 200, 1) * 0.5 + (hasKeywords ? 0.5 : 0),
               reason: `${wordCount} words, keywords: ${hasKeywords}`,
             };
           },
@@ -139,11 +139,11 @@ const evalRecord = await evaluate({
 Access test context, provider info, and trace data in assertions:
 
 ```typescript
-import { evaluate } from 'promptfoo';
+import { evaluate, type AssertionValueFunctionContext } from 'promptfoo';
 
 const evalRecord = await evaluate({
   prompts: ['Respond to: {{ user_message }}'],
-  providers: ['openai:chat:gpt-5.5'],
+  providers: ['openai:gpt-5.5'],
   tests: [
     {
       vars: {
@@ -153,9 +153,9 @@ const evalRecord = await evaluate({
       assert: [
         {
           type: 'javascript',
-          value: (output, context) => {
+          value: (output: string, context: AssertionValueFunctionContext) => {
             // Access context data
-            const { vars, providerResponse, test, trace } = context;
+            const { providerResponse, trace } = context;
 
             // Check response quality
             const isTechnical = /algorithm|neural|model|data/i.test(output);
@@ -166,13 +166,12 @@ const evalRecord = await evaluate({
             // Check token usage if available
             const tokens = providerResponse?.tokenUsage?.total || 0;
 
-            // Check trace for latency
-            const latency = trace?.spans?.[0]?.duration || 0;
+            const traceId = trace?.traceId ?? 'untraced';
 
             return {
               pass: isTechnical && tokens < 500,
               score: isTechnical ? 0.9 : 0.3,
-              reason: `Provider: ${provider}, Tokens: ${tokens}, Latency: ${latency}ms`,
+              reason: `Provider: ${provider}, Tokens: ${tokens}, Trace: ${traceId}`,
             };
           },
         },
@@ -191,92 +190,49 @@ Load multiple providers and evaluate them independently:
 ```typescript
 import { assertions, loadApiProviders } from 'promptfoo';
 
-async function batchTestProviders() {
-  const providers = await loadApiProviders(
-    ['openai:chat:gpt-5.5', 'anthropic:messages:claude-opus-5', 'vertex:claude-opus-5'],
-    {
-      env: {
-        OPENAI_API_KEY: process.env.OPENAI_API_KEY,
-        ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
-      },
-    },
-  );
+const providers = await loadApiProviders(['openai:gpt-5.5', 'anthropic:messages:claude-opus-5']);
+const prompt = 'What is 2 + 2? Answer with a digit.';
 
-  const testQuestions = [
-    'What is machine learning?',
-    'Explain photosynthesis',
-    'How does a computer work?',
-  ];
-
+try {
   for (const provider of providers) {
-    console.log(`\nTesting ${provider.id()}:`);
-
-    for (const question of testQuestions) {
-      const response = await provider.callApi(`Q: ${question}\nA:`);
-
-      const result = await assertions.runAssertion({
-        provider,
-        assertion: {
-          type: 'javascript',
-          value: (output) => ({
-            pass: output.length > 50,
-            reason: `Length: ${output.length} chars`,
-          }),
-        },
-        test: { vars: { question } },
-        providerResponse: response,
-      });
-
-      console.log(`  "${question}": ${result.pass ? '✓' : '✗'}`);
+    const providerResponse = await provider.callApi(prompt);
+    if (providerResponse.error) {
+      throw new Error(providerResponse.error);
     }
+    const result = await assertions.runAssertion({
+      provider,
+      prompt,
+      providerResponse,
+      test: {},
+      assertion: { type: 'equals', value: '4' },
+    });
+    console.log(provider.id(), result.pass, result.reason);
   }
+} finally {
+  await Promise.all(providers.map((provider) => provider.cleanup?.()));
 }
-
-await batchTestProviders();
 ```
 
 ---
 
 ### Example 7: Cache Management
 
-Control caching for different test scenarios:
+Run the same assertion twice with caching enabled and once with caching disabled. The result reports whether Promptfoo served the response from cache.
 
 ```typescript
-import { cache, evaluate } from 'promptfoo';
+import { evaluate, type EvaluateTestSuite } from 'promptfoo';
 
-async function runWithCacheControl() {
-  const testSuite = {
-    prompts: ['Q: {{ question }}'],
-    providers: ['openai:chat:gpt-5.5'],
-    tests: [
-      { vars: { question: 'What is AI?' }, assert: [...] }
-    ]
-  };
+const suite: EvaluateTestSuite = {
+  prompts: ['Calculate {{ expression }}. Answer with a digit.'],
+  providers: ['openai:gpt-5.5'],
+  tests: [{ vars: { expression: '2 + 2' }, assert: [{ type: 'equals', value: '4' }] }],
+};
 
-  // Run 1: With cache
-  console.log('Run 1: With cache...');
-  cache.enableCache();
-  const start1 = Date.now();
-  const evalRecord1 = await evaluate(testSuite);
-  console.log(`Time: ${Date.now() - start1}ms`);
-
-  // Run 2: Hit cache (should be faster)
-  console.log('Run 2: Cache hit...');
-  const start2 = Date.now();
-  const evalRecord2 = await evaluate(testSuite);
-  console.log(`Time: ${Date.now() - start2}ms`);
-
-  // Run 3: Fresh results (no cache)
-  console.log('Run 3: Cache disabled...');
-  cache.disableCache();
-  const start3 = Date.now();
-  const evalRecord3 = await evaluate(testSuite);
-  console.log(`Time: ${Date.now() - start3}ms`);
-
-  cache.enableCache();
+for (const cache of [true, true, false]) {
+  const record = await evaluate(suite, { cache });
+  const { results } = await record.toEvaluateSummary();
+  console.log({ cache, cached: results[0].response?.cached, passed: results[0].success });
 }
-
-await runWithCacheControl();
 ```
 
 ---
@@ -288,48 +244,20 @@ Compare two model versions with isolated caches:
 ```typescript
 import { cache, evaluate } from 'promptfoo';
 
-async function abTestModels(testSuite, oldModel, newModel) {
-  // Test old model with isolated cache
-  const oldEval = await cache.withCacheNamespace(`model-${oldModel}`, () =>
+async function run(model: string) {
+  const record = await cache.withCacheNamespace(model, () =>
     evaluate({
-      ...testSuite,
-      providers: [`openai:chat:${oldModel}`],
+      prompts: ['What is 2 + 2? Answer with a digit.'],
+      providers: [`openai:${model}`],
+      tests: [{ assert: [{ type: 'equals', value: '4' }] }],
     }),
   );
-
-  // Test new model with isolated cache
-  const newEval = await cache.withCacheNamespace(`model-${newModel}`, () =>
-    evaluate({
-      ...testSuite,
-      providers: [`openai:chat:${newModel}`],
-    }),
-  );
-
-  const oldResults = await oldEval.toEvaluateSummary();
-  const newResults = await newEval.toEvaluateSummary();
-
-  // Compare results
-  const improvement = newResults.stats.successes - oldResults.stats.successes;
-  const passRateOld = ((oldResults.stats.successes / oldResults.results.length) * 100).toFixed(1);
-  const passRateNew = ((newResults.stats.successes / newResults.results.length) * 100).toFixed(1);
-
-  console.log(`\n=== A/B Test Results ===`);
-  console.log(`${oldModel}: ${passRateOld}% (${oldResults.stats.successes} passed)`);
-  console.log(`${newModel}: ${passRateNew}% (${newResults.stats.successes} passed)`);
-  console.log(`Improvement: ${improvement > 0 ? '+' : ''}${improvement} tests`);
-
-  return {
-    oldResults,
-    newResults,
-    improvement,
-    winnerModel: improvement > 0 ? newModel : oldModel,
-  };
+  return record.toEvaluateSummary();
 }
 
-// Usage
-const comparison = await abTestModels(testSuite, 'gpt-5.4', 'gpt-5.5');
-
-console.log(`Winner: ${comparison.winnerModel}`);
+const oldResults = await run('gpt-5.4');
+const newResults = await run('gpt-5.5');
+console.log('Change in passing tests', newResults.stats.successes - oldResults.stats.successes);
 ```
 
 ---
@@ -406,92 +334,45 @@ export default CustomSecurityPlugin;
 
 ### Example 11: External Data Integration
 
-Load test cases and expected outputs from external sources:
+Save `Answer {{ question }}` in `question.txt`. In the same directory, create `test-data.csv` with the headers `question,expected` and a row such as `What is the capital of France?,Paris`. Run the script from this directory.
 
 ```typescript
+import { writeFile } from 'node:fs/promises';
 import { evaluate } from 'promptfoo';
-import * as fs from 'fs/promises';
-import * as path from 'path';
 
-async function evaluateWithExternalData() {
-  // Load test data from CSV
-  const csvPath = 'test-data.csv';
-  const csvContent = await fs.readFile(csvPath, 'utf-8');
+const record = await evaluate({
+  prompts: ['file://question.txt'],
+  providers: ['openai:gpt-5.5'],
+  tests: 'test-data.csv',
+  defaultTest: { assert: [{ type: 'icontains', value: '{{ expected }}' }] },
+});
 
-  const tests = csvContent
-    .split('\n')
-    .slice(1) // Skip header
-    .map((line) => {
-      const [question, expectedAnswer] = line.split(',');
-      return {
-        vars: { question, expected: expectedAnswer },
-        assert: [
-          {
-            type: 'javascript',
-            value: (output) => ({
-              pass: output.toLowerCase().includes(expectedAnswer.toLowerCase()),
-              reason: `Expected: ${expectedAnswer}`,
-            }),
-          },
-        ],
-      };
-    });
-
-  // Load prompts from files
-  const promptsDir = 'prompts';
-  const prompts = (await fs.readdir(promptsDir)).map((f) => path.join(promptsDir, f));
-
-  const evalRecord = await evaluate({
-    prompts,
-    providers: ['openai:chat:gpt-5.5'],
-    tests,
-  });
-
-  const results = await evalRecord.toEvaluateSummary();
-
-  // Save results
-  await fs.writeFile('results.json', JSON.stringify(results, null, 2));
-
-  return results;
-}
-
-const results = await evaluateWithExternalData();
+const results = await record.toEvaluateSummary();
+await writeFile('results.json', JSON.stringify(results, null, 2));
 ```
 
 ---
 
-### Example 12: Streaming Results Processing
+### Example 12: Tracking Evaluation Progress {#example-12-streaming-results-processing}
 
-Process evaluation results as they complete:
+Use `progressCallback` to report the number of completed evaluations and `toEvaluateSummary()` to read the final results.
 
 ```typescript
 import { evaluate } from 'promptfoo';
 
-async function streamingEvaluation() {
-  const evalRecord = await evaluate(
-    {
-      prompts: ['Analyze: {{ text }}'],
-      providers: ['openai:chat:gpt-5.5'],
-      tests: largeTestArray, // 1000+ tests
-    },
-    {
-      maxConcurrency: 10,
-      onTestComplete: (result) => {
-        // Process each result as it completes
-        if (result.score >= 0.8) {
-          console.log(`✓ ${result.testCase.description ?? 'test'}: ${result.score.toFixed(2)}`);
-        } else {
-          console.log(`✗ ${result.testCase.description ?? 'test'}: ${result.score.toFixed(2)}`);
-        }
-      },
-    },
-  );
+const record = await evaluate(
+  {
+    prompts: ['Summarize {{ topic }} in one sentence.'],
+    providers: ['openai:gpt-5.5'],
+    tests: ['photosynthesis', 'gravity'].map((topic) => ({ vars: { topic } })),
+  },
+  {
+    progressCallback: (completed, total) => console.log(`${completed}/${total} complete`),
+  },
+);
 
-  const results = await evalRecord.toEvaluateSummary();
-  console.log(`\nFinal stats: ${results.stats.successes}/${results.results.length}`);
-}
-
-await streamingEvaluation();
+const summary = await record.toEvaluateSummary();
+console.log(`${summary.stats.successes}/${summary.results.length} passed`);
 ```
 
 ---
@@ -507,20 +388,18 @@ import { evaluate } from 'promptfoo';
 
 const evalRecord = await evaluate({
   prompts: ['Summarize: {{ text }}'],
-  providers: ['openai:chat:gpt-5.5'],
+  providers: ['openai:gpt-5.5'],
   tests: [
     {
-      vars: { text: 'Long article...' },
+      vars: { text: 'The city planted 300 trees near schools to provide shade during summer.' },
+      options: { provider: 'anthropic:messages:claude-opus-5' },
       assert: [
         {
           type: 'llm-rubric',
           value: `Is the summary:
           1. Concise (< 100 words)
           2. Captures key points
-          3. Grammatically correct
-          Score 1-5.`,
-          provider: 'anthropic:messages:claude-opus-5',
-          threshold: 4,
+          3. Grammatically correct?`,
         },
       ],
     },
@@ -539,13 +418,13 @@ import { evaluate } from 'promptfoo';
 
 const evalRecord = await evaluate({
   prompts: ['Translate to French: {{ text }}'],
-  providers: ['openai:chat:gpt-5.5'],
+  providers: ['openai:gpt-5.5'],
   tests: [
     {
       vars: { text: 'Hello world' },
       assert: [
         {
-          type: 'similarity',
+          type: 'similar',
           value: 'Bonjour le monde',
           threshold: 0.8,
         },
@@ -568,12 +447,12 @@ import { evaluate } from 'promptfoo';
 
 const evalRecord = await evaluate(
   {
-    prompts: ['Prompt 1', 'Prompt 2', 'Prompt 3'],
-    providers: ['openai:chat:gpt-5.5', 'anthropic:messages:claude-opus-5'],
-    tests: hugeTestArray,
+    prompts: ['Summarize {{ topic }} in one sentence.'],
+    providers: ['openai:gpt-5.5', 'anthropic:messages:claude-opus-5'],
+    tests: ['photosynthesis', 'gravity'].map((topic) => ({ vars: { topic } })),
   },
   {
-    maxConcurrency: 20, // Higher for faster execution
+    maxConcurrency: 4,
     cache: true, // Reuse cached results
   },
 );
@@ -643,15 +522,15 @@ const results = await safeEvaluate(testSuite);
 
 ## TypeScript Support
 
-All examples work with TypeScript. Add type annotations for full IDE support:
+Use `EvaluateTestSuite` for a reusable suite. TypeScript infers the summary type from `toEvaluateSummary()`.
 
 ```typescript
-import { evaluate, EvaluateSummary, EvaluateTestSuite } from 'promptfoo';
+import { evaluate, type EvaluateTestSuite } from 'promptfoo';
 
-async function typedEvaluation(): Promise<EvaluateSummary> {
+async function typedEvaluation() {
   const testSuite: EvaluateTestSuite = {
     prompts: ['test'],
-    providers: ['openai:chat:gpt-5.5'],
+    providers: ['openai:gpt-5.5'],
     tests: [
       {
         vars: {},
@@ -663,6 +542,8 @@ async function typedEvaluation(): Promise<EvaluateSummary> {
   const evalRecord = await evaluate(testSuite);
   return evalRecord.toEvaluateSummary();
 }
+
+console.log((await typedEvaluation()).stats.successes);
 ```
 
 ---

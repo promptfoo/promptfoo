@@ -23,6 +23,9 @@ export class AgenticRunQueue extends Map<string, Promise<void>> {
     abortSignal: AbortSignal | undefined,
     executeTurn: (turn: Turn) => Promise<T>,
   ): Promise<T> {
+    if (abortSignal?.aborted) {
+      throw createAbortError(this.#abortMessage);
+    }
     const turn: Turn = {};
     if (!queueKey) {
       return executeTurn(turn);
@@ -43,6 +46,11 @@ export class AgenticRunQueue extends Map<string, Promise<void>> {
 
     try {
       await this.wait(previousRun, abortSignal);
+      // The predecessor can win the wait race just before cancellation. Check
+      // again at the execution boundary before creating another agent turn.
+      if (abortSignal?.aborted) {
+        throw createAbortError(this.#abortMessage);
+      }
       return await executeTurn(turn);
     } finally {
       if (turn.releaseAfter) {

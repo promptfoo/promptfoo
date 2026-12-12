@@ -25,12 +25,7 @@ Ensure you have Python 3.10 or later and Node.js installed on your system.
 In Windows PowerShell, use `npm.cmd` and `npx.cmd` in place of `npm` and `npx`
 in the commands below. This avoids PowerShell script execution-policy restrictions.
 
-1. **Install Node.js dependencies**:
-
-```bash
-npm install promptfoo "playwright@^1.63.0" "playwright-extra@^4.3.6" "puppeteer-extra-plugin-stealth@^2.11.2"
-npx playwright install chromium
-```
+1. Follow the [browser provider setup](https://www.promptfoo.dev/docs/providers/browser/#prerequisites) to install Promptfoo, the browser packages, and Chromium with the profile cleanup override.
 
 2. **Install Python dependencies** (for the demo application):
 
@@ -79,7 +74,7 @@ npx promptfoo eval -c promptfooconfig.yaml
 3. **View the results**:
 
 ```bash
-npx promptfoo@latest view
+npx promptfoo view
 ```
 
 ## Test Results
@@ -202,5 +197,5 @@ steps:
 ## Additional Resources
 
 - [Browser Provider Documentation](/docs/providers/browser)
-- [Playwright Selectors Guide](https://playwright.dev/docs/selectors)
+- [Playwright Locators Guide](https://playwright.dev/docs/locators)
 - [Gradio Documentation](https://www.gradio.app/docs)

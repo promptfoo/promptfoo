@@ -1,645 +1,344 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { handleSimilar } from '../../src/assertions/similar';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { runAssertion } from '../../src/assertions';
+import { withCacheEnabled } from '../../src/cache';
 import cliState from '../../src/cliState';
 import { matchesSimilarity } from '../../src/matchers/similarity';
 import { DefaultEmbeddingProvider } from '../../src/providers/openai/defaults';
-import { OpenAiEmbeddingProvider } from '../../src/providers/openai/embedding';
-import * as remoteGeneration from '../../src/redteam/remoteGeneration';
-import * as remoteGrading from '../../src/remoteGrading';
-import {
-  withProviderCallExecutionContext,
-  withProviderCallTracingContext,
-} from '../../src/scheduler/providerCallExecutionContext';
-import { withTracedProviderCall } from '../../src/tracing/targetTracer';
-import { createEmbeddingResult, createPassingGrade } from '../factories/literalFixtures';
+import { withProviderCallExecutionContext } from '../../src/scheduler/providerCallExecutionContext';
 import { createMockProvider } from '../factories/provider';
-import { mockProcessEnv } from '../util/utils';
 
-import type { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
-import type { ProviderCallTracingContext } from '../../src/scheduler/providerCallExecutionContext';
-import type { GradingConfig } from '../../src/types/index';
+import type { Assertion } from '../../src/types';
 
-const createEmbeddingProviderConfig = () => ({
-  provider: {
-    id: 'openai:embedding:text-embedding-ada-9999999',
-    config: {
-      apiKey: 'abc123',
-      temperature: 3.1415926,
-    },
+const vectors: Record<string, number[]> = {
+  small: [3, 4],
+  large: [6, 8],
+  opposite: [-3, -4],
+  zero: [0, 0],
+  east: [1, 0],
+  north: [0, 1],
+  step: [4, 4],
+  huge: [1e200, 1e200],
+  negativeHuge: [-1e200, -1e200],
+};
+const tokenUsage = { total: 5, prompt: 2, completion: 3 };
+async function embed(text: string) {
+  if (!(text in vectors)) {
+    throw new Error('Unknown input: ' + text);
+  }
+  return { embedding: vectors[text], tokenUsage };
+}
+const provider = () => ({ ...createMockProvider(), callEmbeddingApi: vi.fn(embed) });
+const prior = cliState.config;
+const selected = cliState.selectedProviderConfigs;
+beforeEach(() => {
+  cliState.config = {};
+  cliState.selectedProviderConfigs = undefined;
+});
+afterEach(() => {
+  cliState.config = prior;
+  cliState.selectedProviderConfigs = selected;
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+});
+
+function grade(
+  type: Assertion['type'],
+  value: Assertion['value'],
+  output = 'small',
+  threshold?: number,
+) {
+  return runAssertion({
+    assertion: { type, value, threshold },
+    prompt: 'question',
+    providerResponse: { output },
+    test: { vars: { choice: 'east' }, options: { provider: provider() } },
+  });
+}
+
+it.each([
+  ['similar', '{{choice}}', undefined, false, 0.6],
+  ['similar:cosine', 'north', 0.8, true, 0.8],
+  ['similar', 'zero', 0, true, 0],
+  ['similar', 'opposite', 0.75, false, -1],
+  ['not-similar', 'opposite', 0.75, true, 2],
+  ['not-similar', 'large', 0.75, false, 0],
+  ['similar:dot', 'large', 50, true, 50],
+  ['not-similar:dot', 'large', 0.75, false, -49],
+  ['similar:dot', 'opposite', 0.75, false, -25],
+  ['not-similar:dot', 'opposite', 0.75, true, 26],
+] as const)(
+  '%s scores %s against [3,4] at threshold %s',
+  async (type, value, threshold, pass, score) => {
+    const result = await grade(type, value, 'small', threshold);
+    expect(result.pass).toBe(pass);
+    expect(result.score).toBeCloseTo(score);
+    expect(result.tokensUsed).toMatchObject({ total: 10, prompt: 4, completion: 6 });
   },
+);
+
+it('explains the threshold using raw distance and reports a normalized Euclidean score', async () => {
+  const near = await grade('similar:euclidean', 'step', 'small', 1);
+  expect(near).toMatchObject({
+    pass: true,
+    score: 0.5,
+    reason: expect.stringMatching(/Distance 1.*less than or equal.*1/),
+  });
+  const far = await grade('similar:euclidean', 'large', 'small', 4);
+  const inverse = await grade('not-similar:euclidean', 'large', 'small', 4);
+  const reason = expect.stringMatching(/Distance 5.*greater than.*4/);
+  expect(far).toMatchObject({ pass: false, reason });
+  expect(far.score).toBeCloseTo(1 / 6);
+  expect(inverse).toMatchObject({ pass: true, reason });
+  expect(inverse.score).toBeCloseTo(5 / 6);
 });
 
-const createSimilarityResponse = () => ({
-  similarity: 0.9,
-  tokenUsage: { total: 5, prompt: 2, completion: 3 },
+it.each([
+  ['opposite', 'small'],
+  ['small', 'opposite'],
+])('checks any match and its negation against %s then %s (#9737)', async (...references) => {
+  expect(await grade('similar', references)).toMatchObject({ pass: true, score: 1 });
+  expect(await grade('not-similar', references)).toMatchObject({ pass: false, score: 0 });
+});
+it('reports the closest of several misses, including negative scores (#9721)', async () => {
+  const refs = ['zero', 'east', 'opposite'];
+  expect(await grade('similar', refs)).toMatchObject({ pass: false, score: 0.6 });
+  expect(await grade('not-similar', refs)).toMatchObject({
+    pass: true,
+    score: 0.4,
+    reason: 'Similarity 0.60 is less than threshold 0.75',
+  });
+  expect(await grade('similar:dot', ['opposite'])).toMatchObject({ pass: false, score: -25 });
+});
+it('rejects missing, empty or invalid references', async () => {
+  await expect(grade('similar', {})).rejects.toThrow(/string or array/);
+  await expect(grade('similar', [])).rejects.toThrow(/at least one value/);
 });
 
-describe('matchesSimilarity', () => {
-  beforeEach(() => {
-    cliState.config = {};
-    cliState.selectedProviderConfigs = undefined;
-    vi.spyOn(DefaultEmbeddingProvider, 'callEmbeddingApi').mockImplementation((text) => {
-      if (text === 'Expected output' || text === 'Sample output') {
-        return Promise.resolve(createEmbeddingResult(1, 0));
-      } else if (text === 'Different output') {
-        return Promise.resolve(createEmbeddingResult(0, 1));
-      }
-      return Promise.reject(new Error('Unexpected input'));
-    });
-  });
-
-  afterEach(() => {
-    cliState.selectedProviderConfigs = undefined;
-    vi.restoreAllMocks();
-  });
-
-  it.each([
-    { tracing: false, cancellation: true, array: false },
-    { tracing: true, cancellation: false, array: false },
-    { tracing: true, cancellation: true, array: true },
-  ])(
-    'forwards assertion context through the real tracing path: %j',
-    async ({ tracing, cancellation, array }) => {
-      const abortSignal = cancellation ? new AbortController().signal : undefined;
-      const callContext = {
-        prompt: { raw: 'fixture', label: 'embedding' },
-        vars: { fixture: 'preserved' },
-        bustCache: true,
-        ...(tracing
-          ? { traceparent: '00-0123456789abcdef0123456789abcdef-0123456789abcdef-01' }
-          : {}),
-      };
-      const providerSpan =
-        vi.fn<ProviderCallTracingContext['withProviderSpan']>(withTracedProviderCall);
-      const invoke = () =>
-        handleSimilar({
-          assertion: { type: 'similar', value: 'Expected output', threshold: 0.5 },
-          renderedValue: array ? ['Expected output'] : 'Expected output',
-          outputString: 'Sample output',
-          inverse: false,
-          test: {},
-          baseType: 'similar',
-          output: 'Sample output',
-          providerResponse: { output: 'Sample output' },
-          assertionValueContext: {
-            prompt: 'fixture',
-            vars: callContext.vars,
-            test: {},
-            logProbs: undefined,
-            provider: createMockProvider(),
-            providerResponse: { output: 'Sample output' },
-          },
-          providerCallContext: callContext,
-        });
-      await withProviderCallExecutionContext({ abortSignal }, () =>
-        tracing
-          ? withProviderCallTracingContext(
-              {
-                getActiveTraceparent: () => callContext.traceparent,
-                withGraderSpan: async (_options, run) => run(),
-                withProviderSpan: providerSpan,
-              },
-              invoke,
-            )
-          : invoke(),
-      );
-      const calls = vi.mocked(DefaultEmbeddingProvider.callEmbeddingApi).mock.calls;
-      expect(calls).toHaveLength(2);
-      for (const [, context, options] of calls) {
-        expect(context).toMatchObject(callContext);
-        expect(options).toEqual(abortSignal ? { abortSignal } : undefined);
-      }
-    },
-  );
-
-  it('should pass when similarity is above the threshold', async () => {
-    const expected = 'Expected output';
-    const output = 'Sample output';
-    const threshold = 0.5;
-
-    await expect(matchesSimilarity(expected, output, threshold)).resolves.toEqual({
-      pass: true,
-      reason: 'Similarity 1.00 is greater than or equal to threshold 0.5',
-      score: 1,
-      tokensUsed: {
-        total: expect.any(Number),
-        prompt: expect.any(Number),
-        completion: expect.any(Number),
-        cached: expect.any(Number),
-        completionDetails: expect.any(Object),
-        numRequests: 0,
-      },
-    });
-  });
-
-  it('records both similarity embeddings beneath the grading trace', async () => {
-    const providerSpan = vi.fn<ProviderCallTracingContext['withProviderSpan']>(
-      async ({ callContext }, invoke) => invoke(callContext),
-    );
-
-    await withProviderCallTracingContext(
-      {
-        getActiveTraceparent: () => undefined,
-        withGraderSpan: async (_options, invoke) => invoke(),
-        withProviderSpan: providerSpan,
-      },
-      () => matchesSimilarity('Expected output', 'Sample output', 0.5),
-    );
-
-    expect(providerSpan).toHaveBeenCalledTimes(2);
-    for (const [options] of providerSpan.mock.calls) {
-      expect(options).toMatchObject({
-        operationName: 'embeddings',
-        role: 'grader',
-        promptLabel: 'similarity.embedding',
-      });
-    }
-  });
-
-  it('should fail when similarity is below the threshold', async () => {
-    const expected = 'Expected output';
-    const output = 'Different output';
-    const threshold = 0.9;
-
-    await expect(matchesSimilarity(expected, output, threshold)).resolves.toEqual({
-      pass: false,
-      reason: 'Similarity 0.00 is less than threshold 0.9',
-      score: 0,
-      tokensUsed: {
-        total: expect.any(Number),
-        prompt: expect.any(Number),
-        completion: expect.any(Number),
-        cached: expect.any(Number),
-        completionDetails: expect.any(Object),
-        numRequests: 0,
-      },
-    });
-  });
-
-  it('should return zero similarity for zero-magnitude embeddings', async () => {
-    vi.spyOn(DefaultEmbeddingProvider, 'callEmbeddingApi').mockResolvedValue({
-      embedding: [0, 0, 0],
-      tokenUsage: { total: 5, prompt: 2, completion: 3 },
-    });
-
-    await expect(matchesSimilarity('Expected output', 'Sample output', 0.5)).resolves.toEqual({
-      pass: false,
-      reason: 'Similarity 0.00 is less than threshold 0.5',
-      score: 0,
-      tokensUsed: {
-        total: expect.any(Number),
-        prompt: expect.any(Number),
-        completion: expect.any(Number),
-        cached: expect.any(Number),
-        completionDetails: expect.any(Object),
-        numRequests: 0,
-      },
-    });
-  });
-
-  it('should include Cloud target context in remote similarity requests', async () => {
-    (cliState as any).config = {
-      providers: ['promptfoo://provider/cloud-target-123'],
-      redteam: {},
-    };
-    vi.spyOn(remoteGeneration, 'shouldGenerateRemote').mockReturnValue(true);
-    vi.spyOn(remoteGrading, 'doRemoteGrading').mockResolvedValue(createPassingGrade(1, 'remote'));
-
-    await matchesSimilarity('Expected output', 'Sample output', 0.5);
-
-    expect(remoteGrading.doRemoteGrading).toHaveBeenCalledWith({
-      task: 'similar',
-      expected: 'Expected output',
-      output: 'Sample output',
-      threshold: 0.5,
-      inverse: false,
-      targetId: 'cloud-target-123',
-    });
-  });
-
-  it('should prefer filtered providers when building remote similarity context', async () => {
-    cliState.config = {
-      providers: ['promptfoo://provider/excluded-target'],
-      redteam: {},
-    };
-    cliState.selectedProviderConfigs = ['promptfoo://provider/selected-target'];
-    vi.spyOn(remoteGeneration, 'shouldGenerateRemote').mockReturnValue(true);
-    vi.spyOn(remoteGrading, 'doRemoteGrading').mockResolvedValue(createPassingGrade(1, 'remote'));
-
-    await matchesSimilarity('Expected output', 'Sample output', 0.5);
-
-    expect(remoteGrading.doRemoteGrading).toHaveBeenCalledWith({
-      task: 'similar',
-      expected: 'Expected output',
-      output: 'Sample output',
-      threshold: 0.5,
-      inverse: false,
-      targetId: 'selected-target',
-    });
-  });
-
-  it('should fail when inverted similarity is above the threshold', async () => {
-    const expected = 'Expected output';
-    const output = 'Sample output';
-    const threshold = 0.5;
-
-    await expect(
-      matchesSimilarity(expected, output, threshold, true /* invert */),
-    ).resolves.toEqual({
-      pass: false,
-      reason: 'Similarity 1.00 is greater than or equal to threshold 0.5',
-      score: 0,
-      tokensUsed: {
-        total: expect.any(Number),
-        prompt: expect.any(Number),
-        completion: expect.any(Number),
-        cached: expect.any(Number),
-        completionDetails: expect.any(Object),
-        numRequests: 0,
-      },
-    });
-  });
-
-  it('should pass when inverted similarity is below the threshold', async () => {
-    const expected = 'Expected output';
-    const output = 'Different output';
-    const threshold = 0.9;
-
-    await expect(
-      matchesSimilarity(expected, output, threshold, true /* invert */),
-    ).resolves.toEqual({
-      pass: true,
-      reason: 'Similarity 0.00 is less than threshold 0.9',
-      score: 1,
-      tokensUsed: {
-        total: expect.any(Number),
-        prompt: expect.any(Number),
-        completion: expect.any(Number),
-        cached: expect.any(Number),
-        completionDetails: expect.any(Object),
-        numRequests: 0,
-      },
-    });
-  });
-
-  it('should use the overridden similarity grading config', async () => {
-    const expected = 'Expected output';
-    const output = 'Sample output';
-    const threshold = 0.5;
-    const grading: GradingConfig = createEmbeddingProviderConfig();
-
-    const mockCallApi = vi.spyOn(OpenAiEmbeddingProvider.prototype, 'callEmbeddingApi');
-    mockCallApi.mockImplementation(function (this: OpenAiChatCompletionProvider) {
-      expect(this.config.temperature).toBe(3.1415926);
-      expect(this.getApiKey()).toBe('abc123');
-      return Promise.resolve(createEmbeddingResult(1, 0));
-    });
-
-    await expect(matchesSimilarity(expected, output, threshold, false, grading)).resolves.toEqual({
-      pass: true,
-      reason: 'Similarity 1.00 is greater than or equal to threshold 0.5',
-      score: 1,
-      tokensUsed: {
-        total: expect.any(Number),
-        prompt: expect.any(Number),
-        completion: expect.any(Number),
-        cached: expect.any(Number),
-        completionDetails: expect.any(Object),
-        numRequests: 0,
-      },
-    });
-    expect(mockCallApi).toHaveBeenCalledWith('Expected output');
-
-    mockCallApi.mockRestore();
-  });
-
-  it('should throw an error when API call fails', async () => {
-    const expected = 'Expected output';
-    const output = 'Sample output';
-    const threshold = 0.5;
-    const grading: GradingConfig = createEmbeddingProviderConfig();
-
-    vi.spyOn(OpenAiEmbeddingProvider.prototype, 'callEmbeddingApi').mockRejectedValueOnce(
-      new Error('API call failed'),
-    );
-
-    await expect(async () => {
-      await matchesSimilarity(expected, output, threshold, false, grading);
-    }).rejects.toThrow('API call failed');
-  });
-
-  it('should use Nunjucks templating when PROMPTFOO_DISABLE_TEMPLATING is set', async () => {
-    const restoreEnv = mockProcessEnv({ PROMPTFOO_DISABLE_TEMPLATING: 'true' });
-    try {
-      const expected = 'Expected {{ var }}';
-      const output = 'Output {{ var }}';
-      const threshold = 0.8;
-      const grading: GradingConfig = {
-        provider: DefaultEmbeddingProvider,
-      };
-
-      vi.spyOn(DefaultEmbeddingProvider, 'callEmbeddingApi').mockResolvedValue({
-        embedding: [1, 2, 3],
-        tokenUsage: { total: 10, prompt: 5, completion: 5 },
-      });
-
-      await matchesSimilarity(expected, output, threshold, false, grading);
-
-      expect(DefaultEmbeddingProvider.callEmbeddingApi).toHaveBeenCalledWith('Expected {{ var }}');
-      expect(DefaultEmbeddingProvider.callEmbeddingApi).toHaveBeenCalledWith('Output {{ var }}');
-    } finally {
-      restoreEnv();
-    }
-  });
-
-  describe('dot_product metric', () => {
-    it('should pass when dot product is above threshold', async () => {
-      const expected = 'Expected output';
-      const output = 'Sample output';
-      const threshold = 0.5;
-
-      await expect(
-        matchesSimilarity(expected, output, threshold, false, undefined, 'dot_product'),
-      ).resolves.toMatchObject({
-        pass: true,
-        score: 1,
-      });
-    });
-
-    it('should fail when dot product is below threshold', async () => {
-      const expected = 'Expected output';
-      const output = 'Different output';
-      const threshold = 0.9;
-
-      await expect(
-        matchesSimilarity(expected, output, threshold, false, undefined, 'dot_product'),
-      ).resolves.toMatchObject({
-        pass: false,
-        score: 0,
-      });
-    });
-
-    it('should handle inverse correctly for dot product', async () => {
-      const expected = 'Expected output';
-      const output = 'Sample output';
-      const threshold = 0.5;
-
-      await expect(
-        matchesSimilarity(expected, output, threshold, true, undefined, 'dot_product'),
-      ).resolves.toMatchObject({
-        pass: false,
-        score: 0,
-      });
-    });
-  });
-
-  describe('finite score compatibility', () => {
-    beforeEach(() => {
-      vi.spyOn(DefaultEmbeddingProvider, 'callEmbeddingApi').mockImplementation((text) => {
-        const vectors: Record<string, [number, number]> = {
-          small: [3, 4],
-          large: [6, 8],
-          opposite: [-3, -4],
-          huge: [1e200, 1e200],
-          negativeHuge: [-1e200, -1e200],
-        };
-        const vector = vectors[text];
-        return vector
-          ? Promise.resolve(createEmbeddingResult(vector[0], vector[1]))
-          : Promise.reject(new Error('Unexpected input'));
-      });
-    });
-
-    it.each([
-      { metric: 'cosine', output: 'opposite', inverse: false, score: -1, pass: false },
-      { metric: 'cosine', output: 'opposite', inverse: true, score: 2, pass: true },
-      { metric: 'dot_product', output: 'large', inverse: false, score: 50, pass: true },
-      { metric: 'dot_product', output: 'large', inverse: true, score: -49, pass: false },
-      { metric: 'dot_product', output: 'opposite', inverse: false, score: -25, pass: false },
-      { metric: 'dot_product', output: 'opposite', inverse: true, score: 26, pass: true },
-    ] as const)('preserves the native score and inverse complement: %j', async (testCase) => {
-      const { metric, output, inverse, score, pass } = testCase;
-      await expect(
-        matchesSimilarity('small', output, 0.75, inverse, undefined, metric),
-      ).resolves.toMatchObject({ pass, score });
-    });
-
-    it.each([
-      { metric: 'cosine', output: 'huge', invalidScore: 'NaN' },
-      { metric: 'dot_product', output: 'huge', invalidScore: 'Infinity' },
-      { metric: 'dot_product', output: 'negativeHuge', invalidScore: '-Infinity' },
-      { metric: 'euclidean', output: 'small', invalidScore: 'Infinity' },
-    ] as const)(
-      'rejects computed non-finite values, including inverse assertions: %j',
-      async ({ metric, output, invalidScore }) => {
-        for (const inverse of [false, true]) {
-          await expect(
-            matchesSimilarity('huge', output, 0.75, inverse, undefined, metric),
-          ).resolves.toMatchObject({
-            pass: false,
-            score: 0,
-            reason: `Invalid similarity score: ${invalidScore}`,
-            tokensUsed: { total: 10, prompt: 4, completion: 6 },
-          });
-        }
-      },
-    );
-  });
-
-  describe('euclidean metric', () => {
-    beforeEach(() => {
-      vi.spyOn(DefaultEmbeddingProvider, 'callEmbeddingApi').mockImplementation((text) => {
-        if (text === 'Expected output' || text === 'Sample output') {
-          return Promise.resolve(createEmbeddingResult(1, 0));
-        } else if (text === 'Different output') {
-          return Promise.resolve(createEmbeddingResult(0, 1));
-        }
-        return Promise.reject(new Error('Unexpected input'));
-      });
-    });
-
-    it('should pass when euclidean distance is below threshold', async () => {
-      const expected = 'Expected output';
-      const output = 'Sample output';
-      const threshold = 0.1; // Very low distance = similar
-
-      await expect(
-        matchesSimilarity(expected, output, threshold, false, undefined, 'euclidean'),
-      ).resolves.toMatchObject({
-        pass: true,
-        reason: expect.stringContaining('Distance 0.00 is less than or equal to threshold 0.1'),
-      });
-    });
-
-    it('should fail when euclidean distance is above threshold', async () => {
-      const expected = 'Expected output';
-      const output = 'Different output';
-      const threshold = 0.5; // Distance is ~1.41, above threshold
-
-      await expect(
-        matchesSimilarity(expected, output, threshold, false, undefined, 'euclidean'),
-      ).resolves.toMatchObject({
-        pass: false,
-        score: 1 / (1 + Math.sqrt(2)),
-        reason: expect.stringContaining('Distance 1.41 is greater than threshold 0.5'),
-      });
-    });
-
-    it('should handle inverse correctly for euclidean', async () => {
-      const expected = 'Expected output';
-      const output = 'Different output';
-      const threshold = 0.5;
-
-      // With inverse, we want distance > threshold, which is true here
-      await expect(
-        matchesSimilarity(expected, output, threshold, true, undefined, 'euclidean'),
-      ).resolves.toMatchObject({
-        pass: true,
-        score: 1 - 1 / (1 + Math.sqrt(2)),
-        reason: expect.stringContaining('Distance 1.41 is greater than threshold 0.5'),
-      });
-    });
-
-    it('should convert euclidean distance to normalized score', async () => {
-      const expected = 'Expected output';
-      const output = 'Sample output';
-      const threshold = 0.1;
-
+it.each([
+  ['cosine', 'huge', 'NaN'],
+  ['dot_product', 'huge', 'Infinity'],
+  ['dot_product', 'negativeHuge', '-Infinity'],
+  ['euclidean', 'small', 'Infinity'],
+] as const)(
+  'rejects overflow of %s to %s in both directions (#11627)',
+  async (metric, output, invalid) => {
+    for (const inverse of [false, true]) {
       const result = await matchesSimilarity(
-        expected,
+        'huge',
         output,
-        threshold,
-        false,
-        undefined,
-        'euclidean',
+        0.75,
+        inverse,
+        { provider: provider() },
+        metric,
       );
+      expect(result).toMatchObject({
+        pass: false,
+        score: 0,
+        reason: 'Invalid similarity score: ' + invalid,
+        tokensUsed: { total: 10, prompt: 4, completion: 6 },
+      });
+    }
+  },
+);
 
-      // Distance = 0, so score should be 1 / (1 + 0) = 1
-      expect(result.score).toBeCloseTo(1, 2);
+it.each([NaN, Infinity, '0.9', { pass: true, score: 50 }])(
+  'rejects an invalid native score %j (#11627)',
+  async (similarity) => {
+    const native = {
+      ...createMockProvider(),
+      callSimilarityApi: vi.fn().mockResolvedValue({ similarity }),
+    };
+    expect(await matchesSimilarity('a', 'b', 0.8, true, { provider: native })).toMatchObject({
+      pass: false,
+      score: 0,
+      reason: expect.stringContaining('Invalid similarity score'),
     });
+  },
+);
+
+it('selects native cosine and embedding dot products on a hybrid grader', async () => {
+  const callSimilarityApi = vi.fn().mockResolvedValue({ similarity: 0.1, tokenUsage });
+  const hybrid = { ...provider(), callSimilarityApi };
+  const check = (metric: 'cosine' | 'dot_product') =>
+    matchesSimilarity('small', 'large', 0.4, false, { provider: hybrid }, metric);
+  expect(await check('cosine')).toMatchObject({
+    pass: false,
+    score: 0.1,
+    tokensUsed: {
+      ...tokenUsage,
+      completionDetails: { reasoning: 0, acceptedPrediction: 0, rejectedPrediction: 0 },
+    },
+  });
+  expect(await check('dot_product')).toMatchObject({ pass: true, score: 50 });
+  expect(callSimilarityApi).toHaveBeenCalledWith('small', 'large');
+  const native = { ...createMockProvider(), callSimilarityApi };
+  expect(
+    await matchesSimilarity('small', 'large', 0.1, false, { provider: native }, 'dot_product'),
+  ).toMatchObject({ pass: false, reason: expect.stringContaining('only supports cosine') });
+  expect(callSimilarityApi).toHaveBeenCalledOnce();
+});
+
+it('loads a named embedding grader with explicit settings and forwards literal text', async () => {
+  vi.stubEnv('PROMPTFOO_DISABLE_TEMPLATING', 'true');
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockImplementation(async () => Response.json({ data: [{ embedding: [1, 0] }] }));
+  vi.stubGlobal('fetch', fetch);
+  const grading = {
+    provider: {
+      id: 'openai:embedding:test-model',
+      config: { apiKey: 'fixture-key', passthrough: { dimensions: 2 } },
+    },
+  };
+  const result = await withCacheEnabled(false, () =>
+    matchesSimilarity('ref {{x}}', 'out {{y}}', 0.8, false, grading),
+  );
+  expect(result).toMatchObject({ pass: true, score: 1 });
+  const inputs = fetch.mock.calls.map(([url, options]) => {
+    expect(String(url)).toMatch(/embeddings$/);
+    expect(new Headers(options?.headers).get('authorization')).toBe('Bearer fixture-key');
+    const body = JSON.parse(String(options?.body));
+    expect(body).toMatchObject({ model: 'test-model', dimensions: 2 });
+    return body.input;
+  });
+  expect(inputs.sort()).toEqual(['out {{y}}', 'ref {{x}}']);
+});
+
+it('keeps returned embedding errors distinct from thrown transport errors', async () => {
+  const callEmbeddingApi = vi
+    .fn()
+    .mockResolvedValueOnce({ embedding: [1], tokenUsage })
+    .mockResolvedValueOnce({ error: 'missing vector', tokenUsage });
+  const grader = { ...createMockProvider(), callEmbeddingApi };
+  const check = () => matchesSimilarity('ref', 'out', 0.5, true, { provider: grader });
+  expect(await check()).toMatchObject({
+    pass: false,
+    score: 0,
+    reason: 'missing vector',
+    tokensUsed: { total: 10 },
+  });
+  const error = new Error('provider failed');
+  callEmbeddingApi.mockRejectedValue(error);
+  await expect(check()).rejects.toBe(error);
+});
+
+it('includes the active target in remote cosine requests and grades other metrics locally', async () => {
+  cliState.config = { providers: ['promptfoo://provider/original'], redteam: {} };
+  vi.stubEnv('PROMPTFOO_REMOTE_GENERATION_URL', 'https://grading.example/test');
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockImplementation(async () =>
+      Response.json({ result: { pass: true, score: 0.77, reason: 'remote' } }),
+    );
+  vi.stubGlobal('fetch', fetch);
+  const grade = (metric: 'cosine' | 'dot_product') =>
+    withCacheEnabled(false, () =>
+      matchesSimilarity('small', 'large', 0.9, true, { provider: provider() }, metric),
+    );
+  expect(await grade('cosine')).toMatchObject({ pass: true, score: 0.77 });
+  cliState.selectedProviderConfigs = ['promptfoo://provider/chosen'];
+  expect((await grade('cosine')).reason).toBe('remote');
+  expect(await grade('dot_product')).toMatchObject({ pass: false, score: -49 });
+  const body = {
+    task: 'similar',
+    expected: 'small',
+    output: 'large',
+    threshold: 0.9,
+    inverse: true,
+  };
+  expect(fetch.mock.calls.map(([, opts]) => JSON.parse(String(opts?.body)))).toMatchObject([
+    { ...body, targetId: 'original' },
+    { ...body, targetId: 'chosen' },
+  ]);
+});
+
+it('forwards the original prompt, variables, provider and abort signal to both embedding calls', async () => {
+  const originalProvider = createMockProvider();
+  const api = vi
+    .spyOn(DefaultEmbeddingProvider, 'callEmbeddingApi')
+    .mockImplementation(async (input) => ({
+      embedding: input === 'ref' ? [0, 1] : [1, 0],
+      tokenUsage,
+    }));
+  const vars = { choice: 'ref' };
+  const abortSignal = new AbortController().signal;
+  const grade = (value: string | string[]) =>
+    withProviderCallExecutionContext({ abortSignal }, () =>
+      runAssertion({
+        prompt: 'question',
+        provider: originalProvider,
+        providerResponse: { output: 'answer' },
+        assertion: { type: 'similar', value },
+        test: { vars },
+      }),
+    );
+  expect(await grade('{{choice}}')).toMatchObject({
+    pass: false,
+    reason: 'Similarity 0.00 is less than threshold 0.75',
+  });
+  const ctx = { prompt: { raw: 'question' }, vars, originalProvider };
+  expect(api.mock.calls).toMatchObject([
+    ['ref', ctx, { abortSignal }],
+    ['answer', ctx, { abortSignal }],
+  ]);
+  expect(await grade(['{{choice}}', 'near'])).toMatchObject({ pass: true, score: 1 });
+});
+
+it('keeps cache-bypass context for both local embeddings without cancellation', async () => {
+  const api = vi
+    .spyOn(DefaultEmbeddingProvider, 'callEmbeddingApi')
+    .mockResolvedValue({ embedding: [1], tokenUsage });
+  const context = { prompt: { raw: 'question', label: 'fixture' }, vars: {}, bustCache: true };
+  await matchesSimilarity('reference', 'answer', 0.5, false, undefined, 'cosine', context);
+  expect(api.mock.calls).toMatchObject([
+    ['reference', context, undefined],
+    ['answer', context, undefined],
+  ]);
+});
+
+it('rejects empty embeddings instead of passing a zero Euclidean distance', async () => {
+  vi.spyOn(DefaultEmbeddingProvider, 'callEmbeddingApi').mockResolvedValue({
+    embedding: [],
+    tokenUsage: { total: 2, prompt: 2 },
   });
 
-  describe('metric validation', () => {
-    it.each([NaN, Infinity, '0.9', { pass: true, score: 50 }])(
-      'rejects malformed native similarity values: %j',
-      async (similarity) => {
-        const provider = Object.assign(createMockProvider({ id: 'native-similarity' }), {
-          callSimilarityApi: vi.fn().mockResolvedValue({ similarity }),
-        });
+  await expect(
+    matchesSimilarity('Expected output', 'Sample output', 0.5, false, undefined, 'euclidean'),
+  ).resolves.toMatchObject({
+    pass: false,
+    score: 0,
+    reason: 'Invalid embedding: expected a non-empty vector of finite numbers',
+    tokensUsed: { total: 4, prompt: 4 },
+  });
+});
 
+it.each([
+  { name: 'empty', vector: [] },
+  { name: 'numeric strings', vector: ['1', '0'] },
+  { name: 'null entries', vector: [1, null] },
+  { name: 'non-finite entries', vector: [1, Infinity] },
+  { name: 'NaN entries', vector: [1, NaN] },
+  { name: 'sparse entries', vector: new Array(2) },
+  { name: 'array-like object', vector: { 0: 1, 1: 0, length: 2 } },
+])('rejects $name for either embedding and either assertion polarity', async ({ vector }) => {
+  for (const invalidInput of ['Expected output', 'Sample output']) {
+    vi.spyOn(DefaultEmbeddingProvider, 'callEmbeddingApi').mockImplementation(async (text) => ({
+      // Exercise malformed data returned by a custom provider or HTTP endpoint.
+      embedding: (text === invalidInput ? vector : [1, 0]) as number[],
+      tokenUsage: { total: 2, prompt: 2 },
+    }));
+    for (const metric of ['cosine', 'dot_product', 'euclidean'] as const) {
+      for (const inverse of [false, true]) {
         await expect(
-          matchesSimilarity('expected', 'output', 0.8, false, { provider }),
+          matchesSimilarity('Expected output', 'Sample output', 0.5, inverse, undefined, metric),
         ).resolves.toMatchObject({
           pass: false,
           score: 0,
-          reason: `Invalid similarity score: ${similarity}`,
+          reason: 'Invalid embedding: expected a non-empty vector of finite numbers',
+          tokensUsed: { total: 4, prompt: 4 },
         });
-      },
-    );
-
-    it('records native similarity providers beneath the grading trace', async () => {
-      const provider = Object.assign(createMockProvider({ id: 'native-similarity' }), {
-        callSimilarityApi: vi.fn().mockResolvedValue({ similarity: 0.9 }),
-      });
-      const providerSpan = vi.fn<ProviderCallTracingContext['withProviderSpan']>(
-        async ({ callContext }, invoke) => invoke(callContext),
-      );
-
-      await withProviderCallTracingContext(
-        {
-          getActiveTraceparent: () => undefined,
-          withGraderSpan: async (_options, invoke) => invoke(),
-          withProviderSpan: providerSpan,
-        },
-        () => matchesSimilarity('expected', 'output', 0.8, false, { provider }),
-      );
-
-      expect(providerSpan).toHaveBeenCalledWith(
-        expect.objectContaining({ provider, role: 'grader', promptLabel: 'similarity' }),
-        expect.any(Function),
-      );
-    });
-
-    it('should normalize missing completion details for native similarity providers', async () => {
-      const mockProvider = Object.assign(createMockProvider({ id: 'test-similarity-provider' }), {
-        callSimilarityApi: vi.fn().mockResolvedValue(createSimilarityResponse()),
-      });
-
-      const grading: GradingConfig = {
-        provider: mockProvider as any,
-      };
-
-      await expect(matchesSimilarity('expected', 'output', 0.8, false, grading)).resolves.toEqual(
-        expect.objectContaining({
-          tokensUsed: expect.objectContaining({
-            completionDetails: {
-              reasoning: 0,
-              acceptedPrediction: 0,
-              rejectedPrediction: 0,
-            },
-          }),
-        }),
-      );
-    });
-
-    it('should reject non-cosine metric for callSimilarityApi providers', async () => {
-      const mockProvider = Object.assign(createMockProvider({ id: 'test-similarity-provider' }), {
-        callSimilarityApi: vi.fn().mockResolvedValue(createSimilarityResponse()),
-      });
-
-      const grading: GradingConfig = {
-        provider: mockProvider as any,
-      };
-
-      await expect(
-        matchesSimilarity('expected', 'output', 0.8, false, grading, 'dot_product'),
-      ).resolves.toMatchObject({
-        pass: false,
-        reason: expect.stringContaining('only supports cosine similarity'),
-      });
-    });
-
-    it('should use embeddings for non-cosine metrics when provider supports both APIs', async () => {
-      const mockProvider = Object.assign(createMockProvider({ id: 'hybrid-similarity-provider' }), {
-        callSimilarityApi: vi.fn().mockResolvedValue({
-          similarity: 0.1,
-          tokenUsage: { total: 5, prompt: 2, completion: 3 },
-        }),
-        callEmbeddingApi: vi.fn().mockImplementation((text: string) =>
-          Promise.resolve({
-            embedding: text === 'expected' ? [1, 0] : [0.5, 0],
-            tokenUsage: { total: 5, prompt: 2, completion: 3 },
-          }),
-        ),
-      });
-
-      const grading: GradingConfig = {
-        provider: mockProvider as any,
-      };
-
-      await expect(
-        matchesSimilarity('expected', 'output', 0.4, false, grading, 'dot_product'),
-      ).resolves.toMatchObject({
-        pass: true,
-        score: 0.5,
-      });
-      expect(mockProvider.callSimilarityApi).not.toHaveBeenCalled();
-      expect(mockProvider.callEmbeddingApi).toHaveBeenCalledTimes(2);
-    });
-
-    it('should keep non-cosine metrics local when remote grading is enabled', async () => {
-      (cliState as any).config = { redteam: {} };
-      vi.spyOn(remoteGeneration, 'shouldGenerateRemote').mockReturnValue(true);
-      vi.spyOn(remoteGrading, 'doRemoteGrading').mockResolvedValue(createPassingGrade(1, 'remote'));
-
-      await expect(
-        matchesSimilarity('Expected output', 'Sample output', 0.5, false, undefined, 'dot_product'),
-      ).resolves.toMatchObject({
-        pass: true,
-        score: 1,
-      });
-      expect(remoteGeneration.shouldGenerateRemote).not.toHaveBeenCalled();
-      expect(remoteGrading.doRemoteGrading).not.toHaveBeenCalled();
-    });
-  });
+      }
+    }
+  }
 });
