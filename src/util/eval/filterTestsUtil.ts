@@ -1,6 +1,11 @@
 import logger from '../../logger';
 import Eval from '../../models/eval';
-import { deduplicateTestCases, extractRuntimeVars, filterRuntimeVars } from '../../util/comparison';
+import {
+  deduplicateTestCases,
+  extractRuntimeVars,
+  filterRuntimeVars,
+  getTestCaseDeduplicationKey,
+} from '../../util/comparison';
 import { readOutput, resultIsForTestCase } from '../../util/index';
 
 import type { EvaluateResult, TestCase, TestSuite } from '../../types/index';
@@ -12,6 +17,19 @@ type Tests = NonNullable<TestSuite['tests']>;
  */
 type ResultFilterFn = (result: EvaluateResult) => boolean;
 type TestFilterFn = (test: TestCase) => boolean;
+
+function getResultTestKey(result: EvaluateResult): string {
+  return getTestCaseDeduplicationKey({
+    vars: result.vars,
+    description: result.testCase?.description,
+    metadata: result.testCase?.metadata,
+  });
+}
+
+function restoreRuntimeVars(test: TestCase, result: EvaluateResult): TestCase {
+  const runtimeVars = extractRuntimeVars(result.vars);
+  return runtimeVars ? { ...test, vars: { ...test.vars, ...runtimeVars } } : test;
+}
 
 /**
  * Merges defaultTest.vars into a test case's vars for comparison purposes.
@@ -77,7 +95,30 @@ export async function filterTestsByResults(
     return [];
   }
 
-  const filteredResults = results.results.filter(filterFn);
+  const tests = testSuite.tests;
+  // A renamed test (including a reordered CSV row) still owns its saved session
+  // when its inputs and provider match exactly one current definition.
+  const filteredResults = results.results.filter(filterFn).map((result) => {
+    if (!result.testCase?.description) {
+      return result;
+    }
+    let match: TestCase | undefined;
+    for (const test of tests) {
+      const unnamed = { ...test, description: undefined };
+      if (
+        resultIsForTestCase(result, unnamed) ||
+        resultIsForTestCase(result, mergeDefaultVars(unnamed, testSuite.defaultTest))
+      ) {
+        if (match || test.description === result.testCase.description) {
+          return result;
+        }
+        match = test;
+      }
+    }
+    return match
+      ? { ...result, testCase: { ...result.testCase, description: match.description } }
+      : result;
+  });
   logger.debug(
     `[filterTestsByResults] Found ${filteredResults.length} matching results out of ${results.results.length} total`,
   );
@@ -103,6 +144,8 @@ export async function filterTestsByResults(
   // When a match is found, we restore runtime variables (like _conversation, sessionId)
   // from the result into the test so they're available during re-evaluation.
   const matchedTests: Tests = [];
+  const legacyMatches = new Set<string>();
+  const matchedResultKeys = new Set<string>();
 
   for (const test of testSuite.tests) {
     const testWithDefaults = mergeDefaultVars(test, testSuite.defaultTest);
@@ -144,26 +187,15 @@ export async function filterTestsByResults(
     }
 
     if (matchedResult) {
-      // Restore runtime variables from the matched result into the test.
-      // This ensures variables like _conversation and sessionId are available
-      // during re-evaluation, preventing template render errors.
-      const runtimeVars = extractRuntimeVars(matchedResult.vars);
-      if (runtimeVars) {
-        const testWithRuntimeVars: TestCase = {
-          ...test,
-          vars: {
-            ...test.vars,
-            ...runtimeVars,
-          },
-        };
-        logger.debug('[filterTestsByResults] Restored runtime vars for test', {
-          varKeys: Object.keys(runtimeVars),
-        });
-        matchedTests.push(testWithRuntimeVars);
-      } else {
-        logger.debug('[filterTestsByResults] Matched test has no runtime vars to restore');
-        matchedTests.push(test);
+      matchedResultKeys.add(getResultTestKey(matchedResult));
+      if (!matchedResult.testCase?.description) {
+        const key = getTestCaseDeduplicationKey({ ...test, description: undefined });
+        if (legacyMatches.has(key)) {
+          continue;
+        }
+        legacyMatches.add(key);
       }
+      matchedTests.push(restoreRuntimeVars(test, matchedResult));
     }
   }
 
@@ -176,7 +208,6 @@ export async function filterTestsByResults(
   // that exist in results but not in the config file.
   const extractedTests: TestCase[] = [];
   const extractedTestKeys = new Set<string>();
-  const matchedResultKeys = new Set<string>();
 
   // Track which results matched config tests
   const matchedTestsWithDefaults = matchedTests.map((test) =>
@@ -185,7 +216,7 @@ export async function filterTestsByResults(
   for (const result of filteredResults) {
     for (const testWithDefaults of matchedTestsWithDefaults) {
       if (resultIsForTestCase(result, testWithDefaults)) {
-        matchedResultKeys.add(JSON.stringify(filterRuntimeVars(result.vars)));
+        matchedResultKeys.add(getResultTestKey(result));
         break;
       }
     }
@@ -193,7 +224,7 @@ export async function filterTestsByResults(
 
   // Extract tests from unmatched results
   for (const result of filteredResults) {
-    const resultKey = JSON.stringify(filterRuntimeVars(result.vars));
+    const resultKey = getResultTestKey(result);
 
     // Skip if this result already matched a config test
     if (matchedResultKeys.has(resultKey)) {
@@ -210,7 +241,7 @@ export async function filterTestsByResults(
       continue;
     }
 
-    // Skip if we already extracted a test with these vars (dedup within extraction)
+    // Do not extract a second copy of the same test.
     if (extractedTestKeys.has(resultKey)) {
       continue;
     }
@@ -225,7 +256,7 @@ export async function filterTestsByResults(
       // Intentionally omit: provider (security - may contain stale credentials)
     };
     extractedTests.push(extractedTest);
-    extractedTestKeys.add(JSON.stringify(filterRuntimeVars(extractedTest.vars)));
+    extractedTestKeys.add(resultKey);
   }
 
   if (extractedTests.length > 0) {

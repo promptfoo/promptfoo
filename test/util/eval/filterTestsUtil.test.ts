@@ -258,3 +258,24 @@ it.each([
     ]);
   },
 );
+
+it.each([true, false])(
+  'keeps named and reordered cases when the first succeeds: %s',
+  async (firstSucceeds) => {
+    const tests = [
+      { ...failed, description: 'first' },
+      { ...failed, description: 'second' },
+      { ...errored, description: 'Row #1', threshold: 0.5 },
+    ];
+    const file = resultsFile(
+      tests.map((test, index) => ({
+        vars: test.vars,
+        success: index === 0 && firstSucceeds,
+        testCase: index === 2 ? { ...test, description: 'Row #3', threshold: 1 } : test,
+      })),
+    );
+    expect(await filterTests({ ...suite, tests }, { failing: file })).toEqual(
+      firstSucceeds ? tests.slice(1) : tests,
+    );
+  },
+);
