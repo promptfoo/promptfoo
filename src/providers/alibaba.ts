@@ -140,6 +140,9 @@ const KNOWN_MODELS = new Set([
   // Qwen deep research
   'qwen-deep-research',
 
+  // Qwen4 open-source
+  'qwen4-35b-a3b',
+
   // Qwen3 open-source
   'qwen3-next-80b-a3b-thinking',
   'qwen3-next-80b-a3b-instruct',
