@@ -264,7 +264,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.10'
+          python-version: '3.12'
 
       - name: Install dependencies
         run: |
@@ -295,7 +295,7 @@ jobs:
 # .gitlab-ci.yml
 model_security_scan:
   stage: test
-  image: python:3.10
+  image: python:3.12
   script:
     - pip install modelaudit[all]
     - npm install -g promptfoo
@@ -390,7 +390,7 @@ ModelAudit supports SARIF (Static Analysis Results Interchange Format) 2.1.0 out
 
 ```bash
 # Output SARIF to stdout
-promptfoo scan-model model.pkl --format sarif
+promptfoo scan-model model.pkl --no-write --format sarif
 
 # Save SARIF to file
 promptfoo scan-model model.pkl --no-write --format sarif --output results.sarif
@@ -398,6 +398,15 @@ promptfoo scan-model model.pkl --no-write --format sarif --output results.sarif
 # Scan multiple models with SARIF output
 promptfoo scan-model models/ --no-write --format sarif --output scan-results.sarif
 ```
+
+With ModelAudit 0.3.0 or later, compare a new scan against a trusted local SARIF report from an earlier scan of the same paths:
+
+```bash
+promptfoo scan-model models/ --no-write --format sarif \
+  --sarif-baseline scan-results.sarif --output current.sarif
+```
+
+Keep both reports outside the scanned directory. The baseline must contain one ModelAudit SARIF 2.1.0 run and be at most 16 MiB. Each current finding gets a `baselineState` of `new`, `updated`, or `unchanged`. Comparison preserves all findings and the scan exit code. A missing finding does not establish that the issue was resolved.
 
 ### SARIF Structure
 

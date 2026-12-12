@@ -644,6 +644,7 @@ Scan ML models for security vulnerabilities. Provide one or more paths to model 
 | `-f, --format <format>`         | Output format: `text`, `json`, or `sarif`                            | `text`  |
 | `-o, --output <path>`           | Output file path (prints to stdout if not specified)                 |         |
 | `--sbom <path>`                 | Write a CycloneDX SBOM to the specified file                         |         |
+| `--sarif-baseline <path>`       | Compare a prior report with `--no-write --format sarif` (0.3.0+)     |         |
 | `--no-write`                    | Do not write results to database                                     |         |
 | `--name <name>`                 | Name for the audit when saving to database                           |         |
 | `-t, --timeout <seconds>`       | Scan timeout in seconds                                              | `300`   |

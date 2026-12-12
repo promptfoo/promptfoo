@@ -54,7 +54,7 @@ ModelAudit helps identify these risks before models are deployed to production e
 
 ## Installation
 
-ModelAudit 0.2.55 supports Python 3.10 through 3.14. For Python 3.14, use standard (GIL-enabled) CPython.
+ModelAudit 0.3.0 requires standard (GIL-enabled) CPython 3.11 through 3.15. To upgrade an existing installation, run `python -m pip install --upgrade modelaudit`. If you pin `modelaudit-picklescan` separately, use version 0.2.x.
 
 ### Using Promptfoo
 
@@ -77,16 +77,14 @@ You can also install ModelAudit directly:
 pip install modelaudit
 
 # With optional dependencies for specific model formats
-pip install modelaudit[tensorflow,h5,pytorch]
+pip install 'modelaudit[tensorflow,h5,pytorch]'  # TensorFlow runtime on Python 3.11–3.12
+pip install 'modelaudit[mlflow]'                 # MLflow registry access
 
-# For all dependencies
-pip install modelaudit[all]
-
-# Or install specific components:
-pip install modelaudit[tensorflow,h5,pytorch]  # Core ML frameworks
-pip install modelaudit[cloud,mlflow]           # Remote model access
-pip install modelaudit[numpy1]                 # NumPy 1.x compatibility
+# For broad format coverage
+pip install 'modelaudit[all]'
 ```
+
+On Python 3.15, `modelaudit[all]` omits h5py. For Keras H5 scanning, install `modelaudit[all,h5]` with the HDF5 development libraries and a C compiler, or use Python 3.14 for prebuilt h5py wheels.
 
 ### Docker
 
@@ -175,6 +173,7 @@ See the [Advanced Usage](./usage.md) guide for detailed authentication setup for
 | `--blacklist`, `-b` | Additional blacklist patterns to check against model names      |
 | `--format`, `-f`    | Output format (`text` \| `json` \| `sarif`) [default: text]     |
 | `--output`, `-o`    | Output file path (prints to stdout if not specified)            |
+| `--sarif-baseline`  | Compare a prior report with `--no-write --format sarif`         |
 | `--timeout`, `-t`   | Scan timeout in seconds [default: 300]                          |
 | `--verbose`, `-v`   | Enable verbose output                                           |
 | `--max-size`        | Maximum total size to scan (e.g., `500MB`, `1GB`)               |
@@ -266,7 +265,7 @@ The scanner looks for various security issues, including:
 
 ## Interpreting Results
 
-In ModelAudit 0.2.55, a completed scan can report `success: true` even when it finds security issues. Check the findings or the exit code to decide whether to accept a model.
+A completed scan can report `success: true` even when it finds security issues. Check the findings or the exit code to decide whether to accept a model.
 
 The scan results are classified by severity:
 
@@ -311,7 +310,7 @@ In CI/CD pipelines, exit code 1 indicates findings that should be reviewed but d
 
 ## Requirements
 
-ModelAudit is included with Promptfoo, but specific model formats may require additional dependencies:
+Promptfoo calls the separately installed ModelAudit CLI. Specific model formats may require additional dependencies:
 
 ```bash
 # For TensorFlow models
@@ -341,12 +340,7 @@ pip install mlflow
 
 ### NumPy Compatibility
 
-ModelAudit supports both NumPy 1.x and 2.x. If you encounter NumPy compatibility issues:
-
-```bash
-# Force NumPy 1.x if needed for full compatibility
-pip install modelaudit[numpy1]
-```
+ModelAudit 0.3.0 uses NumPy 2.4 on Python 3.11 and NumPy 2.5 on Python 3.12 through 3.15. Run `modelaudit doctor --show-failed` to diagnose incompatible packages.
 
 ## See Also
 
