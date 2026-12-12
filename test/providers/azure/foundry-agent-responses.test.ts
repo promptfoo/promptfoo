@@ -747,7 +747,7 @@ describe('Foundry Responses conversation and accounting', () => {
     expect(respond).toHaveBeenCalledOnce();
   });
 
-  it.each(['gpt-6.2-astra', 'gpt-6.2-sol'])(
+  it.each(['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol'])(
     'applies %s Responses settings across tool continuations',
     async (model) => {
       respond
