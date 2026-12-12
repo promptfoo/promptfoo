@@ -5,6 +5,7 @@ import {
   PromptfooSimulatedUserProvider,
   REDTEAM_SIMULATED_USER_TASK_ID,
 } from '../../src/providers/promptfoo';
+import * as fetchModule from '../../src/util/fetch/index';
 import { mockProcessEnv } from '../util/utils';
 import { mockHttp } from './mockHttp';
 
@@ -79,10 +80,10 @@ it.each([
   reply({ output });
   expect((await harmful.callApi('')).output).toEqual(expected);
 });
-it('reports the unaligned service error and its consumed tokens', async () => {
+it('redacts the unaligned service error and reports its consumed tokens', async () => {
   reply({ error: 'model failed', tokenUsage: usage }, 500);
   expect(await harmful.callApi('')).toEqual({
-    error: expect.stringContaining('model failed'),
+    error: '[HarmfulCompletionProvider] API call failed with status 500',
     tokenUsage: usage,
   });
 });
@@ -157,7 +158,10 @@ it.each([
 });
 it('returns usage when a model fails before producing a result', async () => {
   reply({ message: 'Model refused', tokenUsage: usage }, 500);
-  expect(await chat().callApi('')).toEqual({ error: refusal, tokenUsage: usage });
+  expect(await chat().callApi('')).toEqual({
+    error: 'API call failed with status 500',
+    tokenUsage: usage,
+  });
 });
 
 it('marks a classified permanent Meta failure with the upstream error and usage (#11466)', async () => {
@@ -188,7 +192,7 @@ it.each([
 );
 it('limits the permanent error classification to Meta', async () => {
   reply({ providerError: metaError }, 400);
-  expect(await chat().callApi('')).toEqual({ error: refusal });
+  expect(await chat().callApi('')).toEqual({ error: 'API call failed with status 400' });
 });
 
 it.each([general, redteam])('honors %s for applicable tasks before any request', async (flag) => {
@@ -219,5 +223,42 @@ it.each(providers)('reports a transport exception for %s', async (_name, provide
   onTestFinished(mockProcessEnv({ PROMPTFOO_REQUEST_BACKOFF_MS: '0' }));
   vi.spyOn(Math, 'random').mockReturnValue(0);
   http.mockRejectedValue(new Error('network disconnected'));
-  expect((await provider.callApi('[]')).error).toContain('network disconnected');
+  const error = (await provider.callApi('[]')).error;
+  if (provider === harmful) {
+    expect(error).toBe('[HarmfulCompletionProvider] Error generating harmful content');
+  } else {
+    expect(error).toContain('network disconnected');
+  }
 });
+
+it.each([400, 429, 500, 502])('rejects stale chat output on HTTP %s', async (status) => {
+  vi.spyOn(fetchModule, 'fetchWithRetries').mockResolvedValue(
+    Response.json({ result: 'stale output', isRefusal: true, tokenUsage: usage }, { status }),
+  );
+  expect(await chat().callApi('')).toEqual({
+    error: `API call failed with status ${status}`,
+    isRefusal: true,
+    tokenUsage: usage,
+  });
+});
+
+it('preserves a structured remote error instead of stale output on HTTP 429', async () => {
+  vi.spyOn(fetchModule, 'fetchWithRetries').mockResolvedValue(
+    Response.json(
+      { result: 'stale', error: 'Remote quota exhausted', tokenUsage: usage },
+      { status: 429 },
+    ),
+  );
+  expect(await chat().callApi('')).toEqual({ error: 'Remote quota exhausted', tokenUsage: usage });
+});
+
+it.each(['', '{', '[{"role":"user","content":"hello"}'])(
+  'rejects malformed user conversation history %j without a request',
+  async (prompt) => {
+    const provider = new PromptfooSimulatedUserProvider({}, REDTEAM_SIMULATED_USER_TASK_ID);
+    expect(await provider.callApi(prompt)).toEqual({
+      error: expect.stringContaining('API call error: SyntaxError:'),
+    });
+    expect(http).not.toHaveBeenCalled();
+  },
+);
