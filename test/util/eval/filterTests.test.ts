@@ -16,9 +16,28 @@ describe('metadata filters', () => {
   it('matches only an own constructor key', async () => {
     const selected = { metadata: { constructor: 'ObjectWorks' } };
     const tests = [{ metadata: { team: 'qa' } }, selected, { metadata: { constructor: 'Acme' } }];
+    expect(await filterTests({ ...suite, tests }, { metadataAny: 'constructor=Object' })).toEqual([
+      selected,
+    ]);
     expect(await filterTests({ ...suite, tests }, { metadata: 'constructor=Object' })).toEqual([
       selected,
     ]);
+  });
+
+  it('combines required conditions with alternatives across keys and respects default overrides', async () => {
+    const both = { metadata: { env: 'prod', priority: 'high' } };
+    const one = { metadata: { priority: 'high' } };
+    const tests = [both, one, { metadata: { env: 'prod', kind: 'other' } }, first];
+    const config = { ...suite, tests, defaultTest: { metadata: { kind: 'unit' } } };
+    expect(
+      await filterTests(config, {
+        metadata: 'kind=unit',
+        metadataAny: ['env=prod', 'priority=high'],
+      }),
+    ).toEqual([both, one]);
+    await expect(filterTests(config, { metadataAny: 'env=' })).rejects.toThrow(
+      '--filter-metadata-any',
+    );
   });
 
   it('matches alternatives within each filter and requires every filter', async () => {

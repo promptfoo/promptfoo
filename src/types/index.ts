@@ -138,6 +138,7 @@ export const CommandLineOptionsSchema = z.object({
   filterFailingOnly: z.string().optional(),
   filterFirstN: z.coerce.number().int().positive().optional(),
   filterMetadata: z.union([z.string(), z.array(z.string())]).optional(),
+  filterMetadataAny: z.union([z.string(), z.array(z.string())]).optional(),
   filterPattern: z.string().optional(),
   filterPrompts: z.string().optional(),
   filterProviders: z.string().optional(),
@@ -332,6 +333,8 @@ export type EvalRuntimeOptions = Partial<EvaluateOptions> & {
   providerFilter?: string;
   /** @internal Older evaluations selected providers by result ID or label only. */
   providerSelectorMode?: 'runtime-first';
+  /** @internal The OR-filtered test selection cannot be replayed. */
+  metadataAnyFiltered?: true;
 };
 
 const PromptMetricsSchema = z.object({

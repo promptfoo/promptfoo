@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import {
   AssertionSchema,
+  CommandLineOptionsSchema,
   GradingConfigSchema,
   isGradingResult,
   OutputConfigSchema,
@@ -21,6 +22,14 @@ import { PromptConfigSchema } from '../../src/validators/prompts';
 import { createMockProvider } from '../factories/provider';
 
 import type { GradingResult, TestSuiteConfig } from '../../src/types/index';
+
+it('accepts metadata alternatives as a command line default', () => {
+  const options = { filterMetadataAny: ['tag=one', 'tag=two'] };
+  expect(CommandLineOptionsSchema.partial().parse(options)).toMatchObject(options);
+  expect(CommandLineOptionsSchema.partial().safeParse({ filterMetadataAny: 1 }).success).toBe(
+    false,
+  );
+});
 
 describe('AssertionSchema', () => {
   it('preserves the assertion type, comparison options and grading metadata', () => {

@@ -60,6 +60,10 @@ it.each([
     ['--filter-pattern', 'profile|guest|settings', '--filter-first-n', '2'],
     [bob, diana],
   ],
+  [
+    ['--filter-metadata-any', 'category=auth', '--filter-metadata-any', 'priority=high'],
+    [alice, charlie, diana],
+  ],
   [metadata('category=auth'), [alice, diana]],
   [metadata('priority=hig'), [alice, charlie]],
   [metadata('tags=security'), [eve]],
