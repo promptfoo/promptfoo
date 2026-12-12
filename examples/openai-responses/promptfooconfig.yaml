@@ -64,8 +64,8 @@ providers:
           additionalProperties: false
       store: true
 
-  - id: openai:gpt-6-astra
-    label: gpt-6-astra-json-schema
+  - id: openai:gpt-6.3-astra
+    label: gpt-6.3-astra-json-schema
     config:
       reasoning:
         effort: low

@@ -173,24 +173,21 @@ source of truth for availability and pricing.
 
 #### Current Models
 
-| Model                   | Context | Input Price                    | Output Price | Capabilities             | Best For                               |
-| ----------------------- | ------- | ------------------------------ | ------------ | ------------------------ | -------------------------------------- |
-| `mistral-medium-latest` | 256k    | $1.50/1M                       | $7.50/1M     | Text, vision, reasoning¹ | Agentic and coding-heavy workloads     |
-| `mistral-large-latest`  | 256k    | $0.50/1M                       | $1.50/1M     | Text, vision             | General-purpose multimodal tasks       |
-| `mistral-small-latest`  | 256k    | $0.15/1M                       | $0.60/1M     | Text, vision, reasoning¹ | Hybrid instruct, reasoning, and coding |
-| `codestral-latest`      | 128k    | $0.30/1M                       | $0.90/1M     | Code, FIM                | Code generation and completion         |
-| `labs-leanstral-1-5`    | 256k    | $0 (Public Preview)            | $0           | Text, tools              | Lean 4 proof engineering               |
-| `voxtral-small-2507`    | 32k     | $0.10/1M + $0.004/audio minute | $0.40/1M     | Text, audio              | Audio-aware chat                       |
-| `ministral-14b-latest`  | 256k    | $0.20/1M                       | $0.20/1M     | Text, vision             | Compact multimodal deployments         |
-| `ministral-8b-latest`   | 256k    | $0.15/1M                       | $0.15/1M     | Text, vision             | Efficient on-prem/edge deployments     |
-| `ministral-3b-latest`   | 256k    | $0.10/1M                       | $0.10/1M     | Text, vision             | Smallest multimodal deployments        |
+| Model                   | Context | Capabilities             | Best For                               |
+| ----------------------- | ------- | ------------------------ | -------------------------------------- |
+| `mistral-medium-latest` | 256k    | Text, vision, reasoning¹ | Agentic and coding-heavy workloads     |
+| `mistral-large-latest`  | 256k    | Text, vision             | General-purpose multimodal tasks       |
+| `mistral-small-latest`  | 256k    | Text, vision, reasoning¹ | Hybrid instruct, reasoning, and coding |
+| `codestral-latest`      | 128k    | Code, FIM                | Code generation and completion         |
+| `labs-leanstral-1-5`    | 256k    | Text, tools              | Lean 4 proof engineering               |
+| `voxtral-small-2507`    | 32k     | Text, audio              | Audio-aware chat                       |
+| `ministral-14b-latest`  | 256k    | Text, vision             | Compact multimodal deployments         |
+| `ministral-8b-latest`   | 256k    | Text, vision             | Efficient on-prem/edge deployments     |
+| `ministral-3b-latest`   | 256k    | Text, vision             | Smallest multimodal deployments        |
 
 ¹ Enable adjustable reasoning with `reasoning_effort: high`.
 
-Leanstral 1.5 is scheduled to retire September 30, 2026. The [Voxtral Small estimate](https://docs.mistral.ai/models/voxtral-small-25-07)
-adds $0.004 per audio minute when the API reports `usage.prompt_audio_seconds`, alongside text
-input and output token charges. If audio duration is omitted, only the token subtotal is available.
-Token price overrides apply to the token charges; the reported audio duration is billed separately.
+Leanstral 1.5 is scheduled to retire September 30, 2026. For [Voxtral Small](https://docs.mistral.ai/models/voxtral-small-25-07), Promptfoo adds audio charges when the API reports `usage.prompt_audio_seconds`. Without a duration, the estimate covers only text tokens. Token price overrides apply only to the token charges.
 
 :::note Aliases move — pin a snapshot for stability
 
@@ -222,8 +219,8 @@ Promptfoo retains some older prices for estimating costs from past evals. Retire
 
 ### Embedding Models
 
-- `mistral-embed` - $0.10/1M tokens - 8k context
-- `codestral-embed` (`codestral-embed-2505`) - $0.15/1M tokens - code-optimized embeddings
+- `mistral-embed` - 8k context
+- `codestral-embed` (`codestral-embed-2505`) - code-optimized embeddings
 
 Select an embedding model with the `mistral:embedding:` prefix:
 
@@ -565,8 +562,7 @@ Error: 401 Unauthorized
 **Solution**: Verify your API key is correctly set:
 
 ```bash
-echo $MISTRAL_API_KEY
-# Should output your key, not empty
+node -p "process.env.MISTRAL_API_KEY ? 'MISTRAL_API_KEY is set' : 'MISTRAL_API_KEY is missing'"
 ```
 
 #### Rate Limiting

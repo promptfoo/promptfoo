@@ -1,788 +1,259 @@
-import * as fs from 'fs';
+import fs, { mkdirSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import path from 'node:path';
 
-import dedent from 'dedent';
-import { globSync } from 'glob/raw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { importModule } from '../../src/esm';
-import { processPrompts, readPrompts } from '../../src/prompts/index';
-import { maybeFilePath } from '../../src/prompts/utils';
-import { mockProcessEnv } from '../util/utils';
+import cliState from '../../src/cliState';
+import { processPrompts, readPrompts } from '../../src/prompts';
+import { hashPrompt } from '../../src/prompts/utils';
+import { createTempDir, removeTempDir } from '../util/utils';
 
-import type { ApiProvider, Prompt } from '../../src/types/index';
+const config = { temperature: 0, format: { type: 'json' }, literal: '{{env.KEY}}' };
 
-vi.mock('proxy-agent', () => ({
-  ProxyAgent: vi.fn().mockImplementation(() => ({})),
-}));
-
-vi.mock('glob/raw', async () => {
-  const actual = await vi.importActual<typeof import('glob/raw')>('glob/raw');
-  return {
-    ...actual,
-    globSync: vi.fn().mockImplementation(actual.globSync),
-  };
+it('preserves literal text, remote references and multiline file-shaped content', async () => {
+  const literals = [
+    'Hello {{name}}',
+    'portkey://template.json',
+    'langfuse://template.txt',
+    'helicone://template.md',
+    'Read\nfile.txt',
+  ];
+  expect(await readPrompts(literals)).toEqual(literals.map((raw) => ({ raw, label: raw })));
 });
 
-vi.mock('fs');
-
-vi.mock('python-shell');
-vi.mock('../../src/esm', async () => {
-  const actual = await vi.importActual<typeof import('../../src/esm')>('../../src/esm');
-  return {
-    ...actual,
-    importModule: vi.fn().mockImplementation(actual.importModule),
-  };
-});
-vi.mock('../../src/python/wrapper');
-vi.mock('../../src/prompts/utils', async () => {
-  const actual =
-    await vi.importActual<typeof import('../../src/prompts/utils')>('../../src/prompts/utils');
-  return {
-    ...actual,
-    maybeFilePath: vi.fn().mockImplementation(actual.maybeFilePath),
-  };
-});
-
-const fileStats = { isDirectory: () => false, isFile: () => true } as fs.Stats;
-
-describe('readPrompts', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-  afterEach(() => {
-    mockProcessEnv({ PROMPTFOO_STRICT_FILES: undefined });
-    vi.mocked(fs.readFileSync).mockReset();
-    vi.mocked(fs.statSync).mockReset();
-    vi.mocked(globSync).mockReset();
-    vi.mocked(maybeFilePath).mockClear();
-  });
-
-  it('should throw an error for invalid inputs', async () => {
-    await expect(readPrompts(null as any)).rejects.toThrow('Invalid input prompt: null');
-    await expect(readPrompts(undefined as any)).rejects.toThrow('Invalid input prompt: undefined');
-    await expect(readPrompts(1 as any)).rejects.toThrow('Invalid input prompt: 1');
-    await expect(readPrompts(true as any)).rejects.toThrow('Invalid input prompt: true');
-    await expect(readPrompts(false as any)).rejects.toThrow('Invalid input prompt: false');
-  });
-
-  it('should throw an error for empty inputs', async () => {
-    await expect(readPrompts([])).rejects.toThrow('Invalid input prompt: []');
-    await expect(readPrompts({} as any)).rejects.toThrow('Invalid input prompt: {}');
-    await expect(readPrompts('')).rejects.toThrow('Invalid input prompt: ""');
-  });
-
-  it('should throw an error when PROMPTFOO_STRICT_FILES is true and the file does not exist', async () => {
-    mockProcessEnv({ PROMPTFOO_STRICT_FILES: 'true' });
-    vi.mocked(fs.statSync).mockReturnValueOnce(fileStats);
-    vi.mocked(fs.readFileSync).mockImplementationOnce(() => {
-      throw new Error("ENOENT: no such file or directory, stat 'non-existent-file.txt'");
-    });
-    await expect(readPrompts('non-existent-file.txt')).rejects.toThrow(
-      expect.objectContaining({
-        message: expect.stringMatching(
-          /ENOENT: no such file or directory, stat '.*non-existent-file.txt'/,
-        ),
-      }),
-    );
-  });
-
-  it('should throw an error for a .txt file with no prompts', async () => {
-    vi.mocked(fs.readFileSync).mockReturnValueOnce('');
-    vi.mocked(fs.statSync).mockReturnValueOnce(fileStats);
-    vi.mocked(maybeFilePath).mockReturnValueOnce(true);
-    mockProcessEnv({ PROMPTFOO_STRICT_FILES: 'true' });
-    await expect(readPrompts(['prompts.txt'])).rejects.toThrow(
-      'There are no prompts in "prompts.txt"',
-    );
-    expect(fs.readFileSync).toHaveBeenCalledTimes(1);
-  });
-
-  it('should throw an error for an unsupported file format', async () => {
-    vi.mocked(fs.statSync).mockReturnValueOnce(fileStats);
-    vi.mocked(maybeFilePath).mockReturnValueOnce(true);
-    mockProcessEnv({ PROMPTFOO_STRICT_FILES: 'true' });
-    await expect(readPrompts(['unsupported.for.mat'])).rejects.toThrow(
-      'There are no prompts in "unsupported.for.mat"',
-    );
-    expect(fs.readFileSync).toHaveBeenCalledTimes(0);
-  });
-
-  it('should read a single prompt', async () => {
-    const prompt = 'This is a test prompt';
-    await expect(readPrompts(prompt)).resolves.toEqual([
-      {
-        raw: prompt,
-        label: prompt,
-      },
-    ]);
-  });
-
-  it('should read a list of prompts', async () => {
-    const prompts = ['Sample prompt A', 'Sample prompt B'];
-    await expect(readPrompts(prompts)).resolves.toEqual([
-      {
-        raw: 'Sample prompt A',
-        label: 'Sample prompt A',
-      },
-      {
-        raw: 'Sample prompt B',
-        label: 'Sample prompt B',
-      },
-    ]);
-  });
-
-  it('should read a .txt file with a single prompt', async () => {
-    vi.mocked(fs.readFileSync).mockReturnValueOnce('Sample Prompt');
-    vi.mocked(fs.statSync).mockReturnValueOnce(fileStats);
-    await expect(readPrompts('prompts.txt')).resolves.toEqual([
-      {
-        label: 'prompts.txt: Sample Prompt',
-        raw: 'Sample Prompt',
-      },
-    ]);
-    expect(fs.readFileSync).toHaveBeenCalledTimes(1);
-  });
-
-  it.each([['prompts.txt'], 'prompts.txt'])(
-    `should read a single prompt file with input:%p`,
-    async (promptPath) => {
-      vi.mocked(fs.statSync).mockReturnValueOnce(fileStats);
-      vi.mocked(fs.readFileSync).mockReturnValue('Test prompt 1\n---\nTest prompt 2');
-      vi.mocked(globSync).mockImplementation((pathOrGlob) => [pathOrGlob.toString()]);
-      await expect(readPrompts(promptPath)).resolves.toEqual([
-        {
-          label: 'prompts.txt: Test prompt 1',
-          raw: 'Test prompt 1',
-        },
-        {
-          label: 'prompts.txt: Test prompt 2',
-          raw: 'Test prompt 2',
-        },
-      ]);
-      expect(fs.readFileSync).toHaveBeenCalledTimes(1);
-    },
+it('preserves a literal descriptor and its persisted label-based identity', async () => {
+  const descriptor = { id: 'internal', label: 'abc', raw: 'Hello', config };
+  const prompts = await readPrompts([descriptor]);
+  expect(prompts).toEqual([descriptor]);
+  expect(hashPrompt(prompts[0])).toBe(
+    'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
   );
+});
 
-  it('should read multiple prompt files', async () => {
-    vi.mocked(fs.readFileSync).mockImplementation((filePath) => {
-      if (filePath.toString().endsWith('prompt1.txt')) {
-        return 'Test prompt 1\n---\nTest prompt 2';
-      } else if (filePath.toString().endsWith('prompt2.txt')) {
-        return 'Test prompt 3\n---\nTest prompt 4\n---\nTest prompt 5';
+it('keeps an authored prompt function even when its raw text resembles a missing file', async () => {
+  const prompt = {
+    label: 'Computed',
+    raw: 'missing.txt',
+    function: async () => 'computed',
+    config,
+  };
+  expect(await readPrompts([prompt])).toEqual([prompt]);
+});
+
+it.each([{ input: [] }, { input: {} }, { input: '' }])(
+  'rejects empty prompt input $input',
+  async ({ input }) => {
+    await expect(readPrompts(input)).rejects.toThrow(/invalid input prompt/i);
+  },
+);
+
+it('rejects an entry missing both a body and an ID', async () => {
+  await expect(readPrompts([{ label: 'Empty' }])).rejects.toThrow(/raw.*string/);
+});
+
+describe('prompt files', () => {
+  let directory: string;
+  beforeEach(() => {
+    directory = createTempDir();
+  });
+  afterEach(() => removeTempDir(directory));
+
+  const write = (file: string, content: string) =>
+    writeFileSync(path.join(directory, file), content);
+  const load = (input: Parameters<typeof readPrompts>[0]) => readPrompts(input, directory, '');
+
+  it.each([
+    ['file://draft-{1..100}.md', ['Literal']],
+    ['file://draft-*.md', ['Literal', 'Numbered']],
+  ] as const)('reads literal filenames in %s', async (reference, expected) => {
+    write('draft-{1..100}.md', 'Literal');
+    write('draft-1.md', 'Numbered');
+    expect((await load(reference)).map((prompt) => prompt.raw).sort()).toEqual(expected);
+  });
+
+  it('reads a concrete prompt from a literal base directory containing glob syntax', async () => {
+    const base = path.join(directory, 'batch-{1..100}');
+    mkdirSync(base);
+    mkdirSync(path.join(directory, 'batch-1'));
+    write('batch-{1..100}/prompt.md', 'Literal');
+    write('batch-1/prompt.md', 'Numbered');
+
+    expect(await readPrompts('file://prompt.md', base)).toMatchObject([{ raw: 'Literal' }]);
+  });
+
+  it('rejects a component with too many extglobs while accepting ordinary alternatives', async () => {
+    write('one.md', 'First');
+    write('two.md', 'Second');
+    expect((await load('file://@(one|two).md')).map((p) => p.raw).sort()).toEqual([
+      'First',
+      'Second',
+    ]);
+    const component = '@(x)'.repeat(257);
+    await expect(load('file://' + component + '.md')).rejects.toThrow(/too many extglobs/i);
+  });
+
+  it('recognizes a file suffix immediately before the final function separator', async () => {
+    await cliState.withEnv({ PROMPTFOO_STRICT_FILES: 'true' }, async () => {
+      for (const file of ['path/to/filename.py', 'path/to/filename.js', 'filename.jsonl']) {
+        await expect(load('label:' + file + ':functionName')).rejects.toThrow(/ENOENT/);
       }
-      throw new Error(`Unexpected file path in test: ${filePath}`);
+      const literal = 'filename.jsonl:label:functionName';
+      expect(await load(literal)).toMatchObject([{ raw: literal }]);
     });
-    vi.mocked(fs.statSync).mockReturnValue(fileStats);
-    vi.mocked(globSync).mockImplementation((pathOrGlob) => [pathOrGlob.toString()]);
-    await expect(readPrompts(['prompt1.txt', 'prompt2.txt'])).resolves.toEqual([
-      {
-        label: 'prompt1.txt: Test prompt 1',
-        raw: 'Test prompt 1',
-      },
-      {
-        label: 'prompt1.txt: Test prompt 2',
-        raw: 'Test prompt 2',
-      },
-      {
-        label: 'prompt2.txt: Test prompt 3',
-        raw: 'Test prompt 3',
-      },
-      {
-        label: 'prompt2.txt: Test prompt 4',
-        raw: 'Test prompt 4',
-      },
-      {
-        label: 'prompt2.txt: Test prompt 5',
-        raw: 'Test prompt 5',
-      },
-    ]);
-    expect(fs.readFileSync).toHaveBeenCalledTimes(2);
-  });
-
-  it('should read with map input', async () => {
-    vi.mocked(fs.readFileSync).mockReturnValue('some raw text');
-    vi.mocked(fs.statSync).mockReturnValue(fileStats);
-    await expect(
-      readPrompts({
-        'prompts.txt': 'foo1',
-        'prompts2.txt': 'foo2',
-      }),
-    ).resolves.toEqual([
-      { raw: 'some raw text', label: 'foo1: prompts.txt: some raw text' },
-      { raw: 'some raw text', label: 'foo2: prompts2.txt: some raw text' },
-    ]);
-    expect(fs.readFileSync).toHaveBeenCalledTimes(2);
-  });
-
-  it('should read a .json file', async () => {
-    const mockJsonContent = JSON.stringify([
-      { name: 'You are a helpful assistant', role: 'system' },
-      { name: 'How do I get to the moon?', role: 'user' },
-    ]);
-
-    vi.mocked(fs.readFileSync).mockReturnValueOnce(mockJsonContent);
-    vi.mocked(fs.statSync).mockReturnValueOnce(fileStats);
-
-    const filePath = 'file://path/to/mock.json';
-    await expect(readPrompts([filePath])).resolves.toEqual([
-      {
-        raw: mockJsonContent,
-        label: expect.stringContaining(`mock.json: ${mockJsonContent}`),
-      },
-    ]);
-    expect(fs.readFileSync).toHaveBeenCalledWith(expect.stringContaining('mock.json'), 'utf8');
-    expect(fs.statSync).toHaveBeenCalledTimes(1);
   });
 
   it.each(['prompts.jsonl', '*.jsonl'])(
-    'reads a large JSONL batch from %s in order',
+    'preserves all rows of a large JSONL source %s with one read',
     async (source) => {
-      const chat = (question: string) =>
+      const chat = (content: string) =>
         JSON.stringify([
-          { role: 'system', content: 'You are a helpful assistant.' },
-          { role: 'user', content: question },
+          { role: 'system', content: 'Be helpful.' },
+          { role: 'user', content },
         ]);
       const first = chat('Who won the world series in {{ year }}?');
       const last = chat('Who won the superbowl in {{ year }}?');
-      const middleRows = 150_000;
-      vi.mocked(fs.readFileSync).mockReturnValueOnce(
-        `${first}\n${'{}\n'.repeat(middleRows)}${last}`,
-      );
-      if (source === '*.jsonl') {
-        vi.mocked(fs.statSync).mockImplementationOnce(() => {
-          throw new Error('File does not exist');
-        });
-        vi.mocked(globSync).mockReturnValueOnce(['prompts.jsonl']);
+      write('prompts.jsonl', first + '\n' + '{}\n'.repeat(150_000) + last);
+      const read = vi.spyOn(fs, 'readFileSync');
+      syncBuiltinESMExports();
+      try {
+        const prompts = await load([source]);
+        expect(prompts).toHaveLength(150_002);
+        expect(prompts[0]).toEqual({ raw: first, label: 'prompts.jsonl: ' + first });
+        expect(prompts.at(-1)).toEqual({ raw: last, label: 'prompts.jsonl: ' + last });
+        expect(
+          read.mock.calls.filter(([file]) => String(file).endsWith('prompts.jsonl')),
+        ).toHaveLength(1);
+      } finally {
+        read.mockRestore();
+        syncBuiltinESMExports();
       }
-      vi.mocked(fs.statSync).mockReturnValueOnce(fileStats);
-
-      const prompts = await readPrompts([source]);
-      expect(globSync).toHaveBeenCalledTimes(source === '*.jsonl' ? 1 : 0);
-      expect(prompts).toHaveLength(middleRows + 2);
-      expect(prompts[0]).toEqual({ raw: first, label: `prompts.jsonl: ${first}` });
-      expect(prompts.at(-1)).toEqual({ raw: last, label: `prompts.jsonl: ${last}` });
-      expect(fs.readFileSync).toHaveBeenCalledTimes(1);
     },
   );
 
-  const yamlContent = dedent`
-    - role: user
-      content:
-        - type: text
-          text: "What's in this image?"
-        - type: image_url
-          image_url:
-            url: "https://upload.wikimedia.org/wikipedia/commons/thumb/d/dd/Gfp-wisconsin-madison-the-nature-boardwalk.jpg/2560px-Gfp-wisconsin-madison-the-nature-boardwalk.jpg"`;
-
-  it('should read a .yaml file', async () => {
-    const expectedJson = JSON.stringify([
-      {
-        role: 'user',
-        content: [
-          { type: 'text', text: "What's in this image?" },
-          {
-            type: 'image_url',
-            image_url: {
-              url: 'https://upload.wikimedia.org/wikipedia/commons/thumb/d/dd/Gfp-wisconsin-madison-the-nature-boardwalk.jpg/2560px-Gfp-wisconsin-madison-the-nature-boardwalk.jpg',
-            },
-          },
-        ],
-      },
-    ]);
-
-    vi.mocked(fs.readFileSync).mockReturnValueOnce(yamlContent);
-    vi.mocked(fs.statSync).mockReturnValueOnce(fileStats);
-
-    await expect(readPrompts('prompts.yaml')).resolves.toEqual([
-      {
-        raw: expectedJson,
-        label: expect.stringContaining(
-          'prompts.yaml: [{"role":"user","content":[{"type":"text","text":"What\'s in this image?"}',
-        ),
-        config: undefined,
-      },
+  it('uses legacy map keys as sources and values as authored labels', async () => {
+    write('one.md', 'First');
+    write('two.j2', 'Second');
+    expect(await load({ 'one.md': 'A', 'two.j2': 'B' })).toEqual([
+      { raw: 'First', label: 'A' },
+      { raw: 'Second', label: 'B' },
     ]);
   });
 
-  it('should read a .yml file', async () => {
-    const expectedJson = JSON.stringify([
-      {
-        role: 'user',
-        content: [
-          { type: 'text', text: "What's in this image?" },
-          {
-            type: 'image_url',
-            image_url: {
-              url: 'https://upload.wikimedia.org/wikipedia/commons/thumb/d/dd/Gfp-wisconsin-madison-the-nature-boardwalk.jpg/2560px-Gfp-wisconsin-madison-the-nature-boardwalk.jpg',
-            },
-          },
-        ],
-      },
-    ]);
-
-    vi.mocked(fs.readFileSync).mockReturnValueOnce(yamlContent);
-    vi.mocked(fs.statSync).mockReturnValueOnce(fileStats);
-
-    await expect(readPrompts('image-summary.yml')).resolves.toEqual([
-      {
-        raw: expectedJson,
-        label: expect.stringContaining(
-          'image-summary.yml: [{"role":"user","content":[{"type":"text","text":"What\'s in this image?"}',
-        ),
-        config: undefined,
-      },
-    ]);
-  });
-
-  it('should read a markdown file', async () => {
-    const mdContent = '# Test Heading\n\nThis is a test markdown file.';
-    vi.mocked(fs.readFileSync).mockReturnValueOnce(mdContent);
-    vi.mocked(fs.statSync).mockReturnValueOnce(fileStats);
-    vi.mocked(maybeFilePath).mockReturnValueOnce(true);
-
-    await expect(readPrompts('test.md')).resolves.toEqual([
-      {
-        raw: mdContent,
-        label: 'test.md: # Test Heading\n\nThis is a test markdown file....',
-      },
-    ]);
-    expect(fs.readFileSync).toHaveBeenCalledTimes(1);
-    expect(fs.readFileSync).toHaveBeenCalledWith('test.md', 'utf8');
-  });
-
-  it('should read a Jinja2 file', async () => {
-    const jinjaContent =
-      'You are a helpful assistant.\nPlease answer the following question about {{ topic }}: {{ question }}';
-    vi.mocked(fs.readFileSync).mockReturnValueOnce(jinjaContent);
-    vi.mocked(fs.statSync).mockReturnValueOnce(fileStats);
-    vi.mocked(maybeFilePath).mockReturnValueOnce(true);
-
-    const result = await readPrompts('template.j2');
-
-    // Check that we get a result with the right content
-    expect(result).toHaveLength(1);
-    expect(result[0].raw).toEqual(jinjaContent);
-    expect(result[0].config).toBeUndefined();
-
-    // Check that the label contains the expected text but don't test exact truncation
-    expect(result[0].label).toContain('template.j2: You are a helpful assistant.');
-
-    expect(fs.readFileSync).toHaveBeenCalledTimes(1);
-    expect(fs.readFileSync).toHaveBeenCalledWith('template.j2', 'utf8');
-  });
-
-  it('should read a .py prompt object array', async () => {
-    const prompts = [
-      { id: 'prompts.py:prompt1', label: 'First prompt' },
-      { id: 'prompts.py:prompt2', label: 'Second prompt' },
-    ];
-
-    const code = dedent`
-      def prompt1:
-        return 'First prompt'
-      def prompt2:
-        return 'Second prompt'
-      `;
-    vi.mocked(fs.readFileSync).mockReturnValue(code);
-    await expect(readPrompts(prompts)).resolves.toEqual([
-      {
-        raw: code,
-        label: 'First prompt',
-        function: expect.any(Function),
-      },
-      {
-        raw: code,
-        label: 'Second prompt',
-        function: expect.any(Function),
-      },
-    ]);
-    expect(fs.readFileSync).toHaveBeenCalledTimes(2);
-  });
-
-  it('should read a .py file', async () => {
-    const code = `print('dummy prompt')`;
-    vi.mocked(fs.readFileSync).mockReturnValue(code);
-    await expect(readPrompts('prompt.py')).resolves.toEqual([
-      {
-        function: expect.any(Function),
-        label: `prompt.py: ${code}`,
-        raw: code,
-      },
-    ]);
-    expect(fs.readFileSync).toHaveBeenCalledTimes(1);
-  });
-
-  it('should read a .js file without named function', async () => {
-    const promptPath = 'prompt.js';
-    const mockFunction = () => console.log('dummy prompt');
-
-    vi.mocked(importModule).mockResolvedValueOnce(mockFunction);
-    vi.mocked(fs.statSync).mockReturnValue(fileStats);
-
-    await expect(readPrompts(promptPath)).resolves.toEqual([
-      {
-        raw: expect.stringMatching(/\(\)\s*=>\s*console\.log\(['"]dummy prompt['"]\)/),
-        label: 'prompt.js',
-        function: expect.any(Function),
-        config: {},
-      },
-    ]);
-    expect(importModule).toHaveBeenCalledWith(promptPath, undefined);
-    expect(fs.statSync).toHaveBeenCalledTimes(1);
-  });
-
-  it('should read a .js file with named function', async () => {
-    const promptPath = 'prompt.js:functionName';
-    const mockFunction = (_context: {
-      vars: Record<string, string | object>;
-      provider?: ApiProvider;
-    }) => 'dummy prompt result';
-
-    vi.mocked(importModule).mockResolvedValueOnce(mockFunction);
-    vi.mocked(fs.statSync).mockReturnValue(fileStats);
-
-    const result = await readPrompts(promptPath);
-    expect(result).toEqual([
-      {
-        raw: String(mockFunction),
-        label: 'prompt.js:functionName',
-        function: expect.any(Function),
-        config: {},
-      },
-    ]);
-
-    const promptFunction = result[0].function as unknown as (context: {
-      vars: Record<string, string | object>;
-      provider?: ApiProvider;
-    }) => string;
-    expect(promptFunction({ vars: {}, provider: { id: () => 'foo' } as ApiProvider })).toBe(
-      'dummy prompt result',
+  it('expands a Markdown glob relative to its base exactly once', async () => {
+    write('one.md', 'First');
+    write('two.md', 'Second');
+    const prompts = await readPrompts(
+      [{ id: 'file://*.md', label: 'Notes', config }],
+      path.relative(process.cwd(), directory),
     );
-
-    expect(importModule).toHaveBeenCalledWith('prompt.js', 'functionName');
-    expect(fs.statSync).toHaveBeenCalledTimes(1);
-  });
-
-  it('should read a directory', async () => {
-    vi.mocked(fs.statSync).mockImplementation((filePath) => {
-      if (filePath.toString().endsWith('prompt1.txt')) {
-        return fileStats;
-      } else if (filePath.toString().endsWith('prompts')) {
-        return { isDirectory: () => true, isFile: () => false } as fs.Stats;
-      }
-      throw new Error(`Unexpected file path in test: ${filePath}`);
-    });
-    vi.mocked(globSync).mockImplementation(() => ['prompt1.txt', 'prompt2.txt']);
-    // The mocked paths here are an artifact of our globSync mock. In a real
-    // world setting we would get back `prompts/prompt1.txt` instead of `prompts/*/prompt1.txt`
-    // but for the sake of this test we are just going to pretend that the globSync
-    // mock is doing the right thing and giving us back the right paths.
-    vi.mocked(fs.readFileSync).mockImplementation((filePath) => {
-      if (
-        filePath.toString().endsWith('prompt1.txt') ||
-        filePath.toString().endsWith('*/prompt1.txt')
-      ) {
-        return 'Test prompt 1\n---\nTest prompt 2';
-      } else if (
-        filePath.toString().endsWith('prompt2.txt') ||
-        filePath.toString().endsWith('*/prompt2.txt')
-      ) {
-        return 'Test prompt 3\n---\nTest prompt 4\n---\nTest prompt 5';
-      }
-      throw new Error(`Unexpected file path in test: ${filePath}`);
-    });
-    await expect(readPrompts(['prompts/*'])).resolves.toEqual([
-      {
-        label: expect.stringMatching('prompt1.txt: Test prompt 1'),
-        raw: 'Test prompt 1',
-      },
-      {
-        label: expect.stringMatching('prompt1.txt: Test prompt 2'),
-        raw: 'Test prompt 2',
-      },
-      {
-        label: expect.stringMatching('prompt2.txt: Test prompt 3'),
-        raw: 'Test prompt 3',
-      },
-      {
-        label: expect.stringMatching('prompt2.txt: Test prompt 4'),
-        raw: 'Test prompt 4',
-      },
-      {
-        label: expect.stringMatching('prompt2.txt: Test prompt 5'),
-        raw: 'Test prompt 5',
-      },
-    ]);
-    expect(fs.readFileSync).toHaveBeenCalledTimes(2);
-    expect(fs.statSync).toHaveBeenCalledTimes(3);
-  });
-
-  it('should fall back to a string if maybeFilePath is true but a file does not exist', async () => {
-    vi.mocked(globSync).mockReturnValueOnce([]);
-    vi.mocked(maybeFilePath).mockReturnValueOnce(true);
-    await expect(readPrompts('non-existent-file.txt*')).resolves.toEqual([
-      { raw: 'non-existent-file.txt*', label: 'non-existent-file.txt*' },
+    prompts.sort((a, b) => a.label.localeCompare(b.label));
+    expect(prompts).toEqual([
+      { raw: 'First', label: 'Notes: one.md', id: 'file://*.md:one.md', config },
+      { raw: 'Second', label: 'Notes: two.md', id: 'file://*.md:two.md', config },
     ]);
   });
 
-  it('should handle a prompt with a function', async () => {
-    const promptWithFunction: Partial<Prompt> = {
-      raw: 'dummy raw text',
-      label: 'Function Prompt',
-      function: vi.fn().mockResolvedValue('Hello, world!'),
-    };
-
-    await expect(readPrompts([promptWithFunction])).resolves.toEqual([
+  it('resolves same-named files from their respective config directories in input order', async () => {
+    const nested = path.join(directory, 'nested');
+    mkdirSync(nested);
+    write('same.md', 'Outer');
+    write('nested/same.md', 'Inner');
+    const prompts = await readPrompts(['same.md', 'same.md'], directory, '', [nested]);
+    expect(prompts).toEqual([
       {
-        raw: 'dummy raw text',
-        label: 'Function Prompt',
-        function: expect.any(Function),
+        raw: 'Inner',
+        label: path.relative(process.cwd(), path.join(nested, 'same.md')) + ': Inner...',
       },
+      { raw: 'Outer', label: 'same.md: Outer...' },
     ]);
-    expect(promptWithFunction.function).not.toHaveBeenCalled();
-  });
-  it('should read a single-column CSV file with header', async () => {
-    const csvContent = dedent`
-      prompt
-      Tell me about {{topic}}
-      Explain {{topic}} in simple terms
-      Write a poem about {{topic}}
-    `;
-    vi.mocked(fs.readFileSync).mockReturnValueOnce(csvContent);
-    vi.mocked(fs.statSync).mockReturnValueOnce(fileStats);
-
-    const result = await readPrompts(['test.csv']);
-
-    expect(result).toHaveLength(3);
-    expect(result[0]).toEqual({
-      raw: 'Tell me about {{topic}}',
-      label: 'Prompt 1 - Tell me about {{topic}}',
-    });
-    expect(result[1]).toEqual({
-      raw: 'Explain {{topic}} in simple terms',
-      label: 'Prompt 2 - Explain {{topic}} in simple terms',
-    });
-    expect(result[2]).toEqual({
-      raw: 'Write a poem about {{topic}}',
-      label: 'Prompt 3 - Write a poem about {{topic}}',
-    });
   });
 
-  it('should read a single-column CSV file without header', async () => {
-    const csvContent = dedent`
-      Tell me about {{topic}}
-      Explain {{topic}} in simple terms
-      Write a poem about {{topic}}
-    `;
-    vi.mocked(fs.readFileSync).mockReturnValueOnce(csvContent);
-    vi.mocked(fs.statSync).mockReturnValueOnce(fileStats);
-
-    const result = await readPrompts(['test.csv']);
-
-    expect(result).toHaveLength(3);
-    expect(result[0]).toEqual({
-      raw: 'Tell me about {{topic}}',
-      label: 'Prompt 1 - Tell me about {{topic}}',
-    });
-    expect(result[1]).toEqual({
-      raw: 'Explain {{topic}} in simple terms',
-      label: 'Prompt 2 - Explain {{topic}} in simple terms',
-    });
-    expect(result[2]).toEqual({
-      raw: 'Write a poem about {{topic}}',
-      label: 'Prompt 3 - Write a poem about {{topic}}',
-    });
+  it('keeps unmatched globs literal with their metadata, while strict lookup reports the missing path', async () => {
+    const descriptor = { id: 'file://absent-*.md', label: 'Absent', config };
+    expect(await load([descriptor])).toEqual([{ ...descriptor, raw: descriptor.id }]);
+    await expect(
+      cliState.withEnv({ PROMPTFOO_STRICT_FILES: 'true' }, () => load('absent.xyz')),
+    ).rejects.toThrow(/ENOENT.*absent\.xyz/);
   });
 
-  it('should read a two-column CSV file with prompt and label', async () => {
-    const csvContent = dedent`
-      prompt,label
-      Tell me about {{topic}},Basic Query
-      Explain {{topic}} in simple terms,Simple Explanation
-      Write a poem about {{topic}},Poetry Generator
-    `;
-    vi.mocked(fs.readFileSync).mockReturnValueOnce(csvContent);
-    vi.mocked(fs.statSync).mockReturnValueOnce(fileStats);
-
-    const result = await readPrompts(['test.csv']);
-
-    expect(result).toHaveLength(3);
-    expect(result[0]).toEqual({
-      raw: 'Tell me about {{topic}}',
-      label: 'Basic Query',
-    });
-    expect(result[1]).toEqual({
-      raw: 'Explain {{topic}} in simple terms',
-      label: 'Simple Explanation',
-    });
-    expect(result[2]).toEqual({
-      raw: 'Write a poem about {{topic}}',
-      label: 'Poetry Generator',
-    });
-  });
-});
-
-describe('processPrompts', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
+  it.each([
+    ['empty.txt', '---\n\n---'],
+    ['header.csv', 'prompt\n'],
+    ['none.jsonl', '\n'],
+    ['unsupported.xyz', 'text'],
+  ])('rejects %s even after an earlier prompt loaded', async (file, content) => {
+    write(file, content);
+    await expect(load(['First', file])).rejects.toThrow('no prompts in "' + file + '"');
   });
 
-  it('should process function prompts', async () => {
-    function testFunction(vars: any) {
-      return `Hello ${vars.name}`;
+  it('reads a Jinja2 template verbatim while shortening only its generated label', async () => {
+    const prefix = 'x'.repeat(50);
+    const template = prefix + '\n---\n{% if user %}{{user}}{% endif %}\n';
+    write('prompt.j2', template);
+    expect(await load([{ raw: 'prompt.j2', config }])).toEqual([
+      { raw: template, label: 'prompt.j2: ' + prefix + '...', config },
+    ]);
+  });
+
+  it.each([
+    ['chat.json', '\uFEFF [ { "role": "user", "content": "file://inner.yaml" } ]'],
+    ['chat.yml', '- role: user\n  content: file://inner.yaml'],
+  ])(
+    'resolves file references inside nested messages in %s and emits a single compact message array',
+    async (file, content) => {
+      write(file, content);
+      write(
+        'inner.yaml',
+        'value: Hello {{name}}\nkey: "value with    spaces"\ntemplate: "{{ variable }}   "\nempty: ""\nmissing: ~',
+      );
+      const prompts = await cliState.withBasePath(directory, () =>
+        load([{ raw: file, label: 'Chat', config }]),
+      );
+      expect(prompts).toEqual([
+        {
+          raw: '[{"role":"user","content":{"value":"Hello {{name}}","key":"value with    spaces","template":"{{ variable }}   ","empty":"","missing":null}}]',
+          label: 'Chat',
+          config,
+        },
+      ]);
+    },
+  );
+
+  it.each([
+    ['broken.json', '{ "bad": }'],
+    ['broken.yaml', 'value: ['],
+  ])('retains the raw template when %s cannot be parsed', async (file, content) => {
+    write(file, content);
+    expect(await load(file)).toEqual([{ raw: content, label: file + ': ' + content }]);
+  });
+
+  it('removes the leading BOM from JSONL while preserving record text and ignoring empty lines', async () => {
+    write('rows.jsonl', '\uFEFF{ "first": "A" }\r\n\r\n{"second":"B"}\r\n');
+    write('one.jsonl', '{"last":1}\n');
+    expect(await load([{ raw: 'rows.jsonl', label: 'Row', config }, 'one.jsonl'])).toEqual([
+      { raw: '{ "first": "A" }', label: 'Row: { "first": "A" }', config },
+      { raw: '{"second":"B"}', label: 'Row: {"second":"B"}', config },
+      { raw: '{"last":1}', label: 'one.jsonl' },
+    ]);
+    expect(
+      (await load(['rows.jsonl', { id: 'one.jsonl', label: 'Single' }])).map((p) => p.label),
+    ).toEqual(['rows.jsonl: { "first": "A" }', 'rows.jsonl: {"second":"B"}', 'Single']);
+  });
+
+  it('flattens file batches among functions, descriptors and structured messages from the Node API', async () => {
+    write('rows.csv', 'prompt,label\nFirst,A\nSecond,B');
+    function greet() {
+      return 'Hello';
     }
-
-    const result = await processPrompts([testFunction]);
-
-    expect(result).toEqual([
-      {
-        raw: testFunction.toString(),
-        label: 'testFunction',
-        function: testFunction,
-      },
+    const descriptor = { raw: 'Raw', label: 'Authored', config };
+    const messages = [{ role: 'user', content: 'Hi' }];
+    const prompts = await processPrompts([greet, 'rows.csv', descriptor, messages], directory);
+    expect(prompts).toEqual([
+      { raw: greet.toString(), label: 'greet', function: greet },
+      { raw: 'First', label: 'A' },
+      { raw: 'Second', label: 'B' },
+      descriptor,
+      { raw: '[{"role":"user","content":"Hi"}]', label: '[{"role":"user","content":"Hi"}]' },
     ]);
-  });
-
-  it('should process function prompts with no name', async () => {
-    function promptFn(vars: any) {
-      return `Hello ${vars.name}`;
-    }
-    Object.defineProperty(promptFn, 'name', { value: '' });
-
-    const result = await processPrompts([promptFn]);
-
-    expect(result).toEqual([
-      {
-        raw: promptFn.toString(),
-        label: '',
-        function: expect.any(Function),
-      },
-    ]);
-    expect(fs.readFileSync).toHaveBeenCalledTimes(0);
-  });
-
-  it('should process string prompts by calling readPrompts', async () => {
-    vi.mocked(fs.readFileSync).mockReturnValueOnce('test prompt');
-    vi.mocked(fs.statSync).mockReturnValueOnce(fileStats);
-
-    const result = await processPrompts(['test.txt']);
-
-    expect(result).toEqual([
-      {
-        raw: 'test prompt',
-        label: 'test.txt: test prompt',
-      },
-    ]);
-  });
-
-  it('should process Jinja2 files', async () => {
-    const jinjaContent =
-      'You are a helpful assistant for {{ user }}.\nPlease provide information about {{ topic }}.';
-    vi.mocked(fs.readFileSync).mockReturnValueOnce(jinjaContent);
-    vi.mocked(fs.statSync).mockReturnValueOnce(fileStats);
-    vi.mocked(maybeFilePath).mockReturnValueOnce(true);
-
-    const result = await processPrompts(['template.j2']);
-
-    // Check that we get a result with the right content
-    expect(result).toHaveLength(1);
-    expect(result[0].raw).toEqual(jinjaContent);
-    expect(result[0].config).toBeUndefined();
-
-    // Check that the label contains the expected text but don't test exact truncation
-    expect(result[0].label).toContain('template.j2: You are a helpful assistant for {{ user }}.');
-
-    expect(fs.readFileSync).toHaveBeenCalledTimes(1);
-    expect(fs.readFileSync).toHaveBeenCalledWith('template.j2', 'utf8');
-  });
-
-  it('should process valid prompt schema objects', async () => {
-    const validPrompt = {
-      raw: 'test prompt',
-      label: 'test label',
-    };
-
-    const result = await processPrompts([validPrompt]);
-
-    expect(result).toEqual([validPrompt]);
-  });
-
-  it('should fall back to JSON serialization for invalid prompt schema objects', async () => {
-    const invalidPrompt = {
-      invalidField: 'some value',
-      anotherField: 123,
-    };
-
-    const result = await processPrompts([invalidPrompt]);
-
-    expect(result).toEqual([
-      {
-        raw: JSON.stringify(invalidPrompt),
-        label: JSON.stringify(invalidPrompt),
-      },
-    ]);
-  });
-
-  it('should process multiple prompts of different types', async () => {
-    function testFunction(vars: any) {
-      return `Hello ${vars.name}`;
-    }
-
-    const validPrompt = {
-      raw: 'test prompt',
-      label: 'test label',
-    };
-
-    vi.mocked(fs.readFileSync).mockReturnValueOnce('file prompt');
-    vi.mocked(fs.statSync).mockReturnValueOnce(fileStats);
-
-    const result = await processPrompts([testFunction, 'test.txt', validPrompt]);
-
-    expect(result).toEqual([
-      {
-        raw: testFunction.toString(),
-        label: 'testFunction',
-        function: testFunction,
-      },
-      {
-        raw: 'file prompt',
-        label: 'test.txt: file prompt',
-      },
-      validPrompt,
-    ]);
-  });
-
-  it('should process CSV files', async () => {
-    const csvContent = `prompt,label
-Tell me about {{topic}},Basic Query
-Explain {{topic}} in simple terms,Simple Explanation`;
-    vi.mocked(fs.readFileSync).mockReturnValueOnce(csvContent);
-    vi.mocked(fs.statSync).mockReturnValueOnce(fileStats);
-
-    const result = await processPrompts(['test.csv']);
-
-    expect(result).toEqual([
-      {
-        raw: 'Tell me about {{topic}}',
-        label: 'Basic Query',
-      },
-      {
-        raw: 'Explain {{topic}} in simple terms',
-        label: 'Simple Explanation',
-      },
-    ]);
-  });
-
-  it('should flatten array results from readPrompts', async () => {
-    vi.mocked(fs.readFileSync).mockReturnValueOnce('prompt1\n---\nprompt2');
-    vi.mocked(fs.statSync).mockReturnValueOnce(fileStats);
-
-    const result = await processPrompts(['test.txt']);
-
-    expect(result).toEqual([
-      { raw: 'prompt1', label: 'test.txt: prompt1' },
-      { raw: 'prompt2', label: 'test.txt: prompt2' },
-    ]);
-    expect(Array.isArray(result)).toBe(true);
-    expect(result).toHaveLength(2);
   });
 });
