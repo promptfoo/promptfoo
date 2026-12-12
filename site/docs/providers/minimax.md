@@ -48,7 +48,7 @@ M3, M3.1 Flash and M4 return thinking in `reasoning_content`, which promptfoo pr
 
 ### MiniMax-M3 (Default)
 
-- Flagship model with up to a 1M token context window (512K guaranteed minimum) and up to 128K output
+- Up to a 1M token context window (512K guaranteed minimum) and up to 128K output
 - Multimodal: supports text, image, and video input
 - Standard tier, up to 512K input tokens: $0.06/1M cached input, $0.30/1M uncached input, and $1.20/1M output
 - Standard tier, above 512K input tokens: $0.12/1M cached input, $0.60/1M uncached input, and $2.40/1M output
@@ -56,13 +56,13 @@ M3, M3.1 Flash and M4 return thinking in `reasoning_content`, which promptfoo pr
 
 :::note
 
-M3 is the default. Compare the [current API prices](https://platform.minimax.io/docs/pricing/overview) for your model, context length, and service tier before choosing a model for cost-sensitive workloads. Subscription Token Plans use a separate billing system.
+Check [MiniMax pricing](https://platform.minimax.io/docs/pricing/overview) for your model, context length, and service tier. Subscription Token Plans use a separate billing system.
 
 :::
 
 ### MiniMax-M4
 
-Use `minimax:MiniMax-M4` for text, image, or video input. M4 always reasons. Set `reasoning_effort: low` for a smaller reasoning budget. Promptfoo omits `service_tier` and applies the [standard token rates](https://platform.minimax.io/docs/pricing/overview) at every context length, including the discount for cached input.
+Use `minimax:MiniMax-M4` for text, image, or video input. M4 always reasons. Set `reasoning_effort: low` for a smaller reasoning budget. Promptfoo omits `service_tier` and uses the same rates at every context length, with a discount for cached input.
 
 ### MiniMax-M3.1-Flash
 
