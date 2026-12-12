@@ -48,6 +48,7 @@ import {
 } from '../util/eval/filterProviders';
 import { filterTests } from '../util/eval/filterTests';
 import { warnIfRedteamConfigHasNoTests } from '../util/eval/redteamWarning';
+import { isCachedResult } from '../util/eval/repeatStability';
 import { generateEvalSummary } from '../util/eval/summary';
 import {
   getJsonlOutputPaths,
@@ -83,6 +84,7 @@ export const EvalCommandSchema = CommandLineOptionsSchema.extend({
   remote: z.boolean().optional(),
   noShare: z.boolean().optional(),
   retryErrors: z.boolean().optional(),
+  passRateCi: z.boolean().optional(),
   // CLI alias preserved for the existing --suggest-prompts <n> flag; canonical key is suggestionsCount.
   suggestPrompts: z.coerce.number().int().positive().max(MAX_SUGGESTIONS_COUNT).optional(),
   extension: z.array(z.string()).optional(),
@@ -296,6 +298,16 @@ export function showRedteamProviderLabelMissingWarning(testSuite: TestSuite) {
       `,
     );
   }
+}
+
+// Target cache counts omit grader reuse, including partially cached assertion sets.
+async function hasCachedResults(record: Eval): Promise<boolean> {
+  for await (const batch of record.fetchResultsBatched()) {
+    if (batch.some(isCachedResult)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export async function doEval(
@@ -1110,6 +1122,18 @@ async function doEvalWithEnv(
       cacheHits,
       duration,
       maxConcurrency,
+      // Pooled columns, repeats, and replayed results reuse test cases.
+      showPassRateInterval:
+        (cmdObj as EvalCommandOptions).passRateCi === true &&
+        !isRedteam &&
+        !resumeEval &&
+        evalRecord.prompts.length === 1 &&
+        repeat === 1 &&
+        !repeatStability &&
+        targetErrorStatus == null &&
+        !cacheHits &&
+        !evalRecord.resultPersistenceFailed &&
+        !(await hasCachedResults(evalRecord)),
       tracker,
       targetErrorStatus,
       repeatStability,
