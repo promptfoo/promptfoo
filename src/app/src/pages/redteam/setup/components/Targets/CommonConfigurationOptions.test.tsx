@@ -7,6 +7,10 @@ const button = (name: RegExp) => screen.getByRole('button', { name });
 
 it('edits the saved request delay in milliseconds and preserves an explicit zero', async () => {
   const { user, replace } = renderTarget('openai', { ...target, delay: 250 });
+  expect(screen.getByRole('link', { name: 'docs' })).toHaveAttribute(
+    'href',
+    'https://www.promptfoo.dev/docs/configuration/rate-limits/#fixed-delay',
+  );
   const delay = screen.getByDisplayValue('250');
   await user.clear(delay);
   expect(savedConfig().target.delay).toBeUndefined();

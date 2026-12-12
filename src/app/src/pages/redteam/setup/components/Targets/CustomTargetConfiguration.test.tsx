@@ -69,6 +69,14 @@ it('shows setup instructions and blocks formatting when a custom target has an e
   );
 });
 
+it('links to the SageMaker provider docs', () => {
+  renderTarget('sagemaker', { id: 'sagemaker:my-endpoint', config: {} });
+  expect(screen.getByRole('link', { name: 'documentation' })).toHaveAttribute(
+    'href',
+    'https://www.promptfoo.dev/docs/providers/sagemaker/',
+  );
+});
+
 it('provides a read-only Open Interpreter configuration example', async () => {
   const { user } = renderTarget(interpreter, target);
   expect(targetId()).toHaveAttribute('placeholder', interpreter);
