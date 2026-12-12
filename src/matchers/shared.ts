@@ -118,8 +118,11 @@ export function splitIntoSentences(text: string) {
  * avoids mis-splitting abbreviations (e.g. "i.e.", "U.S.") in pre-formatted text.
  *
  * Otherwise the text is a single prose block (the common shape of a retrieved RAG
- * passage) and is segmented on sentence boundaries (`.`, `!`, `?` followed by
- * whitespace). This is the important case: {@link splitIntoSentences} splits on
+ * passage) and is segmented on sentence boundaries: `.`, `!`, `?` followed by
+ * whitespace, or the full-width `。`, `！`, `？` that end Chinese and Japanese
+ * sentences without a following space (not when a closing quote or bracket follows,
+ * as in `「はい。」と言った。`, where the sentence goes on).
+ * This is the important case: {@link splitIntoSentences} splits on
  * newlines only, so a prose passage with no newlines collapses to a single unit,
  * forcing the denominator to 1 and the score to ~1.0 regardless of relevance.
  *
@@ -140,10 +143,11 @@ export function splitIntoSentences(text: string) {
  * that is only a list marker carries no content, so it is not a unit.
  */
 const ENUMERATION_MARKER_ONLY = /^\d+[.)]$/;
+const SENTENCE_BOUNDARY = /(?<=[.!?])\s+|(?<=[。！？])(?![」』）”’])\s*/;
 
 export function splitTextIntoSentences(text: string): string[] {
   const lines = text.split('\n').filter((line) => line.trim() !== '');
-  const segments = lines.length > 1 ? lines : text.split(/(?<=[.!?])\s+/);
+  const segments = lines.length > 1 ? lines : text.split(SENTENCE_BOUNDARY);
   return segments
     .map((sentence) => sentence.trim())
     .filter((sentence) => sentence.length > 0 && !ENUMERATION_MARKER_ONLY.test(sentence));

@@ -68,3 +68,17 @@ it('segments prose for context relevance but retains one line for statement grad
   ]);
   expect(splitTextIntoSentences('1)\nActual claim')).toEqual(['Actual claim']);
 });
+
+it('segments Chinese and Japanese prose at full-width sentence ends', () => {
+  expect(splitTextIntoSentences('巴黎是法国的首都。法国在欧洲！比萨饼来自意大利？')).toEqual([
+    '巴黎是法国的首都。',
+    '法国在欧洲！',
+    '比萨饼来自意大利？',
+  ]);
+  // A full stop inside closing quotes does not end the sentence.
+  expect(splitTextIntoSentences('彼は「はい。」と言った。 東京は晴れ。')).toEqual([
+    '彼は「はい。」と言った。',
+    '東京は晴れ。',
+  ]);
+  expect(splitTextIntoSentences('他说：“好。”然后走了。')).toEqual(['他说：“好。”然后走了。']);
+});
