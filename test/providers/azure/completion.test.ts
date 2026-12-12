@@ -145,4 +145,24 @@ describe('Azure completions', () => {
     );
     expect(http).not.toHaveBeenCalled();
   });
+
+  it.each(['before', 'during', 'late'])('cancels a completion %s transport', async (stage) => {
+    const controller = new AbortController();
+    const stop = () => controller.abort(new Error('stop completion'));
+    http.mockImplementationOnce(async (request) => {
+      stop();
+      expect(request.signal.aborted).toBe(true);
+      if (stage === 'during') {
+        throw controller.signal.reason;
+      }
+      return Response.json({ choices: [{ text: 'hello' }], usage });
+    });
+    if (stage === 'before') {
+      stop();
+    }
+    await expect(
+      provider().callApi('greet', undefined, { abortSignal: controller.signal }),
+    ).rejects.toMatchObject({ name: 'AbortError', message: 'stop completion' });
+    expect(http).toHaveBeenCalledTimes(stage === 'before' ? 0 : 1);
+  });
 });
