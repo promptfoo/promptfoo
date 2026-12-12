@@ -1,23 +1,25 @@
 import { spawnSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { expect, it } from 'vitest';
 import { createTempDir, removeTempDir } from './util/utils';
 
-it('isolates inherited application settings in a fresh backend test worker', () => {
+it.each([false, true])('isolates the CI worker (unhandled rejection: %s)', (reject) => {
   const tempDir = createTempDir('promptfoo-test-environment-');
   try {
     // Supply a synthetic developer file without reading the repository's optional .env.
     const envFile = path.join(tempDir, '.env');
     writeFileSync(envFile, 'PROMPTFOO_AUTHOR=dotenv-author\nPROMPTFOO_DOTENV_PROBE=fixture\n');
+    const report = path.join(tempDir, 'report.xml');
     const result = spawnSync(
       process.execPath,
       [
-        path.resolve('node_modules/vitest/vitest.mjs'),
+        path.join(path.dirname(require.resolve('vitest/package.json')), 'vitest.mjs'),
         'run',
         '--config',
         'test/fixtures/test-environment/vitest.config.ts',
+        ...(reject ? ['--reporter=junit', `--outputFile=${report}`] : []),
       ],
       {
         cwd: process.cwd(),
@@ -42,16 +44,23 @@ it('isolates inherited application settings in a fresh backend test worker', () 
           PROMPTFOO_NODE20_BIN: '/fixture/node20',
           PROMPTFOO_MIN_NODE_BIN: '/fixture/node-min',
           PROMPTFOO_TEST_SHOW_OUTPUT: 'true',
-          PROMPTFOO_IGNORE_UNHANDLED_TEST_ERRORS: 'false',
+          PROMPTFOO_IGNORE_UNHANDLED_TEST_ERRORS: 'true',
+          TEST_CI_REJECTION: String(reject),
           HTTPS_PROXY: 'http://host-proxy.invalid:8080',
-          CI: '1',
+          CI: 'true',
           TEST_ENVIRONMENT_PATH: process.env.PATH,
         },
       },
     );
 
     expect(result.error, result.stderr).toBeUndefined();
-    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(reject ? 1 : 0);
+    if (reject) {
+      const xml = readFileSync(report, 'utf8');
+      expect(xml).not.toContain('<failure');
+      expect(xml.match(/<error\b/g)).toHaveLength(1);
+      expect(xml).toContain('fixture rejected without a handler');
+    }
   } finally {
     removeTempDir(tempDir);
   }

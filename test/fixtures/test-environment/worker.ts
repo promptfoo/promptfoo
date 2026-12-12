@@ -1,9 +1,10 @@
 import { spawnSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { setImmediate } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
-import { expect, it, vi } from 'vitest';
+import { afterAll, expect, it, vi } from 'vitest';
 import { getEnvString } from '../../../src/envars';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
 
@@ -19,6 +20,7 @@ it('starts clean while retaining executable selections and unrelated environment
   expect(importedProbe).toBeUndefined();
   for (const key of [
     'PROMPTFOO_DISABLE_REMOTE_GENERATION',
+    'PROMPTFOO_IGNORE_UNHANDLED_TEST_ERRORS',
     'OPENAI_API_BASE_URL',
     'CLAUDE_CODE_ENABLE_TELEMETRY',
     'OTEL_RESOURCE_ATTRIBUTES',
@@ -41,9 +43,8 @@ it('starts clean while retaining executable selections and unrelated environment
     PROMPTFOO_NODE20_BIN: '/fixture/node20',
     PROMPTFOO_MIN_NODE_BIN: '/fixture/node-min',
     PROMPTFOO_TEST_SHOW_OUTPUT: 'true',
-    PROMPTFOO_IGNORE_UNHANDLED_TEST_ERRORS: 'false',
     HTTPS_PROXY: 'http://host-proxy.invalid:8080',
-    CI: '1',
+    CI: 'true',
     PATH: process.env.TEST_ENVIRONMENT_PATH,
   });
 
@@ -85,5 +86,12 @@ it.each([false, true])('isolates child processes unless a fixture is selected (%
     expect(result.stdout).toBe(explicit ? 'child-fixture' : 'missing');
   } finally {
     removeTempDir(tempDir);
+  }
+});
+
+afterAll(async () => {
+  if (process.env.TEST_CI_REJECTION === 'true') {
+    void Promise.reject(new Error('fixture rejected without a handler'));
+    await setImmediate();
   }
 });
