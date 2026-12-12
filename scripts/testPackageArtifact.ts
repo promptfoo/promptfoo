@@ -890,6 +890,17 @@ async function runInstalledCodingSdkEval(
   withOptionalDependencies: boolean,
 ): Promise<void> {
   const fixturesDir = path.join(consumerDir, 'coding-sdks');
+  const openCodeBin = path.join(fixturesDir, 'bin');
+  fs.mkdirSync(openCodeBin, { recursive: true });
+  fs.writeFileSync(
+    path.join(openCodeBin, 'opencode'),
+    `#!${process.execPath}\nimport '../opencode.mjs';\n`,
+    { mode: 0o755 },
+  );
+  fs.writeFileSync(
+    path.join(openCodeBin, 'opencode.cmd'),
+    `@echo off\r\n"${process.execPath}" "%~dp0../opencode.mjs" %*\r\n`,
+  );
   // The Codex SDK sends `exec` first. Let Node load that fixture on every platform.
   fs.copyFileSync(path.join(fixturesDir, 'codex.mjs'), path.join(consumerDir, 'exec'));
   const scriptPath = path.join(consumerDir, 'coding-sdks.mjs');
@@ -898,10 +909,17 @@ async function runInstalledCodingSdkEval(
     `import assert from 'node:assert/strict';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-const { evaluate } = process.argv[3] === 'cjs' ? createRequire(import.meta.url)('promptfoo') : await import('promptfoo');
+const { evaluate, loadApiProvider } = process.argv[3] === 'cjs' ? createRequire(import.meta.url)('promptfoo') : await import('promptfoo');
 
 const mode = process.argv[2];
 const installed = mode === 'installed';
+if (installed) {
+  const promptfooRequire = createRequire(import.meta.resolve('promptfoo'));
+  assert.equal(promptfooRequire('cross-spawn/package.json').version.split('.')[0], '8');
+  const sdkRequire = createRequire(import.meta.resolve('@opencode-ai/sdk/client'));
+  const [major, minor, patch] = sdkRequire('cross-spawn/package.json').version.split('.').map(Number);
+  assert.ok(major === 7 && (minor > 1 || (minor === 1 && patch >= 2)));
+}
 if (mode === 'missing') {
   for (const sdk of ['@openai/codex-sdk', '@anthropic-ai/claude-agent-sdk', '@opencode-ai/sdk']) {
     assert.throws(() => import.meta.resolve(sdk), { code: 'ERR_MODULE_NOT_FOUND' });
@@ -918,11 +936,17 @@ const { results: ordinaryResults } = await ordinary.toEvaluateSummary();
 assert.equal(ordinaryResults.length, 1);
 assert.equal(ordinaryResults[0].success, true);
 const fixture = (name) => path.join(import.meta.dirname, 'coding-sdks', name);
-const record = await evaluate({
+const openCode = mode !== 'incompatible' ? await loadApiProvider('opencode:sdk', {
+  options: { config: { max_retries: 0 } }, env: { PATH: fixture('bin') },
+}) : undefined;
+// Library callers own provider instances; explicitly release the server on every path.
+let record;
+try {
+record = await evaluate({
   sharing: false,
   prompts: ['{{input}}'],
   providers: [
-    ...(mode === 'missing' ? [{ id: 'opencode:sdk' }] : []),
+    ...(openCode ? [openCode] : []),
     {
       id: 'openai:codex-sdk',
       config: {
@@ -947,8 +971,11 @@ const record = await evaluate({
     assert: [{ type: 'equals', value: 'local SDK fixture response' }],
   })),
 }, { cache: false, maxConcurrency: 1, writeLatestResults: false });
+} finally {
+  await openCode?.cleanup();
+}
 const { results } = await record.toEvaluateSummary();
-assert.equal(results.length, installed ? 4 : mode === 'missing' ? 3 : 2);
+assert.equal(results.length, installed ? 6 : mode === 'missing' ? 3 : 2);
 const expectedSdkErrors = {
   'opencode:sdk': {
     install: 'npm install promptfoo @opencode-ai/sdk@^1.19.6',
@@ -973,7 +1000,7 @@ for (const result of results) {
     }
   } else if (result.vars.input === 'fixture error') {
     assert.equal(result.success, false);
-    assert.match(result.response.error, /fixture request failed|error_during_execution/);
+    assert.match(result.response.error, /fixture request failed|error_during_execution|JSON/);
   } else {
     assert.equal(result.success, true);
     assert.equal(result.score, 1);
@@ -1006,9 +1033,20 @@ for (const result of results) {
       npmEnv,
     );
     await runChecks('incompatible');
+    // Match the documented consumer override; the SDK still pins an unsafe v7 release.
+    runNpm(
+      'apply OpenCode SDK compatibility override',
+      ['pkg', 'set', 'overrides[@opencode-ai/sdk].cross-spawn=^7.1.2'],
+      consumerDir,
+      npmEnv,
+    );
     installConsumerPackages(
       'install supported coding SDKs',
-      ['@openai/codex-sdk@^0.172.0', '@anthropic-ai/claude-agent-sdk@^0.3.273'],
+      [
+        '@openai/codex-sdk@^0.172.0',
+        '@anthropic-ai/claude-agent-sdk@^0.3.273',
+        '@opencode-ai/sdk@1.19.6',
+      ],
       consumerDir,
       npmEnv,
     );

@@ -1,0 +1,104 @@
+#!/usr/bin/env node
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+
+// Exercise the real launcher and SDK HTTP client without a model service or credentials.
+const mode = process.env.OPENCODE_FIXTURE_MODE;
+if (process.env.OPENCODE_FIXTURE_PID) {
+  fs.writeFileSync(process.env.OPENCODE_FIXTURE_PID, String(process.pid));
+}
+if (mode === 'exit-one') {
+  process.exit(1);
+}
+if (mode === 'ignore-term') {
+  process.on('SIGTERM', () => {});
+}
+if (mode === 'descendant') {
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+    stdio: 'inherit',
+  });
+  fs.writeFileSync(process.env.OPENCODE_FIXTURE_DESCENDANT_PID, String(child.pid));
+}
+const server = http.createServer(async (request, response) => {
+  let body = '';
+  for await (const chunk of request) {
+    body += chunk;
+  }
+  const password = process.env.OPENCODE_SERVER_PASSWORD;
+  if (password) {
+    const expected = `Basic ${Buffer.from(`${process.env.OPENCODE_SERVER_USERNAME ?? 'opencode'}:${password}`).toString('base64')}`;
+    if (request.headers.authorization !== expected) {
+      response.writeHead(401).end('fixture authorization failed');
+      return;
+    }
+  }
+  if (process.env.OPENCODE_FIXTURE_REQUESTS) {
+    fs.appendFileSync(
+      process.env.OPENCODE_FIXTURE_REQUESTS,
+      `${JSON.stringify({ path: request.url, authenticated: Boolean(request.headers.authorization) })}\n`,
+    );
+  }
+  response.setHeader('Content-Type', 'application/json');
+  if (request.url === '/probe') {
+    response.end(
+      JSON.stringify({
+        marker: process.env.OPENCODE_FIXTURE_MARKER,
+        trace: process.env.OPENCODE_TRACEPARENT,
+        pathExt: process.env.PATHEXT,
+        args: process.argv.slice(2),
+      }),
+    );
+  } else if (
+    request.method === 'POST' &&
+    request.url.startsWith('/session') &&
+    !request.url.includes('/message')
+  ) {
+    response.end(JSON.stringify({ id: 'fixture-session' }));
+  } else if (request.method === 'POST' && request.url.includes('/message')) {
+    if (body.includes('fixture error')) {
+      // Exercise the SDK's existing parse-error path. HTTP error envelopes are
+      // returned as values by this SDK and are outside this launcher fixture.
+      response.end('{');
+    } else {
+      response.end(
+        JSON.stringify({
+          info: { id: 'fixture-answer', tokens: { input: 3, output: 5 } },
+          parts: [{ type: 'text', text: 'local SDK fixture response' }],
+        }),
+      );
+    }
+  } else if (request.method === 'GET') {
+    response.end('[]');
+  } else {
+    response.end('true');
+  }
+});
+server.listen(0, '127.0.0.1', () => {
+  const url = `http://127.0.0.1:${server.address().port}`;
+  if (process.env.OPENCODE_FIXTURE_URL) {
+    fs.writeFileSync(process.env.OPENCODE_FIXTURE_URL, url);
+  }
+  if (mode === 'never-ready' || mode === 'ignore-term') {
+    return;
+  }
+  if (mode === 'stderr-ready') {
+    process.stderr.write(`opencode server listening on ${url}\n`);
+  } else if (mode === 'malformed') {
+    process.stdout.write('opencode server listening without a URL\n');
+  } else if (mode === 'long-line') {
+    process.stdout.write('x'.repeat(70 * 1024));
+  } else if (mode === 'split') {
+    const split = url.length - 2;
+    process.stdout.write(`opencode server listening on ${url.slice(0, split)}`);
+    setTimeout(() => process.stdout.write(`${url.slice(split)}\n`), 20);
+  } else {
+    process.stdout.write(`opencode server listening on ${url}\n`);
+    if (mode === 'noisy') {
+      for (let index = 0; index < 64; index++) {
+        process.stdout.write('o'.repeat(64 * 1024));
+        process.stderr.write('e'.repeat(64 * 1024));
+      }
+    }
+  }
+});
