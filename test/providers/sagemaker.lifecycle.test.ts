@@ -530,8 +530,10 @@ describe('SageMaker runtime lifecycle', () => {
       }
     });
 
-    it('aborts an active send when cleaned up', async () => {
+    it.each(['caller abort', 'cleanup'])('aborts an active send on %s', async (cancellation) => {
       const provider = createProvider();
+      const caller = cancellation === 'caller abort' ? new AbortController() : undefined;
+      const reason = new Error('Evaluation cancelled');
       const started = deferred<AbortSignal>();
       mockSend.mockImplementationOnce((_command, _region, { abortSignal }) => {
         started.resolve(abortSignal);
@@ -539,11 +541,21 @@ describe('SageMaker runtime lifecycle', () => {
           abortSignal.addEventListener('abort', () => reject(abortSignal.reason), { once: true });
         });
       });
-      const result = expect(call(provider)).rejects.toThrow('shut down');
+      const request = call(provider, caller?.signal);
+      const result = caller
+        ? expect(request).rejects.toBe(reason)
+        : expect(request).rejects.toThrow('shut down');
       const signal = await started.promise;
-      provider.cleanup();
+      expect(signal.aborted).toBe(false);
+      if (caller) {
+        caller.abort(reason);
+        expect(signal.reason).toBe(reason);
+      } else {
+        provider.cleanup();
+      }
       await result;
       expect(signal.aborted).toBe(true);
+      expect(mockSend).toHaveBeenCalledOnce();
       expect(runtimes[0].destroy).toHaveBeenCalledOnce();
     });
 
