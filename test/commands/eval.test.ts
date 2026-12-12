@@ -1444,6 +1444,56 @@ describe('preflight', () => {
 });
 
 describe('exit status and provider cleanup', () => {
+  it.each([
+    ['100', '0', 'cli', 100],
+    ['100', '0', 'library', undefined],
+    ['', '100', 'cli', 100],
+    ['-1', '100', 'cli', 1],
+    ['101', '100', 'cli', 1],
+    ['not-a-number', '100', 'cli', 1],
+    ['80oops', '100', 'cli', 1],
+  ] as const)(
+    'checks repeat %s and aggregate %s gates for %s',
+    async (repeat, aggregate, source, expected) => {
+      vi.stubEnv('PROMPTFOO_PASS_RATE_THRESHOLD', aggregate);
+      vi.stubEnv('PROMPTFOO_TEST_REPEAT_PASS_RATE_THRESHOLD', repeat);
+      const provider = createMockProvider({ cleanup: true, response: { output: 'wrong' } });
+      await run(
+        { table: false, write: false, repeat: 2 },
+        {
+          ...providerConfig(provider),
+          tests: [{ assert: [{ type: 'equals', value: 'correct' }] }],
+        },
+        { eventSource: source },
+      );
+      expect(process.exitCode).toBe(expected);
+      expect(provider.cleanup).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([false, true])(
+    'keeps sensitive variable groups distinct with per-test repeat, write=%s',
+    async (write) => {
+      vi.stubEnv('PROMPTFOO_PASS_RATE_THRESHOLD', '0');
+      vi.stubEnv('PROMPTFOO_TEST_REPEAT_PASS_RATE_THRESHOLD', '50');
+      await run(
+        { table: false, write },
+        {
+          prompts: ['{{token}}'],
+          tests: [
+            {
+              options: { repeat: 2 },
+              vars: { token: ['sk-test-one', 'sk-test-two'] },
+              assert: [{ type: 'equals', value: 'sk-test-one' }],
+            },
+          ],
+        },
+        cli,
+      );
+      expect(process.exitCode).toBe(100);
+    },
+  );
+
   // loadApiProviders also accepts instances supplied programmatically.
   function providerConfig(...providers: ApiProvider[]) {
     return { providers: providers as unknown as UnifiedConfig['providers'] };
