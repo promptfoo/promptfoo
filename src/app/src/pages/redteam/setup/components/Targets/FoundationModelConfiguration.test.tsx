@@ -1,6 +1,8 @@
-import { act, screen } from '@testing-library/react';
-import { expect, it } from 'vitest';
+import { act, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useRedTeamConfig } from '../../hooks/useRedTeamConfig';
+import FoundationModelConfiguration from './FoundationModelConfiguration';
 import { renderTarget, savedConfig } from './testutils';
 
 import type { ProviderOptions } from '../../types';
@@ -53,7 +55,7 @@ it('stores advanced model edits, preserving zero sampling values and removing cl
 });
 
 it.each([
-  ['openai', 'openai:gpt-6.2-sol, openai:gpt-6-luna, openai:gpt-6.2-astra'],
+  ['openai', 'openai:gpt-6.2-sol, openai:gpt-6-luna, openai:gpt-6.3-astra'],
   ['azure', 'azure:responses:your-deployment-name'],
   ['openrouter', 'openrouter:openai/gpt-6.2-sol, openrouter:anthropic/claude-opus-5.5'],
   ['google', 'google:gemini-3.8-flash, google:gemini-3.5-flash-lite'],
@@ -67,12 +69,16 @@ it.each([
 });
 
 it.each([
+  ['bedrock:amazon.ergo-1.0', 'invoke', /requires a cross-region inference profile/],
+  ['bedrock:converse:eu.amazon.ergo-1.0', 'converse', /requires a cross-region inference profile/],
+  ['bedrock:mantle:us.amazon.ergo-1.0', 'chat', /requires Bedrock Runtime/],
   ['bedrock:', 'invoke', /Enter a model ID/],
   ['bedrock:responses:', 'responses', /Enter a model ID/],
   ['bedrock:responses:openai.gpt-oss-120b-1:0', 'responses', /Responses requires/],
   ['bedrock:messages:openai.gpt-oss-120b', 'messages', /Anthropic Messages adapter/],
   ['bedrock:mantle:openai.gpt-future', 'chat', /requires the Responses API/],
-  ['bedrock:converse:anthropic.claude-mythos-5', 'converse', /requires the Anthropic Messages API/],
+  ['bedrock:completion:anthropic.claude-haiku-4-5', 'invoke', /Select Anthropic Messages/],
+  ['bedrock:converse:anthropic.claude-mythos-5', 'converse', /Select Anthropic Messages/],
   ['bedrock:converse:us.anthropic.claude-mythos-5', 'converse', /requires the bare/],
   ['bedrock:mantle:us.xai.grok-4.6', 'chat', /inference-profile ID/],
   ['bedrock:converse:us.xai.grok-4.3', 'converse', /inference-profile ID/],
@@ -237,6 +243,18 @@ it.each([
   expect(saved()).toEqual({ label: 'Target', id, config: { max_output_tokens: 512 } });
 });
 
+it.each([
+  ['openai:gpt-4.1-mini', 'max_output_tokens'],
+  ['openai:gpt-5.4', 'max_completion_tokens'],
+])('edits an imported %s cap using its configured %s field', async (id, key) => {
+  const { user, replace } = renderTarget('openai', { id, config: { [key]: 256, max_tokens: 128 } });
+  await user.click(button(/Advanced Configuration/));
+  const cap = field(/Max (Output )?Tokens/);
+  expect(cap).toHaveValue(256);
+  await replace(cap, '512');
+  expect(saved()).toEqual({ label: 'Target', id, config: { [key]: 512 } });
+});
+
 it('keeps the deployment ID when editing its Azure model hint', async () => {
   const id = 'azure:chat:my-production-deployment';
   const { user, replace } = renderTarget('azure', { id, config: {} });
@@ -372,7 +390,9 @@ it.each([
     'placeholder',
     'us.openai.gpt-5.6-sol',
   );
-  expect(screen.getByText(/Other models use their Runtime model IDs/)).toBeInTheDocument();
+  expect(
+    screen.getByText(/Enter a Runtime model ID or system inference profile/),
+  ).toBeInTheDocument();
 });
 
 it('accepts account-scoped system inference profiles in Runtime Responses', () => {
@@ -385,7 +405,9 @@ it('accepts account-scoped system inference profiles in Runtime Responses', () =
     'placeholder',
     'us.openai.gpt-5.6-sol',
   );
-  expect(screen.getByText(/Other models use their Runtime model IDs/)).toBeInTheDocument();
+  expect(
+    screen.getByText(/Enter a Runtime model ID or system inference profile/),
+  ).toBeInTheDocument();
 });
 
 it.each(['bedrock:openai.gpt-oss-120b-1:0', 'bedrock:runtime:chat:us.openai.gpt-6-sol'])(
@@ -398,6 +420,112 @@ it.each(['bedrock:openai.gpt-oss-120b-1:0', 'bedrock:runtime:chat:us.openai.gpt-
     expect(saved().config).toEqual({ max_completion_tokens: 256 });
   },
 );
+
+it.each(['vertex:gemini-2.5-flash', 'vertex:gpt-6.2-sol'])(
+  'saves the active route’s endpoint after editing the provider ID to %s',
+  async (id) => {
+    const { user, replace } = renderTarget('google', {
+      id: 'google:gemini-2.5-flash',
+      config: { apiHost: 'original.example' },
+    });
+    await user.click(button(/Advanced Configuration/));
+    await replace(model(), id);
+    expect(field('API Host')).toHaveValue('original.example');
+    await replace(field('API Host'), 'https://next.example/');
+    expect(saved().config).toMatchObject({ apiHost: 'next.example' });
+    expect(saved().config).not.toHaveProperty('apiBaseUrl');
+
+    await replace(model(), 'google:gemini-2.5-flash');
+    expect(field('API Base URL')).toHaveValue('https://next.example');
+    await replace(field('API Base URL'), 'https://last.example/proxy');
+    expect(saved().config).toMatchObject({ apiBaseUrl: 'https://last.example/proxy' });
+    expect(saved().config).not.toHaveProperty('apiHost');
+  },
+);
+
+it('keeps the Vertex Responses host focused while replacing it and allows removing it', async () => {
+  const { user, replace } = renderTarget('google', {
+    id: 'google:gemini-2.5-flash',
+    config: { apiHost: 'original.example' },
+  });
+  await user.click(button(/Advanced Configuration/));
+  await replace(model(), 'vertex:gpt-6.2-sol');
+  const host = field('API Host');
+  await user.clear(host);
+  expect(host).toHaveFocus();
+  await user.keyboard('https://next.example/');
+  await user.tab();
+  expect(saved().config).toEqual({ apiHost: 'next.example' });
+
+  await user.clear(host);
+  await user.tab();
+  expect(saved().config).toEqual({});
+  expect(field('API Base URL')).toHaveValue('');
+});
+
+it.each([
+  ['vertex:live:gemini-live-2.5-flash-native-audio', { apiBaseUrl: 'https://proxy.example' }],
+  ['vertex:video:veo-3.1-generate-001', { apiBaseUrl: 'https://proxy.example' }],
+  ['vertex:live:gemini-live-2.5-flash-native-audio', { apiHost: 'proxy.example' }],
+] as const)(
+  'requires explicit removal before using the fixed endpoint for %s with %j',
+  async (id, endpoint) => {
+    const config = { ...endpoint, projectId: 'my-project' };
+    const { user, replace, onNext } = renderTarget('google', {
+      id: 'google:gemini-2.5-flash',
+      config,
+    });
+    await replace(model(), id);
+    expect(saved().config).toEqual(config);
+    await user.click(button(/Next/));
+    expect(onNext).not.toHaveBeenCalled();
+    expect(screen.getByText(/does not support custom endpoints/)).toBeVisible();
+
+    await user.click(button(/Advanced Configuration/));
+    expect(screen.queryByLabelText('API Host')).toBeNull();
+    expect(screen.queryByLabelText('API Base URL')).toBeNull();
+    await user.click(button(/Remove custom endpoint/));
+    expect(saved().config).toEqual({ projectId: 'my-project' });
+    await user.click(button(/Next/));
+    expect(onNext).toHaveBeenCalledOnce();
+  },
+);
+
+it('keeps a gateway origin when switching from Google to native Vertex', async () => {
+  const { replace } = renderTarget('google', {
+    id: 'google:gemini-2.5-flash',
+    config: { apiBaseUrl: 'https://next.example:8443/' },
+  });
+  await replace(model(), 'vertex:gemini-2.5-flash');
+  expect(saved().config).toEqual({ apiHost: 'next.example:8443' });
+});
+
+it('requires a destination when a gateway path cannot move to the native Vertex host field', async () => {
+  const { user, replace, onNext } = renderTarget('vertex', {
+    id: 'vertex:gemini-robotics-er-2-preview',
+    config: { apiBaseUrl: 'https://proxy.example/tenant' },
+  });
+  await replace(model(), 'vertex:gemini-2.5-flash');
+  await user.click(button(/Next/));
+  expect(onNext).not.toHaveBeenCalled();
+  expect(screen.getByText(/requires an API Host/)).toBeVisible();
+  await user.click(button(/Advanced Configuration/));
+  await replace(field('API Host'), 'next.example');
+  expect(saved().config).toEqual({ apiHost: 'next.example' });
+  await user.click(button(/Next/));
+  expect(onNext).toHaveBeenCalledOnce();
+});
+
+it('preserves the configured Robotics gateway path when editing a Vertex URL', async () => {
+  const { user, replace } = renderTarget('vertex', {
+    id: 'vertex:gemini-robotics-er-2-preview',
+    config: { apiHost: 'unused.example', apiBaseUrl: 'https://proxy.example/project' },
+  });
+  await user.click(button(/Advanced Configuration/));
+  expect(field('API Base URL')).toHaveValue('https://proxy.example/project');
+  await replace(field('API Base URL'), 'https://proxy.example/other');
+  expect(saved().config).toEqual({ apiBaseUrl: 'https://proxy.example/other' });
+});
 
 it('refreshes the guide and model examples when a different provider is loaded', () => {
   renderTarget('openai', { id: 'openai:gpt-6.2-sol', config: {} });
@@ -424,4 +552,111 @@ it('refreshes the guide and model examples when a different provider is loaded',
     'https://www.promptfoo.dev/docs/providers/google',
   );
   expect(screen.queryByRole('link', { name: /OpenAI documentation/ })).toBeNull();
+});
+
+describe('FoundationModelConfiguration', () => {
+  let mockUpdateCustomTarget: (field: string, value: unknown) => void;
+
+  beforeEach(() => {
+    mockUpdateCustomTarget = vi.fn();
+  });
+
+  it('preserves Vertex Claude’s effective nested cap when switching to Gemini', async () => {
+    const user = userEvent.setup();
+    render(
+      <FoundationModelConfiguration
+        selectedTarget={{
+          id: 'vertex:claude-sonnet-5-5',
+          config: { max_tokens: 24, generationConfig: { maxOutputTokens: 48, seed: 5 } },
+        }}
+        updateCustomTarget={mockUpdateCustomTarget}
+        providerType="vertex"
+      />,
+    );
+    await user.click(screen.getByLabelText(/Model ID/));
+    await user.keyboard('{Control>}a{/Control}');
+    await user.paste('vertex:gemini-3.8-flash');
+    expect(mockUpdateCustomTarget).toHaveBeenCalledWith('config', {
+      generationConfig: { maxOutputTokens: 48, seed: 5 },
+    });
+  });
+
+  it('edits a Vertex Claude cap without leaving its nested cap in control', async () => {
+    const user = userEvent.setup();
+    render(
+      <FoundationModelConfiguration
+        selectedTarget={{
+          id: 'vertex:claude-sonnet-5-5',
+          config: { max_tokens: 24, generationConfig: { maxOutputTokens: 48, seed: 5 } },
+        }}
+        updateCustomTarget={mockUpdateCustomTarget}
+        providerType="vertex"
+      />,
+    );
+    await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
+    const cap = screen.getByLabelText('Max Tokens');
+    expect(cap).toHaveValue(48);
+    await user.tripleClick(cap);
+    await user.paste('96');
+    expect(mockUpdateCustomTarget).toHaveBeenLastCalledWith('config', {
+      max_tokens: 96,
+      generationConfig: { seed: 5 },
+    });
+  });
+
+  it('shows the effective Vertex endpoint for a Google Interactions target', async () => {
+    const user = userEvent.setup();
+    render(
+      <FoundationModelConfiguration
+        selectedTarget={{
+          id: 'google:interactions:gemini-omni-flash-preview',
+          config: {
+            vertexai: true,
+            apiHost: 'ignored.example',
+            apiBaseUrl: 'https://effective.example/v1',
+          },
+        }}
+        updateCustomTarget={mockUpdateCustomTarget}
+        providerType="google"
+      />,
+    );
+    await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
+    const endpoint = screen.getByLabelText('API Base URL');
+    expect(endpoint).toHaveValue('https://effective.example/v1');
+    await user.click(endpoint);
+    await user.keyboard('{Control>}a{/Control}');
+    await user.paste('https://new.example/v1');
+    expect(mockUpdateCustomTarget).toHaveBeenLastCalledWith('apiBaseUrl', 'https://new.example/v1');
+  });
+
+  it.each([
+    ['vertex:claude-sonnet-5-5', 'max_tokens'],
+    ['vertex:meta/llama-4-scout-17b-16e-instruct-maas', 'maxOutputTokens'],
+  ])(
+    'moves the effective nested Gemini cap to %s without mutating the imported config',
+    async (id, field) => {
+      const user = userEvent.setup();
+      const config = {
+        generationConfig: { maxOutputTokens: 24, seed: 5 },
+        passthrough: { generationConfig: { maxOutputTokens: 48, seed: 7 } },
+      };
+      render(
+        <FoundationModelConfiguration
+          selectedTarget={{ id: 'vertex:gemini-3.8-flash', config }}
+          updateCustomTarget={mockUpdateCustomTarget}
+          providerType="vertex"
+        />,
+      );
+      await user.click(screen.getByLabelText(/Model ID/));
+      await user.keyboard('{Control>}a{/Control}');
+      await user.paste(id);
+      expect(mockUpdateCustomTarget).toHaveBeenCalledWith('config', {
+        [field]: 48,
+        generationConfig: { seed: 5 },
+        passthrough: { generationConfig: { seed: 7 } },
+      });
+      expect(config.generationConfig.maxOutputTokens).toBe(24);
+      expect(config.passthrough.generationConfig.maxOutputTokens).toBe(48);
+    },
+  );
 });

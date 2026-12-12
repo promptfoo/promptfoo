@@ -417,7 +417,7 @@ def call_api(prompt, options, context):
             "prompt": len(prompt.split()),
             "completion": len(response.split())
         },
-        "cost": mock_tokens * 0.00001
+        "cost": mock_tokens * config.get("cost", 0)
     }
 ```
 

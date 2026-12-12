@@ -1,7 +1,8 @@
 import { deferred } from '@app/tests/apiMocks';
 import { useTestTimers } from '@app/tests/timers';
+import { act } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { useTableStore } from './store';
+import { useResultsViewSettingsStore, useTableStore } from './store';
 
 const state = useTableStore.getState;
 const emptyTable = { head: { prompts: [], vars: [] }, body: [] };
@@ -284,5 +285,46 @@ describe('fetchMetadataKeys', () => {
     } finally {
       timers.restore();
     }
+  });
+});
+
+describe('useResultsViewSettingsStore', () => {
+  beforeEach(() => {
+    localStorage.removeItem('eval-settings');
+    act(() => {
+      useResultsViewSettingsStore.setState(useResultsViewSettingsStore.getInitialState(), true);
+    });
+  });
+
+  it('defaults chart visibility to auto mode until the user toggles it', () => {
+    expect(useResultsViewSettingsStore.getState().showCharts).toBeNull();
+
+    act(() => {
+      useResultsViewSettingsStore.getState().toggleShowCharts(false);
+    });
+    expect(useResultsViewSettingsStore.getState().showCharts).toBe(true);
+  });
+
+  it('toggles repeatedly against the latest explicit preference', () => {
+    expect(useResultsViewSettingsStore.getState().showCharts).toBeNull();
+
+    act(() => {
+      useResultsViewSettingsStore.getState().toggleShowCharts(true);
+      useResultsViewSettingsStore.getState().toggleShowCharts(true);
+    });
+    expect(useResultsViewSettingsStore.getState().showCharts).toBe(true);
+  });
+
+  it('rehydrates an explicit chart preference from persisted settings', async () => {
+    localStorage.setItem(
+      'eval-settings',
+      JSON.stringify({ state: { showCharts: false }, version: 2 }),
+    );
+
+    await act(async () => {
+      await useResultsViewSettingsStore.persist.rehydrate();
+    });
+
+    expect(useResultsViewSettingsStore.getState().showCharts).toBe(false);
   });
 });

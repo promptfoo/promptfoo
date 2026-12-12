@@ -26,6 +26,12 @@ describe('calculateAzureCost', () => {
     ['Mistral-Large-3', 0.5, 1.5],
     ['Phi-3-medium-4k-instruct', 0.17, 0.68],
     ['Phi-3-mini-4k-instruct', 0.13, 0.52],
+    ['Phi-3.5-MoE-instruct', 0.16, 0.64],
+    ['Phi-3.5-mini-instruct', 0.13, 0.52],
+    ['Phi-3.5-vision-instruct', 0.13, 0.52],
+    ['Phi-3-medium-128k-instruct', 0.17, 0.68],
+    ['Phi-3-small-128k-instruct', 0.15, 0.6],
+    ['Phi-3-mini-128k-instruct', 0.13, 0.52],
     ['Phi-4', 0.07, 0.14],
     ['Phi-4-multimodal-instruct', 0.08, 0.32],
     ['claude-fable-5', 10, 50],
@@ -300,7 +306,7 @@ describe('calculateAzureCost', () => {
   });
 });
 
-it.each(['gpt-6.2-astra', 'gpt-6.2-sol-2026-11-17'])(
+it.each(['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol-2026-11-17'])(
   'uses only explicitly configured per-token rates for %s',
   (model) => {
     expect(calculateAzureCost(model, {}, 100, 50)).toBeUndefined();
