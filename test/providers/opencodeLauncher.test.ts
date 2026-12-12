@@ -63,6 +63,7 @@ it('waits for a complete stdout readiness line and drains both pipes after readi
 it.each([
   ['malformed readiness', 'opencode server listening without a URL\n', 'Failed to parse'],
   ['unbounded line', 'x'.repeat(70 * 1024), 'maximum length'],
+  ['oversized complete line', 'x'.repeat(70 * 1024) + '\n', 'maximum length'],
 ])('reaps the owned child before rejecting %s', async (_name, output, message) => {
   const child = childFixture();
   const pending = startOpenCodeServer(options);
@@ -91,6 +92,22 @@ it('handles a late process error without leaving an unhandled EventEmitter error
   expect(() => child.emit('error', new Error('late fixture error'))).not.toThrow();
   await server.close();
   expect(child.kill).toHaveBeenCalledOnce();
+});
+
+it('does not signal a ready server that has already exited naturally', async () => {
+  const child = childFixture();
+  const pending = startOpenCodeServer(options);
+  child.stdout.write('opencode server listening on http://127.0.0.1:12345\n');
+  const server = await pending;
+  child.exitCode = 0;
+  child.emit('exit', 0, null);
+  child.emit('close', 0, null);
+  await server.close();
+  await server.close();
+  expect(child.kill).not.toHaveBeenCalled();
+  expect(child.stdin.destroyed).toBe(true);
+  expect(child.stdout.destroyed).toBe(true);
+  expect(child.stderr.destroyed).toBe(true);
 });
 
 it.each(['split', 'noisy'])('uses the actual executable with %s output', async (mode) => {
