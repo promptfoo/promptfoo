@@ -881,7 +881,8 @@ export function sanitizeConfigForOutput(
       delete test.vars;
     }
     if (stripMetadata && 'metadata' in test) {
-      // Remote-row safety and local replay origins are operational metadata.
+      // Keep operational metadata needed to replay the saved rows.
+      const standaloneModelOutput = test.metadata?.__promptfoo?.standaloneModelOutput === true;
       if (test.metadata?.__promptfoo?.remote === true) {
         test.metadata = { __promptfoo: { remote: true } };
       } else if (typeof test.metadata?.__promptfoo?.providerBasePath === 'string') {
@@ -890,6 +891,11 @@ export function sanitizeConfigForOutput(
         };
       } else {
         delete test.metadata;
+      }
+      if (standaloneModelOutput) {
+        test.metadata = {
+          __promptfoo: { ...test.metadata?.__promptfoo, standaloneModelOutput: true },
+        };
       }
     }
     if (stripOutput && 'providerOutput' in test) {

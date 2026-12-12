@@ -878,6 +878,47 @@ describe('suite environment loading', () => {
     await expect(invalid).rejects.toThrow('array of assertion objects');
   });
 
+  it('grades recorded model outputs verbatim while leaving normal prompt variables templated', async () => {
+    const assertions = path.join(tempDir, 'assertions.yaml');
+    const modelOutputs = path.join(tempDir, 'outputs.json');
+    const recorded = [
+      'Hello {{ tags }}! Title: {{ env.REPORT_LABEL }}\n',
+      'file://reports/December.txt',
+      'file://reports/{{ env.REPORT_LABEL }}.txt',
+    ];
+    writeFiles({
+      'assertions.yaml': dump([
+        {
+          type: 'javascript',
+          value: 'output === context.vars.output && context.vars.tags === "billing"',
+        },
+      ]),
+      'outputs.json': JSON.stringify(recorded.map((output) => ({ output, tags: ['billing'] }))),
+    });
+
+    const initial = await resolveConfigs({ assertions, modelOutputs }, {});
+    const saved = sanitizeConfigForOutput(initial.config, { shouldStripMetadata: true });
+    const replay = await load(
+      writeConfig('offline-replay', { ...saved, env: { REPORT_LABEL: 'December report' } }),
+    );
+    for (const { config, testSuite } of [initial, replay]) {
+      const offline = await evaluateResolved(testSuite, new Eval(config), { cache: false });
+      const rows = await offline.getResults();
+      expect(rows.map((row) => row.response?.output).sort()).toEqual([...recorded].sort());
+      expect(rows.every((row) => row.success)).toBe(true);
+    }
+
+    const live = await evaluate(
+      {
+        prompts: ['{{output}}'],
+        providers: ['echo'],
+        tests: [{ vars: { output: 'Hello {{ tags }}!', tags: 'billing' } }],
+      },
+      { cache: false },
+    );
+    expect(await live.getResults()).toMatchObject([{ response: { output: 'Hello billing!' } }]);
+  });
+
   it('isolates direct config reads from the previous ref-parser and template flags', async () => {
     cliState.config = {
       env: { PROMPTFOO_DISABLE_REF_PARSER: 'true', PROMPTFOO_DISABLE_TEMPLATE_ENV_VARS: 'true' },

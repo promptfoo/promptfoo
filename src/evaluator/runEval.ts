@@ -409,7 +409,11 @@ async function renderRunEvalPrompt({
 }): Promise<RenderedRunEvalPrompt> {
   const skipRenderVars = shouldSkipRedteamInjectVar(test, testSuite, isRedteam)
     ? [getRedteamInjectVar(test, promptForRender, testSuite)]
-    : undefined;
+    : [];
+  if (test.metadata?.__promptfoo?.standaloneModelOutput === true) {
+    // The echo prompt inserts the recorded answer once. Its contents are already model output.
+    skipRenderVars.push('output');
+  }
   const renderedPrompt = await renderPrompt(
     promptForRender,
     vars,

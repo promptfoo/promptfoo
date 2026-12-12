@@ -494,7 +494,7 @@ export async function readTestConfig(
   );
 }
 
-function resolveVarsFileReferences(value: unknown, basePath: string): unknown {
+function resolveVarsFileReferences(value: unknown, basePath: string, literalKey?: string): unknown {
   if (typeof value === 'string') {
     if (!value.startsWith('file://')) {
       return value;
@@ -507,7 +507,10 @@ function resolveVarsFileReferences(value: unknown, basePath: string): unknown {
   }
   if (value && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype) {
     return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [key, resolveVarsFileReferences(item, basePath)]),
+      Object.entries(value).map(([key, item]) => [
+        key,
+        key === literalKey ? item : resolveVarsFileReferences(item, basePath),
+      ]),
     );
   }
   return value;
@@ -560,7 +563,10 @@ async function readTestWithEnv(
   }
 
   if (!loadProviders) {
-    testCase.vars = resolveVarsFileReferences(testCase.vars, basePath) as TestCase['vars'];
+    // A saved model answer can literally begin with file://.
+    const rawKey =
+      testCase.metadata?.__promptfoo?.standaloneModelOutput === true ? 'output' : undefined;
+    testCase.vars = resolveVarsFileReferences(testCase.vars, basePath, rawKey) as TestCase['vars'];
     if (typeof testCase.provider === 'string' && testCase.provider.startsWith('file://')) {
       testCase.provider = resolveVarsFileReferences(testCase.provider, effectiveBasePath) as string;
     } else if (
