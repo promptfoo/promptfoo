@@ -350,8 +350,9 @@ it('saves a colon-qualified Vertex Responses model imported from YAML', async ()
 
 it.each([
   ['openai:responses:gpt-6.2-astra', 'openai'],
-  ['openrouter:openai/gpt-6.2-astra', 'openrouter'],
-  ['vercel:openai/gpt-6.2-sol', 'vercel'],
+  ['openai:gpt-6.3-astra-healthcare', 'openai'],
+  ['openrouter:openai/gpt-6.3-astra', 'openrouter'],
+  ['vercel:openai/gpt-6.3-astra', 'vercel'],
   ['bedrock:responses:openai.gpt-6.2-sol', 'bedrock'],
   ['azure:responses:my-astra-deployment', 'azure'],
 ])('recognizes the full %s model ID and keeps it in the runtime config', (id, type) => {

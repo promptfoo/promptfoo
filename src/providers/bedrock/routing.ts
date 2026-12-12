@@ -185,8 +185,9 @@ export function isBedrockOpenAiResponsesModel(modelName: string): boolean {
 }
 
 export function isBedrockOpenAiChatModel(modelName: string): boolean {
-  // AWS announced GPT-6.2 before publishing the per-model regional availability table.
+  // Models without a default Mantle Region can still use a configured Region.
   return (
+    modelName === 'openai.gpt-6.3-astra' ||
     modelName === 'openai.gpt-6.2-astra' ||
     modelName === 'openai.gpt-6.2-sol' ||
     BEDROCK_OPENAI_MANTLE_REGIONS.has(modelName)
