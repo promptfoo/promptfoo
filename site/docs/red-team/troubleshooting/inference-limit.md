@@ -19,7 +19,7 @@ For plugins that support local generation, first disable remote generation. Then
 
 ## Disabling Remote Generation
 
-Set [`PROMPTFOO_DISABLE_REMOTE_GENERATION=1`](/docs/usage/command-line/#environment-variables) to disable Promptfoo-hosted generation. Your configured providers can still make network requests.
+Set `PROMPTFOO_DISABLE_REMOTE_GENERATION=1` to disable Promptfoo-hosted generation. Your configured providers can still make network requests.
 
 ```bash
 PROMPTFOO_DISABLE_REMOTE_GENERATION=1 npx promptfoo@latest redteam generate -c promptfooconfig.yaml
