@@ -63,23 +63,28 @@ describe('xAI image', () => {
     expect(await request().json()).toEqual({ model: imagine, ...generation, ...settings });
   });
 
-  // v2 rates from xAI's model catalog on 2026-08-31.
+  // Costs without reported usage. Retired aliases use the low tier without changing the request.
   it.each([
     [legacy, legacy, {}, 0.07],
     ['grok-image', legacy, {}, 0.07],
     ['unknown-model', legacy, {}, 0.07],
     [imagine, imagine, {}, 0.02],
     ['grok-imagine-image-2026-03-02', imagine, {}, 0.02],
-    ['grok-imagine-image-quality-latest', quality, {}, 0.05],
-    ['grok-imagine-image-quality-20260403', quality, {}, 0.05],
-    [pro, pro, {}, 0.05],
-    [future, future, {}, 0.05],
-    [quality, quality, { resolution: '2k' }, 0.07],
+    ['grok-imagine-image-quality-latest', quality, {}, 0.04],
+    ['grok-imagine-image-quality-20260403', quality, {}, 0.04],
+    [pro, pro, {}, 0.04],
+    [future, future, {}, 0.04],
+    [quality, quality, { resolution: '1k' }, 0.04],
+    [quality, quality, { resolution: '1.5k' }, 0.05],
+    [quality, quality, { resolution: '2k' }, 0.06],
     [v2, v2, {}, 0.04],
     [v2, v2, { quality: 'auto', resolution: '1k' }, 0.04],
+    [v2, v2, { quality: 'auto', resolution: '1.5k' }, 0.05],
     [v2, v2, { quality: 'low', resolution: '1k' }, 0.04],
+    [v2, v2, { quality: 'low', resolution: '1.5k' }, 0.05],
     [v2, v2, { quality: 'low', resolution: '2k' }, 0.06],
     [v2, v2, { quality: 'medium', resolution: '1k' }, 0.06],
+    [v2, v2, { quality: 'medium', resolution: '1.5k' }, 0.07],
     [v2, v2, { quality: 'medium', resolution: '2k' }, 0.08],
   ] as const)(
     'routes %s to %s and prices generation with %j',
@@ -93,8 +98,12 @@ describe('xAI image', () => {
 
   it.each([
     [imagine, { image: source, mask, quality: 'high' }, 0.022],
-    [quality, { images: [source, { url }] }, 0.07],
-    [pro, { image: source }, 0.06],
+    [quality, { images: [source, { url }] }, 0.06],
+    [pro, { image: source }, 0.05],
+    [quality, { image: source, resolution: '1.5k' }, 0.06],
+    [v2, { image: source, resolution: '1.5k' }, 0.08],
+    [v2, { quality: 'auto', resolution: '1.5k', image: source }, 0.08],
+    [v2, { quality: 'low', resolution: '1.5k', image: source }, 0.06],
     [v2, { quality: 'auto', resolution: '1k', image: source }, 0.07],
   ] satisfies [string, XAIImageProvider['config'], number][])(
     'sends a regional %s edit and includes its input charges',

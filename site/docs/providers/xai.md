@@ -49,7 +49,7 @@ The xAI provider includes support for the following model formats. [xAI recommen
 
 :::caution Legacy xAI model aliases
 
-[xAI periodically retires older model slugs](https://docs.x.ai/developers/migration/may-15-retirement) and keeps them working through redirects. As of the May 15, 2026 (12:00 PM PT) retirement, requests to the `grok-4-1-fast`, `grok-4-fast`, `grok-4-0709`, and `grok-3` families redirect to `grok-4.3` and use Grok 4.3 pricing. Requests to `grok-code-fast-1` route to `grok-build-0.1`, while `grok-imagine-image-pro` routes to `grok-imagine-image-quality`. For new configs, use a current canonical model ID directly.
+[xAI periodically retires older model slugs](https://docs.x.ai/developers/migration/may-15-retirement) and keeps them working through redirects. As of the May 15, 2026 (12:00 PM PT) retirement, requests to the `grok-4-1-fast`, `grok-4-fast`, `grok-4-0709`, and `grok-3` families redirect to `grok-4.3` and use Grok 4.3 pricing. Requests to `grok-code-fast-1` route to `grok-build-0.1`. Since November 2, 2026, `grok-imagine-image-pro` and `grok-imagine-image-quality` route to `grok-imagine-image-2.0` at `low` quality. For new configs, use a current canonical model ID directly.
 
 :::
 
@@ -606,12 +606,10 @@ Current Grok Imagine image model IDs include:
 
 - `xai:image:grok-imagine-image`
 - `xai:image:grok-imagine-image-2.0`
-- `xai:image:grok-imagine-image-quality`
-- `xai:image:grok-imagine-image-pro`
 
-`grok-imagine-image-2.0` accepts `low`, `medium`, or `auto` for `quality` and `1k` or `2k` for `resolution`.
+`grok-imagine-image-2.0` accepts `low`, `medium`, or `auto` for `quality` and `1k`, `1.5k`, or `2k` for `resolution`. When you omit `quality` or set it to `auto`, Promptfoo estimates costs using `low` for generation and `medium` for edits. See [xAI’s current image pricing](https://docs.grok.com/developers/models/grok-imagine-image-2.0).
 
-`grok-imagine-image-quality` remains available as a quality-oriented alternative. Older image-model aliases may continue to resolve through xAI-managed redirects.
+xAI [redirects the retired slugs](https://docs.grok.com/developers/migration/imagine-image-quality-nov-2) `grok-imagine-image-quality` and `grok-imagine-image-pro` to `grok-imagine-image-2.0` at `low` quality, even for edits.
 
 Example configuration for image generation:
 
