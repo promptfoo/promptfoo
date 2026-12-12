@@ -1,6 +1,7 @@
 import logger from '../logger';
 import { resolveConfiguredApiKey } from './credentials';
 import { OpenAiChatCompletionProvider } from './openai/chat';
+import { prepareOpenAiReasoning } from './openai/prepare';
 import { getOpenAICompletionTokenDetails } from './openai/util';
 import { serializeProvider } from './serialization';
 import { clampCachedTokens } from './shared';
@@ -50,11 +51,7 @@ type MiniMaxProviderOptions = Omit<ProviderOptions, 'config'> & {
 export const MINIMAX_CHAT_MODELS: MiniMaxModel[] = [
   {
     id: 'MiniMax-M4',
-    cost: {
-      input: 0.8 / 1e6,
-      output: 3.1 / 1e6,
-      cache_read: 0.05 / 1e6,
-    },
+    cost: { input: 0.8 / 1e6, output: 3.1 / 1e6, cache_read: 0.05 / 1e6 },
   },
   {
     id: 'MiniMax-M3.1-Flash',
@@ -225,7 +222,7 @@ class MiniMaxProvider extends OpenAiChatCompletionProvider {
     if (effort == null) {
       delete body.reasoning_effort;
     } else {
-      body.reasoning_effort = this.renderReasoningEffort(effort, context);
+      body.reasoning_effort = prepareOpenAiReasoning({ effort }, context?.vars)?.effort;
     }
 
     // The wire model can differ from the provider ID after a prompt override.

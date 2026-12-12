@@ -474,10 +474,6 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
     });
   }
 
-  protected renderReasoningEffort<T>(value: T, context?: CallApiContextParams) {
-    return renderVarsInObject(value, context?.vars ?? {});
-  }
-
   async getOpenAiBody(
     prompt: string,
     context?: CallApiContextParams,
@@ -549,7 +545,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       : undefined;
     if (translateShorthand && isReasoningModel) {
       const reasoning = getShorthandReasoning(this.config, promptConfig, (value) =>
-        this.renderReasoningEffort(value, context),
+        renderVarsInObject(value, context?.vars ?? {}),
       );
       delete overrides.reasoning;
       if (reasoning?.effort) {
@@ -562,7 +558,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       config.reasoning_effort &&
       (isReasoningModel || capabilityModelName.includes('gpt-oss'))
     ) {
-      overrides.reasoning_effort = this.renderReasoningEffort(config.reasoning_effort, context);
+      overrides.reasoning_effort = renderVarsInObject(config.reasoning_effort, context?.vars ?? {});
     }
     if (!translateShorthand && config.reasoning && isOSeriesModel) {
       overrides.reasoning = prepareOpenAiReasoning(config.reasoning, context?.vars);
@@ -659,7 +655,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
     const gpt6Effort =
       isGPT6Model && !isOpenRouterGpt6
         ? getGpt6ChatReasoningEffort(this.config, context?.prompt?.config, (value) =>
-            this.renderReasoningEffort(value, context),
+            renderVarsInObject(value, context?.vars ?? {}),
           )
         : undefined;
     if (isGPT6Model) {

@@ -312,24 +312,16 @@ describe('MiniMax requests', () => {
     },
   );
 
-  it('drops the M3 priority tier when a prompt selects M4', async () => {
-    reply({ prompt_tokens: 100, completion_tokens: 20, cached_tokens: 20 });
-    const provider = await load(minimax, { service_tier: 'priority', reasoning_effort: 'high' });
-    const result = await provider.callApi('hello', context({ passthrough: { model: m4 } }));
+  it.each([
+    [minimax, m4, undefined, 0.000205],
+    ['minimax:' + flash, 'MiniMax-M3', 'priority', 0.0001206],
+  ] as const)('uses the tier and rates for %s overridden to %s', async (id, model, tier, cost) => {
+    const provider = await load(id, { service_tier: 'priority', reasoning_effort: 'high' });
+    const result = await provider.callApi('hello', context({ passthrough: { model } }));
     const body = await sent().json();
-    expect(body).toMatchObject({ model: m4, reasoning_effort: 'high' });
-    expect(body).not.toHaveProperty('service_tier');
-    expect(result.cost).toBeCloseTo(0.000127, 12);
-  });
-
-  it('retains priority for an M3 prompt on a Flash provider', async () => {
-    const provider = await load('minimax:' + flash, { service_tier: 'priority' });
-    const result = await provider.callApi(
-      'hello',
-      context({ passthrough: { model: 'MiniMax-M3' } }),
-    );
-    expect(await sent().json()).toMatchObject({ model: 'MiniMax-M3', service_tier: 'priority' });
-    expect(result.cost).toBeCloseTo(0.0001206, 12);
+    expect(body).toMatchObject({ model, reasoning_effort: 'high' });
+    expect(body.service_tier).toBe(tier);
+    expect(result.cost).toBeCloseTo(cost, 12);
   });
 
   it('sends rendered effort to Flash and prices the cached fraction of a response', async () => {
