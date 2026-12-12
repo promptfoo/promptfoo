@@ -44,6 +44,7 @@
     ".claude-plugin/marketplace.json",
     "plugins/promptfoo",
     "dist",
+    "THIRD_PARTY_NOTICES",
     "!dist/test",
     "!dist/src/__mocks__",
     "!dist/**/*.map",
