@@ -28,6 +28,7 @@ import {
 } from '../../src/providers/openai/routing';
 import { RETIRED_OPENAI_MODEL_IDS } from '../../src/providers/openai/util';
 import { getProviderFactories, mergeProviderEnv } from '../../src/providers/registry';
+import { TransformersTextClassificationProvider } from '../../src/providers/transformers';
 import { XAIResponsesProvider } from '../../src/providers/xai/responses';
 import { XAITextProvider } from '../../src/providers/xai/text';
 import { createResponseMessage } from '../factories/literalFixtures';
@@ -1857,3 +1858,19 @@ describe('OpenAI text API routing', () => {
     },
   );
 });
+
+vi.mock('../../src/providers/transformersAvailability', () => ({
+  loadTransformers: async () => ({}),
+}));
+it.each(['transformers', 'transformers.js'])(
+  'routes %s:text-classification to the local classifier',
+  async (prefix) => {
+    const provider = await loadApiProvider(`${prefix}:text-classification:org/model`, {
+      options: { id: 'local-grader', config: { dtype: 'q8', localFilesOnly: true } },
+    });
+    expect(provider).toBeInstanceOf(TransformersTextClassificationProvider);
+    expect(provider.id()).toBe('local-grader');
+    expect(provider).toHaveProperty('modelName', 'org/model');
+    expect(provider).toHaveProperty('config', { dtype: 'q8', localFilesOnly: true });
+  },
+);
