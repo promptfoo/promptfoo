@@ -141,7 +141,7 @@ export function parsePromptScriptPath(filePath: string) {
 
 function splitScriptReference(reference: string, extensions: readonly string[]) {
   const separator = reference.lastIndexOf(':');
-  if (separator > 1) {
+  if (separator > 1 && path.basename(reference).includes(':')) {
     // Colons can be part of a POSIX path. Split only after a supported script extension.
     const filePath = reference.slice(0, separator);
     if (
