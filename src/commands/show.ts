@@ -8,6 +8,9 @@ import type { Command } from 'commander';
 
 type MatchedPrompt = NonNullable<Awaited<ReturnType<typeof getPromptFromHash>>>;
 
+// Keep eval IDs on one line for copying into `promptfoo show eval`.
+const evalColumnWidths = { 'Eval ID': 32 };
+
 function formatMetrics(metrics: MatchedPrompt['evals'][number]['metrics']) {
   const rawScore = metrics?.score?.toFixed(2) || '-';
   const passRate =
@@ -49,14 +52,14 @@ function showPrompt(id: string, prompt: MatchedPrompt | undefined) {
 
   logger.info(`This prompt is used in the following evals:`);
   const table = [];
-  for (const evl of prompt.evals.sort((a, b) => b.id.localeCompare(a.id)).slice(0, 10)) {
+  for (const evl of prompt.evals.slice(0, 10)) {
     table.push({
-      'Eval ID': evl.id.slice(0, 6),
+      'Eval ID': evl.id,
       'Dataset ID': evl.datasetId.slice(0, 6),
       ...formatMetrics(evl.metrics),
     });
   }
-  logger.info(wrapTable(table) as string);
+  logger.info(wrapTable(table, evalColumnWidths) as string);
   printBorder();
   printResourceHint('eval');
   printResourceHint('dataset');
@@ -126,15 +129,12 @@ function showDataset(id: string, dataset: Awaited<ReturnType<typeof getDatasetFr
   printBorder();
 
   logger.info(`This dataset is used in the following evals:`);
-  const table = dataset.prompts
-    .sort((a, b) => b.evalId.localeCompare(a.evalId))
-    .slice(0, 10)
-    .map((prompt) => ({
-      'Eval ID': prompt.evalId.slice(0, 6),
-      'Prompt ID': prompt.id.slice(0, 6),
-      ...formatMetrics(prompt.prompt.metrics),
-    }));
-  logger.info(wrapTable(table) as string);
+  const table = dataset.prompts.slice(0, 10).map((prompt) => ({
+    'Eval ID': prompt.evalId,
+    'Prompt ID': prompt.id.slice(0, 6),
+    ...formatMetrics(prompt.prompt.metrics),
+  }));
+  logger.info(wrapTable(table, evalColumnWidths) as string);
   printBorder();
   printResourceHint('prompt');
   printResourceHint('eval');

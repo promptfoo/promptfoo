@@ -56,9 +56,15 @@ export function wrapTable(
   }
   const head = Object.keys(rows[0]);
 
-  // Calculate widths based on content and terminal width
+  const widths = head.map((column) => columnWidths?.[column] || 0);
+  const remaining = TERMINAL_MAX_WIDTH - widths.reduce((sum, width) => sum + width, 0);
+  const flexible = widths.filter((width) => !width).length;
+  // Leave room for a character and padding even on a narrow terminal.
   const defaultWidth = Math.floor(TERMINAL_MAX_WIDTH / head.length);
-  const colWidths = head.map((column) => columnWidths?.[column] || defaultWidth);
+  const share = flexible
+    ? Math.max(3, Math.min(defaultWidth, Math.floor(remaining / flexible)))
+    : 0;
+  const colWidths = widths.map((width) => width || share);
 
   const table = new Table({
     head,

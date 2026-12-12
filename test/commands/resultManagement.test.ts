@@ -270,3 +270,13 @@ it('reports a failed deletion and leaves the run readable', async () => {
     await db.run('DROP TRIGGER fail_delete');
   }
 });
+
+it.each(['prompt', 'dataset'])('lists copyable eval IDs newest first for %s', async (kind) => {
+  const older = 'eval-zzz-2026-01-01T00:00:00';
+  const newer = 'eval-aaa-2026-01-02T00:00:00';
+  await save(older, 'Oslo', 1, kind === 'prompt' ? 'Better' : 'Earlier');
+  await save(newer, 'Oslo', 2, 'Better');
+  const output = (await ok('show', kind, kind === 'prompt' ? better : oslo)).stdout;
+  expect(output).toContain(newer);
+  expect(output.indexOf(older)).toBeGreaterThan(output.indexOf(newer));
+});
