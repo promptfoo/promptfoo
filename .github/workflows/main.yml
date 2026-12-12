@@ -147,14 +147,18 @@ jobs:
         env:
           PROMPTFOO_IGNORE_UNHANDLED_TEST_ERRORS: 'true'
         run: npm run test${{ matrix.shard && format(' -- --shard={0}/3', matrix.shard) || '' }}${{ runner.os == 'Linux' && matrix.node == '22.22' && !matrix.shard && ' -- --coverage' || '' }}${{ startsWith(matrix.os, 'windows-') && ' --exclude=test/release-artifact.test.ts --exclude=test/examples/integrationCrewai.test.ts --exclude=test/examples/integrationInspectOsworldProvider.test.ts --exclude=test/python/python-subprocess-cancellation.test.ts --exclude=test/python/worker.lifecycle.test.ts' || '' }}
+        # Preserve npm's -- separator on Windows so Vitest receives shards and exclusions.
+        shell: bash
 
       - name: Test process fixtures without parallel workers
+        shell: bash
         # Cold npm and Python processes can miss deadlines when competing
         # with test forks. Run these unchanged suites once per Windows Node version.
         if: startsWith(matrix.os, 'windows-') && matrix.shard == 1
         run: npm run test -- test/release-artifact.test.ts test/examples/integrationCrewai.test.ts test/examples/integrationInspectOsworldProvider.test.ts test/python/python-subprocess-cancellation.test.ts test/python/worker.lifecycle.test.ts --maxWorkers=1
 
       - name: Test real filesystem MCP integration
+        shell: bash
         # Linux runs this in the integration job. Also cover Windows Node 24 on
         # PRs and main, plus the existing macOS Node 24 main lane.
         if: matrix.node == '24.x' && ((runner.os == 'Windows' && matrix.shard == 1) || runner.os == 'macOS')
