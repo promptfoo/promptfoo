@@ -23,7 +23,7 @@ providers:
   - id: meta:muse-ember-1.1
 ```
 
-`meta:<model>` defaults to the [Responses API](#responses-api) — Meta's full-feature surface and the one its docs recommend. Use `meta:chat:<model>` for the OpenAI-compatible chat completions endpoint, or `meta:messages:<model>` for the Anthropic-compatible [Messages API](#messages-api).
+`meta:<model>` uses the [Responses API](#responses-api) by default. Use `meta:chat:<model>` for the OpenAI-compatible chat completions endpoint, or `meta:messages:<model>` for the Anthropic-compatible [Messages API](#messages-api).
 
 ## Available Models
 
@@ -51,7 +51,7 @@ providers:
 
 The provider accepts compatible [OpenAI provider](/docs/providers/openai/) options. Notable behavior:
 
-- `reasoning_effort` — `minimal`, `low`, `medium`, `high`, or `xhigh`. Muse Ember 1.1 defaults to `max`. Check [Meta’s reasoning guide](https://dev.meta.ai/docs/reasoning) for supported levels on each model. Reasoning tokens bill at the output rate and count toward the output cap.
+- `reasoning_effort` — `minimal`, `low`, `medium`, `high`, or `xhigh`. `muse-ember-1.1` and `muse-spark-1.3` also accept `max`. Omit this option to use the [model’s default](https://dev.meta.ai/docs/reasoning). Reasoning tokens bill at the output rate and count toward the output cap.
 - `max_completion_tokens` — caps generation on the chat endpoint (Meta accepts `max_tokens` only as a deprecated alias; if you set it, the provider forwards it as the canonical `max_completion_tokens`). On the [Responses API](#responses-api) the cap is `max_output_tokens`, and the provider maps `max_completion_tokens`/`max_tokens` onto it. When unset, no cap is sent so reasoning can use the full output budget.
 - `temperature` — supported (0–2, API default 1.0). Promptfoo sends its deterministic default of `0` unless you override it.
 - `response_format` — structured output with guaranteed JSON schema matching.

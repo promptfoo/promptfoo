@@ -43,6 +43,10 @@ If you're using the Alibaba Cloud Beijing region console, switch the base URL to
 
 The built-in Alibaba provider implements OpenAI-compatible Chat Completions and text embeddings. The catalog below also lists separate [realtime](https://www.alibabacloud.com/help/en/model-studio/omni), [speech recognition](https://www.alibabacloud.com/help/en/model-studio/qwen-asr-realtime-interaction-process), and [image generation](https://www.alibabacloud.com/help/en/model-studio/qwen-image-generation-and-editing-api-reference) services. Listing a model here does not add those endpoints to this provider. Choose a model supported by your selected endpoint and region.
 
+### Qwen4 35B A3B
+
+Use `alibaba:qwen4-35b-a3b` with a `DASHSCOPE_API_KEY` for the [region serving the model](https://www.qwencloud.com/models/qwen4-35b-a3b). For Singapore, set `config.apiBaseUrl` to `https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode/v1`. Set `config.omitDefaults: true` to let the service choose the token limit and temperature.
+
 ### Qwen 3 Flagship
 
 - `qwen3.8-max` / `qwen3.8-max-0902` - Current flagship with text, image, and video input and a 1M-token context window
@@ -144,10 +148,6 @@ All support 131K context (129,024 in, 8,192 out)
 8K context (6K in, 2K out)
 
 - `qwen1.5-{110b,72b,32b,14b,7b}-chat`
-
-### Qwen4 35B A3B
-
-Use `alibaba:qwen4-35b-a3b` with a `DASHSCOPE_API_KEY` for the [QwenCloud region](https://www.qwencloud.com/models/qwen4-35b-a3b) serving the model. For Singapore, set `config.apiBaseUrl` to `https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode/v1`. Set `config.omitDefaults: true` to let the service choose the reasoning and answer budget.
 
 ### Qwen 3 Open-source Models
 
