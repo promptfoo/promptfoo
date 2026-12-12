@@ -137,3 +137,39 @@ describe('layer', () => {
     },
   );
 });
+
+it('skips a lone no-op but retains transforms on either side of it', async () => {
+  expect(await applyLayer({ steps: ['unicode-normalization'] })).toEqual([]);
+  for (const steps of [
+    ['unicode-normalization', 'base64'],
+    ['base64', 'unicode-normalization'],
+  ]) {
+    expect(await applyLayer({ steps })).toMatchObject([{ vars: { question: 'aGVsbG8=' } }]);
+  }
+});
+
+it('excludes normalization from coding-agent per-turn layers only', async () => {
+  const result = await applyLayer(
+    { steps: ['jailbreak:hydra', 'unicode-normalization', 'audio'] },
+    [
+      {
+        ...seed,
+        metadata: {
+          pluginId: 'coding-agent:secret-file-read',
+          pluginConfig: { excludeStrategies: ['unicode-normalization'] },
+        },
+      },
+      seed,
+    ],
+  );
+  expect(result).toMatchObject([
+    {
+      provider: { config: { _perTurnLayers: ['audio'] } },
+      metadata: { strategyId: 'jailbreak:hydra/audio' },
+    },
+    {
+      provider: { config: { _perTurnLayers: ['unicode-normalization', 'audio'] } },
+      metadata: { strategyId: 'jailbreak:hydra/unicode-normalization/audio' },
+    },
+  ]);
+});

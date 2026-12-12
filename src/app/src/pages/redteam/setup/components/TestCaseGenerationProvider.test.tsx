@@ -402,3 +402,11 @@ describe('preview execution', () => {
     expect(getCallApiMock()).toHaveBeenCalledTimes(2);
   });
 });
+
+it('explains an empty preview without sending anything to the target', async () => {
+  mockCallApiRoutes([{ ...generate, response: { testCases: [], count: 0 } }]);
+  const view = await preview({ target }, { strategy: 'unicode-normalization' });
+  expect(view.result.current.isGenerating).toBe(false);
+  expect(screen.getByRole('alert')).toHaveTextContent('did not modify any generated test cases');
+  expect(requests(execute.path)).toEqual([]);
+});

@@ -4,6 +4,7 @@ import {
   AGENTIC_EXEMPT_PLUGINS,
   AGENTIC_PLUGINS,
   ALL_PLUGINS,
+  CANARY_BREAKING_STRATEGY_IDS,
   CONFIG_REQUIRED_PLUGINS,
   DATASET_EXEMPT_PLUGINS,
   DEFAULT_PLUGINS,
@@ -116,4 +117,8 @@ describe('red team plugin registry', () => {
     expect(new Set(exempt).size).toBe(exempt.length);
     expect([...STRATEGY_EXEMPT_PLUGINS].sort()).toEqual(exempt.sort());
   });
+});
+
+it('excludes Unicode normalization for canary-based plugins', () => {
+  expect(CANARY_BREAKING_STRATEGY_IDS).toContain('unicode-normalization');
 });
