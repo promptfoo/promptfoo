@@ -402,7 +402,7 @@ describe('maybeLoadResponseFormatFromExternalFile', () => {
 
 it('reads JSON output and rejects unsupported output formats', () => {
   expect(readOutput(write('result.json', '{"evalId":"eval-1"}'))).toEqual({ evalId: 'eval-1' });
-  expect(readOutput(write('result-bom.json', '\uFEFF{"evalId":"eval-1"}'))).toEqual({
+  expect(readOutput(write('mixed.JsOn', '\uFEFF{"evalId":"eval-1"}'))).toEqual({
     evalId: 'eval-1',
   });
   expect(() => readOutput(write('result.csv', '{}'))).toThrow(
