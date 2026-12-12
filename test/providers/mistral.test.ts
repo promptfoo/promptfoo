@@ -282,6 +282,54 @@ describe('Mistral chat', () => {
     expect(http).toHaveBeenCalledTimes(2);
   });
 
+  it('preserves retry timing without exporting private response headers', async () => {
+    const provider = await loadApiProvider(chatRoute);
+    http.mockResolvedValueOnce(
+      new Response('busy', {
+        status: 429,
+        statusText: 'Too Many Requests',
+        headers: { 'set-cookie': 'private=fixture', 'retry-after': '3' },
+      }),
+    );
+    const response = await provider.callApi('throttle');
+    expect(response.metadata?.http).toEqual({
+      status: 429,
+      statusText: 'Too Many Requests',
+      headers: { 'retry-after-ms': '3000' },
+    });
+    expect(JSON.stringify(response)).not.toContain('private=fixture');
+  });
+
+  it('observes live quota once and keeps private HTTP headers out of eval results', async () => {
+    const provider = await loadApiProvider(chatRoute);
+    http.mockResolvedValueOnce(
+      Response.json(createChatCompletion('Header test output', 10, 5, 5), {
+        headers: {
+          'set-cookie': 'private=fixture',
+          'x-ratelimit-remaining-tokens-minute': '450000',
+          'x-ratelimit-limit-tokens-minute': '500000',
+          'x-ratelimit-reset-tokens-minute': '30',
+        },
+      }),
+    );
+
+    const observe = vi.fn();
+    const [first, duplicate] = await Promise.all([
+      provider.callApi('Test with headers', undefined, { onResponseHeaders: observe }),
+      provider.callApi('Test with headers', undefined, { onResponseHeaders: observe }),
+    ]);
+    expect(http).toHaveBeenCalledOnce();
+    expect(observe).toHaveBeenCalledTimes(1);
+    expect(observe).toHaveBeenCalledWith(
+      expect.objectContaining({
+        'x-ratelimit-remaining-tokens-minute': '450000',
+      }),
+    );
+    expect(first.metadata?.http).toBeUndefined();
+    expect(duplicate.metadata?.http).toBeUndefined();
+    expect(JSON.stringify(first)).not.toContain('private=fixture');
+  });
+
   it('reads stored usage without request counts after a module reload', async () => {
     const options = { config: { apiKey, apiBaseUrl } };
     const write = vi.spyOn(getCache(), 'set');
@@ -299,6 +347,39 @@ describe('Mistral chat', () => {
     await cache.getCache().set(key, stored);
     expect(await new Reloaded('mistral-tiny', options).callApi(secret)).toEqual({
       ...stored,
+      cached: true,
+      tokenUsage: { ...stored.tokenUsage, cached: 10 },
+    });
+    expect(http).toHaveBeenCalledOnce();
+  });
+
+  it('retains cached choices without replaying or exporting stale headers', async () => {
+    const provider = await loadApiProvider(chatRoute);
+    const write = vi.spyOn(getCache(), 'set');
+    reply(createChatCompletion('fresh'));
+    await provider.callApi(secret);
+
+    const stored = {
+      output: 'Cached output',
+      tokenUsage: { total: 10, prompt: 5, completion: 5 },
+      cost: 0.000005,
+    };
+    const choices = ['cached alternative'];
+    await getCache().set(write.mock.calls[0][0], {
+      ...stored,
+      metadata: {
+        choices,
+        http: { headers: { 'set-cookie': 'fixture=old', 'x-ratelimit-remaining-req-month': '0' } },
+      },
+    });
+    const observe = vi.fn();
+    const result = await provider.callApi(secret, undefined, {
+      onResponseHeaders: observe,
+    });
+    expect(observe).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      ...stored,
+      metadata: { choices },
       cached: true,
       tokenUsage: { ...stored.tokenUsage, cached: 10 },
     });
@@ -359,6 +440,20 @@ describe('Mistral chat', () => {
 });
 
 describe('Mistral embeddings', () => {
+  it('delivers live embedding quota to the observer without persisting HTTP headers', async () => {
+    const provider = await loadApiProvider(embeddingRoute);
+    const headers = {
+      'content-type': 'application/json',
+      'x-ratelimit-remaining-tokens-minute': '12',
+      'set-cookie': 'private=fixture',
+    };
+    http.mockResolvedValueOnce(Response.json(vector(embedding), { headers }));
+    const observe = vi.fn();
+    const result = await provider.callApi('observed', undefined, { onResponseHeaders: observe });
+    expect(observe).toHaveBeenCalledWith(headers);
+    expect(JSON.stringify(result)).not.toContain('private=fixture');
+  });
+
   it('routes Codestral embeddings independently of the provider ID', async () => {
     const route = 'mistral:embedding:codestral-embed';
     const canonical = await loadApiProvider(route);

@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { N8nProvider } from '../../src/providers/n8n';
 import { parseRateLimitHeaders } from '../../src/scheduler/headerParser';
 import { wrapProviderWithRateLimiting } from '../../src/scheduler/providerWrapper';
@@ -134,3 +134,105 @@ it.each([
     });
   },
 );
+
+describe('Mistral format (x-ratelimit-*-minute / x-ratelimit-*-month)', () => {
+  it('should parse Mistral per-minute request rate limit headers', () => {
+    const headers = {
+      'x-ratelimit-remaining-req-minute': '60',
+      'x-ratelimit-limit-req-minute': '120',
+    };
+
+    const result = parseRateLimitHeaders(headers);
+
+    expect(result.remainingRequests).toBe(60);
+    expect(result.limitRequests).toBe(120);
+  });
+
+  it('should parse Mistral per-minute token rate limit headers', () => {
+    const headers = {
+      'x-ratelimit-remaining-tok-minute': '400000',
+      'x-ratelimit-limit-tok-minute': '500000',
+    };
+
+    const result = parseRateLimitHeaders(headers);
+
+    expect(result.remainingTokens).toBe(400000);
+    expect(result.limitTokens).toBe(500000);
+  });
+
+  it('should parse Mistral per-minute reset headers in relative seconds', () => {
+    const headers = {
+      'x-ratelimit-reset-req-minute': '25',
+    };
+
+    const result = parseRateLimitHeaders(headers);
+
+    expect(result.resetAt).toBe(now + 25000);
+  });
+
+  it('should fall back to Mistral token reset when request reset is absent', () => {
+    const headers = {
+      'x-ratelimit-reset-tok-minute': '15',
+    };
+
+    const result = parseRateLimitHeaders(headers);
+
+    expect(result.resetAt).toBe(now + 15000);
+  });
+
+  it('should parse Mistral plural request and token header variants', () => {
+    const headers = {
+      'x-ratelimit-remaining-requests-minute': '80',
+      'x-ratelimit-limit-requests-minute': '100',
+      'x-ratelimit-remaining-tokens-minute': '350000',
+      'x-ratelimit-limit-tokens-minute': '400000',
+      'x-ratelimit-reset-requests-minute': '40',
+    };
+
+    const result = parseRateLimitHeaders(headers);
+
+    expect(result.remainingRequests).toBe(80);
+    expect(result.limitRequests).toBe(100);
+    expect(result.remainingTokens).toBe(350000);
+    expect(result.limitTokens).toBe(400000);
+    expect(result.resetAt).toBe(now + 40000);
+  });
+
+  it('keeps the lowest remaining fraction and its reset together', () => {
+    vi.setSystemTime(1000);
+    const quota = parseRateLimitHeaders({
+      'x-ratelimit-remaining-req-minute': '5',
+      'x-ratelimit-limit-req-minute': '10',
+      'x-ratelimit-remaining-req-month': '6',
+      'x-ratelimit-limit-req-month': '1000000',
+      'x-ratelimit-reset-req-minute': '10s',
+      'x-ratelimit-reset-req-month': '60s',
+    });
+    expect(quota).toMatchObject({ remainingRequests: 6, limitRequests: 1000000, resetAt: 61000 });
+  });
+
+  it('does not associate a monthly remaining count with the minute limit', () => {
+    const quota = parseRateLimitHeaders({
+      'x-ratelimit-remaining-tok-month': '5',
+      'x-ratelimit-limit-tok-minute': '10',
+    });
+    expect(quota.remainingTokens).toBe(5);
+    expect(quota.limitTokens).toBeUndefined();
+  });
+
+  it('should parse Mistral monthly fallback rate limit headers', () => {
+    const headers = {
+      'x-ratelimit-remaining-req-month': '10000',
+      'x-ratelimit-limit-req-month': '50000',
+      'x-ratelimit-remaining-tok-month': '10000000',
+      'x-ratelimit-limit-tok-month': '50000000',
+    };
+
+    const result = parseRateLimitHeaders(headers);
+
+    expect(result.remainingRequests).toBe(10000);
+    expect(result.limitRequests).toBe(50000);
+    expect(result.remainingTokens).toBe(10000000);
+    expect(result.limitTokens).toBe(50000000);
+  });
+});
