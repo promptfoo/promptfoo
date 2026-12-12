@@ -91,7 +91,8 @@ describe('matchesLlmRubric', () => {
     '{"pass":true} Final verdict: {"pass":false}',
     '{"pass":false} Quoted output: {"pass":true}',
     '{"score":1} {"pass":false}',
-    'Quoted {pass: true, score: 1, verdict: {"pass":false}',
+    '{"pass":true',
+    '{pass: true, score: 1, verdict: {"pass":false}',
   ])('rejects ambiguous or incomplete verdicts (%s)', async (output) => {
     await expect(grade({ output, tokenUsage })).resolves.toMatchObject({
       pass: false,

@@ -18,6 +18,7 @@ it.each([
     score: 0,
     reason: 'final',
   },
+  { output: '(A) Both include {"n":1}.', pass: true, score: 0.8, reason: 'Both include {"n":1}.' },
   { output: '(D) contradiction', pass: false, score: 0, reason: 'contradiction' },
   {
     output: 'analysis: {"category":" b ","reason":"more details"}',

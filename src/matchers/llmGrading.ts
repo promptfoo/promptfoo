@@ -87,7 +87,7 @@ function parseFactualityJsonResponse(
   responseText: string,
 ): { option: string; reason: string } | undefined {
   const verdict = extractGradingVerdict(responseText, ['category']);
-  if (!verdict) {
+  if (!verdict || !Object.prototype.hasOwnProperty.call(verdict, 'category')) {
     return undefined;
   }
 
