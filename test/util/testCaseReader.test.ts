@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import cliState from '../../src/cliState';
+import * as esm from '../../src/esm';
 import { fetchCsvFromGoogleSheet } from '../../src/googleSheets';
 import { fetchHuggingFaceDataset } from '../../src/integrations/huggingfaceDatasets';
 import logger from '../../src/logger';
@@ -15,6 +16,7 @@ import {
   readTest,
   readTestConfigs,
   readTests,
+  resolveTestsWatchPaths,
 } from '../../src/util/testCaseReader';
 import { evaluateSuite, toPrompt } from '../evaluator/helpers';
 import { createMockProvider } from '../factories/provider';
@@ -164,18 +166,94 @@ describe('local tabular test files', () => {
     });
   });
 
-  it.each(['test.xlsx', 'legacy.xls'])(
-    'accepts an Excel sheet selector on an array entry %s',
-    async (filename) => {
-      fs.copyFileSync(book, path.join(base, filename));
-      const rows = await readTests([`file://${filename}#Sheet1`], base);
-      expect(rows).toHaveLength(4);
-      expect(rows[1]).toMatchObject({
-        description: 'Row #2',
-        assert: [{ type: 'icontains', value: 'faim' }],
+  it.each([
+    ['test.xlsx', '1'],
+    ['legacy.xls', 'Sheet1'],
+  ])('accepts an Excel sheet selector on an array entry %s#%s', async (filename, selector) => {
+    fs.copyFileSync(book, path.join(base, filename));
+    const rows = await readTests([`file://${filename}#${selector}`], base);
+    expect(rows).toHaveLength(4);
+    expect(rows[1]).toMatchObject({
+      description: 'Row #2',
+      assert: [{ type: 'icontains', value: 'faim' }],
+    });
+  });
+
+  it('expands workbook globs and decodes escaped dates and XML entities in the resulting rows', async () => {
+    const rows = await readTests(
+      'file://xlsx-{date-formats,xml-entities}.xlsx',
+      path.join(__dirname, '../fixtures'),
+    );
+    // #12731 stores 45293 three times. The first date format spells each y as _x0079_.
+    const date = String(new Date(Date.UTC(2024, 0, 2)));
+    expect(rows).toHaveLength(2);
+    expect(rows.map((row) => row.vars)).toEqual(
+      expect.arrayContaining([
+        { escaped_date: date, plain_date: date, number: '45293' },
+        // #10249 left entities escaped in both the header and cell values.
+        { 'q&a': 'Does AT&T <b> work?', expected: `5 > 3 && "quoted" 'ok'` },
+      ]),
+    );
+  });
+
+  it('explains how to install the optional workbook reader', async () => {
+    vi.doMock('read-excel-file/node', () => {
+      throw new Error('unavailable');
+    });
+    onTestFinished(() => vi.doUnmock('read-excel-file/node'));
+    await expect(readTests(book)).rejects.toThrow('npm install read-excel-file');
+  });
+
+  it.each([
+    ['yaml', '- description: file'],
+    ['js', ''],
+    [
+      'py',
+      `def generate_tests(): return [{"description": "file"}]
+def rows(): return [{"description": "rows"}]`,
+    ],
+  ])('loads and watches a .%s file or matching sheet', async (ext, data) => {
+    const sheet = `results.${ext}`;
+    const file = write(`cases.xlsx#${sheet}`, data);
+    const reference = `file://cases.xlsx#${sheet}`;
+    if (ext === 'js') {
+      vi.spyOn(esm, 'importModule').mockImplementation(async (filename, description = 'file') => {
+        expect(filename).toBe(file);
+        return [{ description }];
       });
-    },
-  );
+    }
+    expect(await readTests(reference, base)).toMatchObject([{ description: 'file' }]);
+    expect(resolveTestsWatchPaths(reference, base)).toEqual([file]);
+
+    const workbook = path.join(base, 'cases.xlsx');
+    fs.copyFileSync(book, workbook);
+    for (const tests of [reference, [reference], [{ path: reference }]]) {
+      await expect(readTests(tests, base)).rejects.toThrow(`Sheet "${sheet}" not found`);
+      expect(resolveTestsWatchPaths(tests, base)).toEqual([workbook]);
+    }
+    if (ext !== 'yaml') {
+      const named = `${reference}:rows`;
+      for (const tests of [named, [{ path: named }]]) {
+        expect(await readTests(tests, base)).toMatchObject([{ description: 'rows' }]);
+        expect(resolveTestsWatchPaths(tests, base)).toEqual([file]);
+      }
+    }
+  });
+
+  it('prefers a workbook over an exact YAML file and both over a glob match', async () => {
+    const name = 'cases-{a,b}.xlsx#checks{a,b}.yaml';
+    const reference = `file://${name}`;
+    for (const filename of ['cases-a.xlsx#checksa.yaml', name]) {
+      const file = write(filename, `- description: "${filename}"`);
+      expect(await readTests(reference, base)).toMatchObject([{ description: filename }]);
+      expect(resolveTestsWatchPaths(reference, base)).toEqual([file]);
+    }
+
+    const workbook = path.join(base, 'cases-{a,b}.xlsx');
+    fs.copyFileSync(book, workbook);
+    await expect(readTests(reference, base)).rejects.toThrow('Sheet "checks{a,b}.yaml" not found');
+    expect(resolveTestsWatchPaths(reference, base)).toEqual([workbook]);
+  });
 
   it('passes a dotted sheet name through the array loader intact', async () => {
     await expect(readTests([`file://${book}#2.9`])).rejects.toThrow('Sheet "2.9" not found');
@@ -199,6 +277,14 @@ describe('structured test files', () => {
     await expect(readTests('one.json', base)).resolves.toEqual([
       { ...unnamed, description: 'Row #1' },
     ]);
+  });
+
+  it('rejects invalid CSV bytes and preserves valid UTF-8 text with a BOM', async () => {
+    const file = write('encoding.csv', '\uFEFFquestion\n서울');
+    await expect(readTests(file)).resolves.toMatchObject([{ vars: { question: '서울' } }]);
+    fs.writeFileSync(file, Buffer.from([0x71, 0x0a, 0xe9]));
+    await expect(readTests(file)).rejects.toThrow('is not valid UTF-8');
+    await expect(readTests([file])).rejects.toThrow('is not valid UTF-8');
   });
 
   it.each(['json', 'jsonl'])(

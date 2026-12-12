@@ -411,7 +411,8 @@ export const handleToolCallF1 = ({
   const intersection = [...expected].filter((t) => actual.has(t)).length;
   const precision = actual.size > 0 ? intersection / actual.size : 0;
   const recall = expected.size > 0 ? intersection / expected.size : 0;
-  const f1 = precision + recall > 0 ? (2 * precision * recall) / (precision + recall) : 0;
+  // Use counts directly to avoid intermediate rounding at the pass/fail threshold.
+  const f1 = (2 * intersection) / (actual.size + expected.size);
 
   const threshold = assertion.threshold ?? 1.0;
   const pass = f1 >= threshold !== inverse;

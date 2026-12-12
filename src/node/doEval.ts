@@ -576,13 +576,6 @@ async function doEvalWithEnv(
         isCliInvocation,
       );
     }
-    if (resumeEval) {
-      cliState.resume = true;
-      if (retryErrorResultIds) {
-        cliState.retryMode = true;
-        cliState._retryErrorResultIds = retryErrorResultIds;
-      }
-    }
 
     // Phase 2: Load environment from config files if not already set via CLI
     if ((!cmdObj.envPath || cmdObj.envPath.length === 0) && commandLineOptions?.envPath) {
@@ -872,6 +865,7 @@ async function doEvalWithEnv(
     const runtimeOptions: EvalRuntimeOptions = {
       ...options,
       ...(providerFilter ? { providerFilter } : {}),
+      providerSelectorMode: 'runtime-first',
     };
 
     if (!resumeEval && config.metadata && 'generationAccounting' in config.metadata) {
@@ -957,6 +951,11 @@ async function doEvalWithEnv(
 
     // Run the evaluation!!!!!!
     let ret;
+    if (resumeEval) {
+      cliState.resume = true;
+      cliState.retryMode = Boolean(retryErrorResultIds);
+      cliState._retryErrorResultIds = retryErrorResultIds;
+    }
     try {
       if (resumeRaw && !evalRecord.useOldResults()) {
         // Older evals lack this counter. Recover it without recalculating other metrics.
@@ -997,17 +996,16 @@ async function doEvalWithEnv(
           await recalculatePromptMetrics(ret);
         } catch (cleanupError) {
           logger.warn('Could not finish retry cleanup', { error: cleanupError });
-        } finally {
-          delete cliState._retryErrorResultIds;
-          cliState.retryMode = false;
         }
       }
     } finally {
       cleanupHandler(); // Always cleanup, even if evaluate() throws
+      if (resumeEval) {
+        delete cliState._retryErrorResultIds;
+        cliState.retryMode = false;
+        cliState.resume = false;
+      }
     }
-
-    // Clear resume flag after run completes
-    cliState.resume = false;
 
     // If paused, print minimal guidance and skip the rest of the reporting
     if (paused && cmdObj.write !== false) {

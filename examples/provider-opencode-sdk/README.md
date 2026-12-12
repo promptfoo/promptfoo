@@ -11,14 +11,14 @@ cd provider-opencode-sdk
 
 ### 1. Install OpenCode CLI
 
-```bash
-curl -fsSL https://opencode.ai/install | bash
-```
+If you run a local server, [install the OpenCode CLI](https://opencode.ai/docs/) and make it available on `PATH`.
 
 ### 2. Install OpenCode SDK
 
+Before installing, [configure the npm launcher override](https://www.promptfoo.dev/docs/providers/opencode-sdk/#installation) to avoid the vulnerable Windows dependency pinned by SDK 1.19.6.
+
 ```bash
-npm install @opencode-ai/sdk
+npm install promptfoo @opencode-ai/sdk@^1.19.6
 ```
 
 Configure provider credentials in your shell or `.env`. For example:
@@ -29,7 +29,7 @@ export OPENAI_API_KEY=your_api_key_here
 
 If promptfoo starts the OpenCode server for you, you can also set `config.apiKey` together with `config.provider_id`. If you use `baseUrl`, the target OpenCode server must already be authenticated.
 
-If you are validating changes inside this repository, use `npm run local -- eval ...` from the repo root. If you initialized an example with `npx promptfoo@latest init --example provider-opencode-sdk`, run `npx promptfoo@latest eval -c promptfooconfig.yaml --no-cache` from the example directory.
+If you are validating changes inside this repository, use `npm run local -- eval ...` from the repo root. If you initialized an example with `npx promptfoo@latest init --example provider-opencode-sdk`, run `npx --no-install promptfoo eval -c promptfooconfig.yaml --no-cache` from the example directory.
 
 The shipped examples use OpenAI for reproducible QA, but the provider itself is not OpenAI-specific. OpenCode can route to Anthropic, Google, Ollama, LM Studio, and other providers configured in OpenCode.
 
@@ -45,7 +45,7 @@ Chat-only usage in a temporary directory with no filesystem tools.
 
 ```bash
 cd basic
-npx promptfoo@latest eval -c promptfooconfig.yaml --no-cache
+npx --no-install promptfoo eval -c promptfooconfig.yaml --no-cache
 ```
 
 ### Working Directory
@@ -58,7 +58,7 @@ Read-only filesystem access with `working_dir`, using the default `read`, `grep`
 
 ```bash
 cd working-dir
-npx promptfoo@latest eval -c promptfooconfig.yaml --no-cache
+npx --no-install promptfoo eval -c promptfooconfig.yaml --no-cache
 ```
 
 ### Structured Output
@@ -71,7 +71,7 @@ Provider-enforced JSON Schema output using the OpenCode `format` request option.
 
 ```bash
 cd structured-output
-npx promptfoo@latest eval -c promptfooconfig.yaml --no-cache
+npx --no-install promptfoo eval -c promptfooconfig.yaml --no-cache
 ```
 
 ### Permissions
@@ -84,7 +84,7 @@ Session-level permission rules mixing simple and pattern-based entries. Promptfo
 
 ```bash
 cd permissions
-npx promptfoo@latest eval -c promptfooconfig.yaml --no-cache
+npx --no-install promptfoo eval -c promptfooconfig.yaml --no-cache
 ```
 
 ## Provider Configuration

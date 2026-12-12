@@ -3,7 +3,7 @@ import os from 'os';
 import path from 'path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { winstonLogger } from '../../src/logger';
+import logger, { winstonLogger } from '../../src/logger';
 import { RubyProvider } from '../../src/providers/rubyCompletion';
 import * as ruby from '../../src/ruby/rubyUtils';
 import * as fileReference from '../../src/util/fileReference';
@@ -31,8 +31,16 @@ describe('RubyProvider', () => {
   it('invokes the selected class method with resolved config and sanitized context after caching the default function', async () => {
     const options = {
       id: 'my-chat',
-      config: { basePath: directory, model: 'file://model.txt', rubyExecutable: 'custom-ruby' },
+      config: {
+        basePath: directory,
+        opaque: 'fake-config-marker',
+        model: 'file://model.txt',
+        rubyExecutable: 'custom-ruby',
+      },
     };
+    const logs = (['debug', 'info', 'warn', 'error'] as const).map((level) =>
+      vi.spyOn(logger, level),
+    );
     const defaultChat = new RubyProvider('file://chat.rb', options);
     const named = new RubyProvider('file://chat.rb:Chat.reply', options);
     const prompt = { raw: 'hello', label: 'conversation' };
@@ -57,6 +65,9 @@ describe('RubyProvider', () => {
     await defaultChat.callApi('hello', context);
     expect(runRuby.mock.calls[0][1]).toBe('call_api');
     expect(await named.callApi('hello', context)).toEqual({ output: 'named', cached: false });
+    for (const log of logs) {
+      expect(JSON.stringify(log.mock.calls)).not.toContain('fake-config-marker');
+    }
     const processed = { ...options, config: { ...options.config, model: 'chat-v2' } };
     expect(runRuby).toHaveBeenLastCalledWith(
       path.join(directory, 'chat.rb'),
