@@ -268,6 +268,8 @@ export async function matchesContextRecall(
   };
 }
 
+const LIST_MARKER_PREFIX = /^\s*(?:[-*\u2022\u2013\u2014]|\(?\d+[.)]|\(?[a-zA-Z][.)])\s+/;
+
 export async function matchesContextRelevance(
   question: string,
   context: string | string[],
@@ -327,24 +329,45 @@ export async function matchesContextRelevance(
   // would score 1/N instead of 1.0).
   const insufficientInformation = resp.output.includes(CONTEXT_RELEVANCE_BAD);
   const segmentRelevant = contextIsPreSegmented ? splitIntoSentences : splitTextIntoSentences;
-  const segments = insufficientInformation ? [] : segmentRelevant(resp.output);
+  const normalizeForComparison = (value: string) => value.toLowerCase().replace(/\s+/g, ' ').trim();
+  const contextNormalized = normalizeForComparison(contextString);
+  // Some graders echo the rubric's cue before their verbatim extractions. Remove
+  // that cue before choosing line or sentence mode, preserving a quoted source cue.
+  const graderOutput = resp.output.replace(/^\s*candidate sentences:[ \t]*(?:\r?\n)?/i, (cue) =>
+    contextNormalized.includes(normalizeForComparison(cue)) ? cue : '',
+  );
+  const segments = insufficientInformation ? [] : segmentRelevant(graderOutput);
 
   // Only count segments whose sentences are quoted from the context. A grader line can
   // join nonadjacent sentences from a chunk, but still counts as one selected unit.
   // Dedupe on normalized text so reformatted repeats count once.
-  const normalizeForComparison = (value: string) => value.toLowerCase().replace(/\s+/g, ' ').trim();
-  const contextNormalized = normalizeForComparison(contextString);
   const quotedSegments = new Map<string, string>();
+  const normalizedUnits = contextUnits.map(normalizeForComparison);
+  const labeledQuotes = new Set<string>();
   for (const segment of segments) {
-    // A list marker needs following whitespace; otherwise preserve numbers like 1.2 and -5.
-    const key = normalizeForComparison(segment.replace(/^\s*(?:\d+[.)]|[-*])\s+/, ''));
-    const sentences = splitTextIntoSentences(key);
-    if (
-      sentences.length > 0 &&
-      sentences.every((sentence) => contextNormalized.includes(sentence)) &&
-      !quotedSegments.has(key)
-    ) {
+    const normalized = normalizeForComparison(segment);
+    const quote = normalized.replace(LIST_MARKER_PREFIX, '');
+    const sentences = splitTextIntoSentences(quote);
+    if (!sentences.length || !sentences.every((sentence) => contextNormalized.includes(sentence))) {
+      continue;
+    }
+    // Match labels at a word boundary, including inside a multi-sentence chunk.
+    const label = normalized.slice(0, normalized.length - quote.length);
+    const key =
+      label && normalizedUnits.some((unit) => (' ' + unit).includes(' ' + label + sentences[0]))
+        ? normalized
+        : quote;
+    if (key !== quote) {
+      labeledQuotes.add(quote);
+    }
+    if (!quotedSegments.has(key)) {
       quotedSegments.set(key, segment);
+    }
+  }
+  // A bare repeat of a labeled selection is not another source unit.
+  for (const quote of labeledQuotes) {
+    if (!normalizedUnits.includes(quote)) {
+      quotedSegments.delete(quote);
     }
   }
   const relevantSentences = [...quotedSegments.values()];
@@ -352,7 +375,8 @@ export async function matchesContextRelevance(
   // Nonempty output that quotes nothing from the context (a refusal, an apology, an
   // out-of-format explanation) is a malformed grading attempt, not a low-relevance verdict.
   // Tag it as a grader error so inverse assertions cannot turn it into a spurious pass.
-  const graderError = segments.length > 0 && relevantSentences.length === 0;
+  const graderError =
+    !insufficientInformation && resp.output.trim().length > 0 && relevantSentences.length === 0;
 
   if (graderError) {
     return {
@@ -369,8 +393,17 @@ export async function matchesContextRelevance(
     };
   }
 
-  // Cap at the total so the score never exceeds 1.
-  const numerator = Math.min(relevantSentences.length, totalContextUnits);
+  // Keep every extraction as evidence, but count a uniquely identified source unit only once.
+  // A quote spanning multiple lines can still be valid without fitting inside one unit.
+  const selections = new Set<string>();
+  for (const key of quotedSegments.keys()) {
+    const sentences = splitTextIntoSentences(key);
+    const matches = normalizedUnits.filter((unit) =>
+      sentences.every((sentence) => unit.includes(sentence)),
+    );
+    selections.add(matches.length === 1 ? matches[0] : key);
+  }
+  const numerator = Math.min(selections.size, totalContextUnits);
 
   // RAGAS CONTEXT RELEVANCE FORMULA: relevant units / total context units
   const score = totalContextUnits > 0 ? numerator / totalContextUnits : 0;

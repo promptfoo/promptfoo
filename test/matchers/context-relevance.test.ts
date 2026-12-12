@@ -102,6 +102,46 @@ describe('matchesContextRelevance', () => {
     expect(result.metadata?.graderError).not.toBe(true);
   });
 
+  it.each(['candidate sentences: ', 'Candidate sentences:\n'])(
+    'removes a grader cue before segmenting prose (%j)',
+    async (cue) => {
+      const result = await grade(
+        'Alpha is first. Beta is second. Gamma is third.',
+        cue + 'Alpha is first. Beta is second.',
+      );
+      expect(result.metadata?.totalContextUnits).toBe(3);
+      expect(result.score).toBeCloseTo(2 / 3);
+    },
+  );
+  it.each([
+    { source: ['1. Alpha.', '2. Beta.'], output: '1. Alpha.\nAlpha.', count: 1 },
+    { source: ['1. Alpha.', '2. Beta.'], output: 'Alpha.\n1. Alpha.', count: 1 },
+    { source: ['Intro. A) Ready.', 'Intro. B) Ready.'], output: 'A) Ready.\nB) Ready.', count: 2 },
+    { source: ['11. Alpha.', 'Other.'], output: '11. Alpha.\n1. Alpha.', count: 1 },
+    { source: ['(1) Ready.', 'Ready.'], output: '(1) Ready.\nReady.', count: 2 },
+    { source: ['(1) Ready.', '(2) Ready.'], output: '(1) Ready.\n(2) Ready.', count: 2 },
+    {
+      source: ['A) First. Extra A. Last.', 'B) First. Extra B. Last.'],
+      output: 'A) First. Last.\nB) First. Last.',
+      count: 2,
+    },
+    {
+      source: ['Candidate  sentences: ready.', 'Ready.'],
+      output: 'Candidate sentences: ready.\nReady.',
+      count: 2,
+    },
+    { source: ['Alpha.', 'Beta.'], output: '(1) Alpha.', count: 1 },
+  ])('counts source units for $output', async ({ source, output, count }) => {
+    const result = await grade(source, output);
+    expect(result.metadata?.relevantSentenceCount).toBe(count);
+  });
+  it('rejects an empty cue and excludes bare list markers from the numerator', async () => {
+    const source = 'Paris is the capital of France. Berlin is the capital of Germany.';
+    expect((await grade(source, 'Candidate sentences:', 0)).metadata?.graderError).toBe(true);
+    expect(
+      (await grade(source, 'A. Paris is the capital of France.')).metadata?.extractedSentences,
+    ).toEqual(['Paris is the capital of France.']);
+  });
   it('preserves distinct decimals and signed numbers when removing list markers', async () => {
     const facts = ['1.2 is the value.', '2.2 is the value.', '-5 is the value.', '5 is the value.'];
     for (const context of [facts.join(' '), facts.join('\n'), facts]) {
@@ -110,6 +150,24 @@ describe('matchesContextRelevance', () => {
         metadata: { relevantSentenceCount: 4, extractedSentences: facts },
       });
     }
+  });
+
+  it.each([
+    {
+      source: ['Alpha is first. Beta is second.', 'Gamma is third.'],
+      output: 'Alpha is first.\nBeta is second.',
+    },
+    { source: ['Alpha is first.', 'Gamma is third.'], output: 'Alpha is first.\nAlpha is first' },
+  ])('counts multiple extracts of a unique unit once ($output)', async ({ source, output }) => {
+    expect(await grade(source, output, 0.75)).toMatchObject({
+      pass: false,
+      score: 0.5,
+      metadata: { relevantSentenceCount: 1, extractedSentences: output.split('\n') },
+    });
+  });
+  it('preserves operators when checking membership', async () => {
+    expect((await grade(['a != b', 'c == d'], 'a == b')).metadata?.graderError).toBe(true);
+    expect((await grade(['**', '//'], '**')).score).toBe(0.5);
   });
 
   it('caps the score when one chunk yields two distinct quotes', async () => {
