@@ -998,6 +998,22 @@ describe('rate-limit backoff observations', () => {
 });
 
 describe('fetchWithProxy transient retries', () => {
+  it.each(['options', 'request'])('cancels backoff via the %s signal', async (source) => {
+    const caller = new AbortController();
+    transport.mockResolvedValueOnce(
+      new Response(null, { status: 503, statusText: 'Service Unavailable' }),
+    );
+    setTimeout(() => caller.abort(), 50);
+    const pending =
+      source === 'options'
+        ? fetchWithProxy(endpoint, { signal: caller.signal })
+        : fetchWithProxy(new Request(endpoint, { signal: caller.signal }));
+
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(Date.now() - start).toBe(50);
+    expect(dispatchTimes).toEqual([0]);
+  });
+
   it.each([
     [502, 'BAD Gateway', 524, 'Unknown Error'],
     [503, 'service UNAVAILABLE', 500, 'Internal Server Error'],

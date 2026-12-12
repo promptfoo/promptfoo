@@ -175,7 +175,7 @@ assert:
 
 ### Contains-JSON
 
-The `contains-json` assertion checks if the LLM output contains a valid JSON structure.
+The `contains-json` assertion checks if the LLM output contains a valid JSON structure. Text in braces that isn't valid JSON, such as a `{name}` placeholder, a code block or an object with unquoted keys, doesn't count.
 
 Example:
 
@@ -256,7 +256,7 @@ The assertion uses multiple indicators to detect HTML:
 - HTML comments (e.g., `<!-- comment -->`)
 - DOCTYPE declarations
 
-This assertion requires at least two HTML indicators to avoid false positives from text like "a < b" or email addresses.
+This assertion requires at least two HTML indicators to avoid false positives from text like "a < b" or email addresses. A common tag name such as `a` or `p` only counts as a tag when it is followed by whitespace, `/`, `>` or the end of the output, so code like `if (b<a) { return c>d; }` or `Map<Input, Output>` is not treated as HTML.
 
 ### Is-Html
 
@@ -658,7 +658,7 @@ tests:
 
 The `tool-call-f1` assertion compares the set of called tool names with an expected set using the [F1 score](https://en.wikipedia.org/wiki/F-score).
 
-`not-tool-call-f1` fails when the F1 score equals or exceeds the threshold.
+`not-tool-call-f1` fails when the F1 score equals or exceeds the threshold. For example, calling all three expected tools plus two others scores `6/8 = 0.75`. At a threshold of `0.75`, `tool-call-f1` passes and `not-tool-call-f1` fails.
 
 This assertion supports OpenAI Chat Completions tool calls, OpenAI Responses `function_call` items, Anthropic tool-use blocks, and Google/Vertex function calls. It accepts supported objects and arrays directly or as JSON strings, including newline-separated JSON calls mixed with text.
 
@@ -1140,7 +1140,7 @@ assert:
 The `trace-span-count` assertion counts the number of spans in a trace that match a given pattern and checks if the count is within specified bounds. This is useful for validating that expected operations occurred in your LLM application.
 
 :::note
-Trace assertions require tracing to be enabled in your evaluation. See the [tracing documentation](/docs/tracing/) for setup instructions.
+Trace assertions require tracing to be enabled in your evaluation. With `--no-write`, assertions read spans from memory. See the [tracing documentation](/docs/tracing/) for setup instructions.
 
 If trace data is not available, the assertion will throw an error rather than failing, indicating that the assertion could not be evaluated.
 :::

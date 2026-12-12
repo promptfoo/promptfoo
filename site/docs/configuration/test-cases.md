@@ -115,6 +115,8 @@ tests:
 
 A selector can match either the configured ID or the ID reported in results. For a suite that declares `providers: [meta:muse-spark-1.3]`, both `meta:muse-spark-1.3` and its expanded ID, `meta:responses:muse-spark-1.3`, select that entry.
 
+Each selector first matches labels and result IDs. If none match, promptfoo checks configured IDs. This also applies to wildcards and namespaces. For example, if one provider reports `openai:chat:gpt-4o` and another uses the same adapter with a custom ID of `external-vendor`, `openai:*` selects only the first provider. Add `external-vendor` to select both.
+
 For a saved target, use its `promptfoo://provider/<id>` reference. You can also reuse a suite provider as a grader by setting `assert[].provider` to its result ID, label, or declared path. Promptfoo checks those names in that order and reuses the matching provider’s settings. Give each configuration a unique label if several targets share a path.
 
 | Selector           | Matches                                                     |
