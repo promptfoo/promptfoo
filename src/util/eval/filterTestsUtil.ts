@@ -60,10 +60,10 @@ export async function filterTestsByResults(
   logger.debug(`[filterTestsByResults] Loading results from: ${pathOrId}`);
 
   let results: { results: EvaluateResult[] };
-  let useFile = pathOrId.endsWith('.json');
+  const json = pathOrId.toLowerCase().endsWith('.json');
   try {
     // Only mixed-case JSON names can be both reports and stored IDs.
-    const json = pathOrId.toLowerCase().endsWith('.json');
+    let useFile = pathOrId.endsWith('.json');
     if (json && !useFile) {
       const explicit =
         path.isAbsolute(pathOrId) || /^\.{1,2}\//.test(pathOrId.split(path.sep).join('/'));
@@ -71,7 +71,6 @@ export async function filterTestsByResults(
     }
     const eval_ = useFile ? undefined : await Eval.findById(pathOrId);
     if (json && !eval_) {
-      useFile = true;
       results = readOutput(pathOrId).results;
       if (
         !Array.isArray(results?.results) ||
@@ -93,7 +92,7 @@ export async function filterTestsByResults(
       }
     }
   } catch (error) {
-    if (useFile) {
+    if (json) {
       throw new InvalidResultsFileError(
         `Could not load evaluation results from "${pathOrId}". Provide a readable Promptfoo JSON export.`,
       );
