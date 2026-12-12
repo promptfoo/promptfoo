@@ -39,12 +39,17 @@ LiteLLM provides a unified interface to 400+ LLMs. Instead of managing different
 
 3. **Start the LiteLLM proxy**:
 
+   Give the local proxy its own key. The shared headers in this example prevent the proxy from receiving your OpenAI organization ID. Promptfoo uses `LITELLM_API_KEY` to authenticate to it. Set both variables before starting the proxy and keep the same client key in the shell that runs the evaluation.
+
    ```bash
+   export LITELLM_MASTER_KEY="sk-$(python -c 'import secrets; print(secrets.token_hex(32))')"
+   export LITELLM_API_KEY="$LITELLM_MASTER_KEY"
+
    # Use the provided script
    ./start-proxy.sh
 
    # Or manually:
-   litellm --config litellm_config.yaml --port 4000
+   litellm --config litellm_config.yaml --host 127.0.0.1 --port 4000
    ```
 
 4. **Run the evaluation**:
@@ -101,7 +106,7 @@ defaultTest:
 
 ### Common Errors
 
-- **"Connection refused 0.0.0.0:4000"**: The LiteLLM proxy server is not running. Start it first with `./start-proxy.sh`
+- **"Connection refused 127.0.0.1:4000"**: The LiteLLM proxy server is not running. Start it first with `./start-proxy.sh`
 - **"API key not found"**: Set the appropriate environment variables before starting the proxy
 - **"Model not found"**: Ensure the model is included when starting the proxy server
 
@@ -110,7 +115,7 @@ defaultTest:
 1. **Check proxy is running**:
 
    ```bash
-   curl http://localhost:4000/health/liveliness
+   curl http://127.0.0.1:4000/health/liveliness
    ```
 
 2. **Verify a required key is set**:
@@ -122,13 +127,11 @@ defaultTest:
 
 ### Custom Server URL
 
-If your LiteLLM proxy runs on a different host or port:
+If your LiteLLM proxy runs on a different host or port, update the example's shared URL in `promptfooconfig.yaml` so both chat and embedding requests reach it:
 
 ```yaml
-providers:
-  - id: litellm:gpt-4.1
-    config:
-      apiBaseUrl: https://your-litellm-server.com
+env:
+  LITELLM_API_BASE: https://your-litellm-server.com
 ```
 
 ### Using Config File
@@ -136,7 +139,7 @@ providers:
 For more complex setups, use the config file:
 
 ```bash
-litellm --config litellm_config.yaml
+litellm --config litellm_config.yaml --host 127.0.0.1 --port 4000
 ```
 
 ## Learn More
