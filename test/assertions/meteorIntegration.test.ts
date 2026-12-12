@@ -1,24 +1,35 @@
 import { expect, it, vi } from 'vitest';
 import { runAssertion } from '../../src/assertions';
 
-vi.mock('natural', () => {
-  throw new Error("Cannot find module 'natural'");
-});
+// Vitest wraps errors from a mock factory. Throw at access time so the
+// loader sees the original Node resolution error.
+vi.mock('natural/package.json', () => ({
+  get default() {
+    throw Object.assign(new Error("Cannot find package 'natural'"), {
+      code: 'ERR_MODULE_NOT_FOUND',
+    });
+  },
+}));
 
-it('returns installation instructions when METEOR cannot load its optional dependency', async () => {
-  const assertion = { type: 'meteor', value: 'car' } as const;
-  const result = await runAssertion({
-    assertion,
-    test: {},
-    providerResponse: { output: 'automobile' },
-  });
-  expect(result).toMatchObject({
-    pass: false,
-    score: 0,
-    assertion,
-    reason: expect.stringContaining('npm install natural@^8.2.6'),
-  });
-});
+it.each(['meteor', 'not-meteor'] as const)(
+  'returns installation instructions for %s without Natural',
+  async (type) => {
+    const assertion = { type, value: 'car' } as const;
+    const result = await runAssertion({
+      assertion,
+      test: {},
+      providerResponse: { output: 'automobile' },
+    });
+    expect(result).toMatchObject({
+      pass: false,
+      score: 0,
+      assertion,
+      reason: expect.stringContaining('npm install promptfoo natural@^8.2.6'),
+    });
+    expect(result.reason).toContain('npm install -g promptfoo natural@^8.2.6');
+    expect(result.reason).toContain('pnpm, Yarn or Bun');
+  },
+);
 
 it('propagates validation errors from the METEOR handler', async () => {
   await expect(
