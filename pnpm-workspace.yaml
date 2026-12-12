@@ -18,7 +18,7 @@ minimumReleaseAgeExclude:
 # Use the CLI's patched glob for Storybook and literal profile cleanup for Playwright.
 overrides:
   '@joshwooding/vite-plugin-react-docgen-typescript>glob': '$glob'
-  'puppeteer-extra-plugin-user-preferences@2.4.1>puppeteer-extra-plugin-user-data-dir': '2.3.3'
+  'puppeteer-extra-plugin-user-preferences@2.4.1>puppeteer-extra-plugin-user-data-dir': '2.4.1'
 
 # Build-script allowlist. pnpm 11 dropped the `pnpm` field in package.json ("The 'pnpm'
 # field in package.json is no longer read by pnpm") and renamed onlyBuiltDependencies to
