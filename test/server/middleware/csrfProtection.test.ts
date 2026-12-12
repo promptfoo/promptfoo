@@ -38,11 +38,22 @@ it.each([
   ['suffix of an allowed host', { ...crossSite, Origin: 'https://trusted.example.invalid' }],
   ['different port of an allowed host', { Origin: 'https://trusted.example:9876' }],
 ] as const)('blocks %s', async (_name, headers) => {
-  onTestFinished(mockProcessEnv({ PROMPTFOO_CSRF_ALLOWED_ORIGINS: 'https://trusted.example' }));
-  await api.post('/api/dataset/generate').set('Host', host).set(headers).send({}).expect(403);
+  onTestFinished(
+    mockProcessEnv({
+      PROMPTFOO_CSRF_ALLOWED_HOSTS: 'viewer.example',
+      PROMPTFOO_CSRF_ALLOWED_ORIGINS: 'https://trusted.example',
+    }),
+  );
+  const response = await api
+    .post('/api/dataset/generate')
+    .set('Host', host)
+    .set(headers)
+    .send({})
+    .expect(403);
+  expect(response.body.error).toMatch(/^Cross-(site|origin)/);
 });
 
-it.each([
+const remoteClients = [
   ['SDK', host, {}],
   ['user-initiated', host, { 'Sec-Fetch-Site': 'none' }],
   ['same-origin metadata', host, { 'Sec-Fetch-Site': 'same-origin', Origin: `https://${host}` }],
@@ -52,6 +63,28 @@ it.each([
     { 'Sec-Fetch-Site': 'same-site', Origin: 'https://docs.viewer.example' },
   ],
   ['legacy same hostname', host, { Origin: 'https://viewer.example' }],
+] as const;
+
+it.each(remoteClients)(
+  'requires a configured host for remote %s writes',
+  async (_name, targetHost, headers) => {
+    onTestFinished(
+      mockProcessEnv({
+        PROMPTFOO_CSRF_ALLOWED_HOSTS: '',
+        PROMPTFOO_CSRF_ALLOWED_ORIGINS: '',
+      }),
+    );
+    await api
+      .post('/api/dataset/generate')
+      .set('Host', targetHost)
+      .set(headers)
+      .send({})
+      .expect(403);
+  },
+);
+
+it.each([
+  ...remoteClients,
   ['hosted local UI', 'localhost:15500', { ...crossSite, Origin: 'https://local.promptfoo.app' }],
   ['IPv6 loopback', '[::1]:15500', { ...crossSite, Origin: 'http://127.0.0.1' }],
   ['legacy localhost alias', '127.0.0.1', { Origin: 'http://localhost:15500' }],
@@ -60,6 +93,9 @@ it.each([
 ] as const)('routes %s requests to dataset validation', async (_name, targetHost, headers) => {
   onTestFinished(
     mockProcessEnv({
+      PROMPTFOO_CSRF_ALLOWED_HOSTS: remoteClients.some(([name]) => name === _name)
+        ? 'other.example, VIEWER.example'
+        : '',
       PROMPTFOO_CSRF_ALLOWED_ORIGINS: 'https://first.example, https://trusted.example',
     }),
   );
@@ -70,4 +106,17 @@ it.each([
     .send({})
     .expect(400);
   expect(body.details.issues).toContainEqual(expect.objectContaining({ path: ['prompts'] }));
+});
+
+it('allows remote health probes but requires an allowed host on browser reads', async () => {
+  onTestFinished(
+    mockProcessEnv({ PROMPTFOO_CSRF_ALLOWED_HOSTS: '', PROMPTFOO_CSRF_ALLOWED_ORIGINS: '' }),
+  );
+  await api.get('/health').set('Host', host).expect(200);
+  await api.get('/health').set('Host', host).set('Sec-Fetch-Site', 'same-origin').expect(403);
+});
+
+it('recognizes the host of an explicitly configured origin', async () => {
+  onTestFinished(mockProcessEnv({ PROMPTFOO_CSRF_ALLOWED_ORIGINS: 'https://viewer.example' }));
+  await api.post('/api/dataset/generate').set('Host', host).send({}).expect(400);
 });
