@@ -1524,6 +1524,8 @@ export class OpenCodeSDKProvider implements ApiProvider {
         timeout: config.timeout ?? 30000,
         env: serverEnv,
         config: this.buildServerConfig(config),
+        onCleanupError: (error: unknown) =>
+          logger.debug('[OpenCode] Failed to clean up the server after a process error', { error }),
       };
 
       this.serverHasRepositoryEnv = hasRepositoryEnv(serverEnv);

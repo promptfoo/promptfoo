@@ -60,29 +60,45 @@ it.runIf(process.platform === 'win32')(
     );
     const interpreter = process.env[comspecKey]!;
     onTestFinished(mockProcessEnv({ PATHEXT: '.XYZ', OPENCODE_FIXTURE_MARKER: 'parent' }));
-    const actualSpawn = childProcess.spawn;
-    const boundary = vi.spyOn(childProcess, 'spawn').mockImplementation((...args) => {
-      expect(process.env.OPENCODE_FIXTURE_MARKER).toBe('parent');
-      expect(process.env.PATHEXT).toBe('');
-      expect(args[0].toLowerCase()).toBe(interpreter.toLowerCase());
-      return actualSpawn(...args);
-    });
     const env = Object.fromEntries(
       Object.entries(process.env).filter(
         ([key]) => !['COMSPEC', 'PATHEXT'].includes(key.toUpperCase()),
       ),
     );
+    const childEnv = {
+      ...env,
+      PATH: bin,
+      cOmSpEc: interpreter,
+      pAtHeXt: '',
+      OPENCODE_FIXTURE_MARKER: 'child',
+    };
+    // cmd.exe may initialize an empty PATHEXT. Compare its native behavior while
+    // separately enforcing the exact parser and child-spawn inputs below.
+    const nativeOutput = childProcess.execFileSync(
+      interpreter,
+      ['/d', '/q', '/e:on', '/v:off', '/s', '/c', 'set PATHEXT'],
+      { env: childEnv, encoding: 'utf8', windowsHide: true, timeout: 5000 },
+    );
+    const nativePathExt = nativeOutput
+      .split(/\r?\n/)
+      .map((line) => line.match(/^PATHEXT=(.*)$/i))
+      .filter((match) => match !== null);
+    expect(nativePathExt).toHaveLength(1);
+    const actualSpawn = childProcess.spawn;
+    const boundary = vi.spyOn(childProcess, 'spawn').mockImplementation((...args) => {
+      expect(process.env.OPENCODE_FIXTURE_MARKER).toBe('parent');
+      expect(process.env.PATHEXT).toBe('');
+      expect(args[0].toLowerCase()).toBe(interpreter.toLowerCase());
+      expect(
+        Object.entries(args[2]?.env ?? {}).filter(([key]) => key.toUpperCase() === 'PATHEXT'),
+      ).toEqual([['pAtHeXt', '']]);
+      return actualSpawn(...args);
+    });
     const server = await startOpenCodeServer({
       hostname: '127.0.0.1',
       port: 0,
       timeout: 15000,
-      env: {
-        ...env,
-        PATH: bin,
-        cOmSpEc: interpreter,
-        pAtHeXt: '',
-        OPENCODE_FIXTURE_MARKER: 'child',
-      },
+      env: childEnv,
     });
     onTestFinished(() => server.close());
     expect(boundary).toHaveBeenCalledOnce();
@@ -92,7 +108,7 @@ it.runIf(process.platform === 'win32')(
     );
     expect(await (await fetch(`${server.url}/probe`)).json()).toMatchObject({
       marker: 'child',
-      pathExt: '',
+      pathExt: nativePathExt[0][1],
     });
     boundary.mockRestore();
     await server.close();

@@ -163,3 +163,47 @@ it('keeps close idempotent when kill synchronously emits a process error', async
   await server.close();
   expect(child.kill).toHaveBeenCalledOnce();
 });
+
+it('preserves startup and cleanup errors without requiring newer Error constructors', async () => {
+  const child = childFixture();
+  const startupError = new Error('fixture startup failed');
+  const cleanupError = new Error('fixture cleanup failed');
+  child.kill.mockImplementation(() => {
+    throw cleanupError;
+  });
+  const pending = startOpenCodeServer(options);
+  const failure = pending.catch((error: Error) => error);
+  child.emit('error', startupError);
+  const error = await failure;
+  expect(error).toBeInstanceOf(Error);
+  expect(error).toMatchObject({
+    message: 'fixture startup failed; OpenCode cleanup failed',
+    cause: startupError,
+    errors: [startupError, cleanupError],
+  });
+  expect(Object.keys(error)).toEqual([]);
+  expect(child.kill).toHaveBeenCalledOnce();
+});
+
+it.each(['throws', 'rejects'])('handles a cleanup diagnostic callback that %s', async (mode) => {
+  const child = childFixture();
+  const cleanupError = new Error('fixture cleanup failed');
+  const observerError = new Error('fixture diagnostic failed');
+  const onCleanupError = vi.fn(() => {
+    if (mode === 'throws') {
+      throw observerError;
+    }
+    return Promise.reject(observerError);
+  });
+  const pending = startOpenCodeServer({ ...options, onCleanupError });
+  child.stdout.write('opencode server listening on http://127.0.0.1:12345\n');
+  const server = await pending;
+  child.kill.mockImplementation(() => {
+    throw cleanupError;
+  });
+  child.emit('error', new Error('late fixture process error'));
+  await expect(server.close()).rejects.toBe(cleanupError);
+  await vi.waitFor(() => expect(onCleanupError).toHaveBeenCalledWith(cleanupError));
+  await Promise.resolve();
+  expect(child.kill).toHaveBeenCalledOnce();
+});

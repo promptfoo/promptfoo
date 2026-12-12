@@ -4,7 +4,6 @@ import { StringDecoder } from 'node:string_decoder';
 import type { ChildProcess } from 'node:child_process';
 
 import { spawn } from 'cross-spawn';
-import logger from '../logger';
 
 const MAX_STARTUP_LINE = 64 * 1024;
 const STOP_TIMEOUT_MS = 1000;
@@ -20,6 +19,7 @@ interface LaunchOptions {
   timeout: number;
   config?: Record<string, unknown>;
   env: NodeJS.ProcessEnv;
+  onCleanupError?: (error: unknown) => void | Promise<void>;
 }
 
 /** cross-spawn reads these two Windows parser inputs from the parent synchronously. */
@@ -149,7 +149,9 @@ export async function startOpenCodeServer(options: LaunchOptions): Promise<OpenC
       child.stdout?.destroy();
       child.stderr?.destroy();
       if (cleanupError) {
-        throw new Error('Could not confirm OpenCode process-tree cleanup', { cause: cleanupError });
+        const failure = new Error('Could not confirm OpenCode process-tree cleanup');
+        Object.defineProperty(failure, 'cause', { value: cleanupError });
+        throw failure;
       }
     });
     return closing;
@@ -164,10 +166,14 @@ export async function startOpenCodeServer(options: LaunchOptions): Promise<OpenC
     clearTimeout(timer);
     void close().then(
       () => rejectReady(error),
-      (cleanupError) =>
-        rejectReady(
-          new AggregateError([error, cleanupError], `${error.message}; OpenCode cleanup failed`),
-        ),
+      (cleanupError) => {
+        const failure = new Error(`${error.message}; OpenCode cleanup failed`);
+        Object.defineProperties(failure, {
+          cause: { value: error },
+          errors: { value: [error, cleanupError] },
+        });
+        rejectReady(failure);
+      },
     );
   }
 
@@ -179,9 +185,13 @@ export async function startOpenCodeServer(options: LaunchOptions): Promise<OpenC
   child.on('error', (error) => {
     if (ready) {
       // Keep an error listener after readiness and reap only this owned child.
-      void close().catch(() =>
-        logger.debug('[OpenCode] Failed to clean up the server after a process error'),
-      );
+      void close().catch(async (error) => {
+        try {
+          await options.onCleanupError?.(error);
+        } catch {
+          // Diagnostic callbacks must not turn a handled process error into an unhandled rejection.
+        }
+      });
     } else {
       fail(error);
     }
