@@ -194,6 +194,26 @@ describe('XiuAI multi-protocol provider', () => {
     expect(request().url).toBe(`${defaultBaseUrl}/responses`);
   });
 
+  it('honors explicit config.apiHost overrides while still ignoring ambient OPENAI_API_HOST', async () => {
+    const chat = await loadApiProvider(`xiuai:${chatModel}`, {
+      options: { config: { apiHost: 'relay.example.com/' } },
+    });
+    await chat.callApi('Hi');
+    expect(request().url).toBe('https://relay.example.com/v1/chat/completions');
+
+    const responses = await loadApiProvider(`xiuai:responses:${responsesModel}`, {
+      options: { config: { apiHost: 'relay.example.com' } },
+    });
+    await responses.callApi('Hi');
+    expect(request().url).toBe('https://relay.example.com/v1/responses');
+
+    const fullSchemeHost = await loadApiProvider(`xiuai:${chatModel}`, {
+      options: { config: { apiHost: 'http://localhost:8787/v1///' } },
+    });
+    await fullSchemeHost.callApi('Hi');
+    expect(request().url).toBe('http://localhost:8787/v1/chat/completions');
+  });
+
   it('redacts inline apiKey from JSON serialization across all three protocol classes', async () => {
     const chat = new XiuAiChatProvider(chatModel, {
       config: { apiKey: 'secret-chat', temperature: 0.2 },

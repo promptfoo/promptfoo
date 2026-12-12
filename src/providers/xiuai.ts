@@ -49,15 +49,34 @@ const UNSUPPORTED_XIUAI_SUBTYPES = new Set([
 ]);
 
 function normalizeApiBaseUrl(url?: string): string | undefined {
-  const trimmed = url?.trim().replace(/\/+$/, '');
+  let trimmed = url?.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  while (trimmed.endsWith('/')) {
+    trimmed = trimmed.slice(0, -1);
+  }
   return trimmed || undefined;
 }
 
+function resolveExplicitApiHost(apiHost?: string): string | undefined {
+  const host = normalizeApiBaseUrl(apiHost);
+  if (!host) {
+    return undefined;
+  }
+  const lower = host.toLowerCase();
+  if (lower.startsWith('http://') || lower.startsWith('https://')) {
+    return host;
+  }
+  return `https://${host}/v1`;
+}
+
 function resolveXiuAiOpenAiBaseUrl(
-  config: { apiBaseUrl?: string } | undefined,
+  config: { apiBaseUrl?: string; apiHost?: string } | undefined,
   env: Readonly<Record<string, string | undefined>> | undefined,
 ): string {
   return (
+    resolveExplicitApiHost(config?.apiHost) ??
     normalizeApiBaseUrl(config?.apiBaseUrl) ??
     normalizeApiBaseUrl(resolveProviderEnv(env, [XIUAI_API_BASE_URL_ENV_VAR])?.value) ??
     XIUAI_DEFAULT_API_BASE_URL
@@ -71,10 +90,11 @@ function resolveXiuAiOpenAiBaseUrl(
  * producing `/v1/v1/messages`.
  */
 function resolveXiuAiAnthropicBaseUrl(
-  config: { apiBaseUrl?: string } | undefined,
+  config: { apiBaseUrl?: string; apiHost?: string } | undefined,
   env: Readonly<Record<string, string | undefined>> | undefined,
 ): string {
-  return resolveXiuAiOpenAiBaseUrl(config, env).replace(/\/v1$/, '');
+  const baseUrl = resolveXiuAiOpenAiBaseUrl(config, env);
+  return baseUrl.endsWith('/v1') ? baseUrl.slice(0, -3) : baseUrl;
 }
 
 function getMissingXiuAiApiKeyErrorMessage(apiKeyEnvar?: string): string {
@@ -90,7 +110,6 @@ export class XiuAiChatProvider extends OpenAiChatCompletionProvider {
       ...providerOptions,
       config: {
         ...providerOptions.config,
-        apiHost: undefined,
         apiBaseUrl: resolveXiuAiOpenAiBaseUrl(providerOptions.config, providerOptions.env),
         apiKeyEnvar: providerOptions.config?.apiKeyEnvar || XIUAI_API_KEY_ENV_VAR,
       },
@@ -137,7 +156,6 @@ export class XiuAiResponsesProvider extends OpenAiResponsesProvider {
       ...providerOptions,
       config: {
         ...providerOptions.config,
-        apiHost: undefined,
         apiBaseUrl: resolveXiuAiOpenAiBaseUrl(providerOptions.config, providerOptions.env),
         apiKeyEnvar: providerOptions.config?.apiKeyEnvar || XIUAI_API_KEY_ENV_VAR,
       },
