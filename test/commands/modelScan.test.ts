@@ -481,16 +481,25 @@ describe('mutable Hugging Face aliases', () => {
   it('updates matching content from a different revision', async () => {
     const { id } = await prior({ revisionSha: 'previous', contentHash: 'fresh' });
     expect(await scan(alias)).toBe(1);
+    expect(await ModelAudit.getMany()).toMatchObject([{ ...fresh, id, revisionSha: 'previous' }]);
+  });
+
+  it('keeps the cached revision when the post-scan lookup fails', async () => {
+    const { id } = await prior();
+    vi.mocked(huggingface.getHuggingFaceMetadata)
+      .mockResolvedValueOnce(metadata)
+      .mockRejectedValueOnce(new Error('unavailable'));
+    expect(await scan(alias)).toBe(1);
     expect(await ModelAudit.getMany()).toMatchObject([{ ...fresh, id }]);
   });
 
   it('keeps the old record when the revision matches but the scanned bytes changed', async () => {
     const old = await prior({ contentHash: 'previous' });
-    // Migration 0021 forbids a second row for this SHA, so check the insert attempt
-    // and that the old record survives.
-    const create = vi.spyOn(ModelAudit, 'create');
-    await scan(alias);
-    expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ results: findings }));
+    expect(await scan(alias)).toBe(1);
+    expect(await ModelAudit.findByRevision(modelId, null, 'fresh')).toMatchObject({
+      ...fresh,
+      revisionSha: null,
+    });
     expect(await ModelAudit.findById(old.id)).toMatchObject({
       results: clean,
       contentHash: 'previous',
@@ -506,29 +515,32 @@ describe('mutable Hugging Face aliases', () => {
     expect(await ModelAudit.getMany()).toMatchObject([{ ...fresh, revisionSha: null }]);
   });
 
-  it('shares only the new content without attributing it to either revision of a moving alias', async () => {
-    const old = await prior({ contentHash: 'previous' });
-    vi.mocked(huggingface.getHuggingFaceMetadata)
-      .mockResolvedValueOnce(metadata)
-      .mockResolvedValue({ ...metadata, sha: 'after' });
-    vi.stubEnv('PROMPTFOO_REMOTE_API_BASE_URL', remote);
-    expect(await scan(alias, '--share')).toBe(1);
-    expect(await ModelAudit.findById(old.id)).toMatchObject({
-      revisionSha: 'current',
-      contentHash: 'previous',
-      results: clean,
-    });
-    const saved = await ModelAudit.findByRevision(modelId, null, 'fresh');
-    expect(saved).toMatchObject({ ...fresh, revisionSha: null });
-    expect(upload).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(String(upload.mock.calls[0][1]?.body))).toMatchObject({
-      scanId: saved?.id,
-      revisionSha: null,
-      modelId,
-      contentHash: 'fresh',
-      results: findings,
-    });
-  });
+  it.each([null, 'previous'])(
+    'shares only the new content without attributing it to either revision of a moving alias (prior hash: %s)',
+    async (contentHash) => {
+      const old = await prior({ contentHash: contentHash ?? undefined });
+      vi.mocked(huggingface.getHuggingFaceMetadata)
+        .mockResolvedValueOnce(metadata)
+        .mockResolvedValue({ ...metadata, sha: 'after' });
+      vi.stubEnv('PROMPTFOO_REMOTE_API_BASE_URL', remote);
+      expect(await scan(alias, '--share')).toBe(1);
+      expect(await ModelAudit.findById(old.id)).toMatchObject({
+        revisionSha: 'current',
+        contentHash,
+        results: clean,
+      });
+      const saved = await ModelAudit.findByRevision(modelId, null, 'fresh');
+      expect(saved).toMatchObject({ ...fresh, revisionSha: null });
+      expect(upload).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(upload.mock.calls[0][1]?.body))).toMatchObject({
+        scanId: saved?.id,
+        revisionSha: null,
+        modelId,
+        contentHash: 'fresh',
+        results: findings,
+      });
+    },
+  );
 });
 
 it('uploads by default when cloud is enabled', async () => {

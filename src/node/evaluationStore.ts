@@ -47,6 +47,10 @@ export class EvalEvaluationStore implements EvaluationStore<Eval, EvalResult> {
     return EvalResult.getCompletedIndexPairs(this.id, options);
   }
 
+  readErrorIndexRows() {
+    return EvalResult.getErrorIndexRows(this.id);
+  }
+
   readFailedResultsByTestIdx(testIdx: number): Promise<EvalResult[]> {
     return this.evaluation.getFailedResultsByTestIdx(testIdx);
   }

@@ -543,12 +543,25 @@ describe('chart availability', () => {
     expect(unavailable()).not.toBeInTheDocument();
   });
 
+  it('keeps charts collapsed by default on compact viewports until explicitly shown', async () => {
+    vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(900);
+    useTableStore.setState({ table: table([0, 1]) });
+    renderView();
+    expect(screen.getByRole('button', { name: 'Show Charts' })).toBeVisible();
+    expect(document.querySelector('canvas')).toBeNull();
+    await show();
+    expect(screen.getByRole('button', { name: 'Hide Charts' })).toBeVisible();
+    expect(document.querySelector('canvas')).toBeInTheDocument();
+  });
+
   it('opens eligible charts when switching from an ineligible evaluation', async () => {
     useTableStore.setState({ table: table([0.8]) });
     renderView();
     expect(screen.getByRole('button', { name: 'Show Charts' })).toBeVisible();
+    expect(document.querySelector('canvas')).toBeNull();
     act(() => useTableStore.setState({ evalId: 'next', table: table([0, 1]) }));
     expect(await screen.findByRole('button', { name: 'Hide Charts' })).toBeVisible();
+    expect(document.querySelector('canvas')).toBeInTheDocument();
   });
 
   it('omits chart controls and charts for eligible red-team scores', () => {

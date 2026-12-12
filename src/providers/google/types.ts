@@ -151,11 +151,9 @@ export interface Tool {
     disabledSafetyPolicies?: string[];
   };
 
-  // Note: These snake_case properties are supported but should be accessed with type assertions
-  // Type definitions included for documentation purposes only
-  // google_search_retrieval?: GoogleSearchRetrieval;
-  // code_execution?: object;
-  // google_search?: object;
+  google_search_retrieval?: GoogleSearchRetrieval;
+  code_execution?: object;
+  google_search?: object;
 }
 
 export type ClaudeThinkingConfig =
@@ -166,7 +164,7 @@ export type ClaudeThinkingConfig =
   | { type: 'between_tools' };
 
 interface GoogleVoiceConfig {
-  /** Gemini 3.8 TTS prebuilt name or existing stored voice ID. */
+  /** Prebuilt name or existing voice ID for models supporting the voice field. */
   voice?: string;
   prebuiltVoiceConfig?: {
     voiceName?: string;
@@ -180,6 +178,11 @@ export interface GoogleSpeechConfig {
   };
   languageCode?: string;
 }
+
+export type GoogleThinkingConfigInput = Pick<
+  NonNullable<GoogleAiStudioConfigInput['generationConfig']>,
+  'thinking_config' | 'thinkingConfig'
+>;
 
 export interface CompletionOptions
   extends Pick<
@@ -274,7 +277,7 @@ export interface CompletionOptions
     | '9:16'
     | '16:9'
     | '21:9';
-  imageSize?: '512px' | '1K' | '2K' | '4K';
+  imageSize?: '512px' | '1K' | '2K' | '4K' | '8K' | `${number}x${number}`;
 
   // Live API websocket timeout
   timeoutMs?: number;
@@ -311,11 +314,12 @@ export interface CompletionOptions
       diarization?: boolean;
       customVocabulary?: string[];
       mode?: 'VERBATIM' | 'SMART';
+      sourceText?: string;
     };
     outputAudioTranscription?: Record<string, any>;
     inputAudioTranscription?: Record<string, any>;
 
-    // Gemini 3.5 Live Translate configuration
+    // Gemini Live Translate configuration
     translationConfig?: {
       targetLanguageCode?: string;
       echoTargetLanguage?: boolean;
@@ -324,16 +328,19 @@ export interface CompletionOptions
     // Affective dialog (v1alpha only)
     enableAffectiveDialog?: boolean;
 
-    // Proactive audio (v1alpha only)
+    // Live API proactivity
     proactivity?: {
       proactiveAudio?: boolean;
+      proactiveVideo?: boolean;
     };
 
     // Thinking configuration for Gemini 2.5+ models
     // Gemini 3 Flash supports: MINIMAL, LOW, MEDIUM, HIGH
     // Gemini 3 Pro supports: LOW, HIGH
-    // Gemini 4 Hydrogen supports: LOW, MEDIUM, HIGH, XHIGH
+    // Gemini 4 Carbon and Argon support: LOW, MEDIUM, HIGH
+    // Gemini 4 Neon and Hydrogen support: LOW, MEDIUM, HIGH, XHIGH
     thinkingConfig?: {
+      includeThoughts?: boolean;
       thinkingBudget?: number;
       thinkingLevel?: 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH' | 'XHIGH';
     };
@@ -343,6 +350,9 @@ export interface CompletionOptions
     imageConfig?: {
       aspectRatio?: string;
       imageSize?: string;
+      background?: 'AUTO' | 'OPAQUE' | 'TRANSPARENT';
+      task?: 'UPSCALE' | 'SVG_LAYERING';
+      imageOutputOptions?: { mimeType?: 'image/png' | 'image/jpeg'; compressionQuality?: number };
     };
   };
 

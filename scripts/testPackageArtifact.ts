@@ -903,7 +903,7 @@ const { evaluate } = process.argv[3] === 'cjs' ? createRequire(import.meta.url)(
 const mode = process.argv[2];
 const installed = mode === 'installed';
 if (mode === 'missing') {
-  for (const sdk of ['@openai/codex-sdk', '@anthropic-ai/claude-agent-sdk']) {
+  for (const sdk of ['@openai/codex-sdk', '@anthropic-ai/claude-agent-sdk', '@opencode-ai/sdk']) {
     assert.throws(() => import.meta.resolve(sdk), { code: 'ERR_MODULE_NOT_FOUND' });
   }
 }
@@ -922,6 +922,7 @@ const record = await evaluate({
   sharing: false,
   prompts: ['{{input}}'],
   providers: [
+    ...(mode === 'missing' ? [{ id: 'opencode:sdk' }] : []),
     {
       id: 'openai:codex-sdk',
       config: {
@@ -947,8 +948,11 @@ const record = await evaluate({
   })),
 }, { cache: false, maxConcurrency: 1, writeLatestResults: false });
 const { results } = await record.toEvaluateSummary();
-assert.equal(results.length, installed ? 4 : 2);
+assert.equal(results.length, installed ? 4 : mode === 'missing' ? 3 : 2);
 const expectedSdkErrors = {
+  'opencode:sdk': {
+    install: 'npm install promptfoo @opencode-ai/sdk@^1.19.6',
+  },
   'openai:codex-sdk': {
     install: 'npm install promptfoo "@openai/codex-sdk@>=0.156.1 <0.173.0"',
     incompatible: 'found 0.154.0',
@@ -1760,6 +1764,16 @@ async function main(): Promise<void> {
     }
 
     if (values.browser) {
+      runNpm(
+        'apply browser profile cleanup override',
+        [
+          'pkg',
+          'set',
+          'overrides[puppeteer-extra-plugin-user-preferences@2.4.1].puppeteer-extra-plugin-user-data-dir=2.3.3',
+        ],
+        consumerDir,
+        consumerNpmEnv,
+      );
       installConsumerPackages(
         'install browser dependencies',
         ['playwright@1.63.0', 'playwright-extra@4.3.6', 'puppeteer-extra-plugin-stealth@2.11.2'],

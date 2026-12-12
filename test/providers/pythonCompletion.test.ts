@@ -106,6 +106,41 @@ def generate(prompt, options, context):
   expect((await provider.callApi('again', context)).output).toEqual(['again', ...expected]);
 });
 
+it('resolves config once across worker restarts and again after replacement', async () => {
+  writeFileSync(
+    script,
+    `def call_api(prompt: str, options: dict, context: dict) -> dict:
+    return {"output": options["config"]["settings"]["storageUri"]}
+`,
+  );
+  writeFileSync(path.join(directory, 'settings.json'), '{"storageUri":"file://store.db"}');
+  writeFileSync(path.join(directory, 'replacement.json'), '{"storageUri":"file://other.db"}');
+  const configure = vi.spyOn(fileReference, 'processConfigFileReferences');
+  const start = vi.spyOn(PythonWorkerPool.prototype, 'initialize');
+  const provider = new PythonProvider('script.py', {
+    config: { basePath: directory, settings: 'file://settings.json' },
+  });
+
+  await Promise.all([provider.initialize(), provider.initialize()]);
+  const resolved = provider.config;
+  await provider.shutdown();
+  expect((await provider.callApi('restart')).output).toBe('file://store.db');
+  expect(provider.config).toBe(resolved);
+  expect(configure).toHaveBeenCalledOnce();
+  expect(configure.mock.calls[0][2]).toBeInstanceOf(AbortSignal);
+  expect(start).toHaveBeenCalledTimes(2);
+
+  await provider.shutdown();
+  provider.config = { settings: 'file://replacement.json' };
+  expect((await provider.callApi('replacement')).output).toBe('file://other.db');
+  expect(configure).toHaveBeenCalledTimes(2);
+  expect(configure).toHaveBeenLastCalledWith(
+    { settings: 'file://replacement.json' },
+    directory,
+    expect.any(AbortSignal),
+  );
+});
+
 it('keeps results of different functions in the same script separate', async () => {
   writeFileSync(
     script,
@@ -244,6 +279,67 @@ describe('Python provider pool ownership', () => {
     provider = (await loadApiProvider(`python:${script}`, {
       options: { config: { model: 'current' } },
     })) as PythonProvider;
+  });
+
+  it('does not start config reads when registration triggers shutdown', async () => {
+    const read = vi.spyOn(fileReference, 'processConfigFileReferences');
+    const start = vi.spyOn(PythonWorkerPool.prototype, 'initialize');
+    const register = providerRegistry.register.bind(providerRegistry);
+    let cleanup: Promise<void> | undefined;
+    vi.spyOn(providerRegistry, 'register').mockImplementationOnce((resource) => {
+      register(resource);
+      cleanup = providerRegistry.shutdownAll();
+    });
+
+    await expect(provider.initialize()).rejects.toThrow('interrupted by cleanup');
+    await cleanup;
+    expect(read).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+    expect(providerRegistry.has(provider)).toBe(false);
+  });
+
+  it('aborts a pending config read and waits for cleanup before shutdown completes', async () => {
+    const close = createDeferred<void>();
+    const entered = createDeferred<AbortSignal | undefined>();
+    vi.spyOn(fileReference, 'processConfigFileReferences').mockImplementationOnce(
+      async (_config, _basePath, signal) => {
+        entered.resolve(signal);
+        await close.promise;
+        signal?.throwIfAborted();
+        return {};
+      },
+    );
+    const start = vi.spyOn(PythonWorkerPool.prototype, 'initialize').mockResolvedValue();
+    const rejected = expect(provider.initialize()).rejects.toThrow('interrupted by cleanup');
+    try {
+      const signal = await entered.promise;
+      expect(providerRegistry.has(provider)).toBe(true);
+      const cleanup = providerRegistry.shutdownAll();
+      expect(signal?.aborted).toBe(true);
+      await expectPending(cleanup);
+      close.resolve();
+      await Promise.all([rejected, cleanup]);
+      expect(start).not.toHaveBeenCalled();
+      expect(providerRegistry.has(provider)).toBe(false);
+      await provider.initialize();
+      expect(start).toHaveBeenCalledOnce();
+    } finally {
+      close.resolve();
+    }
+  });
+
+  it('retries a synchronous setup failure on restart without resolving config again', async () => {
+    const configure = vi.spyOn(fileReference, 'processConfigFileReferences');
+    const start = vi.spyOn(PythonWorkerPool.prototype, 'initialize').mockResolvedValue();
+    await provider.initialize();
+    await provider.shutdown();
+    start.mockImplementationOnce(() => {
+      throw new Error('setup failed');
+    });
+    await expect(provider.initialize()).rejects.toThrow('setup failed');
+    await expect(provider.initialize()).resolves.toBeUndefined();
+    expect(start).toHaveBeenCalledTimes(3);
+    expect(configure).toHaveBeenCalledOnce();
   });
 
   it.each([

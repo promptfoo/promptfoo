@@ -1,4 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { clearCache, getCache } from '../../src/cache';
 import {
   getStripFlags,
@@ -6,10 +9,15 @@ import {
 } from '../../src/evaluator/resultProcessing';
 import logger from '../../src/logger';
 import EvalResult from '../../src/models/evalResult';
-import { CohereChatCompletionProvider, CohereEmbeddingProvider } from '../../src/providers/cohere';
+import {
+  CohereChatCompletionProvider,
+  CohereEmbeddingProvider,
+  CohereTranscriptionProvider,
+} from '../../src/providers/cohere';
 import { loadApiProvider } from '../../src/providers/index';
 import { ResultFailureReason } from '../../src/types/results';
 import { fetchWithRetries } from '../../src/util/fetch/index';
+import { createTempDir, removeTempDir } from '../util/utils';
 
 vi.mock('../../src/util/fetch/index', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/util/fetch/index')>()),
@@ -819,4 +827,180 @@ describe.each(['command-r', 'command-a-plus-05-2026'])('%s cancellation', (model
       provider.callApi('prompt', undefined, { abortSignal: controller.signal }),
     ).resolves.toMatchObject({ error: expect.stringContaining('Invalid response') });
   });
+});
+
+describe('Cohere transcription', () => {
+  const model = 'cohere-transcribe-2.0';
+  const audio = path.resolve('examples/openai-audio-transcription/sample-audio.mp3');
+  const provider = new CohereTranscriptionProvider(model, {
+    env: { COHERE_API_KEY: 'cohere-key' },
+  });
+
+  beforeEach(() => {
+    vi.stubEnv('COHERE_API_BASE_URL', undefined);
+    vi.stubEnv('COHERE_API_KEY', undefined);
+    vi.stubEnv('OPENAI_API_KEY', 'unrelated-key');
+    fetch.mockImplementation(async () => Response.json({ text: 'One small step' }));
+  });
+
+  it('posts the local recording as multipart with automatic language detection and no cache', async () => {
+    const write = vi.spyOn(getCache(), 'set');
+    const target = await loadApiProvider(`cohere:transcription:${model}`, {
+      options: { env: { COHERE_API_KEY: 'transcription-key' } },
+    });
+    await expect(target.callApi(audio)).resolves.toMatchObject({ output: 'One small step' });
+    await target.callApi(audio);
+    expect(write).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    const [url, options] = fetch.mock.calls[0];
+    expect(url).toBe('https://api.cohere.com/v2/audio/transcriptions');
+    expect(options).toMatchObject({ method: 'POST', redirect: 'error' });
+    const request = new Request(url, options);
+    expect(request.headers.get('Authorization')).toBe('Bearer transcription-key');
+    expect(request.headers.get('Content-Type')).toContain('multipart/form-data; boundary=');
+    const body = await request.formData();
+    expect(body.get('language')).toBe('auto');
+    expect(body.get('model')).toBe(model);
+    expect(body.has('response_format')).toBe(false);
+    const file = body.get('file') as File;
+    expect(file.name).toBe(path.basename(audio));
+    expect(file.type).toBe('audio/mpeg');
+    expect(Buffer.from(await file.arrayBuffer()).equals(await fs.readFile(audio))).toBe(true);
+  });
+
+  it('requests clean text and word timestamps without accepting prompt-level auth or routing', async () => {
+    const nano = 'cohere-transcribe-2.0-nano';
+    const target = new CohereTranscriptionProvider(nano, {
+      config: {
+        apiKey: 'config-key',
+        apiBaseUrl: 'https://vault.example/v1/',
+        language: 'auto',
+        timestamp_granularities: ['word'],
+      },
+    });
+    const metadata = {
+      duration: 2.5,
+      language: 'en',
+      words: [{ word: 'Hello', start: 0, end: 1 }],
+    };
+    fetch.mockResolvedValueOnce(Response.json({ text: 'Hello', ...metadata }));
+    const result = await target.callApi(
+      audio,
+      context({
+        language: 'en',
+        temperature: 0,
+        transcript_mode: 'clean',
+        apiKey: 'unsafe',
+        apiBaseUrl: 'https://attacker.example',
+        file: '/private.wav',
+        model: 'other',
+      }),
+    );
+    expect(result).toEqual({ output: 'Hello', metadata });
+    const [url, options] = fetch.mock.calls[0];
+    expect(url).toBe('https://vault.example/v2/audio/transcriptions');
+    const request = new Request(url, options);
+    expect(request.headers.get('Authorization')).toBe('Bearer config-key');
+    const body = await request.formData();
+    expect(Object.fromEntries(body)).toEqual({
+      file: expect.objectContaining({ name: path.basename(audio) }),
+      model: nano,
+      language: 'en',
+      temperature: '0',
+      transcript_mode: 'clean',
+      response_format: 'verbose_json',
+      'timestamp_granularities[]': 'word',
+    });
+  });
+
+  it('requires a Cohere key even when an OpenAI key is available', async () => {
+    const target = new CohereTranscriptionProvider(model);
+    expect((await target.callApi(audio)).error).toContain('COHERE_API_KEY');
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('rejects remote test rows before accessing local paths', async () => {
+    const stat = vi.spyOn(fs, 'lstat');
+    const result = await provider.callApi(audio, {
+      ...context({}),
+      test: { metadata: { __promptfoo: { remote: true } } },
+    });
+    expect(result.error).toContain('remote test data');
+    expect(stat).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each(['https://example.com/recording.wav', 'missing.wav', '.env'])(
+    'rejects invalid input %s',
+    async (prompt) => {
+      expect((await provider.callApi(prompt)).error).toContain('local');
+      expect(fetch).not.toHaveBeenCalled();
+    },
+  );
+
+  it('rejects oversized files before upload', async () => {
+    const dir = createTempDir();
+    onTestFinished(() => removeTempDir(dir));
+    const file = path.join(dir, 'oversized.wav');
+    await fs.writeFile(file, '');
+    await fs.truncate(file, 25 * 1024 * 1024 + 1);
+    expect((await provider.callApi(file)).error).toContain('25 MB');
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { language: 'english' },
+    { temperature: -1 },
+    { transcript_mode: 'unknown' },
+    { timestamp_granularities: ['segment'] },
+    { timestamp_granularities: ['word'], response_format: 'json' },
+  ])('rejects unsupported settings %j', async (config) => {
+    expect((await provider.callApi(audio, context(config))).error).toBeTruthy();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([401, 429, 503])('reports HTTP %i without reflecting sensitive data', async (status) => {
+    fetch.mockResolvedValueOnce(Response.json({ message: 'private text' }, { status }));
+    const { error } = await provider.callApi(audio);
+    expect(error).toContain(String(status));
+    expect(error).not.toContain('private text');
+  });
+
+  it('preserves silent transcripts and rejects malformed responses', async () => {
+    fetch
+      .mockResolvedValueOnce(Response.json({ text: '' }))
+      .mockResolvedValueOnce(Response.json({}));
+    expect((await provider.callApi(audio)).output).toBe('');
+    expect((await provider.callApi(audio)).error).toContain('missing text');
+  });
+
+  it('reports timeouts', async () => {
+    fetch.mockRejectedValueOnce(new Error('Request timed out'));
+    expect((await provider.callApi(audio)).error).toContain('timed out');
+  });
+
+  it.each(['before', 'during', 'late', 'after HTTP error'])(
+    'propagates cancellation %s transport',
+    async (stage) => {
+      const controller = new AbortController();
+      if (stage === 'before') {
+        controller.abort(new Error('stop Cohere'));
+      }
+      fetch.mockImplementationOnce(async (_url, options) => {
+        expect(options?.signal).toBe(controller.signal);
+        controller.abort(new Error('stop Cohere'));
+        if (stage === 'during') {
+          throw controller.signal.reason;
+        }
+        return Response.json(
+          { text: 'late' },
+          { status: stage === 'after HTTP error' ? 400 : 200 },
+        );
+      });
+      await expect(
+        provider.callApi(audio, undefined, { abortSignal: controller.signal }),
+      ).rejects.toMatchObject({ name: 'AbortError', message: 'stop Cohere' });
+      expect(fetch).toHaveBeenCalledTimes(stage === 'before' ? 0 : 1);
+    },
+  );
 });

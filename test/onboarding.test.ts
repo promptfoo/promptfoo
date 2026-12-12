@@ -27,6 +27,7 @@ import { TestSuiteConfigSchema } from '../src/types/index';
 import { setConfigDirectoryPath } from '../src/util/config/manage';
 import * as quota from '../src/util/redteamProbeLimit';
 import { BrowserBehavior } from '../src/util/server';
+import { createCompletedResponse } from './factories/literalFixtures';
 import { createTempDir, mockProcessEnv, removeTempDir } from './util/utils';
 
 vi.mock('@inquirer/checkbox');
@@ -99,6 +100,21 @@ describe('project onboarding', () => {
     return run('init', target);
   }
 
+  it.each([
+    ['responses', 'OpenAI (Responses API)'],
+    ['chat', 'Chat Completions'],
+  ])('writes the selected Azure %s deployment template', async (api, name) => {
+    await choose('compare', '[Azure] ' + name);
+    expect(suite().providers).toEqual([
+      {
+        id: 'azure:' + api + ':deploymentNameHere',
+        config: {
+          apiHost: 'xxxxxxxx.openai.azure.com',
+          ...(api === 'responses' && { apiVersion: 'v1', omitDefaults: true, store: false }),
+        },
+      },
+    ]);
+  });
   async function evaluate() {
     const eval_ = await doEval(
       {
@@ -167,6 +183,31 @@ describe('project onboarding', () => {
     expect(suite().providers).toEqual(modelPair);
   });
 
+  it('offers GPT-6.3 Astra with a Responses tool for the agent starter', async () => {
+    await choose('agent', '[OpenAI] GPT-6.3 Astra', 'javascript');
+    expect(suite().providers).toEqual([
+      {
+        id: 'openai:gpt-6.3-astra',
+        config: {
+          tools: [expect.objectContaining({ type: 'function', name: 'get_current_weather' })],
+        },
+      },
+    ]);
+  });
+
+  it('uses Responses tools and reasoning for the GPT-6 Sol agent starter', async () => {
+    await choose('agent', '[OpenAI] GPT-6 Sol', 'javascript');
+    expect(suite().providers).toEqual([
+      {
+        id: 'openai:gpt-6-sol',
+        config: {
+          reasoning: { effort: 'none' },
+          tools: [expect.objectContaining({ type: 'function', name: 'get_current_weather' })],
+        },
+      },
+    ]);
+  });
+
   it('sends the generated weather tool through Responses for both advertised agent models', async () => {
     onTestFinished(mockProcessEnv({ OPENAI_API_KEY: 'test-key' }));
     await choose('agent', '[OpenAI] GPT-6.2 Sol and Astra', 'javascript');
@@ -197,28 +238,84 @@ describe('project onboarding', () => {
     expect(models).toEqual(new Set(['gpt-6.2-sol', 'gpt-6.2-astra']));
   });
 
-  it('reports one prefix per advertised Gemini model and sets every Vertex region to global', async () => {
-    await choose(
-      'compare',
-      '[Google] Gemini 4 Argon, 4 Hydrogen, 3.8 Flash, 3.7 Flash, 3.6 Flash, 3.5 Flash-Lite, ...',
-    );
-    const models = [
-      'gemini-4-argon',
-      'gemini-4-hydrogen',
-      'gemini-3.8-flash',
-      'gemini-3.7-flash',
-      'gemini-3.6-flash',
-      'gemini-3.5-flash-lite',
-      'gemini-3.1-pro-preview',
-    ];
-    expect(suite().providers).toEqual(
-      models.map((id) => ({ id: 'vertex:' + id, config: { region: 'global' } })),
-    );
-    expect(telemetry.record).toHaveBeenCalledWith(
-      'command_used',
-      expect.objectContaining({ providerPrefixes: models.map(() => 'vertex') }),
-    );
+  it('asks for one AI Studio key and allows Vertex to use Application Default Credentials', () => {
+    onTestFinished(mockProcessEnv({ GOOGLE_API_KEY: '', GEMINI_API_KEY: '', PALM_API_KEY: '' }));
+    expect(
+      reportProviderAPIKeyWarnings(['google:gemini-3.8-flash', 'google:gemini-4-argon']),
+    ).toEqual([expect.stringContaining('export GEMINI_API_KEY=')]);
+    expect(reportProviderAPIKeyWarnings(['vertex:gemini-3.8-flash'])).toEqual([]);
   });
+
+  it.each(['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'PALM_API_KEY'])(
+    'recognizes the AI Studio key in %s',
+    (key) => {
+      onTestFinished(
+        mockProcessEnv({
+          GOOGLE_API_KEY: '',
+          GEMINI_API_KEY: '',
+          PALM_API_KEY: '',
+          [key]: 'fixture',
+        }),
+      );
+      expect(reportProviderAPIKeyWarnings(['google:gemini-3.8-flash'])).toEqual([]);
+    },
+  );
+
+  const GEMINI_MODELS = [
+    'gemini-4-carbon',
+    'gemini-4-neon',
+    'gemini-4-hydrogen',
+    'gemini-4-argon',
+    'gemini-3.8-flash',
+    'gemini-3.7-flash',
+    'gemini-3.6-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-3.1-pro-preview',
+  ];
+
+  it.each([
+    {
+      choiceName: '[Google Vertex AI]',
+      prefix: 'vertex',
+      providers: GEMINI_MODELS.map((model) => ({
+        id: `vertex:${model}`,
+        config: { region: 'global' },
+      })),
+      grader: { id: 'vertex:gemini-3.8-flash', config: { region: 'global' } },
+      instructions: [
+        'gcloud auth application-default login',
+        'GOOGLE_CLOUD_PROJECT',
+        'expressMode: false',
+        'defaultTest.options.provider',
+      ],
+    },
+    {
+      choiceName: '[Google AI Studio]',
+      prefix: 'google',
+      providers: GEMINI_MODELS.filter((model) => model !== 'gemini-4-argon').map(
+        (model) => `google:${model}`,
+      ),
+      grader: 'google:gemini-3.8-flash',
+      instructions: ['export GEMINI_API_KEY=', 'GOOGLE_API_KEY'],
+    },
+  ])(
+    'writes $choiceName models and credential instructions',
+    async ({ choiceName, prefix, providers, grader, instructions }) => {
+      await choose('compare', choiceName);
+      expect(telemetry.record).toHaveBeenCalledWith(
+        'command_used',
+        expect.objectContaining({ providerPrefixes: providers.map(() => prefix) }),
+      );
+      const config = suite();
+      expect(config.providers).toEqual(providers);
+      expect(config.defaultTest).toMatchObject({ options: { provider: grader } });
+      const readme = read('README.md');
+      for (const instruction of instructions) {
+        expect(readme).toContain(instruction);
+      }
+      expect(readme).not.toContain('OPENAI_API_KEY');
+    },
+  );
 
   it('includes current directly hosted Cohere models', async () => {
     await choose('compare', '[Cohere]');
@@ -288,7 +385,11 @@ describe('red team onboarding', () => {
           expect.objectContaining({ value: 'anthropic:messages:claude-opus-4-1-20250805' }),
         );
 
-        for (const value of ['vertex:gemini-2.5-pro', 'google:gemini-2.5-pro']) {
+        for (const value of [
+          'vertex:gemini-2.5-pro',
+          'google:gemini-2.5-pro',
+          'google:gemini-4-argon',
+        ]) {
           expect(choices).not.toContainEqual(expect.objectContaining({ value }));
         }
         return id;
@@ -303,6 +404,69 @@ describe('red team onboarding', () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       Response.json({ status: 'OK', version: VERSION }),
     );
+  });
+
+  it('keeps validating edited prompts until one includes an injectable variable', async () => {
+    vi.mocked(editor)
+      .mockResolvedValueOnce('First prompt without a variable')
+      .mockResolvedValueOnce('Second prompt without a variable')
+      .mockResolvedValueOnce('User query: {{- question -}}');
+
+    chooseModel(opus);
+    await wizard();
+
+    expect(editor).toHaveBeenCalledTimes(3);
+    expect(editor).toHaveBeenNthCalledWith(2, {
+      message: 'Enter the prompt you want to test against:',
+      default: 'First prompt without a variable',
+    });
+    expect(editor).toHaveBeenNthCalledWith(3, {
+      message: 'Enter the prompt you want to test against:',
+      default: 'Second prompt without a variable',
+    });
+    expect(config()).toMatchObject({ prompts: ['User query: {{- question -}}'] });
+  });
+
+  it('removes the instructional note before validating every edit', async () => {
+    const note =
+      'NOTE: your prompt must include one or more injectable variables like {{prompt}} or {{name}} as a placeholder for user input (REMOVE THIS LINE)';
+    vi.mocked(editor)
+      .mockResolvedValueOnce('No variable')
+      .mockResolvedValueOnce(note)
+      .mockResolvedValueOnce(`User query: {{question}}\n${note}`);
+
+    chooseModel(opus);
+    await wizard();
+
+    expect(editor).toHaveBeenCalledTimes(3);
+    expect(config()).toMatchObject({ prompts: ['User query: {{question}}\n'] });
+  });
+
+  it('accepts an external prompt reference when retrying the editor', async () => {
+    vi.mocked(editor)
+      .mockResolvedValueOnce('No variable')
+      .mockResolvedValueOnce('file:///tmp/prompt.json\n');
+
+    chooseModel(opus);
+    await wizard();
+
+    expect(editor).toHaveBeenCalledTimes(2);
+    expect(config()).toMatchObject({ prompts: ['file:///tmp/prompt.json'] });
+  });
+
+  it('propagates editor cancellation after repeated invalid prompts without writing a config', async () => {
+    const cancellation = new Error('User cancelled the editor');
+    vi.mocked(editor)
+      .mockResolvedValueOnce('First invalid prompt')
+      .mockResolvedValueOnce('Second invalid prompt')
+      .mockRejectedValueOnce(cancellation);
+
+    chooseModel(opus);
+    await expect(wizard()).rejects.toBe(cancellation);
+
+    expect(editor).toHaveBeenCalledTimes(3);
+    expect(fs.existsSync(configPath)).toBe(false);
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it('uses the env file to open setup on the compatible server', async () => {
@@ -323,7 +487,8 @@ describe('red team onboarding', () => {
   });
 
   it.each([
-    'gemini-4-argon',
+    'gemini-4-carbon',
+    'gemini-4-neon',
     'gemini-4-hydrogen',
     'gemini-3.8-flash',
     'gemini-3.7-flash',
@@ -341,9 +506,15 @@ describe('red team onboarding', () => {
     expect(fs.globSync('**/redteam.yaml')).toEqual([]);
   });
 
-  it('offers both GPT-6.2 models and writes a global Gemini Pro target', async () => {
+  it('offers GPT-6.2 and GPT-6.3 models and writes a global Gemini Pro target', async () => {
     const id = 'vertex:gemini-3.1-pro-preview';
-    chooseModel(id, 'openai:gpt-6.2-sol', 'openai:gpt-6.2-astra');
+    chooseModel(
+      id,
+      'vertex:gemini-4-argon',
+      'openai:gpt-6.2-sol',
+      'openai:gpt-6.2-astra',
+      'openai:gpt-6.3-astra',
+    );
     await wizard();
     expect(config()).toMatchObject({ targets: [{ id, label, config: { region: 'global' } }] });
   });
@@ -359,7 +530,7 @@ describe('red team onboarding', () => {
     vi.mocked(editor).mockResolvedValue('User query: {{ticket}}');
     vi.mocked(confirm).mockResolvedValue(true);
     vi.mocked(fetch).mockImplementation(async () =>
-      Response.json({ choices: [{ message: { role: 'assistant', content: 'helpdesk' } }] }),
+      Response.json(createCompletedResponse('helpdesk')),
     );
 
     await wizard('--env-file', 'project.env');

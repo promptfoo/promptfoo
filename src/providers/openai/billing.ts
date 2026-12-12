@@ -1,4 +1,5 @@
 import { getBedrockGovCloudTextRates } from '../bedrock/openaiGovCloudPricing';
+import { getOpenAiSearchToolType } from '../nativeSearch';
 import { getGpt6Variant, isGpt6Model } from './gpt6';
 import {
   GPT_LONG_CONTEXT_THRESHOLD,
@@ -56,8 +57,14 @@ export type OpenAIBillingUsage = {
   imageOutputTokens: number;
 };
 
+const GPT_6_3_ASTRA_MODELS = new Set(['gpt-6.3-astra', 'gpt-6.3-astra-healthcare']);
 const GPT_6_2_MODELS = new Set(['gpt-6.2-astra', 'gpt-6.2-sol']);
-const BACKGROUND_WINDOW_MODELS = new Set([...GPT_6_2_MODELS, 'gpt-6.1-terra', 'gpt-6-luna']);
+const BACKGROUND_WINDOW_MODELS = new Set([
+  'gpt-6.3-astra',
+  ...GPT_6_2_MODELS,
+  'gpt-6.1-terra',
+  'gpt-6-luna',
+]);
 // OpenAI's Ultrafast promotion ends at midnight Pacific on March 1, 2027.
 const GPT_6_2_ULTRAFAST_LIST_PRICE_START = Date.parse('2027-03-01T08:00:00Z') / 1000;
 const PER_MILLION = 1 / 1_000_000;
@@ -82,7 +89,7 @@ function buildRateTable<T>(groups: RateGroup<T>[]): Record<string, T> {
 }
 
 const STANDARD_CACHED_INPUT_RATES = buildRateTable<number>([
-  { models: ['gpt-6.2-astra'], rates: perMillion(0.4) },
+  { models: ['gpt-6.2-astra', ...GPT_6_3_ASTRA_MODELS], rates: perMillion(0.4) },
   { models: ['gpt-6-astra'], rates: perMillion(1) },
   { models: ['gpt-6-sol'], rates: perMillion(0.2) },
   { models: ['gpt-6.1-sol', 'gpt-6.2-sol'], rates: perMillion(0.1) },
@@ -211,7 +218,7 @@ const FINE_TUNED_BATCH_OVERRIDES = buildRateTable<OpenAITextRates>([
 ]);
 
 const LONG_CONTEXT_CACHED_INPUT_RATES = buildRateTable<number>([
-  { models: ['gpt-6.2-astra'], rates: perMillion(0.8) },
+  { models: ['gpt-6.2-astra', ...GPT_6_3_ASTRA_MODELS], rates: perMillion(0.8) },
   { models: ['gpt-6-astra'], rates: perMillion(2) },
   { models: ['gpt-6-sol'], rates: perMillion(0.4) },
   { models: ['gpt-6.1-sol', 'gpt-6.2-sol'], rates: perMillion(0.2) },
@@ -269,7 +276,7 @@ const FLEX_SUPPORTED_TEXT_MODELS = new Set([
 
 const FAST_TEXT_RATES = buildRateTable<OpenAITextRates>([
   {
-    models: ['gpt-6.2-astra'],
+    models: ['gpt-6.2-astra', ...GPT_6_3_ASTRA_MODELS],
     rates: {
       input: perMillion(16),
       cachedInput: perMillion(0.8),
@@ -664,6 +671,7 @@ const BEDROCK_CYBER_RATES = new Map<string, OpenAITextRates>([
   ],
 ]);
 const CACHE_WRITE_MODELS = new Set([
+  ...GPT_6_3_ASTRA_MODELS,
   ...GPT_6_2_MODELS,
   'gpt-6-astra',
   'gpt-6-sol',
@@ -676,7 +684,7 @@ const CACHE_WRITE_MODELS = new Set([
   'gpt-5.6-luna',
 ]);
 const OPENAI_REGIONAL_PROCESSING_MODEL =
-  /^(?:gpt-5\.[456]|gpt-6-(?:astra|sol|luna)|gpt-6\.1-(?:sol|terra)|gpt-6\.2-(?:astra|sol))(?:-|$)/;
+  /^(?:gpt-5\.[456]|gpt-6-(?:astra|sol|luna)|gpt-6\.1-(?:sol|terra)|gpt-6\.2-(?:astra|sol)|gpt-6\.3-astra)(?:-|$)/;
 const OPENAI_REGIONAL_PROCESSING_MULTIPLIER = 1.1;
 // FedRAMP applies the same 10% uplift to successful requests for supported models.
 const OPENAI_REGIONAL_PROCESSING_HOSTNAMES = new Set([
@@ -940,6 +948,10 @@ function getBedrockTextRates(
   const billingModelName =
     runtimeProfile?.model ??
     (endpoint?.service === 'mantle' ? modelId.replace(/^openai\./, '') : modelId);
+  // No Bedrock rates are published for GPT-6.3 Astra.
+  if (GPT_6_3_ASTRA_MODELS.has(billingModelName)) {
+    return null;
+  }
   const profile = runtimeProfile?.scope ?? options.bedrockProfile;
   const region = endpoint?.region ?? options.region ?? config.region;
   // A system profile also identifies Runtime when its adapter uses a customer proxy.
@@ -1080,6 +1092,7 @@ export function calculateOpenAIUsageCostFromTokenUsage(
   if (
     modelName.startsWith('openai.') &&
     (['gpt-6-astra', 'gpt-6.1-sol'].includes(billingModelName) ||
+      GPT_6_3_ASTRA_MODELS.has(billingModelName) ||
       GPT_6_2_MODELS.has(billingModelName))
   ) {
     return undefined;
@@ -1634,6 +1647,16 @@ export function calculateOpenAIUsageCost(
       : usage.totalInputTokens * (inputRate ?? 0) + usage.totalOutputTokens * (outputRate ?? 0);
   }
   const tier = normalizeServiceTier(options.serviceTier);
+  const inputOverride = config.inputCost ?? config.cost;
+  // Healthcare lists Standard and Fast prices, but only Standard has cache-write rates.
+  // https://developers.openai.com/api/docs/pricing#healthcare-model-configurations
+  if (
+    modelName === 'gpt-6.3-astra-healthcare' &&
+    (tier === 'batch' ||
+      (tier === 'fast' && usage.cacheWriteInputTokens > 0 && inputOverride === undefined))
+  ) {
+    return calculateCustomUsageCost(usage, config, options.cachedResponse);
+  }
   const bedrockTextRates = getBedrockTextRates(modelName, config, options, tier, usage);
   if (bedrockTextRates === null) {
     return calculateCustomUsageCost(usage, config, options.cachedResponse);
@@ -1671,13 +1694,20 @@ export function calculateOpenAIUsageCost(
     return 0;
   }
 
+  // Astra reports billable audio input tokens with the audio multiplier already applied.
+  // They share text rates, including cache reads and writes, unless explicitly overridden.
+  if (modelName === 'gpt-6.3-astra' && !rates.audio && usage.audioInputTokens > 0) {
+    usage.textInputTokens += usage.audioInputTokens;
+    usage.cachedTextInputTokens += usage.cachedAudioInputTokens;
+    usage.audioInputTokens = 0;
+    usage.cachedAudioInputTokens = 0;
+  }
   if (!rates.audio && (usage.audioInputTokens > 0 || usage.audioOutputTokens > 0)) {
     return undefined;
   }
 
-  const textInputCost = config.inputCost ?? config.cost ?? rates.text.input;
-  const cacheWriteInputCost =
-    config.inputCost ?? config.cost ?? rates.text.cacheWriteInput ?? textInputCost;
+  const textInputCost = inputOverride ?? rates.text.input;
+  const cacheWriteInputCost = inputOverride ?? rates.text.cacheWriteInput ?? textInputCost;
   // Bedrock Daybreak supports prompt caching only on Responses. Chat Completions
   // reports prompt_tokens and can omit cache-write counts entirely.
   const isBedrockDaybreakChat =
@@ -1773,31 +1803,6 @@ type OpenAIToolCostConfig = ProviderConfig & {
   tools?: Array<{ type?: unknown } | undefined>;
 };
 
-function getWebSearchToolType(
-  config: OpenAIToolCostConfig,
-): 'web_search' | 'web_search_preview' | undefined {
-  if (!Array.isArray(config.tools)) {
-    return undefined;
-  }
-
-  const toolTypes = config.tools
-    .map((tool) => (typeof tool === 'object' && tool ? tool.type : undefined))
-    .filter(
-      (type): type is 'web_search' | 'web_search_preview' =>
-        type === 'web_search' || type === 'web_search_preview',
-    );
-
-  if (toolTypes.includes('web_search')) {
-    return 'web_search';
-  }
-
-  if (toolTypes.includes('web_search_preview')) {
-    return 'web_search_preview';
-  }
-
-  return undefined;
-}
-
 export function calculateObservableOpenAIToolCost(
   data: any,
   modelName: string,
@@ -1807,7 +1812,7 @@ export function calculateObservableOpenAIToolCost(
     return 0;
   }
 
-  const webSearchToolType = getWebSearchToolType(config);
+  const webSearchToolType = getOpenAiSearchToolType(config.tools);
   let total = 0;
   for (const item of data.output) {
     if (item?.type === 'web_search_call' && item.action?.type === 'search') {
