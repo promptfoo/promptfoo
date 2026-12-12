@@ -19,7 +19,7 @@ import {
   normalizeProviderRef,
   readProviderConfigFile,
 } from '../util/providerRef';
-import { renderEnvOnlyInObject } from '../util/render';
+import { renderEnvOnlyInObject, renderGradingProviderConfig } from '../util/render';
 import {
   isCredentialHeader,
   isSecretEnvVarName,
@@ -27,6 +27,7 @@ import {
   REDACTED,
   sanitizeObject,
 } from '../util/sanitizer';
+import { recordProviderLoadPath } from './agentic-utils';
 import { getProviderEnvLayers, resolveProviderEnv } from './env';
 import { getProviderFactories, mergeProviderEnv } from './registry';
 
@@ -88,6 +89,23 @@ function describeInvalidProvider(provider: unknown): string {
   } catch (err) {
     logger.debug('Failed to sanitize invalid provider for error message', { error: err });
     return Object.prototype.toString.call(provider);
+  }
+}
+
+export function createGradingConfigTransform(
+  vars: Parameters<typeof renderGradingProviderConfig>[1],
+  filters: Parameters<typeof renderGradingProviderConfig>[3],
+): NonNullable<LoadApiProviderContext['configTransform']> {
+  return (config, env) => renderGradingProviderConfig(config, vars, env, filters);
+}
+
+export async function loadMappedGradingProvider(
+  provider: unknown,
+  context: LoadApiProviderContext,
+): Promise<ApiProvider | undefined> {
+  const ref = normalizeProviderRef(provider);
+  if (ref.kind === 'map') {
+    return loadApiProvider(ref.loadProviderPath, { ...context, options: ref.loadOptions });
   }
 }
 
@@ -214,7 +232,13 @@ async function createApiProvider(
   // Render ONLY environment variable templates at load time (e.g., {{ env.AZURE_ENDPOINT }})
   // This allows constructors to access real env values while preserving runtime templates
   // like {{ vars.* }} for per-test customization at callApi() time
-  const renderedConfig = options.config ? renderTemplate(options.config) : undefined;
+  const renderedConfig = options.config
+    ? context.configTransform &&
+      !isCloudProvider(renderedProviderPath) &&
+      !isProviderConfigFileReference(renderedProviderPath)
+      ? cliState.withEnv(templateEnv, () => context.configTransform!(options.config, templateEnv))
+      : renderTemplate(options.config)
+    : undefined;
   const renderedId = options.id ? renderTemplate(options.id) : undefined;
   const ids =
     renderedId && renderedId !== renderedProviderPath
@@ -373,6 +397,7 @@ async function createApiProvider(
       createApiProvider(
         fileProviderId,
         {
+          configTransform: context.configTransform,
           basePath,
           env: mergedFileEnv,
           options: {
@@ -391,6 +416,9 @@ async function createApiProvider(
       const ret = await cliState.withEnv(mergedEnv, () =>
         factory.create(renderedProviderPath, providerOptions, { ...context, env: mergedEnv }),
       );
+      if (!factory.isCustomModule) {
+        recordProviderLoadPath(ret, renderedProviderPath);
+      }
       registerProviderDeclaration(ret, ids, renderedConfig ?? {}, mergedEnv);
       ret.transform = options.transform;
       ret.delay = options.delay;

@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
 import * as esm from '../../src/esm';
 import logger from '../../src/logger';
+import { matchesAgentRubric } from '../../src/matchers/agent';
 import { OpenAICodexSDKProvider } from '../../src/providers/openai/codex-sdk';
 import * as compatibility from '../../src/providers/openai/codexCliCompatibility';
 import {
@@ -502,6 +503,83 @@ describe('OpenAICodexSDKProvider', () => {
   });
 
   describe('working directory', () => {
+    it.each(['inline', 'file'])(
+      'preserves grader env through real Codex construction (%s)',
+      async (form) => {
+        mockProcessEnv({ OPENAI_API_KEY: 'ambient-key', CODEX_API_KEY: undefined });
+        reply.mockReturnValue(answer(JSON.stringify({ pass: true, score: 1, reason: 'ok' })));
+        const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-grader-env-'));
+        const filename = path.join(directory, 'grader.yaml');
+        fs.writeFileSync(
+          filename,
+          'id: openai:codex-sdk\nenv:\n  OPENAI_API_KEY: grader-only-key\nconfig:\n  working_dir: ./test/{{trace_id}}\n',
+        );
+        try {
+          const result = await matchesAgentRubric(
+            'Inspect',
+            'done',
+            {
+              provider:
+                form === 'file'
+                  ? `file://${filename}`
+                  : {
+                      id: 'openai:codex-sdk',
+                      env: { OPENAI_API_KEY: 'grader-only-key' },
+                      config: { working_dir: './test/{{trace_id}}' },
+                    },
+            },
+            { trace_id: 'providers' },
+          );
+          expect(result.pass).toBe(true);
+          expect(requests[0].env.CODEX_API_KEY).toBe('grader-only-key');
+          expect(requests[0].env.OPENAI_API_KEY).toBe('grader-only-key');
+          expect(flags(requests[0].args, '--cd')).toEqual([path.resolve('./test/providers')]);
+        } finally {
+          fs.rmSync(directory, { recursive: true, force: true });
+        }
+      },
+    );
+
+    it('grades with a custom ID while validating the actual Codex factory identity', async () => {
+      reply.mockReturnValue(answer(JSON.stringify({ pass: true, score: 1, reason: 'ok' })));
+      const result = await matchesAgentRubric(
+        'Inspect',
+        'done',
+        {
+          provider: {
+            'openai:codex-sdk': {
+              id: 'custom-grader',
+              config: { working_dir: './test/{{trace_id}}' },
+            },
+          },
+        },
+        { trace_id: 'providers' },
+      );
+      expect(result.pass).toBe(true);
+      expect(result.metadata?.agentProvider).toBe('custom-grader');
+      expect(flags(requests[0].args, '--cd')).toEqual([path.resolve('./test/providers')]);
+    });
+
+    it.each(['{{missing}}', '{{env.OPENAI_API_KEY}}', '{% if true %}changed{% endif %}'])(
+      'rejects case data containing %s before a real Codex provider can render it again',
+      async (traceId) => {
+        await expect(
+          matchesAgentRubric(
+            'Inspect',
+            'done',
+            {
+              provider: {
+                id: 'openai:codex-sdk',
+                config: { working_dir: './test/{{trace_id}}' },
+              },
+            },
+            { trace_id: traceId },
+          ),
+        ).rejects.toThrow('rendered value contains template syntax');
+        expect(requests).toHaveLength(0);
+      },
+    );
+
     it('resolves relative directories from the config folder and accepts a repository subdirectory', async () => {
       cliState.basePath = path.join(process.cwd(), 'test');
       const provider = createProvider({
