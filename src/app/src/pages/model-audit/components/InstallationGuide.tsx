@@ -90,7 +90,7 @@ export default function InstallationGuide({
         </div>
 
         <p className="text-sm text-muted-foreground mb-6">
-          Check the{' '}
+          ModelAudit 0.3.0 requires standard CPython 3.11–3.15. For other versions, check the{' '}
           <a
             href="https://pypi.org/project/modelaudit/"
             target="_blank"
@@ -99,7 +99,7 @@ export default function InstallationGuide({
           >
             Python requirements on PyPI
           </a>
-          , then run the command above in your terminal.
+          . Run the command in the same environment as the Promptfoo server.
         </p>
 
         <div className="flex flex-wrap gap-3 mb-6">
