@@ -290,6 +290,10 @@ ${recordLeader()}
 ${nativeSource}
 `,
     );
+    fs.copyFileSync(
+      path.join(fixtureDir, 'migrationDiagnostics.mjs'),
+      path.join(root, 'migrationDiagnostics.mjs'),
+    );
     const file = path.join(root, 'migrations.mjs');
     fs.copyFileSync(path.join(fixtureDir, 'migrations.mjs'), file);
     return file;
@@ -423,8 +427,14 @@ throw new Error('artifact-native-binding-sentinel');
     const result = supervise([fixture], { LD_LIBRARY_PATH: loader, OPENAI_API_KEY: 'fixture-key' });
     expect(result.status).toBeGreaterThan(0);
     expect(result.stderr).toContain('artifact-native-binding-sentinel');
+    expect(result.stderr).toContain('"phase":"seed-start"');
+    expect(result.stderr).not.toContain('fixture-key');
+    expect(result.stderr).not.toContain('"phase":"supervisor-complete"');
     await expectStopped(result.pid, [leader]);
     expect(fs.readdirSync(state)).toEqual([]);
+    expect(
+      fs.readdirSync(root).filter((name) => name.startsWith('.migration-diagnostics-')),
+    ).toEqual([]);
   });
 
   it('restores existing signal handlers and removes state after completion and startup failures', () => {
