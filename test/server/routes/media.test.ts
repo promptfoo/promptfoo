@@ -1,7 +1,9 @@
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import express from 'express';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { mediaRouter } from '../../../src/server/routes/media';
 import { createApp } from '../../../src/server/server';
 import { LocalFileSystemProvider, resetMediaStorage, setMediaStorage } from '../../../src/storage';
 import { setupTestServer } from '../../util/testServer';
@@ -63,14 +65,15 @@ it('reads the exact mixed-case legacy file and denies both endpoints after delet
   });
   const read = vi.spyOn(storage, 'retrieve');
   const url = vi.spyOn(storage, 'getUrl').mockResolvedValue(null);
-  await api
-    .get(info + audio)
-    .expect(200, { success: true, data: { key: audio, exists: true, url: null } });
+  await api.get(info + audio).expect(200, {
+    success: true,
+    data: { key: audio, exists: true, url: null, apiUrl: root + audio },
+  });
   const res = await get(audio)
     .expect(200)
     .expect('Content-Type', 'audio/wav')
     .expect('Content-Length', '3')
-    .expect('Cache-Control', 'public, max-age=31536000, immutable');
+    .expect('Cache-Control', 'private, max-age=31536000, immutable');
   expect(res.body).toEqual(data);
   await rm(path.join(directory, audio));
   for (const base of [root, info]) {
@@ -116,7 +119,9 @@ it('supports providers without stats and hides private provider errors', async (
   };
   setMediaStorage(remote);
   for (const [key, url] of links) {
-    await api.get(info + key).expect(200, { success: true, data: { key, exists: true, url } });
+    await api
+      .get(info + key)
+      .expect(200, { success: true, data: { key, exists: true, url, apiUrl: root + key } });
   }
   await get('stats').expect(200, { success: true, data: { providerId: 'custom' } });
   await get(audio).expect(500, { error: 'Failed to serve media' });
@@ -124,4 +129,50 @@ it('supports providers without stats and hides private provider errors', async (
   setMediaStorage(failing);
   await api.get(info + audio).expect(500, { error: 'Failed to get media info' });
   await get('stats').expect(500, { error: 'Failed to get storage stats' });
+});
+
+it.each([
+  ['audio/abcdef123456.mp3', 'file:///private/legacy.mp3'],
+  ['blob/' + 'a'.repeat(64), ' \tFi\nLe:/private/blob'],
+])('replaces a local URL for %s with the fetchable API path', async (key, url) => {
+  vi.spyOn(storage, 'exists').mockResolvedValue(true);
+  vi.spyOn(storage, 'getUrl').mockResolvedValue(url);
+
+  const response = await api.get(info + key).expect(200);
+  expect(response.headers['cache-control']).toBe('private, no-store');
+  expect(response.body.data).toEqual({ key, exists: true, url: root + key, apiUrl: root + key });
+});
+
+const mounted = setupTestServer(() => express().use('/app/api/media', mediaRouter));
+
+it('serves a legacy file at the mounted API path even if URL generation fails', async () => {
+  await writeLegacy(audio);
+  const apiUrl = '/app/api/media/' + audio;
+  const infoPath = '/app/api/media/info/' + audio;
+  await mounted.get(infoPath).expect(200, {
+    success: true,
+    data: { key: audio, exists: true, url: apiUrl, apiUrl },
+  });
+
+  vi.spyOn(storage, 'getUrl').mockRejectedValue(new Error('private signing details'));
+  await mounted
+    .get(infoPath)
+    .expect('Cache-Control', 'private, no-store')
+    .expect(200, {
+      success: true,
+      data: { key: audio, exists: true, url: null, apiUrl },
+    });
+  const response = await mounted
+    .get(apiUrl)
+    .expect(200)
+    .expect('X-Content-Type-Options', 'nosniff');
+  expect(response.body).toEqual(data);
+});
+
+it('returns a private JSON error for an unmatched media path', async () => {
+  await api
+    .get(info + audio + '/extra')
+    .expect('Cache-Control', 'private, no-store')
+    .expect('Content-Type', /json/)
+    .expect(404, { error: 'Media route not found' });
 });

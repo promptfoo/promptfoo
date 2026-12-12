@@ -83,9 +83,20 @@ describe('local server OpenAPI contract', () => {
       format: 'binary',
       type: 'string',
     });
-    const info = ajv.compile(
-      mediaSchema(paths['/api/media/info/{type}/{filename}']?.get?.responses?.[200]),
-    );
+    const schema = mediaSchema(paths['/api/media/info/{type}/{filename}']?.get?.responses?.[200]);
+    expect(schema.properties.data.properties).toMatchObject({
+      url: {
+        type: ['string', 'null'],
+        description: 'Provider URL; local file URLs are replaced with the media API URL',
+      },
+      apiUrl: {
+        type: 'string',
+        description:
+          'Server-relative API path for fetching the media bytes; prepend any configured deployment base path',
+      },
+    });
+    expect(schema.properties.data.required).not.toContain('apiUrl');
+    const info = ajv.compile(schema);
     for (const url of ['https://storage.example/file.mp3', null]) {
       expect(info({ success: true, data: { key: 'audio/file.mp3', exists: true, url } })).toBe(
         true,
