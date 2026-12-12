@@ -151,6 +151,9 @@
     "@openai/agents-core@0.22.0": {
       "tar": "^8.0.2"
     },
+    "@openai/agents-core@0.23.0": {
+      "tar": "^8.0.4"
+    },
     "@opencode-ai/sdk": {
       "cross-spawn": "^7.1.2"
     },
@@ -204,7 +207,7 @@
     "@fal-ai/client": "~1.11.0",
     "@ibm-cloud/watsonx-ai": "^1.7.17",
     "@langfuse/client": "^6.1.0",
-    "@openai/agents": "^0.22.0",
+    "@openai/agents": "^0.23.0",
     "@openai/codex-sdk": "^0.172.0",
     "@openai/codex-security": "^0.11.0",
     "@opencode-ai/sdk": "^1.19.6",
