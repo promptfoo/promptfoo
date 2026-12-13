@@ -12,7 +12,9 @@ Sharing uploads the eval/report snapshot needed to view the result. This can inc
 
 ## Quick Start (Cloud)
 
-Most users will share to promptfoo.app cloud:
+For OpenAI-hosted Promptfoo, run `promptfoo share` in an interactive terminal on the same computer as your browser. If you need to sign in, check that the request ID matches your terminal, verify the account and project, then select **Connect and share**. On first sign-in, confirm the same project ID in your terminal. The CLI saves the project login and resumes your upload. New sign-ins leave automatic uploads off by default. Use `promptfoo eval --share` to share a future run or `promptfoo auth logout` to disconnect.
+
+For promptfoo.app or a remote terminal, use the login command from your deployment's welcome page. For example, on promptfoo.app you can run the following commands.
 
 ```sh
 # Login (one-time setup)
@@ -54,7 +56,7 @@ The share button is visible by default for all evals. If sharing isn't configure
 - **Cloud users**: Generates private sharing URLs automatically
 - **Enterprise users**: Creates team-accessible links with role-based permissions
 - **Self-hosted users**: Uses your configured sharing endpoints
-- **Unconfigured setups**: Displays clear setup instructions with next steps
+- **Unconfigured setups**: Interactive eval shares offer browser sign-in. Noninteractive runs require a configured destination.
 
 ## Sharing Specific Evals
 

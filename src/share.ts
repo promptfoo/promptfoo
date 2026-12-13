@@ -9,6 +9,7 @@ import { getDefaultShareViewBaseUrl, getShareApiBaseUrl, getShareViewBaseUrl } f
 import { getEnvBool, getEnvInt, getEnvString, isCI } from './envars';
 import { getUserEmail, setUserEmail } from './globalConfig/accounts';
 import { cloudConfig } from './globalConfig/cloud';
+import { checkShareDestination, hasHostedLogin } from './hostedShare';
 import logger, { isDebugEnabled } from './logger';
 import {
   getStripFlags,
@@ -768,6 +769,10 @@ async function handleEmailCollection(evalRecord: Eval): Promise<void> {
   }
 
   let email = getUserEmail();
+  if (!email && hasHostedLogin()) {
+    // Hosted shares use the authenticated project even if it omits the user's email.
+    return;
+  }
   if (!email) {
     email = await input({
       message: `${chalk.bold('Please enter your work email address')} (for managing shared URLs):`,
@@ -845,6 +850,10 @@ export async function createShareableUrl(
   if (getEnvBool('PROMPTFOO_DISABLE_SHARING')) {
     logger.debug('Sharing is explicitly disabled, returning null');
     return null;
+  }
+
+  if (hasHostedLogin()) {
+    checkShareDestination(evalRecord);
   }
 
   // Show org/team context before uploading (only when cloud is enabled and not silent)

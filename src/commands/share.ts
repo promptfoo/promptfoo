@@ -18,6 +18,7 @@ import {
   isSharingEnabled,
 } from '../share';
 import { loadDefaultConfig } from '../util/config/default';
+import { ensureShareLogin } from './shareAuth';
 import type { Command } from 'commander';
 
 // Preserve the established command-module import while the implementation lives in the node layer.
@@ -160,9 +161,14 @@ export function shareCommand(program: Command) {
             return;
           }
 
-          // Validate that the user has authenticated with Cloud.
-          if (!isSharingEnabled(eval_)) {
-            notCloudEnabledShareInstructions();
+          try {
+            if (!(await ensureShareLogin(eval_, isSharingEnabled(eval_)))) {
+              notCloudEnabledShareInstructions();
+              process.exitCode = 1;
+              return;
+            }
+          } catch (error) {
+            logger.error(error instanceof Error ? error.message : 'Promptfoo sign-in failed.');
             process.exitCode = 1;
             return;
           }
