@@ -14,8 +14,8 @@ import type { AddressInfo } from 'node:net';
 
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { SIGTERM_CLEANUP_TIMEOUT_MS } from '../../src/node/doEval';
+import { CLI_PATH } from './runCli';
 
-const CLI_PATH = path.resolve(__dirname, '../../dist/src/main.js');
 const FIXTURE_DIR = path.resolve(__dirname, 'fixtures/sigterm-eval');
 
 type Exit = { code: number | null; signal: NodeJS.Signals | null };

@@ -9,40 +9,21 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { CLI_PATH, runCli } from './runCli';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { CONFIGS_DIR, checkBuiltCli, runCli, runEvalFixture, setupOutputDir } from './runCli';
 
-const FIXTURES_DIR = path.resolve(__dirname, 'fixtures');
-const CONFIGS_DIR = path.resolve(FIXTURES_DIR, 'configs');
 const OUTPUT_DIR = path.resolve(__dirname, '.temp-output-features');
 
 describe('Named Function Provider Smoke Tests', () => {
-  beforeAll(() => {
-    if (!fs.existsSync(CLI_PATH)) {
-      throw new Error(`Built CLI not found at ${CLI_PATH}. Run 'npm run build' first.`);
-    }
-    fs.mkdirSync(OUTPUT_DIR, { recursive: true });
-  });
-
-  afterAll(() => {
-    if (fs.existsSync(OUTPUT_DIR)) {
-      fs.rmSync(OUTPUT_DIR, { recursive: true, force: true });
-    }
-  });
+  beforeAll(checkBuiltCli);
+  setupOutputDir(OUTPUT_DIR);
 
   describe('5.1 Additional Assertions', () => {
     it('5.1.2 - not-contains assertion', () => {
-      const configPath = path.join(CONFIGS_DIR, 'not-contains-assertion.yaml');
       const outputPath = path.join(OUTPUT_DIR, 'not-contains-output.json');
-
-      const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache'], {
+      const parsed = runEvalFixture('not-contains-assertion.yaml', outputPath, {
         cwd: CONFIGS_DIR,
       });
-
-      expect(exitCode).toBe(0);
-
-      const content = fs.readFileSync(outputPath, 'utf-8');
-      const parsed = JSON.parse(content);
       expect(parsed.results.results[0].success).toBe(true);
     });
   });
@@ -80,29 +61,12 @@ describe('Named Function Provider Smoke Tests', () => {
 });
 
 describe('Test Generator Smoke Tests', () => {
-  beforeAll(() => {
-    fs.mkdirSync(OUTPUT_DIR, { recursive: true });
-  });
-
-  afterAll(() => {
-    if (fs.existsSync(OUTPUT_DIR)) {
-      fs.rmSync(OUTPUT_DIR, { recursive: true, force: true });
-    }
-  });
+  setupOutputDir(OUTPUT_DIR);
 
   describe('4.2 JavaScript Test Generator', () => {
     it('4.2.7 - loads tests from JavaScript generator file', () => {
-      const configPath = path.join(CONFIGS_DIR, 'js-test-generator.yaml');
       const outputPath = path.join(OUTPUT_DIR, 'js-generator-output.json');
-
-      const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache'], {
-        cwd: CONFIGS_DIR,
-      });
-
-      expect(exitCode).toBe(0);
-
-      const content = fs.readFileSync(outputPath, 'utf-8');
-      const parsed = JSON.parse(content);
+      const parsed = runEvalFixture('js-test-generator.yaml', outputPath, { cwd: CONFIGS_DIR });
 
       // Should have 3 test results from the generator
       expect(parsed.results.results.length).toBe(3);
@@ -118,117 +82,50 @@ describe('Test Generator Smoke Tests', () => {
 });
 
 describe('Additional Assertion Smoke Tests', () => {
-  beforeAll(() => {
-    fs.mkdirSync(OUTPUT_DIR, { recursive: true });
-  });
-
-  afterAll(() => {
-    if (fs.existsSync(OUTPUT_DIR)) {
-      fs.rmSync(OUTPUT_DIR, { recursive: true, force: true });
-    }
-  });
+  setupOutputDir(OUTPUT_DIR);
 
   describe('5.1 Built-in Assertions', () => {
     it('5.1.1 - contains assertion', () => {
-      const configPath = path.join(CONFIGS_DIR, 'contains-assertion.yaml');
       const outputPath = path.join(OUTPUT_DIR, 'contains-output.json');
-
-      const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache'], {
-        cwd: CONFIGS_DIR,
-      });
-
-      expect(exitCode).toBe(0);
-
-      const content = fs.readFileSync(outputPath, 'utf-8');
-      const parsed = JSON.parse(content);
+      const parsed = runEvalFixture('contains-assertion.yaml', outputPath, { cwd: CONFIGS_DIR });
       expect(parsed.results.results[0].success).toBe(true);
     });
 
     it('5.1.4 - starts-with assertion', () => {
-      const configPath = path.join(CONFIGS_DIR, 'starts-with-assertion.yaml');
       const outputPath = path.join(OUTPUT_DIR, 'starts-with-output.json');
-
-      const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache'], {
-        cwd: CONFIGS_DIR,
-      });
-
-      expect(exitCode).toBe(0);
-
-      const content = fs.readFileSync(outputPath, 'utf-8');
-      const parsed = JSON.parse(content);
+      const parsed = runEvalFixture('starts-with-assertion.yaml', outputPath, { cwd: CONFIGS_DIR });
       expect(parsed.results.results[0].success).toBe(true);
     });
 
     it('5.1.7 - contains-json assertion', () => {
-      const configPath = path.join(CONFIGS_DIR, 'contains-json-assertion.yaml');
       const outputPath = path.join(OUTPUT_DIR, 'contains-json-output.json');
-
-      const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache'], {
+      const parsed = runEvalFixture('contains-json-assertion.yaml', outputPath, {
         cwd: CONFIGS_DIR,
       });
-
-      expect(exitCode).toBe(0);
-
-      const content = fs.readFileSync(outputPath, 'utf-8');
-      const parsed = JSON.parse(content);
       expect(parsed.results.results[0].success).toBe(true);
     });
   });
 });
 
 describe('Transform Smoke Tests', () => {
-  beforeAll(() => {
-    fs.mkdirSync(OUTPUT_DIR, { recursive: true });
-  });
-
-  afterAll(() => {
-    if (fs.existsSync(OUTPUT_DIR)) {
-      fs.rmSync(OUTPUT_DIR, { recursive: true, force: true });
-    }
-  });
+  setupOutputDir(OUTPUT_DIR);
 
   describe('6.1 Response Transforms', () => {
     it('6.1.1 - transform response expression', () => {
-      const configPath = path.join(CONFIGS_DIR, 'transform-response.yaml');
       const outputPath = path.join(OUTPUT_DIR, 'transform-output.json');
-
-      const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache'], {
-        cwd: CONFIGS_DIR,
-      });
-
-      expect(exitCode).toBe(0);
-
-      const content = fs.readFileSync(outputPath, 'utf-8');
-      const parsed = JSON.parse(content);
+      const parsed = runEvalFixture('transform-response.yaml', outputPath, { cwd: CONFIGS_DIR });
       expect(parsed.results.results[0].success).toBe(true);
     });
   });
 });
 
 describe('Feature Integration Smoke Tests', () => {
-  beforeAll(() => {
-    fs.mkdirSync(OUTPUT_DIR, { recursive: true });
-  });
-
-  afterAll(() => {
-    if (fs.existsSync(OUTPUT_DIR)) {
-      fs.rmSync(OUTPUT_DIR, { recursive: true, force: true });
-    }
-  });
+  setupOutputDir(OUTPUT_DIR);
 
   describe('7.1 Provider Config Options', () => {
     it('7.1.1 - provider with config options', () => {
-      const configPath = path.join(CONFIGS_DIR, 'provider-with-config.yaml');
       const outputPath = path.join(OUTPUT_DIR, 'provider-config-output.json');
-
-      const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache'], {
-        cwd: CONFIGS_DIR,
-      });
-
-      expect(exitCode).toBe(0);
-
-      const content = fs.readFileSync(outputPath, 'utf-8');
-      const parsed = JSON.parse(content);
+      const parsed = runEvalFixture('provider-with-config.yaml', outputPath, { cwd: CONFIGS_DIR });
       expect(parsed.results.results[0].success).toBe(true);
       // Check that the provider label is used
       expect(parsed.results.prompts[0].provider).toBe('Custom Echo Provider');
@@ -237,17 +134,11 @@ describe('Feature Integration Smoke Tests', () => {
 
   describe('7.2 DefaultTest', () => {
     it('7.2.1 - defaultTest applies assertions to all tests', () => {
-      const configPath = path.join(CONFIGS_DIR, 'default-test.yaml');
       const outputPath = path.join(OUTPUT_DIR, 'default-test-output.json');
-
-      const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache'], {
+      const parsed = runEvalFixture('default-test.yaml', outputPath, {
         cwd: CONFIGS_DIR,
+        rejectStderr: ['is not a function'],
       });
-
-      expect(exitCode).toBe(0);
-
-      const content = fs.readFileSync(outputPath, 'utf-8');
-      const parsed = JSON.parse(content);
 
       // All 3 tests should pass with the defaultTest assertion
       expect(parsed.results.results.length).toBe(3);
@@ -257,17 +148,8 @@ describe('Feature Integration Smoke Tests', () => {
 
   describe('7.3 Scenarios', () => {
     it('7.3.1 - scenarios feature loads and runs correctly', () => {
-      const configPath = path.join(CONFIGS_DIR, 'scenarios.yaml');
       const outputPath = path.join(OUTPUT_DIR, 'scenarios-output.json');
-
-      const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache'], {
-        cwd: CONFIGS_DIR,
-      });
-
-      expect(exitCode).toBe(0);
-
-      const content = fs.readFileSync(outputPath, 'utf-8');
-      const parsed = JSON.parse(content);
+      const parsed = runEvalFixture('scenarios.yaml', outputPath, { cwd: CONFIGS_DIR });
 
       // Should have 3 tests total (2 from US scenario + 1 from EU scenario)
       expect(parsed.results.results.length).toBe(3);

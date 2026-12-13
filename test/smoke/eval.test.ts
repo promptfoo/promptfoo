@@ -9,33 +9,18 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { CLI_PATH, runCli } from './runCli';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { CONFIGS_DIR, checkBuiltCli, runCli, runEvalFixture, setupOutputDir } from './runCli';
 
-const FIXTURES_DIR = path.resolve(__dirname, 'fixtures');
 const OUTPUT_DIR = path.resolve(__dirname, '.temp-output');
 
 describe('Eval Smoke Tests', () => {
-  beforeAll(() => {
-    // Verify the built binary exists
-    if (!fs.existsSync(CLI_PATH)) {
-      throw new Error(`Built CLI not found at ${CLI_PATH}. Run 'npm run build' first.`);
-    }
-
-    // Create output directory for test artifacts
-    fs.mkdirSync(OUTPUT_DIR, { recursive: true });
-  });
-
-  afterAll(() => {
-    // Clean up output directory
-    if (fs.existsSync(OUTPUT_DIR)) {
-      fs.rmSync(OUTPUT_DIR, { recursive: true, force: true });
-    }
-  });
+  beforeAll(checkBuiltCli);
+  setupOutputDir(OUTPUT_DIR);
 
   describe('1.4 Eval Command', () => {
     it('1.4.1 - runs basic eval with echo provider', () => {
-      const configPath = path.join(FIXTURES_DIR, 'configs/basic.yaml');
+      const configPath = path.join(CONFIGS_DIR, 'basic.yaml');
       const { stdout, exitCode } = runCli(['eval', '-c', configPath, '--no-cache']);
 
       // Should complete successfully
@@ -46,7 +31,7 @@ describe('Eval Smoke Tests', () => {
     });
 
     it('1.4.2 - outputs JSON format', () => {
-      const configPath = path.join(FIXTURES_DIR, 'configs/basic.yaml');
+      const configPath = path.join(CONFIGS_DIR, 'basic.yaml');
       const outputPath = path.join(OUTPUT_DIR, 'output.json');
 
       const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache']);
@@ -63,7 +48,7 @@ describe('Eval Smoke Tests', () => {
     });
 
     it('1.4.3 - outputs YAML format', () => {
-      const configPath = path.join(FIXTURES_DIR, 'configs/basic.yaml');
+      const configPath = path.join(CONFIGS_DIR, 'basic.yaml');
       const outputPath = path.join(OUTPUT_DIR, 'output.yaml');
 
       const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache']);
@@ -77,7 +62,7 @@ describe('Eval Smoke Tests', () => {
     });
 
     it('1.4.4 - outputs CSV format', () => {
-      const configPath = path.join(FIXTURES_DIR, 'configs/basic.yaml');
+      const configPath = path.join(CONFIGS_DIR, 'basic.yaml');
       const outputPath = path.join(OUTPUT_DIR, 'output.csv');
 
       const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache']);
@@ -94,7 +79,7 @@ describe('Eval Smoke Tests', () => {
     });
 
     it('1.4.5 - respects --max-concurrency flag', () => {
-      const configPath = path.join(FIXTURES_DIR, 'configs/basic.yaml');
+      const configPath = path.join(CONFIGS_DIR, 'basic.yaml');
       const { exitCode } = runCli([
         'eval',
         '-c',
@@ -109,31 +94,14 @@ describe('Eval Smoke Tests', () => {
     });
 
     it('1.4.6 - respects --repeat flag', () => {
-      const configPath = path.join(FIXTURES_DIR, 'configs/basic.yaml');
       const outputPath = path.join(OUTPUT_DIR, 'repeat-output.json');
-
-      const { exitCode } = runCli([
-        'eval',
-        '-c',
-        configPath,
-        '--repeat',
-        '2',
-        '-o',
-        outputPath,
-        '--no-cache',
-      ]);
-
-      expect(exitCode).toBe(0);
-
-      // Verify we got repeated results
-      const content = fs.readFileSync(outputPath, 'utf-8');
-      const parsed = JSON.parse(content);
+      const parsed = runEvalFixture('basic.yaml', outputPath, { flags: ['--repeat', '2'] });
       // With repeat=2 and 1 test case, we should have 2 results
       expect(parsed.results.results.length).toBe(2);
     });
 
     it('1.4.7 - runs with --verbose flag', () => {
-      const configPath = path.join(FIXTURES_DIR, 'configs/basic.yaml');
+      const configPath = path.join(CONFIGS_DIR, 'basic.yaml');
       const { stdout, exitCode } = runCli(['eval', '-c', configPath, '--verbose', '--no-cache']);
 
       expect(exitCode).toBe(0);
@@ -144,14 +112,14 @@ describe('Eval Smoke Tests', () => {
 
   describe('1.7 Exit Codes', () => {
     it('1.7.1 - returns exit code 0 when all assertions pass', () => {
-      const configPath = path.join(FIXTURES_DIR, 'configs/basic.yaml');
+      const configPath = path.join(CONFIGS_DIR, 'basic.yaml');
       const { exitCode } = runCli(['eval', '-c', configPath, '--no-cache']);
 
       expect(exitCode).toBe(0);
     });
 
     it('1.7.2 - returns exit code 100 when assertions fail', () => {
-      const configPath = path.join(FIXTURES_DIR, 'configs/failing-assertion.yaml');
+      const configPath = path.join(CONFIGS_DIR, 'failing-assertion.yaml');
       const { exitCode } = runCli(['eval', '-c', configPath, '--no-cache']);
 
       // Exit code 100 indicates test failures
@@ -167,16 +135,8 @@ describe('Eval Smoke Tests', () => {
 
   describe('Built-in Providers', () => {
     it('3.1.1 - echo provider works correctly', () => {
-      const configPath = path.join(FIXTURES_DIR, 'configs/basic.yaml');
       const outputPath = path.join(OUTPUT_DIR, 'echo-test.json');
-
-      const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache']);
-
-      expect(exitCode).toBe(0);
-
-      // Verify echo provider returns the prompt
-      const content = fs.readFileSync(outputPath, 'utf-8');
-      const parsed = JSON.parse(content);
+      const parsed = runEvalFixture('basic.yaml', outputPath);
       const firstResult = parsed.results.results[0];
 
       // Echo provider should return the prompt in the response
