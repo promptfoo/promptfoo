@@ -1,5 +1,6 @@
 import { EventEmitter } from 'events';
 
+import { isAbortError } from '../util/fetch/requestSignal';
 import {
   createResponseHeadersObserver,
   isResponseHeadersObserverError,
@@ -265,8 +266,7 @@ export class ProviderRateLimitState extends EventEmitter {
           if (
             (options.abortSignal?.aborted &&
               (error === options.abortSignal.reason || !(error instanceof Error))) ||
-            (error instanceof Error &&
-              (error.name === 'AbortError' || error.name === 'AbortException'))
+            isAbortError(error)
           ) {
             throw error;
           }
