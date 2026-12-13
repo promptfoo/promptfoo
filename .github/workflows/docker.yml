@@ -41,6 +41,7 @@ on:
       - '.nvmrc'
       - 'package.json'
       - 'package-lock.json'
+      - 'vendor/rimraf-compat/**'
       - 'scripts/testDockerImage.js'
       - 'src/envars.ts'
       - 'src/server/routes/version*.ts'

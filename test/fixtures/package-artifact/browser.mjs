@@ -9,7 +9,14 @@ import { runIsolated } from './isolated.mjs';
 
 function assertCleanupDependency() {
   const require = createRequire(import.meta.url);
-  const promptfooRoot = path.dirname(require.resolve('promptfoo/package.json'));
+  // Resolve the public CJS entry: package.json is intentionally not exported.
+  const promptfooEntry = require.resolve('promptfoo');
+  const promptfooRoot = path.resolve(path.dirname(promptfooEntry), '../..');
+  const promptfooManifest = JSON.parse(
+    fs.readFileSync(path.join(promptfooRoot, 'package.json'), 'utf8'),
+  );
+  assert.equal(promptfooManifest.name, 'promptfoo');
+  assert.equal(path.resolve(promptfooRoot, promptfooManifest.exports['.'].require), promptfooEntry);
   const stealthRequire = createRequire(require.resolve('puppeteer-extra-plugin-stealth'));
   const preferencesRequire = createRequire(
     stealthRequire.resolve('puppeteer-extra-plugin-user-preferences'),
@@ -148,7 +155,7 @@ async function checkFailedLaunch(stateDir) {
   const response = await provider.callApi('failed launch', { vars: {} });
   assert.match(response.error, /Executable doesn't exist/);
   assertNoProfiles(stateDir);
-  console.log('Verified failed browser launch removes its already-created temporary profile');
+  console.log('Verified missing-browser error returns with no temporary profiles remaining');
 }
 
 async function checkAttachedBrowser(stateDir, vars) {
@@ -181,17 +188,23 @@ async function checkAttachedBrowser(stateDir, vars) {
     assert.equal(host.pages().length, 1);
     assert.equal(await tab.title(), 'External tab');
 
-    const { endpoint: wsEndpoint } = await host
-      .browser()
-      .bind('fixture', { host: '127.0.0.1', port: 0 });
-    const session = await createProvider({
-      connectOptions: { mode: 'websocket', wsEndpoint },
-      persistSession: true,
-      transformResponse: 'extracted.answer',
-    });
-    assert.equal((await request(session, 'first')).output, 'browser:first:Next:Next');
-    assert.equal((await request(session, 'second')).output, 'browser:first:Next:second:Next:Next');
-    console.log('Verified CDP context reuse and a two-turn WebSocket session');
+    // launchServer exposes a public WebSocket endpoint without a global named-browser registry.
+    const websocket = await chromium.launchServer({ host: '127.0.0.1', port: 0 });
+    try {
+      const session = await createProvider({
+        connectOptions: { mode: 'websocket', wsEndpoint: websocket.wsEndpoint() },
+        persistSession: true,
+        transformResponse: 'extracted.answer',
+      });
+      assert.equal((await request(session, 'first')).output, 'browser:first:Next:Next');
+      assert.equal(
+        (await request(session, 'second')).output,
+        'browser:first:Next:second:Next:Next',
+      );
+      console.log('Verified CDP context reuse and a two-turn WebSocket session');
+    } finally {
+      await websocket.close();
+    }
   } finally {
     await host.close();
   }
