@@ -423,6 +423,8 @@ export OTEL_SERVICE_NAME="my-rag-application"
 export OTEL_EXPORTER_OTLP_HEADERS="api-key=your-key"
 ```
 
+Promptfoo's JavaScript exporter sends plain HTTP traces directly to `localhost` and loopback IP addresses. For other destinations, the OpenTelemetry SDK honors `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY`. Use HTTPS for remote collectors to protect trace data and authentication headers.
+
 ### Forwarding to External Collectors
 
 Promptfoo's built-in receiver stores incoming spans for evals. It does not forward those spans to other backends. To send the same spans to Promptfoo and a service such as Jaeger or Tempo, configure a second exporter in your application or use an OpenTelemetry Collector with both destinations.
