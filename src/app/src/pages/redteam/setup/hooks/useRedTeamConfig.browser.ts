@@ -129,8 +129,8 @@ it('requires re-entry after reloading gateway credentials supplied through provi
   const target = { id, config: { apiBaseUrl }, env: { OPENAI_API_KEY: 'target-secret' } };
   const provider = {
     id,
-    config: { apiKeyEnvar: 'GATEWAY_KEY' },
-    env: { OPENAI_BASE_URL: apiBaseUrl, GATEWAY_KEY: 'generator-secret' },
+    config: { apiKeyEnvar: 'GATEWAY_AUTH_VALUE' },
+    env: { OPENAI_BASE_URL: apiBaseUrl, GATEWAY_AUTH_VALUE: 'generator-secret' },
   };
   tab.config().setFullConfig(tab.structuredClone({ ...tab.config().config, target, provider }));
   expect(tab.config().config).toMatchObject({ target, provider });
@@ -139,6 +139,42 @@ it('requires re-entry after reloading gateway credentials supplied through provi
   await reload(tab);
   const config = { apiKey: '[Re-enter API key]' };
   expect(tab.config().config).toMatchObject({ target: { config }, provider: { config } });
+});
+
+it('requires the fallback key even when a template or a second header refers to a key', async () => {
+  const tab = await openTab();
+  const id = 'openai:chat:gateway';
+  const config = {
+    apiBaseUrl: 'https://gateway.example.test/v1',
+    apiKey: '{{ env.OPTIONAL_OVERRIDE }}',
+  };
+  const target = {
+    id,
+    config: { ...config, headers: { 'X-Api-Key': '{{ env.OPENAI_API_KEY }}' } },
+    env: { OPENAI_API_KEY: 'target-secret' },
+  };
+  const provider = { id, config, env: { OPENAI_API_KEY: 'generator-secret' } };
+  tab.config().setFullConfig(tab.structuredClone({ ...tab.config().config, target, provider }));
+  expect(tab.config().config).toMatchObject({ target, provider });
+  expect(localStorage.getItem('redTeamConfig')).not.toMatch(/target-secret|generator-secret/);
+
+  await reload(tab);
+  const marker = '[Re-enter API key]';
+  const restored = tab.config().config;
+  expect(restored).toMatchObject({
+    target: { config: { apiKey: marker, headers: { 'X-Api-Key': marker } } },
+    provider: { config: { apiKey: marker } },
+  });
+  const fixedHeader = { 'X-Api-Key': '{{ env.HEADER }}' };
+  tab.config().updateConfig(
+    'target',
+    tab.structuredClone({
+      ...restored.target,
+      config: { ...restored.target.config, headers: fixedHeader },
+    }),
+  );
+  await reload(tab);
+  expect(getDraftCredentialError(tab.config().config)).toMatch(/target API key/);
 });
 
 it('protects Cloudera credentials for both domain selectors on reload', async () => {

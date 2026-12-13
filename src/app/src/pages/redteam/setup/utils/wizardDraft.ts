@@ -1,4 +1,8 @@
-import { credentialTemplatePaths, omitPersistedSensitiveValues } from '@app/stores/evalConfig';
+import {
+  credentialTemplatePaths,
+  looksLikeCredential,
+  omitPersistedSensitiveValues,
+} from '@app/stores/evalConfig';
 import { isPlainObject } from '@app/utils/isPlainObject';
 import type { UnifiedConfig } from '@promptfoo/types';
 
@@ -29,8 +33,8 @@ function protectProviderCredentials(original: unknown, saved: unknown, removedCo
   // Model providers can inherit a server key independently of how their
   // destination is selected (domain, deployment, CLI settings, environment).
   const model = !/^(?:https?|wss?|websocket|a2a|browser)(?::|$)/.test(String(original.id));
-  const implicit = new Set(removedEnvNames(env, saved.env));
-  const removed = new Set([...implicit, ...removedConfigEnv]);
+  const scoped = removedEnvNames(env, saved.env);
+  const removed = new Set([...scoped, ...removedConfigEnv]);
 
   function protectFields(fields: unknown, stored: unknown) {
     // The sanitizer keeps opaque schemas by reference. Never modify the live configuration.
@@ -56,7 +60,6 @@ function protectProviderCredentials(original: unknown, saved: unknown, removedCo
       for (const [scope, variable] of credentialTemplatePaths(value)) {
         if (scope === 'env' && removed.has(variable)) {
           stored[name] = REENTER_API_KEY;
-          implicit.delete(variable);
         }
       }
       protectFields(value, stored[name]);
@@ -64,12 +67,15 @@ function protectProviderCredentials(original: unknown, saved: unknown, removedCo
   }
 
   protectFields(config, draft);
-  // A model may also select a credential directly from its provider environment.
+  // Even a retained template can render empty and trigger server key fallback.
+  // A reference in a header is independent of the provider's own credential.
   if (model) {
-    for (const name of implicit) {
-      const key = name === 'PORTKEY_API_KEY' ? 'portkeyApiKey' : 'apiKey';
-      if (!draft[key]) {
-        draft[key] = REENTER_API_KEY;
+    for (const name of scoped) {
+      if (
+        looksLikeCredential(name) ||
+        Object.entries(config).some(([key, value]) => /envar$/i.test(key) && value === name)
+      ) {
+        draft[name === 'PORTKEY_API_KEY' ? 'portkeyApiKey' : 'apiKey'] = REENTER_API_KEY;
         saved.config = draft;
       }
     }

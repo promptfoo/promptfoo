@@ -115,7 +115,7 @@ const normalizeCredentialName = (name: string): string =>
     .replace(/-/g, '_')
     .toLowerCase();
 
-const looksLikeCredential = (name: string): boolean => {
+export const looksLikeCredential = (name: string): boolean => {
   const normalized = normalizeCredentialName(name);
   if (NON_SECRET_CREDENTIAL_NAME_PATTERNS.some((pattern) => pattern.test(normalized))) {
     return false;
