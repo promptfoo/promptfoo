@@ -88,6 +88,8 @@ async function generate(
   telemetry.record('command_used', { name: `${name} - started`, ...counts });
 
   const { results, addition } = await synthesize(testSuite, options);
+  const label = addition.tests ? 'test cases' : 'assertions';
+  const written = `Wrote new ${label} (${results.length})`;
   const yamlString = yaml.dump(addition);
   if (options.output) {
     if (addition.tests && options.output.endsWith('.csv')) {
@@ -98,12 +100,11 @@ async function generate(
       throw new Error(`Unsupported output file type: ${options.output}`);
     }
     printBorder();
-    const label = addition.tests ? 'test cases' : 'assertions';
-    logger.info(`Wrote ${results.length} new ${label} to ${options.output}`);
+    logger.info(`${written} to ${options.output}`);
     printBorder();
   } else {
     printBorder();
-    logger.info('New test Cases');
+    logger.info(`New ${label}`);
     printBorder();
     logger.info(yamlString);
   }
@@ -122,13 +123,12 @@ async function generate(
       };
     }
     await fs.writeFile(configPath, yaml.dump(config));
-    logger.info(`Wrote ${results.length} new test cases to ${configPath}`);
+    logger.info(`${written} to ${configPath}`);
     const runCommand = promptfooCommand('eval');
-    const label = addition.tests ? 'tests' : 'assertions';
     logger.info(chalk.green(`Run ${chalk.bold(runCommand)} to run the generated ${label}`));
   } else {
     logger.info(
-      `Copy the above test cases or run ${chalk.greenBright(
+      `Copy the above ${label} or run ${chalk.greenBright(
         `promptfoo generate ${options.command} --write`,
       )} to write directly to the config`,
     );

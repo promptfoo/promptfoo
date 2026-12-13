@@ -171,9 +171,9 @@ export function registerRunEvaluationTool(server: McpServer) {
           }
         }
 
+        const path = configPath || 'promptfooconfig.yaml';
         const hasNumericPromptFilter = promptFilters && promptFilters.every((f) => /^\d+$/.test(f));
 
-        const path = configPath || 'promptfooconfig.yaml';
         let selection;
         let startTime;
         let evalResult;
