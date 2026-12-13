@@ -65,6 +65,7 @@ import {
   TestSuiteConfigSchema,
 } from '../types/index';
 import { type ApiProvider, isApiProvider } from '../types/providers';
+import { filterRuntimeVars } from '../util/comparison';
 import { createDefaultPromptMetrics, updatePromptResultCounts } from '../util/eval/promptMetrics';
 import { isNonTransientHttpStatus } from '../util/fetch/errors';
 import { filterByRange, parseFilterRange } from '../util/filterRange';
@@ -1805,6 +1806,7 @@ async function filterCompletedResumeSteps(
   runEvalOptions: RunEvalOptions[],
   store: EvaluationStore,
   retryErrorResultIds: ReadonlySet<string>,
+  override: boolean,
 ) {
   if (!cliState.resume || !store.persisted) {
     return runEvalOptions;
@@ -1819,16 +1821,12 @@ async function filterCompletedResumeSteps(
       : (await store.readResults())
           .filter((row) => row.failureReason === ResultFailureReason.ERROR)
           .map((row) => store.toEvaluateResult(row));
-    const errors = new Set<string>();
-    let selectedRows = 0;
-    for (const row of errorRows) {
-      if (!retryErrorResultIds.size || (row.id && retryErrorResultIds.has(row.id))) {
-        errors.add(getResultIndexKey(row));
-        selectedRows++;
-      }
-    }
+    const selected = errorRows.filter(
+      (row) => !retryErrorResultIds.size || (row.id && retryErrorResultIds.has(row.id)),
+    );
+    const errors = new Set(selected.map(getResultIndexKey));
     invariant(
-      !retryErrorResultIds.size || selectedRows === retryErrorResultIds.size,
+      !retryErrorResultIds.size || selected.length === retryErrorResultIds.size,
       'Cannot retry because the recorded ERROR rows changed. Check the saved evaluation and retry again.',
     );
     // A previous retry may have committed replacements before cleanup failed.
@@ -1843,6 +1841,25 @@ async function filterCompletedResumeSteps(
       errors.size === 0,
       'Cannot retry because the evaluation plan excludes recorded ERROR results. Existing errors were preserved.',
     );
+    // Older evaluations saved the full config even when a filter changed
+    // test indices. Never delete a recorded error for a different input.
+    // A single-test retry -c can intentionally replace that one input.
+    const replaceOnlyTest =
+      override &&
+      runEvalOptions.length === 1 &&
+      !store.config.scenarios?.length &&
+      Array.isArray(store.config.tests) &&
+      store.config.tests.length === 1;
+    if (!replaceOnlyTest) {
+      const byPair = new Map(pending.map((step) => [getResultIndexKey(step), step.test]));
+      for (const row of selected) {
+        const planned = byPair.get(getResultIndexKey(row));
+        invariant(
+          !planned || !row.testCase || matchesRetryInput(row.testCase, planned),
+          'Cannot retry because the planned test differs from the recorded ERROR. Existing errors were preserved.',
+        );
+      }
+    }
     return pending;
   }
 
@@ -1853,6 +1870,16 @@ async function filterCompletedResumeSteps(
     logger.info(`Resuming: skipping ${skipped} previously completed cases`);
   }
   return pending;
+}
+
+function matchesRetryInput(saved: AtomicTestCase, planned: AtomicTestCase) {
+  return (
+    (!saved.description || saved.description === planned.description) &&
+    (!saved.metadata?.conversationId ||
+      saved.metadata.conversationId === planned.metadata?.conversationId) &&
+    (!saved.metadata?.strategyId || saved.metadata.strategyId === planned.metadata?.strategyId) &&
+    isDeepStrictEqual(filterRuntimeVars(saved.vars) ?? {}, filterRuntimeVars(planned.vars) ?? {})
+  );
 }
 
 function adjustConcurrencyForSerialFeatures({
@@ -3987,6 +4014,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       runEvalOptions,
       this.store,
       this.retryErrorResultIds,
+      options.restorePromptColumns === false,
     );
 
     const concurrencySettings = adjustConcurrencyForSerialFeatures({

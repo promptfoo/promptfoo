@@ -80,13 +80,19 @@ async function create(
   return (await Eval.findById(record.id))!;
 }
 
-async function seed(record: Eval, reason: ResultFailureReason = ERROR, testIdx = 0, promptIdx = 0) {
+async function seed(
+  record: Eval,
+  reason: ResultFailureReason = ERROR,
+  testIdx = 0,
+  promptIdx = 0,
+  input = testCase,
+) {
   const row = await EvalResult.createFromEvaluateResult(
     record.id,
     createEvaluateResult({
       provider: { id: 'echo' },
       prompt: record.prompts[promptIdx] ?? prompt,
-      testCase,
+      testCase: input,
       testIdx,
       promptIdx,
       success: reason === NONE,
@@ -175,6 +181,23 @@ it('rebuilds weighted totals and rendered assertion counts from a legacy row and
   });
 });
 
+it.each([false, true])(
+  'preserves a legacy filtered error when the same index selects another test (override: %s)',
+  async (useConfig) => {
+    const tests = [{ vars: { name: 'unrelated' } }, testCase];
+    const record = await create({ tests });
+    // Older runs persisted both tests even though only the second ran at index 0.
+    const id = await seed(record);
+    const target = vi.spyOn(EchoProvider.prototype, 'callApi');
+    const config = useConfig ? override({ providers: ['echo'], tests }) : undefined;
+    await expect(retryCommand(record.id, { ...flags, config })).rejects.toThrow(
+      /planned test differs/,
+    );
+    expect(target).not.toHaveBeenCalled();
+    expect(await getErrorResultIds(record.id)).toEqual([id]);
+  },
+);
+
 it('reports missing evaluations and skips config loading if only assertions failed', async () => {
   await expect(retryCommand('missing', flags)).rejects.toThrow(/missing.*not found/);
   const record = await create();
@@ -191,7 +214,7 @@ it('uses the original range and repetition to identify the requested error', asy
   });
   record.runtimeOptions = { filterRange: '1:3', repeat: 2 };
   await record.save();
-  await seed(record, ERROR, 1);
+  await seed(record, ERROR, 1, 0, { vars: { name: 'intended' } });
   await retryCommand(record.id, flags);
   expect(await record.getResults()).toMatchObject([
     { testIdx: 1, success: true, response: { output: 'Hello intended' } },
@@ -321,7 +344,7 @@ it.each([
     const record = await create({ tests, commandLineOptions: { maxConcurrency: 4, delay: 2 } });
     await seed(record, ASSERT);
     for (let idx = 1; idx < tests.length; idx++) {
-      await seed(record, ERROR, idx);
+      await seed(record, ERROR, idx, 0, tests[idx]);
     }
     let running = 0;
     let peak = 0;
