@@ -187,13 +187,17 @@ it('keeps a key selector editable and exports a boolean credential policy', asyn
   const saved = { id: 'openai:chat', label: 'Deployment', config };
   expect(settings().config).toMatchObject({ target: saved, env });
   const stored = localStorage.getItem('redTeamConfig')!;
-  expect(JSON.parse(stored).state.config).toMatchObject({ target: saved, env });
+  expect(JSON.parse(stored).state.config).toMatchObject({
+    target: saved,
+    env: { VISIBLE: 'ordinary' },
+  });
+  expect(stored).not.toMatch(/SHORT|OTHER/);
   await act(async () => {
     useRedTeamConfig.setState(useRedTeamConfig.getInitialState());
     localStorage.setItem('redTeamConfig', stored);
     await useRedTeamConfig.persist.rehydrate();
   });
-  expect(settings().config).toMatchObject({ target: saved, env });
+  expect(settings().config).toMatchObject({ target: saved, env: { VISIBLE: 'ordinary' } });
   expect(exported()).toEqual({ ...saved, config: { ...config, useDefaultApiKey: false } });
 });
 

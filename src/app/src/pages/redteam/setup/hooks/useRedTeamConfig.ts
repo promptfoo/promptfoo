@@ -10,6 +10,7 @@ import { persist } from 'zustand/middleware';
 import { getProviderType, withLocalProviderType } from '../components/Targets/helpers';
 import { getProviderEditorType } from '../components/Targets/providerCatalog';
 import { applicationDefinitionToPurpose, mergeWithDefaults } from '../utils/purposeParser';
+import { wizardDraft } from '../utils/wizardDraft';
 import {
   getCurrentTargetConfigInvalidMarker,
   registerTargetConfigReconciler,
@@ -1500,8 +1501,14 @@ export const EXAMPLE_CONFIG: Config = {
   applicationDefinition: CUSTOMER_SERVICE_BOT_EXAMPLE_APPLICATION_DEFINITION,
 };
 
+type WizardDraft = Pick<RedTeamConfigState, 'config' | 'providerType'>;
+
+function persistDraft({ config, providerType }: WizardDraft): WizardDraft {
+  return { config: wizardDraft(config) ?? defaultConfig, providerType };
+}
+
 export const useRedTeamConfig = create<RedTeamConfigState>()(
-  persist(
+  persist<RedTeamConfigState, [], [], WizardDraft>(
     (set, get) => ({
       config: defaultConfig,
       providerType: undefined,
@@ -1665,6 +1672,9 @@ export const useRedTeamConfig = create<RedTeamConfigState>()(
     }),
     {
       name: 'redTeamConfig',
+      version: 1,
+      partialize: persistDraft,
+      migrate: (stored) => persistDraft(stored as WizardDraft),
       onRehydrateStorage: () => (state) => {
         if (state && !isPlainObject(state.config.target?.config)) {
           state.setFullConfig(state.config);

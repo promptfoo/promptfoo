@@ -141,8 +141,10 @@ it('reconciles a corrected target by broadcast under storage pressure without sh
   expect(error(first)).toBeNull();
   expect(first.config().config).toMatchObject({
     description: 'read-only target',
-    target: { config: { sandbox_mode: 'read-only', apiKey: 'read-only-secret' } },
+    target: { config: { sandbox_mode: 'read-only' } },
   });
+  expect(first.config().config.target.config).not.toHaveProperty('apiKey');
+  expect(localStorage.getItem('redTeamConfig')).not.toContain('read-only-secret');
 });
 
 it.each(['storage', 'broadcast'] as const)(

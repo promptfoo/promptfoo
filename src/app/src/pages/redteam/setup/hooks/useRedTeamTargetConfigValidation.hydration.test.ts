@@ -1,3 +1,4 @@
+import { omitProviderCredentials } from '@app/stores/evalConfig';
 import { mockLocalStorageQuotaExceeded } from '@app/tests/browserMocks';
 import { beforeEach, expect, it, vi } from 'vitest';
 
@@ -96,7 +97,10 @@ it.each([
     settings().updateConfig('target', credentialed);
     expect(validation().targetConfigError).toBe(error);
     const blocked = await reload();
-    expect(blocked.settings().config.target).toEqual(credentialed);
+    expect(blocked.settings().config.target).toEqual({
+      ...renamed,
+      config: { ...renamed.config, headers: {} },
+    });
     expect(blocked.validation().targetConfigError).toBe(error);
 
     const edited = { ...renamed, config: { ...renamed.config, timeoutMs: 45000 } };
@@ -128,7 +132,7 @@ async function editRestoredTarget(
   storeTarget(target, marker);
   window.dispatchEvent(new StorageEvent('storage', { key: markerKey, newValue: marker }));
   await rehydrate();
-  expect(settings().config.target).toEqual(target);
+  expect(settings().config.target).toEqual(omitProviderCredentials(target));
   expect(validation().targetConfigError).not.toBeNull();
   expect(validation().targetConfigDraft).toBeNull();
   const edited = { ...target, config: { ...target.config, timeoutMs: 45000 } };

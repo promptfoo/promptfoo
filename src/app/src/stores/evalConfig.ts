@@ -1303,7 +1303,9 @@ const buildSanitizedConfig = (config: Partial<UnifiedConfig>): Partial<UnifiedCo
 // Fail closed: if redaction throws (e.g. on a pathological config) we must
 // never let zustand persist the raw state instead. Returning the defaults
 // loses unsaved UI work but never leaks credentials.
-const omitPersistedSensitiveValues = (config: Partial<UnifiedConfig>): Partial<UnifiedConfig> => {
+export const omitPersistedSensitiveValues = (
+  config: Partial<UnifiedConfig>,
+): Partial<UnifiedConfig> => {
   try {
     return buildSanitizedConfig(config);
   } catch (err) {
