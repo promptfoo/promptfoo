@@ -1,6 +1,6 @@
 import { Alert, AlertContent, AlertDescription, AlertTitle } from '@app/components/ui/alert';
 import { Button } from '@app/components/ui/button';
-import { REMOVED_PLUGIN_MESSAGES } from '@promptfoo/redteam/constants';
+import { UNAVAILABLE_PLUGIN_MESSAGES } from '@promptfoo/redteam/constants';
 import { useRedTeamConfig } from '../hooks/useRedTeamConfig';
 import { getPluginId } from '../utils/plugins';
 
@@ -16,7 +16,7 @@ export default function RemovedPluginNotice({ id, onEmpty }: { id: string; onEmp
 
   function description() {
     if (!isBeaverTails) {
-      return REMOVED_PLUGIN_MESSAGES.get(id);
+      return UNAVAILABLE_PLUGIN_MESSAGES.get(id);
     }
     if (!canReplace) {
       return 'HarmBench is already selected.';

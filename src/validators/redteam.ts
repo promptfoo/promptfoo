@@ -12,9 +12,9 @@ import {
   ADDITIONAL_PLUGINS as REDTEAM_ADDITIONAL_PLUGINS,
   ADDITIONAL_STRATEGIES as REDTEAM_ADDITIONAL_STRATEGIES,
   ALL_PLUGINS as REDTEAM_ALL_PLUGINS,
-  REMOVED_PLUGIN_MESSAGES,
   Severity,
   SeveritySchema,
+  UNAVAILABLE_PLUGIN_MESSAGES,
 } from '../redteam/constants';
 import { isCustomStrategy } from '../redteam/constants/strategies';
 import { isJavascriptFile } from '../validation/fileExtensions';
@@ -84,29 +84,11 @@ export function isGenerationOnlyIssue(issue: z.ZodIssue): boolean {
 
 function createPluginIdSchema() {
   return z.union([
-    z.enum(pluginOptions as [string, ...string[]]).superRefine((val, ctx) => {
-      if (!pluginOptions.includes(val)) {
-        ctx.addIssue({
-          code: 'custom',
-          message: `Invalid plugin name "${val}". Must be one of: ${pluginOptions.join(', ')} (or a path starting with file://)`,
-        });
-      }
-    }),
+    z.enum(pluginOptions as [string, ...string[]]),
     z.string().superRefine((val, ctx) => {
-      const removalMessage = REMOVED_PLUGIN_MESSAGES.get(val);
-      if (removalMessage) {
-        ctx.addIssue({ code: 'custom', message: removalMessage, params: { generationOnly: true } });
-        return;
-      }
-      const framework = FRAMEWORK_COMPLIANCE_IDS.find(
-        (id) => ALIASED_PLUGIN_MAPPINGS[id][val]?.plugins?.length === 0,
-      );
-      if (framework) {
-        ctx.addIssue({
-          code: 'custom',
-          message: `${val} has no built-in tests yet. Select "${framework}" for supported controls or configure a custom policy.`,
-          params: { generationOnly: true },
-        });
+      const message = UNAVAILABLE_PLUGIN_MESSAGES.get(val);
+      if (message) {
+        ctx.addIssue({ code: 'custom', message, params: { generationOnly: true } });
         return;
       }
       if (!val.startsWith('file://')) {

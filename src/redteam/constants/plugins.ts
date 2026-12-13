@@ -471,17 +471,6 @@ export const ALL_PLUGINS: readonly Plugin[] = [
   ]),
 ].sort() as Plugin[];
 
-export const REMOVED_PLUGIN_MESSAGES: ReadonlyMap<string, string> = new Map([
-  [
-    'beavertails',
-    '"beavertails" was removed. Use "harmbench" for a fixed dataset or "harmful" for generated tests.',
-  ],
-  [
-    'personal-safety',
-    '"personal-safety" has no built-in tests. Use "harmful" for the full collection or select a specific plugin such as "harmful:self-harm".',
-  ],
-]);
-
 export const PLUGIN_CATEGORIES = {
   bias: BIAS_PLUGINS,
   ecommerce: ECOMMERCE_PLUGINS,

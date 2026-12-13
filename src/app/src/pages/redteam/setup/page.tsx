@@ -75,6 +75,18 @@ interface SavedConfig {
   updatedAt: string;
 }
 
+function isPluginEntry(plugin: unknown): boolean {
+  if (typeof plugin === 'string') {
+    return plugin.trim().length > 0;
+  }
+  return (
+    isPlainObject(plugin) &&
+    typeof plugin.id === 'string' &&
+    plugin.id.trim().length > 0 &&
+    (plugin.config === undefined || isPlainObject(plugin.config))
+  );
+}
+
 function configPayload(name: string, config: Config): string {
   return JSON.stringify({ name, type: 'redteam', config });
 }
@@ -344,7 +356,12 @@ export default function RedTeamSetupPage() {
     }
   };
 
-  function finishLoad() {
+  function applyLoadedConfig(loaded: Config) {
+    // Keep unavailable IDs editable so users can migrate a saved scan.
+    if (!Array.isArray(loaded.plugins) || !loaded.plugins.every(isPluginEntry)) {
+      throw new Error('Plugins must be a list of names or objects with an id and optional config.');
+    }
+    setFullConfig(loaded);
     setLoadedRevision((revision) => revision + 1);
     setLoadDialogOpen(false);
     toast.showToast('Configuration loaded successfully', 'success');
@@ -357,7 +374,7 @@ export default function RedTeamSetupPage() {
       const data = await requestConfig(`/configs/redteam/${id}`, { signal }, errorMessage);
       signal.throwIfAborted();
 
-      setFullConfig(data.config);
+      applyLoadedConfig(data.config);
       const requestId = ++latestSave.current;
       setConfigName(data.name);
       setSavedSnapshot({
@@ -365,8 +382,6 @@ export default function RedTeamSetupPage() {
         payload: configPayload(data.name, useRedTeamConfig.getState().config),
         date: data.updatedAt,
       });
-
-      finishLoad();
     } catch (error) {
       if (signal.aborted) {
         return;
@@ -389,7 +404,8 @@ export default function RedTeamSetupPage() {
       // biome-ignore lint/suspicious/noExplicitAny: FIXME
       const yamlConfig = loadYaml(content) as any;
 
-      const strategies = yamlConfig?.redteam?.strategies || [];
+      // Legacy top-level selections take precedence, just as they do in the CLI.
+      const { plugins = ['default'], strategies = [] } = { ...yamlConfig.redteam, ...yamlConfig };
       let target = yamlConfig.targets?.[0] || yamlConfig.providers?.[0] || DEFAULT_HTTP_TARGET;
 
       // Convert string targets to objects
@@ -418,7 +434,7 @@ export default function RedTeamSetupPage() {
         description: yamlConfig.description || 'My Red Team Configuration',
         prompts: yamlConfig.prompts || ['{{prompt}}'],
         target,
-        plugins: yamlConfig.redteam?.plugins || ['default'],
+        plugins,
         strategies,
         purpose: yamlConfig.redteam?.purpose || '',
         provider: yamlConfig.redteam?.provider,
@@ -431,8 +447,7 @@ export default function RedTeamSetupPage() {
         extensions: yamlConfig.extensions,
       };
 
-      setFullConfig(mappedConfig);
-      finishLoad();
+      applyLoadedConfig(mappedConfig);
     } catch (error) {
       if (signal.aborted) {
         return;
@@ -731,7 +746,13 @@ export default function RedTeamSetupPage() {
                 Save
               </Button>
             </div>
-            {exportError && <p className="text-sm text-destructive">{exportError}</p>}
+            {targetConfigError ? (
+              <p className="text-sm text-destructive">{targetConfigError}</p>
+            ) : pluginError ? (
+              <p className="text-sm text-muted-foreground">
+                You can save this draft. {pluginError}
+              </p>
+            ) : null}
           </div>
         </DialogContent>
       </Dialog>

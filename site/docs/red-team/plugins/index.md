@@ -60,6 +60,8 @@ Some plugins point to your own LLM provider to generate adversarial probes (like
 
 ## How to Select Plugins
 
+You can save a draft with unavailable plugins. Before running a scan or exporting YAML, remove or replace them in **Plugins**. If a framework control has no built-in tests, select its parent framework to run the supported controls.
+
 Begin by assessing your LLM application's architecture, including potential attack surfaces and relevant risk categories. Clearly define permissible and prohibited behaviors, extending beyond conventional security or privacy requirements. We recommend starting with a limited set of plugins to establish baseline insights, then gradually adding more as you refine your understanding of the model's vulnerabilities. Keep in mind that increasing the number of plugins lengthens test durations and requires additional inference.
 
 ### Single User and/or Prompt and Response

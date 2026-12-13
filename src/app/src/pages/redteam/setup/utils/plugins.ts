@@ -1,4 +1,4 @@
-import { REMOVED_PLUGIN_MESSAGES } from '@promptfoo/redteam/constants';
+import { UNAVAILABLE_PLUGIN_MESSAGES } from '@promptfoo/redteam/constants';
 import { requiresPluginConfig } from '../constants';
 
 import type { Config, LocalPluginConfig } from '../types';
@@ -8,12 +8,12 @@ export function getPluginId(plugin: Config['plugins'][number]): string {
 }
 
 export function getPluginSelection(plugins: Config['plugins']) {
-  const removedId = plugins.map(getPluginId).find((id) => REMOVED_PLUGIN_MESSAGES.has(id));
+  const removedId = plugins.map(getPluginId).find((id) => UNAVAILABLE_PLUGIN_MESSAGES.has(id));
   const activePlugins = removedId
-    ? plugins.filter((plugin) => !REMOVED_PLUGIN_MESSAGES.has(getPluginId(plugin)))
+    ? plugins.filter((plugin) => !UNAVAILABLE_PLUGIN_MESSAGES.has(getPluginId(plugin)))
     : plugins;
   const pluginError = removedId
-    ? `Remove or replace ${removedId} in Plugins to continue.`
+    ? `Remove ${removedId} in Plugins or choose another plugin.`
     : plugins.length
       ? undefined
       : 'Add a plugin before running a scan or exporting YAML.';

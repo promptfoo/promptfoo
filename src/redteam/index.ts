@@ -22,11 +22,11 @@ import {
   MULTI_INPUT_EXCLUDED_PLUGINS,
   MULTI_INPUT_VAR,
   PLUGIN_COLLECTIONS,
-  REMOVED_PLUGIN_MESSAGES,
   riskCategorySeverityMap,
   Severity,
   STRATEGY_COLLECTION_MAPPINGS,
   STRATEGY_COLLECTIONS,
+  UNAVAILABLE_PLUGIN_MESSAGES,
 } from './constants';
 import { extractEntities } from './extraction/entities';
 import { extractSystemPurpose } from './extraction/purpose';
@@ -1001,7 +1001,7 @@ export async function synthesize({
     plugins.some(
       ({ id }) =>
         Object.hasOwn(PLUGIN_COLLECTIONS, id) ||
-        REMOVED_PLUGIN_MESSAGES.has(id) ||
+        UNAVAILABLE_PLUGIN_MESSAGES.has(id) ||
         ALIASED_PLUGINS.includes(id) ||
         FRAMEWORK_COMPLIANCE_IDS.some((framework) => id.startsWith(`${framework}:`)),
     )

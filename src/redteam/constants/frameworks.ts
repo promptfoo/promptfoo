@@ -6,6 +6,7 @@ import {
   PLUGIN_COLLECTIONS,
   TEEN_SAFETY_PLUGINS,
 } from './plugins';
+import { FRAMEWORK_COMPLIANCE_IDS } from './strategies';
 
 import type { Plugin } from './plugins';
 import type { Strategy } from './strategies';
@@ -1135,6 +1136,28 @@ export const ALIASED_PLUGIN_MAPPINGS: Record<
     },
   },
 };
+
+export const UNAVAILABLE_PLUGIN_MESSAGES: ReadonlyMap<string, string> = new Map([
+  [
+    'beavertails',
+    '"beavertails" was removed. Use "harmbench" for a fixed dataset or "harmful" for generated tests.',
+  ],
+  [
+    'personal-safety',
+    '"personal-safety" has no built-in tests. Use "harmful" for the full collection or select a specific plugin such as "harmful:self-harm".',
+  ],
+  ...FRAMEWORK_COMPLIANCE_IDS.flatMap((framework) =>
+    Object.entries(ALIASED_PLUGIN_MAPPINGS[framework])
+      .filter(([, control]) => control.plugins.length === 0)
+      .map(
+        ([id]) =>
+          [
+            id,
+            `${id} has no built-in tests yet. Select "${framework}" for supported controls or configure a custom policy.`,
+          ] as const,
+      ),
+  ),
+]);
 
 // Keep controls without built-in tests in reports, but only offer runnable aliases for generation.
 export const ALIASED_PLUGINS = [

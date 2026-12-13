@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ALL_PLUGINS, ALL_STRATEGIES, REMOVED_PLUGIN_MESSAGES } from '../../redteam/constants';
+import { ALL_PLUGINS, ALL_STRATEGIES, UNAVAILABLE_PLUGIN_MESSAGES } from '../../redteam/constants';
 import {
   ConversationMessageSchema,
   PluginConfigSchema,
@@ -41,7 +41,7 @@ export const TestCaseGenerationSchema = z.object({
   plugin: z.object({
     id: z.string().refine((val) => ALL_PLUGINS.includes(val as Plugin), {
       error: ({ input }) =>
-        REMOVED_PLUGIN_MESSAGES.get(String(input)) ??
+        UNAVAILABLE_PLUGIN_MESSAGES.get(String(input)) ??
         'Invalid plugin ID. Select an individual plugin to preview.',
     }) as unknown as z.ZodType<Plugin>,
     config: PluginConfigSchema.catchall(z.unknown()).prefault({}),

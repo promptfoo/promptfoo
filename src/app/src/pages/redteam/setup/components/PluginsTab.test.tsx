@@ -183,6 +183,7 @@ describe('editing plugin selections', () => {
     expect(screen.getByRole('tab', { name: 'Plugins (0)', selected: true })).toBeVisible();
 
     await user.click(screen.getByRole('button', { name: 'Save Config' }));
+    expect(screen.getByText(/You can save this draft/)).toBeVisible();
     await user.type(screen.getByLabelText('Configuration Name'), 'Draft');
     expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
     expect(screen.getByRole('button', { name: 'Export YAML' })).toBeDisabled();
