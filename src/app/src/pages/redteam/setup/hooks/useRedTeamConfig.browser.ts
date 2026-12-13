@@ -173,6 +173,27 @@ it('does not redirect references to server credentials when a local override was
   });
 });
 
+it('protects credentials for nested Codex endpoints on reload', async () => {
+  const tab = await openTab();
+  const id = 'openai:codex-sdk';
+  const cli_config = { openai_base_url: 'https://gateway.example.test/v1' };
+  const target = { id, config: { cli_config, apiKey: 'target-secret' } };
+  const provider = {
+    id,
+    config: { cli_config, cli_env: { OPENAI_API_KEY: 'generator-secret' } },
+  };
+  tab.config().setFullConfig(tab.structuredClone({ ...tab.config().config, target, provider }));
+  expect(localStorage.getItem('redTeamConfig')).not.toMatch(/target-secret|generator-secret/);
+  await reload(tab);
+  const marker = '[Re-enter API key]';
+  const restored = structuredClone(tab.config().config);
+  expect(restored).toMatchObject({
+    target: { config: { cli_config, apiKey: marker } },
+    provider: { config: { cli_config, cli_env: { OPENAI_API_KEY: marker } } },
+  });
+  expect(getDraftCredentialError({ ...restored, target })).toMatch(/test generation API key/);
+});
+
 it('requires a Portkey gateway key after reload even with an upstream key', async () => {
   const tab = await openTab();
   const id = 'portkey:example';

@@ -288,6 +288,15 @@ describe('useRedTeamConfig', () => {
     },
   );
 
+  it('protects keys inside a list of gateway configurations', () => {
+    const config = {
+      routes: [{ base_url: 'https://gateway.example.test', apiKey: 'private-key' }],
+    };
+    useRedTeamConfig.getState().updateConfig('target', { id: 'custom', config });
+    expect(getDraftCredentialError(readStoredConfig())).toMatch(/target API key/);
+    expect(useRedTeamConfig.getState().config.target.config).toEqual(config);
+  });
+
   it.each([
     ['go:path/to/my/go/script.go', 'go'],
     ['unknown-provider', 'custom'],

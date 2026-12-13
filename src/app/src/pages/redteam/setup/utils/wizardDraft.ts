@@ -1,8 +1,4 @@
-import {
-  credentialTemplatePaths,
-  looksLikeCredentialHeader,
-  omitPersistedSensitiveValues,
-} from '@app/stores/evalConfig';
+import { credentialTemplatePaths, omitPersistedSensitiveValues } from '@app/stores/evalConfig';
 import { isPlainObject } from '@app/utils/isPlainObject';
 import type { UnifiedConfig } from '@promptfoo/types';
 
@@ -10,10 +6,17 @@ import type { Config } from '../types';
 
 const REENTER_API_KEY = '[Re-enter API key]';
 
-function hasEndpoint(options: Record<string, unknown>) {
+function hasOption(
+  options: unknown,
+  matches: (name: string, value: unknown) => boolean,
+  seen = new WeakSet<object>(),
+): boolean {
+  if (!options || typeof options !== 'object' || seen.has(options)) {
+    return false;
+  }
+  seen.add(options);
   return Object.entries(options).some(
-    ([name, value]) =>
-      typeof value === 'string' && value.trim() && /(?:url|host|endpoint|api_?base)$/i.test(name),
+    ([name, value]) => matches(name, value) || hasOption(value, matches, seen),
   );
 }
 
@@ -39,17 +42,30 @@ function protectEndpoint(original: unknown, saved: unknown, removedConfigEnv: st
   }
   const gateway =
     !/^(?:https?|wss?|websocket|a2a)(?::|$)/.test(String(original.id)) &&
-    (hasEndpoint(config) || hasEndpoint(env));
+    hasOption(
+      saved,
+      (name, value) =>
+        typeof value === 'string' &&
+        value.trim() !== '' &&
+        /(?:url|host|endpoint|api_?base)$/i.test(name),
+    );
   const implicit = new Set(removedEnvNames(env, saved.env));
   const removed = new Set([...implicit, ...removedConfigEnv]);
 
-  function protectFields(
-    fields: Record<string, unknown>,
-    stored: Record<string, unknown>,
-    headers = false,
-  ) {
+  function protectFields(fields: unknown, stored: unknown) {
+    // The sanitizer keeps opaque schemas by reference. Never modify the live configuration.
+    if (fields === stored) {
+      return;
+    }
+    if (Array.isArray(fields) && Array.isArray(stored)) {
+      fields.forEach((value, i) => protectFields(value, stored[i]));
+      return;
+    }
+    if (!isPlainObject(fields) || !isPlainObject(stored)) {
+      return;
+    }
     for (const [name, value] of Object.entries(fields)) {
-      if (!headers && (name === 'useDefaultApiKey' || !looksLikeCredentialHeader(name))) {
+      if (name === 'useDefaultApiKey') {
         continue;
       }
       if (gateway && value && !(name in stored)) {
@@ -63,13 +79,11 @@ function protectEndpoint(original: unknown, saved: unknown, removedConfigEnv: st
           implicit.delete(variable);
         }
       }
+      protectFields(value, stored[name]);
     }
   }
 
   protectFields(config, draft);
-  if (isPlainObject(config.headers) && isPlainObject(draft.headers)) {
-    protectFields(config.headers, draft.headers, true);
-  }
   // A gateway may also select a credential directly from its provider environment.
   if (gateway) {
     for (const name of implicit) {
@@ -83,13 +97,7 @@ function protectEndpoint(original: unknown, saved: unknown, removedConfigEnv: st
 }
 
 function needsCredential(config: unknown) {
-  return (
-    isPlainObject(config) &&
-    (Object.entries(config).some(
-      ([key, value]) => value === REENTER_API_KEY && looksLikeCredentialHeader(key),
-    ) ||
-      (isPlainObject(config.headers) && Object.values(config.headers).includes(REENTER_API_KEY)))
-  );
+  return hasOption(config, (_, value) => value === REENTER_API_KEY);
 }
 
 export function getDraftCredentialError({ target, provider }: Config) {
