@@ -15,7 +15,9 @@ import { getEnvBool, getEvalTimeoutMs, getMaxEvalTimeMs, isCI } from '../envars'
 import {
   applyInputTransform,
   buildScenarioTests,
+  canExpandVariable,
   getTestVarCombinations,
+  isVarExpansionDisabled,
   runExtensionHook,
 } from '../evaluatorHelpers';
 import logger, { isDebugEnabled } from '../logger';
@@ -115,7 +117,12 @@ import {
 import { compileDerivedMetricFormula } from './derivedMetricFormula';
 import { PromptSuggestionsRejectedError } from './errors';
 import { getResultIndexKey } from './resultIndex';
-import { PROMPTFOO_METADATA_KEY, sanitizeResultForJsonlArtifact } from './resultProcessing';
+import {
+  PROMPTFOO_METADATA_KEY,
+  sanitizeForDbWithSecrets,
+  sanitizeResultForJsonlArtifact,
+  serializeResultProviderRefs,
+} from './resultProcessing';
 import {
   ABORTED_GRADING_PREFIX,
   applyGradingError,
@@ -126,6 +133,7 @@ import {
   promptUsesConversationVariable,
   runEvalInternal,
 } from './runEval';
+import { filterRuntimeVars, snapshotHookValue } from './runtime';
 
 import type {
   EvalConversations,
@@ -1632,33 +1640,6 @@ function restoreComparisonProvider(
   return saved;
 }
 
-function snapshotComparisonProvider(
-  provider: GradingConfig['provider'],
-  seen = new WeakMap<object, GradingConfig['provider']>(),
-): GradingConfig['provider'] {
-  if (!provider || typeof provider !== 'object' || isApiProvider(provider)) {
-    return provider;
-  }
-  const prototype = Object.getPrototypeOf(provider);
-  if (!Array.isArray(provider) && prototype !== Object.prototype && prototype !== null) {
-    return provider;
-  }
-  if (seen.has(provider)) {
-    return seen.get(provider);
-  }
-  const snapshot = Array.isArray(provider) ? new Array(provider.length) : {};
-  seen.set(provider, snapshot);
-  for (const [key, value] of Object.entries(provider)) {
-    Object.defineProperty(snapshot, key, {
-      value: snapshotComparisonProvider(value, seen),
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
-  }
-  return snapshot;
-}
-
 function persistComparisonProvider(provider: GradingConfig['provider']): GradingConfig['provider'] {
   const options = isProviderTypeMap(provider)
     ? { ...provider, text: persistComparisonProvider(provider.text) }
@@ -1673,7 +1654,7 @@ function persistComparisonProvider(provider: GradingConfig['provider']): Grading
 function getComparisonProviders(test: AtomicTestCase, currentResult = false) {
   const assertion = test.assert?.find((a): a is Assertion => a.type === 'select-best');
   return {
-    provider: snapshotComparisonProvider(assertion?.provider || test.options?.provider),
+    provider: snapshotHookValue(assertion?.provider || test.options?.provider),
     currentResult,
   };
 }
@@ -1697,6 +1678,7 @@ async function filterCompletedResumeSteps(
   runEvalOptions: RunEvalOptions[],
   store: EvaluationStore,
   retryErrorResultIds: ReadonlySet<string>,
+  override: boolean,
 ) {
   if (!cliState.resume || !store.persisted) {
     return runEvalOptions;
@@ -1711,16 +1693,12 @@ async function filterCompletedResumeSteps(
       : (await store.readResults())
           .filter((row) => row.failureReason === ResultFailureReason.ERROR)
           .map((row) => store.toEvaluateResult(row));
-    const errors = new Set<string>();
-    let selectedRows = 0;
-    for (const row of errorRows) {
-      if (!retryErrorResultIds.size || (row.id && retryErrorResultIds.has(row.id))) {
-        errors.add(getResultIndexKey(row));
-        selectedRows++;
-      }
-    }
+    const selected = errorRows.filter(
+      (row) => !retryErrorResultIds.size || (row.id && retryErrorResultIds.has(row.id)),
+    );
+    const errors = new Set(selected.map(getResultIndexKey));
     invariant(
-      !retryErrorResultIds.size || selectedRows === retryErrorResultIds.size,
+      !retryErrorResultIds.size || selected.length === retryErrorResultIds.size,
       'Cannot retry because the recorded ERROR rows changed. Check the saved evaluation and retry again.',
     );
     // A previous retry may have committed replacements before cleanup failed.
@@ -1735,6 +1713,64 @@ async function filterCompletedResumeSteps(
       errors.size === 0,
       'Cannot retry because the evaluation plan excludes recorded ERROR results. Existing errors were preserved.',
     );
+    // Older evaluations saved the full config even when a filter changed
+    // test indices. Validate all rows before making the first provider call.
+    const byPair = await prepareRetrySteps(pending);
+    // Match EvalResult persistence without changing what runs. Grading
+    // overrides can compare the same candidate against multiple errors.
+    const projected = new Map<AtomicTestCase, AtomicTestCase>();
+    const asSaved = (testCase: AtomicTestCase) => {
+      let test = projected.get(testCase);
+      if (!test) {
+        test = sanitizeForDbWithSecrets(serializeResultProviderRefs({ testCase }).testCase);
+        projected.set(testCase, test);
+      }
+      return test;
+    };
+    const { config } = store;
+    const isUnexpanded = createRetrySourceCheck(config);
+    const single =
+      !config.scenarios?.length &&
+      Array.isArray(config.tests) &&
+      config.tests.length === 1 &&
+      runEvalOptions.every((step) => step.testIdx === step.repeatIndex);
+    for (const row of selected) {
+      const target = byPair.get(getResultIndexKey(row));
+      if (!target) {
+        continue;
+      }
+      const planned = asSaved(target.test);
+      const saved = row.testCase;
+      invariant(saved, 'Cannot verify the recorded ERROR input. Existing errors were preserved.');
+      const unexpanded = isUnexpanded(saved, planned, single);
+      if (override && single && unexpanded && !completedPairs.size) {
+        continue;
+      }
+      // Only the saved config can use a source index to recognize regenerated inputs.
+      const dynamic =
+        !override &&
+        unexpanded &&
+        Boolean(config.extensions?.length || planned.options?.transformVars);
+      invariant(
+        matchesRetryInput(saved, planned, dynamic),
+        'Cannot retry because the planned test differs from the recorded ERROR. Existing errors were preserved. Start a new evaluation if hooks or transforms changed the inputs.',
+      );
+      // An override can change the grading criteria for an unambiguous input.
+      if (
+        saved.assert &&
+        !isDeepStrictEqual(saved.assert.map(retryCriterion), planned.assert?.map(retryCriterion))
+      ) {
+        invariant(
+          override &&
+            !runEvalOptions.some(
+              (step) =>
+                (step.repeatGroupId ?? step.testIdx) !== (target.repeatGroupId ?? target.testIdx) &&
+                matchesRetryInput(saved, asSaved(step.test)),
+            ),
+          'Cannot retry because the planned test differs from the recorded ERROR in its assertions. Existing errors were preserved.',
+        );
+      }
+    }
     return pending;
   }
 
@@ -1745,6 +1781,89 @@ async function filterCompletedResumeSteps(
     logger.info(`Resuming: skipping ${skipped} previously completed cases`);
   }
   return pending;
+}
+
+// Persisted results already include beforeEach mutations. Apply hooks once
+// to every pending step before comparing inputs or calling any providers.
+async function prepareRetrySteps(steps: RunEvalOptions[]) {
+  const byPair = new Map<string, RunEvalOptions>();
+  for (const step of steps) {
+    if (step.testSuite?.extensions?.length) {
+      await withEvalStepTimeout(step.evaluateOptions?.timeoutMs || getEvalTimeoutMs(), () =>
+        withCacheNamespace(getRepeatCacheNamespace(step.repeatIndex, step.evaluateOptions), () =>
+          applyBeforeEach(step),
+        ),
+      );
+    }
+    byPair.set(getResultIndexKey(step), step);
+  }
+  return byPair;
+}
+
+async function applyBeforeEach(step: RunEvalOptions) {
+  const { test } = await runExtensionHook(step.testSuite?.extensions, 'beforeEach', {
+    test: step.test,
+  });
+  step.test = test;
+}
+
+// Scenario source indices are local to their group. Match buildTestsFromSuite's
+// flattened config rows and variable precedence before trusting a generated input.
+function createRetrySourceCheck({ tests, defaultTest, scenarios }: EvaluationStore['config']) {
+  const rows = scenarios?.every((scenario) => typeof scenario !== 'string')
+    ? scenarios.flatMap(({ config, tests }) => config.map(({ vars }) => ({ tests, vars })))
+    : [];
+  return (saved: AtomicTestCase, planned: AtomicTestCase, single: boolean) => {
+    const { sourceTestIndex, scenarioIndex } = saved.metadata?.__promptfoo ?? {};
+    const target = planned.metadata?.__promptfoo;
+    if (
+      !single &&
+      (!Number.isInteger(sourceTestIndex) ||
+        sourceTestIndex !== target?.sourceTestIndex ||
+        scenarioIndex !== target?.scenarioIndex)
+    ) {
+      return false;
+    }
+    const row = scenarioIndex === undefined ? { tests, vars: undefined } : rows[scenarioIndex];
+    const test = Array.isArray(row?.tests) && row.tests[single ? 0 : sourceTestIndex];
+    if (!test || typeof test === 'string' || 'path' in test || typeof defaultTest === 'string') {
+      return false;
+    }
+    const vars = { ...defaultTest?.vars, ...row.vars, ...test.vars };
+    return Object.entries(vars).every(([key, value]) => {
+      if (!canExpandVariable(value)) {
+        return true;
+      }
+      // Expansion may have been disabled only after the original run.
+      const current = planned.vars?.[key];
+      return (
+        isVarExpansionDisabled(planned) &&
+        (!Array.isArray(value) || Array.isArray(current)) &&
+        isDeepStrictEqual(saved.vars?.[key], current)
+      );
+    });
+  };
+}
+
+function retryCriterion(assertion: AssertionOrSet): unknown[] {
+  return [
+    assertion.type,
+    'assert' in assertion ? assertion.assert.map(retryCriterion) : assertion.value,
+  ];
+}
+
+function matchesRetryInput(saved: AtomicTestCase, planned: AtomicTestCase, dynamic = false) {
+  return (
+    (!saved.description || saved.description === planned.description) &&
+    (!saved.metadata?.conversationId ||
+      saved.metadata.conversationId === planned.metadata?.conversationId) &&
+    (!saved.metadata?.strategyId || saved.metadata.strategyId === planned.metadata?.strategyId) &&
+    saved.options?.prefix === planned.options?.prefix &&
+    saved.options?.suffix === planned.options?.suffix &&
+    isDeepStrictEqual(saved.providerOutput, planned.providerOutput) &&
+    (dynamic ||
+      isDeepStrictEqual(filterRuntimeVars(saved.vars) ?? {}, filterRuntimeVars(planned.vars) ?? {}))
+  );
 }
 
 function adjustConcurrencyForSerialFeatures({
@@ -1903,6 +2022,29 @@ function createPromptEvalCounts(prompts: CompletedPrompt[]) {
 function reservePromptEvalCount(context: EvalProcessingContext, promptIdx: number) {
   context.promptEvalCounts[promptIdx] = (context.promptEvalCounts[promptIdx] ?? 0) + 1;
   return context.promptEvalCounts[promptIdx];
+}
+
+async function withEvalStepTimeout<T>(
+  timeoutMs: number,
+  run: (clear: () => void) => Promise<T>,
+  controller?: AbortController,
+) {
+  if (timeoutMs <= 0) {
+    return run(() => {});
+  }
+  let timer: NodeJS.Timeout | undefined;
+  const clear = () => clearTimeout(timer);
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      controller?.abort();
+      reject(new Error(`Evaluation timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([run(clear), timeout]);
+  } finally {
+    clear();
+  }
 }
 
 function createEvalStepTimeoutResult(
@@ -2365,10 +2507,9 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       testSuite: TestSuite;
     },
   ) {
-    const beforeEachOut = await runExtensionHook(testSuite.extensions, 'beforeEach', {
-      test: evalStep.test,
-    });
-    evalStep.test = beforeEachOut.test;
+    if (!(cliState.retryMode && cliState.resume && this.store.persisted)) {
+      await applyBeforeEach(evalStep);
+    }
     // Resolve graders after the hook: Python hooks get the test as JSON, which strips
     // provider instances down to plain objects.
     resolveRuntimeGradingProviderReferences(
@@ -2541,44 +2682,30 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         : abortController.signal,
     };
 
-    let timeoutId: NodeJS.Timeout | undefined;
-    let didTimeout = false;
-    const clearEvalStepTimeout = () => {
-      if (timeoutId) {
-        clearTimeout(timeoutId);
-        timeoutId = undefined;
-      }
-    };
-
     try {
-      return await Promise.race([
-        this.processEvalStep(
-          evalStepWithSignal,
-          index,
-          {
-            deferGrading,
-            onRowsReady: clearEvalStepTimeout,
-            providerCallQueue,
-            shouldSkipStaleRows: () => didTimeout,
-          },
-          context,
-        ),
-        new Promise<void>((_, reject) => {
-          timeoutId = setTimeout(() => {
-            didTimeout = true;
-            abortController.abort();
-            reject(new Error(`Evaluation timed out after ${timeoutMs}ms`));
-          }, timeoutMs);
-        }),
-      ]);
+      return await withEvalStepTimeout(
+        timeoutMs,
+        (clear) =>
+          this.processEvalStep(
+            evalStepWithSignal,
+            index,
+            {
+              deferGrading,
+              onRowsReady: clear,
+              providerCallQueue,
+              shouldSkipStaleRows: () => abortController.signal.aborted,
+            },
+            context,
+          ),
+        abortController,
+      );
     } catch (error) {
-      if (!didTimeout) {
+      if (!abortController.signal.aborted) {
         throw error;
       }
       await this.addEvalStepTimeoutResult(evalStep, index, timeoutMs, error, context);
     } finally {
       evalStep.test = evalStepWithSignal.test;
-      clearEvalStepTimeout();
     }
   }
 
@@ -3879,6 +4006,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       runEvalOptions,
       this.store,
       this.retryErrorResultIds,
+      options.restorePromptColumns === false,
     );
 
     const concurrencySettings = adjustConcurrencyForSerialFeatures({

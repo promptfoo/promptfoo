@@ -1,56 +1,12 @@
 import deepEqual from 'fast-deep-equal';
+import { filterRuntimeVars, isRuntimeVar } from '../evaluator/runtime';
 import logger from '../logger';
 import { type EvaluateResult, type TestCase } from '../types';
 import { providerToIdentifier } from './provider';
 
 import type { Vars } from '../types/index';
 
-/**
- * Explicit runtime variable names that don't follow the underscore convention.
- * These are added during evaluation but aren't part of the original test definition.
- *
- * - sessionId: Added by multi-turn strategy providers (GOAT, Crescendo)
- *
- * Note: Variables starting with underscore (e.g., _conversation) are automatically
- * treated as runtime variables and filtered out.
- */
-const EXPLICIT_RUNTIME_VAR_KEYS = ['sessionId'] as const;
-
-/**
- * Checks if a variable key is a runtime-only variable that should be filtered
- * when comparing test cases.
- *
- * Runtime variables are identified by:
- * 1. Starting with underscore (_) - convention for internal/runtime vars
- * 2. Being in the explicit runtime var list (for legacy vars like sessionId)
- */
-export function isRuntimeVar(key: string): boolean {
-  return key.startsWith('_') || EXPLICIT_RUNTIME_VAR_KEYS.includes(key as any);
-}
-
-/**
- * Filters out runtime-only variables that are added during evaluation
- * but aren't part of the original test definition.
- *
- * This is used when comparing test cases to determine if a result
- * corresponds to a particular test, regardless of runtime state.
- *
- * Runtime variables are identified by:
- * - Starting with underscore (e.g., _conversation, _metadata)
- * - Being in the explicit list (e.g., sessionId for backward compatibility)
- */
-export function filterRuntimeVars(vars: Vars | undefined): Vars | undefined {
-  if (!vars || typeof vars !== 'object' || Array.isArray(vars)) {
-    return vars;
-  }
-  const filtered: Vars = {};
-  for (const [key, value] of Object.entries(vars)) {
-    if (!isRuntimeVar(key)) {
-      filtered[key] = value;
-    }
-  }
-  return filtered;
-}
+export { filterRuntimeVars, isRuntimeVar };
 
 /**
  * Extracts only runtime variables from a vars object.

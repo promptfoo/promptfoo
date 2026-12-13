@@ -5,6 +5,7 @@ import { evalResultsTable } from '../database/tables';
 import { getResultIndexKey } from '../evaluator/resultIndex';
 import {
   getStripFlags,
+  PROMPTFOO_METADATA_KEY,
   persistRepeatMetadata,
   persistTraceMetadata,
   projectGradingResult,
@@ -12,14 +13,19 @@ import {
   projectPrompt,
   projectProviderResponse,
   projectTestCase,
+  projectTracesForOutput,
   redactSensitiveResultFieldsForDb,
   sanitizeForDb,
   sanitizeForDbWithSecrets,
   sanitizeGradingResultForDb,
   sanitizeProvider,
+  sanitizeResultForJsonlArtifact,
   serializeResultProviderRefs,
+  stripRepeatLinkageFromMetadata,
+  stripTraceLinkageFromMetadata,
   surfaceRepeatMetadata,
   surfaceTraceMetadata,
+  toSerializableProviderRef,
 } from '../evaluator/resultProcessing';
 import { hashPrompt } from '../prompts/utils';
 import {
@@ -230,12 +236,13 @@ export default class EvalResult {
     return results.map((result) => new EvalResult({ ...result, persisted: true }));
   }
 
-  /** Only the identifiers needed to scope retries and clean up replaced errors. */
-  static async getErrorIndexRows(evalId: string) {
+  /** Read test inputs only for verifying the retry plan, never the full outputs. */
+  static async getErrorIndexRows(evalId: string, includeTestCase = false) {
     const db = await getDb();
-    const { id, testIdx, promptIdx } = evalResultsTable;
+    const { id, testIdx, promptIdx, testCase } = evalResultsTable;
+    const indices = { id, testIdx, promptIdx };
     return db
-      .select({ id, testIdx, promptIdx })
+      .select(includeTestCase ? { ...indices, testCase } : indices)
       .from(evalResultsTable)
       .where(
         and(
@@ -550,6 +557,7 @@ export function asEvaluateResult(
 
 // Compatibility exports for existing source consumers. New callers use evaluator/resultProcessing.
 export {
+  getResultIndexKey,
   getStripFlags,
   PROMPTFOO_METADATA_KEY,
   persistRepeatMetadata,
@@ -561,6 +569,4 @@ export {
   stripRepeatLinkageFromMetadata,
   stripTraceLinkageFromMetadata,
   toSerializableProviderRef,
-} from '../evaluator/resultProcessing';
-
-export { getResultIndexKey };
+};

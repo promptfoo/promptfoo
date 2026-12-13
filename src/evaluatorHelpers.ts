@@ -5,6 +5,7 @@ import { globSync } from 'glob/raw';
 import cliState from './cliState';
 import { getEnvBool } from './envars';
 import { importModule } from './esm';
+import { snapshotHookValue } from './evaluator/runtime';
 import { getPrompt as getHeliconePrompt } from './integrations/helicone';
 import { getPrompt as getLangfusePrompt } from './integrations/langfuse';
 import { getPrompt as getPortkeyPrompt } from './integrations/portkey';
@@ -915,7 +916,7 @@ export async function runExtensionHook<HookName extends keyof ExtensionHookConte
 
   logger.debug(`Running ${hookName} hook with ${extensions.length} extension(s)`);
 
-  let updatedContext: ExtensionHookContextMap[HookName] = { ...context };
+  let updatedContext = context;
 
   for (const extension of extensions) {
     invariant(typeof extension === 'string', 'extension must be a string');
@@ -939,6 +940,12 @@ export async function runExtensionHook<HookName extends keyof ExtensionHookConte
         `Skipping extension ${extension} for hook ${hookName} (extension targets ${extensionHookName} only)`,
       );
       continue;
+    }
+
+    // Columns share the authored test. Isolate its mutable fields once, only
+    // when a matching beforeEach hook will actually run.
+    if (updatedContext === context) {
+      updatedContext = hookName === 'beforeEach' ? snapshotHookValue(context) : { ...context };
     }
 
     // Determine calling convention based on function name:
@@ -1076,10 +1083,20 @@ export function buildScenarioTests(
   });
 }
 
+export function isVarExpansionDisabled(test: AtomicTestCase) {
+  return getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION') || test.options?.disableVarExpansion;
+}
+
 export function getTestVarCombinations(test: AtomicTestCase, mode: 'match' | 'run' = 'run') {
-  return getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION') || test.options?.disableVarExpansion
+  return isVarExpansionDisabled(test)
     ? [test.vars]
     : generateVarCombinations(test.vars || {}, mode);
+}
+
+export function canExpandVariable(value: unknown) {
+  return Array.isArray(value)
+    ? typeof value[0] === 'string'
+    : typeof value === 'string' && value.startsWith('file://');
 }
 
 export function generateVarCombinations(
@@ -1092,7 +1109,8 @@ export function generateVarCombinations(
   for (const key of keys) {
     let values: Array<string | object> = [];
 
-    if (typeof vars[key] === 'string' && vars[key].startsWith('file://')) {
+    const expandable = canExpandVariable(vars[key]);
+    if (expandable && typeof vars[key] === 'string') {
       const filePath = vars[key].slice('file://'.length);
 
       // For glob patterns, we need to resolve the base directory and use relative patterns
@@ -1114,12 +1132,7 @@ export function generateVarCombinations(
         );
       }
     } else {
-      values = Array.isArray(vars[key]) ? vars[key] : [vars[key]];
-    }
-
-    // Check if it's an array but not a string array
-    if (Array.isArray(vars[key]) && typeof vars[key][0] !== 'string') {
-      values = [vars[key]];
+      values = expandable && Array.isArray(vars[key]) ? vars[key] : [vars[key]];
     }
 
     const newCombinations: Record<string, VarValue>[] = [];
