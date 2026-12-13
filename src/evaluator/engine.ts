@@ -119,6 +119,7 @@ import {
   PROMPTFOO_METADATA_KEY,
   sanitizeForDbWithSecrets,
   sanitizeResultForJsonlArtifact,
+  serializeResultProviderRefs,
 } from './resultProcessing';
 import {
   ABORTED_GRADING_PREFIX,
@@ -1713,6 +1714,17 @@ async function filterCompletedResumeSteps(
     // Older evaluations saved the full config even when a filter changed
     // test indices. Validate all rows before making the first provider call.
     const byPair = await prepareRetrySteps(pending);
+    // Match EvalResult persistence without changing what runs. Grading
+    // overrides can compare the same candidate against multiple errors.
+    const projected = new Map<AtomicTestCase, AtomicTestCase>();
+    const asSaved = (testCase: AtomicTestCase) => {
+      let test = projected.get(testCase);
+      if (!test) {
+        test = sanitizeForDbWithSecrets(serializeResultProviderRefs({ testCase }).testCase);
+        projected.set(testCase, test);
+      }
+      return test;
+    };
     const { config } = store;
     const single =
       !config.scenarios?.length &&
@@ -1725,7 +1737,7 @@ async function filterCompletedResumeSteps(
       if (!target || (override && single && !completedPairs.size)) {
         continue;
       }
-      const planned = target.test;
+      const planned = asSaved(target.test);
       const saved = row.testCase;
       invariant(saved, 'Cannot verify the recorded ERROR input. Existing errors were preserved.');
       // A source index refers only to the saved config. Never trust it for
@@ -1752,7 +1764,7 @@ async function filterCompletedResumeSteps(
             !runEvalOptions.some(
               (step) =>
                 (step.repeatGroupId ?? step.testIdx) !== (target.repeatGroupId ?? target.testIdx) &&
-                matchesRetryInput(saved, step.test),
+                matchesRetryInput(saved, asSaved(step.test)),
             ),
           'Cannot retry because the planned test differs from the recorded ERROR in its assertions. Existing errors were preserved.',
         );
@@ -1776,9 +1788,10 @@ async function prepareRetrySteps(steps: RunEvalOptions[]) {
   const byPair = new Map<string, RunEvalOptions>();
   for (const step of steps) {
     if (step.testSuite?.extensions?.length) {
-      await withCacheNamespace(
-        getRepeatCacheNamespace(step.repeatIndex, step.evaluateOptions),
-        () => applyBeforeEach(step),
+      await withEvalStepTimeout(step.evaluateOptions?.timeoutMs || getEvalTimeoutMs(), () =>
+        withCacheNamespace(getRepeatCacheNamespace(step.repeatIndex, step.evaluateOptions), () =>
+          applyBeforeEach(step),
+        ),
       );
     }
     byPair.set(getResultIndexKey(step), step);
@@ -1821,10 +1834,7 @@ function matchesRetryInput(saved: AtomicTestCase, planned: AtomicTestCase, dynam
     saved.options?.suffix === planned.options?.suffix &&
     isDeepStrictEqual(saved.providerOutput, planned.providerOutput) &&
     (dynamic ||
-      isDeepStrictEqual(
-        filterRuntimeVars(saved.vars) ?? {},
-        sanitizeForDbWithSecrets(filterRuntimeVars(planned.vars) ?? {}),
-      ))
+      isDeepStrictEqual(filterRuntimeVars(saved.vars) ?? {}, filterRuntimeVars(planned.vars) ?? {}))
   );
 }
 
@@ -1984,6 +1994,29 @@ function createPromptEvalCounts(prompts: CompletedPrompt[]) {
 function reservePromptEvalCount(context: EvalProcessingContext, promptIdx: number) {
   context.promptEvalCounts[promptIdx] = (context.promptEvalCounts[promptIdx] ?? 0) + 1;
   return context.promptEvalCounts[promptIdx];
+}
+
+async function withEvalStepTimeout<T>(
+  timeoutMs: number,
+  run: (clear: () => void) => Promise<T>,
+  controller?: AbortController,
+) {
+  if (timeoutMs <= 0) {
+    return run(() => {});
+  }
+  let timer: NodeJS.Timeout | undefined;
+  const clear = () => clearTimeout(timer);
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      controller?.abort();
+      reject(new Error(`Evaluation timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([run(clear), timeout]);
+  } finally {
+    clear();
+  }
 }
 
 function createEvalStepTimeoutResult(
@@ -2621,44 +2654,30 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         : abortController.signal,
     };
 
-    let timeoutId: NodeJS.Timeout | undefined;
-    let didTimeout = false;
-    const clearEvalStepTimeout = () => {
-      if (timeoutId) {
-        clearTimeout(timeoutId);
-        timeoutId = undefined;
-      }
-    };
-
     try {
-      return await Promise.race([
-        this.processEvalStep(
-          evalStepWithSignal,
-          index,
-          {
-            deferGrading,
-            onRowsReady: clearEvalStepTimeout,
-            providerCallQueue,
-            shouldSkipStaleRows: () => didTimeout,
-          },
-          context,
-        ),
-        new Promise<void>((_, reject) => {
-          timeoutId = setTimeout(() => {
-            didTimeout = true;
-            abortController.abort();
-            reject(new Error(`Evaluation timed out after ${timeoutMs}ms`));
-          }, timeoutMs);
-        }),
-      ]);
+      return await withEvalStepTimeout(
+        timeoutMs,
+        (clear) =>
+          this.processEvalStep(
+            evalStepWithSignal,
+            index,
+            {
+              deferGrading,
+              onRowsReady: clear,
+              providerCallQueue,
+              shouldSkipStaleRows: () => abortController.signal.aborted,
+            },
+            context,
+          ),
+        abortController,
+      );
     } catch (error) {
-      if (!didTimeout) {
+      if (!abortController.signal.aborted) {
         throw error;
       }
       await this.addEvalStepTimeoutResult(evalStep, index, timeoutMs, error, context);
     } finally {
       evalStep.test = evalStepWithSignal.test;
-      clearEvalStepTimeout();
     }
   }
 

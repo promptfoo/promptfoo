@@ -42,6 +42,7 @@ beforeEach(async () => {
 });
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   process.exitCode = originalExitCode;
   vi.useRealTimers();
   setConfigDirectoryPath(undefined);
@@ -256,6 +257,41 @@ it('matches redacted credentials while still checking the other variables', asyn
       testCase: { vars: { name: 'World', apiKey: '[REDACTED]', password: '[REDACTED]' } },
     },
   ]);
+});
+
+it('compares redacted schema and provider output without changing the values used for grading', async () => {
+  const input: AtomicTestCase = {
+    ...testCase,
+    providerOutput: { token: 'fixture' },
+    assert: [{ type: 'is-json', value: { properties: { token: { const: 'fixture' } } } }],
+  };
+  const record = await create({ tests: [input] });
+  await seed(record, ERROR, 0, 0, input);
+  await retryCommand(record.id, flags);
+  expect(await record.getResults()).toMatchObject([
+    {
+      success: true,
+      testCase: {
+        providerOutput: { token: '[REDACTED]' },
+        assert: [{ value: { properties: { token: '[REDACTED]' } } }],
+      },
+    },
+  ]);
+});
+
+it('preserves the error and skips the provider when retry preparation times out', async () => {
+  const hook = path.join(directory, 'stall.cjs');
+  writeFileSync(
+    hook,
+    "module.exports = (event) => event === 'beforeEach' ? new Promise(() => {}) : undefined",
+  );
+  const record = await create({ extensions: ['file://' + hook] });
+  const id = await seed(record);
+  const target = vi.spyOn(EchoProvider.prototype, 'callApi');
+  vi.stubEnv('PROMPTFOO_EVAL_TIMEOUT_MS', '50');
+  await expect(retryCommand(record.id, flags)).rejects.toThrow(/timed out after 50ms/);
+  expect(target).not.toHaveBeenCalled();
+  expect(await getErrorResultIds(record.id)).toEqual([id]);
 });
 
 it('isolates beforeEach mutations across serial prompt columns', async () => {
