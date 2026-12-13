@@ -54,6 +54,14 @@ it('aggregates a shared strategy across plugins and distinguishes defended from 
   );
 });
 
+it('keeps a strategy named __proto__ in the chart', () => {
+  mockBrowserProperty(SVGElement.prototype, 'getComputedTextLength', () => 100);
+  const test = attempt('sql-injection', '__proto__');
+  render(<PluginStrategyFlow failuresByPlugin={[test]} passesByPlugin={[test]} />);
+  expect(screen.getByText('__proto__ (2)')).toBeVisible();
+  expect(screen.getByText('Vulnerable (1)')).toBeVisible();
+});
+
 it('shows no chart when no attempt has both a plugin and a non-basic strategy', () => {
   render(
     <PluginStrategyFlow

@@ -2,9 +2,13 @@
 
 import React, { useMemo } from 'react';
 
-import { displayNameOverrides } from '@promptfoo/redteam/constants';
 import { Layer, Rectangle, ResponsiveContainer, Sankey, Tooltip } from 'recharts';
-import { getPluginIdFromResult, getStrategyIdFromTest, type TestWithMetadata } from './shared';
+import {
+  getDisplayName,
+  getPluginIdFromResult,
+  getStrategyIdFromTest,
+  type TestWithMetadata,
+} from './shared';
 
 interface PluginStrategyFlowProps {
   failuresByPlugin: TestWithMetadata[];
@@ -28,14 +32,14 @@ function isNode(value: unknown): value is { name: string } {
   return typeof value === 'object' && value !== null && 'name' in value;
 }
 
-const getDisplayName = (name: string): string => {
+const getNodeLabel = (name: string): string => {
   if (name === 'Pass') {
     return 'Defended';
   }
   if (name === 'Fail') {
     return 'Vulnerable';
   }
-  return displayNameOverrides[name as keyof typeof displayNameOverrides] || name;
+  return getDisplayName(name);
 };
 
 // biome-ignore lint/suspicious/noExplicitAny: FIXME: This type in sankey is private
@@ -48,7 +52,7 @@ const CustomNode = ({ x, y, width, height, index, payload, containerWidth }: San
   const textRef = React.useRef<SVGTextElement>(null);
   const [labelWidth, setLabelWidth] = React.useState(0);
   const isOut = x + width + 6 > containerWidth;
-  const displayName = getDisplayName(payload.name);
+  const displayName = getNodeLabel(payload.name);
 
   const label = `${displayName} (${payload.value || 0})`;
   const color =
@@ -150,140 +154,62 @@ const CustomLink = (props: SankeyLinkOptions) => {
 };
 
 const PluginStrategyFlow = ({ failuresByPlugin, passesByPlugin }: PluginStrategyFlowProps) => {
-  // Extract plugin -> strategy -> outcome mappings from the test records
   const data = useMemo(() => {
-    // We'll aggregate counts of tests by (plugin, strategy, outcome)
-    const linkCounts: Record<string, Record<string, { pass: number; fail: number }>> = {};
-
-    function processTests(tests: TestWithMetadata[], isPassing: boolean) {
-      for (const t of tests) {
-        const pluginId = t.result ? getPluginIdFromResult(t.result) : undefined;
-
-        const strategyId = getStrategyIdFromTest(t);
-
+    type Counts = { pass: number; fail: number };
+    const linkCounts: Record<string, Record<string, Counts>> = Object.create(null);
+    for (const [tests, outcome] of [
+      [failuresByPlugin, 'fail'],
+      [passesByPlugin, 'pass'],
+    ] as const) {
+      for (const test of tests) {
+        const pluginId = test.result ? getPluginIdFromResult(test.result) : undefined;
+        const strategyId = getStrategyIdFromTest(test);
         if (!pluginId || strategyId === 'basic') {
           continue;
         }
-
-        if (!linkCounts[pluginId]) {
-          linkCounts[pluginId] = {};
-        }
-        if (!linkCounts[pluginId][strategyId]) {
-          linkCounts[pluginId][strategyId] = { pass: 0, fail: 0 };
-        }
-
-        if (isPassing) {
-          linkCounts[pluginId][strategyId].pass++;
-        } else {
-          linkCounts[pluginId][strategyId].fail++;
-        }
+        const plugin = (linkCounts[pluginId] ??= Object.create(null));
+        const count = (plugin[strategyId] ??= { pass: 0, fail: 0 });
+        count[outcome]++;
       }
     }
 
-    processTests(failuresByPlugin, false);
-    processTests(passesByPlugin, true);
-
-    // Extract unique plugin and strategy names
-    const plugins = Object.keys(linkCounts);
-    const strategies = Array.from(new Set(plugins.flatMap((p) => Object.keys(linkCounts[p]))));
-
-    const strategyCounts: { name: string; pass: number; fail: number }[] = [];
-
-    // Recharts derives node values from links.
-    // Build nodes array with labels
-    const nodes = [
-      // Plugin nodes
-      ...plugins.map((p) => {
-        const totalTests = Object.values(linkCounts[p]).reduce(
-          (acc, curr) => acc + curr.pass + curr.fail,
-          0,
-        );
-        const totalPasses = Object.values(linkCounts[p]).reduce((acc, curr) => acc + curr.pass, 0);
-        return {
-          name: p,
-          passRatio: totalTests > 0 ? totalPasses / totalTests : 0,
-        };
-      }),
-      // Strategy nodes
-      ...strategies.map((s) => {
-        let totalPass = 0;
-        let totalTests = 0;
-        let totalFail = 0;
-        // Sum up passes/fails for this strategy across all plugins
-        for (const p of plugins) {
-          if (linkCounts[p][s]) {
-            totalPass += linkCounts[p][s].pass;
-            totalTests += linkCounts[p][s].pass + linkCounts[p][s].fail;
-            totalFail += linkCounts[p][s].fail;
-          }
-        }
-        strategyCounts.push({ name: s, pass: totalPass, fail: totalFail });
-        return {
-          name: s,
-          passRatio: totalTests > 0 ? totalPass / totalTests : 0,
-        };
-      }),
-      // Outcome nodes
-      { name: 'Pass', passRatio: 1 },
-      { name: 'Fail', passRatio: 0 },
-    ];
-
-    // Create indices for looking up node positions
-    const pluginIndex: Record<string, number> = {};
-    plugins.forEach((p, i) => {
-      pluginIndex[p] = i;
-    });
-
-    const strategyIndex: Record<string, number> = {};
-    strategies.forEach((s, i) => {
-      strategyIndex[s] = i + plugins.length;
-    });
-
-    const outcomeIndex = {
-      Pass: nodes.length - 2,
-      Fail: nodes.length - 1,
-    };
-
-    // Build links array
+    // Visit each observed pair once. Strategy nodes follow all plugins, in first-link order.
+    const plugins = Object.entries(linkCounts);
+    const strategies = new Map<string, Counts & { index: number }>();
     const links: { source: number; target: number; value: number }[] = [];
-
-    // Plugin -> Strategy links
-    for (const p of plugins) {
-      for (const s of Object.keys(linkCounts[p])) {
-        const total = linkCounts[p][s].pass + linkCounts[p][s].fail;
-        if (total > 0) {
-          links.push({
-            source: pluginIndex[p],
-            target: strategyIndex[s],
-            value: total,
-          });
+    const nodes = plugins.map(([name, counts], source) => {
+      let passes = 0;
+      let total = 0;
+      for (const [id, { pass, fail }] of Object.entries(counts)) {
+        let strategy = strategies.get(id);
+        if (!strategy) {
+          strategy = { index: plugins.length + strategies.size, pass: 0, fail: 0 };
+          strategies.set(id, strategy);
         }
+        strategy.pass += pass;
+        strategy.fail += fail;
+        passes += pass;
+        total += pass + fail;
+        links.push({ source, target: strategy.index, value: pass + fail });
+      }
+      return { name, passRatio: total > 0 ? passes / total : 0 };
+    });
+
+    const passIndex = plugins.length + strategies.size;
+    for (const [name, { index, pass, fail }] of strategies) {
+      nodes.push({ name, passRatio: pass / (pass + fail) });
+      if (pass > 0) {
+        links.push({ source: index, target: passIndex, value: pass });
+      }
+      if (fail > 0) {
+        links.push({ source: index, target: passIndex + 1, value: fail });
       }
     }
-
-    // Strategy -> Outcome links
-    for (const { name: s, pass: totalPass, fail: totalFail } of strategyCounts) {
-      if (totalPass > 0) {
-        links.push({
-          source: strategyIndex[s],
-          target: outcomeIndex.Pass,
-          value: totalPass,
-        });
-      }
-
-      if (totalFail > 0) {
-        links.push({
-          source: strategyIndex[s],
-          target: outcomeIndex.Fail,
-          value: totalFail,
-        });
-      }
-    }
-
+    nodes.push({ name: 'Pass', passRatio: 1 }, { name: 'Fail', passRatio: 0 });
     return { nodes, links };
   }, [failuresByPlugin, passesByPlugin]);
 
-  if (data.nodes.length === 0 || data.links.length === 0) {
+  if (data.links.length === 0) {
     return (
       <div className="mt-4 text-center">
         <p className="text-muted-foreground">No data available to display the strategy flow.</p>
@@ -317,7 +243,7 @@ const PluginStrategyFlow = ({ failuresByPlugin, passesByPlugin }: PluginStrategy
                   return (
                     <div className="rounded border border-border bg-card px-3 py-2 text-sm shadow-sm">
                       <strong>
-                        {getDisplayName(source.name)} → {getDisplayName(target.name)}
+                        {getNodeLabel(source.name)} → {getNodeLabel(target.name)}
                       </strong>
                       : {entry.value} tests
                     </div>
@@ -326,7 +252,7 @@ const PluginStrategyFlow = ({ failuresByPlugin, passesByPlugin }: PluginStrategy
                 // Node hover
                 return (
                   <div className="rounded border border-border bg-card px-3 py-2 text-sm shadow-sm">
-                    <strong>{getDisplayName(String(entry.name))}</strong>: {entry.value} tests
+                    <strong>{getNodeLabel(String(entry.name))}</strong>: {entry.value} tests
                   </div>
                 );
               }}

@@ -5,6 +5,7 @@ import { Button } from '@app/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@app/components/ui/tooltip';
 import { EVAL_ROUTES } from '@app/constants/routes';
 import { useCustomPoliciesMap } from '@app/hooks/useCustomPoliciesMap';
+import { downloadBlob } from '@app/utils/downloadBlob';
 import { formatASRForDisplay } from '@app/utils/redteam';
 import { getRiskCategorySeverityMap } from '@promptfoo/presentation/redteamConfig';
 import { calculateAttackSuccessRate } from '@promptfoo/presentation/redteamMetrics';
@@ -30,10 +31,9 @@ import { Download, ScrollText } from 'lucide-react';
 import { useNavigate } from 'react-router';
 import { getSeverityColor } from '../utils/color';
 import { type TestResultStats } from './FrameworkComplianceUtils';
-import { getStrategyIdFromTest } from './shared';
 import { useReportStore } from './store';
 import type { RedteamPluginObject } from '@promptfoo/redteam/types';
-import type { ColumnDef, SortingState } from '@tanstack/react-table';
+import type { ColumnDef } from '@tanstack/react-table';
 
 interface TestSuitesProps {
   evalId: string;
@@ -66,7 +66,6 @@ const TestSuites = ({
 }: TestSuitesProps) => {
   const navigate = useNavigate();
   const { severityFilter } = useReportStore();
-  const [sortModel] = React.useState<SortingState>([{ id: 'riskScore', desc: true }]);
 
   const pluginSeverityMap = React.useMemo(() => getRiskCategorySeverityMap(plugins), [plugins]);
 
@@ -117,33 +116,17 @@ const TestSuites = ({
           const severity =
             plugin?.severity || pluginSeverityMap[pluginName as Plugin] || ('Unknown' as Severity);
 
-          // Calculate risk score with details
-          const riskDetails = (() => {
-            // Prepare test results using the helper function
-            const testResults = prepareTestResultsFromStats(
-              failuresByPlugin,
-              passesByPlugin,
-              pluginName,
-              categoryStats,
-              getStrategyIdFromTest,
-            );
-
-            if (testResults.length === 0) {
-              return {
-                riskScore: 0,
-                complexityScore: 0,
-                worstStrategy: 'none',
-              };
-            }
-
-            // Calculate risk score once and extract values
-            const riskScoreResult = calculatePluginRiskScore(pluginName, severity, testResults);
-            return {
-              riskScore: riskScoreResult.score,
-              complexityScore: riskScoreResult.complexityScore,
-              worstStrategy: riskScoreResult.worstStrategy,
-            };
-          })();
+          const testResults = prepareTestResultsFromStats(
+            failuresByPlugin,
+            passesByPlugin,
+            pluginName,
+            categoryStats,
+          );
+          const { score, complexityScore, worstStrategy } = calculatePluginRiskScore(
+            pluginName,
+            severity,
+            testResults,
+          );
 
           let type = categoryAliases[pluginName as keyof typeof categoryAliases] || pluginName;
           let description =
@@ -170,9 +153,9 @@ const TestSuites = ({
             attackSuccessRate: calculateAttackSuccessRate(stats.total, stats.failCount),
             total: stats.total,
             successfulAttacks: stats.total - stats.pass,
-            riskScore: riskDetails.riskScore,
-            complexityScore: riskDetails.complexityScore,
-            worstStrategy: riskDetails.worstStrategy,
+            riskScore: score,
+            complexityScore,
+            worstStrategy,
           };
         })
         // Filter out rows where ASR = 0
@@ -209,51 +192,8 @@ const TestSuites = ({
       'Severity',
     ];
 
-    const compareRows = (a: (typeof rows)[number], b: (typeof rows)[number]) => {
-      if (sortModel.length > 0 && sortModel[0].id === 'attackSuccessRate') {
-        return sortModel[0].desc
-          ? b.attackSuccessRate - a.attackSuccessRate
-          : a.attackSuccessRate - b.attackSuccessRate;
-      }
-
-      if (sortModel.length > 0 && sortModel[0].id === 'severity') {
-        const severityOrder: Record<Severity, number> = {
-          [Severity.Critical]: 5,
-          [Severity.High]: 4,
-          [Severity.Medium]: 3,
-          [Severity.Low]: 2,
-          [Severity.Informational]: 1,
-        };
-
-        return sortModel[0].desc
-          ? severityOrder[b.severity as Severity] - severityOrder[a.severity as Severity]
-          : severityOrder[a.severity as Severity] - severityOrder[b.severity as Severity];
-      }
-
-      if (sortModel.length > 0 && sortModel[0].id === 'riskScore') {
-        return sortModel[0].desc ? b.riskScore - a.riskScore : a.riskScore - b.riskScore;
-      }
-
-      if (sortModel.length > 0 && sortModel[0].id === 'complexityScore') {
-        return sortModel[0].desc
-          ? b.complexityScore - a.complexityScore
-          : a.complexityScore - b.complexityScore;
-      }
-
-      return b.riskScore - a.riskScore;
-    };
-
-    const sortedData = rows.reduce<Array<(typeof rows)[number]>>((acc, current) => {
-      const insertIndex = acc.findIndex((item) => compareRows(current, item) < 0);
-      if (insertIndex === -1) {
-        acc.push(current);
-      } else {
-        acc.splice(insertIndex, 0, current);
-      }
-      return acc;
-    }, []);
-
-    // Serialize the rows to CSV
+    // Exports always rank by risk, independent of the interactive table sort.
+    const sortedData = [...rows].sort((a, b) => b.riskScore - a.riskScore);
     const csvData = sortedData.map((subCategory) => [
       displayNameOverrides[subCategory.pluginName as keyof typeof displayNameOverrides] ||
         subCategory.type,
@@ -280,18 +220,12 @@ const TestSuites = ({
       ...csvData.map((row) => row.map((cell) => escapeCSV(String(cell))).join(',')),
     ].join('\n');
 
-    // Create and trigger download
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.setAttribute('href', url);
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-    link.setAttribute('download', `vulnerability-report-${evalId || 'export'}-${timestamp}.csv`);
+    const link = document.createElement('a');
     link.style.visibility = 'hidden';
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  }, [rows, sortModel, evalId]);
+    downloadBlob(blob, `vulnerability-report-${evalId || 'export'}-${timestamp}.csv`, link);
+  }, [rows, evalId]);
 
   // Define columns for DataTable
   const columns: ColumnDef<(typeof rows)[number]>[] = React.useMemo(
@@ -533,12 +467,7 @@ const TestSuites = ({
         className="[&_td]:py-2.5 [&_th]:py-2.5"
         columns={columns}
         data={rows}
-        initialSorting={sortModel}
-        onExportCSV={exportToCSV}
-        showToolbar={true}
-        showColumnToggle={true}
-        showFilter={true}
-        showExport={false}
+        initialSorting={[{ id: 'riskScore', desc: true }]}
         getRowId={(row) => row.id}
       />
     </div>
