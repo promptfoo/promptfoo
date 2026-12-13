@@ -82,6 +82,68 @@ describe('evaluator assertions', () => {
       },
     );
 
+    it.each(['', '   '])('errors on audio-only output %j before text grading', async (output) => {
+      for (const maxConcurrency of [1, 2]) {
+        const target = createMockProvider({
+          response: { output, audio: { data: clip(1), format: 'wav' } },
+        });
+        const judge = createMockProvider({ id: 'text-grader' });
+        const { results } = await grade(
+          { providers: [target], tests: [{ assert: [rubric(judge)] }] },
+          { maxConcurrency },
+        );
+        expect(results).toMatchObject([
+          {
+            success: false,
+            score: 0,
+            failureReason: ResultFailureReason.ERROR,
+            error: expect.stringContaining('no transcript or usable text'),
+          },
+        ]);
+        expect(judge.callApi).not.toHaveBeenCalled();
+        // Serial grading stores the target response before it queues the judge.
+        if (maxConcurrency === 1) {
+          await checkStored(results[0].response, clip(1));
+        }
+      }
+    });
+
+    it.each(['provider', 'transform', 'postprocess'] as const)(
+      'grades the explicit %s transform instead of the original recording or transcript',
+      async (level) => {
+        const transform = 'JSON.parse(output).value';
+        const target = createMockProvider({
+          ...(level === 'provider' && { transform }),
+          response: {
+            output: '{"value":"redacted"}',
+            audio: { data: clip(1), format: 'wav', transcript: 'Original transcript.' },
+          },
+        });
+        const verdict = { output: '{"pass":true,"score":1}' };
+        const judges = [
+          createMockProvider({ id: 'text-grader', response: verdict }),
+          audioJudge('audio-grader', async () => verdict),
+        ];
+        const { results } = await grade({
+          providers: [target],
+          tests: [
+            {
+              options: level === 'provider' ? {} : { [level]: transform },
+              assert: judges.map(rubric),
+            },
+          ],
+        });
+        expect(results).toMatchObject([{ success: true, response: { output: 'redacted' } }]);
+        for (const judge of judges) {
+          expect(judge.callApi).toHaveBeenCalledOnce();
+          const [prompt, context] = judge.callApi.mock.calls[0];
+          expect(context?.vars.output).toBe('redacted');
+          expect(prompt).not.toContain('Original transcript.');
+          expect(prompt).not.toContain('input_audio');
+        }
+      },
+    );
+
     it.each([1, 2])(
       'grades the original bytes with two audio judges at concurrency %s',
       async (maxConcurrency) => {
