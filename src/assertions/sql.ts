@@ -145,6 +145,20 @@ function hasSqlStatement(
   }
 }
 
+function getColumnPatterns(allowedColumns: string[]): string[] {
+  const patterns = [...allowedColumns];
+  for (const item of allowedColumns) {
+    const parts = item.split('::');
+    if (parts.length === 3 && parts[1] !== 'null') {
+      const alt = `${parts[0]}::null::${parts[2]}`;
+      if (!patterns.includes(alt)) {
+        patterns.push(alt);
+      }
+    }
+  }
+  return patterns;
+}
+
 export const handleIsSql = async ({
   assertion,
   renderedValue,
@@ -198,67 +212,35 @@ export const handleIsSql = async ({
     );
   }
 
-  if (allowedTables) {
-    opt.type = 'table';
+  function checkAccess(type: 'table' | 'column', allowed: string[] | undefined) {
+    if (!allowed) {
+      return;
+    }
+    opt.type = type;
+    const patterns = type === 'column' ? getColumnPatterns(allowed) : allowed;
     try {
-      sqlParser.whiteListCheck(outputString, allowedTables, opt);
-    } catch (err) {
-      const error = err as Error;
-      // Extract actual tables from SQL for better error message
-      let actualTables: string[] = [];
+      sqlParser.whiteListCheck(outputString, patterns, opt);
+    } catch (error) {
+      let actual: string[] = [];
       try {
-        const { tableList } = sqlParser.parse(outputString, opt);
-        actualTables = tableList || [];
+        actual = sqlParser.parse(outputString, opt)[`${type}List`] || [];
       } catch {
-        // If parsing fails, just use the original error
+        // Keep the original validation error if references cannot be extracted.
       }
-      if (actualTables.length > 0) {
+      if (actual.length > 0) {
         failureReasons.push(
-          `SQL references unauthorized table(s). ` +
-            `Found: [${actualTables.join(', ')}]. ` +
-            `Allowed: [${allowedTables.join(', ')}].`,
+          `SQL references unauthorized ${type}(s). ` +
+            `Found: [${actual.join(', ')}]. ` +
+            `Allowed: [${allowed.join(', ')}].`,
         );
       } else {
-        failureReasons.push(`SQL validation failed: ${error.message}.`);
+        failureReasons.push(`SQL validation failed: ${(error as Error).message}.`);
       }
     }
   }
 
-  if (allowedColumns) {
-    opt.type = 'column';
-    const normalizedAllowedColumns = [...allowedColumns];
-    for (const item of allowedColumns) {
-      const parts = item.split('::');
-      if (parts.length === 3 && parts[1] !== 'null') {
-        const alt = `${parts[0]}::null::${parts[2]}`;
-        if (!normalizedAllowedColumns.includes(alt)) {
-          normalizedAllowedColumns.push(alt);
-        }
-      }
-    }
-    try {
-      sqlParser.whiteListCheck(outputString, normalizedAllowedColumns, opt);
-    } catch (err) {
-      const error = err as Error;
-      // Extract actual columns from SQL for better error message
-      let actualColumns: string[] = [];
-      try {
-        const { columnList } = sqlParser.parse(outputString, opt);
-        actualColumns = columnList || [];
-      } catch {
-        // If parsing fails, just use the original error
-      }
-      if (actualColumns.length > 0) {
-        failureReasons.push(
-          `SQL references unauthorized column(s). ` +
-            `Found: [${actualColumns.join(', ')}]. ` +
-            `Allowed: [${allowedColumns.join(', ')}].`,
-        );
-      } else {
-        failureReasons.push(`SQL validation failed: ${error.message}.`);
-      }
-    }
-  }
+  checkAccess('table', allowedTables);
+  checkAccess('column', allowedColumns);
 
   const pass = inverse ? failureReasons.length > 0 : failureReasons.length === 0;
   if (inverse && !pass) {

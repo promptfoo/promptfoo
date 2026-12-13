@@ -265,75 +265,36 @@ function matchesExpectedArgsPartial(actual: unknown, expected: unknown): boolean
   return isDeepStrictEqual(actual, expected);
 }
 
-interface StrippedToolArgs {
-  cleaned: unknown;
-  stripped: string[];
-}
-
-function stripDefaults(actual: unknown, defaults: ToolArgsDefaults | undefined): StrippedToolArgs {
-  if (!defaults || !isRecord(actual)) {
-    return { cleaned: actual, stripped: [] };
-  }
-
-  const cleaned: Record<string, unknown> = {};
+function stripMatchingArgs(value: unknown, shouldStrip?: (key: string, entry: unknown) => boolean) {
   const stripped: string[] = [];
-  for (const [key, value] of Object.entries(actual)) {
-    if (
-      Object.prototype.hasOwnProperty.call(defaults, key) &&
-      isDeepStrictEqual(value, defaults[key])
-    ) {
-      stripped.push(key);
-      continue;
-    }
-    // Use defineProperty rather than `cleaned[key] = value` so reserved keys such as
-    // "__proto__" are kept as own properties instead of mutating the prototype. A plain
-    // assignment would silently drop a hallucinated `__proto__` argument and let exact
-    // mode pass when it should fail — defeating the point of stripping defaults.
-    Object.defineProperty(cleaned, key, {
-      value,
-      enumerable: true,
-      configurable: true,
-      writable: true,
-    });
+  if (!shouldStrip || !isRecord(value)) {
+    return { cleaned: value, stripped };
   }
-  return { cleaned, stripped };
-}
 
-function matchesIgnoreKey(entry: string, key: string): boolean {
-  if (entry === key) {
+  const entries = Object.entries(value).filter(([key, entry]) => {
+    if (shouldStrip(key, entry)) {
+      stripped.push(key);
+      return false;
+    }
     return true;
-  }
-  // Entries containing glob characters are treated as patterns (e.g. "*_id" to ignore
-  // request_id, order_id, ...). Plain entries stay an exact, case-sensitive match.
-  if (/[*?]/.test(entry)) {
-    return matchesPattern(key, entry);
-  }
-  return false;
+  });
+  // Preserve "__proto__" as an own argument so exact matching cannot miss it.
+  return { cleaned: Object.fromEntries(entries), stripped };
 }
 
-function stripIgnoredArgs(value: unknown, ignore: string[]): StrippedToolArgs {
-  if (ignore.length === 0 || !isRecord(value)) {
-    return { cleaned: value, stripped: [] };
-  }
+function stripDefaults(actual: unknown, defaults: ToolArgsDefaults | undefined) {
+  return stripMatchingArgs(
+    actual,
+    defaults &&
+      ((key, value) => Object.hasOwn(defaults, key) && isDeepStrictEqual(value, defaults[key])),
+  );
+}
 
-  const cleaned: Record<string, unknown> = {};
-  const stripped: string[] = [];
-  for (const [key, entryValue] of Object.entries(value)) {
-    if (ignore.some((entry) => matchesIgnoreKey(entry, key))) {
-      stripped.push(key);
-      continue;
-    }
-    // Mirror stripDefaults: use defineProperty so a reserved key such as "__proto__"
-    // remains an own property instead of mutating the prototype, which would otherwise
-    // let a hallucinated argument escape exact matching.
-    Object.defineProperty(cleaned, key, {
-      value: entryValue,
-      enumerable: true,
-      configurable: true,
-      writable: true,
-    });
-  }
-  return { cleaned, stripped };
+function stripIgnoredArgs(value: unknown, ignore: string[]) {
+  // Plain names are case-sensitive. Only entries with wildcards use the glob matcher.
+  const ignored = (key: string) =>
+    ignore.some((entry) => entry === key || (/[*?]/.test(entry) && matchesPattern(key, entry)));
+  return stripMatchingArgs(value, ignore.length === 0 ? undefined : ignored);
 }
 
 function matchesToolArgs(
@@ -514,6 +475,7 @@ export const handleTrajectoryToolArgsMatch = (params: AssertionParams): GradingR
   );
   const basePass = matchedStep !== undefined;
   const pass = applyInverse(basePass, params.inverse);
+  // Script-provided arguments and defaults can have getters. Preserve the diagnostic read order.
   const ignoredArgs = matchedStep ? stripIgnoredArgs(matchedStep.args, ignore).stripped : [];
   const ignoredDefaults = matchedStep
     ? stripDefaults(stripIgnoredArgs(matchedStep.args, ignore).cleaned, defaults).stripped

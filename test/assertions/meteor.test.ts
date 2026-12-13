@@ -21,6 +21,7 @@ vi.mock('natural', () => ({
       const synonyms: Record<string, string[]> = {
         feline: ['cat', 'house_cat'],
         canine: ['dog'],
+        pet: ['cat', 'dog'],
       };
       callback(synonyms[word] ? [{ synonyms: synonyms[word] }] : []);
     }
@@ -53,17 +54,20 @@ describe('METEOR matching', () => {
   beforeEach(() => loadDatabase.mockReset());
   afterEach(() => loadDatabase.mockReset());
 
-  it('reports missing WordNet data when Natural loads but its constructor fails', async () => {
-    loadDatabase.mockImplementationOnce(() => {
-      throw new Error("Cannot find module 'wordnet-db'");
-    });
+  it.each(['feline', 'cat'])(
+    'reports missing WordNet data when comparing %s to cat',
+    async (output) => {
+      loadDatabase.mockImplementationOnce(() => {
+        throw new Error("Cannot find module 'wordnet-db'");
+      });
 
-    await expect(score('feline', 'cat')).resolves.toMatchObject({
-      pass: false,
-      score: 0,
-      reason: expect.stringContaining('npm install natural'),
-    });
-  });
+      await expect(score(output, 'cat')).resolves.toMatchObject({
+        pass: false,
+        score: 0,
+        reason: expect.stringContaining('npm install natural'),
+      });
+    },
+  );
 
   it.each([
     ['exact', 'CAT dog cAt.'],
@@ -76,6 +80,13 @@ describe('METEOR matching', () => {
     expect(result.score).toBeCloseTo(10 / 21, 12);
     expect(result.pass).toBe(false);
     expect(result.reason).toBe('METEOR score 0.4762 did not meet threshold 0.5');
+  });
+
+  it.each([
+    ['feline pet', 'cat dog'],
+    ['canine pet', 'dog cat'],
+  ])('uses the rightmost available synonym in %s against %s', async (output, reference) => {
+    expect((await score(output, reference)).score).toBe(15 / 16);
   });
 
   it('rejects an unknown word and a multiword WordNet synonym', async () => {
