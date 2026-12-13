@@ -280,7 +280,7 @@ const KNOWN_BAD_RELEASES = new Map([
     'storybook',
     '>=8.0.0 <8.6.19 || >=9.0.0 <9.1.21 || >=10.0.0 <10.6.2 || >=11.0.0-alpha.0 <11.0.0-alpha.6',
   ], // GHSA-f2ph-cmg5-wxc8
-  ['tar', '<8.0.2'], // GHSA-7c32-79xj-j3jp and earlier node-tar advisories
+  ['tar', '<8.0.5'], // GHSA-p4w4-63wp-74wq, GHSA-844h-fxvq-x544, GHSA-8282-h5g3-523j and earlier node-tar advisories
   ['terser', '5.51.2'], // GHSA-6jpm-p5cq-9q44; inspected affected release, not the contradictory patched range.
   ['tinypool', '<2.1.2'], // GHSA-5gmw-xhrv-c9v3, GHSA-85c8-ppgw-ccpr
   // GHSA-mqg3-3v4r-cm32, GHSA-7xg3-fphp-28hg, GHSA-5rm8-gv32-r954,
@@ -374,6 +374,11 @@ describe('package manifests', () => {
       expect(rule?.minimumReleaseAge).toBe('10 days');
     }
     expect(renovateConfig.npmrc).toMatch(/^min-release-age=10$/m);
+  });
+
+  it('packs the local browser cleanup dependency during Renovate lockfile updates', () => {
+    // Renovate replaces the project .npmrc when it generates the lockfile.
+    expect(renovateConfig.npmrc).toMatch(/^install-links=true$/m);
   });
 
   it('applies the example cooldown to Python manifests and subprocess tools', () => {
