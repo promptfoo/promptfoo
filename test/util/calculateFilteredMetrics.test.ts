@@ -103,11 +103,12 @@ describe('calculateFilteredMetrics', () => {
     ]);
   });
 
-  it('counts top-level verdicts and falls back only when malformed components are selected', async () => {
+  it('keeps valid verdicts and test counts alongside malformed components', async () => {
     await add({});
     await add({ testIdx: 1 });
     const db = await getDb();
     const components = [
+      'invalid',
       { pass: '1' },
       { pass: false },
       { pass: 2 },
@@ -124,7 +125,7 @@ describe('calculateFilteredMetrics', () => {
       { testPassCount: 1, assertPassCount: 1, assertFailCount: 1 },
     ]);
     expect(await metrics()).toMatchObject([
-      { testPassCount: 0, assertPassCount: 0, assertFailCount: 0 },
+      { testPassCount: 2, assertPassCount: 1, assertFailCount: 1 },
     ]);
   });
 

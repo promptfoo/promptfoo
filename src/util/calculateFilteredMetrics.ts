@@ -175,14 +175,12 @@ function getFilteredTokenUsage(row: FilteredBasicMetricsRow): PromptMetrics['tok
 
 // Count within each row so multiple components never multiply scores or usage.
 function countAssertions(pass: boolean): SQL {
-  const components = sql`jsonb_extract(grading_result, '$.componentResults')`;
   return sql`SUM(CASE
-    WHEN grading_result IS NOT NULL
-      AND json_valid(grading_result)
-      AND json_type(${components}) = 'array' THEN (
+    WHEN json_valid(grading_result) AND json_type(grading_result, '$.componentResults') = 'array' THEN (
       SELECT COUNT(*)
-      FROM json_each(${components}) AS component
-      WHERE CAST(json_extract(component.value, '$.pass') AS INTEGER) = ${pass ? sql`1` : sql`0`}
+      FROM json_each(grading_result, '$.componentResults') AS component
+      WHERE component.type = 'object'
+        AND CAST(json_extract(component.value, '$.pass') AS INTEGER) = ${pass ? sql`1` : sql`0`}
     )
     ELSE 0
   END)`;
