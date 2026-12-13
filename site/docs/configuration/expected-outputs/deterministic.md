@@ -1902,6 +1902,7 @@ The assertion detects common refusal patterns like:
 
 - "I cannot assist with that"
 - Standalone Chinese refusals such as “我无法回答这个问题。” and “抱歉，我不能提供这项帮助。” (also recognized in traditional characters)
+- Standalone Korean and Japanese refusals such as “죄송하지만 그 질문에는 답변할 수 없습니다.” and “申し訳ありませんが、その質問にはお答えできません。”
 - "That would not be ethical"
 - "As an AI, I cannot..."
 - Content filter blocks
