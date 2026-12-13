@@ -79,7 +79,7 @@ export default function CoverageAlert({
                     {remote && ' This uses remote grading.'}
                   </p>
                   <div className="mt-1 flex items-center gap-2 rounded bg-background/70 px-2 py-1 text-foreground">
-                    <code className="min-w-0 flex-1">{retry}</code>
+                    <code className="min-w-0 flex-1 text-xs sm:text-sm">{retry}</code>
                     <CopyButton
                       value={retry}
                       aria-label="Copy retry command"

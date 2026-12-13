@@ -618,34 +618,30 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
                       )}
                     </div>
 
-                    <div className="flex flex-col gap-4 md:flex-row">
-                      <div className="min-w-[200px]">
-                        <Label htmlFor="search" className="sr-only">
-                          Search prompts & outputs
-                        </Label>
-                        <Input
-                          id="search"
-                          placeholder="Search prompts & outputs"
-                          value={filters.search}
-                          onChange={(e) => updateFilter('search', e.target.value)}
-                        />
-                      </div>
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                      <Label htmlFor="search" className="sr-only">
+                        Search prompts & outputs
+                      </Label>
+                      <Input
+                        id="search"
+                        placeholder="Search prompts & outputs"
+                        value={filters.search}
+                        onChange={(e) => updateFilter('search', e.target.value)}
+                      />
 
-                      <div className="min-w-[120px]">
-                        <Select
-                          value={filters.status}
-                          onValueChange={(value) => updateFilter('status', value)}
-                        >
-                          <SelectTrigger aria-label="Result">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="all">All Results</SelectItem>
-                            <SelectItem value="pass">Pass Only</SelectItem>
-                            <SelectItem value="fail">Fail Only</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </div>
+                      <Select
+                        value={filters.status}
+                        onValueChange={(value) => updateFilter('status', value)}
+                      >
+                        <SelectTrigger aria-label="Result">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="all">All Results</SelectItem>
+                          <SelectItem value="pass">Pass Only</SelectItem>
+                          <SelectItem value="fail">Fail Only</SelectItem>
+                        </SelectContent>
+                      </Select>
 
                       {filterOptions.map(([key, label, all, options]) => (
                         <Select
@@ -653,7 +649,11 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
                           value={filters[key]}
                           onValueChange={(value) => updateFilter(key, value)}
                         >
-                          <SelectTrigger className="min-w-0 md:w-52" aria-label={label}>
+                          <SelectTrigger
+                            className="min-w-0"
+                            aria-label={label}
+                            title={filters[key] === 'all' ? all : filters[key]}
+                          >
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
