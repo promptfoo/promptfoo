@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { clearCache, withCacheEnabled } from '../../../src/cache';
+import { clearCache, getCache, withCacheEnabled } from '../../../src/cache';
 import { VERSION } from '../../../src/constants';
 import logger from '../../../src/logger';
 import { ALL_PLUGINS, CANARY_BREAKING_STRATEGY_IDS } from '../../../src/redteam/constants';
@@ -139,6 +139,61 @@ describe('remote generation', () => {
     ]);
   });
 
+  it.each([
+    { result: [] },
+    { result: 'invalid' },
+    { result: [null] },
+    { result: [{ vars: {} }] },
+    { result: [{ vars: { query: '  ' } }] },
+  ])('never caches unusable HTTP 200 results ($result)', async ({ result }) => {
+    const write = vi.spyOn(getCache(), 'set');
+    const usage = {};
+    const provider = trackGenerationTokenUsage(createMockProvider(), usage);
+    http
+      .mockResolvedValueOnce(Response.json({ result, tokenUsage: { total: 3 } }))
+      .mockResolvedValueOnce(Response.json({ result: [test], tokenUsage: { total: 8 } }));
+
+    await withCacheEnabled(true, async () => {
+      expect(await generate('ssrf', { provider })).toEqual([]);
+      expect(write).not.toHaveBeenCalled();
+      expect(await generate('ssrf', { provider })).toMatchObject([test]);
+      expect(await generate('ssrf', { provider })).toMatchObject([test]);
+    });
+    expect(http).toHaveBeenCalledTimes(2);
+    expect(usage).toMatchObject({ total: 19, cached: 8, incurredTokenUsage: { total: 11 } });
+  });
+
+  it('retains usable rows without caching a malformed batch', async () => {
+    const write = vi.spyOn(getCache(), 'set');
+    http.mockResolvedValueOnce(Response.json({ result: [null, test] }));
+    const tests = await withCacheEnabled(true, () => generate('ssrf', { n: 2 }));
+    expect(tests).toMatchObject([test]);
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it('replaces an empty result cached by an older CLI on the first retry', async () => {
+    const cache = getCache();
+    const write = vi.spyOn(cache, 'set');
+    const usage = {};
+    const provider = trackGenerationTokenUsage(createMockProvider(), usage);
+    http.mockImplementation(async () =>
+      Response.json({ result: [test], tokenUsage: { total: 8 } }),
+    );
+
+    await withCacheEnabled(true, async () => {
+      await generate('ssrf');
+      const [key] = write.mock.calls[0];
+      await cache.set(
+        key,
+        JSON.stringify({ status: 200, data: { result: [], tokenUsage: { total: 42 } } }),
+      );
+      expect(await generate('ssrf', { provider })).toMatchObject([test]);
+      expect(await generate('ssrf', { provider })).toMatchObject([test]);
+    });
+    expect(http).toHaveBeenCalledTimes(2);
+    expect(usage).toMatchObject({ total: 16, cached: 8, incurredTokenUsage: { total: 8 } });
+  });
+
   it('counts the cached generation in the scan footprint but incurs only the initial request', async () => {
     const usage = {};
     const provider = trackGenerationTokenUsage(createMockProvider(), usage);
@@ -156,6 +211,60 @@ describe('remote generation', () => {
       cached: 28,
       numRequests: 4,
       incurredTokenUsage: tokenUsage,
+    });
+  });
+
+  describe.each(['contracts', 'harmful:insults'])('blocked %s generation', (key) => {
+    it('stops retrying and omits the HTML body from diagnostics', async () => {
+      const logs = [vi.spyOn(logger, 'info'), vi.spyOn(logger, 'error'), vi.spyOn(logger, 'debug')];
+      const ray = 'd15ea5e00042cafe-SFO';
+      http.mockImplementation(
+        async () =>
+          new Response('<html>private block page</html>', {
+            status: 403,
+            headers: { 'cf-ray': ray, 'content-type': 'text/html' },
+          }),
+      );
+      const usage = {};
+      const provider = trackGenerationTokenUsage(createMockProvider(), usage);
+      const result = generate(key, { provider, config: { maxCharsPerMessage: 500 } });
+      await expect(result).rejects.toThrow(/HTTP 403.*d15ea5e00042cafe-SFO/);
+      await expect(result).rejects.not.toThrow('private');
+      expect(http).toHaveBeenCalledOnce();
+      expect(usage).toMatchObject({ numRequests: 1 });
+      expect(JSON.stringify(logs.map((log) => log.mock.calls))).not.toContain('private block page');
+    });
+
+    it('preserves the denial when the response body is interrupted', async () => {
+      http.mockImplementation(
+        async () =>
+          new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.error(new TypeError('terminated'));
+              },
+            }),
+            { status: 403 },
+          ),
+      );
+      await expect(generate(key)).rejects.toThrow('HTTP 403');
+      expect(http).toHaveBeenCalledOnce();
+    });
+
+    it('keeps usage from a JSON denial and hides its body and invalid Ray ID', async () => {
+      const usage = {};
+      const provider = trackGenerationTokenUsage(createMockProvider(), usage);
+      http.mockImplementation(async () =>
+        Response.json(
+          { error: 'private details', tokenUsage: { total: 11, prompt: 6, completion: 5 } },
+          { status: 403, headers: { 'cf-ray': 'private identifier' } },
+        ),
+      );
+      const result = generate(key, { provider });
+      await expect(result).rejects.toThrow('HTTP 403');
+      await expect(result).rejects.not.toThrow('private');
+      expect(http).toHaveBeenCalledOnce();
+      expect(usage).toMatchObject({ total: 11, numRequests: 1 });
     });
   });
 
@@ -257,7 +366,10 @@ describe('remote document inputs', () => {
   it('rejects raw prompts from an older server and identifies the endpoint to upgrade', async () => {
     http.mockResolvedValueOnce(Response.json({ result: [{ vars: { query } }] }));
     const error = vi.spyOn(logger, 'error').mockImplementation(() => {});
-    expect(await generate('ssrf', { config: { inputs } })).toEqual([]);
+    const write = vi.spyOn(getCache(), 'set');
+    const tests = await withCacheEnabled(true, () => generate('ssrf', { config: { inputs } }));
+    expect(tests).toEqual([]);
+    expect(write).not.toHaveBeenCalled();
     expect(error).toHaveBeenCalledWith(
       expect.stringContaining(
         'remote multi-input materialization support from a newer Promptfoo server',
