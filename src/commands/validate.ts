@@ -15,7 +15,6 @@ import { isHttpProvider, patchHttpConfigForValidation } from '../util/httpProvid
 import { setupEnv } from '../util/index';
 import { safeJsonStringify } from '../util/json';
 import { sanitizeProviderIdForLog } from '../util/provider';
-import { sanitizeUrlForLogging } from '../util/sanitizer';
 import { isUuid } from '../util/uuid';
 import type { Command } from 'commander';
 
@@ -184,7 +183,7 @@ function displayTransformedRequest(transformedRequest: Record<string, unknown> |
   if (transformedRequest.url) {
     logger.debug(
       chalk.dim(
-        `${TEST_RESULT_INDENT}  URL: ${sanitizeUrlForLogging(String(transformedRequest.url))}`,
+        `${TEST_RESULT_INDENT}  URL: ${sanitizeProviderIdForLog(`${transformedRequest.url}`)}`,
       ),
     );
   }
