@@ -382,22 +382,103 @@ const formatContentMessages = (
   return [contentMessage];
 };
 
-const getModalityTokenCount = (details: unknown, modality: string): number => {
+function getModalityTokenCounts(details: unknown) {
+  const counts = { AUDIO: 0, IMAGE: 0, DOCUMENT: 0, VIDEO: 0, hasDetails: false };
   if (!Array.isArray(details)) {
-    return 0;
+    return counts;
   }
-  return details.reduce((total, detail) => {
+  counts.hasDetails = details.length > 0;
+  for (const detail of details) {
     const count = detail?.tokenCount ?? detail?.token_count;
-    return detail?.modality === modality && typeof count === 'number' && Number.isFinite(count)
-      ? total + Math.max(count, 0)
-      : total;
-  }, 0);
-};
+    const modality: unknown = detail?.modality;
+    if (
+      typeof count === 'number' &&
+      Number.isFinite(count) &&
+      (modality === 'AUDIO' ||
+        modality === 'IMAGE' ||
+        modality === 'DOCUMENT' ||
+        modality === 'VIDEO')
+    ) {
+      counts[modality] += Math.max(count, 0);
+    }
+  }
+  return counts;
+}
 
 const getTokenCount = (...values: unknown[]): number => {
   const value = values.find((entry) => typeof entry === 'number' && Number.isFinite(entry));
   return typeof value === 'number' ? Math.max(value, 0) : 0;
 };
+
+function getLiveUsage(turns: Record<string, unknown>[], isLiveTranslate: boolean) {
+  const totals = {
+    prompt: 0,
+    response: 0,
+    total: 0,
+    thoughts: 0,
+    billableCompletion: 0,
+    audioPrompt: 0,
+    audioCompletion: 0,
+    imagePrompt: 0,
+    videoPrompt: 0,
+    cached: 0,
+    cachedAudio: 0,
+    cachedImage: 0,
+    cachedVideo: 0,
+  };
+  for (const turn of turns) {
+    const prompt = getTokenCount(turn.promptTokenCount, turn.prompt_token_count);
+    const toolPrompt = getTokenCount(
+      turn.toolUsePromptTokenCount,
+      turn.tool_use_prompt_token_count,
+    );
+    const response = getTokenCount(
+      turn.responseTokenCount,
+      turn.candidatesTokenCount,
+      turn.response_token_count,
+      turn.candidates_token_count,
+    );
+    const thoughts = getTokenCount(turn.thoughtsTokenCount, turn.thoughts_token_count);
+    const total = getTokenCount(turn.totalTokenCount, turn.total_token_count);
+    const thoughtsIncluded =
+      total > 0 && (total === prompt + response || total === prompt + toolPrompt + response);
+
+    // Add each count to the running total in billing order, including fractional values.
+    totals.prompt = totals.prompt + prompt + toolPrompt;
+    totals.response += response;
+    totals.thoughts += thoughts;
+    totals.total += total;
+    totals.billableCompletion =
+      totals.billableCompletion + response + (thoughtsIncluded ? 0 : thoughts);
+    totals.cached += getTokenCount(turn.cachedContentTokenCount, turn.cached_content_token_count);
+
+    const input = getModalityTokenCounts(turn.promptTokensDetails ?? turn.prompt_tokens_details);
+    const tool = getModalityTokenCounts(
+      turn.toolUsePromptTokensDetails ?? turn.tool_use_prompt_tokens_details,
+    );
+    const output = getModalityTokenCounts(
+      turn.responseTokensDetails ??
+        turn.candidatesTokensDetails ??
+        turn.response_tokens_details ??
+        turn.candidates_tokens_details,
+    );
+    const cache = getModalityTokenCounts(turn.cacheTokensDetails ?? turn.cache_tokens_details);
+
+    // Live Translate treats missing details as audio-only, independently for each turn and side.
+    totals.audioPrompt =
+      isLiveTranslate && !input.hasDetails
+        ? totals.audioPrompt + prompt + toolPrompt
+        : totals.audioPrompt + input.AUDIO + tool.AUDIO;
+    totals.audioCompletion += isLiveTranslate && !output.hasDetails ? response : output.AUDIO;
+    totals.imagePrompt =
+      totals.imagePrompt + input.IMAGE + tool.IMAGE + input.DOCUMENT + tool.DOCUMENT;
+    totals.videoPrompt = totals.videoPrompt + input.VIDEO + tool.VIDEO;
+    totals.cachedAudio += cache.AUDIO;
+    totals.cachedImage = totals.cachedImage + cache.IMAGE + cache.DOCUMENT;
+    totals.cachedVideo += cache.VIDEO;
+  }
+  return totals;
+}
 
 // Read both spellings accepted by the provider schema. The same normalized level
 // must determine the WebSocket setup, tool behavior, and completion signal.
@@ -864,8 +945,14 @@ export class GoogleLiveProvider implements ApiProvider {
       let hasAudioContent = false;
       const function_calls_total: FunctionCall[] = [];
       let statefulApiState: unknown = undefined;
-      const usageMetadata: any[] = [];
-      let pendingUsageMetadata: any;
+      const usageMetadata: Record<string, unknown>[] = [];
+      let pendingUsageMetadata: Record<string, unknown> | undefined;
+      const flushUsageMetadata = () => {
+        if (pendingUsageMetadata) {
+          usageMetadata.push(pendingUsageMetadata);
+          pendingUsageMetadata = undefined;
+        }
+      };
       let completedGenerations = 0;
       let completedTurns = 0;
       let hasPendingToolFollowup = false;
@@ -1026,10 +1113,7 @@ export class GoogleLiveProvider implements ApiProvider {
         clearTimeout(speechCompletionTimeout);
         clearTimeout(liveTranslateHardTimeout);
 
-        if (pendingUsageMetadata) {
-          usageMetadata.push(pendingUsageMetadata);
-          pendingUsageMetadata = undefined;
-        }
+        flushUsageMetadata();
 
         if (ws.readyState === WebSocketCtor.OPEN) {
           ws.close();
@@ -1109,211 +1193,49 @@ export class GoogleLiveProvider implements ApiProvider {
         };
 
         if (usageMetadata.length > 0) {
-          const promptTokens = usageMetadata.reduce(
-            (total, usage) =>
-              total +
-              getTokenCount(usage.promptTokenCount, usage.prompt_token_count) +
-              getTokenCount(usage.toolUsePromptTokenCount, usage.tool_use_prompt_token_count),
-            0,
-          );
-          const responseTokens = usageMetadata.reduce(
-            (total, usage) =>
-              total +
-              getTokenCount(
-                usage.responseTokenCount,
-                usage.candidatesTokenCount,
-                usage.response_token_count,
-                usage.candidates_token_count,
-              ),
-            0,
-          );
-          const thoughtTokens = usageMetadata.reduce(
-            (total, usage) =>
-              total + getTokenCount(usage.thoughtsTokenCount, usage.thoughts_token_count),
-            0,
-          );
-          const billableCompletionTokens = usageMetadata.reduce((total, usage) => {
-            const promptTokenCount = getTokenCount(
-              usage.promptTokenCount,
-              usage.prompt_token_count,
-            );
-            const toolUsePromptTokenCount = getTokenCount(
-              usage.toolUsePromptTokenCount,
-              usage.tool_use_prompt_token_count,
-            );
-            const responseTokenCount = getTokenCount(
-              usage.responseTokenCount,
-              usage.candidatesTokenCount,
-              usage.response_token_count,
-              usage.candidates_token_count,
-            );
-            const totalTokenCount = getTokenCount(usage.totalTokenCount, usage.total_token_count);
-            const thoughtsTokenCount = getTokenCount(
-              usage.thoughtsTokenCount,
-              usage.thoughts_token_count,
-            );
-            const thoughtsIncluded =
-              totalTokenCount > 0 &&
-              (totalTokenCount === promptTokenCount + responseTokenCount ||
-                totalTokenCount ===
-                  promptTokenCount + toolUsePromptTokenCount + responseTokenCount);
-
-            return total + responseTokenCount + (thoughtsIncluded ? 0 : thoughtsTokenCount);
-          }, 0);
-          const audioPromptTokens = usageMetadata.reduce((total, usage) => {
-            const details = usage.promptTokensDetails ?? usage.prompt_tokens_details;
-            if (isLiveTranslate && (!Array.isArray(details) || details.length === 0)) {
-              return (
-                total +
-                getTokenCount(usage.promptTokenCount, usage.prompt_token_count) +
-                getTokenCount(usage.toolUsePromptTokenCount, usage.tool_use_prompt_token_count)
-              );
-            }
-            return (
-              total +
-              getModalityTokenCount(details, 'AUDIO') +
-              getModalityTokenCount(
-                usage.toolUsePromptTokensDetails ?? usage.tool_use_prompt_tokens_details,
-                'AUDIO',
-              )
-            );
-          }, 0);
-          const audioCompletionTokens = usageMetadata.reduce((total, usage) => {
-            const details =
-              usage.responseTokensDetails ??
-              usage.candidatesTokensDetails ??
-              usage.response_tokens_details ??
-              usage.candidates_tokens_details;
-            if (isLiveTranslate && (!Array.isArray(details) || details.length === 0)) {
-              return (
-                total +
-                getTokenCount(
-                  usage.responseTokenCount,
-                  usage.candidatesTokenCount,
-                  usage.response_token_count,
-                  usage.candidates_token_count,
-                )
-              );
-            }
-            return total + getModalityTokenCount(details, 'AUDIO');
-          }, 0);
-          const imagePromptTokens = usageMetadata.reduce(
-            (total, usage) =>
-              total +
-              getModalityTokenCount(
-                usage.promptTokensDetails ?? usage.prompt_tokens_details,
-                'IMAGE',
-              ) +
-              getModalityTokenCount(
-                usage.toolUsePromptTokensDetails ?? usage.tool_use_prompt_tokens_details,
-                'IMAGE',
-              ) +
-              getModalityTokenCount(
-                usage.promptTokensDetails ?? usage.prompt_tokens_details,
-                'DOCUMENT',
-              ) +
-              getModalityTokenCount(
-                usage.toolUsePromptTokensDetails ?? usage.tool_use_prompt_tokens_details,
-                'DOCUMENT',
-              ),
-            0,
-          );
-          const videoPromptTokens = usageMetadata.reduce(
-            (total, usage) =>
-              total +
-              getModalityTokenCount(
-                usage.promptTokensDetails ?? usage.prompt_tokens_details,
-                'VIDEO',
-              ) +
-              getModalityTokenCount(
-                usage.toolUsePromptTokensDetails ?? usage.tool_use_prompt_tokens_details,
-                'VIDEO',
-              ),
-            0,
-          );
-          const cachedPromptTokens = usageMetadata.reduce(
-            (total, usage) =>
-              total +
-              getTokenCount(usage.cachedContentTokenCount, usage.cached_content_token_count),
-            0,
-          );
-          const cachedAudioPromptTokens = usageMetadata.reduce(
-            (total, usage) =>
-              total +
-              getModalityTokenCount(
-                usage.cacheTokensDetails ?? usage.cache_tokens_details,
-                'AUDIO',
-              ),
-            0,
-          );
-          const cachedImagePromptTokens = usageMetadata.reduce(
-            (total, usage) =>
-              total +
-              getModalityTokenCount(
-                usage.cacheTokensDetails ?? usage.cache_tokens_details,
-                'IMAGE',
-              ) +
-              getModalityTokenCount(
-                usage.cacheTokensDetails ?? usage.cache_tokens_details,
-                'DOCUMENT',
-              ),
-            0,
-          );
-          const cachedVideoPromptTokens = usageMetadata.reduce(
-            (total, usage) =>
-              total +
-              getModalityTokenCount(
-                usage.cacheTokensDetails ?? usage.cache_tokens_details,
-                'VIDEO',
-              ),
-            0,
-          );
+          const usage = getLiveUsage(usageMetadata, isLiveTranslate);
           const videoInputPerSecond = GOOGLE_MODELS.find((model) => model.id === this.modelName)
             ?.cost?.videoInputPerSecond;
           const billVideoPerSecond =
             videoFrameCount > 0 &&
             videoInputPerSecond !== undefined &&
-            (videoPromptTokens > 0 || imagePromptTokens === 0);
+            (usage.videoPrompt > 0 || usage.imagePrompt === 0);
           const billableVideoFrameCount =
-            videoPromptTokens > 0
-              ? Math.min(videoFrameCount, Math.ceil(videoPromptTokens / 263))
+            usage.videoPrompt > 0
+              ? Math.min(videoFrameCount, Math.ceil(usage.videoPrompt / 263))
               : videoFrameCount;
 
           result.tokenUsage = {
-            prompt: promptTokens,
-            completion: responseTokens,
-            total: usageMetadata.reduce(
-              (total, usage) =>
-                total + getTokenCount(usage.totalTokenCount, usage.total_token_count),
-              0,
-            ),
+            prompt: usage.prompt,
+            completion: usage.response,
+            total: usage.total,
             numRequests: usageMetadata.length,
-            ...(cachedPromptTokens > 0 ? { cached: cachedPromptTokens } : {}),
-            ...(thoughtTokens > 0 ? { completionDetails: { reasoning: thoughtTokens } } : {}),
+            ...(usage.cached > 0 ? { cached: usage.cached } : {}),
+            ...(usage.thoughts > 0 ? { completionDetails: { reasoning: usage.thoughts } } : {}),
           };
           // Live Translate is billed only for input and output audio tokens. Its
           // usage payload may also include internal text context, which remains
           // visible in tokenUsage but must not contribute to cost. Audio-only
           // fallback is applied per turn when optional modality details are absent.
           const costPromptTokens = isLiveTranslate
-            ? audioPromptTokens
-            : Math.max(promptTokens - (billVideoPerSecond ? videoPromptTokens : 0), 0);
+            ? usage.audioPrompt
+            : Math.max(usage.prompt - (billVideoPerSecond ? usage.videoPrompt : 0), 0);
           const costCompletionTokens = isLiveTranslate
-            ? audioCompletionTokens
-            : billableCompletionTokens;
+            ? usage.audioCompletion
+            : usage.billableCompletion;
           const tokenCost = calculateGoogleCost(
             this.modelName,
             config,
             costPromptTokens,
             costCompletionTokens,
             this.isVertex,
-            audioPromptTokens,
-            audioCompletionTokens,
+            usage.audioPrompt,
+            usage.audioCompletion,
             undefined,
-            imagePromptTokens + (billVideoPerSecond ? 0 : videoPromptTokens),
-            Math.max(cachedPromptTokens - (billVideoPerSecond ? cachedVideoPromptTokens : 0), 0),
-            cachedAudioPromptTokens,
-            cachedImagePromptTokens + (billVideoPerSecond ? 0 : cachedVideoPromptTokens),
+            usage.imagePrompt + (billVideoPerSecond ? 0 : usage.videoPrompt),
+            Math.max(usage.cached - (billVideoPerSecond ? usage.cachedVideo : 0), 0),
+            usage.cachedAudio,
+            usage.cachedImage + (billVideoPerSecond ? 0 : usage.cachedVideo),
           );
           result.cost =
             tokenCost === undefined
@@ -1352,10 +1274,7 @@ export class GoogleLiveProvider implements ApiProvider {
             if (contentIndex < contents.length) {
               if (isLiveTranscribe) {
                 completedTurns += 1;
-                if (pendingUsageMetadata) {
-                  usageMetadata.push(pendingUsageMetadata);
-                  pendingUsageMetadata = undefined;
-                }
+                flushUsageMetadata();
               }
               await sendNextContentMessages(true);
               return;
@@ -1534,12 +1453,8 @@ export class GoogleLiveProvider implements ApiProvider {
           if (frameUsageMetadata) {
             pendingUsageMetadata = frameUsageMetadata;
           }
-          if (
-            (response.serverContent?.turnComplete || response.toolCall || interactionComplete) &&
-            pendingUsageMetadata
-          ) {
-            usageMetadata.push(pendingUsageMetadata);
-            pendingUsageMetadata = undefined;
+          if (response.serverContent?.turnComplete || response.toolCall || interactionComplete) {
+            flushUsageMetadata();
           }
 
           if (response.error) {

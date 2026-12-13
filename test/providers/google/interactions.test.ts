@@ -1651,6 +1651,8 @@ describe('polling and cache policy', () => {
       method: 'GET',
       headers: { 'api-revision': revision, 'x-goog-api-key': key },
     };
+    expect(request(0).redirect).toBe('manual');
+    expect(request(1).redirect).toBe('manual');
     expect(request(1)).toMatchObject(poll);
     await vi.advanceTimersByTimeAsync(1);
     expect(request(2)).toMatchObject(poll);
@@ -1661,6 +1663,19 @@ describe('polling and cache policy', () => {
     expect(signal.aborted).toBe(true);
     expect((await result).error).toMatch(/polling.*timed out/i);
   });
+
+  it.each(['<a href="https://cdn.example/?signature=private">redirect</a>', '{"url":"private"}'])(
+    'rejects a job redirect once without exposing its body (%s)',
+    async (body) => {
+      http.mockResolvedValueOnce(
+        new Response(body, { status: 307, headers: { location: 'https://other.example/' } }),
+      );
+      const result = await omni().callApi('edit');
+      expect(result.error).toContain('307');
+      expect(JSON.stringify(result)).not.toContain('private');
+      expect(http).toHaveBeenCalledOnce();
+    },
+  );
 
   it('honors a zero prompt timeout without even the first poll', async () => {
     reply(pending);
@@ -1733,7 +1748,14 @@ describe('video selection and authenticated downloads', () => {
     reply(complete(output(remoteVideo('gs://video-bucket/out/a%20b.mp4'))));
     http.mockResolvedValueOnce(new Response(bytes));
     const target = new GoogleInteractionsProvider(preview, {
-      config: { vertexai: true, headers: { 'x-proxy-secret': 'private' } },
+      config: {
+        vertexai: true,
+        headers: {
+          Authorization: 'Bearer proxy',
+          'x-goog-user-project': 'proxy',
+          'x-proxy-secret': 'private',
+        },
+      },
     });
     const result = await target.callApi('edit');
     expect(request(1)).toMatchObject({
@@ -1743,6 +1765,18 @@ describe('video selection and authenticated downloads', () => {
       redirect: 'manual',
     });
     expect(request(1).headers).not.toHaveProperty('x-proxy-secret');
+    expect(request(1).headers).not.toHaveProperty('x-goog-api-key');
+    await expectStoredVideo(result, 'video/webm');
+  });
+
+  it('keeps Vertex Express credentials off Studio file requests', async () => {
+    reply(complete(output(remoteVideo(file))));
+    http.mockResolvedValueOnce(new Response(bytes));
+    const target = new GoogleInteractionsProvider(preview, {
+      config: { vertexai: true, expressMode: true, apiKey: 'vertex-key', region: 'global' },
+    });
+    const result = await target.callApi('edit');
+    expect(request(0).headers['x-goog-api-key']).toBe('vertex-key');
     expect(request(1).headers).not.toHaveProperty('x-goog-api-key');
     await expectStoredVideo(result, 'video/webm');
   });
@@ -1798,20 +1832,23 @@ describe('video selection and authenticated downloads', () => {
     await expectStoredVideo(result, 'video/webm');
   });
 
-  it.each(['http://169.254.169.254', 'https://notstorage.googleapis.com'])(
-    'refuses a redirect to %s before contacting it',
-    async (origin) => {
-      reply(complete(output(remoteVideo(file))));
-      redirect(origin + '/latest/meta-data');
-      const result = await omni().callApi('edit');
-      expect(result.error).toContain('untrusted Gemini interaction video redirect: ' + origin);
-      expect(http).toHaveBeenCalledTimes(2);
-      await expectNoAssets();
-    },
-  );
+  it.each([
+    'http://169.254.169.254',
+    'https://notstorage.googleapis.com',
+    'https://storage.googleapis.com:8443',
+  ])('refuses a redirect to %s before contacting it', async (origin) => {
+    reply(complete(output(remoteVideo(file))));
+    redirect(origin + '/latest/meta-data');
+    const result = await omni().callApi('edit');
+    expect(result.error).toContain('untrusted Gemini interaction video redirect: ' + origin);
+    expect(http).toHaveBeenCalledTimes(2);
+    await expectNoAssets();
+  });
 
-  it('preserves an external URL for the caller without fetching or storing it', async () => {
-    const uri = 'https://evil.example/video.mp4';
+  it.each([
+    'https://evil.example/video.mp4',
+    'https://generativelanguage.googleapis.com:8443/video.mp4',
+  ])('preserves %s for the caller without fetching or storing it', async (uri) => {
     reply(complete(output(remoteVideo(uri))));
     const result = await omni().callApi('city [at]\ndusk');
     expect(result).toMatchObject({
@@ -1819,6 +1856,14 @@ describe('video selection and authenticated downloads', () => {
       video: { url: uri },
     });
     expect(http).toHaveBeenCalledOnce();
+    await expectNoAssets();
+  });
+
+  it('rejects embedded credentials before following a signed redirect', async () => {
+    reply(complete(output(remoteVideo(file))));
+    redirect('https://user:pass@storage.googleapis.com/signed');
+    expect((await omni().callApi('edit')).error).toMatch(/untrusted/i);
+    expect(http).toHaveBeenCalledTimes(2);
     await expectNoAssets();
   });
 

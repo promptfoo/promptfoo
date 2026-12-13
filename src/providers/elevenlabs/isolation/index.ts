@@ -8,17 +8,15 @@ import { promises as fs } from 'fs';
 import path from 'path';
 
 import logger from '../../../logger';
-import { getElevenLabsApiKey } from '../auth';
-import { ElevenLabsClient } from '../client';
+import {
+  ElevenLabsProvider,
+  type ElevenLabsProviderOptions,
+  getElevenLabsBaseConfig,
+} from '../client';
 import { CostTracker } from '../cost-tracker';
 import { encodeAudio } from '../tts/audio';
 
-import type {
-  ApiProvider,
-  CallApiContextParams,
-  EnvOverrides,
-  ProviderResponse,
-} from '../../../types';
+import type { ApiProvider, CallApiContextParams, ProviderResponse } from '../../../types';
 import type { AudioIsolationConfig } from './types';
 
 /**
@@ -29,36 +27,23 @@ import type { AudioIsolationConfig } from './types';
  * - Extract clean speech for further processing
  * - Improve audio quality for STT
  */
-export class ElevenLabsIsolationProvider implements ApiProvider {
-  private client: ElevenLabsClient;
+export class ElevenLabsIsolationProvider
+  extends ElevenLabsProvider<AudioIsolationConfig>
+  implements ApiProvider
+{
   private costTracker: CostTracker;
-  private env?: EnvOverrides;
-  config: AudioIsolationConfig;
 
-  constructor(
-    modelName: string,
-    options: {
-      config?: Partial<AudioIsolationConfig>;
-      id?: string;
-      label?: string;
-      env?: EnvOverrides;
-    } = {},
-  ) {
-    this.env = options.env;
-    this.config = this.parseConfig(modelName, options);
-
-    const apiKey = this.getApiKey();
-    if (!apiKey) {
-      throw new Error(
-        'ELEVENLABS_API_KEY environment variable is not set. Please set it to use ElevenLabs Audio Isolation.',
-      );
-    }
-
-    this.client = new ElevenLabsClient({
-      apiKey,
-      baseUrl: this.config.baseUrl,
-      timeout: this.config.timeout || 120000, // 2 minutes for audio processing
-    });
+  constructor(_modelName: string, options: ElevenLabsProviderOptions<AudioIsolationConfig> = {}) {
+    const { env, config } = options;
+    super(
+      'Audio Isolation',
+      {
+        ...getElevenLabsBaseConfig(config),
+        outputFormat: config?.outputFormat,
+        label: options.label || config?.label || options.id,
+      },
+      env,
+    );
 
     this.costTracker = new CostTracker();
   }
@@ -151,36 +136,5 @@ export class ElevenLabsIsolationProvider implements ApiProvider {
         error: `Failed to isolate audio: ${error instanceof Error ? error.message : String(error)}`,
       };
     }
-  }
-
-  /**
-   * Get API key from config or environment
-   */
-  private getApiKey(): string | undefined {
-    return getElevenLabsApiKey(this, () => this.env);
-  }
-
-  /**
-   * Parse configuration from constructor options
-   */
-  private parseConfig(
-    _modelName: string,
-    options: {
-      config?: Partial<AudioIsolationConfig>;
-      id?: string;
-      label?: string;
-      env?: EnvOverrides;
-    },
-  ): AudioIsolationConfig {
-    const { config } = options;
-
-    return {
-      apiKey: config?.apiKey,
-      apiKeyEnvar: config?.apiKeyEnvar || 'ELEVENLABS_API_KEY',
-      baseUrl: config?.baseUrl,
-      timeout: config?.timeout || 120000,
-      outputFormat: config?.outputFormat,
-      label: options.label || config?.label || options.id,
-    };
   }
 }

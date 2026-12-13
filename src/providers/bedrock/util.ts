@@ -3,6 +3,7 @@ import type { Agent } from 'http';
 import { getEnvString } from '../../envars';
 import { getFinishFields } from '../finishReason';
 import { getProviderProxyForUrl } from '../proxy';
+import { parseRoleMessages } from '../roleMessages';
 
 const REQUEST_TIMEOUT_MS = 300_000; // 5 minutes
 
@@ -190,49 +191,5 @@ export function novaParseMessages(messages: string): {
   } catch {
     // Not JSON, parse as plain text
   }
-  const lines = messages
-    .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => line);
-  let system: TextBlockParam[] | undefined;
-  const extractedMessages: MessageParam[] = [];
-  let currentRole: 'user' | 'assistant' | null = null;
-  let currentContent: string[] = [];
-
-  const pushMessage = () => {
-    if (currentRole && currentContent.length > 0) {
-      extractedMessages.push({
-        role: currentRole,
-        content: [{ text: currentContent.join('\n') }],
-      });
-      currentContent = [];
-    }
-  };
-
-  for (const line of lines) {
-    if (line.startsWith('system:')) {
-      system = [{ text: line.slice(7).trim() }];
-    } else if (line.startsWith('user:') || line.startsWith('assistant:')) {
-      pushMessage();
-      currentRole = line.startsWith('user:') ? 'user' : 'assistant';
-      currentContent.push(line.slice(line.indexOf(':') + 1).trim());
-    } else if (currentRole) {
-      currentContent.push(line);
-    } else {
-      // If no role is set, assume it's a user message
-      currentRole = 'user';
-      currentContent.push(line);
-    }
-  }
-
-  pushMessage();
-
-  if (extractedMessages.length === 0 && !system) {
-    extractedMessages.push({
-      role: 'user',
-      content: [{ text: messages.trim() }],
-    });
-  }
-
-  return { system, extractedMessages };
+  return parseRoleMessages(messages, (text) => ({ text }));
 }

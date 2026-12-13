@@ -1,6 +1,70 @@
+import { getEnvString } from '../../envars';
 import logger from '../../logger';
 import { fetchWithProxy } from '../../util/fetch/index';
 import { ElevenLabsAPIError, ElevenLabsAuthError, ElevenLabsRateLimitError } from './errors';
+
+import type { EnvOverrides } from '../../contracts/env';
+import type { ElevenLabsBaseConfig } from './types';
+
+const DEFAULT_TIMEOUT_MS = 120_000;
+
+export interface ElevenLabsProviderOptions<Config> {
+  config?: Partial<Config>;
+  id?: string;
+  label?: string;
+  env?: EnvOverrides;
+}
+
+/** Resolve provider credentials in order, reading the private environment only when needed. */
+export function getElevenLabsApiKey(
+  provider: { config: ElevenLabsBaseConfig },
+  readEnv: () => EnvOverrides | undefined,
+): string | undefined {
+  return (
+    provider.config.apiKey ||
+    (provider.config.apiKeyEnvar &&
+      readEnv()?.[provider.config.apiKeyEnvar as keyof EnvOverrides]) ||
+    (provider.config.apiKeyEnvar && getEnvString(provider.config.apiKeyEnvar as any)) ||
+    readEnv()?.ELEVENLABS_API_KEY ||
+    getEnvString('ELEVENLABS_API_KEY')
+  );
+}
+
+export function getElevenLabsBaseConfig(
+  config: ElevenLabsBaseConfig | undefined,
+  defaultTimeout = DEFAULT_TIMEOUT_MS,
+) {
+  return {
+    apiKey: config?.apiKey,
+    apiKeyEnvar: config?.apiKeyEnvar || 'ELEVENLABS_API_KEY',
+    baseUrl: config?.baseUrl,
+    timeout: config?.timeout || defaultTimeout,
+  };
+}
+
+export abstract class ElevenLabsProvider<Config extends ElevenLabsBaseConfig> {
+  protected readonly client: ElevenLabsClient;
+
+  protected constructor(
+    service: string,
+    public config: Config,
+    private env?: EnvOverrides,
+  ) {
+    const apiKey = this.getApiKey();
+    if (!apiKey) {
+      throw new Error(
+        `ELEVENLABS_API_KEY environment variable is not set. Please set it to use ElevenLabs ${service}.`,
+      );
+    }
+    const { baseUrl, timeout, retries } = config;
+    this.client = new ElevenLabsClient({ apiKey, baseUrl, timeout, retries });
+  }
+
+  // Preflight and streaming can run after the environment has changed.
+  protected getApiKey(): string | undefined {
+    return getElevenLabsApiKey(this, () => this.env);
+  }
+}
 
 export interface ElevenLabsClientConfig {
   apiKey: string;
@@ -42,7 +106,7 @@ export class ElevenLabsClient {
   constructor(config: ElevenLabsClientConfig) {
     this.apiKey = config.apiKey;
     this.baseUrl = config.baseUrl || 'https://api.elevenlabs.io/v1';
-    this.timeout = config.timeout || 120000; // 2 minutes default
+    this.timeout = config.timeout || DEFAULT_TIMEOUT_MS;
     this.retries = config.retries ?? 3;
   }
 

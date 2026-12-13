@@ -4,7 +4,12 @@ import logger from '../../logger';
 import { buildHttpRateLimitError } from '../../util/fetch';
 import { getAjv, safeJsonStringify } from '../../util/json';
 import { isSafeCost, isSafeTokenCount } from '../../util/numeric';
-import { isNonCredentialHeader, looksLikeSecret, sanitizeUrl } from '../../util/sanitizer';
+import {
+  isNonCredentialHeader,
+  isSecretField,
+  looksLikeSecret,
+  sanitizeUrl,
+} from '../../util/sanitizer';
 import { isKnownClaudeModelWithDeprecatedSampling } from '../anthropic/util';
 import { calculateCost } from '../shared';
 import { InvalidToolSchemaError } from '../toolSchemaError';
@@ -239,6 +244,33 @@ export function hasSensitiveOpenAiCacheString(value: string): boolean {
       }
     }) || hasInlineSecret(value)
   );
+}
+
+export function isSensitiveCacheHeader(key: string): boolean {
+  return (
+    isSecretField(key) ||
+    /(?:authorization|api[-_]?key|token|secret|signature|credential|cookie|password)/i.test(key)
+  );
+}
+
+export function hasSensitiveCacheValue(
+  value: unknown,
+  isSensitiveKey: (key: string) => boolean,
+): boolean {
+  if (typeof value === 'string') {
+    return hasSensitiveOpenAiCacheString(value);
+  }
+  if (Array.isArray(value)) {
+    return value.some((item) => hasSensitiveCacheValue(item, isSensitiveKey));
+  }
+  if (value && typeof value === 'object') {
+    return Object.entries(value).some(([key, nested]) =>
+      key && isSensitiveKey(key)
+        ? nested !== undefined && nested !== null && nested !== ''
+        : hasSensitiveCacheValue(nested, isSensitiveKey),
+    );
+  }
+  return false;
 }
 
 export function hasSensitiveOpenAiCachePath(value: string): boolean {
