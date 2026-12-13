@@ -766,3 +766,57 @@ it.each(['json', 'id'])(
     expect(await outputs(result)).toEqual(['Hello X-BOB']);
   },
 );
+
+it('preserves scenario inputs for beforeAll before transforming the selected test', async () => {
+  const hook = file(
+    'scenario.mjs',
+    'export function beforeAll(context) { context.suite.scenarios[0].config[0].vars.name = "Bob"; return context; }',
+  );
+  const config = {
+    extensions: [`file://${hook}:beforeAll`],
+    scenarios: [
+      {
+        config: [{ vars: { name: 'Ada' } }],
+        tests: [
+          { metadata: { tier: 'gold' } },
+          {
+            metadata: { tier: 'silver' },
+            assert: [{ type: 'equals', value: 'wrong' }],
+            options: { transformVars: '({ name: vars.name.toUpperCase() })' },
+          },
+        ],
+      },
+    ],
+  };
+  const prior = await run(config, { write: true });
+  expect(await outputs(prior)).toEqual(['Hello Bob', 'Hello BOB']);
+  expect(await outputs(await run(config, { filterFailing: prior.id }))).toEqual(['Hello BOB']);
+});
+
+it('matches rendered scenario results by file reference and reads the current contents', async () => {
+  const vars = { name: `file://${file('note.txt', 'old')}` };
+  const config = {
+    scenarios: [{ config: [{}], tests: [{ vars, assert: [{ type: 'equals', value: 'wrong' }] }] }],
+  };
+  const prior = await run(config);
+  const results = await prior.toEvaluateSummary();
+  results.results[0].vars = { name: 'old' };
+  const filterFailing = file('prior.json', JSON.stringify({ results }));
+  file('note.txt', 'new');
+  expect(await outputs(await run(config, { filterFailing }))).toEqual(['Hello new']);
+});
+
+it('disambiguates matching inputs using inherited and per-test metadata', async () => {
+  const config = {
+    defaultTest: { metadata: { team: 'example' } },
+    tests: [
+      { ...tests[0], metadata: { tier: 'gold' } },
+      { ...tests[0], metadata: { tier: 'silver' }, assert: [{ type: 'equals', value: 'wrong' }] },
+    ],
+  };
+  const prior = await run(config, { write: true });
+  const rerun = await run(config, { filterFailing: prior.id });
+  expect(await rerun.getResults()).toMatchObject([
+    { success: false, testCase: { metadata: { tier: 'silver', team: 'example' } } },
+  ]);
+});

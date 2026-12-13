@@ -15,6 +15,7 @@ import { clearCjsModuleCache, ensureTypescriptLoader, importModule } from '../..
 import {
   applyInputTransform,
   buildScenarioTests,
+  getExtensionHookName,
   getTestVarCombinations,
 } from '../../evaluatorHelpers';
 import logger from '../../logger';
@@ -1015,6 +1016,13 @@ type ConfigOptions = Partial<CommandLineOptions> & {
   };
 };
 
+function markSourceTest(test: TestCase, sourceTestIndex: number) {
+  test.metadata = {
+    ...test.metadata,
+    __promptfoo: { ...test.metadata?.__promptfoo, sourceTestIndex },
+  };
+}
+
 function restoreTestSelection(tests: TestCase[], saved: TestCase[]) {
   const keyFor = (test: TestCase) =>
     JSON.stringify([
@@ -1057,8 +1065,16 @@ async function selectScenarioTests(
   const rows = [...suite.tests];
   for (const scenario of suite.scenarios) {
     for (const data of scenario.config) {
-      rows.push(...buildScenarioTests(scenario, data, scenarios.length, defaults));
-      scenarios.push({ ...scenario, config: [{}], tests: [] });
+      const merged = buildScenarioTests(scenario, data, scenarios.length, defaults);
+      // Hooks edit scenario.config and scenario.tests separately. Keep those
+      // authored inputs intact and use merged metadata only for selection.
+      if (suite.extensions?.length) {
+        rows.push(...merged.map(({ metadata }, i) => ({ ...scenario.tests?.[i], metadata })));
+        scenarios.push({ ...scenario, config: [data], tests: [] });
+      } else {
+        rows.push(...merged);
+        scenarios.push({ ...scenario, config: [{}], tests: [] });
+      }
     }
   }
 
@@ -1070,6 +1086,10 @@ async function selectScenarioTests(
   );
   const expanded: TestCase[] = [];
   for (const candidate of rows) {
+    if (suite.extensions?.length && candidate.metadata?.__promptfoo?.scenarioIndex !== undefined) {
+      expanded.push(candidate);
+      continue;
+    }
     const test = { ...candidate, vars: { ...vars, ...candidate.vars } };
     if (test.options?.transformVars || options?.transformVars) {
       // Plain tests must reach beforeAll with their authored inputs.
@@ -1383,19 +1403,7 @@ async function resolveLoadedConfig(
         })),
       );
     }
-    if (selection && selection.source !== 'report') {
-      testConfigs = restoreTestSelection(testConfigs, selection.tests ?? []);
-      const saved = selection.scenarios ?? [];
-      if (
-        JSON.stringify(saved.map((s) => s.config)) !==
-        JSON.stringify(parsedScenarios.map((s) => s.config))
-      ) {
-        throw new ConfigResolutionError('The retry config changed the original scenarios.');
-      }
-      for (const [i, scenario] of parsedScenarios.entries()) {
-        scenario.tests = restoreTestSelection(scenario.tests, saved[i].tests);
-      }
-    } else if (selection || resultFilters) {
+    if (selection ? selection.source === 'report' : resultFilters) {
       const suite = {
         tests: testConfigs,
         scenarios: parsedScenarios,
@@ -1406,6 +1414,13 @@ async function resolveLoadedConfig(
         },
         providers: parsedProviders,
         prompts: parsedPrompts,
+        // Named hooks for later stages cannot edit the suite before expansion.
+        extensions: config.extensions?.filter(
+          (extension) =>
+            !['beforeEach', 'afterEach', 'afterAll'].includes(
+              getExtensionHookName(extension) ?? '',
+            ),
+        ),
       };
       ({ tests: testConfigs, scenarios: parsedScenarios } = await cliState.withSafeMode(
         Boolean(cmdObj.safeMode || commandLineOptions?.safeMode),
@@ -1416,6 +1431,22 @@ async function resolveLoadedConfig(
             selection,
           ),
       ));
+    }
+
+    if (selection) {
+      const saved = selection.scenarios ?? [];
+      if (
+        JSON.stringify(saved.map((s) => s.config)) !==
+        JSON.stringify(parsedScenarios.map((s) => s.config))
+      ) {
+        throw new ConfigResolutionError('The retry config changed the original scenarios.');
+      }
+      if (selection.source !== 'report') {
+        testConfigs = restoreTestSelection(testConfigs, selection.tests ?? []);
+        for (const [i, scenario] of parsedScenarios.entries()) {
+          scenario.tests = restoreTestSelection(scenario.tests, saved[i].tests);
+        }
+      }
     }
 
     for (const [scenarioIndex, scenario] of parsedScenarios.entries()) {
@@ -1448,6 +1479,9 @@ async function resolveLoadedConfig(
       scenario.tests = await Promise.all(
         filteredTests.map((test) => readTest(test, basePath, false, runtimeEnv)),
       );
+      if (config.extensions?.length) {
+        scenario.tests.forEach(markSourceTest);
+      }
     }
   }
 
@@ -1466,10 +1500,7 @@ async function resolveLoadedConfig(
       test.options?.transformVars ||
       parsedDefaultTest?.options?.transformVars
     ) {
-      test.metadata = {
-        ...test.metadata,
-        __promptfoo: { ...test.metadata?.__promptfoo, sourceTestIndex },
-      };
+      markSourceTest(test, sourceTestIndex);
     }
   }
 

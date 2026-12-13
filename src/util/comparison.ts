@@ -1,4 +1,5 @@
 import deepEqual from 'fast-deep-equal';
+import logger from '../logger';
 import { type EvaluateResult, type TestCase } from '../types';
 import { providerToIdentifier } from './provider';
 
@@ -103,7 +104,7 @@ export function getTestCaseDeduplicationKey(testCase: TestCase): string {
  */
 export function deduplicateTestCases(tests: TestCase[]): TestCase[] {
   const seen = new Set<string>();
-  return tests.filter((test) => {
+  const unique = tests.filter((test) => {
     const key = getTestCaseDeduplicationKey(test);
     if (seen.has(key)) {
       return false;
@@ -111,6 +112,12 @@ export function deduplicateTestCases(tests: TestCase[]): TestCase[] {
     seen.add(key);
     return true;
   });
+  if (unique.length < tests.length) {
+    logger.debug(
+      `Removed ${tests.length - unique.length} duplicate tests from the selected results.`,
+    );
+  }
+  return unique;
 }
 
 export function matchesProviderAndScenario(result: EvaluateResult, testCase: TestCase): boolean {

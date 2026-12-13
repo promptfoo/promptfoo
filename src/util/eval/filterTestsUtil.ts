@@ -48,7 +48,7 @@ function mergeDefaultVars(test: TestCase, defaultTest: TestSuite['defaultTest'])
 
 async function loadResults(
   pathOrId: string,
-): Promise<{ results: EvaluateResult[]; tests?: UnifiedConfig['tests'] }> {
+): Promise<{ results: EvaluateResult[]; config?: Partial<UnifiedConfig> }> {
   const json = pathOrId.toLowerCase().endsWith('.json');
   try {
     // Only mixed-case JSON names can be both reports and stored IDs.
@@ -67,14 +67,14 @@ async function loadResults(
       ) {
         throw new Error('Invalid results array');
       }
-      return { results: results.results, tests: config?.tests };
+      return { results: results.results, config };
     }
     if (!eval_) {
       logger.warn(`[filterTestsByResults] Evaluation not found: ${pathOrId}`);
       return { results: [] };
     }
     const summary = await eval_.toEvaluateSummary();
-    return { results: summary.results, tests: eval_.config.tests };
+    return { results: summary.results, config: eval_.config };
   } catch (error) {
     if (json) {
       throw new InvalidResultsFileError(
@@ -88,20 +88,24 @@ async function loadResults(
 
 // CSV labels and other names can change. Use them only to disambiguate
 // tests when the provider and input match several current definitions.
-function disambiguate(matches: Tests, result: EvaluateResult) {
+function disambiguate(matches: { test: TestCase; merged: TestCase }[], result: EvaluateResult) {
   if (matches.length === 1) {
-    return matches;
+    return [matches[0].test];
   }
   const description = result.testCase?.description;
-  const named = description ? matches.filter((test) => test.description === description) : matches;
-  const sameMetadata = named.filter((test) =>
-    isDeepStrictEqual(test.metadata, result.testCase?.metadata),
+  const named = description
+    ? matches.filter(({ test }) => test.description === description)
+    : matches;
+  // The saved source index belongs to the prior config, not the current one.
+  const metadata = (test: TestCase) => ({ ...test?.metadata, __promptfoo: undefined });
+  const sameMetadata = named.filter(({ merged }) =>
+    isDeepStrictEqual(metadata(merged), metadata(result.testCase)),
   );
   if (sameMetadata.length === 1 && result.testCase?.metadata) {
-    return sameMetadata;
+    return [sameMetadata[0].test];
   }
   const byKey = new Map<string, TestCase>();
-  for (const test of named) {
+  for (const { test } of named) {
     const key = getTestCaseDeduplicationKey({ ...test, description: undefined });
     if (!byKey.has(key)) {
       byKey.set(key, test);
@@ -109,7 +113,7 @@ function disambiguate(matches: Tests, result: EvaluateResult) {
   }
   // Older exports have no testCase. Keep the first equivalent input when
   // no distinct assertion could be lost.
-  const legacy = !result.testCase && named.every((test) => !test.assert);
+  const legacy = !result.testCase && named.every(({ test }) => !test.assert);
   if (!named.length || (!legacy && byKey.size !== named.length)) {
     throw new InvalidResultsFileError(
       'Ambiguous saved test. Give tests with identical inputs distinct, stable descriptions.',
@@ -122,7 +126,8 @@ function matchResults(
   tests: Tests,
   defaultTest: TestSuite['defaultTest'],
   filteredResults: EvaluateResult[],
-  authored: UnifiedConfig['tests'],
+  config: Partial<UnifiedConfig> | undefined,
+  preserveScenarios: boolean,
 ) {
   // Match in report order, but execute in config order. A newer report with merged
   // defaults outranks a legacy match, then prefer the row with saved session state.
@@ -134,24 +139,33 @@ function matchResults(
   const unmatched: EvaluateResult[] = [];
   const defaultTransform =
     typeof defaultTest === 'object' ? defaultTest?.options?.transformVars : undefined;
+  const scenarioTests = preserveScenarios
+    ? config?.scenarios?.flatMap((scenario) =>
+        typeof scenario === 'string' ? [] : scenario.config.map(() => scenario.tests),
+      )
+    : undefined;
   // Older exports may lack the original config. In that case a unique
   // name and transform can still identify the definition without running it.
-  function matchTransform(result: EvaluateResult) {
+  function matchSource(result: EvaluateResult) {
     const previous = result.testCase;
     const transform = previous?.options?.transformVars;
     const internal = previous?.metadata?.__promptfoo;
-    if (!transform || internal?.scenarioIndex !== undefined) {
+    const scenario = internal?.scenarioIndex;
+    if (scenario === undefined ? !transform : !preserveScenarios) {
       return [];
     }
+    const authored = scenario === undefined ? config?.tests : scenarioTests?.[scenario];
     const index = internal?.sourceTestIndex;
     const source = Array.isArray(authored) && Number.isInteger(index) ? authored[index] : undefined;
-    const original = source && typeof source === 'object' && 'vars' in source ? source : undefined;
+    const original =
+      source && typeof source === 'object' && !('path' in source) ? source : undefined;
     const possible = candidates.filter(
       ({ test, merged }) =>
-        (test.options?.transformVars || defaultTransform) === transform &&
+        (scenario !== undefined ||
+          (test.options?.transformVars || defaultTransform) === transform) &&
         matchesProviderAndScenario(result, merged) &&
         (original
-          ? isDeepStrictEqual(test.vars, original.vars)
+          ? isDeepStrictEqual(test.vars ?? {}, 'vars' in original ? (original.vars ?? {}) : {})
           : test.description === previous.description),
     );
     if (original && possible.length === 0) {
@@ -168,9 +182,20 @@ function matchResults(
   }
 
   for (const result of filteredResults) {
-    let matches = result.testCase?.options?.transformVars ? matchTransform(result) : [];
+    let matches = matchSource(result);
     if (!matches) {
       continue;
+    }
+    // Prefer the saved file reference, but allow rendered inputs from older
+    // reports to match when the suite has no matching file (#5849).
+    const vars = result.testCase?.vars;
+    if (
+      !matches.length &&
+      vars &&
+      Object.values(vars).some((value) => typeof value === 'string' && value.startsWith('file://'))
+    ) {
+      const saved = { ...result, vars };
+      matches = candidates.filter(({ merged }) => resultIsForTestCase(saved, merged));
     }
     if (!matches.length) {
       matches = candidates.filter(({ merged }) => resultIsForTestCase(result, merged));
@@ -184,10 +209,7 @@ function matchResults(
       continue;
     }
 
-    const selected = disambiguate(
-      matches.map(({ test }) => test),
-      result,
-    );
+    const selected = disambiguate(matches, result);
     const runtime = extractRuntimeVars(result.vars);
     const rank = (legacy ? 0 : 2) + Number(Boolean(runtime));
     for (const test of selected) {
@@ -224,7 +246,7 @@ export async function filterTestsByResults(
 
   logger.debug(`[filterTestsByResults] Loading results from: ${pathOrId}`);
 
-  const { results, tests: authored } = await loadResults(pathOrId);
+  const { results, config } = await loadResults(pathOrId);
   const filteredResults = results.filter(filterFn);
   logger.debug(`[filterTestsByResults] Found ${filteredResults.length} matching results`);
 
@@ -236,7 +258,8 @@ export async function filterTestsByResults(
     testSuite.tests,
     testSuite.defaultTest,
     filteredResults,
-    authored,
+    config,
+    Boolean(testSuite.extensions?.length),
   );
   const extractedTests: TestCase[] = [];
 
