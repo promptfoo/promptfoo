@@ -113,6 +113,22 @@ describe('TraceStore', () => {
     ).toEqual(raw);
   });
 
+  it('scrubs URL credentials before storage and on reads of older traces', async () => {
+    const evaluation = await Eval.create({}, []);
+    const traceId = 'url-redaction';
+    const attributes = { 'url.full': 'https://example.org/?token=secret&region=us' };
+    const safe = { 'url.full': 'https://example.org/?token=%5BREDACTED%5D&region=us' };
+    await store.createTrace({ evaluationId: evaluation.id, traceId, testCaseId: 'case' });
+    await store.addSpans(traceId, [{ spanId: 'url', name: 'GET', startTime: 1, attributes }]);
+    const db = await getDb();
+    const match = eq(spansTable.traceId, traceId);
+    expect(await db.select().from(spansTable).where(match)).toMatchObject([{ attributes: safe }]);
+
+    await db.update(spansTable).set({ attributes }).where(match);
+    expect((await store.getTrace(traceId))?.spans[0].attributes).toEqual(safe);
+    expect((await store.getTracesByEvaluation(evaluation.id))[0].spans[0].attributes).toEqual(safe);
+  });
+
   it('skips spans whose trace is absent', async () => {
     const result = await store.addSpans('orphan', [{ spanId: 's', name: 'request', startTime: 0 }]);
     expect(result).toEqual({ stored: false, reason: 'Trace orphan not found' });
