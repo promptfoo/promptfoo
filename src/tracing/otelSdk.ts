@@ -1,4 +1,5 @@
 import { createRequire } from 'node:module';
+import { BlockList } from 'node:net';
 
 import {
   type TracerProvider as ApiTracerProvider,
@@ -117,6 +118,24 @@ function assertCompatibleConfig(current: OtelConfig, next: OtelConfig) {
   }
 }
 
+// The OTLP exporter now reads HTTP_PROXY even for local collectors.
+// Only override the agent for cleartext loopback. HTTPS needs the SDK's TLS settings.
+function isLoopbackHttp(endpoint: string) {
+  const { protocol, hostname } = new URL(endpoint);
+  if (protocol !== 'http:') {
+    return false;
+  }
+  if (hostname === 'localhost' || hostname === 'localhost.') {
+    return true;
+  }
+  const loopback = new BlockList();
+  loopback.addSubnet('127.0.0.0', 8);
+  loopback.addAddress('::1', 'ipv6');
+  return hostname.startsWith('[')
+    ? loopback.check(hostname.slice(1, -1), 'ipv6')
+    : loopback.check(hostname);
+}
+
 /**
  * Initialize the OpenTelemetry SDK for tracing LLM provider calls.
  *
@@ -170,7 +189,13 @@ export function initializeOtel(config: OtelConfig): (() => Promise<void>) | unde
     // Local-only tracing does not need the external exporter and its transports.
     const { OTLPTraceExporter } =
       require('@opentelemetry/exporter-trace-otlp-http') as typeof import('@opentelemetry/exporter-trace-otlp-http');
-    spanProcessors.push(batchProcessorFromEnv(new OTLPTraceExporter({ url: config.endpoint })));
+    const exporter = new OTLPTraceExporter({
+      url: config.endpoint,
+      httpAgentOptions: isLoopbackHttp(config.endpoint)
+        ? { keepAlive: true, proxyEnv: {} }
+        : undefined,
+    });
+    spanProcessors.push(batchProcessorFromEnv(exporter));
   }
 
   // Create trace provider with resource and span processors

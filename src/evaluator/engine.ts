@@ -67,7 +67,7 @@ import {
 import { type ApiProvider, isApiProvider } from '../types/providers';
 import { createDefaultPromptMetrics, updatePromptResultCounts } from '../util/eval/promptMetrics';
 import { isNonTransientHttpStatus } from '../util/fetch/errors';
-import { filterByRange } from '../util/filterRange';
+import { filterByRange, parseFilterRange } from '../util/filterRange';
 import { warnEmptyFilterRange } from '../util/filterRangeWarn';
 import { loadFunction, parseFileUrl } from '../util/functions/loadFunction';
 import {
@@ -2490,7 +2490,11 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         deferGrading,
         providerCallQueue: deferGrading ? providerCallQueue : undefined,
       },
-      { abortSignal: deferredGradingAbortSignal, pauseSignal: this.options.pauseSignal },
+      {
+        abortSignal: deferredGradingAbortSignal,
+        pauseSignal: this.options.pauseSignal,
+        evaluationPersisted: this.store.persisted,
+      },
     );
     onRowsReady?.();
     return rows;
@@ -3856,6 +3860,18 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
   }: EvaluationDeadline): Promise<TEvaluation> {
     const { options } = this;
     let { testSuite } = this;
+
+    // Resume and retry reload all plain tests. Restore their limit before scenarios
+    // are appended so an excluded test cannot take a saved scenario's index.
+    const firstN = this.store.evaluation.runtimeOptions?.filterFirstN;
+    if (cliState.resume && firstN !== undefined && testSuite.tests) {
+      // The range below precedes first-N only for suites without scenarios.
+      const offset =
+        !testSuite.scenarios?.length && options.filterRange
+          ? parseFilterRange(options.filterRange).start
+          : 0;
+      testSuite = { ...testSuite, tests: testSuite.tests.slice(0, offset + firstN) };
+    }
 
     const processedIndices = new Set<number>();
 

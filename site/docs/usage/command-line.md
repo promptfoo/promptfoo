@@ -148,6 +148,8 @@ By default the `eval` command will read the `promptfooconfig.yaml` configuration
 | `-w, --watch`                        | Watch for changes in config and re-run                                                                                                                                                |
 | `-x, --extension <paths...>`         | Extension hooks to run, such as `file://handler.js:afterAll`                                                                                                                          |
 
+When `--filter-failing`, `--filter-failing-only`, or `--filter-errors-only` uses a `.json` export, `promptfoo eval` exits with code 1 if the file is missing, unreadable, or malformed.
+
 Use `--tag` for run-specific eval tags that should not change `promptfooconfig.yaml`:
 
 ```sh
@@ -644,12 +646,13 @@ Scan ML models for security vulnerabilities. Provide one or more paths to model 
 | `-f, --format <format>`         | Output format: `text`, `json`, or `sarif`                            | `text`  |
 | `-o, --output <path>`           | Output file path (prints to stdout if not specified)                 |         |
 | `--sbom <path>`                 | Write a CycloneDX SBOM to the specified file                         |         |
+| `--sarif-baseline <path>`       | Compare SARIF reports with `--no-write -f sarif` (ModelAudit 0.3.0+) |         |
 | `--no-write`                    | Do not write results to database                                     |         |
 | `--name <name>`                 | Name for the audit when saving to database                           |         |
 | `-t, --timeout <seconds>`       | Scan timeout in seconds                                              | `300`   |
 | `--max-size <size>`             | Override auto-detected size limits, such as `500MB` or `10GB`        |         |
-| `--strict`                      | Fail on warnings, scan all file types, and use strict license checks |         |
-| `--dry-run`                     | Preview what would be scanned/downloaded                             |         |
+| `--strict`                      | Scan all file types without caching and tighten license checks       |         |
+| `--dry-run`                     | Preview remote downloads. Local files can still be scanned           |         |
 | `--no-cache`                    | Disable model download/cache reuse                                   |         |
 | `--quiet`                       | Silence detection messages                                           |         |
 | `--progress`                    | Force progress reporting                                             |         |
@@ -660,7 +663,7 @@ Scan ML models for security vulnerabilities. Provide one or more paths to model 
 | `--force`                       | Force scan even if the model was already scanned                     |         |
 | `--share` / `--no-share`        | Share or suppress sharing for model audit results                    |         |
 
-By default, `scan-model` saves model audit records to the promptfoo database. In that mode, `--output` writes promptfoo's JSON result payload even when `--format sarif` is selected. Use `--no-write --format sarif --output results.sarif` for raw ModelAudit SARIF output.
+By default, Promptfoo saves scans to its database and writes JSON to `--output`, even with `--format sarif`. Use `--no-write --format sarif --output results.sarif` to save a SARIF report.
 
 For model source examples, scanner IDs, SBOM output, and SARIF workflows, see the [ModelAudit docs](/docs/model-audit).
 
