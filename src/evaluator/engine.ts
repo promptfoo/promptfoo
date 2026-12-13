@@ -1118,17 +1118,11 @@ async function buildRunEvalOptions({
     const testColumns = testCase.providers
       ? columnsByProvider.filter(({ provider }) => isProviderAllowed(provider, testCase.providers))
       : columnsByProvider;
-    const promptPrefix =
-      testCase.options?.prefix ?? getDefaultTest(testSuite)?.options?.prefix ?? '';
-    const promptSuffix =
-      testCase.options?.suffix ?? getDefaultTest(testSuite)?.options?.suffix ?? '';
-    const varCombinations =
-      getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION') || testCase.options?.disableVarExpansion
-        ? [testCase.vars]
-        : generateVarCombinations(testCase.vars || {});
-
-    const globalRepeat = normalizeRepeatCount(options.repeat);
-    const repeat = normalizeRepeatCount(testCase.options?.repeat, globalRepeat);
+    const { promptPrefix, promptSuffix, varCombinations, repeat } = getTestRowOptions(
+      testSuite,
+      testCase,
+      options,
+    );
     const evaluateOptions = { ...options, repeat };
 
     const appendRow = (vars: Vars | undefined, varIndex: number, repeatIndex: number) => {
@@ -1243,6 +1237,23 @@ async function resolveDefaultTestProvider(
     });
   }
   return defaultProvider;
+}
+
+function getTestRowOptions(
+  testSuite: TestSuite,
+  testCase: AtomicTestCase,
+  options: InternalEvaluateOptions,
+) {
+  const promptPrefix = testCase.options?.prefix ?? getDefaultTest(testSuite)?.options?.prefix ?? '';
+  const promptSuffix = testCase.options?.suffix ?? getDefaultTest(testSuite)?.options?.suffix ?? '';
+  const varCombinations =
+    getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION') || testCase.options?.disableVarExpansion
+      ? [testCase.vars]
+      : generateVarCombinations(testCase.vars || {});
+
+  const globalRepeat = normalizeRepeatCount(options.repeat);
+  const repeat = normalizeRepeatCount(testCase.options?.repeat, globalRepeat);
+  return { promptPrefix, promptSuffix, varCombinations, repeat };
 }
 
 function createRunEvalTest(
