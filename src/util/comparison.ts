@@ -33,8 +33,8 @@ export function varsMatch(vars1: Vars | undefined, vars2: Vars | undefined) {
 
 /**
  * Generate a unique key for a test case for deduplication purposes.
- * Excludes runtime variables and includes strategyId to distinguish tests
- * with the same prompt but different strategies.
+ * Excludes runtime variables and distinguishes names, strategies and scenarios
+ * that share the same input.
  *
  * @param testCase - The test case to generate a key for
  * @returns A JSON string that uniquely identifies the test case
@@ -42,12 +42,17 @@ export function varsMatch(vars1: Vars | undefined, vars2: Vars | undefined) {
 export function getTestCaseDeduplicationKey(testCase: TestCase): string {
   const filteredVars = filterRuntimeVars(testCase.vars);
   const strategyId = testCase.metadata?.strategyId || 'none';
-  return JSON.stringify({ vars: filteredVars, strategyId });
+  return JSON.stringify({
+    vars: filteredVars,
+    strategyId,
+    description: testCase.description || undefined,
+    scenarioIndex: testCase.metadata?.__promptfoo?.scenarioIndex,
+    conversationId: testCase.metadata?.conversationId,
+  });
 }
 
 /**
- * Deduplicates an array of test cases based on their vars and strategyId.
- * Tests with the same vars but different strategies are considered different.
+ * Deduplicates test cases by variables, description, strategy and scenario.
  * Runtime variables (like _conversation, sessionId) are filtered out before comparison.
  *
  * @param tests - Array of test cases to deduplicate
@@ -55,7 +60,7 @@ export function getTestCaseDeduplicationKey(testCase: TestCase): string {
  */
 export function deduplicateTestCases(tests: TestCase[]): TestCase[] {
   const seen = new Set<string>();
-  return tests.filter((test) => {
+  const unique = tests.filter((test) => {
     const key = getTestCaseDeduplicationKey(test);
     if (seen.has(key)) {
       return false;
@@ -63,9 +68,27 @@ export function deduplicateTestCases(tests: TestCase[]): TestCase[] {
     seen.add(key);
     return true;
   });
+  if (unique.length < tests.length) {
+    logger.debug(
+      `Removed ${tests.length - unique.length} duplicate tests from the selected results.`,
+    );
+  }
+  return unique;
 }
 
-export function resultIsForTestCase(result: EvaluateResult, testCase: TestCase): boolean {
+export function matchesProviderAndScenario(result: EvaluateResult, testCase: TestCase): boolean {
+  // Older reports may only have the conversation ID, or no testCase at all.
+  const index = result.testCase?.metadata?.__promptfoo?.scenarioIndex;
+  if (index !== undefined && index !== testCase.metadata?.__promptfoo?.scenarioIndex) {
+    return false;
+  }
+  if (
+    result.testCase &&
+    result.testCase.metadata?.conversationId !== testCase.metadata?.conversationId
+  ) {
+    return false;
+  }
+
   const testProviderId = testCase.provider ? providerToIdentifier(testCase.provider) : undefined;
   const resultProviderId = providerToIdentifier(result.provider);
 
@@ -74,28 +97,16 @@ export function resultIsForTestCase(result: EvaluateResult, testCase: TestCase):
   // 2. If test has provider but result doesn't, still match (result provider info may be missing,
   //    e.g., agentic providers store target provider, or cloud results may not include provider)
   // 3. If both have providers, they must match
-  const providersMatch =
-    !testProviderId || !resultProviderId || testProviderId === resultProviderId;
+  return !testProviderId || !resultProviderId || testProviderId === resultProviderId;
+}
 
+export function resultIsForTestCase(result: EvaluateResult, testCase: TestCase): boolean {
+  if (!matchesProviderAndScenario(result, testCase)) {
+    return false;
+  }
   // Filter out runtime variables like _conversation and sessionId when matching.
   // These are added by multi-turn providers during evaluation but shouldn't affect test matching.
   const resultVars = filterRuntimeVars(result.vars);
   const testVars = filterRuntimeVars(testCase.vars);
-  const doVarsMatch = varsMatch(testVars, resultVars);
-  const isMatch = doVarsMatch && providersMatch;
-
-  // Log matching details at debug level for troubleshooting filter issues
-  if (!isMatch) {
-    const varKeys = testVars ? Object.keys(testVars).join(', ') : 'none';
-    logger.debug(
-      `[resultIsForTestCase] No match: vars=${doVarsMatch}, providers=${providersMatch}`,
-      {
-        testProvider: testProviderId || 'none',
-        resultProvider: resultProviderId || 'none',
-        testVarKeys: varKeys,
-      },
-    );
-  }
-
-  return isMatch;
+  return varsMatch(testVars, resultVars);
 }

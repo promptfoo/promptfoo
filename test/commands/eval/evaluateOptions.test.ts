@@ -12,6 +12,7 @@ import Eval from '../../../src/models/eval';
 import * as evalModule from '../../../src/node/doEval';
 import { doEval } from '../../../src/node/doEval';
 import { EchoProvider } from '../../../src/providers/echo';
+import { ResultFailureReason } from '../../../src/types/index';
 import * as readline from '../../../src/util/readline';
 import { isSafeMode } from '../../../src/util/safeMode';
 import { stripAnsi } from '../../util/utils';
@@ -364,6 +365,30 @@ it.each(['config', 'caller'])(
   },
 );
 
+it('uses the selected config and CLI variables when matching transformed scenarios', async () => {
+  const test = {
+    description: 'keep',
+    options: { transformVars: '({ name: vars.name.toUpperCase() })' },
+  };
+  const excluded = {
+    description: 'skip',
+    options: { transformVars: '({ name: vars.missing.toUpperCase() })' },
+  };
+  const scenarios = [{ config: [{}], tests: [excluded, test] }];
+  const flags = {
+    var: { name: 'Ada' },
+    filterPattern: 'keep',
+    filterFailing: file(
+      'failed.json',
+      JSON.stringify({ results: { results: [{ success: false, vars: { name: 'ADA' } }] } }),
+    ),
+  };
+  await expect(run({ scenarios, commandLineOptions: { safeMode: true } }, flags)).rejects.toThrow(
+    /safe mode/,
+  );
+  expect(await outputs(await run({ scenarios }, flags))).toEqual(['Hello ADA']);
+});
+
 it('charges only current generation and retains those charges on replay', async () => {
   const metadata = {
     book: 'kept',
@@ -592,4 +617,206 @@ it('offers successful variants of the first prompt and evaluates only the accept
   expect(result.prompts.map((p) => p.label)).toEqual(['original', 'other', 'selected {{name}}']);
   expect(await outputs(result)).toEqual(['Hello Alice', 'other', 'selected Alice']);
   expect(process.exitCode).toBe(7);
+});
+
+it('matches a transformed plain input once, using the current assertion', async () => {
+  const test = { vars: { name: 'Ada' }, options: { transformVars: '({name: "X-" + vars.name})' } };
+  const failing = { ...test, assert: [{ type: 'equals', value: 'wrong' }] };
+  const prior = await run({ tests: [failing] }, { write: true });
+  const result = await run({ tests: [test] }, { filterFailing: prior.id });
+  expect(await outputs(result)).toEqual(['Hello X-Ada']);
+  expect((await result.getResults())[0].success).toBe(true);
+});
+
+it('applies metadata filters to scenario tests without a report', async () => {
+  const scenarios = [
+    {
+      config: [{}],
+      tests: tests.map((test) => ({ ...test, metadata: { person: test.vars.name } })),
+    },
+  ];
+  expect(await outputs(await run({ scenarios }, { filterMetadata: 'person=Bob' }))).toEqual([
+    'Hello Bob',
+  ]);
+});
+
+it.each([
+  { filterPattern: '^selected$' },
+  { filterMetadata: 'tier=selected' },
+  { filterSample: 1, filterSampleSeed: 5 },
+  { filterSample: 1, filterRange: '1:2' },
+  { filterErrorsOnly: 'report' },
+])('retries the selected row without reapplying %j', async (flags) => {
+  const selected = { ...tests[1], description: 'selected', metadata: { tier: 'selected' } };
+  const config = { tests: [tests[0], selected] };
+  if (flags.filterErrorsOnly) {
+    flags.filterErrorsOnly = file(
+      'errors.json',
+      JSON.stringify({
+        results: {
+          results: [{ success: false, failureReason: ResultFailureReason.ERROR, ...tests[1] }],
+        },
+      }),
+    );
+  }
+  vi.spyOn(EchoProvider.prototype, 'callApi').mockResolvedValueOnce({ error: 'offline' });
+  const result = await run(config, { ...flags, write: true });
+  expect(await result.getResults()).toMatchObject([
+    { success: false, testCase: { vars: selected.vars } },
+  ]);
+  if (flags.filterErrorsOnly) {
+    rmSync(flags.filterErrorsOnly);
+  }
+  const retry = await doEval({ retryErrors: true }, {}, undefined, {});
+  expect(retry.id).toBe(result.id);
+  expect(await outputs(retry)).toEqual(['Hello Bob']);
+});
+
+it('resumes the saved sample order even when the new seed would change it', async () => {
+  const result = await run({ tests }, { filterSample: 2, filterSampleSeed: 42 });
+  const paused = await Eval.create(result.config, [{ raw: prompt, label: prompt }], {
+    runtimeOptions: result.runtimeOptions,
+  });
+  saved.push(paused);
+  const replay = await resume(paused.id, { filterSample: 2, filterSampleSeed: 99 });
+  expect(await outputs(replay)).toEqual(['Hello Bob', 'Hello Carol']);
+});
+
+it('filters merged scenario metadata separately for each config row', async () => {
+  const config = ['gold', 'silver'].map((tier) => ({ vars: { name: tier }, metadata: { tier } }));
+  const scenarios = [{ config, tests: [{ description: 'inherits tier' }] }];
+  const result = await run({ scenarios }, { filterMetadata: 'tier=gold' });
+  expect(await outputs(result)).toEqual(['Hello gold']);
+});
+
+it('runs beforeAll before the selected input transform and skips unrelated transforms', async () => {
+  const test = {
+    description: 'selected',
+    vars: { name: 'Ada' },
+    options: { transformVars: '({name:"X-" + vars.name})' },
+    assert: [{ type: 'equals', value: 'wrong' }],
+  };
+  const prior = await run({ tests: [test] }, { write: true });
+  const hook = file(
+    'hook.mjs',
+    'export function beforeAll(context) { context.suite.tests[0].vars.name = "Bob"; return context; }',
+  );
+  const other = {
+    description: 'other',
+    vars: { name: 'Bea' },
+    options: { transformVars: 'vars.missing.toUpperCase()' },
+  };
+  const result = await run(
+    { tests: [test, other], extensions: [`file://${hook}:beforeAll`] },
+    { filterFailing: prior.id },
+  );
+  expect(await outputs(result)).toEqual(['Hello X-Bob']);
+});
+
+it.each([{ filterPattern: '^passed$' }, { filterMetadata: 'tier=silver' }])(
+  'does not transfer an excluded failure to a passing row with the same inputs (%j)',
+  async (flags) => {
+    const rows = [
+      {
+        ...tests[0],
+        description: 'failed',
+        metadata: { tier: 'gold' },
+        assert: [{ type: 'equals', value: 'wrong' }],
+      },
+      { ...tests[0], description: 'passed', metadata: { tier: 'silver' } },
+    ];
+    const prior = await run({ tests: rows }, { write: true });
+    const result = await run({ tests: rows }, { filterFailing: prior.id, ...flags });
+    expect(await outputs(result)).toEqual([]);
+  },
+);
+
+it('keeps a transformed failure distinct from an identical raw input', async () => {
+  const raw = { vars: { name: 'X-Ada' }, description: 'passed' };
+  const options = { transformVars: '({name:"X-" + vars.name})' };
+  const fail = {
+    vars: { name: 'Ada' },
+    description: 'failed',
+    options,
+    assert: [{ type: 'equals', value: 'wrong' }],
+  };
+  const prior = await run({ tests: [raw, fail] }, { write: true });
+  const result = await run({ tests: [raw, fail] }, { filterFailing: prior.id });
+  expect(await result.getResults()).toMatchObject([
+    { success: false, testCase: { description: 'failed' } },
+  ]);
+  expect(await outputs(await run({ tests: [raw] }, { filterFailing: prior.id }))).toEqual([]);
+});
+
+it.each(['json', 'id'])(
+  'restores an unnamed transformed test by its original inputs from %s',
+  async (source) => {
+    const options = { transformVars: '({name: "X-" + vars.name.toUpperCase()})' };
+    const selected = { ...tests[1], assert: [{ type: 'equals', value: 'wrong' }] };
+    const defaultTest = { options };
+    const json = path.join(dir, 'transformed.json');
+    const prior = await run(
+      { tests: [tests[0], selected], defaultTest },
+      { write: true, output: [json] },
+    );
+    const result = await run(
+      { tests: [{ vars: { unselected: true } }, selected, tests[0]], defaultTest },
+      { filterFailing: source === 'id' ? prior.id : json },
+    );
+    expect(await outputs(result)).toEqual(['Hello X-BOB']);
+  },
+);
+
+it('preserves scenario inputs for beforeAll before transforming the selected test', async () => {
+  const hook = file(
+    'scenario.mjs',
+    'export function beforeAll(context) { context.suite.scenarios[0].config[0].vars.name = "Bob"; return context; }',
+  );
+  const config = {
+    extensions: [`file://${hook}:beforeAll`],
+    scenarios: [
+      {
+        config: [{ vars: { name: 'Ada' } }],
+        tests: [
+          { metadata: { tier: 'gold' } },
+          {
+            metadata: { tier: 'silver' },
+            assert: [{ type: 'equals', value: 'wrong' }],
+            options: { transformVars: '({ name: vars.name.toUpperCase() })' },
+          },
+        ],
+      },
+    ],
+  };
+  const prior = await run(config, { write: true });
+  expect(await outputs(prior)).toEqual(['Hello Bob', 'Hello BOB']);
+  expect(await outputs(await run(config, { filterFailing: prior.id }))).toEqual(['Hello BOB']);
+});
+
+it('matches rendered scenario results by file reference and reads the current contents', async () => {
+  const vars = { name: `file://${file('note.txt', 'old')}` };
+  const config = {
+    scenarios: [{ config: [{}], tests: [{ vars, assert: [{ type: 'equals', value: 'wrong' }] }] }],
+  };
+  const prior = await run(config);
+  const results = await prior.toEvaluateSummary();
+  results.results[0].vars = { name: 'old' };
+  const filterFailing = file('prior.json', JSON.stringify({ results }));
+  file('note.txt', 'new');
+  expect(await outputs(await run(config, { filterFailing }))).toEqual(['Hello new']);
+});
+
+it('disambiguates matching inputs using inherited and per-test metadata', async () => {
+  const config = {
+    defaultTest: { metadata: { team: 'example' } },
+    tests: [
+      { ...tests[0], metadata: { tier: 'gold' } },
+      { ...tests[0], metadata: { tier: 'silver' }, assert: [{ type: 'equals', value: 'wrong' }] },
+    ],
+  };
+  const prior = await run(config, { write: true });
+  const rerun = await run(config, { filterFailing: prior.id });
+  expect(await rerun.getResults()).toMatchObject([
+    { success: false, testCase: { metadata: { tier: 'silver', team: 'example' } } },
+  ]);
 });

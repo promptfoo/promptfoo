@@ -12,6 +12,12 @@ import { validateAssertions } from '../../assertions/validateAssertions';
 import cliState from '../../cliState';
 import { getEnvBool, isCI, isTemplateProcessEnvDisabled } from '../../envars';
 import { clearCjsModuleCache, ensureTypescriptLoader, importModule } from '../../esm';
+import {
+  applyInputTransform,
+  buildScenarioTests,
+  getExtensionHookName,
+  getTestVarCombinations,
+} from '../../evaluatorHelpers';
 import logger from '../../logger';
 import { readPrompts } from '../../prompts/index';
 import { loadApiProviders, resolveProviderConfigs } from '../../providers/index';
@@ -20,6 +26,7 @@ import {
   type Assertion,
   type CommandLineOptions,
   CommandLineOptionsSchema,
+  type EvalRuntimeOptions,
   EvaluateOptionsSchema,
   type Prompt,
   type ProviderOptions,
@@ -37,16 +44,17 @@ import {
 import { isApiProvider } from '../../types/providers';
 import { localFilePath, maybeLoadFromExternalFile, pathExists } from '../../util/file';
 import { isJavascriptFile } from '../../util/fileExtensions';
-import { readFilters, renderEnvOnlyInObject } from '../../util/index';
+import { providerToIdentifier, readFilters, renderEnvOnlyInObject } from '../../util/index';
 import invariant from '../../util/invariant';
 import { PromptSchema } from '../../validators/prompts';
+import { getTestCaseDeduplicationKey } from '../comparison';
 import { filterPrompts } from '../eval/filterPrompts';
 import {
   excludedProviderIdentities,
   filterProviderConfigs,
   getProviderIdAndLabel,
 } from '../eval/filterProviders';
-import { filterTests } from '../eval/filterTests';
+import { type FilterOptions, filterTests } from '../eval/filterTests';
 import { promptfooCommand } from '../promptfooCommand';
 import { preserveTracingCredentialReferences } from '../sanitizer';
 import {
@@ -927,7 +935,7 @@ async function readAssertions(filePath: string): Promise<Assertion[]> {
  *  TODO(Optimization): Perform type-specific validation e.g. using Zod schemas for data model variants.
  */
 export async function resolveConfigs(
-  cmdObj: Partial<CommandLineOptions>,
+  cmdObj: ConfigOptions,
   _defaultConfig: Partial<UnifiedConfig>,
   type?: 'DatasetGeneration' | 'AssertionGeneration',
 ): Promise<{
@@ -993,8 +1001,135 @@ function stringifyEnvValues(env: UnifiedConfig['env']): TestSuite['env'] {
   ) as TestSuite['env'];
 }
 
+export function getResultFilters(options: Partial<CommandLineOptions>) {
+  const {
+    filterFailing: failing,
+    filterFailingOnly: failingOnly,
+    filterErrorsOnly: errorsOnly,
+  } = options;
+  return failing || failingOnly || errorsOnly ? { failing, failingOnly, errorsOnly } : undefined;
+}
+
+type ConfigOptions = Partial<CommandLineOptions> & {
+  testSelection?: Pick<TestSuite, 'tests' | 'scenarios'> & {
+    source: NonNullable<EvalRuntimeOptions['testSelection']>;
+  };
+};
+
+function markSourceTest(test: TestCase, sourceTestIndex: number) {
+  test.metadata = {
+    ...test.metadata,
+    __promptfoo: { ...test.metadata?.__promptfoo, sourceTestIndex },
+  };
+}
+
+function restoreTestSelection(tests: TestCase[], saved: TestCase[]) {
+  const keyFor = (test: TestCase) =>
+    JSON.stringify([
+      providerToIdentifier(test.provider),
+      getTestCaseDeduplicationKey(test),
+      test.metadata,
+    ]);
+  const byKey = new Map<string, TestCase | undefined>();
+  for (const test of tests) {
+    const key = keyFor(test);
+    byKey.set(key, byKey.has(key) ? undefined : test);
+  }
+  return saved.map((test) => {
+    const key = keyFor(test);
+    const current = byKey.get(key);
+    byKey.delete(key);
+    if (!current) {
+      throw new ConfigResolutionError(
+        'The retry config is missing a previously selected test or has ambiguous matches. Existing ERROR results were preserved.',
+      );
+    }
+    return current;
+  });
+}
+
+// Match the whole report once. Filtering each group separately restores the
+// other groups' rows as runtime-generated tests.
+async function selectScenarioTests(
+  suite: TestSuite & { tests: TestCase[]; scenarios: Scenario[]; defaultTest: TestCase },
+  filters: FilterOptions,
+  selection: ConfigOptions['testSelection'],
+) {
+  const scenarios: Scenario[] = [];
+  const { metadata, vars, options } = suite.defaultTest;
+  const defaults = {
+    metadata,
+    vars,
+    options: { disableVarExpansion: options?.disableVarExpansion },
+  };
+  const rows = [...suite.tests];
+  for (const scenario of suite.scenarios) {
+    for (const data of scenario.config) {
+      const merged = buildScenarioTests(scenario, data, scenarios.length, defaults);
+      // Hooks edit scenario.config and scenario.tests separately. Keep those
+      // authored inputs intact and use merged metadata only for selection.
+      if (suite.extensions?.length) {
+        rows.push(...merged.map(({ metadata }, i) => ({ ...scenario.tests?.[i], metadata })));
+        scenarios.push({ ...scenario, config: [data], tests: [] });
+      } else {
+        rows.push(...merged);
+        scenarios.push({ ...scenario, config: [{}], tests: [] });
+      }
+    }
+  }
+
+  // Keep every row for disambiguation. Apply pattern/metadata after matching
+  // the report so an excluded failure cannot be mistaken for a renamed test.
+  const { metadata: matchMetadata, pattern, ...report } = filters;
+  const eligible = new Set(
+    await filterTests({ ...suite, tests: rows }, { metadata: matchMetadata, pattern }),
+  );
+  const expanded: TestCase[] = [];
+  for (const candidate of rows) {
+    if (suite.extensions?.length && candidate.metadata?.__promptfoo?.scenarioIndex !== undefined) {
+      expanded.push(candidate);
+      continue;
+    }
+    const test = { ...candidate, vars: { ...vars, ...candidate.vars } };
+    if (test.options?.transformVars || options?.transformVars) {
+      // Plain tests must reach beforeAll with their authored inputs.
+      if (
+        candidate.metadata?.__promptfoo?.scenarioIndex === undefined ||
+        !eligible.has(candidate)
+      ) {
+        expanded.push(candidate);
+        continue;
+      }
+      await applyInputTransform(test, options?.transformVars);
+      test.metadata = {
+        ...test.metadata,
+        __promptfoo: { ...test.metadata?.__promptfoo, varsTransformed: true },
+      };
+    }
+    for (const vars of getTestVarCombinations({
+      ...test,
+      options: { ...defaults.options, ...test.options },
+    })) {
+      expanded.push({ ...test, vars });
+    }
+  }
+  const selected = selection
+    ? restoreTestSelection(expanded, [
+        ...(selection.tests ?? []),
+        ...(selection.scenarios ?? []).flatMap((s) => s.tests),
+      ])
+    : await filterTests({ ...suite, tests: expanded }, report);
+  // Preserve groups so first-N and sampling still apply per scenario.
+  const tests: TestCase[] = [];
+  for (const test of selected) {
+    const index = test.metadata?.__promptfoo?.scenarioIndex;
+    (scenarios[index]?.tests ?? tests).push(test);
+  }
+  return { tests, scenarios };
+}
+
 async function resolveLoadedConfig(
-  cmdObj: Partial<CommandLineOptions>,
+  cmdObj: ConfigOptions,
   fileConfig: Partial<UnifiedConfig>,
   defaultConfig: Partial<UnifiedConfig>,
   promptReferenceSources: PromptReferenceSource[],
@@ -1212,67 +1347,128 @@ async function resolveLoadedConfig(
   if (excluded.length) {
     excludedProviderIdentities.set(parsedProviders, excluded);
   }
-  const testConfigs = await readTestSources(
+  let testConfigs = await readTestSources(
     testSources?.length
       ? testSources
       : [{ tests: config.tests || [], basePath: cmdObj.tests ? '' : basePath }],
     runtimeEnv,
     false,
   );
-  config.tests = testConfigs.map((test) =>
-    clone(isApiProvider(test.provider) ? { ...test, provider: undefined } : test),
-  );
-  const parsedTests = await Promise.all(
-    testConfigs.map((test) => readTest(test, basePath, false, runtimeEnv)),
-  );
-
-  let parsedScenarios = config.scenarios;
-  // Parse testCases for each scenario
-  if (parsedScenarios) {
-    parsedScenarios = (await maybeLoadFromExternalFile(parsedScenarios)) as Scenario[];
-    // Flatten the scenarios array in case glob patterns were used
-    parsedScenarios = parsedScenarios.flat().map((scenario) =>
-      typeof scenario === 'object'
-        ? {
-            ...scenario,
-            tests: Array.isArray(scenario.tests) ? [...scenario.tests] : scenario.tests,
-          }
-        : scenario,
-    );
+  let parsedScenarios: Scenario[] | undefined;
+  const resultFilters = getResultFilters(cmdObj);
+  const selection = cmdObj.testSelection;
+  if ((selection || resultFilters) && !config.scenarios && !testConfigs.length) {
+    testConfigs = [{ vars: {}, metadata: parsedDefaultTest?.metadata ?? config.metadata }];
   }
-  if (Array.isArray(parsedScenarios)) {
+  if (selection?.scenarios?.length && !config.scenarios?.length) {
+    throw new ConfigResolutionError('The retry config is missing the original scenarios.');
+  }
+  if (config.scenarios || resultFilters || selection) {
+    parsedScenarios = (await maybeLoadFromExternalFile(config.scenarios ?? [])) as Scenario[];
+    // Flatten the scenarios array in case glob patterns were used
+    parsedScenarios = parsedScenarios.flat().map((scenario) => {
+      invariant(typeof scenario === 'object', 'scenario must be an object');
+      return { ...scenario };
+    });
     config.scenarios = [];
     const filterSample = cmdObj.filterSample ?? commandLineOptions?.filterSample;
     const filterSampleSeed = cmdObj.filterSampleSeed ?? commandLineOptions?.filterSampleSeed;
-    for (const [scenarioIndex, scenario] of parsedScenarios.entries()) {
-      if (typeof scenario === 'object' && scenario.tests && typeof scenario.tests === 'string') {
+    for (const scenario of parsedScenarios) {
+      if (typeof scenario.tests === 'string') {
         scenario.tests = await maybeLoadFromExternalFile(scenario.tests);
       }
-      if (typeof scenario === 'object' && scenario.tests && Array.isArray(scenario.tests)) {
+      if (Array.isArray(scenario.tests)) {
         scenario.tests = await readTestSources(
           [{ tests: scenario.tests, basePath }],
           runtimeEnv,
           false,
         );
       }
-      invariant(typeof scenario === 'object', 'scenario must be an object');
-      const filteredTests = await filterTests(
-        {
-          ...(scenario ?? {}),
-          providers: parsedProviders,
-          prompts: parsedPrompts,
-        },
-        {
-          firstN: cmdObj.filterFirstN ?? commandLineOptions?.filterFirstN,
-          pattern: cmdObj.filterPattern,
-          failing: cmdObj.filterFailing,
-          sample: filterSample,
-          sampleSeed:
-            filterSampleSeed === undefined
-              ? undefined
-              : deriveScenarioSampleSeed(filterSampleSeed, scenarioIndex),
-        },
+    }
+
+    if ((!resultFilters && cmdObj.filterMetadata) || selection?.source === 'metadata') {
+      // Each data row can give the same test a different metadata value.
+      parsedScenarios = parsedScenarios.flatMap((scenario) =>
+        scenario.config.map((data) => ({
+          ...scenario,
+          config: [data],
+          tests: (scenario.tests ?? [{}]).map((test) => ({
+            ...test,
+            metadata: {
+              ...(parsedDefaultTest?.metadata ?? config.metadata),
+              ...data.metadata,
+              ...test.metadata,
+            },
+          })),
+        })),
       );
+    }
+    if (selection ? selection.source === 'report' : resultFilters) {
+      const suite = {
+        tests: testConfigs,
+        scenarios: parsedScenarios,
+        defaultTest: {
+          metadata: config.metadata,
+          ...parsedDefaultTest,
+          vars: { ...parsedDefaultTest?.vars, ...cmdObj.var },
+        },
+        providers: parsedProviders,
+        prompts: parsedPrompts,
+        // Named hooks for later stages cannot edit the suite before expansion.
+        extensions: config.extensions?.filter(
+          (extension) =>
+            !['beforeEach', 'afterEach', 'afterAll'].includes(
+              getExtensionHookName(extension) ?? '',
+            ),
+        ),
+      };
+      ({ tests: testConfigs, scenarios: parsedScenarios } = await cliState.withSafeMode(
+        Boolean(cmdObj.safeMode || commandLineOptions?.safeMode),
+        () =>
+          selectScenarioTests(
+            suite,
+            { ...resultFilters, metadata: cmdObj.filterMetadata, pattern: cmdObj.filterPattern },
+            selection,
+          ),
+      ));
+    }
+
+    if (selection) {
+      const saved = selection.scenarios ?? [];
+      if (
+        JSON.stringify(saved.map((s) => s.config)) !==
+        JSON.stringify(parsedScenarios.map((s) => s.config))
+      ) {
+        throw new ConfigResolutionError('The retry config changed the original scenarios.');
+      }
+      if (selection.source !== 'report') {
+        testConfigs = restoreTestSelection(testConfigs, selection.tests ?? []);
+        for (const [i, scenario] of parsedScenarios.entries()) {
+          scenario.tests = restoreTestSelection(scenario.tests, saved[i].tests);
+        }
+      }
+    }
+
+    for (const [scenarioIndex, scenario] of parsedScenarios.entries()) {
+      const filteredTests = selection
+        ? scenario.tests
+        : await filterTests(
+            {
+              ...scenario,
+              providers: parsedProviders,
+              prompts: parsedPrompts,
+            },
+            {
+              firstN: cmdObj.filterFirstN ?? commandLineOptions?.filterFirstN,
+              metadata: cmdObj.filterMetadata,
+              pattern: cmdObj.filterPattern,
+              sample: filterSample,
+              sampleSeed:
+                filterSampleSeed === undefined
+                  ? undefined
+                  : deriveScenarioSampleSeed(filterSampleSeed, scenarioIndex),
+            },
+          );
       invariant(filteredTests, 'filteredTests are undefined');
       config.scenarios[scenarioIndex] = clone({
         ...scenario,
@@ -1283,6 +1479,28 @@ async function resolveLoadedConfig(
       scenario.tests = await Promise.all(
         filteredTests.map((test) => readTest(test, basePath, false, runtimeEnv)),
       );
+      if (config.extensions?.length) {
+        scenario.tests.forEach(markSourceTest);
+      }
+    }
+  }
+
+  config.tests = testConfigs.map((test) =>
+    clone(isApiProvider(test.provider) ? { ...test, provider: undefined } : test),
+  );
+  const parsedTests = await Promise.all(
+    testConfigs.map((test) => readTest(test, basePath, false, runtimeEnv)),
+  );
+
+  // A transform or extension can replace every variable. Keep a pointer into the
+  // saved config so a rerun can recover the authored input without executing it.
+  for (const [sourceTestIndex, test] of parsedTests.entries()) {
+    if (
+      config.extensions?.length ||
+      test.options?.transformVars ||
+      parsedDefaultTest?.options?.transformVars
+    ) {
+      markSourceTest(test, sourceTestIndex);
     }
   }
 
@@ -1310,7 +1528,7 @@ async function resolveLoadedConfig(
     prompts: parsedPrompts,
     providers: parsedProviders,
     tests: parsedTests,
-    scenarios: parsedScenarios as Scenario[],
+    scenarios: parsedScenarios,
     defaultTest,
     derivedMetrics: config.derivedMetrics,
     nunjucksFilters: await readFilters(

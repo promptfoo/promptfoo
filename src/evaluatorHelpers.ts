@@ -1,6 +1,7 @@
 import fs from 'fs/promises';
 import * as path from 'path';
 
+import { globSync } from 'glob/raw';
 import cliState from './cliState';
 import { getEnvBool } from './envars';
 import { importModule } from './esm';
@@ -14,11 +15,13 @@ import { runPython } from './python/pythonUtils';
 import telemetry from './telemetry';
 import {
   type ApiProvider,
+  type AtomicTestCase,
   type CompletedPrompt,
   type EvaluateResult,
   isApiProvider,
   type NunjucksFilterMap,
   type Prompt,
+  type Scenario,
   type TestCase,
   type TestSuite,
   type UnifiedConfig,
@@ -30,7 +33,7 @@ import { renderVarsInObject, setLoadedFileMimeTypes } from './util/index';
 import invariant from './util/invariant';
 import { filterFiniteScores } from './util/numeric';
 import { extractVariablesFromTemplate, getNunjucksEngine } from './util/templates';
-import { transform } from './util/transform';
+import { TransformInputType, transform } from './util/transform';
 import { loadYaml } from './util/yamlLoad';
 
 type FileMetadata = Record<string, { path: string; type: string; format?: string }>;
@@ -1053,4 +1056,111 @@ export async function runExtensionHook<HookName extends keyof ExtensionHookConte
   }
 
   return updatedContext;
+}
+
+// Result filters must see exactly the same rows as the evaluator.
+export function buildScenarioTests(
+  scenario: Scenario,
+  data: Scenario['config'][number],
+  scenarioIndex: number,
+  defaultTest?: TestCase,
+): AtomicTestCase[] {
+  return (scenario.tests || [{}]).map((test) => {
+    const metadata = { ...defaultTest?.metadata, ...data.metadata, ...test.metadata };
+    metadata.conversationId ??= `__scenario_${scenarioIndex}__`;
+    // Multiple scenarios can intentionally share a conversation.
+    metadata.__promptfoo = { ...metadata.__promptfoo, scenarioIndex };
+
+    return {
+      ...defaultTest,
+      ...data,
+      ...test,
+      vars: { ...defaultTest?.vars, ...data.vars, ...test.vars },
+      options: { ...defaultTest?.options, ...data.options, ...test.options },
+      assert: [...(data.assert || []), ...(test.assert || [])],
+      metadata,
+    } as AtomicTestCase;
+  });
+}
+
+export function getTestVarCombinations(test: AtomicTestCase) {
+  return getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION') || test.options?.disableVarExpansion
+    ? [test.vars]
+    : generateVarCombinations(test.vars || {});
+}
+
+export function generateVarCombinations(
+  vars: Record<string, string | string[] | unknown>,
+): Record<string, VarValue>[] {
+  const keys = Object.keys(vars);
+  const combinations: Record<string, VarValue>[] = [{}];
+
+  for (const key of keys) {
+    let values: Array<string | object> = [];
+
+    if (typeof vars[key] === 'string' && vars[key].startsWith('file://')) {
+      const filePath = vars[key].slice('file://'.length);
+
+      // For glob patterns, we need to resolve the base directory and use relative patterns
+      const basePath = cliState.basePath || '';
+      const filePaths =
+        globSync(filePath, {
+          cwd: basePath || process.cwd(),
+          windowsPathsNoEscape: true,
+        }) || [];
+
+      values = filePaths.map((path: string) => `file://${path}`);
+      if (values.length === 0) {
+        throw new Error(
+          `No files found for variable ${key} at path ${filePath} in directory ${basePath || process.cwd()}`,
+        );
+      }
+    } else {
+      values = Array.isArray(vars[key]) ? vars[key] : [vars[key]];
+    }
+
+    // Check if it's an array but not a string array
+    if (Array.isArray(vars[key]) && typeof vars[key][0] !== 'string') {
+      values = [vars[key]];
+    }
+
+    const newCombinations: Record<string, VarValue>[] = [];
+
+    for (const combination of combinations) {
+      for (const value of values) {
+        newCombinations.push({ ...combination, [key]: value });
+      }
+    }
+
+    combinations.length = 0;
+    combinations.push(...newCombinations);
+  }
+
+  return combinations;
+}
+
+export async function applyInputTransform(
+  testCase: AtomicTestCase,
+  inputTransformDefault: NonNullable<AtomicTestCase['options']>['transformVars'] | undefined,
+) {
+  const inputTransform = testCase.options?.transformVars || inputTransformDefault;
+  if (!inputTransform || testCase.metadata?.__promptfoo?.varsTransformed) {
+    return;
+  }
+
+  const transformedVars = await transform(
+    inputTransform,
+    testCase.vars,
+    {
+      prompt: {},
+      uuid: crypto.randomUUID(),
+    },
+    true,
+    TransformInputType.VARS,
+  );
+  invariant(
+    typeof transformedVars === 'object',
+    'Transform function did not return a valid object',
+  );
+  testCase.vars = { ...testCase.vars, ...transformedVars };
 }
