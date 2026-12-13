@@ -197,8 +197,9 @@ it('keeps a key selector editable and exports a boolean credential policy', asyn
     apiKey: '{{ env.KEY_SOURCE }}',
   };
   await replace(editor(), JSON.stringify(config));
-  const saved = { id: 'openai:chat', label: 'Deployment', config };
-  expect(settings().config).toMatchObject({ target: saved, env });
+  const live = { id: 'openai:chat', label: 'Deployment', config };
+  expect(settings().config).toMatchObject({ target: live, env });
+  const saved = { ...live, config: { ...config, apiKey: '[Re-enter API key]' } };
   const stored = localStorage.getItem('redTeamConfig')!;
   expect(JSON.parse(stored).state.config).toMatchObject({
     target: saved,
@@ -211,7 +212,7 @@ it('keeps a key selector editable and exports a boolean credential policy', asyn
     await useRedTeamConfig.persist.rehydrate();
   });
   expect(settings().config).toMatchObject({ target: saved, env: { VISIBLE: 'ordinary' } });
-  expect(exported()).toEqual({ ...saved, config: { ...config, useDefaultApiKey: false } });
+  expect(exported()).toEqual({ ...saved, config: { ...saved.config, useDefaultApiKey: false } });
 });
 
 it('keeps native settings literal when switching the ID and config from vLLM to Ollama', async () => {

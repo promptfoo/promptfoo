@@ -1,4 +1,8 @@
-import { looksLikeCredentialHeader, omitPersistedSensitiveValues } from '@app/stores/evalConfig';
+import {
+  credentialTemplatePaths,
+  looksLikeCredentialHeader,
+  omitPersistedSensitiveValues,
+} from '@app/stores/evalConfig';
 import { isPlainObject } from '@app/utils/isPlainObject';
 import type { UnifiedConfig } from '@promptfoo/types';
 
@@ -13,11 +17,13 @@ function hasEndpoint(options: Record<string, unknown>) {
   );
 }
 
-function removedFields(original: Record<string, unknown>, saved: Record<string, unknown>) {
-  return Object.keys(original).filter((name) => original[name] && !(name in saved));
+function removedEnvNames(original: unknown, saved: unknown) {
+  return isPlainObject(original)
+    ? Object.keys(original).filter((name) => !isPlainObject(saved) || !(name in saved))
+    : [];
 }
 
-function protectEndpoint(original: unknown, saved: unknown) {
+function protectEndpoint(original: unknown, saved: unknown, removedConfigEnv: string[]) {
   if (!isPlainObject(original) || !isPlainObject(saved)) {
     return;
   }
@@ -31,31 +37,47 @@ function protectEndpoint(original: unknown, saved: unknown) {
   if (typeof selector === 'string' && /^(?:true|false|\{\{\s*env\.\w+\s*\}\})$/.test(selector)) {
     draft.useDefaultApiKey = selector;
   }
-  // Direct HTTP clients do not inject model provider credentials.
-  if (
-    /^(?:https?|wss?|websocket|a2a)(?::|$)/.test(String(original.id)) ||
-    (!hasEndpoint(config) && !hasEndpoint(env))
+  const gateway =
+    !/^(?:https?|wss?|websocket|a2a)(?::|$)/.test(String(original.id)) &&
+    (hasEndpoint(config) || hasEndpoint(env));
+  const implicit = new Set(removedEnvNames(env, saved.env));
+  const removed = new Set([...implicit, ...removedConfigEnv]);
+
+  function protectFields(
+    fields: Record<string, unknown>,
+    stored: Record<string, unknown>,
+    headers = false,
   ) {
-    return;
-  }
-  // Gateways can authenticate independently of the upstream model. Preserve
-  // each stripped field so an unrelated key cannot hide a missing credential.
-  for (const name of removedFields(config, draft)) {
-    if (name !== 'useDefaultApiKey') {
-      draft[name] = REENTER_API_KEY;
+    for (const [name, value] of Object.entries(fields)) {
+      if (!headers && (name === 'useDefaultApiKey' || !looksLikeCredentialHeader(name))) {
+        continue;
+      }
+      if (gateway && value && !(name in stored)) {
+        stored[name] = REENTER_API_KEY;
+      }
+      // A surviving template must not switch from a local override to the
+      // server's value. Mark the field that needs editing, not an unrelated key.
+      for (const [scope, variable] of credentialTemplatePaths(value)) {
+        if (scope === 'env' && removed.has(variable)) {
+          stored[name] = REENTER_API_KEY;
+          implicit.delete(variable);
+        }
+      }
     }
   }
-  const headers = draft.headers;
-  if (isPlainObject(config.headers) && isPlainObject(headers)) {
-    for (const name of removedFields(config.headers, headers)) {
-      headers[name] = REENTER_API_KEY;
-    }
+
+  protectFields(config, draft);
+  if (isPlainObject(config.headers) && isPlainObject(draft.headers)) {
+    protectFields(config.headers, draft.headers, true);
   }
-  for (const name of removedFields(env, isPlainObject(saved.env) ? saved.env : {})) {
-    const key = name === 'PORTKEY_API_KEY' ? 'portkeyApiKey' : 'apiKey';
-    if (!draft[key]) {
-      draft[key] = REENTER_API_KEY;
-      saved.config = draft;
+  // A gateway may also select a credential directly from its provider environment.
+  if (gateway) {
+    for (const name of implicit) {
+      const key = name === 'PORTKEY_API_KEY' ? 'portkeyApiKey' : 'apiKey';
+      if (!draft[key]) {
+        draft[key] = REENTER_API_KEY;
+        saved.config = draft;
+      }
     }
   }
 }
@@ -97,7 +119,8 @@ export function wizardDraft(config: Config): Config | undefined {
   if (target?.inputs) {
     saved.target.inputs = target.inputs;
   }
-  protectEndpoint(target, saved.target);
-  protectEndpoint(provider, saved.provider);
+  const removedEnv = removedEnvNames('env' in rest ? rest.env : undefined, draft.env);
+  protectEndpoint(target, saved.target, removedEnv);
+  protectEndpoint(provider, saved.provider, removedEnv);
   return saved;
 }

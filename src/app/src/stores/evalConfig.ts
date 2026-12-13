@@ -206,13 +206,21 @@ const stripSafeNunjucksReferences = (value: string): string =>
     getSafeNunjucksPath(reference) === undefined ? reference : '',
   );
 
-const recordCredentialTemplatePaths = (value: string, paths?: Set<string>): void => {
-  if (!paths) {
+export function* credentialTemplatePaths(value: unknown) {
+  if (typeof value !== 'string') {
     return;
   }
   for (const match of value.matchAll(NUNJUCKS_REFERENCE)) {
     const path = getNunjucksReferencePath(match[0]);
     if (path) {
+      yield path;
+    }
+  }
+}
+
+const recordCredentialTemplatePaths = (value: string, paths?: Set<string>): void => {
+  if (paths) {
+    for (const path of credentialTemplatePaths(value)) {
       paths.add(serializeCredentialTemplatePath(path));
     }
   }

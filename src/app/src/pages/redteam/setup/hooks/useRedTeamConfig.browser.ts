@@ -141,6 +141,38 @@ it('requires re-entry after reloading gateway credentials supplied through provi
   expect(tab.config().config).toMatchObject({ target: { config }, provider: { config } });
 });
 
+it('does not redirect references to server credentials when a local override was removed', async () => {
+  const tab = await openTab();
+  const apiBaseUrl = 'https://gateway.example.test/v1';
+  const apiKey = '{{ env.SAFE_REF }}';
+  const target = {
+    id: 'openai:chat:gateway',
+    config: { apiBaseUrl, apiKey: '{{ env.OPENAI_API_KEY }}' },
+    env: { OPENAI_API_KEY: 'target-secret' },
+  };
+  const provider = {
+    id: 'portkey:example',
+    config: {
+      apiKey,
+      portkeyApiBaseUrl: apiBaseUrl,
+      portkeyApiKey: '{{ env.PORTKEY_API_KEY }}',
+      headers: { 'X-Api-Key': 'Bearer {{ env["GATEWAY_PASS"] | trim }}' },
+    },
+    env: { PORTKEY_API_KEY: 'generator-secret', GATEWAY_PASS: 'header-secret' },
+  };
+  tab.config().setFullConfig(tab.structuredClone({ ...tab.config().config, target, provider }));
+  expect(tab.config().config).toMatchObject({ target, provider });
+  expect(localStorage.getItem('redTeamConfig')).not.toMatch(
+    /target-secret|generator-secret|header-secret/,
+  );
+  await reload(tab);
+  const marker = '[Re-enter API key]';
+  expect(tab.config().config).toMatchObject({
+    target: { config: { apiKey: marker } },
+    provider: { config: { apiKey, portkeyApiKey: marker, headers: { 'X-Api-Key': marker } } },
+  });
+});
+
 it('requires a Portkey gateway key after reload even with an upstream key', async () => {
   const tab = await openTab();
   const id = 'portkey:example';

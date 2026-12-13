@@ -1758,12 +1758,17 @@ describe('useRedTeamConfig', () => {
           runtimeTarget,
         ]);
         expect(useRedTeamConfig.getState().config.target).toEqual(expected);
-        const env = { VISIBLE: 'ordinary' };
-        expect(readStoredConfig().target).toEqual({ ...expected, env });
+        const draft = {
+          ...expected,
+          env: { VISIBLE: 'ordinary' },
+          config: { ...expected.config, apiKey: '[Re-enter API key]' },
+        };
+        expect(readStoredConfig().target).toEqual(draft);
         const { config } = await reloadConfigStores();
-        expect(config.getState().config.target).toEqual({ ...expected, env });
+        expect(config.getState().config.target).toEqual(draft);
+        expect(getDraftCredentialError(config.getState().config)).toMatch(/target API key/);
         expect(getRuntimeRedteamConfig(config.getState().config).targets).toEqual([
-          { ...runtimeTarget, env },
+          { ...draft, config: { ...draft.config, useDefaultApiKey: false } },
         ]);
         expect(target).toEqual(original);
       },
