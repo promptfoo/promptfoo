@@ -226,7 +226,6 @@ export class TraceStore {
       }
 
       const spanRecords = spans.map((span) => {
-        logger.debug(`[TraceStore] Preparing span ${span.spanId} (${span.name}) for insertion`);
         return {
           id: crypto.randomUUID(),
           traceId,

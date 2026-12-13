@@ -684,10 +684,7 @@ export class OTLPReceiver {
           const parentSpanId = span.parentSpanId
             ? this.convertId(span.parentSpanId, 16)
             : undefined;
-          const nameLength = `${span.name}`.length;
-          logger.debug(
-            `[OtlpReceiver] Processing span ${spanId} in trace ${traceId} (name length: ${nameLength})`,
-          );
+          logger.debug(`[OtlpReceiver] Processing span ${spanId} in trace ${traceId}`);
 
           // Parse attributes
           const spanKindName = SPAN_KIND_MAP[span.kind] ?? 'unspecified';
