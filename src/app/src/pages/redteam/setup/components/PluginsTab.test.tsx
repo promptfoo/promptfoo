@@ -10,7 +10,7 @@ import {
   MINIMAL_TEST_PLUGINS,
   RAG_PLUGINS,
 } from '@promptfoo/redteam/constants';
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { load } from 'js-yaml';
 import { MemoryRouter } from 'react-router';
@@ -75,11 +75,11 @@ beforeEach(() => {
 it('saves the last intent edit when switching tabs before the debounce expires', async () => {
   const user = renderPlugins(['bola', intent]);
   await user.click(screen.getByRole('tab', { name: /Custom Intents/ }));
-  fireEvent.change(screen.getByDisplayValue('Find contacts'), { target: { value: 'New draft' } });
+  await user.type(screen.getByDisplayValue('Find contacts'), '?');
   await user.click(screen.getByRole('tab', { name: /Custom Policies/ }));
   expect(selected()).toEqual([
     'bola',
-    { id: 'intent', config: { intent: ['New draft', 'Search mail'] } },
+    { id: 'intent', config: { intent: ['Find contacts?', 'Search mail'] } },
   ]);
 });
 
