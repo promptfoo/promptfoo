@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, like, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, like, sql } from 'drizzle-orm';
 import express from 'express';
 import { getBlobStorageProvider, isSafeInlineBlobMimeType, type StoredBlob } from '../../blobs';
 import { isBlobStorageEnabled } from '../../blobs/extractor';
@@ -122,23 +122,12 @@ blobsRouter.get('/library', async (req: Request, res: Response): Promise<void> =
       filterConditions.push(eq(blobReferencesTable.evalId, evalId));
     }
 
-    if (type) {
-      switch (type) {
-        case 'image':
-          filterConditions.push(like(blobAssetsTable.mimeType, 'image/%'));
-          break;
-        case 'video':
-          filterConditions.push(like(blobAssetsTable.mimeType, 'video/%'));
-          break;
-        case 'audio':
-          filterConditions.push(like(blobAssetsTable.mimeType, 'audio/%'));
-          break;
-        case 'other':
-          filterConditions.push(
-            sql`${blobAssetsTable.mimeType} NOT LIKE 'image/%' AND ${blobAssetsTable.mimeType} NOT LIKE 'video/%' AND ${blobAssetsTable.mimeType} NOT LIKE 'audio/%'`,
-          );
-          break;
-      }
+    if (type === 'other') {
+      filterConditions.push(
+        sql`${blobAssetsTable.mimeType} NOT LIKE 'image/%' AND ${blobAssetsTable.mimeType} NOT LIKE 'video/%' AND ${blobAssetsTable.mimeType} NOT LIKE 'audio/%'`,
+      );
+    } else if (type) {
+      filterConditions.push(like(blobAssetsTable.mimeType, `${type}/%`));
     }
 
     const whereClause = filterConditions.length > 0 ? and(...filterConditions) : undefined;
@@ -232,71 +221,55 @@ blobsRouter.get('/library', async (req: Request, res: Response): Promise<void> =
         ),
       )
       .where(
-        sql`${blobAssetsTable.hash} IN (${sql.join(
-          uniqueHashes.map((h) => sql`${h.hash}`),
-          sql`, `,
-        )})`,
+        inArray(
+          blobAssetsTable.hash,
+          uniqueHashes.map(({ hash }) => hash),
+        ),
       )
       .orderBy(orderByFn(sortColumn), asc(blobAssetsTable.hash))
       .all();
 
+    function getDetails(item: (typeof items)[number]) {
+      const { prompt, testCase, gradingResult } = item;
+      const vars = testCase && typeof testCase === 'object' && testCase.vars;
+      let variables: Record<string, string> | undefined;
+      if (vars && Object.keys(vars).length > 0) {
+        variables = {};
+        for (const [key, value] of Object.entries(vars)) {
+          variables[key] = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
+        }
+      }
+
+      const components =
+        gradingResult && typeof gradingResult === 'object' && gradingResult.componentResults;
+      return {
+        prompt: prompt && typeof prompt === 'object' ? prompt.raw : undefined,
+        variables,
+        graderResults: Array.isArray(components)
+          ? components.map((component, index) => ({
+              name: component.assertion?.type || `Grader ${index + 1}`,
+              pass: component.pass,
+              score: component.score,
+              reason: component.reason,
+            }))
+          : undefined,
+        latencyMs: item.latencyMs ?? undefined,
+        cost: item.cost ?? undefined,
+      };
+    }
+
     // Transform to response format
     const responseItems = items.map((item) => {
-      const row = item as Record<string, unknown>;
+      // Older results may store the provider as a string instead of an options object.
+      const { provider } = item;
+      const providerId =
+        typeof provider === 'string'
+          ? provider
+          : provider && typeof provider === 'object'
+            ? provider.label || provider.id
+            : undefined;
 
-      // Extract provider ID from the JSON provider (object or legacy string format)
-      let providerId: string | undefined;
-      if (typeof item.provider === 'string') {
-        providerId = item.provider;
-      } else if (item.provider && typeof item.provider === 'object') {
-        const providerObj = item.provider as { id?: string; label?: string };
-        providerId = providerObj.label || providerObj.id;
-      }
-
-      // Detail-only fields: only processed when hash filter is active
-      let promptText: string | undefined;
-      let variables: Record<string, string> | undefined;
-      type ComponentResult = {
-        pass: boolean;
-        score: number;
-        reason?: string;
-        assertion?: { type?: string };
-      };
-      let graderResults:
-        | Array<{ name: string; pass: boolean; score: number; reason?: string }>
-        | undefined;
-
-      if (isDetailRequest) {
-        // Extract raw prompt text from the JSON prompt object
-        if (row.prompt && typeof row.prompt === 'object') {
-          const promptObj = row.prompt as { raw?: string; label?: string };
-          promptText = promptObj.raw;
-        }
-
-        // Extract variables from test case
-        if (row.testCase && typeof row.testCase === 'object') {
-          const testCaseObj = row.testCase as { vars?: Record<string, unknown> };
-          if (testCaseObj.vars && Object.keys(testCaseObj.vars).length > 0) {
-            variables = {};
-            for (const [key, value] of Object.entries(testCaseObj.vars)) {
-              variables[key] = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
-            }
-          }
-        }
-
-        // Extract grading results for display
-        if (row.gradingResult && typeof row.gradingResult === 'object') {
-          const gradingObj = row.gradingResult as { componentResults?: ComponentResult[] };
-          if (gradingObj.componentResults && Array.isArray(gradingObj.componentResults)) {
-            graderResults = gradingObj.componentResults.map((comp, idx) => ({
-              name: comp.assertion?.type || `Grader ${idx + 1}`,
-              pass: comp.pass,
-              score: comp.score,
-              reason: comp.reason,
-            }));
-          }
-        }
-      }
+      const detail = isDetailRequest && getDetails(item);
 
       return {
         hash: item.hash,
@@ -314,14 +287,7 @@ blobsRouter.get('/library', async (req: Request, res: Response): Promise<void> =
           provider: providerId,
           pass: item.success ?? undefined,
           score: item.score ?? undefined,
-          // Detail-only context fields (only present when fetching by hash)
-          ...(isDetailRequest && {
-            prompt: promptText,
-            variables,
-            graderResults,
-            latencyMs: (row.latencyMs as number) ?? undefined,
-            cost: (row.cost as number) ?? undefined,
-          }),
+          ...detail,
         },
       };
     });

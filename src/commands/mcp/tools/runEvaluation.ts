@@ -9,9 +9,7 @@ import { escapeRegExp } from '../../../util/text';
 import { formatEvaluationResults, formatPromptsSummary } from '../lib/resultFormatter';
 import { createToolResponse } from '../lib/utils';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import type { Command } from 'commander';
 
-import type { CommandLineOptions } from '../../../types/index';
 import type { InternalEvaluateOptions } from '../../../types/internal';
 
 /**
@@ -177,18 +175,13 @@ export function registerRunEvaluationTool(server: McpServer) {
           }
         }
 
+        const path = configPath || 'promptfooconfig.yaml';
         const hasNumericPromptFilter = promptFilters && promptFilters.every((f) => /^\d+$/.test(f));
 
         // Manual filtering path: handle test case, prompt, and provider filtering locally
         // to avoid process.exit(1) and maintain MCP backwards compatibility
         if (testCaseIndices !== undefined || promptFilter || providerFilter) {
-          const configPaths = configPath ? [configPath] : ['promptfooconfig.yaml'];
-          const { config, testSuite } = await resolveConfigs(
-            {
-              config: configPaths,
-            },
-            defaultConfig,
-          );
+          const { config, testSuite } = await resolveConfigs({ config: [path] }, defaultConfig);
 
           const filteredTestSuite = { ...testSuite };
 
@@ -399,8 +392,8 @@ export function registerRunEvaluationTool(server: McpServer) {
           return createToolResponse('run_evaluation', true, evalData);
         } else {
           // For simple cases without any filtering, use doEval directly
-          const cmdObj: Partial<CommandLineOptions & Command> = {
-            config: configPath ? [configPath] : ['promptfooconfig.yaml'],
+          const cmdObj = {
+            config: [path],
             maxConcurrency,
             repeat,
             delay,

@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { parse } from 'csv-parse/sync';
-import { beforeEach, expect, it, onTestFinished } from 'vitest';
+import { beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { runDbMigrations } from '../../../src/migrate';
 import Eval from '../../../src/models/eval';
 import EvalResult from '../../../src/models/evalResult';
@@ -433,6 +433,23 @@ it('downloads the corresponding comparison row for a search that only matches th
   ]);
   await csv('missing').expect(404, { error: 'Comparison eval not found' });
 });
+
+it.each(['csv', 'json'])(
+  'surfaces a comparison read failure even after a missing ID in %s',
+  async (format) => {
+    const record = await EvalFactory.createEmpty();
+    const lookup = vi
+      .spyOn(Eval, 'findById')
+      .mockResolvedValueOnce(record)
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('Failed to read comparison'));
+    onTestFinished(() => lookup.mockRestore());
+
+    await table(record.id)
+      .query({ format, comparisonEvalIds: ['missing', 'error'] })
+      .expect(500);
+  },
+);
 
 it('discovers late descriptions and legacy metrics, then writes rows before loading the final batch', async () => {
   const legacy = createPromptMetrics({ namedScores: { derived: 5 } });

@@ -103,6 +103,32 @@ describe('calculateFilteredMetrics', () => {
     ]);
   });
 
+  it('keeps valid verdicts and test counts alongside malformed components', async () => {
+    await add({});
+    await add({ testIdx: 1 });
+    const db = await getDb();
+    const components = [
+      'invalid',
+      { pass: '1' },
+      { pass: false },
+      { pass: 2 },
+      { pass: null },
+      { componentResults: [{ pass: true }] },
+    ];
+    await db.run(sql`
+      UPDATE eval_results SET grading_result = CASE test_idx
+        WHEN 0 THEN ${JSON.stringify({ componentResults: components })}
+        ELSE '{"componentResults":"invalid"}'
+      END WHERE eval_id = ${record.id}
+    `);
+    expect(await metrics(sql`test_idx = 0`)).toMatchObject([
+      { testPassCount: 1, assertPassCount: 1, assertFailCount: 1 },
+    ]);
+    expect(await metrics()).toMatchObject([
+      { testPassCount: 2, assertPassCount: 1, assertFailCount: 1 },
+    ]);
+  });
+
   it('combines weighted averages with legacy totals for each selected metric and prompt', async () => {
     await add({
       namedScores: { accuracy: 0.75, relevance: 0.25 },
