@@ -1608,7 +1608,7 @@ describe('shared OpenAI Responses catalog routing', () => {
     },
   );
 
-  it.each(['gpt-4.1', 'gpt-5', 'gpt-5.4', 'gpt-5.5'])(
+  it.each(['gpt-4.1', 'gpt-5.4', 'gpt-5.5'])(
     'prefers native Responses and keeps Chat on gateways for overlapping %s',
     async (model) => {
       expect(OpenAiChatCompletionProvider.OPENAI_CHAT_MODEL_NAMES).toContain(model);
@@ -1628,7 +1628,7 @@ describe('shared OpenAI Responses catalog routing', () => {
 
   it.each([
     ['chat', 'gpt-5.4-pro', OpenAiChatCompletionProvider],
-    ['responses', 'gpt-5', OpenAiResponsesProvider],
+    ['responses', 'gpt-5.5', OpenAiResponsesProvider],
   ] as const)('preserves explicit %s routing for %s', async (endpoint, model, Provider) => {
     const provider = await loadApiProvider(`openai:${endpoint}:${model}`, {
       options: { config: { apiBaseUrl: 'https://api.openai.com/v1' } },

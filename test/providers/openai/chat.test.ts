@@ -194,7 +194,7 @@ describe('Chat requests', () => {
   });
 
   it('leaves max_tokens out of GPT-5 without substituting a completion cap', async () => {
-    const { body } = await chat({ max_tokens: 300 }, 'openai/gpt-5').getOpenAiBody('Ready?');
+    const { body } = await chat({ max_tokens: 300 }, 'openai/gpt-5.5').getOpenAiBody('Ready?');
     expect(body).not.toHaveProperty('max_tokens');
     expect(body).not.toHaveProperty('max_completion_tokens');
   });
