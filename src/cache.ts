@@ -746,9 +746,11 @@ function deserializeFetchResponse<T>(
 export class FetchResponseError extends Error {
   readonly status: number;
   readonly cfRay: string | null;
+  readonly cause?: unknown;
 
   constructor(response: Response, message: string, cause?: unknown) {
-    super(message, { cause });
+    super(message);
+    this.cause = cause;
     this.status = response.status;
     this.cfRay = response.headers.get('cf-ray');
   }
