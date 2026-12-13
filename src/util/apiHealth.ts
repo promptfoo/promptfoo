@@ -17,11 +17,6 @@ export function withRemoteHealthCheckCache<T>(run: () => Promise<T>): Promise<T>
   return remoteHealthChecks.run(new Map(), run);
 }
 
-/**
- * Checks the health of the remote API.
- * @param url - The URL to check.
- * @returns A promise that resolves to the health check response.
- */
 export async function checkRemoteHealth(url: string): Promise<HealthResponse> {
   const checks = remoteHealthChecks.getStore();
   const existing = checks?.get(url);
@@ -31,15 +26,11 @@ export async function checkRemoteHealth(url: string): Promise<HealthResponse> {
 
   const pending = fetchRemoteHealth(url);
   checks?.set(url, pending);
-  let result: HealthResponse | undefined;
-  try {
-    result = await pending;
-    return result;
-  } finally {
-    if (result?.status !== 'OK') {
-      checks?.delete(url);
-    }
+  const result = await pending;
+  if (result.status !== 'OK') {
+    checks?.delete(url);
   }
+  return result;
 }
 
 async function fetchRemoteHealth(url: string): Promise<HealthResponse> {

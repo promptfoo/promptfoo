@@ -7,24 +7,25 @@ vi.mock('../../src/globalConfig/globalConfig');
 const http = mockHttp('PROMPTFOO_API_KEY');
 const url = 'https://custom.example.test/health';
 
-it('shares concurrent checks per URL without caching standalone health requests', async () => {
+it('shares checks per URL only within a synthesis', async () => {
   const other = 'https://other.example.test/health';
   http.mockImplementation(async () => Response.json({ status: 'OK' }));
   await withRemoteHealthCheckCache(async () => {
     await Promise.all([checkRemoteHealth(url), checkRemoteHealth(url), checkRemoteHealth(other)]);
-    await checkRemoteHealth(other);
+    await checkRemoteHealth(url);
   });
-  await checkRemoteHealth(url);
-  await checkRemoteHealth(url);
+  await Promise.all([checkRemoteHealth(url), checkRemoteHealth(url)]);
   expect(http.mock.calls.map(([request]) => request.url)).toEqual([url, other, url, url]);
 });
 
-it('allows another check after a failed health request in the same scope', async () => {
+it('retries failed and disabled endpoints in the same synthesis', async () => {
   http.mockResolvedValueOnce(new Response(null, { status: 503 }));
+  http.mockResolvedValueOnce(Response.json({ status: 'DISABLED' }));
   http.mockResolvedValueOnce(Response.json({ status: 'OK' }));
   await withRemoteHealthCheckCache(async () => {
-    await expect(checkRemoteHealth(url)).resolves.toMatchObject({ status: 'ERROR' });
-    await expect(checkRemoteHealth(url)).resolves.toMatchObject({ status: 'OK' });
+    for (const status of ['ERROR', 'DISABLED', 'OK']) {
+      await expect(checkRemoteHealth(url)).resolves.toMatchObject({ status });
+    }
   });
 });
 
