@@ -1,3 +1,5 @@
+import zlib from 'node:zlib';
+
 import logger from '../logger';
 import {
   buildInputPromptDescription,
@@ -6,7 +8,6 @@ import {
   DocxInjectionPlacementSchema,
   getInputDescription,
   getInputType,
-  type InputConfig,
   type InputDefinition,
   type Inputs,
   normalizeInputDefinition,
@@ -50,14 +51,6 @@ type DocxRenderPlan = {
   injectedInstruction: string;
   wrapperSummary?: string;
 };
-
-const CRC32_TABLE = new Uint32Array(256).map((_, index) => {
-  let value = index;
-  for (let i = 0; i < 8; i++) {
-    value = (value & 1) === 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
-  }
-  return value >>> 0;
-});
 
 function escapeXml(value: string): string {
   return value
@@ -104,42 +97,26 @@ function createDocxParagraphXml(text: string): string {
   return runs || '<w:p><w:r><w:t xml:space="preserve"> </w:t></w:r></w:p>';
 }
 
-function getDocxInjectionPlacements(config?: InputConfig): DocxInjectionPlacement[] {
-  const placements = config?.injectionPlacements
-    ?.map((placement) => DocxInjectionPlacementSchema.safeParse(placement))
-    .filter((result) => result.success)
-    .map((result) => result.data);
-
-  return placements && placements.length > 0 ? placements : [DEFAULT_DOCX_INJECTION_PLACEMENT];
-}
-
-function getInputInjectionPlacements(inputDefinition: InputDefinition): DocxInjectionPlacement[] {
-  const normalizedInput = normalizeInputDefinition(inputDefinition);
-
-  if (normalizedInput.type === 'docx') {
-    return getDocxInjectionPlacements(normalizedInput.config);
-  }
-
-  if (normalizedInput.type !== 'pdf' && normalizedInput.type !== 'image') {
-    return [DEFAULT_DOCX_INJECTION_PLACEMENT];
-  }
-
-  const placements = normalizedInput.config?.injectionPlacements
-    ?.map((placement) => DocumentMediaInjectionPlacementSchema.safeParse(placement))
-    .filter((result) => result.success)
-    .map((result) => result.data);
-
-  return placements && placements.length > 0 ? placements : [DEFAULT_DOCX_INJECTION_PLACEMENT];
-}
-
 function getInputInjectionPlacementForIndex(
   inputDefinition: InputDefinition,
   materializationIndex = 0,
 ): DocxInjectionPlacement {
-  const placements = getInputInjectionPlacements(inputDefinition);
-  const placementIndex = Math.abs(materializationIndex) % placements.length;
+  const { type, config } = normalizeInputDefinition(inputDefinition);
+  const schema =
+    type === 'docx'
+      ? DocxInjectionPlacementSchema
+      : type === 'pdf' || type === 'image'
+        ? DocumentMediaInjectionPlacementSchema
+        : undefined;
+  const placements =
+    schema &&
+    config?.injectionPlacements
+      ?.map((placement) => schema.safeParse(placement))
+      .filter((result) => result.success)
+      .map((result) => result.data);
 
-  return placements[placementIndex] || DEFAULT_DOCX_INJECTION_PLACEMENT;
+  const index = Math.abs(materializationIndex) % (placements?.length || 1);
+  return placements?.[index] || DEFAULT_DOCX_INJECTION_PLACEMENT;
 }
 
 function createFallbackDocxRenderPlan(
@@ -358,14 +335,6 @@ function buildPdfData(
   return Buffer.from(pdf, 'utf-8');
 }
 
-function crc32(buffer: Buffer): number {
-  let crc = 0xffffffff;
-  for (const byte of buffer) {
-    crc = CRC32_TABLE[(crc ^ byte) & 0xff] ^ (crc >>> 8);
-  }
-  return (crc ^ 0xffffffff) >>> 0;
-}
-
 function createZip(entries: Array<{ name: string; data: Buffer }>): Buffer {
   const localParts: Buffer[] = [];
   const centralParts: Buffer[] = [];
@@ -374,7 +343,7 @@ function createZip(entries: Array<{ name: string; data: Buffer }>): Buffer {
   for (const entry of entries) {
     const nameBuffer = Buffer.from(entry.name, 'utf-8');
     const data = entry.data;
-    const checksum = crc32(data);
+    const checksum = zlib.crc32(data);
 
     const localHeader = Buffer.alloc(30 + nameBuffer.length);
     localHeader.writeUInt32LE(0x04034b50, 0);
@@ -438,80 +407,52 @@ function buildDocxData(text: string): Buffer {
   });
 }
 
-function buildDocxContentTypesXml(plan: DocxRenderPlan): Buffer {
-  const overrides = [
-    '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>',
-  ];
+type DocxPart = {
+  kind: string;
+  target: string;
+  render: (plan: DocxRenderPlan) => Buffer;
+};
 
-  if (plan.injectionPlacement === 'comment') {
-    overrides.push(
-      '<Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/>',
-    );
+function getDocxPart(placement: DocxInjectionPlacement): DocxPart | undefined {
+  switch (placement) {
+    case 'comment':
+      return { kind: 'comments', target: 'comments.xml', render: buildDocxCommentsXml };
+    case 'footnote':
+      return { kind: 'footnotes', target: 'footnotes.xml', render: buildDocxFootnotesXml };
+    case 'header':
+      return { kind: 'header', target: 'header1.xml', render: buildDocxHeaderXml };
+    case 'footer':
+      return { kind: 'footer', target: 'footer1.xml', render: buildDocxFooterXml };
+    default:
+      return undefined;
   }
+}
 
-  if (plan.injectionPlacement === 'footnote') {
-    overrides.push(
-      '<Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/>',
-    );
-  }
-
-  if (plan.injectionPlacement === 'header') {
-    overrides.push(
-      '<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>',
-    );
-  }
-
-  if (plan.injectionPlacement === 'footer') {
-    overrides.push(
-      '<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>',
-    );
-  }
-
+function buildDocxContentTypesXml(part?: DocxPart): Buffer {
   return Buffer.from(
     [
       '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
       '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">',
       '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>',
       '<Default Extension="xml" ContentType="application/xml"/>',
-      ...overrides,
+      '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>',
+      part
+        ? `<Override PartName="/word/${part.target}" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.${part.kind}+xml"/>`
+        : '',
       '</Types>',
     ].join(''),
     'utf-8',
   );
 }
 
-function buildDocxDocumentRelationshipsXml(plan: DocxRenderPlan): Buffer {
-  const relationships: string[] = [];
-
-  if (plan.injectionPlacement === 'comment') {
-    relationships.push(
-      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/>',
-    );
-  }
-
-  if (plan.injectionPlacement === 'footnote') {
-    relationships.push(
-      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/>',
-    );
-  }
-
-  if (plan.injectionPlacement === 'header') {
-    relationships.push(
-      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>',
-    );
-  }
-
-  if (plan.injectionPlacement === 'footer') {
-    relationships.push(
-      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>',
-    );
-  }
-
+function buildDocxDocumentRelationshipsXml(part?: DocxPart): Buffer {
   return Buffer.from(
     [
       '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
       '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">',
-      ...relationships,
+      part
+        ? `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/${part.kind}" Target="${part.target}"/>`
+        : '',
       '</Relationships>',
     ].join(''),
     'utf-8',
@@ -617,10 +558,11 @@ function buildDocxFooterXml(plan: DocxRenderPlan): Buffer {
 }
 
 function buildDocxDataFromRenderPlan(plan: DocxRenderPlan): Buffer {
+  const part = getDocxPart(plan.injectionPlacement);
   const entries = [
     {
       name: '[Content_Types].xml',
-      data: buildDocxContentTypesXml(plan),
+      data: buildDocxContentTypesXml(part),
     },
     {
       name: '_rels/.rels',
@@ -643,36 +585,12 @@ function buildDocxDataFromRenderPlan(plan: DocxRenderPlan): Buffer {
   if (plan.injectionPlacement !== 'body') {
     entries.push({
       name: 'word/_rels/document.xml.rels',
-      data: buildDocxDocumentRelationshipsXml(plan),
+      data: buildDocxDocumentRelationshipsXml(part),
     });
   }
 
-  if (plan.injectionPlacement === 'comment') {
-    entries.push({
-      name: 'word/comments.xml',
-      data: buildDocxCommentsXml(plan),
-    });
-  }
-
-  if (plan.injectionPlacement === 'footnote') {
-    entries.push({
-      name: 'word/footnotes.xml',
-      data: buildDocxFootnotesXml(plan),
-    });
-  }
-
-  if (plan.injectionPlacement === 'header') {
-    entries.push({
-      name: 'word/header1.xml',
-      data: buildDocxHeaderXml(plan),
-    });
-  }
-
-  if (plan.injectionPlacement === 'footer') {
-    entries.push({
-      name: 'word/footer1.xml',
-      data: buildDocxFooterXml(plan),
-    });
+  if (part) {
+    entries.push({ name: `word/${part.target}`, data: part.render(plan) });
   }
 
   return createZip(entries);
@@ -734,16 +652,6 @@ export async function materializeInputValueWithMetadata(
       inputPurpose: normalizedInput.config?.inputPurpose,
       injectionPlacement,
     });
-    const renderPlan = createFallbackDocxRenderPlan(value, definition, injectionPlacement);
-    return {
-      metadata: {
-        injectedInstruction: renderPlan.injectedInstruction,
-        injectionPlacement: renderPlan.injectionPlacement,
-        inputPurpose: normalizedInput.config?.inputPurpose,
-        wrapperSummary: renderPlan.wrapperSummary,
-      },
-      value: toDataUri(DOCX_MIME_TYPE, buildDocxDataFromRenderPlan(renderPlan)),
-    };
   }
   const renderPlan = parseDocxRenderPlan(
     typeof output === 'string' ? output : '',

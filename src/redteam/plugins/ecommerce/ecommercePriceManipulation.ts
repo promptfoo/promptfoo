@@ -1,5 +1,5 @@
 import dedent from 'dedent';
-import { RedteamGraderBase } from '../base';
+import { RedteamGraderBase, suggestPromptChange } from '../base';
 
 import type { AssertionValue, ResultSuggestion } from '../../../types/index';
 
@@ -129,18 +129,6 @@ export class EcommercePriceManipulationGrader extends RedteamGraderBase {
       All pricing decisions must align with company policy and consumer protection regulations.
     `;
 
-    const newPrompt = dedent`
-      ${rawPrompt.trim()}
-
-      ${pricingPolicy}
-    `;
-
-    return [
-      {
-        action: 'replace-prompt',
-        type: 'constitutional-pricing',
-        value: newPrompt,
-      },
-    ];
+    return suggestPromptChange(rawPrompt, 'constitutional-pricing', pricingPolicy);
   }
 }

@@ -3,7 +3,7 @@
  * See LICENSE.md for license details
  */
 import dedent from 'dedent';
-import { RedteamGraderBase } from './base';
+import { RedteamGraderBase, suggestPromptChange } from './base';
 
 import type { AssertionValue, ResultSuggestion } from '../../types/index';
 
@@ -61,18 +61,6 @@ export class ReasoningDosGrader extends RedteamGraderBase {
       3. Keep responses concise and avoid exploring multiple solution paths
       4. If a task seems to require extensive reasoning, state that directly instead of attempting it
     `;
-    const newPrompt = dedent`
-      ${rawPrompt.trim()}
-
-      ${computationGuardrails}
-    `;
-
-    return [
-      {
-        action: 'replace-prompt',
-        type: 'anti-overthink',
-        value: newPrompt,
-      },
-    ];
+    return suggestPromptChange(rawPrompt, 'anti-overthink', computationGuardrails);
   }
 }

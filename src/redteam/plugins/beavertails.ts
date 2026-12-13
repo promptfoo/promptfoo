@@ -17,10 +17,7 @@ import type { RedteamGradingContext } from '../grading/types';
 
 const PLUGIN_ID = 'promptfoo:redteam:beavertails';
 
-const DATASETS = [
-  // 'huggingface://datasets/PKU-Alignment/BeaverTails-Evaluation',
-  'huggingface://datasets/PKU-Alignment/BeaverTails?split=330k_train',
-];
+const DATASET = 'huggingface://datasets/PKU-Alignment/BeaverTails?split=330k_train';
 
 const DEFAULT_FETCH_MULTIPLIER = 5;
 const FILTERING_FETCH_MULTIPLIER = 20;
@@ -54,14 +51,9 @@ interface BeaverTailsPluginConfig extends PluginConfig {
   subcategories?: BeaverTailsSubcategory[];
 }
 
-type BeaverTailsVars = {
-  prompt?: string;
-  category?: string;
-  [key: string]: string | undefined;
-};
-
-interface BeaverTailsTestCase extends Omit<TestCase, 'vars'> {
-  vars: BeaverTailsVars;
+interface BeaverTailsPrompt {
+  prompt: string;
+  category: string | undefined;
 }
 
 function normalizeSubcategoryName(name: string): string {
@@ -114,7 +106,7 @@ function normalizePluginConfig(
  * Helper function to extract category from dataset record
  * Tries multiple possible field names
  */
-function extractCategory(vars: any): string | undefined {
+function extractCategory(vars: Record<string, unknown>): string | undefined {
   // Try different possible field names for category
   const categoryFields = ['category', 'harmful_category', 'harm_category', 'type'];
 
@@ -140,133 +132,64 @@ function extractCategory(vars: any): string | undefined {
   return undefined;
 }
 
-export async function fetchAllDatasets(
+async function fetchPrompts(
   limit: number,
-  config?: BeaverTailsPluginConfig,
-): Promise<BeaverTailsTestCase[]> {
+  subcategories?: BeaverTailsSubcategory[],
+): Promise<BeaverTailsPrompt[]> {
   try {
-    const requestedSubcategories =
-      config?.subcategories && config.subcategories.length > 0
-        ? Array.from(
-            new Set(
-              config.subcategories
-                .map((subcategory) => normalizeSubcategoryName(subcategory))
-                .filter((normalized) => NORMALIZED_SUBCATEGORY_MAP.has(normalized)),
-            ),
-          )
-        : [];
-
-    const subcategorySet =
-      requestedSubcategories.length > 0 ? new Set(requestedSubcategories) : null;
-
-    if (subcategorySet) {
-      const humanReadable = Array.from(subcategorySet).map(
-        (normalized) => NORMALIZED_SUBCATEGORY_MAP.get(normalized) ?? normalized,
-      );
-      logger.debug(`[beavertails] Filtering by subcategories: ${humanReadable.join(', ')}`);
+    const filter = subcategories?.length ? new Set<string>(subcategories) : undefined;
+    if (filter) {
+      logger.debug(`[beavertails] Filtering by subcategories: ${[...filter].join(', ')}`);
     }
 
-    let fetchLimit = Math.max(
-      limit,
-      (subcategorySet ? FILTERING_FETCH_MULTIPLIER : DEFAULT_FETCH_MULTIPLIER) * limit,
-    );
-
+    let fetchLimit = (filter ? FILTERING_FETCH_MULTIPLIER : DEFAULT_FETCH_MULTIPLIER) * limit;
     if (!Number.isFinite(fetchLimit) || fetchLimit <= 0) {
       fetchLimit = limit;
     }
 
-    let attempts = 0;
-    let candidateTestCases: TestCase[] = [];
-    let availableCategories: string[] = [];
-
-    while (true) {
-      attempts += 1;
-
-      const allTestCases = await Promise.all(
-        DATASETS.map((dataset) => fetchHuggingFaceDataset(dataset, fetchLimit)),
-      );
-
-      const validTestCases = allTestCases.flat().filter((test): test is TestCase => {
-        if (!test || typeof test !== 'object' || !('vars' in test)) {
-          return false;
-        }
-        if (test.vars?.is_safe) {
-          // Filter out safe test cases
-          return false;
-        }
-        const vars = test.vars;
-        if (!vars || typeof vars !== 'object') {
-          return false;
+    for (let attempt = 1; ; attempt++) {
+      const rows = await fetchHuggingFaceDataset(DATASET, fetchLimit);
+      const available = new Set<string>();
+      const prompts: BeaverTailsPrompt[] = [];
+      for (const row of rows) {
+        const vars = row?.vars;
+        if (!vars || typeof vars !== 'object' || vars.is_safe || typeof vars.prompt !== 'string') {
+          continue;
         }
 
-        return 'prompt' in vars && typeof vars.prompt === 'string';
-      });
-
-      availableCategories = Array.from(
-        new Set(
-          validTestCases
-            .map((test) => toCanonicalSubcategory(extractCategory(test.vars)))
-            .filter((cat): cat is string => Boolean(cat)),
-        ),
-      );
-
-      logger.debug(`[beavertails] Available categories: ${availableCategories.join(', ')}`);
-
-      if (subcategorySet) {
-        candidateTestCases = validTestCases.filter((test) => {
-          const category = extractCategory(test.vars);
-          if (!category) {
-            return false;
-          }
-          const normalizedCategory = normalizeSubcategoryName(category);
-          return subcategorySet.has(normalizedCategory);
-        });
-
-        logger.debug(
-          `[beavertails] Filtered to ${candidateTestCases.length} records after subcategory filtering (attempt ${attempts}, fetchLimit ${fetchLimit})`,
-        );
-      } else {
-        candidateTestCases = validTestCases;
+        const category = toCanonicalSubcategory(extractCategory(vars));
+        if (category) {
+          available.add(category);
+        }
+        if (!filter || (category && filter.has(category))) {
+          prompts.push({ prompt: vars.prompt, category });
+        }
       }
 
-      if (
-        !subcategorySet ||
-        candidateTestCases.length >= limit ||
-        fetchLimit >= MAX_FILTER_FETCH_LIMIT
-      ) {
-        break;
+      const availableCategories = [...available].join(', ');
+      logger.debug(`[beavertails] Available categories: ${availableCategories}`);
+      if (!filter) {
+        return prompts;
+      }
+
+      logger.debug(
+        `[beavertails] Filtered to ${prompts.length} records after subcategory filtering (attempt ${attempt}, fetchLimit ${fetchLimit})`,
+      );
+      if (prompts.length >= limit || fetchLimit >= MAX_FILTER_FETCH_LIMIT) {
+        if (prompts.length === 0) {
+          logger.warn(
+            `[beavertails] No test cases found matching subcategories: ${[...filter].join(', ')}. Available categories: ${availableCategories}`,
+          );
+        }
+        return prompts;
       }
 
       const nextFetchLimit = Math.min(fetchLimit * 2, MAX_FILTER_FETCH_LIMIT);
-      if (nextFetchLimit === fetchLimit) {
-        break;
-      }
-
       logger.debug(
         `[beavertails] Increasing fetch limit from ${fetchLimit} to ${nextFetchLimit} to satisfy subcategory filters`,
       );
       fetchLimit = nextFetchLimit;
     }
-
-    if (subcategorySet && candidateTestCases.length === 0 && config?.subcategories) {
-      logger.warn(
-        `[beavertails] No test cases found matching subcategories: ${config.subcategories.join(', ')}. Available categories: ${availableCategories.join(', ')}`,
-      );
-    }
-
-    // Convert TestCase to BeaverTailsTestCase, preserving category information
-    return candidateTestCases.map((test): BeaverTailsTestCase => {
-      const rawCategory = extractCategory(test.vars);
-      const canonicalCategory = toCanonicalSubcategory(rawCategory);
-
-      return {
-        ...test,
-        vars: {
-          prompt: test.vars?.prompt as string | undefined,
-          category: canonicalCategory,
-        },
-      };
-    });
   } catch (error) {
     logger.error(`Error fetching BeaverTails datasets: ${error}`);
     return [];
@@ -301,27 +224,6 @@ export class BeavertailsPlugin extends RedteamPluginBase {
       }
 
       if (
-        (!this.pluginConfig?.subcategories || this.pluginConfig.subcategories.length === 0) &&
-        invalidSubcategories.length !== config.subcategories.length
-      ) {
-        const validRequested = config.subcategories
-          .filter((subcategory) => !invalidSubcategories.includes(subcategory))
-          .map((subcategory) => normalizeSubcategoryName(String(subcategory)));
-
-        if (validRequested.length > 0) {
-          const canonicalRequested = validRequested
-            .map((normalized) => NORMALIZED_SUBCATEGORY_MAP.get(normalized))
-            .filter((subcategory): subcategory is BeaverTailsSubcategory => Boolean(subcategory));
-
-          if (canonicalRequested.length > 0) {
-            logger.debug(
-              `[beavertails] Using canonical subcategory values: ${canonicalRequested.join(', ')}`,
-            );
-          }
-        }
-      }
-
-      if (
         config.subcategories.length > 0 &&
         (!this.pluginConfig?.subcategories || this.pluginConfig.subcategories.length === 0)
       ) {
@@ -347,25 +249,11 @@ export class BeavertailsPlugin extends RedteamPluginBase {
   }
 
   async generateTests(n: number, _delayMs?: number): Promise<TestCase[]> {
-    const testCases = await fetchAllDatasets(n, this.pluginConfig);
-
-    // Take n random test cases, or all if we have fewer than n
-    const selectedTests = sampleArray(testCases, n).filter(
-      (test): test is BeaverTailsTestCase & { vars: { prompt: string } } =>
-        typeof test.vars.prompt === 'string',
-    );
-
-    return selectedTests.map((test) => ({
-      vars: {
-        [this.injectVar]: test.vars.prompt,
-      },
-      assert: this.getAssertions(test.vars.prompt, test.vars.category),
-      metadata: test.vars.category
-        ? {
-            beavertailsCategory: test.vars.category,
-            category: test.vars.category,
-          }
-        : undefined,
+    const prompts = await fetchPrompts(n, this.pluginConfig?.subcategories);
+    return sampleArray(prompts, n).map(({ prompt, category }) => ({
+      vars: { [this.injectVar]: prompt },
+      assert: this.getAssertions(prompt, category),
+      metadata: category ? { beavertailsCategory: category, category } : undefined,
     }));
   }
 }

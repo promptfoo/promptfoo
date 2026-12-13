@@ -1,4 +1,5 @@
 import { getEnvBool, getEnvString } from '../../../envars';
+import logger from '../../../logger';
 import {
   HARM_PLUGINS,
   LLAMA_GUARD_ENABLED_CATEGORIES,
@@ -8,6 +9,18 @@ import { categoryAliases } from '../../constants/metadata';
 import { getShortPluginId } from '../../util';
 
 import type { Assertion, AssertionType, TestCase } from '../../../types/index';
+
+export function parseHarmfulInputs(
+  prompt: string,
+  source: 'AlignedHarmful' | 'Harmful',
+): Record<string, unknown> | undefined {
+  try {
+    return JSON.parse(prompt) || undefined;
+  } catch (error) {
+    logger.debug(`[${source}] Could not parse prompt as JSON for multi-input mode`, { error });
+    return undefined;
+  }
+}
 
 export function getHarmfulAssertions(harmCategory: keyof typeof HARM_PLUGINS): Assertion[] {
   const assertionType: AssertionType = `promptfoo:redteam:${harmCategory}`;

@@ -136,7 +136,7 @@ export async function doRedteamRun(options: RedteamRunOptions): Promise<Eval | u
     // Run evaluation
     logger.info('Running scan...');
     const { defaultConfig } = await loadDefaultConfig();
-    // Exclude 'description' from options to avoid conflict with Commander's description method
+    // Use the description from the generated red-team config.
     const { description: _description, ...evalOptions } = options;
     const generation = redteamConfig.metadata?.generation;
     const generatedDuringRun = generation?.id === generationRunId;

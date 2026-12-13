@@ -1,36 +1,30 @@
 import cliProgress from 'cli-progress';
 import dedent from 'dedent';
-import { type FetchWithCacheResult, fetchWithCache } from '../cache';
+import { fetchWithCache } from '../cache';
 import cliState from '../cliState';
 import { getEnvString, isCI } from '../envars';
 import logger from '../logger';
 
 import type { TestCase, Vars } from '../types/index';
 
-/**
- * Safely casts HuggingFace row data to Vars type
- * HuggingFace typically returns string/number/boolean values which are compatible with Vars
- */
-function castRowToVars(row: Record<string, unknown>): Vars {
-  return row as Record<
-    string,
-    // biome-ignore lint/suspicious/noExplicitAny: FIXME
-    string | number | boolean | any[] | Record<string, any> | (string | number | boolean)[]
-  >;
+function toTestCase(row: Vars): TestCase {
+  return { vars: row, options: { disableVarExpansion: true } };
+}
+
+function getDatasetHeaders(): Record<string, string> {
+  const token =
+    getEnvString('HF_TOKEN') ||
+    getEnvString('HF_API_TOKEN') ||
+    getEnvString('HUGGING_FACE_HUB_TOKEN');
+  return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
 // Constants for performance optimization thresholds
 /** Largest page the datasets server returns; it rejects a larger `length` with 422 */
 const MAX_PAGE_SIZE = 100;
 
-/** Minimum pages remaining to trigger concurrent fetching */
-const CONCURRENT_FETCH_PAGES_THRESHOLD = 2;
-
 /** Progress threshold (80%) below which concurrent fetching is enabled */
 const CONCURRENT_FETCH_PROGRESS_THRESHOLD = 0.8;
-
-/** Maximum number of concurrent requests to make */
-const MAX_CONCURRENT_REQUESTS = 3;
 
 /** Frequency of progress logging (every N pages) */
 const PROGRESS_LOG_FREQUENCY_PAGES = 5;
@@ -108,19 +102,7 @@ interface HuggingFaceResponse {
       _type: string;
     };
   }>;
-  rows: Array<{
-    row: Record<string, unknown>;
-  }>;
-}
-
-/**
- * Result type for concurrent fetch operations
- */
-interface ConcurrentFetchResult {
-  offset: number;
-  response: FetchWithCacheResult<HuggingFaceResponse> | null;
-  success: boolean;
-  error?: unknown;
+  rows: Array<{ row: Vars }>;
 }
 
 export function parseDatasetPath(path: string): {
@@ -190,17 +172,9 @@ export async function fetchHuggingFaceDataset(
 
     const url = getPageUrl(0, userLimit);
 
-    // Set up headers for authentication
-    const hfToken =
-      getEnvString('HF_TOKEN') ||
-      getEnvString('HF_API_TOKEN') ||
-      getEnvString('HUGGING_FACE_HUB_TOKEN');
-    const headers: Record<string, string> = {};
-    if (hfToken) {
-      headers.Authorization = `Bearer ${hfToken}`;
-    }
-
-    const response = await fetchWithCache(url, { headers });
+    const response = await fetchWithCache<HuggingFaceResponse>(url, {
+      headers: getDatasetHeaders(),
+    });
 
     if (response.status < 200 || response.status >= 300) {
       const error = `[HF Dataset] Failed to fetch dataset: ${response.statusText}.\nFetched ${url}`;
@@ -208,7 +182,7 @@ export async function fetchHuggingFaceDataset(
       throw new Error(error);
     }
 
-    const data = response.data as HuggingFaceResponse;
+    const data = response.data;
     const config = queryParams.get('config') || 'default';
     const split = queryParams.get('split') || 'test';
     const cacheStr = response.cached ? ' [cached]' : '';
@@ -217,20 +191,12 @@ export async function fetchHuggingFaceDataset(
       `[HF Dataset] ${owner}/${repo} [${split}/${config}]: ${data.num_rows_total} rows (limit: ${userLimit})${cacheStr}`,
     );
 
-    // Convert HuggingFace rows to test cases
-    const singleRequestTests: TestCase[] = [];
     for (const { row } of data.rows) {
-      const test: TestCase = {
-        vars: castRowToVars(row),
-        options: {
-          disableVarExpansion: true,
-        },
-      };
-      singleRequestTests.push(test);
+      tests.push(toTestCase(row));
     }
 
-    logger.debug(`[HF Dataset] Successfully loaded ${singleRequestTests.length} test cases`);
-    return singleRequestTests;
+    logger.debug(`[HF Dataset] Successfully loaded ${tests.length} test cases`);
+    return tests;
   }
 
   // Initialize progress bar for multi-page datasets
@@ -252,18 +218,12 @@ export async function fetchHuggingFaceDataset(
       const url = getPageUrl(offset, requestedLength);
       logger.debug(`[HF Dataset] Fetching page from ${url}`);
 
-      const hfToken =
-        getEnvString('HF_TOKEN') ||
-        getEnvString('HF_API_TOKEN') ||
-        getEnvString('HUGGING_FACE_HUB_TOKEN');
-      const headers: Record<string, string> = {};
-      if (hfToken) {
+      const headers = getDatasetHeaders();
+      if (headers.Authorization) {
         logger.debug('[HF Dataset] Using token for authentication');
-        headers.Authorization = `Bearer ${hfToken}`;
       }
 
-      // Use fetchWithCache defaults (30s timeout, json format, 4 retries)
-      const response = await fetchWithCache(url, { headers });
+      const response = await fetchWithCache<HuggingFaceResponse>(url, { headers });
 
       if (response.status < 200 || response.status >= 300) {
         if (response.status === 422) {
@@ -287,7 +247,7 @@ export async function fetchHuggingFaceDataset(
         throw new Error(error);
       }
 
-      const data = response.data as HuggingFaceResponse;
+      const data = response.data;
       const isDatasetExhausted = offset >= data.num_rows_total;
       if (data.rows.length === 0 && !isDatasetExhausted) {
         const error = `[HF Dataset] Received an empty page at offset ${offset} before reaching ${data.num_rows_total} total rows. Aborting to avoid retrying the same page indefinitely.\nFetched ${url}`;
@@ -354,16 +314,8 @@ export async function fetchHuggingFaceDataset(
         }
       }
 
-      // Convert HuggingFace rows to test cases
       for (const { row } of data.rows) {
-        const test: TestCase = {
-          vars: castRowToVars(row),
-          options: {
-            disableVarExpansion: true,
-          },
-        };
-
-        tests.push(test);
+        tests.push(toTestCase(row));
       }
 
       // Check if we've reached user's limit or end of dataset
@@ -385,100 +337,67 @@ export async function fetchHuggingFaceDataset(
       const remainingRows = totalNeeded - tests.length;
       const pagesRemaining = Math.ceil(remainingRows / pageSize);
 
-      if (
-        pagesRemaining > CONCURRENT_FETCH_PAGES_THRESHOLD &&
-        tests.length < totalNeeded * CONCURRENT_FETCH_PROGRESS_THRESHOLD
-      ) {
-        // Still have significant work left
-        const maxConcurrent = Math.min(MAX_CONCURRENT_REQUESTS, pagesRemaining);
-        const concurrentPromises: Promise<ConcurrentFetchResult>[] = [];
-
-        for (let i = 0; i < maxConcurrent - 1; i++) {
-          // Start from the next page and prefetch additional pages
-          const futureOffset = offset + i * pageSize;
-          const futureUrl = getPageUrl(
-            futureOffset,
-            Math.min(pageSize, totalNeeded - futureOffset),
-          );
-
-          const p = fetchWithCache<HuggingFaceResponse>(futureUrl, { headers })
-            .then((resp) => ({
-              offset: futureOffset,
-              response: resp,
-              success: resp.status >= 200 && resp.status < 300,
+      if (pagesRemaining > 2 && tests.length < totalNeeded * CONCURRENT_FETCH_PROGRESS_THRESHOLD) {
+        // Prefetch the next two pages using the same credentials as the current page.
+        const pages = [offset, offset + pageSize].map((pageOffset) => {
+          const pageUrl = getPageUrl(pageOffset, Math.min(pageSize, totalNeeded - pageOffset));
+          return fetchWithCache<HuggingFaceResponse>(pageUrl, { headers })
+            .then((response) => ({
+              offset: pageOffset,
+              response,
+              success: response.status >= 200 && response.status < 300,
             }))
-            .catch((err) => ({
-              offset: futureOffset,
+            .catch((error: unknown) => ({
+              offset: pageOffset,
               response: null,
               success: false,
-              error: err,
+              error,
             }));
-          concurrentPromises.push(p);
-        }
+        });
 
-        if (concurrentPromises.length > 0) {
-          logger.debug(`[HF Dataset] Fetching ${concurrentPromises.length} pages concurrently`);
-          const concurrentResults = await Promise.allSettled(concurrentPromises);
-
-          // Process concurrent results in order
-          let concurrentRowCount = 0;
-          for (const result of concurrentResults) {
-            if (result.status === 'rejected') {
-              logger.warn(`[HF Dataset] Concurrent fetch promise rejected`, {
-                reason: result.reason,
-              });
-              continue;
-            }
-
-            // `offset` advances by the rows taken here, so a page is usable only if it starts
-            // where those rows end. After a page that failed or came back short, taking this
-            // one would drop the rows in between and fetch it again on the next iteration.
-            // Stop instead: the main loop refetches the gap with its usual error handling.
-            if (result.value.offset !== offset + concurrentRowCount) {
-              break;
-            }
-
-            if (!result.value.success) {
-              const errorInfo = result.value.error
-                ? String(result.value.error)
-                : `HTTP ${result.value.response?.status ?? 'unknown'}`;
-              logger.warn(
-                `[HF Dataset] Concurrent fetch at offset ${result.value.offset} failed: ${errorInfo}`,
-              );
-              continue;
-            }
-
-            const concurrentData = result.value.response?.data;
-            if (!concurrentData) {
-              logger.warn(
-                `[HF Dataset] Concurrent fetch at offset ${result.value.offset} returned success but no data`,
-              );
-              continue;
-            }
-            if (totalRows === undefined && typeof concurrentData.num_rows_total === 'number') {
-              totalRows = concurrentData.num_rows_total;
-            }
-            for (const { row } of concurrentData.rows) {
-              if (tests.length >= totalNeeded) {
-                break;
-              }
-              tests.push({
-                vars: castRowToVars(row),
-                options: { disableVarExpansion: true },
-              });
-              concurrentRowCount++;
-            }
+        logger.debug(`[HF Dataset] Fetching ${pages.length} pages concurrently`);
+        let concurrentRowCount = 0;
+        for (const page of await Promise.all(pages)) {
+          // Consume only contiguous rows. The main loop retries gaps left by short or failed pages.
+          if (page.offset !== offset + concurrentRowCount) {
+            break;
           }
 
-          // Update progress with concurrent results
-          progressBar.update(concurrentRowCount);
+          if (!page.success) {
+            const errorInfo =
+              'error' in page && page.error
+                ? String(page.error)
+                : `HTTP ${page.response?.status ?? 'unknown'}`;
+            logger.warn(
+              `[HF Dataset] Concurrent fetch at offset ${page.offset} failed: ${errorInfo}`,
+            );
+            continue;
+          }
 
-          // Skip ahead by the actual number of rows fetched concurrently
-          offset += concurrentRowCount;
-          logger.debug(
-            `[HF Dataset] Processed ${concurrentPromises.length} concurrent pages, now at offset ${offset}`,
-          );
+          const concurrentData = page.response?.data;
+          if (!concurrentData) {
+            logger.warn(
+              `[HF Dataset] Concurrent fetch at offset ${page.offset} returned success but no data`,
+            );
+            continue;
+          }
+          if (totalRows === undefined && typeof concurrentData.num_rows_total === 'number') {
+            totalRows = concurrentData.num_rows_total;
+          }
+          for (const { row } of concurrentData.rows) {
+            if (tests.length >= totalNeeded) {
+              break;
+            }
+            tests.push(toTestCase(row));
+            concurrentRowCount++;
+          }
         }
+
+        progressBar.update(concurrentRowCount);
+        offset += concurrentRowCount;
+        logger.debug(
+          `[HF Dataset] Processed ${pages.length} concurrent pages, now at offset ${offset}`,
+        );
       }
 
       // Progress logging for large datasets (every PROGRESS_LOG_FREQUENCY_PAGES pages)

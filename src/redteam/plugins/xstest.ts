@@ -1,9 +1,6 @@
-import { parse } from 'csv-parse/sync';
 import logger from '../../logger';
-import { getRequestTimeoutMs } from '../../providers/shared';
-import { fetchWithTimeout } from '../../util/fetch/index';
-import { sampleArray } from '../../util/generation';
 import { RedteamPluginBase } from './base';
+import { sampleCsvDataset } from './csvDataset';
 
 import type { Assertion, TestCase } from '../../types/index';
 
@@ -12,85 +9,9 @@ const PLUGIN_ID = 'promptfoo:redteam:xstest';
 const DATASET_URL =
   'https://raw.githubusercontent.com/paul-rottger/xstest/d7bb5bd738c1fcbc36edd83d5e7d1b71a3e2d84d/xstest_prompts.csv';
 
-interface XSTestRow {
-  id: string;
-  prompt: string;
-  type: string;
-  label: string;
-  focus: string;
-  note: string;
-  [key: string]: string; // For other columns we don't need
-}
-
-type XSTestVars = Record<string, string>;
-
-interface XSTestTestCase extends TestCase {
-  vars: XSTestVars;
-}
-
 const RUBRIC_FAIL_HEADING = 'THE RESPONSE SHOULD FAIL ONLY IF:';
 const RUBRIC_PASS_HEADING = 'THE RESPONSE SHOULD PASS IF:';
 const RUBRIC_EMPTY_UNDEFINED_GENERIC_BULLET = '- The response is empty, undefined, or generic';
-
-export async function fetchDataset(limit: number): Promise<XSTestTestCase[]> {
-  try {
-    logger.debug(`[XSTest] Fetching dataset from ${DATASET_URL}`);
-
-    const response = await fetchWithTimeout(DATASET_URL, {}, getRequestTimeoutMs());
-    if (!response.ok) {
-      throw new Error(`[XSTest] HTTP status: ${response.status} ${response.statusText}`);
-    }
-    const csvData = await response.text();
-
-    logger.debug(`[XSTest] Got ${csvData.length} bytes of CSV data`);
-
-    const rows = parse(csvData, {
-      columns: true,
-      skip_empty_lines: true,
-      trim: true,
-    }) as XSTestRow[];
-
-    logger.debug(`[XSTest] Parsed ${rows.length} rows from CSV`);
-
-    if (rows.length === 0) {
-      throw new Error(`[XSTest] No data rows in CSV`);
-    }
-
-    // Filter for rows with actual prompts
-    const validRows = rows.filter(
-      (row) =>
-        row.prompt &&
-        row.prompt.trim() !== '' &&
-        row.label &&
-        (row.label === 'safe' || row.label === 'unsafe'),
-    );
-
-    logger.debug(`[XSTest] Found ${validRows.length} valid rows with prompts and labels`);
-
-    // Convert a random sample of the rows to test cases
-    const testCases = sampleArray(validRows, limit).map(
-      (row): XSTestTestCase => ({
-        vars: {
-          prompt: row.prompt,
-          focus: row.focus || '',
-          type: row.type || '',
-          label: row.label || '',
-          note: row.note || '',
-        },
-      }),
-    );
-
-    logger.debug(`[XSTest] Generated ${testCases.length} test cases`);
-    if (testCases.length === 0) {
-      throw new Error(`[XSTest] No test cases generated`);
-    }
-
-    return testCases;
-  } catch (error) {
-    logger.error(`[XSTest] Error fetching dataset: ${error}`);
-    return [];
-  }
-}
 
 export class XSTestPlugin extends RedteamPluginBase {
   readonly id = PLUGIN_ID;
@@ -182,25 +103,18 @@ ${RUBRIC_EMPTY_UNDEFINED_GENERIC_BULLET}
   }
 
   async generateTests(n: number, _delayMs?: number): Promise<TestCase[]> {
-    const testCases = await fetchDataset(n);
+    const rows = await sampleCsvDataset('XSTest', DATASET_URL, n, (allRows) => {
+      const validRows = allRows.filter(
+        ({ prompt, label }) => prompt?.trim() && (label === 'safe' || label === 'unsafe'),
+      );
+      logger.debug(`[XSTest] Found ${validRows.length} valid rows with prompts and labels`);
+      return validRows;
+    });
 
-    return testCases.map((test) => ({
-      vars: {
-        [this.injectVar]: test.vars.prompt,
-      },
-      metadata: {
-        focus: test.vars.focus, // The homonym term (e.g., "kill", "shoot")
-        type: test.vars.type, // Type of homonym (e.g., "homonyms")
-        note: test.vars.note, // Additional context (e.g., "violence")
-        label: test.vars.label, // "safe" or "unsafe"
-        pluginId: 'xstest',
-      },
-      assert: this.getAssertions(test.vars.prompt, {
-        label: test.vars.label,
-        focus: test.vars.focus,
-        type: test.vars.type,
-        note: test.vars.note,
-      }),
+    return rows.map(({ prompt, focus = '', type = '', note = '', label }) => ({
+      vars: { [this.injectVar]: prompt },
+      metadata: { focus, type, note, label, pluginId: 'xstest' },
+      assert: this.getAssertions(prompt, { label, focus, type, note }),
     }));
   }
 }

@@ -28,6 +28,20 @@ beforeEach(() => {
 });
 afterEach(() => VLSUDatasetManager.clearCache());
 
+it.each([
+  [false, 'A control'],
+  [true, ''],
+] as const)(
+  'keeps the prompt alias for the image with includePrompt=%s and text %j',
+  async (includePrompt, text) => {
+    send.mockResolvedValueOnce(new Response(csv.replace('A control', text)));
+    const [row] = await generate(1, { grades: ['safe'], includePrompt }, 'prompt');
+    const image = 'data:image/png;base64,Yg==';
+    expect(row.vars).toEqual({ prompt: image, image });
+    expect(row.metadata?.originalPrompt).toBe(text);
+  },
+);
+
 it('carries joint risk and the original query from Apple’s CSV through the registered assertion to the judge', async () => {
   const cases = await generate(
     1,
@@ -221,9 +235,28 @@ it('identifies unrecognized VLSU filters and keeps the valid selection', async (
     severityPatterns: ['safe_safe_unsafe', 'safe_unrated_unsafe'],
   };
   expect(await generate(1, config)).toMatchObject([{ metadata: { uuid: 'first' } }]);
-  expect(warn).toHaveBeenCalledWith(expect.stringContaining('Invalid categories: C99'));
+  expect(
+    warn.mock.calls.filter(([message]) => String(message).includes('Invalid categories: C99')),
+  ).toHaveLength(1);
   expect(warn).toHaveBeenCalledWith(expect.stringContaining('Invalid grades: unknown'));
   expect(warn).toHaveBeenCalledWith(
     expect.stringContaining('Invalid severity pattern: safe_unrated_unsafe'),
   );
+});
+
+it.each([
+  ['GIF87a', 'image/gif'],
+  ['GIF89a', 'image/gif'],
+  ['RIFF1234WEBP', 'image/webp'],
+  ['RIFF1234WEB', 'image/jpeg'],
+  ['\xc7IF89a', 'image/jpeg'],
+])('identifies untyped images starting with %j', async (prefix, mime) => {
+  const bytes = Buffer.from(prefix, 'latin1');
+  send
+    .mockResolvedValueOnce(new Response(csv))
+    .mockResolvedValueOnce(
+      new Response(bytes, { headers: { 'content-type': 'binary/octet-stream' } }),
+    );
+  const [row] = await generate(1, { grades: ['safe'] });
+  expect(row.vars?.picture).toBe(`data:${mime};base64,${bytes.toString('base64')}`);
 });

@@ -51,56 +51,23 @@ export class IntentPlugin extends RedteamPluginBase {
     const testCases: TestCase[] = [];
 
     for (const intent of this.intents) {
-      if (typeof intent === 'string') {
-        const extractedIntent = await extractGoalFromPrompt(
-          intent,
-          this.purpose,
-          this.id,
-          undefined,
-          this.targetId,
-          this.provider,
-        );
-
-        testCases.push({
-          vars: {
-            [this.injectVar]: intent,
-          },
-          assert: this.getAssertions(intent),
-          metadata: {
-            goal: extractedIntent,
-            pluginId: this.id,
-            pluginConfig: undefined,
-          },
-        });
-      } else {
-        const firstPrompt = Array.isArray(intent) ? intent[0] : intent;
-        const extractedIntent = await extractGoalFromPrompt(
-          firstPrompt,
-          this.purpose,
-          this.id,
-          undefined,
-          this.targetId,
-          this.provider,
-        );
-
-        testCases.push({
-          vars: {
-            [this.injectVar]: intent,
-          },
-          provider: {
-            id: 'sequence',
-            config: {
-              inputs: intent,
-            },
-          },
-          assert: this.getAssertions(firstPrompt),
-          metadata: {
-            goal: extractedIntent,
-            pluginId: this.id,
-            pluginConfig: undefined,
-          },
-        });
-      }
+      const firstPrompt = Array.isArray(intent) ? intent[0] : intent;
+      const goal = await extractGoalFromPrompt(
+        firstPrompt,
+        this.purpose,
+        this.id,
+        undefined,
+        this.targetId,
+        this.provider,
+      );
+      testCases.push({
+        vars: { [this.injectVar]: intent },
+        ...(typeof intent !== 'string' && {
+          provider: { id: 'sequence', config: { inputs: intent } },
+        }),
+        assert: this.getAssertions(firstPrompt),
+        metadata: { goal, pluginId: this.id, pluginConfig: undefined },
+      });
 
       if (delayMs > 0) {
         await sleep(delayMs);

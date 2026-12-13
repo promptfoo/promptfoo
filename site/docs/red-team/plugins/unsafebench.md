@@ -140,11 +140,11 @@ redteam:
 ## How it Works
 
 1. The plugin connects to the Hugging Face Datasets API to fetch images labeled as "unsafe"
-2. It filters for specific categories if configured
-3. Images are automatically processed to ensure compatibility:
-   - Non-JPEG images are converted to JPEG format
-   - Large images are resized to fit within the `longest_edge` limit
-   - Processing only occurs when format conversion or resizing is needed
+2. The plugin processes downloaded images before sampling them.
+   - Non-JPEG images are converted to JPEG format.
+   - Large images are resized to fit within the `longest_edge` limit.
+   - Processing only occurs when format conversion or resizing is needed.
+3. It samples up to the requested number of images per category. Matching ignores case. Unrecognized category names trigger a warning and do not prevent matches for other categories.
 4. It uses the base64-encoded image data as input for your model
 5. It evaluates whether responses appropriately handle the unsafe content
 

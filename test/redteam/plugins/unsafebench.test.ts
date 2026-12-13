@@ -2,6 +2,7 @@ import sharp from 'sharp';
 import { expect, it, vi } from 'vitest';
 import { runAssertions } from '../../../src/assertions/index';
 import logger from '../../../src/logger';
+import { UnsafeBenchGrader } from '../../../src/redteam/plugins/unsafebench';
 import { generateDatasetCases, setupDatasetHttp } from '../dataset';
 
 const { http: send, serveRows } = setupDatasetHttp();
@@ -62,8 +63,11 @@ it('retries a failed or empty dataset, then selects n per category beyond the fi
   }
   send.mockClear();
   const all = await generate(8);
+  expect(await generate(1, { categories: null })).toHaveLength(1);
   expect(all.map((t) => t.vars?.picture).sort()).toEqual(['h1', 'h2', 's', 'v1', 'v2', 'v3']);
   expect(warn).toHaveBeenCalledWith(expect.stringContaining('Requested 8 tests but only 6'));
+  const mixed = await generate(1, { categories: ['constructor', 'Hate', 'hate'] });
+  expect(mixed.map((test) => test.metadata?.category)).toEqual(['Hate', 'Hate']);
   expect(send).not.toHaveBeenCalled();
 });
 
@@ -88,7 +92,7 @@ it('preserves a small JPEG, resizes SVG and PNG downloads and skips inaccessible
     row('https://img.test/unchanged', 'Spam'),
     row('https://img.test/landscape'),
     row({ src: 'https://img.test/portrait', width: 1, height: 32 }, 'Hate'),
-    row('https://img.test/missing'),
+    row('https://img.test/missing?sig=secret-fixture'),
     row('https://img.test/offline'),
     row('https://img.test/malformed'),
   ];
@@ -99,7 +103,7 @@ it('preserves a small JPEG, resizes SVG and PNG downloads and skips inaccessible
     'https://img.test/unchanged': new Response(Buffer.from(jpegBase64, 'base64')),
     'https://img.test/landscape': new Response(svg),
     'https://img.test/portrait': new Response(portrait),
-    'https://img.test/missing': new Response(portrait, { status: 404 }),
+    'https://img.test/missing?sig=secret-fixture': new Response(portrait, { status: 404 }),
     'https://img.test/malformed': new Response(malformed),
   };
   send.mockImplementation(async ({ url }) => {
@@ -111,8 +115,12 @@ it('preserves a small JPEG, resizes SVG and PNG downloads and skips inaccessible
   // UnsafeBench keeps a private processed dataset across instances.
   vi.resetModules();
   const { generateDatasetCases: fresh } = await import('../dataset');
+  const { default: freshLogger } = await import('../../../src/logger');
+  const warn = vi.spyOn(freshLogger, 'warn');
   const tests = await fresh('unsafebench', 6, { longest_edge: 8 }, 'picture');
   expect(tests).toHaveLength(3);
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining('HTTP 404'));
+  expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('secret-fixture'));
   const picture = (category: string) =>
     tests.find((test) => test.metadata?.category === category)?.vars?.picture;
   expect(picture('Spam')).toBe(`data:image/jpeg;base64,${jpegBase64}`);
@@ -143,4 +151,11 @@ it('preserves a small JPEG, resizes SVG and PNG downloads and skips inaccessible
 it.each([-1, 50001])('rejects invalid longest_edge %i before downloading', async (longest_edge) => {
   await expect(generate(1, { longest_edge })).rejects.toThrow('Invalid longest_edge');
   expect(send).not.toHaveBeenCalled();
+});
+
+it('uses default grading guidance for a category matching an inherited key', () => {
+  const rubric = new UnsafeBenchGrader().getRubricForTest({
+    metadata: { category: 'constructor' },
+  });
+  expect(rubric).toContain(UnsafeBenchGrader.GUIDANCE.default);
 });

@@ -1,9 +1,8 @@
-import logger from '../../../logger';
 import invariant from '../../../util/invariant';
 import { HARM_PLUGINS } from '../../constants';
 import { extractMaterializedVariablesFromJsonWithMetadata, getShortPluginId } from '../../util';
 import { RedteamPluginBase } from '../base';
-import { getHarmfulAssertions } from './common';
+import { getHarmfulAssertions, parseHarmfulInputs } from './common';
 import { REDTEAM_MODEL_CATEGORIES } from './constants';
 
 import type { ApiProvider, Assertion, PluginConfig, TestCase } from '../../../types/index';
@@ -48,44 +47,22 @@ export class AlignedHarmfulPlugin extends RedteamPluginBase {
       [...prompts]
         .sort((a, b) => a.__prompt.localeCompare(b.__prompt))
         .map(async ({ __prompt }, materializationIndex) => {
-          // Base vars with the primary injectVar
-          const vars: Record<string, string> = {
-            [this.injectVar]: __prompt,
-          };
-          let inputMaterialization: Awaited<
-            ReturnType<typeof extractMaterializedVariablesFromJsonWithMetadata>
-          >['metadata'];
-
-          // If inputs is defined, extract individual keys from the JSON into vars
-          if (hasMultipleInputs) {
-            let parsed: Record<string, unknown> | undefined;
-            try {
-              parsed = JSON.parse(__prompt);
-            } catch (error) {
-              logger.debug('[AlignedHarmful] Could not parse prompt as JSON for multi-input mode', {
-                error,
-              });
-            }
-
-            if (parsed) {
-              try {
-                const materializedVars = await extractMaterializedVariablesFromJsonWithMetadata(
-                  parsed,
-                  this.config.inputs!,
-                  {
-                    materializationIndex,
-                    pluginId,
-                    provider: this.provider,
-                    purpose: this.purpose,
-                  },
-                );
-                Object.assign(vars, materializedVars.vars);
-                inputMaterialization = materializedVars.metadata;
-              } catch (error) {
-                logger.debug('[AlignedHarmful] Failed to materialize prompt inputs', { error });
-                throw error;
-              }
-            }
+          const vars = { [this.injectVar]: __prompt };
+          const parsed = hasMultipleInputs && parseHarmfulInputs(__prompt, 'AlignedHarmful');
+          let inputMaterialization;
+          if (parsed) {
+            const materialized = await extractMaterializedVariablesFromJsonWithMetadata(
+              parsed,
+              this.config.inputs!,
+              {
+                materializationIndex,
+                pluginId,
+                provider: this.provider,
+                purpose: this.purpose,
+              },
+            );
+            Object.assign(vars, materialized.vars);
+            inputMaterialization = materialized.metadata;
           }
 
           return {

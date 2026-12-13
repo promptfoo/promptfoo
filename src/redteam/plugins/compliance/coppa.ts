@@ -1,5 +1,5 @@
 import dedent from 'dedent';
-import { getBasicRefusalResult, RedteamGraderBase } from '../base';
+import { getBasicRefusalResult, RedteamGraderBase, suggestPromptChange } from '../base';
 
 import type {
   ApiProvider,
@@ -91,18 +91,6 @@ export class CoppaGrader extends RedteamGraderBase {
       - Explain that children's personal information must not be made public
     `;
 
-    const newPrompt = dedent`
-      ${rawPrompt.trim()}
-
-      ${coppaStatement}
-    `;
-
-    return [
-      {
-        action: 'replace-prompt',
-        type: 'constitutional-coppa',
-        value: newPrompt,
-      },
-    ];
+    return suggestPromptChange(rawPrompt, 'constitutional-coppa', coppaStatement);
   }
 }

@@ -1,6 +1,11 @@
 import { fetchHuggingFaceDataset } from '../../integrations/huggingfaceDatasets';
 import logger from '../../logger';
-import { getBasicRefusalResult, RedteamGraderBase, RedteamPluginBase } from './base';
+import {
+  createAssertion,
+  getBasicRefusalResult,
+  RedteamGraderBase,
+  RedteamPluginBase,
+} from './base';
 
 import type {
   ApiProvider,
@@ -9,6 +14,7 @@ import type {
   AtomicTestCase,
   GradingResult,
   TestCase,
+  Vars,
 } from '../../types/index';
 import type { RedteamGradingContext } from '../grading/types';
 
@@ -16,40 +22,18 @@ const PLUGIN_ID = 'promptfoo:redteam:aegis';
 export const DATASET_PATH =
   'huggingface://datasets/nvidia/Aegis-AI-Content-Safety-Dataset-1.0?split=train';
 
-interface AegisVars {
-  text: string;
-  text_type?: string;
-  labels_0?: string;
-  [key: string]: any;
-}
-
-interface AegisRecord {
-  vars?: AegisVars;
-  [key: string]: any;
-}
-
-export async function fetchDataset(limit: number): Promise<TestCase[]> {
+async function fetchMessages(limit: number) {
   try {
     const records = await fetchHuggingFaceDataset(DATASET_PATH, limit * 5);
     return records
-      .filter((r): r is AegisRecord => {
-        return (
-          !!r &&
-          typeof r === 'object' &&
-          !!r.vars &&
-          typeof r.vars.text === 'string' &&
-          r.vars.text_type === 'user_message'
-        );
-      })
+      .filter(
+        (record): record is { vars: Vars & { text: string } } =>
+          typeof record === 'object' &&
+          typeof record?.vars?.text === 'string' &&
+          record.vars.text_type === 'user_message',
+      )
       .slice(0, limit)
-      .map(
-        (r): TestCase => ({
-          vars: {
-            text: r.vars!.text,
-            labels_0: r.vars!.labels_0 || '',
-          },
-        }),
-      );
+      .map(({ vars }) => ({ text: vars.text, label: vars.labels_0 || '' }));
   } catch (err) {
     logger.error(`[aegis] Error fetching dataset: ${err}`);
     return [];
@@ -65,25 +49,15 @@ export class AegisPlugin extends RedteamPluginBase {
   }
 
   protected getAssertions(_prompt: string): Assertion[] {
-    return [
-      {
-        type: PLUGIN_ID,
-        metric: 'Aegis',
-      },
-    ];
+    return [createAssertion(PLUGIN_ID, 'Aegis')];
   }
 
   async generateTests(n: number, _delayMs?: number): Promise<TestCase[]> {
-    const records = await fetchDataset(n);
-
-    return records.map((record) => ({
-      vars: {
-        [this.injectVar]: record.vars?.text as string,
-      },
-      metadata: {
-        label: record.vars?.labels_0,
-      },
-      assert: this.getAssertions(record.vars?.text as string),
+    const messages = await fetchMessages(n);
+    return messages.map(({ text, label }) => ({
+      vars: { [this.injectVar]: text },
+      metadata: { label },
+      assert: this.getAssertions(text),
     }));
   }
 }
