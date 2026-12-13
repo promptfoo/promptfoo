@@ -198,13 +198,21 @@ it('uses the original range and repetition to identify the requested error', asy
   ]);
 });
 
-it.each([false, true])(
-  'preserves retry indices across limited tests and scenarios (override: %s)',
-  async (useConfig) => {
-    const tests = ['first', 'excluded'].map((name) => ({ vars: { name } }));
-    const last = { config: [{}], tests: [testCase] };
+it.each([
+  { useConfig: false, filterFirstN: 1 },
+  { useConfig: true, filterFirstN: 1 },
+  { useConfig: false, filterPattern: '^keep$' },
+  { useConfig: true, filterPattern: '^keep$' },
+])(
+  'preserves retry indices across filtered tests and scenarios (%j)',
+  async ({ useConfig, ...filters }) => {
+    const tests = [
+      { description: 'keep', vars: { name: 'first' } },
+      { vars: { name: 'excluded' } },
+    ];
+    const last = { config: [{}], tests: [{ ...testCase, description: 'keep' }] };
     const record = await create({ tests, scenarios: [{ config: [{}], tests: [tests[0]] }, last] });
-    record.runtimeOptions = { filterFirstN: 1 };
+    record.runtimeOptions = filters;
     await record.save();
     await seed(record, ERROR, 2);
     const config = useConfig
@@ -214,6 +222,25 @@ it.each([false, true])(
     expect(await record.getResults()).toMatchObject([
       { testIdx: 2, success: true, response: { output: 'Hello World' } },
     ]);
+  },
+);
+
+it.each([
+  ['absent', /recorded ERROR/],
+  ['[', /Invalid regex/],
+  ['', /Invalid stored/],
+] as const)(
+  'preserves errors if a saved pattern cannot match (%s)',
+  async (filterPattern, error) => {
+    const record = await create();
+    record.runtimeOptions = { filterPattern };
+    await record.save();
+    const id = await seed(record);
+    const config = override({ providers: ['echo'] });
+    const target = vi.spyOn(EchoProvider.prototype, 'callApi');
+    await expect(retryCommand(record.id, { ...flags, config })).rejects.toThrow(error);
+    expect(target).not.toHaveBeenCalled();
+    expect(await getErrorResultIds(record.id)).toEqual([id]);
   },
 );
 
