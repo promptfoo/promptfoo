@@ -282,6 +282,38 @@ describe('useRedTeamConfig', () => {
     },
   );
 
+  const grader = {
+    id: 'openai:chat:grader',
+    config: { apiBaseUrl: 'https://gateway.example.test/v1' },
+    env: { OPENAI_API_KEY: 'scoped-secret' },
+  };
+  it.each([
+    { defaultTest: { provider: grader } },
+    { defaultTest: { options: { provider: { text: grader } } } },
+    { defaultTest: { options: { provider: { text: grader, env: {} } } } },
+    { defaultTest: { assert: [{ type: 'llm-rubric', provider: grader }] } },
+    { plugins: [{ id: 'policy', config: { provider: grader } }] },
+    { strategies: [{ id: 'jailbreak', config: { redteamProvider: grader } }] },
+  ] satisfies Partial<Config>[])('protects scoped provider credentials in %j', (fields) => {
+    const { setFullConfig, config } = useRedTeamConfig.getState();
+    setFullConfig({ ...config, ...fields });
+    expect(useRedTeamConfig.getState().config).toMatchObject(fields);
+    expect(window.localStorage.getItem('redTeamConfig')).not.toContain('scoped-secret');
+    expect(getDraftCredentialError(readStoredConfig())).toMatch(/Load Config/);
+  });
+
+  it('ignores credential marker text in prompts, test variables and expected outputs', () => {
+    const marker = '[Re-enter API key]';
+    const value = { provider: { config: { apiKey: marker } } };
+    const { setFullConfig, config } = useRedTeamConfig.getState();
+    setFullConfig({
+      ...config,
+      prompts: [marker],
+      defaultTest: { vars: value, assert: [{ type: 'equals', value }] },
+    });
+    expect(getDraftCredentialError(readStoredConfig())).toBeNull();
+  });
+
   it.each(['apiUrl', 'baseUrl', 'gatewayUrl', 'apiHost', 'apiEndpoint', 'endpoint', 'url'])(
     'protects credentials for gateway endpoint %s',
     (name) => {

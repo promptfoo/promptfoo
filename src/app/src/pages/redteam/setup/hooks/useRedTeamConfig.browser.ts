@@ -177,6 +177,34 @@ it('requires the fallback key even when a template or a second header refers to 
   expect(getDraftCredentialError(tab.config().config)).toMatch(/target API key/);
 });
 
+it('blocks a restored grading provider until a fresh configuration is loaded', async () => {
+  const tab = await openTab();
+  const grader = (apiKey: string) => ({
+    id: 'openai:chat:grader',
+    config: { apiBaseUrl: 'https://gateway.example.test/v1', apiKey },
+  });
+  const loadGrader = (apiKey: string) =>
+    tab.config().setFullConfig(
+      tab.structuredClone({
+        ...tab.config().config,
+        defaultTest: { options: { provider: grader(apiKey) } },
+      }),
+    );
+  loadGrader('grading-secret');
+  expect(getDraftCredentialError(tab.config().config)).toBeNull();
+  expect(localStorage.getItem('redTeamConfig')).not.toContain('grading-secret');
+  await reload(tab);
+  expect(getDraftCredentialError(tab.config().config)).toMatch(/Load Config/);
+  expect(tab.config().config.defaultTest?.options?.provider).toEqual(grader('[Re-enter API key]'));
+
+  loadGrader('{{ env.GRADING_KEY }}');
+  await reload(tab);
+  expect(tab.config().config.defaultTest?.options?.provider).toEqual(
+    grader('{{ env.GRADING_KEY }}'),
+  );
+  expect(getDraftCredentialError(tab.config().config)).toBeNull();
+});
+
 it('protects Cloudera credentials for both domain selectors on reload', async () => {
   const tab = await openTab();
   const id = 'cloudera:gateway';

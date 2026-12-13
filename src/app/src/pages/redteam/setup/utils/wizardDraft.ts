@@ -93,12 +93,47 @@ function needsCredential(config: unknown, seen = new WeakSet<object>()): boolean
   return Object.values(config).some((value) => needsCredential(value, seen));
 }
 
-export function getDraftCredentialError({ target, provider }: Config) {
+// Grading providers can also be maps (e.g. provider.text). Traverse the
+// same provider slots for projection and validation, never user-supplied data.
+function nestedProviders(config: Partial<Config>, saved = config) {
+  const providers: [object, object][] = [];
+  const seen = new WeakSet<object>();
+  function visit(value: unknown, draft: unknown, provider = false) {
+    if (
+      !value ||
+      typeof value !== 'object' ||
+      !draft ||
+      typeof draft !== 'object' ||
+      seen.has(draft)
+    ) {
+      return;
+    }
+    seen.add(draft);
+    if (provider && ('config' in value || 'env' in value)) {
+      providers.push([value, draft]);
+    }
+    for (const [key, child] of Object.entries(value)) {
+      if (key !== 'vars' && key !== 'value' && key !== 'prompts') {
+        visit(child, Reflect.get(draft, key), provider || /providers?$/i.test(key));
+      }
+    }
+  }
+  visit(config.defaultTest, saved.defaultTest);
+  visit(config.plugins, saved.plugins);
+  visit(config.strategies, saved.strategies);
+  return providers;
+}
+
+export function getDraftCredentialError(config: Pick<Config, 'target'> & Partial<Config>) {
+  const { target, provider } = config;
   if (needsCredential(target?.config)) {
     return 'Re-enter the target API key or use an environment variable reference.';
   }
   if (typeof provider === 'object' && needsCredential(provider?.config)) {
     return 'Re-enter the test generation API key or use an environment variable reference.';
+  }
+  if (nestedProviders(config).some(([nested]) => needsCredential(nested))) {
+    return 'A nested provider needs credentials. Use Load Config to restore a saved configuration or Reset Config to start over.';
   }
   return null;
 }
@@ -123,5 +158,8 @@ export function wizardDraft(config: Config): Config | undefined {
   const removedEnv = removedEnvNames('env' in rest ? rest.env : undefined, draft.env);
   protectProviderCredentials(target, saved.target, removedEnv);
   protectProviderCredentials(provider, saved.provider, removedEnv);
+  for (const [original, draftProvider] of nestedProviders(config, saved)) {
+    protectProviderCredentials(original, draftProvider, removedEnv);
+  }
   return saved;
 }
