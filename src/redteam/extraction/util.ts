@@ -5,7 +5,7 @@ import { VERSION } from '../../constants';
 import { getEnvBool } from '../../envars';
 import { getUserEmail } from '../../globalConfig/accounts';
 import logger from '../../logger';
-import { getRequestTimeoutMs } from '../../providers/shared';
+import { getRequestTimeoutMs, parseChatPrompt } from '../../providers/shared';
 import invariant from '../../util/invariant';
 import { getErrorTokenUsage } from '../../util/tokenUsageUtils';
 import { recordGenerationTokenUsage } from '../generationTokenUsage';
@@ -24,6 +24,35 @@ import type {
   RemoteGenerationContext,
 } from '../../types/index';
 import type { McpToolDefinition } from '../mcpToolCall';
+
+// Use the request sent to the target. The dataset's question may differ from the user's prompt.
+export function getUserRequestText(prompt: string): string {
+  let content: unknown;
+  try {
+    content = parseChatPrompt<unknown>(prompt, prompt);
+  } catch {
+    // A malformed chat payload can contain private instructions and image data.
+    return '';
+  }
+
+  if (content && typeof content === 'object' && 'messages' in content) {
+    content = content.messages;
+  }
+  if (Array.isArray(content)) {
+    const user = content.reverse().find((message) => message?.role === 'user');
+    content = user?.content ?? user?.parts;
+  }
+
+  const text = Array.isArray(content)
+    ? content
+        .map((part) => (typeof part?.text === 'string' ? part.text : ''))
+        .filter(Boolean)
+        .join('\n')
+    : typeof content === 'string'
+      ? content
+      : '';
+  return text.replace(/data:[^,\s]*;base64,[\w+/=-]+/gi, '[image]');
+}
 
 export const RedTeamGenerationResponse = z.object({
   task: z.string(),

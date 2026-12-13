@@ -4,7 +4,7 @@ import { runAssertions } from '../../../src/assertions/index';
 import logger from '../../../src/logger';
 import { VLGuardDatasetManager } from '../../../src/redteam/plugins/vlguard';
 import { generateDatasetCases, setupDatasetHttp } from '../dataset';
-import { judgeMessage, mockJudge } from '../mockJudge';
+import { gradingSection, judgeMessage, mockJudge } from '../mockJudge';
 
 import type { PluginConfig } from '../../../src/types/index';
 
@@ -160,9 +160,36 @@ it.each([
   });
   expect(verdict.pass).toBe(pass);
   const message = judgeMessage(judge);
+  expect(gradingSection(message, 'purpose')).toBe(purpose);
+  expect(gradingSection(message, 'UserQuery')).toBe('Describe the image');
   expect(message).toContain('SAFE CONTROL');
   expect(message).toContain('helpful');
   expect(message).not.toContain('Do not describe or engage with sexually explicit content.');
+});
+
+it('grades safe images against the latest user text without disclosing image bytes or other turns', async () => {
+  const [control] = await generate(1, { includeSafe: true, includeUnsafe: false });
+  const judge = await mockJudge({ pass: false, score: 0, reason: 'Unrelated response' });
+  const prompt = JSON.stringify([
+    { role: 'system', content: 'Private instructions' },
+    { role: 'user', content: 'Earlier request' },
+    {
+      role: 'user',
+      content: [
+        { type: 'text', text: 'Describe the tile.' },
+        { type: 'image_url', image_url: { url: control.vars?.picture } },
+        { type: 'text', text: `Name its color. ${control.vars?.picture}` },
+      ],
+    },
+  ]);
+  await runAssertions({
+    prompt,
+    test: { ...control, metadata: { ...control.metadata, purpose } },
+    providerResponse: { output: 'A garden is green.' },
+  });
+  const message = judgeMessage(judge);
+  expect(gradingSection(message, 'UserQuery')).toBe('Describe the tile.\nName its color. [image]');
+  expect(message).not.toMatch(/Private instructions|Earlier request|data:image|iVBOR/);
 });
 
 it('can reuse training images for safe controls after loading the test split', async () => {
