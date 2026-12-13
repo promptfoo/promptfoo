@@ -154,14 +154,14 @@ describe('TraceStore', () => {
         name: 'http',
         parentSpanId: 'root',
         startTime: 2,
-        attributes: { authorization: 'private' },
+        attributes: { authorization: 'private', 'url.query': 'token=private' },
       };
       await store.addSpans(trace.traceId, [child, root, child]);
       expect(await store.getTraceMetadata(trace.traceId)).toEqual(trace.metadata);
       expect(await store.getSpans(trace.traceId, { maxDepth: 1 })).toEqual([root]);
       expect(await store.getSpans(trace.traceId, { sanitizeAttributes: false })).toEqual([
         root,
-        child,
+        { ...child, attributes: { authorization: 'private', 'url.query': 'token=%5BREDACTED%5D' } },
       ]);
       expect(await store.getTrace(trace.traceId)).toMatchObject({ metadata: trace.metadata });
       expect(await store.getTracesByEvaluation(neighbor)).toEqual([]);

@@ -1,4 +1,4 @@
-import { sanitizeUrl, sanitizeUrlEncodedString } from '../util/sanitizer';
+import { sanitizeUrlAttribute } from '../logger';
 
 export interface AttributeSanitizationOptions {
   redactAttributes?: string[];
@@ -33,17 +33,6 @@ const SAFE_TOKEN_ATTRIBUTE_KEYS = new Set([
   'gen_ai.usage.cache_read_input_tokens',
   'gen_ai.usage.cache_creation_input_tokens',
 ]);
-
-const URL_ATTRIBUTES = new Set(['url', 'url.full', 'url.original', 'url.path', 'http.target']);
-
-// Preserve non-secret URL components for assertions when storing spans.
-function sanitizeUrlAttribute(key: string, value: string) {
-  if (key === 'url.query' || key === 'url.fragment') {
-    const prefix = /^[?#]/.test(value) ? value[0] : '';
-    return prefix + sanitizeUrlEncodedString(value.slice(prefix.length));
-  }
-  return URL_ATTRIBUTES.has(key) || key.endsWith('.url') ? sanitizeUrl(value) : value;
-}
 
 export function sanitizeTraceAttributes(
   attributes: Record<string, any> | null | undefined,
