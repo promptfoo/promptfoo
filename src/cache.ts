@@ -976,9 +976,9 @@ export async function fetchWithCache<T = unknown>(
     );
   }
   const repeatSuffix = shouldApplyRepeatCacheSuffix(repeatIndex) ? `:repeat${repeatIndex}` : '';
-  // Caller-provided keys must not reuse responses accepted without Cloud redirect protection.
-  const providedKeyPrefix = fetchOptions.restrictCloudAuthRedirects
-    ? 'fetch:cloud-auth:v3'
+  // Caller-provided keys must not reuse responses accepted without the same redirect protection.
+  const providedKeyPrefix = fetchOptions.restrictAuthRedirects
+    ? `fetch:${fetchOptions.restrictAuthRedirects}-auth:v3`
     : 'fetch:v3';
   const cacheKey =
     cacheEnabled && !bust

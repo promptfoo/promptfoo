@@ -673,7 +673,9 @@ describe('Anthropic Messages SDK transport', () => {
     const gatewayUrls: string[] = [];
     vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
       gatewayUrls.push(String(input));
-      return loopbackFetch(`${baseUrl}/v1/messages`, init);
+      // Forward only the wire request. The SDK dispatcher is bound to the real gateway.
+      const { method, headers, body, signal } = init ?? {};
+      return loopbackFetch(`${baseUrl}/v1/messages`, { method, headers, body, signal });
     });
     // Anthropic-scoped custom headers never reach a third-party host.
     const gateway = new CloudflareGatewayAnthropicProvider('claude-sonnet-4-6', {

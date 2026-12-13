@@ -14,7 +14,7 @@ import invariant from '../../util/invariant';
 import { sleep } from '../../util/time';
 import { sha256 } from '../createHash';
 import { sanitizeUrl, sanitizeUrlForLogging } from '../sanitizer';
-import { CloudAuthRedirectError } from './cloudAuthRedirects';
+import { AuthRedirectError } from './authRedirects';
 import { createDecompressionInterceptor } from './decompress';
 import {
   extractRateLimitErrorCode,
@@ -842,7 +842,7 @@ export async function fetchWithRetries(
       // Preserve completed policy and rate-limit diagnostics even if cancellation
       // arrives after the response. These failures never consume another retry.
       if (
-        error instanceof CloudAuthRedirectError ||
+        error instanceof AuthRedirectError ||
         error instanceof HttpRateLimitError ||
         error instanceof RequestAuthenticationError
       ) {

@@ -6,6 +6,7 @@ import { W3CTraceContextPropagator } from '@opentelemetry/core';
 import { type EnvVarKey, getEnvOverrides, getEnvString, getProviderEnvString } from '../../envars';
 import { getExplicitProviderEnv } from '../../envOverrides';
 import logger from '../../logger';
+import { restrictAuthRedirects, unwrapAuthRedirectError } from '../../util/fetch/authRedirects';
 import { resolveProviderApiKey } from '../credentials';
 import {
   CLAUDE_CODE_OAUTH_BETA_FEATURES,
@@ -381,6 +382,18 @@ export class AnthropicGenericProvider implements ApiProvider {
         authToken: authToken ?? null,
         baseURL: this.getApiBaseUrl(),
         openTelemetry: telemetry.client,
+        middleware: [
+          async (request, next) => {
+            const dispatcher = restrictAuthRedirects(request.url, 'provider');
+            try {
+              const scoped = { ...request, dispatcher };
+              return await next(scoped);
+            } catch (error) {
+              // Surface the policy error outside fetch so the SDK doesn't retry it.
+              throw unwrapAuthRedirectError(error);
+            }
+          },
+        ],
         ...(Object.keys(clientDefaultHeaders).length > 0
           ? { defaultHeaders: clientDefaultHeaders }
           : {}),
