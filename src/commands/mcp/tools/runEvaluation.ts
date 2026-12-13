@@ -9,9 +9,7 @@ import { escapeRegExp } from '../../../util/text';
 import { formatEvaluationResults, formatPromptsSummary } from '../lib/resultFormatter';
 import { createToolResponse } from '../lib/utils';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import type { Command } from 'commander';
 
-import type { CommandLineOptions } from '../../../types/index';
 import type { InternalEvaluateOptions } from '../../../types/internal';
 
 /**
@@ -399,7 +397,7 @@ export function registerRunEvaluationTool(server: McpServer) {
           return createToolResponse('run_evaluation', true, evalData);
         } else {
           // For simple cases without any filtering, use doEval directly
-          const cmdObj: Partial<CommandLineOptions & Command> = {
+          const cmdObj = {
             config: configPath ? [configPath] : ['promptfooconfig.yaml'],
             maxConcurrency,
             repeat,
