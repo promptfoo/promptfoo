@@ -810,7 +810,7 @@ abstract class RedteamGraderBase {
 
 ### `generateTable(evaluateTable, tableCellMaxLength?, maxRows?)`
 
-Format evaluation results as a display table.
+Format evaluation results as a display table. Provider URLs in headers use the same formatting as diagnostic logs. This can normalize URLs and mask credentials or opaque path segments. Give providers distinct labels if their masked URLs look alike. The underlying results stay unchanged. Prompts and table cells can still contain sensitive information.
 
 ```typescript
 export function generateTable(
