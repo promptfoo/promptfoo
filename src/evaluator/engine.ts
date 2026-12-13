@@ -15,7 +15,9 @@ import { getEnvBool, getEvalTimeoutMs, getMaxEvalTimeMs, isCI } from '../envars'
 import {
   applyInputTransform,
   buildScenarioTests,
+  canExpandVariable,
   getTestVarCombinations,
+  isVarExpansionDisabled,
   runExtensionHook,
 } from '../evaluatorHelpers';
 import logger, { isDebugEnabled } from '../logger';
@@ -1731,28 +1733,24 @@ async function filterCompletedResumeSteps(
       !config.scenarios?.length &&
       Array.isArray(config.tests) &&
       config.tests.length === 1 &&
-      isUnexpanded(0) &&
       runEvalOptions.every((step) => step.testIdx === step.repeatIndex);
     for (const row of selected) {
       const target = byPair.get(getResultIndexKey(row));
-      if (!target || (override && single && !completedPairs.size)) {
+      if (!target) {
         continue;
       }
       const planned = asSaved(target.test);
       const saved = row.testCase;
       invariant(saved, 'Cannot verify the recorded ERROR input. Existing errors were preserved.');
-      // A source index refers only to the saved config. Never trust it for
-      // an override, where rows may have been inserted, moved, or removed.
-      const { sourceTestIndex, scenarioIndex } = saved.metadata?.__promptfoo ?? {};
-      const plannedSource = planned.metadata?.__promptfoo;
+      const unexpanded = isUnexpanded(saved, planned, single);
+      if (override && single && unexpanded && !completedPairs.size) {
+        continue;
+      }
+      // Only the saved config can use a source index to recognize regenerated inputs.
       const dynamic =
         !override &&
-        Boolean(config.extensions?.length || planned.options?.transformVars) &&
-        (single ||
-          (Number.isInteger(sourceTestIndex) &&
-            sourceTestIndex === plannedSource?.sourceTestIndex &&
-            scenarioIndex === plannedSource?.scenarioIndex &&
-            isUnexpanded(sourceTestIndex, scenarioIndex)));
+        unexpanded &&
+        Boolean(config.extensions?.length || planned.options?.transformVars);
       invariant(
         matchesRetryInput(saved, planned, dynamic),
         'Cannot retry because the planned test differs from the recorded ERROR. Existing errors were preserved. Start a new evaluation if hooks or transforms changed the inputs.',
@@ -1815,15 +1813,35 @@ function createRetrySourceCheck({ tests, defaultTest, scenarios }: EvaluationSto
   const rows = scenarios?.every((scenario) => typeof scenario !== 'string')
     ? scenarios.flatMap(({ config, tests }) => config.map(({ vars }) => ({ tests, vars })))
     : [];
-  return (index: number, scenarioIndex?: number) => {
+  return (saved: AtomicTestCase, planned: AtomicTestCase, single: boolean) => {
+    const { sourceTestIndex, scenarioIndex } = saved.metadata?.__promptfoo ?? {};
+    const target = planned.metadata?.__promptfoo;
+    if (
+      !single &&
+      (!Number.isInteger(sourceTestIndex) ||
+        sourceTestIndex !== target?.sourceTestIndex ||
+        scenarioIndex !== target?.scenarioIndex)
+    ) {
+      return false;
+    }
     const row = scenarioIndex === undefined ? { tests, vars: undefined } : rows[scenarioIndex];
-    const test = Array.isArray(row?.tests) && row.tests[index];
+    const test = Array.isArray(row?.tests) && row.tests[single ? 0 : sourceTestIndex];
     if (!test || typeof test === 'string' || 'path' in test || typeof defaultTest === 'string') {
       return false;
     }
-    return !Object.values({ ...defaultTest?.vars, ...row.vars, ...test.vars }).some(
-      (v) => Array.isArray(v) || (typeof v === 'string' && v.startsWith('file://')),
-    );
+    const vars = { ...defaultTest?.vars, ...row.vars, ...test.vars };
+    return Object.entries(vars).every(([key, value]) => {
+      if (!canExpandVariable(value)) {
+        return true;
+      }
+      // Expansion may have been disabled only after the original run.
+      const current = planned.vars?.[key];
+      return (
+        isVarExpansionDisabled(planned) &&
+        (!Array.isArray(value) || Array.isArray(current)) &&
+        isDeepStrictEqual(saved.vars?.[key], current)
+      );
+    });
   };
 }
 

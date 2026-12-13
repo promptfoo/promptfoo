@@ -1083,10 +1083,18 @@ export function buildScenarioTests(
   });
 }
 
+export function isVarExpansionDisabled(test: AtomicTestCase) {
+  return getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION') || test.options?.disableVarExpansion;
+}
+
 export function getTestVarCombinations(test: AtomicTestCase) {
-  return getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION') || test.options?.disableVarExpansion
-    ? [test.vars]
-    : generateVarCombinations(test.vars || {});
+  return isVarExpansionDisabled(test) ? [test.vars] : generateVarCombinations(test.vars || {});
+}
+
+export function canExpandVariable(value: unknown) {
+  return Array.isArray(value)
+    ? typeof value[0] === 'string'
+    : typeof value === 'string' && value.startsWith('file://');
 }
 
 export function generateVarCombinations(
@@ -1098,7 +1106,8 @@ export function generateVarCombinations(
   for (const key of keys) {
     let values: Array<string | object> = [];
 
-    if (typeof vars[key] === 'string' && vars[key].startsWith('file://')) {
+    const expandable = canExpandVariable(vars[key]);
+    if (expandable && typeof vars[key] === 'string') {
       const filePath = vars[key].slice('file://'.length);
 
       // For glob patterns, we need to resolve the base directory and use relative patterns
@@ -1116,12 +1125,7 @@ export function generateVarCombinations(
         );
       }
     } else {
-      values = Array.isArray(vars[key]) ? vars[key] : [vars[key]];
-    }
-
-    // Check if it's an array but not a string array
-    if (Array.isArray(vars[key]) && typeof vars[key][0] !== 'string') {
-      values = [vars[key]];
+      values = expandable && Array.isArray(vars[key]) ? vars[key] : [vars[key]];
     }
 
     const newCombinations: Record<string, VarValue>[] = [];

@@ -354,6 +354,37 @@ it.each([false, true])(
   },
 );
 
+it.each([
+  { messages: [{ role: 'user', content: 'hi' }], disableVarExpansion: false },
+  { messages: ['first', 'second'], disableVarExpansion: true },
+])(
+  'retries generated values with one array input (%o)',
+  async ({ messages, disableVarExpansion }) => {
+    const input = { vars: { ...testCase.vars, messages } };
+    const record = await create({
+      tests: [input],
+      defaultTest: { options: { disableVarExpansion, transformVars: '({ nonce: context.uuid })' } },
+    });
+    await seed(record, ERROR, 0, 0, { vars: { ...input.vars, nonce: 'old' } });
+    await retryCommand(record.id, flags);
+    expect(await record.getResults()).toMatchObject([{ success: true, testCase: input }]);
+  },
+);
+
+it('does not retry a scalar result as a list when expansion is disabled later', async () => {
+  const record = await create({
+    tests: [{ vars: { name: ['World', 'Other'] } }],
+    defaultTest: { options: { transformVars: '({ nonce: context.uuid })' } },
+  });
+  const id = await seed(record, ERROR, 0, 0, {
+    vars: { name: 'World', nonce: 'old' },
+    metadata: { __promptfoo: { sourceTestIndex: 0 } },
+  });
+  vi.stubEnv('PROMPTFOO_DISABLE_VAR_EXPANSION', 'true');
+  await expect(retryCommand(record.id, flags)).rejects.toThrow(/planned test differs/);
+  expect(await getErrorResultIds(record.id)).toEqual([id]);
+});
+
 it.each([false, true])(
   'resolves generated scenario inputs within their own config row (expanded: %s)',
   async (expanded) => {
