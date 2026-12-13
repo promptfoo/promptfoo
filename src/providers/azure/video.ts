@@ -25,6 +25,7 @@ import {
   DEFAULT_POLL_INTERVAL_MS,
   formatVideoOutput,
   generateVideoCacheKey,
+  shouldUseVideoCache,
   storeCacheMapping,
 } from '../video';
 import {
@@ -346,7 +347,10 @@ export class AzureVideoProvider extends AzureGenericProvider {
     });
 
     // Check for cached video
-    const cachedVideoKey = (await checkVideoCache(cacheKey, PROVIDER_NAME))?.videoKey;
+    const useCache = shouldUseVideoCache(context);
+    const cachedVideoKey = useCache
+      ? (await checkVideoCache(cacheKey, PROVIDER_NAME))?.videoKey
+      : undefined;
     if (cachedVideoKey) {
       logger.info(`[${PROVIDER_NAME}] Cache hit for video: ${cacheKey}`);
 
@@ -434,7 +438,9 @@ export class AzureVideoProvider extends AzureGenericProvider {
     const cost = calculateAzureVideoCost(seconds, false);
 
     // Store cache mapping for future lookups
-    await storeCacheMapping(cacheKey, storageRef.key, undefined, undefined, PROVIDER_NAME);
+    if (useCache) {
+      await storeCacheMapping(cacheKey, storageRef.key, undefined, undefined, PROVIDER_NAME);
+    }
 
     // Build output
     const videoUrl = buildStorageRefUrl(storageRef.key);

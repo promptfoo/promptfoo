@@ -14,6 +14,7 @@ import {
   formatVideoOutput,
   generateVideoCacheKey,
   isVideoCacheReferenceUrlSafe,
+  shouldUseVideoCache,
   storeCacheMapping,
 } from '../video';
 import { OpenAiGenericProvider } from '.';
@@ -584,6 +585,7 @@ export class OpenAiVideoProvider extends OpenAiGenericProvider {
           'file_id' in config.input_reference,
       );
     const canCacheVideo =
+      shouldUseVideoCache(context) &&
       !hasSensitiveCacheValue(prompt) &&
       !hasSensitiveHeaderValue &&
       !hasSensitiveUrlPath &&

@@ -43,6 +43,24 @@ const complete = () =>
 const download = (content: string) => http.mockResolvedValueOnce(new Response(content));
 
 describe('Azure video generation', () => {
+  it('bypasses cache reads and writes when bustCache is set', async () => {
+    const video = provider();
+    for (const content of ['original', 'fresh']) {
+      create();
+      complete();
+      download(content);
+    }
+    const original = await video.callApi('Clouds');
+    const fresh = await video.callApi('Clouds', {
+      prompt: { raw: 'Clouds', label: 'Clouds' },
+      vars: {},
+      bustCache: true,
+    });
+    expect(fresh.cached).toBe(false);
+    expect(fresh.video?.url).not.toBe(original.video?.url);
+    expect(await video.callApi('Clouds')).toMatchObject({ cached: true, output: original.output });
+  });
+
   it('creates, polls, downloads, and replays the stored generation', async () => {
     vi.useFakeTimers();
     const firstPoll = createDeferred<void>();
