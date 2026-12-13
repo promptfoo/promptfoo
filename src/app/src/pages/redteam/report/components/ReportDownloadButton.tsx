@@ -14,8 +14,9 @@ import { useCustomPoliciesMap } from '@app/hooks/useCustomPoliciesMap';
 import { useTelemetry } from '@app/hooks/useTelemetry';
 import { downloadBlob } from '@app/utils/downloadBlob';
 import { displayNameOverrides } from '@promptfoo/redteam/constants';
+import { getStrategyIdFromTest } from '@promptfoo/redteam/riskScoring';
 import { stringify } from 'csv-stringify/browser/esm/sync';
-import { getPluginIdFromResult, getStrategyIdFromTest } from '../components/shared';
+import { getPluginIdFromResult } from './shared';
 import type { EvaluateResult, ResultsFile } from '@promptfoo/types';
 
 interface ReportDownloadButtonProps {
@@ -50,9 +51,7 @@ const ReportDownloadButton = ({ evalDescription, evalData }: ReportDownloadButto
         'Test ID': index + 1,
         Plugin: pluginDisplayName,
         'Plugin ID': pluginId ?? '',
-        // TODO: getStrategyIdFromTest expects TestWithMetadata but we're passing testCase directly
-        // biome-ignore lint/suspicious/noExplicitAny: Type mismatch between AtomicTestCase and TestWithMetadata
-        Strategy: getStrategyIdFromTest(result.testCase as any),
+        Strategy: getStrategyIdFromTest(result.testCase),
         Target: result.provider.label || result.provider.id || '',
         Prompt:
           result.vars.query?.toString() ||
