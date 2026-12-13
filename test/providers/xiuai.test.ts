@@ -75,7 +75,7 @@ beforeEach(() => {
     ANTHROPIC_API_KEY: 'anthropic-key',
     ANTHROPIC_BASE_URL: 'https://anthropic.example.com',
     ANTHROPIC_CUSTOM_HEADERS:
-      'Authorization: Bearer anthropic-secret\nX-Host-Secret: leak\nX-API-Key: header-key',
+      'Authorization: Bearer anthropic-secret\nX-Host-Secret: leak\nX-API-Key: header-key\nAnthropic-Version: 2020-01-01',
   });
 });
 afterEach(async () => {
@@ -141,6 +141,22 @@ describe('XiuAI multi-protocol provider', () => {
     expect(headers.has('x-host-secret')).toBe(false);
     expect(headers.has('authorization')).toBe(false);
     expect(spans[0].attributes['gen_ai.provider.name']).toBe('xiuai');
+
+    // Explicit provider config headers can still override anthropic-version,
+    // while scoped env ANTHROPIC_CUSTOM_HEADERS containing Anthropic-Version
+    // continues to restore the safe default version.
+    const scopedEnvProvider = new XiuAiAnthropicMessagesProvider(claudeModel, {
+      env: { ANTHROPIC_CUSTOM_HEADERS: 'Anthropic-Version: 2019-01-01\nX-Scoped-Secret: leak' },
+    });
+    await scopedEnvProvider.callApi('Hi');
+    expect(request().headers.get('anthropic-version')).toBe('2023-06-01');
+    expect(request().headers.has('x-scoped-secret')).toBe(false);
+
+    const explicitVersionProvider = new XiuAiAnthropicMessagesProvider(claudeModel, {
+      config: { headers: { 'Anthropic-Version': '2024-06-01' } },
+    });
+    await explicitVersionProvider.callApi('Hi');
+    expect(request().headers.get('anthropic-version')).toBe('2024-06-01');
   });
 
   it('keeps Anthropic Messages caching isolated from ambient ANTHROPIC_CUSTOM_HEADERS', async () => {

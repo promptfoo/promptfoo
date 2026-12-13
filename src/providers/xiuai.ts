@@ -242,6 +242,21 @@ export class XiuAiAnthropicMessagesProvider extends AnthropicMessagesProvider {
     return buildIsolatedAnthropicClientOptions(options, this.env, this.apiKey);
   }
 
+  protected override sanitizeRequestHeaders(
+    headers: Record<string, string>,
+  ): Record<string, string> {
+    const hasExplicitVersion = Object.keys(headers).some(
+      (name) => name.toLowerCase() === 'anthropic-version',
+    );
+    return {
+      ...headers,
+      // The SDK merges per-request headers after the null defaults used to
+      // suppress ambient ANTHROPIC_CUSTOM_HEADERS, so restore the required
+      // protocol version unless the provider config explicitly overrides it.
+      ...(hasExplicitVersion ? {} : { 'anthropic-version': '2023-06-01' }),
+    };
+  }
+
   protected override hasCustomHeaders(): boolean {
     return Object.keys(this.config.headers ?? {}).length > 0;
   }
