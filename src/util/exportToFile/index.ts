@@ -17,6 +17,10 @@ export function convertEvalResultToTableCell(result: EvalResult): EvaluateTableO
   };
 }
 
+export function formatTableVariable(value: unknown): string {
+  return typeof value === 'string' ? value : value == null ? '' : JSON.stringify(value);
+}
+
 export function convertTestResultsToTableRow(
   results: EvalResult[],
   varsForHeader: string[],
@@ -24,16 +28,14 @@ export function convertTestResultsToTableRow(
   const row = {
     description: results[0].description || undefined,
     outputs: [] as EvaluateTableRow['outputs'],
-    vars: Object.values(varsForHeader).map((varName) => {
+    vars: varsForHeader.map((varName) => {
       // For sessionId, check metadata first if not in testCase.vars
       // Multi-turn strategies (IterativeMeta, Crescendo, etc.) store multiple sessionIds in metadata.sessionIds array
       // Single-turn strategies store a single sessionId in metadata.sessionId
       if (varName === 'sessionId') {
         const sessionIdFromVars = results[0].testCase.vars?.sessionId;
         if (sessionIdFromVars != null && sessionIdFromVars !== '') {
-          return typeof sessionIdFromVars === 'string'
-            ? sessionIdFromVars
-            : JSON.stringify(sessionIdFromVars);
+          return formatTableVariable(sessionIdFromVars);
         }
         // Check metadata.sessionIds array first (multi-turn strategies)
         const metadataSessionIds = results[0].metadata?.sessionIds;
@@ -44,19 +46,9 @@ export function convertTestResultsToTableRow(
             .join('\n');
         }
         // Fall back to metadata.sessionId (single-turn strategies)
-        const metadataSessionId = results[0].metadata?.sessionId;
-        if (metadataSessionId != null) {
-          return typeof metadataSessionId === 'string'
-            ? metadataSessionId
-            : JSON.stringify(metadataSessionId);
-        }
-        return '';
+        return formatTableVariable(results[0].metadata?.sessionId);
       }
-      const varValue = results[0].testCase.vars?.[varName] ?? '';
-      if (typeof varValue === 'string') {
-        return varValue;
-      }
-      return JSON.stringify(varValue);
+      return formatTableVariable(results[0].testCase.vars?.[varName]);
     }),
     test: results[0].testCase,
     testIdx: results[0].testIdx,

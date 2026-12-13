@@ -370,7 +370,7 @@ it.each([
   },
 );
 
-it('leaves room for a missing first or last prompt and its metric columns in the file', async () => {
+it('leaves room for a missing first or last prompt and its metric columns in both exports', async () => {
   const record = await save(
     [
       { ...first, metrics: createPromptMetrics({ namedScoresCount: { one: 1, two: 1 } }) },
@@ -381,7 +381,9 @@ it('leaves room for a missing first or last prompt and its metric columns in the
       { testIdx: 1, promptIdx: 1, response: { output: 'right' }, namedScores: { three: 0.3 } },
     ],
   );
-  const [headers, left, right] = await file(record);
+  const [web, cli] = await bothExports(record);
+  expect(web).toEqual(cli);
+  const [headers, left, right] = cli;
   expect(headers).toEqual([
     ...columns('[echo] first', 'Metric: one', 'Metric: two'),
     ...columns('second', 'Metric: three'),
@@ -390,6 +392,44 @@ it('leaves room for a missing first or last prompt and its metric columns in the
   expect(left.slice(8)).toEqual(Array(7).fill(''));
   expect(right.slice(0, 8)).toEqual(Array(8).fill(''));
   expect(right.slice(8)).toEqual(['right', 'PASS', '1.00', '{"three":0.3}', '0.30', '', '']);
+});
+
+it('keeps later comparisons in their own columns when a middle row is missing', async () => {
+  const main = await save([first, second], [{ response: { output: 'main' } }]);
+  const middle = await save([first], [{ testIdx: 1, response: { output: 'unmatched' } }]);
+  const last = await save([first], [{ response: { output: 'last' } }]);
+  const comparisonEvalIds = [middle.id, last.id];
+  const csv = await table(main.id).query({ comparisonEvalIds, format: 'csv' }).expect(200);
+  expect(rows(csv.text)[1]).toEqual([...passed('main'), ...Array(12).fill(''), ...passed('last')]);
+  const json = await table(main.id).query({ comparisonEvalIds, format: 'json' }).expect(200);
+  expect(json.body.body[0].outputs).toMatchObject([{ text: 'main' }, null, null, { text: 'last' }]);
+});
+
+it('preserves structured variables in both exports', async () => {
+  const input = { cities: ['Boston', 'Seattle'] };
+  const record = await save([first], [{ testCase: { vars: { input } } }], ['input']);
+  for (const [, row] of await bothExports(record)) {
+    expect(row[0]).toBe(JSON.stringify(input));
+  }
+});
+
+it('writes the CSV header as soon as descriptions and metric columns are known', async () => {
+  const record = await save(
+    [first],
+    [{ testCase: { description: 'first row' } }, { testIdx: 150, response: { output: 'last' } }],
+  );
+  const batches = record.fetchResultsBatched.bind(record);
+  let read = 0;
+  record.fetchResultsBatched = async function* () {
+    for await (const batch of batches()) {
+      read++;
+      yield batch;
+    }
+  };
+  const write = vi.fn();
+  await streamEvalCsv(record, { write });
+  expect(read).toBe(3);
+  expect(write).toHaveBeenLastCalledWith(expect.stringContaining('last'));
 });
 
 it('downloads the corresponding comparison row for a search that only matches the primary output', async () => {
