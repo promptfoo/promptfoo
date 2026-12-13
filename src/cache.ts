@@ -746,9 +746,11 @@ function deserializeFetchResponse<T>(
 export class FetchResponseError extends Error {
   readonly status: number;
   readonly cfRay: string | null;
+  readonly cause?: unknown;
 
-  constructor(response: Response, message: string, options?: ErrorOptions) {
-    super(message, options);
+  constructor(response: Response, message: string, cause?: unknown) {
+    super(message);
+    this.cause = cause;
     this.status = response.status;
     this.cfRay = response.headers.get('cf-ray');
   }
@@ -811,7 +813,7 @@ async function fetchAndReadBody(
         `Error reading response body from ${sanitizeUrlForLogging(getRequestUrlString(url))}: ${
           (err as Error).message
         }. HTTP ${resp.status} ${resp.statusText}`,
-        { cause: err },
+        err,
       );
     }
   }
