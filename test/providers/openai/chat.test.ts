@@ -1244,7 +1244,22 @@ describe('Chat function callbacks', () => {
     );
     const result = await run();
     expect(result).toMatchObject({ output: 'inline report\n1 invoice', tokenUsage: freshUsage });
-    expect(result.metadata?.toolCalls).toBeUndefined();
+    expect(result.metadata?.toolCalls).toEqual([
+      {
+        id: 'call-1',
+        name: 'inline',
+        input: { path: 'report' },
+        output: 'inline report',
+        is_error: false,
+      },
+      {
+        id: 'call-2',
+        name: 'read',
+        input: { path: 'invoice' },
+        output: '1 invoice',
+        is_error: false,
+      },
+    ]);
     expect((await run([toolCall()])).output).toBe('2 report');
   });
 
@@ -1311,7 +1326,25 @@ describe('Chat function callbacks', () => {
     reply(answer({ function_call }));
     const result = await chat({ functionToolCallbacks: { read } }).callApi('Ready?');
     expect(read).toHaveBeenCalledWith('{"path":"report"}');
+    expect(result.metadata?.toolCalls).toMatchObject([
+      {
+        name: 'read',
+        input: { path: 'report' },
+        output: expect.stringContaining('Read failed'),
+        is_error: true,
+      },
+    ]);
     expect(result.output).toEqual(function_call);
     expect(result.tokenUsage).toEqual(freshUsage);
   });
+});
+
+it.each(['plain', 'null'])('preserves non-object callback input %s', async (args) => {
+  const read = vi.fn().mockResolvedValue('ok');
+  reply(answer({ tool_calls: [toolCall('read', args)] }));
+  const result = await chat({ functionToolCallbacks: { read } }).callApi('Ready?');
+  expect(read.mock.calls[0][0]).toBe(args);
+  expect(result.metadata?.toolCalls).toMatchObject([
+    { input: args, output: 'ok', is_error: false },
+  ]);
 });
