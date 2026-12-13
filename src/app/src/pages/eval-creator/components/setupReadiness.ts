@@ -1,5 +1,5 @@
+import { isRecord } from '@app/utils/isRecord';
 import { isProviderOptionKey } from '@promptfoo/validators/providers';
-import { isRecord } from './assertionValueValidation';
 import type { ProviderOptions, UnifiedConfig } from '@promptfoo/types';
 
 function hasText(value: unknown): value is string {
