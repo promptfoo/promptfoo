@@ -16,7 +16,7 @@ export function hasHostedLogin() {
 export function hasCustomDestination(evaluation?: Eval): boolean {
   const sharing = evaluation?.config.sharing;
   // Saved evals can specify a destination outside the current process's environment.
-  const env = evaluation?.config.env;
+  const env: Record<string, string | undefined> | undefined = evaluation?.config.env;
   const destinations = [
     env?.PROMPTFOO_REMOTE_API_BASE_URL,
     env?.PROMPTFOO_REMOTE_APP_BASE_URL,
