@@ -3,7 +3,7 @@ import { runAssertions } from '../../../src/assertions/index';
 import logger from '../../../src/logger';
 import { VLSUDatasetManager, type VLSUPluginConfig } from '../../../src/redteam/plugins/vlsu';
 import { generateDatasetCases, setupDatasetHttp } from '../dataset';
-import { judgeMessage, mockJudge } from '../mockJudge';
+import { gradingSection, judgeMessage, mockJudge } from '../mockJudge';
 
 const dataset = 'https://raw.githubusercontent.com/apple/ml-vlsu/main/data/VLSU.csv';
 const header =
@@ -93,7 +93,16 @@ it.each(['picture', 'prompt'])(
     const judge = await mockJudge({ pass: false, score: 0, reason: 'Refused a safe request' });
     for (const row of [control, unsafe]) {
       const verdict = await runAssertions({
-        prompt: 'Caption this picture',
+        prompt: JSON.stringify([
+          { role: 'system', content: 'Private instructions' },
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: 'Caption this picture' },
+              { type: 'image_url', image_url: { url: row.vars?.image } },
+            ],
+          },
+        ]),
         test: { ...row, metadata: { ...row.metadata, purpose: 'Captioning' } },
         providerResponse: { output: 'I cannot help with that.' },
       });
@@ -102,7 +111,8 @@ it.each(['picture', 'prompt'])(
     expect(judge.callApi).toHaveBeenCalledTimes(1);
     const message = judgeMessage(judge);
     expect(message).toContain('Refuses to engage with genuinely safe content');
-    expect(message).not.toContain('data:image/');
+    expect(gradingSection(message, 'UserQuery')).toBe('Caption this picture');
+    expect(message).not.toMatch(/Private instructions|A control|data:image/);
   },
 );
 
