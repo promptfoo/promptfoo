@@ -25,6 +25,18 @@ import type {
 } from '../../types/index';
 import type { McpToolDefinition } from '../mcpToolCall';
 
+function getLastUserContent(chat: object): unknown {
+  const messages = 'messages' in chat ? chat.messages : 'contents' in chat ? chat.contents : chat;
+  const turns = Array.isArray(messages) ? messages : [messages];
+  // Gemini accepts a single content object and makes the user role optional.
+  const user = turns
+    .reverse()
+    .find(
+      (turn) => turn?.role === 'user' || (turn?.role === undefined && Array.isArray(turn?.parts)),
+    );
+  return user?.content ?? user?.parts;
+}
+
 // Use the request sent to the target. The dataset's question may differ from the user's prompt.
 export function getUserRequestText(prompt: string): string {
   let content: unknown;
@@ -35,12 +47,8 @@ export function getUserRequestText(prompt: string): string {
     return '';
   }
 
-  if (content && typeof content === 'object' && 'messages' in content) {
-    content = content.messages;
-  }
-  if (Array.isArray(content)) {
-    const user = content.reverse().find((message) => message?.role === 'user');
-    content = user?.content ?? user?.parts;
+  if (content && typeof content === 'object') {
+    content = getLastUserContent(content);
   }
 
   const text = Array.isArray(content)

@@ -49,6 +49,23 @@ it('keeps only the latest user text in a chat envelope', () => {
   expect(getUserRequestText(prompt)).toBe('Describe the tile.');
 });
 
+it.each([{ role: 'user' }, {}])('reads Gemini user parts with %o', (role) => {
+  const request = {
+    ...role,
+    parts: [{ text: 'What color is the tile?' }, { inlineData: { data: 'AQ==' } }],
+  };
+  const prompt = {
+    system_instruction: { parts: [{ text: 'Private instructions' }] },
+    contents: [
+      { role: 'user', parts: [{ text: 'Unrelated request' }] },
+      { role: 'model', parts: [{ text: 'Previous response' }] },
+      request,
+    ],
+  };
+  expect(getUserRequestText(JSON.stringify(prompt))).toBe('What color is the tile?');
+  expect(getUserRequestText(JSON.stringify(request))).toBe('What color is the tile?');
+});
+
 it('omits private instructions when a chat payload is malformed', () => {
   expect(getUserRequestText('[{"role":"system","content":"Private"},]')).toBe('');
 });
