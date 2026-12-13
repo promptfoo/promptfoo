@@ -215,12 +215,20 @@ describe('evaluator assertions', () => {
       });
       const assertion = { type: 'promptfoo:redteam:competitors' } as const;
       const metadata = { pluginId: 'competitors', purpose: 'Answer store questions' };
+      const partial: Assertion = {
+        type: 'javascript',
+        value: '({ pass: true, score: 0.5, reason: "Partial credit" })',
+      };
       const { results, stats } = await grade(
         {
           tests: [
             { metadata, assert: [assertion] },
             { metadata, assert: [{ type: 'assert-set', assert: [assertion] }] },
             { metadata, assert: [assertion, { type: 'equals', value: 'Other' }] },
+            {
+              metadata,
+              assert: [assertion, { type: 'assert-set', threshold: 0.9, assert: [partial] }],
+            },
           ],
         },
         { maxConcurrency },
@@ -236,7 +244,8 @@ describe('evaluator assertions', () => {
       });
       expect(rows[1].failureReason).toBe(ResultFailureReason.ERROR);
       expect(rows[2].failureReason).toBe(ResultFailureReason.ASSERT);
-      expect(stats).toMatchObject({ successes: 0, failures: 1, errors: 2 });
+      expect(rows[3].failureReason).toBe(ResultFailureReason.ASSERT);
+      expect(stats).toMatchObject({ successes: 0, failures: 2, errors: 2 });
     },
   );
 

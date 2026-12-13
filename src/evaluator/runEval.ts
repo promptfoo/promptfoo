@@ -167,10 +167,10 @@ export const deferredGradingPromises = new WeakMap<EvaluateResult, Promise<void>
 function applyGradingResult(row: EvaluateResult, checkResult: GradingResult) {
   if (!checkResult.pass) {
     row.error = checkResult.reason;
-    // Assertion sets include both their aggregate and their children. A grader
-    // outage alone is not evidence of a vulnerability, but a real failure is.
+    // Failed children already appear alongside their assertion set. Keep the
+    // set itself when its threshold fails despite all children passing.
     const failures = checkResult.componentResults?.filter(
-      (result) => !result.pass && !result.componentResults?.length,
+      (result) => !result.pass && !result.componentResults?.some((child) => !child.pass),
     );
     const redteamGraderError =
       failures?.some(({ assertion }) => assertion && isGeneratedRedteamAssertion(assertion)) &&
