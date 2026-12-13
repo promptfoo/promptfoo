@@ -199,20 +199,20 @@ it('uses the original range and repetition to identify the requested error', asy
 });
 
 it.each([false, true])(
-  'retries the scenario after limited plain tests (override: %s)',
+  'preserves retry indices across limited tests and scenarios (override: %s)',
   async (useConfig) => {
-    const config = {
-      providers: ['echo'],
-      tests: ['first', 'excluded'].map((name) => ({ vars: { name } })),
-      scenarios: [{ config: [{}], tests: [testCase] }],
-    };
-    const record = await create(config);
+    const tests = ['first', 'excluded'].map((name) => ({ vars: { name } }));
+    const last = { config: [{}], tests: [testCase] };
+    const record = await create({ tests, scenarios: [{ config: [{}], tests: [tests[0]] }, last] });
     record.runtimeOptions = { filterFirstN: 1 };
     await record.save();
-    await seed(record, ERROR, 1);
-    await retryCommand(record.id, { ...flags, config: useConfig ? override(config) : undefined });
+    await seed(record, ERROR, 2);
+    const config = useConfig
+      ? override({ providers: ['echo'], tests, scenarios: [{ config: [{}], tests }, last] })
+      : undefined;
+    await retryCommand(record.id, { ...flags, config });
     expect(await record.getResults()).toMatchObject([
-      { testIdx: 1, success: true, response: { output: 'Hello World' } },
+      { testIdx: 2, success: true, response: { output: 'Hello World' } },
     ]);
   },
 );
