@@ -8,6 +8,7 @@ import {
   makeDefaultPolicyName,
   makeInlinePolicyId,
 } from '@promptfoo/redteam/plugins/policy/utils';
+import { z } from 'zod';
 import { create } from 'zustand';
 import { persist, subscribeWithSelector } from 'zustand/middleware';
 import logger from '../../../../../logger';
@@ -179,45 +180,34 @@ interface ColumnState {
   columnVisibility: VisibilityState;
 }
 
-export type ResultsFilterType =
-  | 'metric'
-  | 'metadata'
-  | 'plugin'
-  | 'strategy'
-  | 'severity'
-  | 'policy';
+export const resultsFilterSchema = z.object({
+  type: z.enum(['metric', 'metadata', 'plugin', 'strategy', 'severity', 'policy']),
+  operator: z.enum([
+    'equals',
+    'not_equals',
+    'contains',
+    'not_contains',
+    'exists',
+    'is_defined',
+    'eq',
+    'neq',
+    'gt',
+    'gte',
+    'lt',
+    'lte',
+  ]),
+  value: z.union([z.string(), z.number()]).transform(String).default(''),
+  logicOperator: z.enum(['and', 'or']).optional(),
+  field: z.string().optional(),
+});
 
-export type ResultsFilterOperator =
-  | 'equals'
-  | 'not_equals'
-  | 'contains'
-  | 'not_contains'
-  | 'exists'
-  | 'is_defined'
-  | 'eq'
-  | 'neq'
-  | 'gt'
-  | 'gte'
-  | 'lt'
-  | 'lte';
+type FilterInput = z.infer<typeof resultsFilterSchema>;
+export type ResultsFilterType = FilterInput['type'];
+export type ResultsFilterOperator = FilterInput['operator'];
 
-export type ResultsFilter = {
-  /**
-   * A unique identifier for the filter.
-   */
+export type ResultsFilter = FilterInput & {
   id: string;
-  type: ResultsFilterType;
-  value: string;
-  operator: ResultsFilterOperator;
   logicOperator: 'and' | 'or';
-  /**
-   * For metadata filters, this is the field name in the metadata object.
-   * For metric filters, this is the metric key name.
-   */
-  field?: string;
-  /**
-   * The order in which this filter was added (for maintaining consistent ordering)
-   */
   sortIndex: number;
 };
 
@@ -269,13 +259,7 @@ interface TableState {
 
   shouldHighlightSearchText: boolean;
 
-  addFilter: (filter: {
-    type: ResultsFilterType;
-    operator: ResultsFilter['operator'];
-    value: string;
-    logicOperator?: ResultsFilter['logicOperator'];
-    field?: string;
-  }) => void;
+  addFilter: (filter: FilterInput) => void;
 
   removeFilter: (id: ResultsFilter['id']) => void;
   resetFilters: () => void;
@@ -475,7 +459,12 @@ function requestMetadata(evalId: string, signal: AbortSignal, key?: string) {
 export const useTableStore = create<TableState>()(
   subscribeWithSelector((set, get) => ({
     evalId: null,
-    setEvalId: (evalId: string) => set(() => ({ evalId, filteredMetrics: null })),
+    setEvalId: (evalId) =>
+      set((state) => ({
+        evalId,
+        filteredMetrics: null,
+        activeEvalQuery: state.evalId === evalId ? state.activeEvalQuery : null,
+      })),
 
     author: null,
     setAuthor: (author: string | null) => set(() => ({ author })),
