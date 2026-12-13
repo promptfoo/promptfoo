@@ -1,4 +1,3 @@
-import { createDeferred } from '../util/deferred';
 export function createAbortError(message: string): Error {
   const error = new Error(message);
   error.name = 'AbortError';
@@ -27,7 +26,10 @@ export class AgenticRunQueue extends Map<string, Promise<void>> {
     }
 
     const previousRun = this.get(queueKey) ?? Promise.resolve();
-    const { promise: currentRun, resolve: releaseCurrentRun } = createDeferred<void>();
+    let releaseCurrentRun: () => void = () => {};
+    const currentRun = new Promise<void>((resolve) => {
+      releaseCurrentRun = resolve;
+    });
     const queuedRun = previousRun.catch(() => undefined).then(() => currentRun);
     this.set(queueKey, queuedRun);
     void queuedRun.finally(() => {
