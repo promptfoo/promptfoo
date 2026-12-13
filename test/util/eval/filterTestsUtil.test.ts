@@ -190,10 +190,17 @@ it.each([
       scenarios: [
         {
           config: ids.map((conversationId) => ({
-            vars: { lang: 'fr' },
+            vars: { lang: 'r' },
             metadata: { conversationId },
           })),
-          tests: [{ description: 'current', vars: { input: ['other', 'shared'] } }, passed],
+          tests: [
+            {
+              description: 'current',
+              vars: { input: ['other', 'shared'] },
+              options: { transformVars: '({ lang: "f" + vars.lang })' },
+            },
+            passed,
+          ],
         },
       ],
     },

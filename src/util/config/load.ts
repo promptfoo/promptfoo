@@ -12,6 +12,11 @@ import { validateAssertions } from '../../assertions/validateAssertions';
 import cliState from '../../cliState';
 import { getEnvBool, isCI, isTemplateProcessEnvDisabled } from '../../envars';
 import { clearCjsModuleCache, ensureTypescriptLoader, importModule } from '../../esm';
+import {
+  applyInputTransform,
+  buildScenarioTests,
+  getTestVarCombinations,
+} from '../../evaluatorHelpers';
 import logger from '../../logger';
 import { readPrompts } from '../../prompts/index';
 import { loadApiProviders, resolveProviderConfigs } from '../../providers/index';
@@ -1034,7 +1039,6 @@ async function selectScenarioTests(
   filters: FilterOptions,
   selection: ConfigOptions['scenarioSelection'],
 ) {
-  const { buildScenarioTests, getTestVarCombinations } = await import('../../evaluator/engine');
   const scenarios: Scenario[] = [];
   const { metadata, vars, options } = suite.defaultTest;
   const defaults = {
@@ -1045,6 +1049,13 @@ async function selectScenarioTests(
   for (const scenario of suite.scenarios) {
     for (const data of scenario.config) {
       for (const test of buildScenarioTests(scenario, data, scenarios.length, defaults)) {
+        // Match the variables seen by the provider. Persist that snapshot so a
+        // non-idempotent transform is never applied again on execution or retry.
+        await applyInputTransform(test, options?.transformVars);
+        const internal = test.metadata?.__promptfoo;
+        if (internal) {
+          internal.varsTransformed = true;
+        }
         for (const vars of getTestVarCombinations(test)) {
           suite.tests.push({ ...test, vars });
         }
