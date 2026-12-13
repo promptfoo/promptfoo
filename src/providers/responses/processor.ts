@@ -20,6 +20,10 @@ interface ProcessedItem {
   hasCallbackOutput?: boolean;
 }
 
+// Keep possible JSON and legacy letter grades, even when the assistant omits its phase.
+// Only the matcher can decide whether these conflict with a callback result.
+const GRADE_MARKER = /\{|\b[a-e]\)/i;
+
 // Evaluations written for Chat inspect the nested payload and replay the
 // call ID as tool_call_id on the next turn.
 function asChatToolCall(item: ResponseOutputItem): ChatCompletionMessageToolCall | undefined {
@@ -293,7 +297,12 @@ export class ResponsesProcessor {
           chunks.length = retainedChunks;
         }
         chunks.push(processed.content);
-        if (processed.hasCallbackOutput || item.phase === 'final_answer') {
+        if (
+          context.isGrading &&
+          (processed.hasCallbackOutput ||
+            item.phase === 'final_answer' ||
+            GRADE_MARKER.test(processed.content))
+        ) {
           retainedChunks = chunks.length;
         }
       }
@@ -491,6 +500,9 @@ export class ResponsesProcessor {
         if (context.isGrading) {
           const result = await this.processFunctionCall(contentItem, context, status);
           if (result.content && !context.multiAgent) {
+            if (GRADE_MARKER.test(content)) {
+              callbackOutputs.push(content);
+            }
             content = '';
             callbackOutputs.push(result.content);
           }

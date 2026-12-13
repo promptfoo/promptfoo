@@ -42,14 +42,23 @@ describe('Responses callbacks', () => {
     );
   });
 
-  it('keeps an explicit final answer in conflict with a callback', async () => {
-    const lookup = async () => '{"pass":true}';
-    const answer = { ...createResponseMessage('{"pass":false}'), phase: 'final_answer' };
-    reply({ output: [answer, call] });
-    const grader = responses({ functionToolCallbacks: { lookup } });
-    expect((await grader.callApi('Weather?', grading)).output).toBe(
-      '{"pass":false}\n{"pass":true}',
-    );
+  it.each([
+    ['{"pass":false}', '{"pass":true}'],
+    ['{"pass":true}', '{"pass":false}'],
+    ['(D) Contradiction', '(A) Agreement'],
+  ])('keeps %s alongside a conflicting callback result', async (assistant, verdict) => {
+    const message = createResponseMessage(assistant);
+    const grader = responses({ functionToolCallbacks: { lookup: async () => verdict } });
+    for (const output of [
+      [message, call],
+      [{ ...message, phase: 'final_answer' }, call],
+      [{ ...message, content: [...message.content, call] }],
+    ]) {
+      reply({ output });
+      expect((await grader.callApi('Weather?', grading)).output).toBe(
+        [assistant, verdict].join('\n'),
+      );
+    }
   });
 
   it('does not replace a grade with a status update or failed call', async () => {
