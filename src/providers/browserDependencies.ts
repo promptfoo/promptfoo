@@ -26,7 +26,14 @@ function installationGuidance(command: string): string {
       'Keep vendor/, .npmrc and the lockfile with your project. ' +
       'Use ordinary npm update, not targeted npm update rimraf, with npm 11.21.3. ' +
       'If an existing 2.4.1 lock retained registry rimraf, apply the setup then run ordinary npm update. ' +
-      'For pnpm, keep the user-preferences > user-data-dir 2.3.3 override.'
+      'For pnpm, install Promptfoo with pnpm add promptfoo and run the same setup.cjs copier first. ' +
+      'Use the copied vendor files with two pnpm-workspace.yaml overrides: ' +
+      '"puppeteer-extra-plugin-user-preferences@2.4.1>puppeteer-extra-plugin-user-data-dir": "2.4.1" and ' +
+      '"puppeteer-extra-plugin-user-data-dir@2.4.1>rimraf": "file:./vendor/rimraf-compat". ' +
+      'Then run pnpm add "playwright@^1.63.0" "playwright-extra@^4.3.6" "puppeteer-extra-plugin-stealth@^2.11.2" ' +
+      'and pnpm exec playwright install chromium. ' +
+      'Existing projects with those peers declared can regenerate with pnpm install --no-frozen-lockfile. ' +
+      'Keep pnpm-workspace.yaml and pnpm-lock.yaml with the maintained vendor files.'
     );
   }
   return (

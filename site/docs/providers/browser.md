@@ -49,7 +49,20 @@ Run the local CLI with `npx promptfoo`. Keep `vendor/rimraf-compat`, `.npmrc`, `
 
 Existing projects using the 2.3.3 override can keep it while installing Promptfoo and copying the files, then apply the nested rule above and run `npm install`. If an existing unprotected 2.4.1 lock retains registry rimraf after setup, use ordinary `npm update` to refresh that graph; do not delete the lockfile. With npm 11.21.3, targeted `npm update rimraf` misresolves the local path, so use ordinary `npm update` for maintenance. The copier refuses conflicting or extra files; review an updated shipped copy before replacing a maintained vendor copy.
 
-For pnpm, continue using `'puppeteer-extra-plugin-user-preferences@2.4.1>puppeteer-extra-plugin-user-data-dir': '2.3.3'` in your project's `pnpm-workspace.yaml`. The npm recipe above does not change that pnpm rule.
+For pnpm 11+, install Promptfoo with `pnpm add promptfoo`, then run the same `setup.cjs --project .` command above. Add both scoped entries to your project's `pnpm-workspace.yaml`, preserving its other overrides, release-age rules and build-script policy:
+
+```yaml
+overrides:
+  'puppeteer-extra-plugin-user-preferences@2.4.1>puppeteer-extra-plugin-user-data-dir': '2.4.1'
+  'puppeteer-extra-plugin-user-data-dir@2.4.1>rimraf': 'file:./vendor/rimraf-compat'
+```
+
+```bash
+pnpm add "playwright@^1.63.0" "playwright-extra@^4.3.6" "puppeteer-extra-plugin-stealth@^2.11.2"
+pnpm exec playwright install chromium
+```
+
+Keep the copied vendor files, `pnpm-workspace.yaml`, project `.npmrc`, manifest and `pnpm-lock.yaml` together; a fresh `pnpm install --frozen-lockfile` uses these maintained inputs. Existing pnpm projects can keep the 2.3.3 rule while installing Promptfoo and copying its files, then apply both rules and run `pnpm install --no-frozen-lockfile`. Promptfoo's published overrides do not configure consumers. The npm `install-links` setting and targeted `npm update` workaround above are separate from these pnpm commands.
 
 Playwright 1.63 and later no longer support Ubuntu 20.04. Check [Playwright's system requirements](https://playwright.dev/docs/intro#system-requirements) before installing the browser on Linux.
 
