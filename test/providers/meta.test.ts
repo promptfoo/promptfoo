@@ -11,6 +11,7 @@ import logger from '../../src/logger';
 import { loadApiProvider } from '../../src/providers';
 import * as oauth from '../../src/providers/anthropic/claudeCodeAuth';
 import { MCPClient } from '../../src/providers/mcp/client';
+import { calculateMetaCost } from '../../src/providers/meta';
 import { filterProviders } from '../../src/util/eval/filterProviders';
 import {
   createChatCompletion,
@@ -25,6 +26,7 @@ const request = () => http.mock.lastCall![0];
 const load = (path: string, config: Record<string, unknown> = {}) =>
   loadApiProvider(path, { options: { config } });
 const model = 'muse-spark-1.1';
+const ember = 'muse-ember-1.1';
 const newer = 'muse-spark-1.3';
 const contributor = 'muse-spark-1.3-contributor';
 const root = 'https://api.meta.ai/v1';
@@ -230,6 +232,11 @@ describe.each([
     );
   });
 
+  it('prices Ember 1.1 including cache reads on the selected endpoint', async () => {
+    const { result } = await send('meta:' + mode + ':' + ember);
+    expect(result.cost).toBeCloseTo(0.0002178, 12);
+  });
+
   it('prices Muse 1.3 on a proxy and redacts its explicit key when serialized', async () => {
     const { provider, body, result } = await send('meta:' + mode + ':' + newer, {
       apiBaseUrl: mode === 'messages' ? 'https://meta-proxy.example' : proxy,
@@ -325,6 +332,7 @@ describe.each([
 
   it.each([
     [{ reasoning_effort: 'none', passthrough: { model: newer } }, /reasoning_effort 'none'/],
+    [{ reasoning_effort: 'max', passthrough: { model: contributor } }, /reasoning_effort 'max'/],
     [{ stop: ['\n'] }, /stop/],
     [{ stream: true }, /streaming is not supported/],
     [{ logit_bias: { '50256': -100 } }, /logit_bias/],
@@ -337,6 +345,15 @@ describe.each([
     const provider = await load(path, config);
     await expect(provider.callApi('hi')).rejects.toThrow(error);
     expect(http).not.toHaveBeenCalled();
+  });
+
+  it('checks max effort against the dispatched model after an override', async () => {
+    const { body, result } = await send(path, {
+      reasoning_effort: 'max',
+      passthrough: { model: ember },
+    });
+    expect(mode === 'chat' ? body.reasoning_effort : body.reasoning.effort).toBe('max');
+    expect(result.cost).toBeCloseTo(0.0002178, 12);
   });
 
   it('keeps xhigh and explicit sampling for an unpriced model override', async () => {
@@ -440,6 +457,10 @@ it('rejects Responses logprobs includes before dispatch', async () => {
   const provider = await load('meta:', { include: ['message.output_text.logprobs'] });
   await expect(provider.callApi('hi')).rejects.toThrow(/logprobs/);
   expect(http).not.toHaveBeenCalled();
+});
+
+it('uses the same Ember 1.1 rates above 200K input tokens', () => {
+  expect(calculateMetaCost(ember, {}, 250_000, 1_000, 50_000)).toBeCloseTo(0.01445, 12);
 });
 
 it.each([{ input_tokens: 1000 }, { output_tokens: 500 }])(

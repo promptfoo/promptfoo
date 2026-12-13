@@ -50,9 +50,6 @@ MiniMax returns thinking in `reasoning_content`, which promptfoo prepends to the
 
 - Up to a 1M token context window (512K guaranteed minimum) and up to 128K output
 - Multimodal: supports text, image, and video input
-- Standard tier, up to 512K input tokens: $0.06/1M cached input, $0.30/1M uncached input, and $1.20/1M output
-- Standard tier, above 512K input tokens: $0.12/1M cached input, $0.60/1M uncached input, and $2.40/1M output
-- Priority admission costs 1.5 times the standard tier; see [pay-as-you-go pricing](https://platform.minimax.io/docs/guides/pricing-paygo)
 
 Check [MiniMax pricing](https://platform.minimax.io/docs/pricing/overview) for rates by model, context length, and service tier. Subscription Token Plans use separate billing.
 
@@ -66,7 +63,6 @@ Check [MiniMax pricing](https://platform.minimax.io/docs/pricing/overview) for r
 - 1,000,000 token context window
 - Multimodal: supports text, image, and video input
 - Always thinks: `thinking: { type: disabled }` and `reasoning_effort: none` return a 400 error. Lower `reasoning_effort` to reduce thinking tokens and latency.
-- Flat pricing: $0.015/1M cached input, $0.15/1M uncached input, and $0.60/1M output
 - Promptfoo omits `service_tier` for Flash, even when a prompt switches the model from M3.
 
 MiniMax has retired M2.5 and M2.7; see the [MiniMax model list](https://platform.minimax.io/docs/faq/models).
