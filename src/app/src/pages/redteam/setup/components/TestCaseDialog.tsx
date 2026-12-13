@@ -58,7 +58,6 @@ interface TestCaseDialogProps {
   isRunningTest?: boolean;
   onRegenerate: (newPluginId?: string) => void;
   onContinue: (additionalTurns: number) => void;
-  currentTurn: number;
   maxTurns: number;
   availablePlugins: string[];
   // Whether to allow changing the plugin (only on strategies page)

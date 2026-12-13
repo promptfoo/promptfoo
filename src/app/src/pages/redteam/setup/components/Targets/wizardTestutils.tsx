@@ -8,7 +8,7 @@ import { MemoryRouter } from 'react-router';
 import { vi } from 'vitest';
 import { useRedTeamConfig } from '../../hooks/useRedTeamConfig';
 import { useRedTeamTargetConfigValidation } from '../../hooks/useRedTeamTargetConfigValidation';
-import { useSetupState } from '../../hooks/useSetupState';
+import { markSetupAsSeen } from '../../hooks/useSetupState';
 import RedTeamSetupPage from '../../page';
 
 import type { Config } from '../../types';
@@ -18,7 +18,7 @@ export const recordEvent = vi.fn<typeof posthog.capture>();
 export function resetWizard() {
   useRedTeamConfig.setState(useRedTeamConfig.getInitialState());
   useRedTeamTargetConfigValidation.setState(useRedTeamTargetConfigValidation.getInitialState());
-  useSetupState.getState().markSetupAsSeen();
+  markSetupAsSeen();
   vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
 }
 

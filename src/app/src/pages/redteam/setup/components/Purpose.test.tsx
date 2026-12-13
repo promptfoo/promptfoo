@@ -36,6 +36,25 @@ async function details() {
   return user;
 }
 
+it('counts filled optional fields in their own section independently of the required purpose', async () => {
+  const user = await details();
+  const core = button(/Core Application Details/);
+  const business = button(/Business Context/);
+  await user.type(screen.getByPlaceholderText(/Healthcare, Financial Services/), '  ');
+  expect(core).toHaveTextContent('0%');
+  await user.paste('Retail');
+  expect(core).toHaveTextContent('33%');
+  await user.click(business);
+  await user.type(screen.getByPlaceholderText(/Epic Systems/), 'Acme');
+  expect(business).toHaveTextContent('100%');
+  expect(core).toHaveTextContent('33%');
+  expect(settings().config.applicationDefinition).toMatchObject({
+    industry: '  Retail',
+    competitors: 'Acme',
+  });
+  expect(next()).toBeDisabled();
+});
+
 it('requires a purpose only for application testing and keeps it through navigation', async () => {
   const user = await details();
   expect(next()).toBeDisabled();
