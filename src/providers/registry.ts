@@ -132,7 +132,7 @@ import { createXAIVoiceProvider } from './xai/voice';
 
 import type { LoadApiProviderContext } from '../types/index';
 import type { ApiProvider, ProviderOptions } from '../types/providers';
-import type { ProviderFactory, ProviderFamily } from './registryTypes';
+import type { ProviderFactory } from './registryTypes';
 
 const CODEX_CLI_PROVIDER_PATH = /^openai:(?:codex|codex-sdk|codex-app-server|codex-desktop)(?::|$)/;
 
@@ -345,7 +345,7 @@ function configuredProviderFactory(
   ) => ApiProvider,
 ): ProviderFactory {
   return {
-    test: (providerPath: string) => providerPath.startsWith(prefix),
+    test: (providerPath) => providerPath.startsWith(prefix),
     create: async (providerPath, providerOptions, context) =>
       getCreateProvider()(providerPath, { config: providerOptions, env: context.env }),
   };
@@ -426,12 +426,8 @@ function getEffectiveOpenAiApiModel(
 
 export const providerMap: ProviderFactory[] = [
   {
-    test: (providerPath: string) => providerPath === 'a2a' || providerPath.startsWith('a2a:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      _context: LoadApiProviderContext,
-    ) => {
+    test: (providerPath) => providerPath === 'a2a' || providerPath.startsWith('a2a:'),
+    create: async (providerPath, providerOptions) => {
       return new A2AProvider(providerPath, providerOptions);
     },
   },
@@ -440,12 +436,8 @@ export const providerMap: ProviderFactory[] = [
   createScriptBasedProviderFactory('python', 'py', PythonProvider),
   createScriptBasedProviderFactory('ruby', 'rb', RubyProvider),
   {
-    test: (providerPath: string) => providerPath.startsWith('abliteration:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      context: LoadApiProviderContext,
-    ) => {
+    test: (providerPath) => providerPath.startsWith('abliteration:'),
+    create: async (providerPath, providerOptions, context) => {
       return createAbliterationProvider(providerPath, {
         providerOptions,
         env: context.env,
@@ -453,27 +445,19 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
-    test: (providerPath: string) => providerPath.startsWith('ai21:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      _context: LoadApiProviderContext,
-    ) => {
+    test: (providerPath) => providerPath.startsWith('ai21:'),
+    create: async (providerPath, providerOptions) => {
       const modelName = modelNameFromProviderPath(providerPath, 1);
       return new AI21ChatCompletionProvider(modelName, providerOptions);
     },
   },
   {
-    test: (providerPath: string) =>
+    test: (providerPath) =>
       providerPath.startsWith('alibaba:') ||
       providerPath.startsWith('alicloud:') ||
       providerPath.startsWith('aliyun:') ||
       providerPath.startsWith('dashscope:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      _context: LoadApiProviderContext,
-    ) => {
+    create: async (providerPath, providerOptions) => {
       const splits = providerPath.split(':');
       const modelType = splits[1];
       const modelName = splits.slice(2).join(':');
@@ -485,13 +469,8 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
-    test: (providerPath: string) =>
-      providerPath.startsWith('opencode:') || providerPath === 'opencode',
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      context: LoadApiProviderContext,
-    ) => {
+    test: (providerPath) => providerPath.startsWith('opencode:') || providerPath === 'opencode',
+    create: async (providerPath, providerOptions, context) => {
       const { OpenCodeSDKProvider } = await import('./opencode-sdk');
 
       // opencode:sdk or opencode - uses OpenCode's configured default model
@@ -505,13 +484,9 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
-    test: (providerPath: string) =>
+    test: (providerPath) =>
       providerPath === 'openinterpreter' || providerPath.startsWith('openinterpreter:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      context: LoadApiProviderContext,
-    ) => {
+    create: async (providerPath, providerOptions, context) => {
       const { OpenInterpreterProvider } = await import('./openinterpreter');
       const model = providerPath.split(':').slice(1).join(':');
 
@@ -524,26 +499,17 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
-    test: (providerPath: string) =>
-      providerPath.startsWith('openclaw:') || providerPath === 'openclaw',
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      context: LoadApiProviderContext,
-    ) => {
+    test: (providerPath) => providerPath.startsWith('openclaw:') || providerPath === 'openclaw',
+    create: async (providerPath, providerOptions, context) => {
       const { createOpenClawProvider } = await import('./openclaw');
       return createOpenClawProvider(providerPath, providerOptions, context.env);
     },
   },
   {
-    test: (providerPath: string) =>
+    test: (providerPath) =>
       providerPath.startsWith('anthropic:claude-agent-sdk') ||
       providerPath.startsWith('anthropic:claude-code'),
-    create: async (
-      _providerPath: string,
-      providerOptions: ProviderOptions,
-      _context: LoadApiProviderContext,
-    ) => {
+    create: async (_providerPath, providerOptions) => {
       const { ClaudeCodeSDKProvider } = await import('./claude-agent-sdk');
       return new ClaudeCodeSDKProvider({
         ...providerOptions,
@@ -551,12 +517,8 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
-    test: (providerPath: string) => providerPath.startsWith('anthropic:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      _context: LoadApiProviderContext,
-    ) => {
+    test: (providerPath) => providerPath.startsWith('anthropic:'),
+    create: async (providerPath, providerOptions) => {
       const splits = providerPath.split(':');
       const modelType = splits[1];
       const modelName = modelNameFromProviderPath(providerPath, 2);
@@ -607,13 +569,9 @@ export const providerMap: ProviderFactory[] = [
   },
   configuredProviderFactory('atlascloud:', () => createAtlasCloudProvider),
   {
-    test: (providerPath: string) =>
+    test: (providerPath) =>
       providerPath.startsWith('azure:') || providerPath.startsWith('azureopenai:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      _context: LoadApiProviderContext,
-    ) => {
+    create: async (providerPath, providerOptions) => {
       const splits = providerPath.split(':');
       const modelType = splits[1];
       const deploymentName = modelNameFromProviderPath(providerPath, 2);
@@ -721,7 +679,7 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
-    test: (providerPath: string) => providerPath.startsWith('bam:'),
+    test: (providerPath) => providerPath.startsWith('bam:'),
     create: async () => {
       throw new Error(
         'IBM BAM provider has been deprecated. The service was sunset in March 2025. Please use the WatsonX provider instead. See https://promptfoo.dev/docs/providers/watsonx for migration instructions.',
@@ -729,12 +687,8 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
-    test: (providerPath: string) => providerPath.startsWith('cloudera:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      _context: LoadApiProviderContext,
-    ) => {
+    test: (providerPath) => providerPath.startsWith('cloudera:'),
+    create: async (providerPath, providerOptions) => {
       const modelName = providerPath.split(':')[1];
       return new ClouderaAiChatCompletionProvider(modelName, {
         ...providerOptions,
@@ -743,12 +697,8 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
-    test: (providerPath: string) => providerPath.startsWith('cloudflare-ai:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      context: LoadApiProviderContext,
-    ) => {
+    test: (providerPath) => providerPath.startsWith('cloudflare-ai:'),
+    create: async (providerPath, providerOptions, context) => {
       const { createCloudflareAiProvider } = await import('./cloudflare-ai');
       return createCloudflareAiProvider(providerPath, {
         ...providerOptions,
@@ -757,12 +707,8 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
-    test: (providerPath: string) => providerPath.startsWith('cloudflare-gateway:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      context: LoadApiProviderContext,
-    ) => {
+    test: (providerPath) => providerPath.startsWith('cloudflare-gateway:'),
+    create: async (providerPath, providerOptions, context) => {
       const { createCloudflareGatewayProvider } = await import('./cloudflare-gateway');
       return createCloudflareGatewayProvider(providerPath, {
         ...providerOptions,
@@ -771,8 +717,8 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
-    test: (providerPath: string) => providerPath.startsWith('cohere:'),
-    create: async (providerPath: string, providerOptions: ProviderOptions) => {
+    test: (providerPath) => providerPath.startsWith('cohere:'),
+    create: async (providerPath, providerOptions) => {
       const splits = providerPath.split(':');
       const modelType = splits[1];
       const modelName = splits.slice(2).join(':');
@@ -797,12 +743,8 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
-    test: (providerPath: string) => providerPath.startsWith('databricks:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      _context: LoadApiProviderContext,
-    ) => {
+    test: (providerPath) => providerPath.startsWith('databricks:'),
+    create: async (providerPath, providerOptions) => {
       const splits = providerPath.split(':');
       const modelName = splits.slice(1).join(':');
       return new DatabricksMosaicAiChatCompletionProvider(modelName, {
@@ -812,12 +754,8 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
-    test: (providerPath: string) => providerPath.startsWith('mlflow-gateway:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      _context: LoadApiProviderContext,
-    ) => {
+    test: (providerPath) => providerPath.startsWith('mlflow-gateway:'),
+    create: async (providerPath, providerOptions) => {
       const splits = providerPath.split(':');
       const modelName = splits.slice(1).join(':');
       return new MlflowGatewayChatCompletionProvider(modelName, {
@@ -828,58 +766,29 @@ export const providerMap: ProviderFactory[] = [
   },
   configuredProviderFactory('deepseek:', () => createDeepSeekProvider),
   {
-    test: (providerPath: string) => providerPath === 'echo',
-    create: async (
-      _providerPath: string,
-      providerOptions: ProviderOptions,
-      _context: LoadApiProviderContext,
-    ) => {
+    test: (providerPath) => providerPath === 'echo',
+    create: async (_providerPath, providerOptions) => {
       return new EchoProvider(providerOptions);
     },
   },
   {
-    test: (providerPath: string) => providerPath.startsWith('elevenlabs:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      context: LoadApiProviderContext,
-    ) => {
-      const splits = providerPath.split(':');
-      const capability = splits[1]; // tts, stt, agents, history, isolation, alignment
-      const _additionalId = splits.length > 2 ? splits.slice(2).join(':') : undefined;
-
-      // Route to appropriate provider based on capability
+    test: (providerPath) => providerPath.startsWith('elevenlabs:'),
+    create: async (providerPath, providerOptions, context) => {
+      const capability = providerPath.split(':', 2)[1];
+      const getOptions = () => ({ ...providerOptions, env: context.env });
       switch (capability) {
         case 'tts':
-          return new ElevenLabsTTSProvider(providerPath, {
-            ...providerOptions,
-            env: context.env,
-          });
+          return new ElevenLabsTTSProvider(providerPath, getOptions());
         case 'stt':
-          return new ElevenLabsSTTProvider(providerPath, {
-            ...providerOptions,
-            env: context.env,
-          });
+          return new ElevenLabsSTTProvider(providerPath, getOptions());
         case 'agents':
-          return new ElevenLabsAgentsProvider(providerPath, {
-            ...providerOptions,
-            env: context.env,
-          });
+          return new ElevenLabsAgentsProvider(providerPath, getOptions());
         case 'history':
-          return new ElevenLabsHistoryProvider(providerPath, {
-            ...providerOptions,
-            env: context.env,
-          });
+          return new ElevenLabsHistoryProvider(providerPath, getOptions());
         case 'isolation':
-          return new ElevenLabsIsolationProvider(providerPath, {
-            ...providerOptions,
-            env: context.env,
-          });
+          return new ElevenLabsIsolationProvider(providerPath, getOptions());
         case 'alignment':
-          return new ElevenLabsAlignmentProvider(providerPath, {
-            ...providerOptions,
-            env: context.env,
-          });
+          return new ElevenLabsAlignmentProvider(providerPath, getOptions());
         default:
           throw new Error(
             `ElevenLabs capability "${capability}" is not supported. Available: tts, stt, agents, history, isolation, alignment`,
@@ -888,12 +797,8 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
-    test: (providerPath: string) => providerPath.startsWith('f5:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      _context: LoadApiProviderContext,
-    ) => {
+    test: (providerPath) => providerPath.startsWith('f5:'),
+    create: async (providerPath, providerOptions) => {
       const endpoint = providerPath.slice('f5:'.length).replace(/^\/+/, '');
       const configuredBaseUrl =
         providerOptions.config?.apiBaseUrl ??
@@ -916,12 +821,8 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
-    test: (providerPath: string) => providerPath.startsWith('fal:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      _context: LoadApiProviderContext,
-    ) => {
+    test: (providerPath) => providerPath.startsWith('fal:'),
+    create: async (providerPath, providerOptions) => {
       const modelType = providerPath.split(':')[1];
       if (modelType === 'image') {
         return new FalImageGenerationProvider(
@@ -935,12 +836,8 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
-    test: (providerPath: string) => providerPath.startsWith('fireworks:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      context: LoadApiProviderContext,
-    ) => {
+    test: (providerPath) => providerPath.startsWith('fireworks:'),
+    create: async (providerPath, providerOptions, context) => {
       const { createFireworksProvider } = await import('./fireworks/chat');
       return createFireworksProvider(providerPath, {
         config: providerOptions,
@@ -952,8 +849,8 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
-    test: (providerPath: string) => providerPath.startsWith('fish-audio:'),
-    create: async (providerPath: string, providerOptions: ProviderOptions) => {
+    test: (providerPath) => providerPath.startsWith('fish-audio:'),
+    create: async (providerPath, providerOptions) => {
       const { FishAudioTtsProvider } = await import('./fishAudio');
       const provider = new FishAudioTtsProvider(providerOptions);
       // Unknown model headers silently fall back to the paid default.
@@ -964,20 +861,13 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
-    test: (providerPath: string) => providerPath.startsWith('github:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      context: LoadApiProviderContext,
-    ) => createGitHubProvider(providerPath, providerOptions, context),
+    test: (providerPath) => providerPath.startsWith('github:'),
+    create: async (providerPath, providerOptions, context) =>
+      createGitHubProvider(providerPath, providerOptions, context),
   },
   {
-    test: (providerPath: string) => providerPath.startsWith('groq:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      _context: LoadApiProviderContext,
-    ) => {
+    test: (providerPath) => providerPath.startsWith('groq:'),
+    create: async (providerPath, providerOptions) => {
       // Handle groq:responses:<model> format for Responses API
       if (providerPath.startsWith('groq:responses:')) {
         const modelName = providerPath.slice('groq:responses:'.length);
@@ -1002,12 +892,8 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
-    test: (providerPath: string) => providerPath.startsWith('helicone:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      _context: LoadApiProviderContext,
-    ) => {
+    test: (providerPath) => providerPath.startsWith('helicone:'),
+    create: async (providerPath, providerOptions) => {
       // Parse helicone:model format (e.g., helicone:openai/gpt-4o)
       const model = providerPath.substring('helicone:'.length);
 
@@ -1021,12 +907,8 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
-    test: (providerPath: string) => providerPath.startsWith('hyperbolic:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      context: LoadApiProviderContext,
-    ) => {
+    test: (providerPath) => providerPath.startsWith('hyperbolic:'),
+    create: async (providerPath, providerOptions, context) => {
       const splits = providerPath.split(':');
       const modelType = splits[1];
 
@@ -1054,12 +936,8 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
-    test: (providerPath: string) => providerPath.startsWith('localai:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      _context: LoadApiProviderContext,
-    ) => {
+    test: (providerPath) => providerPath.startsWith('localai:'),
+    create: async (providerPath, providerOptions) => {
       const splits = providerPath.split(':');
       const modelType = splits[1];
       const modelName = splits.slice(2).join(':');
@@ -1076,12 +954,8 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
-    test: (providerPath: string) => providerPath.startsWith('meta:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      context: LoadApiProviderContext,
-    ) => {
+    test: (providerPath) => providerPath.startsWith('meta:'),
+    create: async (providerPath, providerOptions, context) => {
       return createMetaProvider(providerPath, {
         ...providerOptions,
         env: providerOptions.env ?? context.env,
@@ -1090,12 +964,8 @@ export const providerMap: ProviderFactory[] = [
   },
   configuredProviderFactory('minimax:', () => createMiniMaxProvider),
   {
-    test: (providerPath: string) => providerPath.startsWith('mistral:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      _context: LoadApiProviderContext,
-    ) => {
+    test: (providerPath) => providerPath.startsWith('mistral:'),
+    create: async (providerPath, providerOptions) => {
       const splits = providerPath.split(':');
       const modelType = splits[1];
       const modelName = splits.slice(2).join(':');
@@ -1109,12 +979,8 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
-    test: (providerPath: string) => providerPath.startsWith('moonshot:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      context: LoadApiProviderContext,
-    ) => {
+    test: (providerPath) => providerPath.startsWith('moonshot:'),
+    create: async (providerPath, providerOptions, context) => {
       return createMoonshotProvider(providerPath, {
         ...providerOptions,
         env: providerOptions.env ?? context.env,
@@ -1122,12 +988,8 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
-    test: (providerPath: string) => providerPath.startsWith('nvidia:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      context: LoadApiProviderContext,
-    ) => {
+    test: (providerPath) => providerPath.startsWith('nvidia:'),
+    create: async (providerPath, providerOptions, context) => {
       const { createNvidiaProvider } = await import('./nvidia/chat');
       return createNvidiaProvider(providerPath, {
         config: providerOptions,
@@ -1136,12 +998,8 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
-    test: (providerPath: string) => providerPath.startsWith('ollama:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      _context: LoadApiProviderContext,
-    ) => {
+    test: (providerPath) => providerPath.startsWith('ollama:'),
+    create: async (providerPath, providerOptions) => {
       const splits = providerPath.split(':');
       const firstPart = splits[1];
       if (firstPart === 'chat') {
@@ -1162,13 +1020,9 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
-    test: (providerPath: string) =>
+    test: (providerPath) =>
       providerPath === 'openai:codex-security' || providerPath.startsWith('openai:codex-security:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      context: LoadApiProviderContext,
-    ) => {
+    create: async (providerPath, providerOptions, context) => {
       const { OpenAICodexSecurityProvider } = await import('./openai/codex-security');
       const modelName = providerPath.split(':').slice(2).join(':');
       const codexModel = modelName || getConfiguredOpenAiModel(providerOptions);
@@ -1187,12 +1041,8 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
-    test: (providerPath: string) => providerPath.startsWith('openai:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      context: LoadApiProviderContext,
-    ) => {
+    test: (providerPath) => providerPath.startsWith('openai:'),
+    create: async (providerPath, providerOptions, context) => {
       // A bare fine-tune ID contains colons as part of the model name.
       const route = providerPath.slice('openai:'.length);
       const isBareFineTune = route.startsWith('ft:');
@@ -1222,16 +1072,32 @@ export const providerMap: ProviderFactory[] = [
       const codexModelProvider =
         providerOptions.config?.model_provider ??
         providerOptions.config?.cli_config?.model_provider;
-      // Codex can load either backend selector from its own configuration files.
-      // Apply OpenAI model restrictions only when both native selectors are explicit.
-      if (
-        ['codex-app-server', 'codex-desktop', 'codex-sdk', 'codex'].includes(modelType) &&
-        codexModelProvider === 'openai' &&
-        typeof codexBaseUrl === 'string' &&
-        codexBaseUrl.length > 0 &&
-        isOpenAiFirstPartyApiUrl(codexBaseUrl)
-      ) {
-        assertOpenAiModelEndpointCompatibility(modelName || configuredModel);
+      if (CODEX_CLI_PROVIDER_PATH.test(providerPath)) {
+        const codexModel = modelName || configuredModel;
+        // Codex can load either backend selector from its own configuration files.
+        // Apply OpenAI model restrictions only when both native selectors are explicit.
+        if (
+          codexModelProvider === 'openai' &&
+          typeof codexBaseUrl === 'string' &&
+          codexBaseUrl.length > 0 &&
+          isOpenAiFirstPartyApiUrl(codexBaseUrl)
+        ) {
+          assertOpenAiModelEndpointCompatibility(codexModel);
+        }
+
+        const CodexProvider =
+          modelType === 'codex-app-server' || modelType === 'codex-desktop'
+            ? (await import('./openai/codex-app-server')).OpenAICodexAppServerProvider
+            : (await import('./openai/codex-sdk')).OpenAICodexSDKProvider;
+        const id = providerOptions.id ?? providerPath;
+        return new CodexProvider({
+          ...providerOptions,
+          id,
+          config: codexModel
+            ? { ...providerOptions.config, model: codexModel }
+            : providerOptions.config,
+          env: mergeProviderEnv(providerPath, context.env, providerOptions.env),
+        });
       }
 
       if (modelType === 'agents-api') {
@@ -1242,41 +1108,6 @@ export const providerMap: ProviderFactory[] = [
         });
       }
 
-      // Codex app-server providers (openai:codex-app-server or openai:codex-desktop)
-      if (modelType === 'codex-app-server' || modelType === 'codex-desktop') {
-        const codexModel = modelName || configuredModel;
-        const { OpenAICodexAppServerProvider } = await import('./openai/codex-app-server');
-        const codexProviderId = providerOptions.id ?? providerPath;
-        return new OpenAICodexAppServerProvider({
-          ...providerOptions,
-          id: codexProviderId,
-          config: codexModel
-            ? {
-                ...providerOptions.config,
-                model: codexModel,
-              }
-            : providerOptions.config,
-          env: mergeProviderEnv(providerPath, context.env, providerOptions.env),
-        });
-      }
-
-      // Codex SDK providers (openai:codex-sdk or openai:codex)
-      if (modelType === 'codex-sdk' || modelType === 'codex') {
-        const codexModel = modelName || configuredModel;
-        const { OpenAICodexSDKProvider } = await import('./openai/codex-sdk');
-        const codexProviderId = providerOptions.id ?? providerPath;
-        return new OpenAICodexSDKProvider({
-          ...providerOptions,
-          id: codexProviderId,
-          config: codexModel
-            ? {
-                ...providerOptions.config,
-                model: codexModel,
-              }
-            : providerOptions.config,
-          env: mergeProviderEnv(providerPath, context.env, providerOptions.env),
-        });
-      }
       const requestedApiModel = modelName || configuredModel || modelType;
       if (
         [modelType, requestedApiModel, passthrough?.model].some(
@@ -1460,46 +1291,30 @@ export const providerMap: ProviderFactory[] = [
   configuredProviderFactory('openrouter:', () => createOpenRouterProvider),
   configuredProviderFactory('orcarouter:', () => createOrcaRouterProvider),
   {
-    test: (providerPath: string) => providerPath.startsWith('package:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      context: LoadApiProviderContext,
-    ) => {
+    test: (providerPath) => providerPath.startsWith('package:'),
+    create: async (providerPath, providerOptions, context) => {
       return parsePackageProvider(providerPath, context.basePath || process.cwd(), providerOptions);
     },
   },
   configuredProviderFactory('perplexity:', () => createPerplexityProvider),
   {
-    test: (providerPath: string) => providerPath.startsWith('portkey:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      _context: LoadApiProviderContext,
-    ) => {
+    test: (providerPath) => providerPath.startsWith('portkey:'),
+    create: async (providerPath, providerOptions) => {
       const splits = providerPath.split(':');
       const modelName = splits.slice(1).join(':');
       return new PortkeyChatCompletionProvider(modelName, providerOptions);
     },
   },
   {
-    test: (providerPath: string) => providerPath.startsWith('quiverai:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      context: LoadApiProviderContext,
-    ) => {
+    test: (providerPath) => providerPath.startsWith('quiverai:'),
+    create: async (providerPath, providerOptions, context) => {
       const { createQuiverAiProvider } = await import('./quiverai');
       return createQuiverAiProvider(providerPath, providerOptions, context.env);
     },
   },
   {
-    test: (providerPath: string) => providerPath.startsWith('replicate:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      _context: LoadApiProviderContext,
-    ) => {
+    test: (providerPath) => providerPath.startsWith('replicate:'),
+    create: async (providerPath, providerOptions) => {
       const splits = providerPath.split(':');
       const modelType = splits[1];
       const modelName = splits.slice(2).join(':');
@@ -1517,12 +1332,8 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
-    test: (providerPath: string) => providerPath.startsWith('modelslab:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      context: LoadApiProviderContext,
-    ) => {
+    test: (providerPath) => providerPath.startsWith('modelslab:'),
+    create: async (providerPath, providerOptions, context) => {
       const { ModelsLabImageProvider } = await import('./modelslab');
       const splits = providerPath.split(':');
       const modelType = splits[1];
@@ -1545,12 +1356,8 @@ export const providerMap: ProviderFactory[] = [
   },
   configuredProviderFactory('truefoundry:', () => createTrueFoundryProvider),
   {
-    test: (providerPath: string) => providerPath.startsWith('typesafe:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      context: LoadApiProviderContext,
-    ) => {
+    test: (providerPath) => providerPath.startsWith('typesafe:'),
+    create: async (providerPath, providerOptions, context) => {
       const { TypeSafeProvider } = await import('./typesafe');
       const modelName = modelNameFromProviderPath(providerPath, 1);
       if (!modelName) {
@@ -1566,12 +1373,8 @@ export const providerMap: ProviderFactory[] = [
   },
   configuredProviderFactory('llamaapi:', () => createLlamaApiProvider),
   {
-    test: (providerPath: string) => providerPath.startsWith('aimlapi:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      context: LoadApiProviderContext,
-    ) => {
+    test: (providerPath) => providerPath.startsWith('aimlapi:'),
+    create: async (providerPath, providerOptions, context) => {
       const { createAimlApiProvider } = await import('./aimlapi');
       return createAimlApiProvider(providerPath, {
         ...providerOptions,
@@ -1580,19 +1383,15 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
-    test: (providerPath: string) => providerPath.startsWith('cometapi:'),
-    create: async (providerPath: string, providerOptions: ProviderOptions) => {
+    test: (providerPath) => providerPath.startsWith('cometapi:'),
+    create: async (providerPath, providerOptions) => {
       const { createCometApiProvider } = await import('./cometapi');
       return createCometApiProvider(providerPath, providerOptions);
     },
   },
   {
-    test: (providerPath: string) => providerPath.startsWith('docker:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      context: LoadApiProviderContext,
-    ) => {
+    test: (providerPath) => providerPath.startsWith('docker:'),
+    create: async (providerPath, providerOptions, context) => {
       const { createDockerProvider } = await import('./docker');
       return createDockerProvider(providerPath, {
         ...providerOptions,
@@ -1601,12 +1400,8 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
-    test: (providerPath: string) => providerPath.startsWith('vercel:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      context: LoadApiProviderContext,
-    ) => {
+    test: (providerPath) => providerPath.startsWith('vercel:'),
+    create: async (providerPath, providerOptions, context) => {
       return createVercelProvider(providerPath, {
         ...providerOptions,
         env: context.env,
@@ -1614,8 +1409,8 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
-    test: (providerPath: string) => providerPath.startsWith('voyage:'),
-    create: async (providerPath: string, providerOptions: ProviderOptions) => {
+    test: (providerPath) => providerPath.startsWith('voyage:'),
+    create: async (providerPath, providerOptions) => {
       return new VoyageEmbeddingProvider(
         modelNameFromProviderPath(providerPath, 1),
         providerOptions.config,
@@ -1624,12 +1419,8 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
-    test: (providerPath: string) => providerPath.startsWith('watsonx:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      _context: LoadApiProviderContext,
-    ) => {
+    test: (providerPath) => providerPath.startsWith('watsonx:'),
+    create: async (providerPath, providerOptions) => {
       const splits = providerPath.split(':');
       const modelType = splits[1];
 
@@ -1645,33 +1436,21 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
-    test: (providerPath: string) => providerPath.startsWith('n8n:') || providerPath === 'n8n',
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      _context: LoadApiProviderContext,
-    ) => {
+    test: (providerPath) => providerPath.startsWith('n8n:') || providerPath === 'n8n',
+    create: async (providerPath, providerOptions) => {
       return createN8nProvider(providerPath, providerOptions);
     },
   },
   {
-    test: (providerPath: string) => providerPath.startsWith('webhook:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      _context: LoadApiProviderContext,
-    ) => {
+    test: (providerPath) => providerPath.startsWith('webhook:'),
+    create: async (providerPath, providerOptions) => {
       const webhookUrl = providerPath.substring('webhook:'.length);
       return new WebhookProvider(webhookUrl, providerOptions);
     },
   },
   {
-    test: (providerPath: string) => providerPath.startsWith('xai:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      context: LoadApiProviderContext,
-    ) => {
+    test: (providerPath) => providerPath.startsWith('xai:'),
+    create: async (providerPath, providerOptions, context) => {
       const splits = providerPath.split(':');
       const modelType = splits[1];
 
@@ -1724,41 +1503,29 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
-    test: (providerPath: string) => providerPath === 'browser',
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      _context: LoadApiProviderContext,
-    ) => {
+    test: (providerPath) => providerPath === 'browser',
+    create: async (providerPath, providerOptions) => {
       return new BrowserProvider(providerPath, providerOptions);
     },
   },
   {
-    test: (providerPath: string) =>
+    test: (providerPath) =>
       providerPath.startsWith('http:') ||
       providerPath.startsWith('https:') ||
       providerPath === 'http' ||
       providerPath === 'https',
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      _context: LoadApiProviderContext,
-    ) => {
+    create: async (providerPath, providerOptions) => {
       return new HttpProvider(providerPath, providerOptions);
     },
   },
   {
     // An explicit socket URL can end in a module extension, even in its query.
     // Let the WebSocket factory handle it without changing bare module paths.
-    test: (providerPath: string) =>
+    test: (providerPath) =>
       !providerPath.startsWith('ws://') &&
       !providerPath.startsWith('wss://') &&
       isJavascriptFile(providerPath),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      context: LoadApiProviderContext,
-    ) => {
+    create: async (providerPath, providerOptions, context) => {
       // Preserve the original path as the provider ID
       const providerId = providerOptions.id ?? providerPath;
 
@@ -1775,36 +1542,23 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
-    test: (providerPath: string) =>
-      providerPath.startsWith('jfrog:') || providerPath.startsWith('qwak:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      _context: LoadApiProviderContext,
-    ) => {
+    test: (providerPath) => providerPath.startsWith('jfrog:') || providerPath.startsWith('qwak:'),
+    create: async (providerPath, providerOptions) => {
       const splits = providerPath.split(':');
       const modelName = splits.slice(1).join(':');
       return new JfrogMlChatCompletionProvider(modelName, providerOptions);
     },
   },
   {
-    test: (providerPath: string) => providerPath === 'llama' || providerPath.startsWith('llama:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      _context: LoadApiProviderContext,
-    ) => {
+    test: (providerPath) => providerPath === 'llama' || providerPath.startsWith('llama:'),
+    create: async (providerPath, providerOptions) => {
       const modelName = providerPath.slice('llama:'.length);
       return new LlamaProvider(modelName, providerOptions);
     },
   },
   {
-    test: (providerPath: string) => providerPath === 'mcp' || providerPath.startsWith('mcp:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      _context: LoadApiProviderContext,
-    ) => {
+    test: (providerPath) => providerPath === 'mcp' || providerPath.startsWith('mcp:'),
+    create: async (providerPath, providerOptions) => {
       const splits = providerPath.split(':');
       let config = {
         ...providerOptions.config,
@@ -1828,32 +1582,20 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
-    test: (providerPath: string) => providerPath === 'promptfoo:manual-input',
-    create: async (
-      _providerPath: string,
-      providerOptions: ProviderOptions,
-      _context: LoadApiProviderContext,
-    ) => {
+    test: (providerPath) => providerPath === 'promptfoo:manual-input',
+    create: async (_providerPath, providerOptions) => {
       return new ManualInputProvider(providerOptions);
     },
   },
   {
-    test: (providerPath: string) => providerPath === 'promptfoo:simulated-user',
-    create: async (
-      _providerPath: string,
-      providerOptions: ProviderOptions,
-      _context: LoadApiProviderContext,
-    ) => {
+    test: (providerPath) => providerPath === 'promptfoo:simulated-user',
+    create: async (_providerPath, providerOptions) => {
       return new SimulatedUser(providerOptions);
     },
   },
   {
-    test: (providerPath: string) => providerPath.startsWith('promptfoo:model:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      _context: LoadApiProviderContext,
-    ) => {
+    test: (providerPath) => providerPath.startsWith('promptfoo:model:'),
+    create: async (providerPath, providerOptions) => {
       const modelName = modelNameFromProviderPath(providerPath, 2);
       return new PromptfooModelProvider(modelName, {
         ...providerOptions,
@@ -1862,38 +1604,26 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
-    test: (providerPath: string) => providerPath === 'sequence',
-    create: async (
-      _providerPath: string,
-      providerOptions: ProviderOptions,
-      _context: LoadApiProviderContext,
-    ) => {
+    test: (providerPath) => providerPath === 'sequence',
+    create: async (_providerPath, providerOptions) => {
       return new SequenceProvider(providerOptions);
     },
   },
   {
-    test: (providerPath: string) =>
+    test: (providerPath) =>
       providerPath.startsWith('ws:') ||
       providerPath.startsWith('wss:') ||
       providerPath === 'websocket' ||
       providerPath === 'ws' ||
       providerPath === 'wss',
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      _context: LoadApiProviderContext,
-    ) => {
+    create: async (providerPath, providerOptions) => {
       return new WebSocketProvider(providerPath, providerOptions);
     },
   },
   {
-    test: (providerPath: string) =>
+    test: (providerPath) =>
       providerPath.startsWith('huggingface:') || providerPath.startsWith('hf:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      _context: LoadApiProviderContext,
-    ) => {
+    create: async (providerPath, providerOptions) => {
       const splits = providerPath.split(':');
       if (splits.length < 3) {
         throw new Error(
@@ -1925,13 +1655,9 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
-    test: (providerPath: string) =>
+    test: (providerPath) =>
       providerPath.startsWith('transformers:') || providerPath.startsWith('transformers.js:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      _context: LoadApiProviderContext,
-    ) => {
+    create: async (providerPath, providerOptions) => {
       // Validate dependency is available early, before parsing config
       const { loadTransformers } = await import('./transformersAvailability');
       await loadTransformers();
@@ -1963,12 +1689,8 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
-    test: (providerPath: string) => providerPath === 'slack' || providerPath.startsWith('slack:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      _context: LoadApiProviderContext,
-    ) => {
+    test: (providerPath) => providerPath === 'slack' || providerPath.startsWith('slack:'),
+    create: async (providerPath, providerOptions) => {
       const { SlackProvider } = await loadSlackProviderModule(() => import('./slack'));
 
       // Handle plain 'slack' format
@@ -2014,68 +1736,9 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
-    test: (providerPath: string) => providerPath.startsWith('snowflake:'),
-    create: async (providerPath: string, providerOptions: ProviderOptions) => {
+    test: (providerPath) => providerPath.startsWith('snowflake:'),
+    create: async (providerPath, providerOptions) => {
       return createSnowflakeProvider(providerPath, providerOptions);
-    },
-  },
-];
-
-function isRedteamProviderPath(providerPath: string): boolean {
-  return (
-    providerPath === 'agentic:memory-poisoning' || providerPath.startsWith('promptfoo:redteam:')
-  );
-}
-
-function isAwsProviderPath(providerPath: string): boolean {
-  return (
-    providerPath.startsWith('bedrock:') ||
-    providerPath.startsWith('bedrock-agent:') ||
-    providerPath.startsWith('sagemaker:')
-  );
-}
-
-function isGoogleProviderPath(providerPath: string): boolean {
-  return (
-    providerPath.startsWith('vertex:') ||
-    providerPath.startsWith('google:') ||
-    providerPath.startsWith('palm:')
-  );
-}
-
-const providerFamilies: ProviderFamily[] = [
-  {
-    canHandle: (value) => /^(cerebras|envoy|litellm|novita|nscale|togetherai):/.test(value),
-    factories: async () => {
-      const { getCompatibleProviderFactories } = await import('./families/compatible');
-      return getCompatibleProviderFactories((path, providerOptions, context) =>
-        mergeProviderEnv(
-          { id: path, config: providerOptions.config },
-          context.env,
-          providerOptions.env,
-        ),
-      );
-    },
-  },
-  {
-    canHandle: isAwsProviderPath,
-    factories: async () => {
-      const { awsProviderFactories } = await import('./families/aws');
-      return awsProviderFactories;
-    },
-  },
-  {
-    canHandle: isGoogleProviderPath,
-    factories: async () => {
-      const { googleProviderFactories } = await import('./families/google');
-      return googleProviderFactories;
-    },
-  },
-  {
-    canHandle: isRedteamProviderPath,
-    factories: async () => {
-      const { redteamProviderFactories } = await import('../redteam/providers/registry');
-      return redteamProviderFactories;
     },
   },
 ];
@@ -2083,52 +1746,42 @@ const providerFamilies: ProviderFamily[] = [
 export async function getProviderFactories(
   providerPath: string,
 ): Promise<readonly ProviderFactory[]> {
-  const matchingFamilies = providerFamilies.filter((family) => family.canHandle(providerPath));
-
-  // Hot path: return the module-scoped providerMap directly for the common
-  // no-family-match case instead of copying ~100 entries into a fresh array.
-  // The return type is readonly so callers cannot mutate the shared array.
-  if (matchingFamilies.length === 0) {
-    return providerMap;
+  // The prefixes are disjoint. Load only the matching family and leave dispatch to factory.test.
+  let family: ProviderFactory[];
+  try {
+    if (/^(?:cerebras|envoy|litellm|novita|nscale|togetherai):/.test(providerPath)) {
+      const { getCompatibleProviderFactories } = await import('./families/compatible');
+      family = getCompatibleProviderFactories((path, providerOptions, context) =>
+        mergeProviderEnv(
+          { id: path, config: providerOptions.config },
+          context.env,
+          providerOptions.env,
+        ),
+      );
+    } else if (/^(?:bedrock|bedrock-agent|sagemaker):/.test(providerPath)) {
+      family = (await import('./families/aws')).awsProviderFactories;
+    } else if (/^(?:vertex|google|palm):/.test(providerPath)) {
+      family = (await import('./families/google')).googleProviderFactories;
+    } else if (
+      providerPath === 'agentic:memory-poisoning' ||
+      providerPath.startsWith('promptfoo:redteam:')
+    ) {
+      family = (await import('../redteam/providers/registry')).redteamProviderFactories;
+    } else {
+      return providerMap;
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    // The app's ES2020 lib does not support the Error constructor's cause option.
+    const wrapped: Error & { cause?: unknown } = new Error(
+      `Failed to load provider family for '${providerPath}': ${message}`,
+    );
+    if (err instanceof Error) {
+      wrapped.cause = err;
+    }
+    throw wrapped;
   }
 
-  // Wrap each family load so a broken dynamic import (renamed file, circular
-  // cycle, downstream ESM resolution error) surfaces with the requested
-  // providerPath and the family boundary identified — without this, a
-  // regression in the lazy-load path looks like a raw ERR_MODULE_NOT_FOUND
-  // pointing at an internal file with no connection to the user's config.
-  //
-  // `cause` is assigned as a property rather than passed through the
-  // two-argument Error constructor so this file type-checks under both the
-  // root (ES2022) and the app (ES2020) tsconfig libs — the app build pulls
-  // backend files in via path aliases and the ES2020 lib does not declare
-  // the two-argument Error overload.
-  const extraFactorySets = await Promise.all(
-    matchingFamilies.map(async (family) => {
-      try {
-        return await family.factories();
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        const wrapped = new Error(
-          `Failed to load provider family for '${providerPath}': ${message}`,
-        );
-        if (err instanceof Error) {
-          (wrapped as Error & { cause?: unknown }).cause = err;
-        }
-        throw wrapped;
-      }
-    }),
-  );
-  // Family factories take precedence over the module-scoped providerMap so a
-  // provider ID a family claims (bedrock:/bedrock-agent:/sagemaker:,
-  // vertex:/google:/palm:, redteam) is not first intercepted by a broader
-  // providerMap entry — notably the generic JS/TS-file factory
-  // (`isJavascriptFile`), which is a prefix-agnostic suffix match and would
-  // otherwise hijack any such path whose final segment ends in
-  // .js/.cjs/.mjs/.ts/.cts/.mts and try to load it as a custom module. Each
-  // family is gated by `canHandle`, and the family prefixes are disjoint from
-  // one another and from every concrete providerMap prefix, so prepending only
-  // changes precedence against that file-suffix catch-all — which is the bug we
-  // are fixing — and is otherwise order-neutral.
-  return [...extraFactorySets.flat(), ...providerMap];
+  // A model ID ending in .js or .ts must match its family before the file fallback.
+  return [...family, ...providerMap];
 }

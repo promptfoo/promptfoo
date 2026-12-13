@@ -3,52 +3,6 @@ import logger from '../logger';
 import type { ApiProvider } from '../types/providers';
 
 /**
- * Formats config body for troubleshooting display
- */
-export function formatConfigBody({ body }: { body: unknown }): string {
-  if (!body) {
-    return 'None configured';
-  }
-
-  try {
-    // Try to parse and pretty-print JSON strings
-    // If it's already an object, stringify it
-    const parsed = typeof body === 'string' ? JSON.parse(body) : body;
-    return (
-      '\n' +
-      JSON.stringify(parsed, null, 2)
-        .split('\n')
-        .map((line) => `    ${line}`)
-        .join('\n')
-    );
-  } catch (error) {
-    if (typeof body === 'string') {
-      // If not JSON, just indent it
-      return '\n    ' + body;
-    }
-    throw error;
-  }
-}
-
-/**
- * Formats config headers for troubleshooting display
- */
-export function formatConfigHeaders({
-  headers,
-}: {
-  headers: Record<string, unknown> | undefined;
-}): string {
-  if (!headers) {
-    return 'None configured';
-  }
-
-  const headerLines = Object.entries(headers)
-    .map(([key, value]) => `    ${key}: ${value}`)
-    .join('\n');
-  return `\n${headerLines}`;
-}
-
-/**
  * Validates session configuration for both client and server sessions
  * Logs warnings if configuration looks invalid but does not prevent test execution
  */

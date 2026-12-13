@@ -398,6 +398,25 @@ describe('reading config files', () => {
     ]);
   });
 
+  it('restores local schemas by position when references replace a function or tool', async () => {
+    const parameters = { $ref: '#/$defs/functionInput' };
+    const toolParameters = { $ref: '#/$defs/toolInput' };
+    const first = { name: 'first' };
+    const shared = { name: 'shared' };
+    const tool = { type: 'function', function: shared };
+    const config = {
+      functions: [first, { $ref: '#/shared', parameters }],
+      tools: [{ $ref: '#/tool', function: { parameters: toolParameters } }],
+    };
+    const providers = ['echo', { id: 'openai:gpt-4', config }];
+    const result = await readConfig(file('shared.json', { ...basic, providers, shared, tool }));
+    const expected = {
+      functions: [first, { ...shared, parameters }],
+      tools: [{ type: 'function', function: { ...shared, parameters: toolParameters } }],
+    };
+    expect(result.providers).toEqual(['echo', { id: 'openai:gpt-4', config: expected }]);
+  });
+
   it('validates the tests reached through an external reference and names the invalid field', async () => {
     const warn = vi.spyOn(logger, 'warn');
     const rows = [{ vars: { question: 'hello' } }];
@@ -628,8 +647,16 @@ tests:
       - Missing Prompt
     vars: { topic: books }`,
     );
-    await expect(resolve({ config: [filename] }, {})).rejects.toThrow(
-      'config.yaml:9:9: Test #1 ("Missing prompt") references prompt "Missing Prompt" which does not exist',
+    const message =
+      'config.yaml:9:9: Test #1 ("Missing prompt") references prompt "Missing Prompt" which does not exist';
+    await expect(resolve({ config: [filename] }, {})).rejects.toThrow(message);
+
+    const edit = file(
+      'edit.cjs',
+      `require('node:fs').writeFileSync(${JSON.stringify(filename)}, '{}'); module.exports = {};`,
+    );
+    await expect(resolve({ config: [path.join(directory, '*.yaml'), edit] }, {})).rejects.toThrow(
+      message,
     );
   });
 

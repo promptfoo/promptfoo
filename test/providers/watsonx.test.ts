@@ -343,6 +343,19 @@ it('retries a failed authenticator initialization after a corrected IAM credenti
   expect(requests[0]).toMatchObject({ body: { apikey: 'corrected' } });
 });
 
+it.each(variants)(
+  'rejects failed cache reads before dispatch ($name)',
+  async ({ Provider, generate }) => {
+    enableCache();
+    const instance = provider(Provider);
+    const failure = new Error('cache unavailable');
+    vi.spyOn(getCache(), 'get').mockRejectedValueOnce(failure).mockResolvedValueOnce('{');
+    await expect(instance.callApi('question')).rejects.toBe(failure);
+    await expect(instance.callApi('question')).rejects.toBeInstanceOf(SyntaxError);
+    expect(generate).not.toHaveBeenCalled();
+  },
+);
+
 it('separates cached calls to different models and text/chat routes', async () => {
   enableCache();
   const prompt = { raw: 'question', label: 'override', config: { cost: 0.01, outputCost: 0 } };

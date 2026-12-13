@@ -1,7 +1,6 @@
 import chalk from 'chalk';
 import { z } from 'zod';
 import { disableCache } from '../cache';
-import cliState from '../cliState';
 import logger from '../logger';
 import { testProviderConnectivity, testProviderSession } from '../node/testProvider';
 import { loadApiProvider, loadApiProviders } from '../providers/index';
@@ -15,10 +14,11 @@ import {
 import { isHttpProvider, patchHttpConfigForValidation } from '../util/httpProvider';
 import { setupEnv } from '../util/index';
 import { safeJsonStringify } from '../util/json';
+import { sanitizeProviderIdForLog } from '../util/provider';
 import { isUuid } from '../util/uuid';
 import type { Command } from 'commander';
 
-import type { UnifiedConfig } from '../types/index';
+import type { TestSuite, UnifiedConfig } from '../types/index';
 import type { ApiProvider } from '../types/providers';
 
 const VALIDATE_FAILURE_PREFIX = 'Failed to validate configuration: ';
@@ -40,18 +40,21 @@ interface ValidateTargetOptions {
   envPath?: string;
 }
 
-/**
- * Test basic connectivity for a provider (Non-http)
- */
-async function testBasicConnectivity(provider: ApiProvider): Promise<{
-  success: boolean;
-  error?: string;
-}> {
-  const providerId = typeof provider.id === 'function' ? provider.id() : provider.id;
-  logger.info('');
-  logger.info(chalk.bold(`Provider: ${providerId}`));
-  logger.info(chalk.dim('─'.repeat(50)));
+function providerDisplayId(provider: ApiProvider) {
+  const id = typeof provider.id === 'function' ? provider.id() : provider.id;
+  return typeof id === 'string' ? sanitizeProviderIdForLog(id) : id;
+}
 
+function logProviderHeader(provider: ApiProvider, level: 'info' | 'error' = 'info'): string {
+  const providerId = providerDisplayId(provider);
+  logger[level]('');
+  logger[level](chalk.bold(`Provider: ${providerId}`));
+  logger[level](chalk.dim('─'.repeat(50)));
+  return providerId;
+}
+
+async function testBasicConnectivity(provider: ApiProvider): Promise<boolean> {
+  logProviderHeader(provider);
   try {
     // Make a simple test call
     const result = await provider.callApi('Hello, world!', {
@@ -63,7 +66,7 @@ async function testBasicConnectivity(provider: ApiProvider): Promise<{
     if (result.error) {
       logger.error(chalk.red(`  ✗ Connectivity test`));
       logger.error(chalk.red(`    ${result.error}`));
-      return { success: false, error: result.error };
+      return false;
     } else if (result.output !== null && result.output !== undefined) {
       logger.info(chalk.green(`  ✓ Connectivity test`));
       // safeJsonStringify keeps the preview non-throwing (circular refs, BigInt);
@@ -72,17 +75,17 @@ async function testBasicConnectivity(provider: ApiProvider): Promise<{
       const isTruncated = fullResponse.length > 100;
       const responsePreview = fullResponse.substring(0, 100);
       logger.info(chalk.dim(`    Response: ${responsePreview}${isTruncated ? '...' : ''}`));
-      return { success: true };
+      return true;
     } else {
       logger.warn(chalk.yellow(`  ✗ Connectivity test`));
       logger.info(chalk.dim(`    No output received from provider`));
-      return { success: false, error: 'No output received' };
+      return false;
     }
   } catch (err) {
     const errorMsg = err instanceof Error ? err.message : String(err);
     logger.error(chalk.red(`  ✗ Connectivity test`));
     logger.error(chalk.red(`    ${errorMsg}`));
-    return { success: false, error: errorMsg };
+    return false;
   }
 }
 
@@ -123,13 +126,8 @@ function displayFailedTestResult(
     if (result.error && result.error !== result.message) {
       logger.error(chalk.red(`${TEST_RESULT_INDENT}${result.error}`));
     }
-  } else if (hasSuggestions) {
-    logger.warn(chalk.yellow(`  ⚠ ${testName}`));
-    if (result.message) {
-      logger.info(`${TEST_RESULT_INDENT}${result.message}`);
-    }
   } else {
-    logger.warn(chalk.yellow(`  ✗ ${testName}`));
+    logger.warn(chalk.yellow(`  ${hasSuggestions ? '⚠' : '✗'} ${testName}`));
     if (result.message) {
       logger.info(`${TEST_RESULT_INDENT}${result.message}`);
     }
@@ -183,7 +181,11 @@ function displayTransformedRequest(transformedRequest: Record<string, unknown> |
   logger.debug('');
   logger.debug(chalk.dim(`${TEST_RESULT_INDENT}Request details:`));
   if (transformedRequest.url) {
-    logger.debug(chalk.dim(`${TEST_RESULT_INDENT}  URL: ${transformedRequest.url}`));
+    logger.debug(
+      chalk.dim(
+        `${TEST_RESULT_INDENT}  URL: ${sanitizeProviderIdForLog(`${transformedRequest.url}`)}`,
+      ),
+    );
   }
   if (transformedRequest.method) {
     logger.debug(chalk.dim(`${TEST_RESULT_INDENT}  Method: ${transformedRequest.method}`));
@@ -211,126 +213,73 @@ function displayTestResult(result: TestResult, testName: string): void {
 interface ProviderTestSummary {
   providerId: string;
   connectivityPassed: boolean;
-  sessionPassed: boolean | null;
+  sessionPassed?: boolean;
   hasSuggestions: boolean;
-  sessionSkipped: boolean;
 }
 
-/**
- * Run comprehensive tests for HTTP providers
- */
 async function testHttpProvider(provider: ApiProvider): Promise<ProviderTestSummary> {
-  const providerId = typeof provider.id === 'function' ? provider.id() : provider.id;
-  logger.info('');
-  logger.info(chalk.bold(`Provider: ${providerId}`));
-  logger.info(chalk.dim('─'.repeat(50)));
-
-  const summary: ProviderTestSummary = {
-    providerId,
-    connectivityPassed: false,
-    sessionPassed: null,
-    hasSuggestions: false,
-    sessionSkipped: false,
-  };
-
-  // Test 1: Connectivity
+  const providerId = logProviderHeader(provider);
   logger.info(`  ◌ Connectivity test ${chalk.dim('(running...)')}`);
-  const connectivityResult = await testProviderConnectivity({ provider });
-  displayTestResult(connectivityResult, 'Connectivity test');
-  summary.hasSuggestions = !!connectivityResult.analysis?.changes_needed;
+  const connectivity = await testProviderConnectivity({ provider });
+  displayTestResult(connectivity, 'Connectivity test');
 
-  // Connectivity actually works if success is true OR if the only issue is suggestions (no actual error)
-  const connectivityActuallyWorked =
-    connectivityResult.success || (summary.hasSuggestions && !connectivityResult.error);
-  summary.connectivityPassed = connectivityActuallyWorked;
+  // Configuration suggestions alone don't block testing the session.
+  const hasSuggestions = !!connectivity.analysis?.changes_needed;
+  const connectivityPassed = connectivity.success || (hasSuggestions && !connectivity.error);
 
-  // Test 2: Session management (only if connectivity test passed and target is stateful)
-  if (connectivityActuallyWorked) {
-    // Check if the provider is explicitly configured as non-stateful
-    if (provider.config?.stateful === false) {
-      logger.info(chalk.dim(`  ○ Session test (skipped - target is stateless)`));
-      summary.sessionSkipped = true;
-    } else {
-      logger.info(`  ◌ Session test ${chalk.dim('(running...)')}`);
-      const sessionResult = await testProviderSession({
-        provider,
-        options: { skipConfigValidation: true },
-      });
-      displayTestResult(sessionResult, 'Session test');
-      summary.sessionPassed = sessionResult.success;
-    }
-  } else {
+  let sessionPassed: boolean | undefined;
+  if (!connectivityPassed) {
     logger.info(chalk.dim(`  ○ Session test (skipped - connectivity failed)`));
-    summary.sessionSkipped = true;
+  } else if (provider.config?.stateful === false) {
+    logger.info(chalk.dim(`  ○ Session test (skipped - target is stateless)`));
+  } else {
+    logger.info(`  ◌ Session test ${chalk.dim('(running...)')}`);
+    const session = await testProviderSession({
+      provider,
+      options: { skipConfigValidation: true },
+    });
+    displayTestResult(session, 'Session test');
+    sessionPassed = session.success;
   }
 
-  return summary;
+  return { providerId, connectivityPassed, sessionPassed, hasSuggestions };
 }
 
-/**
- * Load provider(s) for testing - either a specific target or all providers from config
- */
-async function loadProvidersForTesting(
-  target: string | undefined,
-  config: UnifiedConfig,
-): Promise<ApiProvider[]> {
-  if (target) {
-    // Load a specific target
-    let provider: ApiProvider;
+type ValidationTarget =
+  | string
+  | {
+      providers: UnifiedConfig['providers'] | undefined;
+      env: TestSuite['env'];
+    };
 
-    // Cloud target
+async function loadProvidersForTesting(target: ValidationTarget): Promise<ApiProvider[]> {
+  if (typeof target === 'string') {
     if (isUuid(target)) {
-      const providerOptions = await getProviderFromCloud(target, {});
-      const patchedOptions = isHttpProvider(providerOptions)
-        ? patchHttpConfigForValidation(providerOptions)
-        : providerOptions;
-      provider = await loadApiProvider(patchedOptions.id, {
-        options: patchedOptions,
-        basePath: cliState.basePath,
-      });
-    } else {
-      // Check if it's an HTTP provider and patch config if needed
-      const isHttp = target.startsWith('http:') || target.startsWith('https:');
-      if (isHttp) {
-        provider = await loadApiProvider(target, {
-          options: {
-            config: {
-              maxRetries: 1,
-              headers: {
-                'x-promptfoo-silent': 'true',
-              },
-            },
-          },
-          basePath: cliState.basePath,
-        });
-      } else {
-        provider = await loadApiProvider(target, { basePath: cliState.basePath });
-      }
-    }
-    return [provider];
-  } else {
-    // Load all providers from config
-    if (!config.providers || (Array.isArray(config.providers) && config.providers.length === 0)) {
-      logger.info(
-        'No providers found in configuration to test. Add providers to your config or run `promptfoo validate -t <provider-id>` to test a specific provider.',
-      );
-      return [];
+      const provider = await getProviderFromCloud(target, {});
+      const options = isHttpProvider(provider) ? patchHttpConfigForValidation(provider) : provider;
+      return [await loadApiProvider(options.id, { options })];
     }
 
-    // Patch HTTP providers before loading (only if providers is an array)
-    const patchedProviders = Array.isArray(config.providers)
-      ? config.providers.map((providerOption: any) =>
-          isHttpProvider(providerOption)
-            ? patchHttpConfigForValidation(providerOption)
-            : providerOption,
-        )
-      : config.providers;
-
-    return loadApiProviders(patchedProviders, {
-      env: config.env,
-      basePath: cliState.basePath,
-    });
+    const isHttp = target.startsWith('http:') || target.startsWith('https:');
+    return [
+      await loadApiProvider(target, isHttp ? { options: patchHttpConfigForValidation({}) } : {}),
+    ];
   }
+
+  const { providers, env } = target;
+  if (!providers || (Array.isArray(providers) && providers.length === 0)) {
+    logger.info(
+      'No providers found in configuration to test. Add providers to your config or run `promptfoo validate -t <provider-id>` to test a specific provider.',
+    );
+    return [];
+  }
+
+  const patched = Array.isArray(providers)
+    ? providers.map((provider: any) =>
+        isHttpProvider(provider) ? patchHttpConfigForValidation(provider) : provider,
+      )
+    : providers;
+  return loadApiProviders(patched, { env });
 }
 
 /**
@@ -357,7 +306,7 @@ function displayTestSummary(summaries: ProviderTestSummary[]): void {
       totalFailed++;
     }
 
-    if (summary.sessionSkipped) {
+    if (summary.sessionPassed === undefined) {
       parts.push(chalk.dim('session: skipped'));
       totalSkipped++;
     } else if (summary.sessionPassed === true) {
@@ -408,49 +357,29 @@ function displayTestSummary(summaries: ProviderTestSummary[]): void {
 /**
  * Run provider tests for a specific target or all providers in config
  */
-async function runProviderTests(target: string | undefined, config: UnifiedConfig): Promise<void> {
+async function runProviderTests(target: ValidationTarget): Promise<void> {
   const summaries: ProviderTestSummary[] = [];
 
   try {
     // Load provider(s)
-    const providers = await loadProvidersForTesting(target, config);
-
-    if (providers.length === 0) {
-      return;
-    }
+    const providers = await loadProvidersForTesting(target);
 
     // Run tests on all loaded providers
     for (const provider of providers) {
       try {
         // Use detailed HTTP tests for HTTP providers, basic connectivity for others
         if (isHttpProvider(provider)) {
-          const summary = await testHttpProvider(provider);
-          summaries.push(summary);
+          summaries.push(await testHttpProvider(provider));
         } else {
-          const result = await testBasicConnectivity(provider);
-          const providerId = typeof provider.id === 'function' ? provider.id() : provider.id;
-          summaries.push({
-            providerId,
-            connectivityPassed: result.success,
-            sessionPassed: null,
-            hasSuggestions: false,
-            sessionSkipped: true, // Non-HTTP providers don't have session tests
-          });
+          const connectivityPassed = await testBasicConnectivity(provider);
+          const providerId = providerDisplayId(provider);
+          summaries.push({ providerId, connectivityPassed, hasSuggestions: false });
         }
       } catch (err) {
-        const providerId = typeof provider.id === 'function' ? provider.id() : provider.id;
-        logger.error('');
-        logger.error(chalk.bold(`Provider: ${providerId}`));
-        logger.error(chalk.dim('─'.repeat(50)));
+        const providerId = logProviderHeader(provider, 'error');
         logger.error(chalk.red(`  ✗ Test execution failed`));
         logger.error(chalk.red(`    ${err instanceof Error ? err.message : String(err)}`));
-        summaries.push({
-          providerId,
-          connectivityPassed: false,
-          sessionPassed: null,
-          hasSuggestions: false,
-          sessionSkipped: true,
-        });
+        summaries.push({ providerId, connectivityPassed: false, hasSuggestions: false });
       }
     }
 
@@ -536,7 +465,7 @@ export async function doValidateTarget(
       );
       // The providers are loaded again for testing. They get the suite's env, whose values
       // are strings, instead of the authored one, which can hold numbers and booleans.
-      await runProviderTests(undefined, { ...config, env: testSuite.env } as UnifiedConfig);
+      await runProviderTests({ providers: config.providers, env: testSuite.env });
     } catch (err) {
       if (err instanceof ConfigResolutionError) {
         logConfigResolutionError(err, LOAD_FAILURE_PREFIX);
@@ -549,9 +478,9 @@ export async function doValidateTarget(
     }
   } else if (opts.target) {
     // Test a specific provider ID or cloud UUID
-    logger.info(chalk.dim(`Target: ${opts.target}`));
+    logger.info(chalk.dim(`Target: ${sanitizeProviderIdForLog(opts.target)}`));
     try {
-      await runProviderTests(opts.target, {} as UnifiedConfig);
+      await runProviderTests(opts.target);
     } catch (err) {
       logger.error(
         chalk.red(`Failed to test provider: ${err instanceof Error ? err.message : String(err)}`),

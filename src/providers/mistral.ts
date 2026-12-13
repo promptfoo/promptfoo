@@ -7,14 +7,13 @@ import {
   getScopedCacheKey,
   isCacheEnabled,
 } from '../cache';
-import { getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
-import { extractGenAIResponse, type GenAISpanContext, withGenAISpan } from '../tracing/genaiTracer';
+import { extractGenAIResponse, getSpanTestContext, withGenAISpan } from '../tracing/genaiTracer';
 import { maybeLoadToolsFromExternalFile } from '../util';
+import { resolveApiKeyWithFallback } from './credentials';
 import { resolveProviderEnv } from './env';
 import { calculateCost, getRequestTimeoutMs, parseChatPrompt } from './shared';
 
-import type { EnvVarKey } from '../envars';
 import type { EnvOverrides } from '../types/env';
 import type {
   ApiProvider,
@@ -509,21 +508,6 @@ function calculateMistralCost(
   return tokenCost + (promptAudioSeconds / 60) * 0.004;
 }
 
-function resolveMistralApiKey(
-  provider: MistralChatCompletionProvider | MistralEmbeddingProvider,
-): string | undefined {
-  const namedKey = provider.config.apiKeyEnvar
-    ? (getProviderEnvString(provider.env, provider.config.apiKeyEnvar) ??
-      getEnvString(provider.config.apiKeyEnvar as EnvVarKey))
-    : undefined;
-  return (
-    provider.config.apiKey ||
-    (namedKey ??
-      getProviderEnvString(provider.env, 'MISTRAL_API_KEY') ??
-      getEnvString('MISTRAL_API_KEY'))
-  );
-}
-
 export class MistralChatCompletionProvider implements ApiProvider {
   modelName: string;
   config: MistralChatCompletionOptions;
@@ -568,7 +552,7 @@ export class MistralChatCompletionProvider implements ApiProvider {
   }
 
   getApiKey(): string | undefined {
-    return resolveMistralApiKey(this);
+    return resolveApiKeyWithFallback(this, 'MISTRAL_API_KEY');
   }
 
   async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
@@ -578,23 +562,17 @@ export class MistralChatCompletionProvider implements ApiProvider {
       ...context?.prompt?.config,
     };
 
-    // Set up tracing context
-    const spanContext: GenAISpanContext = {
-      system: 'mistral',
-      operationName: 'chat',
-      model: this.modelName,
-      providerId: this.id(),
-      temperature: config?.temperature,
-      topP: config?.top_p,
-      maxTokens: config?.max_tokens,
-      testIndex: context?.testIdx ?? (context?.test?.vars?.__testIdx as number | undefined),
-      promptLabel: context?.prompt?.label,
-      // W3C Trace Context for linking to evaluation trace
-      traceparent: context?.traceparent,
-    };
-
     return withGenAISpan(
-      spanContext,
+      {
+        system: 'mistral',
+        operationName: 'chat',
+        model: this.modelName,
+        providerId: this.id(),
+        temperature: config?.temperature,
+        topP: config?.top_p,
+        maxTokens: config?.max_tokens,
+        ...getSpanTestContext(context),
+      },
       () => this.callApiInternal(prompt, context, config),
       extractGenAIResponse,
     );
@@ -774,7 +752,7 @@ export class MistralEmbeddingProvider implements ApiProvider {
   }
 
   getApiKey(): string | undefined {
-    return resolveMistralApiKey(this);
+    return resolveApiKeyWithFallback(this, 'MISTRAL_API_KEY');
   }
 
   async callApi(text: string): Promise<ProviderResponse> {
