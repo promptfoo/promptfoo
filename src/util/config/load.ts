@@ -1055,7 +1055,12 @@ async function selectScenarioTests(
   filters: FilterOptions,
   selection: ConfigOptions['testSelection'],
 ) {
-  const scenarios: Scenario[] = [];
+  const byRow: Scenario[] = [];
+  // beforeAll must see each authored config array. Several selected rows may
+  // belong to the same group, identified individually by scenarioIndex.
+  const groups = suite.extensions?.length
+    ? suite.scenarios.map((scenario) => ({ ...scenario, tests: [] }))
+    : undefined;
   const { metadata, vars, options } = suite.defaultTest;
   const defaults = {
     metadata,
@@ -1063,17 +1068,15 @@ async function selectScenarioTests(
     options: { disableVarExpansion: options?.disableVarExpansion },
   };
   const rows = [...suite.tests];
-  for (const scenario of suite.scenarios) {
+  for (const [index, scenario] of suite.scenarios.entries()) {
     for (const data of scenario.config) {
-      const merged = buildScenarioTests(scenario, data, scenarios.length, defaults);
-      // Hooks edit scenario.config and scenario.tests separately. Keep those
-      // authored inputs intact and use merged metadata only for selection.
-      if (suite.extensions?.length) {
+      const merged = buildScenarioTests(scenario, data, byRow.length, defaults);
+      if (groups) {
         rows.push(...merged.map(({ metadata }, i) => ({ ...scenario.tests?.[i], metadata })));
-        scenarios.push({ ...scenario, config: [data], tests: [] });
+        byRow.push(groups[index]);
       } else {
         rows.push(...merged);
-        scenarios.push({ ...scenario, config: [{}], tests: [] });
+        byRow.push({ ...scenario, config: [{}], tests: [] });
       }
     }
   }
@@ -1086,17 +1089,15 @@ async function selectScenarioTests(
   );
   const expanded: TestCase[] = [];
   for (const candidate of rows) {
-    if (suite.extensions?.length && candidate.metadata?.__promptfoo?.scenarioIndex !== undefined) {
+    const isScenario = candidate.metadata?.__promptfoo?.scenarioIndex !== undefined;
+    if (!eligible.has(candidate) || (isScenario && groups)) {
       expanded.push(candidate);
       continue;
     }
     const test = { ...candidate, vars: { ...vars, ...candidate.vars } };
     if (test.options?.transformVars || options?.transformVars) {
       // Plain tests must reach beforeAll with their authored inputs.
-      if (
-        candidate.metadata?.__promptfoo?.scenarioIndex === undefined ||
-        !eligible.has(candidate)
-      ) {
+      if (!isScenario) {
         expanded.push(candidate);
         continue;
       }
@@ -1123,9 +1124,9 @@ async function selectScenarioTests(
   const tests: TestCase[] = [];
   for (const test of selected) {
     const index = test.metadata?.__promptfoo?.scenarioIndex;
-    (scenarios[index]?.tests ?? tests).push(test);
+    (byRow[index]?.tests ?? tests).push(test);
   }
-  return { tests, scenarios };
+  return { tests, scenarios: groups ?? byRow };
 }
 
 async function resolveLoadedConfig(

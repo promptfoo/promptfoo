@@ -770,18 +770,18 @@ it.each(['json', 'id'])(
 it('preserves scenario inputs for beforeAll before transforming the selected test', async () => {
   const hook = file(
     'scenario.mjs',
-    'export function beforeAll(context) { context.suite.scenarios[0].config[0].vars.name = "Bob"; return context; }',
+    'export function beforeAll(context) { context.suite.scenarios[0].config[1].vars.name = "Bob"; return context; }',
   );
   const config = {
     extensions: [`file://${hook}:beforeAll`],
     scenarios: [
       {
-        config: [{ vars: { name: 'Ada' } }],
+        config: [{ vars: { name: 'Ada' } }, { vars: { name: 'Bea' } }],
         tests: [
           { metadata: { tier: 'gold' } },
           {
             metadata: { tier: 'silver' },
-            assert: [{ type: 'equals', value: 'wrong' }],
+            assert: [{ type: 'equals', value: 'Hello ADA' }],
             options: { transformVars: '({ name: vars.name.toUpperCase() })' },
           },
         ],
@@ -789,9 +789,25 @@ it('preserves scenario inputs for beforeAll before transforming the selected tes
     ],
   };
   const prior = await run(config, { write: true });
-  expect(await outputs(prior)).toEqual(['Hello Bob', 'Hello BOB']);
+  expect(await outputs(prior)).toEqual(['Hello Ada', 'Hello ADA', 'Hello Bob', 'Hello BOB']);
   expect(await outputs(await run(config, { filterFailing: prior.id }))).toEqual(['Hello BOB']);
 });
+
+it.each([{ filterPattern: 'keep' }, { filterMetadata: 'tier=gold' }])(
+  'leaves excluded file inputs unexpanded while matching a report (%j)',
+  async (flags) => {
+    const keep = {
+      ...tests[0],
+      description: 'keep',
+      metadata: { tier: 'gold' },
+      assert: [{ type: 'equals', value: 'wrong' }],
+    };
+    const skip = { description: 'skip', vars: { name: 'file://missing.txt' } };
+    const prior = await run({ tests: [keep] }, { write: true });
+    const rerun = await run({ tests: [keep, skip] }, { filterFailing: prior.id, ...flags });
+    expect(await outputs(rerun)).toEqual(['Hello Alice']);
+  },
+);
 
 it('matches rendered scenario results by file reference and reads the current contents', async () => {
   const vars = { name: `file://${file('note.txt', 'old')}` };

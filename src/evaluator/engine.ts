@@ -976,8 +976,20 @@ function buildTestsFromSuite(testSuite: TestSuite): AtomicTestCase[] {
   let scenarioIndex = 0;
   for (const scenario of testSuite.scenarios) {
     for (const data of scenario.config) {
-      tests.push(...buildScenarioTests(scenario, data, scenarioIndex, getDefaultTest(testSuite)));
-      scenarioIndex++;
+      const index = scenarioIndex++;
+      // Report filters can select different tests for each row of one scenario.
+      // Wait until after beforeAll to apply that selection to the authored group.
+      const selected = scenario.tests?.filter(
+        (test) => (test.metadata?.__promptfoo?.scenarioIndex ?? index) === index,
+      );
+      tests.push(
+        ...buildScenarioTests(
+          { ...scenario, tests: selected },
+          data,
+          index,
+          getDefaultTest(testSuite),
+        ),
+      );
     }
   }
   return tests;
