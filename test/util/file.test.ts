@@ -417,6 +417,18 @@ it('loads callable filters under the configured names and skips unmatched patter
   expect(filters).not.toHaveProperty('missing');
 });
 
+it('preserves the last filter export for wildcard and literal brace patterns', async () => {
+  write('filters/alpha.cjs', 'module.exports = () => "alpha";');
+  write('filters/omega.cjs', 'module.exports = () => "omega";');
+  const first = fs.readdirSync(path.join(base, 'filters'), { withFileTypes: true })[0].name;
+  const filters = await readFilters(
+    { wildcard: 'filters/*.cjs', explicit: 'filters/{alpha,omega}.cjs' },
+    base,
+  );
+  expect(filters.wildcard('hello')).toBe(path.parse(first).name);
+  expect(filters.explicit('hello')).toBe('omega');
+});
+
 it('propagates errors importing a matched filter', async () => {
   write('broken.mjs', 'throw new Error("broken filter");');
   await expect(readFilters({ filter: 'broken.mjs' }, base)).rejects.toThrow('broken filter');

@@ -58,6 +58,25 @@ it.each([
   expect(requests).toMatchObject([{ url: expected }]);
 });
 
+it('sends local HTTP spans directly even when the proxy has no loopback exemption', async () => {
+  const proxy = await receiveHttp();
+  const restore = mockProcessEnv({
+    HTTP_PROXY: proxy.origin,
+    http_proxy: proxy.origin,
+    NO_PROXY: '',
+    no_proxy: '',
+  });
+  try {
+    const { provider, spans } = await setup();
+    provider.tracerProvider.getTracer('probe').startSpan('local').end();
+    await provider.tracerProvider.forceFlush();
+    expect(proxy.requests).toHaveLength(0);
+    expect(spans).toMatchObject([{ name: 'local' }]);
+  } finally {
+    restore();
+  }
+});
+
 const quantum = { traceparent: '00-12345678901234567890123456789012-1234567890123456-01' };
 const learning = { traceparent: '00-abcdefabcdefabcdefabcdefabcdefab-abcdefabcdefabcd-01' };
 
