@@ -221,6 +221,7 @@ async function* createMockQuery(messages: StreamFrame | StreamFrame[]) {
 
 type Initialize = Extract<SDKControlRequest['request'], { subtype: 'initialize' }>;
 interface CliTurn {
+  legacyMcpCli?: boolean;
   controls?: (init: Initialize) => SDKControlRequest['request'][];
   promptConfig?: ClaudeCodeOptions;
   traceparent?: string;
@@ -256,7 +257,8 @@ async function runCli(config: ClaudeCodeOptions, turn: CliTurn = {}) {
         response: {
           subtype: 'success',
           request_id: message.request_id,
-          response: initialize.mcpServers ? { mcp_servers_applied: true } : {},
+          response:
+            initialize.mcpServers && !turn.legacyMcpCli ? { mcp_servers_applied: true } : {},
         },
       });
       return;
@@ -1771,6 +1773,20 @@ describe('ClaudeCodeSDKProvider', () => {
           env: { MODE: 'script' },
         },
       });
+    });
+
+    it('stops before sending a prompt when a custom CLI cannot read MCP servers over stdin', async () => {
+      const { args, flags, prompt, result } = await runCli(
+        {
+          mcp: { server: { command: 'search', env: { API_TOKEN: 'fixture-secret' } } },
+        },
+        { legacyMcpCli: true },
+      );
+
+      expect(result.error).toContain('2.1.326');
+      expect(prompt).toBeUndefined();
+      expect(flags).not.toHaveProperty('mcp-config');
+      expect(args.join(' ')).not.toContain('fixture-secret');
     });
 
     it('omits disabled MCP servers even if their names collide and strict config is off', async () => {
