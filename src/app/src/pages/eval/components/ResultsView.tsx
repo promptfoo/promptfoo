@@ -22,6 +22,7 @@ import { useStore as useMainStore } from '@app/stores/evalConfig';
 import { callApi } from '@app/utils/api';
 import { displayNameOverrides } from '@promptfoo/redteam/constants/metadata';
 import { formatPolicyIdentifierAsMetric } from '@promptfoo/redteam/plugins/policy/utils';
+import { evaluationMetadataLabel } from '@promptfoo/util/evaluationIdentity';
 import invariant from '@promptfoo/util/invariant';
 import { BarChart, Copy, Edit, Eye, Play, Settings, Share, Trash2, X } from 'lucide-react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router';
@@ -33,6 +34,7 @@ import { ConfirmEvalNameDialog } from './ConfirmEvalNameDialog';
 import { DownloadDialog, DownloadMenuItem } from './DownloadMenu';
 import EvalHeader from './EvalHeader';
 import EvalSelectorDialog from './EvalSelectorDialog';
+import { IDENTITY_FIELDS, identityColumnId } from './evaluationIdentity';
 import { FilterChips } from './FilterChips';
 import { useFilterMode } from './FilterModeProvider';
 import { FilterModeSelector } from './FilterModeSelector';
@@ -86,7 +88,7 @@ function getAppliedFilterLabel(
   policyIdToNameMap?: Record<string, string | undefined>,
 ): string | null {
   if (filter.type === 'metadata' && filter.operator === 'exists') {
-    return filter.field ? `Metadata: ${filter.field}` : null;
+    return filter.field ? `Metadata: ${evaluationMetadataLabel(filter.field)}` : null;
   }
 
   if (filter.type === 'metric' && filter.operator === 'is_defined') {
@@ -141,7 +143,9 @@ function getAppliedFilterLabel(
     return formatPolicyIdentifierAsMetric(policyIdToNameMap?.[filter.value] ?? filter.value);
   }
 
-  return `${filter.field} ${filter.operator.replace('_', ' ')} "${truncatedValue}"`;
+  const fieldLabel =
+    filter.type === 'metadata' ? evaluationMetadataLabel(filter.field || '') : filter.field;
+  return `${fieldLabel} ${filter.operator.replace('_', ' ')} "${truncatedValue}"`;
 }
 
 function AppliedFilterBadges({
@@ -187,6 +191,16 @@ export function ResultsChartsSection({
       window.innerHeight >= MIN_VIEWPORT_HEIGHT_FOR_CHARTS &&
       canRenderResultsCharts,
   );
+
+  // Filtering can change score variance. Reset the chart panel without remounting
+  // its toolbar children, which would close the metadata filter popover mid-edit.
+  React.useEffect(() => {
+    setRenderResultsCharts(
+      !isRedteamEval &&
+        window.innerHeight >= MIN_VIEWPORT_HEIGHT_FOR_CHARTS &&
+        canRenderResultsCharts,
+    );
+  }, [canRenderResultsCharts, isRedteamEval]);
 
   if (isRedteamEval) {
     return <>{children(null)}</>;
@@ -274,6 +288,8 @@ export default function ResultsView({
     setComparisonEvalIds,
     hiddenVarNamesBySchema,
     setHiddenVarNamesForSchema,
+    resultsViewMode,
+    setResultsViewMode,
   } = useResultsViewSettingsStore();
 
   const { updateConfig } = useMainStore();
@@ -466,8 +482,15 @@ export default function ResultsView({
         group: 'Variables',
       })),
       ...promptOptions,
+      ...head.prompts.flatMap((prompt, index) =>
+        IDENTITY_FIELDS.map(({ key, label }) => ({
+          value: identityColumnId(index, key),
+          label,
+          group: `Run info · ${index + 1}: ${prompt.provider || 'Provider'}`,
+        })),
+      ),
     ];
-  }, [head.vars, promptOptions, hasAnyDescriptions]);
+  }, [head.vars, head.prompts, promptOptions, hasAnyDescriptions]);
 
   const [configModalOpen, setConfigModalOpen] = React.useState(false);
   const [viewSettingsModalOpen, setViewSettingsModalOpen] = React.useState(false);
@@ -481,6 +504,9 @@ export default function ResultsView({
       ...(hasAnyDescriptions ? ['description'] : []),
       ...head.vars.map((_, idx) => `Variable ${idx + 1}`),
       ...head.prompts.map((_, idx) => `Prompt ${idx + 1}`),
+      ...head.prompts.flatMap((_, index) =>
+        IDENTITY_FIELDS.map(({ key }) => identityColumnId(index, key)),
+      ),
     ],
     [hasAnyDescriptions, head.vars, head.prompts],
   );
@@ -513,7 +539,7 @@ export default function ResultsView({
       const varName = getVarNameFromColumnId(col);
       if (varName === null) {
         // Non-variable columns (description, prompts): use per-eval state, default to visible
-        const isVisible = savedState?.columnVisibility[col] ?? true;
+        const isVisible = savedState?.columnVisibility[col] ?? !col.startsWith('Run ');
         columnVisibility[col] = isVisible;
         if (isVisible) {
           selectedColumns.push(col);
@@ -832,7 +858,7 @@ export default function ResultsView({
         >
           {activeView === 'results' && (
             <ResultsChartsSection
-              key={`${currentEvalId}:${isRedteamEval ? 'redteam' : canRenderResultsCharts ? 'eligible' : 'ineligible'}`}
+              key={`${currentEvalId}:${isRedteamEval ? 'redteam' : 'standard'}`}
               canRenderResultsCharts={canRenderResultsCharts}
               isRedteamEval={isRedteamEval}
               resultsChartsScores={resultsChartsScores}
@@ -853,24 +879,50 @@ export default function ResultsView({
                     />
                     <FiltersForm />
                     <div className="flex-1" />
-                    <ColumnSelector
-                      columnData={columnData}
-                      selectedColumns={currentColumnState.selectedColumns}
-                      onChange={handleChange}
-                    />
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={() => setViewSettingsModalOpen(true)}
-                        >
-                          <Settings className="size-4 mr-2" />
-                          Table Settings
-                        </Button>
-                      </TooltipTrigger>
-                      <TooltipContent>Edit table view settings</TooltipContent>
-                    </Tooltip>
+                    <div
+                      className="flex gap-1 rounded-md border border-border p-1"
+                      role="group"
+                      aria-label="Results layout"
+                    >
+                      <Button
+                        size="sm"
+                        variant={resultsViewMode === 'table' ? 'secondary' : 'ghost'}
+                        aria-pressed={resultsViewMode === 'table'}
+                        onClick={() => setResultsViewMode('table')}
+                      >
+                        Table
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant={resultsViewMode === 'gallery' ? 'secondary' : 'ghost'}
+                        aria-pressed={resultsViewMode === 'gallery'}
+                        onClick={() => setResultsViewMode('gallery')}
+                      >
+                        Gallery
+                      </Button>
+                    </div>
+                    {resultsViewMode === 'table' && (
+                      <>
+                        <ColumnSelector
+                          columnData={columnData}
+                          selectedColumns={currentColumnState.selectedColumns}
+                          onChange={handleChange}
+                        />
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => setViewSettingsModalOpen(true)}
+                            >
+                              <Settings className="size-4 mr-2" />
+                              Table Settings
+                            </Button>
+                          </TooltipTrigger>
+                          <TooltipContent>Edit table view settings</TooltipContent>
+                        </Tooltip>
+                      </>
+                    )}
                     {chartsToggleButton}
                   </div>
                   <div className="flex flex-wrap gap-2 items-center">
@@ -947,20 +999,22 @@ export default function ResultsView({
               )}
             </ResultsChartsSection>
           )}
-          {currentColumnState.selectedColumns.length < columnData.length && (
-            <div className="flex flex-wrap gap-2 items-center mt-2">
-              <HiddenColumnChips
-                columnData={columnData}
-                selectedColumns={currentColumnState.selectedColumns}
-                onChange={handleChange}
-              />
-            </div>
-          )}
+          {resultsViewMode === 'table' &&
+            currentColumnState.selectedColumns.length < columnData.length && (
+              <div className="flex flex-wrap gap-2 items-center mt-2">
+                <HiddenColumnChips
+                  columnData={columnData.filter((column) => !column.value.startsWith('Run '))}
+                  selectedColumns={currentColumnState.selectedColumns}
+                  onChange={handleChange}
+                />
+              </div>
+            )}
         </EvalHeader>
         {activeView === 'results' && (
           <div className="px-4 flex flex-1 min-h-0 flex-col">
             <ResultsTable
               key={currentEvalId}
+              viewMode={resultsViewMode}
               maxTextLength={maxTextLength}
               columnVisibility={currentColumnState.columnVisibility}
               wordBreak={wordBreak}

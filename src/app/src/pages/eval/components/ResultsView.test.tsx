@@ -1026,6 +1026,29 @@ describe('ResultsView Chart Rendering', () => {
     await expectChartsUnavailable();
   });
 
+  it('preserves toolbar controls when filtering changes chart eligibility', async () => {
+    let tableStoreValue = createTableStore({ table: createComparisonTable() });
+    vi.mocked(useTableStore).mockImplementation(() => tableStoreValue as any);
+    const props = {
+      recentEvals: mockRecentEvals,
+      onRecentEvalSelected: mockOnRecentEvalSelected,
+      defaultEvalId: 'test-eval-id',
+    };
+    const { rerender } = renderWithRouter(<ResultsView {...props} />);
+    const searchInput = screen.getByPlaceholderText('Search...');
+    await userEvent.setup().click(searchInput);
+    tableStoreValue = createTableStore({
+      table: { ...createComparisonTable(), body: [{ outputs: [{ score: 1 }, { score: 1 }] }] },
+    });
+    rerender(
+      <MemoryRouter>
+        <ResultsView {...props} />
+      </MemoryRouter>,
+    );
+    expect(screen.getByPlaceholderText('Search...')).toBe(searchInput);
+    expect(searchInput).toHaveFocus();
+  });
+
   it('shows an unavailable reason on demand if there are no valid scores', async () => {
     vi.mocked(useTableStore).mockReturnValue(
       createTableStore({

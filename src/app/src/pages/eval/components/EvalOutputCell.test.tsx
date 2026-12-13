@@ -211,6 +211,27 @@ describe('EvalOutputCell', () => {
     expect(() => renderWithProviders(<EvalOutputCell {...propsWithoutText} />)).not.toThrow();
   });
 
+  it('renders an explicitly attached HTML page even when text rendering is disabled', () => {
+    mockResultsViewSettings.renderMarkdown = false;
+    const html = '<html><body><svg><circle r="10" /></svg></body></html>';
+    renderWithProviders(
+      <EvalOutputCell
+        {...defaultProps}
+        output={{
+          ...defaultProps.output,
+          response: {
+            output: 'Archived page',
+            metadata: { htmlPreview: { html, title: 'Pelican HTML' } },
+          },
+        }}
+      />,
+    );
+    expect(screen.getByTitle('Pelican HTML')).toHaveAttribute(
+      'srcdoc',
+      expect.stringContaining(html),
+    );
+  });
+
   it('passes metadata correctly to the dialog', async () => {
     const user = userEvent.setup();
     renderWithProviders(<EvalOutputCell {...defaultProps} />);

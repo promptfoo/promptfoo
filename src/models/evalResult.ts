@@ -31,6 +31,7 @@ import {
   type ProviderResponse,
   ResultFailureReason,
 } from '../types/index';
+import { withEvaluationIdentityMetadata } from '../util/evaluationIdentity';
 import { getCurrentTimestamp } from '../util/time';
 import {
   accumulateGradingTokenUsage,
@@ -57,7 +58,7 @@ export default class EvalResult {
       gradingResult,
       namedScores,
       cost,
-      metadata,
+      metadata: _metadata,
       failureReason,
       testCase,
       traceId,
@@ -69,7 +70,7 @@ export default class EvalResult {
     // Persist trace and repeat linkage inside a private metadata namespace so they
     // survive EvalResult round-trips without a Drizzle schema migration.
     const persistedMetadata = persistTraceMetadata(
-      persistRepeatMetadata(metadata, repeatIndex, repeatGroupId),
+      persistRepeatMetadata(withEvaluationIdentityMetadata(result), repeatIndex, repeatGroupId),
       traceId,
       evaluationId,
     );
@@ -165,7 +166,11 @@ export default class EvalResult {
             gradingResult: sanitizeForDb(result.gradingResult),
             metadata: sanitizeForDb(
               persistTraceMetadata(
-                persistRepeatMetadata(result.metadata, result.repeatIndex, result.repeatGroupId),
+                persistRepeatMetadata(
+                  withEvaluationIdentityMetadata(result),
+                  result.repeatIndex,
+                  result.repeatGroupId,
+                ),
                 result.traceId,
                 result.evaluationId,
               ),

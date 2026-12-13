@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { type ResultsFilter, useTableStore } from '../store';
@@ -85,7 +85,7 @@ describe('FiltersForm', () => {
     render(<FiltersForm />);
     await openFiltersPopover(user);
     expect(screen.getByText('Add filter')).toBeInTheDocument();
-    expect(screen.getByRole('dialog')).toHaveClass('w-[min(500px,calc(100vw_-_1rem))]');
+    expect(screen.getByRole('dialog')).toHaveClass('w-[min(820px,calc(100vw_-_1rem))]');
   });
 
   it('automatically adds a default filter when opened with no existing filters', async () => {
@@ -105,7 +105,7 @@ describe('FiltersForm', () => {
     await openFiltersPopover(user);
 
     expect(mockAddFilter).toHaveBeenCalledWith({
-      type: 'metric',
+      type: 'metadata',
       operator: 'equals',
       value: '',
     });
@@ -261,7 +261,9 @@ describe('FiltersForm', () => {
     await openFiltersPopover(user);
 
     // Find all comboboxes and find the one with placeholder "Choose key..."
-    const selects = screen.getAllByRole('combobox');
+    const selects = within(screen.getByRole('group', { name: 'Filter 1' })).getAllByRole(
+      'combobox',
+    );
     // One of them should have metadata key options
     expect(selects.length).toBeGreaterThan(0);
   });
@@ -297,7 +299,9 @@ describe('FiltersForm', () => {
     await openFiltersPopover(user);
 
     // The filter type dropdown should show available types
-    const selects = screen.getAllByRole('combobox');
+    const selects = within(screen.getByRole('group', { name: 'Filter 1' })).getAllByRole(
+      'combobox',
+    );
     expect(selects.length).toBeGreaterThan(0);
   });
 
@@ -328,7 +332,9 @@ describe('FiltersForm', () => {
     await openFiltersPopover(user);
 
     // Find the severity value dropdown (should have placeholder "Choose severity...")
-    const selects = screen.getAllByRole('combobox');
+    const selects = within(screen.getByRole('group', { name: 'Filter 1' })).getAllByRole(
+      'combobox',
+    );
     // Click on the value dropdown (last one should be the value selector)
     const valueDropdown = selects[selects.length - 1];
     await user.click(valueDropdown);
@@ -366,7 +372,9 @@ describe('FiltersForm', () => {
     await openFiltersPopover(user);
 
     // Find value dropdown and click
-    const selects = screen.getAllByRole('combobox');
+    const selects = within(screen.getByRole('group', { name: 'Filter 1' })).getAllByRole(
+      'combobox',
+    );
     const valueDropdown = selects[selects.length - 1];
     await user.click(valueDropdown);
 
@@ -411,7 +419,9 @@ describe('FiltersForm', () => {
     await openFiltersPopover(user);
 
     // Second filter row should have AND/OR selector
-    const selects = screen.getAllByRole('combobox');
+    const selects = within(screen.getByRole('group', { name: 'Filter 1' })).getAllByRole(
+      'combobox',
+    );
     // Look for 'and' or 'or' in the rendered content
     expect(selects.length).toBeGreaterThan(2); // At least logic operator + type + operator for multiple filters
   });
@@ -443,7 +453,9 @@ describe('FiltersForm', () => {
     await openFiltersPopover(user);
 
     // Find the value dropdown and select an option
-    const selects = screen.getAllByRole('combobox');
+    const selects = within(screen.getByRole('group', { name: 'Filter 1' })).getAllByRole(
+      'combobox',
+    );
     const valueDropdown = selects[selects.length - 1];
     await user.click(valueDropdown);
 
@@ -549,7 +561,7 @@ describe('FiltersForm', () => {
     });
   });
 
-  it('defaults to metric filter when metrics are available', async () => {
+  it('defaults to metadata filter even when metrics are available', async () => {
     mockedUseTableStore.mockReturnValue({
       ...defaultStoreValue,
       filters: {
@@ -570,7 +582,7 @@ describe('FiltersForm', () => {
     await openFiltersPopover(user);
 
     expect(mockAddFilter).toHaveBeenCalledWith({
-      type: 'metric',
+      type: 'metadata',
       operator: 'equals',
       value: '',
     });
@@ -598,22 +610,8 @@ describe('FiltersForm', () => {
     render(<FiltersForm />);
     await openFiltersPopover(user);
 
-    // Find the remove button (X icon) in the filter row
-    // It's a button with ghost variant containing an X icon
-    const buttons = screen.getAllByRole('button');
-    // Find the button that removes the filter (not Add filter, not Clear all, not Filters)
-    const removeButton = buttons.find(
-      (btn) =>
-        !btn.textContent?.includes('Add') &&
-        !btn.textContent?.includes('Clear') &&
-        !btn.textContent?.includes('Filters') &&
-        btn.querySelector('svg'),
-    );
-
-    if (removeButton) {
-      await user.click(removeButton);
-      expect(mockRemoveFilter).toHaveBeenCalledWith('filter-1');
-    }
+    await user.click(screen.getByRole('button', { name: 'Remove filter 1' }));
+    expect(mockRemoveFilter).toHaveBeenCalledWith('filter-1');
   });
 
   it('shows policy options when policy filter is selected', async () => {
@@ -647,7 +645,9 @@ describe('FiltersForm', () => {
     await openFiltersPopover(user);
 
     // Find value dropdown and click
-    const selects = screen.getAllByRole('combobox');
+    const selects = within(screen.getByRole('group', { name: 'Filter 1' })).getAllByRole(
+      'combobox',
+    );
     const valueDropdown = selects[selects.length - 1];
     await user.click(valueDropdown);
 
@@ -683,7 +683,9 @@ describe('FiltersForm', () => {
     await openFiltersPopover(user);
 
     // Find value dropdown and click
-    const selects = screen.getAllByRole('combobox');
+    const selects = within(screen.getByRole('group', { name: 'Filter 1' })).getAllByRole(
+      'combobox',
+    );
     const valueDropdown = selects[selects.length - 1];
     await user.click(valueDropdown);
 
@@ -719,7 +721,9 @@ describe('FiltersForm', () => {
     await openFiltersPopover(user);
 
     // Find operator dropdown (it should show "equals" by default)
-    const selects = screen.getAllByRole('combobox');
+    const selects = within(screen.getByRole('group', { name: 'Filter 1' })).getAllByRole(
+      'combobox',
+    );
     // The operator dropdown should have equals/not_equals options for plugin type
     const operatorDropdown = selects[1]; // Usually second dropdown after type
     await user.click(operatorDropdown);
@@ -759,7 +763,9 @@ describe('FiltersForm', () => {
     await openFiltersPopover(user);
 
     // Find operator dropdown
-    const selects = screen.getAllByRole('combobox');
+    const selects = within(screen.getByRole('group', { name: 'Filter 1' })).getAllByRole(
+      'combobox',
+    );
     const operatorDropdown = selects[2]; // After type and field dropdowns
     await user.click(operatorDropdown);
 

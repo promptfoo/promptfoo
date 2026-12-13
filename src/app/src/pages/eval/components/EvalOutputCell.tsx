@@ -34,6 +34,7 @@ import CustomMetrics from './CustomMetrics';
 import EvalOutputPromptDialog from './EvalOutputPromptDialog';
 import { stringifyAssertionValue } from './EvaluationPanel';
 import FailReasonCarousel from './FailReasonCarousel';
+import HtmlOutputPreview, { readHtmlPreview } from './HtmlOutputPreview';
 import { IDENTITY_URL_TRANSFORM, REMARK_PLUGINS } from './markdown-config';
 import SetScoreDialog from './SetScoreDialog';
 import { useResultsViewSettingsStore, useTableStore } from './store';
@@ -340,6 +341,18 @@ function renderMediaNode({
   primaryRenderedImageSrc?: string;
   toggleLightbox: (url?: string) => void;
 }): React.ReactNode | undefined {
+  const htmlPreview =
+    readHtmlPreview(output.response?.metadata?.htmlPreview) ||
+    readHtmlPreview(output.metadata?.htmlPreview);
+  if (htmlPreview) {
+    return (
+      <HtmlOutputPreview
+        preview={htmlPreview}
+        video={resolveVideoSource(output.video || output.response?.video)}
+      />
+    );
+  }
+
   if (primaryRenderedImageSrc) {
     return (
       <img

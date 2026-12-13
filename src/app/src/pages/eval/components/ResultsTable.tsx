@@ -40,6 +40,7 @@ import {
   type Vars,
 } from '@promptfoo/types';
 import { EVAL_TABLE_MAX_PAGE_SIZE } from '@promptfoo/types/evalConstants';
+import { isEvaluationIdentityFilter } from '@promptfoo/util/evaluationIdentity';
 import invariant from '@promptfoo/util/invariant';
 import { getActualPrompt } from '@promptfoo/util/providerResponse';
 import {
@@ -54,9 +55,11 @@ import CustomMetrics from './CustomMetrics';
 import CustomMetricsDialog from './CustomMetricsDialog';
 import EvalOutputCell from './EvalOutputCell';
 import EvalOutputPromptDialog from './EvalOutputPromptDialog';
+import { getEvaluationIdentity, IDENTITY_FIELDS, identityColumnId } from './evaluationIdentity';
 import { useFilterMode } from './FilterModeProvider';
 import { ProviderDisplay } from './ProviderDisplay';
 import { type ProviderDef } from './providerConfig';
+import ResultsGallery from './ResultsGallery';
 import { isFilterApplied, useResultsViewSettingsStore, useTableStore } from './store';
 import TruncatedText from './TruncatedText';
 import { useHeaderCollapse } from './useHeaderCollapse';
@@ -1463,6 +1466,7 @@ function ResultsTableBodyRow({
 }
 
 interface ResultsTableProps {
+  viewMode?: 'table' | 'gallery';
   maxTextLength: number;
   columnVisibility: VisibilityState;
   wordBreak: 'break-word' | 'break-all';
@@ -1599,6 +1603,7 @@ function ResultsTableHeader({
 }
 
 function ResultsTable({
+  viewMode = 'table',
   maxTextLength,
   columnVisibility,
   wordBreak,
@@ -2157,16 +2162,82 @@ function ResultsTable({
     return null;
   }, [descriptionColumnSize, hasDescriptionColumn, maxTextLength]);
 
+  const identityColumns = React.useMemo(
+    () =>
+      head.prompts.map((prompt, index) =>
+        columnHelper.group({
+          id: `run-info-${index}`,
+          header: () => (
+            <span className="font-bold">
+              Run {index + 1}: {prompt.provider}
+            </span>
+          ),
+          columns: IDENTITY_FIELDS.map(({ key, label }) =>
+            columnHelper.accessor(
+              (row: EvaluateTableRow) =>
+                row.outputs[index]
+                  ? getEvaluationIdentity(
+                      row.outputs[index],
+                      prompt.provider || '',
+                      config?.providers as ProviderDef[] | undefined,
+                      index,
+                    )[key]
+                  : '',
+              {
+                id: identityColumnId(index, key),
+                header: () => <span className="font-bold">{label}</span>,
+                cell: (info) => (
+                  <div className="cell">
+                    <TruncatedText text={info.getValue() || '—'} maxLength={maxTextLength} />
+                  </div>
+                ),
+                size: key === 'providerLabel' ? 260 : 180,
+              },
+            ),
+          ),
+        }),
+      ),
+    [head.prompts, columnHelper, config?.providers, maxTextLength],
+  );
+
   const columns = React.useMemo(() => {
     const cols: ColumnDef<EvaluateTableRow, unknown>[] = [];
     if (descriptionColumn) {
       cols.push(descriptionColumn);
     }
-    cols.push(...variableColumns, ...transformDisplayVarsColumns, ...promptColumns);
+    cols.push(
+      ...variableColumns,
+      ...transformDisplayVarsColumns,
+      ...identityColumns,
+      ...promptColumns,
+    );
     return cols;
-  }, [descriptionColumn, variableColumns, transformDisplayVarsColumns, promptColumns]);
+  }, [
+    descriptionColumn,
+    variableColumns,
+    transformDisplayVarsColumns,
+    identityColumns,
+    promptColumns,
+  ]);
 
   const pageCount = Math.ceil(filteredResultsCount / pagination.pageSize);
+
+  // Identity filters return only matching outputs from the server. Hide empty
+  // provider columns on this page without changing the user's saved visibility.
+  const identityFilterVisibility = Object.values(filters.values)
+    .filter(isFilterApplied)
+    .some(isEvaluationIdentityFilter)
+    ? Object.fromEntries(
+        head.prompts.flatMap((_, index) =>
+          body.some((row) => row.outputs[index])
+            ? []
+            : [
+                [`Prompt ${index + 1}`, false],
+                ...IDENTITY_FIELDS.map(({ key }) => [identityColumnId(index, key), false]),
+              ],
+        ),
+      )
+    : {};
 
   const reactTable = useReactTable({
     data: tableBody,
@@ -2176,7 +2247,15 @@ function ResultsTable({
     manualPagination: true,
     pageCount,
     state: {
-      columnVisibility,
+      columnVisibility: {
+        ...Object.fromEntries(
+          head.prompts.flatMap((_, index) =>
+            IDENTITY_FIELDS.map(({ key }) => [identityColumnId(index, key), false]),
+          ),
+        ),
+        ...columnVisibility,
+        ...identityFilterVisibility,
+      },
       columnSizing,
       pagination,
     },
@@ -2322,7 +2401,7 @@ function ResultsTable({
   }, [filteredResultsCount, checkScrollRoom]);
 
   useEffect(() => {
-    if (!tableRef.current || !headerScrollRef.current) {
+    if (viewMode === 'gallery' || !tableRef.current || !headerScrollRef.current) {
       return;
     }
 
@@ -2356,7 +2435,7 @@ function ResultsTable({
       headerContainer.removeEventListener('scroll', handleHeaderScroll);
       window.removeEventListener('resize', handleTableScroll);
     };
-  }, []);
+  }, [viewMode]);
 
   const [customMetricsDialogOpen, setCustomMetricsDialogOpen] = React.useState(false);
 
@@ -2371,65 +2450,100 @@ function ResultsTable({
         </div>
       )}
       <div className="h-4" />
-      <ResultsTableHeader
-        reactTable={reactTable}
-        tableWidth={tableWidth}
-        maxTextLength={maxTextLength}
-        wordBreak={wordBreak}
-        headerScrollRef={headerScrollRef}
-        stickyHeader={stickyHeader}
-        setStickyHeader={setStickyHeader}
-        hasMinimalScrollRoom={hasMinimalScrollRoom}
-        zoom={zoom}
-      />
-      <div
-        id="results-table-container"
-        style={{
-          zoom,
-          borderTopWidth: '1px',
-          borderTopStyle: 'solid',
-          borderColor: 'var(--border-color)',
-          // Grow vertically into any empty space; this applies when total number of evals is so few that the table otherwise
-          // won't extend to the bottom of the viewport.
-          flexGrow: 1,
-          minHeight: 0,
-          position: 'relative',
-        }}
-        ref={tableRef}
-      >
-        <div
-          className={cn(
-            'absolute inset-0 flex items-center justify-center bg-background/70 z-20 transition-opacity duration-300 backdrop-blur-[2px]',
-            isFetching ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none',
+      {viewMode === 'gallery' ? (
+        <div className="relative flex flex-1 flex-col" aria-busy={isFetching}>
+          {isFetching && (
+            <div className="absolute inset-0 z-20 flex items-center justify-center bg-background/70">
+              <Spinner className="size-8" />
+            </div>
           )}
-        >
-          <Spinner className="size-[60px]" />
-        </div>
-        <table
-          className={`results-table firefox-fix ${maxTextLength <= 25 ? 'compact' : ''}`}
-          style={{
-            wordBreak,
-            width: `${tableWidth}px`,
-          }}
-        >
-          <ResultsTableColumnGroup reactTable={reactTable} />
-          <tbody>
-            {reactTable.getRowModel().rows.map((row) => (
-              <ResultsTableBodyRow
-                key={row.id}
-                row={row}
-                pageSize={pagination.pageSize}
-                headVars={head.vars}
-                injectVarName={injectVarName}
-                maxTextLength={maxTextLength}
-                lightboxOpen={lightboxOpen}
-                lightboxImage={lightboxImage}
-                toggleLightbox={toggleLightbox}
+          <ResultsGallery
+            key={`${evalId}:${pagination.pageIndex}:${pagination.pageSize}`}
+            evalId={evalId || undefined}
+            pagination={pagination}
+            table={table}
+            providers={config?.providers as ProviderDef[] | undefined}
+            renderDetails={({ output, row, rowIndex, promptIndex }) => (
+              <EvalOutputCell
+                output={output}
+                maxTextLength={100000}
+                rowIndex={row.testIdx ?? rowIndex}
+                rowPositionIndex={pagination.pageIndex * pagination.pageSize + rowIndex}
+                promptIndex={promptIndex}
+                onRating={handleRating.bind(null, rowIndex, promptIndex, output.id)}
+                firstOutput={row.outputs[0]}
+                showDiffs={false}
+                showStats={showStats}
+                isRedteam={isRedteam}
+                evaluationId={evalId || undefined}
+                testCaseId={row.test?.metadata?.testCaseId || output.id}
               />
-            ))}
-          </tbody>
-        </table>
-      </div>
+            )}
+          />
+        </div>
+      ) : (
+        <>
+          <ResultsTableHeader
+            reactTable={reactTable}
+            tableWidth={tableWidth}
+            maxTextLength={maxTextLength}
+            wordBreak={wordBreak}
+            headerScrollRef={headerScrollRef}
+            stickyHeader={stickyHeader}
+            setStickyHeader={setStickyHeader}
+            hasMinimalScrollRoom={hasMinimalScrollRoom}
+            zoom={zoom}
+          />
+          <div
+            id="results-table-container"
+            style={{
+              zoom,
+              borderTopWidth: '1px',
+              borderTopStyle: 'solid',
+              borderColor: 'var(--border-color)',
+              // Grow vertically into any empty space; this applies when total number of evals is so few that the table otherwise
+              // won't extend to the bottom of the viewport.
+              flexGrow: 1,
+              minHeight: 0,
+              position: 'relative',
+            }}
+            ref={tableRef}
+          >
+            <div
+              className={cn(
+                'absolute inset-0 flex items-center justify-center bg-background/70 z-20 transition-opacity duration-300 backdrop-blur-[2px]',
+                isFetching ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none',
+              )}
+            >
+              <Spinner className="size-[60px]" />
+            </div>
+            <table
+              className={`results-table firefox-fix ${maxTextLength <= 25 ? 'compact' : ''}`}
+              style={{
+                wordBreak,
+                width: `${tableWidth}px`,
+              }}
+            >
+              <ResultsTableColumnGroup reactTable={reactTable} />
+              <tbody>
+                {reactTable.getRowModel().rows.map((row) => (
+                  <ResultsTableBodyRow
+                    key={row.id}
+                    row={row}
+                    pageSize={pagination.pageSize}
+                    headVars={head.vars}
+                    injectVarName={injectVarName}
+                    maxTextLength={maxTextLength}
+                    lightboxOpen={lightboxOpen}
+                    lightboxImage={lightboxImage}
+                    toggleLightbox={toggleLightbox}
+                  />
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
       <div className="pagination sticky bottom-0 z-10 flex w-screen shrink-0 flex-col items-stretch gap-3 border-t border-border bg-background px-4 py-2 shadow-lg -mx-4 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-4">
         <div>
           Showing{' '}

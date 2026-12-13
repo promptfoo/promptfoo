@@ -34,10 +34,14 @@ vi.mock('@app/hooks/useToast', () => ({
   }),
 }));
 
-vi.mock('./store', () => ({
-  useTableStore: vi.fn(),
-  useResultsViewSettingsStore: vi.fn(),
-}));
+vi.mock('./store', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./store')>();
+  return {
+    isFilterApplied: actual.isFilterApplied,
+    useTableStore: vi.fn(),
+    useResultsViewSettingsStore: vi.fn(),
+  };
+});
 vi.mock('./FilterModeProvider', () => ({
   useFilterMode: () => ({
     filterMode: mockFilterMode.current,
@@ -119,6 +123,11 @@ const baseMockResultsViewSettings = {
   setInComparisonMode: vi.fn(),
   setComparisonEvalIds: vi.fn(),
 };
+const mockViewPreferences = {
+  resultFiltersByEval: {} as Record<string, import('./store').ResultsFilter[]>,
+  setResultFilters: vi.fn(),
+};
+(useResultsViewSettingsStore as any).getState = vi.fn(() => mockViewPreferences);
 
 // Mock getState and subscribe for the store
 (useTableStore as any).getState = vi.fn(() => ({
@@ -144,6 +153,8 @@ describe('Eval', () => {
     baseMockTableStore.setIsStreaming.mockClear();
     baseMockResultsViewSettings.setInComparisonMode.mockClear();
     baseMockResultsViewSettings.setComparisonEvalIds.mockClear();
+    mockViewPreferences.resultFiltersByEval = {};
+    mockViewPreferences.setResultFilters.mockReset();
     mockNavigate.mockClear();
     mockShowToast.mockClear();
     mockSocketDisconnect.mockClear();
@@ -204,6 +215,61 @@ describe('Eval', () => {
     });
 
     expect(baseMockTableStore.resetFilters).toHaveBeenCalledTimes(2);
+  });
+
+  it('restores saved filters before loading a bare eval URL and gives explicit URL filters priority', async () => {
+    const saved = {
+      id: 'saved',
+      type: 'metadata' as const,
+      field: 'modelName',
+      operator: 'equals' as const,
+      value: 'Saved model',
+      logicOperator: 'or' as const,
+      sortIndex: 0,
+    };
+    mockViewPreferences.resultFiltersByEval['eval-1'] = [saved];
+    const values: Record<string, typeof saved> = {};
+    baseMockTableStore.resetFilters.mockImplementation(() => {
+      for (const key of Object.keys(values)) {
+        delete values[key];
+      }
+    });
+    baseMockTableStore.addFilter.mockImplementation((filter) => {
+      values[filter.id] = filter;
+    });
+    (useTableStore as any).getState = vi.fn(() => ({
+      filters: { values },
+      resetFilters: baseMockTableStore.resetFilters,
+      addFilter: baseMockTableStore.addFilter,
+    }));
+    vi.mocked(useTableStore).mockReturnValue(baseMockTableStore);
+    const { unmount } = render(
+      <MemoryRouter>
+        <Eval fetchId="eval-1" />
+      </MemoryRouter>,
+    );
+    expect(baseMockTableStore.fetchEvalData).toHaveBeenCalledWith(
+      'eval-1',
+      expect.objectContaining({ filters: [saved] }),
+    );
+    unmount();
+    const linked = { ...saved, value: 'Linked model' };
+    window.history.replaceState(
+      {},
+      '',
+      `/eval/eval-1?filter=${encodeURIComponent(JSON.stringify([linked]))}`,
+    );
+    render(
+      <MemoryRouter>
+        <Eval fetchId="eval-1" />
+      </MemoryRouter>,
+    );
+    expect(baseMockTableStore.fetchEvalData).toHaveBeenLastCalledWith(
+      'eval-1',
+      expect.objectContaining({ filters: [linked] }),
+    );
+    baseMockTableStore.resetFilters.mockReset();
+    baseMockTableStore.addFilter.mockReset();
   });
 
   it('should not call resetFilters unnecessarily when other dependencies change', async () => {
