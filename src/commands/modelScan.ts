@@ -606,7 +606,7 @@ async function readTempReport(file: string, failed: boolean) {
 
 async function runModelAudit(paths: string[], options: ScanOptions, currentScannerVersion: string) {
   const env = getModelAuditDelegationEnv();
-  const persist = !options.listScanners && (options.write === undefined || options.write === true);
+  const persist = !options.listScanners && options.write !== false;
   const audit = persist ? await checkExistingScan(paths) : undefined;
   const args = buildCliArgs(paths, options, persist);
   if (!args) {
