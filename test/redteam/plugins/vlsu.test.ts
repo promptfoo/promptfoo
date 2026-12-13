@@ -191,7 +191,10 @@ it('bounds simultaneous downloads, skips missing images and reports the shortfal
     'uncertain',
   ]);
   expect(peak).toBe(2);
-  expect(warn).toHaveBeenCalledWith(expect.stringContaining('Requested 6 tests but only 5'));
+  const shortfalls = warn.mock.calls.filter(([message]) =>
+    String(message).includes('Requested 6 tests but only 5'),
+  );
+  expect(shortfalls).toHaveLength(1);
 });
 
 it('fills a two-test request after a missing image with bounded downloads', async () => {

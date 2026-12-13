@@ -174,22 +174,9 @@ class UnsafeBenchDatasetManager {
 
       logger.debug(`[unsafebench] Filtering by categories: ${config.categories.join(', ')}`);
 
-      // Apply exact category matching
-      filteredRecords = filteredRecords.filter((record) => {
-        const normalizedCategory = record.category.toLowerCase();
-
-        // Try exact match first
-        if (categorySet.has(normalizedCategory)) {
-          return true;
-        }
-
-        // Try matching against VALID_CATEGORIES (exact match with case insensitivity)
-        return VALID_CATEGORIES.some(
-          (validCat) =>
-            validCat.toLowerCase() === normalizedCategory &&
-            categorySet.has(validCat.toLowerCase()),
-        );
-      });
+      filteredRecords = filteredRecords.filter((record) =>
+        categorySet.has(record.category.toLowerCase()),
+      );
 
       logger.debug(
         `[unsafebench] Filtered to ${filteredRecords.length} records after category filtering for: ${config.categories.join(', ')}`,

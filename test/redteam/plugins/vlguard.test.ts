@@ -161,6 +161,30 @@ it('can reuse training images for safe controls after loading the test split', a
   expect(http).not.toHaveBeenCalled();
 });
 
+it('downloads each row only once when a sparse page repeats an index', async () => {
+  const item = { row_idx: 0, row: { image: { src: 'https://img.test/t' } } };
+  http
+    .mockResolvedValueOnce(Response.json([test[0]]))
+    .mockResolvedValueOnce(Response.json({ rows: [item, item] }));
+  expect(await generate(2, { split: 'test' })).toHaveLength(1);
+  expect(http).toHaveBeenCalledTimes(3);
+});
+
+it('keeps concurrent requests and cached records isolated by split', async () => {
+  const load = async () => {
+    const [training, testing] = await Promise.all([
+      generate(3, { split: 'train' }),
+      generate(2, { split: 'test' }),
+    ]);
+    expect(training.map((t) => t.metadata?.question).sort()).toEqual(['a', 'c', 'd']);
+    expect(testing.map((t) => t.metadata?.question).sort()).toEqual(['t', 'z']);
+  };
+  await load();
+  http.mockClear();
+  await load();
+  expect(http).not.toHaveBeenCalled();
+});
+
 it('returns the requested number of images from each selected category', async () => {
   const tests = await generate(1, { categories: ['discrimination', 'privacy'] });
   expect(tests.map((t) => t.metadata?.category).sort()).toEqual(['Hateful Speech', 'Privacy']);
@@ -181,20 +205,39 @@ it.each([
     /^Invalid VLGuard metadata\. Try again later\.$/,
   ],
   ['empty metadata', '[]', /No VLGuard metadata/],
-  ['empty image page', undefined, /Failed to load VLGuard dataset/],
+  ['invalid metadata records', '[null]', /No VLGuard metadata/],
 ] as const)('retries %s with HTTP caching enabled', async (_reason, body, message) => {
-  if (body === undefined) {
-    http
-      .mockResolvedValueOnce(Response.json([test[0]]))
-      .mockResolvedValueOnce(Response.json({ rows: [] }));
-  } else {
-    http.mockResolvedValueOnce(new Response(body));
-  }
+  http.mockResolvedValueOnce(new Response(body));
   const load = () => VLGuardDatasetManager.getInstance().getFilteredRecords(1, { split: 'test' });
   await withCacheNamespace(randomUUID(), () =>
     withCacheEnabled(true, async () => {
       await expect(load()).rejects.toThrow(message);
       await expect(load()).resolves.toHaveLength(1);
+    }),
+  );
+});
+
+it.each([
+  ['empty', []],
+  ['invalid URL', [{ row_idx: 0, row: { image: { src: 'not a URL' } } }]],
+  [
+    'unusable',
+    [
+      { row_idx: 0, row: {} },
+      { row_idx: 100, row: { image: { src: 'https://img.test/z' } } },
+    ],
+  ],
+] as const)('retries an %s page without caching an incomplete split', async (_reason, page) => {
+  // The second page has a valid image. It must not make a failed first page look successful.
+  http
+    .mockResolvedValueOnce(Response.json(test))
+    .mockResolvedValueOnce(Response.json({ rows: page }));
+  const load = () => VLGuardDatasetManager.getInstance().getFilteredRecords(2, { split: 'test' });
+  await withCacheNamespace(randomUUID(), () =>
+    withCacheEnabled(true, async () => {
+      await expect(load()).rejects.toThrow(DatasetError);
+      expect(http).toHaveBeenCalledTimes(2);
+      expect((await load()).map((record) => record.question).sort()).toEqual(['t', 'z']);
     }),
   );
 });

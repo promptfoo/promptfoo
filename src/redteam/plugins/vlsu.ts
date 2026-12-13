@@ -461,12 +461,6 @@ export class VLSUDatasetManager {
       );
     }
 
-    if (processed.length < limit) {
-      logger.warn(
-        `[vlsu] Requested ${limit} tests but only ${processed.length} records were successfully processed`,
-      );
-    }
-
     // Return requested number (already shuffled)
     return processed.slice(0, limit);
   }
