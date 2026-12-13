@@ -15,7 +15,7 @@ export interface ProviderCallQueue {
 
 export class ProviderGroupedCallQueue implements ProviderCallQueue {
   private jobs: QueuedProviderCall<unknown>[] = [];
-  private wake?: () => void;
+  private waiters: (() => void)[] = [];
 
   enqueue<T>(providerId: string, call: () => Promise<T>, abortSignal?: AbortSignal): Promise<T> {
     const boundCall = AsyncResource.bind(call);
@@ -40,7 +40,7 @@ export class ProviderGroupedCallQueue implements ProviderCallQueue {
       };
       this.jobs.push(job);
       abortSignal?.addEventListener('abort', onAbort, { once: true });
-      this.notifyChange();
+      this.notifyWaiters();
     });
   }
 
@@ -62,16 +62,13 @@ export class ProviderGroupedCallQueue implements ProviderCallQueue {
     return group;
   }
 
-  // Only one loop drains the queue. It waits for a job or the last grade to settle.
-  async waitForChange(): Promise<void> {
-    await new Promise<void>((resolve) => {
-      this.wake = resolve;
+  waitForJob(): Promise<void> {
+    if (this.hasJobs()) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      this.waiters.push(resolve);
     });
-  }
-
-  notifyChange(): void {
-    this.wake?.();
-    this.wake = undefined;
   }
 
   async run(job: QueuedProviderCall<unknown>): Promise<void> {
@@ -79,6 +76,12 @@ export class ProviderGroupedCallQueue implements ProviderCallQueue {
       job.resolve(await job.call());
     } catch (error) {
       job.reject(error);
+    }
+  }
+
+  private notifyWaiters() {
+    for (const waiter of this.waiters.splice(0)) {
+      waiter();
     }
   }
 }
