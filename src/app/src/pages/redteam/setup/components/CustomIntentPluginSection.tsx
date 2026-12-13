@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 
 import { Alert, AlertContent, AlertDescription } from '@app/components/ui/alert';
 import { Badge } from '@app/components/ui/badge';
@@ -15,6 +15,7 @@ import { Spinner } from '@app/components/ui/spinner';
 import { Textarea } from '@app/components/ui/textarea';
 import { cn } from '@app/lib/utils';
 import { CloudUpload, Eye, Plus, Trash2, Upload, X } from 'lucide-react';
+import { useDebouncedCallback } from 'use-debounce';
 import { useRedTeamConfig } from '../hooks/useRedTeamConfig';
 import type { RedteamPlugin, RedteamPluginObject } from '@promptfoo/redteam/types';
 
@@ -54,9 +55,6 @@ export default function CustomIntentSection() {
   const [intents, setIntents] = useState<Intent[]>(() =>
     Array.isArray(configured) ? configured : [configured ?? ''],
   );
-  const saveTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  useEffect(() => () => clearTimeout(saveTimer.current), []);
-
   const [isLoading, setIsLoading] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
   const [error, setError] = useState<string | null>(null);
@@ -64,29 +62,8 @@ export default function CustomIntentSection() {
   const [isDragOver, setIsDragOver] = useState(false);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
 
-  if (typeof configured === 'string' && configured.startsWith('file://')) {
-    return (
-      <Alert variant="info">
-        <AlertContent>
-          <AlertDescription>
-            To change these intents, edit the configured file{' '}
-            <code className="break-all">{configured}</code>.
-          </AlertDescription>
-        </AlertContent>
-      </Alert>
-    );
-  }
-
-  const totalPages = Math.ceil(intents.length / ITEMS_PER_PAGE);
-  const startIndex = (currentPage - 1) * ITEMS_PER_PAGE;
-  const currentIntents = intents.slice(startIndex, startIndex + ITEMS_PER_PAGE);
-  const hasEmptyRow = intents.some((intent) => typeof intent === 'string' && !intent.trim());
-
-  function updateIntents(next: Intent[]) {
-    setIntents(next);
-    clearTimeout(saveTimer.current);
-    const atEdit = useRedTeamConfig.getState();
-    saveTimer.current = setTimeout(() => {
+  const saveIntents = useDebouncedCallback(
+    (next: Intent[], atEdit: ReturnType<typeof useRedTeamConfig.getState>) => {
       const latest = useRedTeamConfig.getState();
       const { plugins } = latest.config;
       const plugin = editedPlugin.current;
@@ -122,7 +99,32 @@ export default function CustomIntentSection() {
         editedPlugin.current = updated;
         latest.updateConfig('plugins', nextPlugins);
       }
-    }, DEBOUNCE_MS);
+    },
+    DEBOUNCE_MS,
+    { flushOnExit: true },
+  );
+
+  if (typeof configured === 'string' && configured.startsWith('file://')) {
+    return (
+      <Alert variant="info">
+        <AlertContent>
+          <AlertDescription>
+            To change these intents, edit the configured file{' '}
+            <code className="break-all">{configured}</code>.
+          </AlertDescription>
+        </AlertContent>
+      </Alert>
+    );
+  }
+
+  const totalPages = Math.ceil(intents.length / ITEMS_PER_PAGE);
+  const startIndex = (currentPage - 1) * ITEMS_PER_PAGE;
+  const currentIntents = intents.slice(startIndex, startIndex + ITEMS_PER_PAGE);
+  const hasEmptyRow = intents.some((intent) => typeof intent === 'string' && !intent.trim());
+
+  function updateIntents(next: Intent[]) {
+    setIntents(next);
+    saveIntents(next, useRedTeamConfig.getState());
   }
 
   function editIntent(index: number, value: string) {
@@ -248,7 +250,7 @@ export default function CustomIntentSection() {
   }
 
   const clearAllIntents = () => {
-    clearTimeout(saveTimer.current);
+    saveIntents.cancel();
     setShowClearConfirm(false);
     const { config, updateConfig } = useRedTeamConfig.getState();
     // A new import must not be deleted by an old confirmation.

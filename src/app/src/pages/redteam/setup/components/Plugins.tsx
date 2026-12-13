@@ -105,7 +105,7 @@ const DESCRIPTIONS_BY_TAB: Record<string, React.ReactNode> = {
 };
 
 export default function Plugins({ onNext, onBack }: PluginsProps) {
-  const { config, updatePlugins } = useRedTeamConfig();
+  const { config, updateConfig } = useRedTeamConfig();
   const { plugins: recentlyUsedPlugins, addPlugin } = useRecentlyUsedPlugins();
   const { recordEvent } = useTelemetry();
   const {
@@ -151,13 +151,13 @@ export default function Plugins({ onNext, onBack }: PluginsProps) {
 
   const saveRegularPlugins = useCallback(
     (regular: Config['plugins']) => {
-      updatePlugins([
+      updateConfig('plugins', [
         ...regular,
         ...config.plugins.filter((p) => typeof p === 'object' && p.id === 'policy'),
         ...config.plugins.filter((p) => typeof p === 'object' && p.id === 'intent'),
       ]);
     },
-    [config.plugins, updatePlugins],
+    [config.plugins, updateConfig],
   );
 
   const handlePluginToggle = useCallback(
@@ -190,20 +190,24 @@ export default function Plugins({ onNext, onBack }: PluginsProps) {
 
   const updatePluginConfig = useCallback(
     (plugin: string, newConfig: Partial<LocalPluginConfig[string]>) => {
-      const newPlugins = config.plugins.map((p) => {
-        if (pluginId(p) === plugin) {
-          const existingConfig = typeof p === 'object' ? p.config || {} : {};
-          return {
-            id: plugin,
-            config: { ...existingConfig, ...newConfig },
-          };
-        }
-        return p;
-      });
-
-      updatePlugins(newPlugins);
+      // The dialog edits one complete config, even when an import repeats an ID.
+      const index = config.plugins.findIndex(
+        (entry) =>
+          pluginId(entry) === plugin &&
+          (typeof entry === 'object' ? entry.config : undefined) === pluginConfig[plugin],
+      );
+      if (index < 0) {
+        return;
+      }
+      const plugins = [...config.plugins];
+      const entry = plugins[index];
+      plugins[index] = {
+        ...(typeof entry === 'object' ? entry : { id: plugin }),
+        config: newConfig,
+      };
+      updateConfig('plugins', plugins);
     },
-    [config.plugins, updatePlugins],
+    [config.plugins, pluginConfig, updateConfig],
   );
 
   const customIntentsCount = countSelectedCustomIntents(config);

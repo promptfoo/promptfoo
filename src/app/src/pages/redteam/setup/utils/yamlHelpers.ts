@@ -57,14 +57,21 @@ export function generateOrderedYaml(config: Config): string {
 
   const yamlString = yaml.dump(orderedConfig, { noRefs: true, lineWidth: -1 });
 
-  // Add comments for plugins and strategies
-  const lines = yamlString.split('\n');
-  const updatedLines = lines.map((line) => {
-    const match = line.match(/^\s*- id: (.+)$/);
-    if (match) {
-      const pluginId = match[1];
-      const description = subCategoryDescriptions[pluginId as keyof typeof subCategoryDescriptions];
-      if (description) {
+  // Only annotate direct entries in redteam.plugins and redteam.strategies.
+  // A prompt or another multiline scalar can contain the very same "- id:" text.
+  let inRedteam = false;
+  let annotate = false;
+  const updatedLines = yamlString.split('\n').map((line) => {
+    if (/^\S/.test(line)) {
+      inRedteam = line === 'redteam:';
+      annotate = false;
+    } else if (inRedteam && /^  \S/.test(line)) {
+      annotate = line === '  plugins:' || line === '  strategies:';
+    }
+    if (annotate && line.startsWith('    - id: ')) {
+      const id = line.slice('    - id: '.length);
+      const description = subCategoryDescriptions[id as keyof typeof subCategoryDescriptions];
+      if (typeof description === 'string') {
         return `${line}  # ${description}`;
       }
     }

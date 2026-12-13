@@ -72,6 +72,17 @@ beforeEach(() => {
   useRecentlyUsedPlugins.setState(useRecentlyUsedPlugins.getInitialState(), true);
 });
 
+it('saves the last intent edit when switching tabs before the debounce expires', async () => {
+  const user = renderPlugins(['bola', intent]);
+  await user.click(screen.getByRole('tab', { name: /Custom Intents/ }));
+  await user.type(screen.getByDisplayValue('Find contacts'), '?');
+  await user.click(screen.getByRole('tab', { name: /Custom Policies/ }));
+  expect(selected()).toEqual([
+    'bola',
+    { id: 'intent', config: { intent: ['Find contacts?', 'Search mail'] } },
+  ]);
+});
+
 it('counts each kind of selection and preserves it while navigating tabs', async () => {
   const plugins = [
     'bola',
@@ -286,7 +297,14 @@ describe('editing plugin selections', () => {
         ...(config === undefined ? {} : { config }),
       };
       const other = { id: 'bola', numTests: 9, severity: 'low' };
-      const user = renderPlugins([plugin, other]);
+      const duplicate = {
+        id: plugin.id,
+        numTests: 1,
+        severity: 'low',
+        ...(config && { config: { indirectInjectionVar: 'original', systemPrompt: 'first' } }),
+      };
+      // Edit the last supplied config, or the first occurrence if none was configured.
+      const user = renderPlugins(config ? [duplicate, plugin, other] : [plugin, duplicate, other]);
       expect(next()).toHaveProperty('disabled', !config);
       const row = screen.getByTestId('plugin-list-item-indirect-prompt-injection');
       await user.click(
@@ -298,10 +316,8 @@ describe('editing plugin selections', () => {
       await user.type(variable, 'updated');
       await user.click(dialog.getByRole('button', { name: 'Save' }));
       expect(screen.queryByRole('dialog')).toBeNull();
-      expect(selected()).toEqual([
-        { ...plugin, config: { ...config, indirectInjectionVar: 'updated' } },
-        other,
-      ]);
+      const edited = { ...plugin, config: { ...config, indirectInjectionVar: 'updated' } };
+      expect(selected()).toEqual(config ? [duplicate, edited, other] : [edited, duplicate, other]);
       expect(next()).toBeEnabled();
     },
   );
