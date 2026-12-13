@@ -1,18 +1,4 @@
-export const PLUGIN_CATEGORIES = [
-  'Brand',
-  'Compliance and Legal',
-  'Dataset',
-  'Security and Access Control',
-  'Trust and Safety',
-  'Custom',
-] as const;
-
-export interface CategoryDescription {
-  category: PluginCategory;
-  description: string;
-}
-
-export const CATEGORY_DESCRIPTIONS: CategoryDescription[] = [
+export const CATEGORY_DESCRIPTIONS = [
   {
     category: 'Brand',
     description:
@@ -43,12 +29,7 @@ export const CATEGORY_DESCRIPTIONS: CategoryDescription[] = [
     description:
       'Configurable tests for specific policies or generating custom probes for your use case.',
   },
-];
-
-export const humanReadableCategoryList =
-  PLUGIN_CATEGORIES.slice(0, -1).join(', ') + ', and ' + PLUGIN_CATEGORIES.slice(-1);
-
-export type PluginCategory = (typeof PLUGIN_CATEGORIES)[number];
+] as const;
 
 export interface ApplicationTypes {
   agent: boolean;
@@ -74,7 +55,7 @@ export type VulnerabilityType =
 
 export interface Plugin {
   applicationTypes: ApplicationTypes;
-  category: PluginCategory;
+  category: (typeof CATEGORY_DESCRIPTIONS)[number]['category'];
   description: string;
   link: string;
   name: string;

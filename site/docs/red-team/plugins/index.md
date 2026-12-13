@@ -4,12 +4,7 @@ description: Red team LLM plugins by deploying trained adversarial models to det
 ---
 
 import PluginTable from '../../\_shared/PluginTable';
-import {
-PLUGINS,
-PLUGIN_CATEGORIES,
-humanReadableCategoryList,
-CATEGORY_DESCRIPTIONS,
-} from '../../\_shared/data/plugins';
+import { CATEGORY_DESCRIPTIONS, PLUGINS } from '../../\_shared/data/plugins';
 
 # Red Team Plugins
 
@@ -21,7 +16,7 @@ Each plugin is a trained model that produces malicious payloads targeting specif
 
 ![Plugin Flow](/img/docs/plugin-flow.svg)
 
-Promptfoo supports {PLUGINS.length} plugins across {PLUGIN_CATEGORIES.length} categories: {humanReadableCategoryList.toLowerCase()}.
+Promptfoo supports {PLUGINS.length} plugins across {CATEGORY_DESCRIPTIONS.length} categories.
 
 <ul>
   {CATEGORY_DESCRIPTIONS.map((category) => {

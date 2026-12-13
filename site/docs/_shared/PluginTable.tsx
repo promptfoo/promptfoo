@@ -1,6 +1,6 @@
 import React from 'react';
 
-import { PLUGIN_CATEGORIES, PLUGINS, type VulnerabilityType } from './data/plugins';
+import { CATEGORY_DESCRIPTIONS, PLUGINS, type VulnerabilityType } from './data/plugins';
 import { getCategoryAnchor } from './utils/categoryUtils';
 
 type PluginTableProps =
@@ -89,7 +89,7 @@ const PluginTable = ({ vulnerabilityType, showApplicationTypes }: PluginTablePro
               </tr>
             ),
           )
-        : PLUGIN_CATEGORIES.map((category) => {
+        : CATEGORY_DESCRIPTIONS.map(({ category }) => {
             const categoryPlugins = PLUGINS.filter((plugin) => plugin.category === category).sort(
               (a, b) => a.name.localeCompare(b.name),
             );
