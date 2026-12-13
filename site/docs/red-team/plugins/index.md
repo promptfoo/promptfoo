@@ -3,7 +3,6 @@ sidebar_label: Overview
 description: Red team LLM plugins by deploying trained adversarial models to detect vulnerabilities, prevent prompt injection attacks, and protect AI systems from malicious payloads
 ---
 
-import React from 'react';
 import PluginTable from '../../\_shared/PluginTable';
 import {
 PLUGINS,
@@ -52,7 +51,7 @@ Promptfoo also supports risk management frameworks based on common security fram
 
 Click on a plugin to see its documentation.
 
-<PluginTable shouldGroupByCategory showRemoteStatus />
+<PluginTable />
 
 _🌐 indicates that plugin uses remote inference in Promptfoo Community edition_
 

@@ -62,56 +62,38 @@ function truncateText(text, maxLength) {
   return text.substring(0, maxLength - 3) + '...';
 }
 
-// Helper function to convert SVG logo to base64 (cached)
-async function getLogoAsBase64() {
-  if (assetCache.logo !== null) {
-    return assetCache.logo;
-  }
-
+// The standalone generator runs from either the repository root or site/.
+async function readStaticAsset(file) {
   try {
-    const logoPath = path.join(process.cwd(), 'site/static/img/logo-panda.svg');
-    const logoContent = await fs.readFile(logoPath, 'utf8');
-    assetCache.logo = `data:image/svg+xml;base64,${Buffer.from(logoContent).toString('base64')}`;
-    return assetCache.logo;
-  } catch (_error) {
-    // Fallback to site/static path
-    try {
-      const logoPath = path.join(process.cwd(), 'static/img/logo-panda.svg');
-      const logoContent = await fs.readFile(logoPath, 'utf8');
-      assetCache.logo = `data:image/svg+xml;base64,${Buffer.from(logoContent).toString('base64')}`;
-      return assetCache.logo;
-    } catch (_e) {
-      assetCache.logo = '';
-      return '';
-    }
+    return await fs.readFile(path.join(process.cwd(), 'site/static', file));
+  } catch {
+    return fs.readFile(path.join(process.cwd(), 'static', file));
   }
 }
 
-// Load Satori fonts (cached globally for performance)
-async function getSatoriFonts() {
-  if (assetCache.satoriFont !== null) {
-    return assetCache.satoriFont;
-  }
-
-  try {
-    // Try site/static path first (when running from repo root)
-    const fontPath = path.join(process.cwd(), 'site/static/fonts/Inter-SemiBold.ttf');
-    const fontBuffer = await fs.readFile(fontPath);
-    assetCache.satoriFont = [{ name: 'Inter', data: fontBuffer, weight: 600, style: 'normal' }];
-    return assetCache.satoriFont;
-  } catch (_error) {
-    // Fallback to static path (when running from site dir)
+async function getLogoAsBase64() {
+  if (assetCache.logo === null) {
     try {
-      const fontPath = path.join(process.cwd(), 'static/fonts/Inter-SemiBold.ttf');
-      const fontBuffer = await fs.readFile(fontPath);
-      assetCache.satoriFont = [{ name: 'Inter', data: fontBuffer, weight: 600, style: 'normal' }];
-      return assetCache.satoriFont;
-    } catch (e) {
-      console.warn('Could not load Inter font for Satori:', e);
-      assetCache.satoriFont = [];
-      return [];
+      const logo = await readStaticAsset('img/logo-panda.svg');
+      assetCache.logo = `data:image/svg+xml;base64,${logo.toString('base64')}`;
+    } catch {
+      assetCache.logo = '';
     }
   }
+  return assetCache.logo;
+}
+
+async function getSatoriFonts() {
+  if (assetCache.satoriFont === null) {
+    try {
+      const data = await readStaticAsset('fonts/Inter-SemiBold.ttf');
+      assetCache.satoriFont = [{ name: 'Inter', data, weight: 600, style: 'normal' }];
+    } catch (error) {
+      console.warn('Could not load Inter font for Satori:', error);
+      assetCache.satoriFont = [];
+    }
+  }
+  return assetCache.satoriFont;
 }
 
 // Helper function to convert image to base64 (no caching to avoid memory leaks)
@@ -193,254 +175,244 @@ try {
 }
 const SITE_STATS = { ...siteStats, ...generatedStats };
 
-function createBrandHeader(logoBase64, marginBottom = 50) {
-  return {
-    type: 'div',
-    props: {
-      style: {
-        display: 'flex',
-        alignItems: 'center',
-        marginBottom,
-      },
-      children: [
-        logoBase64
-          ? {
-              type: 'img',
-              props: {
-                src: logoBase64,
-                width: 56,
-                height: 56,
-                style: { marginRight: 16 },
-              },
-            }
-          : null,
-        {
-          type: 'div',
-          props: {
-            style: {
-              fontSize: 28,
-              fontWeight: 600,
-              color: '#ff7a7a',
-            },
-            children: 'promptfoo',
-          },
-        },
-      ].filter(Boolean),
+const pageStyle = {
+  width: WIDTH,
+  height: HEIGHT,
+  display: 'flex',
+  flexDirection: 'column',
+  background: 'linear-gradient(135deg, #10191c 0%, #17252b 100%)',
+  fontFamily: 'Inter',
+};
+const blueGradient = 'linear-gradient(135deg, #1a1a2e 0%, #16213e 50%, #0f3460 100%)';
+
+function div(style, children) {
+  return { type: 'div', props: children === undefined ? { style } : { style, children } };
+}
+
+function brandLogo(src, size = 56, marginRight = 16) {
+  return src
+    ? { type: 'img', props: { src, width: size, height: size, style: { marginRight } } }
+    : null;
+}
+
+function card(children) {
+  return div(
+    {
+      ...pageStyle,
     },
-  };
+    [
+      // Top accent bar
+      div({
+        width: '100%',
+        height: 4,
+        background: 'linear-gradient(90deg, #e53a3a 0%, #cb3434 100%)',
+      }),
+      // Main content card
+      div(
+        {
+          display: 'flex',
+          flexDirection: 'column',
+          margin: 40,
+          padding: 40,
+          borderRadius: 12,
+          backgroundColor: 'rgba(23, 37, 43, 0.4)',
+          borderLeft: '6px solid #e53a3a',
+          flex: 1,
+        },
+        children.filter(Boolean),
+      ),
+    ],
+  );
+}
+
+function cardHeader(logo, label, fontSize, marginBottom) {
+  return div(
+    {
+      display: 'flex',
+      alignItems: 'center',
+      marginBottom,
+    },
+    [
+      logo,
+      // Brand name
+      div(
+        {
+          fontSize,
+          fontWeight: 600,
+          color: '#ff7a7a',
+          marginRight: 'auto',
+        },
+        'promptfoo',
+      ),
+      // Page badge
+      div(
+        {
+          padding: '8px 20px',
+          borderRadius: 16,
+          backgroundColor: 'rgba(229, 58, 58, 0.15)',
+          border: '1px solid #e53a3a',
+          fontSize: 14,
+          fontWeight: 600,
+          color: '#ff7a7a',
+        },
+        label,
+      ),
+    ].filter(Boolean),
+  );
+}
+
+function createBrandHeader(logoBase64, marginBottom = 50) {
+  return div(
+    {
+      display: 'flex',
+      alignItems: 'center',
+      marginBottom,
+    },
+    [
+      brandLogo(logoBase64),
+      div(
+        {
+          fontSize: 28,
+          fontWeight: 600,
+          color: '#ff7a7a',
+        },
+        'promptfoo',
+      ),
+    ].filter(Boolean),
+  );
 }
 
 function createTrustFooter() {
-  return {
-    type: 'div',
-    props: {
-      style: {
-        marginTop: 'auto',
-        display: 'flex',
-        alignItems: 'baseline',
-        gap: 8,
-      },
-      children: [
-        {
-          type: 'div',
-          props: {
-            style: {
-              fontSize: 20,
-              color: 'rgba(255, 255, 255, 0.6)',
-            },
-            children: 'Trusted by',
-          },
-        },
-        {
-          type: 'div',
-          props: {
-            style: {
-              fontSize: 24,
-              fontWeight: 600,
-              color: 'white',
-            },
-            children: `${SITE_STATS.FORTUNE_500_COUNT} Fortune 500 companies`,
-          },
-        },
-        {
-          type: 'div',
-          props: {
-            style: {
-              fontSize: 20,
-              color: 'rgba(255, 255, 255, 0.6)',
-            },
-            children: `and ${SITE_STATS.USER_COUNT_SHORT}+ developers`,
-          },
-        },
-      ],
+  return div(
+    {
+      marginTop: 'auto',
+      display: 'flex',
+      alignItems: 'baseline',
+      gap: 8,
     },
-  };
+    [
+      div(
+        {
+          fontSize: 20,
+          color: 'rgba(255, 255, 255, 0.6)',
+        },
+        'Trusted by',
+      ),
+      div(
+        {
+          fontSize: 24,
+          fontWeight: 600,
+          color: 'white',
+        },
+        `${SITE_STATS.FORTUNE_500_COUNT} Fortune 500 companies`,
+      ),
+      div(
+        {
+          fontSize: 20,
+          color: 'rgba(255, 255, 255, 0.6)',
+        },
+        `and ${SITE_STATS.USER_COUNT_SHORT}+ developers`,
+      ),
+    ],
+  );
 }
 
 // Generate Satori JSX template for Pricing page OG image
 async function generatePricingTemplate() {
   const logoBase64 = await getLogoAsBase64();
 
-  return {
-    type: 'div',
-    props: {
-      style: {
-        width: WIDTH,
-        height: HEIGHT,
-        display: 'flex',
-        flexDirection: 'column',
-        background: 'linear-gradient(135deg, #10191c 0%, #17252b 100%)',
-        fontFamily: 'Inter',
-        padding: 60,
-      },
-      children: [
-        // Header row (logo + brand)
-        createBrandHeader(logoBase64),
-        // Main headline - big and bold
-        {
-          type: 'div',
-          props: {
-            style: {
-              fontSize: 56,
-              fontWeight: 600,
-              color: 'white',
-              lineHeight: 1.15,
-              marginBottom: 40,
-            },
-            children: 'LLM Security for Every Team',
-          },
-        },
-        // Simple plan line
-        {
-          type: 'div',
-          props: {
-            style: {
-              display: 'flex',
-              alignItems: 'center',
-              gap: 16,
-              marginBottom: 50,
-            },
-            children: [
-              {
-                type: 'div',
-                props: {
-                  style: {
-                    fontSize: 24,
-                    color: '#4ade80',
-                    fontWeight: 600,
-                  },
-                  children: 'Free Open Source',
-                },
-              },
-              {
-                type: 'div',
-                props: {
-                  style: {
-                    fontSize: 24,
-                    color: 'rgba(255, 255, 255, 0.4)',
-                  },
-                  children: '•',
-                },
-              },
-              {
-                type: 'div',
-                props: {
-                  style: {
-                    fontSize: 24,
-                    color: 'rgba(255, 255, 255, 0.8)',
-                  },
-                  children: 'Cloud & On-Prem Plans',
-                },
-              },
-            ],
-          },
-        },
-        // Trust signal - pushed to bottom
-        createTrustFooter(),
-      ],
+  return div(
+    {
+      ...pageStyle,
+      padding: 60,
     },
-  };
-}
-
-function createCompanyPageTemplate(logoBase64, headline, subtitle) {
-  return {
-    type: 'div',
-    props: {
-      style: {
-        width: WIDTH,
-        height: HEIGHT,
-        display: 'flex',
-        flexDirection: 'column',
-        background: 'linear-gradient(135deg, #10191c 0%, #17252b 100%)',
-        fontFamily: 'Inter',
-        padding: 60,
-      },
-      children: [
-        // Header row (logo + brand)
-        createBrandHeader(logoBase64),
-        // Main headline
+    [
+      // Header row (logo + brand)
+      createBrandHeader(logoBase64),
+      // Main headline - big and bold
+      div(
         {
-          type: 'div',
-          props: {
-            style: {
-              fontSize: 56,
-              fontWeight: 600,
-              color: 'white',
-              lineHeight: 1.15,
-              marginBottom: 30,
-            },
-            children: headline,
-          },
+          fontSize: 56,
+          fontWeight: 600,
+          color: 'white',
+          lineHeight: 1.15,
+          marginBottom: 40,
         },
-        // Subtitle
+        'LLM Security for Every Team',
+      ),
+      // Simple plan line
+      div(
         {
-          type: 'div',
-          props: {
-            style: {
+          display: 'flex',
+          alignItems: 'center',
+          gap: 16,
+          marginBottom: 50,
+        },
+        [
+          div(
+            {
               fontSize: 24,
-              color: 'rgba(255, 255, 255, 0.7)',
-              marginBottom: 50,
+              color: '#4ade80',
+              fontWeight: 600,
             },
-            children: subtitle,
-          },
-        },
-        // Trust signal - consistent with other pages
-        createTrustFooter(),
-      ],
+            'Free Open Source',
+          ),
+          div(
+            {
+              fontSize: 24,
+              color: 'rgba(255, 255, 255, 0.4)',
+            },
+            '•',
+          ),
+          div(
+            {
+              fontSize: 24,
+              color: 'rgba(255, 255, 255, 0.8)',
+            },
+            'Cloud & On-Prem Plans',
+          ),
+        ],
+      ),
+      // Trust signal - pushed to bottom
+      createTrustFooter(),
+    ],
+  );
+}
+
+async function createCompanyPageTemplate(headline, subtitle) {
+  const logoBase64 = await getLogoAsBase64();
+
+  return div(
+    {
+      ...pageStyle,
+      padding: 60,
     },
-  };
-}
-
-// Generate Satori JSX template for About page OG image
-async function generateAboutTemplate() {
-  const logoBase64 = await getLogoAsBase64();
-
-  return createCompanyPageTemplate(
-    logoBase64,
-    'Securing the Future of AI',
-    'Helping developers and enterprises build secure AI applications',
-  );
-}
-
-// Generate Satori JSX template for Contact page OG image
-async function generateContactTemplate() {
-  const logoBase64 = await getLogoAsBase64();
-
-  return createCompanyPageTemplate(
-    logoBase64,
-    'Book a Demo',
-    'See how Promptfoo can secure your AI infrastructure',
-  );
-}
-
-// Generate Satori JSX template for Press page OG image
-async function generatePressTemplate() {
-  const logoBase64 = await getLogoAsBase64();
-
-  return createCompanyPageTemplate(
-    logoBase64,
-    'Press Center',
-    'News, resources, and media information',
+    [
+      // Header row (logo + brand)
+      createBrandHeader(logoBase64),
+      // Main headline
+      div(
+        {
+          fontSize: 56,
+          fontWeight: 600,
+          color: 'white',
+          lineHeight: 1.15,
+          marginBottom: 30,
+        },
+        headline,
+      ),
+      // Subtitle
+      div(
+        {
+          fontSize: 24,
+          color: 'rgba(255, 255, 255, 0.7)',
+          marginBottom: 50,
+        },
+        subtitle,
+      ),
+      // Trust signal - consistent with other pages
+      createTrustFooter(),
+    ],
   );
 }
 
@@ -449,231 +421,180 @@ async function generateStoreTemplate() {
   const logoBase64 = await getLogoAsBase64();
   const tshirtImage = await getImageAsBase64('/img/store-tshirt.webp', 320, 400);
 
-  return {
-    type: 'div',
-    props: {
-      style: {
-        width: WIDTH,
-        height: HEIGHT,
-        display: 'flex',
-        flexDirection: 'column',
-        background: 'linear-gradient(135deg, #1a1a2e 0%, #16213e 50%, #0f3460 100%)',
-        fontFamily: 'Inter',
-      },
-      children: [
-        // Top accent bar with gradient
-        {
-          type: 'div',
-          props: {
-            style: {
-              width: '100%',
-              height: 4,
-              background: 'linear-gradient(90deg, #e53a3a 0%, #ff6b6b 50%, #e53a3a 100%)',
-            },
-          },
-        },
-        // Main content
-        {
-          type: 'div',
-          props: {
-            style: {
-              display: 'flex',
-              flex: 1,
-              padding: 60,
-            },
-            children: [
-              // Left side - text content
-              {
-                type: 'div',
-                props: {
-                  style: {
-                    display: 'flex',
-                    flexDirection: 'column',
-                    flex: 1,
-                  },
-                  children: [
-                    // Header (logo + brand)
-                    createBrandHeader(logoBase64, 40),
-                    // Main headline
-                    {
-                      type: 'div',
-                      props: {
-                        style: {
-                          fontSize: 64,
-                          fontWeight: 600,
-                          color: 'white',
-                          lineHeight: 1.1,
-                          marginBottom: 16,
-                        },
-                        children: 'The Prompt',
-                      },
-                    },
-                    {
-                      type: 'div',
-                      props: {
-                        style: {
-                          fontSize: 64,
-                          fontWeight: 600,
-                          color: '#ff7a7a',
-                          lineHeight: 1.1,
-                          marginBottom: 30,
-                        },
-                        children: 'Shop',
-                      },
-                    },
-                    // Subtitle
-                    {
-                      type: 'div',
-                      props: {
-                        style: {
-                          fontSize: 24,
-                          color: 'rgba(255, 255, 255, 0.7)',
-                          marginBottom: 40,
-                        },
-                        children: 'Official Promptfoo Merchandise',
-                      },
-                    },
-                    // Tags row
-                    {
-                      type: 'div',
-                      props: {
-                        style: {
-                          display: 'flex',
-                          gap: 12,
-                          marginTop: 'auto',
-                        },
-                        children: ['Apparel', 'Accessories', 'Swag'].map((label) => ({
-                          type: 'div',
-                          props: {
-                            style: {
-                              padding: '10px 20px',
-                              borderRadius: 20,
-                              backgroundColor: 'rgba(255, 122, 122, 0.15)',
-                              border: '1px solid rgba(255, 122, 122, 0.3)',
-                              fontSize: 16,
-                              fontWeight: 600,
-                              color: '#ff7a7a',
-                            },
-                            children: label,
-                          },
-                        })),
-                      },
-                    },
-                  ],
-                },
-              },
-              // Right side - t-shirt product image
-              {
-                type: 'div',
-                props: {
-                  style: {
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    width: 350,
-                  },
-                  children: [
-                    tshirtImage
-                      ? {
-                          type: 'img',
-                          props: {
-                            src: tshirtImage,
-                            width: 320,
-                            height: 400,
-                            style: {
-                              objectFit: 'contain',
-                            },
-                          },
-                        }
-                      : null,
-                  ].filter(Boolean),
-                },
-              },
-            ],
-          },
-        },
-      ],
+  return div(
+    {
+      ...pageStyle,
+      background: blueGradient,
     },
-  };
+    [
+      // Top accent bar with gradient
+      div({
+        width: '100%',
+        height: 4,
+        background: 'linear-gradient(90deg, #e53a3a 0%, #ff6b6b 50%, #e53a3a 100%)',
+      }),
+      // Main content
+      div(
+        {
+          display: 'flex',
+          flex: 1,
+          padding: 60,
+        },
+        [
+          // Left side - text content
+          div(
+            {
+              display: 'flex',
+              flexDirection: 'column',
+              flex: 1,
+            },
+            [
+              // Header (logo + brand)
+              createBrandHeader(logoBase64, 40),
+              // Main headline
+              div(
+                {
+                  fontSize: 64,
+                  fontWeight: 600,
+                  color: 'white',
+                  lineHeight: 1.1,
+                  marginBottom: 16,
+                },
+                'The Prompt',
+              ),
+              div(
+                {
+                  fontSize: 64,
+                  fontWeight: 600,
+                  color: '#ff7a7a',
+                  lineHeight: 1.1,
+                  marginBottom: 30,
+                },
+                'Shop',
+              ),
+              // Subtitle
+              div(
+                {
+                  fontSize: 24,
+                  color: 'rgba(255, 255, 255, 0.7)',
+                  marginBottom: 40,
+                },
+                'Official Promptfoo Merchandise',
+              ),
+              // Tags row
+              div(
+                {
+                  display: 'flex',
+                  gap: 12,
+                  marginTop: 'auto',
+                },
+                ['Apparel', 'Accessories', 'Swag'].map((label) =>
+                  div(
+                    {
+                      padding: '10px 20px',
+                      borderRadius: 20,
+                      backgroundColor: 'rgba(255, 122, 122, 0.15)',
+                      border: '1px solid rgba(255, 122, 122, 0.3)',
+                      fontSize: 16,
+                      fontWeight: 600,
+                      color: '#ff7a7a',
+                    },
+                    label,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          // Right side - t-shirt product image
+          div(
+            {
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              width: 350,
+            },
+            [
+              tshirtImage
+                ? {
+                    type: 'img',
+                    props: {
+                      src: tshirtImage,
+                      width: 320,
+                      height: 400,
+                      style: {
+                        objectFit: 'contain',
+                      },
+                    },
+                  }
+                : null,
+            ].filter(Boolean),
+          ),
+        ],
+      ),
+    ],
+  );
 }
 
 // Generate Satori JSX template for Events page OG image
 async function generateEventsTemplate() {
   const logoBase64 = await getLogoAsBase64();
 
-  return {
-    type: 'div',
-    props: {
-      style: {
-        width: WIDTH,
-        height: HEIGHT,
-        display: 'flex',
-        flexDirection: 'column',
-        background: 'linear-gradient(135deg, #1a1a2e 0%, #16213e 50%, #0f3460 100%)',
-        fontFamily: 'Inter',
-        padding: 60,
-      },
-      children: [
-        // Header row (logo + brand)
-        createBrandHeader(logoBase64),
-        // Main headline
-        {
-          type: 'div',
-          props: {
-            style: {
-              fontSize: 56,
-              fontWeight: 600,
-              color: 'white',
-              lineHeight: 1.15,
-              marginBottom: 30,
-            },
-            children: 'Events & Conferences',
-          },
-        },
-        // Subtitle
-        {
-          type: 'div',
-          props: {
-            style: {
-              fontSize: 24,
-              color: 'rgba(255, 255, 255, 0.7)',
-              marginBottom: 40,
-            },
-            children: 'Meet our team and see live AI security demos',
-          },
-        },
-        // Event type badges
-        {
-          type: 'div',
-          props: {
-            style: {
-              display: 'flex',
-              gap: 16,
-              marginTop: 'auto',
-            },
-            children: ['🎪 Conferences', '🛠️ Workshops', '🤝 Networking'].map((label) => ({
-              type: 'div',
-              props: {
-                style: {
-                  padding: '12px 24px',
-                  borderRadius: 24,
-                  backgroundColor: 'rgba(255, 122, 122, 0.15)',
-                  border: '1px solid rgba(255, 122, 122, 0.3)',
-                  fontSize: 18,
-                  fontWeight: 600,
-                  color: '#ff7a7a',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 8,
-                },
-                children: label,
-              },
-            })),
-          },
-        },
-      ],
+  return div(
+    {
+      ...pageStyle,
+      background: blueGradient,
+      padding: 60,
     },
-  };
+    [
+      // Header row (logo + brand)
+      createBrandHeader(logoBase64),
+      // Main headline
+      div(
+        {
+          fontSize: 56,
+          fontWeight: 600,
+          color: 'white',
+          lineHeight: 1.15,
+          marginBottom: 30,
+        },
+        'Events & Conferences',
+      ),
+      // Subtitle
+      div(
+        {
+          fontSize: 24,
+          color: 'rgba(255, 255, 255, 0.7)',
+          marginBottom: 40,
+        },
+        'Meet our team and see live AI security demos',
+      ),
+      // Event type badges
+      div(
+        {
+          display: 'flex',
+          gap: 16,
+          marginTop: 'auto',
+        },
+        ['🎪 Conferences', '🛠️ Workshops', '🤝 Networking'].map((label) =>
+          div(
+            {
+              padding: '12px 24px',
+              borderRadius: 24,
+              backgroundColor: 'rgba(255, 122, 122, 0.15)',
+              border: '1px solid rgba(255, 122, 122, 0.3)',
+              fontSize: 18,
+              fontWeight: 600,
+              color: '#ff7a7a',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+            },
+            label,
+          ),
+        ),
+      ),
+    ],
+  );
 }
 
 // Generate Satori JSX template for Solutions pages OG image
@@ -682,214 +603,94 @@ async function generateSolutionTemplate(options) {
 
   const logoBase64 = await getLogoAsBase64();
 
-  return {
-    type: 'div',
-    props: {
-      style: {
-        width: WIDTH,
-        height: HEIGHT,
+  return card([
+    cardHeader(brandLogo(logoBase64), vertical, 24, 30),
+    // Main headline
+    div(
+      {
+        fontSize: 48,
+        fontWeight: 600,
+        color: 'white',
+        lineHeight: 1.2,
+        marginBottom: 20,
+      },
+      headline,
+    ),
+    // Subtitle
+    div(
+      {
+        fontSize: 22,
+        color: 'rgba(255, 255, 255, 0.7)',
+        marginBottom: 30,
+        lineHeight: 1.4,
+      },
+      subtitle,
+    ),
+    // Bottom section (badges + trust signal)
+    div(
+      {
+        marginTop: 'auto',
         display: 'flex',
         flexDirection: 'column',
-        background: 'linear-gradient(135deg, #10191c 0%, #17252b 100%)',
-        fontFamily: 'Inter',
+        gap: 20,
       },
-      children: [
-        // Top accent bar
-        {
-          type: 'div',
-          props: {
-            style: {
-              width: '100%',
-              height: 4,
-              background: 'linear-gradient(90deg, #e53a3a 0%, #cb3434 100%)',
-            },
+      [
+        // Compliance badges row
+        div(
+          {
+            display: 'flex',
+            gap: 12,
           },
-        },
-        // Main content card
-        {
-          type: 'div',
-          props: {
-            style: {
-              display: 'flex',
-              flexDirection: 'column',
-              margin: 40,
-              padding: 40,
-              borderRadius: 12,
-              backgroundColor: 'rgba(23, 37, 43, 0.4)',
-              borderLeft: '6px solid #e53a3a',
-              flex: 1,
-            },
-            children: [
-              // Header section (logo + brand + vertical badge)
+          badges.map((badge) =>
+            div(
               {
-                type: 'div',
-                props: {
-                  style: {
-                    display: 'flex',
-                    alignItems: 'center',
-                    marginBottom: 30,
-                  },
-                  children: [
-                    // Logo
-                    logoBase64
-                      ? {
-                          type: 'img',
-                          props: {
-                            src: logoBase64,
-                            width: 56,
-                            height: 56,
-                            style: { marginRight: 16 },
-                          },
-                        }
-                      : null,
-                    // Brand name
-                    {
-                      type: 'div',
-                      props: {
-                        style: {
-                          fontSize: 24,
-                          fontWeight: 600,
-                          color: '#ff7a7a',
-                          marginRight: 'auto',
-                        },
-                        children: 'promptfoo',
-                      },
-                    },
-                    // Vertical badge
-                    {
-                      type: 'div',
-                      props: {
-                        style: {
-                          padding: '8px 20px',
-                          borderRadius: 16,
-                          backgroundColor: 'rgba(229, 58, 58, 0.15)',
-                          border: '1px solid #e53a3a',
-                          fontSize: 14,
-                          fontWeight: 600,
-                          color: '#ff7a7a',
-                        },
-                        children: vertical,
-                      },
-                    },
-                  ].filter(Boolean),
-                },
+                padding: '10px 18px',
+                borderRadius: 8,
+                backgroundColor: 'rgba(255, 255, 255, 0.08)',
+                border: '1px solid rgba(255, 255, 255, 0.15)',
+                fontSize: 14,
+                fontWeight: 600,
+                color: 'rgba(255, 255, 255, 0.9)',
               },
-              // Main headline
-              {
-                type: 'div',
-                props: {
-                  style: {
-                    fontSize: 48,
-                    fontWeight: 600,
-                    color: 'white',
-                    lineHeight: 1.2,
-                    marginBottom: 20,
-                  },
-                  children: headline,
-                },
-              },
-              // Subtitle
-              {
-                type: 'div',
-                props: {
-                  style: {
-                    fontSize: 22,
-                    color: 'rgba(255, 255, 255, 0.7)',
-                    marginBottom: 30,
-                    lineHeight: 1.4,
-                  },
-                  children: subtitle,
-                },
-              },
-              // Bottom section (badges + trust signal)
-              {
-                type: 'div',
-                props: {
-                  style: {
-                    marginTop: 'auto',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 20,
-                  },
-                  children: [
-                    // Compliance badges row
-                    {
-                      type: 'div',
-                      props: {
-                        style: {
-                          display: 'flex',
-                          gap: 12,
-                        },
-                        children: badges.map((badge) => ({
-                          type: 'div',
-                          props: {
-                            style: {
-                              padding: '10px 18px',
-                              borderRadius: 8,
-                              backgroundColor: 'rgba(255, 255, 255, 0.08)',
-                              border: '1px solid rgba(255, 255, 255, 0.15)',
-                              fontSize: 14,
-                              fontWeight: 600,
-                              color: 'rgba(255, 255, 255, 0.9)',
-                            },
-                            children: badge,
-                          },
-                        })),
-                      },
-                    },
-                    // Trust signal
-                    {
-                      type: 'div',
-                      props: {
-                        style: {
-                          display: 'flex',
-                          alignItems: 'baseline',
-                          gap: 8,
-                        },
-                        children: [
-                          {
-                            type: 'div',
-                            props: {
-                              style: {
-                                fontSize: 18,
-                                color: 'rgba(255, 255, 255, 0.6)',
-                              },
-                              children: 'Trusted by',
-                            },
-                          },
-                          {
-                            type: 'div',
-                            props: {
-                              style: {
-                                fontSize: 22,
-                                fontWeight: 600,
-                                color: 'white',
-                              },
-                              children: `${SITE_STATS.FORTUNE_500_COUNT} Fortune 500`,
-                            },
-                          },
-                          {
-                            type: 'div',
-                            props: {
-                              style: {
-                                fontSize: 18,
-                                color: 'rgba(255, 255, 255, 0.6)',
-                              },
-                              children: `and ${SITE_STATS.USER_COUNT_SHORT}+ developers`,
-                            },
-                          },
-                        ],
-                      },
-                    },
-                  ],
-                },
-              },
-            ].filter(Boolean),
+              badge,
+            ),
+          ),
+        ),
+        // Trust signal
+        div(
+          {
+            display: 'flex',
+            alignItems: 'baseline',
+            gap: 8,
           },
-        },
+          [
+            div(
+              {
+                fontSize: 18,
+                color: 'rgba(255, 255, 255, 0.6)',
+              },
+              'Trusted by',
+            ),
+            div(
+              {
+                fontSize: 22,
+                fontWeight: 600,
+                color: 'white',
+              },
+              `${SITE_STATS.FORTUNE_500_COUNT} Fortune 500`,
+            ),
+            div(
+              {
+                fontSize: 18,
+                color: 'rgba(255, 255, 255, 0.6)',
+              },
+              `and ${SITE_STATS.USER_COUNT_SHORT}+ developers`,
+            ),
+          ],
+        ),
       ],
-    },
-  };
+    ),
+  ]);
 }
 
 // Finance solutions page template
@@ -934,19 +735,28 @@ const SPECIAL_PAGES = [
     label: 'About',
     route: '/about/',
     filename: 'about-og.png',
-    templateFactory: generateAboutTemplate,
+    templateFactory: () =>
+      createCompanyPageTemplate(
+        'Securing the Future of AI',
+        'Helping developers and enterprises build secure AI applications',
+      ),
   },
   {
     label: 'Contact',
     route: '/contact/',
     filename: 'contact-og.png',
-    templateFactory: generateContactTemplate,
+    templateFactory: () =>
+      createCompanyPageTemplate(
+        'Book a Demo',
+        'See how Promptfoo can secure your AI infrastructure',
+      ),
   },
   {
     label: 'Press',
     route: '/press/',
     filename: 'press-og.png',
-    templateFactory: generatePressTemplate,
+    templateFactory: () =>
+      createCompanyPageTemplate('Press Center', 'News, resources, and media information'),
   },
   {
     label: 'Store',
@@ -980,7 +790,7 @@ const SPECIAL_PAGES = [
   },
 ];
 
-// Generate Satori JSX template for OG image
+// Default template for docs and blog posts.
 async function generateSatoriTemplate(metadata = {}) {
   const {
     title = 'Promptfoo',
@@ -1013,185 +823,75 @@ async function generateSatoriTemplate(metadata = {}) {
   // Adjust font size based on title length
   const fontSize = truncatedTitle.length > 40 ? 40 : 56;
 
-  return {
-    type: 'div',
-    props: {
-      style: {
-        width: WIDTH,
-        height: HEIGHT,
+  return card([
+    cardHeader(brandLogo(logoBase64, 64, 20), pageType, 28, 40),
+    // Breadcrumbs
+    div(
+      {
+        fontSize: 20,
+        color: 'rgba(255, 255, 255, 0.5)',
+        marginBottom: 30,
+      },
+      breadcrumbText,
+    ),
+    // Title
+    div(
+      {
+        fontSize,
+        fontWeight: 600,
+        color: 'white',
+        lineHeight: 1.2,
+        marginBottom: 'auto',
+        maxWidth: hasValidImage ? 600 : '100%',
+      },
+      truncatedTitle,
+    ),
+    // Hero image (if available)
+    hasValidImage
+      ? {
+          type: 'img',
+          props: {
+            src: imageBase64,
+            style: {
+              position: 'absolute',
+              right: 80,
+              top: 140,
+              width: 400,
+              height: 390,
+              borderRadius: 12,
+              opacity: 0.9,
+              objectFit: 'cover',
+              objectPosition: 'center',
+            },
+          },
+        }
+      : null,
+    // Footer section
+    div(
+      {
         display: 'flex',
         flexDirection: 'column',
-        background: 'linear-gradient(135deg, #10191c 0%, #17252b 100%)',
-        fontFamily: 'Inter',
+        gap: 10,
+        marginTop: 40,
       },
-      children: [
-        // Top accent bar
-        {
-          type: 'div',
-          props: {
-            style: {
-              width: '100%',
-              height: 4,
-              background: 'linear-gradient(90deg, #e53a3a 0%, #cb3434 100%)',
-            },
+      [
+        div(
+          {
+            fontSize: 18,
+            color: 'rgba(255, 255, 255, 0.6)',
           },
-        },
-        // Main content card
-        {
-          type: 'div',
-          props: {
-            style: {
-              display: 'flex',
-              flexDirection: 'column',
-              margin: 40,
-              padding: 40,
-              borderRadius: 12,
-              backgroundColor: 'rgba(23, 37, 43, 0.4)',
-              borderLeft: '6px solid #e53a3a',
-              flex: 1,
-            },
-            children: [
-              // Header section (logo + brand + badge)
-              {
-                type: 'div',
-                props: {
-                  style: {
-                    display: 'flex',
-                    alignItems: 'center',
-                    marginBottom: 40,
-                  },
-                  children: [
-                    // Logo
-                    logoBase64
-                      ? {
-                          type: 'img',
-                          props: {
-                            src: logoBase64,
-                            width: 64,
-                            height: 64,
-                            style: { marginRight: 20 },
-                          },
-                        }
-                      : null,
-                    // Brand name
-                    {
-                      type: 'div',
-                      props: {
-                        style: {
-                          fontSize: 28,
-                          fontWeight: 600,
-                          color: '#ff7a7a',
-                          marginRight: 'auto',
-                        },
-                        children: 'promptfoo',
-                      },
-                    },
-                    // Page type badge
-                    {
-                      type: 'div',
-                      props: {
-                        style: {
-                          padding: '8px 20px',
-                          borderRadius: 16,
-                          backgroundColor: 'rgba(229, 58, 58, 0.15)',
-                          border: '1px solid #e53a3a',
-                          fontSize: 14,
-                          fontWeight: 600,
-                          color: '#ff7a7a',
-                        },
-                        children: pageType,
-                      },
-                    },
-                  ].filter(Boolean),
-                },
-              },
-              // Breadcrumbs
-              {
-                type: 'div',
-                props: {
-                  style: {
-                    fontSize: 20,
-                    color: 'rgba(255, 255, 255, 0.5)',
-                    marginBottom: 30,
-                  },
-                  children: breadcrumbText,
-                },
-              },
-              // Title
-              {
-                type: 'div',
-                props: {
-                  style: {
-                    fontSize,
-                    fontWeight: 600,
-                    color: 'white',
-                    lineHeight: 1.2,
-                    marginBottom: 'auto',
-                    maxWidth: hasValidImage ? 600 : '100%',
-                  },
-                  children: truncatedTitle,
-                },
-              },
-              // Hero image (if available)
-              hasValidImage
-                ? {
-                    type: 'img',
-                    props: {
-                      src: imageBase64,
-                      style: {
-                        position: 'absolute',
-                        right: 80,
-                        top: 140,
-                        width: 400,
-                        height: 390,
-                        borderRadius: 12,
-                        opacity: 0.9,
-                        objectFit: 'cover',
-                        objectPosition: 'center',
-                      },
-                    },
-                  }
-                : null,
-              // Footer section
-              {
-                type: 'div',
-                props: {
-                  style: {
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 10,
-                    marginTop: 40,
-                  },
-                  children: [
-                    {
-                      type: 'div',
-                      props: {
-                        style: {
-                          fontSize: 18,
-                          color: 'rgba(255, 255, 255, 0.6)',
-                        },
-                        children: 'Secure and reliable LLM applications',
-                      },
-                    },
-                    {
-                      type: 'div',
-                      props: {
-                        style: {
-                          fontSize: 16,
-                          color: 'rgba(255, 122, 122, 0.8)',
-                        },
-                        children: 'promptfoo.dev',
-                      },
-                    },
-                  ],
-                },
-              },
-            ].filter(Boolean),
+          'Secure and reliable LLM applications',
+        ),
+        div(
+          {
+            fontSize: 16,
+            color: 'rgba(255, 122, 122, 0.8)',
           },
-        },
+          'promptfoo.dev',
+        ),
       ],
-    },
-  };
+    ),
+  ]);
 }
 
 async function writeOgImage(template, fonts, outputPath) {
@@ -1271,57 +971,20 @@ function extractBreadcrumbs(docPath) {
 // Try to read the actual markdown file and extract metadata
 async function extractMetadataFromMarkdown(routePath) {
   try {
-    // Try different possible paths for the markdown file
+    const doc = routePath.replace('/docs/', '').replace(/\/$/, '');
+    const blog = routePath.replace('/blog/', '').replace(/\/$/, '');
     const possiblePaths = [
-      path.join(
-        process.cwd(),
-        'site/docs',
-        routePath.replace('/docs/', '').replace(/\/$/, '') + '.md',
-      ),
-      path.join(
-        process.cwd(),
-        'site/docs',
-        routePath.replace('/docs/', '').replace(/\/$/, '') + '.mdx',
-      ),
-      path.join(
-        process.cwd(),
-        'site/docs',
-        routePath.replace('/docs/', '').replace(/\/$/, ''),
-        'index.md',
-      ),
-      path.join(
-        process.cwd(),
-        'site/docs',
-        routePath.replace('/docs/', '').replace(/\/$/, ''),
-        'index.mdx',
-      ),
-      path.join(
-        process.cwd(),
-        'site/blog',
-        routePath.replace('/blog/', '').replace(/\/$/, '') + '.md',
-      ),
-      path.join(
-        process.cwd(),
-        'site/blog',
-        routePath.replace('/blog/', '').replace(/\/$/, '') + '.mdx',
-      ),
-      // Additional blog path pattern for routes ending with /
-      path.join(
-        process.cwd(),
-        'site/blog',
-        routePath.replace('/blog/', '').replace(/\/$/, '').replace(/-$/, '') + '.md',
-      ),
-      path.join(
-        process.cwd(),
-        'site/blog',
-        routePath.replace('/blog/', '').replace(/\/$/, '').replace(/-$/, '') + '.mdx',
-      ),
-      // Fallback without 'site' prefix
-      path.join(process.cwd(), 'docs', routePath.replace('/docs/', '').replace(/\/$/, '') + '.md'),
-      path.join(process.cwd(), 'docs', routePath.replace('/docs/', '').replace(/\/$/, '') + '.mdx'),
-      path.join(process.cwd(), 'blog', routePath.replace('/blog/', '').replace(/\/$/, '') + '.md'),
-      path.join(process.cwd(), 'blog', routePath.replace('/blog/', '').replace(/\/$/, '') + '.mdx'),
-    ];
+      ['site/docs', doc],
+      ['site/docs', `${doc}/index`],
+      ['site/blog', blog],
+      ['site/blog', blog.replace(/-$/, '')],
+      // Also support running from the site directory.
+      ['docs', doc],
+      ['blog', blog],
+    ].flatMap(([directory, stem]) => [
+      path.join(process.cwd(), directory, `${stem}.md`),
+      path.join(process.cwd(), directory, `${stem}.mdx`),
+    ]);
 
     for (const filePath of possiblePaths) {
       try {
