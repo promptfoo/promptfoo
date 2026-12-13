@@ -287,7 +287,7 @@ export async function recalculatePromptMetrics(evalRecord: Eval): Promise<void> 
  * Main retry function
  */
 export async function retryCommand(evalId: string, cmdObj: RetryCommandOptions) {
-  logger.info(`🔄 Retrying failed tests for evaluation: ${chalk.cyan(evalId)}`);
+  logger.info(`Retrying errors in evaluation ${chalk.cyan(evalId)}`);
 
   // Load the original evaluation
   const originalEval = await Eval.findById(evalId);
@@ -298,11 +298,8 @@ export async function retryCommand(evalId: string, cmdObj: RetryCommandOptions) 
   // Get all ERROR result IDs - capture these BEFORE retry so we know what to delete on success
   const errorResultIds = await getErrorResultIds(evalId);
   if (errorResultIds.length === 0) {
-    logger.info('✅ No ERROR results found in this evaluation');
     return originalEval;
   }
-
-  logger.info(`Found ${errorResultIds.length} ERROR results to retry`);
 
   // Load configuration - from provided config file or from original evaluation
   const resolvedConfig = await resolveRetryConfigs(originalEval, cmdObj);
@@ -332,7 +329,7 @@ async function retryWithConfig(
   // and the user can simply run the retry command again.
 
   logger.info(
-    `🔄 Running evaluation with resume mode to retry ${errorResultIds.length} test cases...`,
+    `Retrying ${errorResultIds.length} test case${errorResultIds.length === 1 ? '' : 's'}...`,
   );
 
   // Retry only recorded errors that have no committed replacement.
@@ -403,18 +400,13 @@ async function retryWithConfig(
         try {
           await writeMultipleOutputs(jsonlOutputPaths, retriedEval, null);
         } catch (outputError) {
-          logger.warn(
-            'Retry succeeded and the database is up to date, but rewriting JSONL output failed.',
-            {
-              error: outputError,
-              outputPaths: jsonlOutputPaths,
-            },
-          );
+          logger.warn('Retry results were saved, but rewriting JSONL output failed.', {
+            error: outputError,
+            outputPaths: jsonlOutputPaths,
+          });
         }
       }
     }
-
-    logger.info(`✅ Retry completed for evaluation: ${chalk.cyan(evalId)}`);
 
     // Cloud sync: Determine if we should share results (same precedence as eval command)
     const wantsToShare = shouldShareResults({

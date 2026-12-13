@@ -1,7 +1,8 @@
 import chalk from 'chalk';
 import dedent from 'dedent';
+import { getEnvInt } from '../envars';
 import logger from '../logger';
-import { retryCommand } from '../node/retry';
+import { getErrorResultIds, retryCommand } from '../node/retry';
 import { ConfigResolutionError, logConfigResolutionError } from '../util/config/load';
 import type { Command } from 'commander';
 
@@ -26,6 +27,17 @@ export function setupRetryCommand(program: Command) {
     .action(async (evalId: string, cmdObj: RetryCommandOptions) => {
       try {
         await retryCommand(evalId, cmdObj);
+        // Cleanup can fail after replacements are saved, leaving prompt metrics stale.
+        const remaining = (await getErrorResultIds(evalId)).length;
+        if (remaining > 0) {
+          logger.error(
+            `Retry left ${remaining} error${remaining === 1 ? '' : 's'}. Review the results and run this command again after fixing the cause.`,
+          );
+          const exitCode = getEnvInt('PROMPTFOO_FAILED_TEST_EXIT_CODE', 100);
+          process.exitCode = Number.isSafeInteger(exitCode) ? exitCode : 100;
+        } else {
+          logger.info('No errors remain in this evaluation.');
+        }
       } catch (error) {
         if (error instanceof ConfigResolutionError) {
           logConfigResolutionError(error);
