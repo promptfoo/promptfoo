@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import { access } from 'fs/promises';
 import * as path from 'path';
 
-import { type Options as CsvOptions, parse as csvParse } from 'csv-parse/sync';
+import { parse as csvParse } from 'csv-parse/sync';
 import { escape as escapeGlob, globSync, hasMagic } from 'glob/raw';
 import nunjucks from 'nunjucks';
 import cliState from '../cliState';
@@ -68,10 +68,6 @@ export function getLoadedFileMimeType(
   return (vars as VarsWithFileMimeTypes)[loadedFileMimeTypes]?.get(value);
 }
 
-type CsvParseOptionsWithColumns<T> = Omit<CsvOptions<T>, 'columns'> & {
-  columns: Exclude<CsvOptions['columns'], undefined | false>;
-};
-
 /**
  * Returns true if the path is accessible. ENOENT (and ENOTDIR, which Node
  * surfaces when a path component isn't a directory) yield false; other errors
@@ -108,6 +104,25 @@ export function getNunjucksEngineForFilePath(): nunjucks.Environment {
   });
 
   return env;
+}
+
+/** Decode external data consistently for literal paths and glob matches. */
+function parseExternalFileContents(contents: string, filePath: string) {
+  if (filePath.endsWith('.json')) {
+    return JSON.parse(contents.replace(/^\uFEFF/, ''));
+  }
+  if (filePath.endsWith('.yaml') || filePath.endsWith('.yml')) {
+    return loadYaml(contents);
+  }
+  if (filePath.endsWith('.csv')) {
+    const records = csvParse<Record<string, string>>(contents, { bom: true, columns: true });
+    // A single CSV column represents a list of values.
+    if (records.length > 0 && Object.keys(records[0]).length === 1) {
+      return records.map((record) => Object.values(record)[0]);
+    }
+    return records;
+  }
+  return contents;
 }
 
 /**
@@ -213,28 +228,19 @@ export function maybeLoadFromExternalFile(
         }
         throw error;
       }
-      const isJson = matchedFile.endsWith('.json');
-      if (isJson || matchedFile.endsWith('.yaml') || matchedFile.endsWith('.yml')) {
-        const parsed = isJson ? JSON.parse(contents) : loadYaml(contents);
-        if (Array.isArray(parsed)) {
-          for (const item of parsed) {
-            allContents.push(item);
-          }
-        } else if (isJson || parsed != null) {
-          allContents.push(parsed);
-        }
-      } else if (matchedFile.endsWith('.csv')) {
-        const csvOptions: CsvParseOptionsWithColumns<Record<string, string>> = {
-          columns: true as const,
-        };
-        const records = csvParse<Record<string, string>>(contents, csvOptions);
-        // If single column, return array of values to match single file behavior
-        const singleColumn = records.length > 0 && Object.keys(records[0]).length === 1;
-        for (const record of records) {
-          allContents.push(singleColumn ? Object.values(record)[0] : record);
+      const parsed = parseExternalFileContents(contents, matchedFile);
+      if (
+        (matchedFile.endsWith('.yaml') || matchedFile.endsWith('.yml')) &&
+        (parsed === null || parsed === undefined)
+      ) {
+        continue; // Empty YAML contributes no glob rows.
+      }
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          allContents.push(item);
         }
       } else {
-        allContents.push(contents);
+        allContents.push(parsed);
       }
     }
 
@@ -253,32 +259,17 @@ export function maybeLoadFromExternalFile(
     }
     throw new Error(`Failed to read file ${finalPath}: ${error}`);
   }
-  if (finalPath.endsWith('.json')) {
-    try {
-      return JSON.parse(contents);
-    } catch (error) {
+  try {
+    return parseExternalFileContents(contents, finalPath);
+  } catch (error) {
+    if (finalPath.endsWith('.json')) {
       throw new Error(`Failed to parse JSON file ${finalPath}: ${error}`);
     }
-  }
-  if (finalPath.endsWith('.yaml') || finalPath.endsWith('.yml')) {
-    try {
-      return loadYaml(contents);
-    } catch (error) {
+    if (finalPath.endsWith('.yaml') || finalPath.endsWith('.yml')) {
       throw new Error(`Failed to parse YAML file ${finalPath}: ${error}`);
     }
+    throw error;
   }
-  if (finalPath.endsWith('.csv')) {
-    const csvOptions: CsvParseOptionsWithColumns<Record<string, string>> = {
-      columns: true as const,
-    };
-    const records = csvParse<Record<string, string>>(contents, csvOptions);
-    // If single column, return array of values
-    if (records.length > 0 && Object.keys(records[0]).length === 1) {
-      return records.map((record) => Object.values(record)[0]);
-    }
-    return records;
-  }
-  return contents;
 }
 
 /**
@@ -380,11 +371,10 @@ export function parsePathOrGlob(basePath: string, promptPath: string, labelBaseP
     }
   }
 
-  // Check for glob patterns in the original path or the resolved path
-  // On Windows, normalize separators for cross-platform glob pattern detection
-  const normalizedFilePath = resolved.replace(/\\/g, '/');
+  // A concrete file, including a glob match, can itself contain glob syntax.
   const isPathPattern =
-    stats?.isDirectory() || hasMagic(sourcePath) || hasMagic(normalizedFilePath);
+    !stats?.isFile() &&
+    (stats?.isDirectory() || hasMagic(sourcePath) || hasMagic(resolved.replace(/\\/g, '/')));
   return {
     extension: isPathPattern ? undefined : path.extname(filename),
     filePath,
@@ -397,9 +387,11 @@ export function parsePathOrGlob(basePath: string, promptPath: string, labelBaseP
 export function readOutput(outputPath: string): OutputFile {
   const ext = path.parse(outputPath).ext.slice(1);
 
-  switch (ext) {
-    case 'json':
-      return JSON.parse(fs.readFileSync(outputPath, 'utf-8')) as OutputFile;
+  switch (ext.toLowerCase()) {
+    case 'json': {
+      const contents = fs.readFileSync(outputPath, 'utf-8');
+      return parseExternalFileContents(contents, outputPath.toLowerCase()) as OutputFile;
+    }
     default:
       throw new Error(`Unsupported output file format: ${ext} currently only supports json`);
   }

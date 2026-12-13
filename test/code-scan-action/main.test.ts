@@ -85,6 +85,7 @@ const npmExecutableName = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 const inheritedSecrets = {
   ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'request-token',
   ACTIONS_ID_TOKEN_REQUEST_URL: 'request-url',
+  ACTIONS_RUNTIME_TOKEN: 'runtime-token',
   GH_TOKEN: 'gh',
   GITHUB_TOKEN: 'github',
   'INPUT_GITHUB-TOKEN': 'input',
@@ -155,6 +156,7 @@ beforeEach(() => {
       GITHUB_WORKSPACE: workspace,
       RUNNER_TEMP: root,
       GITHUB_OIDC_TOKEN: 'stale',
+      PROMPTFOO_API_KEY: 'scanner-key',
       PATH: '',
       ...inheritedSecrets,
       ...npmSettings,
@@ -272,7 +274,17 @@ describe('scanner installation and credentials', () => {
     expect(issues.createComment).not.toHaveBeenCalled();
     expect(path.dirname(prefix)).toBe(root);
     expect(exec.exec.mock.calls).toEqual([
-      ['git', ['fetch', 'origin', 'stack/topic:stack/topic']],
+      [
+        'git',
+        [
+          '-c',
+          'core.hooksPath=/dev/null',
+          'fetch',
+          'origin',
+          'refs/heads/stack/topic:refs/heads/stack/topic',
+        ],
+        expect.objectContaining({ env: expect.any(Object) }),
+      ],
       [
         runtime,
         [
@@ -306,16 +318,23 @@ describe('scanner installation and credentials', () => {
         githubPr: 'owner/repo#42',
       }),
     );
+    const gitEnv = exec.exec.mock.calls[0][2].env;
     const installEnv = exec.exec.mock.calls[1][2].env;
     const scanEnv = exec.exec.mock.calls[2][2].env;
     for (const key of Object.keys(inheritedSecrets)) {
+      expect(gitEnv[key], key).toBeUndefined();
       expect(installEnv[key], key).toBeUndefined();
       expect(scanEnv[key], key).toBeUndefined();
     }
-    for (const key of [...Object.keys(npmSettings), 'GITHUB_OIDC_TOKEN']) {
+    for (const key of [...Object.keys(npmSettings), 'GITHUB_OIDC_TOKEN', 'PROMPTFOO_API_KEY']) {
+      expect(gitEnv[key], key).toBeUndefined();
       expect(installEnv[key], key).toBeUndefined();
     }
-    expect(scanEnv).toMatchObject({ ...npmSettings, GITHUB_OIDC_TOKEN: 'fresh' });
+    expect(scanEnv).toMatchObject({
+      ...npmSettings,
+      GITHUB_OIDC_TOKEN: 'fresh',
+      PROMPTFOO_API_KEY: 'scanner-key',
+    });
     expect(config).toMatchObject({ minimumSeverity: 'medium', diffsOnly: false, guidance });
     expect(fs.existsSync(configPath)).toBe(false);
     expect(fs.existsSync(prefix)).toBe(false);
