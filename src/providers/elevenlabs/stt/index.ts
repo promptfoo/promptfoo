@@ -14,8 +14,7 @@ import path from 'path';
 
 import { getCache, isCacheEnabled } from '../../../cache';
 import logger from '../../../logger';
-import { getElevenLabsApiKey } from '../auth';
-import { ElevenLabsClient } from '../client';
+import { ElevenLabsClient, getElevenLabsApiKey } from '../client';
 import { CostTracker } from '../cost-tracker';
 import { calculateWER } from './wer';
 

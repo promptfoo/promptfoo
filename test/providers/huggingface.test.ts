@@ -2,6 +2,7 @@ import { aroundEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   HuggingfaceChatCompletionProvider,
   HuggingfaceFeatureExtractionProvider,
+  HuggingfaceSentenceSimilarityProvider,
   HuggingfaceTextClassificationProvider,
   HuggingfaceTokenExtractionProvider,
 } from '../../src/providers/huggingface';
@@ -164,6 +165,7 @@ describe('Hugging Face text generation', () => {
     });
     reply(response);
     expect((await provider.callApi('hi')).output).toBe('Native response');
+    expect(request().headers.get('accept')).toBe('application/json');
     expect(request().url).toBe(
       config.apiEndpoint ?? 'https://router.huggingface.co/hf-inference/models/gpt2',
     );
@@ -212,9 +214,46 @@ describe('Hugging Face single-input inference', () => {
 
   async function routed(body: object) {
     expect(auth()).toBe('Bearer scoped');
+    expect(request().headers.has('accept')).toBe(false);
     expect(request().url).toBe('https://router.huggingface.co/hf-inference/models/foobar/baz');
     expect(await request().json()).toEqual(body);
   }
+
+  it('keeps sentence pairs and Hugging Face credentials at a custom endpoint', async () => {
+    const config = {
+      apiEndpoint: 'https://gateway.example/similarity',
+      apiKeyEnvar: 'OPENAI_API_KEY',
+    };
+    const provider = new HuggingfaceSentenceSimilarityProvider('fixture/model', {
+      config,
+      id: 'custom-id',
+    });
+    reply([0.75]);
+    expect(provider.id()).toBe('custom-id');
+    expect(await provider.callSimilarityApi('expected', inputs)).toEqual({
+      similarity: 0.75,
+      cached: false,
+    });
+    expect(request().url).toBe(config.apiEndpoint);
+    expect(auth()).toBe('Bearer host-token');
+    expect(await request().json()).toEqual({
+      inputs: { source_sentence: 'expected', sentences: [inputs] },
+      options: {},
+    });
+  });
+
+  it('uses token classification defaults even without explicit inference options', async () => {
+    const provider = new HuggingfaceTokenExtractionProvider('foobar/baz', {
+      env: { HF_TOKEN: 'scoped' },
+    });
+    reply([{ entity: 'PER', score: 0.5 }]);
+    await provider.callClassificationApi(inputs);
+    await routed({
+      inputs,
+      parameters: { aggregation_strategy: 'simple' },
+      options: { use_cache: true, wait_for_model: false },
+    });
+  });
 
   it.each([
     ['huggingface', scores, vector],

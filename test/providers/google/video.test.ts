@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import { GoogleAuth } from 'google-auth-library';
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
+import * as blobs from '../../../src/blobs';
 import { GoogleVideoProvider } from '../../../src/providers/google/video';
 import { checkProviderApiKeys } from '../../../src/util/provider';
 import { ProviderOptionsSchema } from '../../../src/validators/providers';
@@ -310,6 +311,7 @@ describe.each([
       image: data,
       lastFrame: data,
       referenceImages: [data],
+      storageUri: '',
     });
     expect(result.error).toBeUndefined();
     const image = { bytesBase64Encoded: data, mimeType: 'image/jpeg' };
@@ -678,6 +680,24 @@ describe('completed and failed operations', () => {
   });
 
   const uri = 'gs://test-bucket/out/sample%201.mp4';
+  it.each([
+    [native, completed, 'Save'],
+    [vertex, generatedSample(uri), 'Download'],
+    [native, generatedSample(`${studio}/files/clip`), 'Download'],
+  ] as const)(
+    'reports blob failures at the correct stage for %j and %j',
+    async (config, operation, stage) => {
+      reply(pending);
+      reply(operation);
+      if (stage === 'Download') {
+        http.mockResolvedValueOnce(new Response(bytes));
+      }
+      vi.spyOn(blobs, 'storeBlob').mockRejectedValueOnce(new Error('disk full'));
+      expect((await generate(config)).error).toBe(`${stage} error: disk full`);
+      await expectNoAssets();
+    },
+  );
+
   it.each([
     [
       'legacy sample',

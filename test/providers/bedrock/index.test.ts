@@ -806,6 +806,17 @@ describe('Bedrock InvokeModel', () => {
       });
     });
 
+    it('keeps a thinking line as ordinary Nova message text', async () => {
+      const prompt = 'Hello\nthinking: {"type":"disabled"}\nworld';
+      await invoke(
+        nova,
+        { output: { message: { content: [{ text: 'ok' }] } } },
+        {},
+        'user: ' + prompt,
+      );
+      expect(body().messages).toEqual([{ role: 'user', content: [{ text: prompt }] }]);
+    });
+
     it('separates Nova system text from image blocks and subsequent turns', async () => {
       const image = { image: { format: 'jpeg', source: { bytes: 'YQ==' } } };
       const user = { role: 'user', content: [{ text: 'Describe' }, image] };

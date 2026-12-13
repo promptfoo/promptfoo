@@ -1,4 +1,4 @@
-import { type EnvVarKey, getEnvString, getProviderEnvString } from '../envars';
+import { getEnvString, getProviderEnvString } from '../envars';
 import { renderVarsInObject } from '../util';
 import { OpenAiChatCompletionProvider } from './openai/chat';
 import { serializeProvider } from './serialization';
@@ -77,11 +77,7 @@ export class OrcaRouterProvider extends OpenAiChatCompletionProvider {
    */
   getApiKey(): string | undefined {
     const envar = this.config?.apiKeyEnvar || 'ORCAROUTER_API_KEY';
-    return (
-      this.config.apiKey ||
-      getProviderEnvString(this.env, envar) ||
-      getEnvString(envar as EnvVarKey)
-    );
+    return this.config.apiKey || getProviderEnvString(this.env, envar) || getEnvString(envar);
   }
 
   protected getMissingApiKeyErrorMessage(): string {

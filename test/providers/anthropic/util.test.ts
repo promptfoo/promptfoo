@@ -589,3 +589,11 @@ it.each(['data', 'DATA', 'dAtA'])('extracts image base64 from the %s URL scheme'
     },
   ]);
 });
+
+it('keeps the last valid thinking directive out of Claude message text', () => {
+  const prompt = 'user: Hello\nthinking: {"type":"disabled"}\nthinking: invalid\nworld';
+  expect(parseMessages(prompt)).toMatchObject({
+    extractedMessages: [{ role: 'user', content: [{ type: 'text', text: 'Hello\nworld' }] }],
+    thinking: { type: 'disabled' },
+  });
+});

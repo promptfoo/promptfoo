@@ -4,7 +4,6 @@ import { OpenAiChatCompletionProvider } from './openai/chat';
 import { OpenAiCompletionProvider } from './openai/completion';
 import { OpenAiEmbeddingProvider } from './openai/embedding';
 
-import type { EnvVarKey } from '../envars';
 import type { EnvOverrides } from '../types/env';
 import type { ApiProvider } from '../types/index';
 import type { ProviderCreatorOptions } from './creator';
@@ -27,7 +26,7 @@ function getNovitaApiKey(
   if (config.apiKey !== undefined) {
     return config.apiKey;
   }
-  const apiKeyEnvar = (config.apiKeyEnvar ?? NOVITA_API_KEY_ENV_VAR) as EnvVarKey;
+  const apiKeyEnvar = config.apiKeyEnvar ?? NOVITA_API_KEY_ENV_VAR;
   return getProviderEnvString(env, apiKeyEnvar) ?? getEnvString(apiKeyEnvar);
 }
 

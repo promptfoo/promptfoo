@@ -6,6 +6,7 @@ import { fetchWithTimeout } from '../../util/fetch/index';
 import { getNunjucksEngine } from '../../util/templates';
 import { sleep } from '../../util/time';
 import { resolveProviderEnv } from '../env';
+import { sanitizePromptForOutput } from '../mediaOutput';
 import { getRequestTimeoutMs, parseChatPrompt, waitForPromiseWithAbort } from '../shared';
 import { GoogleAuthManager, usesVertexExpressMode } from './auth';
 import { isLiveOnlyModel } from './liveModels';
@@ -1692,11 +1693,7 @@ export class GoogleInteractionsProvider implements ApiProvider {
     }
 
     const videoUrl = inlineUrl ?? blobRef?.uri ?? video.uri;
-    const sanitizedPrompt = prompt
-      .replace(/\r?\n|\r/g, ' ')
-      .replace(/\[/g, '(')
-      .replace(/\]/g, ')')
-      .slice(0, 50);
+    const sanitizedPrompt = sanitizePromptForOutput(prompt).slice(0, 50);
 
     return {
       output:

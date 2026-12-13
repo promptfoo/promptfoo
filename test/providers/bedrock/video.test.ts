@@ -189,6 +189,36 @@ describe.each([
     expect(send).toHaveBeenCalledTimes(2);
   });
 
+  it('takes polling and download overrides from the prompt but keeps the provider destination', async () => {
+    usePollingClock();
+    const finalArn = invocationArn.replace('job123', 'completed');
+    start({ status: 'InProgress' }, { ...completed, invocationArn: finalArn });
+    const provider = new VideoProvider(model, { config: { ...config, maxPollTimeMs: 2 } });
+    const prompt = '[Dawn]\r\nSunset';
+    const result = await provider.callApi(prompt, {
+      prompt: {
+        raw: prompt,
+        label: 'scene',
+        config: {
+          s3OutputUri: 's3://untrusted/prompt',
+          pollIntervalMs: 3,
+          maxPollTimeMs: 4,
+          downloadFromS3: false,
+        },
+      },
+      vars: {},
+    });
+
+    expect(requestBody().outputDataConfig.s3OutputDataConfig.s3Uri).toBe(destination);
+    expect(result).toMatchObject({
+      output: `[Video: (Dawn) Sunset](${outputUrl})`,
+      latencyMs: 3,
+      video: { id: finalArn, url: outputUrl },
+      metadata: { invocationArn: finalArn, s3OutputUri: 's3://video-bucket/requests/job123' },
+    });
+    expect(send).toHaveBeenCalledTimes(3);
+  });
+
   it('keeps the S3 link available after a denied download', async () => {
     start(completed);
     send.mockRejectedValueOnce(new Error('S3 access denied'));
@@ -218,7 +248,7 @@ describe.each([
     start(status);
     const result = await new VideoProvider(model, { config }).callApi('Sunset');
     expect(result.error).toContain(message);
-    expect(result.metadata?.invocationArn).toBe(invocationArn);
+    expect(result.metadata).toEqual({ invocationArn, model, s3OutputUri: destination });
     expect(send).toHaveBeenCalledTimes(2);
     expect(BedrockRuntimeClient.prototype.destroy).toHaveBeenCalledOnce();
   });

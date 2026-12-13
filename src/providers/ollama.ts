@@ -1,7 +1,7 @@
 import { type FetchWithCacheResult, fetchWithCache } from '../cache';
 import { getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
-import { extractGenAIResponse, type GenAISpanContext, withGenAISpan } from '../tracing/genaiTracer';
+import { extractGenAIResponse, getSpanTestContext, withGenAISpan } from '../tracing/genaiTracer';
 import { normalizeFinishReason } from '../util/finishReason';
 import { maybeLoadToolsFromExternalFile } from '../util/index';
 import { resolveProviderEnv } from './env';
@@ -324,53 +324,23 @@ function getOllamaResponseError(response: {
   return undefined;
 }
 
-interface OllamaCompletionJsonL {
-  model: string;
-  created_at: string;
+interface OllamaGenerationFrame {
   response?: string;
   thinking?: string;
-  done: boolean;
+  message?: {
+    content?: string;
+    thinking?: string;
+    tool_calls?: Array<{ function: { name: string; arguments?: unknown } }>;
+  };
+  done?: boolean;
   done_reason?: string;
-  context?: number[];
-
-  total_duration?: number;
-  load_duration?: number;
-  sample_count?: number;
-  sample_duration?: number;
   prompt_eval_count?: number;
   prompt_eval_cached_count?: number;
-  prompt_eval_duration?: number;
   eval_count?: number;
-  eval_duration?: number;
 }
 
-interface OllamaChatJsonL {
-  model: string;
-  created_at: string;
-  message?: {
-    role: string;
-    content: string;
-    thinking?: string;
-    images: null;
-    tool_calls?: Array<{
-      function: {
-        name: string;
-        arguments: any; // Ollama returns object, but we'll normalize to string for OpenAI compatibility
-      };
-    }>;
-  };
-  done: boolean;
-  done_reason?: string;
-
-  total_duration?: number;
-  load_duration?: number;
-  sample_count?: number;
-  sample_duration?: number;
-  prompt_eval_count?: number;
-  prompt_eval_cached_count?: number;
-  prompt_eval_duration?: number;
-  eval_count?: number;
-  eval_duration?: number;
+function joinText(parts: unknown[]): string {
+  return parts.filter((part) => typeof part === 'string').join('');
 }
 
 /**
@@ -421,16 +391,16 @@ function normalizeOllamaRequestMessages(messages: unknown): unknown {
  * and normalizes them to the OpenAI shape, where `arguments` is a JSON string rather
  * than an object.
  */
-function collectOllamaToolCalls(lines: OllamaChatJsonL[]) {
+function collectOllamaToolCalls(lines: OllamaGenerationFrame[]) {
   return lines
-    .flatMap((chunk: OllamaChatJsonL) => {
+    .flatMap((chunk) => {
       const calls = chunk.message?.tool_calls;
       // A malformed or proxied response can put anything here. Skip what we cannot
       // read rather than throwing a TypeError that surfaces as an opaque parse error.
       return Array.isArray(calls) ? calls : [];
     })
-    .filter((call: any) => typeof call?.function?.name === 'string')
-    .map((call: { function: { name: string; arguments: any } }) => ({
+    .filter((call) => typeof call?.function?.name === 'string')
+    .map((call) => ({
       function: {
         name: call.function.name,
         arguments:
@@ -442,11 +412,9 @@ function collectOllamaToolCalls(lines: OllamaChatJsonL[]) {
 }
 
 /** Extract reported usage from the final stream chunk before applying cache metadata. */
-function extractOllamaTokenUsage(finalChunk: {
-  prompt_eval_count?: number;
-  prompt_eval_cached_count?: number;
-  eval_count?: number;
-}): Partial<TokenUsage> | undefined {
+function extractOllamaTokenUsage(
+  finalChunk: OllamaGenerationFrame,
+): Partial<TokenUsage> | undefined {
   if (finalChunk.prompt_eval_count === undefined && finalChunk.eval_count === undefined) {
     return undefined;
   }
@@ -525,7 +493,7 @@ async function fetchOllamaGeneration(
   return error ? { error } : response;
 }
 
-export class OllamaCompletionProvider implements ApiProvider {
+abstract class OllamaGenerationProvider implements ApiProvider {
   modelName: string;
   config: OllamaCompletionOptions;
   env?: EnvOverrides;
@@ -541,13 +509,8 @@ export class OllamaCompletionProvider implements ApiProvider {
     this.config = config || {};
   }
 
-  id(): string {
-    return `ollama:completion:${this.modelName}`;
-  }
-
-  toString(): string {
-    return `[Ollama Completion Provider ${this.modelName}]`;
-  }
+  abstract id(): string;
+  protected abstract get operationName(): 'chat' | 'completion';
 
   async callApi(
     prompt: string,
@@ -555,24 +518,18 @@ export class OllamaCompletionProvider implements ApiProvider {
     options?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     throwIfAborted(options?.abortSignal);
-    // Set up tracing context
-    const spanContext: GenAISpanContext = {
-      system: 'ollama',
-      operationName: 'completion',
-      model: this.modelName,
-      providerId: this.id(),
-      temperature: this.config.temperature,
-      topP: this.config.top_p,
-      maxTokens: this.config.num_predict,
-      stopSequences: this.config.stop,
-      testIndex: context?.testIdx ?? (context?.test?.vars?.__testIdx as number | undefined),
-      promptLabel: context?.prompt?.label,
-      // W3C Trace Context for linking to evaluation trace
-      traceparent: context?.traceparent,
-    };
-
     return withGenAISpan(
-      spanContext,
+      {
+        system: 'ollama',
+        operationName: this.operationName,
+        model: this.modelName,
+        providerId: this.id(),
+        temperature: this.config.temperature,
+        topP: this.config.top_p,
+        maxTokens: this.config.num_predict,
+        stopSequences: this.config.stop,
+        ...getSpanTestContext(context),
+      },
       () => this.callApiInternal(prompt, context, options?.abortSignal),
       (response) => extractGenAIResponse(response, true),
     );
@@ -583,61 +540,84 @@ export class OllamaCompletionProvider implements ApiProvider {
     context?: CallApiContextParams,
     signal?: AbortSignal,
   ): Promise<ProviderResponse> {
+    const operation = this.operationName;
+    const chat = operation === 'chat';
+    const input = chat
+      ? {
+          messages: normalizeOllamaRequestMessages(
+            parseChatPrompt<unknown>(prompt, [{ role: 'user', content: prompt }]),
+          ),
+        }
+      : { prompt, stream: false };
+
     const { passthroughOptions, passthroughRest } = splitOllamaPassthrough(this.config);
-    const params = {
+    const payload: Record<string, unknown> = {
       model: this.modelName,
-      prompt,
-      stream: false,
-      options: { ...buildOllamaOptions(this.config, 'completion'), ...passthroughOptions },
-      ...(this.config.think === undefined ? {} : { think: this.config.think }),
-      ...(this.config.keep_alive === undefined ? {} : { keep_alive: this.config.keep_alive }),
-      ...(this.config.format === undefined ? {} : { format: this.config.format }),
-      ...(this.config.truncate === undefined ? {} : { truncate: this.config.truncate }),
-      ...(this.config.suffix === undefined ? {} : { suffix: this.config.suffix }),
-      ...(this.config.system === undefined ? {} : { system: this.config.system }),
-      ...(this.config.template === undefined ? {} : { template: this.config.template }),
-      ...(this.config.raw === undefined ? {} : { raw: this.config.raw }),
-      ...passthroughRest,
+      ...input,
+      options: { ...buildOllamaOptions(this.config, operation), ...passthroughOptions },
     };
+    // Use the same endpoint keys for forwarding and diagnostics. Chat tools are
+    // resolved separately and take priority over passthrough tools.
+    for (const key of OllamaEndpointTopLevelKeys[operation]) {
+      if (key !== 'tools' && this.config[key] !== undefined) {
+        payload[key] = this.config[key];
+      }
+    }
+    const params = { ...payload, ...passthroughRest };
+    if (chat && this.config.tools) {
+      const loadedTools = await waitForPromiseWithAbort(
+        maybeLoadToolsFromExternalFile(this.config.tools, context?.vars, signal),
+        signal,
+      );
+      if (loadedTools !== undefined) {
+        // Transform tools to OpenAI format if needed (Ollama uses OpenAI format)
+        params.tools = transformTools(loadedTools, 'openai');
+      }
+    }
 
-    logger.debug('Calling Ollama API', { params });
+    logger.debug(chat ? '[Ollama Chat] Calling Ollama API' : 'Calling Ollama API', { params });
 
-    const response = await fetchOllamaGeneration('generate', params, this.env, context, signal);
+    const response = await fetchOllamaGeneration(
+      chat ? 'chat' : 'generate',
+      params,
+      this.env,
+      context,
+      signal,
+    );
     if ('error' in response) {
       return response;
     }
 
     try {
-      const lines = response.data
+      const frames: OllamaGenerationFrame[] = response.data
         .split('\n')
-        .filter((line: string) => line.trim() !== '')
-        .map((line: string) => JSON.parse(line) as OllamaCompletionJsonL);
+        .filter((line) => line.trim() !== '')
+        .map((line) => JSON.parse(line));
 
-      let output = lines
-        .map((parsed: OllamaCompletionJsonL) => {
-          // Only strings concatenate meaningfully; anything else would render as
-          // "[object Object]" in the eval output.
-          const response = parsed.response;
-          return typeof response === 'string' && response ? response : null;
-        })
-        .filter((s: string | null) => s !== null)
-        .join('');
+      // Join every text frame but use only the first terminal frame for accounting.
+      let finalChunk: OllamaGenerationFrame | undefined;
+      let output: unknown;
+      let thinking: string;
+      if (chat) {
+        finalChunk = frames.find((frame) => frame.done);
+        const content = joinText(frames.map((frame) => frame.message?.content));
+        thinking = joinText(frames.map((frame) => frame.message?.thinking));
+        const tool_calls = collectOllamaToolCalls(frames);
+        output = content;
+        if (tool_calls.length > 0) {
+          logger.debug('[Ollama Chat] Tool calls detected', {
+            toolCallCount: tool_calls.length,
+            hasContent: !!content.trim(),
+          });
+          output = content.trim() ? { content, tool_calls } : tool_calls;
+        }
+      } else {
+        output = joinText(frames.map((frame) => frame.response));
+        thinking = joinText(frames.map((frame) => frame.thinking));
+        finalChunk = frames.find((frame) => frame.done);
+      }
 
-      // Reasoning models stream their trace in `thinking`, separate from `response`.
-      // Without this it is dropped, and a `num_predict` budget spent inside the thinking
-      // block yields an empty output with no explanation.
-      const thinking = lines
-        .map((parsed: OllamaCompletionJsonL) => {
-          const trace = parsed.thinking;
-          return typeof trace === 'string' ? trace : null;
-        })
-        .filter((s: string | null) => s !== null)
-        .join('');
-
-      output = applyOllamaThinking(output, thinking, this.config.showThinking) as string;
-
-      // Extract token usage from the final chunk (where done: true)
-      const finalChunk = lines.find((chunk: OllamaCompletionJsonL) => chunk.done);
+      output = applyOllamaThinking(output, thinking, this.config.showThinking);
       const finishReason = normalizeFinishReason(finalChunk?.done_reason);
       const tokenUsage = finalChunk ? extractOllamaTokenUsage(finalChunk) : undefined;
 
@@ -653,20 +633,23 @@ export class OllamaCompletionProvider implements ApiProvider {
   }
 }
 
-export class OllamaChatProvider implements ApiProvider {
-  modelName: string;
-  config: OllamaCompletionOptions;
-  env?: EnvOverrides;
+export class OllamaCompletionProvider extends OllamaGenerationProvider {
+  protected get operationName(): 'completion' {
+    return 'completion';
+  }
 
-  constructor(
-    modelName: string,
-    options: { id?: string; config?: OllamaCompletionOptions; env?: EnvOverrides } = {},
-  ) {
-    const { id, config, env } = options;
-    this.env = env;
-    this.modelName = modelName;
-    this.id = id ? () => id : this.id;
-    this.config = config || {};
+  id(): string {
+    return `ollama:completion:${this.modelName}`;
+  }
+
+  toString(): string {
+    return `[Ollama Completion Provider ${this.modelName}]`;
+  }
+}
+
+export class OllamaChatProvider extends OllamaGenerationProvider {
+  protected get operationName(): 'chat' {
+    return 'chat';
   }
 
   id(): string {
@@ -675,143 +658,6 @@ export class OllamaChatProvider implements ApiProvider {
 
   toString(): string {
     return `[Ollama Chat Provider ${this.modelName}]`;
-  }
-
-  async callApi(
-    prompt: string,
-    context?: CallApiContextParams,
-    options?: CallApiOptionsParams,
-  ): Promise<ProviderResponse> {
-    throwIfAborted(options?.abortSignal);
-    // Set up tracing context
-    const spanContext: GenAISpanContext = {
-      system: 'ollama',
-      operationName: 'chat',
-      model: this.modelName,
-      providerId: this.id(),
-      temperature: this.config.temperature,
-      topP: this.config.top_p,
-      maxTokens: this.config.num_predict,
-      stopSequences: this.config.stop,
-      testIndex: context?.testIdx ?? (context?.test?.vars?.__testIdx as number | undefined),
-      promptLabel: context?.prompt?.label,
-      // W3C Trace Context for linking to evaluation trace
-      traceparent: context?.traceparent,
-    };
-
-    return withGenAISpan(
-      spanContext,
-      () => this.callApiInternal(prompt, context, options?.abortSignal),
-      (response) => extractGenAIResponse(response, true),
-    );
-  }
-
-  private async callApiInternal(
-    prompt: string,
-    context?: CallApiContextParams,
-    signal?: AbortSignal,
-  ): Promise<ProviderResponse> {
-    const messages = normalizeOllamaRequestMessages(
-      parseChatPrompt<unknown>(prompt, [{ role: 'user', content: prompt }]),
-    );
-
-    const { passthroughOptions, passthroughRest } = splitOllamaPassthrough(this.config);
-    const params: any = {
-      model: this.modelName,
-      messages,
-      options: { ...buildOllamaOptions(this.config, 'chat'), ...passthroughOptions },
-      ...(this.config.think === undefined ? {} : { think: this.config.think }),
-      ...(this.config.keep_alive === undefined ? {} : { keep_alive: this.config.keep_alive }),
-      ...(this.config.format === undefined ? {} : { format: this.config.format }),
-      ...(this.config.truncate === undefined ? {} : { truncate: this.config.truncate }),
-      ...passthroughRest,
-    };
-
-    // Handle tools if configured
-    if (this.config.tools) {
-      const loadedTools = await waitForPromiseWithAbort(
-        maybeLoadToolsFromExternalFile(this.config.tools, context?.vars, signal),
-        signal,
-      );
-      if (loadedTools !== undefined) {
-        // Transform tools to OpenAI format if needed (Ollama uses OpenAI format)
-        params.tools = transformTools(loadedTools, 'openai');
-      }
-    }
-
-    logger.debug('[Ollama Chat] Calling Ollama API', { params });
-
-    const response = await fetchOllamaGeneration('chat', params, this.env, context, signal);
-    if ('error' in response) {
-      return response;
-    }
-
-    try {
-      const lines = response.data
-        .split('\n')
-        .filter((line: string) => line.trim() !== '')
-        .map((line: string) => JSON.parse(line) as OllamaChatJsonL);
-
-      // Find the final chunk (with done: true)
-      const finalChunk = lines.find((chunk: OllamaChatJsonL) => chunk.done);
-      const finishReason = normalizeFinishReason(finalChunk?.done_reason);
-
-      // Collect all content chunks
-      const contentParts = lines
-        .map((parsed: OllamaChatJsonL) => {
-          // Only strings concatenate meaningfully; anything else would render as
-          // "[object Object]" in the eval output.
-          const content = parsed.message?.content;
-          return typeof content === 'string' && content ? content : null;
-        })
-        .filter((s: string | null) => s !== null);
-
-      const content = contentParts.join('');
-
-      // Reasoning models stream their trace in `message.thinking`, separate from
-      // `message.content`. Note qwen3 and friends emit this by default on Ollama 0.13+
-      // with no `think` flag sent, so dropping it silently loses the entire answer
-      // whenever a `num_predict` budget is spent inside the thinking block.
-      const thinking = lines
-        .map((parsed: OllamaChatJsonL) => {
-          const trace = parsed.message?.thinking;
-          return typeof trace === 'string' ? trace : null;
-        })
-        .filter((s: string | null) => s !== null)
-        .join('');
-
-      // Tool calls can arrive in multiple chunks before done: true.
-      const tool_calls = collectOllamaToolCalls(lines);
-
-      // Determine output based on message content and tool_calls
-      let output: any;
-      if (tool_calls.length > 0) {
-        // If there are tool calls, return them (similar to OpenAI behavior)
-        logger.debug('[Ollama Chat] Tool calls detected', {
-          toolCallCount: tool_calls.length,
-          hasContent: !!content.trim(),
-        });
-        // If there's also content, return the full message object
-        output = content.trim() ? { content, tool_calls } : tool_calls;
-      } else {
-        // No tool calls, return the content
-        output = content;
-      }
-
-      output = applyOllamaThinking(output, thinking, this.config.showThinking);
-
-      // Extract token usage from the final chunk (where done: true)
-      const tokenUsage = finalChunk ? extractOllamaTokenUsage(finalChunk) : undefined;
-
-      return withResponseCacheMetadata(
-        { output, ...(finishReason && { finishReason }), ...(tokenUsage && { tokenUsage }) },
-        response.cached,
-      );
-    } catch (err) {
-      return {
-        error: `Ollama API response error: ${String(err)}: ${JSON.stringify(response.data)}`,
-      };
-    }
   }
 }
 

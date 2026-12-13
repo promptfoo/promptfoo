@@ -12,7 +12,7 @@ import logger from '../../logger';
 import { getMediaStorage, storeMedia } from '../../storage';
 import { getConfigDirectoryPath } from '../../util/config/manage';
 import { isSecretField, looksLikeSecret, REDACTED, sanitizeUrl } from '../../util/sanitizer';
-import { ellipsize } from '../../util/text';
+import { formatVideoLabel } from '../mediaOutput';
 
 import type { MediaMetadata, MediaStorageRef } from '../../storage/types';
 
@@ -343,37 +343,10 @@ export async function storeCacheMapping(
   logger.debug(`[${providerName}] Stored cache mapping at ${mappingPath}`);
 }
 
-// =============================================================================
-// Output Formatting
-// =============================================================================
+export { sanitizePromptForOutput } from '../mediaOutput';
 
-/**
- * Sanitize a prompt for use in markdown output.
- * Removes newlines and escapes brackets.
- */
-export function sanitizePromptForOutput(prompt: string): string {
-  return prompt
-    .replace(/\r?\n|\r/g, ' ')
-    .replace(/\[/g, '(')
-    .replace(/\]/g, ')');
-}
-
-/**
- * Format video output as markdown link.
- *
- * @param prompt - The original prompt
- * @param videoUrl - The video URL (typically storageRef:...)
- * @param maxLength - Maximum length for ellipsized prompt (default: 50)
- * @returns Markdown formatted output string
- */
-export function formatVideoOutput(
-  prompt: string,
-  videoUrl: string,
-  maxLength: number = 50,
-): string {
-  const sanitizedPrompt = sanitizePromptForOutput(prompt);
-  const ellipsizedPrompt = ellipsize(sanitizedPrompt, maxLength);
-  return `[Video: ${ellipsizedPrompt}](${videoUrl})`;
+export function formatVideoOutput(prompt: string, videoUrl: string, maxLength = 50): string {
+  return `${formatVideoLabel(prompt, maxLength)}(${videoUrl})`;
 }
 
 /**

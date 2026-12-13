@@ -272,6 +272,24 @@ export function resolveGoogleToolConfig(config: CompletionOptions): {
   };
 }
 
+export function splitGenerateContentPassthrough(config: CompletionOptions) {
+  const {
+    service_tier,
+    serviceTier,
+    tools: passthroughTools,
+    // Already resolved by resolveGoogleToolConfig. Spreading either option again could
+    // restore mode ANY after disabling functions and stripping the declarations.
+    toolConfig: _toolConfig,
+    tool_config: _toolConfigSnakeCase,
+    ...passthrough
+  } = config.passthrough || {};
+  return {
+    passthrough,
+    passthroughTools,
+    serviceTier: normalizeGoogleServiceTier(service_tier ?? serviceTier ?? config.service_tier),
+  };
+}
+
 /** Merge configured tools with single-object or array passthrough tools. */
 export function mergeGoogleRequestTools(
   configuredTools: Tool[],
@@ -335,6 +353,11 @@ function resolveGoogleApiBaseUrl(
   return googleUrlFromHost(endpoint?.value || 'generativelanguage.googleapis.com');
 }
 
+function nonFunctionToolConfig(config: CompletionOptions) {
+  const { functionCallingConfig: _, ...settings } = normalizeGoogleToolConfig(config) ?? {};
+  return Object.keys(settings).length ? settings : undefined;
+}
+
 export function mergeGoogleCompletionOptions(
   baseConfig: CompletionOptions,
   promptConfig?: Partial<CompletionOptions>,
@@ -368,13 +391,9 @@ export function mergeGoogleCompletionOptions(
     }
 
     if (promptHasToolChoice && !promptHasToolConfig && !promptHasSnakeToolConfig) {
-      const baseToolConfig = normalizeGoogleToolConfig(baseConfig);
+      const baseToolConfig = nonFunctionToolConfig(baseConfig);
       if (baseToolConfig) {
-        const { functionCallingConfig: _functionCallingConfig, ...nonFunctionToolConfig } =
-          baseToolConfig;
-        if (Object.keys(nonFunctionToolConfig).length > 0) {
-          mergedConfig.toolConfig = nonFunctionToolConfig;
-        }
+        mergedConfig.toolConfig = baseToolConfig;
       }
     }
 
@@ -382,15 +401,11 @@ export function mergeGoogleCompletionOptions(
     // Preserve unrelated passthrough fields and non-function tool settings.
     if (promptConfig?.passthrough === undefined && baseConfig.passthrough) {
       const passthrough = { ...baseConfig.passthrough };
-      const inheritedToolConfig = normalizeGoogleToolConfig(passthrough);
+      const inheritedToolConfig = nonFunctionToolConfig(passthrough);
       delete passthrough.toolConfig;
       delete passthrough.tool_config;
       if (inheritedToolConfig) {
-        const { functionCallingConfig: _functionCallingConfig, ...nonFunctionToolConfig } =
-          inheritedToolConfig;
-        if (Object.keys(nonFunctionToolConfig).length > 0) {
-          passthrough.toolConfig = nonFunctionToolConfig;
-        }
+        passthrough.toolConfig = inheritedToolConfig;
       }
       mergedConfig.passthrough = passthrough;
     }
@@ -412,6 +427,27 @@ export function removeGoogleFunctionDeclarations(tools: unknown): Tool[] {
       ? []
       : [tool as Tool];
   });
+}
+
+export function getGoogleTtsGenerationConfig(
+  provider: { modelName: string },
+  config: CompletionOptions,
+) {
+  if (!provider.modelName.includes('-tts')) {
+    return undefined;
+  }
+  return {
+    response_modalities: undefined,
+    responseModalities: config.generationConfig?.responseModalities ??
+      config.generationConfig?.response_modalities?.map((modality) => modality.toUpperCase()) ?? [
+        'AUDIO',
+      ],
+    speechConfig: config.generationConfig?.speechConfig ?? {
+      voiceConfig: provider.modelName.startsWith('gemini-3.8-')
+        ? { voice: 'Kore' }
+        : { prebuiltVoiceConfig: { voiceName: 'Kore' } },
+    },
+  };
 }
 
 // Check the effective model after resolving redirects or Interactions model overrides.
@@ -1026,12 +1062,6 @@ export interface GeminiResponseData {
 
 interface GeminiPromptFeedback {
   blockReason?: 'PROHIBITED_CONTENT';
-}
-
-interface GeminiUsageMetadata {
-  promptTokenCount: number;
-  totalTokenCount: number;
-  thoughtsTokenCount?: number;
 }
 
 interface GeminiBlockedResponse {

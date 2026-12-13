@@ -7,8 +7,11 @@
 import logger from '../../../logger';
 import { providerRegistry } from '../../providerRegistry';
 import { waitForPromiseWithAbort } from '../../shared';
-import { getElevenLabsApiKey } from '../auth';
-import { ElevenLabsClient } from '../client';
+import {
+  ElevenLabsProvider,
+  type ElevenLabsProviderOptions,
+  getElevenLabsBaseConfig,
+} from '../client';
 import { CostTracker } from '../cost-tracker';
 import { ElevenLabsAPIError } from '../errors';
 import { buildSimulationRequest, parseConversation } from './conversation';
@@ -19,7 +22,6 @@ import {
 } from './evaluation';
 import { analyzeToolUsage, extractToolCalls, generateToolUsageSummary } from './tools';
 
-import type { EnvOverrides } from '../../../types/env';
 import type {
   ApiProvider,
   CallApiContextParams,
@@ -31,11 +33,11 @@ import type { AgentSimulationResponse, ElevenLabsAgentsConfig } from './types';
 /**
  * ElevenLabs Agents Provider Implementation
  */
-export class ElevenLabsAgentsProvider implements ApiProvider {
-  private client: ElevenLabsClient;
+export class ElevenLabsAgentsProvider
+  extends ElevenLabsProvider<ElevenLabsAgentsConfig>
+  implements ApiProvider
+{
   private costTracker: CostTracker;
-  config: ElevenLabsAgentsConfig;
-  private env?: EnvOverrides;
   private ephemeralAgentId: string | null = null;
   private agentCreationPromise: Promise<string> | null = null;
   private pendingAgentDeletions = new Set<string>();
@@ -46,36 +48,29 @@ export class ElevenLabsAgentsProvider implements ApiProvider {
   private creationWaiters = 0;
   private initPromise: Promise<void> | null = null;
 
-  constructor(
-    modelName: string,
-    options: {
-      config?: Partial<ElevenLabsAgentsConfig>;
-      id?: string;
-      label?: string;
-      env?: EnvOverrides;
-    } = {},
-  ) {
-    const { id, env } = options;
-    this.env = env;
-    this.config = this.parseConfig(modelName, options);
+  constructor(_modelName: string, options: ElevenLabsProviderOptions<ElevenLabsAgentsConfig> = {}) {
+    const { id, env, config } = options;
+    super(
+      'Agents',
+      {
+        ...getElevenLabsBaseConfig(config, 180_000),
+        cache: config?.cache,
+        cacheTTL: config?.cacheTTL,
+        retries: config?.retries ?? 3,
 
-    const apiKey = this.getApiKey();
-    if (!apiKey) {
-      throw new Error(
-        'ELEVENLABS_API_KEY environment variable is not set. Please set it to use ElevenLabs Agents.',
-      );
-    }
-
-    this.client = new ElevenLabsClient({
-      apiKey,
-      baseUrl: this.config.baseUrl,
-      timeout: this.config.timeout || 180000, // 3 minutes for agents
-      retries: this.config.retries,
-    });
+        agentId: config?.agentId,
+        agentConfig: config?.agentConfig,
+        simulatedUser: config?.simulatedUser,
+        evaluationCriteria: config?.evaluationCriteria,
+        toolMockConfig: config?.toolMockConfig,
+        maxTurns: config?.maxTurns ?? 10,
+        label: options.label || options.id,
+      },
+      env,
+    );
 
     this.costTracker = new CostTracker();
 
-    // Override id if provided
     if (id) {
       this.id = () => id;
     }
@@ -349,47 +344,6 @@ export class ElevenLabsAgentsProvider implements ApiProvider {
     const turns = history.length;
     const avgSecondsPerTurn = 15; // Conservative estimate
     return (turns * avgSecondsPerTurn) / 60; // Convert to minutes
-  }
-
-  /**
-   * Parse configuration from constructor options
-   */
-  private parseConfig(
-    _modelName: string,
-    options: {
-      config?: Partial<ElevenLabsAgentsConfig>;
-      id?: string;
-      label?: string;
-      env?: EnvOverrides;
-    },
-  ): ElevenLabsAgentsConfig {
-    const { config } = options;
-
-    return {
-      apiKey: config?.apiKey,
-      apiKeyEnvar: config?.apiKeyEnvar || 'ELEVENLABS_API_KEY',
-      baseUrl: config?.baseUrl,
-      timeout: config?.timeout || 180000,
-      cache: config?.cache,
-      cacheTTL: config?.cacheTTL,
-      retries: config?.retries ?? 3,
-
-      // Agent-specific config
-      agentId: config?.agentId,
-      agentConfig: config?.agentConfig,
-      simulatedUser: config?.simulatedUser,
-      evaluationCriteria: config?.evaluationCriteria,
-      toolMockConfig: config?.toolMockConfig,
-      maxTurns: config?.maxTurns ?? 10,
-      label: options.label || options.id,
-    };
-  }
-
-  /**
-   * Get API key from config or environment
-   */
-  private getApiKey(): string | undefined {
-    return getElevenLabsApiKey(this, () => this.env);
   }
 
   /**

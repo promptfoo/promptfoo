@@ -8,15 +8,13 @@ import { promises as fs } from 'fs';
 import path from 'path';
 
 import logger from '../../../logger';
-import { getElevenLabsApiKey } from '../auth';
-import { ElevenLabsClient } from '../client';
+import {
+  ElevenLabsProvider,
+  type ElevenLabsProviderOptions,
+  getElevenLabsBaseConfig,
+} from '../client';
 
-import type {
-  ApiProvider,
-  CallApiContextParams,
-  EnvOverrides,
-  ProviderResponse,
-} from '../../../types';
+import type { ApiProvider, CallApiContextParams, ProviderResponse } from '../../../types';
 import type { AlignmentResponse, ForcedAlignmentConfig } from './types';
 
 /**
@@ -28,35 +26,20 @@ import type { AlignmentResponse, ForcedAlignmentConfig } from './types';
  * - Sync translations to original audio timing
  * - Karaoke-style text highlighting
  */
-export class ElevenLabsAlignmentProvider implements ApiProvider {
-  private client: ElevenLabsClient;
-  private env?: EnvOverrides;
-  config: ForcedAlignmentConfig;
-
-  constructor(
-    modelName: string,
-    options: {
-      config?: Partial<ForcedAlignmentConfig>;
-      id?: string;
-      label?: string;
-      env?: EnvOverrides;
-    } = {},
-  ) {
-    this.env = options.env;
-    this.config = this.parseConfig(modelName, options);
-
-    const apiKey = this.getApiKey();
-    if (!apiKey) {
-      throw new Error(
-        'ELEVENLABS_API_KEY environment variable is not set. Please set it to use ElevenLabs Forced Alignment.',
-      );
-    }
-
-    this.client = new ElevenLabsClient({
-      apiKey,
-      baseUrl: this.config.baseUrl,
-      timeout: this.config.timeout || 120000, // 2 minutes for processing
-    });
+export class ElevenLabsAlignmentProvider
+  extends ElevenLabsProvider<ForcedAlignmentConfig>
+  implements ApiProvider
+{
+  constructor(_modelName: string, options: ElevenLabsProviderOptions<ForcedAlignmentConfig> = {}) {
+    const { env, config } = options;
+    super(
+      'Forced Alignment',
+      {
+        ...getElevenLabsBaseConfig(config),
+        label: options.label || config?.label || options.id,
+      },
+      env,
+    );
   }
 
   id(): string {
@@ -231,18 +214,6 @@ export class ElevenLabsAlignmentProvider implements ApiProvider {
   }
 
   /**
-   * Format timestamp for WebVTT format (HH:MM:SS.mmm)
-   */
-  private formatVTTTimestamp(seconds: number): string {
-    const hours = Math.floor(seconds / 3600);
-    const minutes = Math.floor((seconds % 3600) / 60);
-    const secs = Math.floor(seconds % 60);
-    const millis = Math.floor((seconds % 1) * 1000);
-
-    return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${String(millis).padStart(3, '0')}`;
-  }
-
-  /**
    * Format timestamp for SRT format (HH:MM:SS,mmm)
    */
   private formatSRTTimestamp(seconds: number): string {
@@ -252,35 +223,5 @@ export class ElevenLabsAlignmentProvider implements ApiProvider {
     const millis = Math.floor((seconds % 1) * 1000);
 
     return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(secs).padStart(2, '0')},${String(millis).padStart(3, '0')}`;
-  }
-
-  /**
-   * Get API key from config or environment
-   */
-  private getApiKey(): string | undefined {
-    return getElevenLabsApiKey(this, () => this.env);
-  }
-
-  /**
-   * Parse configuration from constructor options
-   */
-  private parseConfig(
-    _modelName: string,
-    options: {
-      config?: Partial<ForcedAlignmentConfig>;
-      id?: string;
-      label?: string;
-      env?: EnvOverrides;
-    },
-  ): ForcedAlignmentConfig {
-    const { config } = options;
-
-    return {
-      apiKey: config?.apiKey,
-      apiKeyEnvar: config?.apiKeyEnvar || 'ELEVENLABS_API_KEY',
-      baseUrl: config?.baseUrl,
-      timeout: config?.timeout || 120000,
-      label: options.label || config?.label || options.id,
-    };
   }
 }
