@@ -241,7 +241,7 @@
     "pdf-parse": "^2.4.5",
     "playwright": "^1.63.0",
     "playwright-extra": "^4.3.6",
-    "prettier": "^3.9.10",
+    "prettier": "^3.10.2",
     "puppeteer-extra-plugin-stealth": "^2.11.2",
     "read-excel-file": "^9.3.19",
     "source-map-support": "^0.5.21",
