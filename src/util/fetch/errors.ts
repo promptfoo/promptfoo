@@ -459,14 +459,8 @@ export function isTransientConnectionError(error: Error | undefined): boolean {
   );
 }
 
-/**
- * True when an error represents an aborted/cancelled operation (an AbortController
- * signal firing). Callers use this to suppress expected cancellation rather than
- * treating it as a real failure, so the abort's `.name` must be preserved upstream.
- */
-export function isAbortError(error: unknown): boolean {
-  return error instanceof Error && (error.name === 'AbortError' || error.name === 'AbortException');
-}
+// Also imported from this path by Cloud's provider wrappers.
+export { isAbortError } from './requestSignal';
 
 export function getAbortError(signal: AbortSignal): Error {
   const reason = signal.reason;

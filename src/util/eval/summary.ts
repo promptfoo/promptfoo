@@ -1,5 +1,6 @@
 import chalk from 'chalk';
 import { formatDuration } from '../../util/formatDuration';
+import { getTokenUsageTotal } from '../tokenUsageUtils';
 
 import type { RepeatStabilitySummary, TokenUsage } from '../../types/index';
 import type { TokenUsageTracker } from '../../util/tokenUsage';
@@ -53,10 +54,6 @@ type TokenUsageBreakdown = Pick<
   TokenUsage,
   'prompt' | 'completion' | 'total' | 'cached' | 'numRequests' | 'completionDetails'
 >;
-
-function getTokenUsageTotal(usage: TokenUsageBreakdown | undefined): number {
-  return usage?.total ?? (usage?.prompt ?? 0) + (usage?.completion ?? 0);
-}
 
 function getCompletionMessage({
   completionType,
@@ -278,31 +275,27 @@ function getTokenUsageLines(
 }
 
 function getProviderUsageLines(tracker: TokenUsageTracker): string[] {
-  const providerIds = tracker.getProviderIds();
-  if (providerIds.length <= 1) {
+  const providers = tracker.getProviderBreakdown();
+  if (providers.length <= 1) {
     return [];
   }
 
-  const sortedProviders = providerIds
-    .map((id) => ({ id, usage: tracker.getProviderUsage(id) }))
-    .filter((p): p is { id: string; usage: NonNullable<typeof p.usage> } => p.usage != null)
-    .sort((a, b) => (b.usage.total || 0) - (a.usage.total || 0));
+  providers.sort((a, b) => (b.usage.total || 0) - (a.usage.total || 0));
 
   const lines = ['', chalk.bold('Providers:')];
 
-  for (const { id, usage } of sortedProviders) {
+  for (const { label, usage } of providers) {
     if ((usage.total || 0) === 0 && (usage.prompt || 0) + (usage.completion || 0) === 0) {
       continue;
     }
 
     const displayTotal = usage.total || (usage.prompt || 0) + (usage.completion || 0);
-    const displayId = id.includes(' (') ? id.substring(0, id.indexOf(' (')) : id;
     const details = buildUsageDetails(usage, displayTotal);
     const requestInfo = `${usage.numRequests || 0} requests`;
     const separator = details.length > 0 ? '; ' : '';
 
     lines.push(
-      `  ${chalk.gray(`${displayId}:`)} ${chalk.white(
+      `  ${chalk.gray(`${label}:`)} ${chalk.white(
         displayTotal.toLocaleString(),
       )} (${requestInfo}${separator}${details.join(', ')})`,
     );

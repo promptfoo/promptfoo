@@ -207,12 +207,7 @@ export async function recalculatePromptMetrics(evalRecord: Eval): Promise<void> 
         metrics.cost += result.cost || 0;
 
         for (const [key, value] of Object.entries(result.namedScores || {})) {
-          accumulateNamedMetric(metrics, {
-            metricName: key,
-            metricValue: value,
-            gradingResult: result.gradingResult,
-            testVars: result.testCase?.vars || {},
-          });
+          accumulateNamedMetric(metrics, result, key, value);
         }
 
         // Update assertion counts
