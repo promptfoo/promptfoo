@@ -6,7 +6,6 @@ import os from 'os';
 import path from 'path';
 
 import chalk from 'chalk';
-import ora from 'ora';
 import semver from 'semver';
 import { z } from 'zod';
 import { getEnvBool, isCI } from '../envars';
@@ -14,6 +13,7 @@ import { getAuthor } from '../globalConfig/accounts';
 import { cloudConfig } from '../globalConfig/cloud';
 import logger from '../logger';
 import ModelAudit from '../models/modelAudit';
+import { finishShare } from '../node/shareInstructions';
 import { createShareableModelAuditUrl, isModelAuditSharingEnabled } from '../share';
 import { checkModelAuditUpdates } from '../updates';
 import { getHuggingFaceMetadata, isHuggingFaceModel } from '../util/huggingfaceMetadata';
@@ -69,7 +69,6 @@ interface ScanOptions {
   format?: string;
   write?: boolean;
   name?: string;
-  force?: boolean;
   share?: boolean;
   noShare?: boolean;
   scanners?: string[];
@@ -81,39 +80,52 @@ interface ScanOptions {
 // Helper Functions
 // ============================================================================
 
-/**
- * Create a unique temp file path for JSON output.
- * Uses crypto.randomUUID() for better security against TOCTOU attacks.
- * @internal Exported for testing
- */
-export function createTempOutputPath(): string {
-  const tempDir = mkdtempSync(
+// A private directory prevents the child from following a pre-existing output symlink.
+function createTempReport() {
+  const directory = mkdtempSync(
     path.join(os.tmpdir(), `promptfoo-modelscan-${crypto.randomUUID()}-`),
   );
-  return path.join(tempDir, 'results.json');
+  const file = path.join(directory, 'results.json');
+  // Exit handlers must finish synchronously, including when the async removal failed.
+  let cleaned = false;
+  const remove = () => {
+    if (cleaned) {
+      return;
+    }
+    cleaned = true;
+    try {
+      unlinkSync(file);
+    } catch {
+      // The report may not have been written.
+    }
+    try {
+      rmSync(directory, { recursive: true, force: true });
+    } catch {
+      // Best effort on exit.
+    }
+  };
+  const events = ['exit', 'SIGINT', 'SIGTERM'] as const;
+  for (const event of events) {
+    process.once(event, remove);
+  }
+  return {
+    file,
+    close() {
+      remove();
+      for (const event of events) {
+        process.removeListener(event, remove);
+      }
+    },
+  };
 }
 
 /**
  * Check if modelaudit version supports CLI UI with --output flag.
  * This feature was added in v0.2.20.
- * @internal Exported for testing
  */
-export function supportsCliUiWithOutput(version: string | null): boolean {
-  if (!version) {
-    return false;
-  }
-  const parsed = semver.valid(semver.coerce(version));
-  if (!parsed) {
-    return false;
-  }
-  return semver.gte(parsed, '0.2.20');
-}
-
-/**
- * Determine if scan results contain any non-clean findings.
- */
-function hasFindingsInResults(results: ModelAuditScanResults): boolean {
-  return getModelAuditVerdict(results).hasFindings;
+function supportsCliUiWithOutput(version: string): boolean {
+  const parsed = semver.coerce(version);
+  return parsed !== null && semver.gte(parsed, '0.2.20');
 }
 
 /**
@@ -127,33 +139,20 @@ function hasFindingsInResults(results: ModelAuditScanResults): boolean {
  * Child processes that terminate by signal report `code === null`, so they must be
  * handled separately instead of collapsing to a successful wrapper exit.
  */
-function getProcessErrorExitCode(result: Pick<SpawnResult, 'code' | 'signal'>): number | null {
-  if (result.signal !== null) {
+function logProcessError({ code, signal }: SpawnResult): number | null {
+  if (signal !== null) {
+    logger.error(`Model scan process terminated by signal ${signal}`);
     return 1;
   }
-
-  if (result.code === null) {
-    return 1;
-  }
-
-  return result.code > 1 ? result.code : null;
-}
-
-function logProcessError(result: Pick<SpawnResult, 'code' | 'signal'>): number | null {
-  const exitCode = getProcessErrorExitCode(result);
-  if (exitCode === null) {
-    return null;
-  }
-
-  if (result.signal !== null) {
-    logger.error(`Model scan process terminated by signal ${result.signal}`);
-  } else if (result.code === null) {
+  if (code === null) {
     logger.error('Model scan process exited without an exit code');
-  } else {
-    logger.error(`Model scan process exited with code ${result.code}`);
+    return 1;
   }
-
-  return exitCode;
+  if (code > 1) {
+    logger.error(`Model scan process exited with code ${code}`);
+    return code;
+  }
+  return null;
 }
 
 /**
@@ -175,7 +174,6 @@ function spawnModelAudit(
   return new Promise((resolve, reject) => {
     let stdout = '';
     let stderr = '';
-    let settled = false;
 
     const spawnOptions = options.captureOutput
       ? { env: options.env }
@@ -201,31 +199,21 @@ function spawnModelAudit(
 
     if (options.captureOutput) {
       childProcess.stdout?.on('data', (data: Buffer) => {
-        const str = data.toString();
-        stdout += str;
+        stdout += data.toString();
       });
 
       childProcess.stderr?.on('data', (data: Buffer) => {
-        const str = data.toString();
-        stderr += str;
+        stderr += data.toString();
       });
     }
 
     childProcess.on('error', (error: Error) => {
       removeListeners();
-      if (settled) {
-        return;
-      }
-      settled = true;
       reject(error);
     });
 
     childProcess.on('close', (code: number | null, signal: NodeJS.Signals | null) => {
       removeListeners();
-      if (settled) {
-        return;
-      }
-      settled = true;
       resolve({ code, signal: signal ?? null, stdout, stderr });
     });
   });
@@ -235,35 +223,24 @@ function collectRepeatableOption(value: string, previous: string[] = []): string
   return [...previous, value];
 }
 
-function hasScannerSelectionOptions(options: ScanOptions): boolean {
-  return Boolean(options.scanners?.length || options.excludeScanner?.length);
-}
-
-function hasScannerSelectionValue(value: unknown): boolean {
-  if (Array.isArray(value)) {
-    return value.length > 0;
-  }
-  return typeof value === 'string' && value.trim().length > 0;
-}
-
-function hasPersistedScannerSelection(metadata: ModelAudit['metadata']): boolean {
-  const options = metadata?.options;
-  if (!options || typeof options !== 'object' || Array.isArray(options)) {
-    return false;
-  }
-
-  return (
-    hasScannerSelectionValue(options.scanners) || hasScannerSelectionValue(options.excludeScanner)
-  );
-}
-
 /**
  * Parse CLI options through Zod, logging validation errors to the CLI.
  * Returns null when validation fails (and sets process.exitCode to 1).
  */
-function buildCliArgs(paths: string[], cliOptions: Record<string, unknown>): string[] | null {
+function buildCliArgs(paths: string[], options: ScanOptions, persist: boolean): string[] | null {
+  const format = persist ? 'json' : options.format || 'text';
+  const output = options.listScanners ? options.output : options.output || undefined;
   try {
-    return parseModelAuditArgs(paths, cliOptions);
+    const args = parseModelAuditArgs(paths, {
+      ...options,
+      format,
+      output: persist ? undefined : output,
+      timeout: !options.listScanners && options.timeout ? parseInt(options.timeout, 10) : undefined,
+    });
+    if (!options.listScanners && (persist || format === 'text')) {
+      logger.info(`Running model scan on: ${paths.join(', ')}`);
+    }
+    return args;
   } catch (error) {
     if (error instanceof z.ZodError) {
       logger.error(`Invalid model audit options provided:\n${z.prettifyError(error)}`);
@@ -275,49 +252,10 @@ function buildCliArgs(paths: string[], cliOptions: Record<string, unknown>): str
 }
 
 /**
- * Run modelaudit with inherited stdio and propagate its exit code.
- *
- * `treatExitOneAsIssues=true` suppresses the error log for exit code 1, which
- * modelaudit uses to mean "scan completed, issues found" — callers that expect
- * findings (like the main scan flow) should set this, while list/help flows
- * (where a non-zero exit is always unexpected) should leave it false.
- */
-async function runPassthroughModelAudit(
-  args: string[],
-  env: NodeJS.ProcessEnv,
-  treatExitOneAsIssues = false,
-): Promise<void> {
-  try {
-    const spawnResult = await spawnModelAudit(args, { captureOutput: false, env });
-    const processErrorExitCode = logProcessError(spawnResult);
-    if (processErrorExitCode !== null) {
-      process.exitCode = processErrorExitCode;
-      return;
-    }
-
-    const isIssuesExit = treatExitOneAsIssues && spawnResult.code === 1;
-    if (spawnResult.code !== null && spawnResult.code !== 0 && !isIssuesExit) {
-      logger.error(`Model scan process exited with code ${spawnResult.code}`);
-    }
-    process.exitCode = spawnResult.code ?? 0;
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    logger.error(`Failed to start modelaudit: ${message}`);
-    logger.info('Make sure modelaudit is installed and available in your PATH.');
-    logger.info('Install it using: pip install modelaudit');
-    process.exitCode = 1;
-  }
-}
-
-/**
  * Find an existing audit to update and capture its pre-scan revision.
- * Scans always run; the lookup only selects the persistence context.
+ * The scanner receives an unpinned alias, so a revision hit cannot replace a fresh scan.
  */
-async function checkExistingScan(
-  paths: string[],
-  options: ScanOptions,
-  currentScannerVersion: string | null,
-): Promise<{
+async function checkExistingScan(paths: string[]): Promise<{
   existingAudit: ModelAudit | null;
   huggingFaceRevision?: HuggingFaceRevisionSnapshot;
 }> {
@@ -334,31 +272,11 @@ async function checkExistingScan(
 
     const { modelId, sha, lastModified } = metadata;
     huggingFaceRevision = { modelId, sha, lastModified };
-    const existing = await ModelAudit.findByRevision(modelId, sha);
-
-    if (!existing) {
-      return { existingAudit: null, huggingFaceRevision };
-    }
-
-    if (hasScannerSelectionOptions(options)) {
-      logger.debug('Re-scanning with scanner selection options');
-    } else if (hasPersistedScannerSelection(existing.metadata)) {
-      logger.debug('Re-scanning because cached revision used scanner selection options');
-    } else if (options.force) {
-      // Force flag - re-scan but update existing record
-      logger.debug(`Re-scanning (--force): ${modelId}`);
-    } else if (currentScannerVersion && existing.scannerVersion !== currentScannerVersion) {
-      // Version changed - re-scan
-      const reason = existing.scannerVersion
-        ? `modelaudit upgraded from ${existing.scannerVersion} to ${currentScannerVersion}`
-        : `previous scan missing version info (now using ${currentScannerVersion})`;
-      logger.debug(`Re-scanning: ${reason}`);
-    } else {
-      // HuggingFace aliases are mutable. Without a pinned revision handed to the scanner,
-      // a cached alias match is not strong enough evidence to skip a fresh scan safely.
+    const existingAudit = await ModelAudit.findByRevision(modelId, sha);
+    if (existingAudit) {
       logger.debug(`Re-scanning mutable HuggingFace alias: ${modelId}`);
     }
-    return { existingAudit: existing, huggingFaceRevision };
+    return { existingAudit, huggingFaceRevision };
   } catch (error) {
     logger.debug(`Failed to check for existing scan: ${error}`);
     return { existingAudit: null, huggingFaceRevision };
@@ -418,7 +336,7 @@ async function fetchRevisionInfo(
 function displayScanSummary(
   results: ModelAuditScanResults,
   auditId: string,
-  currentScannerVersion: string | null,
+  currentScannerVersion: string,
   wasUpdated: boolean,
 ): void {
   logger.info('\n' + chalk.bold('Model Audit Summary'));
@@ -439,9 +357,7 @@ function displayScanSummary(
   logger.info(`\nScanned ${results.files_scanned ?? 0} files (${mbScanned} MB)`);
   logger.info(`Duration: ${duration} seconds`);
 
-  if (currentScannerVersion) {
-    logger.debug(`Scanner version: ${currentScannerVersion}`);
-  }
+  logger.debug(`Scanner version: ${currentScannerVersion}`);
   if (wasUpdated) {
     logger.debug(`Updated existing audit record: ${auditId}`);
   }
@@ -505,7 +421,7 @@ async function saveAuditRecord(
   paths: string[],
   results: ModelAuditScanResults,
   options: ScanOptions,
-  currentScannerVersion: string | null,
+  currentScannerVersion: string,
   existingAudit: ModelAudit | null,
   revisionInfo: RevisionInfo,
 ): Promise<ModelAudit> {
@@ -553,11 +469,11 @@ async function saveAuditRecord(
     matchedAudit.results = results;
     matchedAudit.checks = results.checks ?? null;
     matchedAudit.issues = results.issues ?? null;
-    matchedAudit.hasErrors = hasFindingsInResults(results);
+    matchedAudit.hasErrors = getModelAuditVerdict(results).hasFindings;
     matchedAudit.totalChecks = results.total_checks ?? null;
     matchedAudit.passedChecks = results.passed_checks ?? null;
     matchedAudit.failedChecks = results.failed_checks ?? null;
-    matchedAudit.scannerVersion = currentScannerVersion ?? null;
+    matchedAudit.scannerVersion = currentScannerVersion;
     matchedAudit.metadata = auditMetadata;
     matchedAudit.updatedAt = Date.now();
     if (revisionInfo.contentHash) {
@@ -579,7 +495,7 @@ async function saveAuditRecord(
     modelPath: paths.join(', '),
     results,
     metadata: auditMetadata,
-    scannerVersion: currentScannerVersion || undefined,
+    scannerVersion: currentScannerVersion,
     ...revisionInfo,
     revisionSha,
     sourceLastModified: revisionSha ? revisionInfo.sourceLastModified : undefined,
@@ -596,15 +512,10 @@ async function processJsonResults(
   exitCode: number,
   paths: string[],
   options: ScanOptions,
-  currentScannerVersion: string | null,
+  currentScannerVersion: string,
   existingAudit: ModelAudit | null,
   preScanRevision?: HuggingFaceRevisionSnapshot,
 ): Promise<number> {
-  if (!jsonOutput) {
-    logger.error('No output received from model scan');
-    return 1;
-  }
-
   let results: ModelAuditScanResults;
   try {
     results = parseCompleteModelAuditResults(JSON.parse(jsonOutput));
@@ -669,137 +580,93 @@ async function processJsonResults(
     }
   }
 
-  // Now wait for share to complete and show spinner (like evals)
   if (sharePromise != null) {
-    if (process.stdout.isTTY && !isCI()) {
-      const spinner = ora({
-        text: 'Sharing model audit...',
-        prefixText: chalk.dim('»'),
-        spinner: 'dots',
-      }).start();
-
-      try {
-        const shareableUrl = await sharePromise;
-        if (shareableUrl) {
-          spinner.succeed(shareableUrl);
-        } else {
-          spinner.fail(chalk.red('Share failed'));
-        }
-      } catch (error) {
-        spinner.fail(chalk.red('Share failed'));
-        logger.debug(`Share error: ${error}`);
-      }
-    } else {
-      // CI mode - direct log
-      try {
-        const shareableUrl = await sharePromise;
-        if (shareableUrl) {
-          logger.info(`${chalk.dim('»')} ${chalk.green('✓')} ${shareableUrl}`);
-        }
-      } catch (error) {
-        logger.debug(`Share error: ${error}`);
-      }
-    }
+    const text = process.stdout.isTTY && !isCI() ? 'Sharing model audit...' : undefined;
+    await finishShare(sharePromise, text);
   }
 
   return exitCode === 0 && getModelAuditVerdict(results).hasFindings ? 1 : exitCode;
 }
 
-/**
- * Process scan results from a JSON file (used when CLI UI is displayed).
- * Reads JSON from temp file, processes results, and cleans up the temp file.
- */
-async function processScanResultsFromFile(
-  spawnResult: SpawnResult,
-  jsonFilePath: string,
-  paths: string[],
-  options: ScanOptions,
-  currentScannerVersion: string | null,
-  existingAudit: ModelAudit | null,
-  preScanRevision?: HuggingFaceRevisionSnapshot,
-): Promise<number> {
-  // Helper to clean up temp file
-  const cleanupTempFile = async () => {
-    try {
-      await fs.rm(path.dirname(jsonFilePath), { recursive: true, force: true });
-    } catch (error) {
-      logger.debug(`Failed to cleanup temp file ${jsonFilePath}: ${error}`);
-    }
-  };
-
-  // Handle process errors (stderr already displayed via inherited stdio)
-  const processErrorExitCode = logProcessError(spawnResult);
-  if (processErrorExitCode !== null) {
-    await cleanupTempFile();
-    return processErrorExitCode;
-  }
-
-  // Read JSON from temp file
-  let jsonOutput: string;
+// A failed scanner can leave a partial file. Only read it after a completed scan.
+async function readTempReport(file: string, failed: boolean) {
   try {
-    jsonOutput = (await fs.readFile(jsonFilePath, 'utf-8')).trim();
+    return failed ? undefined : (await fs.readFile(file, 'utf-8')).trim();
   } catch (error) {
     logger.error(`Failed to read scan results from file: ${error}`);
-    await cleanupTempFile();
-    return 1;
-  }
-
-  // Clean up temp file after successful read
-  await cleanupTempFile();
-
-  return processJsonResults(
-    jsonOutput,
-    spawnResult.code ?? 0,
-    paths,
-    options,
-    currentScannerVersion,
-    existingAudit,
-    preScanRevision,
-  );
-}
-
-/**
- * Process scan results from stdout (used for older modelaudit versions).
- * Parses JSON from captured stdout and saves to database.
- */
-async function processScanResultsFromStdout(
-  spawnResult: SpawnResult,
-  paths: string[],
-  options: ScanOptions,
-  currentScannerVersion: string | null,
-  existingAudit: ModelAudit | null,
-  preScanRevision?: HuggingFaceRevisionSnapshot,
-): Promise<number> {
-  // Handle process errors
-  const processErrorExitCode = logProcessError(spawnResult);
-  if (processErrorExitCode !== null) {
-    if (spawnResult.stderr) {
-      logger.error(spawnResult.stderr);
+    return undefined;
+  } finally {
+    try {
+      await fs.rm(path.dirname(file), { recursive: true, force: true });
+    } catch (error) {
+      logger.debug(`Failed to cleanup temp file ${file}: ${error}`);
     }
-    return processErrorExitCode;
   }
-
-  const jsonOutput = spawnResult.stdout.trim();
-  if (!jsonOutput && spawnResult.stderr) {
-    logger.error('No output received from model scan');
-    logger.error(spawnResult.stderr);
-    return 1;
-  }
-
-  return processJsonResults(
-    jsonOutput,
-    spawnResult.code ?? 0,
-    paths,
-    options,
-    currentScannerVersion,
-    existingAudit,
-    preScanRevision,
-  );
 }
 
-// ============================================================================
-// Main Command
-// ============================================================================
+async function runModelAudit(paths: string[], options: ScanOptions, currentScannerVersion: string) {
+  const env = getModelAuditDelegationEnv();
+  const persist = !options.listScanners && (options.write === undefined || options.write === true);
+  const audit = persist ? await checkExistingScan(paths) : undefined;
+  const args = buildCliArgs(paths, options, persist);
+  if (!args) {
+    return;
+  }
+
+  let report: ReturnType<typeof createTempReport> | undefined;
+  try {
+    if (audit) {
+      if (supportsCliUiWithOutput(currentScannerVersion)) {
+        // Keep the interactive UI on inherited stdio while receiving JSON separately.
+        report = createTempReport();
+        args.push('--output', report.file);
+      } else {
+        logger.debug('Using stdout capture (modelaudit < 0.2.20)');
+      }
+    }
+    const result = await spawnModelAudit(args, { captureOutput: persist && !report, env });
+    const failure = logProcessError(result);
+    if (!audit) {
+      // Exit 1 means findings for a scan, but is an error when listing scanners.
+      if (options.listScanners && failure === null && result.code === 1) {
+        logger.error('Model scan process exited with code 1');
+      }
+      process.exitCode = failure ?? result.code ?? 0;
+      return;
+    }
+
+    const json = report
+      ? await readTempReport(report.file, failure !== null)
+      : result.stdout.trim();
+    if (failure !== null || !json) {
+      if (failure === null && json === '') {
+        logger.error('No output received from model scan');
+      }
+      if (result.stderr) {
+        logger.error(result.stderr);
+      }
+      process.exitCode = failure ?? 1;
+      return;
+    }
+    process.exitCode = await processJsonResults(
+      json,
+      result.code ?? 0,
+      paths,
+      options,
+      currentScannerVersion,
+      audit.existingAudit,
+      audit.huggingFaceRevision,
+    );
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    logger.error(`Failed to start modelaudit: ${message}`);
+    logger.info('Make sure modelaudit is installed and available in your PATH.');
+    logger.info('Install it using: pip install modelaudit');
+    process.exitCode = 1;
+  } finally {
+    report?.close();
+  }
+}
 
 export function modelScanCommand(program: Command): void {
   program
@@ -852,7 +719,7 @@ export function modelScanCommand(program: Command): void {
 
     // Miscellaneous
     .option('-v, --verbose', 'Enable verbose output')
-    .option('--force', 'Force scan even if model was already scanned')
+    .option('--force', 'Kept for compatibility. Scans always run.')
 
     // Sharing options
     .option('--share', 'Share the model audit results')
@@ -880,8 +747,8 @@ export function modelScanCommand(program: Command): void {
       }
 
       // Check modelaudit installation
-      const { installed, version: currentScannerVersion } = await checkModelAuditInstalled();
-      if (!installed) {
+      const { version } = await checkModelAuditInstalled();
+      if (!version) {
         logger.error('ModelAudit is not installed.');
         logger.info(`Please install it using: ${chalk.green('pip install modelaudit')}`);
         logger.info('For more information, visit: https://www.promptfoo.dev/docs/model-audit/');
@@ -889,149 +756,8 @@ export function modelScanCommand(program: Command): void {
         return;
       }
 
-      // Check for updates
-      await checkModelAuditUpdates();
-      if (currentScannerVersion) {
-        logger.debug(`Using modelaudit version: ${currentScannerVersion}`);
-      }
-
-      const delegationEnv = getModelAuditDelegationEnv();
-
-      if (options.listScanners) {
-        const args = buildCliArgs(paths || [], {
-          ...options,
-          format: options.format || 'text',
-          output: options.output,
-          timeout: undefined,
-        });
-        if (!args) {
-          return;
-        }
-        await runPassthroughModelAudit(args, delegationEnv);
-        return;
-      }
-
-      // Look up the audit to update and its pre-scan revision.
-      const { existingAudit: existingAuditToUpdate, huggingFaceRevision } = saveToDatabase
-        ? await checkExistingScan(paths, options, currentScannerVersion)
-        : { existingAudit: null, huggingFaceRevision: undefined };
-
-      // Parse CLI arguments
-      const outputFormat = saveToDatabase ? 'json' : options.format || 'text';
-      const args = buildCliArgs(paths, {
-        ...options,
-        format: outputFormat,
-        output: options.output && !saveToDatabase ? options.output : undefined,
-        timeout: options.timeout ? parseInt(options.timeout, 10) : undefined,
-      });
-      if (!args) {
-        return;
-      }
-
-      if (saveToDatabase || outputFormat === 'text') {
-        logger.info(`Running model scan on: ${paths.join(', ')}`);
-      }
-
-      if (!saveToDatabase) {
-        await runPassthroughModelAudit(args, delegationEnv, true);
-        return;
-      }
-
-      try {
-        // Check if modelaudit version supports CLI UI with --output flag (v0.2.20+)
-        const useCliUiFlow = supportsCliUiWithOutput(currentScannerVersion);
-
-        if (useCliUiFlow) {
-          // Use temp file for JSON output so CLI UI can display
-          // (modelaudit 0.2.20+ shows CLI UI when --output is used)
-          const tempOutputPath = createTempOutputPath();
-          args.push('--output', tempOutputPath);
-
-          // Cleanup handler for temp file on abnormal termination.
-          // Note: Child process termination is handled by spawnModelAudit's signal
-          // handlers - this only handles temp file cleanup.
-          //
-          // IMPORTANT: We use unlinkSync (synchronous) instead of fs.promises.unlink
-          // because signal handlers must complete synchronously. Async operations
-          // in signal handlers are unsafe - the process may exit before they complete.
-          let cleanedUp = false;
-          const cleanupTempFileOnExit = () => {
-            if (cleanedUp) {
-              return;
-            }
-            cleanedUp = true;
-            try {
-              unlinkSync(tempOutputPath);
-            } catch {
-              // Ignore - file may already be cleaned up or doesn't exist
-            }
-            try {
-              rmSync(path.dirname(tempOutputPath), { recursive: true, force: true });
-            } catch {
-              // Ignore - directory may already be removed
-            }
-          };
-
-          // Register cleanup handlers for abnormal termination.
-          // We use once() so handlers auto-remove after firing, but we also manually
-          // remove them in finally{} for the normal exit path. The cleanedUp flag
-          // prevents double-cleanup if a signal fires between our manual cleanup call
-          // and removeListener calls. This belt-and-suspenders approach ensures:
-          // 1. Normal exit: finally{} cleans up and removes handlers
-          // 2. Signal during await: once() handler cleans up, auto-removes itself
-          // 3. Signal during finally{}: cleanedUp flag prevents double-cleanup
-          process.once('exit', cleanupTempFileOnExit);
-          process.once('SIGINT', cleanupTempFileOnExit);
-          process.once('SIGTERM', cleanupTempFileOnExit);
-
-          try {
-            // Use inherited stdio so CLI UI displays (spinners, progress, colors)
-            const spawnResult = await spawnModelAudit(args, {
-              captureOutput: false,
-              env: delegationEnv,
-            });
-
-            // Read JSON from temp file and process results
-            process.exitCode = await processScanResultsFromFile(
-              spawnResult,
-              tempOutputPath,
-              paths,
-              options,
-              currentScannerVersion,
-              existingAuditToUpdate,
-              huggingFaceRevision,
-            );
-          } finally {
-            // Cleanup first, then remove handlers. Order matters: if we removed
-            // handlers first, a signal arriving before cleanup would be missed.
-            cleanupTempFileOnExit();
-            process.removeListener('exit', cleanupTempFileOnExit);
-            process.removeListener('SIGINT', cleanupTempFileOnExit);
-            process.removeListener('SIGTERM', cleanupTempFileOnExit);
-          }
-        } else {
-          // Fallback for older modelaudit versions: capture stdout for JSON
-          logger.debug('Using stdout capture (modelaudit < 0.2.20)');
-          const spawnResult = await spawnModelAudit(args, {
-            captureOutput: true,
-            env: delegationEnv,
-          });
-
-          process.exitCode = await processScanResultsFromStdout(
-            spawnResult,
-            paths,
-            options,
-            currentScannerVersion,
-            existingAuditToUpdate,
-            huggingFaceRevision,
-          );
-        }
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        logger.error(`Failed to start modelaudit: ${message}`);
-        logger.info('Make sure modelaudit is installed and available in your PATH.');
-        logger.info('Install it using: pip install modelaudit');
-        process.exitCode = 1;
-      }
+      await checkModelAuditUpdates(version);
+      logger.debug(`Using modelaudit version: ${version}`);
+      await runModelAudit(paths || [], options, version);
     });
 }

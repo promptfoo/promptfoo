@@ -27,34 +27,29 @@ const LIST_SCANNERS_ARGS = parseModelAuditArgs([], {
 
 function spawnModelAuditCapture(
   args: string[],
-  /** Abort signal to terminate the child process (e.g. on client disconnect). */
-  signal: AbortSignal,
+  res: Response,
 ): Promise<{
   code: number | null;
   signal: NodeJS.Signals | null;
   stdout: string;
   stderr: string;
 }> {
+  // Keep synchronous launch failures distinct from the child's error event.
+  const child = spawn('modelaudit', args, { env: getModelAuditDelegationEnv() });
+  // The request can close when its body is consumed. Only the response tells
+  // us whether the client disconnected while waiting for the result.
+  res.once('close', () => {
+    if (!res.writableEnded && !child.killed) {
+      logger.debug('Client disconnected, killing modelaudit process');
+      child.kill('SIGTERM');
+    }
+  });
+
   return new Promise((resolve, reject) => {
-    const child = spawn('modelaudit', args, {
-      env: getModelAuditDelegationEnv(),
-    });
     let stdout = '';
     let stderr = '';
     const stdoutDecoder = new StringDecoder('utf8');
     const stderrDecoder = new StringDecoder('utf8');
-
-    const onAbort = () => {
-      if (!child.killed) {
-        child.kill('SIGTERM');
-      }
-    };
-    if (signal.aborted) {
-      onAbort();
-    } else {
-      signal.addEventListener('abort', onAbort, { once: true });
-    }
-    const cleanupAbort = () => signal.removeEventListener('abort', onAbort);
 
     child.stdout?.on('data', (data) => {
       stdout += stdoutDecoder.write(data);
@@ -64,12 +59,9 @@ function spawnModelAuditCapture(
       stderr += stderrDecoder.write(data);
     });
 
-    child.on('error', (error) => {
-      cleanupAbort();
-      reject(error);
-    });
-    child.on('close', (code, signal) => {
-      cleanupAbort();
+    // A failed launch can emit both events. Only the first can settle the scan.
+    child.on('error', reject);
+    child.once('close', (code, signal) => {
       stdout += stdoutDecoder.end();
       stderr += stderrDecoder.end();
       resolve({ code, signal: signal ?? null, stdout, stderr });
@@ -95,13 +87,12 @@ modelAuditRouter.get('/check-installed', async (_req: Request, res: Response): P
   }
 });
 
-modelAuditRouter.get('/scanners', async (req: Request, res: Response): Promise<void> => {
-  const abortController = new AbortController();
-  const onClientClose = () => abortController.abort();
-  req.on('close', onClientClose);
-
+modelAuditRouter.get('/scanners', async (_req: Request, res: Response): Promise<void> => {
   try {
     const { installed } = await checkModelAuditInstalled();
+    if (res.destroyed) {
+      return;
+    }
     if (!installed) {
       res.status(400).json({
         error: 'ModelAudit is not installed. Please install it using: pip install modelaudit',
@@ -109,16 +100,12 @@ modelAuditRouter.get('/scanners', async (req: Request, res: Response): Promise<v
       return;
     }
 
-    const { code, signal, stdout, stderr } = await spawnModelAuditCapture(
-      LIST_SCANNERS_ARGS,
-      abortController.signal,
-    );
-
-    if (abortController.signal.aborted) {
+    const { code, signal, stdout, stderr } = await spawnModelAuditCapture(LIST_SCANNERS_ARGS, res);
+    if (res.destroyed) {
       return;
     }
 
-    if (signal !== null || code === null || code !== 0) {
+    if (signal !== null || code !== 0) {
       sendError(res, 500, 'Failed to list ModelAudit scanners', { code, signal, stderr });
       return;
     }
@@ -126,12 +113,9 @@ modelAuditRouter.get('/scanners', async (req: Request, res: Response): Promise<v
     const parsedOutput = JSON.parse(stdout);
     res.json(ModelAuditSchemas.ListScanners.Response.parse(parsedOutput));
   } catch (error) {
-    if (abortController.signal.aborted) {
-      return;
+    if (!res.destroyed) {
+      sendError(res, 500, 'Failed to list ModelAudit scanners', error);
     }
-    sendError(res, 500, 'Failed to list ModelAudit scanners', error);
-  } finally {
-    req.removeListener('close', onClientClose);
   }
 });
 
@@ -180,6 +164,91 @@ modelAuditRouter.post('/check-path', async (req: Request, res: Response): Promis
     sendError(res, 500, 'Failed to check path', error);
   }
 });
+
+// Keep the scanner's raw stderr out of HTTP responses.
+function scanFailure(code: number, stderr: string) {
+  const message = stderr.toLowerCase();
+  if (message.includes('permission denied') || message.includes('access denied')) {
+    return {
+      error: 'Permission denied: Unable to access the specified files or directories',
+      type: 'permission_error',
+      suggestion: 'Check that the files exist and you have read permissions',
+    };
+  }
+  if (message.includes('file not found') || message.includes('no such file')) {
+    return {
+      error: 'Files or directories not found',
+      type: 'file_not_found',
+      suggestion: 'Verify the file paths are correct and the files exist',
+    };
+  }
+  if (message.includes('memory')) {
+    return {
+      error: 'Insufficient memory to complete the scan',
+      type: 'memory_error',
+      suggestion: 'Try scanning smaller files or reducing the number of files scanned at once',
+    };
+  }
+  if (message.includes('timeout') || message.includes('timed out')) {
+    return {
+      error: 'Scan operation timed out',
+      type: 'timeout_error',
+      suggestion: 'Try increasing the timeout value or scanning fewer files',
+    };
+  }
+  if (message.includes('invalid') || message.includes('malformed')) {
+    return {
+      error: 'Invalid or malformed model files detected',
+      type: 'invalid_model',
+      suggestion: 'Ensure the files are valid model files and not corrupted',
+    };
+  }
+  if (message.includes('unsupported')) {
+    return {
+      error: 'Unsupported model format or file type',
+      type: 'unsupported_format',
+      suggestion: 'Check the modelaudit documentation for supported file formats',
+    };
+  }
+  if (message.includes('connection') || message.includes('network')) {
+    return {
+      error: 'Network or connection error during scan',
+      type: 'network_error',
+      suggestion:
+        'Check your internet connection if the scan requires downloading external resources',
+    };
+  }
+  if (message.includes('disk space') || message.includes('no space')) {
+    return {
+      error: 'Insufficient disk space',
+      type: 'disk_space_error',
+      suggestion: 'Free up disk space and try again',
+    };
+  }
+  if (message.includes('python') && message.includes('version')) {
+    return {
+      error: 'Python version compatibility issue',
+      type: 'python_version_error',
+      suggestion: 'Check that you have a supported Python version installed',
+    };
+  }
+  if (message.includes('no such option') || message.includes('unrecognized option')) {
+    return {
+      error: 'Invalid command line option provided to modelaudit',
+      type: 'invalid_option_error',
+      suggestion:
+        'Check that all command line options are supported by the current modelaudit version',
+    };
+  }
+  if (message.includes('usage:') && message.includes('try')) {
+    return {
+      error: 'Invalid command syntax or arguments',
+      type: 'usage_error',
+      suggestion: 'Review the command arguments. The modelaudit usage help is shown in stderr.',
+    };
+  }
+  return { error: `Model scan failed with exit code ${code}` };
+}
 
 // Run model scan
 modelAuditRouter.post('/scan', async (req: Request, res: Response): Promise<void> => {
@@ -285,45 +354,22 @@ modelAuditRouter.post('/scan', async (req: Request, res: Response): Promise<void
       persist,
     });
 
-    // Run the scan
-    const modelAudit = spawn('modelaudit', args, { env: getModelAuditDelegationEnv() });
-    let stdout = '';
-    let stderr = '';
-    const stdoutDecoder = new StringDecoder('utf8');
-    const stderrDecoder = new StringDecoder('utf8');
-    let responded = false; // Prevent double-response
-
-    // Helper to safely send response (prevents double-response if both error and close fire).
-    //
-    // Mark `responded = true` BEFORE running the schema parse: this runs inside
-    // child-process event callbacks where a thrown ZodError would propagate as
-    // an unhandled exception and leave `responded = false`, allowing a second
-    // emitter (e.g. `close` after `error`) to fire and double-send. If the
-    // parse fails, fall back to a hand-built error envelope so the client
-    // still receives a valid response.
-    const safeRespond = (statusCode: number, body: object) => {
-      if (responded || res.destroyed) {
+    const safeRespond = (statusCode: 200 | 500, body: object) => {
+      if (res.destroyed) {
         return;
       }
-      responded = true;
-      const isSuccess = statusCode >= 200 && statusCode < 300;
+      const isSuccess = statusCode === 200;
       try {
         const parsed = isSuccess
           ? ModelAuditSchemas.Scan.Response.parse(body)
           : ModelAuditSchemas.Scan.ErrorResponse.parse(body);
         res.status(statusCode).json(parsed);
       } catch (parseError) {
-        // Match the existing logging style in this file (e.g.
-        // `logger.error('Failed to parse model scan output', { parseError, ... })`)
-        // by passing the raw error value so the logger sanitizer can preserve
-        // the stack and other diagnostic context.
         logger.error('safeRespond DTO parse failed; sending fallback envelope', {
           parseError,
           statusCode,
         });
-        // A parse failure on either branch means the response cannot be trusted.
-        // Always degrade to 500 with a deterministic envelope so clients see a
-        // clear failure instead of an empty body or a stack trace from Express.
+        // An invalid success or error DTO must still produce a safe error envelope.
         const fallbackError =
           !isSuccess && 'error' in body && typeof body.error === 'string'
             ? body.error
@@ -332,48 +378,30 @@ modelAuditRouter.post('/scan', async (req: Request, res: Response): Promise<void
       }
     };
 
-    // Clean up child process if client disconnects
-    const cleanup = () => {
-      if (!modelAudit.killed) {
-        logger.debug('Client disconnected, killing modelaudit process');
-        modelAudit.kill('SIGTERM');
-      }
-    };
-
-    // Request close also fires when the body finishes; response close tracks
-    // clients that disconnect while they are waiting for the scan result.
-    res.once('close', () => {
-      if (!responded && !res.writableEnded) {
-        cleanup();
-      }
-    });
-    modelAudit.stdout.on('data', (data) => {
-      stdout += stdoutDecoder.write(data);
-    });
-
-    modelAudit.stderr.on('data', (data) => {
-      stderr += stderrDecoder.write(data);
-    });
-
-    modelAudit.on('error', (error) => {
+    const pending = spawnModelAuditCapture(args, res);
+    let result;
+    try {
+      result = await pending;
+    } catch (error) {
       if (res.destroyed) {
         return;
       }
-      logger.error(`Failed to start modelaudit: ${error.message}`);
+      const message = error instanceof Error ? error.message : String(error);
+      logger.error(`Failed to start modelaudit: ${message}`);
 
       let errorMessage = 'Failed to start model scan';
       let suggestion = 'Make sure Python and modelaudit are installed and available in your PATH.';
 
-      if (error.message.includes('ENOENT') || error.message.includes('not found')) {
+      if (message.includes('ENOENT') || message.includes('not found')) {
         errorMessage = 'ModelAudit command not found';
         suggestion = 'Install modelaudit using: pip install modelaudit';
-      } else if (error.message.includes('EACCES')) {
+      } else if (message.includes('EACCES')) {
         errorMessage = 'Permission denied when trying to execute modelaudit';
         suggestion = 'Check that modelaudit is executable and you have the necessary permissions';
       }
 
       logger.error('Failed to start modelaudit', {
-        error: error.message,
+        error: message,
         command: 'modelaudit',
         args,
         paths: resolvedPaths,
@@ -382,235 +410,139 @@ modelAuditRouter.post('/scan', async (req: Request, res: Response): Promise<void
         error: errorMessage,
         suggestion,
       });
-    });
+      return;
+    }
+    if (res.destroyed) {
+      return;
+    }
 
-    modelAudit.on('close', async (code, signal) => {
-      // If client already disconnected, don't process results
-      if (responded || res.destroyed) {
-        return;
-      }
-      stdout += stdoutDecoder.end();
-      stderr += stderrDecoder.end();
-      const closeSignal = signal ?? null;
+    const { code, signal: closeSignal, stdout, stderr } = result;
+    if (closeSignal !== null || code === null) {
+      logger.error('Model scan process did not complete normally', {
+        code,
+        signal: closeSignal,
+        stderr: stderr || undefined,
+        command: 'modelaudit',
+        args,
+        paths: resolvedPaths,
+      });
+      safeRespond(500, {
+        error:
+          closeSignal === null
+            ? 'Model scan process exited without an exit code'
+            : `Model scan process terminated by signal ${closeSignal}`,
+      });
+      return;
+    }
+    // ModelAudit returns exit code 1 when it finds issues, which is expected
+    if (code !== 0 && code !== 1) {
+      logger.error(`Model scan process exited with code ${code}`);
+      logger.error('Model scan failed', {
+        exitCode: code,
+        stderr: stderr || undefined,
+        command: 'modelaudit',
+        args,
+        paths: resolvedPaths,
+      });
+      safeRespond(500, scanFailure(code, stderr));
+      return;
+    }
 
-      if (closeSignal !== null || code === null) {
-        logger.error('Model scan process did not complete normally', {
-          code,
-          signal: closeSignal,
+    try {
+      const jsonOutput = stdout.trim();
+      if (!jsonOutput) {
+        logger.error('No output from model scan', {
           stderr: stderr || undefined,
           command: 'modelaudit',
           args,
           paths: resolvedPaths,
-        });
-        safeRespond(500, {
-          error:
-            closeSignal === null
-              ? 'Model scan process exited without an exit code'
-              : `Model scan process terminated by signal ${closeSignal}`,
-        });
-        return;
-      }
-      // ModelAudit returns exit code 1 when it finds issues, which is expected
-      if (code !== 0 && code !== 1) {
-        logger.error(`Model scan process exited with code ${code}`);
-
-        // Provide more detailed error information to the frontend
-        let errorMessage = `Model scan failed with exit code ${code}`;
-        let errorDetails = {};
-
-        // Parse stderr for common error patterns and provide helpful messages
-        if (stderr) {
-          const stderrLower = stderr.toLowerCase();
-
-          if (stderrLower.includes('permission denied') || stderrLower.includes('access denied')) {
-            errorMessage = 'Permission denied: Unable to access the specified files or directories';
-            errorDetails = {
-              type: 'permission_error',
-              suggestion: 'Check that the files exist and you have read permissions',
-            };
-          } else if (
-            stderrLower.includes('file not found') ||
-            stderrLower.includes('no such file')
-          ) {
-            errorMessage = 'Files or directories not found';
-            errorDetails = {
-              type: 'file_not_found',
-              suggestion: 'Verify the file paths are correct and the files exist',
-            };
-          } else if (stderrLower.includes('out of memory') || stderrLower.includes('memory')) {
-            errorMessage = 'Insufficient memory to complete the scan';
-            errorDetails = {
-              type: 'memory_error',
-              suggestion:
-                'Try scanning smaller files or reducing the number of files scanned at once',
-            };
-          } else if (stderrLower.includes('timeout') || stderrLower.includes('timed out')) {
-            errorMessage = 'Scan operation timed out';
-            errorDetails = {
-              type: 'timeout_error',
-              suggestion: 'Try increasing the timeout value or scanning fewer files',
-            };
-          } else if (stderrLower.includes('invalid') || stderrLower.includes('malformed')) {
-            errorMessage = 'Invalid or malformed model files detected';
-            errorDetails = {
-              type: 'invalid_model',
-              suggestion: 'Ensure the files are valid model files and not corrupted',
-            };
-          } else if (stderrLower.includes('unsupported')) {
-            errorMessage = 'Unsupported model format or file type';
-            errorDetails = {
-              type: 'unsupported_format',
-              suggestion: 'Check the modelaudit documentation for supported file formats',
-            };
-          } else if (stderrLower.includes('connection') || stderrLower.includes('network')) {
-            errorMessage = 'Network or connection error during scan';
-            errorDetails = {
-              type: 'network_error',
-              suggestion:
-                'Check your internet connection if the scan requires downloading external resources',
-            };
-          } else if (stderrLower.includes('disk space') || stderrLower.includes('no space')) {
-            errorMessage = 'Insufficient disk space';
-            errorDetails = {
-              type: 'disk_space_error',
-              suggestion: 'Free up disk space and try again',
-            };
-          } else if (stderrLower.includes('python') && stderrLower.includes('version')) {
-            errorMessage = 'Python version compatibility issue';
-            errorDetails = {
-              type: 'python_version_error',
-              suggestion: 'Check that you have a supported Python version installed',
-            };
-          } else if (
-            stderrLower.includes('no such option') ||
-            stderrLower.includes('unrecognized option')
-          ) {
-            errorMessage = 'Invalid command line option provided to modelaudit';
-            errorDetails = {
-              type: 'invalid_option_error',
-              suggestion:
-                'Check that all command line options are supported by the current modelaudit version',
-            };
-          } else if (stderrLower.includes('usage:') && stderrLower.includes('try')) {
-            errorMessage = 'Invalid command syntax or arguments';
-            errorDetails = {
-              type: 'usage_error',
-              suggestion:
-                'Review the command arguments. The modelaudit usage help is shown in stderr.',
-            };
-          }
-        }
-
-        logger.error('Model scan failed', {
           exitCode: code,
-          stderr: stderr || undefined,
-          command: 'modelaudit',
-          args,
-          paths: resolvedPaths,
         });
         safeRespond(500, {
-          error: errorMessage,
-          ...errorDetails,
+          error: 'No output received from model scan',
+          suggestion:
+            'The scan may have failed silently. Check that the model files are valid and accessible.',
         });
         return;
       }
 
+      let scanResults: ModelAuditScanResults;
       try {
-        const jsonOutput = stdout.trim();
-        if (!jsonOutput) {
-          logger.error('No output from model scan', {
-            stderr: stderr || undefined,
-            command: 'modelaudit',
-            args,
-            paths: resolvedPaths,
-            exitCode: code,
-          });
-          safeRespond(500, {
-            error: 'No output received from model scan',
-            suggestion:
-              'The scan may have failed silently. Check that the model files are valid and accessible.',
-          });
-          return;
-        }
-
-        let scanResults: ModelAuditScanResults;
-        try {
-          scanResults = parseCompleteModelAuditResults(JSON.parse(jsonOutput));
-        } catch (parseError) {
-          logger.error('Failed to parse model scan output', {
-            parseError,
-            output: jsonOutput.substring(0, 1000),
-            stderr: stderr || undefined,
-            command: 'modelaudit',
-            args,
-            paths: resolvedPaths,
-            exitCode: code,
-          });
-          safeRespond(500, {
-            error: 'Failed to parse scan results - invalid JSON output',
-            suggestion:
-              'The model scan may have produced invalid output. Check the raw output for error messages.',
-          });
-          return;
-        }
-
-        // Persist to database by default
-        let auditId: string | undefined;
-        if (persist) {
-          try {
-            const audit = await ModelAudit.create({
-              name: normalizedOptions.name || `API scan ${new Date().toISOString()}`,
-              author: normalizedOptions.author ?? undefined,
-              modelPath: resolvedPaths.join(', '),
-              results: {
-                ...scanResults,
-                rawOutput: jsonOutput, // Include raw output in persisted results
-              },
-              metadata: {
-                paths: resolvedPaths,
-                originalPaths: paths,
-                options: {
-                  blacklist: normalizedOptions.blacklist,
-                  timeout: normalizedOptions.timeout,
-                  maxSize: normalizedOptions.maxSize,
-                  verbose: normalizedOptions.verbose,
-                  format: normalizedOptions.format,
-                  strict: normalizedOptions.strict,
-                  dryRun: normalizedOptions.dryRun,
-                  cache: normalizedOptions.cache,
-                  quiet: normalizedOptions.quiet,
-                  progress: normalizedOptions.progress,
-                  sbom: normalizedOptions.sbom,
-                  output: normalizedOptions.output,
-                  scanners: normalizedOptions.scanners,
-                  excludeScanner: normalizedOptions.excludeScanner,
-                },
-              },
-              scannerVersion: scannerVersion ?? undefined,
-              contentHash: scanResults.content_hash,
-            });
-            auditId = audit.id;
-            logger.info(`Model scan results saved to database with ID: ${auditId}`);
-          } catch (dbError) {
-            logger.error(`Failed to save scan results to database: ${dbError}`);
-            // Continue - we'll still return the results even if DB save failed
-          }
-        }
-
-        // Return the scan results along with audit ID if saved
-        safeRespond(200, {
-          ...scanResults,
-          rawOutput: jsonOutput, // Include the raw output from the scanner
-          ...(auditId && { auditId }),
-          persisted: persist && !!auditId,
+        scanResults = parseCompleteModelAuditResults(JSON.parse(jsonOutput));
+      } catch (parseError) {
+        logger.error('Failed to parse model scan output', {
+          parseError,
+          output: jsonOutput.substring(0, 1000),
+          stderr: stderr || undefined,
+          command: 'modelaudit',
+          args,
+          paths: resolvedPaths,
+          exitCode: code,
         });
-      } catch (error) {
-        logger.error('Error processing model scan results', { error });
         safeRespond(500, {
-          error: 'Error processing scan results',
+          error: 'Failed to parse scan results - invalid JSON output',
+          suggestion:
+            'The model scan may have produced invalid output. Check the raw output for error messages.',
         });
+        return;
       }
-    });
+
+      // Persist to database by default
+      let auditId: string | undefined;
+      if (persist) {
+        try {
+          const audit = await ModelAudit.create({
+            name: normalizedOptions.name || `API scan ${new Date().toISOString()}`,
+            author: normalizedOptions.author ?? undefined,
+            modelPath: resolvedPaths.join(', '),
+            results: {
+              ...scanResults,
+              rawOutput: jsonOutput, // Include raw output in persisted results
+            },
+            metadata: {
+              paths: resolvedPaths,
+              originalPaths: paths,
+              options: {
+                blacklist: normalizedOptions.blacklist,
+                timeout: normalizedOptions.timeout,
+                maxSize: normalizedOptions.maxSize,
+                verbose: normalizedOptions.verbose,
+                format: normalizedOptions.format,
+                strict: normalizedOptions.strict,
+                dryRun: normalizedOptions.dryRun,
+                cache: normalizedOptions.cache,
+                quiet: normalizedOptions.quiet,
+                progress: normalizedOptions.progress,
+                sbom: normalizedOptions.sbom,
+                output: normalizedOptions.output,
+                scanners: normalizedOptions.scanners,
+                excludeScanner: normalizedOptions.excludeScanner,
+              },
+            },
+            scannerVersion: scannerVersion ?? undefined,
+            contentHash: scanResults.content_hash,
+          });
+          auditId = audit.id;
+          logger.info(`Model scan results saved to database with ID: ${auditId}`);
+        } catch (dbError) {
+          logger.error(`Failed to save scan results to database: ${dbError}`);
+          // Continue - we'll still return the results even if DB save failed
+        }
+      }
+
+      // Return the scan results along with audit ID if saved
+      safeRespond(200, {
+        ...scanResults,
+        rawOutput: jsonOutput, // Include the raw output from the scanner
+        ...(auditId && { auditId }),
+        persisted: persist && !!auditId,
+      });
+    } catch (error) {
+      logger.error('Error processing model scan results', { error });
+      safeRespond(500, {
+        error: 'Error processing scan results',
+      });
+    }
   } catch (error) {
     if (!res.destroyed) {
       sendError(res, 500, 'Failed to start model scan', error);

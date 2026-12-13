@@ -8,8 +8,7 @@ import { MODEL_AUDIT_ROUTES } from '@app/constants/routes';
 import { callApi } from '@app/utils/api';
 import { Link as RouterLink } from 'react-router';
 import { LatestScanSkeleton } from '../model-audit/components/ModelAuditSkeleton';
-import ResultsTab from '../model-audit/components/ResultsTab';
-import ScannedFilesDialog from '../model-audit/components/ScannedFilesDialog';
+import { SavedResultsCard } from '../model-audit/components/ResultsTab';
 import ScanResultHeader from '../model-audit/components/ScanResultHeader';
 import { useSeverityCounts } from '../model-audit/hooks';
 import { useModelAuditConfigStore } from '../model-audit/stores';
@@ -21,7 +20,6 @@ export default function ModelAuditResultLatestPage() {
   const [latestScan, setLatestScan] = useState<HistoricalScan | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [showFilesDialog, setShowFilesDialog] = useState(false);
   const activeRequestRef = useRef<AbortController | null>(null);
   const startNewScan = useModelAuditConfigStore((state) => state.startNewScan);
 
@@ -157,6 +155,8 @@ export default function ModelAuditResultLatestPage() {
     );
   }
 
+  const summary = latestScan.results && getCheckSummary(latestScan.results, latestScan);
+
   return (
     <div className="min-h-screen bg-zinc-50 dark:bg-zinc-950">
       <ScanResultHeader
@@ -164,7 +164,7 @@ export default function ModelAuditResultLatestPage() {
         modelPath={latestScan.modelPath}
         createdAt={new Date(latestScan.createdAt).toISOString()}
         severityCounts={severityCounts}
-        isClean={latestScan.results && getCheckSummary(latestScan.results, latestScan).allPassed}
+        isClean={summary?.allPassed ?? false}
         size="sm"
       />
 
@@ -186,35 +186,7 @@ export default function ModelAuditResultLatestPage() {
           </Button>
         </div>
 
-        <Card className="bg-white dark:bg-zinc-900">
-          <CardContent className="pt-6">
-            {latestScan.results && (
-              <ResultsTab
-                scanResults={latestScan.results}
-                onShowFilesDialog={() => setShowFilesDialog(true)}
-                totalChecks={latestScan.totalChecks}
-                passedChecks={latestScan.passedChecks}
-                failedChecks={latestScan.failedChecks}
-                hasErrors={latestScan.hasErrors}
-              />
-            )}
-          </CardContent>
-        </Card>
-
-        {latestScan.results && (
-          <ScannedFilesDialog
-            open={showFilesDialog}
-            onClose={() => setShowFilesDialog(false)}
-            scanResults={latestScan.results}
-            paths={((latestScan.metadata?.originalPaths as string[] | undefined) ?? []).map(
-              (p: string) => ({
-                path: p,
-                type: p.endsWith('/') ? ('directory' as const) : ('file' as const),
-                name: p.split('/').filter(Boolean).pop() || p,
-              }),
-            )}
-          />
-        )}
+        <SavedResultsCard scan={latestScan} summary={summary} />
       </div>
     </div>
   );

@@ -3,19 +3,24 @@ import { renderWithProviders } from '@app/utils/testutils';
 import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { parse } from 'csv-parse/browser/esm/sync';
-import { expect, it, vi } from 'vitest';
+import { expect, it } from 'vitest';
+import { getCheckSummary } from '../utils';
 import ResultsTab from './ResultsTab';
 
 import type { HistoricalScan, ScanResult } from '../ModelAudit.types';
 
 function show(
   results: Partial<ScanResult>,
-  counts: Pick<HistoricalScan, 'totalChecks' | 'passedChecks' | 'failedChecks'> = {},
+  counts?: Pick<HistoricalScan, 'totalChecks' | 'passedChecks' | 'failedChecks'>,
 ) {
   const scanResults = { path: '/model', success: true, issues: [], ...results };
   const user = userEvent.setup();
   renderWithProviders(
-    <ResultsTab scanResults={scanResults} onShowFilesDialog={vi.fn()} {...counts} />,
+    <ResultsTab
+      scanResults={scanResults}
+      paths={[]}
+      summary={counts && getCheckSummary(scanResults, counts)}
+    />,
   );
   const filter = async (name: string) => {
     await user.click(screen.getByRole('combobox'));

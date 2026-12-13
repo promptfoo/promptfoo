@@ -13,7 +13,7 @@ import { cloudConfig } from '../../src/globalConfig/cloud';
 import logger from '../../src/logger';
 import { runDbMigrations } from '../../src/migrate';
 import ModelAudit from '../../src/models/modelAudit';
-import { getModelAuditCurrentVersion } from '../../src/updates';
+import { checkModelAuditUpdates, getModelAuditCurrentVersion } from '../../src/updates';
 import { fetchWithProxy } from '../../src/util/fetch/index';
 import * as huggingface from '../../src/util/huggingfaceMetadata';
 import {
@@ -122,6 +122,7 @@ it('blocks scans without paths', async () => {
 it('blocks scans without the installed scanner', async () => {
   installed.mockResolvedValue(null);
   expect(await scan(filename)).toBe(1);
+  expect(checkModelAuditUpdates).not.toHaveBeenCalled();
   expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('not installed'));
   expect(spawn).not.toHaveBeenCalled();
 });
@@ -262,6 +263,7 @@ it('delegates repeated scanner selection with text and timeout defaults', async 
 it('lists scanners without a path or scan timeout', async () => {
   scanner();
   expect(await scan('--list-scanners', '--format', 'json')).toBe(0);
+  expect(checkModelAuditUpdates).toHaveBeenCalledExactlyOnceWith('0.2.19');
   expect(delegatedArgs()).toEqual({
     command: 'scan',
     paths: [],
@@ -318,6 +320,21 @@ describe.each([
   );
 });
 
+it.each([
+  { exitCode: 0, output: '', expected: 1, error: 'No output received from model scan' },
+  { exitCode: 2, output: clean, expected: 2, error: 'Model scan process exited with code 2' },
+  { exitCode: 0, output: clean, expected: 0, error: null },
+])(
+  'reports scanner stderr only for failed or missing stdout ($expected)',
+  async ({ exitCode, output, expected, error }) => {
+    scanner({ exitCode, output, stderrData: 'scanner diagnostic' });
+    expect(await scan(filename)).toBe(expected);
+    expect(vi.mocked(logger.error).mock.calls).toEqual(
+      error ? [[error], ['scanner diagnostic']] : [],
+    );
+  },
+);
+
 it('persists critical findings from stdout and fails the command despite a zero scanner exit', async () => {
   const results: ModelAuditScanResults = {
     ...clean,
@@ -354,6 +371,9 @@ it.each([
 
 it('cleans up separate private directories when concurrent scans produce no report', async () => {
   installed.mockResolvedValue('1.2');
+  const signals = ['SIGINT', 'SIGTERM', 'exit'] as const;
+  const listeners = () => signals.map((signal) => process.listeners(signal));
+  const original = listeners();
   const directories = new Map<string, Stats>();
   vi.mocked(spawn).mockImplementation((_command, args) => {
     const dir = path.dirname(modelAuditInvocation(args).options.output as string);
@@ -361,6 +381,7 @@ it('cleans up separate private directories when concurrent scans produce no repo
     return createMockChildProcess();
   });
   expect(await Promise.all([scan('one.pkl'), scan('two.pkl')])).toEqual([1, 1]);
+  expect(listeners()).toEqual(original);
   expect(directories.size).toBe(2);
   for (const [dir, stat] of directories) {
     expect(path.dirname(dir)).toBe(os.tmpdir());
@@ -461,6 +482,16 @@ describe('mutable Hugging Face aliases', () => {
     const args = vi.mocked(spawn).mock.calls[0][1];
     expect(args).not.toContain('--scanners');
     expect(args).not.toContain('--exclude-scanner');
+  });
+
+  it('keeps --force local and forwards --no-cache for a matching revision', async () => {
+    const { id } = await prior();
+    expect(await scan(alias, '--force', '--no-cache')).toBe(1);
+    expect(spawn).toHaveBeenCalledTimes(1);
+    const { options } = invocation();
+    expect(options).not.toHaveProperty('force');
+    expect(options['no-cache']).toBe(true);
+    expect(await ModelAudit.getMany()).toMatchObject([{ ...fresh, id }]);
   });
 
   it('runs a selected scanner on the cached revision and saves the new scope', async () => {

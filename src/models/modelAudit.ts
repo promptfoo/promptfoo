@@ -22,31 +22,7 @@ export function createScanId(createdAt: Date = new Date()) {
   return `scan-${randomSequence(3)}-${createdAt.toISOString().slice(0, 19)}`;
 }
 
-export interface ModelAuditRecord {
-  id: string;
-  createdAt: number;
-  updatedAt: number;
-  name?: string | null;
-  author?: string | null;
-  modelPath: string;
-  modelType?: string | null;
-  results: ModelAuditScanResults;
-  checks?: ModelAuditScanResults['checks'] | null;
-  issues?: ModelAuditScanResults['issues'] | null;
-  hasErrors: boolean;
-  totalChecks?: number | null;
-  passedChecks?: number | null;
-  failedChecks?: number | null;
-  // biome-ignore lint/suspicious/noExplicitAny: I think this can truly be any?
-  metadata?: Record<string, any> | null;
-  // Revision tracking fields for deduplication
-  modelId?: string | null;
-  revisionSha?: string | null;
-  contentHash?: string | null;
-  modelSource?: string | null;
-  sourceLastModified?: number | null;
-  scannerVersion?: string | null;
-}
+export type ModelAuditRecord = Pick<ModelAudit, keyof typeof modelAuditsTable.$inferSelect>;
 
 export default class ModelAudit {
   id: string;

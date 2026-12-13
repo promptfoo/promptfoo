@@ -10,7 +10,7 @@ import {
   savedScan,
   setDraft,
 } from '@app/tests/modelAudit';
-import { act, screen, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 
 vi.mock('@app/utils/api');
@@ -42,6 +42,19 @@ it('ignores a slow result after navigating to a different scan', async () => {
   expect(screen.getByRole('heading', { name: 'Embeddings' })).toBeVisible();
   expect(document.querySelector('.lucide-triangle-alert')).toBeInTheDocument();
   expect(screen.queryByText('Weights')).not.toBeInTheDocument();
+});
+
+it('leaves Files closed when another scan loads after navigation', async () => {
+  mockCallApiRoutes([
+    { path, response: sample },
+    { path: '/model-audit/scans/other', response: savedScan({ id: 'other', name: 'Second' }) },
+  ]);
+  const { user, router } = openViewer(detail);
+  await user.click(await screen.findByRole('button', { name: 'Files' }));
+  expect(screen.getByRole('dialog', { name: 'Scanned Files' })).toBeVisible();
+  await act(() => router.navigate('/model-audit/other'));
+  expect(await screen.findByText('Second')).toBeVisible();
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 });
 
 it.each([
@@ -109,6 +122,7 @@ it('renders saved counts and attributes the findings to the scanned file', async
   expect(dialog.queryByText('/models/')).not.toBeInTheDocument();
   await user.keyboard('{Escape}');
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  await waitFor(() => expect(button('Files')).toHaveFocus());
 });
 
 it('downloads the full results of the opened scan as JSON', async () => {

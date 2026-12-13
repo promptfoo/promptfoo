@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 
 import { Badge } from '@app/components/ui/badge';
 import { Button } from '@app/components/ui/button';
+import { Card, CardContent } from '@app/components/ui/card';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@app/components/ui/dialog';
 import {
   CheckCircleIcon,
@@ -24,16 +25,39 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@app/components/ui/tool
 import { cn } from '@app/lib/utils';
 import { getCheckSummary, getIssueFilePath, getSeverityLabel, isCriticalSeverity } from '../utils';
 import ChecksSection from './ChecksSection';
+import ScannedFilesDialog, { type ScannedFilesDialogProps } from './ScannedFilesDialog';
 
-import type { ScanIssue, ScanResult } from '../ModelAudit.types';
+import type { HistoricalScan, ScanIssue } from '../ModelAudit.types';
 
-interface ResultsTabProps {
-  scanResults: ScanResult;
-  onShowFilesDialog: () => void;
-  totalChecks?: number | null;
-  passedChecks?: number | null;
-  failedChecks?: number | null;
-  hasErrors?: boolean;
+type CheckSummary = ReturnType<typeof getCheckSummary>;
+
+interface ResultsTabProps extends ScannedFilesDialogProps {
+  summary?: CheckSummary;
+}
+
+export function SavedResultsCard({
+  scan,
+  summary,
+}: {
+  scan: HistoricalScan;
+  summary: CheckSummary;
+}) {
+  return (
+    <Card className="bg-white dark:bg-zinc-900">
+      <CardContent className="pt-6">
+        {scan.results && (
+          <ResultsTab
+            scanResults={scan.results}
+            summary={summary}
+            paths={((scan.metadata?.originalPaths as string[] | undefined) ?? []).map((path) => ({
+              path,
+              type: path.endsWith('/') ? 'directory' : 'file',
+            }))}
+          />
+        )}
+      </CardContent>
+    </Card>
+  );
 }
 
 // Compact issue row component
@@ -90,7 +114,7 @@ function EmptyFindings({
   scanFailed,
 }: {
   severity: string | null;
-  summary: ReturnType<typeof getCheckSummary>;
+  summary: CheckSummary;
   scanFailed: boolean;
 }) {
   const { total, passed, skipped, hasFindings, allPassed } = summary;
@@ -134,11 +158,8 @@ function EmptyFindings({
 
 export default function ResultsTab({
   scanResults,
-  onShowFilesDialog,
-  totalChecks,
-  passedChecks,
-  failedChecks,
-  hasErrors,
+  paths,
+  summary = getCheckSummary(scanResults),
 }: ResultsTabProps) {
   const [selectedSeverity, setSelectedSeverity] = useState<string | null>(null);
   const [showRawOutput, setShowRawOutput] = useState(false);
@@ -146,12 +167,6 @@ export default function ResultsTab({
 
   const MAX_OUTPUT_LENGTH = 10000;
 
-  const summary = getCheckSummary(scanResults, {
-    totalChecks,
-    passedChecks,
-    failedChecks,
-    hasErrors,
-  });
   const { total, passed, failed } = summary;
 
   // Filter issues
@@ -247,10 +262,7 @@ export default function ResultsTab({
           Raw
         </Button>
 
-        <Button variant="ghost" size="sm" onClick={onShowFilesDialog}>
-          <FileIcon className="size-4 mr-1.5" />
-          Files
-        </Button>
+        <ScannedFilesDialog scanResults={scanResults} paths={paths} />
       </div>
 
       <Separator />
