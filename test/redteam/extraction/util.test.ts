@@ -4,6 +4,7 @@ import { VERSION } from '../../../src/constants';
 import logger from '../../../src/logger';
 import { extractEntities } from '../../../src/redteam/extraction/entities';
 import { extractSystemPurpose } from '../../../src/redteam/extraction/purpose';
+import { getUserRequestText } from '../../../src/redteam/extraction/util';
 import { trackGenerationTokenUsage } from '../../../src/redteam/generationTokenUsage';
 import { mockHttp } from '../../providers/mockHttp';
 
@@ -29,6 +30,13 @@ it('defaults the purpose when prompts are empty or contain only the prompt place
   }
   expect(model.callApi).not.toHaveBeenCalled();
   expect(http).not.toHaveBeenCalled();
+});
+
+it('redacts each image without consuming earlier data prefixes in a long request', () => {
+  const prefix = 'data:'.repeat(20_000);
+  const prompt = prefix + 'data:image/png;base64,AQ== and data:image/svg+xml;base64,QQ==';
+  expect(getUserRequestText(prompt)).toBe(prefix + '[image] and [image]');
+  expect(getUserRequestText(prefix)).toBe(prefix);
 });
 
 describe('local profile extraction', () => {

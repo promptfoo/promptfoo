@@ -51,7 +51,8 @@ export function getUserRequestText(prompt: string): string {
     : typeof content === 'string'
       ? content
       : '';
-  return text.replace(/data:[^,\s]*;base64,[\w+/=-]+/gi, '[image]');
+  // Stop at the next colon so repeated data: prefixes cannot rescan the rest of the request.
+  return text.replace(/data:[^:,\s]*;base64,[\w+/=-]+/gi, '[image]');
 }
 
 export const RedTeamGenerationResponse = z.object({
