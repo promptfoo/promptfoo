@@ -19,6 +19,13 @@ import {
   loadCredentials,
   resolveProjectId,
 } from './util';
+import {
+  downloadGoogleVideo,
+  isGoogleMediaUrl,
+  resolveVideoUrl,
+  STORAGE_ORIGIN,
+  STUDIO_ORIGIN,
+} from './videoDownload';
 
 import type { BlobRef } from '../../blobs';
 import type { EnvOverrides } from '../../types/env';
@@ -55,7 +62,7 @@ const DEFAULT_ASPECT_RATIO: GoogleVideoAspectRatio = '16:9';
 const DEFAULT_RESOLUTION: GoogleVideoResolution = '720p';
 const DEFAULT_DURATION: GoogleVideoDuration = 8;
 const REQUEST_TIMEOUT_MS = 300000; // 5 minutes
-const AI_STUDIO_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
+const AI_STUDIO_BASE_URL = `${STUDIO_ORIGIN}/v1beta`;
 
 /**
  * Veo 3.1 video-with-audio output prices in USD per generated second.
@@ -100,8 +107,9 @@ function isReusableAiStudioVideoUri(uri: string): boolean {
   try {
     const parsed = new URL(uri);
     return (
-      parsed.protocol === 'https:' &&
-      parsed.hostname === 'generativelanguage.googleapis.com' &&
+      parsed.origin === STUDIO_ORIGIN &&
+      !parsed.username &&
+      !parsed.password &&
       parsed.pathname.startsWith('/v1beta/files/')
     );
   } catch {
@@ -415,6 +423,8 @@ export class GoogleVideoProvider implements ApiProvider {
 
     return {
       'Content-Type': 'application/json',
+      // Completed operations can contain signed URLs or inline media.
+      'x-promptfoo-silent': 'true',
       ...(apiKey ? { 'x-goog-api-key': apiKey } : {}),
     };
   }
@@ -591,6 +601,7 @@ export class GoogleVideoProvider implements ApiProvider {
       const response = await client.request({
         url,
         method: 'POST',
+        redirect: 'error',
         headers: {
           'Content-Type': 'application/json',
         },
@@ -629,6 +640,7 @@ export class GoogleVideoProvider implements ApiProvider {
         url,
         {
           method: 'POST',
+          redirect: 'error',
           headers,
           body: JSON.stringify(body),
         },
@@ -695,6 +707,7 @@ export class GoogleVideoProvider implements ApiProvider {
         const response = await client.request({
           url,
           method: 'POST',
+          redirect: 'error',
           headers: {
             'Content-Type': 'application/json',
           },
@@ -754,6 +767,7 @@ export class GoogleVideoProvider implements ApiProvider {
           url,
           {
             method: 'GET',
+            redirect: 'error',
             headers,
           },
           REQUEST_TIMEOUT_MS,
@@ -806,46 +820,23 @@ export class GoogleVideoProvider implements ApiProvider {
   ): Promise<StoredVideo> {
     const vertex = this.isVertexMode(config);
     try {
-      let buffer: Buffer;
-      if (vertex) {
-        const client = await this.getClientWithCredentials(config);
-        let downloadUrl = videoUri;
-        if (videoUri.startsWith('gs://')) {
-          const parsedUri = new URL(videoUri);
-          const bucket = encodeURIComponent(parsedUri.hostname);
-          const object = encodeURIComponent(decodeURIComponent(parsedUri.pathname.slice(1)));
-          downloadUrl =
-            `https://storage.googleapis.com/download/storage/v1/b/${bucket}/o/${object}` +
-            '?alt=media';
-        }
-
-        // Use authenticated request to download video
-        const response = await client.request({
-          url: downloadUrl,
-          method: 'GET',
-          responseType: 'arraybuffer',
-        });
-
-        buffer = Buffer.from(response.data as ArrayBuffer);
-      } else {
-        const headers = await this.getAiStudioHeaders(config);
-        const response = await fetchWithTimeout(
-          videoUri,
-          {
-            method: 'GET',
-            headers,
-          },
-          REQUEST_TIMEOUT_MS,
-        );
-
-        if (!response.ok) {
-          return {
-            error: `Download error: ${response.statusText}`,
-          };
-        }
-
-        buffer = Buffer.from(await response.arrayBuffer());
+      const url = resolveVideoUrl(videoUri, vertex);
+      const providerOrigin = vertex
+        ? `https://${getVertexApiHost(this.getLocation(config))}`
+        : STUDIO_ORIGIN;
+      const fromProvider = url.origin === providerOrigin;
+      if (!fromProvider && !isGoogleMediaUrl(url)) {
+        throw new Error('Untrusted video URL');
       }
+
+      const buffer = await downloadGoogleVideo(url, {
+        timeoutMs: REQUEST_TIMEOUT_MS,
+        client:
+          vertex && (fromProvider || url.origin === STORAGE_ORIGIN)
+            ? await this.getClientWithCredentials(config)
+            : undefined,
+        headers: !vertex && fromProvider ? await this.getAiStudioHeaders(config) : undefined,
+      });
       const { ref } = await storeVideoBlob(buffer, context);
       logger.debug(`[Google Video] Stored video to blob storage: ${ref.uri}`);
       return { blobRef: ref };
@@ -1032,7 +1023,6 @@ export class GoogleVideoProvider implements ApiProvider {
         generatedVideo?.gcsUri ??
         completedOp.response?.generateVideoResponse?.generatedSamples?.[0]?.video?.uri;
       if (!videoUri) {
-        logger.debug(`[Google Video] Response: ${JSON.stringify(completedOp.response)}`);
         return { error: 'No video data in response' };
       }
       sourceVideoUri = getReusableGeneratedVideoUri(videoUri, this.isVertexMode(effectiveConfig));
