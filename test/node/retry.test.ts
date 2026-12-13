@@ -228,8 +228,9 @@ it('preserves errors when a replacement config excludes a recorded pair', async 
 });
 
 it('keeps report-selected scenario rows when retrying with a replacement config', async () => {
+  const target = { ...testCase, provider: 'echo' };
   const selected = {
-    ...testCase,
+    ...target,
     metadata: { conversationId: '__scenario_0__', __promptfoo: { scenarioIndex: 0 } },
   };
   const record = await create({ tests: [], scenarios: [{ config: [{}], tests: [selected] }] });
@@ -244,7 +245,16 @@ it('keeps report-selected scenario rows when retrying with a replacement config'
   const config = override({
     providers: ['echo'],
     tests: [{ vars: { name: 'unrelated' } }],
-    scenarios: [{ config: [{}], tests: [testCase] }],
+    scenarios: [
+      {
+        config: [{}],
+        tests: [
+          { ...testCase, options: { prefix: 'wrong provider' } },
+          target,
+          { ...target, options: { prefix: 'later duplicate' } },
+        ],
+      },
+    ],
   });
   await retryCommand(record.id, { ...flags, config });
   expect(await record.getResults()).toMatchObject([{ response: { output: 'Hello World' } }]);

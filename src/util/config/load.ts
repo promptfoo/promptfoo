@@ -42,7 +42,7 @@ import {
 import { isApiProvider } from '../../types/providers';
 import { localFilePath, maybeLoadFromExternalFile, pathExists } from '../../util/file';
 import { isJavascriptFile } from '../../util/fileExtensions';
-import { readFilters, renderEnvOnlyInObject } from '../../util/index';
+import { providerToIdentifier, readFilters, renderEnvOnlyInObject } from '../../util/index';
 import invariant from '../../util/invariant';
 import { PromptSchema } from '../../validators/prompts';
 import { getTestCaseDeduplicationKey } from '../comparison';
@@ -1016,13 +1016,22 @@ function restoreScenarioSelection(
   tests: TestCase[],
   selection: NonNullable<ConfigOptions['scenarioSelection']>,
 ) {
-  const byKey = new Map(tests.map((test) => [getTestCaseDeduplicationKey(test), test]));
+  const keyFor = (test: TestCase) =>
+    JSON.stringify([providerToIdentifier(test.provider), getTestCaseDeduplicationKey(test)]);
+  const byKey = new Map<string, TestCase>();
+  for (const test of tests) {
+    // Result filtering keeps the first matching test for a provider.
+    const key = keyFor(test);
+    if (!byKey.has(key)) {
+      byKey.set(key, test);
+    }
+  }
   const saved = [
     ...(selection.tests ?? []),
     ...(selection.scenarios ?? []).flatMap((s) => s.tests),
   ];
   return saved.map((test) => {
-    const current = byKey.get(getTestCaseDeduplicationKey(test));
+    const current = byKey.get(keyFor(test));
     if (!current) {
       throw new ConfigResolutionError(
         'The retry config is missing a previously selected test. Existing ERROR results were preserved.',
