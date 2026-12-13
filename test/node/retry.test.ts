@@ -234,12 +234,20 @@ it('keeps report-selected scenario rows when retrying with a replacement config'
     metadata: { conversationId: '__scenario_0__', __promptfoo: { scenarioIndex: 0 } },
   };
   const record = await create({ tests: [], scenarios: [{ config: [{}], tests: [selected] }] });
-  record.runtimeOptions = { filteredScenarios: true };
+  record.runtimeOptions = { testSelection: 'report' };
   await record.save();
   const id = await seed(record);
   const stale = override({ providers: ['echo'], scenarios: [{ config: [{}], tests: [] }] });
   await expect(retryCommand(record.id, { ...flags, config: stale })).rejects.toThrow(
     /missing a previously selected test/,
+  );
+  expect(await getErrorResultIds(record.id)).toEqual([id]);
+  const duplicate = override({
+    providers: ['echo'],
+    scenarios: [{ config: [{}], tests: [target, target] }],
+  });
+  await expect(retryCommand(record.id, { ...flags, config: duplicate })).rejects.toThrow(
+    /ambiguous/,
   );
   expect(await getErrorResultIds(record.id)).toEqual([id]);
   const config = override({
@@ -251,7 +259,7 @@ it('keeps report-selected scenario rows when retrying with a replacement config'
         tests: [
           { ...testCase, options: { prefix: 'wrong provider' } },
           target,
-          { ...target, options: { prefix: 'later duplicate' } },
+          { ...target, description: 'another named test' },
         ],
       },
     ],
@@ -445,3 +453,23 @@ it('keeps the old error for a failed replacement when deleting a batch', async (
   await deleteErrorResults(ids, record);
   expect(await getErrorResultIds(record.id)).toEqual([ids[2]]);
 });
+
+it.each(['configured', 'report'] as const)(
+  'reuses only the %s selection from a replacement config',
+  async (testSelection) => {
+    const record = await create();
+    record.runtimeOptions = { testSelection };
+    await record.save();
+    const id = await seed(record);
+    const excluded = { vars: { name: 'wrong' } };
+    const replace = (...tests: (typeof testCase)[]) =>
+      retryCommand(record.id, { ...flags, config: override({ providers: ['echo'], tests }) });
+    const target = vi.spyOn(EchoProvider.prototype, 'callApi');
+    await expect(replace(excluded)).rejects.toThrow(/missing/);
+    await expect(replace(testCase, testCase)).rejects.toThrow(/ambiguous/);
+    expect(target).not.toHaveBeenCalled();
+    expect(await getErrorResultIds(record.id)).toEqual([id]);
+    await replace(excluded, testCase);
+    expect(await record.getResults()).toMatchObject([{ response: { output: 'Hello World' } }]);
+  },
+);

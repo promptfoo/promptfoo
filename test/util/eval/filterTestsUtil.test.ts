@@ -357,3 +357,28 @@ it.each([
     ]);
   },
 );
+
+it('uses the saved name for duplicate inputs and allows a uniquely matched CSV row to move', async () => {
+  const tests = [
+    { ...failed, description: 'first' },
+    { ...failed, description: 'second' },
+    { ...errored, description: 'Row #2' },
+  ];
+  const failing = resultsFile(
+    tests.map((test, index) => ({
+      vars: test.vars,
+      success: index === 0,
+      testCase: index === 2 ? { ...test, description: 'Row #4' } : test,
+    })),
+  );
+  expect(await filterTests({ ...suite, tests }, { failing })).toEqual(tests.slice(1));
+});
+
+it('rejects indistinguishable cases instead of rerunning a passing check', async () => {
+  const tests = ['failed', 'other'].map((value) => ({
+    ...failed,
+    assert: [{ type: 'equals' as const, value }],
+  }));
+  const failing = resultsFile([{ success: false, vars: failed.vars, testCase: tests[1] }]);
+  await expect(filterTests({ ...suite, tests }, { failing })).rejects.toThrow(/ambiguous/i);
+});

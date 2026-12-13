@@ -52,14 +52,13 @@ async function resolveRetryConfigs(
   originalEval: Eval,
   cmdObj: RetryCommandOptions,
 ): Promise<Awaited<ReturnType<typeof resolveConfigs>>> {
+  const selection = originalEval.runtimeOptions?.testSelection;
+  const { tests, scenarios } = originalEval.config as Pick<TestSuite, 'tests' | 'scenarios'>;
   const providerFilterOptions = {
     ...getPersistedProviderFilterOptions(originalEval.runtimeOptions?.providerFilter),
     // A replacement config contains the full suite. Preserve the selected indices
     // without having to reopen the original (possibly changed) report.
-    scenarioSelection:
-      cmdObj.config && originalEval.runtimeOptions?.filteredScenarios
-        ? (originalEval.config as Pick<TestSuite, 'tests' | 'scenarios'>)
-        : undefined,
+    testSelection: cmdObj.config && selection ? { tests, scenarios, source: selection } : undefined,
   };
   const providerFilter = providerFilterOptions.filterProviders;
 
@@ -378,7 +377,10 @@ async function retryWithConfig(
     // Test indices include repetition and the saved range selection.
     repeat: originalEval.runtimeOptions?.repeat ?? originalEval.config.evaluateOptions?.repeat,
     filterRange:
-      originalEval.runtimeOptions?.filterRange ?? originalEval.config.evaluateOptions?.filterRange,
+      originalEval.runtimeOptions?.testSelection && !testSuite.scenarios?.length
+        ? undefined
+        : (originalEval.runtimeOptions?.filterRange ??
+          originalEval.config.evaluateOptions?.filterRange),
     showProgressBar: !cmdObj.verbose, // Show progress bar unless verbose mode
   };
 

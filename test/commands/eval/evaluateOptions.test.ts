@@ -12,6 +12,7 @@ import Eval from '../../../src/models/eval';
 import * as evalModule from '../../../src/node/doEval';
 import { doEval } from '../../../src/node/doEval';
 import { EchoProvider } from '../../../src/providers/echo';
+import { ResultFailureReason } from '../../../src/types/index';
 import * as readline from '../../../src/util/readline';
 import { isSafeMode } from '../../../src/util/safeMode';
 import { stripAnsi } from '../../util/utils';
@@ -616,4 +617,67 @@ it('offers successful variants of the first prompt and evaluates only the accept
   expect(result.prompts.map((p) => p.label)).toEqual(['original', 'other', 'selected {{name}}']);
   expect(await outputs(result)).toEqual(['Hello Alice', 'other', 'selected Alice']);
   expect(process.exitCode).toBe(7);
+});
+
+it('matches a transformed plain input once, using the current assertion', async () => {
+  const test = { vars: { name: 'Ada' }, options: { transformVars: '({name: "X-" + vars.name})' } };
+  const failing = { ...test, assert: [{ type: 'equals', value: 'wrong' }] };
+  const prior = await run({ tests: [failing] }, { write: true });
+  const result = await run({ tests: [test] }, { filterFailing: prior.id });
+  expect(await outputs(result)).toEqual(['Hello X-Ada']);
+  expect((await result.getResults())[0].success).toBe(true);
+});
+
+it('applies metadata filters to scenario tests without a report', async () => {
+  const scenarios = [
+    {
+      config: [{}],
+      tests: tests.map((test) => ({ ...test, metadata: { person: test.vars.name } })),
+    },
+  ];
+  expect(await outputs(await run({ scenarios }, { filterMetadata: 'person=Bob' }))).toEqual([
+    'Hello Bob',
+  ]);
+});
+
+it.each([
+  { filterPattern: '^selected$' },
+  { filterMetadata: 'tier=selected' },
+  { filterSample: 1, filterSampleSeed: 5 },
+  { filterSample: 1, filterRange: '1:2' },
+  { filterErrorsOnly: 'report' },
+])('retries the selected row without reapplying %j', async (flags) => {
+  const selected = { ...tests[1], description: 'selected', metadata: { tier: 'selected' } };
+  const config = { tests: [tests[0], selected] };
+  if (flags.filterErrorsOnly) {
+    flags.filterErrorsOnly = file(
+      'errors.json',
+      JSON.stringify({
+        results: {
+          results: [{ success: false, failureReason: ResultFailureReason.ERROR, ...tests[1] }],
+        },
+      }),
+    );
+  }
+  vi.spyOn(EchoProvider.prototype, 'callApi').mockResolvedValueOnce({ error: 'offline' });
+  const result = await run(config, { ...flags, write: true });
+  expect(await result.getResults()).toMatchObject([
+    { success: false, testCase: { vars: selected.vars } },
+  ]);
+  if (flags.filterErrorsOnly) {
+    rmSync(flags.filterErrorsOnly);
+  }
+  const retry = await doEval({ retryErrors: true }, {}, undefined, {});
+  expect(retry.id).toBe(result.id);
+  expect(await outputs(retry)).toEqual(['Hello Bob']);
+});
+
+it('resumes the saved sample order even when the new seed would change it', async () => {
+  const result = await run({ tests }, { filterSample: 2, filterSampleSeed: 42 });
+  const paused = await Eval.create(result.config, [{ raw: prompt, label: prompt }], {
+    runtimeOptions: result.runtimeOptions,
+  });
+  saved.push(paused);
+  const replay = await resume(paused.id, { filterSample: 2, filterSampleSeed: 99 });
+  expect(await outputs(replay)).toEqual(['Hello Bob', 'Hello Carol']);
 });

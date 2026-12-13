@@ -1,5 +1,4 @@
 import deepEqual from 'fast-deep-equal';
-import logger from '../logger';
 import { type EvaluateResult, type TestCase } from '../types';
 import { providerToIdentifier } from './provider';
 
@@ -77,7 +76,7 @@ export function varsMatch(vars1: Vars | undefined, vars2: Vars | undefined) {
 
 /**
  * Generate a unique key for a test case for deduplication purposes.
- * Excludes runtime variables and distinguishes strategies and scenarios
+ * Excludes runtime variables and distinguishes names, strategies and scenarios
  * that share the same input.
  *
  * @param testCase - The test case to generate a key for
@@ -89,13 +88,14 @@ export function getTestCaseDeduplicationKey(testCase: TestCase): string {
   return JSON.stringify({
     vars: filteredVars,
     strategyId,
+    description: testCase.description || undefined,
     scenarioIndex: testCase.metadata?.__promptfoo?.scenarioIndex,
     conversationId: testCase.metadata?.conversationId,
   });
 }
 
 /**
- * Deduplicates test cases by vars, strategy and scenario.
+ * Deduplicates test cases by variables, description, strategy and scenario.
  * Runtime variables (like _conversation, sessionId) are filtered out before comparison.
  *
  * @param tests - Array of test cases to deduplicate
@@ -141,21 +141,5 @@ export function resultIsForTestCase(result: EvaluateResult, testCase: TestCase):
   // These are added by multi-turn providers during evaluation but shouldn't affect test matching.
   const resultVars = filterRuntimeVars(result.vars);
   const testVars = filterRuntimeVars(testCase.vars);
-  const doVarsMatch = varsMatch(testVars, resultVars);
-  const isMatch = doVarsMatch && providersMatch;
-
-  // Log matching details at debug level for troubleshooting filter issues
-  if (!isMatch) {
-    const varKeys = testVars ? Object.keys(testVars).join(', ') : 'none';
-    logger.debug(
-      `[resultIsForTestCase] No match: vars=${doVarsMatch}, providers=${providersMatch}`,
-      {
-        testProvider: testProviderId || 'none',
-        resultProvider: resultProviderId || 'none',
-        testVarKeys: varKeys,
-      },
-    );
-  }
-
-  return isMatch;
+  return providersMatch && varsMatch(testVars, resultVars);
 }

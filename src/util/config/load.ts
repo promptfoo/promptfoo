@@ -1009,32 +1009,28 @@ export function getResultFilters(options: Partial<CommandLineOptions>) {
 }
 
 type ConfigOptions = Partial<CommandLineOptions> & {
-  scenarioSelection?: Pick<TestSuite, 'tests' | 'scenarios'>;
+  testSelection?: Pick<TestSuite, 'tests' | 'scenarios'> & { source: 'configured' | 'report' };
 };
 
-function restoreScenarioSelection(
-  tests: TestCase[],
-  selection: NonNullable<ConfigOptions['scenarioSelection']>,
-) {
+function restoreTestSelection(tests: TestCase[], saved: TestCase[]) {
   const keyFor = (test: TestCase) =>
-    JSON.stringify([providerToIdentifier(test.provider), getTestCaseDeduplicationKey(test)]);
-  const byKey = new Map<string, TestCase>();
+    JSON.stringify([
+      providerToIdentifier(test.provider),
+      getTestCaseDeduplicationKey(test),
+      test.metadata,
+    ]);
+  const byKey = new Map<string, TestCase | undefined>();
   for (const test of tests) {
-    // Result filtering keeps the first matching test for a provider.
     const key = keyFor(test);
-    if (!byKey.has(key)) {
-      byKey.set(key, test);
-    }
+    byKey.set(key, byKey.has(key) ? undefined : test);
   }
-  const saved = [
-    ...(selection.tests ?? []),
-    ...(selection.scenarios ?? []).flatMap((s) => s.tests),
-  ];
   return saved.map((test) => {
-    const current = byKey.get(keyFor(test));
+    const key = keyFor(test);
+    const current = byKey.get(key);
+    byKey.delete(key);
     if (!current) {
       throw new ConfigResolutionError(
-        'The retry config is missing a previously selected test. Existing ERROR results were preserved.',
+        'The retry config is missing a previously selected test or has ambiguous matches. Existing ERROR results were preserved.',
       );
     }
     return current;
@@ -1046,7 +1042,7 @@ function restoreScenarioSelection(
 async function selectScenarioTests(
   suite: TestSuite & { tests: TestCase[]; scenarios: Scenario[]; defaultTest: TestCase },
   filters: FilterOptions,
-  selection: ConfigOptions['scenarioSelection'],
+  selection: ConfigOptions['testSelection'],
 ) {
   const scenarios: Scenario[] = [];
   const { metadata, vars, options } = suite.defaultTest;
@@ -1055,35 +1051,43 @@ async function selectScenarioTests(
     vars,
     options: { disableVarExpansion: options?.disableVarExpansion },
   };
+  const rows = [...suite.tests];
   for (const scenario of suite.scenarios) {
     for (const data of scenario.config) {
-      const tests = buildScenarioTests(scenario, data, scenarios.length, defaults);
-      const candidates = await filterTests(
-        { ...suite, tests },
-        {
-          pattern: filters.pattern,
-          metadata: filters.metadata,
-        },
-      );
-      for (const test of candidates) {
-        // Match the variables seen by the provider. Persist that snapshot so a
-        // non-idempotent transform is never applied again on execution or retry.
-        await applyInputTransform(test, options?.transformVars);
-        const internal = test.metadata?.__promptfoo;
-        if (internal) {
-          internal.varsTransformed = true;
-        }
-        for (const vars of getTestVarCombinations(test)) {
-          suite.tests.push({ ...test, vars });
-        }
-      }
+      rows.push(...buildScenarioTests(scenario, data, scenarios.length, defaults));
       scenarios.push({ ...scenario, config: [{}], tests: [] });
     }
   }
 
+  // Exclude other rows before executing transforms. Match and persist the exact
+  // inputs seen by the provider, for both plain tests and scenario tests.
+  const candidates = await filterTests(
+    { ...suite, tests: rows },
+    { metadata: filters.metadata, pattern: filters.pattern },
+  );
+  const expanded: TestCase[] = [];
+  for (const candidate of candidates) {
+    const test = { ...candidate, vars: { ...vars, ...candidate.vars } };
+    if (test.options?.transformVars || options?.transformVars) {
+      await applyInputTransform(test, options?.transformVars);
+      test.metadata = {
+        ...test.metadata,
+        __promptfoo: { ...test.metadata?.__promptfoo, varsTransformed: true },
+      };
+    }
+    for (const vars of getTestVarCombinations({
+      ...test,
+      options: { ...defaults.options, ...test.options },
+    })) {
+      expanded.push({ ...test, vars });
+    }
+  }
   const selected = selection
-    ? restoreScenarioSelection(suite.tests, selection)
-    : await filterTests(suite, filters);
+    ? restoreTestSelection(expanded, [
+        ...(selection.tests ?? []),
+        ...(selection.scenarios ?? []).flatMap((s) => s.tests),
+      ])
+    : await filterTests({ ...suite, tests: expanded }, filters);
   // Preserve groups so first-N and sampling still apply per scenario.
   const tests: TestCase[] = [];
   for (const test of selected) {
@@ -1320,11 +1324,16 @@ async function resolveLoadedConfig(
     false,
   );
   let parsedScenarios: Scenario[] | undefined;
-  if (cmdObj.scenarioSelection && !config.scenarios?.length) {
+  const resultFilters = getResultFilters(cmdObj);
+  const selection = cmdObj.testSelection;
+  if ((selection || resultFilters) && !config.scenarios && !testConfigs.length) {
+    testConfigs = [{ vars: {}, metadata: parsedDefaultTest?.metadata ?? config.metadata }];
+  }
+  if (selection?.scenarios?.length && !config.scenarios?.length) {
     throw new ConfigResolutionError('The retry config is missing the original scenarios.');
   }
-  if (config.scenarios) {
-    parsedScenarios = (await maybeLoadFromExternalFile(config.scenarios)) as Scenario[];
+  if (config.scenarios || resultFilters || selection) {
+    parsedScenarios = (await maybeLoadFromExternalFile(config.scenarios ?? [])) as Scenario[];
     // Flatten the scenarios array in case glob patterns were used
     parsedScenarios = parsedScenarios.flat().map((scenario) => {
       invariant(typeof scenario === 'object', 'scenario must be an object');
@@ -1346,8 +1355,19 @@ async function resolveLoadedConfig(
       }
     }
 
-    const resultFilters = getResultFilters(cmdObj);
-    if (parsedScenarios.length && (cmdObj.scenarioSelection || resultFilters)) {
+    if (selection?.source === 'configured') {
+      testConfigs = restoreTestSelection(testConfigs, selection.tests ?? []);
+      const saved = selection.scenarios ?? [];
+      if (
+        JSON.stringify(saved.map((s) => s.config)) !==
+        JSON.stringify(parsedScenarios.map((s) => s.config))
+      ) {
+        throw new ConfigResolutionError('The retry config changed the original scenarios.');
+      }
+      for (const [i, scenario] of parsedScenarios.entries()) {
+        scenario.tests = restoreTestSelection(scenario.tests, saved[i].tests);
+      }
+    } else if (selection || resultFilters) {
       const suite = {
         tests: testConfigs,
         scenarios: parsedScenarios,
@@ -1365,28 +1385,31 @@ async function resolveLoadedConfig(
           selectScenarioTests(
             suite,
             { ...resultFilters, metadata: cmdObj.filterMetadata, pattern: cmdObj.filterPattern },
-            cmdObj.scenarioSelection,
+            selection,
           ),
       ));
     }
 
     for (const [scenarioIndex, scenario] of parsedScenarios.entries()) {
-      const filteredTests = await filterTests(
-        {
-          ...scenario,
-          providers: parsedProviders,
-          prompts: parsedPrompts,
-        },
-        {
-          firstN: cmdObj.filterFirstN ?? commandLineOptions?.filterFirstN,
-          pattern: cmdObj.filterPattern,
-          sample: filterSample,
-          sampleSeed:
-            filterSampleSeed === undefined
-              ? undefined
-              : deriveScenarioSampleSeed(filterSampleSeed, scenarioIndex),
-        },
-      );
+      const filteredTests = selection
+        ? scenario.tests
+        : await filterTests(
+            {
+              ...scenario,
+              providers: parsedProviders,
+              prompts: parsedPrompts,
+            },
+            {
+              firstN: cmdObj.filterFirstN ?? commandLineOptions?.filterFirstN,
+              metadata: cmdObj.filterMetadata,
+              pattern: cmdObj.filterPattern,
+              sample: filterSample,
+              sampleSeed:
+                filterSampleSeed === undefined
+                  ? undefined
+                  : deriveScenarioSampleSeed(filterSampleSeed, scenarioIndex),
+            },
+          );
       invariant(filteredTests, 'filteredTests are undefined');
       config.scenarios[scenarioIndex] = clone({
         ...scenario,
