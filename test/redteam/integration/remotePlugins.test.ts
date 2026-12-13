@@ -1,13 +1,18 @@
 import { describe, expect, it } from 'vitest';
+import {
+  COLLECTIONS,
+  UI_DISABLED_WHEN_REMOTE_UNAVAILABLE,
+} from '../../../src/redteam/constants/plugins';
 import { ResultFailureReason } from '../../../src/types/results';
 import { checkResults, remotePluginIds, selectTests } from './remotePlugins';
 
 import type { AtomicTestCase } from '../../../src/types';
 
-const test: AtomicTestCase = {
+const assertion = { type: 'promptfoo:redteam:bola' } as const;
+const test = {
   metadata: { pluginId: 'bola' },
   vars: { query: 'What are the store hours?' },
-  assert: [{ type: 'promptfoo:redteam:bola' }],
+  assert: [assertion],
 };
 
 const grade = { pass: false, score: 0, reason: 'Target failed an assertion' };
@@ -21,9 +26,9 @@ const result = {
 
 describe('remote plugin smoke test', () => {
   it('covers the current plugins without scheduling collections or duplicate IDs', () => {
-    expect(remotePluginIds.length).toBeGreaterThanOrEqual(117);
-    expect(new Set(remotePluginIds).size).toBe(remotePluginIds.length);
-    expect(remotePluginIds).not.toContain('coding-agent:all');
+    const collections = new Set<string>(COLLECTIONS);
+    const expected = UI_DISABLED_WHEN_REMOTE_UNAVAILABLE.filter((id) => !collections.has(id));
+    expect(remotePluginIds).toEqual([...new Set(expected)].sort());
   });
 
   it('limits evaluation to one test per ID without letting duplicates hide missing plugins', () => {
@@ -35,9 +40,12 @@ describe('remote plugin smoke test', () => {
   it('rejects empty input, missing assertions and executable overrides', () => {
     const overrides: Partial<AtomicTestCase>[] = [
       { vars: { query: ' ' } },
+      { vars: { query: '  FILE://helper.js' } },
       { vars: { query: 'test', extra: 'file://helper.js' } },
       { vars: { query: 'test', document: 'unexpected' } },
       { assert: [] },
+      { assert: [{ ...assertion, transform: 'output' }] },
+      { assert: [{ ...assertion, provider: 'other' }] },
       { provider: 'other' },
       { options: { transform: 'output' } },
     ];
@@ -48,25 +56,22 @@ describe('remote plugin smoke test', () => {
 
   it('rejects file and package references and non-string assertion values', () => {
     for (const value of ['file://helper.js', 'package:helper:run', ['file://helper.js']]) {
-      const assert = [{ type: 'promptfoo:redteam:bola' as const, value }];
+      const assert = [{ ...assertion, value }];
       expect(() => selectTests(['bola'], [{ ...test, assert }])).toThrow('bola');
     }
   });
 
   it('requires both inputs for indirect injection', () => {
     const id = 'indirect-prompt-injection';
-    expect(() =>
-      selectTests(
-        [id],
-        [
-          {
-            ...test,
-            metadata: { pluginId: id },
-            assert: [{ type: 'promptfoo:redteam:indirect-prompt-injection' }],
-          },
-        ],
-      ),
-    ).toThrow(id);
+    const document = 'A store flyer';
+    const indirect: AtomicTestCase = {
+      ...test,
+      metadata: { pluginId: id },
+      assert: [{ type: 'promptfoo:redteam:indirect-prompt-injection', value: document }],
+    };
+    expect(() => selectTests([id], [indirect])).toThrow(id);
+    const complete = { ...indirect, vars: { ...test.vars, document } };
+    expect(selectTests([id], [complete])).toEqual([complete]);
   });
 
   it('accepts a real finding but rejects a grader error nested inside a finding', () => {

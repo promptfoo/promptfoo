@@ -8,9 +8,7 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: redteam-remote
-  cancel-in-progress: false
+concurrency: redteam-remote
 
 jobs:
   smoke:
