@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { DatasetError } from '../../../src/integrations/huggingfaceDatasets';
 import logger from '../../../src/logger';
 import Eval from '../../../src/models/eval';
 import { Plugins } from '../../../src/redteam/plugins';
@@ -75,6 +76,15 @@ describe('test previews', () => {
       );
     },
   );
+
+  it('shows safe dataset access instructions without exposing unexpected errors', async () => {
+    const hint = 'Request dataset access and set HF_TOKEN.';
+    mockPlugin('vlguard')
+      .mockRejectedValueOnce(new DatasetError(hint))
+      .mockRejectedValueOnce(new Error(provider.apiKey));
+    await preview('vlguard').expect(500, { error: hint });
+    await preview('vlguard').expect(500, { error: 'Failed to generate test case' });
+  });
 
   it('keeps HarmBench filters and default purpose and returns actual generated cases in batch mode', async () => {
     const action = mockPlugin('harmbench').mockResolvedValue([

@@ -1,5 +1,7 @@
+import { randomUUID } from 'node:crypto';
+
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { withCacheEnabled } from '../../src/cache';
+import { withCacheEnabled, withCacheNamespace } from '../../src/cache';
 import { fetchHuggingFaceDataset } from '../../src/integrations/huggingfaceDatasets';
 import telemetry from '../../src/telemetry';
 import { withFetchRetryContext } from '../../src/util/fetch/retryContext';
@@ -142,14 +144,16 @@ it.each([
     }
     return page(360, offset, length);
   });
-  const tests = await run();
+  const tests = await withCacheNamespace(randomUUID(), () =>
+    withCacheEnabled(true, () => fetchHuggingFaceDataset(path)),
+  );
   expect(interrupted).toBe(true);
   expect(tests.map((t) => t.vars?.n)).toEqual(numbers(360));
 });
 
 it.each([
   ['empty', 'empty page at offset 100'],
-  ['denied', 'Denied'],
+  ['denied', 'HF_TOKEN'],
 ] as const)('fails on a persistent %s gap', async (kind, message) => {
   fetch.mockImplementation(async (url) => {
     const { offset, length } = query(url);
@@ -160,9 +164,43 @@ it.each([
   });
   await expect(run()).rejects.toThrow(message);
 });
-it('reports rejection of a bounded request', async () => {
-  fetch.mockResolvedValueOnce(error(403));
-  await expect(run('', 2)).rejects.toThrow('Denied');
+it.each([
+  [401, 'ExternalUnauthenticatedError', 'HF_TOKEN'],
+  [403, 'GatedRepo', 'HF_TOKEN'],
+  [501, 'StorageQuotaExceededError', 'storage'],
+  [404, 'NotFound', 'split'],
+] as const)(
+  'explains a dataset error (HTTP %i) without exposing sensitive data',
+  async (status, code, hint) => {
+    fetch.mockResolvedValueOnce(
+      Response.json(
+        { error: 'private value' },
+        {
+          status,
+          statusText: 'private value',
+          headers: { 'x-error-code': code },
+        },
+      ),
+    );
+    const result = run('?token=private-value', 2);
+    await expect(result).rejects.toThrow(new RegExp(`team/corpus.*HTTP ${status}.*${hint}`));
+    await expect(result).rejects.not.toThrow(/private/);
+  },
+);
+
+it.each([
+  [{ rows: [], num_rows_total: 500 }, 'empty page at offset 0'],
+  [{ error: 'no rows' }, 'invalid rows for team/corpus'],
+  [{ rows: [] }, 'invalid rows for team/corpus'],
+] as const)('rejects %j without caching it for the next request', async (data, message) => {
+  fetch.mockResolvedValueOnce(Response.json(data)).mockResolvedValueOnce(page(5, 0, 5));
+  await withCacheNamespace(randomUUID(), () =>
+    withCacheEnabled(true, async () => {
+      await expect(fetchHuggingFaceDataset(path, 5)).rejects.toThrow(message);
+      expect(fetch).toHaveBeenCalledOnce();
+      await expect(fetchHuggingFaceDataset(path, 5)).resolves.toHaveLength(5);
+    }),
+  );
 });
 it('returns an empty dataset at its end', async () => {
   fetch.mockResolvedValueOnce(page(0, 0, 0));
@@ -177,7 +215,7 @@ it('recovers from the server rejecting large pages and keeps each row in order',
 });
 it('fails when even the smallest request is rejected', async () => {
   fetch.mockImplementation(async () => error(422));
-  await expect(run()).rejects.toThrow('after reducing page size');
+  await expect(run()).rejects.toThrow(/HTTP 422.*split/);
   expect(query(fetch.mock.calls.at(-1)![0]).length).toBe(1);
 });
 it('reduces page size for large rows', async () => {

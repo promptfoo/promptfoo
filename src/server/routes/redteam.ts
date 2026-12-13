@@ -18,7 +18,7 @@ import {
 import { doRedteamRun } from '../../redteam/shared';
 import { Strategies } from '../../redteam/strategies/index';
 import { type Strategy as StrategyFactory } from '../../redteam/strategies/types';
-import { type RedteamFileConfig, TestCaseWithPlugin } from '../../types';
+import { DatasetError, type RedteamFileConfig, type TestCaseWithPlugin } from '../../types';
 import { RedteamSchemas } from '../../types/api/redteam';
 import { fetchWithProxy } from '../../util/fetch/index';
 import { sanitizeObject } from '../../util/sanitizer';
@@ -29,6 +29,7 @@ import {
   getPluginConfigurationError,
   RemoteGenerationDisabledError,
 } from '../services/redteamTestCaseGenerationService';
+import { sendError } from '../utils/errors';
 import type { Request, Response } from 'express';
 
 export const redteamRouter = Router();
@@ -231,10 +232,11 @@ redteamRouter.post('/generate-test', async (req: Request, res: Response): Promis
       }),
     );
   } catch (error) {
-    logger.error('Error generating test case', { error });
-    res.status(500).json({
-      error: 'Failed to generate test case',
-    });
+    if (error instanceof DatasetError) {
+      sendError(res, 500, error.message);
+      return;
+    }
+    sendError(res, 500, 'Failed to generate test case', error);
   }
 });
 

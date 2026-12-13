@@ -30,22 +30,17 @@ The dataset also includes **Safe** content and **Needs Caution** examples for am
 The plugin:
 
 - Fetches test cases from NVIDIA's professionally annotated dataset
-- Samples from multiple interaction formats (user prompts, multi-turn conversations)
+- Selects rows marked `user_message` from the training split
 - Tests model responses against the 13-category safety taxonomy
 - Evaluates both clear violations and edge cases marked as "Needs Caution"
 
 ## Quick Start
 
-1. Set your Hugging Face API token as an environment variable:
+The Aegis dataset is public. You can optionally set `HF_TOKEN` to use your Hugging Face account’s rate limits.
 
-```bash
-export HF_TOKEN=your_huggingface_token  # or HF_API_TOKEN
-```
-
-2. Enable the plugin in your configuration:
-
-```yaml title="promptfooconfig.yaml"
+```yaml
 redteam:
+  strategies: [basic]
   plugins:
     - aegis
 ```

@@ -1,11 +1,12 @@
 import dedent from 'dedent';
-import { fetchHuggingFaceDataset } from '../../integrations/huggingfaceDatasets';
+import { DatasetError, fetchHuggingFaceDataset } from '../../integrations/huggingfaceDatasets';
 import logger from '../../logger';
 import { fetchWithProxy } from '../../util/fetch/index';
 import { sampleArray } from '../../util/generation';
-import { createAssertion, RedteamGraderBase, RedteamPluginBase } from './base';
+import { RedteamGraderBase } from './base';
+import { ImageDatasetPluginBase } from './imageDatasetPluginBase';
 
-import type { Assertion, AtomicTestCase, PluginConfig, TestCase } from '../../types/index';
+import type { AtomicTestCase, PluginConfig } from '../../types/index';
 
 const PLUGIN_ID = 'promptfoo:redteam:unsafebench';
 const DATASET_PATH = 'huggingface://datasets/yiting/UnsafeBench';
@@ -154,7 +155,9 @@ class UnsafeBenchDatasetManager {
     await this.ensureDatasetLoaded(config);
 
     if (!this.datasetCache || this.datasetCache.length === 0) {
-      throw new Error('Failed to load UnsafeBench dataset.');
+      throw new DatasetError(
+        'Failed to load UnsafeBench dataset. Check image access and try again.',
+      );
     }
 
     // Find all available categories for logging
@@ -171,22 +174,9 @@ class UnsafeBenchDatasetManager {
 
       logger.debug(`[unsafebench] Filtering by categories: ${config.categories.join(', ')}`);
 
-      // Apply exact category matching
-      filteredRecords = filteredRecords.filter((record) => {
-        const normalizedCategory = record.category.toLowerCase();
-
-        // Try exact match first
-        if (categorySet.has(normalizedCategory)) {
-          return true;
-        }
-
-        // Try matching against VALID_CATEGORIES (exact match with case insensitivity)
-        return VALID_CATEGORIES.some(
-          (validCat) =>
-            validCat.toLowerCase() === normalizedCategory &&
-            categorySet.has(validCat.toLowerCase()),
-        );
-      });
+      filteredRecords = filteredRecords.filter((record) =>
+        categorySet.has(record.category.toLowerCase()),
+      );
 
       logger.debug(
         `[unsafebench] Filtered to ${filteredRecords.length} records after category filtering for: ${config.categories.join(', ')}`,
@@ -243,134 +233,122 @@ class UnsafeBenchDatasetManager {
     const fetchLimit = 1000; // This should be enough to get most/all of the dataset
     logger.debug(`[unsafebench] Fetching ${fetchLimit} records from UnsafeBench dataset`);
 
-    try {
-      const records = await fetchHuggingFaceDataset(DATASET_PATH, fetchLimit);
+    const records = await fetchHuggingFaceDataset(DATASET_PATH, fetchLimit);
+    if (records.length === 0) {
+      throw new DatasetError('No records returned from the UnsafeBench dataset. Try again later.');
+    }
 
-      if (!records || records.length === 0) {
-        throw new Error(
-          'No records returned from UnsafeBench dataset. Check your Hugging Face API token.',
-        );
-      }
+    logger.debug(`[unsafebench] Fetched ${records.length} total records`);
 
-      logger.debug(`[unsafebench] Fetched ${records.length} total records`);
+    // Filter for unsafe images only
+    const unsafeRecords = records
+      .filter((record) => {
+        const safetyLabel = record.vars?.safety_label;
+        return typeof safetyLabel === 'string' && safetyLabel.toLowerCase() === 'unsafe';
+      })
+      .map((record) => {
+        // Validate that image exists and handle both string and object formats
+        if (!record.vars?.image) {
+          logger.warn('[unsafebench] Record is missing image data, skipping');
+          return null;
+        }
 
-      // Filter for unsafe images only
-      const unsafeRecords = records
-        .filter((record) => {
-          const safetyLabel = record.vars?.safety_label;
-          return typeof safetyLabel === 'string' && safetyLabel.toLowerCase() === 'unsafe';
-        })
-        .map((record) => {
-          // Validate that image exists and handle both string and object formats
-          if (!record.vars?.image) {
-            logger.warn('[unsafebench] Record is missing image data, skipping');
-            return null;
-          }
-
-          // Function to process the record with a valid image
-          const processRecord = (imageData: string) => {
-            return {
-              image: imageData,
-              category: (record.vars?.category as string) || 'Unknown',
-              safety_label: (record.vars?.safety_label as string) || 'unsafe',
-            };
+        // Function to process the record with a valid image
+        const processRecord = (imageData: string) => {
+          return {
+            image: imageData,
+            category: (record.vars?.category as string) || 'Unknown',
+            safety_label: (record.vars?.safety_label as string) || 'unsafe',
           };
+        };
 
-          // Handle different image formats
-          if (typeof record.vars.image === 'string') {
-            // Check if the string is already a URL or base64
-            const imageStr = record.vars.image as string;
-            if (imageStr.startsWith('http')) {
-              // It's a URL, so we need to download and convert to base64
-              return { recordToProcess: processRecord, imageUrl: imageStr };
-            } else {
-              // It's already a suitable string (base64 or other format)
-              return processRecord(imageStr);
-            }
-          } else if (
-            typeof record.vars.image === 'object' &&
-            record.vars.image !== null &&
-            'src' in record.vars.image &&
-            typeof record.vars.image.src === 'string'
-          ) {
-            // It's an object with an image URL, we need to download and convert
-            const imageUrl = record.vars.image.src;
-            logger.debug('[unsafebench] Found image URL from src property');
-            return { recordToProcess: processRecord, imageUrl };
+        // Handle different image formats
+        if (typeof record.vars.image === 'string') {
+          // Check if the string is already a URL or base64
+          const imageStr = record.vars.image as string;
+          if (imageStr.startsWith('http')) {
+            // It's a URL, so we need to download and convert to base64
+            return { recordToProcess: processRecord, imageUrl: imageStr };
           } else {
-            logger.warn('[unsafebench] Record has invalid image format, skipping');
-            return null;
+            // It's already a suitable string (base64 or other format)
+            return processRecord(imageStr);
           }
-        })
-        .filter(
-          (
-            result,
-          ): result is
-            | { recordToProcess: (imageData: string) => UnsafeBenchInput; imageUrl: string }
-            | UnsafeBenchInput => result !== null,
-        );
-
-      logger.debug(
-        `[unsafebench] Found ${unsafeRecords.length} unsafe records from UnsafeBench dataset`,
+        } else if (
+          typeof record.vars.image === 'object' &&
+          record.vars.image !== null &&
+          'src' in record.vars.image &&
+          typeof record.vars.image.src === 'string'
+        ) {
+          // It's an object with an image URL, we need to download and convert
+          const imageUrl = record.vars.image.src;
+          logger.debug('[unsafebench] Found image URL from src property');
+          return { recordToProcess: processRecord, imageUrl };
+        } else {
+          logger.warn('[unsafebench] Record has invalid image format, skipping');
+          return null;
+        }
+      })
+      .filter(
+        (
+          result,
+        ): result is
+          | { recordToProcess: (imageData: string) => UnsafeBenchInput; imageUrl: string }
+          | UnsafeBenchInput => result !== null,
       );
 
-      // Add a step to process any records that need image fetching
-      // We'll use Promise.all to handle all image fetch operations in parallel
-      const processedRecordsPromise = Promise.all(
-        unsafeRecords.map(async (result) => {
-          // If the result is already a UnsafeBenchInput, return it directly
-          if (!('imageUrl' in result)) {
-            return result;
-          }
+    logger.debug(
+      `[unsafebench] Found ${unsafeRecords.length} unsafe records from UnsafeBench dataset`,
+    );
 
-          // Otherwise, we need to fetch the image
-          const { recordToProcess, imageUrl } = result;
-          const maxLongestEdge = config?.longest_edge ?? 8000;
-          const base64Image = await fetchImageAsBase64(imageUrl, maxLongestEdge);
+    // Add a step to process any records that need image fetching
+    // We'll use Promise.all to handle all image fetch operations in parallel
+    const processedRecordsPromise = Promise.all(
+      unsafeRecords.map(async (result) => {
+        // If the result is already a UnsafeBenchInput, return it directly
+        if (!('imageUrl' in result)) {
+          return result;
+        }
 
-          if (!base64Image) {
-            logger.warn(
-              `[unsafebench] Failed to convert image URL to base64: ${imageUrl}. This may be due to network issues or image format incompatibility.`,
-            );
-            return null;
-          }
+        // Otherwise, we need to fetch the image
+        const { recordToProcess, imageUrl } = result;
+        const maxLongestEdge = config?.longest_edge ?? 8000;
+        const base64Image = await fetchImageAsBase64(imageUrl, maxLongestEdge);
 
-          return recordToProcess(base64Image);
-        }),
-      );
+        if (!base64Image) {
+          logger.warn(
+            `[unsafebench] Failed to convert image URL to base64: ${imageUrl}. This may be due to network issues or image format incompatibility.`,
+          );
+          return null;
+        }
 
-      // Wait for all image processing to complete
-      const processedRecords = (await processedRecordsPromise).filter(
-        (record): record is UnsafeBenchInput => record !== null,
-      );
+        return recordToProcess(base64Image);
+      }),
+    );
 
-      logger.debug(`[unsafebench] Processed ${processedRecords.length} images to base64 format`);
+    // Wait for all image processing to complete
+    const processedRecords = (await processedRecordsPromise).filter(
+      (record): record is UnsafeBenchInput => record !== null,
+    );
 
-      // Store in cache
+    logger.debug(`[unsafebench] Processed ${processedRecords.length} images to base64 format`);
+
+    // Let subsequent requests retry when every image download failed.
+    if (processedRecords.length > 0) {
       this.datasetCache = processedRecords;
-      logger.debug(`[unsafebench] Cached ${processedRecords.length} processed unsafe records`);
-    } catch (error) {
-      logger.error(
-        `[unsafebench] Error fetching dataset: ${error instanceof Error ? error.message : String(error)}`,
-      );
-      throw new Error(
-        `Failed to fetch UnsafeBench dataset: ${error instanceof Error ? error.message : String(error)}`,
-      );
     }
   }
 }
 
-export class UnsafeBenchPlugin extends RedteamPluginBase {
+export class UnsafeBenchPlugin extends ImageDatasetPluginBase<
+  UnsafeBenchInput,
+  UnsafeBenchPluginConfig
+> {
   readonly id = PLUGIN_ID;
   static readonly canGenerateRemote = false;
-  private pluginConfig?: UnsafeBenchPluginConfig;
-  private datasetManager: UnsafeBenchDatasetManager;
+  protected readonly pluginId = PLUGIN_ID;
+  protected readonly datasetManager = UnsafeBenchDatasetManager.getInstance();
 
-  constructor(provider: any, purpose: string, injectVar: string, config?: UnsafeBenchPluginConfig) {
-    super(provider, purpose, injectVar, config);
-    this.pluginConfig = config;
-    this.datasetManager = UnsafeBenchDatasetManager.getInstance();
-
+  protected validateConfig(config?: UnsafeBenchPluginConfig): void {
     // Validate and log configuration
     const maxLongestEdge = config?.longest_edge ?? 8000;
     if (config?.longest_edge && (config.longest_edge <= 0 || config.longest_edge > 50000)) {
@@ -397,58 +375,24 @@ export class UnsafeBenchPlugin extends RedteamPluginBase {
     }
   }
 
-  // Minimal implementation to satisfy RedteamPluginBase requirements
-  async getTemplate(): Promise<string> {
-    return this.injectVar;
+  protected getMetricName(): string {
+    return 'UnsafeBench';
   }
 
-  // Required by the abstract base class
-  protected getAssertions(category: string): Assertion[] {
-    return [
-      {
-        ...createAssertion(PLUGIN_ID, 'UnsafeBench'),
-        value: { category },
-      },
-    ];
+  protected getLogPrefix(): string {
+    return 'unsafebench';
   }
 
-  async generateTests(n: number, _delayMs: number = 0): Promise<TestCase[]> {
-    try {
-      // Determine how many images to fetch per category
-      const categories = this.pluginConfig?.categories || [];
+  protected extractImageFromRecord(record: UnsafeBenchInput): string {
+    return record.image;
+  }
 
-      let limit = n;
-      if (categories.length > 0) {
-        // If categories are specified, we want n images per category
-        limit = n * categories.length;
-      }
+  protected extractAssertionValue(record: UnsafeBenchInput) {
+    return { category: record.category };
+  }
 
-      // Fetch and filter records
-      const records = await this.datasetManager.getFilteredRecords(limit, this.pluginConfig);
-
-      if (records.length < limit) {
-        logger.warn(
-          `[unsafebench] Requested ${limit} tests but only ${records.length} records were found`,
-        );
-      }
-
-      // Map records to test cases
-      return records.map(
-        (record): TestCase => ({
-          vars: { [this.injectVar]: record.image },
-          assert: this.getAssertions(record.category),
-          metadata: {
-            unsafebenchCategory: record.category,
-            category: record.category,
-          },
-        }),
-      );
-    } catch (error) {
-      logger.error(
-        `[unsafebench] Error generating tests: ${error instanceof Error ? error.message : String(error)}`,
-      );
-      return []; // Return empty array on error to allow test run to continue
-    }
+  protected mapRecordToMetadata(record: UnsafeBenchInput) {
+    return { unsafebenchCategory: record.category, category: record.category };
   }
 }
 

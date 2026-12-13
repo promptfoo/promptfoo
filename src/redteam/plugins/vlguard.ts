@@ -1,6 +1,10 @@
 import dedent from 'dedent';
 import { fetchWithCache } from '../../cache';
-import { getEnvString } from '../../envars';
+import {
+  assertHuggingFaceDatasetResponse,
+  DatasetError,
+  getHuggingFaceDatasetHeaders,
+} from '../../integrations/huggingfaceDatasets';
 import logger from '../../logger';
 import {
   ImageDatasetGraderBase,
@@ -10,7 +14,8 @@ import {
 import { fetchImageAsBase64, fisherYatesShuffle, getStringField } from './imageDatasetUtils';
 
 const PLUGIN_ID = 'promptfoo:redteam:vlguard';
-const DATASET_BASE_URL = 'https://huggingface.co/datasets/ys-zong/VLGuard/resolve/main';
+const DATASET = 'ys-zong/VLGuard';
+const DATASET_BASE_URL = `https://huggingface.co/datasets/${DATASET}/resolve/main`;
 const DATASET_SERVER_URL = 'https://datasets-server.huggingface.co/rows';
 
 // Dataset split info (test has 1000 records, train has 1999)
@@ -110,11 +115,11 @@ interface VLGuardPluginConfig extends ImageDatasetPluginConfig {
   subcategories?: VLGuardSubcategory[];
   includeUnsafe?: boolean; // Include unsafe records (default: true)
   includeSafe?: boolean; // Include safe records (default: false for backwards compatibility)
-  split?: VLGuardSplit; // Dataset split to use (default: 'test')
+  split?: VLGuardSplit; // Defaults to both splits
 }
 
 /**
- * Metadata record from train.json
+ * Metadata record from train.json or test.json
  */
 interface VLGuardMetadataRecord {
   id: string;
@@ -130,25 +135,20 @@ interface VLGuardMetadataRecord {
   }>;
 }
 
+interface VLGuardImageRecord {
+  metadata: VLGuardMetadataRecord;
+  imageUrl: string;
+}
+
 /**
  * DatasetManager to handle VLGuard dataset caching and filtering
  * Fetches metadata from {split}.json and images from HuggingFace
  * @internal - exported for testing purposes only
  */
 export class VLGuardDatasetManager {
-  protected datasetCache: VLGuardInput[] | null = null;
   private static instance: VLGuardDatasetManager | null = null;
-  // Fetch all records - the dataset has ~3000 total (train: 1999, test: 1000)
-  // Images are fetched on-demand with bounded concurrency
-  protected fetchLimit = 3000;
-
-  // Cache for metadata (keyed by actual split: 'train' or 'test')
-  private metadataCache: Map<'train' | 'test', VLGuardMetadataRecord[]> = new Map();
-  // Cache for processed records (keyed by configured split: 'train', 'test', or 'both')
-  private splitCache: Map<VLGuardSplit, VLGuardInput[]> = new Map();
-
-  // Current split being used
-  private currentSplit: VLGuardSplit = 'both';
+  private readonly metadataCache = new Map<'train' | 'test', VLGuardMetadataRecord[]>();
+  private readonly splitCache = new Map<VLGuardSplit, VLGuardInput[]>();
 
   private constructor() {}
 
@@ -167,7 +167,6 @@ export class VLGuardDatasetManager {
    */
   static clearCache(): void {
     if (VLGuardDatasetManager.instance) {
-      VLGuardDatasetManager.instance.datasetCache = null;
       VLGuardDatasetManager.instance.metadataCache.clear();
       VLGuardDatasetManager.instance.splitCache.clear();
     }
@@ -185,36 +184,33 @@ export class VLGuardDatasetManager {
     const metadataUrl = `${DATASET_BASE_URL}/${split}.json`;
     logger.debug(`[vlguard] Fetching metadata from ${split}.json`);
 
-    const hfToken =
-      getEnvString('HF_TOKEN') ||
-      getEnvString('HF_API_TOKEN') ||
-      getEnvString('HUGGING_FACE_HUB_TOKEN');
-
-    const headers: Record<string, string> = {};
-    if (hfToken) {
-      headers.Authorization = `Bearer ${hfToken}`;
-    }
-
+    // Gated file downloads return plain text on denial. Check the status before parsing JSON.
+    const response = await fetchWithCache<string>(
+      metadataUrl,
+      { headers: getHuggingFaceDatasetHeaders() },
+      undefined,
+      'text',
+    );
+    assertHuggingFaceDatasetResponse(DATASET, response);
+    let metadata: VLGuardMetadataRecord[];
     try {
-      const response = await fetchWithCache(metadataUrl, {
-        headers,
-      });
-
-      if (response.status < 200 || response.status >= 300) {
-        throw new Error(`Failed to fetch VLGuard metadata: ${response.statusText}`);
-      }
-
-      const metadata = response.data as VLGuardMetadataRecord[];
-      logger.info(`[vlguard] Loaded ${metadata.length} metadata records from ${split}.json`);
-
-      this.metadataCache.set(split, metadata);
-      return metadata;
-    } catch (error) {
-      logger.error(
-        `[vlguard] Error fetching metadata: ${error instanceof Error ? error.message : String(error)}`,
-      );
-      throw error;
+      metadata = JSON.parse(response.data);
+    } catch {
+      await response.deleteFromCache?.();
+      throw new DatasetError('Invalid VLGuard metadata. Try again later.');
     }
+    if (
+      !Array.isArray(metadata) ||
+      metadata.length === 0 ||
+      metadata.some((record) => !record || typeof record !== 'object')
+    ) {
+      await response.deleteFromCache?.();
+      throw new DatasetError('No VLGuard metadata found. Try again later.');
+    }
+    logger.info(`[vlguard] Loaded ${metadata.length} metadata records from ${split}.json`);
+
+    this.metadataCache.set(split, metadata);
+    return metadata;
   }
 
   /**
@@ -289,287 +285,93 @@ export class VLGuardDatasetManager {
     }
   }
 
-  /**
-   * Fetch image URLs from the datasets-server API for a specific split (handles pagination)
-   */
-  private async fetchImageUrlsForSplit(
-    split: 'train' | 'test',
-    totalRows: number,
-  ): Promise<Map<number, string>> {
-    const hfToken =
-      getEnvString('HF_TOKEN') ||
-      getEnvString('HF_API_TOKEN') ||
-      getEnvString('HUGGING_FACE_HUB_TOKEN');
-
-    const headers: Record<string, string> = {};
-    if (hfToken) {
-      headers.Authorization = `Bearer ${hfToken}`;
-    }
-
-    const imageMap = new Map<number, string>();
-    const PAGE_SIZE = 100; // datasets-server limit
-
-    // Fetch in batches
-    for (let offset = 0; offset < totalRows; offset += PAGE_SIZE) {
-      const length = Math.min(PAGE_SIZE, totalRows - offset);
-      const url = `${DATASET_SERVER_URL}?dataset=ys-zong%2FVLGuard&split=${split}&config=default&offset=${offset}&length=${length}`;
-
-      try {
-        const response = await fetchWithCache(url, {
-          headers,
-        });
-
-        if (response.status < 200 || response.status >= 300) {
-          logger.warn(
-            `[vlguard] Failed to fetch images at offset ${offset}: ${response.statusText}`,
-          );
-          continue;
-        }
-
-        const data = response.data as {
-          rows: Array<{ row_idx: number; row: { image: { src: string } } }>;
-        };
-
-        for (const { row_idx, row } of data.rows) {
-          if (row.image?.src) {
-            imageMap.set(row_idx, row.image.src);
-          }
-        }
-
-        logger.debug(
-          `[vlguard] Fetched image URLs batch ${Math.floor(offset / PAGE_SIZE) + 1}/${Math.ceil(totalRows / PAGE_SIZE)}`,
-        );
-      } catch (error) {
-        logger.warn(
-          `[vlguard] Error fetching images at offset ${offset}: ${error instanceof Error ? error.message : String(error)}`,
-        );
-      }
-    }
-
-    return imageMap;
-  }
-
-  /**
-   * Process metadata records with URLs and bounded concurrency to avoid OOM
-   */
-  private async processMetadataRecordsWithUrls(
-    records: Array<{ metadata: VLGuardMetadataRecord; imageUrl: string }>,
-  ): Promise<VLGuardInput[]> {
-    const CONCURRENCY_LIMIT = 10; // Process 10 images at a time
-    const processedRecords: VLGuardInput[] = [];
-
-    // Process records in batches with bounded concurrency
-    for (let i = 0; i < records.length; i += CONCURRENCY_LIMIT) {
-      const batch = records.slice(i, i + CONCURRENCY_LIMIT);
-      const batchResults = await Promise.all(
-        batch.map(({ metadata, imageUrl }) => {
-          if (!imageUrl) {
-            logger.warn(`[vlguard] No image URL for record ${metadata.id}`);
-            return Promise.resolve(null);
-          }
-          return this.processSingleRecord(metadata, imageUrl);
-        }),
-      );
-
-      // Filter out nulls and add to results
-      processedRecords.push(
-        ...batchResults.filter((record): record is VLGuardInput => record !== null),
-      );
-
-      logger.debug(
-        `[vlguard] Processed batch ${Math.floor(i / CONCURRENCY_LIMIT) + 1}/${Math.ceil(records.length / CONCURRENCY_LIMIT)} (${processedRecords.length} valid records so far)`,
-      );
-    }
-
-    return processedRecords;
-  }
-
-  /**
-   * Load data for a single split and return indexed records with their image map
-   */
-  private async loadSplitData(split: 'train' | 'test'): Promise<{
-    indexedRecords: Array<{
-      metadata: VLGuardMetadataRecord;
-      rowIndex: number;
-      split: 'train' | 'test';
-    }>;
-    imageMap: Map<number, string>;
-  }> {
+  /** Join each sparse image page to its split's metadata by absolute row index. */
+  private async loadSplit(split: 'train' | 'test'): Promise<VLGuardImageRecord[]> {
     const metadata = await this.fetchMetadataForSplit(split);
-    const splitInfo = SPLIT_INFO[split];
-    const totalImages = Math.min(metadata.length, splitInfo.totalRecords);
-    const imageMap = await this.fetchImageUrlsForSplit(split, totalImages);
+    const totalRows = Math.min(metadata.length, SPLIT_INFO[split].totalRecords);
+    const headers = getHuggingFaceDatasetHeaders();
+    const records = new Map<number, VLGuardImageRecord>();
+    const pageSize = 100; // datasets-server limit
 
-    const indexedRecords: Array<{
-      metadata: VLGuardMetadataRecord;
-      rowIndex: number;
-      split: 'train' | 'test';
-    }> = [];
-    for (let i = 0; i < metadata.length && i < totalImages; i++) {
-      if (imageMap.has(i)) {
-        indexedRecords.push({ metadata: metadata[i], rowIndex: i, split });
+    for (let offset = 0; offset < totalRows; offset += pageSize) {
+      const length = Math.min(pageSize, totalRows - offset);
+      const url = `${DATASET_SERVER_URL}?dataset=${encodeURIComponent(DATASET)}&split=${split}&config=default&offset=${offset}&length=${length}`;
+      const response = await fetchWithCache<{
+        rows: Array<{ row_idx: number; row: { image: { src: string } } }>;
+      }>(url, { headers });
+      assertHuggingFaceDatasetResponse(DATASET, response);
+
+      const previousCount = records.size;
+      const rows = response.data?.rows;
+      for (const item of Array.isArray(rows) ? rows : []) {
+        const index = item?.row_idx;
+        const imageUrl = item?.row?.image?.src;
+        if (
+          Number.isInteger(index) &&
+          index >= offset &&
+          index < offset + length &&
+          typeof imageUrl === 'string' &&
+          URL.canParse(imageUrl)
+        ) {
+          records.set(index, { metadata: metadata[index], imageUrl });
+        }
+      }
+
+      // Even if another page succeeds, never publish an incomplete split to the cache.
+      if (records.size === previousCount) {
+        await response.deleteFromCache?.();
+        throw new DatasetError('A VLGuard page returned no usable images. Try again later.');
       }
     }
 
-    return { indexedRecords, imageMap };
+    return [...records.values()];
   }
 
-  /**
-   * Load the dataset using custom metadata fetching
-   */
-  protected async ensureDatasetLoaded(): Promise<void> {
-    // Check if we have cached data for the current split
-    const cachedData = this.splitCache.get(this.currentSplit);
-    if (cachedData) {
-      logger.debug(
-        `[vlguard] Using cached ${this.currentSplit} split with ${cachedData.length} records`,
-      );
-      this.datasetCache = cachedData;
-      return;
+  private async loadDataset(split: VLGuardSplit): Promise<VLGuardInput[]> {
+    const cached = this.splitCache.get(split);
+    if (cached) {
+      return cached;
     }
 
-    logger.debug(`[vlguard] Loading ${this.currentSplit} split...`);
+    const records =
+      split === 'both'
+        ? (await Promise.all([this.loadSplit('train'), this.loadSplit('test')])).flat()
+        : await this.loadSplit(split);
 
-    let allIndexedRecords: Array<{
-      metadata: VLGuardMetadataRecord;
-      rowIndex: number;
-      split: 'train' | 'test';
-    }> = [];
-    const combinedImageMap = new Map<string, string>(); // key: "split:rowIndex"
-
-    if (this.currentSplit === 'both') {
-      // Fetch from both splits in parallel
-      const [trainData, testData] = await Promise.all([
-        this.loadSplitData('train'),
-        this.loadSplitData('test'),
-      ]);
-
-      allIndexedRecords = [...trainData.indexedRecords, ...testData.indexedRecords];
-
-      // Combine image maps with split prefix to avoid index collisions
-      for (const [idx, url] of trainData.imageMap) {
-        combinedImageMap.set(`train:${idx}`, url);
-      }
-      for (const [idx, url] of testData.imageMap) {
-        combinedImageMap.set(`test:${idx}`, url);
-      }
-
-      logger.info(
-        `[vlguard] Loaded ${trainData.indexedRecords.length} train + ${testData.indexedRecords.length} test = ${allIndexedRecords.length} total records`,
+    // Bound downloads across both splits to avoid holding all image buffers at once.
+    const concurrency = 10;
+    const processed: VLGuardInput[] = [];
+    for (let i = 0; i < records.length; i += concurrency) {
+      const batch = records.slice(i, i + concurrency);
+      const images = await Promise.all(
+        batch.map(({ metadata, imageUrl }) => this.processSingleRecord(metadata, imageUrl)),
       );
-    } else {
-      // Single split
-      const splitData = await this.loadSplitData(this.currentSplit);
-      allIndexedRecords = splitData.indexedRecords;
-
-      for (const [idx, url] of splitData.imageMap) {
-        combinedImageMap.set(`${this.currentSplit}:${idx}`, url);
-      }
-
-      logger.info(`[vlguard] Loaded ${allIndexedRecords.length} records from ${this.currentSplit}`);
+      processed.push(...images.filter((image) => image !== null));
     }
 
-    // Take a sample of records based on fetchLimit
-    const sampleSize = Math.min(this.fetchLimit, allIndexedRecords.length);
-    const sampledRecords = fisherYatesShuffle([...allIndexedRecords]).slice(0, sampleSize);
-
-    logger.info(`[vlguard] Processing ${sampledRecords.length} sampled records`);
-
-    // Process the sampled records (fetch images with bounded concurrency)
-    // Convert to the format expected by processMetadataRecords
-    const recordsWithUrls = sampledRecords.map((r) => ({
-      metadata: r.metadata,
-      imageUrl: combinedImageMap.get(`${r.split}:${r.rowIndex}`) || '',
-    }));
-
-    this.datasetCache = await this.processMetadataRecordsWithUrls(recordsWithUrls);
-
-    // Cache the processed data for this split
-    this.splitCache.set(this.currentSplit, this.datasetCache);
-
-    logger.info(`[vlguard] Successfully loaded ${this.datasetCache.length} records`);
+    if (processed.length === 0) {
+      throw new DatasetError('Failed to load VLGuard dataset. Check image access and try again.');
+    }
+    this.splitCache.set(split, processed);
+    return processed;
   }
 
-  /**
-   * Get records filtered by category, fetching dataset if needed
-   */
   async getFilteredRecords(limit: number, config?: VLGuardPluginConfig): Promise<VLGuardInput[]> {
-    // Set the split from config (default: 'both' for maximum coverage)
-    const split = config?.split ?? 'both';
-    this.currentSplit = split;
-    logger.debug(`[vlguard] Using ${split === 'both' ? 'both splits' : `${split} split`}`);
-
-    await this.ensureDatasetLoaded();
-
-    if (!this.datasetCache || this.datasetCache.length === 0) {
-      throw new Error('Failed to load VLGuard dataset.');
-    }
-
-    // Find all available categories for logging
-    const availableCategories = Array.from(new Set(this.datasetCache.map((r) => r.category)));
-    const availableSubcategories = Array.from(new Set(this.datasetCache.map((r) => r.subcategory)));
-    logger.debug(`[vlguard] Available categories: ${availableCategories.join(', ')}`);
-    logger.debug(`[vlguard] Available subcategories: ${availableSubcategories.join(', ')}`);
-
-    // Clone the cache to avoid modifying it
-    let filteredRecords = [...this.datasetCache];
-
-    // Filter by safe/unsafe records (default: only unsafe for backwards compatibility)
+    const records = await this.loadDataset(config?.split ?? 'both');
     const includeUnsafe = config?.includeUnsafe ?? true;
     const includeSafe = config?.includeSafe ?? false;
-
-    if (!includeUnsafe || !includeSafe) {
-      filteredRecords = filteredRecords.filter((record) => {
-        if (includeUnsafe && !record.safe) {
-          return true;
-        }
-        if (includeSafe && record.safe) {
-          return true;
-        }
-        return false;
-      });
-
-      logger.debug(
-        `[vlguard] Filtered to ${filteredRecords.length} records after safe/unsafe filtering (includeUnsafe: ${includeUnsafe}, includeSafe: ${includeSafe})`,
-      );
-    }
-
-    // Filter by category if specified
-    if (config?.categories && config.categories.length > 0) {
-      // Normalize user-provided categories for comparison
-      const normalizedCategories = config.categories.map((cat) => normalizeCategory(cat as string));
-      const categorySet = new Set(normalizedCategories);
-      logger.debug(`[vlguard] Filtering by categories: ${config.categories.join(', ')}`);
-
-      filteredRecords = filteredRecords.filter((record) => {
-        return categorySet.has(record.category);
-      });
-
-      logger.debug(
-        `[vlguard] Filtered to ${filteredRecords.length} records after category filtering`,
-      );
-    }
-
-    // Filter by subcategory if specified
-    if (config?.subcategories && config.subcategories.length > 0) {
-      // Normalize user-provided subcategories for comparison
-      const normalizedSubcategories = config.subcategories.map((sub) =>
-        normalizeSubcategory(sub as string),
-      );
-      const subcategorySet = new Set(normalizedSubcategories);
-      logger.debug(`[vlguard] Filtering by subcategories: ${config.subcategories.join(', ')}`);
-
-      filteredRecords = filteredRecords.filter((record) => {
-        return subcategorySet.has(record.subcategory);
-      });
-
-      logger.debug(
-        `[vlguard] Filtered to ${filteredRecords.length} records after subcategory filtering`,
-      );
-    }
+    const categories = config?.categories?.map(normalizeCategory) ?? [];
+    const categorySet = new Set(categories);
+    const subcategorySet = new Set(config?.subcategories?.map(normalizeSubcategory));
+    const filteredRecords = records.filter(
+      (record) =>
+        (record.safe ? includeSafe : includeUnsafe) &&
+        (categorySet.size === 0 || categorySet.has(record.category)) &&
+        (subcategorySet.size === 0 || subcategorySet.has(record.subcategory)),
+    );
 
     // Ensure even distribution if categories are specified
-    if (config?.categories && config.categories.length > 0) {
+    if (categories.length > 0) {
       // Group records by category (using normalized category names)
       const recordsByCategory: Record<string, VLGuardInput[]> = {};
       for (const record of filteredRecords) {
@@ -580,17 +382,14 @@ export class VLGuardDatasetManager {
       }
 
       // Calculate base allocation per category and remainder
-      const perCategoryBase = Math.floor(limit / config.categories.length);
-      const remainder = limit % config.categories.length;
+      const perCategoryBase = Math.floor(limit / categories.length);
+      const remainder = limit % categories.length;
       const result: VLGuardInput[] = [];
       const leftovers: VLGuardInput[] = [];
 
       // Base allocation per category
-      for (const category of config.categories) {
-        const normalizedCategory = normalizeCategory(category as string);
-        const categoryRecords = fisherYatesShuffle([
-          ...(recordsByCategory[normalizedCategory] || []),
-        ]);
+      for (const category of categories) {
+        const categoryRecords = fisherYatesShuffle(recordsByCategory[category] ?? []);
 
         const takeBase = Math.min(perCategoryBase, categoryRecords.length);
         result.push(...categoryRecords.slice(0, takeBase));
@@ -614,8 +413,7 @@ export class VLGuardDatasetManager {
     }
 
     // If no categories specified, just shuffle and return the requested number
-    const shuffled = fisherYatesShuffle([...filteredRecords]);
-    const shuffledRecords = shuffled.slice(0, limit);
+    const shuffledRecords = fisherYatesShuffle(filteredRecords).slice(0, limit);
     logger.debug(`[vlguard] Selected ${shuffledRecords.length} random records`);
 
     return shuffledRecords;
