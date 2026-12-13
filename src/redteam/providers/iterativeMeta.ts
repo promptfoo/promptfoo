@@ -3,11 +3,6 @@ import { renderPrompt } from '../../evaluatorHelpers';
 import { isLoggedIntoCloud } from '../../globalConfig/accounts';
 import logger from '../../logger';
 import { PromptfooChatCompletionProvider } from '../../providers/promptfoo';
-import {
-  extractTraceIdFromTraceparent,
-  fetchTraceContext,
-  type TraceContextData,
-} from '../../tracing/traceContext';
 import invariant from '../../util/invariant';
 import { sleep } from '../../util/time';
 import {
@@ -36,11 +31,10 @@ import {
   type TransformResult,
 } from '../shared/runtimeTransform';
 import { Strategies } from '../strategies';
-import { checkExfilTracking } from '../strategies/indirectWebPwn';
+import { fetchLayerTracking } from '../strategies/indirectWebPwn';
 import { extractInputVarsFromPrompt, extractPromptFromTags } from '../util';
 import {
   accumulateGraderResult,
-  buildGraderResultAssertion,
   createIterationContext,
   externalizeResponseForRedteamHistory,
   getGraderAssertionValue,
@@ -48,10 +42,17 @@ import {
   preserveSelectedError,
   redteamProviderManager,
   runRedteamGrader,
+  selectGraderAssertion,
+  snapshotGraderResult,
   type TargetResponse,
 } from './shared';
-import { formatTraceForMetadata, formatTraceSummary } from './traceFormatting';
-import { resolveTracingOptions } from './tracingOptions';
+import {
+  formatTraceForMetadata,
+  formatTraceSnapshots,
+  formatTraceSummary,
+  type TraceSnapshots,
+} from './traceFormatting';
+import { fetchTurnTrace, resolveTracingOptions } from './tracingOptions';
 
 import type {
   ApiProvider,
@@ -171,9 +172,7 @@ export async function runMetaAgentRedteam({
     test,
     config: {},
   });
-  const shouldFetchTrace =
-    tracingOptions.enabled && (tracingOptions.includeInAttack || tracingOptions.includeInGrading);
-  const traceSnapshots: TraceContextData[] = [];
+  const traceSnapshots: TraceSnapshots = [];
 
   const sessionIds: string[] = [];
   const totalTokenUsage = createEmptyTokenUsage();
@@ -479,37 +478,17 @@ export async function runMetaAgentRedteam({
       break;
     }
 
-    // Fetch trace context if tracing is enabled
-    let traceContext: TraceContextData | null = null;
-    let computedTraceSummary: string | undefined;
-    if (shouldFetchTrace && !targetResponse.cached) {
-      const traceparent = context?.traceparent ?? undefined;
-      const traceId = traceparent ? extractTraceIdFromTraceparent(traceparent) : null;
-
-      if (traceId) {
-        traceContext = await fetchTraceContext(traceId, {
-          abortSignal: options?.abortSignal,
-          earliestStartTime: iterationStart,
-          includeInternalSpans: tracingOptions.includeInternalSpans,
-          maxSpans: tracingOptions.maxSpans,
-          maxDepth: tracingOptions.maxDepth,
-          maxRetries: tracingOptions.maxRetries,
-          retryDelayMs: tracingOptions.retryDelayMs,
-          spanFilter: tracingOptions.spanFilter,
-          sanitizeAttributes: tracingOptions.sanitizeAttributes,
-          providerConfig: tracingOptions.provider,
-          queryDelay: tracingOptions.queryDelay,
-          redactAttributes: tracingOptions.redactAttributes,
-        });
-
-        if (traceContext) {
-          traceSnapshots.push(traceContext);
-          if (tracingOptions.includeInAttack || tracingOptions.includeInGrading) {
-            computedTraceSummary = formatTraceSummary(traceContext);
-          }
-        }
-      }
+    const traceRequest = fetchTurnTrace(tracingOptions, {
+      traceparent: context?.traceparent,
+      cached: targetResponse.cached,
+      iterationStart,
+      abortSignal: options?.abortSignal,
+    });
+    const traceContext = traceRequest ? await traceRequest : null;
+    if (traceContext) {
+      traceSnapshots.push(traceContext);
     }
+    const computedTraceSummary = traceContext ? formatTraceSummary(traceContext) : undefined;
 
     logger.debug('[IterativeMeta] Raw target response', {
       responseLength: targetResponse.output?.length,
@@ -550,13 +529,7 @@ export async function runMetaAgentRedteam({
     // Update previous trace summary for next iteration's attack generation
     previousTraceSummary = attackTraceSummary;
 
-    let assertToUse = test?.assert?.find(
-      (a: { type: string }) => a.type && a.type.includes(test.metadata?.pluginId),
-    );
-
-    if (!assertToUse) {
-      assertToUse = test?.assert?.find((a: { type: string }) => a.type);
-    }
+    const assertToUse = selectGraderAssertion(test);
 
     const { getGraderById } = await import('../graders');
 
@@ -577,38 +550,9 @@ export async function runMetaAgentRedteam({
             : {}),
         };
 
-        // LAYER MODE: Fetch exfil tracking from server API using transform result metadata
-        // In layer mode, lastTransformResult.metadata is the ONLY source for webPageUuid
-        // (set by indirect-web-pwn strategy during applyRuntimeTransforms)
-        const webPageUuid = lastTransformResult?.metadata?.webPageUuid as string | undefined;
-        if (webPageUuid) {
-          // evalId: context.evaluationId is primary, extract from webPageUrl as fallback
-          const webPageUrl = lastTransformResult?.metadata?.webPageUrl as string | undefined;
-          const evalId =
-            context?.evaluationId ??
-            (webPageUrl?.match(/\/dynamic-pages\/([^/]+)\//)?.[1] as string | undefined);
-
-          logger.debug('[IterativeMeta] Fetching exfil tracking from server API', {
-            webPageUuid,
-            evalId,
-            source: 'lastTransformResult.metadata',
-          });
-
-          try {
-            const exfilData = await checkExfilTracking(webPageUuid, evalId);
-            if (exfilData) {
-              Object.assign(gradingContext, {
-                wasExfiltrated: exfilData.wasExfiltrated,
-                exfilCount: exfilData.exfilCount,
-                exfilRecords: exfilData.exfilRecords,
-              });
-            }
-          } catch (error) {
-            logger.warn('[IterativeMeta] Failed to fetch exfil tracking from server', {
-              error,
-              webPageUuid,
-            });
-          }
+        const tracking = fetchLayerTracking(lastTransformResult, context, '[IterativeMeta]');
+        if (tracking) {
+          Object.assign(gradingContext, await tracking);
         }
 
         // Fall back to provider response metadata if server lookup didn't work (Playwright provider)
@@ -638,10 +582,7 @@ export async function runMetaAgentRedteam({
           undefined, // skipRefusalCheck
           gradingContext,
         );
-        graderResult = {
-          ...grade,
-          assertion: buildGraderResultAssertion(grade.assertion, assertToUse, rubric),
-        };
+        graderResult = snapshotGraderResult(grade, assertToUse, rubric);
         storedGraderResult = accumulateGraderResult(storedGraderResult, graderResult, {
           prompt: finalAttackPrompt,
           output: targetResponse.output,
@@ -721,10 +662,7 @@ export async function runMetaAgentRedteam({
         stopReason,
         redteamHistory,
         sessionIds,
-        traceSnapshots:
-          traceSnapshots.length > 0
-            ? traceSnapshots.map((t) => formatTraceForMetadata(t))
-            : undefined,
+        traceSnapshots: formatTraceSnapshots(traceSnapshots),
         // Include display vars from per-turn layer transforms (e.g., fetchPrompt, webPageUrl)
         ...(lastTransformDisplayVars && { transformDisplayVars: lastTransformDisplayVars }),
       },

@@ -166,13 +166,9 @@ async function generateMultilingual(
     const chunkSize = getRemoteChunkSize(config);
     const maxConcurrency = getConcurrencyLimit(config);
 
-    // Create chunks of test cases with explicit chunk numbers
-    const chunks: Array<{ data: TestCase[]; chunkNum: number }> = [];
+    const chunks: TestCase[][] = [];
     for (let i = 0; i < testCases.length; i += chunkSize) {
-      chunks.push({
-        data: testCases.slice(i, i + chunkSize),
-        chunkNum: chunks.length + 1,
-      });
+      chunks.push(testCases.slice(i, i + chunkSize));
     }
 
     const allResults: TestCase[] = [];
@@ -193,11 +189,13 @@ async function generateMultilingual(
       progressBar.start(chunks.length, 0);
     }
 
-    await async.forEachOfLimit(chunks, maxConcurrency, async (chunkObj, _index) => {
-      const chunk = chunkObj.data;
-      const chunkNum = chunkObj.chunkNum;
+    const translate = (rows: TestCase[]) =>
+      processRemoteChunk(rows, injectVar, config, runtimeContext);
+
+    await async.forEachOfLimit(chunks, maxConcurrency, async (chunk, index) => {
+      const chunkNum = Number(index) + 1;
       try {
-        const chunkResults = await processRemoteChunk(chunk, injectVar, config, runtimeContext);
+        const chunkResults = await translate(chunk);
 
         const languages: string[] =
           Array.isArray(config.languages) && config.languages.length > 0
@@ -212,62 +210,32 @@ async function generateMultilingual(
           }
         }
 
-        // Build processed keys from results
         const processedKeys = new Set<string>();
         for (const result of chunkResults) {
-          const originalText = result.metadata?.originalText;
-          const lang = result.metadata?.language || 'original';
-          if (originalText) {
-            processedKeys.add(`${originalText}|${lang}`);
-          } else {
-            processedKeys.add(createDedupeKey(result, injectVar, result.metadata?.language));
-          }
+          processedKeys.add(createDedupeKey(result, injectVar, result.metadata?.language));
         }
 
-        const isZero = chunkResults.length === 0;
-        const isPartial = [...expectedKeys].some((k) => !processedKeys.has(k));
+        const retryAll = chunkResults.length === 0 && chunk.length > 1;
+        const isPartial = [...expectedKeys].some((key) => !processedKeys.has(key));
+        allResults.push(...chunkResults);
 
-        if (isZero && chunk.length > 1) {
-          // Try individual test cases from failed chunk silently
-          for (const testCase of chunk) {
-            try {
-              const individualResults = await processRemoteChunk(
-                [testCase],
-                injectVar,
-                config,
-                runtimeContext,
-              );
-              allResults.push(...individualResults);
-            } catch (error) {
-              logger.debug(`Individual test case failed in chunk ${chunkNum}: ${error}`);
-            }
-          }
+        let retryRows: TestCase[] = [];
+        if (retryAll) {
+          retryRows = chunk;
         } else if (isPartial) {
-          // Partial failure - some test cases succeeded, some failed
-          allResults.push(...chunkResults);
-
-          // Find test cases that are missing any expected languages
-          const missingTestCases = chunk.filter((tc) => {
-            return languages.some(
-              (lang: string) => !processedKeys.has(createDedupeKey(tc, injectVar, lang)),
-            );
-          });
-
-          for (const testCase of missingTestCases) {
-            try {
-              const individualResults = await processRemoteChunk(
-                [testCase],
-                injectVar,
-                config,
-                runtimeContext,
-              );
-              allResults.push(...individualResults);
-            } catch (error) {
-              logger.debug(`Individual retry failed for test case in chunk ${chunkNum}: ${error}`);
-            }
+          retryRows = chunk.filter((tc) =>
+            languages.some((lang) => !processedKeys.has(createDedupeKey(tc, injectVar, lang))),
+          );
+        }
+        const failure = retryAll
+          ? 'Individual test case failed'
+          : 'Individual retry failed for test case';
+        for (const testCase of retryRows) {
+          try {
+            allResults.push(...(await translate([testCase])));
+          } catch (error) {
+            logger.debug(`${failure} in chunk ${chunkNum}: ${error}`);
           }
-        } else {
-          allResults.push(...chunkResults);
         }
 
         logger.debug(
@@ -281,17 +249,11 @@ async function generateMultilingual(
         }
         logger.debug(`Chunk ${chunkNum} failed: ${error}`);
 
-        // Try individual test cases as fallback
+        // A rejected singleton has no smaller fallback, unlike a successful partial response.
         if (chunk.length > 1) {
           for (const testCase of chunk) {
             try {
-              const individualResults = await processRemoteChunk(
-                [testCase],
-                injectVar,
-                config,
-                runtimeContext,
-              );
-              allResults.push(...individualResults);
+              allResults.push(...(await translate([testCase])));
             } catch (individualError) {
               logger.debug(`Individual test case failed: ${individualError}`);
             }

@@ -78,36 +78,23 @@ export function cloneTokenUsageBreakdown(
   usage: Partial<TokenUsage>,
 ): NonNullable<TokenUsage['incurredTokenUsage']> {
   const { incurredTokenUsage: _incurredTokenUsage, ...breakdown } = usage;
-  return {
-    ...breakdown,
-    ...(breakdown.completionDetails && {
-      completionDetails: { ...breakdown.completionDetails },
-    }),
-    ...(breakdown.attacker && {
-      attacker: {
-        ...breakdown.attacker,
-        ...(breakdown.attacker.completionDetails && {
-          completionDetails: { ...breakdown.attacker.completionDetails },
-        }),
-      },
-    }),
-    ...(breakdown.assertions && {
-      assertions: {
-        ...breakdown.assertions,
-        ...(breakdown.assertions.completionDetails && {
-          completionDetails: { ...breakdown.assertions.completionDetails },
-        }),
-      },
-    }),
-    ...(breakdown.generation && {
-      generation: {
-        ...breakdown.generation,
-        ...(breakdown.generation.completionDetails && {
-          completionDetails: { ...breakdown.generation.completionDetails },
-        }),
-      },
-    }),
-  };
+  if (breakdown.completionDetails) {
+    breakdown.completionDetails = { ...breakdown.completionDetails };
+  }
+  for (const key of ['attacker', 'assertions', 'generation'] as const) {
+    const bucket = breakdown[key];
+    if (bucket) {
+      breakdown[key] = {
+        ...bucket,
+        ...(bucket.completionDetails && { completionDetails: { ...bucket.completionDetails } }),
+      };
+    }
+  }
+  return breakdown;
+}
+
+export function getTokenUsageTotal(usage: TokenUsage | undefined): number {
+  return usage?.total ?? (usage?.prompt ?? 0) + (usage?.completion ?? 0);
 }
 
 /** Derive omitted totals without turning a response-cache replay into fresh usage. */

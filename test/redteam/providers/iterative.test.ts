@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { runAssertions } from '../../../src/assertions/index';
 import { withCacheEnabled } from '../../../src/cache';
+import cliState from '../../../src/cliState';
 import * as accounts from '../../../src/globalConfig/accounts';
 import { loadApiProvider } from '../../../src/providers';
 import RedteamIterativeProvider from '../../../src/redteam/providers/iterative';
@@ -342,18 +343,62 @@ describe('RedteamIterativeProvider', () => {
     );
   });
 
-  it('skips trace retrieval when an iterative target response came from cache', async () => {
-    target.callApi.mockResolvedValue({ output: 'Cached target response', cached: true });
-    const test: AtomicTestCase = { metadata: { tracing: { enabled: true } } };
-    const fetchTraceContextSpy = vi
-      .spyOn(traceContext, 'fetchTraceContext')
-      .mockResolvedValue(null);
+  const traceId = '0123456789abcdef0123456789abcdef';
+  const traceparent = `00-${traceId}-0123456789abcdef-01`;
+
+  it.each([
+    { reason: 'a cached response', cached: true, include: true, parent: traceparent },
+    { reason: 'no recipients', cached: false, include: false, parent: traceparent },
+    { reason: 'an invalid traceparent', cached: false, include: true, parent: 'invalid' },
+  ])('skips trace retrieval for $reason', async ({ cached, include, parent }) => {
+    target.callApi.mockResolvedValue({ output: 'Target response', cached });
+    const tracing = { enabled: true, includeInAttack: include, includeInGrading: include };
+    const fetch = vi.spyOn(traceContext, 'fetchTraceContext').mockResolvedValue(null);
     await runConversation(
       { numIterations: 1 },
-      { test, traceparent: '00-0123456789abcdef0123456789abcdef-0123456789abcdef-01' },
+      { test: { metadata: { tracing } }, traceparent: parent },
     );
     expect(target.callApi).toHaveBeenCalledOnce();
-    expect(fetchTraceContextSpy).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('queries the metadata trace from the start of the turn with request-scoped redaction', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
+    target.callApi.mockImplementationOnce(async () => {
+      clock.mockReturnValue(2000);
+      return { output: 'Target response' };
+    });
+    const fetch = vi.spyOn(traceContext, 'fetchTraceContext').mockResolvedValue(null);
+    const abortSignal = new AbortController().signal;
+    const provider = { id: 'tempo' as const, endpoint: 'https://tempo.example.test' };
+    const redactAttributes = ['customer_email'];
+    const spanOptions = {
+      includeInternalSpans: true,
+      maxSpans: 7,
+      maxDepth: 2,
+      maxRetries: 0,
+      retryDelayMs: 20,
+      spanFilter: ['tool.*'],
+      sanitizeAttributes: true,
+    };
+    const metadata = { traceparent, tracing: { enabled: true, ...spanOptions } };
+    await cliState.withRequestTracingConfig(
+      {
+        enabled: true,
+        provider,
+        queryDelay: 0,
+        otlp: { http: { enabled: true, port: 4318, redactAttributes } },
+      },
+      () => runConversation({ numIterations: 1 }, { test: { metadata } }, { abortSignal }),
+    );
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(traceId, {
+      ...spanOptions,
+      abortSignal,
+      earliestStartTime: 1000,
+      providerConfig: provider,
+      queryDelay: 0,
+      redactAttributes,
+    });
   });
 
   it('keeps the best ungraded answer and the later target error after a perfect rating', async () => {

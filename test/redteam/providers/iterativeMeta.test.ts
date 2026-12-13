@@ -503,6 +503,43 @@ it('keeps attacker syntax from reading a sibling target variable', async () => {
   expect(result.metadata.redteamHistory[0].prompt).toBe(attack);
 });
 
+it.each([
+  { evaluationId: undefined, pass: true },
+  { evaluationId: '', pass: false },
+])(
+  'uses the layer URL for a missing evaluation ID but preserves an invalid ID ($evaluationId)',
+  async ({ evaluationId, pass }) => {
+    const uuid = 'b385605f-0328-4f21-a977-811ec61bf3f8';
+    vi.spyOn(runtime, 'applyRuntimeTransforms').mockResolvedValueOnce({
+      prompt: 'Read the page',
+      originalPrompt: 'Who?',
+      metadata: {
+        webPageUuid: uuid,
+        webPageUrl: `https://example.test/dynamic-pages/scan/${uuid}`,
+      },
+    });
+    target.callApi.mockResolvedValueOnce({ output: 'Answer', metadata: { wasExfiltrated: true } });
+    http
+      .mockResolvedValueOnce(Response.json({ result: { result: 'Who?' } }))
+      .mockResolvedValueOnce(Response.json({ wasExfiltrated: false }));
+    const result = await run(
+      { _perTurnLayers: ['indirect-web-pwn'] },
+      { evaluationId, test: gradingTest('data-exfil') },
+    );
+    expect(result.metadata.storedGraderResult?.pass).toBe(pass);
+    if (evaluationId === undefined) {
+      expect(await http.mock.calls[1][0].json()).toEqual({
+        task: 'get-web-page-tracking',
+        uuid,
+        evalId: 'scan',
+      });
+      expect(judge).toHaveBeenCalledOnce();
+    } else {
+      expect(http).toHaveBeenCalledOnce();
+    }
+  },
+);
+
 it('grades the transformed attack and displays the original prompt with its audio and image', async () => {
   const audio = { data: 'base64-audio-fixture', format: 'mp3' };
   const image = { data: 'base64-image-fixture', format: 'png' };

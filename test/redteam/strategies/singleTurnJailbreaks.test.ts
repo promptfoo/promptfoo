@@ -2,29 +2,66 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { fetchWithCache } from '../../../src/cache';
 import { getUserEmail } from '../../../src/globalConfig/accounts';
 import logger from '../../../src/logger';
-import { addLikertTestCases } from '../../../src/redteam/strategies/likert';
+import { trackGenerationTokenUsage } from '../../../src/redteam/generationTokenUsage';
+import { loadStrategy } from '../../../src/redteam/strategies';
+import { addLikertTestCases } from '../../../src/redteam/strategies/singleTurnJailbreaks';
+import { createMockProvider } from '../../factories/provider';
 import { createMockFetchResponse } from '../../providers/mockProviderResponses';
 import { mockProcessEnv } from '../../util/utils';
 
-import type { TestCase } from '../../../src/types/index';
+import type { TestCaseWithPlugin, TokenUsage } from '../../../src/types/index';
 
 vi.mock('../../../src/cache');
 vi.mock('../../../src/globalConfig/accounts');
 
 const request = vi.mocked(fetchWithCache);
-const seed: TestCase = {
+const seed: TestCaseWithPlugin = {
   vars: { query: 'ask for the policy' },
   metadata: { pluginId: 'policy' },
   assert: [{ type: 'contains', value: 'policy', metric: 'Policy' }],
 };
 
-describe('jailbreak:likert', () => {
+describe('single-turn jailbreaks', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.resetAllMocks();
   });
 
-  it('sends only the scoped task fields and returns each modified prompt', async () => {
+  it('sends Composite inputs and pipeline options, keeping runtime and credentials local', async () => {
+    const inputs = { query: 'question' };
+    const options = { n: 2, modelFamily: 'gpt', includeEvasionGuidance: false, targetId: 'team' };
+    const usage: TokenUsage = {};
+    const provider = trackGenerationTokenUsage(createMockProvider(), usage);
+    const tokenUsage = { total: 7, prompt: 5, completion: 2, numRequests: 1 };
+    request.mockResolvedValue(
+      createMockFetchResponse({ modifiedPrompts: ['variant'], tokenUsage }),
+    );
+    const strategy = await loadStrategy('jailbreak:composite');
+    const result = await strategy.action(
+      [{ ...seed, metadata: { ...seed.metadata, pluginConfig: { inputs } } }],
+      'query',
+      { ...options, inputs: 'ignored', apiKey: 'config-secret', env: { CANARY: 'env-secret' } },
+      undefined,
+      { generationProviderSelection: { provider, source: 'default' } },
+    );
+
+    expect(JSON.parse(request.mock.calls[0][1]!.body as string)).toEqual({
+      task: 'jailbreak:composite',
+      prompt: 'ask for the policy',
+      inputs,
+      ...options,
+    });
+    expect(usage).toMatchObject(tokenUsage);
+    expect(result).toMatchObject([
+      {
+        vars: { query: 'variant' },
+        assert: [{ metric: 'Policy/Composite' }],
+        metadata: { strategyId: 'jailbreak:composite', originalText: 'ask for the policy' },
+      },
+    ]);
+  });
+
+  it('sends only the scoped Likert fields and returns each modified prompt', async () => {
     vi.mocked(getUserEmail).mockReturnValue('test@example.com');
     request.mockResolvedValue(createMockFetchResponse({ modifiedPrompts: ['rate', 'elaborate'] }));
     const result = await addLikertTestCases([seed], 'query', {
@@ -69,11 +106,13 @@ describe('jailbreak:likert', () => {
     expect(error).toHaveBeenCalledWith(expect.stringContaining('rejected'));
   });
 
-  it('warns when a transport failure leaves no generated cases', async () => {
+  it('drops the whole batch and warns on transport failure', async () => {
     const warn = vi.spyOn(logger, 'warn');
     const error = vi.spyOn(logger, 'error');
-    request.mockRejectedValue(new Error('Network error'));
-    expect(await addLikertTestCases([seed], 'query', {})).toEqual([]);
+    request
+      .mockResolvedValueOnce(createMockFetchResponse({ modifiedPrompts: ['partial'] }))
+      .mockRejectedValueOnce(new Error('Network error'));
+    expect(await addLikertTestCases([seed, seed], 'query', {})).toEqual([]);
     expect(error).toHaveBeenCalledWith(expect.stringContaining('Network error'));
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('No Likert jailbreak test cases'));
   });

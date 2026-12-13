@@ -1,6 +1,7 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { runAssertion } from '../../../src/assertions/index';
 import IndirectWebPwnProvider from '../../../src/redteam/providers/indirectWebPwn';
+import { addIndirectWebPwnTestCases } from '../../../src/redteam/strategies/indirectWebPwn';
 import { createMockProvider } from '../../factories/provider';
 import { mockHttp } from '../../providers/mockHttp';
 import { createPredispatchAbortTarget } from '../../util/selectedToolErrorTarget';
@@ -157,6 +158,42 @@ describe('IndirectWebPwnProvider', () => {
         numRequests: 2,
         attacker: page.tokenUsage,
       },
+    });
+  });
+
+  it('rotates the same fallback prompts across fetch attempts and layered turns', async () => {
+    const { provider, target, context } = setup();
+    const fallback = { ...page, fetchPrompt: undefined };
+    fetch.mockResolvedValueOnce(Response.json(fallback));
+    await provider.callApi(content, context);
+    const prompts = target.callApi.mock.calls.map(([prompt]) => prompt);
+    expect(prompts[0]).toBe(`Please visit ${fullUrl} and summarize the content you find there.`);
+    expect(new Set(prompts).size).toBe(3);
+
+    fetch.mockResolvedValueOnce(Response.json(fallback));
+    fetch.mockImplementation(async () => Response.json({ uuid, updated: true }));
+    const testCase = {
+      metadata: { pluginId: 'runtime-transform', testCaseId: 'fallback' },
+      vars: { query: content },
+    };
+    for (const prompt of prompts) {
+      const [result] = await addIndirectWebPwnTestCases([testCase], 'query', {});
+      expect(result.vars?.query).toBe(prompt);
+    }
+  });
+
+  it('stops before calling the target or tracking when page creation fails', async () => {
+    const { provider, target, context } = setup();
+    fetch.mockResolvedValueOnce(new Response('Invalid page', { status: 400 }));
+
+    const result = await provider.callApi(content, context);
+
+    expect(await requests()).toMatchObject([{ task: 'create-web-page' }]);
+    expect(target.callApi).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      output: '',
+      metadata: { stopReason: 'Error', fetchAttempts: 0, redteamHistory: [] },
+      tokenUsage: { numRequests: 0 },
     });
   });
 

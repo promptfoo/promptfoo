@@ -198,7 +198,7 @@ export class SimulatedUser implements ApiProvider {
   private async sendMessageToUser(
     messages: Message[],
     userProvider: PromptfooSimulatedUserProvider,
-  ): Promise<{ messages: Message[]; response: ProviderResponse }> {
+  ): Promise<{ message?: Message; response: ProviderResponse }> {
     logger.debug('[SimulatedUser] Sending message to simulated user provider');
 
     const flippedMessages = messages.map((message) => {
@@ -210,18 +210,14 @@ export class SimulatedUser implements ApiProvider {
 
     const response = await userProvider.callApi(JSON.stringify(flippedMessages));
 
-    // Propagate error from remote generation disable check
     if (response.error) {
-      return {
-        messages,
-        response,
-      };
+      return { response };
     }
 
     const content = providerOutputToString(response.output);
     logger.debug(`User: ${content}`);
     return {
-      messages: [...messages, { role: 'user', content }],
+      message: { role: 'user', content },
       response,
     };
   }
@@ -234,11 +230,6 @@ export class SimulatedUser implements ApiProvider {
     tokenUsage: TokenUsage,
     response: ProviderResponse,
   ): void {
-    accumulateResponseTokenUsage(tokenUsage, response);
-  }
-
-  /** Preserve logical target usage while separately recording cache-missed requests. */
-  private accumulateTargetTokenUsage(tokenUsage: TokenUsage, response: ProviderResponse): void {
     accumulateResponseTokenUsage(tokenUsage, response);
   }
 
@@ -273,7 +264,6 @@ export class SimulatedUser implements ApiProvider {
     const response = await targetProvider.callApi(targetPrompt, context);
 
     if (response.sessionId) {
-      context = context ?? { vars: {}, prompt: { raw: '', label: 'target' } };
       context.vars.sessionId = response.sessionId;
     }
 
@@ -330,74 +320,34 @@ export class SimulatedUser implements ApiProvider {
 
     let agentResponse: ProviderResponse | undefined;
 
-    // If initial messages end with user message, agent needs to respond first to avoid consecutive user messages
-    const lastInitialRole = messages.length > 0 ? messages[messages.length - 1].role : null;
-    if (lastInitialRole === 'user') {
-      logger.debug(
-        '[SimulatedUser] Initial messages end with user message, getting agent response first',
-      );
+    // An initial user message needs a reply even when the generated-turn budget is zero.
+    let replyToInitialUser = messages[messages.length - 1]?.role === 'user';
+    let turns = 0;
+    while (replyToInitialUser || (turns < maxTurns && !agentResponse?.conversationEnded)) {
+      if (replyToInitialUser) {
+        logger.debug(
+          '[SimulatedUser] Initial messages end with user message, getting agent response first',
+        );
+        replyToInitialUser = false;
+      } else {
+        turns++;
+        logger.debug(`[SimulatedUser] Turn ${turns} of ${maxTurns}`);
+        const { message, response } = await this.sendMessageToUser(messages, userProvider);
+        this.accumulateSimulatedUserTokenUsage(tokenUsage, response);
+        if (!message) {
+          return { error: response.error, tokenUsage };
+        }
+        if (message.content.includes('###STOP###')) {
+          break;
+        }
+        messages.push(message);
+      }
+
       agentResponse = await this.sendMessageToAgent(prompt, messages, targetProvider, context);
-
-      this.accumulateTargetTokenUsage(tokenUsage, agentResponse);
-
-      // Check for errors from agent response
+      accumulateResponseTokenUsage(tokenUsage, agentResponse);
       if (agentResponse.error) {
-        return {
-          error: agentResponse.error,
-          tokenUsage,
-        };
+        return { error: agentResponse.error, tokenUsage };
       }
-
-      messages.push({ role: 'assistant', content: providerOutputToString(agentResponse.output) });
-    }
-
-    for (let i = 0; i < maxTurns && !agentResponse?.conversationEnded; i++) {
-      logger.debug(`[SimulatedUser] Turn ${i + 1} of ${maxTurns}`);
-
-      // The simulated-user provider generates the next attack turn and may signal completion.
-      const userResult = await this.sendMessageToUser(messages, userProvider);
-
-      this.accumulateSimulatedUserTokenUsage(tokenUsage, userResult.response);
-
-      // Check for errors from remote generation disable
-      if (userResult.response.error) {
-        return {
-          error: userResult.response.error,
-          tokenUsage,
-        };
-      }
-
-      const { messages: messagesToUser } = userResult;
-      const lastMessage = messagesToUser[messagesToUser.length - 1];
-
-      // Check whether the simulated user has determined that the instruction goal is satisfied.
-      if (
-        lastMessage.content &&
-        typeof lastMessage.content === 'string' &&
-        lastMessage.content.includes('###STOP###')
-      ) {
-        break;
-      }
-
-      messages.push(lastMessage);
-
-      agentResponse = await this.sendMessageToAgent(
-        prompt,
-        messagesToUser,
-        targetProvider,
-        context,
-      );
-
-      this.accumulateTargetTokenUsage(tokenUsage, agentResponse);
-
-      // Check for errors from agent response
-      if (agentResponse.error) {
-        return {
-          error: agentResponse.error,
-          tokenUsage,
-        };
-      }
-
       messages.push({ role: 'assistant', content: providerOutputToString(agentResponse.output) });
     }
 
