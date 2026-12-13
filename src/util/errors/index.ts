@@ -1,7 +1,6 @@
 import fs from 'fs';
 
 import chalk from 'chalk';
-import dedent from 'dedent';
 import logger from '../../logger';
 
 function errorFileHasContents(filePath: string): boolean {
@@ -21,14 +20,14 @@ function errorFileHasContents(filePath: string): boolean {
 
 export function printErrorInformation(errorLogFile?: string, debugLogFile?: string): void {
   if (errorLogFile && errorFileHasContents(errorLogFile)) {
-    logger.info(
-      chalk.white(
-        `\n${dedent`
-        There were some errors during the operation. See logs for more details.
-        Error log: ${chalk.green(errorLogFile)}
-        ${debugLogFile ? `Debug log: ${chalk.green(debugLogFile)}` : ''}
-      `}`,
-      ),
-    );
+    const lines = [
+      '',
+      'There were some errors during the operation. See logs for more details.',
+      `Error log: ${chalk.green(errorLogFile)}`,
+    ];
+    if (debugLogFile) {
+      lines.push(`Debug log: ${chalk.green(debugLogFile)}`);
+    }
+    logger.info(chalk.white(lines.join('\n')));
   }
 }

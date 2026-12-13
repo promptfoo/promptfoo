@@ -143,6 +143,16 @@ it('distinguishes an empty listing, a failed lookup and a readable empty file', 
   expect(await run()).toMatchObject({ code: 0, content: expect.stringContaining('empty') });
 });
 
+it('preserves backslashes in empty log directories and missing file names', async () => {
+  const logDir = path.join(dir, String.raw`new\temp\backup`);
+  onTestFinished(mockProcessEnv({ PROMPTFOO_LOG_DIR: logDir }));
+  const missing = path.join(logDir, 'missing.log');
+
+  expect((await run('list')).stdout).toContain(logDir);
+  expect((await run()).error).toContain(logDir);
+  expect((await run(missing)).error).toContain(missing);
+});
+
 it('reports the path when reading is forbidden and the underlying cause when reading fails', async () => {
   const filename = save(debug, 'private value');
   vi.spyOn(files, 'access').mockRejectedValueOnce(new Error('EACCES'));
