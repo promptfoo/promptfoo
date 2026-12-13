@@ -1100,7 +1100,7 @@ async function selectScenarioTests(
           __promptfoo: { ...test.metadata?.__promptfoo, varsTransformed: true },
         };
       }
-      for (const vars of getTestVarCombinations(merged)) {
+      for (const vars of getTestVarCombinations(merged, 'match')) {
         expanded.push({ ...test, metadata: merged.metadata, vars });
       }
     }

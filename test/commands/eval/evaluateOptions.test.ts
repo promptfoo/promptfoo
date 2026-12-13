@@ -869,7 +869,7 @@ it('uses runtime provider IDs for matching and keeps per-test declarations for r
   });
 });
 
-it.each([{ filterPattern: 'keep' }, { filterMetadata: 'tier=gold' }])(
+it.each([{}, { filterPattern: 'keep' }, { filterMetadata: 'tier=gold' }])(
   'leaves excluded file inputs unexpanded while matching a report (%j)',
   async (flags) => {
     const keep = {
@@ -896,6 +896,8 @@ it('matches rendered scenario results by file reference and reads the current co
   const filterFailing = file('prior.json', JSON.stringify({ results }));
   file('note.txt', 'new');
   expect(await outputs(await run(config, { filterFailing }))).toEqual(['Hello new']);
+  rmSync(path.join(dir, 'note.txt'));
+  await expect(run(config, { filterFailing })).rejects.toThrow('No files found for variable name');
 });
 
 it('disambiguates matching inputs using inherited and per-test metadata', async () => {

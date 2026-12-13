@@ -1076,14 +1076,15 @@ export function buildScenarioTests(
   });
 }
 
-export function getTestVarCombinations(test: AtomicTestCase) {
+export function getTestVarCombinations(test: AtomicTestCase, mode: 'match' | 'run' = 'run') {
   return getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION') || test.options?.disableVarExpansion
     ? [test.vars]
-    : generateVarCombinations(test.vars || {});
+    : generateVarCombinations(test.vars || {}, mode);
 }
 
 export function generateVarCombinations(
   vars: Record<string, string | string[] | unknown>,
+  mode: 'match' | 'run' = 'run',
 ): Record<string, VarValue>[] {
   const keys = Object.keys(vars);
   const combinations: Record<string, VarValue>[] = [{}];
@@ -1103,6 +1104,10 @@ export function generateVarCombinations(
         }) || [];
 
       values = filePaths.map((path: string) => `file://${path}`);
+      // Keep missing references comparable. Only selected tests need the file.
+      if (values.length === 0 && mode === 'match') {
+        values.push(vars[key]);
+      }
       if (values.length === 0) {
         throw new Error(
           `No files found for variable ${key} at path ${filePath} in directory ${basePath || process.cwd()}`,
