@@ -366,9 +366,8 @@ it.each(['config', 'caller'])(
 );
 
 it('records an explicit remote red team run without trusting copied metadata', async () => {
-  const previous = cliState.remote;
   const config = { redteam: { plugins: [] }, tests, metadata: { redteamRemote: true } };
-  try {
+  await cliState.withConfig(undefined, async () => {
     vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'false');
     vi.stubEnv('PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION', 'false');
     cliState.remote = false;
@@ -377,9 +376,7 @@ it('records an explicit remote red team run without trusting copied metadata', a
     expect((await run(config)).config.metadata?.redteamRemote).toBe(true);
     vi.stubEnv('PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION', 'true');
     expect((await run(config)).config.metadata).not.toHaveProperty('redteamRemote');
-  } finally {
-    cliState.remote = previous;
-  }
+  });
 });
 
 it('charges only current generation and retains those charges on replay', async () => {

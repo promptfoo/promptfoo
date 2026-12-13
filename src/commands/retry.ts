@@ -1,5 +1,3 @@
-import chalk from 'chalk';
-import dedent from 'dedent';
 import logger from '../logger';
 import { getFailedTestExitCode } from '../node/doEval';
 import {
@@ -12,17 +10,11 @@ import {
 import { ConfigResolutionError, logConfigResolutionError } from '../util/config/load';
 import type { Command } from 'commander';
 
-/**
- * Set up the retry command.
- */
 export function setupRetryCommand(program: Command) {
   program
     .command('retry <evalId>')
-    .description('Retry all ERROR results from a given evaluation')
-    .option(
-      '-c, --config <path>',
-      'Path to configuration file (optional, uses original eval config if not provided)',
-    )
+    .description('Retry errors in a saved evaluation')
+    .option('-c, --config <path>', 'Override the saved configuration')
     .option('-v, --verbose', 'Verbose output')
     .option('--max-concurrency <number>', 'Maximum number of concurrent evaluations', parseInt)
     .option('--delay <number>', 'Delay between evaluations in milliseconds', parseInt)
@@ -36,7 +28,7 @@ export function setupRetryCommand(program: Command) {
         const remaining = (await getErrorResultIds(evalId)).length;
         if (remaining > 0) {
           logger.error(
-            `Retry left ${remaining} error${remaining === 1 ? '' : 's'}. Review the results and run this command again after fixing the cause.`,
+            `${remaining} ${remaining === 1 ? 'error remains' : 'errors remain'}. Review the results before retrying.`,
           );
           process.exitCode = getFailedTestExitCode();
         } else {
@@ -47,15 +39,6 @@ export function setupRetryCommand(program: Command) {
           logConfigResolutionError(error);
         } else {
           logger.error('Failed to retry evaluation', { error, evalId });
-          logger.info(
-            chalk.yellow(dedent`
-
-              Recovery options:
-                - Run the same retry command again to continue
-                - Check API credentials and network connectivity
-                - Use --verbose for detailed error information
-            `),
-          );
         }
         process.exitCode = 1;
       }

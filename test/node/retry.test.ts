@@ -32,6 +32,8 @@ import { createDeferred, createTempDir, mockProcessEnv, removeTempDir } from '..
 
 import type { Prompt, UnifiedConfig } from '../../src/types/index';
 
+vi.mock('../../src/telemetry');
+
 const { ERROR, ASSERT, NONE } = ResultFailureReason;
 const prompt = { raw: 'Hello {{name}}', label: 'Greeting' };
 const testCase = { vars: { name: 'World' } };
@@ -349,25 +351,22 @@ it.each([
 );
 
 it.each([
-  { remaining: 1, code: undefined, expected: 100 },
-  { remaining: 2, code: '42', expected: 42 },
-])('reports $remaining errors still saved after retry', async ({ remaining, code, expected }) => {
+  { first: { output: 'recovered' }, code: undefined, expected: 100, remaining: 1 },
+  { first: { error: 'offline' }, code: '42', expected: 42, remaining: 2 },
+])('exits with $expected for remaining errors', async ({ first, code, expected, remaining }) => {
   onTestFinished(mockProcessEnv({ PROMPTFOO_FAILED_TEST_EXIT_CODE: code }));
   const record = await create({ tests: [testCase, testCase] });
   await seed(record, ERROR, 0);
   await seed(record, ERROR, 1);
-  const target = vi
-    .spyOn(EchoProvider.prototype, 'callApi')
+  vi.spyOn(EchoProvider.prototype, 'callApi')
+    .mockResolvedValueOnce(first)
     .mockResolvedValue({ error: 'offline' });
-  if (remaining === 1) {
-    target.mockResolvedValueOnce({ output: 'recovered' });
-  }
   const error = vi.spyOn(logger, 'error');
   const info = vi.spyOn(logger, 'info');
   await cli(record.id, '--no-share');
   expect(await getErrorResultIds(record.id)).toHaveLength(remaining);
   expect(process.exitCode).toBe(expected);
-  expect(error).toHaveBeenCalledWith(expect.stringContaining(`Retry left ${remaining} error`));
+  expect(error).toHaveBeenCalledWith(expect.stringContaining(`${remaining} error`));
   expect(info).not.toHaveBeenCalledWith(expect.stringMatching(/Retry completed|No errors remain/));
 });
 
@@ -411,7 +410,7 @@ it.each([
   await cli(record.id, '--no-share', ...args);
   expect(hosted).toHaveBeenCalledTimes(remote ? 1 : 0);
   expect(local.callApi).toHaveBeenCalledTimes(remote ? 0 : 1);
-  expect(await getErrorResultIds(record.id)).toHaveLength(0);
+  expect(await record.getResults()).toMatchObject([{ success: true }]);
   expect(cliState.remote).toBeUndefined();
 });
 
