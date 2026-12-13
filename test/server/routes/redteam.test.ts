@@ -51,8 +51,14 @@ describe('test previews', () => {
   }
   beforeEach(() => select.mockResolvedValue(selection));
 
-  it.each(['beavertails', 'cca'])(
-    'skips %s only for nonempty multi-input configuration',
+  it('rejects BeaverTails previews before selecting a provider', async () => {
+    const result = await preview('beavertails').expect(400);
+    expect(result.body.error).toMatch(/beavertails.*removed.*harmbench/);
+    expect(select).not.toHaveBeenCalled();
+  });
+
+  it.each(['harmbench', 'cca'])(
+    'handles %s only for nonempty multi-input configuration',
     async (id) => {
       const action = mockPlugin(id);
       await preview(id, { inputs }).expect(200, { testCases: [], count: 0 });

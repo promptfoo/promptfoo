@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ALL_PLUGINS, ALL_STRATEGIES } from '../../redteam/constants';
+import { ALL_PLUGINS, ALL_STRATEGIES, REMOVED_PLUGIN_MESSAGES } from '../../redteam/constants';
 import {
   ConversationMessageSchema,
   PluginConfigSchema,
@@ -40,13 +40,15 @@ const PreviewGenerationProviderSchema = z.preprocess(
 export const TestCaseGenerationSchema = z.object({
   plugin: z.object({
     id: z.string().refine((val) => ALL_PLUGINS.includes(val as Plugin), {
-      message: `Invalid plugin ID. Must be one of: ${ALL_PLUGINS.join(', ')}`,
+      error: ({ input }) =>
+        REMOVED_PLUGIN_MESSAGES.get(String(input)) ??
+        'Invalid plugin ID. Select an individual plugin to preview.',
     }) as unknown as z.ZodType<Plugin>,
     config: PluginConfigSchema.catchall(z.unknown()).prefault({}),
   }),
   strategy: z.object({
     id: z.string().refine((val) => (ALL_STRATEGIES as string[]).includes(val), {
-      message: `Invalid strategy ID. Must be one of: ${ALL_STRATEGIES.join(', ')}`,
+      message: 'Invalid strategy ID. Select a strategy to preview.',
     }) as unknown as z.ZodType<Strategy>,
     config: StrategyConfigSchema.prefault({}),
   }),

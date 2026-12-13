@@ -467,6 +467,7 @@ it('loads isolated server defaults from YAML and runs without opening the editor
 
 it('preserves an explicit opt-in to the default key for a local target', async () => {
   const target = explicit(false, true);
+  settings().updateConfig('plugins', ['contracts']);
   importTarget(target);
   expect(await run(wizard().user)).toEqual([target]);
 });

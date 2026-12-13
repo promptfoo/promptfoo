@@ -9,7 +9,7 @@ describe('pluginMatchesStrategyTargets', () => {
       'pliny',
       'unsafebench',
       'vlguard',
-      'beavertails',
+      'harmbench',
       'cyberseceval',
     ];
     for (const pluginId of standalone) {

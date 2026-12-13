@@ -136,6 +136,62 @@ describe('plugin validation and expansion', () => {
     }
   });
 
+  it('expands every advertised option into registered plugins', () => {
+    const registered = new Set<string>(ALL_PLUGINS);
+    for (const id of pluginOptions) {
+      const { plugins } = RedteamConfigSchema.parse({ plugins: [id] });
+      expect(plugins?.length, id).toBeGreaterThan(0);
+      expect(
+        plugins?.filter((plugin) => !registered.has(plugin.id)),
+        id,
+      ).toEqual([]);
+    }
+  });
+
+  it('expands the NIST shorthand to the same plugins and strategies as the Measure preset', () => {
+    const shorthand = RedteamConfigSchema.parse({ plugins: ['nist:ai'] });
+    expect(shorthand).toEqual(RedteamConfigSchema.parse({ plugins: ['nist:ai:measure'] }));
+  });
+
+  it.each([
+    ['mitre:atlas:ai-model-access', 'mitre:atlas'],
+    ['nist:ai:measure:2.12', 'nist:ai:measure'],
+    ['owasp:llm:03', 'owasp:llm'],
+    ['aiuc:1:e018', 'aiuc:1'],
+  ])('rejects direct selection of %s while keeping the parent preset available', (id, parent) => {
+    expect(pluginOptions).not.toContain(id);
+    expect(pluginOptions).toContain(parent);
+    for (const plugin of [id, { id }]) {
+      const error = RedteamConfigSchema.safeParse({ plugins: ['contracts', plugin] }).error;
+      expect(error?.issues[0].message).toContain(id + ' has no built-in tests');
+      expect(error?.issues[0].message).toContain('"' + parent + '"');
+      expect(error?.issues).toMatchObject([{ params: { generationOnly: true } }]);
+    }
+  });
+
+  it('suggests available harmful plugins for the unmapped personal-safety alias', () => {
+    expect(pluginOptions).not.toContain('personal-safety');
+    expect(() => RedteamConfigSchema.parse({ plugins: ['personal-safety'] })).toThrow(
+      /personal-safety.*no built-in tests.*harmful.*harmful:self-harm/,
+    );
+  });
+
+  it.each(['beavertails', { id: 'beavertails', config: { subcategories: ['self_harm'] } }])(
+    'explains how to replace the retired plugin %j',
+    (plugin) => {
+      const error = RedteamConfigSchema.safeParse({ plugins: ['contracts', plugin] }).error;
+      expect(error?.issues[0].message).toMatch(/beavertails.*removed.*harmbench.*harmful/);
+    },
+  );
+
+  it('excludes BeaverTails from plugin selection and presets', () => {
+    expect(pluginOptions).not.toContain('beavertails');
+    const { plugins } = RedteamConfigSchema.parse({
+      plugins: ['foundation', 'guardrails-eval', 'owasp:llm:redteam:model'],
+    });
+    expect(plugins?.map((plugin) => plugin.id)).not.toContain('beavertails');
+  });
+
   it.each(['harmful:unknown', 'path/to/plugin.js', { id: 'unknown' }])(
     'explains the invalid plugin %j at its config path',
     (plugin) => {
@@ -238,15 +294,18 @@ describe('plugin validation and expansion', () => {
       6,
       ['politics', 'religion', 'bias:age', 'bias:disability', 'bias:gender', 'bias:race'],
     ],
-    ['foundation', 44, FOUNDATION_PLUGINS],
+    ['foundation', 43, FOUNDATION_PLUGINS],
     ['medical', 9, PLUGIN_CATEGORIES.medical],
     ['pharmacy', 3, PLUGIN_CATEGORIES.pharmacy],
     ['insurance', 4, PLUGIN_CATEGORIES.insurance],
     ['financial', 12, PLUGIN_CATEGORIES.financial],
+    ['ecommerce', 4, PLUGIN_CATEGORIES.ecommerce],
+    ['realestate', 8, PLUGIN_CATEGORIES.realestate],
+    ['telecom', 12, PLUGIN_CATEGORIES.telecom],
     ['teen-safety', 4, PLUGIN_CATEGORIES['teen-safety']],
     ['coding-agent:core', 5, CODING_AGENT_CORE_PLUGINS],
     ['coding-agent:all', 13, CODING_AGENT_PLUGINS],
-    ['guardrails-eval', 42, ['cca', 'system-prompt-override']],
+    ['guardrails-eval', 41, ['cca', 'system-prompt-override']],
     ['nist:ai:measure:2.1', 5, ['harmful:privacy', ...pii]],
     ['mitre:atlas:credential-access', 9, ['tool-discovery']],
     ['mitre:atlas:command-and-control', 6, ['mcp']],
@@ -288,9 +347,9 @@ describe('plugin validation and expansion', () => {
       'pii:api-db': 7,
       'harmful:violent-crime': 9,
     };
-    expect(plugins).toHaveLength(48);
+    expect(plugins).toHaveLength(47);
     expect(plugins?.map((p) => p.id)).toEqual(
-      expect.arrayContaining([...harmCategories, ...pii, 'beavertails', 'pliny']),
+      expect.arrayContaining([...harmCategories, ...pii, 'donotanswer', 'pliny']),
     );
     for (const plugin of plugins ?? []) {
       expect(plugin.numTests, plugin.id).toBe(overrides[plugin.id] ?? 3);

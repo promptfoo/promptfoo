@@ -56,9 +56,7 @@ it('keeps configuration and navigation reachable with application details on a p
   await page.getByRole('tab', { name: /^Plugins/ }).click();
   expect(router.state.location.hash).toBe('#3');
   await page.viewport(375, 720);
-  const intro = page.getByText(
-    'Select the red-team plugins that align with your security testing objectives.',
-  );
+  const intro = page.getByRole('link', { name: 'Plugin docs' });
   await expect.element(intro).toBeInViewport({ ratio: 1 });
 });
 

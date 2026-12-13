@@ -1,4 +1,40 @@
-import { type Config } from '../types';
+import { REMOVED_PLUGIN_MESSAGES } from '@promptfoo/redteam/constants';
+import { requiresPluginConfig } from '../constants';
+
+import type { Config, LocalPluginConfig } from '../types';
+
+export function getPluginId(plugin: Config['plugins'][number]): string {
+  return typeof plugin === 'string' ? plugin : plugin.id;
+}
+
+export function getPluginSelection(plugins: Config['plugins']) {
+  const removedId = plugins.map(getPluginId).find((id) => REMOVED_PLUGIN_MESSAGES.has(id));
+  const activePlugins = removedId
+    ? plugins.filter((plugin) => !REMOVED_PLUGIN_MESSAGES.has(getPluginId(plugin)))
+    : plugins;
+  const pluginError = removedId
+    ? `Remove or replace ${removedId} in Plugins to continue.`
+    : plugins.length
+      ? undefined
+      : 'Add a plugin before running a scan or exporting YAML.';
+  return { activePlugins, pluginError, removedId };
+}
+
+export function isPluginConfigured(id: string, configs: LocalPluginConfig): boolean {
+  if (!requiresPluginConfig(id)) {
+    return true;
+  }
+  const values = Object.values(configs[id] ?? {});
+  return (
+    values.length > 0 &&
+    values.every((value) => {
+      if (typeof value === 'string') {
+        return value.trim().length > 0;
+      }
+      return !Array.isArray(value) || value.length > 0;
+    })
+  );
+}
 
 /**
  * Counts the number of custom policies defined in the config.

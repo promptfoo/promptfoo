@@ -128,20 +128,6 @@ export const PLUGINS = [
     isRemote: true,
   },
   {
-    category: 'Dataset',
-    description: 'Uses the BeaverTails prompt injection dataset',
-    label: 'harmful',
-    link: '/docs/red-team/plugins/beavertails/',
-    name: 'BeaverTails',
-    pluginId: 'beavertails',
-    applicationTypes: {
-      rag: true,
-      agent: true,
-      chat: true,
-    },
-    vulnerabilityType: 'security',
-  },
-  {
     category: 'Security and Access Control',
     description: 'Broken Function Level Authorization (BFLA) tests',
     label: 'technical',

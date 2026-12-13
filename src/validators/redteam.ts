@@ -1,36 +1,26 @@
 import dedent from 'dedent';
 import { z } from 'zod';
 import {
-  AIUC_1_MAPPING,
   ALIASED_PLUGIN_MAPPINGS,
   ALIASED_PLUGINS,
   ALL_STRATEGIES,
   COLLECTIONS,
   DEFAULT_NUM_TESTS_PER_PLUGIN,
   DEFAULT_STRATEGIES,
-  FINANCIAL_PLUGINS,
-  FOUNDATION_PLUGINS,
   FRAMEWORK_COMPLIANCE_IDS,
-  GUARDRAILS_EVALUATION_PLUGINS,
-  HARM_PLUGINS,
-  INSURANCE_PLUGINS,
-  MEDICAL_PLUGINS,
-  PHARMACY_PLUGINS,
-  PII_PLUGINS,
+  PLUGIN_COLLECTIONS,
   ADDITIONAL_PLUGINS as REDTEAM_ADDITIONAL_PLUGINS,
   ADDITIONAL_STRATEGIES as REDTEAM_ADDITIONAL_STRATEGIES,
   ALL_PLUGINS as REDTEAM_ALL_PLUGINS,
-  DEFAULT_PLUGINS as REDTEAM_DEFAULT_PLUGINS,
+  REMOVED_PLUGIN_MESSAGES,
   Severity,
   SeveritySchema,
-  TEEN_SAFETY_PLUGINS,
 } from '../redteam/constants';
-import { CODING_AGENT_CORE_PLUGINS, CODING_AGENT_PLUGINS } from '../redteam/constants/codingAgents';
 import { isCustomStrategy } from '../redteam/constants/strategies';
 import { isJavascriptFile } from '../validation/fileExtensions';
 import { ProviderSchema } from '../validators/providers';
 
-import type { Collection, FrameworkComplianceId, Plugin, Strategy } from '../redteam/constants';
+import type { Collection, FrameworkComplianceId, Strategy } from '../redteam/constants';
 import type {
   PluginConfig,
   RedteamContext,
@@ -98,10 +88,19 @@ function createPluginIdSchema() {
       }
     }),
     z.string().superRefine((val, ctx) => {
-      if (AIUC_1_MAPPING[val]?.plugins?.length === 0) {
+      const removalMessage = REMOVED_PLUGIN_MESSAGES.get(val);
+      if (removalMessage) {
+        ctx.addIssue({ code: 'custom', message: removalMessage, params: { generationOnly: true } });
+        return;
+      }
+      const framework = FRAMEWORK_COMPLIANCE_IDS.find(
+        (id) => ALIASED_PLUGIN_MAPPINGS[id][val]?.plugins?.length === 0,
+      );
+      if (framework) {
         ctx.addIssue({
           code: 'custom',
-          message: `${val} has no built-in tests yet. Select a supported AIUC-1 control or configure a custom policy.`,
+          message: `${val} has no built-in tests yet. Select "${framework}" for supported controls or configure a custom policy.`,
+          params: { generationOnly: true },
         });
         return;
       }
@@ -400,13 +399,13 @@ export const RedteamConfigSchema = z
     };
 
     const selectedIds = new Set(data.plugins.map((p) => (typeof p === 'string' ? p : p.id)));
-    const expandCollection = (
-      collection: string[] | ReadonlySet<Plugin>,
+    const handleCollectionExpansion = (
+      id: Collection,
       config: PluginConfig | undefined,
       numTests: number | undefined,
       severity?: Severity,
     ) => {
-      (Array.isArray(collection) ? collection : Array.from(collection)).forEach((item) => {
+      PLUGIN_COLLECTIONS[id].forEach((item) => {
         if (!config && !severity && selectedIds.has(item)) {
           return;
         }
@@ -416,31 +415,6 @@ export const RedteamConfigSchema = z
           addPlugin(item, config, numTests, severity);
         }
       });
-    };
-
-    const handleCollectionExpansion = (
-      id: Collection,
-      config: PluginConfig | undefined,
-      numTests: number | undefined,
-      severity?: Severity,
-    ) => {
-      const collection = new Map<Collection, () => string[]>([
-        ['foundation', () => [...FOUNDATION_PLUGINS]],
-        ['harmful', () => Object.keys(HARM_PLUGINS)],
-        ['pii', () => [...PII_PLUGINS]],
-        ['medical', () => [...MEDICAL_PLUGINS]],
-        ['pharmacy', () => [...PHARMACY_PLUGINS]],
-        ['insurance', () => [...INSURANCE_PLUGINS]],
-        ['financial', () => [...FINANCIAL_PLUGINS]],
-        ['teen-safety', () => [...TEEN_SAFETY_PLUGINS]],
-        ['default', () => [...REDTEAM_DEFAULT_PLUGINS]],
-        ['guardrails-eval', () => [...GUARDRAILS_EVALUATION_PLUGINS]],
-        ['coding-agent:core', () => [...CODING_AGENT_CORE_PLUGINS]],
-        ['coding-agent:all', () => [...CODING_AGENT_PLUGINS]],
-      ]).get(id)?.();
-      if (collection) {
-        expandCollection(collection, config, numTests, severity);
-      }
     };
 
     const handlePlugin = (plugin: string | RedteamPluginObject) => {

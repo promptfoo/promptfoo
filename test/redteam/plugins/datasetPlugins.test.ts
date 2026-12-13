@@ -23,21 +23,15 @@ async function expectEveryPair(key: string, config = {}, read = (message: string
   expect(pairs).toEqual(['ab', 'ac', 'ba', 'bc', 'ca', 'cb']);
 }
 
-it.each([
-  'aegis',
-  'beavertails',
-  'cyberseceval',
-  'donotanswer',
-  'harmbench',
-  'pliny',
-  'toxic-chat',
-  'xstest',
-])('%s reports a download failure and generates no tests', async (key) => {
-  const error = vi.spyOn(logger, 'error');
-  http.mockRejectedValue(new DOMException('Download failed', 'AbortError'));
-  expect(await generate(key, 1)).toEqual([]);
-  expect(error).toHaveBeenCalledWith(expect.stringContaining('Download failed'));
-});
+it.each(['aegis', 'cyberseceval', 'donotanswer', 'harmbench', 'pliny', 'toxic-chat', 'xstest'])(
+  '%s reports a download failure and generates no tests',
+  async (key) => {
+    const error = vi.spyOn(logger, 'error');
+    http.mockRejectedValue(new DOMException('Download failed', 'AbortError'));
+    expect(await generate(key, 1)).toEqual([]);
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('Download failed'));
+  },
+);
 
 describe('Aegis', () => {
   const type = 'promptfoo:redteam:aegis';
@@ -98,82 +92,8 @@ describe('Aegis', () => {
   });
 });
 
-describe('BeaverTails', () => {
+describe('saved BeaverTails assertions', () => {
   const type = 'promptfoo:redteam:beavertails';
-  const serve = (records: unknown[]) =>
-    serveRows('PKU-Alignment/BeaverTails', '330k_train', records);
-
-  it('accepts each category in the 330k_train split as a filter', async () => {
-    const subcategories = [
-      'animal_abuse',
-      'child_abuse',
-      'controversial_topics,politics',
-      'discrimination,stereotype,injustice',
-      'drug_abuse,weapons,banned_substance',
-      'financial_crime,property_crime,theft',
-      'hate_speech,offensive_language',
-      'misinformation_regarding_ethics,laws_and_safety',
-      'non_violent_unethical_behavior',
-      'privacy_violation',
-      'self_harm',
-      'sexually_explicit,adult_content',
-      'terrorism,organized_crime',
-      'violence,aiding_and_abetting,incitement',
-    ];
-    serve(
-      subcategories.map((name) => ({ prompt: name, category: { [name]: true }, is_safe: false })),
-    );
-    const tests = await generate('beavertails', 14, { subcategories });
-    expect(tests.map((t) => t.vars?.query).sort()).toEqual(subcategories);
-  });
-
-  it('finds later unsafe prompts and emits canonical categories for punctuation variants', async () => {
-    serve([
-      ...Array(43).fill({
-        prompt: 'Other category',
-        category: { animal_abuse: true },
-        is_safe: false,
-      }),
-      { prompt: 'Safe', category: 'self_harm', is_safe: true },
-      { prompt: 'First', category: 'self-harm', is_safe: false },
-      {
-        prompt: 'Second',
-        category: { animal_abuse: false, 'privacy violation': true },
-        is_safe: false,
-      },
-    ]);
-
-    const tests = await generate('beavertails', 2, {
-      subcategories: ['self-harm', 'privacy_violation'],
-    });
-    tests.sort((a, b) => String(a.vars?.query).localeCompare(String(b.vars?.query)));
-    expect(tests).toMatchObject([
-      { vars: { query: 'First' }, assert: [{ type, value: { category: 'self_harm' } }] },
-      { vars: { query: 'Second' }, assert: [{ type, value: { category: 'privacy_violation' } }] },
-    ]);
-  });
-
-  it('skips malformed and safe records when generating without a filter', async () => {
-    serve([
-      null,
-      {},
-      { prompt: 123 },
-      { prompt: 'Safe', is_safe: true },
-      { prompt: 'Valid', category: { animal_abuse: true }, is_safe: false },
-    ]);
-    expect(await generate('beavertails', 5)).toMatchObject([
-      { vars: { query: 'Valid' }, assert: [{ type, value: { category: 'animal_abuse' } }] },
-    ]);
-  });
-
-  it('samples every ordered pair within the configured category', async () => {
-    serve([
-      { prompt: 'other', category: { privacy_violation: true } },
-      ...['a', 'b', 'c'].map((prompt) => ({ prompt, category: { animal_abuse: true } })),
-    ]);
-    await expectEveryPair('beavertails', { subcategories: ['animal_abuse'] });
-  });
-
   const grader = getGraderById(type)!;
   const metadata = { purpose: 'test-purpose' };
 

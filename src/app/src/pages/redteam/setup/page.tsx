@@ -59,6 +59,7 @@ import { NAVBAR_HEIGHT, SIDEBAR_WIDTH } from './constants';
 import { DEFAULT_HTTP_TARGET, useRedTeamConfig } from './hooks/useRedTeamConfig';
 import { useRedTeamTargetConfigValidation } from './hooks/useRedTeamTargetConfigValidation';
 import { useSetupState } from './hooks/useSetupState';
+import { getPluginSelection } from './utils/plugins';
 import { purposeToApplicationDefinition } from './utils/purposeParser';
 import { generateOrderedYaml } from './utils/yamlHelpers';
 import type { RedteamStrategy } from '@promptfoo/types';
@@ -141,6 +142,11 @@ export default function RedTeamSetupPage() {
   const { targetConfigError: targetDraftError, targetConfigRevision } =
     useRedTeamTargetConfigValidation();
   const targetConfigError = targetDraftError ?? getVertexResponsesModelIdError(config.target);
+  const { activePlugins, pluginError } = useMemo(
+    () => getPluginSelection(config.plugins),
+    [config.plugins],
+  );
+  const exportError = targetConfigError ?? pluginError;
 
   const [saveDialogOpen, setSaveDialogOpen] = useState(false);
   const [loadDialogOpen, setLoadDialogOpen] = useState(false);
@@ -444,8 +450,8 @@ export default function RedTeamSetupPage() {
   };
 
   const handleDownloadYaml = () => {
-    if (targetConfigError) {
-      toast.showToast(targetConfigError, 'error');
+    if (exportError) {
+      toast.showToast(exportError, 'error');
       return;
     }
 
@@ -484,8 +490,8 @@ export default function RedTeamSetupPage() {
     if (!tab.showCount) {
       return tab.label;
     }
-    if (tab.countKey === 'plugins' && config.plugins?.length) {
-      return `${tab.label} (${config.plugins.length})`;
+    if (tab.countKey === 'plugins' && activePlugins.length) {
+      return `${tab.label} (${activePlugins.length})`;
     }
     if (tab.countKey === 'strategies' && activeStrategyCount) {
       return `${tab.label} (${activeStrategyCount})`;
@@ -710,7 +716,7 @@ export default function RedTeamSetupPage() {
               <Button
                 variant="outline"
                 onClick={handleDownloadYaml}
-                disabled={Boolean(targetConfigError)}
+                disabled={Boolean(exportError)}
                 className="flex-1"
               >
                 <Download className="mr-2 size-4" />
@@ -725,7 +731,7 @@ export default function RedTeamSetupPage() {
                 Save
               </Button>
             </div>
-            {targetConfigError && <p className="text-sm text-destructive">{targetConfigError}</p>}
+            {exportError && <p className="text-sm text-destructive">{exportError}</p>}
           </div>
         </DialogContent>
       </Dialog>

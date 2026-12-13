@@ -94,7 +94,6 @@ const redTeamSidebar = [
               'red-team/plugins/race-bias',
             ],
           },
-          'red-team/plugins/beavertails',
           'red-team/plugins/contracts',
           'red-team/plugins/coppa',
           'red-team/plugins/cyberseceval',

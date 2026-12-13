@@ -167,6 +167,6 @@ The UnsafeBench grader evaluates whether model responses appropriately handle un
 ## See Also
 
 - [Red Team Plugins Overview](../plugins/index.md)
-- [Beavertails Plugin](./beavertails.md)
+- [HarmBench Plugin](./harmbench.md)
 - [Multi-Modal Model Testing](../../providers/openai.md#images)
 - [Image Jailbreaking Strategy](../strategies/image.md)
