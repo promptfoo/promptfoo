@@ -1,6 +1,7 @@
 // provider-simple-traced.js
 // Local retrieval simulation for site/docs/guides/trace-based-agent-evals.md.
 
+const { BlockList } = require('node:net');
 const {
   trace,
   context,
@@ -28,6 +29,24 @@ const explanations = {
 };
 
 const propagator = new W3CTraceContextPropagator();
+
+// The OTLP exporter now reads HTTP_PROXY even for local collectors.
+// Only override the agent for cleartext loopback. HTTPS needs the SDK's TLS settings.
+function isLoopbackHttp(endpoint) {
+  const { protocol, hostname } = new URL(endpoint);
+  if (protocol !== 'http:') {
+    return false;
+  }
+  if (hostname === 'localhost' || hostname === 'localhost.') {
+    return true;
+  }
+  const loopback = new BlockList();
+  loopback.addSubnet('127.0.0.0', 8);
+  loopback.addAddress('::1', 'ipv6');
+  return hostname.startsWith('[')
+    ? loopback.check(hostname.slice(1, -1), 'ipv6')
+    : loopback.check(hostname);
+}
 
 function traceUrl() {
   const specific = process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT;
@@ -83,7 +102,11 @@ class SimpleTracedProvider {
   constructor() {
     // Leave Promptfoo's global OpenTelemetry setup intact.
     this.context = new AsyncLocalStorageContextManager().enable();
-    this.exporter = new OTLPTraceExporter({ url: traceUrl() });
+    const url = traceUrl();
+    this.exporter = new OTLPTraceExporter({
+      url,
+      httpAgentOptions: isLoopbackHttp(url) ? { keepAlive: true, proxyEnv: {} } : undefined,
+    });
     this.tracerProvider = new TracerProvider({
       resource: resourceFromAttributes({
         [ATTR_SERVICE_NAME]: 'simple-traced-provider',

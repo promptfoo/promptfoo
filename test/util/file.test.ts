@@ -402,7 +402,9 @@ describe('maybeLoadResponseFormatFromExternalFile', () => {
 
 it('reads JSON output and rejects unsupported output formats', () => {
   expect(readOutput(write('result.json', '{"evalId":"eval-1"}'))).toEqual({ evalId: 'eval-1' });
-  expect(readOutput(write('mixed.JsOn', '{"evalId":"eval-1"}'))).toEqual({ evalId: 'eval-1' });
+  expect(readOutput(write('mixed.JsOn', '\uFEFF{"evalId":"eval-1"}'))).toEqual({
+    evalId: 'eval-1',
+  });
   expect(() => readOutput(write('result.csv', '{}'))).toThrow(
     'Unsupported output file format: csv',
   );
@@ -413,6 +415,18 @@ it('loads callable filters under the configured names and skips unmatched patter
   const filters = await readFilters({ shout: 'upper*.cjs', missing: 'missing.js' }, base);
   expect(filters.shout('hello')).toBe('HELLO');
   expect(filters).not.toHaveProperty('missing');
+});
+
+it('preserves the last filter export for wildcard and literal brace patterns', async () => {
+  write('filters/alpha.cjs', 'module.exports = () => "alpha";');
+  write('filters/omega.cjs', 'module.exports = () => "omega";');
+  const first = fs.readdirSync(path.join(base, 'filters'), { withFileTypes: true })[0].name;
+  const filters = await readFilters(
+    { wildcard: 'filters/*.cjs', explicit: 'filters/{alpha,omega}.cjs' },
+    base,
+  );
+  expect(filters.wildcard('hello')).toBe(path.parse(first).name);
+  expect(filters.explicit('hello')).toBe('omega');
 });
 
 it('propagates errors importing a matched filter', async () => {
