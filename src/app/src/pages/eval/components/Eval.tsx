@@ -143,11 +143,13 @@ export default function Eval({ fetchId }: EvalOptions) {
       });
       const query = useTableStore.getState().activeEvalQuery;
       const data = await pending;
-      // Only the active foreground request can change the page or show a 404.
-      if (isBackgroundUpdate || useTableStore.getState().activeEvalQuery !== query) {
+      if (useTableStore.getState().activeEvalQuery !== query) {
         return false;
       }
-      setFailed(!data);
+      // A refresh may recover a failed load, but cannot hide a valid table on failure.
+      if (data || !isBackgroundUpdate) {
+        setFailed(!data);
+      }
       return Boolean(data);
     },
     [fetchEvalData, setEvalId, filterMode],

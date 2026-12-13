@@ -516,7 +516,7 @@ export const useTableStore = create<TableState>()(
         filters = [],
       } = options;
 
-      const query: EvalTableQuery = {
+      let query: EvalTableQuery = {
         evalId: id,
         options: { pageIndex, pageSize, filterMode, searchText, filters },
       };
@@ -532,6 +532,8 @@ export const useTableStore = create<TableState>()(
         if (get().activeEvalQuery !== pendingForeground.query) {
           return null;
         }
+        // This refresh follows the same query. Let the page observe its foreground result.
+        query = pendingForeground.query;
       }
 
       let request: ForegroundEvalRequest | null = null;

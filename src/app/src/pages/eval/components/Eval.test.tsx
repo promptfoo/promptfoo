@@ -157,6 +157,38 @@ it('uses the last requested evaluation when both responses arrive after navigati
   expectResults('next', 'Destination');
 });
 
+it('restores the search for each evaluation on navigation and Back', async () => {
+  await visit('/eval/first?search=weather');
+  await go('/eval/next?search=rain');
+  expect(screen.getByDisplayValue('rain')).toBeVisible();
+  expect(table.mock.lastCall![1].searchParams.get('search')).toBe('rain');
+  await act(() => router.navigate(-1));
+  expect(screen.getByDisplayValue('weather')).toBeVisible();
+  expect(table.mock.lastCall![1].searchParams.get('search')).toBe('weather');
+});
+
+it.each([true, false])('settles a 404 with a queued refresh (refresh fails: %s)', async (fails) => {
+  const first = deferred<Response>();
+  table.mockReturnValueOnce(first.promise);
+  if (fails) {
+    table.mockResolvedValueOnce(Response.json({}, { status: 404 }));
+  }
+  await visit();
+  let pending!: Promise<void>;
+  await act(async () => {
+    pending = update({ evalId: 'first' });
+  });
+  await act(async () => {
+    first.resolve(Response.json({}, { status: 404 }));
+    await pending;
+  });
+  if (fails) {
+    expect(screen.getByText('404 Eval not found')).toBeVisible();
+  } else {
+    expectResults('first');
+  }
+});
+
 it('ignores a stale 404 after navigating to another evaluation', async () => {
   const first = deferred<Response>();
   table.mockReturnValueOnce(first.promise);
