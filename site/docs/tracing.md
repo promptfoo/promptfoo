@@ -7,6 +7,8 @@ description: Implement OpenTelemetry tracing in your LLM evaluations to monitor 
 
 Promptfoo uses OpenTelemetry (OTLP) traces to show what your application did behind each response and bring that information into your evals.
 
+For a runnable example that checks tool use, execution order, and latency, see [Trace-Based Agent Evals](/docs/guides/trace-based-agent-evals).
+
 Use traces to check tool calls and execution paths, give graders more context, guide red-team attacks, and explore the full timeline alongside your results.
 
 ![traces in promptfoo](/img/docs/trace.png)
@@ -32,7 +34,6 @@ Tracing provides visibility into:
 - **Trace-informed grading and attacks**: Give graders and red-team strategies more context
 - **Web UI visualization**: View traces directly in the Promptfoo interface
 - **Automatic correlation**: Traces are linked to specific test cases and evaluations
-- **Flexible forwarding**: Send traces to Jaeger, Tempo, or any OTLP-compatible backend
 - **Existing tracing services**: Pull traces from the service your application already uses
 
 ## Built-in Provider Instrumentation
@@ -424,20 +425,7 @@ export OTEL_EXPORTER_OTLP_HEADERS="api-key=your-key"
 
 ### Forwarding to External Collectors
 
-Forward traces to external observability platforms:
-
-```yaml
-tracing:
-  enabled: true
-  otlp:
-    http:
-      enabled: true
-  forwarding:
-    enabled: true
-    endpoint: 'http://jaeger:4318' # or Tempo, Honeycomb, etc.
-    headers:
-      'api-key': '{{ env.OBSERVABILITY_API_KEY }}'
-```
+Promptfoo's built-in receiver stores incoming spans for evals. It does not forward those spans to other backends. To send the same spans to Promptfoo and a service such as Jaeger or Tempo, configure a second exporter in your application or use an OpenTelemetry Collector with both destinations.
 
 ### Pulling Traces From Another Service
 
@@ -612,6 +600,8 @@ This is useful for inspecting the full request/response bodies (`promptfoo.reque
 Trace reads redact credential-like attribute keys such as authorization headers, cookies, API keys, tokens, secrets, and passwords before displaying or exporting spans. GenAI token counters such as `gen_ai.usage.input_tokens` and application token counters such as `llm.usage.prompt_tokens` and `llm.usage.completion_tokens` remain visible. Avoid placing secrets in custom span attributes because raw attributes may still be retained in the local trace store for internal evaluation workflows.
 
 Evaluation result exports and sharing also apply the eval's saved `PROMPTFOO_STRIP_*` settings to trace metadata, test variables, and Promptfoo request/response bodies. These settings do not change locally stored spans.
+
+With `--no-write` or `commandLineOptions.write: false`, Promptfoo keeps local traces in memory for assertions and exports. It skips SQLite trace storage and retention cleanup. Explicitly configured external OpenTelemetry exporters still receive spans.
 
 ### Exporting Traces
 
@@ -850,6 +840,8 @@ async function compareModels(prompt, context) {
 
 During [red team tests](/docs/red-team/), attack strategies can use application traces to adapt their next attempt based on observed model calls, tool executions, guardrails, and errors.
 
+The [guardrails assertion](/docs/configuration/expected-outputs/guardrails) reads the provider response. Trace spans cannot supply a missing required guardrail verdict.
+
 This creates a feedback loop where:
 
 1. Attack strategy sends a prompt to your application
@@ -972,6 +964,6 @@ For more details on red team testing with tracing, see [How to Red Team LLM Agen
 - Explore the [OpenTelemetry tracing example (JavaScript)](https://github.com/promptfoo/promptfoo/tree/main/examples/integration-opentelemetry/javascript)
 - Explore the [OpenTelemetry tracing example (Python)](https://github.com/promptfoo/promptfoo/tree/main/examples/integration-opentelemetry/python) - uses protobuf format
 - Try the [red team tracing example](https://github.com/promptfoo/promptfoo/tree/main/examples/redteam-tracing-example)
-- Set up forwarding to your observability platform
+- Configure an additional exporter for your observability platform
 - Add custom instrumentation for your use case
 - Use traces to optimize provider performance
