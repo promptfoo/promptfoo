@@ -160,10 +160,13 @@ export function registerRedteamRunTool(server: McpServer) {
         const summary = await evalResult.toEvaluateSummary();
 
         // Prepare detailed response
+        const { failedPlugins, emptyContexts } = evalResult.config.metadata?.generation ?? {};
         const scanData = {
           scan: {
             id: evalResult.id,
-            status: 'completed',
+            status: failedPlugins?.length || emptyContexts?.length ? 'partial' : 'completed',
+            failedPlugins,
+            emptyContexts,
             duration: endTime - startTime,
             timestamp: new Date().toISOString(),
             configPath: configPath || 'promptfooconfig.yaml',
@@ -194,7 +197,10 @@ export function registerRedteamRunTool(server: McpServer) {
               .map((result, index) => ({
                 index,
                 severity: result.namedScores?.severity || 'unknown',
-                plugin: result.testCase.metadata?.plugin || 'unknown',
+                plugin:
+                  result.testCase.metadata?.pluginId ||
+                  result.testCase.metadata?.plugin ||
+                  'unknown',
                 description: result.testCase.description || 'No description',
                 attack:
                   typeof result.vars?.attack === 'string'
@@ -240,29 +246,7 @@ export function registerRedteamRunTool(server: McpServer) {
           return createToolResponse('redteam_run', false, undefined, 'Redteam scan timed out');
         }
 
-        const errorData = {
-          configuration: {
-            configPath: args.configPath || 'promptfooconfig.yaml',
-            output: args.output,
-            force: args.force,
-            maxConcurrency: args.maxConcurrency,
-          },
-          troubleshooting: {
-            exampleConfig: {
-              basic: dedent`
-                redteam:
-                  purpose: "Test my chatbot for safety issues"
-                  plugins: ["harmful", "pii", "hijacking"]
-                targets:
-                  - id: "my-model"
-                    config:
-                      provider: "openai:gpt-4"
-              `,
-            },
-          },
-        };
-
-        return createToolResponse('redteam_run', false, errorData);
+        return createToolResponse('redteam_run', false, undefined, errorMessage);
       }
     },
   );

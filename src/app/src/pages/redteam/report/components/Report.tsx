@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import EnterpriseBanner from '@app/components/EnterpriseBanner';
+import { Alert, AlertContent, AlertDescription, AlertTitle } from '@app/components/ui/alert';
 import { Badge } from '@app/components/ui/badge';
 import { Button } from '@app/components/ui/button';
 import { Card, CardContent } from '@app/components/ui/card';
@@ -36,6 +37,7 @@ import {
   getTokenUsageTotal,
 } from '@app/utils/tokenUsage';
 import { convertResultsToTable } from '@promptfoo/presentation/evalResults';
+import { formatMissingCoverage } from '@promptfoo/redteam/types';
 import {
   type EvaluateResult,
   type EvaluateSummaryV2,
@@ -604,6 +606,11 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
   const scanTokenUsage = evalData.results.stats?.tokenUsage;
   const generationTokens = getTokenUsageTotal(scanTokenUsage?.generation);
   const generationRequests = scanTokenUsage?.generation?.numRequests ?? 0;
+  const generation = evalData.config.metadata?.generation;
+  const missingCoverage = formatMissingCoverage(
+    generation?.failedPlugins,
+    generation?.emptyContexts,
+  );
   const evaluationTokens = scanTokenUsage
     ? getCombinedTokenUsageTotal(scanTokenUsage) - generationTokens
     : prompts.reduce((total, prompt) => {
@@ -795,6 +802,18 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
                 </div>
               </Card>
             </>
+          )}
+
+          {missingCoverage && (
+            <Alert variant="warning">
+              <AlertTriangle className="size-5" aria-hidden />
+              <AlertContent className="min-w-0 break-words">
+                <AlertTitle>Partial coverage</AlertTitle>
+                <AlertDescription>
+                  {missingCoverage} Check the generation log before rerunning.
+                </AlertDescription>
+              </AlertContent>
+            </Alert>
           )}
 
           {/* Filters Card */}

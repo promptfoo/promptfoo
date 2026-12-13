@@ -6,7 +6,9 @@ import { redteamProviderManager } from '../../../src/redteam/providers/shared';
 import { getRemoteGenerationUrl, neverGenerateRemote } from '../../../src/redteam/remoteGeneration';
 import { doRedteamRun } from '../../../src/redteam/shared';
 import { Strategies } from '../../../src/redteam/strategies';
+import { PartialGenerationError } from '../../../src/redteam/types';
 import { createApp } from '../../../src/server/server';
+import { ConfigResolutionError } from '../../../src/util/config/load';
 import { fetchWithProxy, fetchWithRetries } from '../../../src/util/fetch';
 import { createEvaluateSummaryV2 } from '../../factories/eval';
 import { setupTestServer } from '../../util/testServer';
@@ -55,14 +57,38 @@ describe('test previews', () => {
     'skips %s only for nonempty multi-input configuration',
     async (id) => {
       const action = mockPlugin(id);
-      await preview(id, { inputs }).expect(200, { testCases: [], count: 0 });
+      const { body } = await preview(id, { inputs }).expect(400);
+      expect(body.error).toContain(id);
+      expect(body.error).toContain('use a single input');
       expect(action).not.toHaveBeenCalled();
+      expect(select).not.toHaveBeenCalled();
       for (const config of [{}, { inputs: {} }]) {
         const res = await preview(id, config).expect(200);
         expect(res.body).toMatchObject({ prompt: 'generated', metadata: { category: 'example' } });
       }
     },
   );
+
+  it.each([
+    ['harmbench', 'dataset access'],
+    ['contracts', 'generation provider'],
+  ])('explains an empty %s preview without exposing provider settings', async (id, hint) => {
+    mockPlugin(id).mockResolvedValue([]);
+    const result = await preview(id, {}, { count: 5 }).expect(500);
+    expect(result.body.error).toContain(id);
+    expect(result.body.error).toContain(hint);
+    expect(result.body.error).not.toContain(provider.apiKey);
+  });
+
+  it('does not present the original plugin test as a successful strategy preview', async () => {
+    mockPlugin('contracts');
+    vi.spyOn(Strategies.find((s) => s.id === 'math-prompt')!, 'action').mockResolvedValue([]);
+    const { body } = await preview('contracts', {}, { strategy: { id: 'math-prompt' } }).expect(
+      500,
+    );
+    expect(body.error).toMatch(/math-prompt.*no tests.*contracts.*strategy settings/);
+    expect(body).not.toHaveProperty('prompt');
+  });
 
   it.each(['special-token-injection', 'system-prompt-override', 'harmful:hate'])(
     'previews %s with multiple inputs',
@@ -301,7 +327,37 @@ describe('background runs', () => {
     await vi.waitFor(async () =>
       expect(await job(id)).toMatchObject({
         status: 'error',
-        logs: expect.arrayContaining(['working', 'Error: run failed']),
+        logs: ['working', 'The scan failed. Check the server logs for details.'],
+      }),
+    );
+    await status(null);
+  });
+
+  it.each([
+    new PartialGenerationError([{ pluginId: 'harmbench', requested: 5 }]),
+    new ConfigResolutionError('No final tests were generated. Enable Basic.'),
+  ])('reports $name once in the run log without a stack trace', async (error) => {
+    run.mockImplementation(async ({ logCallback }) => {
+      logCallback?.('Generating tests');
+      throw error;
+    });
+    const id = await start();
+    await vi.waitFor(async () =>
+      expect(await job(id)).toMatchObject({
+        status: 'error',
+        logs: ['Generating tests', error.message],
+      }),
+    );
+    await status(null);
+  });
+
+  it('marks a run without a result as failed', async () => {
+    run.mockResolvedValue(undefined);
+    const id = await start();
+    await vi.waitFor(async () =>
+      expect(await job(id)).toMatchObject({
+        status: 'error',
+        logs: [expect.stringContaining('no results')],
       }),
     );
     await status(null);

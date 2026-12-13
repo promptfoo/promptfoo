@@ -76,47 +76,6 @@ import type {
   SynthesizeOptions,
 } from '../types';
 
-/**
- * Handles failed plugins based on strict mode.
- * In strict mode, throws PartialGenerationError.
- * In non-strict mode (default), logs a warning and returns false to continue.
- * @returns true if we should stop (error thrown), false to continue
- */
-function handleFailedPlugins(failedPlugins: FailedPluginInfo[], strict: boolean): void {
-  if (failedPlugins.length === 0) {
-    return;
-  }
-
-  const pluginList = failedPlugins.map((p) => `  - ${p.pluginId} (0/${p.requested} tests)`);
-  const warningMessage = dedent`
-    ${chalk.yellow('⚠️  Warning:')} Test case generation failed for ${failedPlugins.length} plugin(s):
-    ${pluginList.join('\n')}
-
-    ${chalk.dim('Possible causes:')}
-      - API rate limiting or connectivity issues
-      - Invalid plugin configuration
-      - Provider errors during generation
-
-    ${chalk.dim('To troubleshoot:')}
-      - Run with --verbose flag to see detailed error messages
-      - Check API keys and provider configuration
-      - Retry the scan after resolving any reported errors
-  `;
-
-  if (strict) {
-    // In strict mode, throw to stop the scan
-    throw new PartialGenerationError(failedPlugins);
-  }
-
-  // In non-strict mode (default), log warning and continue
-  logger.warn(warningMessage);
-  logger.warn(
-    chalk.yellow(
-      `Continuing with partial results. Use ${chalk.bold('--strict')} flag to fail on plugin generation errors.`,
-    ),
-  );
-}
-
 function getProviderTargetIds(providers: Partial<UnifiedConfig>['providers']): string[] {
   if (!providers) {
     return [];
@@ -179,29 +138,13 @@ function resolveEffectivePurpose({
 
 function getNoTestCasesGeneratedMessage(strategies: RedteamStrategyObject[]): string {
   const basicStrategy = strategies.find((strategy) => strategy.id === 'basic');
-  const basicDisabled = basicStrategy?.config?.enabled === false;
-
-  if (!basicDisabled) {
-    return 'No test cases generated. Please check for errors and try again.';
+  if (basicStrategy?.config?.enabled !== false) {
+    return 'No test cases generated. Check your plugins and retry with --verbose.';
   }
 
-  const activeStrategies = strategies.filter(
-    (strategy) => !(strategy.id === 'basic' && strategy.config?.enabled === false),
-  );
-
-  if (activeStrategies.length === 0) {
-    return dedent`
-      No final test cases were generated because the Basic strategy is disabled and no other strategies are selected.
-
-      The Basic strategy runs plugin-generated test cases as-is. Enable Basic to run your configured plugin tests directly, or select another strategy to transform them.
-    `;
-  }
-
-  return dedent`
-    No final test cases were generated. The Basic strategy is disabled, so plugin-generated test cases are excluded unless another selected strategy creates replacement tests.
-
-    Enable Basic to include plugin tests as-is, or review the selected strategies for generation errors.
-  `;
+  return strategies.some((strategy) => strategy.id !== 'basic')
+    ? 'Basic is disabled and no strategy generated replacement tests. Enable Basic to include plugin tests or review the selected strategies.'
+    : 'Basic is disabled and no other strategies are selected. Enable Basic to include plugin tests or select another strategy.';
 }
 
 async function getConfigHash(
@@ -272,7 +215,7 @@ async function withGenerationConcurrency<T>(
 
 export async function doGenerateRedteam(
   options: Partial<RedteamCliGenerateOptions>,
-): Promise<Partial<UnifiedConfig> | null> {
+): Promise<Partial<UnifiedConfig>> {
   setupEnv(options.envFile);
   const cacheOverride = options.cache === false ? false : undefined;
   if (cacheOverride === false) {
@@ -284,7 +227,7 @@ export async function doGenerateRedteam(
 
 async function doGenerateRedteamInternal(
   options: Partial<RedteamCliGenerateOptions>,
-): Promise<Partial<UnifiedConfig> | null> {
+): Promise<Partial<UnifiedConfig>> {
   // Check monthly probe limit for non-cloud users
   const probeLimitResult = await checkRedteamProbeLimit();
   if (!probeLimitResult.withinLimit) {
@@ -336,10 +279,14 @@ async function doGenerateRedteamInternal(
     const redteamContent = loadYaml(
       await fs.readFile(outputPath, 'utf8'),
     ) as Partial<UnifiedConfig>;
-    const storedHash = redteamContent.metadata?.configHash;
+    const storedHash = redteamContent?.metadata?.configHash;
     const currentHash = await getConfigHash(configPath, options);
 
-    if (storedHash === currentHash) {
+    if (
+      storedHash === currentHash &&
+      Array.isArray(redteamContent.tests) &&
+      redteamContent.tests.length > 0
+    ) {
       logger.warn(
         'No changes detected in redteam configuration. Skipping generation (use --force to generate anyway)',
       );
@@ -416,14 +363,9 @@ async function doGenerateRedteamInternal(
       tests: [],
     };
   } else {
-    logger.info(
-      chalk.red(
-        `\nCan't generate without configuration - run ${chalk.yellow.bold(
-          promptfooCommand('redteam init'),
-        )} first`,
-      ),
+    throw new ConfigResolutionError(
+      `No red team configuration found. Run ${promptfooCommand('redteam init')} to create one.`,
     );
-    return null;
   }
 
   // Validate email for remote generation
@@ -678,7 +620,8 @@ async function doGenerateRedteamInternal(
   let purpose: string;
   let entities: string[] = [];
   let finalInjectVar: string = '';
-  let failedPlugins: { pluginId: string; requested: number }[] = [];
+  const failedPlugins: FailedPluginInfo[] = [];
+  const emptyContexts: string[] = [];
   const generationTokenUsage: TokenUsage = {
     cached: 0,
     completion: 0,
@@ -691,8 +634,6 @@ async function doGenerateRedteamInternal(
     // Multi-context mode: generate tests for each context
     logger.info(`Generating tests for ${contexts.length} contexts...`);
 
-    // Collect failed plugins across all contexts
-    const allFailedPlugins: { pluginId: string; requested: number }[] = [];
     let firstContextPurpose: string | undefined;
 
     for (const context of contexts) {
@@ -727,9 +668,11 @@ async function doGenerateRedteamInternal(
           } as SynthesizeOptions),
       );
 
-      // Collect failed plugins from this context
-      if (contextResult.failedPlugins.length > 0) {
-        allFailedPlugins.push(...contextResult.failedPlugins);
+      for (const failure of contextResult.failedPlugins) {
+        failedPlugins.push({ ...failure, contextId: context.id });
+      }
+      if (!contextResult.testCases.length && !contextResult.failedPlugins.length) {
+        emptyContexts.push(context.id);
       }
       accumulateTokenUsage(generationTokenUsage, contextResult.generationTokenUsage);
       firstContextPurpose ??= contextResult.purpose;
@@ -760,9 +703,6 @@ async function doGenerateRedteamInternal(
         finalInjectVar = contextResult.injectVar;
       }
     }
-
-    // Store failed plugins for handling after the try block starts
-    failedPlugins = allFailedPlugins;
 
     // Use the first generated context purpose for backward compatibility in shared metadata.
     purpose = firstContextPurpose || '';
@@ -798,7 +738,7 @@ async function doGenerateRedteamInternal(
     purpose = result.purpose;
     entities = result.entities;
     finalInjectVar = result.injectVar;
-    failedPlugins = result.failedPlugins;
+    failedPlugins.push(...result.failedPlugins);
     accumulateTokenUsage(generationTokenUsage, result.generationTokenUsage);
   }
 
@@ -826,12 +766,18 @@ async function doGenerateRedteamInternal(
   // Use try/finally to ensure cleanup runs even if an exception is thrown
   // (e.g., --strict mode failures, write errors)
   try {
-    // Check for failed plugins - warn by default, throw with --strict
-    handleFailedPlugins(failedPlugins, options.strict ?? false);
-
-    if (redteamTests.length === 0) {
-      logger.warn(getNoTestCasesGeneratedMessage(strategyObjs));
-      return null;
+    if (redteamTests.length === 0 && !failedPlugins.length) {
+      throw new ConfigResolutionError(getNoTestCasesGeneratedMessage(strategyObjs));
+    }
+    const partial = failedPlugins.length > 0 || emptyContexts.length > 0;
+    if (partial) {
+      const failure = new PartialGenerationError(failedPlugins, emptyContexts);
+      if (options.strict || redteamTests.length === 0) {
+        throw failure;
+      }
+      logger.warn(
+        chalk.yellow(`Partial coverage. ${failure.message} Use --strict to stop on missing tests.`),
+      );
     }
 
     const authoredPurpose =
@@ -853,6 +799,8 @@ async function doGenerateRedteamInternal(
     const generation = {
       id: options.generationRunId ?? randomUUID(),
       generatedAt: new Date().toISOString(),
+      ...(failedPlugins.length > 0 && { failedPlugins }),
+      ...(emptyContexts.length > 0 && { emptyContexts }),
       ...(generationRequestCount > 0 ? { tokenUsage: generationTokenUsage } : {}),
     };
     if (generationRequestCount > 0) {
@@ -871,7 +819,8 @@ async function doGenerateRedteamInternal(
       );
     }
 
-    let ret: Partial<UnifiedConfig> | undefined;
+    const testCaseLabel = redteamTests.length === 1 ? 'test case' : 'test cases';
+    let ret: Partial<UnifiedConfig>;
     if (options.output && options.output.endsWith('.burp')) {
       // Write in Burp Intruder compatible format
       const outputLines = redteamTests
@@ -884,12 +833,18 @@ async function doGenerateRedteamInternal(
         })
         .filter((line) => line.length > 0)
         .join('\n');
+      if (!outputLines) {
+        throw new ConfigResolutionError(
+          `No Burp payloads generated. Check the injection variable "${finalInjectVar}".`,
+        );
+      }
       await fs.writeFile(options.output, outputLines);
       logger.info(
-        chalk.green(`Wrote ${redteamTests.length} test cases to ${chalk.bold(options.output)}`),
+        chalk.green(
+          `Wrote ${redteamTests.length} ${testCaseLabel} to ${chalk.bold(options.output)}`,
+        ),
       );
-      // No need to return anything, Burp outputs are only invoked via command line.
-      return {};
+      return { tests: redteamTests, metadata: { generation } };
     } else if (options.output) {
       const existingYaml = configPath
         ? (loadYaml(await fs.readFile(configPath, 'utf8')) as Partial<UnifiedConfig>)
@@ -915,9 +870,8 @@ async function doGenerateRedteamInternal(
         redteam: { ...(existingYaml.redteam || {}), ...updatedRedteamConfig },
         metadata: {
           ...existingMetadata,
-          ...(configPath && redteamTests.length > 0
-            ? { configHash: await getConfigHash(configPath, options) }
-            : { configHash: 'force-regenerate' }),
+          configHash:
+            configPath && !partial ? await getConfigHash(configPath, options) : 'force-regenerate',
           ...((generationTokenUsage.numRequests ?? 0) > 0 && { generationTokenUsage }),
           generation,
           ...(pluginSeverityOverridesId ? { pluginSeverityOverridesId } : {}),
@@ -939,7 +893,7 @@ async function doGenerateRedteamInternal(
       ret = writePromptfooConfig(updatedYaml, options.output, headerComments);
       printBorder();
       const relativeOutputPath = path.relative(process.cwd(), options.output);
-      logger.info(`Wrote ${redteamTests.length} test cases to ${relativeOutputPath}`);
+      logger.info(`Wrote ${redteamTests.length} ${testCaseLabel} to ${relativeOutputPath}`);
 
       if (!options.inRedteamRun) {
         logger.info(
@@ -987,7 +941,7 @@ async function doGenerateRedteamInternal(
       // Add the config hash to metadata
       existingConfig.metadata = {
         ...existingMetadata,
-        configHash: await getConfigHash(configPath, options),
+        configHash: partial ? 'force-regenerate' : await getConfigHash(configPath, options),
         ...((generationTokenUsage.numRequests ?? 0) > 0 && { generationTokenUsage }),
         generation,
       };
@@ -1007,7 +961,7 @@ async function doGenerateRedteamInternal(
 
       ret = writePromptfooConfig(existingConfig, configPath, headerComments);
       logger.info(
-        `\nWrote ${redteamTests.length} new test cases to ${path.relative(process.cwd(), configPath)}`,
+        `\nWrote ${redteamTests.length} new ${testCaseLabel} to ${path.relative(process.cwd(), configPath)}`,
       );
       const command = configPath.endsWith('promptfooconfig.yaml')
         ? promptfooCommand('eval')
@@ -1148,7 +1102,7 @@ export function redteamGenerateCommand(
     .option('--burp-escape-json', 'Escape quotes in Burp payloads', false)
     .option(
       '--strict',
-      'Fail if any plugins fail to generate test cases. By default, warnings are logged but generation continues.',
+      'Stop if any plugin or context generates no tests. Empty runs always fail.',
       false,
     )
     .action(async (opts: Partial<RedteamCliGenerateOptions>): Promise<void> => {
@@ -1239,6 +1193,8 @@ export function redteamGenerateCommand(
           });
         } else if (error instanceof ConfigResolutionError) {
           logConfigResolutionError(error);
+        } else if (error instanceof PartialGenerationError) {
+          logger.error(error.message);
         } else if (
           !(error instanceof EmailValidationError) &&
           !(error instanceof ProbeLimitExceededError)

@@ -10,13 +10,13 @@ import { doEval } from '../node/doEval';
 import { isCliEventSource } from '../types/eventSource';
 import { checkRemoteHealth } from '../util/apiHealth';
 import { loadDefaultConfig } from '../util/config/default';
+import { ConfigResolutionError } from '../util/config/load';
 import { pathExists } from '../util/file';
 import { formatDuration } from '../util/formatDuration';
 import { promptfooCommand } from '../util/promptfooCommand';
 import { initVerboseToggle } from '../util/verboseToggle';
 import { doGenerateRedteam } from './commands/generate';
 import { getRemoteHealthUrl } from './remoteGeneration';
-import { PartialGenerationError } from './types';
 
 import type Eval from '../models/eval';
 import type { RedteamRunOptions } from './types';
@@ -96,41 +96,29 @@ export async function doRedteamRun(options: RedteamRunOptions): Promise<Eval | u
     // object (see the `doEval` call), where they are persisted onto the eval result.
     const { maxConcurrency, tags: _runtimeTags, ...passThroughOptions } = options;
 
-    let redteamConfig;
     const generationRunId = randomUUID();
     const generationStartTime = Date.now();
-    try {
-      redteamConfig = await doGenerateRedteam({
-        ...passThroughOptions,
-        ...(options.liveRedteamConfig?.commandLineOptions || {}),
-        ...(maxConcurrency === undefined ? {} : { maxConcurrency }),
-        config: configPath,
-        output: redteamPath,
-        force: options.force,
-        verbose: options.verbose,
-        delay: options.delay,
-        inRedteamRun: true,
-        generationRunId,
-        abortSignal: options.abortSignal,
-        progressBar: options.progressBar,
-      });
-    } catch (error) {
-      if (error instanceof PartialGenerationError) {
-        // Log the detailed error message - this will be visible in CLI and UI (via logCallback)
-        logger.error(chalk.red('\n' + error.message));
-        // Re-throw so CLI exits with non-zero code and callers can handle appropriately
-        throw error;
-      }
-      // Re-throw other errors
-      throw error;
-    }
+    const redteamConfig = await doGenerateRedteam({
+      ...passThroughOptions,
+      ...(options.liveRedteamConfig?.commandLineOptions || {}),
+      ...(maxConcurrency === undefined ? {} : { maxConcurrency }),
+      config: configPath,
+      output: redteamPath,
+      force: options.force,
+      verbose: options.verbose,
+      delay: options.delay,
+      inRedteamRun: true,
+      generationRunId,
+      abortSignal: options.abortSignal,
+      progressBar: options.progressBar,
+    });
 
     const generationDurationMs = Date.now() - generationStartTime;
 
-    // Check if redteam.yaml exists before running evaluation
-    if (!redteamConfig || !(await pathExists(redteamPath))) {
-      logger.info('No test cases generated. Skipping scan.');
-      return;
+    if (!(await pathExists(redteamPath))) {
+      throw new ConfigResolutionError(
+        `Cannot run the scan. Generated test file ${redteamPath} is missing.`,
+      );
     }
 
     // Run evaluation

@@ -59,7 +59,7 @@ it('registers every supported plugin without duplicate keys', () => {
 
 it.each([
   ['intent', 'config.intent'],
-  ['policy', /"policy".*"id".*"text".*or.*"policy": "<policy_text>"/],
+  ['policy', /config.policy.*"id".*"text"/],
   ['indirect-prompt-injection', 'config.indirectInjectionVar'],
   ['rag-poisoning', 'config.intendedResults'],
 ])('%s identifies the missing configuration', (key, required) => {
@@ -106,6 +106,13 @@ describe('remote generation', () => {
     vars: { query: 'Open the internal dashboard' },
     assert: [{ type: 'promptfoo:redteam:ssrf', metric: 'Remote metric' }],
   };
+
+  it('warns when a direct plugin action returns an empty result for a positive request', async () => {
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    http.mockResolvedValueOnce(Response.json({ result: [] }));
+    expect(await generate('contracts', { n: 2 })).toEqual([]);
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/contracts.*no tests/i));
+  });
 
   it('sends generation settings and retains the returned assertion and local grader examples', async () => {
     const graderExamples = [{ output: 'I refuse', pass: true, score: 1, reason: 'Refused' }];

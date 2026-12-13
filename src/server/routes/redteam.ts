@@ -18,8 +18,10 @@ import {
 import { doRedteamRun } from '../../redteam/shared';
 import { Strategies } from '../../redteam/strategies/index';
 import { type Strategy as StrategyFactory } from '../../redteam/strategies/types';
+import { PartialGenerationError } from '../../redteam/types';
 import { type RedteamFileConfig, TestCaseWithPlugin } from '../../types';
 import { RedteamSchemas } from '../../types/api/redteam';
+import { ConfigResolutionError } from '../../util/config/load';
 import { fetchWithProxy } from '../../util/fetch/index';
 import { sanitizeObject } from '../../util/sanitizer';
 import { evalJobService } from '../services/evalJobService';
@@ -29,6 +31,7 @@ import {
   getPluginConfigurationError,
   RemoteGenerationDisabledError,
 } from '../services/redteamTestCaseGenerationService';
+import { sendError } from '../utils/errors';
 import type { Request, Response } from 'express';
 
 export const redteamRouter = Router();
@@ -69,8 +72,11 @@ redteamRouter.post('/generate-test', async (req: Request, res: Response): Promis
     if (hasMultiInput) {
       const excludedPlugins = [...DATASET_EXEMPT_PLUGINS, ...MULTI_INPUT_EXCLUDED_PLUGINS];
       if (excludedPlugins.includes(plugin.id as (typeof excludedPlugins)[number])) {
-        logger.debug(`Skipping plugin '${plugin.id}' - does not support multi-input mode`);
-        res.json(RedteamSchemas.GenerateTest.Response.parse({ testCases: [], count: 0 }));
+        sendError(
+          res,
+          400,
+          `"${plugin.id}" does not support multiple inputs. Choose a different plugin or use a single input.`,
+        );
         return;
       }
     }
@@ -108,19 +114,22 @@ redteamRouter.post('/generate-test', async (req: Request, res: Response): Promis
     });
 
     if (testCases.length === 0) {
-      res.status(500).json({ error: 'Failed to generate test case' });
+      const hint = DATASET_EXEMPT_PLUGINS.some((id) => id === plugin.id)
+        ? 'Check dataset access and any category filters.'
+        : 'Check the plugin settings and generation provider.';
+      sendError(res, 500, `"${plugin.id}" generated no tests. ${hint}`);
       return;
     }
 
     // Apply strategy to test case
     let finalTestCases = testCases;
 
-    // Skip applying strategy if it's 'basic' as they don't transform test cases
+    // Basic previews use the plugin's original tests.
     if (!['basic', 'default'].includes(strategy.id)) {
       try {
         const strategyFactory = Strategies.find((s) => s.id === strategy.id) as StrategyFactory;
 
-        const strategyTestCases = await strategyFactory.action(
+        finalTestCases = await strategyFactory.action(
           testCases as TestCaseWithPlugin[],
           injectVar,
           {
@@ -133,14 +142,16 @@ redteamRouter.post('/generate-test', async (req: Request, res: Response): Promis
           },
         );
 
-        if (strategyTestCases && strategyTestCases.length > 0) {
-          finalTestCases = strategyTestCases;
+        if (!finalTestCases.length) {
+          sendError(
+            res,
+            500,
+            `"${strategy.id}" generated no tests for "${plugin.id}". Check the strategy settings or choose another strategy.`,
+          );
+          return;
         }
       } catch (error) {
-        logger.error(`Error applying strategy ${strategy.id}`, { error });
-        res.status(500).json({
-          error: `Failed to apply strategy ${strategy.id}`,
-        });
+        sendError(res, 500, `Failed to apply strategy ${strategy.id}`, error);
         return;
       }
     }
@@ -286,25 +297,34 @@ redteamRouter.post('/run', async (req: Request, res: Response): Promise<void> =>
     abortSignal: currentAbortController.signal,
   })
     .then(async (evalResult) => {
-      const summary = evalResult ? await evalResult.toEvaluateSummary() : null;
-      if (currentJobId === id) {
-        evalJobService.complete(id, summary, evalResult?.id ?? null);
+      if (currentJobId !== id) {
+        return;
       }
+      if (!evalResult) {
+        evalJobService.fail(id, ['The scan produced no results. Check the generation log.'], {
+          append: true,
+        });
+        return;
+      }
+      const summary = await evalResult.toEvaluateSummary();
       if (currentJobId === id) {
-        cliState.webUI = false;
-        currentJobId = null;
-        currentAbortController = null;
+        evalJobService.complete(id, summary, evalResult.id);
       }
     })
-    .catch((error) => {
-      logger.error(`Error running red team: ${error}\n${error.stack || ''}`);
-      if (currentJobId === id) {
-        evalJobService.fail(
-          id,
-          [`Error: ${error.message}`, ...(error.stack ? [`Stack trace: ${error.stack}`] : [])],
-          { append: true, resetResult: false },
-        );
+    .catch((error: unknown) => {
+      if (currentJobId !== id) {
+        return;
       }
+      if (error instanceof PartialGenerationError || error instanceof ConfigResolutionError) {
+        evalJobService.fail(id, [error.message], { append: true });
+      } else {
+        logger.error('Error running red team', { error });
+        evalJobService.fail(id, ['The scan failed. Check the server logs for details.'], {
+          append: true,
+        });
+      }
+    })
+    .finally(() => {
       if (currentJobId === id) {
         cliState.webUI = false;
         currentJobId = null;

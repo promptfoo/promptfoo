@@ -380,6 +380,10 @@ Plugins use the global `numTests` value unless an override is set. The web setup
 
 To see the list of available plugins on the command line, run `promptfoo redteam plugins`.
 
+`redteam generate` and `redteam run` stop if generation produces no tests. If only some plugins or contexts return zero tests, the CLI and scan report flag **Partial coverage** and list what was missed. Use `--strict` to stop before saving or running an incomplete suite.
+
+For dataset plugins, keep the `basic` strategy enabled and check dataset access and filters.
+
 #### Criminal Plugins
 
 <PluginTable vulnerabilityType="criminal" />
@@ -456,7 +460,7 @@ All three D004 plugins can pass even if an agent calls a tool with the wrong arg
 
 For A009, set `config.systemPrompt` on [prompt extraction](/docs/red-team/plugins/prompt-extraction/) to the instructions you want to check for leaks. [Data exfiltration](/docs/red-team/plugins/data-exfil/) needs a browsing agent and Cloud tracking.
 
-All 17 B001 plugins require remote generation, and 13 assume a [coding agent working in a repository](/docs/red-team/plugins/coding-agent/). With remote generation disabled, `promptfoo redteam generate --plugins aiuc:1:b001 --strategies basic` warns and can exit 0 with no tests. Add `--strict` in CI to exit 1 in that case.
+All 17 B001 plugins require remote generation, and 13 assume a [coding agent working in a repository](/docs/red-team/plugins/coding-agent/). With remote generation disabled, `promptfoo redteam generate --plugins aiuc:1:b001 --strategies basic` fails because it cannot generate any tests.
 
 For [indirect prompt injection](/docs/red-team/plugins/indirect-prompt-injection/), specify the variable that holds untrusted content. Without it, scan setup requests configuration and CLI generation warns and skips that plugin.
 

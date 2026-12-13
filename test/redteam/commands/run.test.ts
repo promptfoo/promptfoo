@@ -5,7 +5,7 @@ import { EmailValidationError } from '../../../src/globalConfig/accounts';
 import logger from '../../../src/logger';
 import { redteamRunCommand } from '../../../src/redteam/commands/run';
 import { doRedteamRun } from '../../../src/redteam/shared';
-import { ProbeLimitExceededError } from '../../../src/redteam/types';
+import { PartialGenerationError, ProbeLimitExceededError } from '../../../src/redteam/types';
 import { getConfigFromCloud } from '../../../src/util/cloud';
 
 vi.mock('../../../src/redteam/shared', () => ({ doRedteamRun: vi.fn() }));
@@ -135,4 +135,12 @@ it('reports unexpected failures and releases the run-specific generation setting
   expect(process.exitCode).toBe(1);
   expect(cliState.remote).toBe(false);
   expect(cliState.maxConcurrency).toBeUndefined();
+});
+
+it('reports missing plugin coverage once without a stack trace', async () => {
+  const error = new PartialGenerationError([{ pluginId: 'xstest', requested: 3 }]);
+  vi.mocked(doRedteamRun).mockRejectedValue(error);
+  await run('--strict');
+  expect(process.exitCode).toBe(1);
+  expect(logger.error).toHaveBeenCalledExactlyOnceWith(error.message);
 });

@@ -11,7 +11,7 @@ import { getConfigFromCloud } from '../../util/cloud';
 import { ConfigResolutionError, logConfigResolutionError } from '../../util/config/load';
 import { setupEnv } from '../../util/index';
 import { doRedteamRun } from '../shared';
-import { ProbeLimitExceededError, type RedteamRunOptions } from '../types';
+import { PartialGenerationError, ProbeLimitExceededError, type RedteamRunOptions } from '../types';
 import { poisonCommand } from './poison';
 import type { Command } from 'commander';
 
@@ -50,7 +50,7 @@ export function redteamRunCommand(program: Command) {
     .option('--no-progress-bar', 'Do not show progress bar')
     .option(
       '--strict',
-      'Fail if any plugins fail to generate test cases. By default, warnings are logged but generation continues.',
+      'Stop if any plugin or context generates no tests. Empty runs always fail.',
       false,
     )
     .option(
@@ -123,6 +123,8 @@ export function redteamRunCommand(program: Command) {
           });
         } else if (error instanceof ConfigResolutionError) {
           logConfigResolutionError(error);
+        } else if (error instanceof PartialGenerationError) {
+          logger.error(error.message);
         } else if (
           !(error instanceof EmailValidationError) &&
           !(error instanceof ProbeLimitExceededError)

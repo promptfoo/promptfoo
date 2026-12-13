@@ -121,7 +121,21 @@ const smokeCases: SmokeCase[] = [
   ['post', '/api/providers/test-request-transform', 400, { body: {} }],
   ['post', '/api/providers/test-response-transform', 400, { body: {} }],
   ['post', '/api/providers/test-session', 400, { body: {} }],
-  ['post', '/api/redteam/generate-test', 400, { body: {} }],
+  [
+    'post',
+    '/api/redteam/generate-test',
+    400,
+    {
+      body: {
+        plugin: {
+          id: 'harmbench',
+          config: { inputs: { question: 'question', context: 'context' } },
+        },
+        strategy: { id: 'basic' },
+        config: { applicationDefinition: {} },
+      },
+    },
+  ],
   ['post', '/api/redteam/run', 400, { body: {} }],
   ['post', '/api/redteam/cancel', 400],
   ['post', '/api/redteam/{taskId}', 400, { path: '/api/redteam/task-1', body: [] }],
