@@ -454,6 +454,8 @@ describe('reading config files', () => {
   );
 
   it.each([
+    { filterFirstN: 0 },
+    { filterFirstN: -1 },
     { filterSampleSeed: 'named-seed' },
     { filterSampleSeed: 1.5 },
     { filterSampleSeed: Number.MAX_SAFE_INTEGER + 1 },
