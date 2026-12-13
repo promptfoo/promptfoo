@@ -16,7 +16,7 @@ import { createMockChatResponse } from '../providers/mockProviderResponses';
 import { createTempDir, removeTempDir, stripAnsi } from '../util/utils';
 
 import type { Inputs, SynthesizeOptions } from '../../src/redteam/types';
-import type { ApiProvider } from '../../src/types/index';
+import type { ApiProvider, TestCaseWithPlugin } from '../../src/types/index';
 
 vi.mock('cli-progress');
 vi.mock('../../src/logger');
@@ -349,8 +349,37 @@ describe('synthesize', () => {
     });
     expect(failedPlugins).toEqual([{ pluginId: '(fr) contracts', requested: 1 }]);
     expect(testCases).toMatchObject([{ metadata: { language: 'en' } }]);
-    expect(Object.getOwnPropertySymbols(testCases[0].metadata)).toEqual([]);
+    expect(testCases[0].metadata).not.toHaveProperty('_promptfooPluginRequest');
   });
+
+  it.each([true, false])(
+    'counts only configurations returned by a remote strategy (complete: %s)',
+    async (complete) => {
+      pluginAction().mockResolvedValue([row('seed')]);
+      serveRemote(async (request) => {
+        const { testCases }: { testCases: TestCaseWithPlugin[] } = await request.json();
+        return {
+          result: testCases
+            .reverse()
+            .filter((test) => complete || test.metadata.pluginConfig?.purpose === 'sales')
+            .map(({ metadata }) => ({ ...row('encoded'), metadata })),
+        };
+      });
+      const { testCases, failedPlugins } = await generate({
+        provider: undefined,
+        plugins: [
+          { id: 'contracts', config: { purpose: 'support' }, numTests: 1 },
+          { id: 'contracts', config: { purpose: 'sales' }, numTests: 1 },
+        ],
+        strategies: [disableBasic, { id: 'math-prompt' }],
+      });
+      expect(testCases).toHaveLength(complete ? 2 : 1);
+      expect(failedPlugins).toEqual(complete ? [] : [{ pluginId: 'contracts', requested: 1 }]);
+      for (const { metadata } of testCases) {
+        expect(metadata).not.toHaveProperty('_promptfooPluginRequest');
+      }
+    },
+  );
 
   it('keeps the failed variant when another configuration of the same plugin succeeds', async () => {
     pluginAction()

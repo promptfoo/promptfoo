@@ -247,21 +247,18 @@ type PluginResult = FailedPluginInfo & {
   excluded?: boolean;
 };
 
-// Metadata spreads preserve this reference through strategies. JSON and YAML omit symbols.
-const sourceRequest = Symbol('pluginRequest');
-
 // With Basic disabled, a successful generator can still contribute nothing to the scan.
 function markStrategyExclusions(results: PluginResult[], tests: TestCaseWithPlugin[]) {
   const covered = new Set<PluginResult>();
   for (const test of tests) {
-    const metadata: TestCaseWithPlugin['metadata'] & { [sourceRequest]?: PluginResult } =
-      test.metadata;
-    const request = metadata[sourceRequest];
-    if (request) {
+    const { metadata } = test;
+    const index = metadata._promptfooPluginRequest;
+    delete metadata._promptfooPluginRequest;
+    const request = typeof index === 'number' && !metadata.retry ? results[index] : undefined;
+    if (request && request.pluginId === metadata.pluginId) {
       covered.add(request);
-      delete metadata[sourceRequest];
     } else {
-      // Replays lack the in-memory request. Only credit an unambiguous match.
+      // Replays have no request index. Only credit an unambiguous match.
       const policyId =
         metadata.policyId ?? getPolicyId(metadata.pluginConfig?.policy ?? metadata.policy);
       const language = getLanguageForTestCase(test);
@@ -1463,17 +1460,20 @@ export async function synthesize({
           result.reason instanceof Error ? result.reason.message : String(result.reason);
         logger.warn(`Error generating tests for ${resultLabel}: ${reason}`);
       }
-      const request = {
+      const requestIndex = pluginResults.length;
+      pluginResults.push({
         pluginId: plugin.id,
         label: resultLabel,
         policyId,
         language: lang,
         requested,
         generated: tests.length,
-      };
-      pluginResults.push(request);
+      });
       if (!includeBasicTests) {
-        tests.forEach((test) => Object.assign(test.metadata, { [sourceRequest]: request }));
+        // Remote strategies round-trip metadata through JSON and can reorder or fan out tests.
+        tests.forEach(({ metadata }) => {
+          metadata._promptfooPluginRequest = requestIndex;
+        });
       }
       pluginTests.push(...tests);
     }
