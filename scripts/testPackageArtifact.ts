@@ -1101,7 +1101,7 @@ async function runOptionalOpenAiAgentsChecks(
       await assert.rejects(
       loadApiProvider('openai:agents:gpt-4.1-mini'),
       (error) => {
-        assert.ok(error.message.includes('npm install promptfoo @openai/agents@^0.22.0'), error.message);
+        assert.ok(error.message.includes('npm install promptfoo @openai/agents@^0.23.0'), error.message);
         if (process.argv[2] === 'incompatible') {
           assert.match(error.message, /found 0\\.0\\.0/);
         } else {
@@ -1171,7 +1171,7 @@ async function runOptionalOpenAiAgentsChecks(
   if (withOptionalDependencies) {
     installConsumerPackages(
       'install supported OpenAI Agents SDK',
-      ['@openai/agents@^0.22.0'],
+      ['@openai/agents@^0.23.0'],
       consumerDir,
       npmEnv,
     );
