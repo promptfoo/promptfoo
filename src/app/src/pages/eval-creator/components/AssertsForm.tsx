@@ -1,5 +1,3 @@
-import { useState } from 'react';
-
 import { Badge } from '@app/components/ui/badge';
 import { Button } from '@app/components/ui/button';
 import { Card } from '@app/components/ui/card';
@@ -16,8 +14,8 @@ import { Textarea } from '@app/components/ui/textarea';
 import type { Assertion, AssertionType } from '@promptfoo/types';
 
 interface AssertsFormProps {
-  onAdd: (asserts: Assertion[]) => void;
-  initialValues: Assertion[];
+  asserts: Assertion[];
+  onChange: (asserts: Assertion[]) => void;
 }
 
 // Most common assertion types first, then alphabetically by category
@@ -122,19 +120,9 @@ const LLM_ASSERTION_TYPES = new Set<AssertionType>([
   'trajectory:goal-success',
 ]);
 
-const AssertsForm = ({ onAdd, initialValues }: AssertsFormProps) => {
-  const [asserts, setAsserts] = useState<Assertion[]>(initialValues || []);
-
-  const handleAdd = () => {
-    const newAsserts = [...asserts, { type: 'equals' as AssertionType, value: '' }];
-    setAsserts(newAsserts);
-    onAdd(newAsserts);
-  };
-
-  const handleRemoveAssert = (indexToRemove: number) => {
-    const newAsserts = asserts.filter((_, index) => index !== indexToRemove);
-    setAsserts(newAsserts);
-    onAdd(newAsserts);
+const AssertsForm = ({ asserts, onChange }: AssertsFormProps) => {
+  const updateAssert = (index: number, changes: Partial<Assertion>) => {
+    onChange(asserts.map((assert, i) => (i === index ? { ...assert, ...changes } : assert)));
   };
 
   return (
@@ -161,7 +149,7 @@ const AssertsForm = ({ onAdd, initialValues }: AssertsFormProps) => {
                   <Button
                     variant="ghost"
                     size="icon"
-                    onClick={() => handleRemoveAssert(index)}
+                    onClick={() => onChange(asserts.filter((_, i) => i !== index))}
                     className="shrink-0"
                     aria-label="Remove assertion"
                   >
@@ -172,13 +160,7 @@ const AssertsForm = ({ onAdd, initialValues }: AssertsFormProps) => {
                 {/* Type selector */}
                 <Select
                   value={assert.type}
-                  onValueChange={(newValue) => {
-                    const newAsserts = asserts.map((a, i) =>
-                      i === index ? { ...a, type: newValue as AssertionType } : a,
-                    );
-                    setAsserts(newAsserts);
-                    onAdd(newAsserts);
-                  }}
+                  onValueChange={(type) => updateAssert(index, { type: type as AssertionType })}
                 >
                   <SelectTrigger id={`assert-type-${index}`}>
                     <SelectValue placeholder="Select type" />
@@ -208,14 +190,7 @@ const AssertsForm = ({ onAdd, initialValues }: AssertsFormProps) => {
                           ? String(assert.value)
                           : ''
                     }
-                    onChange={(e) => {
-                      const newValue = e.target.value;
-                      const newAsserts = asserts.map((a, i) =>
-                        i === index ? { ...a, value: newValue } : a,
-                      );
-                      setAsserts(newAsserts);
-                      onAdd(newAsserts);
-                    }}
+                    onChange={(e) => updateAssert(index, { value: e.target.value })}
                     className="min-h-20 resize-y"
                   />
                   {ARRAY_VALUE_ASSERTION_TYPES.has(assert.type) && (
@@ -237,7 +212,10 @@ const AssertsForm = ({ onAdd, initialValues }: AssertsFormProps) => {
         </div>
       )}
 
-      <Button variant="outline" onClick={handleAdd}>
+      <Button
+        variant="outline"
+        onClick={() => onChange([...asserts, { type: 'equals', value: '' }])}
+      >
         Add Assertion
       </Button>
     </div>

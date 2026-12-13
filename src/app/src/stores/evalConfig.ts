@@ -9,6 +9,7 @@ import {
   isProviderOptionsMap,
   normalizeLocalProviders,
 } from '../pages/redteam/setup/components/Targets/helpers';
+import { isRecord } from '../utils/isRecord';
 
 import type { EvaluateTestSuiteWithEvaluateOptions, UnifiedConfig } from '../../../types/index';
 
@@ -431,9 +432,6 @@ const isMultipartFieldPart = (value: Record<string, unknown>): boolean =>
 // in-memory config must not throw and bypass redaction. Both limits are far
 // above any realistic provider config.
 const MAX_WALK_DEPTH = 64;
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
 const hasOwn = (value: object, key: PropertyKey): boolean =>
   Object.prototype.hasOwnProperty.call(value, key);

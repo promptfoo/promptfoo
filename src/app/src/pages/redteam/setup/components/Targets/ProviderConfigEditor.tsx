@@ -541,21 +541,7 @@ function ProviderConfigEditor({
       } else if (!provider.id.startsWith('file://')) {
         errors.push('Provider ID must start with file:// for Python agent files');
       }
-    } else if (
-      isLocalOpenAiProviderType(providerType) ||
-      [
-        'a2a',
-        'javascript',
-        'python',
-        'go',
-        'custom',
-        'mcp',
-        'exec',
-        'openinterpreter',
-        'bedrock-agent',
-        'claude-agent-sdk',
-      ].includes(providerType || '')
-    ) {
+    } else if (editorKind === 'custom' || editorKind === 'a2a') {
       // Custom providers validation
       if (!provider.id || provider.id.trim() === '') {
         errors.push('Provider ID is required');
