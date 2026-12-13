@@ -146,7 +146,8 @@ export async function testProviderConnectivity({
     const result = summary.results[0];
 
     logger.debug('[testProviderConnectivity] Evaluation completed', {
-      result: sanitizeObject(result),
+      success: result.success,
+      status: result.response?.metadata?.http?.status,
       providerId: provider.id,
     });
 
@@ -466,7 +467,7 @@ export async function testProviderSession({
     const firstResponse = await provider.callApi(firstPrompt, firstContext);
 
     logger.debug('[testProviderSession] First request completed', {
-      response: sanitizeObject(firstResponse),
+      status: firstResponse.metadata?.http?.status,
       providerId: provider.id,
     });
 
@@ -523,7 +524,7 @@ export async function testProviderSession({
     const secondResponse = await provider.callApi(secondPrompt, secondContext);
 
     logger.debug('[testProviderSession] Second request completed', {
-      response: sanitizeObject(secondResponse),
+      status: secondResponse.metadata?.http?.status,
       providerId: provider.id,
     });
 
