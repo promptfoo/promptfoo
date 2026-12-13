@@ -122,6 +122,22 @@ function disambiguate(matches: { test: TestCase; merged: TestCase }[], result: E
   return [...byKey.values()];
 }
 
+// Preserve the full transform input. Only pin members of a single unchanged array.
+function selectArrayMember(test: TestCase, saved: TestCase) {
+  const arrays = Object.entries(test.vars ?? {}).filter(([, value]) => Array.isArray(value));
+  if (arrays.length !== 1) {
+    return;
+  }
+  const [key, values] = arrays[0];
+  const value = saved.vars?.[key];
+  if (Array.isArray(values) && typeof value === 'string' && values.includes(value)) {
+    const internal = test.metadata?.__promptfoo;
+    const selectedVarIndices = internal?.selectedVarIndices ?? { key, indices: [] };
+    selectedVarIndices.indices.push(values.indexOf(value));
+    test.metadata = { ...test.metadata, __promptfoo: { ...internal, selectedVarIndices } };
+  }
+}
+
 function matchResults(
   tests: Tests,
   defaultTest: TestSuite['defaultTest'],
@@ -175,6 +191,9 @@ function matchResults(
       throw new InvalidResultsFileError(
         'Ambiguous transformed test. Provide an export with the original config or use unique descriptions.',
       );
+    }
+    if (transform && original && !hasHooks && possible.length === 1) {
+      selectArrayMember(possible[0].test, previous);
     }
     return possible;
   }

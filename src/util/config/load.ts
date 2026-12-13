@@ -1028,7 +1028,10 @@ function restoreTestSelection(tests: TestCase[], saved: TestCase[]) {
     JSON.stringify([
       providerToIdentifier(test.provider),
       getTestCaseDeduplicationKey(test),
-      test.metadata,
+      {
+        ...test.metadata,
+        __promptfoo: { ...test.metadata?.__promptfoo, selectedVarIndices: undefined },
+      },
     ]);
   const byKey = new Map<string, TestCase | undefined>();
   for (const test of tests) {
@@ -1044,7 +1047,7 @@ function restoreTestSelection(tests: TestCase[], saved: TestCase[]) {
         'The retry config is missing a previously selected test or has ambiguous matches. Existing ERROR results were preserved.',
       );
     }
-    return current;
+    return { ...current, metadata: test.metadata };
   });
 }
 
