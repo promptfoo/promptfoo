@@ -1,8 +1,9 @@
 import path from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { runAssertion } from '../../src/assertions/index';
 import cliState from '../../src/cliState';
+import { getAjv, resetAjv } from '../../src/util/json';
 
 import type { Assertion, AssertionValue } from '../../src/types/index';
 
@@ -37,6 +38,37 @@ describe.each([
       pass: false,
       reason: expect.stringContaining("required property 'name'"),
     });
+  });
+
+  it('reuses compiled literal schemas while keeping rendered constraints distinct', async () => {
+    const compile = vi.spyOn(getAjv(), 'compile');
+    const value = 'type: object\nproperties:\n  count: { type: number, minimum: {{minimum}} }';
+    const gradeCount = (count: number, minimum: number) =>
+      runAssertion({
+        assertion: { type, value },
+        test: { vars: { minimum } },
+        providerResponse: { output: prefix + JSON.stringify({ count }) },
+      });
+    try {
+      expect((await gradeCount(3, 2)).pass).toBe(true);
+      expect((await gradeCount(1, 2)).pass).toBe(false);
+      expect((await gradeCount(3, 4)).pass).toBe(false);
+      expect((await gradeCount(3, 2)).pass).toBe(true);
+
+      // Observe the real Ajv validators, rather than replacing compilation.
+      const validators = compile.mock.results
+        .filter((_result, index) => {
+          const compiled = compile.mock.calls[index][0] as { properties?: { count?: unknown } };
+          return compiled?.properties?.count !== undefined;
+        })
+        .map((result) => result.value);
+      expect(validators.length).toBe(4);
+      expect(new Set(validators).size).toBe(2);
+      expect(validators[0]).toBe(validators[1]);
+      expect(validators[0]).toBe(validators[3]);
+    } finally {
+      compile.mockRestore();
+    }
   });
 
   it('applies boolean schemas and validates unsupported values even for non-JSON output', async () => {
@@ -129,27 +161,76 @@ it('matches a conforming date fragment in either order before negating', async (
   }
 });
 
-it('isolates strict keywords across concurrent evaluations and enforces email formats in both', async () => {
-  const email = { type: 'string', format: 'email' };
-  const tagged = { ...email, extraKeyword: true };
-  const valid = '"team@example.com"';
-  const invalid = '"invalid"';
-  const grade = (output: string, value: object) =>
-    runAssertion({ assertion: { type: 'is-json', value }, test: {}, providerResponse: { output } });
+it.each(['object', 'text'])(
+  'isolates strict keywords in %s schemas across concurrent evaluations',
+  async (representation) => {
+    const email = { type: 'string', format: 'email' };
+    const tagged = { ...email, extraKeyword: true };
+    const valid = '"team@example.com"';
+    const invalid = '"invalid"';
+    const grade = (output: string, value: object) =>
+      runAssertion({
+        assertion: {
+          type: 'is-json',
+          value: representation === 'text' ? JSON.stringify(value) : value,
+        },
+        test: {},
+        providerResponse: { output },
+      });
 
-  await expect(grade(valid, tagged)).rejects.toThrow('unknown keyword');
-  await Promise.all([
-    cliState.withEnv({ PROMPTFOO_DISABLE_AJV_STRICT_MODE: 'true' }, async () => {
-      expect((await grade(valid, tagged)).pass).toBe(true);
-      expect((await grade(invalid, tagged)).pass).toBe(false);
-    }),
-    cliState.withEnv({ PROMPTFOO_DISABLE_AJV_STRICT_MODE: 'false' }, async () => {
-      expect((await grade(valid, email)).pass).toBe(true);
-      expect((await grade(invalid, email)).pass).toBe(false);
-      await expect(grade(valid, tagged)).rejects.toThrow('unknown keyword');
-    }),
-  ]);
-  await expect(grade(valid, tagged)).rejects.toThrow('unknown keyword');
+    await expect(grade(valid, tagged)).rejects.toThrow('unknown keyword');
+    await Promise.all([
+      cliState.withEnv({ PROMPTFOO_DISABLE_AJV_STRICT_MODE: 'true' }, async () => {
+        expect((await grade(valid, tagged)).pass).toBe(true);
+        expect((await grade(invalid, tagged)).pass).toBe(false);
+      }),
+      cliState.withEnv({ PROMPTFOO_DISABLE_AJV_STRICT_MODE: 'false' }, async () => {
+        expect((await grade(valid, email)).pass).toBe(true);
+        expect((await grade(invalid, email)).pass).toBe(false);
+        await expect(grade(valid, tagged)).rejects.toThrow('unknown keyword');
+      }),
+    ]);
+    await expect(grade(valid, tagged)).rejects.toThrow('unknown keyword');
+  },
+);
+
+it('recompiles a cached literal schema after the Ajv instance is reset', async () => {
+  const value = 'type: string\nminLength: 2';
+  const grade = () =>
+    runAssertion({
+      assertion: { type: 'is-json', value },
+      test: {},
+      providerResponse: { output: '"ok"' },
+    });
+  const first = getAjv();
+  expect((await grade()).pass).toBe(true);
+  resetAjv();
+  expect(getAjv()).not.toBe(first);
+  const compile = vi.spyOn(getAjv(), 'compile');
+  try {
+    expect((await grade()).pass).toBe(true);
+    expect(compile).toHaveBeenCalledOnce();
+  } finally {
+    compile.mockRestore();
+  }
+});
+
+it('resolves a text schema again when its referenced definition changes', async () => {
+  const ajv = getAjv();
+  const id = 'https://example.test/changing-text-reference';
+  const register = (minimum: number) => ajv.addSchema({ $id: id, type: 'number', minimum });
+  const grade = () =>
+    runAssertion({
+      assertion: { type: 'is-json', value: `$ref: ${id}` },
+      test: {},
+      providerResponse: { output: '3' },
+    });
+  register(2);
+  expect((await grade()).pass).toBe(true);
+  ajv.removeSchema(id);
+  register(4);
+  expect((await grade()).pass).toBe(false);
+  ajv.removeSchema(id);
 });
 
 describe('contains-json counts only JSON', () => {
