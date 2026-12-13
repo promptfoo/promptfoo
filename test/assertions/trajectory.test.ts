@@ -362,7 +362,7 @@ describe('trajectory:tool-args-match', () => {
       const value = {
         ...exact,
         args: { status: 'Q', request_id: 'expected' },
-        defaults: { page_size: 5 },
+        defaults: { page_size: 5, page: { number: 3 } },
         ignore: ['request_id', 'cursor', 'attempt', 'page'],
       };
       const result = await matchOrder(
@@ -378,7 +378,7 @@ describe('trajectory:tool-args-match', () => {
       );
       expect(result.pass).toBe(true);
       expect(result.reason).toContain('Ignored argument(s): request_id, cursor, attempt, page');
-      expect(result.reason).toContain('Ignored default argument(s): page_size');
+      expect(result.reason).toMatch(/Ignored default argument\(s\): page_size$/);
     });
 
     it('applies * and ? globs to the observed keys', async () => {

@@ -9,16 +9,20 @@ const RESULT_FIELDS = {
 } as const;
 
 export type ScriptApiType = keyof typeof RESULT_FIELDS;
+type ScriptLanguage = 'Python' | 'Ruby';
 
 export function buildScriptArgs(
   apiType: ScriptApiType,
   prompt: string,
-  optionsWithProcessedConfig: ProviderOptions,
+  options: ProviderOptions | undefined,
+  provider: { config: object },
   sanitizedContext: CallApiContextParams | undefined,
 ) {
+  // Resolved file references take precedence over the original provider options.
+  const resolvedOptions = { ...options, config: { ...options?.config, ...provider.config } };
   return apiType === 'call_api'
-    ? [prompt, optionsWithProcessedConfig, sanitizedContext]
-    : [prompt, optionsWithProcessedConfig];
+    ? [prompt, resolvedOptions, sanitizedContext]
+    : [prompt, resolvedOptions];
 }
 
 function hasScriptResultProperty(
@@ -32,23 +36,39 @@ function hasScriptResultProperty(
   );
 }
 
-export function hasScriptResultError(result: any): boolean {
-  // Match validation's own-property check so prototype errors cannot change
-  // whether a script result is considered successful and eligible for caching.
-  return (
+export function shouldCacheScriptResult(
+  result: any,
+  language: ScriptLanguage,
+  cacheEnabled: boolean,
+): boolean {
+  // Inherited errors cannot make an otherwise valid result ineligible for caching.
+  const hasError =
     hasScriptResultProperty(result, 'error') &&
     result.error !== null &&
     result.error !== undefined &&
-    result.error !== ''
+    result.error !== '';
+  if (cacheEnabled && !hasError) {
+    logger.debug(`${language}Provider caching result`);
+    return true;
+  }
+  logger.debug(
+    `${language}Provider not caching result: ${cacheEnabled ? 'has error' : 'cache disabled'}`,
   );
+  return false;
 }
 
-export function applyCachedCallApiMetadata(
+export function parseCachedScriptResult(
   apiType: ScriptApiType,
-  parsedResult: any,
-  language: 'Python' | 'Ruby',
+  cachedResult: unknown,
+  absPath: string,
+  language: ScriptLanguage,
 ) {
-  if (apiType !== 'call_api' || typeof parsedResult !== 'object' || parsedResult === null) {
+  logger.debug(`Returning cached ${apiType} result for script ${absPath}`);
+  const parsedResult = JSON.parse(cachedResult as string);
+  logger.debug(
+    `${language}Provider parsed cached result type: ${typeof parsedResult}, keys: ${Object.keys(parsedResult).join(',')}`,
+  );
+  if (apiType !== 'call_api' || typeof parsedResult !== 'object') {
     return parsedResult;
   }
 
@@ -70,11 +90,33 @@ export function applyCachedCallApiMetadata(
   return parsedResult;
 }
 
+/** Annotate validated responses after any cache write to keep the stored script result intact. */
+export function applyFreshCallApiMetadata(
+  apiType: ScriptApiType,
+  result: any,
+  language: ScriptLanguage,
+) {
+  if (apiType !== 'call_api') {
+    return result;
+  }
+
+  logger.debug(`${language}Provider explicitly setting cached=false for fresh result`);
+  result.cached = false;
+  // Ruby preserves the request count supplied by the script, including missing counts.
+  if (language === 'Python' && result.tokenUsage && !result.tokenUsage.numRequests) {
+    result.tokenUsage.numRequests = 1;
+    logger.debug(
+      `Added numRequests to fresh result token usage: ${JSON.stringify(result.tokenUsage)}`,
+    );
+  }
+  return result;
+}
+
 export function validateScriptResult(
   apiType: ScriptApiType,
   functionName: string,
   result: any,
-  language: 'Python' | 'Ruby',
+  language: ScriptLanguage,
 ): void {
   const propertyName = RESULT_FIELDS[apiType];
   if (!propertyName) {

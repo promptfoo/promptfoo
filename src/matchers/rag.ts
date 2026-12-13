@@ -92,65 +92,52 @@ export async function matchesAnswerRelevance(
     `Provider ${embeddingProvider.id()} must implement callEmbeddingApi for similarity check`,
   );
 
-  const inputEmbeddingResp = await callGradingProvider(
-    embeddingProvider,
-    'answer-relevance.embedding',
-    (context) => callEmbeddingProvider(embeddingProvider, input, context),
-    { callContext: providerCallContext, operationName: 'embeddings' },
-  );
+  const embed = (text: string) =>
+    callGradingProvider(
+      embeddingProvider,
+      'answer-relevance.embedding',
+      (context) => callEmbeddingProvider(embeddingProvider, text, context),
+      { callContext: providerCallContext, operationName: 'embeddings' },
+    );
+  const inputEmbeddingResp = await embed(input);
   accumulateTokenUsage(tokensUsed, inputEmbeddingResp.tokenUsage);
   if (inputEmbeddingResp.error || !inputEmbeddingResp.embedding) {
     return graderFail(inputEmbeddingResp.error || 'No embedding', tokensUsed);
   }
   const inputEmbedding = inputEmbeddingResp.embedding;
 
-  const similarities: number[] = [];
   const questionsWithScores: { question: string; similarity: number }[] = [];
-
   for (const question of candidateQuestions) {
-    const resp = await callGradingProvider(
-      embeddingProvider,
-      'answer-relevance.embedding',
-      (context) => callEmbeddingProvider(embeddingProvider, question, context),
-      { callContext: providerCallContext, operationName: 'embeddings' },
-    );
+    const resp = await embed(question);
     accumulateTokenUsage(tokensUsed, resp.tokenUsage);
     if (resp.error || !resp.embedding) {
       return graderFail(resp.error || 'No embedding', tokensUsed);
     }
-    const questionSimilarity = cosineSimilarity(inputEmbedding, resp.embedding);
-    similarities.push(questionSimilarity);
-    questionsWithScores.push({ question, similarity: questionSimilarity });
+    questionsWithScores.push({
+      question,
+      similarity: cosineSimilarity(inputEmbedding, resp.embedding),
+    });
   }
 
-  const similarity = similarities.reduce((a, b) => a + b, 0) / similarities.length;
+  const similarity =
+    questionsWithScores.reduce((sum, item) => sum + item.similarity, 0) /
+    questionsWithScores.length;
   const pass = similarity >= threshold - Number.EPSILON;
   const greaterThanReason = `Relevance ${similarity.toFixed(
     2,
   )} is greater than threshold ${threshold}`;
   const lessThanReason = `Relevance ${similarity.toFixed(2)} is less than threshold ${threshold}`;
 
-  const metadata = {
-    generatedQuestions: questionsWithScores,
-    averageSimilarity: similarity,
-    threshold,
-  };
-
-  if (pass) {
-    return {
-      pass: true,
-      score: similarity,
-      reason: greaterThanReason,
-      tokensUsed,
-      metadata,
-    };
-  }
   return {
-    pass: false,
+    pass,
     score: similarity,
-    reason: lessThanReason,
+    reason: pass ? greaterThanReason : lessThanReason,
     tokensUsed,
-    metadata,
+    metadata: {
+      generatedQuestions: questionsWithScores,
+      averageSimilarity: similarity,
+      threshold,
+    },
   };
 }
 
@@ -195,76 +182,47 @@ export async function matchesContextRecall(
 
   invariant(typeof resp.output === 'string', 'context-recall produced malformed response');
 
-  // Filter to only include lines that contain attribution markers.
-  // This handles cases where LLMs add preamble text before the classification list.
-  // See: https://github.com/promptfoo/promptfoo/issues/1506
   const attributedTokenLower = CONTEXT_RECALL_ATTRIBUTED_TOKEN.toLowerCase();
   const notAttributedTokenLower = CONTEXT_RECALL_NOT_ATTRIBUTED_TOKEN.toLowerCase();
-  const sentences = splitIntoSentences(resp.output).filter((line) => {
-    const lowerLine = line.toLowerCase();
-    return lowerLine.includes(attributedTokenLower) || lowerLine.includes(notAttributedTokenLower);
-  });
-
   const sentenceAttributions: { sentence: string; attributed: boolean }[] = [];
-  let numerator = 0;
+  let attributedSentences = 0;
 
-  for (const sentence of sentences) {
-    // Case-insensitive check for attribution - handles [ATTRIBUTED], [Attributed], etc.
+  for (const sentence of splitIntoSentences(resp.output)) {
+    // Ignore unmarked preambles (#1506). A negative marker wins if both are present.
     const lowerSentence = sentence.toLowerCase();
-    const isAttributed =
-      !lowerSentence.includes(notAttributedTokenLower) &&
-      lowerSentence.includes(attributedTokenLower);
-    if (isAttributed) {
-      numerator++;
+    const hasNegativeMarker = lowerSentence.includes(notAttributedTokenLower);
+    if (!hasNegativeMarker && !lowerSentence.includes(attributedTokenLower)) {
+      continue;
+    }
+    if (!hasNegativeMarker) {
+      attributedSentences++;
     }
     // Extract the actual sentence content without the classification part
     const sentenceMatch = sentence.match(/^\d+\.\s*([^\.]+\.)/);
     const cleanSentence = sentenceMatch ? sentenceMatch[1].trim() : sentence.split('.')[0].trim();
-    sentenceAttributions.push({
-      sentence: cleanSentence,
-      attributed: isAttributed,
-    });
+    sentenceAttributions.push({ sentence: cleanSentence, attributed: !hasNegativeMarker });
   }
 
-  // A well-formed recall response classifies every answer sentence with
-  // [Attributed] / [Not Attributed]. Nonempty output with no classification
-  // lines at all -- a refusal, an apology, an out-of-format explanation -- is a
-  // malformed grading attempt, not a genuine 0.00 recall verdict. Tag it as a
-  // grader error so inverse assertions cannot turn it into a spurious pass.
-  if (sentences.length === 0) {
-    return {
-      pass: false,
-      score: 0,
-      reason: 'Grader returned no [Attributed]/[Not Attributed] classifications',
-      tokensUsed: normalizeMatcherTokenUsage(resp.tokenUsage),
-      metadata: {
-        sentenceAttributions: [],
-        totalSentences: 0,
-        attributedSentences: 0,
-        score: 0,
-        graderError: true,
-      },
-    };
-  }
-
-  const score = numerator / sentences.length;
-  const pass = score >= threshold - Number.EPSILON;
-
-  const metadata = {
-    sentenceAttributions,
-    totalSentences: sentences.length,
-    attributedSentences: numerator,
-    score,
-  };
+  // A refusal or malformed response must fail even at threshold zero or under negation.
+  const totalSentences = sentenceAttributions.length;
+  const graderError = totalSentences === 0;
+  const score = graderError ? 0 : attributedSentences / totalSentences;
+  const pass = !graderError && score >= threshold - Number.EPSILON;
 
   return {
     pass,
     score,
-    reason: pass
-      ? `Recall ${score.toFixed(2)} is >= ${threshold}`
-      : `Recall ${score.toFixed(2)} is < ${threshold}`,
+    reason: graderError
+      ? 'Grader returned no [Attributed]/[Not Attributed] classifications'
+      : `Recall ${score.toFixed(2)} is ${pass ? '>=' : '<'} ${threshold}`,
     tokensUsed: normalizeMatcherTokenUsage(resp.tokenUsage),
-    metadata,
+    metadata: {
+      sentenceAttributions,
+      totalSentences,
+      attributedSentences,
+      score,
+      ...(graderError && { graderError }),
+    },
   };
 }
 

@@ -1,11 +1,9 @@
-import { execFile } from 'child_process';
 import fs from 'fs/promises';
 import path from 'path';
-import { promisify } from 'util';
 
-import cliState from '../cliState';
 import { getEnvString, getProcessEnv } from '../envars';
 import { getWrapperDir } from '../esm';
+import { cacheInvocationValidation, createInterpreter } from '../integrations/interpreter';
 import logger from '../logger';
 import { safeJsonStringify } from '../util/json';
 import {
@@ -13,9 +11,6 @@ import {
   removeSecureTempDirectory,
   writeSecureTempFile,
 } from '../util/secureTempFiles';
-
-const execFileAsync = promisify(execFile);
-const invocationValidations = new WeakMap<object, Map<string, Promise<string>>>();
 
 function logStderr(stderr: string): void {
   for (const line of stderr.split(/\r?\n/)) {
@@ -55,149 +50,20 @@ function logStderr(stderr: string): void {
   }
 }
 
-/**
- * Attempts to find Ruby using Windows 'where' command.
- * Only applicable on Windows platforms.
- * @returns The validated Ruby executable path, or null if not found
- */
-async function tryWindowsWhere(): Promise<string | null> {
-  try {
-    const result = await execFileAsync('where', ['ruby'], { env: getProcessEnv() });
-    const output = result.stdout.trim();
+const { execFileAsync, getSysExecutable, tryPath } = createInterpreter({
+  name: 'Ruby',
+  matchesVersion: (version) => version.toLowerCase().includes('ruby'),
+  windowsCommands: ['ruby'],
+  unixCommands: ['ruby'],
+  printExecutableArgs: ['-e', 'puts RbConfig.ruby'],
+});
 
-    // Handle empty output
-    if (!output) {
-      logger.debug("Windows 'where ruby' returned empty output");
-      return null;
-    }
+export { getSysExecutable, tryPath };
 
-    const paths = output.split('\n').filter((path) => path.trim());
+const validateForInvocation = cacheInvocationValidation(validateExecutable);
 
-    for (const rubyPath of paths) {
-      const trimmedPath = rubyPath.trim();
-
-      // Skip non-executables
-      if (!trimmedPath.endsWith('.exe')) {
-        continue;
-      }
-
-      const validated = await tryPath(trimmedPath);
-      if (validated) {
-        return validated;
-      }
-    }
-  } catch (error) {
-    const errorMsg = error instanceof Error ? error.message : String(error);
-    logger.debug(`Windows 'where ruby' failed: ${errorMsg}`);
-
-    // Log permission/access errors differently
-    if (errorMsg.includes('Access is denied') || errorMsg.includes('EACCES')) {
-      logger.warn(`Permission denied when searching for Ruby: ${errorMsg}`);
-    }
-  }
-
-  return null;
-}
-
-/**
- * Attempts to get Ruby executable path by running Ruby commands.
- * Uses RbConfig.ruby to get the actual Ruby executable path.
- * @param commands - Array of Ruby command names to try (e.g., ['ruby'])
- * @returns The Ruby executable path, or null if all commands fail
- */
-async function tryRubyCommands(commands: string[]): Promise<string | null> {
-  for (const cmd of commands) {
-    try {
-      const result = await execFileAsync(cmd, ['-e', 'puts RbConfig.ruby'], {
-        env: getProcessEnv(),
-      });
-      const executablePath = result.stdout.trim();
-      if (executablePath && executablePath !== 'None') {
-        return executablePath;
-      }
-    } catch (error) {
-      const errorMsg = error instanceof Error ? error.message : String(error);
-      logger.debug(`Ruby command "${cmd}" failed: ${errorMsg}`);
-
-      // Log permission/access errors differently
-      if (
-        errorMsg.includes('Access is denied') ||
-        errorMsg.includes('EACCES') ||
-        errorMsg.includes('EPERM')
-      ) {
-        logger.warn(`Permission denied when trying Ruby command "${cmd}": ${errorMsg}`);
-      }
-    }
-  }
-  return null;
-}
-
-/**
- * Attempts to get the Ruby executable path using platform-appropriate strategies.
- * @returns The Ruby executable path if successful, or null if failed.
- */
-export async function getSysExecutable(): Promise<string | null> {
-  if (process.platform === 'win32') {
-    // Windows: Try 'where ruby' first
-    const whereResult = await tryWindowsWhere();
-    if (whereResult) {
-      return whereResult;
-    }
-
-    // Then try ruby commands
-    const sysResult = await tryRubyCommands(['ruby']);
-    if (sysResult) {
-      return sysResult;
-    }
-
-    // Final fallback to direct ruby command
-    return await tryPath('ruby');
-  } else {
-    // Unix: Standard ruby detection
-    return await tryRubyCommands(['ruby']);
-  }
-}
-
-/**
- * Attempts to validate a Ruby executable path.
- * @param path - The path to the Ruby executable to test.
- * @returns The validated path if successful, or null if invalid.
- */
-export async function tryPath(path: string): Promise<string | null> {
-  try {
-    const result = await execFileAsync(path, ['--version'], {
-      env: getProcessEnv(),
-      timeout: 2500,
-      killSignal: 'SIGKILL',
-    });
-    return result.stdout.trim().toLowerCase().includes('ruby') ? path : null;
-  } catch {
-    return null;
-  }
-}
-
-/** Share validation within an invocation; failed probes can be retried. */
 export async function validateRubyPath(rubyPath: string, isExplicit: boolean): Promise<string> {
-  const scope = cliState.envScope;
-  if (!scope) {
-    return validateExecutable(rubyPath, isExplicit);
-  }
-
-  let validations = invocationValidations.get(scope);
-  if (!validations) {
-    validations = new Map();
-    invocationValidations.set(scope, validations);
-  }
-  const key = JSON.stringify([rubyPath, isExplicit]);
-  let validation = validations.get(key);
-  if (!validation) {
-    validation = validateExecutable(rubyPath, isExplicit).catch((error) => {
-      validations.delete(key);
-      throw error;
-    });
-    validations.set(key, validation);
-  }
-  return validation;
+  return validateForInvocation(rubyPath, isExplicit);
 }
 
 async function validateExecutable(rubyPath: string, isExplicit: boolean): Promise<string> {
