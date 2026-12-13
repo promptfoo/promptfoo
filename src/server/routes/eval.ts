@@ -8,14 +8,7 @@ import EvalResult from '../../models/evalResult';
 import { evaluateWithSource } from '../../node';
 import { EvalSchemas } from '../../types/api/eval';
 import { deleteEval, deleteEvals, updateResult, writeResultsToDatabase } from '../../util/database';
-import {
-  ComparisonEvalNotFoundError,
-  evalTableToJson,
-  generateEvalCsv,
-  getEvalTableOutputPromptLocationsBySize,
-  getEvalTablePromptStrippedPayload,
-  mergeComparisonTables,
-} from '../../util/eval/evalTableUtils';
+import { evalTableToCsv, mergeComparisonTables } from '../../util/eval/evalTableUtils';
 import invariant from '../../util/invariant';
 import { loadProviderConfigsFromFile, normalizeProviderRef } from '../../util/providerRef';
 import {
@@ -33,6 +26,7 @@ import type {
   EvalTableDTO,
   EvaluateSummaryV2,
   EvaluateTable,
+  EvaluateTableOutput,
   EvaluateTestSuite,
   GradingResult,
   PromptMetrics,
@@ -61,73 +55,63 @@ function sendEvalTableResponse(res: Response, evalId: string, responsePayload: E
     logger.warn('[GET /:id/table] Response too large, stripping per-cell prompts by size', {
       evalId,
     });
-
-    const promptLocations = getEvalTableOutputPromptLocationsBySize(parsedPayload);
-    if (promptLocations.length === 0) {
-      logger.error('[GET /:id/table] Response too large and has no prompts to strip', {
-        evalId,
-      });
-      res.status(413).json({ error: 'Eval too large to display. Try reducing the page size.' });
-      return;
-    }
-
-    const tryStringifyWithStrippedPrompts = (promptCountToStrip: number): string | null => {
-      const responseWithoutPrompts = getEvalTablePromptStrippedPayload(
-        parsedPayload,
-        promptLocations,
-        promptCountToStrip,
-      );
-      try {
-        const responseBody = JSON.stringify(responseWithoutPrompts);
-        invariant(typeof responseBody === 'string', 'Eval table response must serialize to JSON');
-        return responseBody;
-      } catch (retryError) {
-        if (!(retryError instanceof RangeError)) {
-          throw retryError;
-        }
-        return null;
-      }
-    };
-
-    let lowerBound = 0;
-    let upperBound = 1;
-    let responseBody: string | null = null;
-
-    while (upperBound < promptLocations.length) {
-      responseBody = tryStringifyWithStrippedPrompts(upperBound);
-      if (responseBody) {
-        break;
-      }
-      lowerBound = upperBound;
-      upperBound *= 2;
-    }
-
-    if (!responseBody) {
-      upperBound = promptLocations.length;
-      responseBody = tryStringifyWithStrippedPrompts(upperBound);
-    }
-
-    if (responseBody) {
-      while (upperBound - lowerBound > 1) {
-        const midPoint = lowerBound + Math.floor((upperBound - lowerBound) / 2);
-        const midpointResponseBody = tryStringifyWithStrippedPrompts(midPoint);
-        if (midpointResponseBody) {
-          upperBound = midPoint;
-          responseBody = midpointResponseBody;
-        } else {
-          lowerBound = midPoint;
-        }
-      }
-
-      res.type('json').send(responseBody);
-      return;
-    }
-
-    logger.error('[GET /:id/table] Response still too large after stripping prompts', {
-      evalId,
-    });
-    res.status(413).json({ error: 'Eval too large to display. Try reducing the page size.' });
+    sendReducedTable(res, evalId, parsedPayload);
   }
+}
+
+function sendReducedTable(res: Response, evalId: string, payload: EvalTableDTO): void {
+  // Reuse the detached output arrays for each attempt. The original cells may be shared.
+  const prompts: {
+    outputs: EvaluateTableOutput[];
+    index: number;
+    original: EvaluateTableOutput;
+  }[] = [];
+  const body = payload.table.body.map((row) => {
+    const outputs = row.outputs.slice();
+    outputs.forEach((original, index) => {
+      if (original?.prompt) {
+        prompts.push({ outputs, index, original });
+      }
+    });
+    return { ...row, outputs };
+  });
+  prompts.sort((a, b) => b.original.prompt.length - a.original.prompt.length);
+  const reduced = { ...payload, table: { ...payload.table, body } };
+
+  // Double until the response fits, then bisect to find the smallest prefix to strip.
+  let tooLarge = 0;
+  let fits = prompts.length + 1;
+  let best: string | undefined;
+  while (fits - tooLarge > 1) {
+    const count = best
+      ? Math.floor((tooLarge + fits) / 2)
+      : Math.min(prompts.length, Math.max(1, tooLarge * 2));
+    prompts.forEach(({ outputs, index, original }, rank) => {
+      outputs[index] = rank < count ? { ...original, prompt: '' } : original;
+    });
+    try {
+      const json = JSON.stringify(reduced);
+      invariant(typeof json === 'string', 'Eval table response must serialize to JSON');
+      best = json;
+      fits = count;
+    } catch (error) {
+      if (!(error instanceof RangeError)) {
+        throw error;
+      }
+      tooLarge = count;
+    }
+  }
+  if (best) {
+    res.type('json').send(best);
+    return;
+  }
+  logger.error(
+    prompts.length
+      ? '[GET /:id/table] Response still too large after stripping prompts'
+      : '[GET /:id/table] Response too large and has no prompts to strip',
+    { evalId },
+  );
+  res.status(413).json({ error: 'Eval too large to display. Try reducing the page size.' });
 }
 
 evalRouter.post('/job', async (req: Request, res: Response): Promise<void> => {
@@ -340,29 +324,6 @@ evalRouter.get('/:id/table', async (req: Request, res: Response): Promise<void> 
     return;
   }
 
-  // Unified CSV export path - handles both simple and comparison exports
-  // This is the same code path used by CLI exports, ensuring consistent output
-  if (format === 'csv') {
-    try {
-      const csvData = await generateEvalCsv(eval_, {
-        filterMode,
-        searchQuery: searchText,
-        filters,
-        comparisonEvalIds,
-        findEvalById: Eval.findById.bind(Eval),
-      });
-      setDownloadHeaders(res, `${id}.csv`, 'text/csv');
-      res.send(csvData);
-      return;
-    } catch (error) {
-      if (error instanceof ComparisonEvalNotFoundError) {
-        res.status(404).json({ error: 'Comparison eval not found' });
-        return;
-      }
-      throw error;
-    }
-  }
-
   const table = await eval_.getTablePage({
     offset,
     limit,
@@ -371,52 +332,43 @@ evalRouter.get('/:id/table', async (req: Request, res: Response): Promise<void> 
     filters,
   });
 
-  const indices = table.body.map((row) => row.testIdx);
-
   let returnTable = { head: table.head, body: table.body };
 
   if (comparisonEvalIds.length > 0) {
-    // Fetch comparison evals and their tables, keeping track of eval IDs
+    const indices = table.body.map((row) => row.testIdx);
     const comparisonData = await Promise.all(
       comparisonEvalIds.map(async (comparisonEvalId) => {
         const comparisonEval_ = await Eval.findById(comparisonEvalId);
         if (!comparisonEval_) {
           return null;
         }
-        const comparisonTable = await comparisonEval_.getTablePage({
-          offset: 0,
-          limit: indices.length,
-          filterMode: 'all',
-          testIndices: indices,
-          searchQuery: searchText,
-          filters,
-        });
-        return { evalId: comparisonEval_.id, table: comparisonTable };
+        const table = await EvalQueries.getTableRows(comparisonEval_, indices);
+        return { evalId: comparisonEval_.id, table };
       }),
     );
 
-    // Check if any comparison evals were not found
-    if (comparisonData.some((data) => data === null)) {
+    const found = comparisonData.filter((data) => data !== null);
+    if (found.length !== comparisonData.length) {
       res.status(404).json({ error: 'Comparison eval not found' });
       return;
     }
 
-    // Use shared merge function (fixes bug where table.id was incorrectly referenced)
-    returnTable = mergeComparisonTables(
-      id,
-      table,
-      comparisonData.filter(
-        (data): data is { evalId: string; table: typeof table } => data !== null,
-      ),
-    );
+    returnTable = mergeComparisonTables(id, table, found);
   }
 
-  // Handle JSON export format (CSV is handled above via unified generateEvalCsv)
-  if (format === 'json') {
-    const jsonData = evalTableToJson(returnTable);
+  if (format === 'csv') {
+    const csv = evalTableToCsv(returnTable, {
+      env: eval_.config.env,
+      isRedteam: Boolean(eval_.config.redteam),
+    });
+    setDownloadHeaders(res, `${id}.csv`, 'text/csv');
+    res.send(csv);
+    return;
+  }
 
+  if (format === 'json') {
     setDownloadHeaders(res, `${id}.json`, 'application/json');
-    res.json(jsonData);
+    res.json(returnTable);
     return;
   }
 

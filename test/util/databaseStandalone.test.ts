@@ -87,6 +87,17 @@ it('uses the materialized red-team flag and refreshes it on config update', asyn
   expect((await row(record)).isRedteam).toBe(false);
 });
 
+it('keeps omitted filters, literal descriptions and tag boundaries distinct in cached history', async () => {
+  const first = await create({ description: 'undefined', tags: { a_b: 'c' } });
+  const second = await create({ tags: { a: 'b_c' } });
+  expect(await history()).toHaveLength(2);
+  const literal = await getStandaloneEvals({ description: 'undefined' });
+  expect(literal).toMatchObject([{ evalId: first.id }]);
+  const tagged = (key: string, value: string) => getStandaloneEvals({ tag: { key, value } });
+  expect(await tagged('a_b', 'c')).toMatchObject([{ evalId: first.id }]);
+  expect(await tagged('a', 'b_c')).toMatchObject([{ evalId: second.id }]);
+});
+
 it('refreshes history views after creation and copy, publishing the copy ID', async () => {
   const source = await create();
   expect(await history()).toEqual([source.id]);
@@ -131,7 +142,7 @@ const failedPlugin = (pluginId: string) =>
   });
 
 it('recomputes plugin counts after each appended and uploaded result', async () => {
-  const record = await create();
+  const record = await create({ tags: { suite: 'example', env: 'local' } });
   const counts = async () => (await row(record)).pluginFailCount;
   expect(await counts()).toEqual({});
   removeSignal();
@@ -148,6 +159,11 @@ it('recomputes plugin counts after each appended and uploaded result', async () 
   ]);
   expect(readSignalEvalId()).toBe(record.id);
   expect(await counts()).toEqual({ added: 1, uploaded: 1 });
+  const [first, second] = await getStandaloneEvals();
+  expect(second.pluginFailCount).toEqual(first.pluginFailCount);
+  expect(second.pluginPassCount).not.toBe(first.pluginPassCount);
+  expect(second.pluginFailCount).not.toBe(first.pluginFailCount);
+  expect(second.uuid).not.toBe(first.uuid);
 });
 
 it('refreshes cached plugin counts on direct insert and edit', async () => {

@@ -32,6 +32,8 @@ See [`promptfoo view`](/docs/usage/command-line#promptfoo-view) for CLI options.
 - **Search** - Text or regex
 - **Filters** - By metrics, metadata, pass/fail. Operators: `=`, `contains`, `>`, `<`
 
+Filtered metrics include matching results across all pages. Search alone checks responses. With a filter such as a metric or metadata field, search also checks grading reasons, comments, named scores, variables, and metadata.
+
 ![Display mode dropdown](/img/docs/web-ui-display-mode.png)
 
 ## Table Settings

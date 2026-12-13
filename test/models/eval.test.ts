@@ -853,6 +853,7 @@ describe('evaluator', () => {
         lt: [0],
         lte: [0, 1],
         is_defined: [0, 1, 2],
+        constructor: [0, 1, 2, 3],
       };
       for (const [operator, indices] of Object.entries(expected)) {
         const filter = JSON.stringify({ type: 'metric', field: 'quality', operator, value: '0.5' });

@@ -41,22 +41,6 @@ export interface ShareOptions {
   showAuth?: boolean;
 }
 
-/** Error types that indicate chunk size issues */
-type ChunkSizeError = 'PAYLOAD_TOO_LARGE' | 'NETWORK_TIMEOUT' | 'UNKNOWN';
-
-/** Result of attempting to send a chunk */
-interface ChunkSendResult {
-  success: boolean;
-  errorType?: ChunkSizeError;
-  originalError?: Error;
-}
-
-/** Configuration for adaptive chunking */
-interface AdaptiveChunkConfig {
-  minResultsPerChunk: number;
-  maxResultsPerChunk: number;
-}
-
 export function isSharingEnabled(evalRecord: Eval): boolean {
   const sharingConfigOnEval =
     typeof evalRecord.config.sharing === 'object' ? evalRecord.config.sharing.apiBaseUrl : null;
@@ -345,12 +329,17 @@ async function sendEvalRecord(
   return responseJson.id;
 }
 
+interface RetryableChunkFailure {
+  reason: 'PAYLOAD_TOO_LARGE' | 'NETWORK_TIMEOUT';
+  error: Error;
+}
+
 async function sendChunkOfResults(
   chunk: EvalResult[],
   url: string,
   evalId: string,
   headers: Record<string, string>,
-): Promise<ChunkSendResult> {
+): Promise<RetryableChunkFailure | undefined> {
   const targetUrl = `${url}/${evalId}/results`;
   const stringifiedChunk = JSON.stringify(chunk);
   const chunkSizeBytes = Buffer.byteLength(stringifiedChunk, 'utf8');
@@ -367,139 +356,73 @@ async function sendChunkOfResults(
       compress: true,
     });
 
-    if (!response.ok) {
-      const responseBody = await response.text();
-      const debugInfo = {
-        url: targetUrl,
-        statusCode: response.status,
-        statusText: response.statusText,
-        chunkSize: chunk.length,
-        chunkSizeBytes,
-        chunkSizeMB: (chunkSizeBytes / 1024 / 1024).toFixed(2),
-        evalId,
-        responseBody: responseBody.length > 500 ? `${responseBody.slice(0, 500)}...` : responseBody,
-      };
+    if (response.ok) {
+      return;
+    }
 
-      logger.debug(`Chunk send failed: ${JSON.stringify(debugInfo, null, 2)}`);
+    const responseBody = await response.text();
+    const debugInfo = {
+      url: targetUrl,
+      statusCode: response.status,
+      statusText: response.statusText,
+      chunkSize: chunk.length,
+      chunkSizeBytes,
+      chunkSizeMB: (chunkSizeBytes / 1024 / 1024).toFixed(2),
+      evalId,
+      responseBody: responseBody.length > 500 ? `${responseBody.slice(0, 500)}...` : responseBody,
+    };
 
-      if (response.status === 413) {
-        return {
-          success: false,
-          errorType: 'PAYLOAD_TOO_LARGE',
-          originalError: new Error(
-            `413 Payload Too Large: ${chunk.length} results (${(chunkSizeBytes / 1024 / 1024).toFixed(2)} MB)`,
-          ),
-        };
-      }
+    logger.debug(`Chunk send failed: ${JSON.stringify(debugInfo, null, 2)}`);
 
+    if (response.status === 413) {
       return {
-        success: false,
-        errorType: 'UNKNOWN',
-        originalError: new Error(
-          `${response.status} ${response.statusText}: ${responseBody.slice(0, 200)}`,
+        reason: 'PAYLOAD_TOO_LARGE',
+        error: new Error(
+          `413 Payload Too Large: ${chunk.length} results (${(chunkSizeBytes / 1024 / 1024).toFixed(2)} MB)`,
         ),
       };
     }
 
-    return { success: true };
+    throw new Error(`${response.status} ${response.statusText}: ${responseBody.slice(0, 200)}`);
   } catch (error) {
-    // Network-level failures (timeout, connection reset, etc.)
     if (error instanceof TypeError && error.message === 'fetch failed') {
       logger.debug(`Network timeout/failure for chunk of ${chunk.length} results`);
-      return {
-        success: false,
-        errorType: 'NETWORK_TIMEOUT',
-        originalError: error,
-      };
+      return { reason: 'NETWORK_TIMEOUT', error };
     }
 
-    return {
-      success: false,
-      errorType: 'UNKNOWN',
-      originalError: error instanceof Error ? error : new Error(String(error)),
-    };
+    throw error instanceof Error ? error : new Error(String(error));
   }
 }
 
-/**
- * Attempts to send a chunk of results, splitting it in half on retryable failures.
- * Uses recursive splitting to handle chunks that are too large.
- */
 async function sendChunkWithRetry(
   chunk: EvalResult[],
   url: string,
   evalId: string,
   headers: Record<string, string>,
-  config: AdaptiveChunkConfig,
   onProgress: (sentCount: number) => void,
-  depth: number = 0,
-  maxDepth?: number,
-): Promise<number> {
-  // Compute max depth based on chunk size if not provided (allows splitting until minResultsPerChunk)
-  const effectiveMaxDepth =
-    maxDepth ?? Math.ceil(Math.log2(chunk.length / config.minResultsPerChunk)) + 1;
-
-  if (depth > effectiveMaxDepth) {
-    throw new Error(`Maximum retry depth exceeded. Cannot send chunk of ${chunk.length} results.`);
-  }
-
-  if (chunk.length === 0) {
-    return 0;
-  }
-
-  const result = await sendChunkOfResults(chunk, url, evalId, headers);
-
-  if (result.success) {
+): Promise<void> {
+  const failure = await sendChunkOfResults(chunk, url, evalId, headers);
+  if (!failure) {
     onProgress(chunk.length);
-    return chunk.length;
+    return;
   }
 
-  // On retryable failures, split the chunk and retry each half
-  if (result.errorType === 'PAYLOAD_TOO_LARGE' || result.errorType === 'NETWORK_TIMEOUT') {
-    // If we're already at minimum size, we cannot split further
-    if (chunk.length <= config.minResultsPerChunk) {
-      throw new Error(
-        `Failed to send even a single result. Error: ${result.originalError?.message}. ` +
-          `This may indicate a result that is too large to upload.`,
-      );
-    }
-
-    const midpoint = Math.ceil(chunk.length / 2);
-    const firstHalf = chunk.slice(0, midpoint);
-    const secondHalf = chunk.slice(midpoint);
-
-    logger.info(
-      `Chunk of ${chunk.length} results failed (${result.errorType}). ` +
-        `Splitting into ${firstHalf.length} + ${secondHalf.length} and retrying...`,
+  if (chunk.length === 1) {
+    throw new Error(
+      `Failed to send even a single result. Error: ${failure.error.message}. ` +
+        `This may indicate a result that is too large to upload.`,
     );
-
-    // Send first half, then second half
-    const firstSent = await sendChunkWithRetry(
-      firstHalf,
-      url,
-      evalId,
-      headers,
-      config,
-      onProgress,
-      depth + 1,
-      effectiveMaxDepth,
-    );
-    const secondSent = await sendChunkWithRetry(
-      secondHalf,
-      url,
-      evalId,
-      headers,
-      config,
-      onProgress,
-      depth + 1,
-      effectiveMaxDepth,
-    );
-
-    return firstSent + secondSent;
   }
 
-  // For unknown errors, throw to trigger rollback
-  throw result.originalError ?? new Error('Unknown error sending chunk');
+  const midpoint = Math.ceil(chunk.length / 2);
+  const firstHalf = chunk.slice(0, midpoint);
+  const secondHalf = chunk.slice(midpoint);
+  logger.info(
+    `Chunk of ${chunk.length} results failed (${failure.reason}). ` +
+      `Splitting into ${firstHalf.length} + ${secondHalf.length} and retrying...`,
+  );
+  await sendChunkWithRetry(firstHalf, url, evalId, headers, onProgress);
+  await sendChunkWithRetry(secondHalf, url, evalId, headers, onProgress);
 }
 
 async function rollbackEval(url: string, evalId: string, headers: Record<string, string>) {
@@ -587,7 +510,7 @@ async function sendChunkedResults(
     logger.debug(`No results found`);
     return null;
   }
-  if (inlineBlobs && inlineCache) {
+  if (inlineCache) {
     sampleResults = await inlineBlobRefsForShare(sampleResults, inlineCache, evalRecord.id);
   }
   logger.debug(`Loaded ${sampleResults.length} sample results to determine chunk size`);
@@ -604,13 +527,9 @@ async function sendChunkedResults(
   const resultsPerChunk =
     typeof envChunkSize === 'number' && envChunkSize > 0 ? envChunkSize : calculatedChunkSize;
 
-  // Adaptive chunk configuration for retry logic
-  const chunkConfig: AdaptiveChunkConfig = {
-    minResultsPerChunk: 1,
-    maxResultsPerChunk: resultsPerChunk,
-  };
-
-  logger.debug(`Chunk config: ${JSON.stringify(chunkConfig)}`);
+  logger.debug(
+    `Chunk config: ${JSON.stringify({ minResultsPerChunk: 1, maxResultsPerChunk: resultsPerChunk })}`,
+  );
 
   // Prepare headers
   const headers: Record<string, string> = {
@@ -654,6 +573,16 @@ async function sendChunkedResults(
       }
     };
 
+    const prepareChunk = (chunk: EvalResult[], remoteId: string) =>
+      prepareChunkForShare(
+        chunk,
+        evalRecord.id,
+        remoteId,
+        inlineCache,
+        remoteBlobUploadCache,
+        stripFlags,
+      );
+
     // Send chunks using batched cursor with adaptive retry
     let currentChunk: EvalResult[] = [];
     let chunkNumber = 0;
@@ -665,16 +594,8 @@ async function sendChunkedResults(
           chunkNumber++;
           logger.debug(`Sending chunk ${chunkNumber} with ${currentChunk.length} results`);
 
-          const chunkToSend = await prepareChunkForShare(
-            currentChunk,
-            evalRecord.id,
-            evalId,
-            inlineCache,
-            remoteBlobUploadCache,
-            stripFlags,
-          );
-
-          await sendChunkWithRetry(chunkToSend, url, evalId, headers, chunkConfig, onProgress);
+          const chunkToSend = await prepareChunk(currentChunk, evalId);
+          await sendChunkWithRetry(chunkToSend, url, evalId, headers, onProgress);
           currentChunk = [];
         }
       }
@@ -685,16 +606,8 @@ async function sendChunkedResults(
       chunkNumber++;
       logger.debug(`Sending final chunk ${chunkNumber} with ${currentChunk.length} results`);
 
-      const chunkToSend = await prepareChunkForShare(
-        currentChunk,
-        evalRecord.id,
-        evalId,
-        inlineCache,
-        remoteBlobUploadCache,
-        stripFlags,
-      );
-
-      await sendChunkWithRetry(chunkToSend, url, evalId, headers, chunkConfig, onProgress);
+      const chunkToSend = await prepareChunk(currentChunk, evalId);
+      await sendChunkWithRetry(chunkToSend, url, evalId, headers, onProgress);
     }
 
     logger.debug(
@@ -713,9 +626,7 @@ async function sendChunkedResults(
 
     return evalId;
   } catch (e) {
-    if (progressBar) {
-      progressBar.stop();
-    }
+    progressBar?.stop();
 
     logger.error(`Upload failed: ${e instanceof Error ? e.message : String(e)}`);
 
@@ -725,9 +636,7 @@ async function sendChunkedResults(
     }
     return null;
   } finally {
-    if (progressBar) {
-      progressBar.stop();
-    }
+    progressBar?.stop();
   }
 }
 

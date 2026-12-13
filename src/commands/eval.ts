@@ -12,7 +12,7 @@ import { getOutputFileFormat, SUPPORTED_OUTPUT_FILE_FORMATS } from '../util/outp
 import { promptfooCommand } from '../util/promptfooCommand';
 import type { Command } from 'commander';
 
-import type { CommandLineOptions, UnifiedConfig } from '../types/index';
+import type { UnifiedConfig } from '../types/index';
 import type { InternalEvaluateOptions } from '../types/internal';
 
 export function evalCommand(
@@ -180,11 +180,9 @@ export function evalCommand(
     .option('--description <description>', 'Description of the eval run')
     .option('--no-progress-bar', 'Do not show progress bar')
     .action(async (opts: EvalCommandOptions, command: Command) => {
-      let validatedOpts: z.infer<typeof EvalCommandSchema>;
+      let validatedOpts: EvalCommandOptions;
       try {
-        const optsWithAliases = normalizeTagOption(
-          opts as EvalCommandOptions & { tag?: Record<string, string> },
-        );
+        const optsWithAliases = normalizeTagOption(opts);
         // Commander defaults a lone `--no-cache` to `true`. Only an explicit flag should
         // override the loaded config's `commandLineOptions.cache` / `evaluateOptions.cache`.
         if (command.getOptionValueSource('cache') !== 'cli') {
@@ -247,12 +245,10 @@ export function evalCommand(
           `Unsupported output file format: ${maybeFilePath}. Please use one of: ${SUPPORTED_OUTPUT_FILE_FORMATS.join(', ')}.`,
         );
       }
-      await doEval(
-        validatedOpts as Partial<CommandLineOptions & Command>,
-        defaultConfig,
-        defaultConfigPath,
-        { ...evaluateOptions, eventSource: 'cli' },
-      );
+      await doEval(validatedOpts, defaultConfig, defaultConfigPath, {
+        ...evaluateOptions,
+        eventSource: 'cli',
+      });
     });
 
   return evalCmd;

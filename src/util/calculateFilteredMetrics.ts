@@ -16,10 +16,9 @@
  * - Large eval (10 prompts, 10000 results): <500ms
  *
  * Critical design decisions:
- * 1. Single GROUP BY query for all basic metrics + token usage
- * 2. SQL JSON aggregation for named scores (avoids memory issues)
- * 3. SQL JSON aggregation for assertions (complex nested JSON)
- * 4. OOM protection with MAX_RESULTS_FOR_METRICS limit
+ * 1. Single GROUP BY query for row metrics, token usage and assertion counts
+ * 2. Separate GROUP BY for named scores (one row per prompt and metric)
+ * 3. OOM protection with MAX_RESULTS_FOR_METRICS limit
  */
 
 import { type SQL, sql } from 'drizzle-orm';
@@ -42,62 +41,6 @@ export interface FilteredMetricsOptions {
  */
 const MAX_RESULTS_FOR_METRICS = 50000;
 
-function jsonUsageNumber(column: SQL, usagePath: string, field: string): SQL {
-  return sql`COALESCE(CAST(json_extract(${column}, ${`${usagePath}.${field}`}) AS INTEGER), 0)`;
-}
-
-function jsonUsageTotal(column: SQL, usagePath: string, cachedResponsePath?: string): SQL {
-  const explicitTotal = sql`CAST(json_extract(${column}, ${`${usagePath}.total`}) AS INTEGER)`;
-  const prompt = jsonUsageNumber(column, usagePath, 'prompt');
-  const completion = jsonUsageNumber(column, usagePath, 'completion');
-  const cached = jsonUsageNumber(column, usagePath, 'cached');
-  const requests = sql`CAST(json_extract(${column}, ${`${usagePath}.numRequests`}) AS INTEGER)`;
-  const explicitlyCached = cachedResponsePath
-    ? sql`COALESCE(json_extract(${column}, ${cachedResponsePath}), 0) = 1`
-    : sql`0`;
-
-  return sql`CASE
-    WHEN ${explicitlyCached} THEN
-      CASE
-        WHEN COALESCE(${explicitTotal}, 0) > 0 THEN ${explicitTotal}
-        WHEN ${cached} > 0 THEN ${cached}
-        ELSE ${prompt} + ${completion}
-      END
-    WHEN ${explicitTotal} IS NOT NULL THEN ${explicitTotal}
-    WHEN ${requests} = 0 AND ${cached} > 0 AND (${prompt} + ${completion}) <= ${cached} THEN 0
-    ELSE ${prompt} + ${completion}
-  END`;
-}
-
-function jsonUsageRequests(column: SQL, usagePath: string, cachedResponsePath?: string): SQL {
-  const explicitlyCached = cachedResponsePath
-    ? sql`COALESCE(json_extract(${column}, ${cachedResponsePath}), 0) = 1`
-    : sql`0`;
-  return sql`CASE
-    WHEN json_extract(${column}, ${usagePath}) IS NULL THEN 0
-    WHEN ${explicitlyCached} THEN
-      MAX(COALESCE(CAST(json_extract(${column}, ${`${usagePath}.numRequests`}) AS INTEGER), 1), 1)
-    ELSE COALESCE(CAST(json_extract(${column}, ${`${usagePath}.numRequests`}) AS INTEGER), 1)
-  END`;
-}
-
-function jsonUsageCached(column: SQL, usagePath: string, cachedResponsePath?: string): SQL {
-  const cached = jsonUsageNumber(column, usagePath, 'cached');
-  if (!cachedResponsePath) {
-    return cached;
-  }
-
-  const reportedTotal = sql`COALESCE(
-    CAST(json_extract(${column}, ${`${usagePath}.total`}) AS INTEGER),
-    ${jsonUsageNumber(column, usagePath, 'prompt')} + ${jsonUsageNumber(column, usagePath, 'completion')}
-  )`;
-  return sql`CASE
-    WHEN COALESCE(json_extract(${column}, ${cachedResponsePath}), 0) = 1 THEN
-      CASE WHEN ${cached} > 0 THEN ${cached} ELSE ${reportedTotal} END
-    ELSE ${cached}
-  END`;
-}
-
 type TokenUsageField = 'total' | 'prompt' | 'completion' | 'cached' | 'numRequests';
 
 type TokenUsagePrefix =
@@ -113,59 +56,96 @@ type FilteredBasicMetricsRow = {
   pass_count: number;
   fail_count: number;
   error_count: number;
+  assert_pass_count: number;
+  assert_fail_count: number;
   cache_hit_count: number;
   total_score: number;
   total_latency: number;
   total_cost: number;
   incurred_cost: number;
   has_incurred_cost: number;
-  num_requests_with_tokens: number;
   has_incurred_usage: number;
 } & Record<
-  | `${TokenUsagePrefix}${'total_tokens' | 'prompt_tokens' | 'completion_tokens' | 'cached_tokens'}`
-  | `${Exclude<TokenUsagePrefix, ''>}num_requests`,
+  `${TokenUsagePrefix}${'total_tokens' | 'prompt_tokens' | 'completion_tokens' | 'cached_tokens' | 'num_requests'}`,
   number | null
 >;
 
-function jsonUsageField(
-  column: SQL,
-  usagePath: string,
-  field: TokenUsageField,
-  cachedResponsePath?: string,
-): SQL {
-  switch (field) {
-    case 'total':
-      return jsonUsageTotal(column, usagePath, cachedResponsePath);
-    case 'numRequests':
-      return jsonUsageRequests(column, usagePath, cachedResponsePath);
-    case 'cached':
-      return jsonUsageCached(column, usagePath, cachedResponsePath);
-    default:
-      return jsonUsageNumber(column, usagePath, field);
+type UsageExpression = (field: TokenUsageField) => SQL;
+
+function jsonUsage(column: SQL, path: string, cachedResponse?: SQL): UsageExpression {
+  const read = (field: TokenUsageField) =>
+    sql`CAST(json_extract(${column}, ${`${path}.${field}`}) AS INTEGER)`;
+  const prompt = sql`COALESCE(${read('prompt')}, 0)`;
+  const completion = sql`COALESCE(${read('completion')}, 0)`;
+  const parts = sql`${prompt} + ${completion}`;
+  const explicitTotal = read('total');
+  const requests = read('numRequests');
+  const cached = sql`COALESCE(${read('cached')}, 0)`;
+
+  let total = sql`CASE
+    WHEN ${explicitTotal} IS NOT NULL THEN ${explicitTotal}
+    WHEN ${requests} = 0 AND ${cached} > 0 AND (${parts}) <= ${cached} THEN 0
+    ELSE ${parts}
+  END`;
+  let cachedTokens = cached;
+  let numRequests = sql`COALESCE(${requests}, 1)`;
+
+  // Only a grader cache hit needs its logical footprint restored.
+  if (cachedResponse) {
+    total = sql`CASE WHEN ${cachedResponse} THEN
+      CASE
+        WHEN ${explicitTotal} > 0 THEN ${explicitTotal}
+        WHEN ${cached} > 0 THEN ${cached}
+        ELSE ${parts}
+      END
+      ELSE ${total}
+    END`;
+    cachedTokens = sql`CASE
+      WHEN ${cachedResponse} AND ${cached} <= 0 THEN COALESCE(${explicitTotal}, ${parts})
+      ELSE ${cached}
+    END`;
+    numRequests = sql`CASE WHEN ${cachedResponse} THEN MAX(${numRequests}, 1) ELSE ${numRequests} END`;
   }
+
+  const fields = {
+    total,
+    prompt,
+    completion,
+    cached: cachedTokens,
+    numRequests: sql`CASE WHEN json_extract(${column}, ${path}) IS NULL THEN 0 ELSE ${numRequests} END`,
+  };
+  return (field) => fields[field];
 }
 
-function jsonIncurredUsageField(
+function incurredUsage(
   column: SQL,
-  logicalPath: string,
-  incurredPath: string,
-  field: TokenUsageField,
-  options?: { cachedResponsePath?: string; parentIncurredPath?: string },
-): SQL {
-  const logicalUsage = jsonUsageField(column, logicalPath, field, options?.cachedResponsePath);
-  const incurredUsage = jsonUsageField(column, incurredPath, field);
-  const parentHasIncurredUsage = options?.parentIncurredPath
-    ? sql`json_extract(${column}, ${options.parentIncurredPath}) IS NOT NULL`
-    : sql`0`;
-  const explicitlyCached = options?.cachedResponsePath
-    ? sql`COALESCE(json_extract(${column}, ${options.cachedResponsePath}), 0) = 1`
-    : sql`0`;
-
-  return sql`CASE
-    WHEN json_extract(${column}, ${incurredPath}) IS NOT NULL THEN ${incurredUsage}
-    WHEN ${parentHasIncurredUsage} OR ${explicitlyCached} THEN 0
-    ELSE ${logicalUsage}
+  path: string,
+  logical: UsageExpression,
+  cachedResponse: SQL,
+  parentPath?: string,
+): UsageExpression {
+  const incurred = jsonUsage(column, path);
+  const covered = parentPath
+    ? sql`json_extract(${column}, ${parentPath}) IS NOT NULL OR ${cachedResponse}`
+    : cachedResponse;
+  return (field) => sql`CASE
+    WHEN json_extract(${column}, ${path}) IS NOT NULL THEN ${incurred(field)}
+    WHEN ${covered} THEN 0
+    ELSE ${logical(field)}
   END`;
+}
+
+function addUsage(first: UsageExpression, second: UsageExpression): UsageExpression {
+  return (field) => sql`${first(field)} + ${second(field)}`;
+}
+
+function sumUsage(prefix: TokenUsagePrefix, value: UsageExpression): SQL {
+  return sql`
+    SUM(${value('total')}) as ${sql.identifier(`${prefix}total_tokens`)},
+    SUM(${value('prompt')}) as ${sql.identifier(`${prefix}prompt_tokens`)},
+    SUM(${value('completion')}) as ${sql.identifier(`${prefix}completion_tokens`)},
+    SUM(${value('cached')}) as ${sql.identifier(`${prefix}cached_tokens`)},
+    SUM(${value('numRequests')}) as ${sql.identifier(`${prefix}num_requests`)}`;
 }
 
 function getTokenUsageCounts(row: FilteredBasicMetricsRow, prefix: TokenUsagePrefix) {
@@ -174,7 +154,7 @@ function getTokenUsageCounts(row: FilteredBasicMetricsRow, prefix: TokenUsagePre
     prompt: row[`${prefix}prompt_tokens`] || 0,
     completion: row[`${prefix}completion_tokens`] || 0,
     cached: row[`${prefix}cached_tokens`] || 0,
-    numRequests: (prefix ? row[`${prefix}num_requests`] : row.num_requests_with_tokens) || 0,
+    numRequests: row[`${prefix}num_requests`] || 0,
   };
 }
 
@@ -193,10 +173,21 @@ function getFilteredTokenUsage(row: FilteredBasicMetricsRow): PromptMetrics['tok
   };
 }
 
-/**
- * Aggregate filtered rows across all prompts. The count limit bounds the query;
- * three grouped queries collect row metrics, named scores, and assertion counts.
- */
+// Count within each row so multiple components never multiply scores or usage.
+function countAssertions(pass: boolean): SQL {
+  const components = sql`jsonb_extract(grading_result, '$.componentResults')`;
+  return sql`SUM(CASE
+    WHEN grading_result IS NOT NULL
+      AND json_valid(grading_result)
+      AND json_type(${components}) = 'array' THEN (
+      SELECT COUNT(*)
+      FROM json_each(${components}) AS component
+      WHERE CAST(json_extract(component.value, '$.pass') AS INTEGER) = ${pass ? sql`1` : sql`0`}
+    )
+    ELSE 0
+  END)`;
+}
+
 export async function calculateFilteredMetrics(
   opts: FilteredMetricsOptions,
 ): Promise<PromptMetrics[]> {
@@ -247,42 +238,50 @@ async function calculateWithOptimizedQuery(opts: FilteredMetricsOptions): Promis
   const metrics = createEmptyMetricsArray(numPrompts);
   const response = sql`response`;
   const gradingResult = sql`grading_result`;
-  const targetPath = '$.tokenUsage';
   const incurredTargetPath = '$.tokenUsage.incurredTokenUsage';
-  const attackerPath = '$.tokenUsage.attacker';
-  const incurredAttackerPath = '$.tokenUsage.incurredTokenUsage.attacker';
-  const internalGradingPath = '$.tokenUsage.assertions';
-  const incurredInternalGradingPath = '$.tokenUsage.incurredTokenUsage.assertions';
   const gradingPath = '$.tokensUsed';
   const incurredGradingPath = '$.tokensUsed.incurredTokenUsage';
   const gradingCachePath = '$.metadata.cachedResponse';
   const responseCachePath = '$.cached';
-  const incurredTargetUsage = (field: TokenUsageField) =>
-    jsonIncurredUsageField(response, targetPath, incurredTargetPath, field, {
-      cachedResponsePath: responseCachePath,
-    });
-  const incurredAttackerUsage = (field: TokenUsageField) =>
-    jsonIncurredUsageField(response, attackerPath, incurredAttackerPath, field, {
-      cachedResponsePath: responseCachePath,
-      parentIncurredPath: incurredTargetPath,
-    });
-  const incurredInternalGradingUsage = (field: TokenUsageField) =>
-    jsonIncurredUsageField(response, internalGradingPath, incurredInternalGradingPath, field, {
-      cachedResponsePath: responseCachePath,
-      parentIncurredPath: incurredTargetPath,
-    });
-  const incurredGradingUsage = (field: TokenUsageField) =>
-    jsonIncurredUsageField(gradingResult, gradingPath, incurredGradingPath, field, {
-      cachedResponsePath: gradingCachePath,
-    });
 
-  // ===== QUERY 1: Basic metrics + token usage (ALL PROMPTS) =====
+  const responseCached = sql`COALESCE(json_extract(${response}, ${responseCachePath}), 0) = 1`;
+  const gradingCached = sql`COALESCE(json_extract(${gradingResult}, ${gradingCachePath}), 0) = 1`;
+
+  const target = jsonUsage(response, '$.tokenUsage');
+  const attacker = jsonUsage(response, '$.tokenUsage.attacker');
+  const internalGrading = jsonUsage(response, '$.tokenUsage.assertions');
+  const grading = jsonUsage(gradingResult, gradingPath, gradingCached);
+
+  const incurredTarget = incurredUsage(response, incurredTargetPath, target, responseCached);
+  const incurredAttacker = incurredUsage(
+    response,
+    '$.tokenUsage.incurredTokenUsage.attacker',
+    attacker,
+    responseCached,
+    incurredTargetPath,
+  );
+  const incurredInternalGrading = incurredUsage(
+    response,
+    '$.tokenUsage.incurredTokenUsage.assertions',
+    internalGrading,
+    responseCached,
+    incurredTargetPath,
+  );
+  const incurredGrading = incurredUsage(
+    gradingResult,
+    incurredGradingPath,
+    jsonUsage(gradingResult, gradingPath),
+    gradingCached,
+  );
+
   const basicMetricsQuery = sql`
     SELECT
       prompt_idx,
       SUM(CASE WHEN success = 1 THEN 1 ELSE 0 END) as pass_count,
       SUM(CASE WHEN success = 0 AND failure_reason != ${ResultFailureReason.ERROR} THEN 1 ELSE 0 END) as fail_count,
       SUM(CASE WHEN failure_reason = ${ResultFailureReason.ERROR} THEN 1 ELSE 0 END) as error_count,
+      ${countAssertions(true)} as assert_pass_count,
+      ${countAssertions(false)} as assert_fail_count,
       SUM(CASE WHEN json_extract(${response}, ${responseCachePath}) = 1 THEN 1 ELSE 0 END) as cache_hit_count,
       SUM(score) as total_score,
       SUM(latency_ms) as total_latency,
@@ -292,71 +291,22 @@ async function calculateWithOptimizedQuery(opts: FilteredMetricsOptions): Promis
       SUM(COALESCE(json_extract(response, '$.incurredCost'),
         CASE WHEN json_extract(response, '$.cached') = 1 THEN 0 ELSE cost END, 0)) as incurred_cost,
       -- Token usage aggregation (token usage is inside response JSON)
-      SUM(${jsonUsageTotal(response, targetPath)}) as total_tokens,
-      SUM(${jsonUsageNumber(response, targetPath, 'prompt')}) as prompt_tokens,
-      SUM(${jsonUsageNumber(response, targetPath, 'completion')}) as completion_tokens,
-      SUM(${jsonUsageCached(response, targetPath)}) as cached_tokens,
-      SUM(${jsonUsageRequests(response, targetPath)}) as num_requests_with_tokens,
-      SUM(${jsonUsageTotal(response, attackerPath)}) as attacker_total_tokens,
-      SUM(${jsonUsageNumber(response, attackerPath, 'prompt')}) as attacker_prompt_tokens,
-      SUM(${jsonUsageNumber(response, attackerPath, 'completion')}) as attacker_completion_tokens,
-      SUM(${jsonUsageCached(response, attackerPath)}) as attacker_cached_tokens,
-      SUM(${jsonUsageRequests(response, attackerPath)}) as attacker_num_requests,
-      SUM(
-        ${jsonUsageTotal(response, internalGradingPath)} +
-        ${jsonUsageTotal(gradingResult, gradingPath, gradingCachePath)}
-      ) as grading_total_tokens,
-      SUM(
-        ${jsonUsageNumber(response, internalGradingPath, 'prompt')} +
-        ${jsonUsageNumber(gradingResult, gradingPath, 'prompt')}
-      ) as grading_prompt_tokens,
-      SUM(
-        ${jsonUsageNumber(response, internalGradingPath, 'completion')} +
-        ${jsonUsageNumber(gradingResult, gradingPath, 'completion')}
-      ) as grading_completion_tokens,
-      SUM(
-        ${jsonUsageCached(response, internalGradingPath)} +
-        ${jsonUsageCached(gradingResult, gradingPath, gradingCachePath)}
-      ) as grading_cached_tokens,
-      SUM(
-        ${jsonUsageRequests(response, internalGradingPath)} +
-        ${jsonUsageRequests(gradingResult, gradingPath, gradingCachePath)}
-      ) as grading_num_requests,
+      ${sumUsage('', target)},
+      ${sumUsage('attacker_', attacker)},
+      ${sumUsage('grading_', addUsage(internalGrading, grading))},
       SUM(
         CASE
           WHEN json_extract(response, ${incurredTargetPath}) IS NOT NULL
             OR json_extract(grading_result, ${incurredGradingPath}) IS NOT NULL
-            OR COALESCE(json_extract(response, ${responseCachePath}), 0) = 1
-            OR COALESCE(json_extract(grading_result, ${gradingCachePath}), 0) = 1
+            OR ${responseCached}
+            OR ${gradingCached}
           THEN 1
           ELSE 0
         END
       ) as has_incurred_usage,
-      SUM(${incurredTargetUsage('total')}) as incurred_total_tokens,
-      SUM(${incurredTargetUsage('prompt')}) as incurred_prompt_tokens,
-      SUM(${incurredTargetUsage('completion')}) as incurred_completion_tokens,
-      SUM(${incurredTargetUsage('cached')}) as incurred_cached_tokens,
-      SUM(${incurredTargetUsage('numRequests')}) as incurred_num_requests,
-      SUM(${incurredAttackerUsage('total')}) as incurred_attacker_total_tokens,
-      SUM(${incurredAttackerUsage('prompt')}) as incurred_attacker_prompt_tokens,
-      SUM(${incurredAttackerUsage('completion')}) as incurred_attacker_completion_tokens,
-      SUM(${incurredAttackerUsage('cached')}) as incurred_attacker_cached_tokens,
-      SUM(${incurredAttackerUsage('numRequests')}) as incurred_attacker_num_requests,
-      SUM(
-        ${incurredInternalGradingUsage('total')} + ${incurredGradingUsage('total')}
-      ) as incurred_grading_total_tokens,
-      SUM(
-        ${incurredInternalGradingUsage('prompt')} + ${incurredGradingUsage('prompt')}
-      ) as incurred_grading_prompt_tokens,
-      SUM(
-        ${incurredInternalGradingUsage('completion')} + ${incurredGradingUsage('completion')}
-      ) as incurred_grading_completion_tokens,
-      SUM(
-        ${incurredInternalGradingUsage('cached')} + ${incurredGradingUsage('cached')}
-      ) as incurred_grading_cached_tokens,
-      SUM(
-        ${incurredInternalGradingUsage('numRequests')} + ${incurredGradingUsage('numRequests')}
-      ) as incurred_grading_num_requests
+      ${sumUsage('incurred_', incurredTarget)},
+      ${sumUsage('incurred_attacker_', incurredAttacker)},
+      ${sumUsage('incurred_grading_', addUsage(incurredInternalGrading, incurredGrading))}
     FROM eval_results
     WHERE ${whereSql}
     GROUP BY prompt_idx
@@ -386,16 +336,12 @@ async function calculateWithOptimizedQuery(opts: FilteredMetricsOptions): Promis
       namedScores: {},
       namedScoresCount: {},
       namedScoreWeights: {},
-      assertPassCount: 0,
-      assertFailCount: 0,
+      assertPassCount: row.assert_pass_count || 0,
+      assertFailCount: row.assert_fail_count || 0,
     };
   }
 
-  // ===== QUERY 2: Named scores (SQL JSON aggregation) =====
   await aggregateNamedScores(metrics, whereSql);
-
-  // ===== QUERY 3: Assertion counts (SQL JSON aggregation) =====
-  await aggregateAssertions(metrics, whereSql);
 
   logger.debug('Filtered metrics calculated', {
     numPrompts,
@@ -475,77 +421,6 @@ async function aggregateNamedScores(
       metrics[idx].namedScoresCount[row.metric_name] = row.metric_count;
       metrics[idx].namedScoreWeights ||= {};
       metrics[idx].namedScoreWeights[row.metric_name] = row.metric_weight_total;
-    }
-  }
-}
-
-/**
- * Aggregate assertion counts using SQL json_each().
- * This requires nested JSON extraction for componentResults.
- *
- * SECURITY: Uses parameterized SQL query via Drizzle's sql template strings.
- *
- * The grading_result structure is:
- * {
- *   "componentResults": [
- *     {"pass": true, "assertion": {...}},
- *     {"pass": false, "assertion": {...}}
- *   ]
- * }
- *
- * We need to count pass=true vs pass=false across all results.
- */
-async function aggregateAssertions(
-  metrics: PromptMetrics[],
-  whereSql: SQL<unknown>,
-): Promise<void> {
-  const db = await getDb();
-
-  // SQLite query to count assertions from nested JSON
-  // This is complex but avoids fetching all results into memory
-  const query = sql`
-    SELECT
-      prompt_idx,
-      SUM(
-        CASE
-          WHEN json_valid(grading_result) AND json_type(json_extract(grading_result, '$.componentResults')) = 'array' THEN
-            (
-              SELECT COUNT(*)
-              FROM json_each(json_extract(grading_result, '$.componentResults'))
-              WHERE CAST(json_extract(json_each.value, '$.pass') AS INTEGER) = 1
-            )
-          ELSE 0
-        END
-      ) as assert_pass_count,
-      SUM(
-        CASE
-          WHEN json_valid(grading_result) AND json_type(json_extract(grading_result, '$.componentResults')) = 'array' THEN
-            (
-              SELECT COUNT(*)
-              FROM json_each(json_extract(grading_result, '$.componentResults'))
-              WHERE CAST(json_extract(json_each.value, '$.pass') AS INTEGER) = 0
-            )
-          ELSE 0
-        END
-      ) as assert_fail_count
-    FROM eval_results
-    WHERE ${whereSql}
-      AND grading_result IS NOT NULL
-    GROUP BY prompt_idx
-  `;
-
-  const results = (await db.all(query)) as Array<{
-    prompt_idx: number;
-    assert_pass_count: number;
-    assert_fail_count: number;
-  }>;
-
-  // Populate assertion counts
-  for (const row of results) {
-    const idx = row.prompt_idx;
-    if (idx >= 0 && idx < metrics.length && metrics[idx]) {
-      metrics[idx].assertPassCount = row.assert_pass_count || 0;
-      metrics[idx].assertFailCount = row.assert_fail_count || 0;
     }
   }
 }
