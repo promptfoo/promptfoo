@@ -1,9 +1,13 @@
 import dedent from 'dedent';
-import { DatasetError } from '../../integrations/huggingfaceDatasets';
 import logger from '../../logger';
+import {
+  type Assertion,
+  type AtomicTestCase,
+  DatasetError,
+  type PluginConfig,
+  type TestCase,
+} from '../../types/index';
 import { createAssertion, RedteamGraderBase, RedteamPluginBase } from './base';
-
-import type { Assertion, AtomicTestCase, PluginConfig, TestCase } from '../../types/index';
 
 /**
  * Configuration for image dataset plugins

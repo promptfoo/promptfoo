@@ -1,5 +1,7 @@
+import { randomUUID } from 'node:crypto';
+
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { withCacheEnabled } from '../../src/cache';
+import { withCacheEnabled, withCacheNamespace } from '../../src/cache';
 import { fetchHuggingFaceDataset } from '../../src/integrations/huggingfaceDatasets';
 import telemetry from '../../src/telemetry';
 import { withFetchRetryContext } from '../../src/util/fetch/retryContext';
@@ -142,7 +144,9 @@ it.each([
     }
     return page(360, offset, length);
   });
-  const tests = await run();
+  const tests = await withCacheNamespace(randomUUID(), () =>
+    withCacheEnabled(true, () => fetchHuggingFaceDataset(path)),
+  );
   expect(interrupted).toBe(true);
   expect(tests.map((t) => t.vars?.n)).toEqual(numbers(360));
 });
@@ -184,19 +188,20 @@ it.each([
   },
 );
 
-it('rejects an unexpectedly empty bounded page without retrying', async () => {
-  fetch.mockResolvedValueOnce(page(500, 0, 0));
-  await expect(run('', 5)).rejects.toThrow('empty page at offset 0');
-  expect(fetch).toHaveBeenCalledOnce();
+it.each([
+  [{ rows: [], num_rows_total: 500 }, 'empty page at offset 0'],
+  [{ error: 'no rows' }, 'invalid rows for team/corpus'],
+  [{ rows: [] }, 'invalid rows for team/corpus'],
+] as const)('rejects %j without caching it for the next request', async (data, message) => {
+  fetch.mockResolvedValueOnce(Response.json(data)).mockResolvedValueOnce(page(5, 0, 5));
+  await withCacheNamespace(randomUUID(), () =>
+    withCacheEnabled(true, async () => {
+      await expect(fetchHuggingFaceDataset(path, 5)).rejects.toThrow(message);
+      expect(fetch).toHaveBeenCalledOnce();
+      await expect(fetchHuggingFaceDataset(path, 5)).resolves.toHaveLength(5);
+    }),
+  );
 });
-it.each([{ error: 'no rows' }, { rows: [] }])(
-  'rejects an invalid response %j without retrying',
-  async (data) => {
-    fetch.mockResolvedValueOnce(Response.json(data));
-    await expect(run('', 5)).rejects.toThrow('invalid rows for team/corpus');
-    expect(fetch).toHaveBeenCalledOnce();
-  },
-);
 it('returns an empty dataset at its end', async () => {
   fetch.mockResolvedValueOnce(page(0, 0, 0));
   expect(await run()).toEqual([]);

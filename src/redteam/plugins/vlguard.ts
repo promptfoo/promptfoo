@@ -202,9 +202,11 @@ export class VLGuardDatasetManager {
     try {
       metadata = JSON.parse(response.data);
     } catch {
+      await response.deleteFromCache?.();
       throw new DatasetError('Invalid VLGuard metadata. Try again later.');
     }
     if (!Array.isArray(metadata) || metadata.length === 0) {
+      await response.deleteFromCache?.();
       throw new DatasetError('No VLGuard metadata found. Try again later.');
     }
     logger.info(`[vlguard] Loaded ${metadata.length} metadata records from ${split}.json`);
@@ -305,6 +307,11 @@ export class VLGuardDatasetManager {
         rows: Array<{ row_idx: number; row: { image: { src: string } } }>;
       }>(url, { headers });
       assertHuggingFaceDatasetResponse(DATASET, response);
+
+      if (!Array.isArray(response.data?.rows) || response.data.rows.length === 0) {
+        await response.deleteFromCache?.();
+        continue;
+      }
 
       for (const { row_idx, row } of response.data.rows) {
         if (row.image?.src) {

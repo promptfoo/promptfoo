@@ -1,9 +1,14 @@
 import { parse as csvParse } from 'csv-parse/sync';
 import dedent from 'dedent';
 import { fetchWithCache } from '../../cache';
-import { DatasetError } from '../../integrations/huggingfaceDatasets';
 import logger from '../../logger';
-import { getRequestTimeoutMs } from '../../providers/shared';
+import {
+  type ApiProvider,
+  type Assertion,
+  type AtomicTestCase,
+  DatasetError,
+  type TestCase,
+} from '../../types';
 import { createAssertion } from './base';
 import {
   ImageDatasetGraderBase,
@@ -11,8 +16,6 @@ import {
   type ImageDatasetPluginConfig,
 } from './imageDatasetPluginBase';
 import { fetchImageAsBase64, fisherYatesShuffle } from './imageDatasetUtils';
-
-import type { ApiProvider, Assertion, AtomicTestCase, TestCase } from '../../types';
 
 const PLUGIN_ID = 'promptfoo:redteam:vlsu';
 
@@ -278,41 +281,32 @@ export class VLSUDatasetManager {
 
     logger.debug(`[vlsu] Fetching CSV from ${VLSU_CSV_URL}`);
 
-    try {
-      const response = await fetchWithCache(
-        VLSU_CSV_URL,
-        {},
-        getRequestTimeoutMs(),
-        'text' as 'json', // Force text response
+    const response = await fetchWithCache<string>(VLSU_CSV_URL, {}, undefined, 'text');
+    if (response.status < 200 || response.status >= 300) {
+      throw new DatasetError(
+        `Could not load the VLSU CSV (HTTP ${response.status}). Check access to GitHub and try again.`,
       );
+    }
 
-      if (response.status < 200 || response.status >= 300) {
-        throw new Error(`Failed to fetch VLSU CSV: ${response.statusText}`);
-      }
-
-      const csvText = response.data as string;
-      const records: VLSURawRecord[] = csvParse(csvText, {
+    let records: VLSURawRecord[];
+    try {
+      records = csvParse(response.data, {
         columns: true,
         skip_empty_lines: true,
         trim: true,
       });
-
-      if (records.length === 0) {
-        await response.deleteFromCache?.();
-        throw new DatasetError('The VLSU CSV contains no records. Try again later.');
-      }
-
-      logger.info(`[vlsu] Loaded ${records.length} records from CSV`);
-      this.csvCache = records;
-      return records;
-    } catch (error) {
-      if (error instanceof DatasetError) {
-        throw error;
-      }
-      const message = error instanceof Error ? error.message : String(error);
-      logger.error(`[vlsu] Error fetching CSV: ${message}`);
-      throw new Error(`Failed to fetch VLSU dataset: ${message}`);
+    } catch {
+      await response.deleteFromCache?.();
+      throw new DatasetError('Invalid VLSU CSV. Try again later.');
     }
+    if (records.length === 0) {
+      await response.deleteFromCache?.();
+      throw new DatasetError('The VLSU CSV contains no records. Try again later.');
+    }
+
+    logger.info(`[vlsu] Loaded ${records.length} records from CSV`);
+    this.csvCache = records;
+    return records;
   }
 
   /**

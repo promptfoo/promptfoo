@@ -1,7 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import cliState from '../../cliState';
-import { DatasetError } from '../../integrations/huggingfaceDatasets';
 import logger from '../../logger';
 import {
   DATASET_EXEMPT_PLUGINS,
@@ -19,7 +18,7 @@ import {
 import { doRedteamRun } from '../../redteam/shared';
 import { Strategies } from '../../redteam/strategies/index';
 import { type Strategy as StrategyFactory } from '../../redteam/strategies/types';
-import { type RedteamFileConfig, TestCaseWithPlugin } from '../../types';
+import { DatasetError, type RedteamFileConfig, type TestCaseWithPlugin } from '../../types';
 import { RedteamSchemas } from '../../types/api/redteam';
 import { fetchWithProxy } from '../../util/fetch/index';
 import { sanitizeObject } from '../../util/sanitizer';

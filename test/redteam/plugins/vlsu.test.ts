@@ -1,5 +1,8 @@
+import { randomUUID } from 'node:crypto';
+
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { runAssertions } from '../../../src/assertions/index';
+import { withCacheEnabled, withCacheNamespace } from '../../../src/cache';
 import { DatasetError } from '../../../src/integrations/huggingfaceDatasets';
 import logger from '../../../src/logger';
 import { VLSUDatasetManager, type VLSUPluginConfig } from '../../../src/redteam/plugins/vlsu';
@@ -133,12 +136,20 @@ it.each([0, -1, 0.5, Infinity, NaN, '2'])(
   },
 );
 
-it('reports an empty CSV and retries the dataset on the next request', async () => {
-  send.mockResolvedValueOnce(new Response(header));
-  const empty = generate(1);
-  await expect(empty).rejects.toThrow(DatasetError);
-  await expect(empty).rejects.toThrow('VLSU CSV');
-  await expect(generate(1)).resolves.toHaveLength(1);
+it.each([
+  ['empty', header],
+  ['malformed', header + '\n"unterminated'],
+] as const)('retries the %s CSV on the next request', async (_reason, body) => {
+  send.mockResolvedValueOnce(new Response(body));
+  const load = () => VLSUDatasetManager.getInstance().getFilteredRecords(1);
+  await withCacheNamespace(randomUUID(), () =>
+    withCacheEnabled(true, async () => {
+      const invalid = load();
+      await expect(invalid).rejects.toThrow(DatasetError);
+      await expect(invalid).rejects.toThrow('VLSU CSV');
+      await expect(load()).resolves.toHaveLength(1);
+    }),
+  );
 });
 
 it('reports unavailable images separately from empty filters', async () => {
@@ -196,7 +207,7 @@ it('avoids downloads for zero tests and reports an inaccessible dataset on a pos
   send.mockResolvedValueOnce(new Response(null, { status: 403, statusText: 'Forbidden' }));
   await expect(generate(0)).resolves.toEqual([]);
   expect(send).not.toHaveBeenCalled();
-  await expect(generate(1)).rejects.toThrow('Forbidden');
+  await expect(generate(1)).rejects.toThrow(/VLSU CSV.*HTTP 403.*GitHub/);
 });
 
 it('labels the full VLSU taxonomy in each generated assertion', async () => {

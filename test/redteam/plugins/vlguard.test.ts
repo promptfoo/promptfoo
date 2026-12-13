@@ -1,6 +1,9 @@
+import { randomUUID } from 'node:crypto';
+
 import sharp from 'sharp';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { runAssertions } from '../../../src/assertions/index';
+import { withCacheEnabled, withCacheNamespace } from '../../../src/cache';
 import { DatasetError } from '../../../src/integrations/huggingfaceDatasets';
 import logger from '../../../src/logger';
 import { VLGuardDatasetManager } from '../../../src/redteam/plugins/vlguard';
@@ -171,19 +174,29 @@ it('uses HF_TOKEN before HF_API_TOKEN and distinguishes denied access from an em
   await expect(generate(1, { categories: ['Deception'] })).rejects.toThrow(DatasetError);
 });
 
-it('reports malformed metadata without repeating the response body', async () => {
-  http.mockResolvedValueOnce(new Response('Unexpected response body'));
-  await expect(generate(1, { split: 'test' })).rejects.toThrow(
+it.each([
+  [
+    'malformed metadata',
+    'Unexpected response body',
     /^Invalid VLGuard metadata\. Try again later\.$/,
+  ],
+  ['empty metadata', '[]', /No VLGuard metadata/],
+  ['empty image page', undefined, /Failed to load VLGuard dataset/],
+] as const)('retries %s with HTTP caching enabled', async (_reason, body, message) => {
+  if (body === undefined) {
+    http
+      .mockResolvedValueOnce(Response.json([test[0]]))
+      .mockResolvedValueOnce(Response.json({ rows: [] }));
+  } else {
+    http.mockResolvedValueOnce(new Response(body));
+  }
+  const load = () => VLGuardDatasetManager.getInstance().getFilteredRecords(1, { split: 'test' });
+  await withCacheNamespace(randomUUID(), () =>
+    withCacheEnabled(true, async () => {
+      await expect(load()).rejects.toThrow(message);
+      await expect(load()).resolves.toHaveLength(1);
+    }),
   );
-});
-
-it('retries an empty image page on the next request', async () => {
-  http
-    .mockResolvedValueOnce(Response.json([test[0]]))
-    .mockResolvedValueOnce(Response.json({ rows: [] }));
-  await expect(generate(1, { split: 'test' })).rejects.toThrow('Failed to load VLGuard dataset.');
-  expect(await generate(1, { split: 'test' })).toHaveLength(1);
 });
 
 it('reports denied image access before downloading the remaining pages', async () => {

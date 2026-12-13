@@ -3,8 +3,9 @@ import { type FetchWithCacheResult, fetchWithCache } from '../cache';
 import cliState from '../cliState';
 import { getEnvString, isCI } from '../envars';
 import logger from '../logger';
+import { DatasetError, type TestCase, type Vars } from '../types/index';
 
-import type { TestCase, Vars } from '../types/index';
+export { DatasetError };
 
 /**
  * Safely casts HuggingFace row data to Vars type
@@ -156,9 +157,6 @@ export function getHuggingFaceDatasetHeaders(): Record<string, string> {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
-/** A dataset error that can be shown to the user without exposing the request or response body. */
-export class DatasetError extends Error {}
-
 export function assertHuggingFaceDatasetResponse(
   dataset: string,
   { status, headers }: FetchWithCacheResult<unknown>,
@@ -208,10 +206,32 @@ export async function fetchHuggingFaceDataset(
   const headers = getHuggingFaceDatasetHeaders();
   const dataset = `${owner}/${repo}`;
   const pageParams = new URLSearchParams(queryParams);
-  function getPageUrl(offset: number, length: number): string {
+  async function fetchPage(offset: number, length: number) {
     pageParams.set('offset', offset.toString());
     pageParams.set('length', length.toString());
-    return `${baseUrl}?dataset=${encodeURIComponent(dataset)}&${pageParams.toString()}`;
+    const url = `${baseUrl}?dataset=${encodeURIComponent(dataset)}&${pageParams.toString()}`;
+    const response = await fetchWithCache<HuggingFaceResponse>(url, { headers });
+    if (response.status < 200 || response.status >= 300) {
+      return response;
+    }
+
+    // Check prefetched pages too, so a retry can fetch the missing rows from the server.
+    const { data } = response;
+    if (
+      !Array.isArray(data?.rows) ||
+      !Number.isSafeInteger(data.num_rows_total) ||
+      data.num_rows_total < 0
+    ) {
+      await response.deleteFromCache?.();
+      throw new DatasetError(`Hugging Face returned invalid rows for ${dataset}.`);
+    }
+    if (data.rows.length === 0 && offset < data.num_rows_total) {
+      await response.deleteFromCache?.();
+      throw new DatasetError(
+        `Hugging Face returned an empty page at offset ${offset} for ${dataset} before the end of the dataset. Try again later.`,
+      );
+    }
+    return response;
   }
 
   const progressBar = new DatasetProgressBar();
@@ -229,10 +249,9 @@ export async function fetchHuggingFaceDataset(
         break;
       }
 
-      const url = getPageUrl(offset, requestedLength);
       logger.debug(`[HF Dataset] Fetching ${dataset} at offset ${offset}`);
 
-      const response = await fetchWithCache<HuggingFaceResponse>(url, { headers });
+      const response = await fetchPage(offset, requestedLength);
       if (response.status === 422 && requestedLength > 1) {
         pageSize = Math.floor(requestedLength / 2);
         logger.warn(
@@ -242,20 +261,7 @@ export async function fetchHuggingFaceDataset(
       }
       assertHuggingFaceDatasetResponse(dataset, response);
 
-      const data = response.data;
-      if (
-        !Array.isArray(data?.rows) ||
-        !Number.isSafeInteger(data.num_rows_total) ||
-        data.num_rows_total < 0
-      ) {
-        throw new DatasetError(`Hugging Face returned invalid rows for ${dataset}.`);
-      }
-      if (data.rows.length === 0 && offset < data.num_rows_total) {
-        throw new DatasetError(
-          `Hugging Face returned an empty page at offset ${offset} for ${dataset} before the end of the dataset. Try again later.`,
-        );
-      }
-
+      const { data } = response;
       if (offset === 0) {
         // Smart logging: contextual info with cache status on first successful request
         const config = queryParams.get('config') || 'default';
@@ -353,12 +359,7 @@ export async function fetchHuggingFaceDataset(
         for (let i = 0; i < maxConcurrent - 1; i++) {
           // Start from the next page and prefetch additional pages
           const futureOffset = offset + i * pageSize;
-          const futureUrl = getPageUrl(
-            futureOffset,
-            Math.min(pageSize, totalNeeded - futureOffset),
-          );
-
-          const p = fetchWithCache<HuggingFaceResponse>(futureUrl, { headers })
+          const p = fetchPage(futureOffset, Math.min(pageSize, totalNeeded - futureOffset))
             .then((resp) => ({
               offset: futureOffset,
               response: resp,
