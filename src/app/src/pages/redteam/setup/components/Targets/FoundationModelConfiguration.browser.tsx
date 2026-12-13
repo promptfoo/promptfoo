@@ -143,13 +143,15 @@ it('replaces old credentials on method changes and retains the selected keys on 
   }
   await expect.element(page.getByText(/Enter both an AWS access key/)).not.toBeInTheDocument();
   const keys = { ...settings, accessKeyId, secretAccessKey, sessionToken };
+  const marker = '[Re-enter API key]';
+  const draft = { ...settings, accessKeyId: marker, secretAccessKey: marker, sessionToken: marker };
   expect(liveTargetConfig()).toEqual(keys);
-  saved(responses, settings);
+  saved(responses, draft);
   await api().selectOptions('chat');
   const chat = 'bedrock:mantle:openai.gpt-5.6-sol';
   await expect.element(auth).toHaveValue('keys');
   expect(liveTargetConfig()).toEqual(keys);
-  saved(chat, settings);
+  saved(chat, draft);
   await auth.selectOptions('profile');
   await expect.element(page.getByText(/Enter an AWS profile name/)).toBeVisible();
   await field('AWS Profile').fill('work');
@@ -160,7 +162,7 @@ it('replaces old credentials on method changes and retains the selected keys on 
   await token.fill('new-token');
   await expect.element(token).toHaveAttribute('type', 'password');
   expect(liveTargetConfig()).toEqual({ ...settings, apiKey: 'new-token' });
-  saved(chat, settings);
+  saved(chat, { ...settings, apiKey: marker });
   const section = page.getByRole('button', { name: /Bedrock Settings/ });
   await section.click();
   await advanced();
@@ -491,6 +493,7 @@ it('configures OpenAI Responses from the Vertex form without carrying over other
     model: 'gpt-6-luna',
     region: 'global',
     ...googleAuth,
+    credentials: '[Re-enter API key]',
     projectId: 'another-preview-project',
     max_output_tokens: 48,
     store: false,
@@ -501,6 +504,7 @@ it('configures OpenAI Responses from the Vertex form without carrying over other
   saved('vertex:gemini-3.8-flash', {
     region: 'global',
     ...googleAuth,
+    credentials: '[Re-enter API key]',
     projectId: 'another-preview-project',
     maxOutputTokens: 48,
   });

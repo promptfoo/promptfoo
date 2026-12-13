@@ -52,7 +52,12 @@ it('stores advanced model edits, preserving zero sampling values and removing cl
     await user.type(field(label), '0');
   }
   expect(liveTargetConfig().apiKey).toBe('new-key');
-  expect(saved().config).toEqual({ temperature: 0, top_p: 0, max_tokens: 2048 });
+  expect(saved().config).toEqual({
+    temperature: 0,
+    top_p: 0,
+    max_tokens: 2048,
+    apiKey: '[Re-enter API key]',
+  });
 });
 
 it.each([

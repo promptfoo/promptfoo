@@ -141,6 +141,23 @@ it('requires re-entry after reloading gateway credentials supplied through provi
   expect(tab.config().config).toMatchObject({ target: { config }, provider: { config } });
 });
 
+it('protects Cloudera credentials for both domain selectors on reload', async () => {
+  const tab = await openTab();
+  const id = 'cloudera:gateway';
+  const domain = 'gateway.example.test';
+  const target = { id, config: { domain, apiKey: 'target-secret' } };
+  const provider = { id, env: { CDP_DOMAIN: domain, CDP_TOKEN: 'generator-secret' } };
+  tab.config().setFullConfig(tab.structuredClone({ ...tab.config().config, target, provider }));
+  expect(tab.config().config).toMatchObject({ target, provider });
+  expect(localStorage.getItem('redTeamConfig')).not.toMatch(/target-secret|generator-secret/);
+  await reload(tab);
+  const apiKey = '[Re-enter API key]';
+  expect(tab.config().config).toMatchObject({
+    target: { config: { domain, apiKey } },
+    provider: { env: { CDP_DOMAIN: domain }, config: { apiKey } },
+  });
+});
+
 it('does not redirect references to server credentials when a local override was removed', async () => {
   const tab = await openTab();
   const apiBaseUrl = 'https://gateway.example.test/v1';
@@ -252,7 +269,7 @@ it('reconciles a corrected target by broadcast under storage pressure without sh
     description: 'read-only target',
     target: { config: { sandbox_mode: 'read-only' } },
   });
-  expect(first.config().config.target.config).not.toHaveProperty('apiKey');
+  expect(first.config().config.target.config.apiKey).toBe('[Re-enter API key]');
   expect(localStorage.getItem('redTeamConfig')).not.toContain('read-only-secret');
 });
 

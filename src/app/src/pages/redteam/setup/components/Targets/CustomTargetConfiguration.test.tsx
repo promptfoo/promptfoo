@@ -44,7 +44,11 @@ it.each([
   expect(example).toBeVisible();
   expect(targetId()).toHaveValue(original.id);
   expect(liveTargetConfig()).toEqual(original.config);
-  expect(savedConfig().target).toEqual({ label: 'Target', id: original.id, config: {} });
+  expect(savedConfig().target).toEqual({
+    label: 'Target',
+    id: original.id,
+    config: { apiKey: '[Re-enter API key]' },
+  });
   if (type === 'llama.cpp') {
     expect(screen.getByText(/Set LLAMA_BASE_URL/)).toBeVisible();
     expect(example).not.toHaveTextContent('apiBaseUrl');

@@ -351,7 +351,7 @@ it.each([
   expect(validation().targetConfigError).toBeNull();
   expect(useRedTeamConfig.getState().config.target.config.apiKey).toBe('live-credential');
   await user.click(next());
-  expect(saved().config).toEqual({ new: 'value' });
+  expect(saved().config).toEqual({ new: 'value', apiKey: '[Re-enter API key]' });
   expect(onNext).toHaveBeenCalled();
 });
 

@@ -240,7 +240,10 @@ describe('useRedTeamConfig', () => {
       ...target,
       config: { ...target.config, headers: { 'Content-Type': 'application/json' } },
     });
-    expect(reloaded.config.provider).toEqual({ ...provider, config: { temperature: 0.4 } });
+    expect(reloaded.config.provider).toEqual({
+      ...provider,
+      config: { temperature: 0.4, apiKey: '[Re-enter API key]' },
+    });
     expect(window.localStorage.getItem('redTeamConfig')).not.toMatch(
       /target-secret|generator-secret/,
     );
@@ -287,6 +290,13 @@ describe('useRedTeamConfig', () => {
       expect(getDraftCredentialError(readStoredConfig())).toMatch(/target API key/);
     },
   );
+
+  it('does not treat a metadata URL as a gateway endpoint', () => {
+    const metadata = { url: 'https://docs.example.test', callbackUrl: 'https://app.example.test' };
+    const config = { metadata, cookies: 'session=private' };
+    useRedTeamConfig.getState().updateConfig('target', { id: 'custom', config });
+    expect(readStoredConfig().target.config).toEqual({ metadata });
+  });
 
   it('protects keys inside a list of gateway configurations', () => {
     const config = {

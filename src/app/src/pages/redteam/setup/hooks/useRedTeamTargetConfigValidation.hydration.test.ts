@@ -126,13 +126,14 @@ it('keeps a malformed editor draft blocked on a safe settings change after reloa
 async function editRestoredTarget(
   target: ProviderOptions,
   marker = 'invalid-import-json:import-token',
+  expected = omitProviderCredentials(target),
 ) {
   const { settings, validation, rehydrate } = await loadStores();
   validation().clearTargetConfigValidation();
   storeTarget(target, marker);
   window.dispatchEvent(new StorageEvent('storage', { key: markerKey, newValue: marker }));
   await rehydrate();
-  expect(settings().config.target).toEqual(omitProviderCredentials(target));
+  expect(settings().config.target).toEqual(expected);
   expect(validation().targetConfigError).not.toBeNull();
   expect(validation().targetConfigDraft).toBeNull();
   const edited = { ...target, config: { ...target.config, timeoutMs: 45000 } };
@@ -194,8 +195,14 @@ it.each([
   expect(await editRestoredTarget({ id, config }, 'non-object-json:import-token')).toBeNull();
 });
 
-async function expectBlocked(id: string, config: Record<string, unknown>) {
-  expect(await editRestoredTarget({ id, config })).toBe(invalidJson);
+async function expectBlocked(
+  id: string,
+  config: Record<string, unknown>,
+  draft?: Record<string, unknown>,
+) {
+  expect(await editRestoredTarget({ id, config }, undefined, draft && { id, config: draft })).toBe(
+    invalidJson,
+  );
 }
 
 function raw(header: string, body = '{{prompt}}') {
@@ -302,10 +309,11 @@ const mcp = {
   require_approval: 'never',
 };
 
+const reenter = '[Re-enter API key]';
 it.each([
-  [openai, { apiKey: 'value' }],
-  [bedrock, { accessKeyId: 'value' }],
-  [openai, { metadata: { api_key: 'value' } }],
+  [openai, { apiKey: 'value' }, { apiKey: reenter }],
+  [bedrock, { accessKeyId: 'value' }, { accessKeyId: reenter }],
+  [openai, { metadata: { api_key: 'value' } }, { metadata: { api_key: reenter } }],
   [openai, { apiKeyEnvar: 'TEAM_KEY' }],
   [openai, { apiBaseUrl: url }],
   [huggingface, { apiEndpoint: url }],
@@ -318,6 +326,7 @@ it.each([
   [
     google,
     { credentials: { type: 'external_account', credential_source: { file: '/tmp/token' } } },
+    { credentials: reenter },
   ],
   [google, { functionToolCallbacks: { lookup: script } }],
   [google, { responseSchema: '{{schema}}' }],

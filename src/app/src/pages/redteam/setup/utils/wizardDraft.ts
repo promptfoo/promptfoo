@@ -6,27 +6,13 @@ import type { Config } from '../types';
 
 const REENTER_API_KEY = '[Re-enter API key]';
 
-function hasOption(
-  options: unknown,
-  matches: (name: string, value: unknown) => boolean,
-  seen = new WeakSet<object>(),
-): boolean {
-  if (!options || typeof options !== 'object' || seen.has(options)) {
-    return false;
-  }
-  seen.add(options);
-  return Object.entries(options).some(
-    ([name, value]) => matches(name, value) || hasOption(value, matches, seen),
-  );
-}
-
 function removedEnvNames(original: unknown, saved: unknown) {
   return isPlainObject(original)
     ? Object.keys(original).filter((name) => !isPlainObject(saved) || !(name in saved))
     : [];
 }
 
-function protectEndpoint(original: unknown, saved: unknown, removedConfigEnv: string[]) {
+function protectProviderCredentials(original: unknown, saved: unknown, removedConfigEnv: string[]) {
   if (!isPlainObject(original) || !isPlainObject(saved)) {
     return;
   }
@@ -40,15 +26,9 @@ function protectEndpoint(original: unknown, saved: unknown, removedConfigEnv: st
   if (typeof selector === 'string' && /^(?:true|false|\{\{\s*env\.\w+\s*\}\})$/.test(selector)) {
     draft.useDefaultApiKey = selector;
   }
-  const gateway =
-    !/^(?:https?|wss?|websocket|a2a)(?::|$)/.test(String(original.id)) &&
-    hasOption(
-      saved,
-      (name, value) =>
-        typeof value === 'string' &&
-        value.trim() !== '' &&
-        /(?:url|host|endpoint|api_?base)$/i.test(name),
-    );
+  // Model providers can inherit a server key independently of how their
+  // destination is selected (domain, deployment, CLI settings, environment).
+  const model = !/^(?:https?|wss?|websocket|a2a|browser)(?::|$)/.test(String(original.id));
   const implicit = new Set(removedEnvNames(env, saved.env));
   const removed = new Set([...implicit, ...removedConfigEnv]);
 
@@ -68,7 +48,7 @@ function protectEndpoint(original: unknown, saved: unknown, removedConfigEnv: st
       if (name === 'useDefaultApiKey') {
         continue;
       }
-      if (gateway && value && !(name in stored)) {
+      if (model && value && !(name in stored) && !/^cookies?$/i.test(name)) {
         stored[name] = REENTER_API_KEY;
       }
       // A surviving template must not switch from a local override to the
@@ -84,8 +64,8 @@ function protectEndpoint(original: unknown, saved: unknown, removedConfigEnv: st
   }
 
   protectFields(config, draft);
-  // A gateway may also select a credential directly from its provider environment.
-  if (gateway) {
+  // A model may also select a credential directly from its provider environment.
+  if (model) {
     for (const name of implicit) {
       const key = name === 'PORTKEY_API_KEY' ? 'portkeyApiKey' : 'apiKey';
       if (!draft[key]) {
@@ -96,8 +76,15 @@ function protectEndpoint(original: unknown, saved: unknown, removedConfigEnv: st
   }
 }
 
-function needsCredential(config: unknown) {
-  return hasOption(config, (_, value) => value === REENTER_API_KEY);
+function needsCredential(config: unknown, seen = new WeakSet<object>()): boolean {
+  if (config === REENTER_API_KEY) {
+    return true;
+  }
+  if (!config || typeof config !== 'object' || seen.has(config)) {
+    return false;
+  }
+  seen.add(config);
+  return Object.values(config).some((value) => needsCredential(value, seen));
 }
 
 export function getDraftCredentialError({ target, provider }: Config) {
@@ -128,7 +115,7 @@ export function wizardDraft(config: Config): Config | undefined {
     saved.target.inputs = target.inputs;
   }
   const removedEnv = removedEnvNames('env' in rest ? rest.env : undefined, draft.env);
-  protectEndpoint(target, saved.target, removedEnv);
-  protectEndpoint(provider, saved.provider, removedEnv);
+  protectProviderCredentials(target, saved.target, removedEnv);
+  protectProviderCredentials(provider, saved.provider, removedEnv);
   return saved;
 }

@@ -44,7 +44,7 @@ it('updates credentials displayed when a saved target replaces the current profi
   expect(method()).toHaveValue('bearer');
   expect(screen.getByLabelText('Bedrock Bearer Token')).toHaveValue('saved-token');
   expect(screen.queryByLabelText('AWS Profile')).toBeNull();
-  expect(saved()).not.toHaveProperty('apiKey');
+  expect(saved().apiKey).toBe('[Re-enter API key]');
   expect(liveTargetConfig()).toEqual(config);
 });
 
