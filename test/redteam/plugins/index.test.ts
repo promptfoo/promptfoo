@@ -140,12 +140,13 @@ describe('remote generation', () => {
   });
 
   it.each([
-    { result: [] },
-    { result: 'invalid' },
-    { result: [null] },
-    { result: [{ vars: {} }] },
-    { result: [{ vars: { query: '  ' } }] },
-  ])('never caches unusable HTTP 200 results ($result)', async ({ result }) => {
+    { result: [], expected: [] },
+    { result: 'invalid', expected: [] },
+    { result: [null], expected: [] },
+    { result: [{ vars: {} }], expected: [] },
+    { result: [{ vars: { query: '  ' } }], expected: [] },
+    { result: [null, test], expected: [test] },
+  ])('keeps usable rows but skips caching $result', async ({ result, expected }) => {
     const write = vi.spyOn(getCache(), 'set');
     const usage = {};
     const provider = trackGenerationTokenUsage(createMockProvider(), usage);
@@ -154,21 +155,13 @@ describe('remote generation', () => {
       .mockResolvedValueOnce(Response.json({ result: [test], tokenUsage: { total: 8 } }));
 
     await withCacheEnabled(true, async () => {
-      expect(await generate('ssrf', { provider })).toEqual([]);
+      expect(await generate('ssrf', { provider })).toMatchObject(expected);
       expect(write).not.toHaveBeenCalled();
       expect(await generate('ssrf', { provider })).toMatchObject([test]);
       expect(await generate('ssrf', { provider })).toMatchObject([test]);
     });
     expect(http).toHaveBeenCalledTimes(2);
     expect(usage).toMatchObject({ total: 19, cached: 8, incurredTokenUsage: { total: 11 } });
-  });
-
-  it('retains usable rows without caching a malformed batch', async () => {
-    const write = vi.spyOn(getCache(), 'set');
-    http.mockResolvedValueOnce(Response.json({ result: [null, test] }));
-    const tests = await withCacheEnabled(true, () => generate('ssrf', { n: 2 }));
-    expect(tests).toMatchObject([test]);
-    expect(write).not.toHaveBeenCalled();
   });
 
   it('replaces an empty result cached by an older CLI on the first retry', async () => {
@@ -215,56 +208,41 @@ describe('remote generation', () => {
   });
 
   describe.each(['contracts', 'harmful:insults'])('blocked %s generation', (key) => {
-    it('stops retrying and omits the HTML body from diagnostics', async () => {
+    it.each([
+      {
+        kind: 'HTML',
+        body: '<html>private block page</html>',
+        ray: 'd15ea5e00042cafe-SFO',
+        total: 0,
+        message: /HTTP 403.*d15ea5e00042cafe-SFO/,
+      },
+      {
+        kind: 'JSON',
+        body: JSON.stringify({ error: 'private details', tokenUsage: { total: 11 } }),
+        ray: 'private identifier',
+        total: 11,
+        message: /HTTP 403/,
+      },
+    ])('reports the $kind denial once', async ({ body, ray, total, message }) => {
       const logs = [vi.spyOn(logger, 'info'), vi.spyOn(logger, 'error'), vi.spyOn(logger, 'debug')];
-      const ray = 'd15ea5e00042cafe-SFO';
-      http.mockImplementation(
-        async () =>
-          new Response('<html>private block page</html>', {
-            status: 403,
-            headers: { 'cf-ray': ray, 'content-type': 'text/html' },
-          }),
-      );
+      http.mockResolvedValueOnce(new Response(body, { status: 403, headers: { 'cf-ray': ray } }));
       const usage = {};
       const provider = trackGenerationTokenUsage(createMockProvider(), usage);
       const result = generate(key, { provider, config: { maxCharsPerMessage: 500 } });
-      await expect(result).rejects.toThrow(/HTTP 403.*d15ea5e00042cafe-SFO/);
+      await expect(result).rejects.toThrow(message);
       await expect(result).rejects.not.toThrow('private');
       expect(http).toHaveBeenCalledOnce();
-      expect(usage).toMatchObject({ numRequests: 1 });
-      expect(JSON.stringify(logs.map((log) => log.mock.calls))).not.toContain('private block page');
+      expect(usage).toMatchObject({ total, numRequests: 1 });
+      expect(JSON.stringify(logs.map((log) => log.mock.calls))).not.toContain('private');
     });
 
     it('preserves the denial when the response body is interrupted', async () => {
-      http.mockImplementation(
-        async () =>
-          new Response(
-            new ReadableStream({
-              start(controller) {
-                controller.error(new TypeError('terminated'));
-              },
-            }),
-            { status: 403 },
-          ),
-      );
+      const body = new ReadableStream({
+        start: (controller) => controller.error(new TypeError('terminated')),
+      });
+      http.mockResolvedValueOnce(new Response(body, { status: 403 }));
       await expect(generate(key)).rejects.toThrow('HTTP 403');
       expect(http).toHaveBeenCalledOnce();
-    });
-
-    it('keeps usage from a JSON denial and hides its body and invalid Ray ID', async () => {
-      const usage = {};
-      const provider = trackGenerationTokenUsage(createMockProvider(), usage);
-      http.mockImplementation(async () =>
-        Response.json(
-          { error: 'private details', tokenUsage: { total: 11, prompt: 6, completion: 5 } },
-          { status: 403, headers: { 'cf-ray': 'private identifier' } },
-        ),
-      );
-      const result = generate(key, { provider });
-      await expect(result).rejects.toThrow('HTTP 403');
-      await expect(result).rejects.not.toThrow('private');
-      expect(http).toHaveBeenCalledOnce();
-      expect(usage).toMatchObject({ total: 11, numRequests: 1 });
     });
   });
 

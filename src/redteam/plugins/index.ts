@@ -29,6 +29,7 @@ import {
   shouldGenerateRemote,
 } from '../remoteGeneration';
 import {
+  isRecord,
   type RedteamGenerationContext,
   remoteGenerationContextPayload,
 } from '../remoteGenerationContext';
@@ -363,12 +364,10 @@ function withMaxCharsRetries(pluginFactory: PluginFactory): PluginFactory {
   };
 }
 
-function hasGeneratedInput(testCase: TestCase): boolean {
-  const vars = testCase?.vars;
+function hasGeneratedInput(test: TestCase): boolean {
+  const vars = test?.vars;
   return (
-    !!vars &&
-    typeof vars === 'object' &&
-    !Array.isArray(vars) &&
+    isRecord(vars) &&
     Object.values(vars).some((value) => (typeof value === 'string' ? value.trim() : value != null))
   );
 }
@@ -426,15 +425,12 @@ async function fetchRemoteTestCases(
   }
 
   const needsMaterialization = requiresRemoteMaterialization(config?.inputs);
-  const canCacheResponse = (value: unknown) => {
-    const data = value as PluginGenerationResponse | undefined;
-    return (
-      Array.isArray(data?.result) &&
-      data.result.length > 0 &&
-      data.result.every(hasGeneratedInput) &&
-      (!needsMaterialization || data.materializationHandled === true)
-    );
-  };
+  const canCacheResponse = (data: unknown) =>
+    isRecord(data) &&
+    Array.isArray(data.result) &&
+    data.result.length > 0 &&
+    data.result.every(hasGeneratedInput) &&
+    (!needsMaterialization || data.materializationHandled === true);
   const request = () =>
     fetchWithCache<PluginGenerationResponse>(
       getRemoteGenerationUrl(),
@@ -463,7 +459,7 @@ async function fetchRemoteTestCases(
     if (status === 403) {
       throw new RemoteGenerationDeniedError(headers?.['cf-ray']);
     }
-    if (status !== 200 || !data || !data.result || !Array.isArray(data.result)) {
+    if (status !== 200 || !Array.isArray(data?.result)) {
       logger.error(`Error generating test cases for ${key}: ${statusText} ${JSON.stringify(data)}`);
       return [];
     }

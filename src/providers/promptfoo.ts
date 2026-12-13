@@ -113,7 +113,6 @@ export class PromptfooHarmfulCompletionProvider implements ApiProvider {
       );
 
       if (response.status === 403) {
-        const error = new RemoteGenerationDeniedError(response.headers.get('cf-ray'));
         // A proxy may return HTML, but the generation service can also report usage in JSON.
         const data = await response.json().catch((err) => {
           if (err instanceof Error && err.name === 'AbortError') {
@@ -122,7 +121,7 @@ export class PromptfooHarmfulCompletionProvider implements ApiProvider {
         });
         const usage = BaseTokenUsageSchema.safeParse(data?.tokenUsage);
         return {
-          error: error.message,
+          error: new RemoteGenerationDeniedError(response.headers.get('cf-ray')).message,
           metadata: { http: { status: 403, statusText: 'Forbidden' } },
           ...(usage.success ? { tokenUsage: usage.data } : {}),
         };
