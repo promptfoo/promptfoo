@@ -354,6 +354,40 @@ it.each([false, true])(
   },
 );
 
+it.each([false, true])(
+  'resolves generated scenario inputs within their own config row (expanded: %s)',
+  async (expanded) => {
+    const source = { sourceTestIndex: 0 };
+    const tests = expanded ? [testCase] : [];
+    const record = await create({
+      tests,
+      defaultTest: { options: { transformVars: '({ nonce: context.uuid })' } },
+      scenarios: [
+        {
+          config: [
+            { vars: { name: 'First' } },
+            { vars: { name: expanded ? ['Other', 'World'] : 'World' } },
+          ],
+          tests: [{ metadata: { __promptfoo: source } }],
+        },
+      ],
+    });
+    const id = await seed(record, ERROR, tests.length + 1, 0, {
+      metadata: { __promptfoo: { ...source, scenarioIndex: 1 } },
+      vars: { name: 'World', nonce: 'old' },
+    });
+    if (expanded) {
+      await expect(retryCommand(record.id, flags)).rejects.toThrow(/planned test differs/);
+      expect(await getErrorResultIds(record.id)).toEqual([id]);
+    } else {
+      await retryCommand(record.id, flags);
+      expect(await record.getResults()).toMatchObject([
+        { success: true, response: { output: 'Hello World' } },
+      ]);
+    }
+  },
+);
+
 it('reports missing evaluations and skips config loading if only assertions failed', async () => {
   await expect(retryCommand('missing', flags)).rejects.toThrow(/missing.*not found/);
   const record = await create();

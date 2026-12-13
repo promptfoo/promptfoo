@@ -1726,11 +1726,12 @@ async function filterCompletedResumeSteps(
       return test;
     };
     const { config } = store;
+    const isUnexpanded = createRetrySourceCheck(config);
     const single =
       !config.scenarios?.length &&
       Array.isArray(config.tests) &&
       config.tests.length === 1 &&
-      isUnexpandedRetryInput(config, 0) &&
+      isUnexpanded(0) &&
       runEvalOptions.every((step) => step.testIdx === step.repeatIndex);
     for (const row of selected) {
       const target = byPair.get(getResultIndexKey(row));
@@ -1742,14 +1743,16 @@ async function filterCompletedResumeSteps(
       invariant(saved, 'Cannot verify the recorded ERROR input. Existing errors were preserved.');
       // A source index refers only to the saved config. Never trust it for
       // an override, where rows may have been inserted, moved, or removed.
-      const source = saved.metadata?.__promptfoo?.sourceTestIndex;
+      const { sourceTestIndex, scenarioIndex } = saved.metadata?.__promptfoo ?? {};
+      const plannedSource = planned.metadata?.__promptfoo;
       const dynamic =
         !override &&
         Boolean(config.extensions?.length || planned.options?.transformVars) &&
         (single ||
-          (Number.isInteger(source) &&
-            source === planned.metadata?.__promptfoo?.sourceTestIndex &&
-            isUnexpandedRetryInput(config, source)));
+          (Number.isInteger(sourceTestIndex) &&
+            sourceTestIndex === plannedSource?.sourceTestIndex &&
+            scenarioIndex === plannedSource?.scenarioIndex &&
+            isUnexpanded(sourceTestIndex, scenarioIndex)));
       invariant(
         matchesRetryInput(saved, planned, dynamic),
         'Cannot retry because the planned test differs from the recorded ERROR. Existing errors were preserved. Start a new evaluation if hooks or transforms changed the inputs.',
@@ -1806,15 +1809,22 @@ async function applyBeforeEach(step: RunEvalOptions) {
   step.test = test;
 }
 
-// One authored test can expand into several distinct inputs.
-function isUnexpandedRetryInput({ tests, defaultTest }: EvaluationStore['config'], index: number) {
-  const test = Array.isArray(tests) && tests[index];
-  if (!test || typeof test === 'string' || 'path' in test || typeof defaultTest === 'string') {
-    return false;
-  }
-  return !Object.values({ ...defaultTest?.vars, ...test.vars }).some(
-    (v) => Array.isArray(v) || (typeof v === 'string' && v.startsWith('file://')),
-  );
+// Scenario source indices are local to their group. Match buildTestsFromSuite's
+// flattened config rows and variable precedence before trusting a generated input.
+function createRetrySourceCheck({ tests, defaultTest, scenarios }: EvaluationStore['config']) {
+  const rows = scenarios?.every((scenario) => typeof scenario !== 'string')
+    ? scenarios.flatMap(({ config, tests }) => config.map(({ vars }) => ({ tests, vars })))
+    : [];
+  return (index: number, scenarioIndex?: number) => {
+    const row = scenarioIndex === undefined ? { tests, vars: undefined } : rows[scenarioIndex];
+    const test = Array.isArray(row?.tests) && row.tests[index];
+    if (!test || typeof test === 'string' || 'path' in test || typeof defaultTest === 'string') {
+      return false;
+    }
+    return !Object.values({ ...defaultTest?.vars, ...row.vars, ...test.vars }).some(
+      (v) => Array.isArray(v) || (typeof v === 'string' && v.startsWith('file://')),
+    );
+  };
 }
 
 function retryCriterion(assertion: AssertionOrSet): unknown[] {
