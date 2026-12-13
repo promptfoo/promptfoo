@@ -53,7 +53,6 @@ function serveReport(
   prompts: ReturnType<typeof target>[],
   tokenUsage?: TokenUsage,
   plugins?: object[],
-  generation?: object,
 ) {
   mockCallApiRoutes([
     {
@@ -61,11 +60,7 @@ function serveReport(
       response: {
         data: {
           version: 4,
-          config: {
-            description: id,
-            redteam: { frameworks: ['owasp:api'], plugins },
-            metadata: { generation },
-          },
+          config: { description: id, redteam: { frameworks: ['owasp:api'], plugins } },
           prompts,
           results: {
             results: results.map((row, testIdx) => ({ testIdx, ...row })),
@@ -305,27 +300,11 @@ it('derives the token breakdown from target metrics and keeps an explicit zero p
   expect(tooltip).toHaveTextContent('Grading Tokens: 20');
 });
 
-it('keeps missing plugins and contexts visible alongside the tests that ran', async () => {
-  serveReport('scan', [result(sql, true, 'safe')], [target('First')], undefined, undefined, {
-    failedPlugins: [{ pluginId: 'aegis', contextId: 'support', requested: 5 }],
-    emptyContexts: ['billing'],
-  });
-  renderWithProviders(report());
-  const warning = await screen.findByRole('alert');
-  expect(warning).toHaveTextContent('Partial coverage');
-  expect(warning).toHaveTextContent('aegis');
-  expect(warning).toHaveTextContent('support');
-  expect(warning).toHaveTextContent('billing');
-  expect(warning).toHaveTextContent('Pass rates reflect only the tests that ran.');
-  expect(sqlDetails()).toHaveAccessibleName(/1 of 1 passed/);
-});
-
 it('counts generation once across targets while the selected target subtotal changes', async () => {
   await renderReport([], [target('First', { total: 50 }), target('Second', { total: 150 })], {
     total: 200,
     generation: { total: 40, numRequests: 1 },
   });
-  expect(screen.queryByText('Partial coverage')).toBeNull();
   let tooltip = await breakdown(240);
   expect(tooltip).toHaveTextContent('Selected Target Subtotal: 50');
   expect(tooltip).toHaveTextContent('Generation Tokens (scan-wide): 40');

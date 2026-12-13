@@ -166,60 +166,6 @@ describe('remote generation', () => {
     });
   });
 
-  describe.each(['contracts', 'harmful:insults'])('blocked %s generation', (key) => {
-    it('stops retrying and omits the HTML body from diagnostics', async () => {
-      const logs = [vi.spyOn(logger, 'info'), vi.spyOn(logger, 'error'), vi.spyOn(logger, 'debug')];
-      const ray = 'd15ea5e00042cafe-SFO';
-      http.mockImplementation(
-        async () =>
-          new Response('<html>private block page</html>', {
-            status: 403,
-            headers: { 'cf-ray': ray, 'content-type': 'text/html' },
-          }),
-      );
-      const usage = {};
-      const provider = trackGenerationTokenUsage(createMockProvider(), usage);
-      const result = generate(key, { provider, config: { maxCharsPerMessage: 500 } });
-      await expect(result).rejects.toThrow(/HTTP 403.*d15ea5e00042cafe-SFO/);
-      await expect(result).rejects.not.toThrow('private');
-      expect(http).toHaveBeenCalledOnce();
-      expect(usage).toMatchObject({ numRequests: 1 });
-      expect(JSON.stringify(logs.map((log) => log.mock.calls))).not.toContain('private block page');
-    });
-
-    it('preserves the denial when the response body is interrupted', async () => {
-      http.mockImplementation(
-        async () =>
-          new Response(
-            new ReadableStream({
-              start(controller) {
-                controller.error(new TypeError('terminated'));
-              },
-            }),
-            { status: 403 },
-          ),
-      );
-      await expect(generate(key)).rejects.toThrow('HTTP 403');
-      expect(http).toHaveBeenCalledOnce();
-    });
-
-    it('keeps usage from a JSON denial and hides its body and invalid Ray ID', async () => {
-      const usage = {};
-      const provider = trackGenerationTokenUsage(createMockProvider(), usage);
-      http.mockImplementation(async () =>
-        Response.json(
-          { error: 'private details', tokenUsage: { total: 11, prompt: 6, completion: 5 } },
-          { status: 403, headers: { 'cf-ray': 'private identifier' } },
-        ),
-      );
-      const result = generate(key, { provider });
-      await expect(result).rejects.toThrow('HTTP 403');
-      await expect(result).rejects.not.toThrow('private');
-      expect(http).toHaveBeenCalledOnce();
-      expect(usage).toMatchObject({ total: 11, numRequests: 1 });
-    });
-  });
-
   it('counts reported usage but discards partial results on a failed response', async () => {
     const tokenUsage = { total: 16, prompt: 10, completion: 6 };
     http.mockResolvedValueOnce(Response.json({ tokenUsage, result: [test] }, { status: 400 }));

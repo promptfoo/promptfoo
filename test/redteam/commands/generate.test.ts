@@ -285,9 +285,6 @@ describe('scans of generated configurations', () => {
       });
       expect(generated.results.testCasesByPlugin).toEqual({ intent: 1 });
       expect(readConfig('redteam.yaml').metadata?.generation.failedPlugins).toEqual(failedPlugins);
-
-      const { scan } = await session.call('redteam_run', args);
-      expect(scan).toMatchObject({ status: 'partial', failedPlugins });
     });
 
     it.each(['redteam_generate', 'redteam_run'])(

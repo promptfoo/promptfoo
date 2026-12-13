@@ -16,9 +16,10 @@ import { promptfooCommand } from '../util/promptfooCommand';
 import { initVerboseToggle } from '../util/verboseToggle';
 import { doGenerateRedteam } from './commands/generate';
 import { getRemoteHealthUrl } from './remoteGeneration';
-import { PartialGenerationError, type RedteamRunOptions } from './types';
+import { PartialGenerationError } from './types';
 
 import type Eval from '../models/eval';
+import type { RedteamRunOptions } from './types';
 
 /** Messages suitable for a scan's user-visible log. Keep provider errors private. */
 export function getRedteamRunErrorMessage(error: unknown): string | undefined {

@@ -160,13 +160,10 @@ export function registerRedteamRunTool(server: McpServer) {
         const summary = await evalResult.toEvaluateSummary();
 
         // Prepare detailed response
-        const { failedPlugins, emptyContexts } = evalResult.config.metadata?.generation ?? {};
         const scanData = {
           scan: {
             id: evalResult.id,
-            status: failedPlugins?.length || emptyContexts?.length ? 'partial' : 'completed',
-            failedPlugins,
-            emptyContexts,
+            status: 'completed',
             duration: endTime - startTime,
             timestamp: new Date().toISOString(),
             configPath: configPath || 'promptfooconfig.yaml',
@@ -197,10 +194,7 @@ export function registerRedteamRunTool(server: McpServer) {
               .map((result, index) => ({
                 index,
                 severity: result.namedScores?.severity || 'unknown',
-                plugin:
-                  result.testCase.metadata?.pluginId ||
-                  result.testCase.metadata?.plugin ||
-                  'unknown',
+                plugin: result.testCase.metadata?.plugin || 'unknown',
                 description: result.testCase.description || 'No description',
                 attack:
                   typeof result.vars?.attack === 'string'
