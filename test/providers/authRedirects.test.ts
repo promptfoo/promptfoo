@@ -6,8 +6,12 @@ it.each([
   'google:gemini-2.5-flash',
   'google:embedding:gemini-embedding-001',
   'azure:chat:gpt-4o',
+  'azure:completion:davinci',
+  'azure:embedding:text-embedding-ada-002',
   'azure:responses:gpt-4o',
   'openai:chat:gpt-4o',
+  'openai:completion:babbage-002',
+  'openai:embedding:text-embedding-3-small',
   'openai:responses:gpt-4o',
   'anthropic:messages:claude-3-haiku-20240307',
 ])('%s keeps credentials and prompts on the gateway origin without retrying', async (id) => {

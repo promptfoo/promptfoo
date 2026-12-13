@@ -478,6 +478,8 @@ export class AnthropicGenericProvider implements ApiProvider {
   protected getCacheIdentityHash(): string {
     return hashAnthropicCacheValue({
       apiBaseUrl: this.getApiBaseUrl(),
+      // Ignore persisted responses accepted before the origin check.
+      restrictAuthRedirects: 'provider',
     });
   }
 
