@@ -3,7 +3,7 @@ import { excludedProviderIdentities } from './eval/filterProviders';
 import { providerDeclarations } from './gradingProvider';
 import { createReferenceMatcher } from './promptMatching';
 import { canonicalizeProviderId, normalizeProviderRef } from './providerRef';
-import { sanitizeUrlForLogging } from './sanitizer';
+import { sanitizeUrl } from './sanitizer';
 
 import type { ApiProvider } from '../types/providers';
 
@@ -64,18 +64,15 @@ export function getProviderDescription(provider: ApiProvider): string {
 }
 
 export function sanitizeProviderIdForLog(providerId: string): string {
-  if (!providerId.includes('://') && !providerId.startsWith('/')) {
-    return providerId;
+  const descriptionMatch = providerId.match(/^(\S+)(\s+\(.+\))$/);
+  if (descriptionMatch) {
+    const [, id, description] = descriptionMatch;
+    return `${sanitizeProviderIdForLog(id)}${description}`;
   }
-  // Sanitize the complete URL first: parentheses may be part of a password or query.
-  const safe = sanitizeUrlForLogging(providerId);
-  const [prefix] = safe.split(/(?:\s|%20)(?:\(|%28)/, 1);
-  if (prefix === safe) {
-    return safe;
-  }
-  // A description can disguise an otherwise opaque credential at the end of the path.
-  const masked = sanitizeUrlForLogging(prefix);
-  return masked === prefix ? safe : masked;
+
+  return providerId.includes('://') || providerId.startsWith('/')
+    ? sanitizeUrl(providerId)
+    : providerId;
 }
 
 function createProviderIdentityMatcher(ref: string) {
