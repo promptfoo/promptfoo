@@ -4,6 +4,7 @@ import type {
   EvaluateResult,
   TestSuite,
   UnifiedConfig,
+  Vars,
 } from '../types/index';
 
 export type EvaluationStoreResult = Pick<
@@ -87,4 +88,17 @@ export interface EvaluatorRuntime<
     outputPath: string | string[] | undefined,
     options: EvaluatorResultWriterOptions,
   ): EvaluatorResultWriter[];
+}
+
+// Multi-turn providers add sessionId. Other runtime variables, such as
+// _conversation, follow the underscore convention.
+export function isRuntimeVar(key: string): boolean {
+  return key.startsWith('_') || key === 'sessionId';
+}
+
+export function filterRuntimeVars(vars: Vars | undefined): Vars | undefined {
+  if (!vars || typeof vars !== 'object' || Array.isArray(vars)) {
+    return vars;
+  }
+  return Object.fromEntries(Object.entries(vars).filter(([key]) => !isRuntimeVar(key)));
 }

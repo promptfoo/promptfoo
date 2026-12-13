@@ -65,7 +65,6 @@ import {
   TestSuiteConfigSchema,
 } from '../types/index';
 import { type ApiProvider, isApiProvider } from '../types/providers';
-import { filterRuntimeVars } from '../util/comparison';
 import { createDefaultPromptMetrics, updatePromptResultCounts } from '../util/eval/promptMetrics';
 import { isNonTransientHttpStatus } from '../util/fetch/errors';
 import { filterByRange, parseFilterRange } from '../util/filterRange';
@@ -113,7 +112,11 @@ import { TransformInputType, transform } from '../util/transform';
 import { compileDerivedMetricFormula } from './derivedMetricFormula';
 import { PromptSuggestionsRejectedError } from './errors';
 import { getResultIndexKey } from './resultIndex';
-import { PROMPTFOO_METADATA_KEY, sanitizeResultForJsonlArtifact } from './resultProcessing';
+import {
+  PROMPTFOO_METADATA_KEY,
+  sanitizeForDbWithSecrets,
+  sanitizeResultForJsonlArtifact,
+} from './resultProcessing';
 import {
   ABORTED_GRADING_PREFIX,
   applyGradingError,
@@ -124,6 +127,7 @@ import {
   promptUsesConversationVariable,
   runEvalInternal,
 } from './runEval';
+import { filterRuntimeVars } from './runtime';
 
 import type {
   EvalConversations,
@@ -1843,7 +1847,7 @@ async function filterCompletedResumeSteps(
     );
     // Older evaluations saved the full config even when a filter changed
     // test indices. Validate all rows before making the first provider call.
-    const byPair = new Map(pending.map((step) => [getResultIndexKey(step), step.test]));
+    const byPair = await prepareRetrySteps(pending);
     const { config } = store;
     const single =
       !config.scenarios?.length &&
@@ -1852,10 +1856,11 @@ async function filterCompletedResumeSteps(
       isUnexpandedRetryInput(config, 0) &&
       runEvalOptions.every((step) => step.testIdx === step.repeatIndex);
     for (const row of selected) {
-      const planned = byPair.get(getResultIndexKey(row));
-      if (!planned || (override && single && !completedPairs.size)) {
+      const target = byPair.get(getResultIndexKey(row));
+      if (!target || (override && single && !completedPairs.size)) {
         continue;
       }
+      const planned = target.test;
       const saved = row.testCase;
       invariant(saved, 'Cannot verify the recorded ERROR input. Existing errors were preserved.');
       // A source index refers only to the saved config. Never trust it for
@@ -1874,13 +1879,15 @@ async function filterCompletedResumeSteps(
       );
       // An override can change the grading criteria for an unambiguous input.
       if (
-        saved.assert?.length &&
+        saved.assert &&
         !isDeepStrictEqual(saved.assert.map(retryCriterion), planned.assert?.map(retryCriterion))
       ) {
         invariant(
           override &&
             !runEvalOptions.some(
-              (step) => step.testIdx !== row.testIdx && matchesRetryInput(saved, step.test),
+              (step) =>
+                (step.repeatGroupId ?? step.testIdx) !== (target.repeatGroupId ?? target.testIdx) &&
+                matchesRetryInput(saved, step.test),
             ),
           'Cannot retry because the planned test differs from the recorded ERROR in its assertions. Existing errors were preserved.',
         );
@@ -1896,6 +1903,29 @@ async function filterCompletedResumeSteps(
     logger.info(`Resuming: skipping ${skipped} previously completed cases`);
   }
   return pending;
+}
+
+// Persisted results already include beforeEach mutations. Apply hooks once
+// to every pending step before comparing inputs or calling any providers.
+async function prepareRetrySteps(steps: RunEvalOptions[]) {
+  const byPair = new Map<string, RunEvalOptions>();
+  for (const step of steps) {
+    if (step.testSuite?.extensions?.length) {
+      await withCacheNamespace(
+        getRepeatCacheNamespace(step.repeatIndex, step.evaluateOptions),
+        () => applyBeforeEach(step),
+      );
+    }
+    byPair.set(getResultIndexKey(step), step);
+  }
+  return byPair;
+}
+
+async function applyBeforeEach(step: RunEvalOptions) {
+  const { test } = await runExtensionHook(step.testSuite?.extensions, 'beforeEach', {
+    test: step.test,
+  });
+  step.test = test;
 }
 
 // One authored test can expand into several distinct inputs.
@@ -1926,7 +1956,10 @@ function matchesRetryInput(saved: AtomicTestCase, planned: AtomicTestCase, dynam
     saved.options?.suffix === planned.options?.suffix &&
     isDeepStrictEqual(saved.providerOutput, planned.providerOutput) &&
     (dynamic ||
-      isDeepStrictEqual(filterRuntimeVars(saved.vars) ?? {}, filterRuntimeVars(planned.vars) ?? {}))
+      isDeepStrictEqual(
+        filterRuntimeVars(saved.vars) ?? {},
+        sanitizeForDbWithSecrets(filterRuntimeVars(planned.vars) ?? {}),
+      ))
   );
 }
 
@@ -2548,10 +2581,9 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       testSuite: TestSuite;
     },
   ) {
-    const beforeEachOut = await runExtensionHook(testSuite.extensions, 'beforeEach', {
-      test: evalStep.test,
-    });
-    evalStep.test = beforeEachOut.test;
+    if (!(cliState.retryMode && cliState.resume && this.store.persisted)) {
+      await applyBeforeEach(evalStep);
+    }
     // Resolve graders after the hook: Python hooks get the test as JSON, which strips
     // provider instances down to plain objects.
     resolveRuntimeGradingProviderReferences(

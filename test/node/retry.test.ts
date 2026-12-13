@@ -239,11 +239,50 @@ it.each([
   },
 );
 
-it('allows a grading edit for a unique input', async () => {
+it('matches redacted credentials while still checking the other variables', async () => {
+  const input = { vars: { name: 'World', apiKey: 'fixture', password: 'fixture' } };
+  const tests = [input, { vars: { name: 'other' } }];
+  const record = await create({ tests });
+  const id = await seed(record, ERROR, 0, 0, input);
+  const config = override({ providers: ['echo'], tests: [...tests].reverse() });
+  await expect(retryCommand(record.id, { ...flags, config })).rejects.toThrow(
+    /planned test differs/,
+  );
+  expect(await getErrorResultIds(record.id)).toEqual([id]);
+  await retryCommand(record.id, { ...flags, config: override({ providers: ['echo'], tests }) });
+  expect(await record.getResults()).toMatchObject([
+    {
+      success: true,
+      testCase: { vars: { name: 'World', apiKey: '[REDACTED]', password: '[REDACTED]' } },
+    },
+  ]);
+});
+
+it('runs beforeEach once before checking the persisted assertions', async () => {
+  const hook = path.join(directory, 'hook.cjs');
+  writeFileSync(
+    hook,
+    `module.exports = (event, ctx) => {
+      if (event === 'beforeEach') {
+        ctx.test.assert.push({ type: 'equals', value: 'Hello World' });
+        return ctx;
+      }
+    }`,
+  );
+  const record = await create({ extensions: ['file://' + hook] });
+  const assert = [{ type: 'equals', value: 'Hello World' }] as const;
+  await seed(record, ERROR, 0, 0, { ...testCase, assert: [...assert] });
+  await retryCommand(record.id, flags);
+  expect(await record.getResults()).toMatchObject([{ success: true, testCase: { assert } }]);
+});
+
+it('allows a grading edit for a unique input with multiple repetitions', async () => {
   const old: AtomicTestCase = { ...testCase, assert: [{ type: 'equals', value: 'bad' }] };
   const other = { vars: { name: 'Other' } };
   const record = await create({ tests: [old, other] });
-  await seed(record, ERROR, 0, 0, old);
+  record.runtimeOptions = { repeat: 2 };
+  await record.save();
+  await seed(record, ERROR, 1, 0, old);
   const config = override({
     providers: ['echo'],
     tests: [{ ...testCase, assert: [{ type: 'equals', value: 'Hello World' }] }, other],
