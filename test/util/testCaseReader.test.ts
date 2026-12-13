@@ -334,6 +334,19 @@ describe('structured test files', () => {
     });
   });
 
+  it('keeps variable precedence within globs and across explicit paths', async () => {
+    write('vars/alpha.yaml', 'target: alpha');
+    write('vars/omega.yaml', 'target: omega');
+    const first = fs.readdirSync(path.join(base, 'vars'), { withFileTypes: true })[0].name;
+    write('case.yaml', 'vars: "vars/*.yaml"');
+    expect((await readTest('case.yaml', base)).vars).toEqual({
+      target: path.parse(first).name,
+    });
+
+    write('case.yaml', 'vars: ["vars/*.yaml", "vars/omega.yaml"]');
+    expect((await readTest('case.yaml', base)).vars).toEqual({ target: 'omega' });
+  });
+
   it('loads row-relative vars before instantiating a provider with its authored options', async () => {
     const provider = { id: './provider.cjs', config: { limit: 0 } };
     write('rows/case.yaml', JSON.stringify({ vars: '../vars/*.yaml', provider }));

@@ -262,6 +262,13 @@
       "groupName": "TanStack packages"
     },
     {
+      "description": "Keep glob on v14 until a migration preserves endpoint, variable and filter precedence for wildcard matches (#13128).",
+      "matchManagers": ["npm"],
+      "matchFileNames": ["package.json"],
+      "matchPackageNames": ["glob"],
+      "allowedVersions": "<15"
+    },
+    {
       "description": "Keep TanStack Table on v8 until the shared data tables migrate to v9's feature registration, hooks, row models, state APIs, and generic types; the v9 upgrade currently breaks the production build and every shared-table interaction.",
       "matchPackageNames": ["@tanstack/react-table", "@tanstack/table-core"],
       "allowedVersions": "<9"
