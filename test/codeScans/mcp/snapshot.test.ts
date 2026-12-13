@@ -39,6 +39,8 @@ beforeAll(() => {
   write(source, 'export const value = 1;');
   write('src/notes.custom', 'first line\nsecond line\n');
   write('src/tokenizer.ts', 'export function pick(key: string) { return key || "key-short"; }');
+  // Separator comments, as in src/types/codeScan.ts.
+  write('src/banner.ts', `// ${'='.repeat(74)}\n// Types\n// ${'-'.repeat(74)}\n`);
   write('app/lib/feature.ts', 'API_KEY=process.env.SERVICE_KEY');
   for (const name of [
     'dist/generated.js',
@@ -98,6 +100,7 @@ it('serves only public regular files from the requested commit, leaving the chec
     expect(snapshot.commit).toBe(compare);
     expect((await readdir(snapshot.rootDir)).sort()).toEqual(['app', 'src']);
     expect((await readdir(path.join(snapshot.rootDir, 'src'))).sort()).toEqual([
+      'banner.ts',
       'notes.custom',
       'some code.ts',
       'tokenizer.ts',

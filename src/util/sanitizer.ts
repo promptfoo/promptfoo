@@ -408,7 +408,8 @@ export function looksLikeSecret(value: string): boolean {
   // Long base64-like strings (likely tokens/keys) - 64+ chars of alphanumeric
   // Using 64 chars to reduce false positives on concatenated IDs, base64 content, or long model names
   // Scan for disallowed characters without growing the regex stack for large values.
-  if (value.length >= 64 && !/[^a-zA-Z0-9+/=_-]/.test(value)) {
+  // A run of separators alone, such as a `// ====` comment banner, cannot carry a credential.
+  if (value.length >= 64 && !/[^a-zA-Z0-9+/=_-]/.test(value) && /[a-zA-Z0-9]/.test(value)) {
     return true;
   }
 
