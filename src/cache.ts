@@ -742,6 +742,18 @@ function deserializeFetchResponse<T>(
   };
 }
 
+// Callers can handle a failed response by status even when its body was unreadable.
+export class FetchResponseError extends Error {
+  readonly status: number;
+  readonly cfRay: string | null;
+
+  constructor(response: Response, message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.status = response.status;
+    this.cfRay = response.headers.get('cf-ray');
+  }
+}
+
 async function fetchAndReadBody(
   url: RequestInfo,
   options: FetchOptions,
@@ -794,13 +806,13 @@ async function fetchAndReadBody(
       // (e.g. "TypeError: terminated" from a Cloudflare-originated 403) include
       // actionable diagnostics instead of a bare platform error. Sanitize the URL so
       // credential-bearing userinfo / query params are not leaked into logs.
-      const wrappedError = new Error(
+      throw new FetchResponseError(
+        resp,
         `Error reading response body from ${sanitizeUrlForLogging(getRequestUrlString(url))}: ${
           (err as Error).message
         }. HTTP ${resp.status} ${resp.statusText}`,
-      ) as Error & { cause?: unknown };
-      wrappedError.cause = err;
-      throw wrappedError;
+        { cause: err },
+      );
     }
   }
   // Unreachable: loop always returns or throws, but TypeScript needs this
@@ -823,7 +835,8 @@ function parseFetchResponse(
       // and statusText can all contain escaped credentials, so omit them entirely.
       throw new Error(`${message} Invalid JSON. HTTP ${response.status}.`);
     }
-    throw new Error(
+    throw new FetchResponseError(
+      response,
       `${message} ${(err as Error).message}. HTTP ${response.status} ${response.statusText}. Received text: ${responseText}`,
     );
   }

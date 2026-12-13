@@ -1,5 +1,5 @@
 import dedent from 'dedent';
-import { fetchWithCache } from '../../cache';
+import { FetchResponseError, fetchWithCache } from '../../cache';
 import { VERSION } from '../../constants';
 import { getEnvBool } from '../../envars';
 import { getUserEmail } from '../../globalConfig/accounts';
@@ -25,6 +25,7 @@ import {
   getRemoteGenerationUrl,
   getRemoteHealthUrl,
   neverGenerateRemote,
+  RemoteGenerationDeniedError,
   shouldGenerateRemote,
 } from '../remoteGeneration';
 import {
@@ -414,18 +415,22 @@ async function fetchRemoteTestCases(
 
   let responseRecorded = false;
   try {
-    const { cached, data, status, statusText } = await fetchWithCache<PluginGenerationResponse>(
-      getRemoteGenerationUrl(),
-      {
-        method: 'POST',
-        headers: getRemoteGenerationHeaders(),
-        body,
-      },
-      getRequestTimeoutMs(),
-    );
+    const { cached, data, status, statusText, headers } =
+      await fetchWithCache<PluginGenerationResponse>(
+        getRemoteGenerationUrl(),
+        {
+          method: 'POST',
+          headers: getRemoteGenerationHeaders({ 'x-promptfoo-silent': 'true' }),
+          body,
+        },
+        getRequestTimeoutMs(),
+      );
     if (provider) {
       recordGenerationTokenUsage(provider, { tokenUsage: data?.tokenUsage, cached });
       responseRecorded = true;
+    }
+    if (status === 403) {
+      throw new RemoteGenerationDeniedError(headers?.['cf-ray']);
     }
     if (status !== 200 || !data || !data.result || !Array.isArray(data.result)) {
       logger.error(`Error generating test cases for ${key}: ${statusText} ${JSON.stringify(data)}`);
@@ -440,6 +445,13 @@ async function fetchRemoteTestCases(
   } catch (err) {
     if (provider && !responseRecorded) {
       recordGenerationTokenUsage(provider, { tokenUsage: getErrorTokenUsage(err) });
+    }
+    // A denied request cannot be fixed by retrying generation for more prompts.
+    if (err instanceof RemoteGenerationDeniedError) {
+      throw err;
+    }
+    if (err instanceof FetchResponseError && err.status === 403) {
+      throw new RemoteGenerationDeniedError(err.cfRay);
     }
     logger.error(`Error generating test cases for ${key}: ${err}`);
     return [];
