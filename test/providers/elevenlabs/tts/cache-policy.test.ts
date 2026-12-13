@@ -9,10 +9,14 @@ import {
   withCacheEnabled,
   withCacheNamespace,
 } from '../../../../src/cache';
+import { ElevenLabsCache } from '../../../../src/providers/elevenlabs/cache';
 import { ElevenLabsTTSProvider } from '../../../../src/providers/elevenlabs/tts';
 import { mockHttp } from '../../mockHttp';
 
-import type { ElevenLabsTTSConfig } from '../../../../src/providers/elevenlabs/tts/types';
+import type {
+  ElevenLabsTTSConfig,
+  TTSResponse,
+} from '../../../../src/providers/elevenlabs/tts/types';
 
 function synthesize(config: Partial<ElevenLabsTTSConfig> = {}) {
   return new ElevenLabsTTSProvider('elevenlabs:tts:fixture-voice', {
@@ -86,6 +90,34 @@ describe('ElevenLabs synthesis cache', () => {
     });
     expect(second.cost).toBeUndefined();
     expect(send).toHaveBeenCalledOnce();
+  });
+
+  it('does not return a cache hit for a call cancelled during the lookup', async () => {
+    let hit!: (value: TTSResponse) => void;
+    const get = vi.spyOn(ElevenLabsCache.prototype, 'get');
+    const lookup = new Promise<void>((started) => {
+      get.mockImplementationOnce(() => {
+        started();
+        return new Promise((resolve) => {
+          hit = resolve;
+        });
+      });
+    });
+    const controller = new AbortController();
+    const provider = new ElevenLabsTTSProvider('elevenlabs:tts:fixture-voice', {
+      config: { apiKey: 'secret' },
+    });
+    const call = provider.callApi('Hello', undefined, { abortSignal: controller.signal });
+    const outcome = call.then(
+      () => 'resolved',
+      (error: Error) => error,
+    );
+    await lookup;
+    controller.abort(new Error('cancelled'));
+    hit({ audio: { data: 'c3BlZWNo', format: 'mp3' }, voiceId: 'fixture-voice', modelId: 'm' });
+    expect(await outcome).toMatchObject({ name: 'AbortError', message: 'cancelled' });
+    expect(send).not.toHaveBeenCalled();
+    get.mockRestore();
   });
 
   it('bypasses reads and writes globally while allowing explicit enabled scopes', async () => {

@@ -28,7 +28,12 @@ export class ElevenLabsWebSocketClient {
     this.keepAliveInterval = config.keepAliveInterval || 10000; // 10 seconds (API timeout is 20s)
   }
 
-  async connect(endpoint: string, options?: Record<string, any>): Promise<void> {
+  async connect(
+    endpoint: string,
+    options?: Record<string, any>,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    signal?.throwIfAborted();
     const url = `${this.baseUrl}${endpoint}`;
 
     logger.debug('[ElevenLabs WebSocket] Connecting', {
@@ -37,6 +42,8 @@ export class ElevenLabsWebSocketClient {
     });
 
     return new Promise((resolve, reject) => {
+      const onAbort = () => reject(signal?.reason);
+      signal?.addEventListener('abort', onAbort, { once: true });
       this.ws = new WebSocket(url, {
         headers: {
           'xi-api-key': this.apiKey,
@@ -44,6 +51,7 @@ export class ElevenLabsWebSocketClient {
       });
 
       this.ws.on('open', () => {
+        signal?.removeEventListener('abort', onAbort);
         logger.debug('[ElevenLabs WebSocket] Connected');
 
         // Send initial configuration if provided
@@ -58,6 +66,7 @@ export class ElevenLabsWebSocketClient {
       });
 
       this.ws.on('error', (error) => {
+        signal?.removeEventListener('abort', onAbort);
         logger.error('[ElevenLabs WebSocket] Error', { error: error.message });
         reject(error);
       });

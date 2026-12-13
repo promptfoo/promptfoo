@@ -1,5 +1,6 @@
 import { isCacheEnabled } from '../../../cache';
 import logger from '../../../logger';
+import { waitForPromiseWithAbort } from '../../shared';
 import { getElevenLabsApiKey } from '../auth';
 import { ElevenLabsCache } from '../cache';
 import { ElevenLabsClient } from '../client';
@@ -164,11 +165,12 @@ export class ElevenLabsTTSProvider implements ApiProvider {
   async callApi(
     prompt: string,
     _context?: CallApiContextParams,
-    _options?: CallApiOptionsParams,
+    options?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
+    options?.abortSignal?.throwIfAborted();
     // Wait for advanced features initialization (voice design, remix, pronunciation)
     if (this.initPromise != null) {
-      await this.initPromise;
+      await waitForPromiseWithAbort(this.initPromise, options?.abortSignal);
       this.initPromise = null; // Only wait once
     }
 
@@ -183,7 +185,7 @@ export class ElevenLabsTTSProvider implements ApiProvider {
 
     // Route to streaming if enabled
     if (this.config.streaming) {
-      return this.handleStreamingRequest(prompt, startTime);
+      return this.handleStreamingRequest(prompt, startTime, options?.abortSignal);
     }
 
     const locators = this.dictionaryLocators;
@@ -208,7 +210,9 @@ export class ElevenLabsTTSProvider implements ApiProvider {
       pronunciation: pronunciationRules ?? locators,
     });
 
-    const cached = isCacheEnabled() ? await this.cache.get<TTSResponse>(cacheKey) : null;
+    const cached = isCacheEnabled()
+      ? await waitForPromiseWithAbort(this.cache.get<TTSResponse>(cacheKey), options?.abortSignal)
+      : null;
     if (cached) {
       logger.debug('[ElevenLabs TTS] Cache hit');
       return this.buildResponse(cached, true, prompt.length, Date.now() - startTime);
@@ -254,6 +258,7 @@ export class ElevenLabsTTSProvider implements ApiProvider {
 
       const response = await this.client.post<ArrayBuffer>(endpoint, requestBody, {
         headers,
+        signal: options?.abortSignal,
       });
 
       // Process audio
@@ -285,6 +290,7 @@ export class ElevenLabsTTSProvider implements ApiProvider {
 
       return this.buildResponse(ttsResponse, false, prompt.length, Date.now() - startTime);
     } catch (error) {
+      options?.abortSignal?.throwIfAborted();
       const errorMessage = error instanceof Error ? error.message : String(error);
       logger.error('[ElevenLabs TTS] API call failed', {
         error: errorMessage,
@@ -403,6 +409,7 @@ export class ElevenLabsTTSProvider implements ApiProvider {
   private async handleStreamingRequest(
     prompt: string,
     startTime: number,
+    signal?: AbortSignal,
   ): Promise<ProviderResponse> {
     try {
       const apiKey = this.getApiKey();
@@ -423,11 +430,16 @@ export class ElevenLabsTTSProvider implements ApiProvider {
       };
 
       // Create WebSocket connection
-      const wsClient = await createStreamingConnection(apiKey, this.config.voiceId, streamConfig);
+      const wsClient = await createStreamingConnection(
+        apiKey,
+        this.config.voiceId,
+        streamConfig,
+        signal,
+      );
 
       let session: Awaited<ReturnType<typeof handleStreamingTTS>>;
       try {
-        session = await handleStreamingTTS(wsClient, prompt, undefined, startTime);
+        session = await handleStreamingTTS(wsClient, prompt, undefined, startTime, signal);
       } finally {
         wsClient.close();
       }
@@ -495,6 +507,7 @@ export class ElevenLabsTTSProvider implements ApiProvider {
         },
       };
     } catch (error) {
+      signal?.throwIfAborted();
       const errorMessage = error instanceof Error ? error.message : String(error);
       logger.error('[ElevenLabs TTS] Streaming failed', { error: errorMessage });
 

@@ -18,6 +18,7 @@ export async function createStreamingConnection(
   apiKey: string,
   voiceId: string,
   config: TTSStreamConfig,
+  signal?: AbortSignal,
 ): Promise<ElevenLabsWebSocketClient> {
   const client = new ElevenLabsWebSocketClient({
     apiKey,
@@ -51,7 +52,7 @@ export async function createStreamingConnection(
   }
 
   try {
-    await client.connect(endpoint, streamConfig);
+    await client.connect(endpoint, streamConfig, signal);
   } catch (error) {
     client.close();
     throw error;
@@ -68,7 +69,9 @@ export async function handleStreamingTTS(
   text: string,
   onChunk?: (chunk: StreamingChunk) => void,
   startTime?: number,
+  signal?: AbortSignal,
 ): Promise<StreamingSession> {
+  signal?.throwIfAborted();
   const sessionStart = startTime ?? Date.now();
   const session: StreamingSession = {
     client,
@@ -89,12 +92,15 @@ export async function handleStreamingTTS(
       }
       settled = true;
       clearTimeout(completionTimeout);
+      signal?.removeEventListener('abort', onAbort);
       if (error) {
         reject(error);
       } else {
         resolve(session);
       }
     };
+    const onAbort = () => settle(signal?.reason);
+    signal?.addEventListener('abort', onAbort, { once: true });
 
     // Set up message handler
     client.onMessage((message: StreamingMessage) => {
@@ -182,9 +188,7 @@ export async function handleStreamingTTS(
         totalLength: text.length,
       });
     } catch (error) {
-      settled = true;
-      clearTimeout(completionTimeout);
-      reject(error);
+      settle(error as Error);
     }
   });
 }
