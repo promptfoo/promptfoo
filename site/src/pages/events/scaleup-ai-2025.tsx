@@ -1,8 +1,10 @@
 import React from 'react';
 
-import Head from '@docusaurus/Head';
 import Link from '@docusaurus/Link';
+import EventFooter from '@site/src/components/Events/EventFooter';
+import EventHead from '@site/src/components/Events/EventHead';
 import { CalendarIcon } from '@site/src/components/Events/EventIcons';
+import layout from '@site/src/components/Events/EventLayout.module.css';
 import { useForcedTheme } from '@site/src/hooks/useForcedTheme';
 import Layout from '@theme/Layout';
 import { SITE_CONSTANTS } from '../../constants';
@@ -17,45 +19,28 @@ export default function ScaleUpAI2025(): React.ReactElement {
       title="Promptfoo at ScaleUp:AI 2025"
       description="How Promptfoo is restoring trust and security in generative AI. Featured in Insight Partners' ScaleUp:AI 2025 Partner Series."
     >
-      <Head>
-        <meta property="og:title" content="Promptfoo at ScaleUp:AI 2025 - Insight Partners" />
-        <meta
-          property="og:description"
-          content="How Promptfoo is restoring trust and security in generative AI. Ian Webster discusses the future of AI security."
-        />
-        <meta property="og:type" content="website" />
-        <meta property="og:url" content="https://www.promptfoo.dev/events/scaleup-ai-2025" />
-        <meta name="twitter:card" content="summary_large_image" />
-        <meta
-          property="og:image"
-          content="https://www.promptfoo.dev/img/events/scaleup-ai-2025.jpg"
-        />
-        <meta
-          name="twitter:image"
-          content="https://www.promptfoo.dev/img/events/scaleup-ai-2025.jpg"
-        />
-        <meta
-          name="keywords"
-          content="ScaleUp:AI 2025, Insight Partners, AI security, Promptfoo, Ian Webster, venture capital, AI investment"
-        />
-        <link rel="canonical" href="https://www.promptfoo.dev/events/scaleup-ai-2025" />
-      </Head>
+      <EventHead
+        slug="scaleup-ai-2025"
+        title="Promptfoo at ScaleUp:AI 2025 - Insight Partners"
+        description="How Promptfoo is restoring trust and security in generative AI. Ian Webster discusses the future of AI security."
+        keywords="ScaleUp:AI 2025, Insight Partners, AI security, Promptfoo, Ian Webster, venture capital, AI investment"
+      />
 
       <main className={styles.scaleupPage}>
         {/* Hero Banner */}
-        <section className={styles.heroBanner}>
+        <section className={layout.heroBanner}>
           <img
             src="/img/events/scaleup-ai-2025.jpg"
             alt="ScaleUp:AI 2025"
-            className={styles.bannerImage}
+            className={layout.bannerImage}
           />
           <div className={styles.bannerOverlay} />
           <div className={styles.bannerContent}>
             <div className={styles.badge}>
-              <span className={styles.badgeIcon}>🚀</span>
+              <span className={layout.badgeIcon}>🚀</span>
               Insight Partners • ScaleUp:AI 2025
             </div>
-            <h1 className={styles.heroTitle}>
+            <h1 className={layout.heroTitle}>
               Restoring <span className={styles.highlight}>Trust in AI</span>
             </h1>
           </div>
@@ -63,18 +48,18 @@ export default function ScaleUpAI2025(): React.ReactElement {
 
         {/* Hero Content */}
         <section className={styles.heroContent}>
-          <div className={styles.container}>
-            <p className={styles.heroSubtitle}>
+          <div className={layout.container}>
+            <p className={layout.heroSubtitle}>
               Featured in Insight Partners' ScaleUp:AI 2025 Partner Series. CEO Ian Webster shares
               how Promptfoo is defining the standard for enterprise AI security.
             </p>
 
-            <div className={styles.eventDetails}>
-              <div className={styles.detail}>
+            <div className={layout.eventDetails}>
+              <div className={layout.detail}>
                 <CalendarIcon className={styles.icon} />
                 <span>December 3, 2025</span>
               </div>
-              <div className={styles.detail}>
+              <div className={layout.detail}>
                 <svg className={styles.icon} viewBox="0 0 24 24" fill="none" stroke="currentColor">
                   <path
                     strokeLinecap="round"
@@ -85,7 +70,7 @@ export default function ScaleUpAI2025(): React.ReactElement {
                 </svg>
                 <span>Insight Partners</span>
               </div>
-              <div className={styles.detail}>
+              <div className={layout.detail}>
                 <svg className={styles.icon} viewBox="0 0 24 24" fill="none" stroke="currentColor">
                   <path
                     strokeLinecap="round"
@@ -98,7 +83,7 @@ export default function ScaleUpAI2025(): React.ReactElement {
               </div>
             </div>
 
-            <div className={styles.heroCtas}>
+            <div className={layout.heroCtas}>
               <a
                 href="https://www.insightpartners.com/ideas/promptfoo-scale-up-ai/"
                 target="_blank"
@@ -120,7 +105,7 @@ export default function ScaleUpAI2025(): React.ReactElement {
 
         {/* Quote Section */}
         <section className={styles.quoteSection}>
-          <div className={styles.container}>
+          <div className={layout.container}>
             <div className={styles.quoteContent}>
               <blockquote className={styles.quote}>
                 "AI is underhyped. The software industry looks so different five to ten years from
@@ -136,15 +121,15 @@ export default function ScaleUpAI2025(): React.ReactElement {
 
         {/* Highlights Section */}
         <section id="highlights" className={styles.highlightsSection}>
-          <div className={styles.container}>
-            <div className={styles.sectionHeader}>
-              <h2 className={styles.sectionTitle}>Key Takeaways</h2>
+          <div className={layout.container}>
+            <div className={layout.sectionHeader}>
+              <h2 className={layout.sectionTitle}>Key Takeaways</h2>
               <p className={styles.sectionSubtitle}>Insights from the ScaleUp:AI feature</p>
             </div>
 
             <div className={styles.highlightsGrid}>
               <div className={styles.highlightCard}>
-                <div className={styles.cardIcon}>🔐</div>
+                <div className={layout.cardIcon}>🔐</div>
                 <h3>Closing the Security Gap</h3>
                 <p>
                   Traditional cybersecurity tools were built for predictable software. LLMs operate
@@ -152,7 +137,7 @@ export default function ScaleUpAI2025(): React.ReactElement {
                 </p>
               </div>
               <div className={styles.highlightCard}>
-                <div className={styles.cardIcon}>🤖</div>
+                <div className={layout.cardIcon}>🤖</div>
                 <h3>Machines Testing Machines</h3>
                 <p>
                   Promptfoo's AI models behave like attackers, red teaming applications through chat
@@ -160,7 +145,7 @@ export default function ScaleUpAI2025(): React.ReactElement {
                 </p>
               </div>
               <div className={styles.highlightCard}>
-                <div className={styles.cardIcon}>📈</div>
+                <div className={layout.cardIcon}>📈</div>
                 <h3>Rapid Adoption</h3>
                 <p>
                   As featured by Insight Partners: 200,000+ developers and 80+ Fortune 500 companies
@@ -168,7 +153,7 @@ export default function ScaleUpAI2025(): React.ReactElement {
                 </p>
               </div>
               <div className={styles.highlightCard}>
-                <div className={styles.cardIcon}>🔮</div>
+                <div className={layout.cardIcon}>🔮</div>
                 <h3>Future of AI Security</h3>
                 <p>
                   As AI systems evolve into autonomous multi-agent systems, observability and
@@ -181,9 +166,9 @@ export default function ScaleUpAI2025(): React.ReactElement {
 
         {/* Key Points Section */}
         <section className={styles.keyPointsSection}>
-          <div className={styles.container}>
-            <div className={styles.sectionHeader}>
-              <h2 className={styles.sectionTitle}>From the Article</h2>
+          <div className={layout.container}>
+            <div className={layout.sectionHeader}>
+              <h2 className={layout.sectionTitle}>From the Article</h2>
               <p className={styles.sectionSubtitle}>Why AI security matters now</p>
             </div>
 
@@ -229,7 +214,7 @@ export default function ScaleUpAI2025(): React.ReactElement {
 
         {/* About Insight Section */}
         <section className={styles.aboutSection}>
-          <div className={styles.container}>
+          <div className={layout.container}>
             <div className={styles.aboutContent}>
               <div className={styles.aboutText}>
                 <h3>About ScaleUp:AI</h3>
@@ -254,15 +239,15 @@ export default function ScaleUpAI2025(): React.ReactElement {
 
         {/* CTA Section */}
         <section className={styles.ctaSection}>
-          <div className={styles.container}>
+          <div className={layout.container}>
             <div className={styles.ctaContent}>
-              <h2 className={styles.ctaTitle}>Ready to Secure Your AI?</h2>
-              <p className={styles.ctaText}>
+              <h2 className={layout.ctaTitle}>Ready to Secure Your AI?</h2>
+              <p className={layout.ctaText}>
                 Join {SITE_CONSTANTS.USER_COUNT_DISPLAY}+ developers and{' '}
                 {SITE_CONSTANTS.FORTUNE_500_COUNT}+ Fortune 500 companies who trust Promptfoo to
                 find and fix vulnerabilities in their AI applications.
               </p>
-              <div className={styles.ctaButtons}>
+              <div className={layout.ctaButtons}>
                 <Link to="/docs/intro" className={styles.primaryCta}>
                   Get Started Free
                 </Link>
@@ -274,27 +259,7 @@ export default function ScaleUpAI2025(): React.ReactElement {
           </div>
         </section>
 
-        {/* Footer Navigation */}
-        <section className={styles.footerNav}>
-          <div className={styles.container}>
-            <Link to="/events" className={styles.backLink}>
-              <svg
-                className={styles.backIcon}
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth={2}
-                  d="M15 19l-7-7 7-7"
-                />
-              </svg>
-              Back to All Events
-            </Link>
-          </div>
-        </section>
+        <EventFooter />
       </main>
     </Layout>
   );

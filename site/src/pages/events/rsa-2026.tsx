@@ -1,8 +1,10 @@
 import React from 'react';
 
-import Head from '@docusaurus/Head';
 import Link from '@docusaurus/Link';
+import EventFooter from '@site/src/components/Events/EventFooter';
+import EventHead from '@site/src/components/Events/EventHead';
 import { CalendarIcon, LocationIcon } from '@site/src/components/Events/EventIcons';
+import layout from '@site/src/components/Events/EventLayout.module.css';
 import { useForcedTheme } from '@site/src/hooks/useForcedTheme';
 import Layout from '@theme/Layout';
 import styles from './rsa-2026.module.css';
@@ -15,39 +17,28 @@ export default function RSA2026(): React.ReactElement {
       title="Promptfoo at RSA Conference 2026"
       description="Recap of Promptfoo at RSA Conference 2026. Live AI red teaming demos, security consultations, and enterprise AI security discussions in San Francisco."
     >
-      <Head>
-        <meta property="og:title" content="Promptfoo at RSA Conference 2026" />
-        <meta
-          property="og:description"
-          content="Recap of Promptfoo at RSA Conference 2026. Live AI red teaming demos and enterprise security."
-        />
-        <meta property="og:type" content="website" />
-        <meta property="og:url" content="https://www.promptfoo.dev/events/rsa-2026" />
-        <meta name="twitter:card" content="summary_large_image" />
-        <meta property="og:image" content="https://www.promptfoo.dev/img/events/rsa-2026.jpg" />
-        <meta name="twitter:image" content="https://www.promptfoo.dev/img/events/rsa-2026.jpg" />
-        <meta
-          name="keywords"
-          content="RSA Conference 2026, AI security, LLM security, enterprise security, San Francisco, red teaming"
-        />
-        <link rel="canonical" href="https://www.promptfoo.dev/events/rsa-2026" />
-      </Head>
+      <EventHead
+        slug="rsa-2026"
+        title="Promptfoo at RSA Conference 2026"
+        description="Recap of Promptfoo at RSA Conference 2026. Live AI red teaming demos and enterprise security."
+        keywords="RSA Conference 2026, AI security, LLM security, enterprise security, San Francisco, red teaming"
+      />
 
       <main className={styles.rsaPage}>
         {/* Hero Banner */}
-        <section className={styles.heroBanner}>
+        <section className={layout.heroBanner}>
           <img
             src="/img/events/rsa-2026.jpg"
             alt="RSA Conference 2026"
-            className={styles.bannerImage}
+            className={layout.bannerImage}
           />
           <div className={styles.bannerOverlay} />
           <div className={styles.bannerContent}>
             <div className={styles.badge}>
-              <span className={styles.badgeIcon}>🛡️</span>
+              <span className={layout.badgeIcon}>🛡️</span>
               RSA Conference 2026
             </div>
-            <h1 className={styles.heroTitle}>
+            <h1 className={layout.heroTitle}>
               RSA Conference <span className={styles.highlight}>2026</span>
             </h1>
           </div>
@@ -55,18 +46,18 @@ export default function RSA2026(): React.ReactElement {
 
         {/* Hero Content */}
         <section className={styles.heroContent}>
-          <div className={styles.container}>
-            <p className={styles.heroSubtitle}>
+          <div className={layout.container}>
+            <p className={layout.heroSubtitle}>
               We ran live demos of our AI security platform at RSAC—red teaming, evals, guardrails,
               and foundation model security reports for production AI applications.
             </p>
 
-            <div className={styles.eventDetails}>
-              <div className={styles.detail}>
+            <div className={layout.eventDetails}>
+              <div className={layout.detail}>
                 <CalendarIcon className={styles.icon} />
                 <span>March 23-26, 2026</span>
               </div>
-              <div className={styles.detail}>
+              <div className={layout.detail}>
                 <LocationIcon className={styles.icon} />
                 <span>Moscone Center, San Francisco</span>
               </div>
@@ -83,9 +74,9 @@ export default function RSA2026(): React.ReactElement {
 
         {/* Highlights Section */}
         <section id="highlights" className={styles.highlightsSection}>
-          <div className={styles.container}>
-            <div className={styles.sectionHeader}>
-              <h2 className={styles.sectionTitle}>What to Expect</h2>
+          <div className={layout.container}>
+            <div className={layout.sectionHeader}>
+              <h2 className={layout.sectionTitle}>What to Expect</h2>
               <p className={styles.sectionSubtitle}>Highlights from RSA Conference 2026</p>
             </div>
 
@@ -120,7 +111,7 @@ export default function RSA2026(): React.ReactElement {
 
         {/* CTA Section */}
         <section className={styles.ctaSection}>
-          <div className={styles.container}>
+          <div className={layout.container}>
             <div className={styles.ctaGrid}>
               <div className={styles.ctaCard}>
                 <h3 className={styles.ctaCardTitle}>Want the same walkthrough?</h3>
@@ -150,27 +141,7 @@ export default function RSA2026(): React.ReactElement {
           </div>
         </section>
 
-        {/* Footer Navigation */}
-        <section className={styles.footerNav}>
-          <div className={styles.container}>
-            <Link to="/events" className={styles.backLink}>
-              <svg
-                className={styles.backIcon}
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth={2}
-                  d="M15 19l-7-7 7-7"
-                />
-              </svg>
-              Back to All Events
-            </Link>
-          </div>
-        </section>
+        <EventFooter />
       </main>
     </Layout>
   );

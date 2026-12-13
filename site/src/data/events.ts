@@ -66,15 +66,13 @@ function getEventStatus(endDate: string, referenceTime = STATUS_REFERENCE_TIME):
   return Date.parse(endDate) < referenceTime ? 'past' : 'upcoming';
 }
 
-// Event Data
-export const events: Event[] = [
+// This catalog uses the event slug for its ID, artwork, and dedicated page.
+const listings: (Omit<Event, 'id' | 'status'> & { status?: EventStatus })[] = [
   // Future Events (2026)
   {
-    id: 'bsides-seattle-2026',
     slug: 'bsides-seattle-2026',
     name: 'Promptfoo at BSides Seattle 2026',
     shortName: 'BSides Seattle 2026',
-    status: getEventStatus('2026-02-28T18:00:00-08:00'),
     type: 'conference',
     startDate: '2026-02-27T09:00:00-08:00', // PST
     endDate: '2026-02-28T18:00:00-08:00', // PST
@@ -88,16 +86,11 @@ export const events: Event[] = [
       'We ran hands-on AI red teaming demos at BSides Seattle, traded hallway-track threat intel, and worked through practical ways to harden LLM apps.',
     fullDescription:
       'Promptfoo joined BSides Seattle for live demos of AI red teaming: prompt injection, jailbreaks, and data exfiltration against real-world LLM apps. People brought their own use cases and left with a testing plan they could run in CI.',
-    cardImage: '/img/events/bsides-seattle-2026.jpg',
-    heroImage: '/img/events/bsides-seattle-2026.jpg',
-    customPageUrl: '/events/bsides-seattle-2026',
   },
   {
-    id: 'rsa-2026',
     slug: 'rsa-2026',
     name: 'Promptfoo at RSA Conference 2026',
     shortName: 'RSA 2026',
-    status: getEventStatus('2026-03-26T18:00:00-07:00'),
     type: 'conference',
     startDate: '2026-03-23T09:00:00-07:00', // PDT
     endDate: '2026-03-26T18:00:00-07:00', // PDT
@@ -111,16 +104,11 @@ export const events: Event[] = [
       'We brought executive-ready AI security to RSAC: red teaming, guardrails, and reporting security leadership can act on.',
     fullDescription:
       'Promptfoo was at RSA Conference 2026 showing how security teams build an AI security program that scales: continuous red teaming, runtime guardrails, and reporting that tracks risk reduction over time.',
-    cardImage: '/img/events/rsa-2026.jpg',
-    heroImage: '/img/events/rsa-2026.jpg',
-    customPageUrl: '/events/rsa-2026',
   },
   {
-    id: 'bsides-sf-2026',
     slug: 'bsides-sf-2026',
     name: 'Promptfoo at BSides SF 2026',
     shortName: 'BSides SF 2026',
-    status: getEventStatus('2026-03-22T18:00:00-07:00'),
     type: 'conference',
     startDate: '2026-03-21T09:00:00-07:00', // PDT
     endDate: '2026-03-22T18:00:00-07:00', // PDT
@@ -134,16 +122,11 @@ export const events: Event[] = [
       'Practitioner-led AI security during RSA week. Fast demos, deep conversations, and concrete red teaming takeaways.',
     fullDescription:
       'We compared notes on prompt injection, agent abuse, and the testing workflows security teams actually run. Quick demos first, then the long version: how to reproduce an issue and keep it from coming back.',
-    cardImage: '/img/events/bsides-sf-2026.jpg',
-    heroImage: '/img/events/bsides-sf-2026.jpg',
-    customPageUrl: '/events/bsides-sf-2026',
   },
   {
-    id: 'humanx-2026',
     slug: 'humanx-2026',
     name: 'Promptfoo at HumanX 2026',
     shortName: 'HumanX 2026',
-    status: getEventStatus('2026-04-09T18:00:00-07:00'),
     type: 'conference',
     startDate: '2026-04-06T09:00:00-07:00', // PDT
     endDate: '2026-04-09T18:00:00-07:00', // PDT
@@ -157,16 +140,11 @@ export const events: Event[] = [
       'For AI leaders shipping real products: how to evaluate and secure LLM apps and agents without slowing teams down.',
     fullDescription:
       'AI is moving fast. Security and evaluation have to keep up. Promptfoo ran live demos on testing and securing LLM features across copilots, RAG, and agents, before launch and continuously in production.',
-    cardImage: '/img/events/humanx-2026.jpg',
-    heroImage: '/img/events/humanx-2026.jpg',
-    customPageUrl: '/events/humanx-2026',
   },
   {
-    id: 'gartner-security-2026',
     slug: 'gartner-security-2026',
     name: 'Promptfoo at Gartner Security & Risk Management Summit 2026',
     shortName: 'Gartner Security 2026',
-    status: getEventStatus('2026-06-03T18:00:00-04:00'),
     type: 'conference',
     startDate: '2026-06-01T09:00:00-04:00', // EDT
     endDate: '2026-06-03T18:00:00-04:00', // EDT
@@ -180,16 +158,11 @@ export const events: Event[] = [
       'Turning AI risk into a measurable program: briefings on continuous red teaming, guardrails, and executive reporting.',
     fullDescription:
       'We met with teams building AI security programs and mapped the move from ad hoc testing to continuous coverage: automated red teaming, runtime guardrails, and reporting security leadership can track.',
-    cardImage: '/img/events/gartner-security-2026.jpg',
-    heroImage: '/img/events/gartner-security-2026.jpg',
-    customPageUrl: '/events/gartner-security-2026',
   },
   {
-    id: 'blackhat-2026',
     slug: 'blackhat-2026',
     name: 'Promptfoo at Black Hat USA 2026',
     shortName: 'Black Hat 2026',
-    status: getEventStatus('2026-08-06T16:00:00-07:00'),
     type: 'conference',
     startDate: '2026-08-01T09:00:00-07:00', // PDT
     endDate: '2026-08-06T16:00:00-07:00', // PDT
@@ -204,16 +177,11 @@ export const events: Event[] = [
       'Promptfoo demonstrated AI agent attacks, full transcripts, and regression tests at OpenAI booth #2967 in the Black Hat Business Hall, Aug 4-6.',
     fullDescription:
       'Black Hat USA 2026 ran Aug 1-6. Promptfoo, part of OpenAI, demonstrated AI application attacks, confirmed findings, and regression tests at OpenAI booth #2967 in the Business Hall, Aug 4-6.',
-    cardImage: '/img/events/blackhat-2026.jpg',
-    heroImage: '/img/events/blackhat-2026.jpg',
-    customPageUrl: '/events/blackhat-2026',
   },
   {
-    id: 'defcon-2026',
     slug: 'defcon-2026',
     name: 'Promptfoo at DEF CON 34',
     shortName: 'DEF CON 34',
-    status: getEventStatus('2026-08-09T16:00:00-07:00'),
     type: 'conference',
     startDate: '2026-08-06T09:00:00-07:00', // PDT
     endDate: '2026-08-09T16:00:00-07:00', // PDT
@@ -228,14 +196,10 @@ export const events: Event[] = [
       'Promptfoo demonstrated AI agent red teaming at OpenAI booth #1412 in West Hall, Aug 7-9, including prompt injection and tool misuse.',
     fullDescription:
       'DEF CON 34 ran Aug 6-9 with the theme Agency. Promptfoo, part of OpenAI, demonstrated agent permissions, tool misuse, memory poisoning, and prompt injection at OpenAI booth #1412 in West Hall, Aug 7-9.',
-    cardImage: '/img/events/defcon-2026.jpg',
-    heroImage: '/img/events/defcon-2026.jpg',
-    customPageUrl: '/events/defcon-2026',
   },
 
   // Past Events (2025)
   {
-    id: 'scaleup-ai-2025',
     slug: 'scaleup-ai-2025',
     name: 'Promptfoo at ScaleUp:AI 2025',
     shortName: 'ScaleUp:AI 2025',
@@ -253,16 +217,11 @@ export const events: Event[] = [
       "Featured in Insight Partners' ScaleUp:AI 2025 Partner Series. CEO Ian Webster discusses how Promptfoo is restoring trust and security in generative AI.",
     fullDescription:
       "Ian Webster, CEO and co-founder of Promptfoo, was featured in Insight Partners' ScaleUp:AI 2025 Partner Series, discussing how Promptfoo is defining the standard for enterprise AI security. The feature explores the company's journey from open-source tool to serving 200,000+ developers and 80+ Fortune 500 companies.",
-    cardImage: '/img/events/scaleup-ai-2025.jpg',
-    heroImage: '/img/events/scaleup-ai-2025.jpg',
-    customPageUrl: '/events/scaleup-ai-2025',
   },
   {
-    id: 'blackhat-2025',
     slug: 'blackhat-2025',
     name: 'Promptfoo at Black Hat USA 2025',
     shortName: 'Black Hat 2025',
-    status: getEventStatus('2025-08-07T18:00:00-07:00'),
     type: 'conference',
     startDate: '2025-08-05T09:00:00-07:00', // PDT
     endDate: '2025-08-07T18:00:00-07:00', // PDT
@@ -276,16 +235,11 @@ export const events: Event[] = [
     description: 'We ran live AI red teaming demos and security consultations at booth #4712.',
     fullDescription:
       'Promptfoo was at Black Hat USA 2025 with live AI red teaming demos, security consultations, and the latest in LLM vulnerability research. We showed how Fortune 500 companies protect their AI applications.',
-    cardImage: '/img/events/blackhat-2025.jpg',
-    heroImage: '/img/events/blackhat-2025.jpg',
-    customPageUrl: '/events/blackhat-2025',
   },
   {
-    id: 'defcon-2025',
     slug: 'defcon-2025',
     name: 'Promptfoo Party at DEF CON 33',
     shortName: 'DEF CON 33',
-    status: getEventStatus('2025-08-09T23:59:00-07:00'),
     type: 'party',
     startDate: '2025-08-09T20:00:00-07:00', // PDT
     endDate: '2025-08-09T23:59:00-07:00', // PDT
@@ -299,13 +253,9 @@ export const events: Event[] = [
       'Hackers, security researchers, and the open source community joined us for the AI security party of DEF CON.',
     fullDescription:
       "Hackers, security researchers, and the open source community joined us for the AI security event of DEF CON at the galaxy's most iconic cantina. Drinks were on us, and the war stories were free.",
-    cardImage: '/img/events/defcon-2025.jpg',
-    heroImage: '/img/events/defcon-2025.jpg',
     registrationUrl: 'https://lu.ma/ljm23pj6?tk=qGE9ez&utm_source=pf-web',
-    customPageUrl: '/events/defcon-2025',
   },
   {
-    id: 'rsa-2025',
     slug: 'rsa-2025',
     name: 'Promptfoo at RSA Conference 2025',
     shortName: 'RSA 2025',
@@ -324,12 +274,8 @@ export const events: Event[] = [
       'We showcased AI red teaming capabilities and security solutions at RSA Conference 2025.',
     fullDescription:
       'Promptfoo was at RSA Conference 2025 on the Expo Floor. We demonstrated our AI red teaming platform and connected with security professionals about protecting LLM applications.',
-    cardImage: '/img/events/rsa-2025.jpg',
-    heroImage: '/img/events/rsa-2025.jpg',
-    customPageUrl: '/events/rsa-2025',
   },
   {
-    id: 'bsides-sf-2025',
     slug: 'bsides-sf-2025',
     name: 'Promptfoo at BSides SF 2025',
     shortName: 'BSides SF 2025',
@@ -346,12 +292,8 @@ export const events: Event[] = [
     description: 'We connected with the security community at BSides SF 2025 during RSA week.',
     fullDescription:
       'Promptfoo joined the BSides SF 2025 community event during RSA week. We participated in security discussions and connected with researchers working on AI security challenges.',
-    cardImage: '/img/events/bsides-sf-2025.jpg',
-    heroImage: '/img/events/bsides-sf-2025.jpg',
-    customPageUrl: '/events/bsides-sf-2025',
   },
   {
-    id: 'bsides-seattle-2025',
     slug: 'bsides-seattle-2025',
     name: 'Promptfoo at BSides Seattle 2025',
     shortName: 'BSides Seattle 2025',
@@ -368,12 +310,8 @@ export const events: Event[] = [
     description: 'We engaged with the Pacific Northwest security community at BSides Seattle 2025.',
     fullDescription:
       'Promptfoo participated in BSides Seattle 2025 at Building 92, engaging with the Pacific Northwest security community and discussing the latest in AI security threats and mitigations.',
-    cardImage: '/img/events/bsides-seattle-2025.jpg',
-    heroImage: '/img/events/bsides-seattle-2025.jpg',
-    customPageUrl: '/events/bsides-seattle-2025',
   },
   {
-    id: 'telecom-talks-2025',
     slug: 'telecom-talks-2025',
     name: 'Promptfoo at Telecom Talks 2025',
     shortName: 'Telecom Talks 2025',
@@ -391,16 +329,11 @@ export const events: Event[] = [
       'Ian Webster joined Swisscom Outpost on stage to discuss AI security in telecommunications.',
     fullDescription:
       'Promptfoo CEO Ian Webster joined Swisscom Outpost on stage at Telecom Talks 2025 to discuss the unique challenges of securing AI systems in telecommunications infrastructure.',
-    cardImage: '/img/events/telecom-talks-2025.jpg',
-    heroImage: '/img/events/telecom-talks-2025.jpg',
-    customPageUrl: '/events/telecom-talks-2025',
   },
   {
-    id: 'sector-2025',
     slug: 'sector-2025',
     name: 'Promptfoo at SecTor 2025',
     shortName: 'SecTor 2025',
-    status: getEventStatus('2025-10-02T18:00:00-04:00'),
     type: 'conference',
     startDate: '2025-09-30T09:00:00-04:00', // EDT
     endDate: '2025-10-02T18:00:00-04:00', // EDT
@@ -414,16 +347,11 @@ export const events: Event[] = [
       "Canada's largest IT security conference. Arsenal demos and enterprise AI security discussions.",
     fullDescription:
       "Promptfoo was selected for the SecTor Arsenal, showcasing open-source AI security tools to Canada's enterprise security community at Canada's largest IT security conference.",
-    cardImage: '/img/events/sector-2025.jpg',
-    heroImage: '/img/events/sector-2025.jpg',
-    customPageUrl: '/events/sector-2025',
   },
   {
-    id: 'ai-security-summit-2025',
     slug: 'ai-security-summit-2025',
     name: 'Promptfoo at AI Security Summit 2025',
     shortName: 'AI Security Summit 2025',
-    status: getEventStatus('2025-10-23T18:00:00-07:00'),
     type: 'conference',
     startDate: '2025-10-22T09:00:00-07:00', // PDT
     endDate: '2025-10-23T18:00:00-07:00', // PDT
@@ -437,13 +365,19 @@ export const events: Event[] = [
       'Two days of AI security research, expert panels, and cutting-edge demonstrations.',
     fullDescription:
       'Ian Webster joined industry leaders as a panel speaker at AI Security Summit 2025 to discuss the evolving landscape of LLM vulnerabilities and practical defense strategies.',
-    cardImage: '/img/events/ai-security-summit-2025.jpg',
-    heroImage: '/img/events/ai-security-summit-2025.jpg',
-    customPageUrl: '/events/ai-security-summit-2025',
   },
 ];
 
-// Helper functions
+export const events: Event[] = listings.map(({ slug, status, ...event }) => ({
+  id: slug,
+  slug,
+  status: status ?? getEventStatus(event.endDate),
+  cardImage: `/img/events/${slug}.jpg`,
+  heroImage: `/img/events/${slug}.jpg`,
+  customPageUrl: `/events/${slug}`,
+  ...event,
+}));
+
 export function getEventsAt(referenceTime: number): Event[] {
   return events.map((event) => {
     const status = getEventStatus(event.endDate, referenceTime);

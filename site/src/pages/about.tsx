@@ -1,6 +1,5 @@
 import React from 'react';
 
-import Head from '@docusaurus/Head';
 import Link from '@docusaurus/Link';
 import { useColorMode } from '@docusaurus/theme-common';
 import useDocusaurusContext from '@docusaurus/useDocusaurusContext';
@@ -13,6 +12,7 @@ import Grid from '@mui/material/Grid';
 import IconButton from '@mui/material/IconButton';
 import { createTheme, ThemeProvider } from '@mui/material/styles';
 import Typography from '@mui/material/Typography';
+import PageHead from '@site/src/components/PageHead';
 import Layout from '@theme/Layout';
 import { SITE_CONSTANTS } from '../constants';
 
@@ -393,26 +393,12 @@ const AboutPage = () => {
       title="About Promptfoo | AI Security Experts"
       description="Learn about Promptfoo's mission to secure AI applications and our team of industry veterans."
     >
-      <Head>
-        <meta property="og:title" content="About Promptfoo - Securing the Future of AI" />
-        <meta
-          property="og:description"
-          content="Learn about Promptfoo's mission to secure AI applications and our team of industry veterans."
-        />
-        <meta property="og:image" content={`${siteUrl}/img/og/about-og.png`} />
-        <meta property="og:image:width" content="1200" />
-        <meta property="og:image:height" content="630" />
-        <meta property="og:type" content="website" />
-        <meta property="og:url" content={`${siteUrl}/about`} />
-        <meta name="twitter:card" content="summary_large_image" />
-        <meta name="twitter:title" content="About Promptfoo - Securing the Future of AI" />
-        <meta
-          name="twitter:description"
-          content="Learn about Promptfoo's mission to secure AI applications and our team of industry veterans."
-        />
-        <meta name="twitter:image" content={`${siteUrl}/img/og/about-og.png`} />
-        <link rel="canonical" href={`${siteUrl}/about`} />
-      </Head>
+      <PageHead
+        title="About Promptfoo - Securing the Future of AI"
+        description="Learn about Promptfoo's mission to secure AI applications and our team of industry veterans."
+        imageUrl={`${siteUrl}/img/og/about-og.png`}
+        canonicalUrl={`${siteUrl}/about`}
+      />
       <AboutPageContent />
     </Layout>
   );

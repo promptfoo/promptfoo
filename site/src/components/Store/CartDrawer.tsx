@@ -20,16 +20,8 @@ import { formatPrice, getAttributeName, getCheckoutUrl } from './useFourthwall';
 import type { FourthwallCartItem } from './types';
 
 export function CartDrawer() {
-  const {
-    cart,
-    isCartOpen,
-    closeCart,
-    removeFromCart,
-    updateQuantity,
-    isLoading,
-    couponCode,
-    error,
-  } = useCartContext();
+  const { cart, isCartOpen, closeCart, updateCartItem, isLoading, couponCode, error } =
+    useCartContext();
   const { copied: copiedInDrawer, handleCopy: handleCopyInDrawer } = useCopyToClipboard(couponCode);
 
   const groups = new Map<string, FourthwallCartItem[]>();
@@ -249,7 +241,7 @@ export function CartDrawer() {
                         size="small"
                         onClick={() => {
                           if (item.quantity > 1) {
-                            void updateQuantity(item, item.quantity - 1).catch(() => {});
+                            void updateCartItem(item, item.quantity - 1).catch(() => {});
                           }
                         }}
                         disabled={isLoading || item.quantity <= 1}
@@ -272,7 +264,7 @@ export function CartDrawer() {
 
                       <IconButton
                         size="small"
-                        onClick={() => void updateQuantity(item, item.quantity + 1).catch(() => {})}
+                        onClick={() => void updateCartItem(item, item.quantity + 1).catch(() => {})}
                         disabled={isLoading || item.quantity >= 99}
                         sx={{
                           border: '1px solid var(--ifm-color-emphasis-300)',
@@ -289,7 +281,7 @@ export function CartDrawer() {
 
                       <IconButton
                         size="small"
-                        onClick={() => void removeFromCart(item).catch(() => {})}
+                        onClick={() => void updateCartItem(item, 'remove').catch(() => {})}
                         disabled={isLoading}
                         sx={{
                           ml: 'auto',

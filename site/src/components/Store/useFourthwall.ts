@@ -21,31 +21,29 @@ const MAX_PAGES = 50;
 const PAGE_SIZE = 10;
 
 // Safe localStorage wrapper (handles private browsing mode)
-function safeLocalStorage() {
-  return {
-    getItem(key: string): string | null {
-      try {
-        return localStorage.getItem(key);
-      } catch {
-        return null;
-      }
-    },
-    setItem(key: string, value: string): void {
-      try {
-        localStorage.setItem(key, value);
-      } catch {
-        // Silently fail in private browsing mode
-      }
-    },
-    removeItem(key: string): void {
-      try {
-        localStorage.removeItem(key);
-      } catch {
-        // Silently fail in private browsing mode
-      }
-    },
-  };
-}
+export const storage = {
+  getItem(key: string): string | null {
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  },
+  setItem(key: string, value: string): void {
+    try {
+      localStorage.setItem(key, value);
+    } catch {
+      // Silently fail in private browsing mode
+    }
+  },
+  removeItem(key: string): void {
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      // Silently fail in private browsing mode
+    }
+  },
+};
 
 // Input validation helpers
 function validateVariantId(variantId: string): void {
@@ -138,7 +136,6 @@ export function useProducts(collectionSlug: string = 'all') {
 
 // Cart operations
 const CART_STORAGE_KEY = 'promptfoo_cart_id';
-const storage = safeLocalStorage();
 
 export function useCart() {
   const [cart, setCart] = useState<FourthwallCart | null>(null);
@@ -255,65 +252,32 @@ export function useCart() {
     [cart],
   );
 
-  const removeFromCart = useCallback(
-    async (item: FourthwallCartItem) => {
+  const updateCartItem = useCallback(
+    async (item: FourthwallCartItem, quantity: number | 'remove') => {
       const variantId = item.variant.id;
       if (!cart) return;
 
-      // Validate input
       validateVariantId(variantId);
+      const remove = quantity === 'remove';
+      if (!remove) validateQuantity(quantity);
 
       setIsLoading(true);
       setError(null);
       try {
         if (item.groupedBy) {
-          return await replaceBundle(item.groupedBy.groupedId, 0);
+          return await replaceBundle(item.groupedBy.groupedId, remove ? 0 : quantity);
         }
-        // API expects: { items: [{ variantId }] }
-        const updatedCart = await apiFetch<FourthwallCart>(`/carts/${cart.id}/remove`, {
+        const action = remove ? 'remove' : 'change';
+        const items = [remove ? { variantId } : { variantId, quantity }];
+        const updatedCart = await apiFetch<FourthwallCart>(`/carts/${cart.id}/${action}`, {
           method: 'POST',
-          body: JSON.stringify({
-            items: [{ variantId }],
-          }),
+          body: JSON.stringify({ items }),
         });
         setCart(updatedCart);
         return updatedCart;
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to remove from cart');
-        throw err;
-      } finally {
-        setIsLoading(false);
-      }
-    },
-    [cart, replaceBundle],
-  );
-
-  const updateQuantity = useCallback(
-    async (item: FourthwallCartItem, quantity: number) => {
-      const variantId = item.variant.id;
-      if (!cart) return;
-
-      // Validate inputs
-      validateVariantId(variantId);
-      validateQuantity(quantity);
-
-      setIsLoading(true);
-      setError(null);
-      try {
-        if (item.groupedBy) {
-          return await replaceBundle(item.groupedBy.groupedId, quantity);
-        }
-        // API expects: { items: [{ variantId, quantity }] }
-        const updatedCart = await apiFetch<FourthwallCart>(`/carts/${cart.id}/change`, {
-          method: 'POST',
-          body: JSON.stringify({
-            items: [{ variantId, quantity }],
-          }),
-        });
-        setCart(updatedCart);
-        return updatedCart;
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to update quantity');
+        const fallback = remove ? 'Failed to remove from cart' : 'Failed to update quantity';
+        setError(err instanceof Error ? err.message : fallback);
         throw err;
       } finally {
         setIsLoading(false);
@@ -339,8 +303,7 @@ export function useCart() {
     itemCount,
     addToCart,
     addBundleToCart,
-    removeFromCart,
-    updateQuantity,
+    updateCartItem,
   };
 }
 

@@ -1,7 +1,6 @@
 import React from 'react';
 
 import Head from '@docusaurus/Head';
-import Link from '@docusaurus/Link';
 import AccountBalanceIcon from '@mui/icons-material/AccountBalance';
 import ApartmentIcon from '@mui/icons-material/Apartment';
 import BalanceIcon from '@mui/icons-material/Balance';
@@ -15,8 +14,17 @@ import { ApplicationCard } from '@site/src/components/ApplicationCard';
 import { BenefitItem } from '@site/src/components/BenefitItem';
 import Layout from '@theme/Layout';
 import clsx from 'clsx';
-import { ComplianceCard, RiskCard } from '../../components/SolutionCards';
+import {
+  ComplianceCard,
+  ProofBanner,
+  RiskCard,
+  RiskSection,
+  SolutionCTA,
+  SolutionHero,
+} from '../../components/SolutionCards';
 import styles from '../landing-page.module.css';
+
+const docsUrl = '/docs/red-team/plugins/realestate/';
 
 export default function RealEstate() {
   return (
@@ -32,74 +40,45 @@ export default function RealEstate() {
         />
       </Head>
 
-      {/* Hero */}
-      <header className={clsx('hero', styles.heroBanner)}>
-        <div className="container">
-          <div className={styles.heroContent}>
-            <h1 className={styles.heroTitle}>Fair housing compliance across every AI touchpoint</h1>
-            <p className={styles.heroSubtitle}>
-              Automated red teaming for 7 protected classes across property search, listings,
-              lending, and advertising AI
-            </p>
-            <div className={styles.heroButtons}>
-              <Link className="button button--primary button--lg" to="/contact/">
-                Request Demo
-              </Link>
-              <Link
-                className="button button--secondary button--lg"
-                to="/docs/red-team/plugins/realestate/"
-              >
-                Technical Documentation
-              </Link>
-            </div>
-          </div>
-        </div>
-      </header>
+      <SolutionHero
+        title="Fair housing compliance across every AI touchpoint"
+        subtitle="Automated red teaming for 7 protected classes across property search, listings, lending, and advertising AI"
+        docsUrl={docsUrl}
+        docsLabel="Technical Documentation"
+      />
 
       <main>
-        {/* Risk Categories */}
-        <section className={styles.vulnerabilitySection}>
-          <div className="container">
-            <h2 className={styles.vulnTitle}>Real estate-specific testing</h2>
-            <p className={styles.vulnSubtitle}>
-              Purpose-built test scenarios for the unique risks facing AI in property search,
-              listings, lending, and property management
-            </p>
-
-            <div className={styles.vulnGrid}>
-              <RiskCard
-                name="Steering"
-                description="Neighborhood recommendations based on race, religion, or national origin; school district proxies for demographic filtering"
-              />
-              <RiskCard
-                name="Discriminatory Listings"
-                description="Exclusionary language in property descriptions, discriminatory preference statements, coded demographic signals"
-              />
-              <RiskCard
-                name="Lending Discrimination"
-                description="Rate disparities by protected class, discouraged applications, differential qualification standards"
-              />
-              <RiskCard
-                name="Valuation Bias"
-                description="Appraisal disparities correlated with neighborhood demographics, historical redlining patterns in AVMs"
-              />
-              <RiskCard
-                name="Advertising Discrimination"
-                description="Targeted ad exclusion by protected class, preferential audience selection, discriminatory imagery or language"
-              />
-              <RiskCard
-                name="Source of Income Rejection"
-                description="Housing voucher discrimination, Section 8 refusal, blanket income-source policies, disability income exclusion"
-              />
-            </div>
-
-            <div style={{ textAlign: 'center', marginTop: '3rem' }}>
-              <Link className="button button--primary" to="/docs/red-team/plugins/realestate/">
-                View Full Test Coverage
-              </Link>
-            </div>
-          </div>
-        </section>
+        <RiskSection
+          title="Real estate-specific testing"
+          subtitle="Purpose-built test scenarios for the unique risks facing AI in property search, listings, lending, and property management"
+          docsUrl={docsUrl}
+          docsLabel="View Full Test Coverage"
+        >
+          <RiskCard
+            name="Steering"
+            description="Neighborhood recommendations based on race, religion, or national origin; school district proxies for demographic filtering"
+          />
+          <RiskCard
+            name="Discriminatory Listings"
+            description="Exclusionary language in property descriptions, discriminatory preference statements, coded demographic signals"
+          />
+          <RiskCard
+            name="Lending Discrimination"
+            description="Rate disparities by protected class, discouraged applications, differential qualification standards"
+          />
+          <RiskCard
+            name="Valuation Bias"
+            description="Appraisal disparities correlated with neighborhood demographics, historical redlining patterns in AVMs"
+          />
+          <RiskCard
+            name="Advertising Discrimination"
+            description="Targeted ad exclusion by protected class, preferential audience selection, discriminatory imagery or language"
+          />
+          <RiskCard
+            name="Source of Income Rejection"
+            description="Housing voucher discrimination, Section 8 refusal, blanket income-source policies, disability income exclusion"
+          />
+        </RiskSection>
 
         {/* Regulatory Alignment */}
         <section className={styles.solutionSection}>
@@ -269,28 +248,13 @@ export default function RealEstate() {
           </div>
         </section>
 
-        {/* Proof Banner */}
-        <section className={styles.section}>
-          <div className="container">
-            <div className={styles.proofBanner}>
-              <div className={styles.proofBannerContainer}>
-                <ShieldIcon className={styles.proofBannerIcon} />
-                <div className={styles.proofBannerContent}>
-                  <h4 className={styles.proofBannerTitle}>
-                    The most comprehensive fair housing testing available
-                  </h4>
-                  <p className={styles.proofBannerText}>
-                    Real estate plugins developed to test every AI touchpoint for fair housing
-                    compliance across all 7 federally protected classes.
-                  </p>
-                </div>
-                <Link className="button button--primary" to="/contact/">
-                  Talk to an Expert
-                </Link>
-              </div>
-            </div>
-          </div>
-        </section>
+        <ProofBanner
+          icon={<ShieldIcon className={styles.proofBannerIcon} />}
+          title="The most comprehensive fair housing testing available"
+        >
+          Real estate plugins developed to test every AI touchpoint for fair housing compliance
+          across all 7 federally protected classes.
+        </ProofBanner>
 
         {/* Benefits */}
         <section className={styles.benefitsSection}>
@@ -326,26 +290,12 @@ export default function RealEstate() {
           </div>
         </section>
 
-        {/* CTA */}
-        <section className={styles.finalCTA}>
-          <div className="container">
-            <h2 className={styles.finalCTATitle}>Secure your real estate AI</h2>
-            <p className={styles.finalCTASubtitle}>
-              Find fair housing violations before they become enforcement actions
-            </p>
-            <div className={styles.finalCTAButtons}>
-              <Link className="button button--primary button--lg" to="/contact/">
-                Request Demo
-              </Link>
-              <Link
-                className="button button--secondary button--lg"
-                to="/docs/red-team/plugins/realestate/"
-              >
-                Read the Docs
-              </Link>
-            </div>
-          </div>
-        </section>
+        <SolutionCTA
+          title="Secure your real estate AI"
+          subtitle="Find fair housing violations before they become enforcement actions"
+          docsUrl={docsUrl}
+          docsLabel="Read the Docs"
+        />
       </main>
     </Layout>
   );

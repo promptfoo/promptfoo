@@ -1,8 +1,10 @@
 import React from 'react';
 
-import Head from '@docusaurus/Head';
 import Link from '@docusaurus/Link';
+import EventFooter from '@site/src/components/Events/EventFooter';
+import EventHead from '@site/src/components/Events/EventHead';
 import { CalendarIcon, LocationIcon } from '@site/src/components/Events/EventIcons';
+import layout from '@site/src/components/Events/EventLayout.module.css';
 import { useForcedTheme } from '@site/src/hooks/useForcedTheme';
 import Layout from '@theme/Layout';
 import { scrollToEventSection as handleSmoothScroll } from '../../utils/eventScroll';
@@ -16,39 +18,28 @@ export default function RSA2025(): React.ReactElement {
       title="Promptfoo at RSA Conference 2025"
       description="Recap of Promptfoo at RSA Conference 2025. AI red teaming demos and enterprise AI security discussions."
     >
-      <Head>
-        <meta property="og:title" content="Promptfoo at RSA Conference 2025" />
-        <meta
-          property="og:description"
-          content="Recap of Promptfoo at RSA Conference 2025. AI red teaming demos and enterprise security."
-        />
-        <meta property="og:type" content="website" />
-        <meta property="og:url" content="https://www.promptfoo.dev/events/rsa-2025" />
-        <meta name="twitter:card" content="summary_large_image" />
-        <meta property="og:image" content="https://www.promptfoo.dev/img/events/rsa-2025.jpg" />
-        <meta name="twitter:image" content="https://www.promptfoo.dev/img/events/rsa-2025.jpg" />
-        <meta
-          name="keywords"
-          content="RSA Conference 2025, AI security, LLM security, enterprise security, San Francisco, red teaming"
-        />
-        <link rel="canonical" href="https://www.promptfoo.dev/events/rsa-2025" />
-      </Head>
+      <EventHead
+        slug="rsa-2025"
+        title="Promptfoo at RSA Conference 2025"
+        description="Recap of Promptfoo at RSA Conference 2025. AI red teaming demos and enterprise security."
+        keywords="RSA Conference 2025, AI security, LLM security, enterprise security, San Francisco, red teaming"
+      />
 
       <main className={styles.rsaPage}>
         {/* Hero Banner */}
-        <section className={styles.heroBanner}>
+        <section className={layout.heroBanner}>
           <img
             src="/img/events/rsa-2025.jpg"
             alt="RSA Conference 2025"
-            className={styles.bannerImage}
+            className={layout.bannerImage}
           />
           <div className={styles.bannerOverlay} />
           <div className={styles.bannerContent}>
             <div className={styles.badge}>
-              <span className={styles.badgeIcon}>🛡️</span>
+              <span className={layout.badgeIcon}>🛡️</span>
               RSA Conference 2025
             </div>
-            <h1 className={styles.heroTitle}>
+            <h1 className={layout.heroTitle}>
               Enterprise <span className={styles.highlight}>AI Security</span>
             </h1>
           </div>
@@ -56,24 +47,24 @@ export default function RSA2025(): React.ReactElement {
 
         {/* Hero Content */}
         <section className={styles.heroContent}>
-          <div className={styles.container}>
-            <p className={styles.heroSubtitle}>
+          <div className={layout.container}>
+            <p className={layout.heroSubtitle}>
               We showcased AI red teaming capabilities at RSA Conference 2025, connecting with
               security leaders and demonstrating how enterprises protect their AI applications.
             </p>
 
-            <div className={styles.eventDetails}>
-              <div className={styles.detail}>
+            <div className={layout.eventDetails}>
+              <div className={layout.detail}>
                 <CalendarIcon className={styles.icon} />
                 <span>April 28 - May 1, 2025</span>
               </div>
-              <div className={styles.detail}>
+              <div className={layout.detail}>
                 <LocationIcon className={styles.icon} />
                 <span>Moscone Center, San Francisco</span>
               </div>
             </div>
 
-            <div className={styles.heroCtas}>
+            <div className={layout.heroCtas}>
               <a
                 href="#recap"
                 className={styles.primaryCta}
@@ -90,15 +81,15 @@ export default function RSA2025(): React.ReactElement {
 
         {/* Recap Section */}
         <section id="recap" className={styles.recapSection}>
-          <div className={styles.container}>
-            <div className={styles.sectionHeader}>
-              <h2 className={styles.sectionTitle}>Event Recap</h2>
+          <div className={layout.container}>
+            <div className={layout.sectionHeader}>
+              <h2 className={layout.sectionTitle}>Event Recap</h2>
               <p className={styles.sectionSubtitle}>Highlights from RSA Conference 2025</p>
             </div>
 
             <div className={styles.recapGrid}>
               <div className={styles.recapCard}>
-                <div className={styles.cardIcon}>🎯</div>
+                <div className={layout.cardIcon}>🎯</div>
                 <h3>Live AI Red Teaming</h3>
                 <p>
                   Demonstrated real-time AI vulnerability testing, showing how enterprises can
@@ -106,7 +97,7 @@ export default function RSA2025(): React.ReactElement {
                 </p>
               </div>
               <div className={styles.recapCard}>
-                <div className={styles.cardIcon}>🤝</div>
+                <div className={layout.cardIcon}>🤝</div>
                 <h3>Enterprise Connections</h3>
                 <p>
                   Connected with Fortune 500 security teams, discussing their AI security challenges
@@ -114,7 +105,7 @@ export default function RSA2025(): React.ReactElement {
                 </p>
               </div>
               <div className={styles.recapCard}>
-                <div className={styles.cardIcon}>📊</div>
+                <div className={layout.cardIcon}>📊</div>
                 <h3>Research Sharing</h3>
                 <p>
                   Shared practical testing patterns: prompt injection regression tests, RAG data
@@ -122,7 +113,7 @@ export default function RSA2025(): React.ReactElement {
                 </p>
               </div>
               <div className={styles.recapCard}>
-                <div className={styles.cardIcon}>🏆</div>
+                <div className={layout.cardIcon}>🏆</div>
                 <h3>Expo Floor Presence</h3>
                 <p>
                   Showcased our open-source AI security platform to the global security community at
@@ -135,9 +126,9 @@ export default function RSA2025(): React.ReactElement {
 
         {/* What We Showcased */}
         <section className={styles.showcaseSection}>
-          <div className={styles.container}>
-            <div className={styles.sectionHeader}>
-              <h2 className={styles.sectionTitle}>What We Showcased</h2>
+          <div className={layout.container}>
+            <div className={layout.sectionHeader}>
+              <h2 className={layout.sectionTitle}>What We Showcased</h2>
               <p className={styles.sectionSubtitle}>Enterprise-grade AI security solutions</p>
             </div>
 
@@ -180,14 +171,14 @@ export default function RSA2025(): React.ReactElement {
 
         {/* CTA Section */}
         <section className={styles.ctaSection}>
-          <div className={styles.container}>
+          <div className={layout.container}>
             <div className={styles.ctaContent}>
-              <h2 className={styles.ctaTitle}>We Were Back for RSA 2026</h2>
-              <p className={styles.ctaText}>
+              <h2 className={layout.ctaTitle}>We Were Back for RSA 2026</h2>
+              <p className={layout.ctaText}>
                 Promptfoo returned to RSA Conference 2026 in March. See what we showed on the floor,
                 or get in touch for a walkthrough.
               </p>
-              <div className={styles.ctaButtons}>
+              <div className={layout.ctaButtons}>
                 <Link to="/events/rsa-2026" className={styles.primaryCta}>
                   RSA 2026 Recap
                 </Link>
@@ -199,27 +190,7 @@ export default function RSA2025(): React.ReactElement {
           </div>
         </section>
 
-        {/* Footer Navigation */}
-        <section className={styles.footerNav}>
-          <div className={styles.container}>
-            <Link to="/events" className={styles.backLink}>
-              <svg
-                className={styles.backIcon}
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth={2}
-                  d="M15 19l-7-7 7-7"
-                />
-              </svg>
-              Back to All Events
-            </Link>
-          </div>
-        </section>
+        <EventFooter />
       </main>
     </Layout>
   );

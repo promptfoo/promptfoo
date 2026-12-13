@@ -1,8 +1,10 @@
 import React from 'react';
 
-import Head from '@docusaurus/Head';
 import Link from '@docusaurus/Link';
+import EventFooter from '@site/src/components/Events/EventFooter';
+import EventHead from '@site/src/components/Events/EventHead';
 import { CalendarIcon, LocationIcon } from '@site/src/components/Events/EventIcons';
+import layout from '@site/src/components/Events/EventLayout.module.css';
 import { useForcedTheme } from '@site/src/hooks/useForcedTheme';
 import Layout from '@theme/Layout';
 import { scrollToEventSection as handleSmoothScroll } from '../../utils/eventScroll';
@@ -16,45 +18,28 @@ export default function TelecomTalks2025(): React.ReactElement {
       title="Telecom Talks 2025"
       description="Promptfoo at Telecom Talks 2025. Ian Webster on stage with Swisscom Outpost discussing AI security in telecommunications."
     >
-      <Head>
-        <meta property="og:title" content="Promptfoo at Telecom Talks 2025" />
-        <meta
-          property="og:description"
-          content="AI security for telecommunications. Ian Webster joined Swisscom Outpost on stage at Telecom Talks 2025 in Menlo Park."
-        />
-        <meta property="og:type" content="website" />
-        <meta property="og:url" content="https://www.promptfoo.dev/events/telecom-talks-2025" />
-        <meta name="twitter:card" content="summary_large_image" />
-        <meta
-          property="og:image"
-          content="https://www.promptfoo.dev/img/events/telecom-talks-2025.jpg"
-        />
-        <meta
-          name="twitter:image"
-          content="https://www.promptfoo.dev/img/events/telecom-talks-2025.jpg"
-        />
-        <meta
-          name="keywords"
-          content="Telecom Talks 2025, telecommunications security, AI security, LLM security, Swisscom, 5G security"
-        />
-        <link rel="canonical" href="https://www.promptfoo.dev/events/telecom-talks-2025" />
-      </Head>
+      <EventHead
+        slug="telecom-talks-2025"
+        title="Promptfoo at Telecom Talks 2025"
+        description="AI security for telecommunications. Ian Webster joined Swisscom Outpost on stage at Telecom Talks 2025 in Menlo Park."
+        keywords="Telecom Talks 2025, telecommunications security, AI security, LLM security, Swisscom, 5G security"
+      />
 
       <main className={styles.telecomPage}>
         {/* Hero Banner */}
-        <section className={styles.heroBanner}>
+        <section className={layout.heroBanner}>
           <img
             src="/img/events/telecom-talks-2025.jpg"
             alt="Telecom Talks 2025"
-            className={styles.bannerImage}
+            className={layout.bannerImage}
           />
           <div className={styles.bannerOverlay} />
           <div className={styles.bannerContent}>
             <div className={styles.badge}>
-              <span className={styles.badgeIcon}>📡</span>
+              <span className={layout.badgeIcon}>📡</span>
               Telecom Talks 2025
             </div>
-            <h1 className={styles.heroTitle}>
+            <h1 className={layout.heroTitle}>
               Securing the <span className={styles.highlight}>Signal</span>
             </h1>
           </div>
@@ -62,22 +47,22 @@ export default function TelecomTalks2025(): React.ReactElement {
 
         {/* Hero Content */}
         <section className={styles.heroContent}>
-          <div className={styles.container}>
-            <p className={styles.heroSubtitle}>
+          <div className={layout.container}>
+            <p className={layout.heroSubtitle}>
               AI security meets telecom. Ian Webster joined Swisscom Outpost on stage to discuss
               practical GenAI security challenges for real deployments.
             </p>
 
-            <div className={styles.eventDetails}>
-              <div className={styles.detail}>
+            <div className={layout.eventDetails}>
+              <div className={layout.detail}>
                 <CalendarIcon className={styles.icon} />
                 <span>April 9, 2025</span>
               </div>
-              <div className={styles.detail}>
+              <div className={layout.detail}>
                 <LocationIcon className={styles.icon} />
                 <span>SRI International, Menlo Park</span>
               </div>
-              <div className={styles.detail}>
+              <div className={layout.detail}>
                 <svg className={styles.icon} viewBox="0 0 24 24" fill="none" stroke="currentColor">
                   <path
                     strokeLinecap="round"
@@ -90,7 +75,7 @@ export default function TelecomTalks2025(): React.ReactElement {
               </div>
             </div>
 
-            <div className={styles.heroCtas}>
+            <div className={layout.heroCtas}>
               <a
                 href="#session"
                 className={styles.primaryCta}
@@ -107,7 +92,7 @@ export default function TelecomTalks2025(): React.ReactElement {
 
         {/* Terminal Event Log */}
         <section className={styles.terminalSection}>
-          <div className={styles.container}>
+          <div className={layout.container}>
             <div className={styles.terminal}>
               <div className={styles.terminalHeader}>
                 <div className={styles.terminalDots}>
@@ -149,9 +134,9 @@ export default function TelecomTalks2025(): React.ReactElement {
 
         {/* Session Section */}
         <section id="session" className={styles.sessionSection}>
-          <div className={styles.container}>
-            <div className={styles.sectionHeader}>
-              <h2 className={styles.sectionTitle}>The Session</h2>
+          <div className={layout.container}>
+            <div className={layout.sectionHeader}>
+              <h2 className={layout.sectionTitle}>The Session</h2>
             </div>
             <div className={styles.sessionCard}>
               <div className={styles.sessionMeta}>
@@ -190,9 +175,9 @@ export default function TelecomTalks2025(): React.ReactElement {
 
         {/* Telecom Challenges Section */}
         <section className={styles.challengesSection}>
-          <div className={styles.container}>
-            <div className={styles.sectionHeader}>
-              <h2 className={styles.sectionTitle}>Telecom Security Challenges</h2>
+          <div className={layout.container}>
+            <div className={layout.sectionHeader}>
+              <h2 className={layout.sectionTitle}>Telecom Security Challenges</h2>
               <p className={styles.sectionSubtitle}>
                 Why AI security is critical for the telecommunications industry.
               </p>
@@ -236,9 +221,9 @@ export default function TelecomTalks2025(): React.ReactElement {
 
         {/* Key Discussions */}
         <section className={styles.discussionsSection}>
-          <div className={styles.container}>
-            <div className={styles.sectionHeader}>
-              <h2 className={styles.sectionTitle}>Key Discussions</h2>
+          <div className={layout.container}>
+            <div className={layout.sectionHeader}>
+              <h2 className={layout.sectionTitle}>Key Discussions</h2>
             </div>
             <div className={styles.discussionsList}>
               <div className={styles.discussionItem}>
@@ -278,23 +263,23 @@ export default function TelecomTalks2025(): React.ReactElement {
 
         {/* Signal Stats */}
         <section className={styles.statsSection}>
-          <div className={styles.container}>
-            <div className={styles.statsGrid}>
-              <div className={styles.stat}>
+          <div className={layout.container}>
+            <div className={layout.statsGrid}>
+              <div className={layout.stat}>
                 <div className={styles.statNumber}>1</div>
-                <div className={styles.statLabel}>Day</div>
+                <div className={layout.statLabel}>Day</div>
               </div>
-              <div className={styles.stat}>
+              <div className={layout.stat}>
                 <div className={styles.statNumber}>200+</div>
-                <div className={styles.statLabel}>Attendees</div>
+                <div className={layout.statLabel}>Attendees</div>
               </div>
-              <div className={styles.stat}>
+              <div className={layout.stat}>
                 <div className={styles.statNumber}>0ms</div>
-                <div className={styles.statLabel}>Latency to Security</div>
+                <div className={layout.statLabel}>Latency to Security</div>
               </div>
-              <div className={styles.stat}>
+              <div className={layout.stat}>
                 <div className={styles.statNumber}>5G</div>
-                <div className={styles.statLabel}>Speed</div>
+                <div className={layout.statLabel}>Speed</div>
               </div>
             </div>
           </div>
@@ -302,14 +287,14 @@ export default function TelecomTalks2025(): React.ReactElement {
 
         {/* CTA Section */}
         <section className={styles.ctaSection}>
-          <div className={styles.container}>
+          <div className={layout.container}>
             <div className={styles.ctaContent}>
-              <h2 className={styles.ctaTitle}>Establish Connection</h2>
-              <p className={styles.ctaText}>
+              <h2 className={layout.ctaTitle}>Establish Connection</h2>
+              <p className={layout.ctaText}>
                 Ready to secure your telecom AI deployments? Start testing with Promptfoo's
                 open-source red teaming framework.
               </p>
-              <div className={styles.ctaButtons}>
+              <div className={layout.ctaButtons}>
                 <Link to="/docs/red-team/quickstart/" className={styles.primaryCta}>
                   Get Started
                 </Link>
@@ -321,27 +306,7 @@ export default function TelecomTalks2025(): React.ReactElement {
           </div>
         </section>
 
-        {/* Footer Navigation */}
-        <section className={styles.footerNav}>
-          <div className={styles.container}>
-            <Link to="/events" className={styles.backLink}>
-              <svg
-                className={styles.backIcon}
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth={2}
-                  d="M15 19l-7-7 7-7"
-                />
-              </svg>
-              Back to All Events
-            </Link>
-          </div>
-        </section>
+        <EventFooter />
       </main>
     </Layout>
   );

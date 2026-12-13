@@ -1,8 +1,10 @@
 import React from 'react';
 
-import Head from '@docusaurus/Head';
 import Link from '@docusaurus/Link';
+import EventFooter from '@site/src/components/Events/EventFooter';
+import EventHead from '@site/src/components/Events/EventHead';
 import { CalendarIcon, LocationIcon } from '@site/src/components/Events/EventIcons';
+import layout from '@site/src/components/Events/EventLayout.module.css';
 import { useForcedTheme } from '@site/src/hooks/useForcedTheme';
 import Layout from '@theme/Layout';
 import { scrollToEventSection as handleSmoothScroll } from '../../utils/eventScroll';
@@ -16,48 +18,28 @@ export default function AISecuritySummit2025(): React.ReactElement {
       title="AI Security Summit 2025"
       description="Promptfoo at AI Security Summit 2025 (Oct 22–23) at The Westin St. Francis, San Francisco. Ian Webster joins the panel 'Using AI for Offensive Security Testing.'"
     >
-      <Head>
-        <meta property="og:title" content="Promptfoo at AI Security Summit 2025" />
-        <meta
-          property="og:description"
-          content="Promptfoo at AI Security Summit 2025 (Oct 22–23, San Francisco). Community sponsor with Ian Webster on the panel 'Using AI for Offensive Security Testing.'"
-        />
-        <meta property="og:type" content="website" />
-        <meta
-          property="og:url"
-          content="https://www.promptfoo.dev/events/ai-security-summit-2025"
-        />
-        <meta name="twitter:card" content="summary_large_image" />
-        <meta
-          property="og:image"
-          content="https://www.promptfoo.dev/img/events/ai-security-summit-2025.jpg"
-        />
-        <meta
-          name="twitter:image"
-          content="https://www.promptfoo.dev/img/events/ai-security-summit-2025.jpg"
-        />
-        <meta
-          name="keywords"
-          content="AI Security Summit 2025, LLM security, AI red teaming, San Francisco, AI vulnerabilities, machine learning security"
-        />
-        <link rel="canonical" href="https://www.promptfoo.dev/events/ai-security-summit-2025" />
-      </Head>
+      <EventHead
+        slug="ai-security-summit-2025"
+        title="Promptfoo at AI Security Summit 2025"
+        description="Promptfoo at AI Security Summit 2025 (Oct 22–23, San Francisco). Community sponsor with Ian Webster on the panel 'Using AI for Offensive Security Testing.'"
+        keywords="AI Security Summit 2025, LLM security, AI red teaming, San Francisco, AI vulnerabilities, machine learning security"
+      />
 
       <main className={styles.summitPage}>
         {/* Hero Banner */}
-        <section className={styles.heroBanner}>
+        <section className={layout.heroBanner}>
           <img
             src="/img/events/ai-security-summit-2025.jpg"
             alt="AI Security Summit 2025"
-            className={styles.bannerImage}
+            className={layout.bannerImage}
           />
           <div className={styles.bannerOverlay} />
           <div className={styles.bannerContent}>
             <div className={styles.badge}>
-              <span className={styles.badgeIcon}>🧠</span>
+              <span className={layout.badgeIcon}>🧠</span>
               AI Security Summit 2025
             </div>
-            <h1 className={styles.heroTitle}>
+            <h1 className={layout.heroTitle}>
               The Future of <span className={styles.highlight}>AI Security</span>
             </h1>
           </div>
@@ -65,22 +47,22 @@ export default function AISecuritySummit2025(): React.ReactElement {
 
         {/* Hero Content */}
         <section className={styles.heroContent}>
-          <div className={styles.container}>
-            <p className={styles.heroSubtitle}>
+          <div className={layout.container}>
+            <p className={layout.heroSubtitle}>
               Two days of leadership talks and practitioner sessions focused on real-world AI
               security. Catch Ian Webster on the panel "Using AI for Offensive Security Testing."
             </p>
 
-            <div className={styles.eventDetails}>
-              <div className={styles.detail}>
+            <div className={layout.eventDetails}>
+              <div className={layout.detail}>
                 <CalendarIcon className={styles.icon} />
                 <span>October 22-23, 2025</span>
               </div>
-              <div className={styles.detail}>
+              <div className={layout.detail}>
                 <LocationIcon className={styles.icon} />
                 <span>Westin St. Francis, San Francisco</span>
               </div>
-              <div className={styles.detail}>
+              <div className={layout.detail}>
                 <svg className={styles.icon} viewBox="0 0 24 24" fill="none" stroke="currentColor">
                   <path
                     strokeLinecap="round"
@@ -93,7 +75,7 @@ export default function AISecuritySummit2025(): React.ReactElement {
               </div>
             </div>
 
-            <div className={styles.heroCtas}>
+            <div className={layout.heroCtas}>
               <a
                 href="#highlights"
                 className={styles.primaryCta}
@@ -110,9 +92,9 @@ export default function AISecuritySummit2025(): React.ReactElement {
 
         {/* Speaker Spotlight */}
         <section className={styles.speakerSection} id="highlights">
-          <div className={styles.container}>
-            <div className={styles.sectionHeader}>
-              <h2 className={styles.sectionTitle}>Speaker Spotlight</h2>
+          <div className={layout.container}>
+            <div className={layout.sectionHeader}>
+              <h2 className={layout.sectionTitle}>Speaker Spotlight</h2>
             </div>
             <div className={styles.speakerCard}>
               <div className={styles.speakerInfo}>
@@ -136,16 +118,16 @@ export default function AISecuritySummit2025(): React.ReactElement {
 
         {/* Key Themes */}
         <section className={styles.themesSection}>
-          <div className={styles.container}>
-            <div className={styles.sectionHeader}>
-              <h2 className={styles.sectionTitle}>Key Themes</h2>
+          <div className={layout.container}>
+            <div className={layout.sectionHeader}>
+              <h2 className={layout.sectionTitle}>Key Themes</h2>
               <p className={styles.sectionSubtitle}>
                 Critical topics shaping the AI security landscape in 2025 and beyond.
               </p>
             </div>
             <div className={styles.themesGrid}>
               <div className={styles.themeCard}>
-                <div className={styles.cardIcon}>🎯</div>
+                <div className={layout.cardIcon}>🎯</div>
                 <h3>Adversarial AI</h3>
                 <p>
                   Understanding how attackers exploit LLMs through prompt injection, jailbreaking,
@@ -153,7 +135,7 @@ export default function AISecuritySummit2025(): React.ReactElement {
                 </p>
               </div>
               <div className={styles.themeCard}>
-                <div className={styles.cardIcon}>🔐</div>
+                <div className={layout.cardIcon}>🔐</div>
                 <h3>Defense Strategies</h3>
                 <p>
                   Building robust guardrails and implementing comprehensive red teaming programs to
@@ -161,7 +143,7 @@ export default function AISecuritySummit2025(): React.ReactElement {
                 </p>
               </div>
               <div className={styles.themeCard}>
-                <div className={styles.cardIcon}>🏢</div>
+                <div className={layout.cardIcon}>🏢</div>
                 <h3>Enterprise Readiness</h3>
                 <p>
                   Navigating compliance requirements, governance frameworks, and security best
@@ -169,7 +151,7 @@ export default function AISecuritySummit2025(): React.ReactElement {
                 </p>
               </div>
               <div className={styles.themeCard}>
-                <div className={styles.cardIcon}>🔮</div>
+                <div className={layout.cardIcon}>🔮</div>
                 <h3>Future Threats</h3>
                 <p>
                   Anticipating emerging vulnerabilities in multimodal models, agents, and
@@ -182,9 +164,9 @@ export default function AISecuritySummit2025(): React.ReactElement {
 
         {/* Research Highlights */}
         <section className={styles.researchSection}>
-          <div className={styles.container}>
-            <div className={styles.sectionHeader}>
-              <h2 className={styles.sectionTitle}>Research Highlights</h2>
+          <div className={layout.container}>
+            <div className={layout.sectionHeader}>
+              <h2 className={layout.sectionTitle}>Research Highlights</h2>
             </div>
             <div className={styles.researchGrid}>
               <div className={styles.researchCard}>
@@ -226,23 +208,23 @@ export default function AISecuritySummit2025(): React.ReactElement {
 
         {/* Stats */}
         <section className={styles.statsSection}>
-          <div className={styles.container}>
-            <div className={styles.statsGrid}>
-              <div className={styles.stat}>
+          <div className={layout.container}>
+            <div className={layout.statsGrid}>
+              <div className={layout.stat}>
                 <div className={styles.statNumber}>Oct 22–23</div>
-                <div className={styles.statLabel}>Dates</div>
+                <div className={layout.statLabel}>Dates</div>
               </div>
-              <div className={styles.stat}>
+              <div className={layout.stat}>
                 <div className={styles.statNumber}>SF</div>
-                <div className={styles.statLabel}>Westin St. Francis</div>
+                <div className={layout.statLabel}>Westin St. Francis</div>
               </div>
-              <div className={styles.stat}>
+              <div className={layout.stat}>
                 <div className={styles.statNumber}>2</div>
-                <div className={styles.statLabel}>Days</div>
+                <div className={layout.statLabel}>Days</div>
               </div>
-              <div className={styles.stat}>
+              <div className={layout.stat}>
                 <div className={styles.statNumber}>1</div>
-                <div className={styles.statLabel}>Mission</div>
+                <div className={layout.statLabel}>Mission</div>
               </div>
             </div>
           </div>
@@ -250,14 +232,14 @@ export default function AISecuritySummit2025(): React.ReactElement {
 
         {/* Final CTA */}
         <section className={styles.ctaSection}>
-          <div className={styles.container}>
+          <div className={layout.container}>
             <div className={styles.ctaContent}>
-              <h2 className={styles.ctaTitle}>Secure Your AI</h2>
-              <p className={styles.ctaText}>
+              <h2 className={layout.ctaTitle}>Secure Your AI</h2>
+              <p className={layout.ctaText}>
                 Start red teaming your LLM applications today with Promptfoo's open-source security
                 testing framework.
               </p>
-              <div className={styles.ctaButtons}>
+              <div className={layout.ctaButtons}>
                 <Link to="/docs/red-team/quickstart/" className={styles.primaryCta}>
                   Get Started
                 </Link>
@@ -269,27 +251,7 @@ export default function AISecuritySummit2025(): React.ReactElement {
           </div>
         </section>
 
-        {/* Footer Navigation */}
-        <section className={styles.footerNav}>
-          <div className={styles.container}>
-            <Link to="/events" className={styles.backLink}>
-              <svg
-                className={styles.backIcon}
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth={2}
-                  d="M15 19l-7-7 7-7"
-                />
-              </svg>
-              Back to All Events
-            </Link>
-          </div>
-        </section>
+        <EventFooter />
       </main>
     </Layout>
   );

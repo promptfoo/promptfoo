@@ -2,14 +2,10 @@
 /* Color Palette: Deep purple (#7c3aed), cyan (#06b6d4), warm white */
 
 .humanxPage {
+  --event-footer-border: rgba(124, 58, 237, 0.1);
+  --event-footer-hover: #7c3aed;
   background: linear-gradient(180deg, #0f0a1f 0%, #1a1025 50%, #0f172a 100%);
   min-height: 100vh;
-}
-
-.container {
-  max-width: 1200px;
-  margin: 0 auto;
-  padding: 0 1.5rem;
 }
 
 /* Hero Section */
@@ -302,11 +298,6 @@
   padding: 5rem 0;
 }
 
-.sectionHeader {
-  text-align: center;
-  margin-bottom: 3rem;
-}
-
 .sectionTitle {
   font-size: 2.5rem;
   font-weight: 700;
@@ -373,10 +364,6 @@
   text-align: center;
 }
 
-.stat {
-  padding: 1.5rem;
-}
-
 .statNumber {
   font-size: 2.5rem;
   font-weight: 800;
@@ -386,13 +373,6 @@
   background-clip: text;
   line-height: 1;
   margin-bottom: 0.5rem;
-}
-
-.statLabel {
-  font-size: 0.9rem;
-  color: #94a3b8;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
 }
 
 /* CTA Section */
@@ -422,38 +402,6 @@
   color: #94a3b8;
   margin-bottom: 2rem;
   line-height: 1.7;
-}
-
-.ctaButtons {
-  display: flex;
-  justify-content: center;
-  gap: 1rem;
-  flex-wrap: wrap;
-}
-
-/* Footer Navigation */
-.footerNav {
-  padding: 2rem 0 3rem;
-  border-top: 1px solid rgba(124, 58, 237, 0.1);
-}
-
-.backLink {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.5rem;
-  color: #94a3b8;
-  text-decoration: none;
-  font-weight: 500;
-  transition: color 0.2s ease;
-}
-
-.backLink:hover {
-  color: #7c3aed;
-}
-
-.backIcon {
-  width: 1.25rem;
-  height: 1.25rem;
 }
 
 /* Responsive */
@@ -494,11 +442,6 @@
 
   .ctaContent {
     padding: 2rem 1.5rem;
-  }
-
-  .ctaButtons {
-    flex-direction: column;
-    align-items: center;
   }
 }
 
