@@ -10,6 +10,23 @@ describe('TokenUsageTracker', () => {
     vi.restoreAllMocks();
   });
 
+  it('redacts the whole URL credential even when it ends with a provider description', () => {
+    const debug = vi.spyOn(logger, 'debug');
+    const id = 'https://api.example.com/v1?api_key=private-value (HttpProvider)';
+    tracker.trackResponseUsage(id, { tokenUsage: { total: 1 } });
+    expect(tracker.getProviderUsage(id)?.total).toBe(1);
+    const messages = JSON.stringify(debug.mock.calls);
+    expect(messages).toContain('api_key=%5BREDACTED%5D');
+    expect(messages).not.toMatch(/private-value|HttpProvider/);
+  });
+
+  it('counts an unmetered call and skips a missing response', () => {
+    tracker.trackResponseUsage('unmetered', {});
+    tracker.trackResponseUsage('absent', undefined);
+    expect(tracker.getProviderUsage('unmetered')).toMatchObject({ numRequests: 1 });
+    expect(tracker.getProviderUsage('absent')).toBeUndefined();
+  });
+
   it('redacts URL credentials from logged provider IDs', () => {
     const debug = vi.spyOn(logger, 'debug');
     const id = 'https://api.example.com/v1?api_key=private-value';
@@ -19,13 +36,6 @@ describe('TokenUsageTracker', () => {
     expect(messages).toContain('api_key=%5BREDACTED%5D');
     expect(messages).toContain('(HttpProvider)');
     expect(messages).not.toContain('private-value');
-  });
-
-  it('counts an unmetered call and skips a missing response', () => {
-    tracker.trackResponseUsage('unmetered', {});
-    tracker.trackResponseUsage('absent', undefined);
-    expect(tracker.getProviderUsage('unmetered')).toMatchObject({ numRequests: 1 });
-    expect(tracker.getProviderUsage('absent')).toBeUndefined();
   });
 
   it.each(['reported', 'incurred'])('detaches %s usage and all nested roles', (source) => {
