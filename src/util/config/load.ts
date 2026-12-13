@@ -1048,7 +1048,15 @@ async function selectScenarioTests(
   };
   for (const scenario of suite.scenarios) {
     for (const data of scenario.config) {
-      for (const test of buildScenarioTests(scenario, data, scenarios.length, defaults)) {
+      const tests = buildScenarioTests(scenario, data, scenarios.length, defaults);
+      const candidates = await filterTests(
+        { ...suite, tests },
+        {
+          pattern: filters.pattern,
+          metadata: filters.metadata,
+        },
+      );
+      for (const test of candidates) {
         // Match the variables seen by the provider. Persist that snapshot so a
         // non-idempotent transform is never applied again on execution or retry.
         await applyInputTransform(test, options?.transformVars);
@@ -1334,14 +1342,22 @@ async function resolveLoadedConfig(
       const suite = {
         tests: testConfigs,
         scenarios: parsedScenarios,
-        defaultTest: { metadata: config.metadata, ...parsedDefaultTest },
+        defaultTest: {
+          metadata: config.metadata,
+          ...parsedDefaultTest,
+          vars: { ...parsedDefaultTest?.vars, ...cmdObj.var },
+        },
         providers: parsedProviders,
         prompts: parsedPrompts,
       };
-      ({ tests: testConfigs, scenarios: parsedScenarios } = await selectScenarioTests(
-        suite,
-        { ...resultFilters, metadata: cmdObj.filterMetadata },
-        cmdObj.scenarioSelection,
+      ({ tests: testConfigs, scenarios: parsedScenarios } = await cliState.withSafeMode(
+        Boolean(cmdObj.safeMode || commandLineOptions?.safeMode),
+        () =>
+          selectScenarioTests(
+            suite,
+            { ...resultFilters, metadata: cmdObj.filterMetadata, pattern: cmdObj.filterPattern },
+            cmdObj.scenarioSelection,
+          ),
       ));
     }
 

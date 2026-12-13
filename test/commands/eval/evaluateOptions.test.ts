@@ -364,6 +364,30 @@ it.each(['config', 'caller'])(
   },
 );
 
+it('uses the selected config and CLI variables when matching transformed scenarios', async () => {
+  const test = {
+    description: 'keep',
+    options: { transformVars: '({ name: vars.name.toUpperCase() })' },
+  };
+  const excluded = {
+    description: 'skip',
+    options: { transformVars: '({ name: vars.missing.toUpperCase() })' },
+  };
+  const scenarios = [{ config: [{}], tests: [excluded, test] }];
+  const flags = {
+    var: { name: 'Ada' },
+    filterPattern: 'keep',
+    filterFailing: file(
+      'failed.json',
+      JSON.stringify({ results: { results: [{ success: false, vars: { name: 'ADA' } }] } }),
+    ),
+  };
+  await expect(run({ scenarios, commandLineOptions: { safeMode: true } }, flags)).rejects.toThrow(
+    /safe mode/,
+  );
+  expect(await outputs(await run({ scenarios }, flags))).toEqual(['Hello ADA']);
+});
+
 it('charges only current generation and retains those charges on replay', async () => {
   const metadata = {
     book: 'kept',
