@@ -376,6 +376,11 @@ describe('package manifests', () => {
     expect(renovateConfig.npmrc).toMatch(/^min-release-age=10$/m);
   });
 
+  it('packs the local browser cleanup dependency during Renovate lockfile updates', () => {
+    // Renovate replaces the project .npmrc when it generates the lockfile.
+    expect(renovateConfig.npmrc).toMatch(/^install-links=true$/m);
+  });
+
   it('applies the example cooldown to Python manifests and subprocess tools', () => {
     const { packageRules } = renovateConfig;
     expect(packageRules).toContainEqual(
