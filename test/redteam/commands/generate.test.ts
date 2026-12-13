@@ -1258,7 +1258,7 @@ describe('redteam generate command', () => {
   });
 
   it('inherits valid preset settings when --plugins replaces a retired selection', async () => {
-    const preset = { id: 'pii', config: { name: 'Eva' }, numTests: 1, severity: 'critical' };
+    const preset = { id: 'pii', config: { name: 'Eva' }, numTests: 1, severity: Severity.Critical };
     writeConfig({ redteam: { plugins: ['beavertails', preset], numTests: 2 } });
 
     await runCommand(['-c', files.config, '--plugins', 'pii:direct']);
