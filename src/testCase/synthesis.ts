@@ -9,7 +9,7 @@ import { extractJsonObjects } from '../util/json';
 import { extractVariablesFromTemplates } from '../util/templates';
 import type { SingleBar } from 'cli-progress';
 
-import type { ApiProvider, TestCase, TestSuite, VarMapping } from '../types/index';
+import type { ApiProvider, TestCase, VarMapping } from '../types/index';
 
 interface SynthesizeOptions {
   instructions?: string;
@@ -303,21 +303,6 @@ async function generateTestCases(
 }
 
 export function prepareTestCaseGeneration(prompt: string) {
-  const testSuite: TestSuite = {
-    prompts: [{ label: 'test-case-generation', raw: prompt }],
-    providers: [],
-    tests: [],
-  };
-  return { testSuite, variables: extractVariablesFromTemplates([prompt]) };
-}
-
-export async function synthesizeFromTestSuite(
-  testSuite: TestSuite,
-  options: Partial<SynthesizeOptions>,
-) {
-  return synthesize({
-    ...options,
-    prompts: testSuite.prompts.map((prompt) => prompt.raw),
-    tests: testSuite.tests || [],
-  });
+  const prompts = [prompt];
+  return { prompts, variables: extractVariablesFromTemplates(prompts) };
 }

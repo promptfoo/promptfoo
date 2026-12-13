@@ -10,8 +10,7 @@ import { evalCommand } from './commands/eval';
 import { evalSetupCommand } from './commands/evalSetup';
 import { exportCommand } from './commands/export';
 import { feedbackCommand } from './commands/feedback';
-import { generateAssertionsCommand } from './commands/generate/assertions';
-import { generateDatasetCommand } from './commands/generate/dataset';
+import { registerGenerateCommands } from './commands/generate';
 import { importCommand } from './commands/import';
 import { initCommand } from './commands/init';
 import { listCommand } from './commands/list';
@@ -99,8 +98,7 @@ async function main() {
   validateCommand(program, defaultConfig, defaultConfigPath);
   void showCommand(program);
 
-  generateDatasetCommand(generateCommand, defaultConfig, defaultConfigPath);
-  generateAssertionsCommand(generateCommand, defaultConfig, defaultConfigPath);
+  registerGenerateCommands(generateCommand, defaultConfig, defaultConfigPath);
   redteamGenerateCommand(generateCommand, 'redteam', defaultConfig, defaultConfigPath);
 
   const { defaultConfig: redteamConfig, defaultConfigPath: redteamConfigPath } =

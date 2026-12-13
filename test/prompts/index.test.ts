@@ -215,6 +215,18 @@ describe('prompt files', () => {
     },
   );
 
+  it('limits generated YAML labels to 80 characters and keeps empty documents', async () => {
+    const raw = JSON.stringify('a'.repeat(90));
+    write('long.json', raw);
+    write('long.yml', raw);
+    write('empty.yaml', '# comment');
+    expect(await load(['long.json', 'long.yml', 'empty.yaml'])).toEqual([
+      { raw, label: 'long.json: ' + raw },
+      { raw, label: 'long.yml: ' + raw.slice(0, 80) },
+      { raw: undefined, label: 'empty.yaml: undefined' },
+    ]);
+  });
+
   it.each([
     ['broken.json', '{ "bad": }'],
     ['broken.yaml', 'value: ['],

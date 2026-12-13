@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getDb } from '../../../../src/database';
 import { evalsTable } from '../../../../src/database/tables';
+import { cloudConfig } from '../../../../src/globalConfig/cloud';
 import { runDbMigrations } from '../../../../src/migrate';
 import Eval, * as evalModel from '../../../../src/models/eval';
 import { oldStyleEval } from '../../../factories/data/eval/database_records';
@@ -81,6 +82,17 @@ describe('Saved evaluations over MCP', () => {
     vi.spyOn(evalModel, 'getEvalSummaries').mockRejectedValueOnce(new Error(reason));
     expect(await session.error('list_evaluations')).toContain(message);
     expect((await list()).evaluations).toMatchObject([{ evalId: id }]);
+  });
+
+  it('keeps sharing lookup failures private without reading cloud credentials', async () => {
+    vi.spyOn(Eval, 'findById').mockRejectedValueOnce(new Error('private lookup details'));
+    const isEnabled = vi.spyOn(cloudConfig, 'isEnabled').mockImplementation(() => {
+      throw new Error('malformed cloud config');
+    });
+    const tool = 'share_evaluation';
+    const response = await session.error(tool, { evalId: id });
+    expect(JSON.parse(response)).toEqual({ tool, success: false, timestamp: expect.any(String) });
+    expect(isEnabled).not.toHaveBeenCalled();
   });
 
   it('opens a listed timestamp ID and masks its SAS credential even with an unredacted record', async () => {

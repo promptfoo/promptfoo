@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { Server } from 'node:http';
 
 import { getRequestListener } from '@hono/node-server';
 import express from 'express';
@@ -20,6 +21,7 @@ import { registerRunEvaluationTool } from './tools/runEvaluation';
 import { registerShareEvaluationTool } from './tools/shareEvaluation';
 import { registerTestProviderTool } from './tools/testProvider';
 import { registerValidatePromptfooConfigTool } from './tools/validatePromptfooConfig';
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 async function loadMcpDependency<T>(dependency: Promise<T>): Promise<T> {
   try {
@@ -80,6 +82,53 @@ export async function createMcpServer() {
   registerResources(server);
 
   return server;
+}
+
+function registerShutdown(server: McpServer, resolve: () => void, httpServer?: Server) {
+  // Stdio is reserved for JSON-RPC.
+  const log = httpServer ? logger : undefined;
+  let isShuttingDown = false;
+
+  const shutdown = () => {
+    if (isShuttingDown) {
+      return;
+    }
+    isShuttingDown = true;
+
+    log?.info('Shutting down MCP server...');
+    const forceCloseTimeout = setTimeout(() => {
+      log?.warn('MCP server close timeout - forcing shutdown');
+      resolve();
+    }, 5000);
+
+    const finish = (err?: Error) => {
+      clearTimeout(forceCloseTimeout);
+      if (err) {
+        log?.warn(`Error closing HTTP server: ${err.message}`);
+      }
+      log?.info('MCP server closed');
+      resolve();
+    };
+
+    server
+      .close()
+      .catch((err) => {
+        log?.warn(`Error closing MCP server: ${err instanceof Error ? err.message : err}`);
+      })
+      .finally(() => {
+        if (httpServer) {
+          httpServer.close(finish);
+        } else {
+          finish();
+        }
+      });
+  };
+
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
+  if (!httpServer) {
+    process.stdin.once('end', shutdown);
+  }
 }
 
 /**
@@ -152,41 +201,7 @@ export async function startHttpMcpServer(port: number): Promise<void> {
       // Don't resolve - server runs until shutdown signal
     });
 
-    let isShuttingDown = false;
-
-    // Register shutdown handlers
-    const shutdown = () => {
-      if (!isShuttingDown) {
-        isShuttingDown = true;
-
-        logger.info('Shutting down MCP server...');
-        const SHUTDOWN_TIMEOUT_MS = 5000;
-        const forceCloseTimeout = setTimeout(() => {
-          logger.warn('MCP server close timeout - forcing shutdown');
-          resolve();
-        }, SHUTDOWN_TIMEOUT_MS);
-
-        // Clean up the MCP server first, then close the HTTP server
-        mcpServer
-          .close()
-          .catch((err) => {
-            logger.warn(`Error closing MCP server: ${err instanceof Error ? err.message : err}`);
-          })
-          .finally(() => {
-            httpServer.close((err) => {
-              clearTimeout(forceCloseTimeout);
-              if (err) {
-                logger.warn(`Error closing HTTP server: ${err.message}`);
-              }
-              logger.info('MCP server closed');
-              resolve();
-            });
-          });
-      }
-    };
-
-    process.once('SIGINT', shutdown);
-    process.once('SIGTERM', shutdown);
+    registerShutdown(mcpServer, resolve, httpServer);
   });
 }
 
@@ -231,41 +246,7 @@ export async function startStdioMcpServer(): Promise<void> {
       transport: 'stdio',
     });
 
-    // Return a Promise that only resolves when the server shuts down
-    // This matches the pattern used in startHttpMcpServer
-    return new Promise<void>((resolve) => {
-      let isShuttingDown = false;
-
-      const shutdown = () => {
-        if (!isShuttingDown) {
-          isShuttingDown = true;
-
-          // Add timeout to prevent indefinite hangs, matching HTTP server pattern
-          const SHUTDOWN_TIMEOUT_MS = 5000;
-          const forceCloseTimeout = setTimeout(() => {
-            resolve();
-          }, SHUTDOWN_TIMEOUT_MS);
-
-          // Clean up the server and transport properly
-          server
-            .close()
-            .catch(() => {
-              // Ignore close errors during shutdown
-            })
-            .finally(() => {
-              clearTimeout(forceCloseTimeout);
-              resolve();
-            });
-        }
-      };
-
-      // Register shutdown handlers for signals
-      process.once('SIGINT', shutdown);
-      process.once('SIGTERM', shutdown);
-
-      // Handle client disconnect (stdin close)
-      process.stdin.once('end', shutdown);
-    });
+    return new Promise<void>((resolve) => registerShutdown(server, resolve));
   } catch (error) {
     consoleTransports.forEach(({ transport, silent }) => {
       transport.silent = silent;

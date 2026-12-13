@@ -299,7 +299,7 @@ List various resources like evals, prompts, and datasets.
 
 ## `promptfoo logs`
 
-View promptfoo log files directly from the command line.
+View promptfoo log files directly from the command line. A partial name selects the newest matching log of the requested type. If a log disappears during the search, promptfoo skips it.
 
 | Option                 | Description                                | Default |
 | ---------------------- | ------------------------------------------ | ------- |

@@ -4,18 +4,10 @@ import { z } from 'zod';
 import { TERMINAL_MAX_WIDTH } from '../constants';
 import { getEnvString, isCI } from '../envars';
 import logger from '../logger';
-import {
-  BAD_EMAIL_RESULT,
-  BadEmailResult,
-  EMAIL_OK_STATUS,
-  EmailOkStatus,
-  EmailValidationStatus,
-  NO_EMAIL_STATUS,
-  UserEmailStatus,
-} from '../types/email';
+import { EmailValidationStatus, NO_EMAIL_STATUS, type UserEmailStatus } from '../types/email';
 import { fetchWithTimeout } from '../util/fetch/index';
 import { cloudConfig } from './cloud';
-import { readGlobalConfig, writeGlobalConfig, writeGlobalConfigPartial } from './globalConfig';
+import { readGlobalConfig, writeGlobalConfigPartial } from './globalConfig';
 
 import type { GlobalConfig } from '../configTypes';
 
@@ -61,15 +53,8 @@ export function getUserAuthInfo(): UserAuthInfo {
 }
 
 export function getUserId(): string {
-  let globalConfig = readGlobalConfig();
-  if (!globalConfig?.id) {
-    const newId = crypto.randomUUID();
-    globalConfig = { ...globalConfig, id: newId };
-    writeGlobalConfig(globalConfig);
-    return newId;
-  }
-
-  return globalConfig.id;
+  // readGlobalConfig creates and persists the ID if the profile lacks one.
+  return readGlobalConfig().id!;
 }
 
 export function getUserEmail(): string | null {
@@ -77,52 +62,33 @@ export function getUserEmail(): string | null {
   return globalConfig?.account?.email || null;
 }
 
+function updateAccount(fields: NonNullable<GlobalConfig['account']>) {
+  const account: Record<string, unknown> = readGlobalConfig()?.account ?? {};
+  // Direct assignment still rejects malformed primitive accounts instead of boxing them.
+  for (const [key, value] of Object.entries(fields)) {
+    account[key] = value;
+  }
+  writeGlobalConfigPartial({ account });
+}
+
 export function setUserEmail(email: string) {
-  const globalConfig = readGlobalConfig();
-  const account = globalConfig?.account ?? {};
-  account.email = email;
-  const config: Partial<GlobalConfig> = { account };
-  writeGlobalConfigPartial(config);
+  updateAccount({ email });
 }
 
 export function clearUserEmail() {
-  const globalConfig = readGlobalConfig();
-  const account = globalConfig?.account ?? {};
+  const account = readGlobalConfig()?.account ?? {};
   delete account.email;
-  const config: Partial<GlobalConfig> = { account };
-  writeGlobalConfigPartial(config);
-}
-
-export function getUserEmailNeedsValidation(): boolean {
-  const globalConfig = readGlobalConfig();
-  return globalConfig?.account?.emailNeedsValidation || false;
-}
-
-export function setUserEmailNeedsValidation(needsValidation: boolean) {
-  const globalConfig = readGlobalConfig();
-  const account = globalConfig?.account ?? {};
-  account.emailNeedsValidation = needsValidation;
-  const config: Partial<GlobalConfig> = { account };
-  writeGlobalConfigPartial(config);
+  writeGlobalConfigPartial({ account });
 }
 
 export function getUserEmailValidated(): boolean {
-  const globalConfig = readGlobalConfig();
-  return globalConfig?.account?.emailValidated || false;
-}
-
-export function setUserEmailValidated(validated: boolean) {
-  const globalConfig = readGlobalConfig();
-  const account = globalConfig?.account ?? {};
-  account.emailValidated = validated;
-  const config: Partial<GlobalConfig> = { account };
-  writeGlobalConfigPartial(config);
+  return readGlobalConfig()?.account?.emailValidated || false;
 }
 
 export function getAuthor(override?: string | null): string | null {
-  const userEmail = getUserEmail();
+  const { email: userEmail, isLoggedIntoCloud: loggedIn } = getUserAuthInfo();
   const envAuthor = getEnvString('PROMPTFOO_AUTHOR');
-  if (isLoggedIntoCloud() && userEmail) {
+  if (loggedIn && userEmail) {
     if (override && override !== userEmail) {
       // Don't log the full emails — the rest of the codebase treats them as PII.
       logger.debug('[Author] Ignoring author override because cloud identity takes precedence');
@@ -152,6 +118,13 @@ interface EmailStatusResult {
   message?: string;
   email?: string;
   hasEmail: boolean;
+}
+
+function isRejectedEmail(status: UserEmailStatus): boolean {
+  return (
+    status === EmailValidationStatus.RISKY_EMAIL ||
+    status === EmailValidationStatus.DISPOSABLE_EMAIL
+  );
 }
 
 /**
@@ -209,28 +182,12 @@ export async function checkEmailStatus(options?: {
     };
 
     if (options?.validate) {
-      const invalidStatuses: Set<EmailValidationStatus> = new Set([
-        EmailValidationStatus.RISKY_EMAIL,
-        EmailValidationStatus.DISPOSABLE_EMAIL,
-        EmailValidationStatus.EMAIL_VERIFICATION_REQUIRED,
-      ]);
-      if (invalidStatuses.has(data.status)) {
-        if (data.status === EmailValidationStatus.EMAIL_VERIFICATION_REQUIRED) {
-          setUserEmailValidated(false);
-          setUserEmailNeedsValidation(true);
-        }
-        // Tracking filtered emails via this telemetry endpoint for now to gauge sensitivity of validation
-        // We should take it out once we're happy with the sensitivity
-        if (
-          data.status === EmailValidationStatus.RISKY_EMAIL ||
-          data.status === EmailValidationStatus.DISPOSABLE_EMAIL
-        ) {
-          await telemetry.saveConsent(userEmail, {
-            source: 'filteredInvalidEmail',
-          });
-        }
+      if (data.status === EmailValidationStatus.EMAIL_VERIFICATION_REQUIRED) {
+        updateAccount({ emailValidated: false, emailNeedsValidation: true });
+      } else if (isRejectedEmail(data.status)) {
+        await telemetry.saveConsent(userEmail, { source: 'filteredInvalidEmail' });
       } else {
-        setUserEmailValidated(true);
+        updateAccount({ emailValidated: true });
         // Track the validated email via telemetry
         await telemetry.saveConsent(userEmail, {
           source: 'promptForEmailValidated',
@@ -256,105 +213,92 @@ export async function checkEmailStatus(options?: {
   }
 }
 
-export async function promptForEmailUnverified(): Promise<{ emailNeedsValidation: boolean }> {
+async function promptForEmailIfNeeded(): Promise<boolean> {
   const { default: telemetry } = await import('../telemetry');
   const ciMode = isCI();
-  const existingEmail = getUserEmail();
-  let email = ciMode ? CI_PLACEHOLDER_EMAIL : existingEmail;
-  const existingEmailNeedsValidation = !ciMode && getUserEmailNeedsValidation();
-  const existingEmailValidated = ciMode || getUserEmailValidated();
-
-  let emailNeedsValidation = existingEmailNeedsValidation && !existingEmailValidated;
-
-  if (!email) {
-    await telemetry.record('feature_used', {
-      feature: 'promptForEmailUnverified',
-    });
-
-    // Display a styled prompt box
-    const border = '─'.repeat(TERMINAL_MAX_WIDTH);
-    logger.info('');
-    logger.info(chalk.cyan(border));
-    logger.info(chalk.cyan.bold('  Email Verification Required'));
-    logger.info(chalk.cyan(border));
-    logger.info('');
-    logger.info('  Red team scans require email verification to continue.');
-    logger.info('');
-
-    const emailSchema = z.email();
-    try {
-      email = await input({
-        message: chalk.bold('Work email:'),
-        validate: (input: string) => {
-          const result = emailSchema.safeParse(input);
-          return result.success || result.error.issues[0].message;
-        },
-      });
-    } catch (error) {
-      const err = error as Error;
-      if (err?.name === 'AbortPromptError' || err?.name === 'ExitPromptError') {
-        failEmailValidation('prompt_cancelled', 'Email prompt cancelled.');
-      }
-      // Unknown error: rethrow
-      logger.error(`failed to prompt for email: ${err}`);
-      throw err;
-    }
-    setUserEmail(email);
-    setUserEmailNeedsValidation(true);
-    setUserEmailValidated(false);
-    emailNeedsValidation = true;
-    await telemetry.record('feature_used', {
-      feature: 'userCompletedPromptForEmailUnverified',
-    });
+  const account = readGlobalConfig()?.account;
+  if (ciMode || account?.email) {
+    return !ciMode && !!account?.emailNeedsValidation && !account.emailValidated;
   }
 
-  return { emailNeedsValidation };
+  let email: string;
+  await telemetry.record('feature_used', {
+    feature: 'promptForEmailUnverified',
+  });
+
+  // Display a styled prompt box
+  const border = '─'.repeat(TERMINAL_MAX_WIDTH);
+  logger.info('');
+  logger.info(chalk.cyan(border));
+  logger.info(chalk.cyan.bold('  Email Verification Required'));
+  logger.info(chalk.cyan(border));
+  logger.info('');
+  logger.info('  Red team scans require email verification to continue.');
+  logger.info('');
+
+  const emailSchema = z.email();
+  try {
+    email = await input({
+      message: chalk.bold('Work email:'),
+      validate: (input: string) => {
+        const result = emailSchema.safeParse(input);
+        return result.success || result.error.issues[0].message;
+      },
+    });
+  } catch (error) {
+    const err = error as Error;
+    if (err?.name === 'AbortPromptError' || err?.name === 'ExitPromptError') {
+      failEmailValidation('prompt_cancelled', 'Email prompt cancelled.');
+    }
+    // Unknown error: rethrow
+    logger.error(`failed to prompt for email: ${err}`);
+    throw err;
+  }
+  updateAccount({ email, emailNeedsValidation: true, emailValidated: false });
+  await telemetry.record('feature_used', {
+    feature: 'userCompletedPromptForEmailUnverified',
+  });
+  return true;
 }
 
-/**
- * Checks account email status and throws `EmailValidationError` for recoverable
- * validation failures that callers should handle at their process boundary.
- */
-export async function checkEmailStatusAndMaybeExit(options?: {
-  validate?: boolean;
-}): Promise<EmailOkStatus | BadEmailResult> {
-  const result = await checkEmailStatus(options);
-  // In CI, checkEmailStatus already returns OK for the placeholder email.
-  // This guard ensures we never accidentally exit in CI even if the above logic changes.
-  if (isCI()) {
-    return EMAIL_OK_STATUS;
-  }
-  if (
-    result.status === EmailValidationStatus.RISKY_EMAIL ||
-    result.status === EmailValidationStatus.DISPOSABLE_EMAIL
-  ) {
-    logger.error('Please use a valid work email.');
-    setUserEmail('');
-    return BAD_EMAIL_RESULT;
-  }
+/** Retry rejected addresses here. Callers handle recoverable errors at the process boundary. */
+export async function ensureEmailForRemoteGeneration(): Promise<void> {
+  while (true) {
+    const validate = await promptForEmailIfNeeded();
+    const result = await checkEmailStatus({ validate });
+    if (isCI()) {
+      return;
+    }
+    if (isRejectedEmail(result.status)) {
+      logger.error('Please use a valid work email.');
+      setUserEmail('');
+      continue;
+    }
 
-  if (result.status === EmailValidationStatus.EXCEEDED_LIMIT) {
-    const message =
-      'You have exceeded the maximum cloud inference limit. Please contact inquiries@promptfoo.dev to upgrade your account.';
-    logger.error(message);
-    failEmailValidation('exceeded_limit', message);
-  } else if (result.status === EmailValidationStatus.EMAIL_VERIFICATION_REQUIRED) {
-    setUserEmailNeedsValidation(true);
-    setUserEmailValidated(false);
-    const message =
-      result.message ||
-      'Your email address is not verified. Check your inbox for a verification link, then rerun the command.';
-    logger.error(message, {
-      status: result.status,
-      hasEmail: result.hasEmail,
-    });
-    failEmailValidation('email_verification_required', message);
-  } else if (result.status === EmailValidationStatus.SHOW_USAGE_WARNING && result.message) {
-    const border = '='.repeat(TERMINAL_MAX_WIDTH);
-    logger.info(chalk.yellow(border));
-    logger.warn(chalk.yellow(result.message));
-    logger.info(chalk.yellow(border));
-  }
+    if (result.status === EmailValidationStatus.EXCEEDED_LIMIT) {
+      const message =
+        'You have exceeded the maximum cloud inference limit. Please contact inquiries@promptfoo.dev to upgrade your account.';
+      logger.error(message);
+      failEmailValidation('exceeded_limit', message);
+    } else if (result.status === EmailValidationStatus.EMAIL_VERIFICATION_REQUIRED) {
+      if (!validate) {
+        updateAccount({ emailNeedsValidation: true, emailValidated: false });
+      }
+      const message =
+        result.message ||
+        'Your email address is not verified. Check your inbox for a verification link, then rerun the command.';
+      logger.error(message, {
+        status: result.status,
+        hasEmail: result.hasEmail,
+      });
+      failEmailValidation('email_verification_required', message);
+    } else if (result.status === EmailValidationStatus.SHOW_USAGE_WARNING && result.message) {
+      const border = '='.repeat(TERMINAL_MAX_WIDTH);
+      logger.info(chalk.yellow(border));
+      logger.warn(chalk.yellow(result.message));
+      logger.info(chalk.yellow(border));
+    }
 
-  return EMAIL_OK_STATUS;
+    return;
+  }
 }

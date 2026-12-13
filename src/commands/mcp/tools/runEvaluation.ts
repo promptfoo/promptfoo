@@ -7,11 +7,9 @@ import { resolveConfigs } from '../../../util/config/load';
 import { filterPrompts } from '../../../util/eval/filterPrompts';
 import { escapeRegExp } from '../../../util/text';
 import { formatEvaluationResults, formatPromptsSummary } from '../lib/resultFormatter';
-import { createToolResponse } from '../lib/utils';
+import { toolError, toolSuccess } from '../lib/utils';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import type { Command } from 'commander';
 
-import type { CommandLineOptions } from '../../../types/index';
 import type { InternalEvaluateOptions } from '../../../types/internal';
 
 /**
@@ -147,10 +145,8 @@ export function registerRunEvaluationTool(server: McpServer) {
           defaultConfig = result.defaultConfig;
           defaultConfigPath = result.defaultConfigPath;
         } catch (error) {
-          return createToolResponse(
+          return toolError(
             'run_evaluation',
-            false,
-            undefined,
             `Failed to load default config: ${error instanceof Error ? error.message : 'Unknown error'}`,
           );
         }
@@ -168,27 +164,24 @@ export function registerRunEvaluationTool(server: McpServer) {
           const hasNonNumeric = promptFilters.some((f) => !/^\d+$/.test(f));
 
           if (hasNumeric && hasNonNumeric) {
-            return createToolResponse(
+            return toolError(
               'run_evaluation',
-              false,
-              undefined,
               'Cannot mix numeric indices and regex patterns in promptFilter. Use either all numeric indices (e.g., ["0", "2"]) or all regex patterns (e.g., ["morning.*", "evening.*"]), but not both.',
             );
           }
         }
 
+        const path = configPath || 'promptfooconfig.yaml';
         const hasNumericPromptFilter = promptFilters && promptFilters.every((f) => /^\d+$/.test(f));
+
+        let selection;
+        let startTime;
+        let evalResult;
 
         // Manual filtering path: handle test case, prompt, and provider filtering locally
         // to avoid process.exit(1) and maintain MCP backwards compatibility
         if (testCaseIndices !== undefined || promptFilter || providerFilter) {
-          const configPaths = configPath ? [configPath] : ['promptfooconfig.yaml'];
-          const { config, testSuite } = await resolveConfigs(
-            {
-              config: configPaths,
-            },
-            defaultConfig,
-          );
+          const { config, testSuite } = await resolveConfigs({ config: [path] }, defaultConfig);
 
           const filteredTestSuite = { ...testSuite };
 
@@ -198,10 +191,8 @@ export function registerRunEvaluationTool(server: McpServer) {
 
             const providers = filteredTestSuite.providers || [];
             if (providers.length === 0) {
-              return createToolResponse(
+              return toolError(
                 'run_evaluation',
-                false,
-                undefined,
                 'No providers defined in configuration. Add providers to filter.',
               );
             }
@@ -213,10 +204,8 @@ export function registerRunEvaluationTool(server: McpServer) {
             });
 
             if (filteredProviders.length === 0) {
-              return createToolResponse(
+              return toolError(
                 'run_evaluation',
-                false,
-                undefined,
                 `No providers matched filter: ${filters.join(', ')}. Available providers: ${providers.map((p) => (typeof p.id === 'function' ? p.id() : p.id)).join(', ')}`,
               );
             }
@@ -231,10 +220,8 @@ export function registerRunEvaluationTool(server: McpServer) {
 
               const invalidIndices = indices.filter((i) => i < 0 || i >= prompts.length);
               if (invalidIndices.length > 0) {
-                return createToolResponse(
+                return toolError(
                   'run_evaluation',
-                  false,
-                  undefined,
                   `Invalid prompt indices: ${invalidIndices.join(', ')}. Available indices: 0-${prompts.length - 1}`,
                 );
               }
@@ -248,19 +235,15 @@ export function registerRunEvaluationTool(server: McpServer) {
               try {
                 filteredTestSuite.prompts = filterPrompts(testSuite.prompts, filterPattern);
               } catch (error) {
-                return createToolResponse(
+                return toolError(
                   'run_evaluation',
-                  false,
-                  undefined,
                   error instanceof Error ? error.message : 'Failed to filter prompts',
                 );
               }
 
               if (filteredTestSuite.prompts.length === 0) {
-                return createToolResponse(
+                return toolError(
                   'run_evaluation',
-                  false,
-                  undefined,
                   `No prompts found after applying filter: ${Array.isArray(promptFilter) ? promptFilter.join(', ') : promptFilter}`,
                 );
               }
@@ -272,10 +255,8 @@ export function registerRunEvaluationTool(server: McpServer) {
 
             if (typeof testCaseIndices === 'number') {
               if (testCaseIndices < 0 || testCaseIndices >= filteredTests.length) {
-                return createToolResponse(
+                return toolError(
                   'run_evaluation',
-                  false,
-                  undefined,
                   `Test case index ${testCaseIndices} is out of range. Available indices: 0-${filteredTests.length - 1}`,
                 );
               }
@@ -285,10 +266,8 @@ export function registerRunEvaluationTool(server: McpServer) {
                 (i) => i < 0 || i >= filteredTests.length,
               );
               if (invalidIndices.length > 0) {
-                return createToolResponse(
+                return toolError(
                   'run_evaluation',
-                  false,
-                  undefined,
                   `Invalid test case indices: ${invalidIndices.join(', ')}. Available indices: 0-${filteredTests.length - 1}`,
                 );
               }
@@ -296,10 +275,8 @@ export function registerRunEvaluationTool(server: McpServer) {
             } else {
               const { start, end } = testCaseIndices;
               if (start < 0 || end > filteredTests.length || start >= end) {
-                return createToolResponse(
+                return toolError(
                   'run_evaluation',
-                  false,
-                  undefined,
                   `Invalid range: start=${start}, end=${end}. Available indices: 0-${filteredTests.length - 1}`,
                 );
               }
@@ -321,86 +298,17 @@ export function registerRunEvaluationTool(server: McpServer) {
             `Running filtered eval with ${filteredTestSuite.tests?.length || 0} test cases, ${filteredTestSuite.prompts.length} prompts, ${filteredTestSuite.providers.length} providers`,
           );
 
-          // Run the evaluation
-          const startTime = Date.now();
-          const result = await evaluate(filteredTestSuite, evalRecord, {
+          selection = { original: testSuite, filtered: filteredTestSuite };
+          startTime = Date.now();
+          evalResult = await evaluate(filteredTestSuite, evalRecord, {
             maxConcurrency,
             timeoutMs,
             eventSource: 'mcp',
           });
-          const endTime = Date.now();
-
-          const summary = await result.toEvaluateSummary();
-
-          // Format results using shared formatter with pagination
-          const { results: formattedResults, pagination } = formatEvaluationResults(summary, {
-            resultLimit,
-            resultOffset,
-          });
-
-          // Prepare detailed response
-          const evalData = {
-            eval: {
-              id: result.id,
-              status: 'completed',
-              duration: endTime - startTime,
-              timestamp: new Date().toISOString(),
-            },
-            configuration: {
-              configPath: configPath || 'promptfooconfig.yaml',
-              testCases: {
-                total: testSuite.tests?.length || 0,
-                filtered: filteredTestSuite.tests?.length || 0,
-                filters: {
-                  testCaseIndices,
-                  promptFilter,
-                  providerFilter,
-                },
-              },
-              prompts: {
-                total: (testSuite.prompts || []).length,
-                filtered: (filteredTestSuite.prompts || []).length,
-                labels: (filteredTestSuite.prompts || []).map(
-                  (p) => p.label || p.raw.slice(0, 50) + (p.raw.length > 50 ? '...' : ''),
-                ),
-              },
-              providers: {
-                total: testSuite.providers.length,
-                filtered: filteredTestSuite.providers.length,
-                ids: filteredTestSuite.providers.map((p) =>
-                  typeof p.id === 'function' ? p.id() : p.id,
-                ),
-              },
-              options: {
-                maxConcurrency,
-                timeoutMs,
-                repeat,
-                delay,
-                cache,
-                write,
-                share,
-                resultLimit,
-                resultOffset,
-              },
-            },
-            results: {
-              stats: summary.stats,
-              totalEvals: summary.results.length,
-              successRate:
-                summary.results.length > 0
-                  ? ((summary.stats.successes / summary.results.length) * 100).toFixed(1) + '%'
-                  : '0%',
-              pagination,
-              results: formattedResults,
-            },
-            prompts: formatPromptsSummary(summary),
-          };
-
-          return createToolResponse('run_evaluation', true, evalData);
         } else {
           // For simple cases without any filtering, use doEval directly
-          const cmdObj: Partial<CommandLineOptions & Command> = {
-            config: configPath ? [configPath] : ['promptfooconfig.yaml'],
+          const cmdObj = {
+            config: [path],
             maxConcurrency,
             repeat,
             delay,
@@ -416,77 +324,81 @@ export function registerRunEvaluationTool(server: McpServer) {
             showProgressBar: false, // Disable for MCP usage
           };
 
-          logger.debug(`Running evaluation with config: ${configPath || 'promptfooconfig.yaml'}`);
+          logger.debug(`Running evaluation with config: ${path}`);
 
-          // Run the evaluation using the existing doEval function
-          const startTime = Date.now();
-          const evalResult = await doEval(
-            cmdObj,
-            defaultConfig,
-            defaultConfigPath,
-            evaluateOptions,
-          );
-          const endTime = Date.now();
-
-          // Get summary data
-          const summary = await evalResult.toEvaluateSummary();
-
-          // Format results using shared formatter with pagination
-          const { results: formattedResults, pagination } = formatEvaluationResults(summary, {
-            resultLimit,
-            resultOffset,
-          });
-
-          // Prepare detailed response
-          const evalData = {
-            eval: {
-              id: evalResult.id,
-              status: 'completed',
-              duration: endTime - startTime,
-              timestamp: new Date().toISOString(),
-            },
-            configuration: {
-              configPath: configPath || 'promptfooconfig.yaml',
-              testCases: {
-                total: summary.results.length,
-                filters: {
-                  testCaseIndices,
-                  promptFilter,
-                  providerFilter,
-                },
-              },
-              options: {
-                maxConcurrency,
-                timeoutMs,
-                repeat,
-                delay,
-                cache,
-                write,
-                share,
-                resultLimit,
-                resultOffset,
-              },
-            },
-            results: {
-              stats: summary.stats,
-              totalEvals: summary.results.length,
-              successRate:
-                summary.results.length > 0
-                  ? ((summary.stats.successes / summary.results.length) * 100).toFixed(1) + '%'
-                  : '0%',
-              pagination,
-              results: formattedResults,
-            },
-            prompts: formatPromptsSummary(summary),
-          };
-
-          return createToolResponse('run_evaluation', true, evalData);
+          startTime = Date.now();
+          evalResult = await doEval(cmdObj, defaultConfig, defaultConfigPath, evaluateOptions);
         }
+
+        const duration = Date.now() - startTime;
+        const summary = await evalResult.toEvaluateSummary();
+        const { results, pagination } = formatEvaluationResults(summary, {
+          resultLimit,
+          resultOffset,
+        });
+        const totalEvals = summary.results.length;
+        const filters = { testCaseIndices, promptFilter, providerFilter };
+        return toolSuccess('run_evaluation', {
+          eval: {
+            id: evalResult.id,
+            status: 'completed',
+            duration,
+            timestamp: new Date().toISOString(),
+          },
+          configuration: {
+            configPath: path,
+            ...(selection
+              ? {
+                  testCases: {
+                    total: selection.original.tests?.length || 0,
+                    filtered: selection.filtered.tests?.length || 0,
+                    filters,
+                  },
+                  prompts: {
+                    total: (selection.original.prompts || []).length,
+                    filtered: (selection.filtered.prompts || []).length,
+                    labels: (selection.filtered.prompts || []).map(
+                      (p) => p.label || p.raw.slice(0, 50) + (p.raw.length > 50 ? '...' : ''),
+                    ),
+                  },
+                  providers: {
+                    total: selection.original.providers.length,
+                    filtered: selection.filtered.providers.length,
+                    ids: selection.filtered.providers.map((p) =>
+                      typeof p.id === 'function' ? p.id() : p.id,
+                    ),
+                  },
+                }
+              : { testCases: { total: totalEvals, filters } }),
+            options: {
+              maxConcurrency,
+              timeoutMs,
+              repeat,
+              delay,
+              cache,
+              write,
+              share,
+              resultLimit,
+              resultOffset,
+            },
+          },
+          results: {
+            stats: summary.stats,
+            totalEvals,
+            successRate:
+              totalEvals > 0
+                ? ((summary.stats.successes / totalEvals) * 100).toFixed(1) + '%'
+                : '0%',
+            pagination,
+            results,
+          },
+          prompts: formatPromptsSummary(summary),
+        });
       } catch (error: unknown) {
         const errorMessage = error instanceof Error ? error.message : 'Unknown error occurred';
         logger.error(`Evaluation execution failed: ${errorMessage}`);
 
-        return createToolResponse('run_evaluation', false, undefined, errorMessage);
+        return toolError('run_evaluation', errorMessage);
       }
     },
   );

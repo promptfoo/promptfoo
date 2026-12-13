@@ -12,7 +12,7 @@ promptfoo renders prompts with Nunjucks (engine in `src/util/templates.ts`). Ser
 
 ## Processor Changes
 
-Processors (`processors/{csv,json,jsonl,markdown,javascript,python,executable,jinja}.ts`) should preserve user intent and useful errors:
+Processors (`processors/`) should preserve user intent and useful errors:
 
 - Use the structured parsers for CSV, JSON, JSONL, and Markdown instead of ad hoc string splitting.
 - Preserve row order, labels, metadata, multiline content, and file-relative paths.

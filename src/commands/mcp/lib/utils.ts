@@ -1,42 +1,28 @@
-import type { TextContent, ToolResponse, ToolResult } from './types';
+import type { ToolResponse, ToolResult } from './types';
 
 /**
  * Default timeout for long-running operations (5 minutes)
  */
 export const DEFAULT_TOOL_TIMEOUT_MS = 5 * 60 * 1000;
 
-/**
- * Creates a standardized tool response with proper typing
- */
-export function createToolResponse<T = unknown>(
+function toolResponse(
   tool: string,
-  success: boolean,
-  data?: T,
-  error?: string,
+  result: { data: unknown } | { error: string | undefined },
 ): ToolResult {
-  const response: ToolResponse<T> = {
-    tool,
-    success,
-    timestamp: new Date().toISOString(),
-  };
-
-  if (success && data !== undefined) {
-    response.data = data;
-  }
-
-  if (!success && error) {
-    response.error = error;
-  }
-
-  const content: TextContent = {
-    type: 'text',
-    text: JSON.stringify(response, null, 2),
-  };
-
+  const success = Object.hasOwn(result, 'data');
+  const response: ToolResponse = { tool, success, timestamp: new Date().toISOString(), ...result };
   return {
-    content: [content],
+    content: [{ type: 'text', text: JSON.stringify(response, null, 2) }],
     isError: !success,
   };
+}
+
+export function toolSuccess(tool: string, data: unknown): ToolResult {
+  return toolResponse(tool, { data });
+}
+
+export function toolError(tool: string, error?: string): ToolResult {
+  return toolResponse(tool, { error: error || undefined });
 }
 
 /**

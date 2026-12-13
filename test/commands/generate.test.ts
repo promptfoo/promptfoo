@@ -6,8 +6,7 @@ import { parse } from 'csv-parse/sync';
 import { dump, load } from 'js-yaml';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
-import { generateAssertionsCommand } from '../../src/commands/generate/assertions';
-import { generateDatasetCommand } from '../../src/commands/generate/dataset';
+import { registerGenerateCommands } from '../../src/commands/generate';
 import { createMockProvider } from '../factories/provider';
 import { createTempDir, removeTempDir } from '../util/utils';
 
@@ -56,8 +55,7 @@ function run(command: 'assertions' | 'dataset', ...args: string[]) {
     model.callApi.mockResolvedValueOnce({ output });
   }
   const program = new Command();
-  generateDatasetCommand(program, {}, undefined);
-  generateAssertionsCommand(program, {}, undefined);
+  registerGenerateCommands(program, {}, undefined);
   return cliState.withConfig(undefined, () =>
     cliState.withBasePath(undefined, () =>
       program.parseAsync([command, ...flags[command], ...args], { from: 'user' }),
@@ -101,6 +99,23 @@ it('writes CSV columns from generated variables', async () => {
 it('appends generated tests to the config with --write', async () => {
   await run('dataset', '-c', configPath, '--write');
   expect(readYaml(configPath)).toEqual({ ...config, tests: [existingTest, ...tests] });
+});
+
+it('keeps an external test file when writing the dataset to both destinations', async () => {
+  const source = 'file://tests.yaml';
+  writeFileSync(path.join(directory, 'tests.yaml'), dump([existingTest]));
+  writeFileSync(configPath, dump({ ...config, tests: source }));
+  await run('dataset', '-c', configPath, '-o', outputPath, '--write');
+  expect(readYaml(outputPath)).toEqual({ tests });
+  expect(readYaml(configPath)).toEqual({ ...config, tests: [source, ...tests] });
+});
+
+it('rejects CSV output for assertions before writing the config', async () => {
+  const file = path.join(directory, 'assertions.csv');
+  await expect(run('assertions', '-c', configPath, '-o', file, '--write')).rejects.toThrow(
+    `Unsupported output file type: ${file}`,
+  );
+  expect(readYaml(configPath)).toEqual(config);
 });
 
 describe.each(['assertions', 'dataset'] as const)('generate %s', (command) => {

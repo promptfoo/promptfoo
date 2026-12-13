@@ -88,11 +88,16 @@ describe('running evaluations over MCP', () => {
       prompts: ['unused', 'Hello {{topic}}'],
       tests: ['gardening', 'second', 'third'].map((name) => ({ vars: { topic: name } })),
     });
-    const { results } = await run({
+    const { results, configuration } = await run({
       providerFilter: 'model.v1',
       promptFilter: '1',
       testCaseIndices: indices,
       maxConcurrency: 1,
+    });
+    expect(configuration).toMatchObject({
+      testCases: { total: 3, filtered: outputs.length, filters: { testCaseIndices: indices } },
+      prompts: { total: 2, filtered: 1 },
+      providers: { total: 2, filtered: 1 },
     });
     expect(results.results).toMatchObject(
       outputs.map((output) => ({ provider: { label: 'model.v1' }, response: { output } })),
@@ -115,6 +120,9 @@ describe('running evaluations over MCP', () => {
       ],
     });
     const data = await run({ resultLimit: 1, resultOffset: 1, maxConcurrency: 1 });
+    expect(data.configuration.testCases).toEqual({ total: 3, filters: {} });
+    expect(data.configuration).not.toHaveProperty('prompts');
+    expect(data.configuration).not.toHaveProperty('providers');
     expect(data.results.pagination).toEqual({
       totalResults: 3,
       offset: 1,
