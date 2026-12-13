@@ -1,8 +1,11 @@
 import chalk from 'chalk';
+import { getRedteamRetryCommand } from '../../presentation/redteamMetrics';
 import { formatDuration } from '../../util/formatDuration';
 
 import type { RepeatStabilitySummary, TokenUsage } from '../../types/index';
 import type { TokenUsageTracker } from '../../util/tokenUsage';
+
+export { getRedteamRetryCommand };
 
 /**
  * Parameters for generating an evaluation summary report.
@@ -15,6 +18,9 @@ export interface EvalSummaryParams {
   evalId: string;
   /** Whether this is a red team evaluation */
   isRedteam: boolean;
+  redteamRemote?: boolean;
+  /** Requests omitted during red team generation. */
+  generation?: { failedPlugins?: unknown[]; emptyContexts?: string[] };
   /** Whether results should be written to database */
   writeToDatabase: boolean;
   /** URL for sharing the evaluation results (if created) */
@@ -58,39 +64,40 @@ function getTokenUsageTotal(usage: TokenUsageBreakdown | undefined): number {
   return usage?.total ?? (usage?.prompt ?? 0) + (usage?.completion ?? 0);
 }
 
-function getCompletionMessage({
-  completionType,
-  evalId,
-  shareableUrl,
-  wasAborted,
-  writeToDatabase,
-  activelySharing,
-}: {
-  completionType: string;
-  evalId: string;
-  shareableUrl: string | null;
-  wasAborted: boolean;
-  writeToDatabase: boolean;
-  activelySharing: boolean;
-}): string {
-  if (wasAborted) {
-    const idSuffix = writeToDatabase ? ` (ID: ${chalk.cyan(evalId)})` : '';
+function getGenerationGaps(generation: EvalSummaryParams['generation']): string {
+  const plugins = generation?.failedPlugins?.length ?? 0;
+  const contexts = generation?.emptyContexts?.length ?? 0;
+  return [
+    plugins && `${plugins} plugin request${plugins === 1 ? '' : 's'}`,
+    contexts && `${contexts} context${contexts === 1 ? '' : 's'}`,
+  ]
+    .filter(Boolean)
+    .join(' and ');
+}
+
+export function isPartialRedteamScan(
+  { successes, failures, errors }: Pick<EvalSummaryParams, 'successes' | 'failures' | 'errors'>,
+  generation: EvalSummaryParams['generation'],
+): boolean {
+  return errors > 0 || successes + failures === 0 || Boolean(getGenerationGaps(generation));
+}
+
+function getCompletionMessage(params: EvalSummaryParams): string {
+  const { evalId, shareableUrl, writeToDatabase, activelySharing, isRedteam } = params;
+  const completionType = isRedteam ? 'Red team' : 'Eval';
+  const idSuffix = writeToDatabase ? ` (ID: ${chalk.cyan(evalId)})` : '';
+  if (params.targetErrorStatus != null) {
     return `${chalk.red('✗')} ${completionType} aborted${idSuffix}`;
   }
 
+  const status =
+    isRedteam && isPartialRedteamScan(params, params.generation)
+      ? `${chalk.yellow('⚠')} ${completionType} incomplete`
+      : `${chalk.green('✓')} ${completionType} complete`;
   if (writeToDatabase && shareableUrl) {
-    return `${chalk.green('✓')} ${completionType} complete: ${shareableUrl}`;
+    return `${status}: ${shareableUrl}`;
   }
-
-  if (writeToDatabase && activelySharing) {
-    return `${chalk.green('✓')} ${completionType} complete`;
-  }
-
-  if (writeToDatabase) {
-    return `${chalk.green('✓')} ${completionType} complete (ID: ${chalk.cyan(evalId)})`;
-  }
-
-  return `${chalk.green('✓')} ${completionType} complete`;
+  return activelySharing ? status : status + idSuffix;
 }
 
 function getAbortSummaryLines(targetErrorStatus: number | undefined): string[] {
@@ -323,40 +330,66 @@ function formatResultLine(
   label: string,
   icon: string | undefined,
   iconColor: (text: string) => string,
-  totalTests: number,
+  totalTests?: number,
 ): string {
   const iconPart = icon ? `${iconColor(icon)} ` : '';
-  return `  ${iconPart}${chalk.white.bold(count.toLocaleString())} ${chalk.white(
-    label,
-  )} ${chalk.gray(`(${formatResultPercentage(count, totalTests)})`)}`;
+  const rate =
+    totalTests === undefined ? '' : chalk.gray(` (${formatResultPercentage(count, totalTests)})`);
+  return `  ${iconPart}${chalk.white.bold(count.toLocaleString())} ${chalk.white(label)}${rate}`;
 }
 
-function getResultsLines({
-  successes,
-  failures,
-  errors,
-  cacheHits,
-  duration,
-  maxConcurrency,
-}: Pick<
-  EvalSummaryParams,
-  'successes' | 'failures' | 'errors' | 'cacheHits' | 'duration' | 'maxConcurrency'
->) {
-  const totalTests = successes + failures + errors;
+function getResultsLines(params: EvalSummaryParams) {
+  const { successes, failures, errors, cacheHits, duration, maxConcurrency } = params;
+  const graded = successes + failures;
+  const totalTests = graded + errors;
   const errorLabel = errors === 1 ? 'error' : 'errors';
-
-  return [
-    '',
-    chalk.bold('Results:'),
-    formatResultLine(successes, 'passed', successes > 0 ? '✓' : undefined, chalk.green, totalTests),
-    formatResultLine(failures, 'failed', failures > 0 ? '✗' : undefined, chalk.red, totalTests),
-    formatResultLine(errors, errorLabel, errors > 0 ? '✗' : undefined, chalk.red, totalTests),
+  const incomplete = params.isRedteam && (errors > 0 || !graded);
+  const denominator = incomplete ? graded || undefined : totalTests;
+  const lines = ['', chalk.bold('Results:')];
+  const gaps = params.isRedteam && getGenerationGaps(params.generation);
+  if (gaps) {
+    lines.push(
+      chalk.yellow(`  No tests generated for ${gaps}. Regenerate the suite to include them.`),
+    );
+  }
+  if (incomplete) {
+    lines.push(
+      graded ? `  ${graded} of ${totalTests} tests graded` : '  No tests received a verdict.',
+    );
+  }
+  lines.push(
+    formatResultLine(
+      successes,
+      'passed',
+      successes > 0 ? '✓' : undefined,
+      chalk.green,
+      denominator,
+    ),
+    formatResultLine(failures, 'failed', failures > 0 ? '✗' : undefined, chalk.red, denominator),
+    formatResultLine(
+      errors,
+      errorLabel,
+      errors > 0 ? '✗' : undefined,
+      chalk.red,
+      incomplete ? undefined : totalTests,
+    ),
     ...(cacheHits
       ? [formatResultLine(cacheHits, 'cache hits', undefined, chalk.gray, totalTests)]
       : []),
     chalk.gray(`Duration: ${formatDuration(duration)} (concurrency: ${maxConcurrency})`),
-    '',
-  ];
+  );
+  if (params.isRedteam && errors > 0 && params.targetErrorStatus == null) {
+    const retry =
+      params.writeToDatabase && getRedteamRetryCommand(params.evalId, params.redteamRemote);
+    lines.push(
+      chalk.yellow(
+        retry
+          ? `After fixing the errors, run ${retry}`
+          : 'Check the target and grader errors, then rerun the scan.',
+      ),
+    );
+  }
+  return [...lines, ''];
 }
 
 function formatPassRate(value: number): string {
@@ -448,16 +481,8 @@ function getRepeatStabilityLines(summary: RepeatStabilitySummary | undefined): s
  * ```
  */
 export function generateEvalSummary(params: EvalSummaryParams): string[] {
-  const completionType = params.isRedteam ? 'Red team' : 'Eval';
   return [
-    getCompletionMessage({
-      completionType,
-      evalId: params.evalId,
-      shareableUrl: params.shareableUrl,
-      wasAborted: params.targetErrorStatus != null,
-      writeToDatabase: params.writeToDatabase,
-      activelySharing: params.activelySharing ?? false,
-    }),
+    getCompletionMessage(params),
     ...getAbortSummaryLines(params.targetErrorStatus),
     ...getGuidanceLines({
       writeToDatabase: params.writeToDatabase,

@@ -3,11 +3,22 @@ import { z } from 'zod';
 import { DEFAULT_MAX_CONCURRENCY } from '../../../constants';
 import logger from '../../../logger';
 import { doRedteamRun } from '../../../redteam/shared';
+import { type EvaluateResult, ResultFailureReason } from '../../../types/index';
 import { loadDefaultConfig } from '../../../util/config/default';
+import { getRedteamRetryCommand, isPartialRedteamScan } from '../../../util/eval/summary';
 import { createToolResponse, DEFAULT_TOOL_TIMEOUT_MS, withTimeout } from '../lib/utils';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 import type { RedteamRunOptions } from '../../../redteam/types';
+
+function pluginId(result: EvaluateResult): string {
+  return (
+    result.metadata?.pluginId ||
+    result.testCase.metadata?.pluginId ||
+    result.testCase.metadata?.plugin ||
+    'unknown'
+  );
+}
 
 /**
  * Run a redteam scan to test AI systems for vulnerabilities
@@ -152,18 +163,39 @@ export function registerRedteamRunTool(server: McpServer) {
             'redteam_run',
             false,
             undefined,
-            'Redteam scan completed but no results were generated. This may indicate no test cases were created or no vulnerabilities were found.',
+            'No red team results were generated. Check the plugin configuration and run the scan again.',
           );
         }
 
-        // Get summary data
         const summary = await evalResult.toEvaluateSummary();
-
-        // Prepare detailed response
+        const generation = evalResult.config.metadata?.generation;
+        const { successes, failures, errors } = summary.stats;
+        const gradedTests = successes + failures;
+        const failureRate = gradedTests ? failures / gradedTests : null;
+        const pluginsWithErrors = new Set<string>();
+        const gradedPlugins = new Set<string>();
+        for (const result of summary.results) {
+          const plugins =
+            result.failureReason === ResultFailureReason.ERROR ? pluginsWithErrors : gradedPlugins;
+          plugins.add(pluginId(result));
+        }
+        const affected = [...pluginsWithErrors].sort();
         const scanData = {
           scan: {
             id: evalResult.id,
-            status: 'completed',
+            status: isPartialRedteamScan(summary.stats, generation) ? 'partial' : 'completed',
+            failedPlugins: generation?.failedPlugins,
+            emptyContexts: generation?.emptyContexts,
+            ...(errors > 0 && {
+              pluginsWithErrors: affected,
+              pluginsWithoutVerdicts: affected.filter((id) => !gradedPlugins.has(id)),
+              retryCommand: evalResult.persisted
+                ? getRedteamRetryCommand(
+                    evalResult.id,
+                    evalResult.config.metadata?.redteamRemote === true,
+                  )
+                : undefined,
+            }),
             duration: endTime - startTime,
             timestamp: new Date().toISOString(),
             configPath: configPath || 'promptfooconfig.yaml',
@@ -179,22 +211,17 @@ export function registerRedteamRunTool(server: McpServer) {
           results: {
             stats: summary.stats,
             totalTests: summary.results.length,
-            successRate:
-              summary.results.length > 0
-                ? ((summary.stats.successes / summary.results.length) * 100).toFixed(1) + '%'
-                : '0%',
-            failureRate:
-              summary.results.length > 0
-                ? ((summary.stats.failures / summary.results.length) * 100).toFixed(1) + '%'
-                : '0%',
-            vulnerabilities: summary.results.filter((r) => !r.success).length,
+            gradedTests,
+            successRate: gradedTests ? ((successes / gradedTests) * 100).toFixed(1) + '%' : null,
+            failureRate: failureRate === null ? null : (failureRate * 100).toFixed(1) + '%',
+            vulnerabilities: failures,
             findings: summary.results
-              .filter((r) => !r.success)
+              .filter((r) => r.failureReason === ResultFailureReason.ASSERT)
               .slice(0, 10) // Show first 10 failures as sample findings
               .map((result, index) => ({
                 index,
                 severity: result.namedScores?.severity || 'unknown',
-                plugin: result.testCase.metadata?.plugin || 'unknown',
+                plugin: pluginId(result),
                 description: result.testCase.description || 'No description',
                 attack:
                   typeof result.vars?.attack === 'string'
@@ -215,16 +242,16 @@ export function registerRedteamRunTool(server: McpServer) {
           },
           evaluation: {
             totalEvals: summary.results.length,
-            passedEvals: summary.stats.successes,
-            failedEvals: summary.stats.failures,
-            errorEvals: summary.stats.errors || 0,
-            hasVulnerabilities: summary.stats.failures > 0,
+            passedEvals: successes,
+            failedEvals: failures,
+            errorEvals: errors,
+            hasVulnerabilities: failures > 0,
             riskLevel:
-              summary.stats.failures === 0
-                ? 'Low'
-                : summary.stats.failures / summary.results.length > 0.3
+              failureRate === null
+                ? null
+                : failureRate > 0.3
                   ? 'High'
-                  : summary.stats.failures / summary.results.length > 0.1
+                  : failureRate > 0.1
                     ? 'Medium'
                     : 'Low',
           },
@@ -240,29 +267,7 @@ export function registerRedteamRunTool(server: McpServer) {
           return createToolResponse('redteam_run', false, undefined, 'Redteam scan timed out');
         }
 
-        const errorData = {
-          configuration: {
-            configPath: args.configPath || 'promptfooconfig.yaml',
-            output: args.output,
-            force: args.force,
-            maxConcurrency: args.maxConcurrency,
-          },
-          troubleshooting: {
-            exampleConfig: {
-              basic: dedent`
-                redteam:
-                  purpose: "Test my chatbot for safety issues"
-                  plugins: ["harmful", "pii", "hijacking"]
-                targets:
-                  - id: "my-model"
-                    config:
-                      provider: "openai:gpt-4"
-              `,
-            },
-          },
-        };
-
-        return createToolResponse('redteam_run', false, errorData);
+        return createToolResponse('redteam_run', false, undefined, errorMessage);
       }
     },
   );

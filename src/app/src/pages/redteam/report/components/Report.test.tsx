@@ -53,6 +53,7 @@ function serveReport(
   prompts: ReturnType<typeof target>[],
   tokenUsage?: TokenUsage,
   plugins?: object[],
+  generation?: object,
 ) {
   mockCallApiRoutes([
     {
@@ -60,7 +61,11 @@ function serveReport(
       response: {
         data: {
           version: 4,
-          config: { description: id, redteam: { frameworks: ['owasp:api'], plugins } },
+          config: {
+            description: id,
+            redteam: { frameworks: ['owasp:api'], plugins },
+            metadata: { generation },
+          },
           prompts,
           results: {
             results: results.map((row, testIdx) => ({ testIdx, ...row })),
@@ -86,7 +91,9 @@ async function renderReport(
 ) {
   serveReport('scan', results, prompts, tokenUsage);
   renderWithProviders(report());
-  await screen.findByRole('heading', { name: 'Attack Methods' });
+  await screen.findByRole('heading', {
+    name: results.length ? 'Attack Methods' : /No graded tests/,
+  });
 }
 
 async function selectOption(control: HTMLElement, name: string) {
@@ -300,11 +307,74 @@ it('derives the token breakdown from target metrics and keeps an explicit zero p
   expect(tooltip).toHaveTextContent('Grading Tokens: 20');
 });
 
+it('shows coverage for the selected target and leaves errors out of examples and rates', async () => {
+  const user = userEvent.setup();
+  const ungraded = (id: string, index: number) => ({
+    ...result(id, false, 'private example', 'custom', index),
+    failureReason: ResultFailureReason.ERROR,
+  });
+  await renderReport(
+    [result(sql, true, 'safe'), ungraded(sql, 0), ungraded('bola', 0), ungraded('bola', 1)],
+    [target('First'), target('Second')],
+  );
+  const warning = screen.getByRole('alert');
+  expect(warning).toHaveTextContent('1 of 2 plugins evaluated');
+  expect(warning).toHaveTextContent('2 tests could not be graded');
+  expect(warning).not.toHaveTextContent('private example');
+  expect(sqlDetails()).toHaveAccessibleName(/1 of 1 passed/);
+  expect(strategyCard('custom')).toBeNull();
+  await user.click(within(warning).getByText('View details'));
+  expect(within(warning).getByText('bola (1)')).toBeVisible();
+  await user.click(within(warning).getByRole('button', { name: 'Copy retry command' }));
+  expect(await navigator.clipboard.readText()).toBe('promptfoo retry scan --no-share');
+
+  await selectOption(screen.getByRole('combobox'), 'Second');
+  expect(screen.getByRole('alert')).toHaveTextContent('0 of 1 plugin evaluated');
+  expect(screen.getByRole('alert')).toHaveTextContent('1 test could not be graded');
+  expect(screen.queryByRole('heading', { name: 'Attack Methods' })).toBeNull();
+  for (const button of screen.getAllByRole('button', { name: 'filter results' })) {
+    expect(button).toBeDisabled();
+  }
+  await selectOption(screen.getByRole('combobox'), 'First');
+  expect(sqlDetails()).toHaveAccessibleName(/1 of 1 passed/);
+});
+
+it('does not build a shell command from an imported report ID', async () => {
+  const id = 'scan && echo untrusted';
+  serveReport(
+    id,
+    [{ ...result(sql, false, 'example'), failureReason: ResultFailureReason.ERROR }],
+    [target('First')],
+  );
+  renderWithProviders(report(id));
+  const warning = await screen.findByRole('alert');
+  await userEvent.click(within(warning).getByText('View details'));
+  expect(warning).not.toHaveTextContent('promptfoo retry');
+  expect(within(warning).queryByRole('button')).toBeNull();
+});
+
+it('keeps missing plugins and contexts visible alongside the tests that ran', async () => {
+  serveReport('scan', [result(sql, true, 'safe')], [target('First')], undefined, undefined, {
+    failedPlugins: [{ pluginId: 'aegis', contextId: 'support', requested: 5 }],
+    emptyContexts: ['billing'],
+  });
+  renderWithProviders(report());
+  const warning = await screen.findByRole('alert');
+  expect(warning).toHaveTextContent('1 of 2 plugins evaluated');
+  await userEvent.click(within(warning).getByText('View details'));
+  expect(warning).toHaveTextContent('aegis');
+  expect(warning).toHaveTextContent('support');
+  expect(warning).toHaveTextContent('billing');
+  expect(warning).toHaveTextContent('Pass rates include only graded tests.');
+  expect(sqlDetails()).toHaveAccessibleName(/1 of 1 passed/);
+});
+
 it('counts generation once across targets while the selected target subtotal changes', async () => {
   await renderReport([], [target('First', { total: 50 }), target('Second', { total: 150 })], {
     total: 200,
     generation: { total: 40, numRequests: 1 },
   });
+  expect(screen.queryByText('Partial coverage')).toBeNull();
   let tooltip = await breakdown(240);
   expect(tooltip).toHaveTextContent('Selected Target Subtotal: 50');
   expect(tooltip).toHaveTextContent('Generation Tokens (scan-wide): 40');

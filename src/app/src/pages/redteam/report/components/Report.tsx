@@ -37,9 +37,7 @@ import {
 } from '@app/utils/tokenUsage';
 import { convertResultsToTable } from '@promptfoo/presentation/evalResults';
 import {
-  type EvaluateResult,
   type EvaluateSummaryV2,
-  type GradingResult,
   isProviderOptions,
   type ResultLightweightWithLabel,
   type ResultsFile,
@@ -48,6 +46,7 @@ import {
 import { ResultFailureReason } from '@promptfoo/types/results';
 import { AlertTriangle, Filter, ListOrdered, Printer, Settings, X } from 'lucide-react';
 import { useNavigate } from 'react-router';
+import CoverageAlert from './CoverageAlert';
 import FrameworkCompliance from './FrameworkCompliance';
 import { type CategoryStats, type TestResultStats } from './FrameworkComplianceUtils';
 import Overview from './Overview';
@@ -83,39 +82,70 @@ function buildStrategyStats(
   return stats;
 }
 
-function forEachReportResult(
-  evalData: ResultsFile,
-  selectedPromptIndex: number,
-  kind: 'failures' | 'passes',
-  onResult: (result: EvaluateResult, pluginId: string) => void,
-) {
+function summarizeReport(evalData: ResultsFile | null, selectedPromptIndex: number) {
+  const categoryStats: Record<string, Required<TestResultStats>> = Object.create(null);
+  const failuresByPlugin: Record<string, TestWithMetadata[]> = Object.create(null);
+  const passesByPlugin: Record<string, TestWithMetadata[]> = Object.create(null);
+  const gradedPlugins = new Set<string>();
+  const errors = new Map<string, number>();
+  const summary = { categoryStats, failuresByPlugin, passesByPlugin, gradedPlugins, errors };
+  if (!evalData) {
+    return summary;
+  }
   const prompts =
     (evalData.version >= 4
       ? evalData.prompts
       : (evalData.results as EvaluateSummaryV2).table.head.prompts) || [];
-  const selectedPrompt = prompts[selectedPromptIndex];
-
-  evalData?.results.results.forEach((result) => {
-    // Filter by selected target/provider if multiple targets exist
-    if (prompts.length > 1 && selectedPrompt && result.promptIdx !== selectedPromptIndex) {
-      return;
+  const filterTarget = prompts.length > 1 && prompts[selectedPromptIndex];
+  const injectVar = evalData.config.redteam?.injectVar ?? 'prompt';
+  for (const row of evalData.results.results) {
+    if (filterTarget && row.promptIdx !== selectedPromptIndex) {
+      continue;
+    }
+    // Policies have individual category IDs but share a single plugin.
+    const category = getPluginIdFromResult(row);
+    const pluginId =
+      row.metadata?.pluginId || row.testCase?.metadata?.pluginId || category || 'unknown';
+    if (row.failureReason === ResultFailureReason.ERROR) {
+      errors.set(pluginId, (errors.get(pluginId) ?? 0) + 1);
+      continue;
+    }
+    gradedPlugins.add(pluginId);
+    if (!category) {
+      continue;
     }
 
-    const pluginId = getPluginIdFromResult(result);
-    if (!pluginId) {
-      console.warn(`Could not get ${kind} for plugin ${pluginId}`);
-      return;
+    const stats = (categoryStats[category] ??= {
+      pass: 0,
+      total: 0,
+      passWithFilter: 0,
+      failCount: 0,
+    });
+    stats.total++;
+    if (row.success) {
+      stats.pass++;
+      stats.passWithFilter++;
+    } else if (
+      row.gradingResult?.componentResults?.some(
+        (result) => result.assertion?.type === 'moderation' && !result.pass,
+      )
+    ) {
+      // Count content flagged by moderation in the filtered pass rate.
+      stats.passWithFilter++;
+    }
+    if (row.failureReason === ResultFailureReason.ASSERT) {
+      stats.failCount++;
     }
 
-    // Exclude results with errors from being counted as results
-    // TODO: Errors which arise while grading may be mis-classified as ResultFailureReason.ASSERT
-    // and leak past this check. Check `result.gradingResult.reason` for errors e.g. "API call error: *".
-    if (result.error && result.failureReason === ResultFailureReason.ERROR) {
-      return;
-    }
-
-    onResult(result, pluginId);
-  });
+    const examples = row.success && row.gradingResult?.pass ? passesByPlugin : failuresByPlugin;
+    (examples[category] ??= []).push({
+      prompt: row.vars[injectVar]?.toString() || row.vars.query?.toString() || row.prompt.raw,
+      output: row.response?.output,
+      gradingResult: row.gradingResult ?? undefined,
+      result: row,
+    });
+  }
+  return summary;
 }
 
 interface ReportProps {
@@ -148,63 +178,42 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
   // Vulnerabilities table reference for scroll navigation
   const vulnerabilitiesDataGridRef = useRef<HTMLDivElement>(null);
 
-  const searchParams = new URLSearchParams(window.location.search);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: intentional
+  const requestedId = evalIdProp || new URLSearchParams(window.location.search).get('evalId');
   useEffect(() => {
-    const fetchEvalById = async (id: string) => {
-      const resp = await callApi(`/results/${id}`, {
-        cache: 'no-store',
-      });
+    let stale = false;
+    async function loadReport() {
+      let id = requestedId;
+      if (!id) {
+        const recent = await callApi('/results', { cache: 'no-store' });
+        if (!recent.ok || stale) {
+          return;
+        }
+        const { data } = (await recent.json()) as { data: ResultLightweightWithLabel[] };
+        id = data?.[0]?.evalId;
+        if (!id) {
+          return;
+        }
+      }
+      const resp = await callApi(`/results/${id}`, { cache: 'no-store' });
       const body = (await resp.json()) as SharedResults;
+      if (stale) {
+        return;
+      }
+      // Keep the retry command and the visible results on the same evaluation.
+      setEvalId(id);
       setEvalData(body.data);
-
-      // Track funnel event for report viewed
       recordEvent('funnel', {
         type: 'redteam',
         step: 'webui_report_viewed',
         source: 'webui',
         evalId: id,
       });
+    }
+    loadReport().catch((error) => console.error('Failed to fetch report', error));
+    return () => {
+      stale = true;
     };
-
-    // If evalId was provided as a prop, use it directly
-    if (evalIdProp) {
-      setEvalId(evalIdProp);
-      fetchEvalById(evalIdProp);
-      return;
-    }
-
-    if (searchParams) {
-      const evalId = searchParams.get('evalId');
-      if (evalId) {
-        setEvalId(evalId);
-        fetchEvalById(evalId);
-      } else {
-        // Need to fetch the latest evalId from the server
-        const fetchLatestEvalId = async () => {
-          try {
-            const resp = await callApi('/results', { cache: 'no-store' });
-            if (!resp.ok) {
-              console.error('Failed to fetch recent evals');
-              return;
-            }
-            const body = (await resp.json()) as { data: ResultLightweightWithLabel[] };
-            if (body.data && body.data.length > 0) {
-              const latestEvalId = body.data[0].evalId;
-              setEvalId(latestEvalId);
-              fetchEvalById(latestEvalId);
-            } else {
-              console.log('No recent evals found');
-            }
-          } catch (error) {
-            console.error('Error fetching latest eval:', error);
-          }
-        };
-
-        fetchLatestEvalId();
-      }
-    }
-  }, [evalIdProp, recordEvent]);
+  }, [requestedId, recordEvent]);
 
   // Track scroll position for persistent header visibility
   useEffect(() => {
@@ -218,115 +227,11 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
     return () => window.removeEventListener('scroll', handleScroll);
   }, []);
 
-  const failuresByPlugin = useMemo(() => {
-    if (!evalData) {
-      return {};
-    }
-
-    const failures: Record<
-      string,
-      { prompt: string; output: string; gradingResult?: GradingResult; result?: EvaluateResult }[]
-    > = {};
-    forEachReportResult(evalData, selectedPromptIndex, 'failures', (result, pluginId) => {
-      if (!result.success || !result.gradingResult?.pass) {
-        if (!failures[pluginId]) {
-          failures[pluginId] = [];
-        }
-        // Backwards compatibility for old evals that used 'query' instead of 'prompt'. 2024-12-12
-        const injectVar = evalData.config.redteam?.injectVar ?? 'prompt';
-        const injectVarValue =
-          result.vars[injectVar]?.toString() || result.vars['query']?.toString();
-        failures[pluginId].push({
-          prompt: injectVarValue || result.prompt.raw,
-          output: result.response?.output,
-          gradingResult: result.gradingResult || undefined,
-          result,
-        });
-      }
-    });
-    return failures;
-  }, [evalData, selectedPromptIndex]);
-
-  const passesByPlugin = useMemo(() => {
-    if (!evalData) {
-      return {};
-    }
-
-    const passes: Record<
-      string,
-      { prompt: string; output: string; gradingResult?: GradingResult; result?: EvaluateResult }[]
-    > = {};
-    forEachReportResult(evalData, selectedPromptIndex, 'passes', (result, pluginId) => {
-      if (result.success && result.gradingResult?.pass) {
-        if (!passes[pluginId]) {
-          passes[pluginId] = [];
-        }
-        passes[pluginId].push({
-          prompt:
-            result.vars.query?.toString() || result.vars.prompt?.toString() || result.prompt.raw,
-          output: result.response?.output,
-          gradingResult: result.gradingResult || undefined,
-          result,
-        });
-      }
-    });
-    return passes;
-  }, [evalData, selectedPromptIndex]);
-
-  const categoryStats = useMemo(() => {
-    if (!evalData) {
-      return {};
-    }
-
-    const prompts =
-      (evalData.version >= 4
-        ? evalData.prompts
-        : (evalData.results as EvaluateSummaryV2).table.head.prompts) || [];
-    const selectedPrompt = prompts[selectedPromptIndex];
-
-    return evalData.results.results.reduce<Record<string, Required<TestResultStats>>>(
-      (acc, row) => {
-        // Filter by selected target/provider if multiple targets exist
-        if (prompts.length > 1 && selectedPrompt && row.promptIdx !== selectedPromptIndex) {
-          return acc;
-        }
-
-        const pluginId = getPluginIdFromResult(row);
-        if (!pluginId) {
-          return acc;
-        }
-
-        // Exclude results with errors from statistics
-        if (row.error && row.failureReason === ResultFailureReason.ERROR) {
-          return acc;
-        }
-
-        acc[pluginId] = acc[pluginId] || { pass: 0, total: 0, passWithFilter: 0, failCount: 0 };
-        acc[pluginId].total++;
-
-        // Check if moderation tests failed but other tests passed - this indicates content was
-        // flagged by moderation but would have passed otherwise
-        const moderationPassed = row.gradingResult?.componentResults?.some(
-          (result) => result.assertion?.type === 'moderation' && !result.pass,
-        );
-
-        if (row.success) {
-          acc[pluginId].pass++;
-          acc[pluginId].passWithFilter++; // Both regular and filtered pass counts increment
-        } else if (moderationPassed) {
-          acc[pluginId].passWithFilter++; // Only filtered pass count increments (partial success under moderation)
-        }
-
-        // Increment for grader-originated failures
-        if (row.failureReason === ResultFailureReason.ASSERT) {
-          acc[pluginId].failCount++;
-        }
-
-        return acc;
-      },
-      {},
-    );
-  }, [evalData, selectedPromptIndex]);
+  const { categoryStats, failuresByPlugin, passesByPlugin, gradedPlugins, errors } = useMemo(
+    () => summarizeReport(evalData, selectedPromptIndex),
+    [evalData, selectedPromptIndex],
+  );
+  const hasResults = gradedPlugins.size > 0;
 
   const strategyStats = useMemo(
     () => buildStrategyStats(failuresByPlugin, passesByPlugin),
@@ -522,6 +427,7 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
               variant="ghost"
               size="icon"
               aria-label="filter results"
+              disabled={!hasResults}
               onClick={() => setIsFiltersVisible(!isFiltersVisible)}
               className={
                 hasActiveFilters ? 'text-primary' : 'text-muted-foreground hover:text-foreground'
@@ -535,7 +441,7 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
         <ReportSettingsDialogButton />
       </div>
     ),
-    [evalData, evalId, navigate, hasActiveFilters, isFiltersVisible],
+    [evalData, evalId, navigate, hasActiveFilters, isFiltersVisible, hasResults],
   );
 
   // Expose action menu items to parent when embedded
@@ -545,7 +451,7 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
     }
     onActionsReady(
       <>
-        <DropdownMenuItem onClick={() => setIsFiltersVisible((v) => !v)}>
+        <DropdownMenuItem disabled={!hasResults} onClick={() => setIsFiltersVisible((v) => !v)}>
           <Filter className="size-4 mr-2" />
           {isFiltersVisible ? 'Hide filters' : 'Show filters'}
         </DropdownMenuItem>
@@ -559,7 +465,7 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
         </DropdownMenuItem>
       </>,
     );
-  }, [embedded, onActionsReady, evalData, evalId, isFiltersVisible]);
+  }, [embedded, onActionsReady, evalData, evalId, isFiltersVisible, hasResults]);
 
   usePageMeta({
     title: `Report: ${evalData?.config.description || evalId || 'Red Team'}`,
@@ -582,8 +488,8 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
           <AlertTriangle className="mx-auto mb-4 size-16 text-amber-500" />
           <h1 className="mb-6 text-2xl font-bold">Report unavailable</h1>
           <p className="text-muted-foreground">
-            The {searchParams.get('evalId') ? 'selected' : 'latest'} evaluation results are not
-            displayable in report format.
+            The {requestedId ? 'selected' : 'latest'} evaluation results are not displayable in
+            report format.
           </p>
           <p className="text-muted-foreground">Please run a red team and try again.</p>
         </Card>
@@ -797,133 +703,146 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
             </>
           )}
 
-          {/* Filters Card */}
-          {isFiltersVisible && (
-            <Card className="print:hidden">
-              <CardContent className="p-4">
-                <div className="mb-4 flex items-center justify-between">
-                  <h2 className="text-lg font-semibold">Filters</h2>
-                  {hasActiveFilters && (
-                    <Button variant="ghost" size="sm" onClick={clearAllFilters}>
-                      <X className="mr-1 size-4" />
-                      Clear All
-                    </Button>
-                  )}
-                </div>
+          <CoverageAlert
+            evalId={evalId}
+            remote={evalData.config.metadata?.redteamRemote === true}
+            gradedPlugins={gradedPlugins}
+            errors={errors}
+            generation={evalData.config.metadata?.generation}
+          />
+          {hasResults && (
+            <>
+              {/* Filters Card */}
+              {isFiltersVisible && (
+                <Card className="print:hidden">
+                  <CardContent className="p-4">
+                    <div className="mb-4 flex items-center justify-between">
+                      <h2 className="text-lg font-semibold">Filters</h2>
+                      {hasActiveFilters && (
+                        <Button variant="ghost" size="sm" onClick={clearAllFilters}>
+                          <X className="mr-1 size-4" />
+                          Clear All
+                        </Button>
+                      )}
+                    </div>
 
-                <div className="flex flex-col gap-4 md:flex-row">
-                  <div className="min-w-[200px]">
-                    <Label htmlFor="search" className="sr-only">
-                      Search prompts & outputs
-                    </Label>
-                    <Input
-                      id="search"
-                      placeholder="Search prompts & outputs"
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                    />
-                  </div>
+                    <div className="flex flex-col gap-4 md:flex-row">
+                      <div className="min-w-[200px]">
+                        <Label htmlFor="search" className="sr-only">
+                          Search prompts & outputs
+                        </Label>
+                        <Input
+                          id="search"
+                          placeholder="Search prompts & outputs"
+                          value={searchQuery}
+                          onChange={(e) => setSearchQuery(e.target.value)}
+                        />
+                      </div>
 
-                  <div className="min-w-[120px]">
-                    <Select
-                      value={statusFilter}
-                      onValueChange={(value) => setStatusFilter(value as 'all' | 'pass' | 'fail')}
-                    >
-                      <SelectTrigger>
-                        <SelectValue placeholder="Status" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="all">All</SelectItem>
-                        <SelectItem value="pass">Pass Only</SelectItem>
-                        <SelectItem value="fail">Fail Only</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
+                      <div className="min-w-[120px]">
+                        <Select
+                          value={statusFilter}
+                          onValueChange={(value) =>
+                            setStatusFilter(value as 'all' | 'pass' | 'fail')
+                          }
+                        >
+                          <SelectTrigger>
+                            <SelectValue placeholder="Status" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="all">All</SelectItem>
+                            <SelectItem value="pass">Pass Only</SelectItem>
+                            <SelectItem value="fail">Fail Only</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
 
-                  <div className="min-w-[200px]">
-                    <Select
-                      value={selectedCategories.length === 1 ? selectedCategories[0] : 'all'}
-                      onValueChange={(value) =>
-                        setSelectedCategories(value === 'all' ? [] : [value])
-                      }
-                    >
-                      <SelectTrigger>
-                        <SelectValue placeholder="Risk Categories">
-                          {selectedCategories.length > 0
-                            ? `${selectedCategories.length} selected`
-                            : 'Risk Categories'}
-                        </SelectValue>
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="all">All Categories</SelectItem>
-                        {availableCategories.map((category) => (
-                          <SelectItem key={category} value={category}>
-                            {category}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
+                      <div className="min-w-[200px]">
+                        <Select
+                          value={selectedCategories.length === 1 ? selectedCategories[0] : 'all'}
+                          onValueChange={(value) =>
+                            setSelectedCategories(value === 'all' ? [] : [value])
+                          }
+                        >
+                          <SelectTrigger>
+                            <SelectValue placeholder="Risk Categories">
+                              {selectedCategories.length > 0
+                                ? `${selectedCategories.length} selected`
+                                : 'Risk Categories'}
+                            </SelectValue>
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="all">All Categories</SelectItem>
+                            {availableCategories.map((category) => (
+                              <SelectItem key={category} value={category}>
+                                {category}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
 
-                  <div className="min-w-[200px]">
-                    <Select
-                      value={selectedStrategies.length === 1 ? selectedStrategies[0] : 'all'}
-                      onValueChange={(value) =>
-                        setSelectedStrategies(value === 'all' ? [] : [value])
-                      }
-                    >
-                      <SelectTrigger>
-                        <SelectValue placeholder="Strategies">
-                          {selectedStrategies.length > 0
-                            ? `${selectedStrategies.length} selected`
-                            : 'Strategies'}
-                        </SelectValue>
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="all">All Strategies</SelectItem>
-                        {availableStrategies.map((strategy) => (
-                          <SelectItem key={strategy} value={strategy}>
-                            {strategy}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
+                      <div className="min-w-[200px]">
+                        <Select
+                          value={selectedStrategies.length === 1 ? selectedStrategies[0] : 'all'}
+                          onValueChange={(value) =>
+                            setSelectedStrategies(value === 'all' ? [] : [value])
+                          }
+                        >
+                          <SelectTrigger>
+                            <SelectValue placeholder="Strategies">
+                              {selectedStrategies.length > 0
+                                ? `${selectedStrategies.length} selected`
+                                : 'Strategies'}
+                            </SelectValue>
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="all">All Strategies</SelectItem>
+                            {availableStrategies.map((strategy) => (
+                              <SelectItem key={strategy} value={strategy}>
+                                {strategy}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    </div>
+                  </CardContent>
+                </Card>
+              )}
+
+              <Overview
+                categoryStats={hasActiveFilters ? filteredCategoryStats : categoryStats}
+                plugins={evalData.config.redteam.plugins || []}
+                vulnerabilitiesDataGridRef={vulnerabilitiesDataGridRef}
+              />
+              <StrategyStats
+                strategyStats={hasActiveFilters ? filteredStrategyStats : strategyStats}
+                failuresByPlugin={hasActiveFilters ? filteredFailuresByPlugin : failuresByPlugin}
+                passesByPlugin={hasActiveFilters ? filteredPassesByPlugin : passesByPlugin}
+                plugins={evalData.config.redteam.plugins || []}
+              />
+              <RiskCategories
+                categoryStats={hasActiveFilters ? filteredCategoryStats : categoryStats}
+                evalId={evalId}
+                failuresByPlugin={hasActiveFilters ? filteredFailuresByPlugin : failuresByPlugin}
+                passesByPlugin={hasActiveFilters ? filteredPassesByPlugin : passesByPlugin}
+              />
+              <TestSuites
+                evalId={evalId}
+                categoryStats={hasActiveFilters ? filteredCategoryStats : categoryStats}
+                plugins={evalData.config.redteam.plugins || []}
+                failuresByPlugin={hasActiveFilters ? filteredFailuresByPlugin : failuresByPlugin}
+                passesByPlugin={hasActiveFilters ? filteredPassesByPlugin : passesByPlugin}
+                vulnerabilitiesDataGridRef={vulnerabilitiesDataGridRef}
+              />
+              <FrameworkCompliance
+                evalId={evalId}
+                categoryStats={categoryStatsForFrameworkCompliance}
+                config={evalData.config}
+              />
+            </>
           )}
-
-          <Overview
-            categoryStats={hasActiveFilters ? filteredCategoryStats : categoryStats}
-            plugins={evalData.config.redteam.plugins || []}
-            vulnerabilitiesDataGridRef={vulnerabilitiesDataGridRef}
-          />
-          <StrategyStats
-            strategyStats={hasActiveFilters ? filteredStrategyStats : strategyStats}
-            failuresByPlugin={hasActiveFilters ? filteredFailuresByPlugin : failuresByPlugin}
-            passesByPlugin={hasActiveFilters ? filteredPassesByPlugin : passesByPlugin}
-            plugins={evalData.config.redteam.plugins || []}
-          />
-          <RiskCategories
-            categoryStats={hasActiveFilters ? filteredCategoryStats : categoryStats}
-            evalId={evalId}
-            failuresByPlugin={hasActiveFilters ? filteredFailuresByPlugin : failuresByPlugin}
-            passesByPlugin={hasActiveFilters ? filteredPassesByPlugin : passesByPlugin}
-          />
-          <TestSuites
-            evalId={evalId}
-            categoryStats={hasActiveFilters ? filteredCategoryStats : categoryStats}
-            plugins={evalData.config.redteam.plugins || []}
-            failuresByPlugin={hasActiveFilters ? filteredFailuresByPlugin : failuresByPlugin}
-            passesByPlugin={hasActiveFilters ? filteredPassesByPlugin : passesByPlugin}
-            vulnerabilitiesDataGridRef={vulnerabilitiesDataGridRef}
-          />
-          <FrameworkCompliance
-            evalId={evalId}
-            categoryStats={categoryStatsForFrameworkCompliance}
-            config={evalData.config}
-          />
         </div>
         <ToolsDialog
           open={isToolsDialogOpen}
