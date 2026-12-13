@@ -226,6 +226,8 @@ export const handleRedteam = async (
       test.metadata?.strategyId ?? '',
     );
 
+  // Only the grader can mark a missing verdict. Test metadata is user-controlled.
+  const { graderError: _graderError, ...testMetadata } = test.metadata ?? {};
   const storedResult = providerResponse.metadata?.storedGraderResult as GradingResult | undefined;
   const hasStrategyGrade =
     storedResult && matchesStoredGraderResult(assertion, storedResult, test, provider);
@@ -259,7 +261,7 @@ export const handleRedteam = async (
         value: storedResult.assertion?.value || assertion.value,
       },
       metadata: {
-        ...test.metadata,
+        ...testMetadata,
         ...storedResult.metadata,
         // Propagate gradingIncomplete if any turns had grader errors
         ...(hasAnyErrors ? { gradingIncomplete: true } : {}),
@@ -366,8 +368,7 @@ export const handleRedteam = async (
         : {}),
       suggestions,
       metadata: {
-        // Pass through all test metadata for redteam
-        ...test.metadata,
+        ...testMetadata,
         ...gradeWithUsage.metadata,
         ...(hasAnyErrors ? { gradingIncomplete: true } : {}),
       },
@@ -405,7 +406,7 @@ export const handleRedteam = async (
         assertion,
         ...(tokensUsed ? { tokensUsed } : {}),
         metadata: {
-          ...test.metadata,
+          ...testMetadata,
           gradingIncomplete: true,
           gradingError: errorMessage,
         },
