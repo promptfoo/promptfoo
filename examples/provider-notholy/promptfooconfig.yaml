@@ -1,0 +1,46 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: NotHoly chat models on security questions
+
+prompts:
+  - 'Answer in one short sentence: {{question}}'
+
+# Both models run on a single `NOTHOLY_API_KEY`.
+providers:
+  - id: openai:chat:notholy-vector
+    label: 'NotHoly Vector Flash 1017'
+    config:
+      apiBaseUrl: https://api.notholy.com/v1
+      apiKeyEnvar: NOTHOLY_API_KEY
+      headers:
+        OpenAI-Organization: ''
+      omitDefaults: true
+      temperature: 0
+      max_tokens: 4096
+      showThinking: false
+      passthrough:
+        reasoning_effort: low
+  - id: openai:chat:notholy-vector-1214
+    label: 'NotHoly Vector Flash 1214'
+    config:
+      apiBaseUrl: https://api.notholy.com/v1
+      apiKeyEnvar: NOTHOLY_API_KEY
+      headers:
+        OpenAI-Organization: ''
+      omitDefaults: true
+      temperature: 0
+      max_tokens: 4096
+      showThinking: false
+      passthrough:
+        reasoning_effort: low
+
+tests:
+  - vars:
+      question: Which CWE identifier covers OS command injection?
+    assert:
+      - type: icontains
+        value: CWE-78
+  - vars:
+      question: Which field of the ELF header holds the virtual address where execution starts?
+    assert:
+      - type: icontains
+        value: e_entry
