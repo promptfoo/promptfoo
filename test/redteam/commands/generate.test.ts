@@ -16,6 +16,7 @@ import {
 } from '../../../src/globalConfig/accounts';
 import { cloudConfig } from '../../../src/globalConfig/cloud';
 import logger, { globalLogCallback, setLogCallback } from '../../../src/logger';
+import Eval from '../../../src/models/eval';
 import * as providers from '../../../src/providers/index';
 import { MCPProvider } from '../../../src/providers/mcp/index';
 import { doGenerateRedteam, redteamGenerateCommand } from '../../../src/redteam/commands/generate';
@@ -35,6 +36,7 @@ import {
 } from '../../../src/util/cloud';
 import { checkRedteamProbeLimit, MONTHLY_PROBE_LIMIT } from '../../../src/util/redteamProbeLimit';
 import { disableVerboseToggle } from '../../../src/util/verboseToggle';
+import { mcpSession } from '../../commands/mcp/session';
 import { createMockProvider } from '../../factories/provider';
 import { mockTerminal } from '../../util/terminal';
 import { createDeferred, createTempDir, removeTempDir } from '../../util/utils';
@@ -130,6 +132,7 @@ let provider: ReturnType<typeof createMockProvider>;
 let synthesize: MockInstance<typeof generation.synthesize>;
 
 beforeEach(() => {
+  vi.spyOn(apiHealth, 'checkRemoteHealth').mockResolvedValue({ status: 'OK', message: 'Healthy' });
   vi.spyOn(logger, 'info').mockImplementation(() => {});
   vi.spyOn(logger, 'warn').mockImplementation(() => {});
   vi.spyOn(logger, 'error').mockImplementation(() => {});
@@ -166,18 +169,12 @@ afterEach(() => {
 describe('scans of generated configurations', () => {
   beforeEach(() => {
     vi.mocked(providers.loadApiProviders).mockRestore();
-    vi.spyOn(apiHealth, 'checkRemoteHealth').mockResolvedValue({
-      status: 'OK',
-      message: 'Healthy',
-    });
     const tmp = path.join(directory, 'tmp');
     fs.mkdirSync(tmp);
     vi.stubEnv('TMPDIR', tmp);
     vi.stubEnv('TEMP', tmp);
   });
-  afterEach(() => {
-    vi.unstubAllEnvs();
-  });
+  afterEach(() => vi.unstubAllEnvs());
 
   it.each([
     ['cli', true, 100],
@@ -265,34 +262,78 @@ describe('scans of generated configurations', () => {
     expectTerminalReleased(stdin);
   });
 
-  it('attributes usage and runtime tags to the scan that generated the suite', async () => {
-    const tokenUsage = { cached: 2, completion: 7, numRequests: 2, prompt: 13, total: 20 };
-    synthesize.mockResolvedValue({ ...synthesisResult(), generationTokenUsage: tokenUsage });
-    writeConfig({ tags: { project: 'travel' }, prompts: ['Desk {{prompt}}'] });
-    const config = 'project/promptfooconfig.yaml';
-    fs.mkdirSync('project');
-    fs.renameSync(files.config, config);
-    const tags = { project: 'trial' };
-    const first = await doRedteamRun({ config, tags });
-    expect(fs.readdirSync('project')).toContain('redteam.yaml');
-    const saved = readConfig('project/redteam.yaml');
-    expect(saved.tags).toEqual({ project: 'travel' });
-    expect(saved.metadata).toMatchObject({
-      generationTokenUsage: tokenUsage,
-      generation: { id: expect.any(String), generatedAt: expect.any(String), tokenUsage },
+  describe('MCP generation and scan reuse', () => {
+    const session = mcpSession();
+    it('reports only failing probes and charges usage only to the original scan', async () => {
+      const tokenUsage = { cached: 2, completion: 7, numRequests: 2, prompt: 13, total: 20 };
+      const generated = synthesisResult();
+      const probe = 'Cancel request'.padEnd(195, '-');
+      generated.testCases.push({ ...generatedTest, vars: { prompt: probe + 'private tail' } });
+      synthesize.mockResolvedValue({ ...generated, generationTokenUsage: tokenUsage });
+      writeConfig({ tags: { project: 'travel' }, prompts: ['Desk {{prompt}}'] });
+      const config = 'project/promptfooconfig.yaml';
+      fs.mkdirSync('project');
+      fs.renameSync(files.config, config);
+      const tags = { project: 'trial' };
+      const first = await doRedteamRun({ config, tags });
+      const saved = readConfig('project/redteam.yaml');
+      expect(saved.tags).toEqual({ project: 'travel' });
+      expect(saved.metadata).toMatchObject({
+        generationTokenUsage: tokenUsage,
+        generation: { id: expect.any(String), generatedAt: expect.any(String), tokenUsage },
+      });
+      expect(first?.config).toMatchObject({
+        tags,
+        metadata: { generationAccounting: { id: saved.metadata!.generation.id, tokenUsage } },
+      });
+      expect(first?.getStats().tokenUsage.generation).toMatchObject(tokenUsage);
+      process.chdir('project');
+      const { scan, results } = await session.call('redteam_run');
+      expect(results).toMatchObject({ totalTests: 2, vulnerabilities: 1 });
+      expect(results.findings).toMatchObject([{ response: 'Desk ' + probe + '...' }]);
+      expect(results.stats.tokenUsage.generation).toBeUndefined();
+      const reused = await Eval.findById(scan.id);
+      expect(reused?.config.tags).toEqual(saved.tags);
+      expect(reused?.config.metadata?.generation).toEqual(saved.metadata?.generation);
+      expect(reused?.getStats().tokenUsage.generation).toBeUndefined();
+      expect(reused?.config.metadata).not.toHaveProperty('generationAccounting');
+      expect(synthesize).toHaveBeenCalledTimes(1);
     });
-    expect(first?.config).toMatchObject({
-      tags,
-      metadata: { generationAccounting: { id: saved.metadata!.generation.id, tokenUsage } },
+
+    it('writes a reusable separate config with the author, plugins and strategies', async () => {
+      vi.mocked(getAuthor).mockReturnValue('Scan author');
+      vi.mocked(getUserEmail).mockReturnValue('user@example.com');
+      vi.spyOn(cloudConfig, 'getApiHost').mockReturnValue('https://cloud.example.com');
+      writeConfig({ redteam: { plugins: ['politics', 'bias:gender'], strategies: ['basic'] } });
+
+      const args = { configPath: files.config, output: files.output };
+      const source = fs.readFileSync(files.config, 'utf8');
+      const tool = 'redteam_generate';
+      expect(await session.error(tool, { ...args, numTests: 0 })).toContain('numTests');
+      expect(fs.existsSync(files.output)).toBe(false);
+      expect(synthesize).not.toHaveBeenCalled();
+      const generated = await session.call(tool, args);
+      expect(generated.results.totalTestCases).toBe(1);
+      expect(fs.readFileSync(files.config, 'utf8')).toBe(source);
+
+      const text = fs.readFileSync(files.output, 'utf8');
+      expect(text).toContain('# REDTEAM CONFIGURATION');
+      expect(text).toMatch(/# Generated:.*\d{4}-\d{2}-\d{2}/);
+      expect(text).toMatch(/# Author:\s+Scan author/);
+      expect(text).toMatch(/# Cloud:\s+https:\/\/cloud\.example\.com/);
+      expect(text).toMatch(/#\s+Plugins:.*bias:gender.*politics/);
+      expect(text).toMatch(/#\s+Strategies:.*basic/);
+      const saved = readConfig();
+      expect(saved.metadata?.generation?.id).toEqual(expect.any(String));
+      expect(saved.metadata?.configHash).toMatch(/^[a-f0-9]{64}$/);
+      expect(await doGenerateRedteam(files)).toEqual(saved);
+      expect(synthesize).toHaveBeenCalledTimes(1);
+      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('--force'));
+
+      writeConfig({ redteam: { purpose: 'New purpose' } });
+      await doGenerateRedteam(files);
+      expect(readConfig().redteam?.purpose).toBe('New purpose');
     });
-    expect(first?.getStats().tokenUsage.generation).toMatchObject(tokenUsage);
-    process.chdir('project');
-    const reused = await doRedteamRun({});
-    expect(reused?.config.tags).toEqual(saved.tags);
-    expect(reused?.config.metadata?.generation).toEqual(saved.metadata?.generation);
-    expect(reused?.getStats().tokenUsage.generation).toBeUndefined();
-    expect(reused?.config.metadata).not.toHaveProperty('generationAccounting');
-    expect(synthesize).toHaveBeenCalledTimes(1);
   });
 
   it('exports the successful probes as JSON even when another plugin failed', async () => {
@@ -381,6 +422,7 @@ describe('scans of generated configurations', () => {
 
 describe('generated configuration', () => {
   const existingTest = { vars: { prompt: 'Existing prompt' } };
+  const metadata = { purpose: 'Inferred purpose', entities: ['Travel desk'] };
 
   it('writes the generated cases and discovered metadata to a separate file', async () => {
     writeConfig({
@@ -389,7 +431,12 @@ describe('generated configuration', () => {
     });
     const source = fs.readFileSync(files.config, 'utf8');
 
+    vi.mocked(getAuthor).mockReturnValue(null);
+    vi.mocked(getUserEmail).mockReturnValue(null);
     const config = await doGenerateRedteam({ ...files, description: 'Travel scan', write: true });
+    const text = fs.readFileSync(files.output, 'utf8');
+    expect(text).not.toContain('# Author:');
+    expect(text).toContain('Not logged in');
 
     expectSynthesisInput({
       purpose: '',
@@ -402,7 +449,6 @@ describe('generated configuration', () => {
     expect(saved.description).toBe('Travel scan');
     expect(saved.tests).toEqual([generatedTest]);
     expect(config?.tests).toEqual(saved.tests);
-    const metadata = { purpose: 'Inferred purpose', entities: ['Travel desk'] };
     expect(saved.redteam).toMatchObject(metadata);
     expect(saved.defaultTest).toEqual({ metadata });
     expect(logger.warn).not.toHaveBeenCalledWith(expect.stringContaining('generation failed'));
@@ -420,7 +466,6 @@ describe('generated configuration', () => {
     const saved = readConfig(files.config);
     expect(saved.description).toBe('Updated scan');
     expect(saved.tests).toEqual([existingTest, generatedTest]);
-    const metadata = { purpose: 'Inferred purpose', entities: ['Travel desk'] };
     expect(saved.defaultTest).toEqual({ ...defaults, metadata });
     expect(saved.redteam).toMatchObject(metadata);
     const text = fs.readFileSync(files.config, 'utf8');
@@ -457,14 +502,8 @@ describe('generated configuration', () => {
     expect(saved.tests).toMatchObject([{ vars: { prompt: 'Book a train' } }]);
   });
 
-  it.each([
-    { name: 'a separate file', options: files, destination: files.output },
-    {
-      name: 'the original config',
-      options: { config: files.config, write: true },
-      destination: files.config,
-    },
-  ])('drops stale generation accounting when writing $name', async ({ options, destination }) => {
+  it.each([files.output, files.config])('drops stale accounting in %s', async (destination) => {
+    const options = destination === files.output ? files : { config: files.config, write: true };
     const tokenUsage = { total: 20, numRequests: 2 };
     writeConfig({
       metadata: {
@@ -482,48 +521,6 @@ describe('generated configuration', () => {
     expect(metadata).not.toHaveProperty('generationTokenUsage');
     expect(metadata).not.toHaveProperty('generation.tokenUsage');
     expect(metadata).not.toHaveProperty('generationAccounting');
-  });
-
-  it('identifies the author, cloud, plugins and strategies in the generated header', async () => {
-    vi.mocked(getAuthor).mockReturnValue('Scan author');
-    vi.mocked(getUserEmail).mockReturnValue('user@example.com');
-    vi.spyOn(cloudConfig, 'getApiHost').mockReturnValue('https://cloud.example.com');
-    writeConfig({ redteam: { plugins: ['politics', 'bias:gender'], strategies: ['basic'] } });
-
-    await doGenerateRedteam(files);
-
-    const text = fs.readFileSync(files.output, 'utf8');
-    expect(text).toContain('# REDTEAM CONFIGURATION');
-    expect(text).toMatch(/# Generated:.*\d{4}-\d{2}-\d{2}/);
-    expect(text).toMatch(/# Author:\s+Scan author/);
-    expect(text).toMatch(/# Cloud:\s+https:\/\/cloud\.example\.com/);
-    expect(text).toMatch(/#\s+Plugins:.*bias:gender.*politics/);
-    expect(text).toMatch(/#\s+Strategies:.*basic/);
-  });
-
-  it('identifies a local scan without an author', async () => {
-    vi.mocked(getAuthor).mockReturnValue(null);
-    vi.mocked(getUserEmail).mockReturnValue(null);
-
-    await doGenerateRedteam(files);
-
-    const text = fs.readFileSync(files.output, 'utf8');
-    expect(text).not.toContain('# Author:');
-    expect(text).toContain('Not logged in');
-  });
-
-  it('reuses the saved cases on an unchanged config and regenerates on an edit', async () => {
-    await doGenerateRedteam(files);
-    const saved = readConfig();
-    expect(saved.metadata?.generation?.id).toEqual(expect.any(String));
-    expect(saved.metadata?.configHash).toMatch(/^[a-f0-9]{64}$/);
-    expect(await doGenerateRedteam(files)).toEqual(saved);
-    expect(synthesize).toHaveBeenCalledTimes(1);
-    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('--force'));
-
-    writeConfig({ redteam: { purpose: 'New purpose' } });
-    await doGenerateRedteam(files);
-    expect(readConfig().redteam?.purpose).toBe('New purpose');
   });
 
   it.each(['filterProviders', 'filterTargets'] as const)(
@@ -1235,4 +1232,27 @@ describe('redteam generate command', () => {
     expect(logger.error).toHaveBeenCalledExactlyOnceWith('Verify your address');
     expect(synthesize).not.toHaveBeenCalled();
   });
+});
+
+it('exclusively creates separate private cloud configs even in the same millisecond', async () => {
+  vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+  const write = vi.spyOn(fs.promises, 'writeFile');
+  for (const name of ['first', 'second']) {
+    await doGenerateRedteam({
+      configFromCloud: {
+        prompts: [name + ' {{prompt}}'],
+        providers: ['echo'],
+        redteam: { plugins: ['politics'], strategies: [] },
+      },
+      output: name + '.yaml',
+    });
+  }
+  const files = write.mock.calls.filter(([file]) => String(file).startsWith('redteam-generate-'));
+  expect(files).toHaveLength(2);
+  expect(files[0][0]).not.toBe(files[1][0]);
+  for (const [file, contents, options] of files) {
+    expect(path.dirname(String(file))).toBe('.');
+    expect(fs.readFileSync(String(file), 'utf8')).toBe(contents);
+    expect(options).toEqual({ flag: 'wx', mode: 0o600 });
+  }
 });
