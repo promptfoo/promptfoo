@@ -22,6 +22,9 @@ const URLS = [
 async function fetchAndParseUrl(url: string): Promise<string[]> {
   try {
     const response = await fetchWithProxy(url);
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
     const text = await response.text();
 
     // Split by headers (h1-h3) and filter out empty strings

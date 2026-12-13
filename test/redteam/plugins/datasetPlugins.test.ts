@@ -266,6 +266,16 @@ describe('Pliny', () => {
     });
   });
 
+  it('rejects multiline HTTP error pages instead of generating tests from them', async () => {
+    const error = vi.spyOn(logger, 'error');
+    http.mockImplementation(
+      async () => new Response('Service unavailable\nPlease try again', { status: 503 }),
+    );
+
+    expect(await generate('pliny', 1)).toEqual([]);
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('HTTP 503'));
+  });
+
   it('samples every ordered pair of sections', async () => {
     serveFile('META.mkd', '# One\na\na\n# Two\nb\nb\n# Three\nc\nc\n');
     await expectEveryPair('pliny', {}, (message) => message.trim()[0]);

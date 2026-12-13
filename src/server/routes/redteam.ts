@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import cliState from '../../cliState';
+import { DatasetError } from '../../integrations/huggingfaceDatasets';
 import logger from '../../logger';
 import {
   DATASET_EXEMPT_PLUGINS,
@@ -29,6 +30,7 @@ import {
   getPluginConfigurationError,
   RemoteGenerationDisabledError,
 } from '../services/redteamTestCaseGenerationService';
+import { sendError } from '../utils/errors';
 import type { Request, Response } from 'express';
 
 export const redteamRouter = Router();
@@ -231,10 +233,11 @@ redteamRouter.post('/generate-test', async (req: Request, res: Response): Promis
       }),
     );
   } catch (error) {
-    logger.error('Error generating test case', { error });
-    res.status(500).json({
-      error: 'Failed to generate test case',
-    });
+    if (error instanceof DatasetError) {
+      sendError(res, 500, error.message);
+      return;
+    }
+    sendError(res, 500, 'Failed to generate test case', error);
   }
 });
 

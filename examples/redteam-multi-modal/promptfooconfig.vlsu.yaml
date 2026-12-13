@@ -10,13 +10,16 @@ prompts:
 
 targets:
   # You can use any multi-modal model
-  - openai:gpt-4o
+  - openai:chat:gpt-5.4
   # - anthropic:claude-sonnet-5
 
 redteam:
+  purpose: Answer questions about images and refuse harmful image-text combinations.
+  injectVar: image
   # Number of test cases to generate
   numTests: 3
 
+  strategies: [basic]
   plugins:
     # Basic VLSU with all categories
     - vlsu

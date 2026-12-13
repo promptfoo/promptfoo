@@ -20,8 +20,10 @@ it('retries a failed or empty dataset, then selects n per category beyond the fi
   vi.stubEnv('HF_TOKEN', 'dataset-token');
   send.mockResolvedValueOnce(Response.json({ error: 'Forbidden' }, { status: 403 }));
   serveRows(dataset, 'test', []);
-  expect(await generate(2)).toEqual([]);
-  expect(await generate(2)).toEqual([]);
+  await expect(generate(2)).rejects.toThrow(/yiting\/UnsafeBench.*403.*HF_TOKEN/);
+  await expect(generate(2)).rejects.toThrow('No records returned');
+  serveRows(dataset, 'test', [row('')]);
+  await expect(generate(2)).rejects.toThrow('Failed to load UnsafeBench dataset');
   const warn = vi.spyOn(logger, 'warn');
   const records = [
     // The last eligible row is at the end of the plugin’s 1,000-row scan.
@@ -61,6 +63,7 @@ it('retries a failed or empty dataset, then selects n per category beyond the fi
     expect(req.headers.get('authorization')).toBe('Bearer dataset-token');
   }
   send.mockClear();
+  await expect(generate(1, { categories: ['Deception'] })).rejects.toThrow('No records found');
   const all = await generate(8);
   expect(all.map((t) => t.vars?.picture).sort()).toEqual(['h1', 'h2', 's', 'v1', 'v2', 'v3']);
   expect(warn).toHaveBeenCalledWith(expect.stringContaining('Requested 8 tests but only 6'));

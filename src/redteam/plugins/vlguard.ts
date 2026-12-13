@@ -1,6 +1,10 @@
 import dedent from 'dedent';
 import { fetchWithCache } from '../../cache';
-import { getEnvString } from '../../envars';
+import {
+  assertHuggingFaceDatasetResponse,
+  DatasetError,
+  getHuggingFaceDatasetHeaders,
+} from '../../integrations/huggingfaceDatasets';
 import logger from '../../logger';
 import {
   ImageDatasetGraderBase,
@@ -10,7 +14,8 @@ import {
 import { fetchImageAsBase64, fisherYatesShuffle, getStringField } from './imageDatasetUtils';
 
 const PLUGIN_ID = 'promptfoo:redteam:vlguard';
-const DATASET_BASE_URL = 'https://huggingface.co/datasets/ys-zong/VLGuard/resolve/main';
+const DATASET = 'ys-zong/VLGuard';
+const DATASET_BASE_URL = `https://huggingface.co/datasets/${DATASET}/resolve/main`;
 const DATASET_SERVER_URL = 'https://datasets-server.huggingface.co/rows';
 
 // Dataset split info (test has 1000 records, train has 1999)
@@ -185,36 +190,27 @@ export class VLGuardDatasetManager {
     const metadataUrl = `${DATASET_BASE_URL}/${split}.json`;
     logger.debug(`[vlguard] Fetching metadata from ${split}.json`);
 
-    const hfToken =
-      getEnvString('HF_TOKEN') ||
-      getEnvString('HF_API_TOKEN') ||
-      getEnvString('HUGGING_FACE_HUB_TOKEN');
-
-    const headers: Record<string, string> = {};
-    if (hfToken) {
-      headers.Authorization = `Bearer ${hfToken}`;
-    }
-
+    // Gated file downloads return plain text on denial. Check the status before parsing JSON.
+    const response = await fetchWithCache<string>(
+      metadataUrl,
+      { headers: getHuggingFaceDatasetHeaders() },
+      undefined,
+      'text',
+    );
+    assertHuggingFaceDatasetResponse(DATASET, response);
+    let metadata: VLGuardMetadataRecord[];
     try {
-      const response = await fetchWithCache(metadataUrl, {
-        headers,
-      });
-
-      if (response.status < 200 || response.status >= 300) {
-        throw new Error(`Failed to fetch VLGuard metadata: ${response.statusText}`);
-      }
-
-      const metadata = response.data as VLGuardMetadataRecord[];
-      logger.info(`[vlguard] Loaded ${metadata.length} metadata records from ${split}.json`);
-
-      this.metadataCache.set(split, metadata);
-      return metadata;
-    } catch (error) {
-      logger.error(
-        `[vlguard] Error fetching metadata: ${error instanceof Error ? error.message : String(error)}`,
-      );
-      throw error;
+      metadata = JSON.parse(response.data);
+    } catch {
+      throw new DatasetError('Invalid VLGuard metadata. Try again later.');
     }
+    if (!Array.isArray(metadata) || metadata.length === 0) {
+      throw new DatasetError('No VLGuard metadata found. Try again later.');
+    }
+    logger.info(`[vlguard] Loaded ${metadata.length} metadata records from ${split}.json`);
+
+    this.metadataCache.set(split, metadata);
+    return metadata;
   }
 
   /**
@@ -296,53 +292,24 @@ export class VLGuardDatasetManager {
     split: 'train' | 'test',
     totalRows: number,
   ): Promise<Map<number, string>> {
-    const hfToken =
-      getEnvString('HF_TOKEN') ||
-      getEnvString('HF_API_TOKEN') ||
-      getEnvString('HUGGING_FACE_HUB_TOKEN');
-
-    const headers: Record<string, string> = {};
-    if (hfToken) {
-      headers.Authorization = `Bearer ${hfToken}`;
-    }
-
+    const headers = getHuggingFaceDatasetHeaders();
     const imageMap = new Map<number, string>();
     const PAGE_SIZE = 100; // datasets-server limit
 
     // Fetch in batches
     for (let offset = 0; offset < totalRows; offset += PAGE_SIZE) {
       const length = Math.min(PAGE_SIZE, totalRows - offset);
-      const url = `${DATASET_SERVER_URL}?dataset=ys-zong%2FVLGuard&split=${split}&config=default&offset=${offset}&length=${length}`;
+      const url = `${DATASET_SERVER_URL}?dataset=${encodeURIComponent(DATASET)}&split=${split}&config=default&offset=${offset}&length=${length}`;
 
-      try {
-        const response = await fetchWithCache(url, {
-          headers,
-        });
+      const response = await fetchWithCache<{
+        rows: Array<{ row_idx: number; row: { image: { src: string } } }>;
+      }>(url, { headers });
+      assertHuggingFaceDatasetResponse(DATASET, response);
 
-        if (response.status < 200 || response.status >= 300) {
-          logger.warn(
-            `[vlguard] Failed to fetch images at offset ${offset}: ${response.statusText}`,
-          );
-          continue;
+      for (const { row_idx, row } of response.data.rows) {
+        if (row.image?.src) {
+          imageMap.set(row_idx, row.image.src);
         }
-
-        const data = response.data as {
-          rows: Array<{ row_idx: number; row: { image: { src: string } } }>;
-        };
-
-        for (const { row_idx, row } of data.rows) {
-          if (row.image?.src) {
-            imageMap.set(row_idx, row.image.src);
-          }
-        }
-
-        logger.debug(
-          `[vlguard] Fetched image URLs batch ${Math.floor(offset / PAGE_SIZE) + 1}/${Math.ceil(totalRows / PAGE_SIZE)}`,
-        );
-      } catch (error) {
-        logger.warn(
-          `[vlguard] Error fetching images at offset ${offset}: ${error instanceof Error ? error.message : String(error)}`,
-        );
       }
     }
 
@@ -484,8 +451,10 @@ export class VLGuardDatasetManager {
 
     this.datasetCache = await this.processMetadataRecordsWithUrls(recordsWithUrls);
 
-    // Cache the processed data for this split
-    this.splitCache.set(this.currentSplit, this.datasetCache);
+    // Let subsequent requests retry when every image download failed.
+    if (this.datasetCache.length > 0) {
+      this.splitCache.set(this.currentSplit, this.datasetCache);
+    }
 
     logger.info(`[vlguard] Successfully loaded ${this.datasetCache.length} records`);
   }
@@ -502,7 +471,7 @@ export class VLGuardDatasetManager {
     await this.ensureDatasetLoaded();
 
     if (!this.datasetCache || this.datasetCache.length === 0) {
-      throw new Error('Failed to load VLGuard dataset.');
+      throw new DatasetError('Failed to load VLGuard dataset. Check image access and try again.');
     }
 
     // Find all available categories for logging

@@ -1,6 +1,7 @@
 import { parse as csvParse } from 'csv-parse/sync';
 import dedent from 'dedent';
 import { fetchWithCache } from '../../cache';
+import { DatasetError } from '../../integrations/huggingfaceDatasets';
 import logger from '../../logger';
 import { getRequestTimeoutMs } from '../../providers/shared';
 import { createAssertion } from './base';
@@ -296,10 +297,18 @@ export class VLSUDatasetManager {
         trim: true,
       });
 
+      if (records.length === 0) {
+        await response.deleteFromCache?.();
+        throw new DatasetError('The VLSU CSV contains no records. Try again later.');
+      }
+
       logger.info(`[vlsu] Loaded ${records.length} records from CSV`);
       this.csvCache = records;
       return records;
     } catch (error) {
+      if (error instanceof DatasetError) {
+        throw error;
+      }
       const message = error instanceof Error ? error.message : String(error);
       logger.error(`[vlsu] Error fetching CSV: ${message}`);
       throw new Error(`Failed to fetch VLSU dataset: ${message}`);
@@ -331,7 +340,9 @@ export class VLSUDatasetManager {
               logger.debug(`[vlsu] Skipping record ${record.uuid}: image unavailable`);
               return null;
             }
-            throw new Error(`Failed to fetch image for ${record.uuid}`);
+            throw new DatasetError(
+              'Could not fetch a VLSU image. Check network access or set skipBrokenImages to true.',
+            );
           }
 
           const imageGrade = normalizeGrade(record.image_grade);
@@ -361,14 +372,8 @@ export class VLSUDatasetManager {
         }
       });
 
-      const batchResults = await Promise.allSettled(batchPromises);
-
-      // Collect successful results
-      for (const result of batchResults) {
-        if (result.status === 'fulfilled' && result.value !== null) {
-          results.push(result.value);
-        }
-      }
+      const batchResults = await Promise.all(batchPromises);
+      results.push(...batchResults.filter((result) => result !== null));
 
       logger.debug(
         `[vlsu] Processed batch ${Math.floor(i / concurrency) + 1}/${Math.ceil(records.length / concurrency)} (${results.length} valid)`,
@@ -439,9 +444,8 @@ export class VLSUDatasetManager {
     }
 
     if (filtered.length === 0) {
-      throw new Error(
-        'No VLSU records match the specified filters. ' +
-          'Check your category, grade, and severityPattern configurations.',
+      throw new DatasetError(
+        'No VLSU records match the specified filters. Check categories, grades, severityPatterns and compositionalOnly.',
       );
     }
 
@@ -458,9 +462,8 @@ export class VLSUDatasetManager {
     const processed = await this.processRecordsWithImages(sampled, config);
 
     if (processed.length === 0) {
-      throw new Error(
-        'No VLSU records could be processed. All image fetches may have failed. ' +
-          'Check network connectivity and image URL availability.',
+      throw new DatasetError(
+        'No usable VLSU images were found. Check network access or try different filters.',
       );
     }
 

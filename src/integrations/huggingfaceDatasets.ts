@@ -1,5 +1,4 @@
 import cliProgress from 'cli-progress';
-import dedent from 'dedent';
 import { type FetchWithCacheResult, fetchWithCache } from '../cache';
 import cliState from '../cliState';
 import { getEnvString, isCI } from '../envars';
@@ -149,6 +148,37 @@ export function parseDatasetPath(path: string): {
   return { owner, repo, queryParams };
 }
 
+export function getHuggingFaceDatasetHeaders(): Record<string, string> {
+  const token =
+    getEnvString('HF_TOKEN') ||
+    getEnvString('HF_API_TOKEN') ||
+    getEnvString('HUGGING_FACE_HUB_TOKEN');
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+/** A dataset error that can be shown to the user without exposing the request or response body. */
+export class DatasetError extends Error {}
+
+export function assertHuggingFaceDatasetResponse(
+  dataset: string,
+  { status, headers }: FetchWithCacheResult<unknown>,
+): void {
+  if (status >= 200 && status < 300) {
+    return;
+  }
+
+  // The response body and query string can contain credentials or private data.
+  let hint = 'Try again later.';
+  if (status === 401 || status === 403) {
+    hint = 'Confirm dataset access and set HF_TOKEN with read permission.';
+  } else if (headers?.['x-error-code'] === 'StorageQuotaExceededError') {
+    hint = 'The dataset owner has run out of storage. Choose another dataset.';
+  } else if (status === 404 || status === 422) {
+    hint = 'Check the dataset name, split and configuration.';
+  }
+  throw new DatasetError(`Could not load ${dataset} from Hugging Face (HTTP ${status}). ${hint}`);
+}
+
 export async function fetchHuggingFaceDataset(
   datasetPath: string,
   limit?: number,
@@ -175,65 +205,15 @@ export async function fetchHuggingFaceDataset(
     return [];
   }
 
+  const headers = getHuggingFaceDatasetHeaders();
+  const dataset = `${owner}/${repo}`;
   const pageParams = new URLSearchParams(queryParams);
   function getPageUrl(offset: number, length: number): string {
     pageParams.set('offset', offset.toString());
     pageParams.set('length', length.toString());
-    return `${baseUrl}?dataset=${encodeURIComponent(`${owner}/${repo}`)}&${pageParams.toString()}`;
+    return `${baseUrl}?dataset=${encodeURIComponent(dataset)}&${pageParams.toString()}`;
   }
 
-  // Single request optimization for small datasets
-  if (userLimit !== undefined && userLimit <= pageSize) {
-    logger.debug(
-      `[HF Dataset] Single request optimization for ${owner}/${repo} (limit: ${userLimit})`,
-    );
-
-    const url = getPageUrl(0, userLimit);
-
-    // Set up headers for authentication
-    const hfToken =
-      getEnvString('HF_TOKEN') ||
-      getEnvString('HF_API_TOKEN') ||
-      getEnvString('HUGGING_FACE_HUB_TOKEN');
-    const headers: Record<string, string> = {};
-    if (hfToken) {
-      headers.Authorization = `Bearer ${hfToken}`;
-    }
-
-    const response = await fetchWithCache(url, { headers });
-
-    if (response.status < 200 || response.status >= 300) {
-      const error = `[HF Dataset] Failed to fetch dataset: ${response.statusText}.\nFetched ${url}`;
-      logger.error(error);
-      throw new Error(error);
-    }
-
-    const data = response.data as HuggingFaceResponse;
-    const config = queryParams.get('config') || 'default';
-    const split = queryParams.get('split') || 'test';
-    const cacheStr = response.cached ? ' [cached]' : '';
-
-    logger.info(
-      `[HF Dataset] ${owner}/${repo} [${split}/${config}]: ${data.num_rows_total} rows (limit: ${userLimit})${cacheStr}`,
-    );
-
-    // Convert HuggingFace rows to test cases
-    const singleRequestTests: TestCase[] = [];
-    for (const { row } of data.rows) {
-      const test: TestCase = {
-        vars: castRowToVars(row),
-        options: {
-          disableVarExpansion: true,
-        },
-      };
-      singleRequestTests.push(test);
-    }
-
-    logger.debug(`[HF Dataset] Successfully loaded ${singleRequestTests.length} test cases`);
-    return singleRequestTests;
-  }
-
-  // Initialize progress bar for multi-page datasets
   const progressBar = new DatasetProgressBar();
 
   try {
@@ -250,49 +230,30 @@ export async function fetchHuggingFaceDataset(
       }
 
       const url = getPageUrl(offset, requestedLength);
-      logger.debug(`[HF Dataset] Fetching page from ${url}`);
+      logger.debug(`[HF Dataset] Fetching ${dataset} at offset ${offset}`);
 
-      const hfToken =
-        getEnvString('HF_TOKEN') ||
-        getEnvString('HF_API_TOKEN') ||
-        getEnvString('HUGGING_FACE_HUB_TOKEN');
-      const headers: Record<string, string> = {};
-      if (hfToken) {
-        logger.debug('[HF Dataset] Using token for authentication');
-        headers.Authorization = `Bearer ${hfToken}`;
+      const response = await fetchWithCache<HuggingFaceResponse>(url, { headers });
+      if (response.status === 422 && requestedLength > 1) {
+        pageSize = Math.floor(requestedLength / 2);
+        logger.warn(
+          `[HF Dataset] ${dataset}: HTTP 422 at offset ${offset}. Reducing page size from ${requestedLength} to ${pageSize} and retrying.`,
+        );
+        continue;
       }
+      assertHuggingFaceDatasetResponse(dataset, response);
 
-      // Use fetchWithCache defaults (30s timeout, json format, 4 retries)
-      const response = await fetchWithCache(url, { headers });
-
-      if (response.status < 200 || response.status >= 300) {
-        if (response.status === 422) {
-          const previousPageSize = pageSize;
-          pageSize = Math.max(1, Math.floor(pageSize / 2));
-          logger.warn(
-            `[HF Dataset] ${owner}/${repo}: received 422 Unprocessable Entity at offset ${offset} (requested length ${requestedLength}). Reducing page size from ${previousPageSize} to ${pageSize} and retrying.`,
-          );
-
-          if (pageSize === previousPageSize) {
-            const error = `[HF Dataset] Failed to fetch dataset: ${response.statusText} after reducing page size.\nFetched ${url}`;
-            logger.error(error);
-            throw new Error(error);
-          }
-
-          continue;
-        }
-
-        const error = `[HF Dataset] Failed to fetch dataset: ${response.statusText}.\nFetched ${url}`;
-        logger.error(error);
-        throw new Error(error);
+      const data = response.data;
+      if (
+        !Array.isArray(data?.rows) ||
+        !Number.isSafeInteger(data.num_rows_total) ||
+        data.num_rows_total < 0
+      ) {
+        throw new DatasetError(`Hugging Face returned invalid rows for ${dataset}.`);
       }
-
-      const data = response.data as HuggingFaceResponse;
-      const isDatasetExhausted = offset >= data.num_rows_total;
-      if (data.rows.length === 0 && !isDatasetExhausted) {
-        const error = `[HF Dataset] Received an empty page at offset ${offset} before reaching ${data.num_rows_total} total rows. Aborting to avoid retrying the same page indefinitely.\nFetched ${url}`;
-        logger.error(error);
-        throw new Error(error);
+      if (data.rows.length === 0 && offset < data.num_rows_total) {
+        throw new DatasetError(
+          `Hugging Face returned an empty page at offset ${offset} for ${dataset} before the end of the dataset. Try again later.`,
+        );
       }
 
       if (offset === 0) {
@@ -313,10 +274,6 @@ export async function fetchHuggingFaceDataset(
 
         // Log features at debug level
         logger.debug(`[HF Dataset] Dataset features: ${JSON.stringify(data.features)}`);
-        logger.debug(
-          dedent`[HF Dataset] Using query parameters:
-        ${Object.fromEntries(queryParams)}`,
-        );
 
         // Memory-aware adaptive page sizing based on actual row size
         if (data.rows.length > 0) {

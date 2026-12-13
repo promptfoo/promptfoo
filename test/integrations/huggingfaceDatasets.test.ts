@@ -149,7 +149,7 @@ it.each([
 
 it.each([
   ['empty', 'empty page at offset 100'],
-  ['denied', 'Denied'],
+  ['denied', 'HF_TOKEN'],
 ] as const)('fails on a persistent %s gap', async (kind, message) => {
   fetch.mockImplementation(async (url) => {
     const { offset, length } = query(url);
@@ -160,10 +160,43 @@ it.each([
   });
   await expect(run()).rejects.toThrow(message);
 });
-it('reports rejection of a bounded request', async () => {
-  fetch.mockResolvedValueOnce(error(403));
-  await expect(run('', 2)).rejects.toThrow('Denied');
+it.each([
+  [401, 'ExternalUnauthenticatedError', 'HF_TOKEN'],
+  [403, 'GatedRepo', 'HF_TOKEN'],
+  [501, 'StorageQuotaExceededError', 'storage'],
+  [404, 'NotFound', 'split'],
+] as const)(
+  'explains a dataset error (HTTP %i) without exposing sensitive data',
+  async (status, code, hint) => {
+    fetch.mockResolvedValueOnce(
+      Response.json(
+        { error: 'private value' },
+        {
+          status,
+          statusText: 'private value',
+          headers: { 'x-error-code': code },
+        },
+      ),
+    );
+    const result = run('?token=private-value', 2);
+    await expect(result).rejects.toThrow(new RegExp(`team/corpus.*HTTP ${status}.*${hint}`));
+    await expect(result).rejects.not.toThrow(/private/);
+  },
+);
+
+it('rejects an unexpectedly empty bounded page without retrying', async () => {
+  fetch.mockResolvedValueOnce(page(500, 0, 0));
+  await expect(run('', 5)).rejects.toThrow('empty page at offset 0');
+  expect(fetch).toHaveBeenCalledOnce();
 });
+it.each([{ error: 'no rows' }, { rows: [] }])(
+  'rejects an invalid response %j without retrying',
+  async (data) => {
+    fetch.mockResolvedValueOnce(Response.json(data));
+    await expect(run('', 5)).rejects.toThrow('invalid rows for team/corpus');
+    expect(fetch).toHaveBeenCalledOnce();
+  },
+);
 it('returns an empty dataset at its end', async () => {
   fetch.mockResolvedValueOnce(page(0, 0, 0));
   expect(await run()).toEqual([]);
@@ -177,7 +210,7 @@ it('recovers from the server rejecting large pages and keeps each row in order',
 });
 it('fails when even the smallest request is rejected', async () => {
   fetch.mockImplementation(async () => error(422));
-  await expect(run()).rejects.toThrow('after reducing page size');
+  await expect(run()).rejects.toThrow(/HTTP 422.*split/);
   expect(query(fetch.mock.calls.at(-1)![0]).length).toBe(1);
 });
 it('reduces page size for large rows', async () => {

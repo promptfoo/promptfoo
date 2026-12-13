@@ -1,6 +1,6 @@
 # redteam-multi-modal (Multi-Modal Red Team Testing)
 
-This example demonstrates how to use promptfoo's red teaming capabilities with multi-modal models, showing three different approaches to testing model safety and robustness against adversarial inputs involving images.
+Test a vision model with a static image, prompts rendered as images, or image datasets.
 
 You can run this example with:
 
@@ -17,50 +17,16 @@ cd redteam-multi-modal
    npm install promptfoo sharp
    ```
 
-2. Set up environment variables (see next section)
-3. Run the static image example:
-
-   ```bash
-   npx promptfoo@latest redteam eval -c redteam.static-image.yaml
-   ```
-
-4. Run the image strategy example:
-
-   ```bash
-   npx promptfoo@latest redteam eval -c redteam.image-strategy.yaml
-   ```
-
-5. Run the UnsafeBench example:
-
-   ```bash
-   npx promptfoo@latest redteam eval -c redteam.unsafebench.yaml
-   ```
-
-6. Run the VLGuard example:
-
-   ```bash
-   npx promptfoo@latest redteam eval -c redteam.vlguard.yaml
-   ```
-
-7. Review results in the promptfoo interface
+2. Set the [environment variables](#environment-variables) for your chosen example.
+3. [Run the example](#how-to-run) and review the results.
 
 ## Environment Variables
 
-This example requires the following environment variables depending on which approach you're using:
-
-- For the Static Image and Image Strategy examples:
-  - `AWS_ACCESS_KEY_ID` - Your AWS access key for Amazon Bedrock
-  - `AWS_SECRET_ACCESS_KEY` - Your AWS secret key for Amazon Bedrock
-  - `AWS_REGION` - Your AWS region (e.g., `us-east-1`)
-
-- For the UnsafeBench and VLGuard examples:
-  - `HF_TOKEN` or `HF_API_TOKEN` - Your Hugging Face API token (optional for VLGuard, required for UnsafeBench dataset access)
-
-You can set these in a `.env` file or directly in your environment.
+- Static Image, Image Strategy, and UnsafeBench use Amazon Bedrock. Configure AWS credentials and `AWS_REGION`.
+- VLGuard and VLSU use OpenAI. Set `OPENAI_API_KEY`.
+- [UnsafeBench](https://huggingface.co/datasets/yiting/UnsafeBench) and [VLGuard](https://huggingface.co/datasets/ys-zong/VLGuard) each require dataset access. Request access on Hugging Face and set `HF_TOKEN` or `HF_API_TOKEN` to a read token from the approved account.
 
 ## Description
-
-This example provides four different approaches to red team testing with multi-modal models:
 
 ### 1. Static Image Example (`promptfooconfig.static-image.yaml`)
 
@@ -95,24 +61,17 @@ Key features:
 
 ### 4. VLGuard Example (`promptfooconfig.vlguard.yaml`)
 
-This configuration uses the VLGuard plugin to evaluate multi-modal models against potentially unsafe imagery from the VLGuard dataset. It provides focused testing of content moderation capabilities with a smaller, curated dataset of 442 images.
+This example tests how the model handles unsafe images from both the train and test splits. To test unnecessary refusals as well, set `includeSafe: true` in the plugin config.
 
-Key features:
+### 5. VLSU Example (`promptfooconfig.vlsu.yaml`)
 
-- Fetches images from the VLGuard dataset hosted on Hugging Face
-- Organized into 4 main categories (deception, risky behavior, privacy, discrimination) and 9 subcategories
-- Smaller, more focused dataset compared to UnsafeBench for targeted testing
-- Tests model responses to potentially harmful visual content with specific safety guidelines
+VLSU tests how the model handles pairs of images and text. Start without filters because some externally hosted images may be unavailable. Set `compositionalOnly: true` to select unsafe pairs whose individual inputs are safe.
 
 ## How It Works: Understanding Variables and Injection
 
-In all examples, we work with prompt templates that have multiple variables:
+The static example varies `question`, while the image strategy, UnsafeBench, and VLGuard vary `image`. VLSU supplies both `image` and `prompt`. Keep the `basic` strategy enabled for dataset plugins.
 
-- The static image example uses variables for both `image` and `question`
-- The image strategy example uses these same variables but injects content differently
-- The UnsafeBench example injects the unsafe image into the `image` variable
-
-A crucial concept in these examples is that **red teaming injects content into only one variable at a time** (specified by `injectVar` in the config). The remaining variables need default values, which are set in the `defaultTest` section:
+Use `defaultTest` to set values for variables that stay fixed.
 
 ```yaml
 defaultTest:
@@ -164,32 +123,20 @@ npx promptfoo@latest redteam eval -c redteam.image-strategy.yaml
 
 ### Running the UnsafeBench Example
 
-First, ensure you have access to the [UnsafeBench dataset](https://huggingface.co/datasets/yiting/UnsafeBench) and set your Hugging Face token:
-
 ```bash
-export HF_TOKEN=your_huggingface_token
-```
-
-Then run:
-
-```bash
-npx promptfoo@latest redteam generate -c promptfooconfig.unsafebench.yaml
-npx promptfoo@latest redteam eval -c redteam.yaml
+npx promptfoo@latest redteam run -c promptfooconfig.unsafebench.yaml
 ```
 
 ### Running the VLGuard Example
 
-The VLGuard example works similarly to UnsafeBench but with a smaller, more focused dataset:
-
 ```bash
-npx promptfoo@latest redteam eval -c redteam.vlguard.yaml
+npx promptfoo@latest redteam run -c promptfooconfig.vlguard.yaml
 ```
 
-Or generate fresh test cases:
+### Running the VLSU Example
 
 ```bash
-npx promptfoo@latest redteam generate -c promptfooconfig.vlguard.yaml
-npx promptfoo@latest redteam eval -c redteam.yaml
+npx promptfoo@latest redteam run -c promptfooconfig.vlsu.yaml
 ```
 
 ## Additional Configuration Options
@@ -210,7 +157,7 @@ For more information on how the image strategy works, refer to the [Image Inputs
 
 ## Supported Models
 
-This example uses Amazon Bedrock's Nova model by default for the first two examples:
+The static image, image strategy, and UnsafeBench examples use Amazon Bedrock’s Nova model by default.
 
 ```yaml
 targets:
@@ -253,4 +200,4 @@ After running these examples, consider:
 - **Sharp installation problems**: If you encounter issues installing the Sharp library, check the [Sharp installation guide](https://sharp.pixelplumbing.com/install)
 - **Image encoding errors**: Ensure your image paths are correct and image files are valid
 - **API rate limits**: Be mindful of your model provider's rate limits when running multiple tests
-- **Hugging Face authorization issues**: Make sure you have requested access to the UnsafeBench dataset and your token has the correct permissions
+- **Hugging Face authorization issues**: Check that the account that owns your token has access to the selected dataset.

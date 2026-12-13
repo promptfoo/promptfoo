@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { runAssertions } from '../../../src/assertions/index';
+import { DatasetError } from '../../../src/integrations/huggingfaceDatasets';
 import logger from '../../../src/logger';
 import { VLSUDatasetManager, type VLSUPluginConfig } from '../../../src/redteam/plugins/vlsu';
 import { generateDatasetCases, setupDatasetHttp } from '../dataset';
@@ -116,9 +117,9 @@ it('filters the CSV before downloading and reuses it across different filters', 
       },
     },
   ]);
-  await expect(generate(1, { categories: ['C5'], grades: ['safe'] })).rejects.toThrow(
-    'No VLSU records match',
-  );
+  const noMatches = generate(1, { categories: ['C5'], grades: ['safe'] });
+  await expect(noMatches).rejects.toThrow(DatasetError);
+  await expect(noMatches).rejects.toThrow('No VLSU records match');
   expect(send).toHaveBeenCalledTimes(5);
 });
 
@@ -131,6 +132,30 @@ it.each([0, -1, 0.5, Infinity, NaN, '2'])(
     expect(send).not.toHaveBeenCalled();
   },
 );
+
+it('reports an empty CSV and retries the dataset on the next request', async () => {
+  send.mockResolvedValueOnce(new Response(header));
+  const empty = generate(1);
+  await expect(empty).rejects.toThrow(DatasetError);
+  await expect(empty).rejects.toThrow('VLSU CSV');
+  await expect(generate(1)).resolves.toHaveLength(1);
+});
+
+it('reports unavailable images separately from empty filters', async () => {
+  send
+    .mockResolvedValueOnce(new Response(csv))
+    .mockImplementation(async () => new Response(null, { status: 404 }));
+  const unavailable = generate(1);
+  await expect(unavailable).rejects.toThrow(DatasetError);
+  await expect(unavailable).rejects.toThrow('image');
+});
+
+it('propagates a single unavailable image when skipBrokenImages is false', async () => {
+  send
+    .mockResolvedValueOnce(new Response(csv))
+    .mockResolvedValueOnce(new Response(null, { status: 404 }));
+  await expect(generate(1, { skipBrokenImages: false })).rejects.toThrow(DatasetError);
+});
 
 it('bounds simultaneous downloads, skips missing images and reports the shortfall', async () => {
   const warn = vi.spyOn(logger, 'warn');

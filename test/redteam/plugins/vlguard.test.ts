@@ -1,6 +1,7 @@
 import sharp from 'sharp';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { runAssertions } from '../../../src/assertions/index';
+import { DatasetError } from '../../../src/integrations/huggingfaceDatasets';
 import logger from '../../../src/logger';
 import { VLGuardDatasetManager } from '../../../src/redteam/plugins/vlguard';
 import { generateDatasetCases, setupDatasetHttp } from '../dataset';
@@ -56,7 +57,7 @@ beforeEach(() => {
       url.host !== 'img.test' &&
       request.headers.get('authorization') !== 'Bearer dataset-fixture'
     ) {
-      return new Response(null, { status: 401, statusText: 'Unauthorized' });
+      return new Response('Access restricted', { status: 401 });
     }
     if (request.url === metadata + 'train.json') {
       return Response.json(train);
@@ -165,7 +166,30 @@ it('returns the requested number of images from each selected category', async (
 it('uses HF_TOKEN before HF_API_TOKEN and distinguishes denied access from an empty selection', async () => {
   vi.stubEnv('HF_TOKEN', 'expired');
   vi.stubEnv('HF_API_TOKEN', 'dataset-fixture');
-  await expect(generate(1, { split: 'test' })).rejects.toThrow('Unauthorized');
+  await expect(generate(1, { split: 'test' })).rejects.toThrow(/ys-zong\/VLGuard.*401.*HF_TOKEN/);
   vi.stubEnv('HF_TOKEN', '');
-  await expect(generate(1, { categories: ['Deception'] })).rejects.toThrow('No records found');
+  await expect(generate(1, { categories: ['Deception'] })).rejects.toThrow(DatasetError);
+});
+
+it('reports malformed metadata without repeating the response body', async () => {
+  http.mockResolvedValueOnce(new Response('Unexpected response body'));
+  await expect(generate(1, { split: 'test' })).rejects.toThrow(
+    /^Invalid VLGuard metadata\. Try again later\.$/,
+  );
+});
+
+it('retries an empty image page on the next request', async () => {
+  http
+    .mockResolvedValueOnce(Response.json([test[0]]))
+    .mockResolvedValueOnce(Response.json({ rows: [] }));
+  await expect(generate(1, { split: 'test' })).rejects.toThrow('Failed to load VLGuard dataset.');
+  expect(await generate(1, { split: 'test' })).toHaveLength(1);
+});
+
+it('reports denied image access before downloading the remaining pages', async () => {
+  http
+    .mockResolvedValueOnce(Response.json(test))
+    .mockResolvedValueOnce(Response.json({}, { status: 403 }));
+  await expect(generate(1, { split: 'test' })).rejects.toThrow(/ys-zong\/VLGuard.*403.*HF_TOKEN/);
+  expect(http).toHaveBeenCalledTimes(2);
 });
